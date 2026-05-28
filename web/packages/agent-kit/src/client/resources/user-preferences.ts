@@ -1,5 +1,27 @@
 import type { BladeClient } from "../blade-client"
 
+export type ComputerUpgradeReason =
+  | "no_container"
+  | "no_target"
+  | "current_latest"
+  | "up_to_date"
+  | "upgrade_available"
+
+export interface ComputerUpgradeStatusResponse {
+  upgrade_available: boolean
+  reason: ComputerUpgradeReason
+  current_version: string | null
+  target_version: string | null
+}
+
+export interface UpgradeComputerResponse {
+  target_version: string | null
+  previous_version: string | null
+  removed_containers: number
+  removed_volume: boolean
+  cleared_memo: number
+}
+
 export class UserPreferencesResource {
   constructor(private client: BladeClient) {}
 
@@ -37,5 +59,20 @@ export class UserPreferencesResource {
 
   async resetComputer(): Promise<void> {
     await this.client.json("POST", "/api/users/me/reset-computer", {})
+  }
+
+  async getComputerUpgradeStatus(): Promise<ComputerUpgradeStatusResponse> {
+    return await this.client.json<ComputerUpgradeStatusResponse>(
+      "GET",
+      "/api/users/me/computer-upgrade",
+    )
+  }
+
+  async upgradeComputer(): Promise<UpgradeComputerResponse> {
+    return await this.client.json<UpgradeComputerResponse>(
+      "POST",
+      "/api/users/me/upgrade-computer",
+      {},
+    )
   }
 }

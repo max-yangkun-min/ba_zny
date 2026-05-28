@@ -27,6 +27,19 @@ class ResetComputerResponse(BaseModel):
     cleared_memo: int
 
 
+class ComputerUpgradeStatusResponse(BaseModel):
+    upgrade_available: bool
+    reason: str
+    current_version: str | None
+    target_version: str | None
+
+
+class UpgradeComputerResponse(BaseModel):
+    removed_containers: int
+    removed_volume: bool
+    cleared_memo: int
+
+
 @router.get("/api/user/preferences/{key}")
 def get_user_preference(
     key: str,
@@ -76,6 +89,30 @@ async def reset_my_computer(
     if not result.success:
         raise HTTPException(409, result.error_msg or "Reset computer failed")
     return ResetComputerResponse(
+        removed_containers=result.removed_containers,
+        removed_volume=result.removed_volume,
+        cleared_memo=result.cleared_memo,
+    )
+
+
+@router.get("/api/users/me/computer-upgrade")
+async def get_my_computer_upgrade_status(
+    user_id: str = Depends(deps.get_current_user_id),
+    engine=Depends(deps.get_engine),
+) -> ComputerUpgradeStatusResponse:
+    status = await engine.get_computer_upgrade_status(user_id)
+    return ComputerUpgradeStatusResponse(**status)
+
+
+@router.post("/api/users/me/upgrade-computer")
+async def upgrade_my_computer(
+    user_id: str = Depends(deps.get_current_user_id),
+    engine=Depends(deps.get_engine),
+) -> UpgradeComputerResponse:
+    result = await engine.upgrade_user_computer(user_id)
+    if not result.success:
+        raise HTTPException(409, result.error_msg or "Upgrade computer failed")
+    return UpgradeComputerResponse(
         removed_containers=result.removed_containers,
         removed_volume=result.removed_volume,
         cleared_memo=result.cleared_memo,

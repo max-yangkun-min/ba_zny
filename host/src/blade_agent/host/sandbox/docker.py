@@ -19,13 +19,17 @@ from ._docker_persistent import (
     LABEL_PERSISTENT,
     LABEL_USER_ID,
     ResetResult,
+    UpgradeResult,
     _build_persistent_container_name,
     _build_user_home_volume_name,
     _persistent_container_locks,
     _persistent_deps_installed,
     _persistent_lock_key,
     _sanitize_container_name_part,
+    read_persistent_container_version,
+    resolve_newest_local_sandbox_image,
     reset_user_computer,
+    upgrade_user_computer,
 )
 from ._docker_deps import DockerDepsMixin
 from ._docker_reaper import reap_orphans as _reap_orphans
@@ -70,9 +74,13 @@ __all__ = [
     "SandboxConfig",
     "SandboxCreateError",
     "SandboxError",
+    "UpgradeResult",
     "_persistent_deps_installed",
+    "read_persistent_container_version",
     "read_last_active",
+    "resolve_newest_local_sandbox_image",
     "reset_user_computer",
+    "upgrade_user_computer",
 ]
 
 WORKSPACE_MOUNT_PATH = "/workspace"
@@ -582,6 +590,10 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
 
         client = self._get_client()
         image = self._image
+        if self._is_persistent:
+            newest_local_image = resolve_newest_local_sandbox_image(client, self._image)
+            if newest_local_image is not None:
+                image = newest_local_image[0]
 
         container_id = current_container_id()
         if container_id is None:

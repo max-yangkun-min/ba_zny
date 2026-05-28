@@ -1044,6 +1044,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/users/me/computer-upgrade": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get My Computer Upgrade Status */
+        get: operations["get_my_computer_upgrade_status_api_users_me_computer_upgrade_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/me/upgrade-computer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upgrade My Computer */
+        post: operations["upgrade_my_computer_api_users_me_upgrade_computer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/user/env-buckets": {
         parameters: {
             query?: never;
@@ -2686,6 +2720,17 @@ export interface components {
              */
             position: "before" | "turn_end";
         };
+        /** ComputerUpgradeStatusResponse */
+        ComputerUpgradeStatusResponse: {
+            /** Upgrade Available */
+            upgrade_available: boolean;
+            /** Reason */
+            reason: string;
+            /** Current Version */
+            current_version: string | null;
+            /** Target Version */
+            target_version: string | null;
+        };
         /** CreateQuickScenarioRequest */
         CreateQuickScenarioRequest: {
             /** Name */
@@ -3511,6 +3556,15 @@ export interface components {
             name?: string | null;
             /** Description */
             description?: string | null;
+        };
+        /** UpgradeComputerResponse */
+        UpgradeComputerResponse: {
+            /** Removed Containers */
+            removed_containers: number;
+            /** Removed Volume */
+            removed_volume: boolean;
+            /** Cleared Memo */
+            cleared_memo: number;
         };
         /** UserPreferenceValue */
         UserPreferenceValue: {
@@ -5688,6 +5742,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResetComputerResponse"];
+                };
+            };
+        };
+    };
+    get_my_computer_upgrade_status_api_users_me_computer_upgrade_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComputerUpgradeStatusResponse"];
+                };
+            };
+        };
+    };
+    upgrade_my_computer_api_users_me_upgrade_computer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpgradeComputerResponse"];
                 };
             };
         };

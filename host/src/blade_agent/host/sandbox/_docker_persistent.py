@@ -11,6 +11,7 @@ LABEL_PERSISTENT = "blade.persistent"
 LABEL_USER_ID = "blade.user_id"
 
 _CONTAINER_NAME_SAFE = re.compile(r"[^a-zA-Z0-9_.-]+")
+_SEMVER_TAG = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 
 _persistent_container_locks: dict[tuple[str, str], asyncio.Lock] = {}
 _persistent_deps_installed: set[tuple[str, str, str, str]] = set()
@@ -47,13 +48,74 @@ class ResetResult:
     failed_container: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class UpgradeResult:
+    success: bool
+    target_version: str | None = None
+    previous_version: str | None = None
+    removed_containers: int = 0
+    removed_volume: bool = False
+    cleared_memo: int = 0
+    error_msg: str | None = None
+    failed_container: str | None = None
+
+
 def _container_name(container: Any) -> str:
     return str(getattr(container, "name", "") or getattr(container, "id", "") or getattr(container, "short_id", ""))
 
 
-async def reset_user_computer(user_id: str, client: Any) -> ResetResult:
-    import docker.errors
+def _strip_image_tag(image: str) -> str:
+    slash_index = image.rfind("/")
+    colon_index = image.rfind(":")
+    if colon_index > slash_index:
+        return image[:colon_index]
+    return image
 
+
+def _image_tag(image: str | None) -> str | None:
+    if not image:
+        return None
+    tail = image.rsplit("/", 1)[-1]
+    if ":" not in tail:
+        return None
+    return tail.rsplit(":", 1)[-1]
+
+
+def _parse_semver_tag(tag: str | None) -> tuple[int, int, int] | None:
+    if tag is None:
+        return None
+    match = _SEMVER_TAG.match(tag)
+    if match is None:
+        return None
+    return tuple(int(part) for part in match.groups())
+
+
+def _version_to_string(version: tuple[int, int, int]) -> str:
+    return f"v{version[0]}.{version[1]}.{version[2]}"
+
+
+def resolve_newest_local_sandbox_image(
+    client: Any,
+    configured_image: str,
+) -> tuple[str, tuple[int, int, int]] | None:
+    repo = _strip_image_tag(configured_image)
+    candidates: list[tuple[tuple[int, int, int], str, str]] = []
+    images = client.images.list(name=repo)
+    for image in images:
+        for full_ref in getattr(image, "tags", None) or []:
+            if not full_ref.startswith(f"{repo}:"):
+                continue
+            tag = full_ref.removeprefix(f"{repo}:")
+            version = _parse_semver_tag(tag)
+            if version is not None:
+                candidates.append((version, full_ref, tag))
+    if not candidates:
+        return None
+    version, full_ref, _tag = max(candidates, key=lambda item: item[0])
+    return full_ref, version
+
+
+async def _locate_persistent_containers(user_id: str, client: Any) -> tuple[list[Any] | None, str | None]:
     volume_name = _build_user_home_volume_name(user_id)
     label_filters = {
         "label": [
@@ -65,15 +127,32 @@ async def reset_user_computer(user_id: str, client: Any) -> ResetResult:
         by_label = await asyncio.to_thread(client.containers.list, all=True, filters=label_filters)
         by_volume = await asyncio.to_thread(client.containers.list, all=True, filters={"volume": volume_name})
     except Exception as exc:
-        return ResetResult(success=False, error_msg=f"Failed to locate persistent containers: {exc}")
+        return None, f"Failed to locate persistent containers: {exc}"
 
     targets: dict[str, Any] = {}
     for container in [*by_label, *by_volume]:
         targets[_container_name(container)] = container
+    return list(targets.values()), None
+
+
+def read_persistent_container_version(user_id: str, client: Any, sandbox_type: str = "default") -> str | None:
+    name = _build_persistent_container_name(user_id, sandbox_type)
+    container = client.containers.get(name)
+    attrs = getattr(container, "attrs", None) or {}
+    return _image_tag(attrs.get("Config", {}).get("Image"))
+
+
+async def reset_user_computer(user_id: str, client: Any) -> ResetResult:
+    import docker.errors
+
+    volume_name = _build_user_home_volume_name(user_id)
+    containers, error_msg = await _locate_persistent_containers(user_id, client)
+    if error_msg is not None:
+        return ResetResult(success=False, error_msg=error_msg)
 
     removed_containers = 0
     removed_container_ids: set[str] = set()
-    for container in targets.values():
+    for container in containers or []:
         name = _container_name(container)
         cid: str = container.id or container.short_id or ""
         try:
@@ -122,4 +201,26 @@ async def reset_user_computer(user_id: str, client: Any) -> ResetResult:
         removed_containers=removed_containers,
         removed_volume=removed_volume,
         cleared_memo=cleared_memo,
+    )
+
+
+async def upgrade_user_computer(user_id: str, client: Any, target_version: str | None = None) -> UpgradeResult:
+    previous_version: str | None = None
+    try:
+        previous_version = read_persistent_container_version(user_id, client)
+    except RuntimeError as exc:
+        return UpgradeResult(success=False, target_version=target_version, error_msg=str(exc))
+    except Exception:
+        previous_version = None
+
+    reset_result = await reset_user_computer(user_id, client)
+    return UpgradeResult(
+        success=reset_result.success,
+        target_version=target_version,
+        previous_version=previous_version,
+        removed_containers=reset_result.removed_containers,
+        removed_volume=reset_result.removed_volume,
+        cleared_memo=reset_result.cleared_memo,
+        error_msg=reset_result.error_msg,
+        failed_container=reset_result.failed_container,
     )

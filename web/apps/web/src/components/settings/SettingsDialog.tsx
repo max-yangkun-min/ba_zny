@@ -4,6 +4,7 @@ import {
   userPreferencesApi,
   useSessionStore,
 } from "@blade-hq/agent-kit/react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { KeyRound, Loader2, MonitorX, Settings, Variable, X } from "lucide-react"
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
@@ -39,6 +40,9 @@ export function SettingsDialog({
   const [isSavingConfig, setIsSavingConfig] = useState(false)
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
   const [resettingComputer, setResettingComputer] = useState(false)
+  const [upgradeConfirmOpen, setUpgradeConfirmOpen] = useState(false)
+  const [upgradeTargetVersion, setUpgradeTargetVersion] = useState<string | null>(null)
+  const queryClient = useQueryClient()
 
   useEffect(() => {
     if (!open) return
@@ -89,6 +93,18 @@ export function SettingsDialog({
       setResettingComputer(false)
     }
   }
+
+  const upgradeMutation = useMutation({
+    mutationFn: () => userPreferencesApi.upgradeComputer(),
+    onSuccess: async () => {
+      toast.success("我的电脑已升级")
+      setUpgradeConfirmOpen(false)
+      await queryClient.invalidateQueries({ queryKey: ["computer-upgrade-status"] })
+    },
+    onError: async (error) => {
+      toast.error(await getComputerActionErrorMessage(error, "升级失败"))
+    },
+  })
 
   if (!open) return null
 
@@ -159,9 +175,14 @@ export function SettingsDialog({
                 isSavingConfig={isSavingConfig}
                 configLoading={configLoading}
                 resettingComputer={resettingComputer}
+                upgradingComputer={upgradeMutation.isPending}
                 onSave={() => void handleSaveConfig()}
                 onCancel={() => onOpenChange(false)}
                 onRequestResetComputer={() => setResetConfirmOpen(true)}
+                onRequestUpgradeComputer={(targetVersion) => {
+                  setUpgradeTargetVersion(targetVersion)
+                  setUpgradeConfirmOpen(true)
+                }}
                 onEnterPressed={() => void handleSaveConfig()}
                 onEscPressed={() => {
                   if (!isSavingConfig) onOpenChange(false)
@@ -182,11 +203,28 @@ export function SettingsDialog({
           onConfirm={() => void handleResetComputer()}
         />
       ) : null}
+      {upgradeConfirmOpen ? (
+        <UpgradeComputerConfirmDialog
+          upgrading={upgradeMutation.isPending}
+          targetVersion={upgradeTargetVersion}
+          onCancel={() => {
+            if (!upgradeMutation.isPending) setUpgradeConfirmOpen(false)
+          }}
+          onConfirm={() => upgradeMutation.mutate()}
+        />
+      ) : null}
     </div>
   )
 }
 
 async function getResetComputerErrorMessage(error: unknown): Promise<string> {
+  return await getComputerActionErrorMessage(error, "重置失败")
+}
+
+async function getComputerActionErrorMessage(
+  error: unknown,
+  fallbackMessage: string,
+): Promise<string> {
   if (
     error instanceof Error &&
     "response" in error &&
@@ -202,7 +240,7 @@ async function getResetComputerErrorMessage(error: unknown): Promise<string> {
       return error.message
     }
   }
-  return error instanceof Error ? error.message : "重置失败"
+  return error instanceof Error ? error.message : fallbackMessage
 }
 
 function ResetComputerConfirmDialog({
@@ -260,6 +298,68 @@ function ResetComputerConfirmDialog({
   )
 }
 
+function UpgradeComputerConfirmDialog({
+  upgrading,
+  targetVersion,
+  onCancel,
+  onConfirm,
+}: {
+  upgrading: boolean
+  targetVersion: string | null
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-4"
+      onClick={onCancel}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") onCancel()
+      }}
+    >
+      <div
+        className="w-full max-w-md rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] shadow-2xl"
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] px-5 py-4">
+          <Settings size={16} className="text-[hsl(var(--primary))]" />
+          <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">
+            升级系统
+          </h3>
+        </div>
+        <div className="space-y-2 px-5 py-4 text-sm leading-6 text-[hsl(var(--foreground))]">
+          <p>
+            升级后，个人文件和大部分配置会保留。
+            {targetVersion ? `将升级到 ${targetVersion}。` : null}
+          </p>
+          <p>在系统里安装的软件、登录状态会丢失，需要重新安装和登录。</p>
+          <p>正在运行的任务会被中断。确定升级吗？</p>
+        </div>
+        <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={upgrading}
+            className="rounded-md px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-50"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            disabled={upgrading}
+            className="inline-flex items-center gap-1.5 rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary-foreground))] transition-colors hover:opacity-90 disabled:opacity-50"
+          >
+            {upgrading ? <Loader2 size={13} className="animate-spin" /> : null}
+            确认升级
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function TabButton({
   icon,
   label,
@@ -300,9 +400,11 @@ interface GeneralPanelProps {
   isSavingConfig: boolean
   configLoading: boolean
   resettingComputer: boolean
+  upgradingComputer: boolean
   onSave: () => void
   onCancel: () => void
   onRequestResetComputer: () => void
+  onRequestUpgradeComputer: (targetVersion: string | null) => void
   onEnterPressed: () => void
   onEscPressed: () => void
 }
@@ -321,12 +423,25 @@ function GeneralPanel(props: GeneralPanelProps) {
     isSavingConfig,
     configLoading,
     resettingComputer,
+    upgradingComputer,
     onSave,
     onCancel,
     onRequestResetComputer,
+    onRequestUpgradeComputer,
     onEnterPressed,
     onEscPressed,
   } = props
+
+  const upgradeStatusQuery = useQuery({
+    queryKey: ["computer-upgrade-status"],
+    queryFn: () => userPreferencesApi.getComputerUpgradeStatus(),
+  })
+
+  const upgradeStatus = upgradeStatusQuery.data
+  const upgradeAvailable = upgradeStatus?.upgrade_available === true
+  const upgradeDescription = upgradeStatusQuery.isLoading
+    ? "正在检查可用升级。"
+    : getComputerUpgradeDescription(upgradeStatus)
 
   const handleKey = (event: React.KeyboardEvent) => {
     if (event.key === "Enter") {
@@ -428,6 +543,29 @@ function GeneralPanel(props: GeneralPanelProps) {
             重置
           </button>
         </div>
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--primary))/0.35] bg-[hsl(var(--card))] px-3 py-2">
+          <div className="min-w-0">
+            <div className="text-sm text-[hsl(var(--foreground))]">升级系统</div>
+            <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+              {upgradeDescription}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onRequestUpgradeComputer(upgradeStatus?.target_version ?? null)}
+            disabled={
+              configLoading ||
+              isSavingConfig ||
+              upgradingComputer ||
+              upgradeStatusQuery.isLoading ||
+              !upgradeAvailable
+            }
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[hsl(var(--primary))/0.45] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary))] transition-colors hover:bg-[hsl(var(--primary))/0.08] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {upgradingComputer ? <Loader2 size={13} className="animate-spin" /> : null}
+            升级
+          </button>
+        </div>
       </div>
 
       <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-3">
@@ -450,4 +588,25 @@ function GeneralPanel(props: GeneralPanelProps) {
       </div>
     </>
   )
+}
+
+function getComputerUpgradeDescription(
+  status:
+    | Awaited<ReturnType<typeof userPreferencesApi.getComputerUpgradeStatus>>
+    | undefined,
+): string {
+  if (!status) return "暂无可升级的新版本。"
+
+  switch (status.reason) {
+    case "upgrade_available":
+      return `发现新版本 ${status.target_version ?? ""}，当前 ${status.current_version ?? ""}，可升级。`
+    case "current_latest":
+      return `当前系统为 latest 版本，无法判断是否最新；升级将更新到 ${status.target_version ?? ""}。`
+    case "up_to_date":
+      return `已是最新版本（${status.current_version ?? ""}）。`
+    case "no_target":
+      return "暂无可升级的新版本。"
+    case "no_container":
+      return "尚未创建电脑，无需升级。"
+  }
 }
