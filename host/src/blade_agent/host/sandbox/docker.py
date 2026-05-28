@@ -78,6 +78,14 @@ __all__ = [
 WORKSPACE_MOUNT_PATH = "/workspace"
 SKILLS_MOUNT_PATH = "/opt/blade/skills"
 CONTAINER_HOME = "/root"
+# Hack：把容器内 HOME 指到 workspace 下的子目录，而不是 /root。
+# 目的：让 pip install --user、npm/pnpm 缓存、~/.config 等"用户级"安装与缓存
+# 全部落在 /workspace 内。workspace 是 bind mount（持久 session 下还是 per-user
+# 持久目录），于是这些东西既能跨 session 持久化，又能被 Read/Ls/Grep 等文件工具
+# 读到（文件工具走 host 侧 workspace，读不到 /root）。
+# 用子目录 .home 而非 /workspace 根，避免 .cache/.local/.npm 等隐藏目录污染用户文件树根部。
+# 注意：系统级安装（apt、不带 --user 的 pip 装到 /usr）不受 HOME 影响，仍不持久。
+CONTAINER_AGENT_HOME = f"{WORKSPACE_MOUNT_PATH}/.home"
 BAKED_AGENTS_MD_PATH = "/root/.blade/AGENTS.md"
 LABEL_SESSION = "blade.session_id"
 LABEL_TYPE = "blade.sandbox_type"
@@ -193,6 +201,9 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
             raise ValueError("user_id is required for persistent Docker sandbox")
         self._root = root.resolve()
         self._root.mkdir(parents=True, exist_ok=True)
+        # 预建容器 HOME 目录（CONTAINER_AGENT_HOME=/workspace/.home），否则容器内
+        # 很多工具会因 HOME 不存在而报错。workspace 是 bind mount，host 侧建好即可。
+        (self._root / ".home").mkdir(parents=True, exist_ok=True)
         self._session_root = self._root.parent
         self._skills_root = skills_root.resolve() if skills_root is not None else None
         self._bg_logs_root = (
@@ -628,6 +639,8 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
             volumes[skills_str] = {"bind": SKILLS_MOUNT_PATH, "mode": "ro"}
         if self._is_persistent:
             assert self._user_id is not None
+            # 持久化 /root：HOME 已移到 /workspace/.home，但 /root 仍承载 baked
+            # AGENTS.md（BAKED_AGENTS_MD_PATH）等镜像内容，故保留该 per-user volume。
             volumes[_build_user_home_volume_name(self._user_id)] = {
                 "bind": CONTAINER_HOME,
                 "mode": "rw",
@@ -762,7 +775,8 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
 
     def _collect_env(self) -> dict[str, str]:
         env = collect_container_env(
-            home=CONTAINER_HOME,
+            # HOME 指向 /workspace/.home（见 CONTAINER_AGENT_HOME 注释），让用户级安装持久且可读。
+            home=CONTAINER_AGENT_HOME,
             prefixes=self._config.env_passthrough_prefixes,
             environ=os.environ,
             proxy_env_keys=set(PROXY_ENV_KEYS),
