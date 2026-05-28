@@ -164,15 +164,103 @@ export interface WorkspaceIssueCreateRequest {
 
 export interface WorkspaceIssue {
   id?: string
+  workspace_id?: string
+  number?: number
+  identifier?: string
   title?: string
   issue_url?: string
-  description?: string
-  status?: string
-  priority?: string
+  description?: string | null
+  status?: IssueStatus
+  priority?: IssuePriority
   assignee?: string
-  assignee_id?: string
+  assignee_type?: IssueAssigneeType | null
+  assignee_id?: string | null
+  creator_type?: IssueAssigneeType
+  creator_id?: string
+  parent_issue_id?: string | null
+  project_id?: string | null
+  start_date?: string | null
+  due_date?: string | null
+  metadata?: Record<string, unknown>
+  labels?: Array<{ id: string; name: string; color?: string | null }>
   created_at?: string
   updated_at?: string
+  [key: string]: unknown
+}
+
+export type IssueStatus =
+  | "backlog"
+  | "todo"
+  | "in_progress"
+  | "in_review"
+  | "done"
+  | "blocked"
+  | "cancelled"
+
+export type IssuePriority = "urgent" | "high" | "medium" | "low" | "none"
+export type IssueAssigneeType = "member" | "agent" | "squad"
+
+export interface WorkspaceIssueListResponse {
+  issues: WorkspaceIssue[]
+  total: number
+}
+
+export interface WorkspaceIssueGroup {
+  id: string
+  assignee_type: IssueAssigneeType | null
+  assignee_id: string | null
+  issues: WorkspaceIssue[]
+  total: number
+}
+
+export interface WorkspaceIssueGroupedResponse {
+  groups: WorkspaceIssueGroup[]
+}
+
+export interface WorkspaceIssueTimelineEntry {
+  type: "activity" | "comment"
+  id: string
+  actor_type: string
+  actor_id: string
+  created_at: string
+  action?: string
+  details?: Record<string, unknown>
+  content?: string
+  parent_id?: string | null
+  updated_at?: string
+  comment_type?: string
+}
+
+export interface WorkspaceIssueTaskRun {
+  id: string
+  status?: string
+  title?: string
+  name?: string
+  goal?: string
+  created_at?: string
+  updated_at?: string
+  started_at?: string | null
+  completed_at?: string | null
+  [key: string]: unknown
+}
+
+export interface WorkspaceIssueUsageSummary {
+  total_tokens?: number
+  total_cost_usd?: number
+  input_tokens?: number
+  output_tokens?: number
+  [key: string]: unknown
+}
+
+export interface WorkspaceMember {
+  id?: string
+  workspace_id?: string
+  user_id?: string
+  role?: string
+  name?: string
+  email?: string
+  avatar_url?: string | null
+  created_at?: string
   [key: string]: unknown
 }
 
@@ -224,6 +312,13 @@ export async function listWorkspaceAgents(email: string, workspaceId: string): P
   return Array.isArray(payload.items) ? payload.items : []
 }
 
+export async function listWorkspaceMembers(email: string, workspaceId: string): Promise<WorkspaceMember[]> {
+  const payload = await apiFetch<{ items?: WorkspaceMember[] }>(
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/members?email=${encodeURIComponent(email)}`,
+  )
+  return Array.isArray(payload.items) ? payload.items : []
+}
+
 export async function createWorkspaceIssue(
   email: string,
   workspaceId: string,
@@ -243,6 +338,110 @@ export async function listWorkspaceIssues(email: string, workspaceId: string): P
     `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/issues?email=${encodeURIComponent(email)}`,
   )
   return Array.isArray(payload.items) ? payload.items : []
+}
+
+function issueSearch(params: Record<string, string | number | boolean | undefined>) {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === "") continue
+    search.set(key, String(value))
+  }
+  return search.toString()
+}
+
+export async function queryWorkspaceIssues(
+  email: string,
+  workspaceId: string,
+  params: {
+    status?: IssueStatus
+    priority?: IssuePriority
+    limit?: number
+    offset?: number
+    open_only?: boolean
+  } = {},
+): Promise<WorkspaceIssueListResponse> {
+  const search = issueSearch({ email, ...params })
+  const payload = await apiFetch<WorkspaceIssueListResponse>(
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/issues/query?${search}`,
+  )
+  return {
+    issues: Array.isArray(payload.issues) ? payload.issues : [],
+    total: Number(payload.total ?? 0),
+  }
+}
+
+export async function queryWorkspaceGroupedIssues(
+  email: string,
+  workspaceId: string,
+  params: {
+    group_by: "assignee"
+    statuses?: string
+    limit?: number
+    offset?: number
+  },
+): Promise<WorkspaceIssueGroupedResponse> {
+  const search = issueSearch({ email, ...params })
+  const payload = await apiFetch<WorkspaceIssueGroupedResponse>(
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/issues/grouped?${search}`,
+  )
+  return { groups: Array.isArray(payload.groups) ? payload.groups : [] }
+}
+
+export async function getWorkspaceIssue(
+  email: string,
+  workspaceId: string,
+  issueId: string,
+): Promise<WorkspaceIssue> {
+  return apiFetch<WorkspaceIssue>(
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/issues/${encodeURIComponent(issueId)}?email=${encodeURIComponent(email)}`,
+  )
+}
+
+export async function updateWorkspaceIssue(
+  email: string,
+  workspaceId: string,
+  issueId: string,
+  updates: Partial<WorkspaceIssue>,
+): Promise<WorkspaceIssue> {
+  return apiFetch<WorkspaceIssue>(
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/issues/${encodeURIComponent(issueId)}?email=${encodeURIComponent(email)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(updates),
+    },
+  )
+}
+
+export async function getWorkspaceIssueTimeline(
+  email: string,
+  workspaceId: string,
+  issueId: string,
+): Promise<WorkspaceIssueTimelineEntry[]> {
+  const payload = await apiFetch<WorkspaceIssueTimelineEntry[]>(
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/issues/${encodeURIComponent(issueId)}/timeline?email=${encodeURIComponent(email)}`,
+  )
+  return Array.isArray(payload) ? payload : []
+}
+
+export async function getWorkspaceIssueTaskRuns(
+  email: string,
+  workspaceId: string,
+  issueId: string,
+): Promise<WorkspaceIssueTaskRun[]> {
+  const payload = await apiFetch<WorkspaceIssueTaskRun[]>(
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/issues/${encodeURIComponent(issueId)}/task-runs?email=${encodeURIComponent(email)}`,
+  )
+  return Array.isArray(payload) ? payload : []
+}
+
+export async function getWorkspaceIssueUsage(
+  email: string,
+  workspaceId: string,
+  issueId: string,
+): Promise<WorkspaceIssueUsageSummary> {
+  return apiFetch<WorkspaceIssueUsageSummary>(
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/issues/${encodeURIComponent(issueId)}/usage?email=${encodeURIComponent(email)}`,
+  )
 }
 
 export async function createProdSolution(request: {

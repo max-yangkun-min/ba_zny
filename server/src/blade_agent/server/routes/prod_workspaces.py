@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 import httpx
 from pydantic import BaseModel, Field
 import yaml
@@ -126,6 +126,56 @@ def _extract_list_payload(payload: Any, *candidate_keys: str) -> list[dict[str, 
 
 def _multica_server_base_url() -> str:
     return os.environ.get("MULTICA_SERVER_URL", "").strip().rstrip("/")
+
+
+def _multica_api_json(
+    *,
+    user_token: str,
+    method: str,
+    path: str,
+    params: dict[str, Any] | None = None,
+    json_body: Any | None = None,
+) -> Any:
+    base_url = _multica_server_base_url()
+    if not base_url:
+        raise HTTPException(500, "MULTICA_SERVER_URL is required")
+    with httpx.Client(timeout=30.0) as client:
+        response = client.request(
+            method,
+            f"{base_url}{path}",
+            headers={
+                "Authorization": f"Bearer {user_token}",
+                "Content-Type": "application/json",
+            },
+            params=params,
+            json=json_body,
+        )
+    if response.status_code >= 400:
+        detail = response.text.strip() or f"multica api failed ({response.status_code})"
+        raise HTTPException(response.status_code, detail)
+    if not response.content:
+        return {}
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise HTTPException(502, f"multica api returned invalid JSON: {response.text[:400]}") from exc
+
+
+def _forward_query_params(request: Request, *, workspace_id: str) -> dict[str, Any]:
+    params: dict[str, Any] = {}
+    for key, value in request.query_params.multi_items():
+        if key == "email":
+            continue
+        if key in params:
+            current = params[key]
+            if isinstance(current, list):
+                current.append(value)
+            else:
+                params[key] = [current, value]
+        else:
+            params[key] = value
+    params.setdefault("workspace_id", workspace_id)
+    return params
 
 
 def _workspace_slug_from_name(name: str) -> str:
@@ -270,6 +320,162 @@ def list_workspace_agents(
     if not isinstance(items, list):
         items = []
     return {"items": items}
+
+
+@router.get("/{workspace_id}/members")
+def list_workspace_members(
+    workspace_id: str,
+    email: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    _ = auth
+    user_token = _resolve_user_token(email)
+    payload = _multica_api_json(
+        user_token=user_token,
+        method="GET",
+        path=f"/api/workspaces/{workspace_id}/members",
+    )
+    items = payload if isinstance(payload, list) else _extract_list_payload(payload, "items", "members")
+    return {"items": items}
+
+
+@router.get("/{workspace_id}/issues/query")
+def query_workspace_issues(
+    workspace_id: str,
+    email: str,
+    request: Request,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    _ = auth
+    user_token = _resolve_user_token(email)
+    return _multica_api_json(
+        user_token=user_token,
+        method="GET",
+        path="/api/issues",
+        params=_forward_query_params(request, workspace_id=workspace_id),
+    )
+
+
+@router.get("/{workspace_id}/issues/grouped")
+def query_workspace_grouped_issues(
+    workspace_id: str,
+    email: str,
+    request: Request,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    _ = auth
+    user_token = _resolve_user_token(email)
+    return _multica_api_json(
+        user_token=user_token,
+        method="GET",
+        path="/api/issues/grouped",
+        params=_forward_query_params(request, workspace_id=workspace_id),
+    )
+
+
+@router.get("/{workspace_id}/issues/child-progress")
+def query_workspace_child_issue_progress(
+    workspace_id: str,
+    email: str,
+    request: Request,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    _ = auth
+    user_token = _resolve_user_token(email)
+    return _multica_api_json(
+        user_token=user_token,
+        method="GET",
+        path="/api/issues/child-progress",
+        params=_forward_query_params(request, workspace_id=workspace_id),
+    )
+
+
+@router.get("/{workspace_id}/issues/{issue_id}")
+def get_workspace_issue(
+    workspace_id: str,
+    issue_id: str,
+    email: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    _ = auth
+    user_token = _resolve_user_token(email)
+    return _multica_api_json(
+        user_token=user_token,
+        method="GET",
+        path=f"/api/issues/{issue_id}",
+        params={"workspace_id": workspace_id},
+    )
+
+
+@router.put("/{workspace_id}/issues/{issue_id}")
+async def update_workspace_issue(
+    workspace_id: str,
+    issue_id: str,
+    email: str,
+    request: Request,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    _ = auth
+    user_token = _resolve_user_token(email)
+    body = await request.json()
+    return _multica_api_json(
+        user_token=user_token,
+        method="PUT",
+        path=f"/api/issues/{issue_id}",
+        params={"workspace_id": workspace_id},
+        json_body=body,
+    )
+
+
+@router.get("/{workspace_id}/issues/{issue_id}/timeline")
+def get_workspace_issue_timeline(
+    workspace_id: str,
+    issue_id: str,
+    email: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    _ = auth
+    user_token = _resolve_user_token(email)
+    return _multica_api_json(
+        user_token=user_token,
+        method="GET",
+        path=f"/api/issues/{issue_id}/timeline",
+        params={"workspace_id": workspace_id},
+    )
+
+
+@router.get("/{workspace_id}/issues/{issue_id}/task-runs")
+def get_workspace_issue_task_runs(
+    workspace_id: str,
+    issue_id: str,
+    email: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    _ = auth
+    user_token = _resolve_user_token(email)
+    return _multica_api_json(
+        user_token=user_token,
+        method="GET",
+        path=f"/api/issues/{issue_id}/task-runs",
+        params={"workspace_id": workspace_id},
+    )
+
+
+@router.get("/{workspace_id}/issues/{issue_id}/usage")
+def get_workspace_issue_usage(
+    workspace_id: str,
+    issue_id: str,
+    email: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    _ = auth
+    user_token = _resolve_user_token(email)
+    return _multica_api_json(
+        user_token=user_token,
+        method="GET",
+        path=f"/api/issues/{issue_id}/usage",
+        params={"workspace_id": workspace_id},
+    )
 
 
 @router.post("/{workspace_id}/issues")

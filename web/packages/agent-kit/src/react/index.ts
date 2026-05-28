@@ -50,6 +50,13 @@ export type {
   ProdUser,
   ProdUserTokenStatus,
   UserWorkspace,
+  WorkspaceIssue,
+  WorkspaceIssueTaskRun,
+  WorkspaceIssueTimelineEntry,
+  WorkspaceIssueUsageSummary,
+  WorkspaceMember,
+  IssuePriority,
+  IssueStatus,
   ProdSolutionAgentBinding,
   ProdSolution,
 } from "./api/prod-solution"

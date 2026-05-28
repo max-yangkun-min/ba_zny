@@ -1,12 +1,55 @@
 import type { UserWorkspace } from "@blade-hq/agent-kit/react"
 import { prodSolutionApi } from "@blade-hq/agent-kit/react"
-import { useMutation, useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import {
+  ArrowLeftRight,
+  Bot,
+  BriefcaseBusiness,
+  Calendar,
+  CalendarClock,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Circle,
+  Maximize2,
+  Minimize2,
+  MoreHorizontal,
+  Paperclip,
+  X,
+} from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
+import type { ReactNode } from "react"
 import { useLocation } from "wouter"
 import { StudioSharedSidebar } from "../StudioSharedSidebar"
+import { ProdWorkspaceIssuesPanel } from "./ProdWorkspaceIssuesPanel"
 
-export function ProdWorkspacePage() {
+const ISSUE_STATUS_LABEL = {
+  backlog: "待规划",
+  todo: "待办",
+  in_progress: "进行中",
+  in_review: "待确认",
+  done: "已完成",
+  blocked: "已阻塞",
+  cancelled: "已取消",
+} as const
+
+const ISSUE_PRIORITY_LABEL = {
+  urgent: "紧急",
+  high: "高",
+  medium: "中",
+  low: "低",
+  none: "无优先级",
+} as const
+
+export function ProdWorkspacePage({
+  workspaceSlug,
+  issueId,
+}: {
+  workspaceSlug?: string
+  issueId?: string
+}) {
   const [, setLocation] = useLocation()
+  const queryClient = useQueryClient()
 
   const usersQuery = useQuery({
     queryKey: ["prod-users", "list"],
@@ -33,10 +76,19 @@ export function ProdWorkspacePage() {
       setSelectedWorkspaceId("")
       return
     }
+    if (workspaceSlug) {
+      const routeWorkspace = workspaceItems.find(
+        (item) => item.slug === workspaceSlug || item.id === workspaceSlug,
+      )
+      if (routeWorkspace && selectedWorkspaceId !== routeWorkspace.id) {
+        setSelectedWorkspaceId(String(routeWorkspace.id))
+        return
+      }
+    }
     if (!selectedWorkspaceId || !workspaceItems.some((item) => item.id === selectedWorkspaceId)) {
       setSelectedWorkspaceId(String(workspaceItems[0]?.id ?? ""))
     }
-  }, [workspaceItems, selectedWorkspaceId])
+  }, [workspaceItems, selectedWorkspaceId, workspaceSlug])
 
   const workspaceDetailQuery = useQuery({
     queryKey: ["prod-users", "workspace-detail", selectedEmail, selectedWorkspaceId],
@@ -47,23 +99,21 @@ export function ProdWorkspacePage() {
     () => workspaceItems.find((item) => item.id === selectedWorkspaceId) ?? null,
     [workspaceItems, selectedWorkspaceId],
   )
-  const workspaceIssuesQuery = useQuery({
-    queryKey: ["prod-users", "workspace-issues", selectedEmail, selectedWorkspaceId],
-    queryFn: () => prodSolutionApi.listWorkspaceIssues(selectedEmail, selectedWorkspaceId),
-    enabled: !!selectedEmail && !!selectedWorkspaceId,
-  })
-
   const [issueDialogOpen, setIssueDialogOpen] = useState(false)
   const [workspaceDialogOpen, setWorkspaceDialogOpen] = useState(false)
   const [workspaceName, setWorkspaceName] = useState("")
   const [workspaceDescription, setWorkspaceDescription] = useState("")
   const [issueTitle, setIssueTitle] = useState("")
   const [issueDescription, setIssueDescription] = useState("")
-  const [issuePriority, setIssuePriority] = useState("high")
-  const [issueStatus, setIssueStatus] = useState("backlog")
+  const [issuePriority, setIssuePriority] = useState("none")
+  const [issueStatus, setIssueStatus] = useState("todo")
   const [issueAssigneeId, setIssueAssigneeId] = useState("")
   const [issueAssigneeName, setIssueAssigneeName] = useState("")
   const [issueProject, setIssueProject] = useState("")
+  const [issueStartDate, setIssueStartDate] = useState("")
+  const [issueDueDate, setIssueDueDate] = useState("")
+  const [issueKeepOpen, setIssueKeepOpen] = useState(false)
+  const [issueDialogExpanded, setIssueDialogExpanded] = useState(false)
 
   const workspaceAgentsQuery = useQuery({
     queryKey: ["prod-users", "workspace-agents", selectedEmail, selectedWorkspaceId, issueDialogOpen],
@@ -90,13 +140,19 @@ export function ProdWorkspacePage() {
         project: issueProject || undefined,
       }),
     onSuccess: () => {
-      setIssueDialogOpen(false)
+      if (!issueKeepOpen) setIssueDialogOpen(false)
       setIssueTitle("")
       setIssueDescription("")
       setIssueAssigneeId("")
       setIssueAssigneeName("")
       setIssueProject("")
-      workspaceIssuesQuery.refetch()
+      setIssueStartDate("")
+      setIssueDueDate("")
+      setIssueStatus("todo")
+      setIssuePriority("none")
+      queryClient.invalidateQueries({
+        queryKey: ["prod-workspace-issues", "bucketed", selectedEmail, selectedWorkspaceId],
+      })
     },
   })
   const workspaceCreateMutation = useMutation({
@@ -128,10 +184,10 @@ export function ProdWorkspacePage() {
         onGoDesign={() => setLocation("/studio/prod_agents/design")}
       />
       <main className="flex-1 overflow-hidden">
-        <div className="h-full overflow-auto p-5">
-          <div className="mb-4 text-lg font-semibold">工作区</div>
-          <div className="grid h-full min-h-0 grid-cols-1 gap-0 lg:grid-cols-[280px_minmax(0,1fr)]">
-            <div className="min-h-0 border-r border-[hsl(var(--border))] pr-3">
+        <div className="h-full overflow-auto">
+          <div className="grid h-full min-h-0 grid-cols-1 gap-0 lg:grid-cols-[240px_minmax(0,1fr)]">
+            <div className="min-h-0 border-r border-[hsl(var(--border))] p-3">
+              <div className="mb-2 mt-2 text-lg font-semibold">工作区</div>
               <div className="mb-2 flex items-center justify-between">
                 <div className="text-xs text-[hsl(var(--muted-foreground))]">当前用户</div>
                 <button
@@ -149,7 +205,7 @@ export function ProdWorkspacePage() {
               >
                 {users.map((item) => (
                   <option key={item.sub} value={item.email ?? ""}>
-                    {(item.name || item.preferred_username || item.sub) + ` (${item.email || "-"})`}
+                    {`${item.name || item.preferred_username || item.sub} (${item.email || "-"})`}
                   </option>
                 ))}
               </select>
@@ -170,7 +226,10 @@ export function ProdWorkspacePage() {
                           ? "border-[hsl(var(--primary))] bg-[hsl(var(--muted)/0.3)]"
                           : "border-[hsl(var(--border))]"
                       }`}
-                      onClick={() => setSelectedWorkspaceId(item.id)}
+                      onClick={() => {
+                        setSelectedWorkspaceId(item.id)
+                        setLocation("/studio/prod_workspaces")
+                      }}
                     >
                       <div className="font-medium">{item.name || item.id}</div>
                       <div className="text-[hsl(var(--muted-foreground))]">{item.slug || "-"}</div>
@@ -179,7 +238,7 @@ export function ProdWorkspacePage() {
                 </div>
               )}
             </div>
-            <div className="min-h-0 overflow-auto pl-3">
+            <div className="min-h-0 overflow-hidden">
               {!selectedWorkspaceId ? (
                 <div className="text-sm text-[hsl(var(--muted-foreground))]">请选择一个工作区</div>
               ) : workspaceDetailQuery.isLoading ? (
@@ -187,83 +246,22 @@ export function ProdWorkspacePage() {
               ) : workspaceDetailQuery.isError ? (
                 <div className="text-sm text-red-500">{workspaceDetailQuery.error.message}</div>
               ) : (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="text-sm font-medium">{selectedWorkspace?.name || "工作区"}</div>
-                    <button
-                      type="button"
-                      className="rounded bg-[hsl(var(--primary))] px-3 py-1.5 text-xs text-[hsl(var(--primary-foreground))]"
-                      onClick={() => setIssueDialogOpen(true)}
-                    >
-                      发布任务
-                    </button>
-                  </div>
-                  <div className="rounded border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3">
-                    <div className="mb-2 text-sm font-medium">任务列表</div>
-                    {workspaceIssuesQuery.isLoading ? (
-                      <div className="text-xs text-[hsl(var(--muted-foreground))]">加载任务中...</div>
-                    ) : workspaceIssuesQuery.isError ? (
-                      <div className="text-xs text-red-500">{workspaceIssuesQuery.error.message}</div>
-                    ) : (workspaceIssuesQuery.data ?? []).length === 0 ? (
-                      <div className="text-xs text-[hsl(var(--muted-foreground))]">暂无任务</div>
-                    ) : (
-                      <div className="grid grid-cols-1 gap-2 xl:grid-cols-2">
-                        {(workspaceIssuesQuery.data ?? []).map((item, idx) => {
-                          const id = String(item.id ?? item.issue_id ?? "")
-                          const title = String(item.title ?? "未命名任务")
-                          const issueUrl = String(item.issue_url ?? "").trim()
-                          const status = String(item.status ?? "-")
-                          const priority = String(item.priority ?? "-")
-                          const assignee = String(item.assignee ?? item.assignee_id ?? "-")
-                          const description = String(item.description ?? "").trim()
-                          const createdAt = String(item.created_at ?? "")
-                          const updatedAt = String(item.updated_at ?? "")
-                          return (
-                            <div key={id || `${idx}-${title}`} className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-3">
-                              <div className="flex items-start justify-between gap-2">
-                                {issueUrl ? (
-                                  <a
-                                    href={issueUrl}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="text-sm font-medium text-[hsl(var(--primary))] hover:underline"
-                                  >
-                                    {title}
-                                  </a>
-                                ) : (
-                                  <div className="text-sm font-medium">{title}</div>
-                                )}
-                                <span className="rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
-                                  {status}
-                                </span>
-                              </div>
-                              <div className="mt-2 flex flex-wrap gap-2 text-[10px] text-[hsl(var(--muted-foreground))]">
-                                <span className="rounded border border-[hsl(var(--border))] px-1.5 py-0.5">
-                                  优先级：{priority}
-                                </span>
-                                <span className="rounded border border-[hsl(var(--border))] px-1.5 py-0.5">
-                                  负责人：{assignee}
-                                </span>
-                              </div>
-                              {description ? (
-                                <div className="mt-2 line-clamp-3 whitespace-pre-wrap text-xs text-[hsl(var(--muted-foreground))]">
-                                  {description}
-                                </div>
-                              ) : null}
-                              {id ? <div className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">ID：{id}</div> : null}
-                              {(createdAt || updatedAt) ? (
-                                <div className="mt-1 text-[10px] text-[hsl(var(--muted-foreground))]">
-                                  {createdAt ? `创建：${createdAt}` : ""}
-                                  {createdAt && updatedAt ? " · " : ""}
-                                  {updatedAt ? `更新：${updatedAt}` : ""}
-                                </div>
-                              ) : null}
-                            </div>
-                          )
-                        })}
-                      </div>
-                    )}
-                  </div>
+                <div className="flex h-full min-h-0 flex-col">
+                  <ProdWorkspaceIssuesPanel
+                    email={selectedEmail}
+                    workspaceId={selectedWorkspaceId}
+                    workspaceLabel={selectedWorkspace?.slug || selectedWorkspace?.name || "工作区"}
+                    selectedIssueId={issueId}
+                    detailOnly={!!issueId}
+                    onSelectIssue={(nextIssueId) => {
+                      const slug = selectedWorkspace?.slug || selectedWorkspaceId
+                      setLocation(
+                        `/studio/prod_workspaces/${encodeURIComponent(slug)}/issue/${encodeURIComponent(nextIssueId)}`,
+                      )
+                    }}
+                    onCloseIssue={() => setLocation("/studio/prod_workspaces")}
+                    onCreateIssue={() => setIssueDialogOpen(true)}
+                  />
                 </div>
               )}
             </div>
@@ -271,123 +269,171 @@ export function ProdWorkspacePage() {
         </div>
       </main>
       {issueDialogOpen ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4">
-          <div className="w-full max-w-2xl rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 shadow-xl">
-            <div className="mb-3 text-base font-semibold">发布任务</div>
-            <div className="space-y-3">
-              <div>
-                <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">标题（必填）</div>
-                <input
-                  value={issueTitle}
-                  onChange={(e) => setIssueTitle(e.target.value)}
-                  className="w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-sm"
-                  placeholder="例如：实现登录修复"
-                />
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-sm">
+          <div
+            className={`flex w-full flex-col overflow-visible rounded-[14px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl transition-all duration-300 ${
+              issueDialogExpanded ? "h-5/6 max-w-4xl" : "h-96 max-w-2xl"
+            }`}
+          >
+            <div className="flex shrink-0 items-center justify-between px-5 pb-2 pt-3">
+              <div className="flex min-w-0 items-center gap-1.5 text-xs">
+                <span className="truncate text-[hsl(var(--muted-foreground))]">
+                  {selectedWorkspace?.name || selectedWorkspace?.slug || "我的工作区"}
+                </span>
+                <ChevronRight className="h-3 w-3 text-[hsl(var(--muted-foreground)/0.5)]" />
+                <span className="font-medium">手动创建</span>
               </div>
-              <div>
-                <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">描述</div>
-                <textarea
-                  value={issueDescription}
-                  onChange={(e) => setIssueDescription(e.target.value)}
-                  className="h-24 w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-sm"
-                  placeholder="复现步骤、验收标准等"
-                />
-              </div>
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                <div>
-                  <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">优先级</div>
-                  <select
-                    value={issuePriority}
-                    onChange={(e) => setIssuePriority(e.target.value)}
-                    className="w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-sm"
-                  >
-                    {["urgent", "high", "medium", "low", "none"].map((it) => (
-                      <option key={it} value={it}>
-                        {it}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">状态</div>
-                  <select
-                    value={issueStatus}
-                    onChange={(e) => setIssueStatus(e.target.value)}
-                    className="w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-sm"
-                  >
-                    {["backlog", "todo", "in_progress", "in_review", "done", "blocked", "cancelled"].map((it) => (
-                      <option key={it} value={it}>
-                        {it}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">项目ID</div>
-                  <input
-                    value={issueProject}
-                    onChange={(e) => setIssueProject(e.target.value)}
-                    className="w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-sm"
-                    placeholder="可选"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                <div>
-                  <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">分配给智能体（UUID）</div>
-                  <select
-                    value={issueAssigneeId}
-                    onChange={(e) => {
-                      setIssueAssigneeId(e.target.value)
-                      if (e.target.value) setIssueAssigneeName("")
-                    }}
-                    className="w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-sm"
-                  >
-                    <option value="">不指定</option>
-                    {(workspaceAgentsQuery.data ?? []).map((item) => {
-                      const id = String(item.id ?? "")
-                      const name = String(item.name ?? id)
-                      if (!id) return null
-                      return (
-                        <option key={id} value={id}>
-                          {name} ({id})
-                        </option>
-                      )
-                    })}
-                  </select>
-                </div>
-                <div>
-                  <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">或分配给成员名称</div>
-                  <input
-                    value={issueAssigneeName}
-                    disabled={!!issueAssigneeId}
-                    onChange={(e) => setIssueAssigneeName(e.target.value)}
-                    className="w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-sm disabled:opacity-60"
-                    placeholder="例如：张三"
-                  />
-                </div>
-              </div>
-              {issueCreateMutation.isError ? (
-                <div className="text-xs text-red-500">{issueCreateMutation.error.message}</div>
-              ) : null}
-              {issueCreateMutation.isSuccess ? (
-                <div className="text-xs text-emerald-600">任务已创建</div>
-              ) : null}
-              <div className="flex justify-end gap-2">
+              <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  className="rounded border border-[hsl(var(--border))] px-3 py-1.5 text-xs"
-                  onClick={() => setIssueDialogOpen(false)}
+                  className="rounded-sm p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent)/0.7)] hover:text-[hsl(var(--foreground))]"
+                  onClick={() => setIssueDialogExpanded((value) => !value)}
+                  title={issueDialogExpanded ? "收起" : "展开"}
                 >
-                  取消
+                  {issueDialogExpanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
                 </button>
                 <button
                   type="button"
+                  className="rounded-sm p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent)/0.7)] hover:text-[hsl(var(--foreground))]"
+                  onClick={() => setIssueDialogOpen(false)}
+                  title="关闭"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="shrink-0 px-5 pb-2">
+              <input
+                value={issueTitle}
+                onChange={(event) => setIssueTitle(event.target.value)}
+                onKeyDown={(event) => {
+                  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                    issueCreateMutation.mutate()
+                  }
+                }}
+                className="w-full border-0 bg-transparent px-0 text-lg font-semibold leading-8 outline-none placeholder:text-[hsl(var(--muted-foreground))]"
+                placeholder="issue 标题"
+              />
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto px-5">
+              <textarea
+                value={issueDescription}
+                onChange={(event) => setIssueDescription(event.target.value)}
+                className="min-h-full w-full resize-none border-0 bg-transparent px-0 text-sm leading-6 outline-none placeholder:text-[hsl(var(--muted-foreground))]"
+                placeholder="添加描述..."
+              />
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5 px-4 py-2">
+              <CreateIssueSelectPill
+                icon={<Circle className="h-3.5 w-3.5" />}
+                variant="status"
+                value={issueStatus}
+                onChange={setIssueStatus}
+                options={Object.entries(ISSUE_STATUS_LABEL)}
+              />
+              <CreateIssueSelectPill
+                variant="priority"
+                value={issuePriority}
+                onChange={setIssuePriority}
+                options={Object.entries(ISSUE_PRIORITY_LABEL)}
+              />
+              <CreateIssueSelectPill
+                icon={<Bot className="h-3.5 w-3.5" />}
+                variant="assignee"
+                value={issueAssigneeId}
+                onChange={(value) => {
+                  setIssueAssigneeId(value)
+                  if (value) setIssueAssigneeName("")
+                }}
+                options={[
+                  ["", "未分配"],
+                  ...(workspaceAgentsQuery.data ?? [])
+                    .map((item) => [String(item.id ?? ""), String(item.name ?? item.id ?? "")] as const)
+                    .filter(([id]) => id),
+                ]}
+              />
+              <CreateIssueDatePill
+                icon={<CalendarClock className="h-3.5 w-3.5" />}
+                value={issueStartDate}
+                onChange={setIssueStartDate}
+                placeholder="开始日期"
+              />
+              <CreateIssueDatePill
+                icon={<Calendar className="h-3.5 w-3.5" />}
+                value={issueDueDate}
+                onChange={setIssueDueDate}
+                placeholder="截止日期"
+              />
+              <CreateIssueTextPill
+                icon={<BriefcaseBusiness className="h-3.5 w-3.5" />}
+                value={issueProject}
+                onChange={setIssueProject}
+                placeholder="无项目"
+              />
+              <button
+                type="button"
+                className="inline-flex h-7 items-center gap-1.5 rounded-full border border-[hsl(var(--border))] px-3 text-xs text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent)/0.65)]"
+                title="更多"
+              >
+                <MoreHorizontal className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {issueCreateMutation.isError ? (
+              <div className="shrink-0 px-5 pb-2 text-xs text-red-500">{issueCreateMutation.error.message}</div>
+            ) : null}
+            {issueCreateMutation.isSuccess && issueKeepOpen ? (
+              <div className="shrink-0 px-5 pb-2 text-xs text-emerald-600">issue 已创建，可以继续创建下一个。</div>
+            ) : null}
+
+            <div className="flex shrink-0 flex-col gap-2 border-t border-[hsl(var(--border))] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex min-h-7 items-center gap-2">
+                <label
+                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                  title="添加附件"
+                >
+                  <Paperclip className="h-4 w-4" />
+                  <input type="file" className="sr-only" />
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  className="border-beam group inline-flex h-8 shrink-0 items-center gap-1.5 rounded-sm border border-[hsl(var(--primary)/0.25)] bg-[hsl(var(--primary)/0.06)] px-2 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--primary)/0.1)] hover:text-[hsl(var(--foreground))]"
+                  title="切换到智能体创建"
+                >
+                  <ArrowLeftRight className="h-3.5 w-3.5 text-[hsl(var(--primary)/0.8)] transition-transform duration-300 group-hover:rotate-180" />
+                  切换到智能体
+                </button>
+                <div className="flex h-8 shrink-0 select-none items-center gap-1.5 text-xs text-[hsl(var(--muted-foreground))]">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={issueKeepOpen}
+                    onClick={() => setIssueKeepOpen((value) => !value)}
+                    className={`relative h-4 w-8 rounded-full transition-colors ${
+                      issueKeepOpen ? "bg-[hsl(var(--primary))]" : "bg-[hsl(var(--muted))]"
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform ${
+                        issueKeepOpen ? "translate-x-[17px]" : "translate-x-0.5"
+                      }`}
+                    />
+                  </button>
+                  继续创建
+                </div>
+                <button
+                  type="button"
                   disabled={!issueTitle.trim() || issueCreateMutation.isPending}
-                  className="rounded bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-white disabled:opacity-60"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-neutral-500 px-3 text-sm font-medium text-white transition-colors hover:bg-neutral-600 disabled:cursor-not-allowed disabled:opacity-60"
                   onClick={() => issueCreateMutation.mutate()}
                 >
-                  {issueCreateMutation.isPending ? "提交中..." : "发布任务"}
+                  {issueCreateMutation.isPending ? "创建中..." : "创建 issue"}
+                  {!issueCreateMutation.isPending ? <Check className="h-3.5 w-3.5" /> : null}
                 </button>
               </div>
             </div>
@@ -443,4 +489,178 @@ export function ProdWorkspacePage() {
       ) : null}
     </div>
   )
+}
+
+function CreateIssueSelectPill({
+  icon,
+  variant = "default",
+  value,
+  onChange,
+  options,
+}: {
+  icon?: ReactNode
+  variant?: "default" | "status" | "priority" | "assignee"
+  value: string
+  onChange: (value: string) => void
+  options: ReadonlyArray<readonly [string, string]>
+}) {
+  const [open, setOpen] = useState(false)
+  const label = options.find(([optionValue]) => optionValue === value)?.[1] ?? value
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        className="inline-flex h-7 items-center gap-1.5 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 text-xs text-[hsl(var(--foreground))] shadow-sm transition-colors hover:bg-[hsl(var(--accent)/0.65)]"
+        onClick={() => setOpen((current) => !current)}
+      >
+        {renderCreateIssueOptionIcon(variant, value, icon)}
+        <span>{label}</span>
+        <ChevronDown className="h-3 w-3 text-[hsl(var(--muted-foreground))]" />
+      </button>
+      {open ? (
+        <div className="absolute left-0 top-full z-[70] mt-1 min-w-44 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-1.5 shadow-xl">
+          {options.map(([optionValue, optionLabel]) => (
+            <button
+              key={optionValue}
+              type="button"
+              className="flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition-colors hover:bg-[hsl(var(--accent))]"
+              onClick={() => {
+                onChange(optionValue)
+                setOpen(false)
+              }}
+            >
+              {renderCreateIssueOptionIcon(variant, optionValue, icon)}
+              <span className="min-w-0 flex-1 truncate">{optionLabel}</span>
+              {optionValue === value ? <Check className="h-4 w-4 text-[hsl(var(--muted-foreground))]" /> : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function CreateIssueDatePill({
+  icon,
+  value,
+  onChange,
+  placeholder,
+}: {
+  icon: ReactNode
+  value: string
+  onChange: (value: string) => void
+  placeholder: string
+}) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        className="inline-flex h-7 items-center gap-1.5 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 text-xs text-[hsl(var(--muted-foreground))] shadow-sm transition-colors hover:bg-[hsl(var(--accent)/0.65)]"
+        onClick={() => setOpen((current) => !current)}
+      >
+        {icon}
+        <span>{value || placeholder}</span>
+      </button>
+      {open ? (
+        <div className="absolute left-0 top-full z-[70] mt-1 w-56 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-3 shadow-xl">
+          <div className="mb-2 text-xs font-medium text-[hsl(var(--muted-foreground))]">{placeholder}</div>
+          <input
+            type="date"
+            value={value}
+            onChange={(event) => onChange(event.target.value)}
+            className="h-9 w-full rounded-md border border-[hsl(var(--border))] bg-transparent px-2 text-sm outline-none focus:border-[hsl(var(--primary))]"
+          />
+          <div className="mt-2 flex justify-end gap-1">
+            <button
+              type="button"
+              className="rounded-md px-2 py-1 text-xs text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]"
+              onClick={() => {
+                onChange("")
+                setOpen(false)
+              }}
+            >
+              清除
+            </button>
+            <button
+              type="button"
+              className="rounded-md px-2 py-1 text-xs text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))]"
+              onClick={() => setOpen(false)}
+            >
+              完成
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function CreateIssueTextPill({
+  icon,
+  value,
+  onChange,
+  placeholder,
+}: {
+  icon: ReactNode
+  value: string
+  onChange: (value: string) => void
+  placeholder: string
+}) {
+  return (
+    <label className="inline-flex h-7 items-center gap-1.5 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 text-xs text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent)/0.65)]">
+      {icon}
+      <input
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className="w-20 border-0 bg-transparent p-0 text-xs outline-none placeholder:text-[hsl(var(--muted-foreground))]"
+        placeholder={placeholder}
+      />
+    </label>
+  )
+}
+
+function renderCreateIssueOptionIcon(
+  variant: "default" | "status" | "priority" | "assignee",
+  value: string,
+  fallback?: ReactNode,
+) {
+  if (variant === "priority") return <CreateIssuePriorityIcon priority={value} />
+  if (variant === "status") return <Circle className="h-3.5 w-3.5 text-[hsl(var(--muted-foreground))]" />
+  if (variant === "assignee") return <Bot className="h-3.5 w-3.5 text-[hsl(var(--muted-foreground))]" />
+  if (fallback) return fallback
+  if (value === "none") return <span className="text-[hsl(var(--muted-foreground))]">-</span>
+  return null
+}
+
+function CreateIssuePriorityIcon({ priority }: { priority: string }) {
+  if (priority === "none") {
+    return <span className="w-4 text-center text-[hsl(var(--muted-foreground))]">-</span>
+  }
+  const color =
+    priority === "urgent"
+      ? "bg-red-500"
+      : priority === "high"
+        ? "bg-amber-500"
+        : priority === "medium"
+          ? "bg-amber-400"
+          : "bg-sky-400"
+  return (
+    <span className="flex h-4 w-4 items-end gap-px">
+      {[5, 8, 11, 14].map((height, index) => (
+        <span
+          key={height}
+          className={`w-[3px] rounded-[1px] ${color} ${index > priorityLevel(priority) ? "opacity-25" : ""}`}
+          style={{ height }}
+        />
+      ))}
+    </span>
+  )
+}
+
+function priorityLevel(priority: string): number {
+  if (priority === "low") return 0
+  if (priority === "medium") return 1
+  if (priority === "high") return 2
+  return 3
 }

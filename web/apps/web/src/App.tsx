@@ -159,7 +159,11 @@ function MainApp() {
       <Route path="/studio/skill-editor" component={SkillsPage} />
       <Route path="/studio/prod_agents/:agentId" component={ProdAgentPage} />
       <Route path="/studio/prod_agents" component={ProdAgentPage} />
-      <Route path="/studio/prod_workspaces" component={ProdWorkspacePage} />
+      <Route
+        path="/studio/prod_workspaces/:workspaceSlug/issue/:issueId"
+        component={ProdWorkspaceIssueRoute}
+      />
+      <Route path="/studio/prod_workspaces">{() => <ProdWorkspacePage />}</Route>
       <Route path="/studio/prod_users" component={ProdUserPage} />
       <Route path="/studio/prod_solution/:prodSolutionId" component={ProdSolutionPage} />
       <Route path="/studio/prod_solution" component={ProdSolutionPage} />
@@ -201,6 +205,26 @@ function MainApp() {
         <Redirect to="/chat" />
       </Route>
     </Switch>
+  )
+}
+
+type ProdWorkspaceIssueRouteParams = {
+  workspaceSlug?: string
+  issueId?: string
+}
+
+function ProdWorkspaceIssueRoute() {
+  const [matched, params] = useRoute<ProdWorkspaceIssueRouteParams>(
+    "/studio/prod_workspaces/:workspaceSlug/issue/:issueId",
+  )
+  if (!matched || !params?.workspaceSlug || !params?.issueId) {
+    return <Redirect to="/studio/prod_workspaces" />
+  }
+  return (
+    <ProdWorkspacePage
+      workspaceSlug={decodeURIComponent(params.workspaceSlug)}
+      issueId={decodeURIComponent(params.issueId)}
+    />
   )
 }
 

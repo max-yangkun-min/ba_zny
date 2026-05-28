@@ -16,7 +16,7 @@ export function StudioSharedSidebar({
   onGoDesign?: () => void
 }) {
   return (
-    <aside className="w-56 border-r border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.35)]">
+    <aside className="w-36 shrink-0 border-r border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.35)]">
       <div className="mb-5 pl-4 pt-5 text-xl font-semibold">方案工作区</div>
       <div className="space-y-2">
         <button
