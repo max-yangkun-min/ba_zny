@@ -40,6 +40,30 @@ interface Props {
   customization?: ChatViewCustomization
 }
 
+export type TurnDisplayMode = "compact" | "detail"
+
+// 决定 turn 折叠状态的默认值：流式结束/历史加载时，有需关注的工具调用（错误、被取消、待回答）默认展开为详细模式
+export function defaultTurnDisplayMode({
+  forceExpanded,
+  hasActionableToolCall,
+}: {
+  forceExpanded: boolean
+  hasActionableToolCall: boolean
+}): TurnDisplayMode {
+  return forceExpanded || hasActionableToolCall ? "detail" : "compact"
+}
+
+// 实际渲染采用的模式：流式中强制详细，否则完全跟随用户的显式选择（不再被 hasActionableToolCall 反向锁死）
+export function resolveTurnDisplayMode({
+  isStreaming,
+  displayMode,
+}: {
+  isStreaming: boolean
+  displayMode: TurnDisplayMode
+}): TurnDisplayMode {
+  return isStreaming ? "detail" : displayMode
+}
+
 function getMessageText(message: ChatMessage) {
   return typeof message.content === "string"
     ? message.content.trim()
@@ -233,16 +257,16 @@ export function AssistantTurnBlock({
       ),
     [allToolCalls],
   )
-  const [displayMode, setDisplayMode] = useState<"compact" | "detail">(
-    forceExpanded ? "detail" : "compact",
+  const [displayMode, setDisplayMode] = useState<TurnDisplayMode>(
+    defaultTurnDisplayMode({ forceExpanded, hasActionableToolCall }),
   )
   const wasStreamingRef = useRef(isStreaming)
   useEffect(() => {
     if (wasStreamingRef.current && !isStreaming && !forceExpanded) {
-      setDisplayMode("compact")
+      setDisplayMode(defaultTurnDisplayMode({ forceExpanded, hasActionableToolCall }))
     }
     wasStreamingRef.current = isStreaming
-  }, [forceExpanded, isStreaming])
+  }, [forceExpanded, hasActionableToolCall, isStreaming])
 
   const sessionMessages = useChatStore((state) => state.messages[sessionId] ?? [])
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? {})
@@ -253,11 +277,7 @@ export function AssistantTurnBlock({
   const resourceBlocks = useMemo(() => getInlineResourceBlocks(turnMessages), [turnMessages])
   const finalMessage = useMemo(() => getLastTextMessage(turnMessages), [turnMessages])
   const hasInterruptedState = messages.some((message) => message.status === "interrupted")
-  const effectiveMode = isStreaming
-    ? "detail"
-    : displayMode === "compact" && hasActionableToolCall
-      ? "detail"
-      : displayMode
+  const effectiveMode = resolveTurnDisplayMode({ isStreaming, displayMode })
 
   const memoryRefs = Array.isArray(messages[0]?.memory_refs) ? messages[0].memory_refs : []
 
