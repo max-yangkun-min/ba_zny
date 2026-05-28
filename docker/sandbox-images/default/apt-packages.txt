@@ -16,6 +16,7 @@ tree
 less
 vim-tiny
 nano
+tmux
 ca-certificates
 gnupg
 lsb-release

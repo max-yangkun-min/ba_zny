@@ -187,6 +187,10 @@ COPY --from=blade-cli-builder /out/blade /usr/local/bin/blade
 
 ENV HOME=/root
 
+# GitHub 访问代理：国内网络直连 github.com 常超时，统一改写到 ghfast.top 镜像。
+# 固化到镜像后，沙盒内 git clone、pip install git+https、go get 等都自动走代理。
+RUN git config --global url."https://ghfast.top/https://github.com/".insteadOf "https://github.com/"
+
 WORKDIR /workspace
 
 CMD ["sleep", "infinity"]

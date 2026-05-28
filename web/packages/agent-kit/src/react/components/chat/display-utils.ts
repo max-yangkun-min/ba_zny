@@ -268,7 +268,7 @@ export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
     }
     case "Bash": {
       const description = getCommandDescription(args)
-      return description ? `执行命令行操作：${description}` : "执行命令行操作"
+      return description || "执行命令行操作"
     }
     case "BgBash": {
       const description = getCommandDescription(args)

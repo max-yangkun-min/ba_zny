@@ -441,10 +441,10 @@ def create_app(
             is_admin = get_user_db().ensure_admin_from_env_or_bootstrap(auth_user.user_id)
             # display_name 取 OIDC name claim（Casdoor displayName=真实姓名）；
             # 飞书登录时 username 是 open_id (on_xxx)，不能直接当展示名。
-            claims = getattr(request.state, "blade_auth_claims", None)
+            claims = auth_user.claims or {}
             display_name = (
-                getattr(claims, "name", None)
-                or getattr(claims, "preferred_username", None)
+                claims.get("name")
+                or claims.get("preferred_username")
                 or auth_user.username
             )
             return {

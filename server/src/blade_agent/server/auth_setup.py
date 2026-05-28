@@ -237,7 +237,12 @@ async def authenticate_request(
         username=user.username,
         avatar_url=user.avatar_url,
         token=token,
-        claims={"sub": claims.sub, "email": claims.email},
+        claims={
+            "sub": claims.sub,
+            "email": claims.email,
+            "name": claims.name,
+            "preferred_username": claims.preferred_username,
+        },
     )
 
 
