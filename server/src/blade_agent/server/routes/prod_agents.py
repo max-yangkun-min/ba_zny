@@ -26,6 +26,7 @@ from blade_agent.host.skills.registry import canonical_to_disk
 from blade_agent.host.solutions import SolutionNotFound
 
 router = APIRouter(prefix="/api/prod_agents", tags=["prod-agents"])
+GENERAL_BLADEAI_AGENT_ID = "bladeai-general-assistant"
 
 
 class PreviewUrl(BaseModel):
@@ -206,7 +207,60 @@ def list_prod_agents(
     _sync_builtin_prod_agents_for_user(auth.user_id)
     records = get_agent_biz_role_store().list_for_user(auth.user_id)
     payload = [asdict(record) for record in records]
-    return {"items": _align_with_agent_instances(payload)}
+    aligned = _align_with_agent_instances(payload)
+    general_item = {
+        "id": GENERAL_BLADEAI_AGENT_ID,
+        "user_id": auth.user_id,
+        "name": "bladeai通用助手",
+        "icon": "sparkles",
+        "agent_id": "",
+        "solution_id": "",
+        "biz_role_id": "",
+        "agent_template": "",
+        "initial_mode": "executing",
+        "skills": [],
+        "skills_data": {},
+        "skills_data_raw": {},
+        "init_script": "",
+        "layout_type": "default",
+        "preview_urls": [],
+        "runtime_provider": "bladeai",
+        "visibility": "public",
+        "instructions": "",
+        "instantiated": False,
+        "instantiated_agent_id": None,
+        "instantiated_at": None,
+        "instantiate_error": None,
+        "instantiated_agent": None,
+        "immutable": True,
+        "is_general_assistant": True,
+    }
+    try:
+        agents = _as_items(
+            get_agent_platform_service().run_command_json(["agent", "list", "--output", "json"])
+        )
+        for item in agents:
+            runtime_id = str(item.get("runtime_id") or item.get("runtimeId") or "").strip()
+            if not runtime_id:
+                continue
+            runtime = _as_items(
+                get_agent_platform_service().run_command_json(["runtime", "list", "--output", "json"])
+            )
+            matched_runtime = next((rt for rt in runtime if str(rt.get("id") or "").strip() == runtime_id), None)
+            if matched_runtime is None or not _match_provider(matched_runtime, "bladeai"):
+                continue
+            if str(item.get("name") or "").strip() != "bladeai":
+                continue
+            env = _extract_custom_env(item)
+            if env:
+                continue
+            general_item["instantiated"] = True
+            general_item["instantiated_agent_id"] = str(item.get("id") or "").strip() or None
+            general_item["instantiated_agent"] = item
+            break
+    except HTTPException:
+        pass
+    return {"items": [general_item, *aligned]}
 
 
 @router.get("/catalog/solutions")
@@ -472,6 +526,8 @@ def get_prod_agent(
     provider_key: str,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
+    if provider_key == GENERAL_BLADEAI_AGENT_ID:
+        raise HTTPException(404, "general assistant has no detail panel")
     # 兼容旧逻辑：abr_ 走本地模板记录查询
     if provider_key.startswith("abr_"):
         try:
@@ -597,6 +653,42 @@ def instantiate_prod_agent(
     record_id: str,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
+    if record_id == GENERAL_BLADEAI_AGENT_ID:
+        instantiate_error: str | None = None
+        instantiated_agent_id: str | None = None
+        try:
+            runtime_id = _resolve_runtime_id("bladeai")
+            payload = get_agent_platform_service().run_command_json(
+                [
+                    "agent",
+                    "create",
+                    "--name",
+                    "bladeai",
+                    "--runtime-id",
+                    runtime_id,
+                    "--visibility",
+                    "workspace",
+                    "--max-concurrent-tasks",
+                    "3",
+                    "--output",
+                    "json",
+                ]
+            )
+            if isinstance(payload, dict):
+                instantiated_agent_id = str(payload.get("id") or "").strip() or None
+        except HTTPException as exc:
+            instantiate_error = str(exc.detail)
+        if instantiate_error:
+            return {"ok": False, "message": instantiate_error}
+        return {
+            "id": GENERAL_BLADEAI_AGENT_ID,
+            "name": "bladeai通用助手",
+            "runtime_provider": "bladeai",
+            "instantiated": True,
+            "instantiated_agent_id": instantiated_agent_id,
+            "ok": True,
+        }
+
     try:
         record = get_agent_biz_role_store().get(record_id, user_id=auth.user_id)
     except KeyError as exc:
@@ -656,6 +748,8 @@ def update_prod_agent(
     body: UpdateAgentBizRoleRequest,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
+    if record_id == GENERAL_BLADEAI_AGENT_ID:
+        raise HTTPException(422, "bladeai通用助手不支持编辑")
     engine = get_engine()
     registry_token = auth.token or None
     normalized_skills = _normalize_skills(body.skills)
@@ -700,6 +794,8 @@ def delete_prod_agent(
     record_id: str,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ) -> dict[str, Any]:
+    if record_id == GENERAL_BLADEAI_AGENT_ID:
+        raise HTTPException(422, "bladeai通用助手不支持删除")
     try:
         record = get_agent_biz_role_store().get(record_id, user_id=auth.user_id)
     except KeyError as exc:
@@ -726,6 +822,8 @@ def start_prod_agent_session(
     record_id: str,
     user_id: str = Depends(get_current_user_id),
 ) -> dict[str, Any]:
+    if record_id == GENERAL_BLADEAI_AGENT_ID:
+        raise HTTPException(422, "bladeai通用助手不支持从此处发起会话")
     engine = get_engine()
     try:
         record = get_agent_biz_role_store().get(record_id, user_id=user_id)

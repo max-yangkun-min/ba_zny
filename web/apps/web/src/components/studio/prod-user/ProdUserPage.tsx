@@ -63,6 +63,55 @@ export function ProdUserPage() {
     queryFn: () => prodSolutionApi.getUserWorkspace(selectedEmail, selectedWorkspaceId),
     enabled: activeTab === "work" && !!selectedEmail && !!selectedWorkspaceId,
   })
+  const workspaceIssuesQuery = useQuery({
+    queryKey: ["prod-users", "workspace-issues", selectedEmail, selectedWorkspaceId],
+    queryFn: () => prodSolutionApi.listWorkspaceIssues(selectedEmail, selectedWorkspaceId),
+    enabled: activeTab === "work" && !!selectedEmail && !!selectedWorkspaceId,
+  })
+
+  const [issueDialogOpen, setIssueDialogOpen] = useState(false)
+  const [issueTitle, setIssueTitle] = useState("")
+  const [issueDescription, setIssueDescription] = useState("")
+  const [issuePriority, setIssuePriority] = useState("high")
+  const [issueStatus, setIssueStatus] = useState("backlog")
+  const [issueAssigneeId, setIssueAssigneeId] = useState("")
+  const [issueAssigneeName, setIssueAssigneeName] = useState("")
+  const [issueProject, setIssueProject] = useState("")
+
+  const workspaceAgentsQuery = useQuery({
+    queryKey: ["prod-users", "workspace-agents", selectedEmail, selectedWorkspaceId, issueDialogOpen],
+    queryFn: () => prodSolutionApi.listWorkspaceAgents(selectedEmail, selectedWorkspaceId),
+    enabled: activeTab === "work" && issueDialogOpen && !!selectedEmail && !!selectedWorkspaceId,
+  })
+  const issueCreateMutation = useMutation({
+    mutationFn: () =>
+      prodSolutionApi.createWorkspaceIssue(selectedEmail, selectedWorkspaceId, {
+        title: issueTitle,
+        description: issueDescription || undefined,
+        priority: (issuePriority as "urgent" | "high" | "medium" | "low" | "none") || undefined,
+        status:
+          (issueStatus as
+            | "backlog"
+            | "todo"
+            | "in_progress"
+            | "in_review"
+            | "done"
+            | "blocked"
+            | "cancelled") || undefined,
+        assignee_id: issueAssigneeId || undefined,
+        assignee: issueAssigneeId ? undefined : issueAssigneeName || undefined,
+        project: issueProject || undefined,
+      }),
+    onSuccess: () => {
+      setIssueDialogOpen(false)
+      setIssueTitle("")
+      setIssueDescription("")
+      setIssueAssigneeId("")
+      setIssueAssigneeName("")
+      setIssueProject("")
+      workspaceIssuesQuery.refetch()
+    },
+  })
 
   return (
     <div className="studio flex h-screen bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
@@ -127,9 +176,51 @@ export function ProdUserPage() {
                 ) : workspaceDetailQuery.isError ? (
                   <div className="text-sm text-red-500">{workspaceDetailQuery.error.message}</div>
                 ) : (
-                  <pre className="rounded border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 text-xs whitespace-pre-wrap break-all">
-                    {JSON.stringify(workspaceDetailQuery.data ?? {}, null, 2)}
-                  </pre>
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div className="text-sm font-medium">工作区详情</div>
+                      <button
+                        type="button"
+                        className="rounded bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium whitespace-nowrap text-white hover:opacity-90"
+                        onClick={() => setIssueDialogOpen(true)}
+                      >
+                        发布任务
+                      </button>
+                    </div>
+                    <pre className="rounded border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 text-xs whitespace-pre-wrap break-all">
+                      {JSON.stringify(workspaceDetailQuery.data ?? {}, null, 2)}
+                    </pre>
+                    <div className="rounded border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3">
+                      <div className="mb-2 text-sm font-medium">任务列表</div>
+                      {workspaceIssuesQuery.isLoading ? (
+                        <div className="text-xs text-[hsl(var(--muted-foreground))]">加载任务中...</div>
+                      ) : workspaceIssuesQuery.isError ? (
+                        <div className="text-xs text-red-500">{workspaceIssuesQuery.error.message}</div>
+                      ) : (workspaceIssuesQuery.data ?? []).length === 0 ? (
+                        <div className="text-xs text-[hsl(var(--muted-foreground))]">暂无任务</div>
+                      ) : (
+                        <div className="space-y-2">
+                          {(workspaceIssuesQuery.data ?? []).map((item, idx) => {
+                            const id = String(item.id ?? item.issue_id ?? "")
+                            const title = String(item.title ?? "未命名任务")
+                            const status = String(item.status ?? "-")
+                            const priority = String(item.priority ?? "-")
+                            const assignee = String(item.assignee ?? item.assignee_id ?? "-")
+                            return (
+                              <div key={id || `${idx}-${title}`} className="rounded border border-[hsl(var(--border))] p-2">
+                                <div className="text-sm font-medium">{title}</div>
+                                <div className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
+                                  状态：{status} · 优先级：{priority}
+                                </div>
+                                <div className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">负责人：{assignee}</div>
+                                {id ? <div className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">ID：{id}</div> : null}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 )}
               </div>
             </div>
@@ -168,6 +259,130 @@ export function ProdUserPage() {
           )}
         </div>
       </main>
+      {issueDialogOpen ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4">
+          <div className="w-full max-w-2xl rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 shadow-xl">
+            <div className="mb-3 text-base font-semibold">发布任务</div>
+            <div className="space-y-3">
+              <div>
+                <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">标题（必填）</div>
+                <input
+                  value={issueTitle}
+                  onChange={(e) => setIssueTitle(e.target.value)}
+                  className="w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-sm"
+                  placeholder="例如：实现登录修复"
+                />
+              </div>
+              <div>
+                <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">描述</div>
+                <textarea
+                  value={issueDescription}
+                  onChange={(e) => setIssueDescription(e.target.value)}
+                  className="h-24 w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-sm"
+                  placeholder="复现步骤、验收标准等"
+                />
+              </div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <div>
+                  <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">优先级</div>
+                  <select
+                    value={issuePriority}
+                    onChange={(e) => setIssuePriority(e.target.value)}
+                    className="w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-sm"
+                  >
+                    {["urgent", "high", "medium", "low", "none"].map((it) => (
+                      <option key={it} value={it}>
+                        {it}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">状态</div>
+                  <select
+                    value={issueStatus}
+                    onChange={(e) => setIssueStatus(e.target.value)}
+                    className="w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-sm"
+                  >
+                    {["backlog", "todo", "in_progress", "in_review", "done", "blocked", "cancelled"].map((it) => (
+                      <option key={it} value={it}>
+                        {it}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">项目ID</div>
+                  <input
+                    value={issueProject}
+                    onChange={(e) => setIssueProject(e.target.value)}
+                    className="w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-sm"
+                    placeholder="可选"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <div>
+                  <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">分配给智能体（UUID）</div>
+                  <select
+                    value={issueAssigneeId}
+                    onChange={(e) => {
+                      setIssueAssigneeId(e.target.value)
+                      if (e.target.value) setIssueAssigneeName("")
+                    }}
+                    className="w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-sm"
+                  >
+                    <option value="">不指定</option>
+                    {(workspaceAgentsQuery.data ?? []).map((item) => {
+                      const id = String(item.id ?? "")
+                      const name = String(item.name ?? id)
+                      if (!id) return null
+                      return (
+                        <option key={id} value={id}>
+                          {name} ({id})
+                        </option>
+                      )
+                    })}
+                  </select>
+                </div>
+                <div>
+                  <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">或分配给成员名称</div>
+                  <input
+                    value={issueAssigneeName}
+                    disabled={!!issueAssigneeId}
+                    onChange={(e) => setIssueAssigneeName(e.target.value)}
+                    className="w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-sm disabled:opacity-60"
+                    placeholder="例如：张三"
+                  />
+                </div>
+              </div>
+              {issueCreateMutation.isError ? (
+                <div className="text-xs text-red-500">{issueCreateMutation.error.message}</div>
+              ) : null}
+              {issueCreateMutation.isSuccess ? (
+                <div className="text-xs text-emerald-600">任务已创建</div>
+              ) : null}
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  className="rounded border border-[hsl(var(--border))] px-3 py-1.5 text-xs"
+                  onClick={() => setIssueDialogOpen(false)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={!issueTitle.trim() || issueCreateMutation.isPending}
+                  className="rounded bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-white disabled:opacity-60"
+                  onClick={() => issueCreateMutation.mutate()}
+                >
+                  {issueCreateMutation.isPending ? "提交中..." : "发布任务"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   )
 }

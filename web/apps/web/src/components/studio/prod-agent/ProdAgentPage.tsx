@@ -107,7 +107,8 @@ function normalizeSkillSearchResults(
 export function ProdAgentPage() {
   const [matched, params] = useRoute("/studio/prod_agents/:agentId")
   const routeAgentId = matched ? params?.agentId ?? "" : ""
-  const isVirtualPanelRoute = routeAgentId === "skills" || routeAgentId === "design"
+  const isVirtualPanelRoute =
+    routeAgentId === "skills" || routeAgentId === "design" || routeAgentId === "users" || routeAgentId === "workspaces"
   const [, setLocation] = useLocation()
 
   const queryClient = useQueryClient()
@@ -132,7 +133,7 @@ export function ProdAgentPage() {
   const [showCreateDialog, setShowCreateDialog] = useState(false)
   const [editingRecordId, setEditingRecordId] = useState<string | null>(null)
   const [showInstancePopover, setShowInstancePopover] = useState(false)
-  const [activePanel, setActivePanel] = useState<"agent" | "skill" | "design">("agent")
+  const [activePanel, setActivePanel] = useState<"agent" | "user" | "work" | "skill" | "design">("agent")
   const [showSolutionOptions, setShowSolutionOptions] = useState(false)
   const basicSectionRef = useRef<HTMLDivElement | null>(null)
   const templateSectionRef = useRef<HTMLDivElement | null>(null)
@@ -205,9 +206,19 @@ export function ProdAgentPage() {
     () => bladeaiAgents.find((item) => item.id === routeAgentId) ?? null,
     [bladeaiAgents, routeAgentId],
   )
+  const isGeneralAssistant = (item: ProdAgentRecord | null) =>
+    item?.id === "bladeai-general-assistant" || (item as { is_general_assistant?: boolean } | null)?.is_general_assistant === true
   useEffect(() => {
     if (routeAgentId === "skills") {
       setActivePanel("skill")
+      return
+    }
+    if (routeAgentId === "users") {
+      setActivePanel("user")
+      return
+    }
+    if (routeAgentId === "workspaces") {
+      setActivePanel("work")
       return
     }
     if (routeAgentId === "design") {
@@ -428,6 +439,14 @@ export function ProdAgentPage() {
           setActivePanel("skill")
           setLocation("/studio/prod_agents/skills")
         }}
+        onGoUser={() => {
+          setActivePanel("user")
+          setLocation("/studio/prod_users")
+        }}
+        onGoWork={() => {
+          setActivePanel("work")
+          setLocation("/studio/prod_users/workspaces")
+        }}
         onGoDesign={() => {
           setActivePanel("design")
           setLocation("/studio/prod_agents/design")
@@ -481,6 +500,7 @@ export function ProdAgentPage() {
                         type="button"
                         className="w-full text-left hover:bg-[hsl(var(--muted)/0.2)]"
                         onClick={() => {
+                          if (isGeneralAssistant(item)) return
                           setLocation(`/studio/prod_agents/${item.id}`)
                         }}
                       >
@@ -508,28 +528,32 @@ export function ProdAgentPage() {
                       </button>
                       <div className="mt-2 flex items-center justify-end" />
                       <div className="mt-1 flex items-center justify-between opacity-0 transition-opacity group-hover:opacity-100">
-                        <button
-                          type="button"
-                          className="inline-flex h-6 w-6 items-center justify-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
-                          onClick={() => startSessionMutation.mutate(item.id)}
-                          title="开始"
-                          disabled={startSessionMutation.isPending}
-                        >
-                          <Play className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          className="inline-flex h-6 w-6 items-center justify-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
-                          disabled={deleteMutation.isPending}
-                          onClick={() => {
-                            if (!window.confirm(`确认删除智能体“${item.name}”？将同时归档实例。`)) return
-                            deleteMutation.mutate(item.id)
-                          }}
-                          aria-label="删除"
-                          title="删除"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        {isGeneralAssistant(item) ? <span className="h-6 w-6" /> : (
+                          <button
+                            type="button"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                            onClick={() => startSessionMutation.mutate(item.id)}
+                            title="开始"
+                            disabled={startSessionMutation.isPending}
+                          >
+                            <Play className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        {isGeneralAssistant(item) ? <span className="h-6 w-6" /> : (
+                          <button
+                            type="button"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                            disabled={deleteMutation.isPending}
+                            onClick={() => {
+                              if (!window.confirm(`确认删除智能体“${item.name}”？将同时归档实例。`)) return
+                              deleteMutation.mutate(item.id)
+                            }}
+                            aria-label="删除"
+                            title="删除"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
                       {!item.instantiated && item.instantiate_error ? (
                         <div className="mt-1 text-[10px] text-amber-700">{item.instantiate_error}</div>
@@ -539,7 +563,7 @@ export function ProdAgentPage() {
                 </div>
               )}
             </div>
-            {selectedAgent ? (
+            {selectedAgent && !isGeneralAssistant(selectedAgent) ? (
             <div className="min-h-0 border-l border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4">
               <div className="mb-2 flex items-center justify-between">
                 <div className="flex items-center gap-2">
