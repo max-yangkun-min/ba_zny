@@ -445,7 +445,7 @@ export function ProdAgentPage() {
         }}
         onGoWork={() => {
           setActivePanel("work")
-          setLocation("/studio/prod_users/workspaces")
+          setLocation("/studio/prod_workspaces")
         }}
         onGoDesign={() => {
           setActivePanel("design")

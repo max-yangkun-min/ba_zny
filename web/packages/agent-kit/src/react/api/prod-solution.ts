@@ -147,6 +147,11 @@ export interface UserWorkspace {
   [key: string]: unknown
 }
 
+export interface CreateUserWorkspaceRequest {
+  name: string
+  description?: string
+}
+
 export interface WorkspaceIssueCreateRequest {
   title: string
   description?: string
@@ -160,6 +165,7 @@ export interface WorkspaceIssueCreateRequest {
 export interface WorkspaceIssue {
   id?: string
   title?: string
+  issue_url?: string
   description?: string
   status?: string
   priority?: string
@@ -190,20 +196,30 @@ export async function checkProdUserTokenStatus(users: ProdUser[]): Promise<ProdU
 
 export async function listUserWorkspaces(email: string): Promise<UserWorkspace[]> {
   const payload = await apiFetch<{ items?: UserWorkspace[] }>(
-    `/api/prod_users/workspaces?email=${encodeURIComponent(email)}`,
+    `/api/prod_workspaces?email=${encodeURIComponent(email)}`,
   )
   return Array.isArray(payload.items) ? payload.items : []
 }
 
+export async function createUserWorkspace(
+  email: string,
+  request: CreateUserWorkspaceRequest,
+): Promise<UserWorkspace> {
+  return apiFetch<UserWorkspace>(`/api/prod_workspaces?email=${encodeURIComponent(email)}`, {
+    method: "POST",
+    body: JSON.stringify(request),
+  })
+}
+
 export async function getUserWorkspace(email: string, workspaceId: string): Promise<Record<string, unknown>> {
   return apiFetch<Record<string, unknown>>(
-    `/api/prod_users/workspaces/${encodeURIComponent(workspaceId)}?email=${encodeURIComponent(email)}`,
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}?email=${encodeURIComponent(email)}`,
   )
 }
 
 export async function listWorkspaceAgents(email: string, workspaceId: string): Promise<Array<Record<string, unknown>>> {
   const payload = await apiFetch<{ items?: Array<Record<string, unknown>> }>(
-    `/api/prod_users/workspaces/${encodeURIComponent(workspaceId)}/agents?email=${encodeURIComponent(email)}`,
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/agents?email=${encodeURIComponent(email)}`,
   )
   return Array.isArray(payload.items) ? payload.items : []
 }
@@ -214,7 +230,7 @@ export async function createWorkspaceIssue(
   request: WorkspaceIssueCreateRequest,
 ): Promise<Record<string, unknown>> {
   return apiFetch<Record<string, unknown>>(
-    `/api/prod_users/workspaces/${encodeURIComponent(workspaceId)}/issues?email=${encodeURIComponent(email)}`,
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/issues?email=${encodeURIComponent(email)}`,
     {
       method: "POST",
       body: JSON.stringify(request),
@@ -224,7 +240,7 @@ export async function createWorkspaceIssue(
 
 export async function listWorkspaceIssues(email: string, workspaceId: string): Promise<WorkspaceIssue[]> {
   const payload = await apiFetch<{ items?: WorkspaceIssue[] }>(
-    `/api/prod_users/workspaces/${encodeURIComponent(workspaceId)}/issues?email=${encodeURIComponent(email)}`,
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/issues?email=${encodeURIComponent(email)}`,
   )
   return Array.isArray(payload.items) ? payload.items : []
 }

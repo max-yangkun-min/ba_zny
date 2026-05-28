@@ -145,6 +145,8 @@ export function ProdSolutionPage() {
         activeKey="solution"
         onGoSolution={() => guardedSetLocation("/studio/prod_solution/")}
         onGoAgent={() => guardedSetLocation("/studio/prod_agents")}
+        onGoUser={() => guardedSetLocation("/studio/prod_users")}
+        onGoWork={() => guardedSetLocation("/studio/prod_workspaces")}
         onGoSkill={() => guardedSetLocation("/studio/prod_agents/skills")}
         onGoDesign={() => guardedSetLocation("/studio/prod_agents/design")}
       />

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 import yaml
 
 from blade_agent.server.auth import AuthenticatedUser
@@ -18,20 +18,6 @@ router = APIRouter(prefix="/api/prod_users", tags=["prod-users"])
 
 class TokenStatusRequest(BaseModel):
     users: list[dict[str, Any]]
-
-
-class WorkspaceIssueCreateRequest(BaseModel):
-    title: str = Field(min_length=1)
-    description: str | None = None
-    priority: str | None = None
-    status: str | None = None
-    assignee: str | None = None
-    assignee_id: str | None = None
-    project: str | None = None
-
-
-_ISSUE_PRIORITY_SET = {"urgent", "high", "medium", "low", "none"}
-_ISSUE_STATUS_SET = {"backlog", "todo", "in_progress", "in_review", "done", "blocked", "cancelled"}
 
 
 def _normalize_email(value: str | None) -> str:
@@ -92,14 +78,6 @@ def _read_mock_users() -> list[dict[str, Any]]:
     return items
 
 
-def _find_mock_user_by_email(email: str) -> dict[str, Any] | None:
-    target = _normalize_email(email)
-    if not target:
-        return None
-    users = _read_mock_users()
-    return next((item for item in users if _normalize_email(str(item.get("email") or "")) == target), None)
-
-
 @router.get("")
 def list_prod_users(
     auth: AuthenticatedUser = Depends(get_current_auth),
@@ -156,179 +134,4 @@ def check_prod_user_token_status(
                     "message": str(exc),
                 }
             )
-    return {"items": items}
-
-
-@router.get("/workspaces")
-def list_user_workspaces(
-    email: str,
-    auth: AuthenticatedUser = Depends(get_current_auth),
-):
-    _ = auth
-    normalized_email = _normalize_email(email)
-    if not normalized_email:
-        raise HTTPException(400, "email is required")
-    user = _find_mock_user_by_email(normalized_email)
-    if user is None:
-        raise HTTPException(404, f"user not found for email: {normalized_email}")
-    platform_service = get_agent_platform_service()
-    record, _changed = platform_service.ensure_user_token_with_validation(
-        email=normalized_email,
-        name=str(user.get("name") or normalized_email),
-        validate_interval_seconds=1800,
-    )
-    payload = platform_service.run_command_json(
-        ["workspace", "list", "--output", "json"],
-        user_token=record.token,
-    )
-    items = payload if isinstance(payload, list) else payload.get("items", payload)
-    if not isinstance(items, list):
-        items = []
-    return {"items": items}
-
-
-@router.get("/workspaces/{workspace_id}")
-def get_user_workspace(
-    workspace_id: str,
-    email: str,
-    auth: AuthenticatedUser = Depends(get_current_auth),
-):
-    _ = auth
-    normalized_email = _normalize_email(email)
-    if not normalized_email:
-        raise HTTPException(400, "email is required")
-    user = _find_mock_user_by_email(normalized_email)
-    if user is None:
-        raise HTTPException(404, f"user not found for email: {normalized_email}")
-    platform_service = get_agent_platform_service()
-    record, _changed = platform_service.ensure_user_token_with_validation(
-        email=normalized_email,
-        name=str(user.get("name") or normalized_email),
-        validate_interval_seconds=1800,
-    )
-    payload = platform_service.run_command_json(
-        ["workspace", "get", workspace_id, "--output", "json"],
-        user_token=record.token,
-    )
-    return payload if isinstance(payload, dict) else {"data": payload}
-
-
-@router.get("/workspaces/{workspace_id}/agents")
-def list_workspace_agents(
-    workspace_id: str,
-    email: str,
-    auth: AuthenticatedUser = Depends(get_current_auth),
-):
-    _ = auth
-    normalized_email = _normalize_email(email)
-    if not normalized_email:
-        raise HTTPException(400, "email is required")
-    user = _find_mock_user_by_email(normalized_email)
-    if user is None:
-        raise HTTPException(404, f"user not found for email: {normalized_email}")
-    platform_service = get_agent_platform_service()
-    record, _changed = platform_service.ensure_user_token_with_validation(
-        email=normalized_email,
-        name=str(user.get("name") or normalized_email),
-        validate_interval_seconds=1800,
-    )
-    payload = platform_service.run_command_json(
-        ["agent", "list", "--output", "json"],
-        user_token=record.token,
-    )
-    items = payload if isinstance(payload, list) else payload.get("items", payload)
-    if not isinstance(items, list):
-        items = []
-    return {"items": items}
-
-
-@router.post("/workspaces/{workspace_id}/issues")
-def create_workspace_issue(
-    workspace_id: str,
-    body: WorkspaceIssueCreateRequest,
-    email: str,
-    auth: AuthenticatedUser = Depends(get_current_auth),
-):
-    _ = auth
-    normalized_email = _normalize_email(email)
-    if not normalized_email:
-        raise HTTPException(400, "email is required")
-    user = _find_mock_user_by_email(normalized_email)
-    if user is None:
-        raise HTTPException(404, f"user not found for email: {normalized_email}")
-    title = body.title.strip()
-    if not title:
-        raise HTTPException(422, "title is required")
-    priority = (body.priority or "").strip().lower()
-    if priority and priority not in _ISSUE_PRIORITY_SET:
-        raise HTTPException(422, "invalid priority")
-    status = (body.status or "").strip().lower()
-    if status and status not in _ISSUE_STATUS_SET:
-        raise HTTPException(422, "invalid status")
-    assignee = (body.assignee or "").strip()
-    assignee_id = (body.assignee_id or "").strip()
-    if assignee and assignee_id:
-        raise HTTPException(422, "assignee and assignee_id cannot both be set")
-
-    platform_service = get_agent_platform_service()
-    record, _changed = platform_service.ensure_user_token_with_validation(
-        email=normalized_email,
-        name=str(user.get("name") or normalized_email),
-        validate_interval_seconds=1800,
-    )
-    args = [
-        "issue",
-        "create",
-        "--workspace-id",
-        workspace_id,
-        "--title",
-        title,
-        "--output",
-        "json",
-    ]
-    description = (body.description or "").strip()
-    if description:
-        args.extend(["--description", description])
-    if priority:
-        args.extend(["--priority", priority])
-    if status:
-        args.extend(["--status", status])
-    if assignee_id:
-        args.extend(["--assignee-id", assignee_id])
-    elif assignee:
-        args.extend(["--assignee", assignee])
-    project = (body.project or "").strip()
-    if project:
-        args.extend(["--project", project])
-
-    payload = platform_service.run_command_json(args, user_token=record.token)
-    return payload if isinstance(payload, dict) else {"data": payload}
-
-
-@router.get("/workspaces/{workspace_id}/issues")
-def list_workspace_issues(
-    workspace_id: str,
-    email: str,
-    auth: AuthenticatedUser = Depends(get_current_auth),
-):
-    _ = auth
-    normalized_email = _normalize_email(email)
-    if not normalized_email:
-        raise HTTPException(400, "email is required")
-    user = _find_mock_user_by_email(normalized_email)
-    if user is None:
-        raise HTTPException(404, f"user not found for email: {normalized_email}")
-    platform_service = get_agent_platform_service()
-    record, _changed = platform_service.ensure_user_token_with_validation(
-        email=normalized_email,
-        name=str(user.get("name") or normalized_email),
-        validate_interval_seconds=1800,
-    )
-    payload = platform_service.run_command_json(
-        ["issue", "list", "--workspace-id", workspace_id, "--output", "json"],
-        user_token=record.token,
-    )
-    items = payload if isinstance(payload, list) else payload.get("items", payload)
-    if not isinstance(items, list):
-        items = []
     return {"items": items}

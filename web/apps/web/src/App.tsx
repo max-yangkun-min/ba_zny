@@ -155,7 +155,7 @@ function MainApp() {
       <Route path="/studio/skill-editor" component={SkillsPage} />
       <Route path="/studio/prod_agents/:agentId" component={ProdAgentPage} />
       <Route path="/studio/prod_agents" component={ProdAgentPage} />
-      <Route path="/studio/prod_users/workspaces" component={ProdUserPage} />
+      <Route path="/studio/prod_workspaces" component={ProdUserPage} />
       <Route path="/studio/prod_users" component={ProdUserPage} />
       <Route path="/studio/prod_solution/:prodSolutionId" component={ProdSolutionPage} />
       <Route path="/studio/prod_solution" component={ProdSolutionPage} />

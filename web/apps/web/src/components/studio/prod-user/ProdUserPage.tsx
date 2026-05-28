@@ -6,7 +6,7 @@ import { useLocation, useRoute } from "wouter"
 import { StudioSharedSidebar } from "../StudioSharedSidebar"
 
 export function ProdUserPage() {
-  const [matchedWorkspace] = useRoute("/studio/prod_users/workspaces")
+  const [matchedWorkspace] = useRoute("/studio/prod_workspaces")
   const activeTab = matchedWorkspace ? "work" : "user"
   const [, setLocation] = useLocation()
 
@@ -63,6 +63,10 @@ export function ProdUserPage() {
     queryFn: () => prodSolutionApi.getUserWorkspace(selectedEmail, selectedWorkspaceId),
     enabled: activeTab === "work" && !!selectedEmail && !!selectedWorkspaceId,
   })
+  const selectedWorkspace = useMemo(
+    () => workspaceItems.find((item) => item.id === selectedWorkspaceId) ?? null,
+    [workspaceItems, selectedWorkspaceId],
+  )
   const workspaceIssuesQuery = useQuery({
     queryKey: ["prod-users", "workspace-issues", selectedEmail, selectedWorkspaceId],
     queryFn: () => prodSolutionApi.listWorkspaceIssues(selectedEmail, selectedWorkspaceId),
@@ -70,6 +74,9 @@ export function ProdUserPage() {
   })
 
   const [issueDialogOpen, setIssueDialogOpen] = useState(false)
+  const [workspaceDialogOpen, setWorkspaceDialogOpen] = useState(false)
+  const [workspaceName, setWorkspaceName] = useState("")
+  const [workspaceDescription, setWorkspaceDescription] = useState("")
   const [issueTitle, setIssueTitle] = useState("")
   const [issueDescription, setIssueDescription] = useState("")
   const [issuePriority, setIssuePriority] = useState("high")
@@ -112,6 +119,22 @@ export function ProdUserPage() {
       workspaceIssuesQuery.refetch()
     },
   })
+  const workspaceCreateMutation = useMutation({
+    mutationFn: () =>
+      prodSolutionApi.createUserWorkspace(selectedEmail, {
+        name: workspaceName,
+        description: workspaceDescription || undefined,
+      }),
+    onSuccess: (created) => {
+      setWorkspaceDialogOpen(false)
+      setWorkspaceName("")
+      setWorkspaceDescription("")
+      workspacesQuery.refetch()
+      if (created.id) {
+        setSelectedWorkspaceId(String(created.id))
+      }
+    },
+  })
 
   return (
     <div className="studio flex h-screen bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
@@ -120,7 +143,7 @@ export function ProdUserPage() {
         onGoSolution={() => setLocation("/studio/prod_solution")}
         onGoAgent={() => setLocation("/studio/prod_agents")}
         onGoUser={() => setLocation("/studio/prod_users")}
-        onGoWork={() => setLocation("/studio/prod_users/workspaces")}
+        onGoWork={() => setLocation("/studio/prod_workspaces")}
         onGoSkill={() => setLocation("/studio/prod_agents/skills")}
         onGoDesign={() => setLocation("/studio/prod_agents/design")}
       />
@@ -130,7 +153,16 @@ export function ProdUserPage() {
           {activeTab === "work" ? (
             <div className="grid h-full min-h-0 grid-cols-1 gap-0 lg:grid-cols-[280px_minmax(0,1fr)]">
               <div className="min-h-0 border-r border-[hsl(var(--border))] pr-3">
-                <div className="mb-2 text-xs text-[hsl(var(--muted-foreground))]">当前用户</div>
+                <div className="mb-2 flex items-center justify-between">
+                  <div className="text-xs text-[hsl(var(--muted-foreground))]">当前用户</div>
+                  <button
+                    type="button"
+                    className="rounded bg-[hsl(var(--primary))] px-3 py-1.5 text-xs text-[hsl(var(--primary-foreground))]"
+                    onClick={() => setWorkspaceDialogOpen(true)}
+                  >
+                    新增
+                  </button>
+                </div>
                 <select
                   className="mb-3 w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1.5 text-sm"
                   value={selectedEmail}
@@ -178,18 +210,15 @@ export function ProdUserPage() {
                 ) : (
                   <div className="space-y-3">
                     <div className="flex items-center justify-between">
-                      <div className="text-sm font-medium">工作区详情</div>
+                      <div className="text-sm font-medium">{selectedWorkspace?.name || "工作区"}</div>
                       <button
                         type="button"
-                        className="rounded bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium whitespace-nowrap text-white hover:opacity-90"
+                        className="rounded bg-[hsl(var(--primary))] px-3 py-1.5 text-xs text-[hsl(var(--primary-foreground))]"
                         onClick={() => setIssueDialogOpen(true)}
                       >
                         发布任务
                       </button>
                     </div>
-                    <pre className="rounded border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 text-xs whitespace-pre-wrap break-all">
-                      {JSON.stringify(workspaceDetailQuery.data ?? {}, null, 2)}
-                    </pre>
                     <div className="rounded border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3">
                       <div className="mb-2 text-sm font-medium">任务列表</div>
                       {workspaceIssuesQuery.isLoading ? (
@@ -199,21 +228,57 @@ export function ProdUserPage() {
                       ) : (workspaceIssuesQuery.data ?? []).length === 0 ? (
                         <div className="text-xs text-[hsl(var(--muted-foreground))]">暂无任务</div>
                       ) : (
-                        <div className="space-y-2">
+                        <div className="grid grid-cols-1 gap-2 xl:grid-cols-2">
                           {(workspaceIssuesQuery.data ?? []).map((item, idx) => {
                             const id = String(item.id ?? item.issue_id ?? "")
                             const title = String(item.title ?? "未命名任务")
+                            const issueUrl = String(item.issue_url ?? "").trim()
                             const status = String(item.status ?? "-")
                             const priority = String(item.priority ?? "-")
                             const assignee = String(item.assignee ?? item.assignee_id ?? "-")
+                            const description = String(item.description ?? "").trim()
+                            const createdAt = String(item.created_at ?? "")
+                            const updatedAt = String(item.updated_at ?? "")
                             return (
-                              <div key={id || `${idx}-${title}`} className="rounded border border-[hsl(var(--border))] p-2">
-                                <div className="text-sm font-medium">{title}</div>
-                                <div className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
-                                  状态：{status} · 优先级：{priority}
+                              <div key={id || `${idx}-${title}`} className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-3">
+                                <div className="flex items-start justify-between gap-2">
+                                  {issueUrl ? (
+                                    <a
+                                      href={issueUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="text-sm font-medium text-[hsl(var(--primary))] hover:underline"
+                                    >
+                                      {title}
+                                    </a>
+                                  ) : (
+                                    <div className="text-sm font-medium">{title}</div>
+                                  )}
+                                  <span className="rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
+                                    {status}
+                                  </span>
                                 </div>
-                                <div className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">负责人：{assignee}</div>
+                                <div className="mt-2 flex flex-wrap gap-2 text-[10px] text-[hsl(var(--muted-foreground))]">
+                                  <span className="rounded border border-[hsl(var(--border))] px-1.5 py-0.5">
+                                    优先级：{priority}
+                                  </span>
+                                  <span className="rounded border border-[hsl(var(--border))] px-1.5 py-0.5">
+                                    负责人：{assignee}
+                                  </span>
+                                </div>
+                                {description ? (
+                                  <div className="mt-2 line-clamp-3 whitespace-pre-wrap text-xs text-[hsl(var(--muted-foreground))]">
+                                    {description}
+                                  </div>
+                                ) : null}
                                 {id ? <div className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">ID：{id}</div> : null}
+                                {(createdAt || updatedAt) ? (
+                                  <div className="mt-1 text-[10px] text-[hsl(var(--muted-foreground))]">
+                                    {createdAt ? `创建：${createdAt}` : ""}
+                                    {createdAt && updatedAt ? " · " : ""}
+                                    {updatedAt ? `更新：${updatedAt}` : ""}
+                                  </div>
+                                ) : null}
                               </div>
                             )
                           })}
@@ -377,6 +442,53 @@ export function ProdUserPage() {
                   onClick={() => issueCreateMutation.mutate()}
                 >
                   {issueCreateMutation.isPending ? "提交中..." : "发布任务"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {workspaceDialogOpen ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4">
+          <div className="w-full max-w-lg rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 shadow-xl">
+            <div className="mb-3 text-base font-semibold">新增工作区</div>
+            <div className="space-y-3">
+              <div>
+                <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">名称（必填）</div>
+                <input
+                  value={workspaceName}
+                  onChange={(e) => setWorkspaceName(e.target.value)}
+                  className="w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-sm"
+                  placeholder="例如：我的工作"
+                />
+              </div>
+              <div>
+                <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">描述</div>
+                <textarea
+                  value={workspaceDescription}
+                  onChange={(e) => setWorkspaceDescription(e.target.value)}
+                  className="h-24 w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-sm"
+                  placeholder="工作区用途说明"
+                />
+              </div>
+              {workspaceCreateMutation.isError ? (
+                <div className="text-xs text-red-500">{workspaceCreateMutation.error.message}</div>
+              ) : null}
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  className="rounded border border-[hsl(var(--border))] px-3 py-1.5 text-xs"
+                  onClick={() => setWorkspaceDialogOpen(false)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={!workspaceName.trim() || workspaceCreateMutation.isPending}
+                  className="rounded bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-white disabled:opacity-60"
+                  onClick={() => workspaceCreateMutation.mutate()}
+                >
+                  {workspaceCreateMutation.isPending ? "创建中..." : "确认创建"}
                 </button>
               </div>
             </div>
