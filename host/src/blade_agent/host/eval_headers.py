@@ -34,9 +34,13 @@ def build_eval_headers(
     agent_kind: str = "main",
     agent_name: str = AGENT_NAME,
     call_role: str = "main",
+    user_id: str | None = None,
 ) -> dict[str, str]:
     """构造评测 header；session_id 为空时返回空 dict（不拦截非评测路径）。"""
     if not session_id:
+        # 即使非评测路径，有 user_id 也要传（用于 llm-gateway 用量统计）
+        if user_id:
+            return {"x-user-id": user_id}
         return {}
     h: dict[str, str] = {
         "x-eval-session-id": session_id,
@@ -47,6 +51,8 @@ def build_eval_headers(
     }
     if parent_agent_id:
         h["x-eval-parent-agent-id"] = parent_agent_id
+    if user_id:
+        h["x-user-id"] = user_id
     return h
 
 
@@ -70,6 +76,7 @@ def merge_eval_headers(
     agent_kind: str = "main",
     agent_name: str = AGENT_NAME,
     call_role: str = "main",
+    user_id: str | None = None,
 ) -> dict[str, str] | None:
     """与现有 extra_headers（如 trace_context）合并。"""
     new = build_eval_headers(
@@ -79,6 +86,7 @@ def merge_eval_headers(
         agent_kind=agent_kind,
         agent_name=agent_name,
         call_role=call_role,
+        user_id=user_id,
     )
     if not new:
         return existing

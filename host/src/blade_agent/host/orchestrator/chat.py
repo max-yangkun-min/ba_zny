@@ -709,7 +709,7 @@ class ChatOrchestrator:
         existing_headers.update(tracing_headers)
         llm_config = llm_config.with_extra_headers(existing_headers)
 
-        # 评测可观测性：主 agent (agent_id=main) 的主对话调用（详见 host/eval_headers.py）
+        # 评测可观测性 + 用量统计：主 agent (agent_id=main) 的主对话调用
         from ..eval_headers import ROOT_AGENT_ID, merge_eval_headers
         llm_config = llm_config.with_extra_headers(
             merge_eval_headers(
@@ -718,6 +718,7 @@ class ChatOrchestrator:
                 agent_id=ROOT_AGENT_ID,
                 agent_kind="main",
                 call_role="main",
+                user_id=session_info.user_id,
             )
         )
         runtime_user_message: dict[str, Any] | None = None
