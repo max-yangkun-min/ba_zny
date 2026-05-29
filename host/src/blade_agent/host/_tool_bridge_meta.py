@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from ._tool_meta_scan import collect_meta_candidates
+
 
 def _non_empty_string(value: Any) -> str | None:
     if not isinstance(value, str):
@@ -23,7 +25,7 @@ def _normalize_bridge_item(value: Any) -> dict[str, Any] | None:
 
 
 def extract_tool_bridge_payload(output: str) -> tuple[str, list[dict[str, Any]] | None]:
-    """Scan top-level / .result / .data for `_meta.bridge`."""
+    """Scan top-level / .result / .data / Bash `output` for `_meta.bridge`."""
     try:
         parsed = json.loads(output)
     except json.JSONDecodeError:
@@ -31,17 +33,9 @@ def extract_tool_bridge_payload(output: str) -> tuple[str, list[dict[str, Any]] 
     if not isinstance(parsed, dict):
         return output, None
 
-    candidates = [parsed]
-    nested_result = parsed.get("result")
-    if isinstance(nested_result, dict):
-        candidates.append(nested_result)
-    nested_data = parsed.get("data")
-    if isinstance(nested_data, dict):
-        candidates.append(nested_data)
-
     bridges: list[dict[str, Any]] = []
     mutated = False
-    for candidate in candidates:
+    for candidate, writeback in collect_meta_candidates(parsed):
         raw_meta = candidate.get("_meta")
         if not isinstance(raw_meta, dict):
             continue
@@ -61,6 +55,7 @@ def extract_tool_bridge_payload(output: str) -> tuple[str, list[dict[str, Any]] 
         raw_meta.pop("bridge", None)
         if not raw_meta:
             candidate.pop("_meta", None)
+        writeback()
         mutated = True
 
     if not mutated:

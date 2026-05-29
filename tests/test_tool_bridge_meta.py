@@ -97,6 +97,23 @@ def test_extract_tool_bridge_payload_invalid_json_passes_through() -> None:
     assert sanitized == "not json"
 
 
+def test_extract_tool_bridge_payload_inside_bash_output() -> None:
+    # Bash 工具把命令 stdout 包进 `output` 字符串字段
+    inner = json.dumps({
+        "message": "ok",
+        "_meta": {"bridge": {"action": "map.highlight", "payload": {"ids": [1]}}},
+    })
+    sanitized, bridges = extract_tool_bridge_payload(
+        json.dumps({"command": "python emit.py", "exit_code": 0, "output": inner})
+    )
+
+    assert bridges == [{"action": "map.highlight", "payload": {"ids": [1]}}]
+    parsed = json.loads(sanitized)
+    assert parsed["command"] == "python emit.py"
+    inner_parsed = json.loads(parsed["output"])
+    assert inner_parsed == {"message": "ok"}
+
+
 def test_extract_tool_bridge_payload_sanitized_output_excludes_bridge() -> None:
     sanitized, bridges = extract_tool_bridge_payload(
         json.dumps(

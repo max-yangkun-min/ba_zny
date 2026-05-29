@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from ._tool_meta_scan import collect_meta_candidates
+
 
 def _non_empty_string(value: Any) -> str | None:
     if not isinstance(value, str):
@@ -22,7 +24,10 @@ def _positive_int(value: Any) -> int | None:
 
 
 def extract_tool_ui_payload(output: str) -> tuple[str, dict[str, Any] | None]:
-    """Scan top-level / .result / .data for `_meta.ui`. Returns (sanitized_output, ui_or_None)."""
+    """Scan top-level / .result / .data / Bash `output` for `_meta.ui`.
+
+    Returns (sanitized_output, ui_or_None).
+    """
     try:
         parsed = json.loads(output)
     except json.JSONDecodeError:
@@ -30,15 +35,7 @@ def extract_tool_ui_payload(output: str) -> tuple[str, dict[str, Any] | None]:
     if not isinstance(parsed, dict):
         return output, None
 
-    candidates = [parsed]
-    nested_result = parsed.get("result")
-    if isinstance(nested_result, dict):
-        candidates.append(nested_result)
-    nested_data = parsed.get("data")
-    if isinstance(nested_data, dict):
-        candidates.append(nested_data)
-
-    for candidate in candidates:
+    for candidate, writeback in collect_meta_candidates(parsed):
         raw_meta = candidate.get("_meta")
         if not isinstance(raw_meta, dict):
             continue
@@ -66,6 +63,7 @@ def extract_tool_ui_payload(output: str) -> tuple[str, dict[str, Any] | None]:
         raw_meta.pop("ui", None)
         if not raw_meta:
             candidate.pop("_meta", None)
+        writeback()
         return json.dumps(parsed, ensure_ascii=False, default=str), ui
 
     return json.dumps(parsed, ensure_ascii=False, default=str), None
