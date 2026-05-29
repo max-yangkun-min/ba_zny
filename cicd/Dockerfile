@@ -65,7 +65,6 @@ COPY pyproject.toml uv.lock ./
 COPY core/pyproject.toml core/pyproject.toml
 COPY host/pyproject.toml host/pyproject.toml
 COPY server/pyproject.toml server/pyproject.toml
-COPY tui/pyproject.toml tui/pyproject.toml
 
 RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
     uv sync --frozen --no-dev --no-install-workspace
@@ -74,7 +73,6 @@ COPY coding_templates ./coding_templates
 COPY core ./core
 COPY host ./host
 COPY server ./server
-COPY tui ./tui
 
 RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
     uv sync --frozen --no-dev

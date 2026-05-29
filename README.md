@@ -1,10 +1,10 @@
 # Blade Agent
 
-模块化 AI Agent 框架，支持 TUI / Web 双端交互，基于 LangChain + MCP 协议构建。
+模块化 AI Agent 框架，提供 Web 交互界面，基于 LangChain + MCP 协议构建。
 
 ## 架构
 
-UV workspace monorepo，4 个 Python 包通过 namespace package `blade_agent` 共享命名空间，外加 1 个前端 pnpm monorepo：
+UV workspace monorepo，3 个 Python 包通过 namespace package `blade_agent` 共享命名空间，外加 1 个前端 pnpm monorepo 和 1 个 Go CLI：
 
 ![Blade Agent Architecture](docs/diagrams/blade-arch.svg)
 
@@ -14,9 +14,9 @@ UV workspace monorepo，4 个 Python 包通过 namespace package `blade_agent` �
 |------|------|------|
 | `core/` | `blade-agent-core` | 协议定义 + `agent_loop` 纯函数，无上游依赖（~1,363 行） |
 | `host/` | `blade-agent-host` | 所有具体实现：Engine 总调度台、execution、sessions、llm、skills、tool_host、orchestrator、projections（~12,846 行） |
-| `tui/` | `blade-agent-tui` | 终端交互界面，依赖 host。基于 Textual 框架 |
 | `server/` | `blade-agent-server` | HTTP/WebSocket 传输层，依赖 host。FastAPI + Socket.IO + JWT 认证（~2,107 行） |
 | `web/` | pnpm monorepo | React 前端（独立于 Python workspace）。`packages/agent-kit` SDK + `apps/web` 主应用 |
+| `cli/` | Go module | Blade CLI，**供 Blade Agent 智能体在沙盒内调用**（非面向终端用户或运维）。命令组 `memory` / `session` / `deploy` / `version` |
 
 ## 环境要求
 
@@ -34,11 +34,11 @@ uv sync
 cp .env.example .env
 # 编辑 .env，至少填写 API_KEY 和 BASE_URL
 
-# 3. 启动 TUI 模式
-uv run python -m blade_agent.tui --workspace ./workspace --skills ./agent_env/skills
+# 3. 启动后端 (FastAPI + Socket.IO, port 8020)
+uv run uvicorn blade_agent.server.app:create_app --factory --port 8020
 
-# 或单次 prompt 模式
-uv run python -m blade_agent.tui --prompt "your prompt here"
+# 4. 启动 Web 前端 (Vite, port 5927, 自动代理后端)
+cd web && pnpm install && pnpm dev
 ```
 
 ### AgentKit 集成示例
@@ -172,7 +172,7 @@ uv run pytest tests/test_tasks.py::test_name   # 单个用例
 
 ```bash
 # Python (ruff)
-uv run ruff check core/src/ host/src/ tui/src/ server/src/ tests/
+uv run ruff check core/src/ host/src/ server/src/ tests/
 
 # TypeScript (biome + tsc)
 cd web && pnpm lint
@@ -201,7 +201,7 @@ git config core.hooksPath .githooks
 - **SessionTemplate / ModeSpec**: session 创建后持久化 `template_id`，mode 切换统一写入 `mode_change` 历史事件
 - **历史兼容**: 旧 `planning_enter/planning_exit` 与旧 SQLite `entry_type` 数据会在读取/迁移时兼容处理
 - **前端代码风格**: Biome (line width 100, double quotes, no semicolons)
-- **Python 文件行数**: CI 强制检查 `core/src/ host/src/ server/src/ tui/src/ tests/` 下单文件不超过 1500 行；pre-commit 会禁止提交超过 1500 行的 Python 文件
+- **Python 文件行数**: CI 强制检查 `core/src/ host/src/ server/src/ tests/` 下单文件不超过 1500 行；pre-commit 会禁止提交超过 1500 行的 Python 文件
 - **Git 工作流**: 禁止直接推送 main，必须通过 PR
 
 ## 环境变量

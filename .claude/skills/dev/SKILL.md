@@ -37,7 +37,7 @@ Claude 作为产品架构师，Codex 作为独立工程师。根据变更规模�
 | **信号** | 跨 3+ 模块，或改 core 协议 | 跨 2 模块，或新增 API/DB | 单模块，不改接口 |
 | **文件数参考** | >25 | 10-25 | <10 |
 
-模块 = core / host / server / web / tui
+模块 = core / host / server / web / cli
 
 确认后执行：
 - 小改动：`Bash: touch .small-mode`（写到项目根目录，解除源代码编辑限制，结束时自动清理）

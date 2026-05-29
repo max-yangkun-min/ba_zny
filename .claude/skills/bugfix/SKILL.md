@@ -57,7 +57,7 @@ Claude 跑项目的全部自动化检查：
 
 ```bash
 # Python
-uv run ruff check core/src/ tui/src/ server/src/ tests/
+uv run ruff check core/src/ host/src/ server/src/ tests/
 uv run pytest
 
 # Web（如果改了前端）

@@ -16,12 +16,6 @@ clients: Clients {
   style.stroke: transparent
 
   grid-rows: 1
-  tui: "TUI\nTextual + EventBridge" {
-    style.fill: "#c3fae8"
-    style.stroke: "#22c55e"
-    style.border-radius: 8
-    style.font-size: 22
-  }
   web: "Web Frontend\nReact 19 + Vite + Zustand + Socket.IO" {
     style.fill: "#dbe4ff"
     style.stroke: "#4a9eed"
@@ -102,7 +96,6 @@ ext: External {
 # Connections
 # ============================================================
 clients.web -> server: REST + WebSocket {style.stroke: "#333"}
-clients.tui -> host.engine: 本地调用 {style.stroke: "#333"}
 server -> host.engine {style.stroke: "#333"}
 host -> core: 依赖注入 {style.stroke: "#333"}
 

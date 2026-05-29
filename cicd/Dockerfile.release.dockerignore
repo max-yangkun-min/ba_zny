@@ -11,8 +11,6 @@
 !host/**
 !server/
 !server/**
-!tui/
-!tui/**
 
 !cicd/
 !cicd/third-party/

@@ -6,7 +6,6 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "blade-agent-core[pdf]",
     "blade-agent-host",
-    "blade-agent-tui",
     "blade-agent-server",
     "ecdsa>=0.19.1",
     "pillow>=11.0.0",
@@ -18,11 +17,10 @@ required-version = ">=0.11.0"
 [tool.uv.sources]
 blade-agent-core = { workspace = true }
 blade-agent-host = { workspace = true }
-blade-agent-tui = { workspace = true }
 blade-agent-server = { workspace = true }
 
 [tool.uv.workspace]
-members = ["core", "host", "tui", "server", "agent-kit-python"]
+members = ["core", "host", "server", "agent-kit-python"]
 
 [dependency-groups]
 dev = [
@@ -37,7 +35,7 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-pythonpath = ["core/src", "host/src", "tui/src", "server/src", "agent-kit-python/src"]
+pythonpath = ["core/src", "host/src", "server/src", "agent-kit-python/src"]
 norecursedirs = ["workspace"]
 markers = [
     "asyncio: async tests",
@@ -49,10 +47,9 @@ markers = [
 ]
 
 [tool.ruff]
-src = ["core/src", "host/src", "tui/src", "server/src", "agent-kit-python/src"]
+src = ["core/src", "host/src", "server/src", "agent-kit-python/src"]
 
 [tool.ruff.lint.per-file-ignores]
 # Windows 上须在其余 import 之前先注入 asyncio 子进程策略，否则触发 E402。
 "server/src/blade_agent/server/app.py" = ["E402"]
-"tui/src/blade_agent/tui/cli.py" = ["E402"]
 "tests/conftest.py" = ["E402"]

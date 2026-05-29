@@ -22,13 +22,6 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # Python 依赖安装 (UV workspace, Python 3.12+)
 uv sync
 
-# TUI 交互模式（`--skills` 可选；未传时按 `.env` 的 `BLADE_SKILL_PATHS` / `SKILLS_PATH` / 默认 `agent_env/skills` 解析）
-python -m blade_agent.tui --workspace ./workspace
-# TUI 交互模式（可选：显式追加一个本地技能目录）
-python -m blade_agent.tui --workspace ./workspace --skills ./agent_env/skills
-# 单次 prompt 模式
-python -m blade_agent.tui --prompt "your prompt here"
-
 # Server (FastAPI + Socket.IO, port 8020)
 # 必须用 uv run 启动，直接用 uvicorn 会使用系统 Python 导致依赖缺失
 # 禁止使用 reload：后端会写入 workspace/ 会话文件，reload 会监听到这些写入并重启，导致 WebSocket 断开和发送卡住
@@ -46,23 +39,30 @@ uv run pytest tests/test_tasks.py              # 单个文件
 uv run pytest tests/test_tasks.py::test_name   # 单个用例
 
 # Lint
-uv run ruff check core/src/ tui/src/ server/src/ tests/
+uv run ruff check core/src/ host/src/ server/src/ tests/
 cd web && pnpm lint                             # Biome
 cd web && pnpm typecheck                        # TypeScript
+
+# Blade CLI（Go 1.22+，沙盒内随后端注入鉴权，供智能体调用）
+cd cli && make build                            # 当前平台，产物 cli/dist/blade
+cd cli && make build-all                        # 沙盒镜像用 linux amd64/arm64
+cd cli && make test                             # go test ./...
 ```
 
 ## 架构
 
-UV workspace monorepo，5 个顶层模块通过 namespace package `blade_agent` 共享命名空间：
+UV workspace monorepo，3 个 Python 顶层模块通过 namespace package `blade_agent` 共享命名空间，外加一个独立的 Go CLI：
 
 ```
 core (协议+agent loop)
   ↑
-host (所有实现)  ←── tui    (Terminal UI, Textual)
+host (所有实现)
   ↑
 server (传输+投影)
   ↕ REST + WebSocket
 web  (React 19 + Vite, pnpm monorepo)
+
+cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 ```
 
 **core** (`blade-agent-core`) -- 无上游依赖，约 300 行，只含协议与纯逻辑
@@ -83,14 +83,6 @@ web  (React 19 + Vite, pnpm monorepo)
 - `projections/`: `ProjectionBuilder`（事件 → TurnProjection）、`TurnProjection` + `PatchEnvelope` 数据结构
 - `memory/`: `MemoryStore`
 
-**tui** (`blade-agent-tui`) -- 依赖 host，基于 Textual 框架
-- `python -m blade_agent.tui` 入口
-- 会话管理: `/new`, `/switch`, `/resume`, `/list`, `/status`, `/rewind`
-- 规划模式: `/plan` (进入)、`/endplan` (退出并同步 PLAN.yaml)、`/mode` (查看当前模式)
-- 技能浏览: `/skills`, `/skill <name>`
-- 其他: `/help`, `/quit`
-- ESC 中断运行中的 agent loop
-
 **server** (`blade-agent-server`) -- 依赖 host，传输层 + 投影层
 - `create_app()` 工厂函数，REST routes + Socket.IO 实时流
 - 统一登录由 `blade-auth-client` 装配（`auth_setup.py` + `auth.py` 本地 users 表），路由: `/api/auth/*`, `/api/sessions/*`, `/api/tasks/*`, `/api/skills/*`
@@ -103,9 +95,18 @@ web  (React 19 + Vite, pnpm monorepo)
 - `apps/web` (`@agent/web`): Vite + React 19 + Tailwind CSS 4 + Wouter 路由，业务域组件 (runtime, session, skill, task, preview)
 - **Studio 构建态**（`/studio` 路由）：资源管理界面，各模块开发指南见 [docs/studio-dev-guide.md](docs/studio-dev-guide.md)
 
+**cli** (Go CLI, module `github.com/so2liu/blade-agent/cli`) -- 独立 Go module（不在 UV workspace 内），编译进沙盒镜像
+- **使用者是 Blade Agent 智能体本身，不是终端用户、也不是运维**：它是智能体在沙盒里调用后端能力（记忆、历史会话、应用发布）的工具，因此命令设计 agent-friendly（语义化输出、token 友好）。设计与文案不要从人类用户/运维视角出发
+- 入口 `cli/main.go`，cobra 命令在 `cli/internal/cmd/`，HTTP 客户端在 `cli/internal/client/`，输出/jq 裁剪在 `cli/internal/format/`
+- 命令组: `blade memory`（记忆搜索/列举/读取/写入）、`blade session`（历史会话列举/搜索/查看文件/复制文件）、`blade deploy` / `blade undeploy`（应用发布/下线）、`blade version`
+- 纯 noun-verb 命令；默认输出语义化文本，`--json` + `--jq <expr>` 在 CLI 端裁剪字段，进入 agent context 前减少 token
+- 沙盒内运行时后端自动注入 `BLADE_API_URL` / `BLADE_API_TOKEN`，无需配置；本机调试用 `--api-url` / `--api-token` 或同名环境变量覆盖
+- 退出码区分输入错(2)/鉴权或配置错(4)/服务错(5)/网络错(6)
+- 完整命令矩阵与智能体使用指南见 `core/builtin_skills/builtin/blade-cli/SKILL.md`
+
 ## 关键约定
 
-- Python namespace packages: `core/src/blade_agent/core/`, `host/src/blade_agent/host/`, `tui/src/blade_agent/tui/`, `server/src/blade_agent/server/` -- `blade_agent/` 下无 `__init__.py`
+- Python namespace packages: `core/src/blade_agent/core/`, `host/src/blade_agent/host/`, `server/src/blade_agent/server/` -- `blade_agent/` 下无 `__init__.py`
 - `.env` 从项目根目录加载 (config.py 向上遍历至 `.git` 所在目录)
 - `skill_source_paths` 是统一的多技能源模型；运行环境通过 `.env` 的 `BLADE_SKILL_PATHS` 注入多个技能源目录（多个路径以 `os.pathsep` 分隔）；新 Session 会自动快照到 `skill_root`；运行期用 resync 刷新
 - Hatchling 作为 Python build backend
@@ -158,8 +159,8 @@ web  (React 19 + Vite, pnpm monorepo)
 - **Core 模块**: `engine`, `executor`, `llm`, `session`, `planner`, `mcp`, `skills`, `events`, `hooks`
 - **Executor 子模块**: `agent-loop`, `fork`, `background`, `tasks`, `compaction`
 - **Server**: `api`, `auth`, `routes`, `socketio`
-- **TUI**: `tui`, `display`, `commands`
 - **Web**: `ui`, `chat`, `plan`, `stores`, `schemas`
+- **CLI**: `cli`
 - **其他**: `build`, `ci`, `deps`, `config`
 
 ### 分支命名
