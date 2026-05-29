@@ -8,13 +8,14 @@ import {
   useUiStore,
 } from "@blade-hq/agent-kit/react"
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query"
-import { Loader2, LogOut, Pin, Rocket, Search, Upload } from "lucide-react"
+import { Loader2, Pin, Rocket, Search, Upload } from "lucide-react"
 import { useDeferredValue, useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
 import { VersionBadge } from "../layout/VersionBadge"
 import { filterSessionsForList, groupSessionsByTime } from "../session/session-list-utils"
 import { useSessionImport } from "../session/useSessionImport"
+import { SidebarUserFooter } from "../layout/SidebarUserFooter"
 import { HomeSessionItem } from "./HomeSessionItem"
 
 const SESSION_PAGE_SIZE = 20
@@ -75,8 +76,6 @@ export function HomeSidebar() {
     void fetchNextPage()
   }, [fetchNextPage, hasNextPage, inView, isFetchingNextPage])
 
-  const displayName = user?.display_name?.trim() || user?.username?.trim() || "未登录"
-  const userInitial = displayName.charAt(0).toUpperCase() || "?"
   const allLoadedSessions = useMemo(
     () => data?.pages.flatMap((page) => page.items) ?? [],
     [data?.pages],
@@ -284,33 +283,7 @@ export function HomeSidebar() {
         </div>
       </section>
 
-      <div className="rounded-lg bg-sidebar-item-active px-3 py-2">
-        <div className="flex items-center gap-2.5">
-          {user?.avatar_url ? (
-            <img
-              src={user.avatar_url}
-              alt={displayName}
-              className="h-8 w-8 shrink-0 rounded-full object-cover"
-              referrerPolicy="no-referrer"
-            />
-          ) : (
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground">
-              {userInitial}
-            </div>
-          )}
-          <div className="min-w-0 flex-1 truncate text-[13px] font-medium text-[hsl(var(--foreground))]">
-            {displayName}
-          </div>
-          <button
-            type="button"
-            onClick={() => useAuthStore.getState().logout()}
-            className="shrink-0 rounded-md p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
-            title="退出登录"
-          >
-            <LogOut size={14} />
-          </button>
-        </div>
-      </div>
+      <SidebarUserFooter />
 
       {sessionImport.input}
     </aside>

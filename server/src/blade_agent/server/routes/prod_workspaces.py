@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 import httpx
 from pydantic import BaseModel, Field
-import yaml
 
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import get_agent_platform_service, get_current_auth
@@ -41,72 +39,7 @@ class WorkspaceIssueCreateRequest(BaseModel):
 
 _ISSUE_PRIORITY_SET = {"urgent", "high", "medium", "low", "none"}
 _ISSUE_STATUS_SET = {"backlog", "todo", "in_progress", "in_review", "done", "blocked", "cancelled"}
-
-
-def _normalize_email(value: str | None) -> str:
-    return (value or "").strip().lower()
-
-
-def _resolve_repo_root() -> Path:
-    return Path(__file__).resolve().parents[5]
-
-
-def _resolve_oauth_config_path() -> Path:
-    raw_path = (
-        os.environ.get("OAUTH_CONFIG_YAML_PATH", "").strip()
-        or os.environ.get("OAUTH_CONFIG_YAML_DEFAULT_PATH", "").strip()
-    )
-    if raw_path:
-        path = Path(raw_path).expanduser()
-    else:
-        path = _resolve_repo_root() / "configs" / "oauth_config.yaml"
-    if not path.is_absolute():
-        path = (Path.cwd() / path).resolve()
-    return path
-
-
-def _read_mock_users() -> list[dict[str, Any]]:
-    path = _resolve_oauth_config_path()
-    if not path.exists():
-        raise HTTPException(404, f"oauth config not found: {path}")
-    try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError as exc:
-        raise HTTPException(500, f"oauth config parse failed: {exc}") from exc
-    if not isinstance(raw, dict):
-        return []
-    oauth = raw.get("oauth")
-    if not isinstance(oauth, dict):
-        return []
-    users = oauth.get("mock_users")
-    if not isinstance(users, list):
-        return []
-
-    items: list[dict[str, Any]] = []
-    for item in users:
-        if not isinstance(item, dict):
-            continue
-        sub = str(item.get("sub") or "").strip()
-        if not sub:
-            continue
-        items.append(
-            {
-                "sub": sub,
-                "email": str(item.get("email") or "").strip(),
-                "name": str(item.get("name") or "").strip(),
-                "preferred_username": str(item.get("preferred_username") or "").strip(),
-                "picture": item.get("picture"),
-            }
-        )
-    return items
-
-
-def _find_mock_user_by_email(email: str) -> dict[str, Any] | None:
-    target = _normalize_email(email)
-    if not target:
-        return None
-    users = _read_mock_users()
-    return next((item for item in users if _normalize_email(str(item.get("email") or "")) == target), None)
+_WORKSPACE_USER_TOKEN_CACHE: dict[str, str] = {}
 
 
 def _extract_list_payload(payload: Any, *candidate_keys: str) -> list[dict[str, Any]]:
@@ -164,7 +97,7 @@ def _multica_api_json(
 def _forward_query_params(request: Request, *, workspace_id: str) -> dict[str, Any]:
     params: dict[str, Any] = {}
     for key, value in request.query_params.multi_items():
-        if key == "email":
+        if key in {"email", "user"}:
             continue
         if key in params:
             current = params[key]
@@ -213,29 +146,45 @@ def _ensure_unique_workspace_slug(base_slug: str, user_token: str) -> str:
         index += 1
 
 
-def _resolve_user_token(email: str) -> str:
-    normalized_email = _normalize_email(email)
-    if not normalized_email:
-        raise HTTPException(400, "email is required")
-    user = _find_mock_user_by_email(normalized_email)
-    if user is None:
-        raise HTTPException(404, f"user not found for email: {normalized_email}")
+def _resolve_user_token_from_auth(auth: AuthenticatedUser) -> str:
+    email = ""
+    if isinstance(auth.claims, dict):
+        email = str(auth.claims.get("email") or "").strip().lower()
     platform_service = get_agent_platform_service()
     record, _changed = platform_service.ensure_user_token_with_validation(
-        email=normalized_email,
-        name=str(user.get("name") or normalized_email),
+        user_id=auth.user_id,
+        email=email or None,
+        name=auth.username,
         validate_interval_seconds=1800,
     )
     return record.token
 
 
+def _resolve_user_token_for_workspace(workspace_id: str, *, auth: AuthenticatedUser) -> str:
+    cached = _WORKSPACE_USER_TOKEN_CACHE.get(workspace_id)
+    if cached:
+        return cached
+
+    auth_token = _resolve_user_token_from_auth(auth)
+    platform_service = get_agent_platform_service()
+    try:
+        payload = platform_service.run_command_json(
+            ["workspace", "get", workspace_id, "--output", "json"],
+            user_token=auth_token,
+        )
+    except HTTPException as exc:
+        raise HTTPException(404, f"workspace not found or current user cannot access it: {workspace_id}") from exc
+    if isinstance(payload, dict) and str(payload.get("id") or "") == workspace_id:
+        _WORKSPACE_USER_TOKEN_CACHE[workspace_id] = auth_token
+        return auth_token
+    raise HTTPException(404, f"workspace not found or current user cannot access it: {workspace_id}")
+
+
 @router.get("")
 def list_user_workspaces(
-    email: str,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    _ = auth
-    user_token = _resolve_user_token(email)
+    user_token = _resolve_user_token_from_auth(auth)
     platform_service = get_agent_platform_service()
     payload = platform_service.run_command_json(
         ["workspace", "list", "--output", "json"],
@@ -250,11 +199,9 @@ def list_user_workspaces(
 @router.get("/{workspace_id}")
 def get_user_workspace(
     workspace_id: str,
-    email: str,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    _ = auth
-    user_token = _resolve_user_token(email)
+    user_token = _resolve_user_token_for_workspace(workspace_id, auth=auth)
     platform_service = get_agent_platform_service()
     payload = platform_service.run_command_json(
         ["workspace", "get", workspace_id, "--output", "json"],
@@ -266,14 +213,12 @@ def get_user_workspace(
 @router.post("")
 def create_user_workspace(
     body: WorkspaceCreateRequest,
-    email: str,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    _ = auth
     name = body.name.strip()
     if not name:
         raise HTTPException(422, "name is required")
-    user_token = _resolve_user_token(email)
+    user_token = _resolve_user_token_from_auth(auth)
     slug = _ensure_unique_workspace_slug(_workspace_slug_from_name(name), user_token)
     base_url = _multica_server_base_url()
     if not base_url:
@@ -306,11 +251,9 @@ def create_user_workspace(
 @router.get("/{workspace_id}/agents")
 def list_workspace_agents(
     workspace_id: str,
-    email: str,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    _ = auth
-    user_token = _resolve_user_token(email)
+    user_token = _resolve_user_token_for_workspace(workspace_id, auth=auth)
     platform_service = get_agent_platform_service()
     payload = platform_service.run_command_json(
         ["agent", "list", "--output", "json"],
@@ -325,11 +268,9 @@ def list_workspace_agents(
 @router.get("/{workspace_id}/members")
 def list_workspace_members(
     workspace_id: str,
-    email: str,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    _ = auth
-    user_token = _resolve_user_token(email)
+    user_token = _resolve_user_token_for_workspace(workspace_id, auth=auth)
     payload = _multica_api_json(
         user_token=user_token,
         method="GET",
@@ -342,12 +283,10 @@ def list_workspace_members(
 @router.get("/{workspace_id}/issues/query")
 def query_workspace_issues(
     workspace_id: str,
-    email: str,
     request: Request,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    _ = auth
-    user_token = _resolve_user_token(email)
+    user_token = _resolve_user_token_for_workspace(workspace_id, auth=auth)
     return _multica_api_json(
         user_token=user_token,
         method="GET",
@@ -359,12 +298,10 @@ def query_workspace_issues(
 @router.get("/{workspace_id}/issues/grouped")
 def query_workspace_grouped_issues(
     workspace_id: str,
-    email: str,
     request: Request,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    _ = auth
-    user_token = _resolve_user_token(email)
+    user_token = _resolve_user_token_for_workspace(workspace_id, auth=auth)
     return _multica_api_json(
         user_token=user_token,
         method="GET",
@@ -376,12 +313,10 @@ def query_workspace_grouped_issues(
 @router.get("/{workspace_id}/issues/child-progress")
 def query_workspace_child_issue_progress(
     workspace_id: str,
-    email: str,
     request: Request,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    _ = auth
-    user_token = _resolve_user_token(email)
+    user_token = _resolve_user_token_for_workspace(workspace_id, auth=auth)
     return _multica_api_json(
         user_token=user_token,
         method="GET",
@@ -394,11 +329,9 @@ def query_workspace_child_issue_progress(
 def get_workspace_issue(
     workspace_id: str,
     issue_id: str,
-    email: str,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    _ = auth
-    user_token = _resolve_user_token(email)
+    user_token = _resolve_user_token_for_workspace(workspace_id, auth=auth)
     return _multica_api_json(
         user_token=user_token,
         method="GET",
@@ -411,12 +344,10 @@ def get_workspace_issue(
 async def update_workspace_issue(
     workspace_id: str,
     issue_id: str,
-    email: str,
     request: Request,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    _ = auth
-    user_token = _resolve_user_token(email)
+    user_token = _resolve_user_token_for_workspace(workspace_id, auth=auth)
     body = await request.json()
     return _multica_api_json(
         user_token=user_token,
@@ -431,11 +362,9 @@ async def update_workspace_issue(
 def get_workspace_issue_timeline(
     workspace_id: str,
     issue_id: str,
-    email: str,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    _ = auth
-    user_token = _resolve_user_token(email)
+    user_token = _resolve_user_token_for_workspace(workspace_id, auth=auth)
     return _multica_api_json(
         user_token=user_token,
         method="GET",
@@ -448,11 +377,9 @@ def get_workspace_issue_timeline(
 def get_workspace_issue_task_runs(
     workspace_id: str,
     issue_id: str,
-    email: str,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    _ = auth
-    user_token = _resolve_user_token(email)
+    user_token = _resolve_user_token_for_workspace(workspace_id, auth=auth)
     return _multica_api_json(
         user_token=user_token,
         method="GET",
@@ -465,11 +392,9 @@ def get_workspace_issue_task_runs(
 def get_workspace_issue_usage(
     workspace_id: str,
     issue_id: str,
-    email: str,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    _ = auth
-    user_token = _resolve_user_token(email)
+    user_token = _resolve_user_token_for_workspace(workspace_id, auth=auth)
     return _multica_api_json(
         user_token=user_token,
         method="GET",
@@ -482,10 +407,8 @@ def get_workspace_issue_usage(
 def create_workspace_issue(
     workspace_id: str,
     body: WorkspaceIssueCreateRequest,
-    email: str,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    _ = auth
     title = body.title.strip()
     if not title:
         raise HTTPException(422, "title is required")
@@ -500,7 +423,7 @@ def create_workspace_issue(
     if assignee and assignee_id:
         raise HTTPException(422, "assignee and assignee_id cannot both be set")
 
-    user_token = _resolve_user_token(email)
+    user_token = _resolve_user_token_for_workspace(workspace_id, auth=auth)
     platform_service = get_agent_platform_service()
     args = [
         "issue",
@@ -534,11 +457,9 @@ def create_workspace_issue(
 @router.get("/{workspace_id}/issues")
 def list_workspace_issues(
     workspace_id: str,
-    email: str,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    _ = auth
-    user_token = _resolve_user_token(email)
+    user_token = _resolve_user_token_for_workspace(workspace_id, auth=auth)
     platform_service = get_agent_platform_service()
     payload = platform_service.run_command_json(
         ["issue", "list", "--workspace-id", workspace_id, "--output", "json"],

@@ -51,23 +51,9 @@ export function ProdWorkspacePage({
   const [, setLocation] = useLocation()
   const queryClient = useQueryClient()
 
-  const usersQuery = useQuery({
-    queryKey: ["prod-users", "list"],
-    queryFn: () => prodSolutionApi.listProdUsers(),
-  })
-  const users = usersQuery.data ?? []
-
-  const [selectedEmail, setSelectedEmail] = useState("")
-  useEffect(() => {
-    if (selectedEmail) return
-    const firstEmail = users.find((item) => (item.email ?? "").trim())?.email ?? ""
-    if (firstEmail) setSelectedEmail(firstEmail)
-  }, [users, selectedEmail])
-
   const workspacesQuery = useQuery({
-    queryKey: ["prod-users", "workspaces", selectedEmail],
-    queryFn: () => prodSolutionApi.listUserWorkspaces(selectedEmail),
-    enabled: !!selectedEmail,
+    queryKey: ["prod-users", "workspaces"],
+    queryFn: () => prodSolutionApi.listUserWorkspaces(),
   })
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState("")
   const workspaceItems = workspacesQuery.data ?? []
@@ -91,9 +77,9 @@ export function ProdWorkspacePage({
   }, [workspaceItems, selectedWorkspaceId, workspaceSlug])
 
   const workspaceDetailQuery = useQuery({
-    queryKey: ["prod-users", "workspace-detail", selectedEmail, selectedWorkspaceId],
-    queryFn: () => prodSolutionApi.getUserWorkspace(selectedEmail, selectedWorkspaceId),
-    enabled: !!selectedEmail && !!selectedWorkspaceId,
+    queryKey: ["prod-users", "workspace-detail", selectedWorkspaceId],
+    queryFn: () => prodSolutionApi.getUserWorkspace(selectedWorkspaceId),
+    enabled: !!selectedWorkspaceId,
   })
   const selectedWorkspace = useMemo(
     () => workspaceItems.find((item) => item.id === selectedWorkspaceId) ?? null,
@@ -116,13 +102,13 @@ export function ProdWorkspacePage({
   const [issueDialogExpanded, setIssueDialogExpanded] = useState(false)
 
   const workspaceAgentsQuery = useQuery({
-    queryKey: ["prod-users", "workspace-agents", selectedEmail, selectedWorkspaceId, issueDialogOpen],
-    queryFn: () => prodSolutionApi.listWorkspaceAgents(selectedEmail, selectedWorkspaceId),
-    enabled: issueDialogOpen && !!selectedEmail && !!selectedWorkspaceId,
+    queryKey: ["prod-users", "workspace-agents", selectedWorkspaceId, issueDialogOpen],
+    queryFn: () => prodSolutionApi.listWorkspaceAgents(selectedWorkspaceId),
+    enabled: issueDialogOpen && !!selectedWorkspaceId,
   })
   const issueCreateMutation = useMutation({
     mutationFn: () =>
-      prodSolutionApi.createWorkspaceIssue(selectedEmail, selectedWorkspaceId, {
+      prodSolutionApi.createWorkspaceIssue(selectedWorkspaceId, {
         title: issueTitle,
         description: issueDescription || undefined,
         priority: (issuePriority as "urgent" | "high" | "medium" | "low" | "none") || undefined,
@@ -151,13 +137,13 @@ export function ProdWorkspacePage({
       setIssueStatus("todo")
       setIssuePriority("none")
       queryClient.invalidateQueries({
-        queryKey: ["prod-workspace-issues", "bucketed", selectedEmail, selectedWorkspaceId],
+        queryKey: ["prod-workspace-issues", "bucketed", selectedWorkspaceId],
       })
     },
   })
   const workspaceCreateMutation = useMutation({
     mutationFn: () =>
-      prodSolutionApi.createUserWorkspace(selectedEmail, {
+      prodSolutionApi.createUserWorkspace({
         name: workspaceName,
         description: workspaceDescription || undefined,
       }),
@@ -189,7 +175,7 @@ export function ProdWorkspacePage({
             <div className="min-h-0 border-r border-[hsl(var(--border))] p-3">
               <div className="mb-2 mt-2 text-lg font-semibold">工作区</div>
               <div className="mb-2 flex items-center justify-between">
-                <div className="text-xs text-[hsl(var(--muted-foreground))]">当前用户</div>
+                <div className="text-xs text-[hsl(var(--muted-foreground))]">工作区列表</div>
                 <button
                   type="button"
                   className="rounded bg-[hsl(var(--primary))] px-3 py-1.5 text-xs text-[hsl(var(--primary-foreground))]"
@@ -198,17 +184,6 @@ export function ProdWorkspacePage({
                   新增
                 </button>
               </div>
-              <select
-                className="mb-3 w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1.5 text-sm"
-                value={selectedEmail}
-                onChange={(e) => setSelectedEmail(e.target.value)}
-              >
-                {users.map((item) => (
-                  <option key={item.sub} value={item.email ?? ""}>
-                    {`${item.name || item.preferred_username || item.sub} (${item.email || "-"})`}
-                  </option>
-                ))}
-              </select>
               {workspacesQuery.isLoading ? (
                 <div className="text-xs text-[hsl(var(--muted-foreground))]">加载工作区中...</div>
               ) : workspacesQuery.isError ? (
@@ -248,7 +223,6 @@ export function ProdWorkspacePage({
               ) : (
                 <div className="flex h-full min-h-0 flex-col">
                   <ProdWorkspaceIssuesPanel
-                    email={selectedEmail}
                     workspaceId={selectedWorkspaceId}
                     workspaceLabel={selectedWorkspace?.slug || selectedWorkspace?.name || "工作区"}
                     selectedIssueId={issueId}

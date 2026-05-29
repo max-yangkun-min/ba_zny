@@ -131,7 +131,6 @@ interface ActorProfile {
 }
 
 export function ProdWorkspaceIssuesPanel({
-  email,
   workspaceId,
   workspaceLabel,
   selectedIssueId,
@@ -140,7 +139,6 @@ export function ProdWorkspaceIssuesPanel({
   onCloseIssue,
   onCreateIssue,
 }: {
-  email: string
   workspaceId: string
   workspaceLabel?: string
   selectedIssueId?: string
@@ -165,23 +163,23 @@ export function ProdWorkspaceIssuesPanel({
   const [filterPanel, setFilterPanel] = useState<"status" | "priority" | null>("priority")
   const [openPriorityIssueId, setOpenPriorityIssueId] = useState<string | null>(null)
   const membersQuery = useQuery({
-    queryKey: ["prod-workspace-members", email, workspaceId],
-    enabled: !!email && !!workspaceId,
-    queryFn: () => prodSolutionApi.listWorkspaceMembers(email, workspaceId),
+    queryKey: ["prod-workspace-members", workspaceId],
+    enabled: !!workspaceId,
+    queryFn: () => prodSolutionApi.listWorkspaceMembers(workspaceId),
   })
   const agentsQuery = useQuery({
-    queryKey: ["prod-workspace-actors-agents", email, workspaceId],
-    enabled: !!email && !!workspaceId,
-    queryFn: () => prodSolutionApi.listWorkspaceAgents(email, workspaceId),
+    queryKey: ["prod-workspace-actors-agents", workspaceId],
+    enabled: !!workspaceId,
+    queryFn: () => prodSolutionApi.listWorkspaceAgents(workspaceId),
   })
 
   const issueQueries = useQuery({
-    queryKey: ["prod-workspace-issues", "bucketed", email, workspaceId],
-    enabled: !!email && !!workspaceId,
+    queryKey: ["prod-workspace-issues", "bucketed", workspaceId],
+    enabled: !!workspaceId,
     queryFn: async () => {
       const entries = await Promise.all(
         BOARD_STATUSES.map(async (status) => {
-          const payload = await prodSolutionApi.queryWorkspaceIssues(email, workspaceId, {
+          const payload = await prodSolutionApi.queryWorkspaceIssues(workspaceId, {
             status,
             limit: 50,
             offset: 0,
@@ -195,10 +193,10 @@ export function ProdWorkspaceIssuesPanel({
   const queryClient = useQueryClient()
   const updateIssueMutation = useMutation({
     mutationFn: ({ id, updates }: { id: string; updates: Partial<WorkspaceIssue> }) =>
-      prodSolutionApi.updateWorkspaceIssue(email, workspaceId, id, updates),
+      prodSolutionApi.updateWorkspaceIssue(workspaceId, id, updates),
     onSuccess: (issue, variables) => {
-      queryClient.setQueryData(["prod-workspace-issue", email, workspaceId, variables.id], issue)
-      queryClient.invalidateQueries({ queryKey: ["prod-workspace-issues", "bucketed", email, workspaceId] })
+      queryClient.setQueryData(["prod-workspace-issue", workspaceId, variables.id], issue)
+      queryClient.invalidateQueries({ queryKey: ["prod-workspace-issues", "bucketed", workspaceId] })
     },
   })
 
@@ -253,7 +251,6 @@ export function ProdWorkspaceIssuesPanel({
     return (
       <div className="flex min-h-0 flex-1 overflow-hidden bg-[hsl(var(--background))]">
         <IssueDetailPane
-          email={email}
           workspaceId={workspaceId}
           workspaceLabel={workspaceLabel}
           issueId={selectedIssueId}
@@ -426,7 +423,6 @@ export function ProdWorkspaceIssuesPanel({
       </div>
       {selectedIssueId ? (
         <IssueDetailPane
-          email={email}
           workspaceId={workspaceId}
           workspaceLabel={workspaceLabel}
           issueId={selectedIssueId}
@@ -971,7 +967,6 @@ function IssueRow({
 }
 
 function IssueDetailPane({
-  email,
   workspaceId,
   workspaceLabel,
   issueId,
@@ -980,7 +975,6 @@ function IssueDetailPane({
   fullWidth = false,
   actorProfiles,
 }: {
-  email: string
   workspaceId: string
   workspaceLabel?: string
   issueId: string
@@ -991,28 +985,28 @@ function IssueDetailPane({
 }) {
   const queryClient = useQueryClient()
   const issueQuery = useQuery({
-    queryKey: ["prod-workspace-issue", email, workspaceId, issueId],
-    queryFn: () => prodSolutionApi.getWorkspaceIssue(email, workspaceId, issueId),
+    queryKey: ["prod-workspace-issue", workspaceId, issueId],
+    queryFn: () => prodSolutionApi.getWorkspaceIssue(workspaceId, issueId),
     initialData: fallbackIssue,
   })
   const timelineQuery = useQuery({
-    queryKey: ["prod-workspace-issue-timeline", email, workspaceId, issueId],
-    queryFn: () => prodSolutionApi.getWorkspaceIssueTimeline(email, workspaceId, issueId),
+    queryKey: ["prod-workspace-issue-timeline", workspaceId, issueId],
+    queryFn: () => prodSolutionApi.getWorkspaceIssueTimeline(workspaceId, issueId),
   })
   const tasksQuery = useQuery({
-    queryKey: ["prod-workspace-issue-task-runs", email, workspaceId, issueId],
-    queryFn: () => prodSolutionApi.getWorkspaceIssueTaskRuns(email, workspaceId, issueId),
+    queryKey: ["prod-workspace-issue-task-runs", workspaceId, issueId],
+    queryFn: () => prodSolutionApi.getWorkspaceIssueTaskRuns(workspaceId, issueId),
   })
   const usageQuery = useQuery({
-    queryKey: ["prod-workspace-issue-usage", email, workspaceId, issueId],
-    queryFn: () => prodSolutionApi.getWorkspaceIssueUsage(email, workspaceId, issueId),
+    queryKey: ["prod-workspace-issue-usage", workspaceId, issueId],
+    queryFn: () => prodSolutionApi.getWorkspaceIssueUsage(workspaceId, issueId),
   })
   const updateMutation = useMutation({
     mutationFn: (updates: Partial<WorkspaceIssue>) =>
-      prodSolutionApi.updateWorkspaceIssue(email, workspaceId, issueId, updates),
+      prodSolutionApi.updateWorkspaceIssue(workspaceId, issueId, updates),
     onSuccess: (issue) => {
-      queryClient.setQueryData(["prod-workspace-issue", email, workspaceId, issueId], issue)
-      queryClient.invalidateQueries({ queryKey: ["prod-workspace-issues", "bucketed", email, workspaceId] })
+      queryClient.setQueryData(["prod-workspace-issue", workspaceId, issueId], issue)
+      queryClient.invalidateQueries({ queryKey: ["prod-workspace-issues", "bucketed", workspaceId] })
     },
   })
 

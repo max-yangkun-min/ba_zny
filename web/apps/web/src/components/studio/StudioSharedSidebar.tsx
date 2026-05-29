@@ -1,3 +1,5 @@
+import { SidebarUserFooter } from "../layout/SidebarUserFooter"
+
 export function StudioSharedSidebar({
   activeKey,
   onGoSolution,
@@ -16,9 +18,9 @@ export function StudioSharedSidebar({
   onGoDesign?: () => void
 }) {
   return (
-    <aside className="w-36 shrink-0 border-r border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.35)]">
+    <aside className="flex w-36 shrink-0 flex-col border-r border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.35)]">
       <div className="mb-5 pl-4 pt-5 text-xl font-semibold">方案工作区</div>
-      <div className="space-y-2">
+      <div className="min-h-0 flex-1 space-y-2">
         <button
           className={`w-full px-3 py-2 text-left text-sm font-medium transition ${
             activeKey === "solution"
@@ -93,6 +95,9 @@ export function StudioSharedSidebar({
             设计
           </button>
         ) : null}
+      </div>
+      <div className="p-2">
+        <SidebarUserFooter />
       </div>
     </aside>
   )
