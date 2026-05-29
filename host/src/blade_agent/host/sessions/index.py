@@ -31,16 +31,19 @@ def _escape_like_prefix(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _contains_task_id(value: object, task_id: str) -> bool:
+def _extract_task_ids(value: object) -> set[str]:
+    task_ids: set[str] = set()
     if isinstance(value, dict):
         for key, item in value.items():
-            if key == "task_id" and str(item) == task_id:
-                return True
-            if _contains_task_id(item, task_id):
-                return True
+            if key == "task_id":
+                task_id = str(item or "").strip()
+                if task_id:
+                    task_ids.add(task_id)
+            task_ids.update(_extract_task_ids(item))
     if isinstance(value, list):
-        return any(_contains_task_id(item, task_id) for item in value)
-    return False
+        for item in value:
+            task_ids.update(_extract_task_ids(item))
+    return task_ids
 
 
 class SessionStatus(str, Enum):
@@ -222,6 +225,48 @@ class SessionIndex:
                 updated_at TEXT NOT NULL
             )
             """
+        )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS session_extra_task_index (
+                task_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (task_id, session_id)
+            )
+            """
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_session_extra_task_task "
+            "ON session_extra_task_index(task_id)"
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_session_extra_task_session "
+            "ON session_extra_task_index(session_id)"
+        )
+        indexed_count = self._conn.execute(
+            "SELECT COUNT(*) FROM session_extra_task_index"
+        ).fetchone()
+        if indexed_count is not None and int(indexed_count[0]) > 0:
+            return
+        rows = self._conn.execute(
+            "SELECT session_id, extra_json, created_at, updated_at FROM session_extra_info"
+        ).fetchall()
+        index_rows: list[tuple[str, str, str, str]] = []
+        for session_id, extra_json, created_at, updated_at in rows:
+            extra = json.loads(str(extra_json))
+            if not isinstance(extra, dict):
+                continue
+            for task_id in sorted(_extract_task_ids(extra)):
+                index_rows.append((task_id, str(session_id), str(created_at), str(updated_at)))
+        self._conn.executemany(
+            """
+            INSERT OR IGNORE INTO session_extra_task_index
+                (task_id, session_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            index_rows,
         )
 
     def _migrate_entry_type_to_template_id(self) -> None:
@@ -709,6 +754,7 @@ class SessionIndex:
         now = _now()
         now_text = now.isoformat()
         extra_json = json.dumps(extra, ensure_ascii=False, sort_keys=True)
+        task_ids = sorted(_extract_task_ids(extra))
         with self._lock:
             row = self._conn.execute(
                 "SELECT created_at FROM session_extra_info WHERE session_id=?",
@@ -725,6 +771,18 @@ class SessionIndex:
                     updated_at=excluded.updated_at
                 """,
                 (session_id, extra_json, created_at_text, now_text),
+            )
+            self._conn.execute(
+                "DELETE FROM session_extra_task_index WHERE session_id=?",
+                (session_id,),
+            )
+            self._conn.executemany(
+                """
+                INSERT INTO session_extra_task_index
+                    (task_id, session_id, created_at, updated_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                [(task_id, session_id, now_text, now_text) for task_id in task_ids],
             )
             self._conn.commit()
         return SessionExtraInfo(
@@ -756,14 +814,16 @@ class SessionIndex:
     def find_extra_info_by_task_id(self, task_id: str) -> list[SessionExtraInfo]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT session_id, extra_json, created_at, updated_at "
-                "FROM session_extra_info WHERE extra_json LIKE ?",
-                (f"%{task_id}%",),
+                "SELECT info.session_id, info.extra_json, info.created_at, info.updated_at "
+                "FROM session_extra_task_index idx "
+                "JOIN session_extra_info info ON info.session_id = idx.session_id "
+                "WHERE idx.task_id=? ORDER BY idx.updated_at DESC",
+                (task_id,),
             ).fetchall()
         result: list[SessionExtraInfo] = []
         for row in rows:
             extra = json.loads(str(row[1]))
-            if not isinstance(extra, dict) or not _contains_task_id(extra, task_id):
+            if not isinstance(extra, dict):
                 continue
             result.append(
                 SessionExtraInfo(
@@ -813,6 +873,10 @@ class SessionIndex:
             )
             self._conn.execute(
                 "DELETE FROM session_extra_info WHERE session_id=?",
+                (session_id,),
+            )
+            self._conn.execute(
+                "DELETE FROM session_extra_task_index WHERE session_id=?",
                 (session_id,),
             )
             self._conn.commit()
