@@ -111,7 +111,7 @@ class PromptBuilder:
         compaction_enabled: bool = False,
         available_env_keys: Sequence[str] = (),
         sandbox_agents_md: str | None = None,
-        sandbox_ports: Sequence[PortMapping | dict[str, int]] = (),
+        sandbox_ports: Sequence[PortMapping | dict[str, Any]] = (),
     ) -> PromptBuildResult:
         role = solution.role(biz_role_id) if solution is not None and biz_role_id else None
         solution_version = role.version if role is not None and role.version else (
@@ -184,7 +184,7 @@ class PromptBuilder:
 
     @staticmethod
     def _normalize_sandbox_ports(
-        ports: Sequence[PortMapping | dict[str, int]],
+        ports: Sequence[PortMapping | dict[str, Any]],
     ) -> tuple[PortMapping, ...]:
         normalized: list[PortMapping] = []
         for port in ports:
@@ -195,6 +195,7 @@ class PromptBuilder:
                     PortMapping(
                         container_port=int(port["container_port"]),
                         host_port=int(port["host_port"]),
+                        access_url=str(port.get("access_url") or ""),
                     )
                 )
         return tuple(normalized)

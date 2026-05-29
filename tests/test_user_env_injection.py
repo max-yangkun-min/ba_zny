@@ -63,6 +63,9 @@ def test_env_resolver_merge_precedence(tmp_path: Path) -> None:
         def _resolve_session_user_id(self, session_id: str) -> str:
             return "u1"
 
+        def get_session(self, session_id: str) -> None:
+            return None
+
     from blade_agent.server.deps import _make_env_resolver
 
     resolve = _make_env_resolver(db, store, _Engine())
@@ -88,6 +91,9 @@ def test_env_resolver_unknown_user_degrades_to_runtime_env(tmp_path: Path) -> No
         def _resolve_session_user_id(self, session_id: str) -> None:
             return None
 
+        def get_session(self, session_id: str) -> None:
+            return None
+
     from blade_agent.server.deps import _make_env_resolver
 
     resolve = _make_env_resolver(db, store, _Engine())
@@ -108,6 +114,9 @@ def test_env_resolver_platform_bucket_lowest_priority(tmp_path: Path) -> None:
     class _Engine:
         def _resolve_session_user_id(self, session_id: str) -> str:
             return "u1"
+
+        def get_session(self, session_id: str) -> None:
+            return None
 
     from blade_agent.server.deps import _make_env_resolver
 
@@ -156,7 +165,7 @@ def test_env_resolver_merges_persistent_session_env(tmp_path: Path) -> None:
     assert scope["USER_ONLY"] == "u"
     assert scope["SKILL_ONLY"] == "s"
     assert scope["SESSION_ONLY"] == "session"
-    assert scope["BLADE_API_URL"] == "session-url"
+    assert scope["BLADE_API_URL"] != "session-url"
 
 
 def test_env_resolver_runtime_env_overrides_session_env(tmp_path: Path) -> None:
@@ -188,6 +197,9 @@ def test_env_resolver_platform_bucket_applies_to_unknown_user(tmp_path: Path) ->
 
     class _Engine:
         def _resolve_session_user_id(self, session_id: str) -> None:
+            return None
+
+        def get_session(self, session_id: str) -> None:
             return None
 
     from blade_agent.server.deps import _make_env_resolver

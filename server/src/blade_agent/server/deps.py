@@ -31,6 +31,7 @@ from .auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from .auth_setup import authenticate_request, init_auth
 from .scheduled_tasks import ScheduledTaskStore
 from .scheduler import SchedulerService
+from .session_access import SessionAccessHostStore
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,7 @@ _sandbox_port_pool: SandboxPortPool | None = None
 _publish_service: PublishService | None = None
 _background_sessions: dict[str, asyncio.Task] = {}
 _runtime_env_store: "RuntimeEnvStore | None" = None
+_session_access_host_store: SessionAccessHostStore | None = None
 
 
 class RuntimeEnvStore:
@@ -108,7 +110,7 @@ def init_deps(
     memory_client: Mem0Client | None = None,
 ) -> None:
     global _engine, _user_db, _vibe_coding_store, _quick_scenario_store, _software_factory_store
-    global _runtime_env_store
+    global _runtime_env_store, _session_access_host_store
     global _api_key_store, _api_key_last_used_buffer, _scheduled_task_store, _scheduler
     global _sandbox_port_pool, _publish_service
     config = EngineConfig()
@@ -121,9 +123,11 @@ def init_deps(
     )
     user_db = UserDB(workspace / ".sessions.db")
     runtime_env_store = RuntimeEnvStore()
+    session_access_host_store = SessionAccessHostStore()
     _engine = engine
     _user_db = user_db
     _runtime_env_store = runtime_env_store
+    _session_access_host_store = session_access_host_store
     _vibe_coding_store = VibeCodingConfigStore(workspace / ".sessions.db")
     _quick_scenario_store = QuickScenarioStore(workspace / ".sessions.db")
     _software_factory_store = SoftwareFactoryStore(
@@ -145,6 +149,7 @@ def init_deps(
     )
     init_auth(user_db)
     engine.set_env_resolver(_make_env_resolver(user_db, runtime_env_store, engine))
+    engine.set_session_access_host_resolver(session_access_host_store.get)
 
 
 def _software_factory_module_blueprints(engine: Engine) -> tuple[ModuleBlueprint, ...]:
@@ -225,6 +230,11 @@ def get_background_sessions() -> dict[str, asyncio.Task]:
 def get_runtime_env_store() -> RuntimeEnvStore:
     assert _runtime_env_store is not None, "RuntimeEnvStore not initialized"
     return _runtime_env_store
+
+
+def get_session_access_host_store() -> SessionAccessHostStore:
+    assert _session_access_host_store is not None, "SessionAccessHostStore not initialized"
+    return _session_access_host_store
 
 
 def get_api_key_store() -> ApiKeyStore:

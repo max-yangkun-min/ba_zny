@@ -211,6 +211,7 @@ class Engine(
                     client=memory_client,
                 )
         self._env_resolver: EnvResolver | None = None
+        self._session_access_host_resolver: Callable[[str], Any | None] | None = None
         if tool_registry is None:
             self._register_builtin_providers(self._execution_runtime)
         self._pending_session_titles: dict[str, dict[str, Any]] = {}
@@ -254,6 +255,7 @@ class Engine(
             sandbox_agents_md_resolver=getattr(
                 self._execution_runtime, "sandbox_agents_md_for_session", None
             ),
+            session_access_host_resolver=self._resolve_session_access_host,
         )
         self.chat = _ChatService(self)
         self._projection_builder_factory = lambda session_id: ProjectionBuilder(
@@ -365,6 +367,25 @@ class Engine(
     def set_env_resolver(self, resolver: EnvResolver | None) -> None:
         """注入用户环境变量解析器。由 server 层装配（闭包内含 UserDB + runtime_env store）。"""
         self._env_resolver = resolver
+
+    def set_session_access_host_resolver(self, resolver: Callable[[str], Any | None] | None) -> None:
+        self._session_access_host_resolver = resolver
+        self._chat_orchestrator.set_session_access_host_resolver(
+            self._resolve_session_access_host
+        )
+
+    def _resolve_session_access_host(self, session_id: str) -> Any | None:
+        if self._session_access_host_resolver is None:
+            return None
+        try:
+            return self._session_access_host_resolver(session_id)
+        except Exception:
+            logger.warning(
+                "session access host resolver failed for session %s",
+                session_id,
+                exc_info=True,
+            )
+            return None
 
     def _resolve_tool_env(self, session_id: str, skill_id: str | None) -> dict[str, str]:
         """稳定的间接层：构造期传给各 ToolProvider，运行期始终读取最新的 _env_resolver。"""

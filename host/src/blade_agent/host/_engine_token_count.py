@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .orchestrator.chat import _build_mode_tool_registry
+from .orchestrator.port_context import build_sandbox_port_mappings
 from .orchestrator.prompt import DEFAULT_BASE_PROMPT
 from .paths import to_display_cwd
 from .sessions import TEMPLATES, TemplateId
@@ -141,14 +142,10 @@ class EngineTokenCountMixin:
         # 与运行期 cwd 一致：持久会话使用 user 级共享 workspace。
         session_dir = self._session_manager.sandbox_workspace_for_session(session_id)
         session_skills = self._skill_registry.get_session_skills(session_dir)
-        read_sandbox_ports = getattr(self._session_manager, "read_sandbox_ports", None)
-        raw_sandbox_ports = read_sandbox_ports(session_id) if read_sandbox_ports else []
-        sandbox_ports = tuple(
-            {
-                "container_port": int(port["container_port"]),
-                "host_port": int(port["host_port"]),
-            }
-            for port in raw_sandbox_ports
+        sandbox_ports = build_sandbox_port_mappings(
+            self._session_manager,
+            session_id,
+            self._resolve_session_access_host,
         )
         prompt = self._prompt_builder.build_prompt(
             template=template,

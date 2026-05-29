@@ -34,10 +34,12 @@ from blade_agent.server.deps import (
     get_engine,
     get_registry_pat_for_user,
     get_runtime_env_store,
+    get_session_access_host_store,
     get_user_db,
     get_vibe_coding_store,
 )
 from blade_agent.server.env_validation import coerce_runtime_env
+from blade_agent.server.session_access import extract_session_access_host
 from blade_agent.server.model_options import validate_allowed_model
 from blade_agent.server.socket_schemas import (
     ChatCompact,
@@ -499,12 +501,14 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if not isinstance(user_id, str) or not isinstance(username, str):
             return False
         registry_token = get_registry_pat_for_user(user_id)
+        access_host = extract_session_access_host(environ)
         await sio.save_session(
             sid,
             {
                 "user_id": user_id,
                 "username": username,
                 "registry_token": registry_token,
+                "access_host": access_host,
             },
         )
         log.info("authenticated user=%s sid=%s", username, sid)
@@ -547,6 +551,12 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     async def _require_session_owner(sid: str, session_id: str) -> bool:
         return await _resolve_session_access_level(sid, session_id) == "owner"
 
+    async def _refresh_session_access_host(sid: str, session_id: str) -> None:
+        socket_session = await sio.get_session(sid)
+        access_host = socket_session.get("access_host") if isinstance(socket_session, dict) else None
+        if access_host is not None:
+            get_session_access_host_store().set(session_id, access_host)
+
     @sio.on("session:subscribe")  # type: ignore[misc]
     async def subscribe(sid: str, data: dict[str, Any]) -> None:
         payload = await _validate_socket_payload(sio, sid, SessionSubscribe, data)
@@ -564,6 +574,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
         room = session_id if access_level == "owner" else shared_viewer_room(session_id)
         await sio.enter_room(sid, room)
+        await _refresh_session_access_host(sid, session_id)
 
     @sio.on("session:unsubscribe")  # type: ignore[misc]
     async def unsubscribe(sid: str, data: dict[str, Any]) -> None:
@@ -605,6 +616,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 to=sid,
             )
             return
+        await _refresh_session_access_host(sid, session_id)
 
         # 仅校验 runtime_env，先不写入共享存储——避免一个被拒绝的 chat:send
         # 篡改另一个正在运行的 chat 的环境变量。

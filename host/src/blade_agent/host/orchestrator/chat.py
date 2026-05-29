@@ -56,8 +56,7 @@ from ..sessions import (
 from ..sessions.templates import DEFAULT_TEMPLATE
 from ..sessions.modes import ToolFilter
 from ..skills import SkillRegistry
-
-from ..solutions import BizRole, PortMapping, Solution, SolutionRegistry, compile_template, resolve_for_db
+from ..solutions import BizRole, Solution, SolutionRegistry, compile_template, resolve_for_db
 from ..tool_host import MutableLoopToolRegistry, ToolConflictError, ToolRegistry, ensure_mcp_providers_for_session_skills
 from ..tool_host.mcp import discover_mcp_provider_names_for_session_skills, narrow_mode_registry_to_session_mcp
 from .chat_compaction import (
@@ -76,6 +75,7 @@ from .chat_history import (
     normalize_runtime_entry_in_place,
 )
 from .plan_progress import PlanProgressTracker
+from .port_context import build_sandbox_port_mappings as build_ports
 from .prompt import DEFAULT_BASE_PROMPT, DEFAULT_NO_SKILL_BASE_PROMPT, PromptBuildResult, PromptBuilder
 
 logger = logging.getLogger(__name__)
@@ -407,6 +407,7 @@ class ChatOrchestrator:
         compaction_enabled: bool = False,
         env_resolver: EnvResolver | None = None,
         sandbox_agents_md_resolver: Callable[[str], Awaitable[str | None]] | None = None,
+        session_access_host_resolver: Callable[[str], Any | None] | None = None,
     ) -> None:
         self._llm = llm
         self._session_manager = session_manager
@@ -434,6 +435,7 @@ class ChatOrchestrator:
         self._compaction_enabled = compaction_enabled
         self._env_resolver = env_resolver
         self._sandbox_agents_md_resolver = sandbox_agents_md_resolver
+        self._session_access_host_resolver = session_access_host_resolver
         self._running_tasks: dict[str, asyncio.Task[ChatResult]] = {}
         self._compaction_tasks: dict[str, CompactionTaskState] = {}
         self._paused_root_dynamic_tools: dict[str, tuple[Any, ...]] = {}
@@ -444,6 +446,9 @@ class ChatOrchestrator:
 
     def set_event_handler(self, event_handler: EventHandler | None) -> None:
         self._event_handler = event_handler
+
+    def set_session_access_host_resolver(self, resolver: Callable[[str], Any | None] | None) -> None:
+        self._session_access_host_resolver = resolver
 
     def emit_partner_skill_installed(
         self,
@@ -1171,15 +1176,8 @@ class ChatOrchestrator:
                 available_env_keys = list(self._env_resolver(session_id, None).keys())
             except Exception:
                 logger.warning("env resolver failed while building prompt", exc_info=True)
-        read_sandbox_ports = getattr(self._session_manager, "read_sandbox_ports", None)
-        raw_sandbox_ports = read_sandbox_ports(session_id) if read_sandbox_ports else []
-        sandbox_ports = tuple(
-            PortMapping(
-                container_port=int(port["container_port"]),
-                host_port=int(port["host_port"]),
-            )
-            for port in raw_sandbox_ports
-        )
+        resolver = self._session_access_host_resolver
+        sandbox_ports = build_ports(self._session_manager, session_id, resolver)
         prompt = self._prompt_builder.build_prompt(
             template=template,
             solution=solution,

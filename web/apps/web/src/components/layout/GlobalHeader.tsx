@@ -9,7 +9,6 @@ import {
   useUiStore,
   copyToClipboard,
 } from "@blade-hq/agent-kit/react"
-import { createVibeCodingSession } from "@blade-hq/agent-kit/api/vibe-coding"
 import { Check, Copy, Lightbulb, Loader2, Pencil, Rocket, Star } from "lucide-react"
 import { useQueryClient } from "@tanstack/react-query"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -228,11 +227,6 @@ function ExtractSkillDialog({
   )
 }
 
-const APP_TEMPLATES: Array<{ id: string; label: string }> = [
-  { id: "basic-app", label: "基本应用" },
-  { id: "electron-app", label: "桌面应用" },
-]
-
 function GenerateAppDialog({
   sessionId,
   onClose,
@@ -241,15 +235,14 @@ function GenerateAppDialog({
   onClose: () => void
 }) {
   const [extraRequirements, setExtraRequirements] = useState("")
-  const [softwareType, setSoftwareType] = useState("basic-app")
   const [loading, setLoading] = useState(false)
 
   const handleConfirm = async () => {
     setLoading(true)
     try {
-      const { session_id: newSessionId } = await createVibeCodingSession({
-        name: "应用生成",
-        coding_template: softwareType,
+      const { session_id: newSessionId } = await sessionsApi.createSessionWithRequest({
+        intent: "应用生成",
+        solution_id: "vibe-coding-v2",
       })
 
       const turns = await sessionsApi.getSessionTurns(sessionId)
@@ -271,7 +264,7 @@ function GenerateAppDialog({
       )
 
       onClose()
-      window.open(`/chat/${encodeURIComponent(newSessionId)}`, "_blank")
+      window.open(`/sol/vibe-coding-v2/sess/${encodeURIComponent(newSessionId)}`, "_blank")
     } catch (error) {
       console.error("Failed to generate app from conversation:", error)
       toast.error("生成应用失败")
@@ -303,26 +296,6 @@ function GenerateAppDialog({
         </div>
 
         <div className="space-y-3 px-5 py-4">
-          <div>
-            <label
-              htmlFor="generate-app-type"
-              className="mb-1.5 block text-sm font-medium text-[hsl(var(--foreground))]"
-            >
-              软件类型
-            </label>
-            <select
-              id="generate-app-type"
-              value={softwareType}
-              onChange={(e) => setSoftwareType(e.target.value)}
-              className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none focus-visible:border-[hsl(var(--ring))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
-            >
-              {APP_TEMPLATES.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
-          </div>
           <div>
             <label
               htmlFor="generate-app-extra"

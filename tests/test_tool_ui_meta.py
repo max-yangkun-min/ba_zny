@@ -92,6 +92,27 @@ def test_extract_tool_ui_payload_inside_bash_output() -> None:
     assert "_meta" not in json.loads(parsed["output"])
 
 
+def test_extract_tool_ui_payload_accepts_blade_ui_cli_json() -> None:
+    cli_output = json.dumps({
+        "_meta": {
+            "ui": {
+                "resourceUri": "http://localhost:5000",
+                "target": "preview",
+                "height": 240,
+                "title": "本地预览",
+            }
+        }
+    })
+    sanitized, ui = extract_tool_ui_payload(cli_output)
+    assert ui == {
+        "resourceUri": "http://localhost:5000",
+        "target": "preview",
+        "height": 240,
+        "title": "本地预览",
+    }
+    assert "_meta" not in json.loads(sanitized)
+
+
 def test_extract_tool_ui_payload_bash_output_plain_text_passes_through() -> None:
     sanitized, ui = extract_tool_ui_payload(
         json.dumps({"command": "ls", "exit_code": 0, "output": "a.txt\nb.txt\n"})

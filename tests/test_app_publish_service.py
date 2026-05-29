@@ -118,6 +118,30 @@ def test_snapshot_workspace_copies_real_files_and_excludes_home_cache(tmp_path: 
     assert (release / "app.py").stat().st_ino != (source / "app.py").stat().st_ino
 
 
+def test_snapshot_workspace_excludes_code_templates(tmp_path: Path) -> None:
+    source = tmp_path / "workspace"
+    source.mkdir()
+    (source / "app.py").write_text("print('ok')", encoding="utf-8")
+    template_dir = source / ".code_templates" / "basic-app"
+    template_dir.mkdir(parents=True)
+    (template_dir / "template.txt").write_text("template", encoding="utf-8")
+
+    release = snapshot_workspace(
+        source,
+        tmp_path / "release",
+        "s1",
+        AppManifest(
+            name="App",
+            start="python app.py",
+            port=3000,
+            include=("app.py", ".code_templates/**"),
+        ),
+    )
+
+    assert (release / "app.py").is_file()
+    assert not (release / ".code_templates").exists()
+
+
 def test_snapshot_workspace_preserves_symlink_without_leaking_host_file(tmp_path: Path) -> None:
     source = tmp_path / "workspace"
     source.mkdir()

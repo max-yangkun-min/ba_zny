@@ -428,13 +428,14 @@ async def test_connect_accepts_casdoor_token(
     assert saved_sessions == [
         (
             "sid-casdoor",
-            {
-                "user_id": "casdoor-user-1",
-                "username": "alice",
-                "registry_token": "casdoor-token",
-            },
-        )
-    ]
+                {
+                    "user_id": "casdoor-user-1",
+                    "username": "alice",
+                    "registry_token": None,
+                    "access_host": None,
+                },
+            )
+        ]
 
 
 @pytest.mark.asyncio
@@ -702,7 +703,9 @@ async def test_chat_send_rejects_shared_viewer(
         {"session_id": "session01", "message": "viewer blocked"},
     )
 
-    assert emitted == [("system:error", {"message": "Access denied for session"})]
+    assert emitted == [
+        ("system:error", {"message": "Access denied for session", "session_id": "session01"})
+    ]
     assert background_sessions == {}
 
 
@@ -747,7 +750,9 @@ async def test_chat_send_rejects_model_outside_allowlist(
         {"session_id": "session01", "message": "hello", "model": "claude-opus"},
     )
 
-    assert emitted == [("system:error", {"message": "Selected model is not allowed"})]
+    assert emitted == [
+        ("system:error", {"message": "Selected model is not allowed", "session_id": "session01"})
+    ]
     assert background_sessions == {}
     assert engine.chat_calls == []
 
@@ -788,5 +793,7 @@ async def test_chat_send_rejects_session_without_owner(
         {"session_id": "session01", "message": "blocked"},
     )
 
-    assert emitted == [("system:error", {"message": "Access denied for session"})]
+    assert emitted == [
+        ("system:error", {"message": "Access denied for session", "session_id": "session01"})
+    ]
     assert engine.chat_calls == []

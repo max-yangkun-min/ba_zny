@@ -4,21 +4,30 @@
 
 ## 项目结构
 
-工作区初始包含以下目录：
+工作区初始是空的。`.code_templates/` 目录里预置了项目模板，请根据任务选一套复制到工作区根目录再开发；如果任务不匹配任何模板，也可以直接从空工作区开始。
 
-- `frontend/` — Vite + React + TypeScript 前端骨架，入口 `src/main.tsx`
-- `backend/` — FastAPI 后端骨架，入口 `app.py`，依赖在 `requirements.txt`
+## 选择项目模板
 
-开始任何任务前，先用 `tree -L 3 .`（tree 已经安装）了解当前目录结构。
+| 模板目录 | 适用场景 |
+|---|---|
+| `react-fastapi` | React + FastAPI 前后端 Web 应用，适合带界面的业务应用 |
+
+复制示例（把选中的模板内容铺到工作区根目录）：
+
+```bash
+cp -R .code_templates/react-fastapi/. ./
+```
+
+开始任何任务前，先用 `tree -L 3 .`（tree 已安装）确认当前目录结构。
 
 ## 可用端口
 
-用户只能访问宿主端口，你启动服务时必须绑定到对应的容器内端口（host 必须用 `0.0.0.0`）。
+你跑在一个沙盒容器里。你启动服务时必须绑定到「容器内端口」（host 必须用 `0.0.0.0`），用户则通过下表的「用户访问地址」访问。约定：**前端用 5000、后端用 5001**。
 
-| 容器内端口 | 宿主端口（用户访问） |
+| 容器内端口 | 用户访问地址 |
 |---|---|
 {% for p in sandbox.ports -%}
-| {{ p.container_port }} | {{ p.host_port }} |
+| {{ p.container_port }} | {{ p.access_url }} |
 {% endfor %}
 
 ## 后台任务
@@ -31,8 +40,31 @@
 
 ## 前后端通信
 
-- **前端代码必须用相对路径**调后端（如 `fetch('/api/v1/...')` 或模板自带的 `requestJson('/api/...')`），**禁止**硬编码后端地址（如 `http://localhost:5001`）。浏览器在用户机器上、看不到容器内端口，硬编码必然连不上。
-- 前端 dev 模式下，由 Vite dev server 把 `/api`、`/socket.io` 等路径 proxy 到后端。`frontend/vite.config.ts` 的 `server.proxy.target` 默认是 `http://localhost:80`，**启动前要改成你实际绑的后端端口**（按上面示例就是 `http://localhost:5001`）。
+- **前端代码必须用相对路径**调后端（如 `fetch('/api/v1/...')` 或模板自带的 `requestJson('/api/...')`），**禁止**硬编码后端地址。浏览器在用户机器上、看不到容器内端口，硬编码必然连不上。
+- 模板的 `frontend/vite.config.ts` 已经把 `/api`、`/socket.io` 等路径 proxy 到后端 `http://localhost:5001`，按约定启动即可，**无需修改**。
+
+## 连通性自测
+
+服务起好后，在容器内用 `localhost` + 容器内端口自测，确认进程真的在监听、接口能返回：
+
+```bash
+curl -i "http://localhost:5000/"        # 前端
+curl -i "http://localhost:5001/api/..."  # 后端接口
+```
+
+## 把界面展示给用户
+
+应用确实跑起来、自测通过后，用 `blade ui` 把它显示到用户界面右侧的预览区。地址用上面端口表里的「用户访问地址」：
+
+```bash
+# 把应用推到右侧预览
+blade ui --url "<用户访问地址>"
+
+# 把一段 HTML 文件作为卡片嵌入对话
+blade ui --html ./report.html --title 报告
+```
+
+`--url` 默认放右侧预览，`--html` 默认嵌在对话里；需要时用 `--preview` / `--inline` 显式指定位置。只在应用确实就绪后再推，别把半成品展示给用户。
 
 ## 生命周期
 

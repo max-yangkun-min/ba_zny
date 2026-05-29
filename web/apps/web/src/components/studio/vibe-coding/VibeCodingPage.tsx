@@ -1,7 +1,5 @@
 import {
-  type CreateVibeCodingSessionParams,
   type VibeCodingSessionInfo,
-  createVibeCodingSession,
   deleteVibeCodingSession,
   exportVibeCodingSession,
   getVibeCodingSessionDebugStatus,
@@ -10,7 +8,7 @@ import {
   listVibeCodingSessionInfos,
 } from "@blade-hq/agent-kit/api/vibe-coding"
 import { useMutation, useQuery, useQueryClient, useQueries } from "@tanstack/react-query"
-import { Code2, Download, ExternalLink, Loader2, Plus, Trash2, Triangle, Upload } from "lucide-react"
+import { Code2, Download, ExternalLink, Loader2, Trash2, Triangle, Upload } from "lucide-react"
 import { toast } from "sonner"
 import { type ReactNode, useRef, useState } from "react"
 
@@ -19,86 +17,6 @@ const CODING_TEMPLATES: { id: string; label: string }[] = [
   { id: "electron-app", label: "桌面应用" },
   // { id: "single-app", label: "单页应用" },
 ]
-
-// -- 新建弹窗 --
-
-interface CreateModalProps {
-  onClose: () => void
-  onCreated: () => void
-}
-
-function CreateModal({ onClose, onCreated }: CreateModalProps) {
-  const [name, setName] = useState("")
-  const [template, setTemplate] = useState("basic-app")
-
-  const mutation = useMutation({
-    mutationFn: (params: CreateVibeCodingSessionParams) => createVibeCodingSession(params),
-    onSuccess: () => {
-      onCreated()
-      onClose()
-    },
-  })
-
-  function handleSubmit(e: React.FormEvent) {
-    e.preventDefault()
-    mutation.mutate({ name: name.trim() || undefined, coding_template: template || "basic-app" })
-  }
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-      <div className="w-full max-w-sm rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-xl">
-        <h2 className="mb-4 text-base font-semibold text-[hsl(var(--foreground))]">新建 Vibe Coding 项目</h2>
-        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="project-name" className="text-sm text-[hsl(var(--muted-foreground))]">项目名称</label>
-            <input
-              id="project-name"
-              className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="我的项目"
-            />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="coding-template" className="text-sm text-[hsl(var(--muted-foreground))]">编码模版</label>
-            <select
-              id="coding-template"
-              className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
-              value={template}
-              onChange={(e) => setTemplate(e.target.value)}
-            >
-              {CODING_TEMPLATES.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          {mutation.error && (
-            <p className="text-xs text-red-400">{(mutation.error as Error).message}</p>
-          )}
-          <div className="flex justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg px-4 py-2 text-sm text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
-            >
-              取消
-            </button>
-            <button
-              type="submit"
-              disabled={mutation.isPending}
-              className="flex items-center gap-1.5 rounded-lg bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] hover:opacity-90 disabled:opacity-60"
-            >
-              {mutation.isPending && <Loader2 size={14} className="animate-spin" />}
-              创建
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  )
-}
 
 // -- 导入弹窗 --
 
@@ -377,7 +295,6 @@ function SessionCard({
 
 export function VibeCodingPage() {
   const queryClient = useQueryClient()
-  const [showCreate, setShowCreate] = useState(false)
   const [showImport, setShowImport] = useState(false)
   const [deletingIds, setDeletingIds] = useState<Set<string>>(new Set())
   const [exportingIds, setExportingIds] = useState<Set<string>>(new Set())
@@ -499,14 +416,6 @@ export function VibeCodingPage() {
             <Upload size={15} />
             导入项目
           </button>
-          <button
-            type="button"
-            onClick={() => setShowCreate(true)}
-            className="flex items-center gap-1.5 rounded-lg bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] hover:opacity-90"
-          >
-            <Plus size={15} />
-            新建项目
-          </button>
         </div>
       </div>
 
@@ -523,7 +432,7 @@ export function VibeCodingPage() {
               <Triangle size={20} className="rotate-90 text-[hsl(var(--muted-foreground))]" />
             </div>
             <p className="text-sm text-[hsl(var(--muted-foreground))]">
-              还没有 Vibe Coding 项目，点击「新建项目」开始
+              暂无 V1 历史项目
             </p>
           </div>
         ) : (
@@ -551,9 +460,6 @@ export function VibeCodingPage() {
         )}
       </div>
 
-      {showCreate && (
-        <CreateModal onClose={() => setShowCreate(false)} onCreated={invalidate} />
-      )}
       {showImport && (
         <ImportModal onClose={() => setShowImport(false)} onImported={invalidate} />
       )}

@@ -150,6 +150,7 @@ class EngineRuntimeMixin:
                 )
             ),
             on_child_pause=self._set_fork_pause_state,
+            session_access_host_resolver=self._resolve_session_access_host,
             tool_registry_token=self._resolve_session_registry_token(request.context.session_id),
         )
 

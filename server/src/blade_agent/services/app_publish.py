@@ -34,6 +34,8 @@ FORCED_EXCLUDE_PATTERNS = (
     ".DS_Store",
     ".home",
     ".home/**",
+    ".code_templates",
+    ".code_templates/**",
 )
 _OS_APP_ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,63}$")
 _OS_APP_SAFE_RE = re.compile(r"[^a-z0-9-]+")
@@ -175,6 +177,9 @@ def snapshot_workspace(source: Path, release_root: Path, session_id: str, manife
         for name in names:
             relative = (base / name).as_posix() if base.as_posix() != "." else name
             path = source / relative
+            if _matches_any(relative, FORCED_EXCLUDE_PATTERNS):
+                ignored.add(name)
+                continue
             if path.is_dir() and manifest.include and _could_contain_included_file(relative, manifest):
                 continue
             if not _should_copy(relative, manifest):

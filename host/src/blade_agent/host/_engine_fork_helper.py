@@ -16,6 +16,7 @@ from blade_agent.core.tracing import build_trace_headers, extract_trace_context
 
 from .fork_pause import ChildPauseState, build_child_pause_entry
 from .memory import MemoryInjectionCoordinator, MemoryStore
+from .orchestrator.port_context import build_sandbox_port_mappings
 from .orchestrator.prompt import DEFAULT_BASE_PROMPT
 from .paths import to_display_cwd
 from .sessions import TEMPLATES, TemplateId
@@ -46,6 +47,7 @@ async def spawn_fork_agent(
     memory_store: MemoryStore | None = None,
     on_entry: Callable[[str, dict[str, Any]], None] | None = None,
     on_child_pause: Callable[[ChildPauseState], None] | None = None,
+    session_access_host_resolver: Callable[[str], Any | None] | None = None,
     tool_registry_token: str | None = None,
 ) -> ToolResult:
     """Run a fork agent loop — extracted from Engine for file-size reasons."""
@@ -121,14 +123,10 @@ async def spawn_fork_agent(
                 len(mem_result["skill_memories"]), len(mem_result["general_memories"]),
             )
 
-    read_sandbox_ports = getattr(session_manager, "read_sandbox_ports", None)
-    raw_sandbox_ports = read_sandbox_ports(session_id) if read_sandbox_ports else []
-    sandbox_ports = tuple(
-        {
-            "container_port": int(port["container_port"]),
-            "host_port": int(port["host_port"]),
-        }
-        for port in raw_sandbox_ports
+    sandbox_ports = build_sandbox_port_mappings(
+        session_manager,
+        session_id,
+        session_access_host_resolver,
     )
     prompt = prompt_builder.build_prompt(
         template=template,
@@ -327,4 +325,3 @@ async def spawn_fork_agent(
             ok=ok,
             error=error,
         )
-

@@ -8,7 +8,6 @@ import {
   useAuthStore,
   useSessionStore,
 } from "@blade-hq/agent-kit/react"
-import { createVibeCodingSession } from "@blade-hq/agent-kit/api/vibe-coding"
 import { useEffect } from "react"
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
 import { useLocation } from "wouter"
@@ -93,17 +92,26 @@ export function HomePage() {
 
     try {
       let sessionId: string
+      let sessionPath: string
 
       if (isAppDevMode) {
-        const result = await createVibeCodingSession({
-          name: intent,
-          coding_template: "basic-app",
+        const result = await sessionsApi.createSessionWithRequest({
+          intent,
+          solution_id: "vibe-coding-v2",
           model,
         })
         sessionId = result.session_id
+        sessionPath = `/sol/vibe-coding-v2/sess/${sessionId}`
         const now = new Date().toISOString()
         registerCreatedSession(
-          { id: sessionId, intent, status: "created", created_at: now, updated_at: now, template_id: "vibe_coding" },
+          {
+            id: sessionId,
+            intent,
+            status: "created",
+            created_at: now,
+            updated_at: now,
+            solution_id: "vibe-coding-v2",
+          },
           mode,
         )
       } else {
@@ -113,6 +121,7 @@ export function HomePage() {
           is_persistent: persistentDefault,
         })
         sessionId = result.session_id
+        sessionPath = `/chat/${sessionId}`
         const now = new Date().toISOString()
         registerCreatedSession(
           {
@@ -172,7 +181,7 @@ export function HomePage() {
       )
       updateSessionIntent(sessionId, intent)
       setMode(sessionId, mode)
-      navigate(`/chat/${sessionId}`)
+      navigate(sessionPath)
       getSocket().send(sessionId, message, mode, undefined, { model: model || undefined })
     } catch (error) {
       console.error("[home] failed to create session", error)

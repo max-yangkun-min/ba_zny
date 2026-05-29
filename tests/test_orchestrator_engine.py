@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 import blade_agent.host._engine_helpers as helpers_module
+import blade_agent.host._engine_fork_helper as fork_helper_module
 import blade_agent.host._engine_memory as engine_memory_module
 import blade_agent.host.engine as engine_module
 from blade_agent.core.runtime.types import AgentLoopResult, ToolCallContext
@@ -181,13 +182,14 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
             finish_reason="max_turns",
         )
 
-    monkeypatch.setattr(helpers_module, "agent_loop", fake_agent_loop)
+    monkeypatch.setattr(fork_helper_module, "agent_loop", fake_agent_loop)
 
     session_info = SimpleNamespace(template_id="default")
     session_manager = SimpleNamespace(
         index=SimpleNamespace(get=lambda session_id: session_info if session_id == "session-1" else None),
         get_session_config=lambda session_id: SimpleNamespace(model="session-model", enable_thinking=True),
         user_workspace=lambda session_id: tmp_path,
+        sandbox_workspace_for_session=lambda session_id: tmp_path,
         context_builder=lambda session_id: SimpleNamespace(build_llm_context=lambda: []),
         mode_manager=SimpleNamespace(
             get_spec=lambda mode: SimpleNamespace(id=mode, title="执行模式", prompt="", tool_filter=None)
@@ -217,7 +219,7 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
         max_turns=9,
     )
 
-    result = await helpers_module.spawn_fork_agent(
+    result = await fork_helper_module.spawn_fork_agent(
         request=request,
         session_manager=session_manager,
         skill_registry=SimpleNamespace(get_body=lambda skill_id: ""),
@@ -266,13 +268,14 @@ async def test_spawn_fork_agent_appends_child_pause_entry_when_child_pauses(
             },
         )
 
-    monkeypatch.setattr(helpers_module, "agent_loop", fake_agent_loop)
+    monkeypatch.setattr(fork_helper_module, "agent_loop", fake_agent_loop)
 
     session_info = SimpleNamespace(template_id="default", user_id="user-1")
     session_manager = SimpleNamespace(
         index=SimpleNamespace(get=lambda session_id: session_info if session_id == "session-1" else None),
         get_session_config=lambda session_id: SimpleNamespace(model="session-model", enable_thinking=True),
         user_workspace=lambda session_id: tmp_path,
+        sandbox_workspace_for_session=lambda session_id: tmp_path,
         context_builder=lambda session_id: SimpleNamespace(build_llm_context=lambda: []),
         mode_manager=SimpleNamespace(
             get_spec=lambda mode: SimpleNamespace(id=mode, title="执行模式", prompt="", tool_filter=None)
@@ -305,7 +308,7 @@ async def test_spawn_fork_agent_appends_child_pause_entry_when_child_pauses(
         parent_tool_call_id="fork-call-1",
     )
 
-    result = await helpers_module.spawn_fork_agent(
+    result = await fork_helper_module.spawn_fork_agent(
         request=request,
         session_manager=session_manager,
         skill_registry=SimpleNamespace(get_body=lambda skill_id: ""),

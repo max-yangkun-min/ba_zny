@@ -20,6 +20,7 @@ _ENV = jinja2.Environment(
 class PortMapping:
     container_port: int
     host_port: int
+    access_url: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +54,7 @@ class SolutionRenderContext:
                     {
                         "container_port": port.container_port,
                         "host_port": port.host_port,
+                        "access_url": port.access_url,
                     }
                     for port in self.sandbox_ports
                 ],

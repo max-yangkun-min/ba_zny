@@ -8,6 +8,7 @@ from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.orchestrator import PromptBuilder
 from blade_agent.host.sessions import MODES, ModeId
 from blade_agent.host.sessions.templates import SessionTemplate, TemplateId
+from blade_agent.host.solutions import Solution, SolutionRegistry, compile_template
 
 
 def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
@@ -65,6 +66,67 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
     ]
     assert result.system_prompt == "\n\n".join(expected_system_parts)
     assert result.user_message_injections == (PromptBuilder.build_auto_search_prompt([remote_skill]),)
+
+
+def test_prompt_builder_renders_sandbox_port_access_url() -> None:
+    builder = PromptBuilder()
+    solution = Solution(
+        id="vibe-coding-v2",
+        name="应用开发 v2",
+        version="0.1.0",
+        layout_type="default",
+        source_dir=Path("/tmp/solution"),
+        compiled_template=compile_template(
+            "{% for p in sandbox.ports %}{{ p.container_port }}={{ p.access_url }}\n{% endfor %}",
+            name="test",
+        ),
+    )
+
+    result = builder.build_prompt(
+        solution=solution,
+        mode=MODES[ModeId.EXECUTING],
+        sandbox_ports=[
+            {
+                "container_port": 5000,
+                "host_port": 30000,
+                "access_url": "http://localhost:30000",
+            }
+        ],
+    )
+
+    assert "5000=http://localhost:30000" in result.system_prompt
+
+
+def test_vibe_coding_v2_prompt_renders_template_ports_and_blade_ui() -> None:
+    builder = PromptBuilder()
+    solution = SolutionRegistry.scan_builtin().get("vibe-coding-v2")
+
+    result = builder.build_prompt(
+        solution=solution,
+        mode=MODES[ModeId.EXECUTING],
+        sandbox_ports=[
+            {
+                "container_port": 5000,
+                "host_port": 30000,
+                "access_url": "http://app.local:30000",
+            },
+            {
+                "container_port": 5001,
+                "host_port": 30001,
+                "access_url": "http://app.local:30001",
+            },
+        ],
+        sandbox_enabled=True,
+    )
+
+    prompt = result.system_prompt
+    assert "| `react-fastapi` | React + FastAPI 前后端 Web 应用，适合带界面的业务应用 |" in prompt
+    assert "cp -R .code_templates/react-fastapi/. ./" in prompt
+    assert "| 5000 | http://app.local:30000 |" in prompt
+    assert "| 5001 | http://app.local:30001 |" in prompt
+    assert 'blade ui --url "<用户访问地址>"' in prompt
+    assert "blade ui --html ./report.html --title 报告" in prompt
+    assert "http://localhost:5001" in prompt
 
 
 def test_prompt_builder_tool_guidance_uses_llm_visible_tool_names() -> None:

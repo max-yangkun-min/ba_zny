@@ -40,6 +40,7 @@ v1 范围：记忆机制（memory search/list/get/write）。
 	root.AddCommand(newDeployCmd())
 	root.AddCommand(newUndeployCmd())
 	root.AddCommand(newSessionCmd())
+	root.AddCommand(newUiCmd())
 	root.AddCommand(newVersionCmd())
 	return root
 }
