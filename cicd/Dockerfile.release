@@ -91,12 +91,15 @@ FROM python-pyarmor-base AS python-final
 
 ARG ENCRYPT=false
 
-RUN if [ "$ENCRYPT" = "true" ]; then \
-    SITE_PKG=$(.venv/bin/python -c "import site; print(site.getsitepackages()[0])") && \
+# 加密只改源码目录(core/host)，PyArmor runtime 单独固化到 /pyarmor-runtime（不写进 .venv）。
+# 这样运行镜像可从未加密的 python-build 拷干净 .venv（大且稳定），runtime 单独成小层。
+# ENCRYPT=false 时 /pyarmor-runtime 为空目录，运行镜像照常拷贝（无内容）。
+RUN mkdir -p /pyarmor-runtime && \
+    if [ "$ENCRYPT" = "true" ]; then \
     pyarmor gen -r --exclude '**/langchain_runner.py' --exclude '**/_templates' core/src/blade_agent/core host/src/blade_agent/host && \
     cp -rf dist/core/* core/src/blade_agent/core/ && \
     cp -rf dist/host/* host/src/blade_agent/host/ && \
-    cp -r dist/pyarmor_runtime_*/ "${SITE_PKG}/" && \
+    cp -r dist/pyarmor_runtime_* /pyarmor-runtime/ && \
     rm -rf dist && pip uninstall -y pyarmor-cli pyarmor.cli.core; \
     fi
 
@@ -133,7 +136,11 @@ RUN pip install --no-cache-dir --timeout 600 --retries 5 uv==0.11.11
 
 COPY cicd/third-party/pyproject.toml ./
 
-# 逐包安装：单个包失败（如无 ARM wheel 且编译失败）只跳过，不阻塞整体
+ARG SOURCE_DATE_EPOCH=1704067200
+
+# 逐包安装：单个包失败（如无 ARM wheel 且编译失败）只跳过，不阻塞整体。
+# 安装后做可复现处理：改用 hash-based pyc（不含 mtime 字段）+ 统一所有文件 mtime，
+# 使 COPY 进运行镜像的这层 .venv 在依赖版本不变时跨 build 产生相同 digest，可跨版本复用。
 RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
     uv venv /third-party/.venv && \
     python -c "\
@@ -143,7 +150,10 @@ pathlib.Path('packages.txt').write_text('\n'.join(deps))" && \
     while IFS= read -r pkg; do \
         uv pip install --python /third-party/.venv/bin/python "$pkg" \
             || echo "WARN: skipped $pkg"; \
-    done < packages.txt
+    done < packages.txt && \
+    find /third-party/.venv -name '__pycache__' -type d -prune -exec rm -rf {} + && \
+    { python -m compileall -q -f --invalidation-mode unchecked-hash /third-party/.venv || true; } && \
+    find /third-party/.venv -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +
 
 
 FROM ${DOCKER_CLI_IMAGE} AS docker-cli
@@ -183,7 +193,16 @@ RUN sed -i 's/^Components: main$/Components: main contrib/' /etc/apt/sources.lis
         ttf-mscorefonts-installer \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=python-final /app /app
+# 分层拷贝：把"每次构建必变"的内容(业务源码/加密产物)与"依赖不变就稳定"的 .venv 隔离，
+# 最大化跨版本镜像层复用。.venv 取自 python-build(加密前，无 PyArmor runtime 污染)。
+COPY --from=python-build /app/.venv /app/.venv
+COPY --from=python-final /pyarmor-runtime/ /app/.venv/lib/python3.12/site-packages/
+COPY --from=python-final /app/coding_templates /app/coding_templates
+COPY --from=python-final /app/pyproject.toml /app/uv.lock /app/
+COPY --from=python-final /app/core /app/core
+COPY --from=python-final /app/host /app/host
+COPY --from=python-final /app/server /app/server
+COPY --from=python-final /app/tui /app/tui
 COPY web/apps/web/dist /app/web/apps/web/dist
 COPY --from=third-party-build /third-party/.venv /app/third-party/.venv
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
