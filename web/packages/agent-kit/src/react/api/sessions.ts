@@ -1,6 +1,13 @@
 import type { SessionsResource } from "../../client/resources/sessions"
-import { getClient } from "./client"
+import { apiFetch, getClient } from "./client"
 export type * from "../../client/resources/sessions"
+
+export interface SessionExtraInfo {
+  session_id?: string | null
+  extra?: Record<string, unknown> | null
+  created_at?: string
+  updated_at?: string
+}
 
 const r = (): SessionsResource => getClient().sessions
 
@@ -44,3 +51,9 @@ export const getDownloadDirUrl = (...args: Parameters<SessionsResource["getDownl
 export const exportSession = (...args: Parameters<SessionsResource["exportSession"]>) => r().exportSession(...args)
 export const previewImport = (...args: Parameters<SessionsResource["previewImport"]>) => r().previewImport(...args)
 export const importSession = (...args: Parameters<SessionsResource["importSession"]>) => r().importSession(...args)
+
+export function getSessionExtraInfoByTask(taskId: string): Promise<SessionExtraInfo> {
+  return apiFetch<SessionExtraInfo>(
+    `/api/sessions/extra_info/by_task/${encodeURIComponent(taskId)}`,
+  )
+}

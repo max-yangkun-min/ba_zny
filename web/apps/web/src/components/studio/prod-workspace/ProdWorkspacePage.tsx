@@ -1,4 +1,4 @@
-import type { UserWorkspace } from "@blade-hq/agent-kit/react"
+import type { UserWorkspace, WorkspaceIssue } from "@blade-hq/agent-kit/react"
 import { prodSolutionApi } from "@blade-hq/agent-kit/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
@@ -17,8 +17,9 @@ import {
   Paperclip,
   X,
 } from "lucide-react"
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import type { ReactNode } from "react"
+import { toast } from "sonner"
 import { useLocation } from "wouter"
 import { StudioSharedSidebar } from "../StudioSharedSidebar"
 import { ProdWorkspaceIssuesPanel } from "./ProdWorkspaceIssuesPanel"
@@ -40,6 +41,14 @@ const ISSUE_PRIORITY_LABEL = {
   low: "低",
   none: "无优先级",
 } as const
+
+type DuplicateIssueNotice = {
+  id?: string
+  identifier?: string
+  title?: string
+}
+
+type BucketedIssuesData = Array<readonly [string, { issues?: WorkspaceIssue[] }]>
 
 export function ProdWorkspacePage({
   workspaceSlug,
@@ -100,12 +109,73 @@ export function ProdWorkspacePage({
   const [issueDueDate, setIssueDueDate] = useState("")
   const [issueKeepOpen, setIssueKeepOpen] = useState(false)
   const [issueDialogExpanded, setIssueDialogExpanded] = useState(false)
+  const [duplicateIssueNotice, setDuplicateIssueNotice] = useState<DuplicateIssueNotice | null>(null)
 
   const workspaceAgentsQuery = useQuery({
     queryKey: ["prod-users", "workspace-agents", selectedWorkspaceId, issueDialogOpen],
     queryFn: () => prodSolutionApi.listWorkspaceAgents(selectedWorkspaceId),
     enabled: issueDialogOpen && !!selectedWorkspaceId,
   })
+  const openIssueDetail = useCallback(
+    (nextIssueId: string) => {
+      const slug = selectedWorkspace?.slug || selectedWorkspaceId
+      setLocation(
+        `/studio/prod_workspaces/${encodeURIComponent(slug)}/issue/${encodeURIComponent(nextIssueId)}`,
+      )
+    },
+    [selectedWorkspace?.slug, selectedWorkspaceId, setLocation],
+  )
+  const handleIssueCreateError = useCallback(
+    async (error: Error) => {
+      const duplicate = parseDuplicateIssueError(error.message)
+      if (!duplicate) {
+        toast.error(error.message || "创建任务失败")
+        return
+      }
+
+      const cachedIssues =
+        queryClient
+          .getQueryData<BucketedIssuesData>([
+            "prod-workspace-issues",
+            "bucketed",
+            selectedWorkspaceId,
+          ])
+          ?.flatMap(([, payload]) => payload.issues ?? []) ?? []
+      let issue = findDuplicateIssue(cachedIssues, duplicate)
+      if (!issue) {
+        try {
+          const payload = await prodSolutionApi.queryWorkspaceIssues(selectedWorkspaceId, {
+            limit: 100,
+            offset: 0,
+            open_only: true,
+          })
+          issue = findDuplicateIssue(payload.issues, duplicate)
+        } catch {
+          // 看板缓存找不到时只展示提示，不阻断用户继续编辑。
+        }
+      }
+
+      const notice = {
+        ...duplicate,
+        id: typeof issue?.id === "string" ? issue.id : undefined,
+        title: String(issue?.title || duplicate.title || issueTitle),
+      }
+      setDuplicateIssueNotice(notice)
+      toast.error("存在同名任务", {
+        description: `${notice.identifier ? `${notice.identifier} ` : ""}${notice.title ?? ""}`.trim(),
+        action: notice.id
+          ? {
+              label: "查看",
+              onClick: () => {
+                setIssueDialogOpen(false)
+                openIssueDetail(notice.id as string)
+              },
+            }
+          : undefined,
+      })
+    },
+    [issueTitle, openIssueDetail, queryClient, selectedWorkspaceId],
+  )
   const issueCreateMutation = useMutation({
     mutationFn: () =>
       prodSolutionApi.createWorkspaceIssue(selectedWorkspaceId, {
@@ -126,6 +196,7 @@ export function ProdWorkspacePage({
         project: issueProject || undefined,
       }),
     onSuccess: () => {
+      setDuplicateIssueNotice(null)
       if (!issueKeepOpen) setIssueDialogOpen(false)
       setIssueTitle("")
       setIssueDescription("")
@@ -139,6 +210,9 @@ export function ProdWorkspacePage({
       queryClient.invalidateQueries({
         queryKey: ["prod-workspace-issues", "bucketed", selectedWorkspaceId],
       })
+    },
+    onError: (error) => {
+      void handleIssueCreateError(error)
     },
   })
   const workspaceCreateMutation = useMutation({
@@ -228,10 +302,7 @@ export function ProdWorkspacePage({
                     selectedIssueId={issueId}
                     detailOnly={!!issueId}
                     onSelectIssue={(nextIssueId) => {
-                      const slug = selectedWorkspace?.slug || selectedWorkspaceId
-                      setLocation(
-                        `/studio/prod_workspaces/${encodeURIComponent(slug)}/issue/${encodeURIComponent(nextIssueId)}`,
-                      )
+                      openIssueDetail(nextIssueId)
                     }}
                     onCloseIssue={() => setLocation("/studio/prod_workspaces")}
                     onCreateIssue={() => setIssueDialogOpen(true)}
@@ -280,7 +351,10 @@ export function ProdWorkspacePage({
             <div className="shrink-0 px-5 pb-2">
               <input
                 value={issueTitle}
-                onChange={(event) => setIssueTitle(event.target.value)}
+                onChange={(event) => {
+                  setIssueTitle(event.target.value)
+                  setDuplicateIssueNotice(null)
+                }}
                 onKeyDown={(event) => {
                   if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
                     issueCreateMutation.mutate()
@@ -356,7 +430,27 @@ export function ProdWorkspacePage({
               </button>
             </div>
 
-            {issueCreateMutation.isError ? (
+            {duplicateIssueNotice ? (
+              <div className="flex shrink-0 items-center justify-between gap-3 px-5 pb-2 text-xs text-red-500">
+                <span className="min-w-0 truncate">
+                  存在同名任务：
+                  {duplicateIssueNotice.identifier ? `${duplicateIssueNotice.identifier} ` : ""}
+                  {duplicateIssueNotice.title || issueTitle}
+                </span>
+                {duplicateIssueNotice.id ? (
+                  <button
+                    type="button"
+                    className="shrink-0 rounded border border-red-200 px-2 py-1 text-red-600 hover:bg-red-50"
+                    onClick={() => {
+                      setIssueDialogOpen(false)
+                      openIssueDetail(duplicateIssueNotice.id as string)
+                    }}
+                  >
+                    查看
+                  </button>
+                ) : null}
+              </div>
+            ) : issueCreateMutation.isError ? (
               <div className="shrink-0 px-5 pb-2 text-xs text-red-500">{issueCreateMutation.error.message}</div>
             ) : null}
             {issueCreateMutation.isSuccess && issueKeepOpen ? (
@@ -637,4 +731,27 @@ function priorityLevel(priority: string): number {
   if (priority === "medium") return 1
   if (priority === "high") return 2
   return 3
+}
+
+function parseDuplicateIssueError(message: string): DuplicateIssueNotice | null {
+  if (!message.includes("Active duplicate issue exists")) return null
+  const match = message.match(/Active duplicate issue exists:\s+([A-Z]+-\d+)\s+(.+?)\s+\(status:/)
+  if (!match) return { title: "" }
+  return {
+    identifier: match[1],
+    title: match[2]?.trim(),
+  }
+}
+
+function findDuplicateIssue(
+  issues: WorkspaceIssue[],
+  duplicate: DuplicateIssueNotice,
+): WorkspaceIssue | undefined {
+  const identifier = duplicate.identifier?.toLowerCase()
+  const title = duplicate.title?.trim().toLowerCase()
+  return issues.find((issue) => {
+    const issueIdentifier = String(issue.identifier ?? "").toLowerCase()
+    const issueTitle = String(issue.title ?? "").trim().toLowerCase()
+    return (!!identifier && issueIdentifier === identifier) || (!!title && issueTitle === title)
+  })
 }

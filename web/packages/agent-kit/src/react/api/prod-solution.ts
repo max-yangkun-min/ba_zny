@@ -1,4 +1,4 @@
-import { apiFetch } from "./client"
+import { apiFetch, getClient } from "./client"
 
 export interface ProdSolution {
   id: string
@@ -320,13 +320,19 @@ export async function createWorkspaceIssue(
   workspaceId: string,
   request: WorkspaceIssueCreateRequest,
 ): Promise<Record<string, unknown>> {
-  return apiFetch<Record<string, unknown>>(
+  const response = await getClient().fetch(
+    "POST",
     `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/issues`,
     {
-      method: "POST",
+      expectOk: false,
+      headers: { "content-type": "application/json" },
       body: JSON.stringify(request),
     },
   )
+  if (!response.ok) {
+    throw new Error(await readApiErrorMessage(response))
+  }
+  return response.json() as Promise<Record<string, unknown>>
 }
 
 export async function listWorkspaceIssues(workspaceId: string): Promise<WorkspaceIssue[]> {
@@ -343,6 +349,17 @@ function issueSearch(params: Record<string, string | number | boolean | undefine
     search.set(key, String(value))
   }
   return search.toString()
+}
+
+async function readApiErrorMessage(response: Response): Promise<string> {
+  try {
+    const payload = (await response.json()) as { detail?: unknown }
+    const detail = payload.detail
+    if (typeof detail === "string" && detail.trim()) return detail
+  } catch {
+    // Fall through to status text.
+  }
+  return `请求失败：${response.status} ${response.statusText}`
 }
 
 export async function queryWorkspaceIssues(

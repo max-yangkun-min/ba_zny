@@ -61,6 +61,7 @@ export type {
   ProdSolution,
 } from "./api/prod-solution"
 export * as sessionsApi from "./api/sessions"
+export type { SessionExtraInfo } from "./api/sessions"
 export * as userPreferencesApi from "./api/user-preferences"
 export * as solutionsApi from "./api/solutions"
 export * as scenariosApi from "./api/scenarios"

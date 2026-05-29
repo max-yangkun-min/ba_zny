@@ -58,6 +58,7 @@ from .routes import (
     scheduled_tasks,
     software_factory,
     scenarios,
+    session_extra_info,
     sessions,
     share,
     skill_data,
@@ -503,6 +504,7 @@ def create_app(
     app.include_router(gis.router)
     app.include_router(skill_data.router)
     app.include_router(sessions.router)
+    app.include_router(session_extra_info.router)
     app.include_router(user_preferences.router)
     app.include_router(user_env.router)
     app.include_router(admin_env.router)

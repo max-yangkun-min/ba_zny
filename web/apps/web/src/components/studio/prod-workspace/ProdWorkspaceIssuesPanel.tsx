@@ -1,5 +1,6 @@
 import type {
   IssuePriority,
+  SessionExtraInfo,
   IssueStatus,
   WorkspaceIssue,
   WorkspaceIssueTaskRun,
@@ -7,7 +8,7 @@ import type {
   WorkspaceIssueUsageSummary,
   WorkspaceMember,
 } from "@blade-hq/agent-kit/react"
-import { prodSolutionApi } from "@blade-hq/agent-kit/react"
+import { prodSolutionApi, sessionsApi } from "@blade-hq/agent-kit/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   AlertCircle,
@@ -997,6 +998,23 @@ function IssueDetailPane({
     queryKey: ["prod-workspace-issue-task-runs", workspaceId, issueId],
     queryFn: () => prodSolutionApi.getWorkspaceIssueTaskRuns(workspaceId, issueId),
   })
+  const taskIds = useMemo(
+    () => Array.from(new Set((tasksQuery.data ?? []).map(getTaskRunTaskId).filter(Boolean))),
+    [tasksQuery.data],
+  )
+  const taskSessionsQuery = useQuery({
+    queryKey: ["session-extra-info-by-task", taskIds],
+    enabled: taskIds.length > 0,
+    queryFn: async () => {
+      const entries = await Promise.all(
+        taskIds.map(async (taskId) => {
+          const info = await sessionsApi.getSessionExtraInfoByTask(taskId)
+          return [taskId, info] as const
+        }),
+      )
+      return Object.fromEntries(entries)
+    },
+  })
   const usageQuery = useQuery({
     queryKey: ["prod-workspace-issue-usage", workspaceId, issueId],
     queryFn: () => prodSolutionApi.getWorkspaceIssueUsage(workspaceId, issueId),
@@ -1134,6 +1152,7 @@ function IssueDetailPane({
                 loading={tasksQuery.isLoading}
                 tasks={tasksQuery.data ?? []}
                 error={tasksQuery.error instanceof Error ? tasksQuery.error.message : null}
+                taskSessionLinks={taskSessionsQuery.data ?? {}}
               />
             </DetailSideSection>
             {usageHasData(usageQuery.data) ? (
@@ -1375,11 +1394,13 @@ function ExecutionLog({
   loading,
   tasks,
   error,
+  taskSessionLinks = {},
   compact = false,
 }: {
   loading: boolean
   tasks: WorkspaceIssueTaskRun[]
   error: string | null
+  taskSessionLinks?: Record<string, SessionExtraInfo>
   compact?: boolean
 }) {
   return (
@@ -1398,23 +1419,41 @@ function ExecutionLog({
         <p className="text-xs text-[hsl(var(--muted-foreground))]">暂无执行记录。</p>
       ) : (
         <div className="space-y-1">
-          {tasks.map((task) => (
-            <div key={task.id} className="rounded-md px-2 py-1.5 transition-colors hover:bg-[hsl(var(--accent)/0.45)]">
-              <div className="flex items-center gap-2">
-                <TaskStatusIcon status={task.status} />
-                <span className="min-w-0 flex-1 truncate text-xs font-medium">
-                  {task.title || task.name || task.goal || task.id}
-                </span>
+          {tasks.map((task) => {
+            const taskId = getTaskRunTaskId(task)
+            const sessionId = taskId ? taskSessionLinks[taskId]?.session_id : null
+            return (
+              <div key={task.id} className="rounded-md px-2 py-1.5 transition-colors hover:bg-[hsl(var(--accent)/0.45)]">
+                <div className="flex items-center gap-2">
+                  <TaskStatusIcon status={task.status} />
+                  <span className="min-w-0 flex-1 truncate text-xs font-medium">
+                    {task.title || task.name || task.goal || task.id}
+                  </span>
+                </div>
+                <div className="mt-1 flex items-center gap-2 text-[11px] text-[hsl(var(--muted-foreground))]">
+                  <span>{formatDate(task.updated_at || task.completed_at || task.started_at || task.created_at)}</span>
+                  {typeof sessionId === "string" && sessionId ? (
+                    <a
+                      href={`/chat/${encodeURIComponent(sessionId)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-medium text-[hsl(var(--primary))] hover:underline"
+                    >
+                      详情
+                    </a>
+                  ) : null}
+                </div>
               </div>
-              <div className="mt-1 text-[11px] text-[hsl(var(--muted-foreground))]">
-                {formatDate(task.updated_at || task.completed_at || task.started_at || task.created_at)}
-              </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
     </section>
   )
+}
+
+function getTaskRunTaskId(task: WorkspaceIssueTaskRun): string {
+  return String(task.task_id || task.id || "").trim()
 }
 
 function ActorInline({
@@ -1859,7 +1898,11 @@ function formatDate(value: unknown): string {
   if (!text) return "-"
   const date = new Date(text)
   if (Number.isNaN(date.getTime())) return text
-  return date.toLocaleDateString("en-US", { month: "short", day: "numeric" })
+  return date.toLocaleDateString("zh-CN", {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+  })
 }
 
 function formatRelativeTime(value: unknown): string {

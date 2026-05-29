@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
+from typing import Any
 
 from .templates import (
     LEGACY_ENTRY_TYPE_TO_TEMPLATE_ID,
@@ -28,6 +29,18 @@ def _now() -> datetime:
 
 def _escape_like_prefix(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _contains_task_id(value: object, task_id: str) -> bool:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "task_id" and str(item) == task_id:
+                return True
+            if _contains_task_id(item, task_id):
+                return True
+    if isinstance(value, list):
+        return any(_contains_task_id(item, task_id) for item in value)
+    return False
 
 
 class SessionStatus(str, Enum):
@@ -80,6 +93,14 @@ class SessionShareInfo:
     created_at: datetime
     expires_at: datetime | None
     revoked: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class SessionExtraInfo:
+    session_id: str
+    extra: dict[str, Any]
+    created_at: datetime
+    updated_at: datetime
 
 
 class SessionIndex:
@@ -157,6 +178,7 @@ class SessionIndex:
         self._ensure_column("workspace_id", "TEXT")
         self._ensure_column("disable_tools_json", "TEXT NOT NULL DEFAULT '[]'")
         self._ensure_share_schema()
+        self._ensure_extra_info_schema()
         self._migrate_entry_type_to_template_id()
         self._backfill_entry_type_from_template_id()
         self._conn.commit()
@@ -188,6 +210,18 @@ class SessionIndex:
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_session_shares_session "
             "ON session_shares(session_id)"
+        )
+
+    def _ensure_extra_info_schema(self) -> None:
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS session_extra_info (
+                session_id TEXT PRIMARY KEY,
+                extra_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
         )
 
     def _migrate_entry_type_to_template_id(self) -> None:
@@ -667,6 +701,80 @@ class SessionIndex:
             ).fetchall()
         return [self._row_to_share(row) for row in rows]
 
+    def upsert_extra_info(
+        self,
+        session_id: str,
+        extra: dict[str, Any],
+    ) -> SessionExtraInfo:
+        now = _now()
+        now_text = now.isoformat()
+        extra_json = json.dumps(extra, ensure_ascii=False, sort_keys=True)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT created_at FROM session_extra_info WHERE session_id=?",
+                (session_id,),
+            ).fetchone()
+            created_at_text = str(row[0]) if row is not None else now_text
+            self._conn.execute(
+                """
+                INSERT INTO session_extra_info
+                    (session_id, extra_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    extra_json=excluded.extra_json,
+                    updated_at=excluded.updated_at
+                """,
+                (session_id, extra_json, created_at_text, now_text),
+            )
+            self._conn.commit()
+        return SessionExtraInfo(
+            session_id=session_id,
+            extra=extra,
+            created_at=datetime.fromisoformat(created_at_text),
+            updated_at=now,
+        )
+
+    def get_extra_info(self, session_id: str) -> SessionExtraInfo | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT session_id, extra_json, created_at, updated_at "
+                "FROM session_extra_info WHERE session_id=?",
+                (session_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        extra = json.loads(str(row[1]))
+        if not isinstance(extra, dict):
+            extra = {}
+        return SessionExtraInfo(
+            session_id=str(row[0]),
+            extra=extra,
+            created_at=datetime.fromisoformat(str(row[2])),
+            updated_at=datetime.fromisoformat(str(row[3])),
+        )
+
+    def find_extra_info_by_task_id(self, task_id: str) -> list[SessionExtraInfo]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT session_id, extra_json, created_at, updated_at "
+                "FROM session_extra_info WHERE extra_json LIKE ?",
+                (f"%{task_id}%",),
+            ).fetchall()
+        result: list[SessionExtraInfo] = []
+        for row in rows:
+            extra = json.loads(str(row[1]))
+            if not isinstance(extra, dict) or not _contains_task_id(extra, task_id):
+                continue
+            result.append(
+                SessionExtraInfo(
+                    session_id=str(row[0]),
+                    extra=extra,
+                    created_at=datetime.fromisoformat(str(row[2])),
+                    updated_at=datetime.fromisoformat(str(row[3])),
+                )
+            )
+        return result
+
     def next_sequence(self, session_id: str) -> int:
         with self._lock:
             cursor = self._conn.execute(
@@ -701,6 +809,10 @@ class SessionIndex:
             cursor = self._conn.execute("DELETE FROM sessions WHERE id=?", (session_id,))
             self._conn.execute(
                 "DELETE FROM session_shares WHERE session_id=?",
+                (session_id,),
+            )
+            self._conn.execute(
+                "DELETE FROM session_extra_info WHERE session_id=?",
                 (session_id,),
             )
             self._conn.commit()
