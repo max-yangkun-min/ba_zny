@@ -131,4 +131,9 @@ export interface PrimarySkillSnapshot {
  */
 export interface SessionDetail extends SessionInfo {
   primary_skill_snapshot?: PrimarySkillSnapshot | null
+  /**
+   * 会话级环境变量（owner-only）。后端仅在 GET detail 和 PUT /env 响应中返回，
+   * 列表/搜索响应不带此字段。调用 setSessionEnv 后可类型安全地读回。
+   */
+  env?: Record<string, string>
 }

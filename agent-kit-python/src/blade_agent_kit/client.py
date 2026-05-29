@@ -123,6 +123,12 @@ class BladeAgentClient:
             raise TypeError(f"unexpected delete session response: {type(payload).__name__}")
         return payload
 
+    async def set_session_env(self, session_id: str, env: dict[str, str]) -> Session:
+        payload = await self._rest.put_json(f"/api/sessions/{session_id}/env", json={"env": env})
+        if not isinstance(payload, dict):
+            raise TypeError(f"unexpected set session env response: {type(payload).__name__}")
+        return Session.from_payload(payload)
+
     async def list_dir(self, session_id: str, dir_path: str = ".") -> list[DirEntry]:
         payload = await self._rest.get_json(
             f"/api/sessions/{session_id}/ls/{_encode_ls_path(dir_path)}"

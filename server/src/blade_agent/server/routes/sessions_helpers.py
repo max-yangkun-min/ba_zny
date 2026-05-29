@@ -135,7 +135,12 @@ def _session_solution_subset(engine, session: SessionInfo, user_id: str) -> dict
         raise HTTPException(422, str(exc)) from exc
 
 
-def _session_to_dict(session: SessionInfo, viewer_user_id: str | None = None) -> dict[str, Any]:
+def _session_to_dict(
+    session: SessionInfo,
+    viewer_user_id: str | None = None,
+    *,
+    include_env: bool = False,
+) -> dict[str, Any]:
     is_owner = viewer_user_id is None or session.user_id == viewer_user_id
     d = {
         "id": session.id,
@@ -159,6 +164,10 @@ def _session_to_dict(session: SessionInfo, viewer_user_id: str | None = None) ->
         "pinned_at": getattr(session, "pinned_at", None),
         "is_example": bool(getattr(session, "is_example", False)),
     }
+    # session_env 可能含 API token 等凭证，仅在明确需要的 detail/update 响应中返回，
+    # 不进入 list/search 等汇总响应，避免凭证被批量序列化和缓存。
+    if include_env and is_owner:
+        d["env"] = dict(getattr(session, "session_env", {}) or {})
     if viewer_user_id is not None:
         d["viewer_role"] = "owner" if is_owner else "viewer"
     ports = _sandbox_ports_for_session(session.id)

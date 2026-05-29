@@ -27,6 +27,7 @@ from blade_agent.server.deps import (
     get_engine, get_registry_pat_for_user, get_runtime_env_store,
     get_sandbox_port_pool, get_software_factory_store, get_user_db,
 )
+from blade_agent.server.env_validation import coerce_runtime_env
 from blade_agent.server.model_options import validate_allowed_model
 from blade_agent.server.routes._session_file_helpers import (
     _build_copy_path,
@@ -89,6 +90,7 @@ class CreateSessionRequest(BaseModel):
     software_factory_id: int | None = None
     memory_enabled: bool | None = None
     is_persistent: bool = False
+    env: dict[str, str] | None = None
 
     @model_validator(mode="after")
     def validate_top_level_ids(self) -> CreateSessionRequest:
@@ -126,6 +128,17 @@ class ShareFileRequest(BaseModel):
 
 class UpdateSessionRequest(BaseModel):
     intent: str | None = None
+
+
+class UpdateSessionEnvRequest(BaseModel):
+    env: dict[str, str]
+
+
+def _validate_session_env(env: Any) -> dict[str, str]:
+    cleaned = coerce_runtime_env(env)
+    if cleaned is None:
+        raise HTTPException(422, "Invalid env: expected a flat string-to-string object")
+    return cleaned
 
 
 class PinSessionRequest(BaseModel):
@@ -254,6 +267,7 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
             "solution_id": solution_id,
             "primary_skill_id": body.primary_skill_id,
             "is_persistent": body.is_persistent,
+            "session_env": _validate_session_env(body.env) if body.env is not None else None,
         }
         memory_enabled = body.memory_enabled
         if memory_enabled is None:
@@ -327,7 +341,7 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
 def get_session(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
     session = _get_readable_session(engine, session_id, user_id)
-    detail = _session_to_dict(session, user_id)
+    detail = _session_to_dict(session, user_id, include_env=True)
     detail["solution"] = _session_solution_subset(engine, session, user_id)
     # v2：单个 session detail 带上主 skill 快照，供 ship-attack 页面渲染骨架使用
     detail["primary_skill_snapshot"] = engine.session_manager.read_primary_skill_snapshot(
@@ -339,6 +353,20 @@ def get_session(session_id: str, user_id: str = Depends(get_current_user_id)):
     else:
         detail["session_setup"] = None
     return detail
+
+
+@router.put("/{session_id}/env")
+def update_session_env(
+    session_id: str,
+    body: UpdateSessionEnvRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
+    updated = engine.set_session_env(session_id, _validate_session_env(body.env))
+    if updated is None:
+        raise HTTPException(404, "Session not found")
+    return _session_to_dict(updated, user_id, include_env=True)
 
 
 @router.patch("/{session_id}")

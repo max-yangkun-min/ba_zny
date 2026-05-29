@@ -222,6 +222,7 @@ class SessionManager:
         primary_skill_id: str | None = None,
         memory_enabled: bool = True,
         is_persistent: bool = False,
+        session_env: dict[str, str] | None = None,
     ) -> tuple[SessionInfo, JsonlHistoryStore]:
         self.heal_session_layout(session_id)
         info = self._index.create(
@@ -235,6 +236,7 @@ class SessionManager:
             primary_skill_id=primary_skill_id,
             memory_enabled=memory_enabled,
             is_persistent=is_persistent,
+            session_env=session_env,
         )
         history = self.history_store(session_id)
         history.create_header(
@@ -429,6 +431,9 @@ class SessionManager:
 
     def update_model(self, session_id: str, model: str) -> None:
         self._index.update_model(session_id, model)
+
+    def update_session_env(self, session_id: str, session_env: dict[str, str]) -> SessionInfo | None:
+        return self._index.update_session_env(session_id, session_env)
 
     def delete_session(self, session_id: str) -> bool:
         deleted = self._index.delete(session_id)

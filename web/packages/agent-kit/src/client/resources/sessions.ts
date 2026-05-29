@@ -13,6 +13,7 @@ export interface CreateSessionRequest {
   model?: string | null
   software_factory_id?: number | null
   memory_enabled?: boolean | null
+  env?: Record<string, string>
 }
 
 export interface CheckpointNode {
@@ -137,6 +138,7 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     memory_enabled: request.memory_enabled ?? null,
     primary_skill_id: request.primary_skill_id ?? null,
     software_factory_id: request.software_factory_id ?? null,
+    env: request.env,
   }
 }
 
@@ -201,6 +203,10 @@ export class SessionsResource {
 
   updateSession(sessionId: string, payload: { intent?: string }): Promise<SessionDetail> {
     return this.client.json("PATCH", `/api/sessions/${sessionId}`, payload)
+  }
+
+  setSessionEnv(sessionId: string, env: Record<string, string>): Promise<SessionDetail> {
+    return this.client.json("PUT", `/api/sessions/${sessionId}/env`, { env })
   }
 
   pinSession(sessionId: string, pinned: boolean): Promise<SessionInfo> {

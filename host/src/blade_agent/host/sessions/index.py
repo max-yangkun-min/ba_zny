@@ -67,6 +67,7 @@ class SessionInfo:
     is_example: bool = False
     memory_enabled: bool = True
     is_persistent: bool = False
+    session_env: dict[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,7 +86,7 @@ class SessionIndex:
     _SELECT_COLUMNS = (
         "id, intent, status, created_at, updated_at, plan_summary, user_id, "
         "solution_id, biz_role_id, template_id, model, shared, primary_skill_id, bound_skill_id, "
-        "replay_state, is_pinned, pinned_at, is_example, memory_enabled, is_persistent"
+        "replay_state, is_pinned, pinned_at, is_example, memory_enabled, is_persistent, session_env"
     )
 
     def __init__(
@@ -149,6 +150,7 @@ class SessionIndex:
         self._ensure_column("is_example", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("memory_enabled", "INTEGER NOT NULL DEFAULT 1")
         self._ensure_column("is_persistent", "INTEGER DEFAULT 0")
+        self._ensure_column("session_env", "TEXT")
         self._ensure_share_schema()
         self._migrate_entry_type_to_template_id()
         self._backfill_entry_type_from_template_id()
@@ -225,6 +227,7 @@ class SessionIndex:
         primary_skill_id: str | None = None,
         memory_enabled: bool = True,
         is_persistent: bool = False,
+        session_env: dict[str, str] | None = None,
     ) -> SessionInfo:
         now = _now()
         now_str = now.isoformat()
@@ -242,13 +245,14 @@ class SessionIndex:
         if biz_role_id and not solution_id:
             raise ValueError("biz_role_id requires solution_id")
         legacy_entry_type = legacy_entry_type_from_template_id(template_id)
+        serialized_session_env = _dump_session_env(session_env)
         with self._lock:
             self._conn.execute(
                 "INSERT INTO sessions "
                 "(id, intent, status, created_at, updated_at, user_id, "
                 "solution_id, biz_role_id, template_id, model, entry_type, primary_skill_id, "
-                "memory_enabled, is_persistent) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "memory_enabled, is_persistent, session_env) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     session_id,
                     intent,
@@ -264,6 +268,7 @@ class SessionIndex:
                     primary_skill_id,
                     int(memory_enabled),
                     int(is_persistent),
+                    serialized_session_env,
                 ),
             )
             self._conn.commit()
@@ -281,7 +286,19 @@ class SessionIndex:
             primary_skill_id=primary_skill_id,
             memory_enabled=memory_enabled,
             is_persistent=is_persistent,
+            session_env=dict(session_env or {}),
         )
+
+    def update_session_env(self, session_id: str, session_env: dict[str, str]) -> SessionInfo | None:
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE sessions SET session_env=?, updated_at=? WHERE id=?",
+                (_dump_session_env(session_env), _now().isoformat(), session_id),
+            )
+            self._conn.commit()
+        if cursor.rowcount == 0:
+            return None
+        return self.get(session_id)
 
     def update_replay_state(
         self,
@@ -694,6 +711,7 @@ class SessionIndex:
             is_example,
             memory_enabled,
             is_persistent,
+            session_env,
         ) = row
         session_id = str(sid)
         clean_solution_id = _clean_optional(None if solution_id is None else str(solution_id))
@@ -746,6 +764,7 @@ class SessionIndex:
             is_example=bool(is_example) if is_example is not None else False,
             memory_enabled=bool(memory_enabled) if memory_enabled is not None else True,
             is_persistent=bool(is_persistent) if is_persistent is not None else False,
+            session_env=_load_session_env(session_env),
         )
 
     @staticmethod
@@ -780,3 +799,19 @@ def _load_replay_state(value: object) -> dict[str, object] | None:
     except (TypeError, ValueError):
         return None
     return loaded if isinstance(loaded, dict) else None
+
+
+def _dump_session_env(value: dict[str, str] | None) -> str:
+    return json.dumps(dict(value or {}), ensure_ascii=False, separators=(",", ":"))
+
+
+def _load_session_env(value: object) -> dict[str, str]:
+    if value is None:
+        return {}
+    try:
+        loaded = json.loads(str(value))
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(loaded, dict):
+        return {}
+    return {str(key): str(item) for key, item in loaded.items()}

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from blade_agent.host.tool_host import BashToolProvider
+from blade_agent.host.sessions import SessionIndex
 from blade_agent.server.auth import PLATFORM_USER_ID, UserDB
 from blade_agent.server.deps import RuntimeEnvStore
 
@@ -126,6 +128,58 @@ def test_env_resolver_platform_bucket_lowest_priority(tmp_path: Path) -> None:
     assert skill_scope["SKILL_KEY"] == "sk"
 
 
+def test_env_resolver_merges_persistent_session_env(tmp_path: Path) -> None:
+    db = _user_db(tmp_path)
+    db.set_env_bucket(PLATFORM_USER_ID, "global", {"SHARED": "platform"})
+    db.set_env_bucket("u1", "global", {"SHARED": "user", "USER_ONLY": "u"})
+    db.set_env_bucket("u1", "notion", {"SHARED": "skill", "SKILL_ONLY": "s"})
+    store = RuntimeEnvStore()
+
+    class _Engine:
+        def _resolve_session_user_id(self, session_id: str) -> str:
+            return "u1"
+
+        def get_session(self, session_id: str) -> SimpleNamespace:
+            return SimpleNamespace(
+                session_env={
+                    "SHARED": "session",
+                    "SESSION_ONLY": "session",
+                    "BLADE_API_URL": "session-url",
+                }
+            )
+
+    from blade_agent.server.deps import _make_env_resolver
+
+    resolve = _make_env_resolver(db, store, _Engine())
+    scope = resolve("s1", "notion")
+    assert scope["SHARED"] == "session"
+    assert scope["USER_ONLY"] == "u"
+    assert scope["SKILL_ONLY"] == "s"
+    assert scope["SESSION_ONLY"] == "session"
+    assert scope["BLADE_API_URL"] == "session-url"
+
+
+def test_env_resolver_runtime_env_overrides_session_env(tmp_path: Path) -> None:
+    db = _user_db(tmp_path)
+    store = RuntimeEnvStore()
+    store.set("s1", {"SHARED": "runtime", "RUNTIME_ONLY": "r"})
+
+    class _Engine:
+        def _resolve_session_user_id(self, session_id: str) -> str:
+            return "u1"
+
+        def get_session(self, session_id: str) -> SimpleNamespace:
+            return SimpleNamespace(session_env={"SHARED": "session", "SESSION_ONLY": "s"})
+
+    from blade_agent.server.deps import _make_env_resolver
+
+    resolve = _make_env_resolver(db, store, _Engine())
+    scope = resolve("s1", None)
+    assert scope["SHARED"] == "runtime"
+    assert scope["SESSION_ONLY"] == "s"
+    assert scope["RUNTIME_ONLY"] == "r"
+
+
 def test_env_resolver_platform_bucket_applies_to_unknown_user(tmp_path: Path) -> None:
     """会话无 user_id（如未登录场景）时，平台桶仍生效。"""
     db = _user_db(tmp_path)
@@ -140,6 +194,60 @@ def test_env_resolver_platform_bucket_applies_to_unknown_user(tmp_path: Path) ->
 
     resolve = _make_env_resolver(db, store, _Engine())
     assert resolve("s1", None) == {"PLATFORM_KEY": "pv"}
+
+
+def test_session_env_persists_in_session_index(tmp_path: Path) -> None:
+    index = SessionIndex(tmp_path)
+    index.create("s1", "demo", user_id="u1", session_env={"A": "1"})
+
+    reopened = SessionIndex(tmp_path)
+    session = reopened.get("s1")
+    assert session is not None
+    assert session.session_env == {"A": "1"}
+
+
+def test_session_env_update_replaces_whole_value(tmp_path: Path) -> None:
+    index = SessionIndex(tmp_path)
+    index.create("s1", "demo", user_id="u1", session_env={"A": "1", "B": "2"})
+
+    updated = index.update_session_env("s1", {"B": "new"})
+    assert updated is not None
+    assert updated.session_env == {"B": "new"}
+    assert index.get("s1").session_env == {"B": "new"}  # type: ignore[union-attr]
+
+
+def test_update_session_env_route_replaces_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    from blade_agent.server.routes import sessions
+
+    class _Engine:
+        def __init__(self) -> None:
+            self.session = SimpleNamespace(id="s1", user_id="u1", session_env={"A": "1"})
+
+        def set_session_env(self, session_id: str, session_env: dict[str, str]) -> SimpleNamespace:
+            self.session = SimpleNamespace(
+                id=session_id,
+                intent="demo",
+                status=SimpleNamespace(value="created"),
+                created_at="now",
+                updated_at="now",
+                plan_summary=None,
+                user_id="u1",
+                template_id=None,
+                shared=False,
+                session_env=session_env,
+            )
+            return self.session
+
+    engine = _Engine()
+    monkeypatch.setattr(sessions, "get_engine", lambda: engine)
+    monkeypatch.setattr(sessions, "_get_owned_session", lambda _engine, _sid, _uid: engine.session)
+
+    result = sessions.update_session_env(
+        "s1",
+        sessions.UpdateSessionEnvRequest(env={"B": "2"}),
+        user_id="u1",
+    )
+    assert result["env"] == {"B": "2"}
 
 
 @pytest.mark.asyncio

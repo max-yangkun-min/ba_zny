@@ -36,3 +36,4 @@ class CreateSessionPayload(TypedDict, total=False):
     model: str
     software_factory_id: int
     memory_enabled: bool
+    env: dict[str, str]

@@ -434,6 +434,23 @@ export interface paths {
         patch: operations["update_session_api_sessions__session_id__patch"];
         trace?: never;
     };
+    "/api/sessions/{session_id}/env": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update Session Env */
+        put: operations["update_session_env_api_sessions__session_id__env_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/pin": {
         parameters: {
             query?: never;
@@ -2789,6 +2806,10 @@ export interface components {
              * @default false
              */
             is_persistent: boolean;
+            /** Env */
+            env?: {
+                [key: string]: string;
+            } | null;
         };
         /** CreateSoftwareFactorySharedFileRequest */
         CreateSoftwareFactorySharedFileRequest: {
@@ -3544,6 +3565,13 @@ export interface components {
             speed?: (1 | 2 | 5) | null;
             /** Status */
             status?: "autonomous" | null;
+        };
+        /** UpdateSessionEnvRequest */
+        UpdateSessionEnvRequest: {
+            /** Env */
+            env: {
+                [key: string]: string;
+            };
         };
         /** UpdateSessionRequest */
         UpdateSessionRequest: {
@@ -4460,6 +4488,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["UpdateSessionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_session_env_api_sessions__session_id__env_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateSessionEnvRequest"];
             };
         };
         responses: {

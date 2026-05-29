@@ -37,6 +37,7 @@ from blade_agent.server.deps import (
     get_user_db,
     get_vibe_coding_store,
 )
+from blade_agent.server.env_validation import coerce_runtime_env
 from blade_agent.server.model_options import validate_allowed_model
 from blade_agent.server.socket_schemas import (
     ChatCompact,
@@ -54,13 +55,6 @@ _SESSION_ID_RE = re.compile(r"^[a-z0-9-]{8,64}$")
 _SCENARIO_CONFIG_PATH = Path(".agent") / "scenario" / "config.json"
 _SCENARIO_INIT_STATE_PATH = Path(".agent") / "scenario" / "runtime_state.json"
 _INIT_SCRIPT_OUTPUT_LIMIT = 4000
-
-_RUNTIME_ENV_MAX_ENTRIES = 50
-_RUNTIME_ENV_MAX_NAME_LEN = 128
-_RUNTIME_ENV_MAX_VALUE_LEN = 4096
-# 环境变量名必须是合法 shell 标识符，否则注入子进程 env 时 Python 会抛
-# ValueError: illegal environment variable name，导致工具调用在运行期失败。
-_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 async def _validate_socket_payload(
@@ -84,22 +78,7 @@ async def _validate_socket_payload(
 
 def _coerce_runtime_env(value: Any) -> dict[str, str] | None:
     """校验 chat:send 的 runtime_env，必须是扁平的 str->str 对象。非法返回 None。"""
-    if not isinstance(value, dict):
-        return None
-    if len(value) > _RUNTIME_ENV_MAX_ENTRIES:
-        return None
-    cleaned: dict[str, str] = {}
-    for key, item in value.items():
-        if not isinstance(key, str) or len(key) > _RUNTIME_ENV_MAX_NAME_LEN:
-            return None
-        if not _ENV_NAME_RE.match(key):
-            return None
-        if not isinstance(item, str) or len(item) > _RUNTIME_ENV_MAX_VALUE_LEN:
-            return None
-        if "\x00" in item:
-            return None
-        cleaned[key] = item
-    return cleaned
+    return coerce_runtime_env(value)
 
 
 def _extract_text_from_message(message: Any) -> tuple[str, list[Any]]:

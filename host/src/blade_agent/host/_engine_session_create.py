@@ -32,6 +32,7 @@ class EngineSessionCreateMixin:
         primary_skill_id: str | None = None,
         memory_enabled: bool = True,
         is_persistent: bool = False,
+        session_env: dict[str, str] | None = None,
         pre_init_hook: Callable[[str, Path], None] | None = None,
     ) -> str:
         if solution_id is not None and template_id not in (None, TemplateId.DEFAULT, TemplateId.DEFAULT.value, ""):
@@ -81,6 +82,7 @@ class EngineSessionCreateMixin:
             primary_skill_id=primary_skill_id,
             memory_enabled=memory_enabled,
             is_persistent=is_persistent,
+            session_env=session_env,
         )
         # 持久 session 容器挂的是 user 级共享 workspace，初始化文件必须写到同一路径，
         # 否则容器内 /workspace 看不到 skills / solution snapshot。
