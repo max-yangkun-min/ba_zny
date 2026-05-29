@@ -1,0 +1,385 @@
+"""Published app service for Vibe Coding V2."""
+
+from __future__ import annotations
+
+import fnmatch
+import asyncio
+import hashlib
+import logging
+import re
+import shutil
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from blade_agent.host.deploy import DeployAppSpec, DeployManager, DeployRecord
+
+from .blade_os_client import BladeOsClient
+
+logger = logging.getLogger(__name__)
+
+MANIFEST_FILE = "blade-app.yaml"
+DEFAULT_ICON = "🧩"
+FORCED_EXCLUDE_PATTERNS = (
+    ".git",
+    ".git/**",
+    "__pycache__",
+    "__pycache__/**",
+    "*.pyc",
+    "*.log",
+    ".DS_Store",
+    ".home",
+    ".home/**",
+)
+_OS_APP_ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,63}$")
+_OS_APP_SAFE_RE = re.compile(r"[^a-z0-9-]+")
+
+
+class PublishError(ValueError):
+    """Business error that should be returned to users as a readable message."""
+
+
+@dataclass(frozen=True, slots=True)
+class AppManifest:
+    name: str
+    start: str
+    port: int
+    icon: str = DEFAULT_ICON
+    open_in: str = "newTab"
+    include: tuple[str, ...] = ()
+    exclude: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PublishResult:
+    session_id: str
+    app_name: str
+    url: str
+    host_port: int
+    status: str
+    os_registered: bool
+    os_reason: str = "未配置"
+
+
+def generate_os_app_id(session_id: str) -> str:
+    raw = session_id.strip()
+    normalized = _OS_APP_SAFE_RE.sub("-", raw.lower()).strip("-")
+    max_plain_base_len = 64 - len("blade-app-")
+    changed = (
+        normalized != raw.lower()
+        or not normalized[:1].isalpha()
+        or len(normalized) > max_plain_base_len
+    )
+    short_hash = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:6]
+    if changed:
+        suffix = f"-{short_hash}"
+    else:
+        suffix = ""
+    max_base_len = 64 - len("blade-app-") - len(suffix)
+    base = (normalized or "app")[:max_base_len].strip("-") or "app"
+    os_app_id = f"blade-app-{base}{suffix}"
+    if not _OS_APP_ID_RE.fullmatch(os_app_id):
+        fallback_base = f"app-{short_hash}"
+        os_app_id = f"blade-app-{fallback_base}"
+    return os_app_id[:64]
+
+
+def _as_non_empty_str(data: dict[str, Any], key: str, label: str) -> str:
+    value = data.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise PublishError(f"清单缺少必填字段：{label}")
+    return value.strip()
+
+
+def _as_str_tuple(data: dict[str, Any], key: str) -> tuple[str, ...]:
+    value = data.get(key)
+    if value is None:
+        return ()
+    if not isinstance(value, list) or any(not isinstance(item, str) or not item.strip() for item in value):
+        raise PublishError(f"清单字段 {key} 必须是字符串列表")
+    return tuple(item.strip() for item in value)
+
+
+def load_manifest(workspace: Path) -> AppManifest:
+    path = workspace / MANIFEST_FILE
+    if not path.is_file():
+        raise PublishError(f"未找到发布清单：{MANIFEST_FILE}")
+    try:
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        raise PublishError(f"发布清单格式错误：{exc}") from exc
+    if not isinstance(loaded, dict):
+        raise PublishError("发布清单必须是 YAML 对象")
+
+    name = _as_non_empty_str(loaded, "name", "name")
+    start = _as_non_empty_str(loaded, "start", "start")
+    port_value = loaded.get("port")
+    if not isinstance(port_value, int) or isinstance(port_value, bool) or port_value <= 0:
+        raise PublishError("清单缺少必填字段：port")
+    icon = loaded.get("icon", DEFAULT_ICON)
+    if not isinstance(icon, str) or not icon.strip():
+        icon = DEFAULT_ICON
+    open_in = loaded.get("open_in", "newTab")
+    if open_in not in {"newTab", "sameTab", "window"}:
+        raise PublishError("清单字段 open_in 必须是 newTab、sameTab 或 window")
+    return AppManifest(
+        name=name,
+        start=start,
+        port=port_value,
+        icon=icon.strip(),
+        open_in=open_in,
+        include=_as_str_tuple(loaded, "include"),
+        exclude=_as_str_tuple(loaded, "exclude"),
+    )
+
+
+def _matches_any(relative: str, patterns: tuple[str, ...]) -> bool:
+    return any(fnmatch.fnmatch(relative, pattern) for pattern in patterns)
+
+
+def _should_copy(relative: str, manifest: AppManifest) -> bool:
+    if _matches_any(relative, FORCED_EXCLUDE_PATTERNS):
+        return False
+    if manifest.exclude and _matches_any(relative, manifest.exclude):
+        return False
+    return not manifest.include or _matches_any(relative, manifest.include)
+
+
+def _could_contain_included_file(relative: str, manifest: AppManifest) -> bool:
+    prefix = f"{relative.rstrip('/')}/"
+    return any(pattern.startswith(prefix) for pattern in manifest.include)
+
+
+def _new_release_version() -> str:
+    return f"{time.time_ns()}-{uuid.uuid4().hex[:8]}"
+
+
+def snapshot_workspace(source: Path, release_root: Path, session_id: str, manifest: AppManifest) -> Path:
+    if not source.is_dir():
+        raise PublishError("会话工作区不存在，无法发布")
+    session_release_root = release_root / session_id
+    version = _new_release_version()
+    target = session_release_root / version
+    tmp_target = session_release_root / f".{version}.tmp"
+    if tmp_target.exists():
+        shutil.rmtree(tmp_target)
+    tmp_target.mkdir(parents=True, exist_ok=True)
+
+    def ignore(directory: str, names: list[str]) -> set[str]:
+        base = Path(directory).relative_to(source)
+        ignored: set[str] = set()
+        for name in names:
+            relative = (base / name).as_posix() if base.as_posix() != "." else name
+            path = source / relative
+            if path.is_dir() and manifest.include and _could_contain_included_file(relative, manifest):
+                continue
+            if not _should_copy(relative, manifest):
+                ignored.add(name)
+        return ignored
+
+    try:
+        shutil.copytree(source, tmp_target, dirs_exist_ok=True, ignore=ignore, symlinks=True)
+    except Exception:
+        shutil.rmtree(tmp_target, ignore_errors=True)
+        raise
+
+    if target.exists():
+        shutil.rmtree(target)
+    tmp_target.replace(target)
+    return target
+
+
+def cleanup_release_versions(session_release_root: Path, keep_dir: Path) -> None:
+    if not session_release_root.is_dir():
+        return
+    keep_resolved = keep_dir.resolve()
+    for child in session_release_root.iterdir():
+        if child.name.startswith("."):
+            shutil.rmtree(child, ignore_errors=True)
+            continue
+        if child.resolve() == keep_resolved:
+            continue
+        if child.is_dir():
+            shutil.rmtree(child)
+
+
+class PublishService:
+    def __init__(
+        self,
+        *,
+        engine: Any,
+        deploy_manager: DeployManager,
+        blade_os_client: BladeOsClient | None = None,
+        public_host: str = "{HOST}",
+        reconcile_grace_seconds: float = 300.0,
+    ) -> None:
+        self._engine = engine
+        self._deploy_manager = deploy_manager
+        self._blade_os_client = blade_os_client or BladeOsClient()
+        self._public_host = public_host
+        self._sync_lock = asyncio.Lock()
+        self._reconcile_grace_seconds = reconcile_grace_seconds
+        self._orphan_first_seen: dict[str, float] = {}
+
+    async def publish(self, *, session_id: str, user_id: str) -> PublishResult:
+        async with self._sync_lock:
+            workspace = self._owned_workspace(session_id, user_id)
+            manifest = load_manifest(workspace)
+            release_root = self._engine.session_manager.workspace / ".v2_app_release"
+            release_dir = snapshot_workspace(workspace, release_root, session_id, manifest)
+            os_app_id = generate_os_app_id(session_id)
+            deploy_spec = DeployAppSpec(
+                name=manifest.name,
+                start=manifest.start,
+                port=manifest.port,
+                icon=manifest.icon,
+                open_in=manifest.open_in,
+            )
+            configured = self._blade_os_client.is_configured()
+            try:
+                record = await self._deploy_manager.deploy(
+                    session_id=session_id,
+                    user_id=user_id,
+                    manifest=deploy_spec,
+                    release_dir=release_dir,
+                    os_app_id=os_app_id if configured else "",
+                )
+            except Exception:
+                shutil.rmtree(release_dir, ignore_errors=True)
+                raise
+            try:
+                cleanup_release_versions(release_root / session_id, release_dir)
+            except Exception:
+                logger.warning("failed to cleanup old app release versions: session=%s", session_id, exc_info=True)
+            visible = await self._deploy_manager.get_deploy(session_id)
+            if visible is None:
+                logger.warning("published app container is not visible after deploy: session=%s", session_id)
+            if not configured:
+                return self._publish_result(record, registered=False, reason="未配置")
+
+            install_result = await self._blade_os_client.install(
+                os_app_id=os_app_id,
+                title=record.name,
+                icon=record.icon,
+                external_url=self._url(record.host_port),
+                open_in=record.open_in,
+            )
+            if install_result.ok:
+                return self._publish_result(record, registered=True, reason="")
+
+            logger.warning(
+                "Blade OS install failed; keeping app container without icon: session=%s reason=%s",
+                session_id,
+                install_result.reason,
+            )
+            return self._publish_result(record, registered=False, reason=install_result.reason or "不可达")
+
+    async def unpublish(self, *, session_id: str, user_id: str) -> dict[str, bool | str]:
+        async with self._sync_lock:
+            record = await self._require_owned_deploy(session_id, user_id)
+            os_app_id = record.os_app_id
+            await self._deploy_manager.undeploy(session_id)
+            os_registered = False
+            if os_app_id and self._blade_os_client.is_configured():
+                delete_result = await self._blade_os_client.delete(os_app_id)
+                os_registered = not delete_result.ok
+            return {"ok": True, "os_app_id": os_app_id or "", "os_registered": os_registered}
+
+    async def list_apps(self, *, user_id: str) -> list[dict[str, Any]]:
+        self.trigger_reconcile()
+        records = await self._deploy_manager.list_deploys(user_id=user_id)
+        return [self._record_to_dict(record) for record in records]
+
+    async def get_app(self, *, session_id: str, user_id: str) -> dict[str, Any]:
+        record = await self._require_owned_deploy(session_id, user_id)
+        return self._record_to_dict(record)
+
+    async def reconcile(self) -> None:
+        if not self._blade_os_client.is_configured():
+            return
+        async with self._sync_lock:
+            alive = await self._deploy_manager.list_all_os_app_ids()
+            registered = {
+                app_id
+                for app_id in await self._blade_os_client.list_blade_app_ids()
+                if app_id.startswith("blade-app-")
+            }
+            now = time.time()
+            orphan_ids = registered - alive
+            for app_id in list(self._orphan_first_seen):
+                if app_id not in orphan_ids:
+                    self._orphan_first_seen.pop(app_id, None)
+            for app_id in orphan_ids:
+                first_seen = self._orphan_first_seen.setdefault(app_id, now)
+                if now - first_seen < self._reconcile_grace_seconds:
+                    continue
+                result = await self._blade_os_client.delete(app_id)
+                if result.ok:
+                    self._orphan_first_seen.pop(app_id, None)
+
+    def trigger_reconcile(self) -> None:
+        if not self._blade_os_client.is_configured():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        loop.create_task(self.reconcile())
+
+    def _owned_workspace(self, session_id: str, user_id: str) -> Path:
+        self._require_owned_session(session_id, user_id)
+        return self._engine.session_manager.sandbox_workspace_for_session(session_id)
+
+    def _require_owned_session(self, session_id: str, user_id: str) -> None:
+        session = self._engine.get_session(session_id)
+        if session is None:
+            raise PublishError("会话不存在")
+        if session.user_id != user_id:
+            raise PublishError("无权发布该会话")
+
+    async def _require_owned_deploy(self, session_id: str, user_id: str) -> DeployRecord:
+        record = await self._deploy_manager.get_deploy(session_id)
+        if record is None:
+            raise PublishError("应用尚未发布")
+        if record.user_id != user_id:
+            raise PublishError("无权管理该应用")
+        return record
+
+    def _url(self, host_port: int) -> str:
+        return f"http://{self._public_host}:{host_port}"
+
+    def _publish_result(
+        self,
+        record: DeployRecord,
+        *,
+        registered: bool,
+        reason: str,
+    ) -> PublishResult:
+        return PublishResult(
+            session_id=record.session_id,
+            app_name=record.name,
+            url=self._url(record.host_port),
+            host_port=record.host_port,
+            status=record.status,
+            os_registered=registered,
+            os_reason=reason,
+        )
+
+    def _record_to_dict(self, record: DeployRecord) -> dict[str, Any]:
+        return {
+            "session_id": record.session_id,
+            "name": record.name,
+            "url": self._url(record.host_port),
+            "host_port": record.host_port,
+            "app_port": record.app_port,
+            "icon": record.icon,
+            "open_in": record.open_in,
+            "created_at": record.created_at,
+            "status": record.status,
+            "os_app_id": record.os_app_id,
+            "os_registered": False,
+        }

@@ -40,6 +40,10 @@ func newError(kind ErrKind, format string, args ...any) *Error {
 	return &Error{Kind: kind, Message: fmt.Sprintf(format, args...)}
 }
 
+func NewInputError(format string, args ...any) *Error {
+	return newError(ErrInput, format, args...)
+}
+
 // Client 是对 REST API 的薄封装。每次调用都从 env 重新读取，方便测试覆盖。
 type Client struct {
 	URL   string
@@ -138,6 +142,16 @@ func (c *Client) Post(path string, body any, out any) error {
 		req.SetResult(out)
 	}
 	resp, err := req.Post(path)
+	return c.handle(resp, err)
+}
+
+// Delete 发起 DELETE 请求并把 JSON 反序列化到 out。
+func (c *Client) Delete(path string, out any) error {
+	req := c.rest.R()
+	if out != nil {
+		req.SetResult(out)
+	}
+	resp, err := req.Delete(path)
 	return c.handle(resp, err)
 }
 

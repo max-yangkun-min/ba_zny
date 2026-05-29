@@ -8,6 +8,7 @@ description: >
   当用户提及"上次"、"之前做的"、"昨天的文件"、"之前那个会话"、"历史任务"等跨会话信息需求时，
   使用 `blade session ...` 查找历史会话和文件。
   也覆盖 skill_comment（对某 skill 的使用心得）与 biz_role（业务角色记忆）的写入。
+  当用户在应用开发场景要把做好的应用上线/发布/部署/分享时，用 `blade deploy`（配合工作区根目录的 blade-app.yaml 清单）。
 ---
 
 # Blade CLI
@@ -27,6 +28,10 @@ Blade Agent 的命令行工具，沙盒内可直接使用。环境变量 `BLADE_
 - 需要复用其他会话里已生成的文件（把历史文件拷到当前工作目录）
 - 不知道文件在哪个会话里，需要按文件名或关键词搜索
 
+### blade deploy
+- 应用开发完成、用户要把应用正式上线 / 长期访问 / 分享
+- 仅在「应用开发」类场景使用；发布前需在工作区根目录写好 `blade-app.yaml`
+
 ---
 
 ## 命令一览
@@ -42,6 +47,10 @@ blade session search <query> [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--limit N]
 blade session files <id>     [--dir <子目录路径>]
 blade session find-file <pattern>  [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--session-limit N]
 blade session copy-file <id> <file-path>  [--out <本地路径>]
+
+blade deploy                 # 发布/更新当前会话应用（读工作区 blade-app.yaml，自动识别会话）
+blade deploy status          # 查看当前会话应用的发布状态
+blade undeploy               # 下线当前会话应用
 
 blade version
 ```
@@ -194,6 +203,35 @@ blade session copy-file <session-id> "<文件路径>"
 blade session find-file "*.pptx" --from 2025-05-01
 # 然后 copy-file
 ```
+
+---
+
+## blade deploy
+
+把当前会话开发的应用部署成独立、长期运行的线上实例（不受沙盒 30 分钟回收影响）。仅用于「应用开发」类场景。
+
+发布前在工作区根目录写清单 `blade-app.yaml`：
+
+```yaml
+name: 报销审批助手     # 必填，应用显示名（也是上线后的图标名）
+start: <启动命令>     # 必填，发布容器内启动应用的命令，应用须监听 0.0.0.0:<port>
+port: 3000           # 必填，应用在容器内监听的端口
+icon: "📋"           # 可选，一个 emoji 作图标
+```
+
+然后：
+
+```bash
+blade deploy          # 发布/更新，输出访问地址（转告用户）
+blade deploy status   # 查看当前会话应用的发布状态
+blade undeploy        # 下线
+```
+
+- 无需传任何参数，会自动识别当前会话。
+- 再次 `blade deploy` 即更新线上版本：系统先确认新版本在声明端口就绪，再替换旧版本，更新过程不中断旧应用。
+- 发布容器只运行一条 `start` 命令：前端要先构建静态产物（不要用 dev server），前后端分离时建议前端构建后交后端统一托管（单进程、单端口）。
+- 默认打包整个工作区（含已装依赖，无需重装）；只发布部分文件可在清单加 `include`（glob 列表）。
+- 用户也可在「我发布的应用」页面查看 / 下线所有已发布应用。
 
 ---
 

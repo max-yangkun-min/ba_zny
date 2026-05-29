@@ -154,7 +154,22 @@ func TestSessionListAppliesUserLimitAfterDateFilter(t *testing.T) {
 
 func TestCopyFileDeduplicatesOutputPath(t *testing.T) {
 	tmp := t.TempDir()
-	t.Chdir(tmp)
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(tmp); err != nil {
+		t.Fatal(err)
+	}
+	tmp, err = os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(wd); err != nil {
+			t.Fatalf("restore working directory: %v", err)
+		}
+	})
 	if err := os.WriteFile("report.txt", []byte("old"), 0o644); err != nil {
 		t.Fatal(err)
 	}

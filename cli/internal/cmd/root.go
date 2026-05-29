@@ -37,6 +37,8 @@ v1 范围：记忆机制（memory search/list/get/write）。
 	root.PersistentFlags().StringVar(&flagAPITok, "api-token", "", "API token（覆盖 BLADE_API_TOKEN）")
 
 	root.AddCommand(newMemoryCmd())
+	root.AddCommand(newDeployCmd())
+	root.AddCommand(newUndeployCmd())
 	root.AddCommand(newSessionCmd())
 	root.AddCommand(newVersionCmd())
 	return root

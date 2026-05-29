@@ -19,6 +19,9 @@ logger = logging.getLogger(__name__)
 
 LABEL_SESSION = "blade.session_id"
 LABEL_TYPE = "blade.sandbox_type"
+# Published app containers intentionally reuse blade.session_id for ownership,
+# but their lifecycle is managed by DeployManager, not sandbox orphan reaping.
+LABEL_DEPLOY = "blade.deploy"
 
 
 async def _call_on_reap(
@@ -70,6 +73,10 @@ async def reap_orphans(
     skipped = 0
 
     for container in containers:
+        if container.labels.get(LABEL_DEPLOY) == "true":
+            skipped += 1
+            continue
+
         last_active = await read_last_active_func(
             container, grace_period_sec=grace_period_sec,
         )

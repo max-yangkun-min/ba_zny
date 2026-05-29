@@ -29,6 +29,13 @@ export type {
   MemoryListResponse,
 } from "./api/memories"
 export * as partnerSkillApi from "./api/partner-skill"
+export * as publishedAppsApi from "./api/published-apps"
+export type {
+  PublishedApp,
+  PublishedAppListResponse,
+  PublishedAppStatus,
+  UnpublishAppResponse,
+} from "./schemas/published-apps"
 export * as sessionsApi from "./api/sessions"
 export * as userPreferencesApi from "./api/user-preferences"
 export * as solutionsApi from "./api/solutions"

@@ -6,6 +6,7 @@ import { GisResource } from "./resources/gis"
 import { LicensesResource } from "./resources/licenses"
 import { MemoriesResource } from "./resources/memories"
 import { ModelsResource } from "./resources/models"
+import { PublishedAppsResource } from "./resources/published-apps"
 import { RegistryResource } from "./resources/registry"
 import { ScenariosResource } from "./resources/scenarios"
 import { SessionsResource } from "./resources/sessions"
@@ -38,6 +39,7 @@ export class BladeClient {
   readonly licenses: LicensesResource
   readonly memories: MemoriesResource
   readonly models: ModelsResource
+  readonly publishedApps: PublishedAppsResource
   readonly registry: RegistryResource
   readonly scenarios: ScenariosResource
   readonly sessions: SessionsResource
@@ -59,6 +61,7 @@ export class BladeClient {
     this.licenses = new LicensesResource(this)
     this.memories = new MemoriesResource(this)
     this.models = new ModelsResource(this)
+    this.publishedApps = new PublishedAppsResource(this)
     this.registry = new RegistryResource(this)
     this.scenarios = new ScenariosResource(this)
     this.sessions = new SessionsResource(this)

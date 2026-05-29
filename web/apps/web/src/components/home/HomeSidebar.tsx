@@ -8,7 +8,7 @@ import {
   useUiStore,
 } from "@blade-hq/agent-kit/react"
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query"
-import { Loader2, LogOut, Pin, Search, Upload } from "lucide-react"
+import { Loader2, LogOut, Pin, Rocket, Search, Upload } from "lucide-react"
 import { useDeferredValue, useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
@@ -151,6 +151,21 @@ export function HomeSidebar() {
       </div>
 
       <section className="group/history flex min-h-0 flex-1 flex-col border-t border-sidebar-border pt-6">
+        <nav className="mb-4 space-y-1 px-1">
+          <Link
+            href="/apps"
+            className={cn(
+              "flex items-center gap-2 rounded-md px-2 py-2 font-medium transition-colors",
+              SIDEBAR_PRIMARY_TEXT_CLASS,
+              location === "/apps"
+                ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
+                : "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
+            )}
+          >
+            <Rocket size={14} aria-hidden="true" />
+            <span>我发布的应用</span>
+          </Link>
+        </nav>
         <div className="flex items-center justify-between gap-2 px-1">
           <div className={`font-medium text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>
             历史记录

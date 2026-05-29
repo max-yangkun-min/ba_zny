@@ -12,6 +12,8 @@ from blade_auth_client import CasdoorClaims
 from fastapi import Request
 
 from blade_agent.host import Engine, EngineConfig
+from blade_agent.host._engine_helpers import build_sandbox_config
+from blade_agent.host.deploy import DeployManager
 from blade_agent.host.sessions import PayloadLogStore
 from blade_agent.host.memory import Mem0Client
 from blade_agent.host.sandbox.docker_utils import rewrite_loopback_proxy
@@ -20,6 +22,8 @@ from blade_agent.host.quick_scenarios import QuickScenarioStore
 from blade_agent.host.software_factory import ModuleBlueprint, SoftwareFactoryStore
 from blade_agent.host.vibe_coding import VibeCodingConfigStore
 from blade_agent.services.sandbox_port_pool import SandboxPortPool
+from blade_agent.services.app_publish import PublishService
+from blade_agent.services.blade_os_client import BladeOsClient
 
 from .api_key_middleware import LastUsedBuffer
 from .api_keys import ApiKeyQuotaExceeded, ApiKeyStore
@@ -42,6 +46,7 @@ _api_key_last_used_buffer: LastUsedBuffer | None = None
 _scheduled_task_store: ScheduledTaskStore | None = None
 _scheduler: SchedulerService | None = None
 _sandbox_port_pool: SandboxPortPool | None = None
+_publish_service: PublishService | None = None
 _background_sessions: dict[str, asyncio.Task] = {}
 _runtime_env_store: "RuntimeEnvStore | None" = None
 
@@ -64,29 +69,33 @@ class RuntimeEnvStore:
 
 def _make_env_resolver(user_db: UserDB, runtime_store: RuntimeEnvStore, engine: Engine):
     """解析某次工具调用的用户环境变量。合并顺序（后者覆盖前者）：
-    平台 global 桶 → 用户 global 桶 → 用户 <skill_id> 桶 → Blade CLI 注入
-    → session_env → 会话 runtime_env。
+    平台 global 桶 → 用户 global 桶 → 用户 <skill_id> 桶 → session_env
+    → 会话 runtime_env → Blade CLI 注入（最后覆盖，内部 BLADE_* 不被覆盖）。
 
     平台桶由 admin 通过 /api/admin/env/global 配置，对所有用户生效；同名 key
     会被用户级配置覆盖（"默认值"语义）。Blade CLI 的 BLADE_API_URL /
-    BLADE_API_TOKEN 每次按当前用户即时算。session_env 是 session 级持久配置；
-    runtime_store 是 chat:send 级的临时存储（不带 runtime_env 的请求会清空它）。
-    返回值不含宿主 os.environ。"""
+    BLADE_API_TOKEN / BLADE_SESSION_ID 每次按当前用户与会话即时算，置于最终
+    覆盖层，session_env / runtime_env 不能覆盖这些内部变量。session_env 是
+    session 级持久配置；runtime_store 是 chat:send 级的临时存储（不带 runtime_env
+    的请求会清空它）。返回值不含宿主 os.environ。"""
 
     def resolve(session_id: str, skill_id: str | None) -> dict[str, str]:
         merged: dict[str, str] = {}
         # 平台桶：所有用户共享，优先级最低，可被任何用户级配置覆盖
         merged.update(user_db.get_env_bucket(PLATFORM_USER_ID, "global"))
         user_id = engine._resolve_session_user_id(session_id)
+        blade_cli_env: dict[str, str] = {}
         if user_id:
             merged.update(user_db.get_env_bucket(user_id, "global"))
             if skill_id:
                 merged.update(user_db.get_env_bucket(user_id, skill_id))
-            merged.update(compose_blade_cli_env(user_id))
         session = engine.get_session(session_id)
         if session is not None:
             merged.update(session.session_env or {})
         merged.update(runtime_store.get(session_id))
+        if user_id:
+            blade_cli_env.update(compose_blade_cli_env(user_id, session_id=session_id))
+        merged.update(blade_cli_env)
         return merged
 
     return resolve
@@ -101,7 +110,7 @@ def init_deps(
     global _engine, _user_db, _vibe_coding_store, _quick_scenario_store, _software_factory_store
     global _runtime_env_store
     global _api_key_store, _api_key_last_used_buffer, _scheduled_task_store, _scheduler
-    global _sandbox_port_pool
+    global _sandbox_port_pool, _publish_service
     config = EngineConfig()
     engine = Engine(
         skill_source_paths=skill_config.source_paths,
@@ -126,6 +135,14 @@ def init_deps(
     _scheduled_task_store = ScheduledTaskStore(workspace / ".sessions.db")
     _scheduler = SchedulerService(store=_scheduled_task_store, engine=engine)
     _sandbox_port_pool = SandboxPortPool(workspace / ".sessions.db")
+    _publish_service = PublishService(
+        engine=engine,
+        deploy_manager=DeployManager(
+            image=config.sandbox_image,
+            config=build_sandbox_config(config),
+        ),
+        blade_os_client=BladeOsClient(),
+    )
     init_auth(user_db)
     engine.set_env_resolver(_make_env_resolver(user_db, runtime_env_store, engine))
 
@@ -225,7 +242,12 @@ def get_sandbox_port_pool() -> SandboxPortPool:
     return _sandbox_port_pool
 
 
-def compose_blade_cli_env(user_id: str) -> dict[str, str]:
+def get_publish_service() -> PublishService:
+    assert _publish_service is not None, "PublishService not initialized"
+    return _publish_service
+
+
+def compose_blade_cli_env(user_id: str, *, session_id: str | None = None) -> dict[str, str]:
     """生成 Blade CLI 用的环境变量，写入 RuntimeEnvStore 后由沙盒透传。
 
     URL 决策顺序：
@@ -258,6 +280,8 @@ def compose_blade_cli_env(user_id: str) -> dict[str, str]:
         no_proxy = _append_no_proxy(os.environ.get("NO_PROXY") or os.environ.get("no_proxy"))
         env["NO_PROXY"] = no_proxy
         env["no_proxy"] = no_proxy
+    if session_id:
+        env["BLADE_SESSION_ID"] = session_id
     return env
 
 

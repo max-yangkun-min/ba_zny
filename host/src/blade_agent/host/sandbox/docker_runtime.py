@@ -63,6 +63,40 @@ def resolve_mount_source(
     return None
 
 
+def remap_to_host_from_env(
+    container_path: Path,
+    *,
+    container_project_root: Path | None = None,
+    environ: Mapping[str, str] = os.environ,
+) -> Path | None:
+    """Map a path inside the server container to the configured host project root."""
+
+    host_dir = environ.get("BLADE_AGENT_HOST_DIR", "").strip()
+    if not host_dir or host_dir == ".":
+        return None
+    root = container_project_root or Path.cwd()
+    try:
+        rel = container_path.relative_to(root)
+    except ValueError:
+        return None
+    return Path(host_dir) / rel
+
+
+def resolve_host_bind_path(target_path: Path, client: Any, label: str) -> Path:
+    """Return the host-visible path to use for Docker bind mounts."""
+
+    resolved = safe_resolve_dir(target_path, label)
+    remapped = remap_to_host_from_env(resolved)
+    if remapped is not None:
+        return remapped
+    if current_container_id() is None:
+        return resolved
+    source = resolve_mount_source(resolved, load_current_container_mounts(client))
+    if source is None:
+        raise ValueError(f"{label} 路径未出现在当前容器挂载中，拒绝继续创建容器: {resolved}")
+    return source
+
+
 def resolve_container_user() -> str:
     return "0:0"
 

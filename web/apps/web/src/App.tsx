@@ -40,6 +40,10 @@ const VibeCodingPage = lazyNamed(
 )
 const MemoriesPage = lazyNamed(() => import("./pages/MemoriesPage"), "MemoriesPage")
 const PlanDevPage = lazyNamed(() => import("./pages/PlanDevPage"), "PlanDevPage")
+const PublishedAppsPage = lazyNamed(
+  () => import("./pages/PublishedAppsPage"),
+  "PublishedAppsPage",
+)
 const SharePage = lazyNamed(() => import("./pages/SharePage"), "SharePage")
 const ShipAttackPage = lazyNamed(() => import("./pages/ShipAttackPage"), "ShipAttackPage")
 const SolutionsPage = lazyNamed(() => import("./pages/SolutionsPage"), "SolutionsPage")
@@ -135,6 +139,7 @@ function MainApp() {
   return (
     <Switch>
       <Route path="/memories" component={MemoriesPage} />
+      <Route path="/apps" component={PublishedAppsPage} />
       <Route path="/studio/skill-editor" component={SkillsPage} />
       <Route path="/studio/vibe-coding" component={VibeCodingPage} />
       <Route path="/ship-attack" component={ShipAttackPage} />

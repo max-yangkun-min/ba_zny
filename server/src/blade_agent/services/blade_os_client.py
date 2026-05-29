@@ -1,0 +1,141 @@
+"""Blade OS service-auth client for published app icons."""
+
+from __future__ import annotations
+
+import logging
+import os
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+BLADE_APP_ID_PREFIX = "blade-app-"
+
+
+@dataclass(frozen=True, slots=True)
+class BladeOsResult:
+    ok: bool
+    reason: str = ""
+    state: str = ""
+    data: Any | None = None
+
+
+class BladeOsClient:
+    """Small client for the optional Blade OS integration."""
+
+    def __init__(
+        self,
+        base_url: str | None = None,
+        service_token: str | None = None,
+        *,
+        timeout: float = 5.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._base_url = (base_url if base_url is not None else os.environ.get("BLADE_OS_BASE_URL", "")).strip()
+        self._service_token = (
+            service_token if service_token is not None else os.environ.get("BLADE_OS_SERVICE_TOKEN", "")
+        ).strip()
+        self._timeout = timeout
+        self._transport = transport
+
+    def is_configured(self) -> bool:
+        return bool(self._base_url)
+
+    async def install(
+        self,
+        *,
+        os_app_id: str,
+        title: str,
+        icon: str,
+        external_url: str,
+        open_in: str,
+    ) -> BladeOsResult:
+        if not self.is_configured():
+            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
+        payload = {
+            "id": os_app_id,
+            "title": title,
+            "type": "external",
+            "externalUrl": external_url,
+            "openIn": open_in,
+            "icon": {"text": icon},
+        }
+        return await self._request("POST", "/api/v1/apps/install", json=payload)
+
+    async def delete(self, os_app_id: str) -> BladeOsResult:
+        if not self.is_configured():
+            return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
+        return await self._request("DELETE", f"/api/v1/apps/{os_app_id}")
+
+    async def list_blade_app_ids(self) -> set[str]:
+        if not self.is_configured():
+            return set()
+        result = await self._request("GET", "/api/v1/apps/registry")
+        if not result.ok or result.data is None:
+            return set()
+        return _extract_blade_app_ids(result.data)
+
+    async def _request(self, method: str, path: str, *, json: dict[str, Any] | None = None) -> BladeOsResult:
+        if not self._service_token:
+            logger.error("Blade OS service token is missing while BLADE_OS_BASE_URL is configured")
+            return BladeOsResult(ok=False, reason="鉴权失败", state="auth_failed")
+        headers = {"Authorization": f"Bearer {self._service_token}"}
+        try:
+            async with httpx.AsyncClient(
+                base_url=self._base_url,
+                timeout=self._timeout,
+                transport=self._transport,
+            ) as client:
+                response = await client.request(method, path, headers=headers, json=json)
+        except httpx.HTTPError as exc:
+            logger.warning("Blade OS request failed: method=%s path=%s error=%s", method, path, exc)
+            return BladeOsResult(ok=False, reason="不可达", state="unreachable")
+
+        if response.status_code in {401, 403}:
+            logger.error(
+                "Blade OS service authentication failed: method=%s path=%s status=%s body=%s",
+                method,
+                path,
+                response.status_code,
+                response.text[:300],
+            )
+            return BladeOsResult(ok=False, reason="鉴权失败", state="auth_failed")
+        if response.status_code >= 400:
+            logger.warning(
+                "Blade OS request returned error: method=%s path=%s status=%s body=%s",
+                method,
+                path,
+                response.status_code,
+                response.text[:300],
+            )
+            return BladeOsResult(ok=False, reason="不可达", state="unreachable")
+
+        data: Any = None
+        if response.content:
+            try:
+                data = response.json()
+            except ValueError:
+                data = None
+        return BladeOsResult(ok=True, reason="", state="ok", data=data)
+
+def _extract_blade_app_ids(data: Any) -> set[str]:
+    if isinstance(data, dict):
+        if isinstance(data.get("items"), list):
+            items = data["items"]
+        elif isinstance(data.get("apps"), list):
+            items = data["apps"]
+        else:
+            items = list(data.values())
+    elif isinstance(data, list):
+        items = data
+    else:
+        return set()
+
+    ids: set[str] = set()
+    for item in items:
+        app_id = item.get("id") if isinstance(item, dict) else item
+        if isinstance(app_id, str) and app_id.startswith(BLADE_APP_ID_PREFIX):
+            ids.add(app_id)
+    return ids

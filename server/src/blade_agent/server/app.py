@@ -32,6 +32,7 @@ from .deps import (
     get_api_key_store,
     get_engine,
     get_payload_log_store,
+    get_publish_service,
     get_sandbox_port_pool,
     get_scheduler,
     get_user_db,
@@ -48,6 +49,7 @@ from .routes import (
     licenses,
     memories,
     payload_logs,
+    published_apps,
     registry,
     scheduled_tasks,
     software_factory,
@@ -82,6 +84,9 @@ _FRONTEND_HTML_CACHE_CONTROL = "no-cache"
 _FRONTEND_ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable"
 SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7
 SANDBOX_ORPHAN_REAP_INTERVAL_SECONDS = 300.0
+PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS = float(
+    os.environ.get("PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS", "300")
+)
 
 
 def _resolve_repo_root() -> Path:
@@ -194,6 +199,17 @@ async def _run_sandbox_orphan_reaper(interval_seconds: float) -> None:
             await get_engine().reap_sandbox_orphans(on_reap=get_sandbox_port_pool().release)
         except Exception:
             logger.debug("periodic orphan reap failed (non-fatal)", exc_info=True)
+
+
+async def _run_published_app_reconciler(interval_seconds: float) -> None:
+    import asyncio
+
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            await get_publish_service().reconcile()
+        except Exception:
+            logger.debug("periodic published app reconcile failed (non-fatal)", exc_info=True)
 
 
 def _resolve_frontend_dist_dir() -> Path:
@@ -332,6 +348,9 @@ def create_app(
         sandbox_reap_task = asyncio.create_task(
             _run_sandbox_orphan_reaper(SANDBOX_ORPHAN_REAP_INTERVAL_SECONDS)
         )
+        published_app_reconcile_task = asyncio.create_task(
+            _run_published_app_reconciler(PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS)
+        )
         scheduler = get_scheduler()
         scheduler_task = asyncio.create_task(scheduler.run())
         payload_cleanup_task = asyncio.create_task(
@@ -356,6 +375,11 @@ def create_app(
             sandbox_reap_task.cancel()
             try:
                 await sandbox_reap_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+            published_app_reconcile_task.cancel()
+            try:
+                await published_app_reconcile_task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
             await scheduler.shutdown()
@@ -481,6 +505,7 @@ def create_app(
     app.include_router(skills.session_skills_router)
     app.include_router(memories.router)
     app.include_router(payload_logs.router)
+    app.include_router(published_apps.router)
     app.include_router(scenarios.router)
     app.include_router(software_factory.router)
     app.include_router(registry.router)

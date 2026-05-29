@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import shutil
 import time
 import uuid
@@ -16,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ._background_ids import background_dir
-from .docker_runtime import CurrentContainerMount, resolve_mount_source
+from .docker_runtime import CurrentContainerMount, remap_to_host_from_env, resolve_mount_source
 from .docker_utils import unwrap_exec_id
 
 if TYPE_CHECKING:
@@ -56,16 +55,7 @@ class DockerBackgroundMixin:
         BLADE_AGENT_HOST_DIR 表示宿主机上的项目根目录（workspace 所在目录）。
         当服务运行在容器中、使用宿主机 dockerd 时，挂载路径必须从宿主机视角给出。
         """
-        host_dir = os.environ.get("BLADE_AGENT_HOST_DIR", "").strip()
-        if not host_dir or host_dir == ".":
-            return None
-        # 容器侧项目根 = 服务启动时的工作目录，与 BLADE_AGENT_HOST_DIR 语义对齐
-        container_project_root = Path.cwd()
-        try:
-            rel = container_path.relative_to(container_project_root)
-        except ValueError:
-            return None
-        return Path(host_dir) / rel
+        return remap_to_host_from_env(container_path)
     _bg_logs_root: Path
     _background_run_nonces: dict[str, str]
     _last_known_background_status: dict[str, dict[str, Any] | None]

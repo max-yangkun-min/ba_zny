@@ -49,6 +49,11 @@ from .docker_utils import (
     shell_quote,
     unwrap_exec_id,
 )
+from .container_spec import (
+    CONTAINER_AGENT_HOME,
+    WORKSPACE_MOUNT_PATH,
+    build_sandbox_container_spec,
+)
 from .docker_runtime import (
     collect_container_env,
     current_container_id,
@@ -83,7 +88,6 @@ __all__ = [
     "upgrade_user_computer",
 ]
 
-WORKSPACE_MOUNT_PATH = "/workspace"
 SKILLS_MOUNT_PATH = "/opt/blade/skills"
 CONTAINER_HOME = "/root"
 # Hack：把容器内 HOME 指到 workspace 下的子目录，而不是 /root。
@@ -93,7 +97,6 @@ CONTAINER_HOME = "/root"
 # 读到（文件工具走 host 侧 workspace，读不到 /root）。
 # 用子目录 .home 而非 /workspace 根，避免 .cache/.local/.npm 等隐藏目录污染用户文件树根部。
 # 注意：系统级安装（apt、不带 --user 的 pip 装到 /usr）不受 HOME 影响，仍不持久。
-CONTAINER_AGENT_HOME = f"{WORKSPACE_MOUNT_PATH}/.home"
 BAKED_AGENTS_MD_PATH = "/root/.blade/AGENTS.md"
 LABEL_SESSION = "blade.session_id"
 LABEL_TYPE = "blade.sandbox_type"
@@ -658,15 +661,16 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
                 "mode": "rw",
             }
 
-        env = self._collect_env()
+        spec = build_sandbox_container_spec(self._config)
+        env = spec.environment
         mem_limit, cpu_shares, storage_size = self._resource_limits()
         run_kwargs: dict[str, Any] = {
             "image": image,
             "detach": True,
             "name": self._build_container_name(sandbox_type),
-            "user": self._resolve_container_user(),
+            "user": spec.user,
             "volumes": volumes,
-            "working_dir": WORKSPACE_MOUNT_PATH,
+            "working_dir": spec.working_dir,
             "environment": env,
             "labels": {
                 LABEL_SESSION: self._session_id,
@@ -677,7 +681,7 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
             },
             "command": "sleep infinity",
             "network_mode": "bridge",
-            "extra_hosts": {HOST_GATEWAY_ALIAS: "host-gateway"},
+            "extra_hosts": spec.extra_hosts,
             "mem_limit": mem_limit,
             "cpu_shares": cpu_shares,
             "pids_limit": self._config.pids_limit,

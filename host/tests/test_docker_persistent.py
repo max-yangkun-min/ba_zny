@@ -83,6 +83,7 @@ class FakeDockerClient:
     def __init__(self) -> None:
         self.containers = FakeContainers()
         self.volumes = SimpleNamespace(get=Mock(side_effect=NotFound))
+        self.images = SimpleNamespace(list=Mock(return_value=[]))
 
     def info(self) -> dict[str, object]:
         return {
@@ -255,6 +256,30 @@ def test_reap_keeps_persistent_when_heartbeat_recent(monkeypatch: pytest.MonkeyP
 
     active.stop.assert_not_called()
     active.remove.assert_not_called()
+
+
+def test_reap_skips_deploy_containers_even_when_idle(monkeypatch: pytest.MonkeyPatch) -> None:
+    patch_docker_errors(monkeypatch)
+    deploy = FakeContainer(name="blade-deploy-session-1-abc")
+    deploy.labels = {
+        "blade.session_id": "session-1",
+        "blade.deploy": "true",
+    }
+    client = FakeDockerClient()
+    client.containers.list.return_value = [deploy]
+
+    import docker
+
+    read_last_active = AsyncMock(return_value=0.0)
+    monkeypatch.setattr(docker, "from_env", lambda: client)
+    monkeypatch.setattr("blade_agent.host.sandbox.docker.read_last_active", read_last_active)
+    monkeypatch.setattr("blade_agent.host.sandbox.docker.time.time", lambda: 4000.0)
+
+    asyncio.run(DockerSandboxProvider.reap_orphans(timeout_sec=1800, grace_period_sec=300))
+
+    read_last_active.assert_not_called()
+    deploy.remove.assert_not_called()
+    deploy.stop.assert_not_called()
 
 
 def test_reset_user_computer_removes_label_and_volume_containers_before_volume(
