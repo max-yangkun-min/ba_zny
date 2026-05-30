@@ -106,16 +106,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # amd64 跑在 gpu23 自托管 runner: 国内网络直推阿里云北京最快,
-          # 同时复用 gpu23 上的 Nexus / Tuna 镜像源加速 apt/uv/npm。
+          # amd64 使用 GitHub hosted runner，避免自托管 gpu23 下线导致 release 卡住。
           - arch: amd64
             platform: linux/amd64
-            runner: gpu23
-            apt_mirror: mirrors.tuna.tsinghua.edu.cn
-            uv_index_url: http://192.168.130.23:8081/repository/pypi-files-proxy/simple
-            python_files_base_url: http://192.168.130.23:8081/repository/pypi-files-proxy
-            python_index_trusted_host: 192.168.130.23
-            npm_registry: http://127.0.0.1:8081/repository/npm-proxy/
+            runner: ubuntu-latest
+            apt_mirror: deb.debian.org
+            uv_index_url: https://pypi.org/simple
+            python_files_base_url: https://files.pythonhosted.org
+            python_index_trusted_host: ""
+            npm_registry: https://registry.npmjs.org
           # arm64 用 GitHub hosted ARM runner: 跨境推阿里云慢但稳定(实测 ~25min)。
           # 自托管 ARM 机器目前没有,先这样。
           - arch: arm64
@@ -134,27 +133,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # gpu23 上 dockerd 的 registry-mirrors 只对 docker pull 生效，
-      # buildx 用独立的 buildkit 容器（docker-container driver），需要给
-      # buildkitd 自己注入 mirror，否则会直连 docker.io 超时。
-      # 走 gpu23 本机 Nexus docker-hub-proxy（HTTP，需要 insecure）。
-      # 固定 builder 名并保留 buildkit 容器，直接复用 gpu23 上的 BuildKit state/cache。
-      - name: Set up Buildx on gpu23
+      - name: Set up Buildx on GitHub hosted amd64
         if: matrix.arch == 'amd64'
         uses: docker/setup-buildx-action@v3
-        with:
-          name: blade-agent-release
-          keep-state: true
-          cleanup: false
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["127.0.0.1:5001", "192.168.130.23:5001", "docker.m.daocloud.io"]
-            [registry."127.0.0.1:5001"]
-              http = true
-              insecure = true
-            [registry."192.168.130.23:5001"]
-              http = true
-              insecure = true
 
       - name: Set up Buildx on GitHub hosted arm64
         if: matrix.arch == 'arm64'
@@ -180,13 +161,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Configure Node.js on gpu23
+      - name: Configure Node.js on GitHub hosted amd64
         if: matrix.arch == 'amd64'
-        shell: bash
-        run: |
-          echo "$HOME/.local/node24/bin" >> "$GITHUB_PATH"
-          export PATH="$HOME/.local/node24/bin:$PATH"
-          node --version
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
 
       - name: Configure Node.js on GitHub hosted arm64
         if: matrix.arch == 'arm64'
