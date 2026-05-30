@@ -56,10 +56,11 @@
   "files": [
     "dist",
     "src",
+    "!src/react/assets",
     "README.md"
   ],
   "scripts": {
-    "build": "tsup && pnpm run build:css",
+    "build": "tsup && cp -R src/react/assets dist/react/assets && pnpm run build:css",
     "build:css": "tailwindcss -i src/react/style.css -o dist/style.css --minify",
     "gen:types": "node scripts/gen-types.mjs",
     "gen:types:check": "node scripts/gen-types.mjs && git diff --exit-code src/client/types/",

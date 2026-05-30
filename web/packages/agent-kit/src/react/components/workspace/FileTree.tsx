@@ -20,127 +20,13 @@ import { useSessionStore } from "../../stores/session-store"
 import { useUiStore } from "../../stores/ui-store"
 import { FileTree as AIFileTree, FileTreeActions, FileTreeIcon, FileTreeName } from "../ai-elements/file-tree"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../ui/collapsible"
+import { FILE_ICON_ASSETS, FOLDER_ICON_ASSET, GENERIC_FILE_ICON_ASSET } from "./file-icon-assets"
 
 type FileEntry = Awaited<ReturnType<typeof sessionsApi.listDir>>[number]
 
 const ROOT_PATH = "."
 const TREE_ROW_CLASS =
   "group flex w-full items-center gap-1 rounded px-2 py-1 text-left transition-colors hover:bg-muted/50"
-const FILE_ICON_GROUPS: Record<string, string> = {
-  csv: "office",
-  doc: "office",
-  docx: "office",
-  ppt: "office",
-  pptx: "office",
-  rtf: "office",
-  tsv: "office",
-  xls: "office",
-  xlsx: "office",
-  odg: "open-document",
-  odp: "open-document",
-  ods: "open-document",
-  odt: "open-document",
-  epub: "document",
-  key: "document",
-  log: "document",
-  markdown: "document",
-  md: "document",
-  numbers: "document",
-  pages: "document",
-  pdf: "document",
-  tex: "document",
-  txt: "document",
-  ai: "image",
-  avif: "image",
-  bmp: "image",
-  gif: "image",
-  heic: "image",
-  heif: "image",
-  ico: "image",
-  jpeg: "image",
-  jpg: "image",
-  png: "image",
-  psd: "image",
-  svg: "image",
-  tif: "image",
-  tiff: "image",
-  webp: "image",
-  avi: "video",
-  flv: "video",
-  m4v: "video",
-  mkv: "video",
-  mov: "video",
-  mp4: "video",
-  webm: "video",
-  wmv: "video",
-  aac: "audio",
-  aiff: "audio",
-  flac: "audio",
-  m4a: "audio",
-  mid: "audio",
-  mp3: "audio",
-  ogg: "audio",
-  wav: "audio",
-  "7z": "archive",
-  bz2: "archive",
-  dmg: "archive",
-  gz: "archive",
-  iso: "archive",
-  pkg: "archive",
-  rar: "archive",
-  tar: "archive",
-  tgz: "archive",
-  xz: "archive",
-  zip: "archive",
-  c: "code",
-  cpp: "code",
-  cs: "code",
-  css: "code",
-  go: "code",
-  h: "code",
-  hpp: "code",
-  html: "code",
-  java: "code",
-  js: "code",
-  json: "code",
-  jsx: "code",
-  kt: "code",
-  lock: "code",
-  php: "code",
-  py: "code",
-  rb: "code",
-  rs: "code",
-  scss: "code",
-  sh: "code",
-  sql: "code",
-  svelte: "code",
-  swift: "code",
-  toml: "code",
-  ts: "code",
-  tsx: "code",
-  vue: "code",
-  xml: "code",
-  yaml: "code",
-  yml: "code",
-  zsh: "code",
-  db: "data",
-  jsonl: "data",
-  ndjson: "data",
-  parquet: "data",
-  plist: "data",
-  sqlite: "data",
-  otf: "font",
-  ttf: "font",
-  woff: "font",
-  woff2: "font",
-  blend: "design",
-  fig: "design",
-  sketch: "design",
-  xd: "design",
-  conf: "config",
-  env: "config",
-  ini: "config",
-}
 
 interface FileTreeProps {
   sessionId: string | null
@@ -975,13 +861,12 @@ function EmptyState({ title, description }: { title: string; description: string
 
 function getFileIcon(fileName: string): ReactNode {
   const ext = fileName.split(".").pop()?.toLowerCase() ?? ""
-  const group = FILE_ICON_GROUPS[ext]
-  const src = group ? `/file-icons/${group}/${ext}.png` : "/file-icons/generic-file.png"
+  const src = FILE_ICON_ASSETS[ext] ?? GENERIC_FILE_ICON_ASSET
   return <FileTypeIcon src={src} alt={`${ext || "file"} 文件`} />
 }
 
 function getFolderIcon(): ReactNode {
-  return <FileTypeIcon src="/file-icons/folder.png" alt="文件夹" />
+  return <FileTypeIcon src={FOLDER_ICON_ASSET} alt="文件夹" />
 }
 
 function FileTypeIcon({ src, alt }: { src: string; alt: string }) {
