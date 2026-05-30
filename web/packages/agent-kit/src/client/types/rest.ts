@@ -3068,6 +3068,8 @@ export interface components {
         PublishRequest: {
             /** Session Id */
             session_id: string;
+            /** Working Dir */
+            working_dir?: string | null;
         };
         /** QuickScenarioResponse */
         QuickScenarioResponse: {

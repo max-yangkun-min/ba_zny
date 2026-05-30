@@ -330,7 +330,14 @@ class _SocketCollector:
         self.stream: list[dict[str, Any]] = []
 
     def bind(self, client: socketio.AsyncClient) -> None:
-        for event_name in ("turn:start", "turn:patch", "turn:end", "system:error", "chat:end"):
+        for event_name in (
+            "turn:start",
+            "turn:patch",
+            "turn:end",
+            "system:error",
+            "chat:end",
+            "workspace:files_changed",
+        ):
             client.on(event_name, self._handler(event_name))
 
     def _handler(self, event_name: str):
@@ -381,6 +388,38 @@ def _assistant_turn_by_tool_call(turns: list[dict[str, Any]], tool_call_id: str)
         if any(tool_call.get("id") == tool_call_id for tool_call in turn.get("tool_calls", [])):
             return turn
     raise AssertionError(f"assistant turn with tool_call '{tool_call_id}' not found")
+
+
+@pytest.mark.asyncio
+async def test_workspace_files_changed_emits_when_subscribed_workspace_changes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blade_agent.host.workspace import FileWatcher
+
+    monkeypatch.setattr(FileWatcher, "POLL_INTERVAL_SECONDS", 0.1)
+    async with _run_server(tmp_path) as base_url:
+        token = await _register_user(base_url, username="workspace-watch-user")
+        session_id = await _create_session(base_url, token, intent="workspace-watch")
+
+        collector = _SocketCollector()
+        sio = socketio.AsyncClient()
+        collector.bind(sio)
+        await sio.connect(base_url, auth={"token": token}, socketio_path="/socket.io")
+        try:
+            await sio.call("session:subscribe", {"session_id": session_id}, timeout=2)
+            workspace = tmp_path / "workspace" / session_id / "workspace"
+            (workspace / "changed.txt").write_text("changed", encoding="utf-8")
+
+            event = await collector.wait_for(
+                "workspace:files_changed",
+                predicate=lambda payload: payload.get("session_id") == session_id,
+                timeout=2,
+            )
+
+            assert event == {"session_id": session_id}
+        finally:
+            await sio.disconnect()
 
 
 @pytest.mark.asyncio

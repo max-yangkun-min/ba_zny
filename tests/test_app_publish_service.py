@@ -14,6 +14,7 @@ from blade_agent.services.app_publish import (
     PublishService,
     generate_os_app_id,
     load_manifest,
+    load_manifest_with_source,
     snapshot_workspace,
 )
 from blade_agent.services.blade_os_client import BladeOsClient, BladeOsResult
@@ -96,6 +97,82 @@ def test_load_manifest_validates_required_fields_in_chinese(tmp_path: Path) -> N
 
     with pytest.raises(PublishError, match="清单缺少必填字段：start"):
         load_manifest(tmp_path)
+
+
+def test_load_manifest_finds_single_project_subdirectory_manifest(tmp_path: Path) -> None:
+    project = tmp_path / "expense-approval"
+    project.mkdir()
+    (project / "blade-app.yaml").write_text(
+        "name: 报销助手\nstart: python app.py\nport: 3000\n",
+        encoding="utf-8",
+    )
+
+    manifest, source = load_manifest_with_source(tmp_path)
+
+    assert manifest.name == "报销助手"
+    assert source == project
+
+
+def test_load_manifest_discovery_prunes_dependency_directories(tmp_path: Path) -> None:
+    project = tmp_path / "expense-approval"
+    project.mkdir()
+    (project / "blade-app.yaml").write_text(
+        "name: 报销助手\nstart: python app.py\nport: 3000\n",
+        encoding="utf-8",
+    )
+    dependency_dir = project / "node_modules" / "nested-package"
+    dependency_dir.mkdir(parents=True)
+    (dependency_dir / "blade-app.yaml").write_text(
+        "name: 依赖包\nstart: npm start\nport: 3000\n",
+        encoding="utf-8",
+    )
+
+    manifest, source = load_manifest_with_source(tmp_path)
+
+    assert manifest.name == "报销助手"
+    assert source == project
+
+
+def test_load_manifest_discovery_prunes_hidden_directories(tmp_path: Path) -> None:
+    project = tmp_path / "expense-approval"
+    project.mkdir()
+    (project / "blade-app.yaml").write_text(
+        "name: 报销助手\nstart: python app.py\nport: 3000\n",
+        encoding="utf-8",
+    )
+    hidden_skill = tmp_path / ".agent" / "skills" / "demo"
+    hidden_skill.mkdir(parents=True)
+    (hidden_skill / "blade-app.yaml").write_text(
+        "name: 隐藏技能\nstart: python app.py\nport: 3000\n",
+        encoding="utf-8",
+    )
+
+    manifest, source = load_manifest_with_source(tmp_path)
+
+    assert manifest.name == "报销助手"
+    assert source == project
+
+
+def test_load_manifest_uses_working_dir_to_scope_persistent_workspace_projects(
+    tmp_path: Path,
+) -> None:
+    first = tmp_path / "first-app"
+    second = tmp_path / "second-app"
+    first.mkdir()
+    second.mkdir()
+    (first / "blade-app.yaml").write_text(
+        "name: 第一个应用\nstart: python app.py\nport: 3000\n",
+        encoding="utf-8",
+    )
+    (second / "blade-app.yaml").write_text(
+        "name: 第二个应用\nstart: python app.py\nport: 3001\n",
+        encoding="utf-8",
+    )
+
+    manifest, source = load_manifest_with_source(tmp_path, working_dir="second-app")
+
+    assert manifest.name == "第二个应用"
+    assert source == second
 
 
 def test_snapshot_workspace_copies_real_files_and_excludes_home_cache(tmp_path: Path) -> None:
@@ -197,6 +274,64 @@ async def test_publish_checks_ownership_snapshots_and_deploys(tmp_path: Path) ->
     assert call["manifest"].name == "报销助手"
     assert call["release_dir"].parent == tmp_path / ".v2_app_release" / "s1"
     assert (call["release_dir"] / "app.py").exists()
+
+
+@pytest.mark.asyncio
+async def test_publish_uses_project_subdirectory_manifest_as_release_root(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    project = workspace / "expense-approval"
+    project.mkdir(parents=True)
+    (project / "blade-app.yaml").write_text(
+        "name: 报销助手\nstart: python app.py\nport: 3000\n",
+        encoding="utf-8",
+    )
+    (project / "app.py").write_text("print('ok')", encoding="utf-8")
+    (workspace / "root-only.txt").write_text("not part of app", encoding="utf-8")
+    deploy_manager = _FakeDeployManager()
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=deploy_manager,  # type: ignore[arg-type]
+        blade_os_client=BladeOsClient(base_url=""),
+    )
+
+    await service.publish(session_id="s1", user_id="u1")
+
+    release_dir = deploy_manager.deploy_calls[0]["release_dir"]
+    assert (release_dir / "app.py").exists()
+    assert (release_dir / "blade-app.yaml").exists()
+    assert not (release_dir / "root-only.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_publish_uses_working_dir_when_workspace_has_multiple_project_manifests(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    first = workspace / "first-app"
+    second = workspace / "second-app"
+    first.mkdir(parents=True)
+    second.mkdir()
+    (first / "blade-app.yaml").write_text(
+        "name: 第一个应用\nstart: python app.py\nport: 3000\n",
+        encoding="utf-8",
+    )
+    (second / "blade-app.yaml").write_text(
+        "name: 第二个应用\nstart: python app.py\nport: 3001\n",
+        encoding="utf-8",
+    )
+    (second / "app.py").write_text("print('second')", encoding="utf-8")
+    deploy_manager = _FakeDeployManager()
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=deploy_manager,  # type: ignore[arg-type]
+        blade_os_client=BladeOsClient(base_url=""),
+    )
+
+    await service.publish(session_id="s1", user_id="u1", working_dir="second-app")
+
+    call = deploy_manager.deploy_calls[0]
+    assert call["manifest"].name == "第二个应用"
+    assert (call["release_dir"] / "app.py").read_text(encoding="utf-8") == "print('second')"
 
 
 @pytest.mark.asyncio

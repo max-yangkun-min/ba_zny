@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/so2liu/blade-agent/cli/internal/client"
@@ -13,7 +14,8 @@ import (
 const envSessionID = "BLADE_SESSION_ID"
 
 type publishRequest struct {
-	SessionID string `json:"session_id"`
+	SessionID  string `json:"session_id"`
+	WorkingDir string `json:"working_dir,omitempty"`
 }
 
 type publishResp struct {
@@ -60,8 +62,16 @@ func newDeployCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			workingDir, err := currentWorkspaceRelativeDir()
+			if err != nil {
+				return err
+			}
 			var resp publishResp
-			if err := cli.Post("/api/published-apps", publishRequest{SessionID: sessionID}, &resp); err != nil {
+			if err := cli.Post(
+				"/api/published-apps",
+				publishRequest{SessionID: sessionID, WorkingDir: workingDir},
+				&resp,
+			); err != nil {
 				return err
 			}
 			return format.Render(os.Stdout, currentFormatOptions(), resp, renderDeployResult)
@@ -123,6 +133,30 @@ func currentSessionID() (string, error) {
 		return "", client.NewInputError("%s 未设置；请在 Blade Agent 会话沙盒内运行 blade deploy", envSessionID)
 	}
 	return sessionID, nil
+}
+
+func currentWorkspaceRelativeDir() (string, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("读取当前工作目录失败: %w", err)
+	}
+	workspaceRoot := findWorkspaceRoot(cwd)
+	workspace, err := filepath.EvalSymlinks(workspaceRoot)
+	if err != nil {
+		return "", fmt.Errorf("读取当前工作目录失败: %w", err)
+	}
+	resolvedCwd, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return "", fmt.Errorf("读取当前工作目录失败: %w", err)
+	}
+	relative, err := filepath.Rel(workspace, resolvedCwd)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(os.PathSeparator)) {
+		return "", nil
+	}
+	if relative == "." {
+		return "", nil
+	}
+	return filepath.ToSlash(relative), nil
 }
 
 func renderDeployResult(data any) string {

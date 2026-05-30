@@ -1,0 +1,183 @@
+"""Polling workspace file watcher."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from fnmatch import fnmatch
+import logging
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+HIDDEN_DIRS = frozenset({
+    "__pycache__",
+})
+
+PRUNE_DIRS = frozenset({
+    ".venv",
+    "venv",
+    "node_modules",
+    ".git",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".next",
+    ".nuxt",
+    ".angular",
+    ".cache",
+    ".sass-cache",
+    "coverage",
+    ".nyc_output",
+    "vendor",
+})
+
+SKIP_FILE_PATTERNS = frozenset({
+    ".DS_Store",
+    "Thumbs.db",
+    "*.pyc",
+    "*.pyo",
+    "*.pyd",
+    "*.so",
+})
+
+
+class FileWatcher:
+    """Poll a workspace and call ``on_change`` when its visible file tree changes."""
+
+    POLL_INTERVAL_SECONDS = 5.0
+
+    def __init__(
+        self,
+        session_id: str,
+        workspace_path: Path,
+        on_change: Callable[[str], Awaitable[None]],
+        *,
+        poll_interval: float | None = None,
+    ) -> None:
+        self.session_id = session_id
+        self.workspace_path = workspace_path
+        self.on_change = on_change
+        self.poll_interval = poll_interval if poll_interval is not None else self.POLL_INTERVAL_SECONDS
+        self._task: asyncio.Task | None = None
+        self._last_snapshot: dict[str, int] | None = None
+        self._running = False
+
+    async def start(self) -> None:
+        """Start monitoring as background task."""
+        if self._task is not None:
+            return
+
+        self._last_snapshot = await asyncio.to_thread(
+            self._take_snapshot,
+            self.workspace_path,
+        )
+        self._running = True
+        self._task = asyncio.create_task(self._monitor_loop())
+        logger.info(
+            "Started FileWatcher for session %s at %s",
+            self.session_id,
+            self.workspace_path,
+        )
+
+    async def stop(self) -> None:
+        """Stop monitoring and wait for task to complete."""
+        if self._task is None:
+            return
+
+        self._running = False
+        task = self._task
+        self._task = None
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        logger.info("Stopped FileWatcher for session %s", self.session_id)
+
+    async def _monitor_loop(self) -> None:
+        """Main monitoring loop with exception handling."""
+        try:
+            while self._running:
+                await asyncio.sleep(self.poll_interval)
+
+                if not self._running:
+                    break
+
+                await self._check_for_changes()
+
+        except asyncio.CancelledError:
+            logger.debug("FileWatcher task cancelled for session %s", self.session_id)
+        except Exception:
+            logger.exception("FileWatcher error in session %s", self.session_id)
+
+    async def _check_for_changes(self) -> None:
+        """Take snapshot and compare with previous."""
+        try:
+            current_snapshot = await asyncio.to_thread(
+                self._take_snapshot, self.workspace_path
+            )
+
+            if self._last_snapshot is None:
+                self._last_snapshot = current_snapshot
+                return
+
+            if self._last_snapshot != current_snapshot:
+                logger.info(
+                    "Workspace changes detected for session %s",
+                    self.session_id,
+                )
+                await self.on_change(self.session_id)
+
+            self._last_snapshot = current_snapshot
+
+        except Exception:
+            logger.exception(
+                "Error checking changes for session %s",
+                self.session_id,
+            )
+
+    @staticmethod
+    def _take_snapshot(dir_path: Path) -> dict[str, int]:
+        """Create a relative path -> mtime snapshot for visible directories and files."""
+        snapshot: dict[str, int] = {}
+
+        try:
+            for root, dirs, files in dir_path.walk():
+                visible_dirs: list[str] = []
+                for dirname in dirs:
+                    if dirname.startswith(".") or dirname in HIDDEN_DIRS:
+                        continue
+                    visible_dirs.append(dirname)
+                    if dirname in PRUNE_DIRS:
+                        child_dir = root / dirname
+                        try:
+                            rel_child = child_dir.relative_to(dir_path).as_posix()
+                            snapshot[f"{rel_child}/"] = child_dir.stat().st_mtime_ns
+                        except (OSError, PermissionError):
+                            continue
+                dirs[:] = [d for d in visible_dirs if d not in PRUNE_DIRS]
+                if root != dir_path:
+                    try:
+                        rel_dir = root.relative_to(dir_path).as_posix()
+                        snapshot[f"{rel_dir}/"] = root.stat().st_mtime_ns
+                    except (OSError, PermissionError):
+                        continue
+
+                for file in files:
+                    if file.startswith("."):
+                        continue
+                    if any(fnmatch(file, pattern) for pattern in SKIP_FILE_PATTERNS):
+                        continue
+
+                    file_path = root / file
+                    try:
+                        rel_path = str(file_path.relative_to(dir_path))
+                        snapshot[rel_path] = file_path.stat().st_mtime_ns
+                    except (OSError, PermissionError):
+                        continue
+
+        except (OSError, PermissionError):
+            pass
+
+        return snapshot

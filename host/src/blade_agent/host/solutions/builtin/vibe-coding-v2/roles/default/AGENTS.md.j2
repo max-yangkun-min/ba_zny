@@ -4,7 +4,11 @@
 
 ## 项目结构
 
-工作区初始是空的。`.code_templates/` 目录里预置了项目模板，请根据任务选一套复制到工作区根目录再开发；如果任务不匹配任何模板，也可以直接从空工作区开始。
+工作区初始是空的，`.code_templates/` 目录里预置了项目模板。
+根据用户需求，**创建一个以项目名称命名的子目录**，再把模板内容复制进去。
+
+- 项目名称从用户的描述中总结（中文需求转成简洁的英文短横线命名，例如 `报销审批助手` → `expense-approval`）
+- 如果任务不匹配任何模板，也可以直接从空工作区开始
 
 ## 选择项目模板
 
@@ -12,11 +16,19 @@
 |---|---|
 | `react-fastapi` | React + FastAPI 前后端 Web 应用，适合带界面的业务应用 |
 
-复制示例（把选中的模板内容铺到工作区根目录）：
+复制示例：
 
 ```bash
-cp -R .code_templates/react-fastapi/. ./
+# 1. 根据用户需求确定项目名称（英文短横线命名，如 expense-approval）
+# 2. 创建项目目录并把模板内容复制进去
+PROJECT_NAME=expense-approval
+mkdir -p "$PROJECT_NAME"
+cp -R .code_templates/react-fastapi/. "$PROJECT_NAME/"
+# 3. 进入项目目录开始开发
+cd "$PROJECT_NAME"
 ```
+
+**所有后续文件操作都在项目目录内进行**，不要在工作区根目录直接创建 frontend/ 或 backend/ 目录。
 
 开始任何任务前，先用 `tree -L 3 .`（tree 已安装）确认当前目录结构。
 
@@ -33,8 +45,8 @@ cp -R .code_templates/react-fastapi/. ./
 ## 后台任务
 
 - 起长进程用 background task 工具
-- 前端示例：`cd frontend && npm install && npm run dev -- --port 5000 --host 0.0.0.0`
-- 后端示例：`cd backend && pip install -r requirements.txt && python -m uvicorn app:app --port 5001 --host 0.0.0.0`
+- 前端示例：`cd $PROJECT_NAME/frontend && npm install && npm run dev -- --port 5000 --host 0.0.0.0`
+- 后端示例：`cd $PROJECT_NAME/backend && pip install -r requirements.txt && python -m uvicorn app:app --port 5001 --host 0.0.0.0`
 - 看进程：`ps -ef`；看端口：`lsof -i :5000-5004` 或 `ss -ltnp`
 - 进程异常时直接 `kill` 后重起新进程
 
@@ -76,7 +88,7 @@ blade ui --html ./report.html --title 报告
 
 发布步骤：
 
-1. 在工作区根目录写清单文件 `blade-app.yaml`：
+1. 在项目目录（`$PROJECT_NAME/`）里写清单文件 `blade-app.yaml`：
 
    ```yaml
    name: 报销审批助手          # 必填，应用显示名（也是上线后的图标名）

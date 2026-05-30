@@ -13,6 +13,7 @@ router = APIRouter(prefix="/api/published-apps", tags=["published-apps"])
 
 class PublishRequest(BaseModel):
     session_id: str
+    working_dir: str | None = None
 
 
 def _http_error(exc: PublishError) -> HTTPException:
@@ -30,7 +31,11 @@ async def publish_app(
     service: PublishService = Depends(get_publish_service),
 ):
     try:
-        return await service.publish(session_id=body.session_id, user_id=user_id)
+        return await service.publish(
+            session_id=body.session_id,
+            user_id=user_id,
+            working_dir=body.working_dir,
+        )
     except PublishError as exc:
         raise _http_error(exc) from exc
 

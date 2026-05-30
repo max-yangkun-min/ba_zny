@@ -48,6 +48,7 @@ from blade_agent.server.socket_schemas import (
     SessionSubscribe,
     SessionUnsubscribe,
 )
+from blade_agent.server.workspace_watchers import WorkspaceWatcherRegistry
 
 log = logging.getLogger(__name__)
 
@@ -454,6 +455,12 @@ def _stop_log_task(sid: str) -> None:
 
 def register_handlers(sio: socketio.AsyncServer) -> None:
     """Register all Socket.IO event handlers."""
+    workspace_watchers = WorkspaceWatcherRegistry(
+        sio,
+        is_session_shared=lambda sid: bool(
+            (shared_session := get_engine().get_session(sid)) and shared_session.shared
+        ),
+    )
 
     @sio.event
     async def connect(sid: str, environ: dict, auth: dict | None = None) -> bool | None:
@@ -517,6 +524,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     async def disconnect(sid: str) -> None:
         # Clean up any running log stream for this connection
         _stop_log_task(sid)
+        await workspace_watchers.disconnect(sid)
         entry = _asr_bridges.pop(sid, None)
         if entry is not None:
             try:
@@ -575,6 +583,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         room = session_id if access_level == "owner" else shared_viewer_room(session_id)
         await sio.enter_room(sid, room)
         await _refresh_session_access_host(sid, session_id)
+        engine = get_engine()
+        workspace_path = engine.get_session_sandbox(session_id)
+        if isinstance(workspace_path, Path):
+            await workspace_watchers.subscribe(sid, session_id, workspace_path)
 
     @sio.on("session:unsubscribe")  # type: ignore[misc]
     async def unsubscribe(sid: str, data: dict[str, Any]) -> None:
@@ -584,6 +596,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         session_id = payload.session_id
         await sio.leave_room(sid, session_id)
         await sio.leave_room(sid, shared_viewer_room(session_id))
+        await workspace_watchers.unsubscribe(sid, session_id)
 
     @sio.on("chat:send")  # type: ignore[misc]
     async def chat_send(sid: str, data: dict[str, Any]) -> None:

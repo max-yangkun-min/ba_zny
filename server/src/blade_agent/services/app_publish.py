@@ -37,6 +37,19 @@ FORCED_EXCLUDE_PATTERNS = (
     ".code_templates",
     ".code_templates/**",
 )
+MANIFEST_DISCOVERY_PRUNE_DIRS = frozenset({
+    ".git",
+    "__pycache__",
+    "node_modules",
+    ".venv",
+    "venv",
+    ".code_templates",
+    ".home",
+    "dist",
+    "build",
+    ".next",
+    ".nuxt",
+})
 _OS_APP_ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,63}$")
 _OS_APP_SAFE_RE = re.compile(r"[^a-z0-9-]+")
 
@@ -106,8 +119,71 @@ def _as_str_tuple(data: dict[str, Any], key: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in value)
 
 
-def load_manifest(workspace: Path) -> AppManifest:
-    path = workspace / MANIFEST_FILE
+def _manifest_candidates(workspace: Path) -> list[Path]:
+    root_manifest = workspace / MANIFEST_FILE
+    if root_manifest.is_file():
+        return [root_manifest]
+    candidates: list[Path] = []
+    try:
+        for root, dirs, files in workspace.walk():
+            dirs[:] = [
+                dirname
+                for dirname in dirs
+                if not dirname.startswith(".") and dirname not in MANIFEST_DISCOVERY_PRUNE_DIRS
+            ]
+            if MANIFEST_FILE not in files:
+                continue
+            path = root / MANIFEST_FILE
+            relative = path.relative_to(workspace).as_posix()
+            if _matches_any(relative, FORCED_EXCLUDE_PATTERNS):
+                continue
+            if path.is_file():
+                candidates.append(path)
+    except (OSError, PermissionError):
+        return []
+    return sorted(candidates)
+
+
+def _scoped_manifest_candidates(workspace: Path, working_dir: str | None) -> list[Path]:
+    if not working_dir:
+        return []
+    raw = Path(working_dir)
+    if raw.is_absolute():
+        raise PublishError("工作目录必须是 workspace 内的相对路径")
+    scope = (workspace / raw).resolve()
+    workspace_resolved = workspace.resolve()
+    try:
+        scope.relative_to(workspace_resolved)
+    except ValueError as exc:
+        raise PublishError("工作目录必须位于 workspace 内") from exc
+    if not scope.exists():
+        return []
+
+    candidates: list[Path] = []
+    current = scope if scope.is_dir() else scope.parent
+    while True:
+        manifest_path = current / MANIFEST_FILE
+        if manifest_path.is_file():
+            candidates.append(manifest_path)
+            break
+        if current == workspace_resolved:
+            break
+        current = current.parent
+    return candidates
+
+
+def load_manifest_with_source(
+    workspace: Path,
+    working_dir: str | None = None,
+) -> tuple[AppManifest, Path]:
+    candidates = _scoped_manifest_candidates(workspace, working_dir) or _manifest_candidates(workspace)
+    if not candidates:
+        raise PublishError(f"未找到发布清单：{MANIFEST_FILE}")
+    if len(candidates) > 1:
+        relative_paths = ", ".join(path.relative_to(workspace).as_posix() for path in candidates[:5])
+        raise PublishError(f"找到多个发布清单，请只保留一个：{relative_paths}")
+
+    path = candidates[0]
     if not path.is_file():
         raise PublishError(f"未找到发布清单：{MANIFEST_FILE}")
     try:
@@ -136,7 +212,12 @@ def load_manifest(workspace: Path) -> AppManifest:
         open_in=open_in,
         include=_as_str_tuple(loaded, "include"),
         exclude=_as_str_tuple(loaded, "exclude"),
-    )
+    ), path.parent
+
+
+def load_manifest(workspace: Path) -> AppManifest:
+    manifest, _source = load_manifest_with_source(workspace)
+    return manifest
 
 
 def _matches_any(relative: str, patterns: tuple[str, ...]) -> bool:
@@ -230,12 +311,18 @@ class PublishService:
         self._reconcile_grace_seconds = reconcile_grace_seconds
         self._orphan_first_seen: dict[str, float] = {}
 
-    async def publish(self, *, session_id: str, user_id: str) -> PublishResult:
+    async def publish(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        working_dir: str | None = None,
+    ) -> PublishResult:
         async with self._sync_lock:
             workspace = self._owned_workspace(session_id, user_id)
-            manifest = load_manifest(workspace)
+            manifest, source = load_manifest_with_source(workspace, working_dir=working_dir)
             release_root = self._engine.session_manager.workspace / ".v2_app_release"
-            release_dir = snapshot_workspace(workspace, release_root, session_id, manifest)
+            release_dir = snapshot_workspace(source, release_root, session_id, manifest)
             os_app_id = generate_os_app_id(session_id)
             deploy_spec = DeployAppSpec(
                 name=manifest.name,
