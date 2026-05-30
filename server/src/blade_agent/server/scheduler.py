@@ -7,12 +7,8 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from blade_agent.core.protocols.tool_host import (
-    ApprovalDecision,
-    ApprovalResult,
-)
-from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host import Engine
+from blade_agent.host.tool_approval import AutoApproveToolApproval
 
 from .scheduled_tasks import (
     ScheduledTask,
@@ -24,19 +20,6 @@ from .scheduled_tasks import (
 logger = logging.getLogger(__name__)
 
 TICK_SECONDS = 60.0
-
-
-class AutoApproveToolApproval:
-    """Tool approval strategy for trusted unattended runs."""
-
-    async def check(
-        self,
-        tool_name: str,
-        arguments: dict[str, Any],
-        context: ToolCallContext,
-    ) -> ApprovalResult:
-        del tool_name, arguments, context
-        return ApprovalResult(decision=ApprovalDecision.APPROVE)
 
 
 class SchedulerService:

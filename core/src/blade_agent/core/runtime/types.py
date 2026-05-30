@@ -77,3 +77,4 @@ class AgentLoopResult:
     turns_used: int
     pause_tool: dict[str, Any] | None = None
     finish_reason: str = "completed"
+    terminal_payload: dict[str, Any] | None = None

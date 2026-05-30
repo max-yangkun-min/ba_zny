@@ -4,6 +4,13 @@ from .bash import BashToolProvider
 from .builtin import BuiltinToolProvider
 from .file_ops import FileToolProvider
 from .fork import ForkRequest, ForkToolProvider
+from .headless import (
+    SUBMIT_RESULT_LLM_NAME,
+    SUBMIT_RESULT_LOCAL_NAME,
+    SUBMIT_RESULT_RUNTIME_NAME,
+    SubmitResultToolProvider,
+    build_submit_result_spec,
+)
 from .langchain import LangChainToolAdapter
 from .mcp import (
     McpToolProvider,
@@ -24,6 +31,11 @@ __all__ = [
     "FileToolProvider",
     "ForkRequest",
     "ForkToolProvider",
+    "SUBMIT_RESULT_LLM_NAME",
+    "SUBMIT_RESULT_LOCAL_NAME",
+    "SUBMIT_RESULT_RUNTIME_NAME",
+    "SubmitResultToolProvider",
+    "build_submit_result_spec",
     "JinaWebFetchProvider",
     "LangChainToolAdapter",
     "DynamicToolEntry",

@@ -54,10 +54,15 @@ from ..sessions import (
     TemplateId,
 )
 from ..sessions.templates import DEFAULT_TEMPLATE
-from ..sessions.modes import ToolFilter
 from ..skills import SkillRegistry
 from ..solutions import BizRole, Solution, SolutionRegistry, compile_template, resolve_for_db
-from ..tool_host import MutableLoopToolRegistry, ToolConflictError, ToolRegistry, ensure_mcp_providers_for_session_skills
+from ..tool_approval import AutoApproveToolApproval
+from ..tool_host import (
+    MutableLoopToolRegistry,
+    ToolConflictError,
+    ToolRegistry,
+    ensure_mcp_providers_for_session_skills,
+)
 from ..tool_host.mcp import discover_mcp_provider_names_for_session_skills, narrow_mode_registry_to_session_mcp
 from .chat_compaction import (
     CompactionTaskState,
@@ -74,71 +79,23 @@ from .chat_history import (
     _persist_runtime_entry,
     normalize_runtime_entry_in_place,
 )
+from .chat_types import ChatRequest, ChatResult
+from .headless_setup import (
+    HEADLESS_TERMINAL_TOOLS,
+    build_headless_end_result,
+    build_headless_exception_result,
+    build_headless_tool_filter,
+    evaluate_headless_outcome,
+    inject_submit_result_tool,
+    make_no_tool_call_retry,
+)
 from .plan_progress import PlanProgressTracker
 from .port_context import build_sandbox_port_mappings as build_ports
 from .prompt import DEFAULT_BASE_PROMPT, DEFAULT_NO_SKILL_BASE_PROMPT, PromptBuildResult, PromptBuilder
+from .tool_registry_setup import build_mode_tool_registry as _build_mode_tool_registry
+from .tool_registry_setup import is_skill_tool_runtime as _is_skill_tool_runtime
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True, slots=True)
-class ChatRequest:
-    session_id: str
-    message: Any | None
-    model_override: str | None = None
-    thinking_override: bool | None = None
-    branch_tip: str | None = None
-    registry_token: str | None = None
-    tool_approval_override: ToolApproval | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class ChatResult:
-    output: str
-    status: str
-    duration_ms: int
-    mode: str
-    model: str | None = None
-    turns_used: int = 0
-    finish_reason: str = "completed"
-    pause_tool: dict[str, Any] | None = None
-    stable_prefix_length: int = 0
-    system_prompt: str = ""
-    user_message_injections: tuple[str, ...] = ()
-    interaction_messages: tuple[dict[str, Any], ...] = ()
-    trace_context: dict[str, str] | None = None
-
-
-def _build_mode_tool_registry(
-    registry: ToolRegistry,
-    tool_filter: ToolFilter,
-    *,
-    skill_tools_enabled: bool = True,
-    expose_skill_search: bool | None = None,
-) -> MutableLoopToolRegistry:
-    include_names = tool_filter.include_names
-    exclude_names = set(tool_filter.exclude_names)
-    if not skill_tools_enabled:
-        exclude_names.update(
-            runtime_name
-            for runtime_name in registry.list_runtime_names()
-            if _is_skill_tool_runtime(runtime_name)
-        )
-    elif expose_skill_search is False:
-        exclude_names.add("skill:SearchSkills")
-    if include_names is None:
-        if not exclude_names:
-            return MutableLoopToolRegistry(registry)
-        return MutableLoopToolRegistry(registry.subset(exclude_tools=exclude_names))
-
-    allowed = set(include_names)
-    exclude = set(registry.list_runtime_names()) - allowed
-    exclude.update(exclude_names)
-    return MutableLoopToolRegistry(registry.subset(exclude_tools=exclude or None))
-
-
-def _is_skill_tool_runtime(runtime_name: str) -> bool:
-    return runtime_name.startswith("skill:") or runtime_name.startswith("skill_dynamic:")
 
 
 _MODE_MAX_TURNS_DEFAULT = int(ModeSpec.__dataclass_fields__["max_turns"].default)
@@ -573,6 +530,8 @@ class ChatOrchestrator:
             history_store,
             branch_tip=request.branch_tip,
         )
+        if request.headless:
+            mode_id = ModeId.EXECUTING
         mode = mode_manager.get_spec(mode_id)
 
         paused_dynamic_tools = self._paused_root_dynamic_tools.get(request.session_id, ())
@@ -603,9 +562,13 @@ class ChatOrchestrator:
                 session_workspace=user_workspace,
             )
 
+        effective_tool_filter = mode.tool_filter
+        if request.headless:
+            effective_tool_filter = build_headless_tool_filter(mode.tool_filter)
+
         mode_registry = _build_mode_tool_registry(
             self._tool_registry,
-            mode.tool_filter,
+            effective_tool_filter,
             skill_tools_enabled=solution.skill_tools_enabled if solution is not None else True,
         )
         mode_registry = narrow_mode_registry_to_session_mcp(
@@ -613,6 +576,8 @@ class ChatOrchestrator:
             global_registry=self._tool_registry,
             allowed_mcp_providers=allowed_mcp_providers,
         )
+        if request.headless:
+            inject_submit_result_tool(mode_registry, request.output_schema)
         if paused_dynamic_tools:
             entries_to_load = (
                 [
@@ -676,6 +641,8 @@ class ChatOrchestrator:
             registry_token=request.registry_token,
             skill_tools_enabled=solution.skill_tools_enabled if solution is not None else True,
             sandbox_agents_md=sandbox_agents_md,
+            headless=request.headless,
+            output_schema=request.output_schema,
         )
         llm_config = self._build_llm_config(request, mode=mode)
         chat_run_id = str(uuid.uuid4())
@@ -834,6 +801,8 @@ class ChatOrchestrator:
                 )
             return entry_id
 
+        on_no_tool_call = make_no_tool_call_retry() if request.headless else None
+
         async def _call_agent_loop(history: list[dict[str, Any]]) -> Any:
             llm_request_hooks: list[LlmRequestHook] = []
             if compactor is not None:
@@ -892,12 +861,18 @@ class ChatOrchestrator:
                     ),
                     on_background_task_completed=self._on_bg_complete,
                 ),
-                pause_on_tools=set(mode.pause_on_tools) or None,
+                pause_on_tools=set() if request.headless else set(mode.pause_on_tools) or None,
+                terminal_tools=HEADLESS_TERMINAL_TOOLS if request.headless else None,
                 max_turns=effective_max_turns,
-                tool_approval=request.tool_approval_override or self._tool_approval,
+                tool_approval=(
+                    AutoApproveToolApproval()
+                    if request.headless
+                    else request.tool_approval_override or self._tool_approval
+                ),
                 hook_runner=hook_runner,
                 event_handler=handler,
                 on_entry=_record_interaction_message,
+                on_no_tool_call=on_no_tool_call,
                 plan_progress_tracker=plan_progress_tracker,
                 tracing_provider=self._tracing_provider,
                 suppress_llm_error=lambda exc: isinstance(exc, ContextLengthExceeded),
@@ -1019,12 +994,20 @@ class ChatOrchestrator:
             duration_ms = int((time.monotonic() - started) * 1000)
             self._session_manager.index.update_status(request.session_id, SessionStatus.FAILED)
             emit(handler, "system:error", request.session_id, message=str(exc))
+            failed_end_payload: dict[str, Any] = {
+                "status": "failed",
+                "duration_ms": duration_ms,
+            }
+            if request.headless:
+                failed_end_payload["result"] = build_headless_exception_result(
+                    error=exc,
+                    output_schema=request.output_schema,
+                )
             emit(
                 handler,
                 "chat:end",
                 request.session_id,
-                status="failed",
-                duration_ms=duration_ms,
+                **failed_end_payload,
             )
             _finish_tracing("failed", duration_ms)
             raise
@@ -1047,8 +1030,12 @@ class ChatOrchestrator:
                 self._paused_root_dynamic_tools.pop(request.session_id, None)
         else:
             self._paused_root_dynamic_tools.pop(request.session_id, None)
-        empty_output = not paused and not (loop_result.output or "").strip()
-        if empty_output:
+        headless_outcome = evaluate_headless_outcome(
+            headless=request.headless,
+            loop_result=loop_result,
+            paused=paused,
+        )
+        if headless_outcome.empty_output:
             diagnostic = (
                 "LLM 返回空响应（无文本、无工具调用）。请检查 LLM 服务是否可用、"
                 f"模型 {llm_config.model} 是否正确，或查看服务端日志。"
@@ -1056,16 +1043,36 @@ class ChatOrchestrator:
             logger.error("agent_loop returned empty output for session %s: %s", request.session_id, diagnostic)
             emit(handler, "system:error", request.session_id, message=diagnostic)
             self._session_manager.index.update_status(request.session_id, SessionStatus.FAILED)
+        elif headless_outcome.missing_result or headless_outcome.delivered_error:
+            self._session_manager.index.update_status(request.session_id, SessionStatus.FAILED)
         else:
             self._session_manager.index.update_status(
                 request.session_id,
                 SessionStatus.WAITING_FOR_INPUT if paused else SessionStatus.COMPLETED,
             )
-        status = "failed" if empty_output else ("paused" if paused else "completed")
+        status = (
+            "failed"
+            if (
+                headless_outcome.empty_output
+                or headless_outcome.missing_result
+                or headless_outcome.delivered_error
+            )
+            else ("paused" if paused else "completed")
+        )
         end_payload: dict[str, Any] = {
             "status": status,
             "duration_ms": duration_ms,
+            "finish_reason": loop_result.finish_reason,
         }
+        structured_result: dict[str, Any] | None = None
+        if request.headless:
+            structured_result = build_headless_end_result(
+                loop_result=loop_result,
+                output_schema=request.output_schema,
+                empty_output=headless_outcome.empty_output,
+                diagnostic=diagnostic if headless_outcome.empty_output else None,
+            )
+            end_payload["result"] = structured_result
         if loop_result.pause_tool:
             pause_tool_name = loop_result.pause_tool.get("name")
             if pause_tool_name:
@@ -1077,7 +1084,7 @@ class ChatOrchestrator:
             request.session_id,
             **end_payload,
         )
-        if not paused and not empty_output:
+        if not paused and not headless_outcome.empty_output:
             async def _run_exit_auto_compaction() -> None:
                 try:
                     await maybe_run_auto_compaction(
@@ -1115,6 +1122,7 @@ class ChatOrchestrator:
             user_message_injections=prompt.user_message_injections,
             interaction_messages=tuple(interaction_messages),
             trace_context=dict(tracing_headers) if tracing_headers else None,
+            structured_result=structured_result,
         )
 
     def _build_prompt(
@@ -1134,6 +1142,8 @@ class ChatOrchestrator:
         registry_token: str | None = None,
         skill_tools_enabled: bool = True,
         sandbox_agents_md: str | None = None,
+        headless: bool = False,
+        output_schema: dict[str, Any] | None = None,
     ) -> tuple[PromptBuildResult, InjectionResult | None]:
         memories_text = ""
         injection_result: InjectionResult | None = None
@@ -1197,6 +1207,8 @@ class ChatOrchestrator:
             available_env_keys=available_env_keys,
             sandbox_agents_md=sandbox_agents_md,
             sandbox_ports=sandbox_ports,
+            headless=headless,
+            output_schema=output_schema,
         )
         return prompt, injection_result
 

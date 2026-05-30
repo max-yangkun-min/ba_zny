@@ -10,6 +10,7 @@ from urllib.parse import quote
 from ._rest import RestClient
 from ._socket import EventSubscription, SocketClient
 from .events import Event
+from .headless import HeadlessRunner
 from .models import Checkpoints, DirEntry, Session, SessionHistory, SessionPage
 from .payloads import ChatSendPayload, CreateSessionPayload
 
@@ -30,6 +31,7 @@ class BladeAgentClient:
         self._timeout = timeout
         self._rest = RestClient(self._base_url, token=self._token, timeout=timeout)
         self._socket = SocketClient(self._base_url, token=self._token)
+        self.headless = HeadlessRunner(self)
 
     async def __aenter__(self) -> BladeAgentClient:
         await self._rest.open()

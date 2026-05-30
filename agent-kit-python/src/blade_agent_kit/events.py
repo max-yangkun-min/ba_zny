@@ -69,12 +69,21 @@ class TurnEnd:
 class ChatEnd:
     session_id: str
     status: str
+    result: Any | None
+    finish_reason: str | None
     raw: dict[str, Any]
     kind: Literal["chat:end"] = "chat:end"
 
     @classmethod
     def from_payload(cls, data: dict[str, Any]) -> ChatEnd:
-        return cls(session_id=_str(data, "session_id"), status=_str(data, "status"), raw=_raw(data))
+        finish_reason = data.get("finish_reason")
+        return cls(
+            session_id=_str(data, "session_id"),
+            status=_str(data, "status"),
+            result=data.get("result"),
+            finish_reason=finish_reason if isinstance(finish_reason, str) else None,
+            raw=_raw(data),
+        )
 
 
 @dataclass(frozen=True, kw_only=True)

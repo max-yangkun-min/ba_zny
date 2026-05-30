@@ -291,7 +291,213 @@ describe("BladeClient", () => {
       "Bearer store-token",
     )
   })
+
+  it("runs headless requests and returns schema business fields", async () => {
+    mockFetch(jsonResponse({ session_id: "session-1" }))
+    const client = new BladeClient({ baseUrl: "http://x" })
+    const socket = new FakeSocket()
+    vi.spyOn(client, "socket").mockReturnValue(socket as never)
+    socket.onEmit("chat:send", () => {
+      socket.dispatch("chat:end", {
+        session_id: "session-1",
+        status: "completed",
+        result: { answer: "ok", err_msg: "" },
+      })
+    })
+
+    await expect(
+      client.headless.run<{ answer: string }>("run", {
+        schema: { type: "object", properties: { answer: { type: "string" } } },
+      }),
+    ).resolves.toEqual({ answer: "ok" })
+
+    expect(socket.emits).toContainEqual(["session:subscribe", { session_id: "session-1" }])
+    expect(socket.emits).toContainEqual([
+      "chat:send",
+      {
+        session_id: "session-1",
+        message: "run",
+        headless: true,
+        output_schema: { type: "object", properties: { answer: { type: "string" } } },
+        model: null,
+      },
+    ])
+    expect(socket.emits).toContainEqual(["session:unsubscribe", { session_id: "session-1" }])
+  })
+
+  it("runs headless requests and returns text without schema", async () => {
+    mockFetch(jsonResponse({ session_id: "session-1" }))
+    const client = new BladeClient({ baseUrl: "http://x" })
+    const socket = new FakeSocket()
+    vi.spyOn(client, "socket").mockReturnValue(socket as never)
+    socket.onEmit("chat:send", () => {
+      socket.dispatch("chat:end", {
+        session_id: "session-1",
+        status: "completed",
+        result: { result: "done", err_msg: "" },
+      })
+    })
+
+    await expect(client.headless.run("run")).resolves.toBe("done")
+  })
+
+  it("rejects headless runs on err_msg", async () => {
+    mockFetch(jsonResponse({ session_id: "session-1" }))
+    const client = new BladeClient({ baseUrl: "http://x" })
+    const socket = new FakeSocket()
+    vi.spyOn(client, "socket").mockReturnValue(socket as never)
+    socket.onEmit("chat:send", () => {
+      socket.dispatch("chat:end", {
+        session_id: "session-1",
+        status: "completed",
+        result: { result: "", err_msg: "无法完成" },
+      })
+    })
+
+    await expect(client.headless.run("run")).rejects.toThrow("无法完成")
+  })
+
+  it("does not stop headless runs after failed chat end", async () => {
+    mockFetch(jsonResponse({ session_id: "session-1" }))
+    const client = new BladeClient({ baseUrl: "http://x" })
+    const socket = new FakeSocket()
+    vi.spyOn(client, "socket").mockReturnValue(socket as never)
+    socket.onEmit("chat:send", () => {
+      socket.dispatch("chat:end", {
+        session_id: "session-1",
+        status: "failed",
+        result: { err_msg: "未通过 submit_result 交付最终结果" },
+      })
+    })
+
+    await expect(client.headless.run("run")).rejects.toThrow("未通过 submit_result 交付最终结果")
+    expect(socket.emits.some(([event]) => event === "chat:stop")).toBe(false)
+    expect(socket.emits).toContainEqual(["session:unsubscribe", { session_id: "session-1" }])
+  })
+
+  it("rejects headless runs on system error", async () => {
+    vi.useFakeTimers()
+    mockFetch(jsonResponse({ session_id: "session-1" }))
+    const client = new BladeClient({ baseUrl: "http://x" })
+    const socket = new FakeSocket()
+    vi.spyOn(client, "socket").mockReturnValue(socket as never)
+    socket.onEmit("chat:send", () => {
+      socket.dispatch("system:error", { session_id: "session-1", message: "boom" })
+    })
+
+    const run = client.headless.run("run")
+    const rejection = expect(run).rejects.toThrow("boom")
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    await rejection
+    expect(socket.emits).toContainEqual(["chat:stop", { session_id: "session-1" }])
+    vi.useRealTimers()
+  })
+
+  it("waits for chat end after terminal system errors", async () => {
+    vi.useFakeTimers()
+    mockFetch(jsonResponse({ session_id: "session-1" }))
+    const client = new BladeClient({ baseUrl: "http://x" })
+    const socket = new FakeSocket()
+    vi.spyOn(client, "socket").mockReturnValue(socket as never)
+    socket.onEmit("chat:send", () => {
+      socket.dispatch("system:error", { session_id: "session-1", message: "empty output" })
+      socket.dispatch("chat:end", {
+        session_id: "session-1",
+        status: "failed",
+        result: { err_msg: "LLM 返回空响应" },
+      })
+    })
+
+    await expect(client.headless.run("run")).rejects.toThrow("LLM 返回空响应")
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    expect(socket.emits.some(([event]) => event === "chat:stop")).toBe(false)
+    expect(socket.emits).toContainEqual(["session:unsubscribe", { session_id: "session-1" }])
+    vi.useRealTimers()
+  })
+
+  it("ignores session-less system errors during headless runs", async () => {
+    vi.useFakeTimers()
+    mockFetch(jsonResponse({ session_id: "session-1" }))
+    const client = new BladeClient({ baseUrl: "http://x" })
+    const socket = new FakeSocket()
+    vi.spyOn(client, "socket").mockReturnValue(socket as never)
+    socket.onEmit("chat:send", () => {
+      socket.dispatch("system:error", { message: "unrelated malformed socket request" })
+      socket.dispatch("chat:end", {
+        session_id: "session-1",
+        status: "completed",
+        result: { result: "done", err_msg: "" },
+      })
+    })
+
+    await expect(client.headless.run("run")).resolves.toBe("done")
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    expect(socket.emits.some(([event]) => event === "chat:stop")).toBe(false)
+    vi.useRealTimers()
+  })
+
+  it("stops headless runs after timeout", async () => {
+    vi.useFakeTimers()
+    mockFetch(jsonResponse({ session_id: "session-1" }))
+    const client = new BladeClient({ baseUrl: "http://x" })
+    const socket = new FakeSocket()
+    vi.spyOn(client, "socket").mockReturnValue(socket as never)
+
+    const run = client.headless.run("run", { timeoutMs: 10 })
+    const rejection = expect(run).rejects.toThrow("headless run timed out after 10ms")
+    await vi.advanceTimersByTimeAsync(10)
+
+    await rejection
+    expect(socket.emits).toContainEqual(["chat:stop", { session_id: "session-1" }])
+    expect(socket.emits).toContainEqual(["session:unsubscribe", { session_id: "session-1" }])
+    expect(socket.emits.filter(([event]) => event === "chat:stop")).toHaveLength(1)
+    vi.useRealTimers()
+  })
 })
+
+class FakeSocket {
+  connected = true
+  active = true
+  emits: Array<[string, unknown]> = []
+  private listeners = new Map<string, Set<(payload?: unknown) => void>>()
+  private emitHandlers = new Map<string, () => void>()
+
+  connect() {
+    this.connected = true
+    this.dispatch("connect", undefined)
+  }
+
+  on(event: string, handler: (payload?: unknown) => void) {
+    const handlers = this.listeners.get(event) ?? new Set()
+    handlers.add(handler)
+    this.listeners.set(event, handlers)
+    return this
+  }
+
+  off(event: string, handler: (payload?: unknown) => void) {
+    this.listeners.get(event)?.delete(handler)
+    return this
+  }
+
+  emit(event: string, payload: unknown) {
+    this.emits.push([event, payload])
+    this.emitHandlers.get(event)?.()
+    return this
+  }
+
+  onEmit(event: string, handler: () => void) {
+    this.emitHandlers.set(event, handler)
+  }
+
+  dispatch(event: string, payload: unknown) {
+    for (const handler of this.listeners.get(event) ?? []) {
+      handler(payload)
+    }
+  }
+}
 
 function mockFetch(response: Response) {
   return vi.spyOn(global, "fetch").mockResolvedValue(response)

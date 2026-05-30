@@ -596,6 +596,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         askuser_answer = data.get("askuser_answer")
         mode = data.get("mode")  # optional: "planning" | "executing"
         model = data.get("model")
+        headless = bool(data.get("headless", False))
+        if headless:
+            mode = None
+        output_schema = data.get("output_schema")
         whatif = data.get("whatif")  # optional: {from_step, quotes, deprecate_entry_ids}
         replay_decision = data.get("replay_decision")
         runtime_env = data.get("runtime_env")  # optional: 会话级临时环境变量，如 {"SEAT_IP": "..."}
@@ -889,6 +893,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     event_handler=bridge,
                     model_override=model_override,
                     registry_token=socket_session.get("registry_token") if socket_session else None,
+                    headless=headless,
+                    output_schema=output_schema if isinstance(output_schema, dict) else None,
                 )
                 pending_title = engine.take_pending_session_title(session_id)
                 pending_memory = engine.take_pending_memory_extraction(session_id)

@@ -1,0 +1,39 @@
+"""Chat orchestration request/result types."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from blade_agent.core.protocols.tool_host import ToolApproval
+
+
+@dataclass(frozen=True, slots=True)
+class ChatRequest:
+    session_id: str
+    message: Any | None
+    model_override: str | None = None
+    thinking_override: bool | None = None
+    branch_tip: str | None = None
+    registry_token: str | None = None
+    tool_approval_override: ToolApproval | None = None
+    headless: bool = False
+    output_schema: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ChatResult:
+    output: str
+    status: str
+    duration_ms: int
+    mode: str
+    model: str | None = None
+    turns_used: int = 0
+    finish_reason: str = "completed"
+    pause_tool: dict[str, Any] | None = None
+    stable_prefix_length: int = 0
+    system_prompt: str = ""
+    user_message_injections: tuple[str, ...] = ()
+    interaction_messages: tuple[dict[str, Any], ...] = ()
+    trace_context: dict[str, str] | None = None
+    structured_result: dict[str, Any] | None = None

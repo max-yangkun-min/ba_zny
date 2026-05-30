@@ -45,6 +45,8 @@ class ForkResumeMixin:
         askuser_answer: dict[str, Any] | None = None,
         registry_token: str | None = None,
         tool_approval_override: ToolApproval | None = None,
+        headless: bool = False,
+        output_schema: dict[str, Any] | None = None,
     ) -> ChatResult:
         session = self._get_existing_modern_session(session_id)
         self._remember_session_event_handler(session_id, event_handler)
@@ -102,6 +104,8 @@ class ForkResumeMixin:
                         event_handler=event_handler,
                         registry_token=registry_token,
                         tool_approval_override=tool_approval_override,
+                        headless=headless,
+                        output_schema=output_schema,
                     )
                 history = self._session_manager.history_store(session_id)
                 loop_name = (
@@ -145,6 +149,8 @@ class ForkResumeMixin:
                     branch_tip=next_branch_tip,
                     registry_token=registry_token,
                     tool_approval_override=tool_approval_override,
+                    headless=headless,
+                    output_schema=output_schema,
                 ),
                 event_handler=event_handler,
             )
@@ -171,6 +177,8 @@ class ForkResumeMixin:
         event_handler: Any = None,
         registry_token: str | None = None,
         tool_approval_override: ToolApproval | None = None,
+        headless: bool = False,
+        output_schema: dict[str, Any] | None = None,
     ) -> ChatResult:
         if pause_state.session_id != session_id:
             raise RuntimeError("fork pause session mismatch")
@@ -366,6 +374,8 @@ class ForkResumeMixin:
                 branch_tip=parent_tool_result_entry_id,
                 registry_token=registry_token or pause_state.tool_registry_token,
                 tool_approval_override=tool_approval_override,
+                headless=headless,
+                output_schema=output_schema,
             ),
             event_handler=event_handler,
         )

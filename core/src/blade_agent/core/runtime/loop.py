@@ -30,6 +30,7 @@ _MARKDOWN_CODE_BLOCK_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNOREC
 # Shown to the model when the host cancels an in-flight tool (user stop). Keep in
 # sync with host ContextBuilder repair helper for corrupted histories.
 _TOOL_INTERRUPT_USER_MESSAGE = "执行已被中止（用户选择了停止）。"
+_TERMINAL_TOOL_SKIP_MESSAGE = "结果已交付，已跳过后续工具调用。"
 
 logger = logging.getLogger(__name__)
 
@@ -447,11 +448,13 @@ async def agent_loop(
     tool_specs: list[dict[str, Any]] | None = None,
     get_tool_specs: Callable[[], list[dict[str, Any]]] | None = None,
     pause_on_tools: set[str] | None = None,
+    terminal_tools: set[str] | None = None,
     max_turns: int = 300,
     tool_approval: ToolApproval | None = None,
     hook_runner: HookRunner | None = None,
     event_handler: EventHandler | None = None,
     on_entry: Callable[[Entry], None] | None = None,
+    on_no_tool_call: Callable[[str], str | None] | None = None,
     plan_progress_tracker: Any | None = None,
     tracing_provider: TracingProvider | None = None,
     suppress_llm_error: Callable[[Exception], bool] | None = None,
@@ -627,6 +630,14 @@ async def agent_loop(
                     if stop_result.decision == "deny":
                         schedule_text_output_review()
                         reminder = {"role": "user", "content": stop_result.reason}
+                        _append_entry(conversation, reminder, on_entry)
+                        turn_index += 1
+                        continue
+                if on_no_tool_call is not None:
+                    follow_up = on_no_tool_call(last_output)
+                    if follow_up is not None:
+                        schedule_text_output_review()
+                        reminder = {"role": "user", "content": follow_up}
                         _append_entry(conversation, reminder, on_entry)
                         turn_index += 1
                         continue
@@ -871,6 +882,18 @@ async def agent_loop(
                         for tool_call in batch
                     )
                 )
+                def _append_skipped_tool_responses_for_terminal() -> None:
+                    for skipped_tool_call in tool_calls:
+                        tid = str(skipped_tool_call.get("id", ""))
+                        if _conversation_has_tool_message(conversation, tid):
+                            continue
+                        item = _synthetic_interrupted_tool_batch_item(
+                            skipped_tool_call,
+                            resolve_tool_name=resolve_tool_name,
+                            interrupt_message=_TERMINAL_TOOL_SKIP_MESSAGE,
+                        )
+                        _apply_tool_result(item)
+
                 def _apply_tool_result(item: dict[str, Any]) -> AgentLoopResult | None:
                     nonlocal call_index, final_output
                     call_index += 1
@@ -927,6 +950,21 @@ async def agent_loop(
                             tool_call_id=tool_call_id,
                             function={"name": resolved_tool_name or llm_tool_name},
                         )
+                    exec_arguments = item["exec_arguments"]
+                    if (
+                        resolved_tool_name is not None
+                        and terminal_tools is not None
+                        and resolved_tool_name in terminal_tools
+                        and not tool_result.is_error
+                        and exec_arguments is not None
+                    ):
+                        final_output = last_output
+                        return AgentLoopResult(
+                            output=last_output,
+                            turns_used=turns_used,
+                            finish_reason="terminal_tool",
+                            terminal_payload=exec_arguments,
+                        )
                     if tool_result.pause is not None and not tool_result.is_error:
                         final_output = last_output
                         return AgentLoopResult(
@@ -936,7 +974,6 @@ async def agent_loop(
                             finish_reason="paused",
                         )
 
-                    exec_arguments = item["exec_arguments"]
                     if (
                         resolved_tool_name is not None
                         and pause_on_tools is not None
@@ -988,6 +1025,8 @@ async def agent_loop(
                     for tool_call in batch:
                         maybe_result = _apply_tool_result(await _execute_tool_call(tool_call))
                         if maybe_result is not None:
+                            if maybe_result.finish_reason == "terminal_tool":
+                                _append_skipped_tool_responses_for_terminal()
                             return maybe_result
                 if cancellation_requested:
                     raise asyncio.CancelledError

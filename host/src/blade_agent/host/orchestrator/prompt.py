@@ -112,6 +112,8 @@ class PromptBuilder:
         available_env_keys: Sequence[str] = (),
         sandbox_agents_md: str | None = None,
         sandbox_ports: Sequence[PortMapping | dict[str, Any]] = (),
+        headless: bool = False,
+        output_schema: dict[str, Any] | None = None,
     ) -> PromptBuildResult:
         role = solution.role(biz_role_id) if solution is not None and biz_role_id else None
         solution_version = role.version if role is not None and role.version else (
@@ -165,6 +167,7 @@ class PromptBuilder:
             ),
             self._build_runtime_context(network_online=self._network_online),
             self._build_env_keys_hint(available_env_keys),
+            self._build_headless_constraint(output_schema) if headless else None,
             self._build_date_reminder(today),
         )
         user_message_injections = tuple(
@@ -457,6 +460,24 @@ class PromptBuilder:
     def _build_date_reminder(today: date | None = None) -> str:
         current = today or date.today()
         return _DATE_REMINDER_TEMPLATE.format(date=current.strftime("%Y-%m-%d"))
+
+    @staticmethod
+    def _build_headless_constraint(output_schema: dict[str, Any] | None = None) -> str:
+        schema_hint = ""
+        if output_schema:
+            schema_hint = (
+                "\n- 调用方要求结构化 JSON 输出；submit_result 的参数 schema 已按要求配置。"
+            )
+        return (
+            "<headless-mode>\n"
+            "当前为 headless 执行模式，无人会在过程中与你交互。\n"
+            "- 禁止向用户提问，禁止产出面向用户的对话式回复。\n"
+            "- 禁止派生子智能体。\n"
+            "- 完成任务或确认无法完成时，必须调用 submit_result 工具交付最终结果。\n"
+            "- 成功时填写业务字段并将 err_msg 设为空字符串；失败或无法完成时，将原因写入 err_msg。"
+            f"{schema_hint}\n"
+            "</headless-mode>"
+        )
 
     @staticmethod
     def build_date_reminder(today: date | None = None) -> str:

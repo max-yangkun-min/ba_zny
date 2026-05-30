@@ -13,6 +13,7 @@ from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
 from blade_agent.server.bridge import shared_viewer_room
 from blade_agent.server import socketio_handlers
+from blade_agent.server.socket_schemas import ChatEnd, ChatSend
 from _core_loop_helpers import _FakeLLM, _tool_call
 
 
@@ -66,16 +67,20 @@ class _FakeEngine:
         registry_token: str | None = None,
         event_handler=None,
         model_override: str | None = None,
+        headless: bool = False,
+        output_schema: dict[str, Any] | None = None,
     ) -> None:
         del event_handler, registry_token, model_override
         self.call_order.append("chat")
-        self.chat_calls.append(
-            {
-                "session_id": session_id,
-                "message": message,
-                "askuser_answer": askuser_answer,
-            }
-        )
+        call: dict[str, object] = {
+            "session_id": session_id,
+            "message": message,
+            "askuser_answer": askuser_answer,
+        }
+        if headless:
+            call["headless"] = headless
+            call["output_schema"] = output_schema
+        self.chat_calls.append(call)
 
     def take_pending_session_title(self, session_id: str) -> None:
         del session_id
@@ -112,6 +117,28 @@ def test_extract_whatif_user_text_from_canonical_prompt() -> None:
     )
 
     assert socketio_handlers._extract_whatif_user_text(text) == "这里修改攻击轴为4个，重新推演"
+
+
+def test_chat_send_schema_accepts_headless_fields() -> None:
+    payload = ChatSend(
+        session_id="session01",
+        message="run",
+        headless=True,
+        output_schema={
+            "type": "object",
+            "properties": {"answer": {"type": "string"}},
+            "required": ["answer"],
+        },
+    )
+
+    assert payload.headless is True
+    assert payload.output_schema == {
+        "type": "object",
+        "properties": {"answer": {"type": "string"}},
+        "required": ["answer"],
+    }
+    assert ChatSend(session_id="session01", message="run").headless is False
+    assert ChatEnd(status="completed", result={"answer": "ok"}).result == {"answer": "ok"}
 
 
 @pytest.mark.asyncio
@@ -216,6 +243,202 @@ async def test_chat_send_allows_executing_resume_with_askuser_answer(
 
 
 @pytest.mark.asyncio
+async def test_chat_send_passes_headless_fields_to_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+
+    engine = _FakeEngine(mode="executing")
+    background_sessions: dict[str, object] = {}
+    output_schema = {
+        "type": "object",
+        "properties": {"answer": {"type": "string"}},
+        "required": ["answer"],
+    }
+
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_background_sessions",
+        lambda: background_sessions,
+    )
+
+    async def fake_get_session(sid: str) -> dict[str, str]:
+        assert sid == "sid-1"
+        return {"user_id": "user-1"}
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del event, data, to, room
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    await sio.handlers["/"]["chat:send"](
+        "sid-1",
+        {
+            "session_id": "session01",
+            "message": "run headless",
+            "headless": True,
+            "output_schema": output_schema,
+        },
+    )
+
+    task = background_sessions["session01"]
+    await task
+
+    assert engine.chat_calls == [
+        {
+            "session_id": "session01",
+            "message": "run headless",
+            "askuser_answer": None,
+            "headless": True,
+            "output_schema": output_schema,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_headless_chat_end_result_matches_submit_result_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _HistoryStore:
+        def __init__(self) -> None:
+            self._entries: list[dict[str, Any]] = []
+
+        def entries(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+            del args, kwargs
+            return list(self._entries)
+
+        def append(self, entry: dict[str, Any]) -> str:
+            self._entries.append(entry)
+            return str(len(self._entries))
+
+    class _HeadlessEngine(_FakeEngine):
+        def __init__(self) -> None:
+            super().__init__(mode="executing")
+            self.history_store = _HistoryStore()
+            self._sequence = 0
+            self.session_manager = SimpleNamespace(
+                next_sequence=self._next_sequence,
+                history_store=lambda session_id: self.history_store,
+            )
+
+        def _next_sequence(self, session_id: str) -> int:
+            assert session_id == "session01"
+            self._sequence += 1
+            return self._sequence
+
+        async def chat(
+            self,
+            session_id: str,
+            message: object,
+            *,
+            askuser_answer: dict[str, object] | None = None,
+            registry_token: str | None = None,
+            event_handler=None,
+            model_override: str | None = None,
+            headless: bool = False,
+            output_schema: dict[str, Any] | None = None,
+        ) -> None:
+            del message, askuser_answer, registry_token, model_override, output_schema
+            assert headless is True
+            result = {"answer": "ok", "err_msg": ""}
+            arguments = '{"answer":"ok","err_msg":""}'
+            self.history_store.append(
+                {
+                    "kind": "message",
+                    "loop_name": "root",
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "submit-1",
+                                "type": "function",
+                                "function": {
+                                    "name": "submit_result",
+                                    "arguments": arguments,
+                                },
+                            }
+                        ],
+                    },
+                }
+            )
+            emit(
+                event_handler,
+                "chat:end",
+                session_id,
+                status="completed",
+                result=result,
+            )
+
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+
+    engine = _HeadlessEngine()
+    background_sessions: dict[str, object] = {}
+    emitted: list[tuple[str, dict[str, object], str | None]] = []
+
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_background_sessions",
+        lambda: background_sessions,
+    )
+
+    async def fake_get_session(sid: str) -> dict[str, str]:
+        assert sid == "sid-1"
+        return {"user_id": "user-1"}
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del to
+        emitted.append((event, data, room))
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    await sio.handlers["/"]["chat:send"](
+        "sid-1",
+        {
+            "session_id": "session01",
+            "message": "run headless",
+            "headless": True,
+            "output_schema": {
+                "type": "object",
+                "properties": {"answer": {"type": "string"}},
+                "required": ["answer"],
+            },
+        },
+    )
+    await background_sessions["session01"]
+    await asyncio.sleep(0)
+
+    chat_end = next(data for event, data, _room in emitted if event == "chat:end")
+    assistant_messages = [
+        entry["message"]
+        for entry in engine.history_store.entries()
+        if entry.get("kind") == "message"
+        and (entry.get("message") or {}).get("role") == "assistant"
+    ]
+    submit_call = assistant_messages[-1]["tool_calls"][-1]
+    restored = socketio_handlers.json.loads(submit_call["function"]["arguments"])
+
+    assert submit_call["function"]["name"] == "submit_result"
+    assert chat_end["result"] == restored
+
+
+@pytest.mark.asyncio
 async def test_chat_send_api_starts_multiple_fork_agents_in_parallel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -240,8 +463,10 @@ async def test_chat_send_api_starts_multiple_fork_agents_in_parallel(
             registry_token: str | None = None,
             event_handler=None,
             model_override: str | None = None,
+            headless: bool = False,
+            output_schema: dict[str, Any] | None = None,
         ) -> None:
-            del message, askuser_answer, registry_token, model_override
+            del message, askuser_answer, registry_token, model_override, headless, output_schema
             llm = _FakeLLM(
                 [
                     {
@@ -553,6 +778,64 @@ async def test_chat_send_exits_planning_before_plain_executing_switch(
     assert engine.switch_mode_calls == [("session01", "executing")]
     assert engine.call_order[:2] == ["switch:executing", "chat"]
     assert not any(event == "system:error" for event, _ in emitted)
+
+
+@pytest.mark.asyncio
+async def test_headless_chat_send_ignores_planning_mode_switch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+
+    engine = _FakeEngine(mode="executing")
+    background_sessions: dict[str, object] = {}
+
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_background_sessions",
+        lambda: background_sessions,
+    )
+
+    async def fake_get_session(sid: str) -> dict[str, str]:
+        assert sid == "sid-1"
+        return {"user_id": "user-1"}
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del event, data, to, room
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    await sio.handlers["/"]["chat:send"](
+        "sid-1",
+        {
+            "session_id": "session01",
+            "message": "run headless",
+            "mode": "planning",
+            "headless": True,
+        },
+    )
+
+    task = background_sessions["session01"]
+    await task
+
+    assert engine.switch_mode_calls == []
+    assert engine.get_mode("session01") == "executing"
+    assert engine.chat_calls == [
+        {
+            "session_id": "session01",
+            "message": "run headless",
+            "askuser_answer": None,
+            "headless": True,
+            "output_schema": None,
+        }
+    ]
 
 
 @pytest.mark.asyncio

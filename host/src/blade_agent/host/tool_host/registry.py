@@ -427,7 +427,7 @@ class MutableLoopToolRegistry(SupportsDynamicToolLoading):
             return tools
         tools.extend(
             ToolSpec(
-                name=entry.runtime_name,
+                name=entry.spec.name,
                 display_name=entry.spec.display_name,
                 description=entry.spec.description,
                 parameters=entry.spec.parameters,

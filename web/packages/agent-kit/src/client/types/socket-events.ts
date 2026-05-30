@@ -12,6 +12,10 @@ export namespace ChatSendPayloadSchema {
   [k: string]: unknown
   } | null)
   export type Model = (string | null)
+  export type Headless = boolean
+  export type OutputSchema = ({
+  [k: string]: unknown
+  } | null)
   export type FromStep = (number | string | null)
   export type Quotes = (unknown[] | null)
   export type DeprecateEntryIds = (string[] | null)
@@ -26,6 +30,8 @@ export namespace ChatSendPayloadSchema {
   mode?: Mode
   askuser_answer?: AskuserAnswer
   model?: Model
+  headless?: Headless
+  output_schema?: OutputSchema
   whatif?: (WhatIfPayload | null)
   replay_decision?: ReplayDecision
   runtime_env?: RuntimeEnv
@@ -96,10 +102,13 @@ export type ChatStartPayload = ChatStartPayloadSchema.ChatStartPayload
 export namespace ChatEndPayloadSchema {
   export type SessionId = (string | null)
   export type Status = (string | null)
+  export type FinishReason = (string | null)
 
   export interface ChatEndPayload {
   session_id?: SessionId
   status?: Status
+  result?: unknown
+  finish_reason?: FinishReason
   [k: string]: unknown
   }
 }

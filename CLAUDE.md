@@ -124,6 +124,7 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 - **LLM 工具参数中的长度限制必须用"词数"而非"字数"**：LLM 通过 tokenizer 理解文本，token 没有字数概念，只有词数。例如 `description` 参数应写"5 词以内"而非"10 字以内"
 - **单个 Python 文件不超过 1500 行（CI 和 pre-commit 强制检查）**：Release 构建使用 PyArmor 试用版加密 core/host，试用版无法处理大文件。超过时需拆分到辅助模块
 - **`host/tool_host/` 下禁止直接 IO/进程调用**：禁止 `import subprocess`、调用内建 `open()`、`Path.read_*/write_*`、`asyncio.create_subprocess_*` 等。路径解析必须通过 `host/paths.py` 的 `resolve_tool_path()`（返回 `ResolvedWorkspacePath`），文件读写通过 `ctx.runtime.file_system`，命令执行通过 `ctx.runtime.command_runner`。`_document_readers.py` 因调用 LibreOffice/antiword 是临时例外，后续应迁移到 `command_runner`
+- **Headless 干活模式**是 `chat:send` 的请求级选项（`headless=true` + 可选 `output_schema`），正交于 mode/solution、复用 executing：host 在 `_run_chat` 统一装配——注入 per-request `submit_result` 工具（入参 = `output_schema` 合并强制的 `err_msg`，无 schema 时为 `result`+`err_msg`）、裁剪 `builtin:AskUserQuestion`/`fork:Agent`、自动审批、清空 `pause_on_tools`、追加提示词约束；智能体调用 `submit_result` 即终止（core 的 `terminal_tools`），最终结构化结果经 `chat:end.result` 下发。两端 SDK 用 `client.headless.run(prompt, schema?)`。注意：headless 会自动审批 Bash/File 等工具，只应对可信会话开放。
 - 禁止直接推送到 main 分支，必须通过 PR 来更新 main 分支的代码
 
 ### Git 操作与提交信息

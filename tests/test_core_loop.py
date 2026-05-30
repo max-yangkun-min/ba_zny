@@ -410,6 +410,261 @@ async def test_agent_loop_completes_after_tool_result() -> None:
 
 
 @pytest.mark.asyncio
+async def test_agent_loop_terminal_tool_stops_with_payload() -> None:
+    recorder = _EventRecorder()
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("submit_result", {"answer": 42})],
+            },
+            {"role": "assistant", "content": "should not run"},
+        ]
+    )
+    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="submitted"))
+    entries: list[dict[str, Any]] = []
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="test-model"),
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "执行任务"}],
+        tool_specs=[{"type": "function", "function": {"name": "submit_result"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: "headless:submit_result" if name == "submit_result" else name,
+        context=_context(recorder),
+        terminal_tools={"headless:submit_result"},
+        on_entry=entries.append,
+        event_handler=recorder,
+    )
+
+    assert result.finish_reason == "terminal_tool"
+    assert result.terminal_payload == {"answer": 42}
+    assert result.turns_used == 1
+    assert len(llm.complete_calls) == 1
+    assert caller.calls[0][0] == "headless:submit_result"
+    assert [entry["role"] for entry in entries] == ["assistant", "tool"]
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_terminal_tool_completes_remaining_batch_tool_responses() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    _tool_call("submit_result", {"answer": 42}, tool_call_id="submit-1"),
+                    _tool_call("Bash", {"command": "echo should-not-run"}, tool_call_id="bash-1"),
+                ],
+            },
+            {"role": "assistant", "content": "should not run"},
+        ]
+    )
+    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="submitted"))
+    entries: list[dict[str, Any]] = []
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="test-model"),
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "执行任务"}],
+        tool_specs=[
+            {"type": "function", "function": {"name": "submit_result"}},
+            {"type": "function", "function": {"name": "Bash"}},
+        ],
+        call_tool=caller,
+        resolve_tool_name=lambda name: "headless:submit_result" if name == "submit_result" else name,
+        context=_context(),
+        terminal_tools={"headless:submit_result"},
+        on_entry=entries.append,
+    )
+
+    assert result.finish_reason == "terminal_tool"
+    assert result.terminal_payload == {"answer": 42}
+    assert [call[0] for call in caller.calls] == ["headless:submit_result"]
+    assert [entry["role"] for entry in entries] == ["assistant", "tool", "tool"]
+    tool_entries = [entry for entry in entries if entry["role"] == "tool"]
+    assert [entry["tool_call_id"] for entry in tool_entries] == ["submit-1", "bash-1"]
+    assert entries[0]["tool_calls"][0]["id"] == "submit-1"
+    assert entries[0]["tool_calls"][1]["id"] == "bash-1"
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_terminal_tool_completes_remaining_cross_batch_tool_responses() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    _tool_call("submit_result", {"answer": 42}, tool_call_id="submit-1"),
+                    _tool_call("Agent", {"task": "should-not-run"}, tool_call_id="fork-1"),
+                ],
+            },
+            {"role": "assistant", "content": "should not run"},
+        ]
+    )
+    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="submitted"))
+    entries: list[dict[str, Any]] = []
+
+    def resolve(name: str) -> str:
+        if name == "submit_result":
+            return "headless:submit_result"
+        if name == "Agent":
+            return "fork:Agent"
+        return name
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="test-model"),
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "执行任务"}],
+        tool_specs=[
+            {"type": "function", "function": {"name": "submit_result"}},
+            {"type": "function", "function": {"name": "Agent"}},
+        ],
+        call_tool=caller,
+        resolve_tool_name=resolve,
+        context=_context(),
+        terminal_tools={"headless:submit_result"},
+        on_entry=entries.append,
+    )
+
+    assert result.finish_reason == "terminal_tool"
+    assert result.terminal_payload == {"answer": 42}
+    assert [call[0] for call in caller.calls] == ["headless:submit_result"]
+    tool_entries = [entry for entry in entries if entry["role"] == "tool"]
+    assert [entry["tool_call_id"] for entry in tool_entries] == ["submit-1", "fork-1"]
+    assert entries[0]["tool_calls"][0]["id"] == "submit-1"
+    assert entries[0]["tool_calls"][1]["id"] == "fork-1"
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_terminal_tool_stops_with_error_payload() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("submit_result", {"err_msg": "无法完成"})],
+            },
+            {"role": "assistant", "content": "should not run"},
+        ]
+    )
+    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="submitted"))
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="test-model"),
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "执行任务"}],
+        tool_specs=[{"type": "function", "function": {"name": "submit_result"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: "headless:submit_result" if name == "submit_result" else name,
+        context=_context(),
+        terminal_tools={"headless:submit_result"},
+    )
+
+    assert result.finish_reason == "terminal_tool"
+    assert result.terminal_payload == {"err_msg": "无法完成"}
+    assert result.turns_used == 1
+    assert len(llm.complete_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_terminal_tool_error_does_not_stop() -> None:
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("submit_result", {"answer": "bad"})],
+            },
+            {"role": "assistant", "content": "修正后完成"},
+        ]
+    )
+    caller = _ToolCaller(lambda _tool_name, _arguments: ToolResult(output="invalid", is_error=True))
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="test-model"),
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "执行任务"}],
+        tool_specs=[{"type": "function", "function": {"name": "submit_result"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: "headless:submit_result" if name == "submit_result" else name,
+        context=_context(),
+        terminal_tools={"headless:submit_result"},
+    )
+
+    assert result.finish_reason == "completed"
+    assert result.terminal_payload is None
+    assert result.output == "修正后完成"
+    assert result.turns_used == 2
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_on_no_tool_call_can_continue_with_follow_up() -> None:
+    llm = _FakeLLM(
+        [
+            {"role": "assistant", "content": "我直接回答了"},
+            {"role": "assistant", "content": "已按要求结束"},
+        ]
+    )
+    entries: list[dict[str, Any]] = []
+    reminders: list[str] = []
+
+    def on_no_tool_call(last_output: str) -> str | None:
+        reminders.append(last_output)
+        return "请调用 submit_result 工具交付结果" if len(reminders) == 1 else None
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="test-model"),
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "执行任务"}],
+        call_tool=_ToolCaller(lambda *_args: ToolResult(output="unused")),
+        resolve_tool_name=lambda name: name,
+        context=_context(),
+        on_entry=entries.append,
+        on_no_tool_call=on_no_tool_call,
+    )
+
+    assert result.output == "已按要求结束"
+    assert result.turns_used == 2
+    assert reminders == ["我直接回答了", "已按要求结束"]
+    assert entries[1] == {"role": "user", "content": "请调用 submit_result 工具交付结果"}
+    assert llm.complete_calls[1][-1] == entries[1]
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_on_no_tool_call_none_keeps_normal_completion() -> None:
+    llm = _FakeLLM([{"role": "assistant", "content": "自然结束"}])
+    entries: list[dict[str, Any]] = []
+    calls: list[str] = []
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="test-model"),
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "执行任务"}],
+        call_tool=_ToolCaller(lambda *_args: ToolResult(output="unused")),
+        resolve_tool_name=lambda name: name,
+        context=_context(),
+        on_entry=entries.append,
+        on_no_tool_call=lambda last_output: calls.append(last_output) or None,
+    )
+
+    assert result.output == "自然结束"
+    assert result.finish_reason == "completed"
+    assert calls == ["自然结束"]
+    assert [entry["role"] for entry in entries] == ["assistant"]
+    assert len(llm.complete_calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_agent_loop_refreshes_tools_between_turns_and_persists_skill_origin() -> None:
     recorder = _EventRecorder()
     llm = _ToolCapturingLLM(

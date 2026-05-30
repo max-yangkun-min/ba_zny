@@ -21,6 +21,8 @@ class ChatSendPayload(TypedDict):
     message: str | list[dict[str, Any]]
     mode: NotRequired[Literal["planning", "executing"]]
     model: NotRequired[str]
+    headless: NotRequired[bool]
+    output_schema: NotRequired[dict[str, Any] | None]
     askuser_answer: NotRequired[AskUserAnswerPayload]
     whatif: NotRequired[WhatIfPayload]
     replay_decision: NotRequired[Literal["keep_replay", "continue_replay"]]

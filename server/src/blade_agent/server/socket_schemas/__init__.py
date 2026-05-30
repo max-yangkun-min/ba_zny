@@ -25,6 +25,8 @@ class ChatSend(BaseModel):
     mode: Literal["planning", "executing"] | None = None
     askuser_answer: dict[str, Any] | None = None
     model: str | None = None
+    headless: bool = False
+    output_schema: dict[str, Any] | None = None
     whatif: WhatIfPayload | None = None
     replay_decision: str | None = None
     runtime_env: dict[str, str] | None = None
@@ -49,6 +51,8 @@ class SessionUnsubscribe(BaseModel):
 class ChatEnd(_AllowExtraModel):
     session_id: str | None = None
     status: str | None = None
+    result: Any | None = None
+    finish_reason: str | None = None
 
 
 class ChatStart(_AllowExtraModel):

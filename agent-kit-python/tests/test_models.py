@@ -51,8 +51,17 @@ def test_event_payloads() -> None:
             "data": {"delta": "hi"},
         }
     )
-    done = ChatEnd.from_payload({"session_id": "s1", "status": "completed"})
+    done = ChatEnd.from_payload(
+        {
+            "session_id": "s1",
+            "status": "completed",
+            "result": {"answer": "ok"},
+            "finish_reason": "terminal_tool",
+        }
+    )
 
     assert patch.kind == "turn:patch"
     assert patch.data["delta"] == "hi"
     assert done.kind == "chat:end"
+    assert done.result == {"answer": "ok"}
+    assert done.finish_reason == "terminal_tool"

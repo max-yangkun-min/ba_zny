@@ -18,11 +18,12 @@ from blade_agent.host.orchestrator import (
     ChatRequest,
     ChatResult,
     PromptBuildResult,
+    PromptBuilder,
 )
 from blade_agent.host.orchestrator.chat import _build_mode_tool_registry
 from blade_agent.host.sessions import ModeId, ModeSpec, SessionConfig, SessionStatus, TemplateId
 from blade_agent.host.sessions.modes import ToolFilter
-from blade_agent.host.tool_host import DynamicToolEntry
+from blade_agent.host.tool_host import DynamicToolEntry, SubmitResultToolProvider, build_submit_result_spec
 
 
 @dataclass
@@ -106,14 +107,26 @@ class _RecordingModeManager:
     def __init__(self, mode: str = "executing") -> None:
         self.mode = ModeId(str(mode))
         self.get_mode_calls: list[str | None] = []
-        self.spec = ModeSpec(
-            id=self.mode,
-            title="规划模式" if self.mode == ModeId.PLANNING else "执行模式",
-            prompt="" if self.mode == ModeId.EXECUTING else "planning-constraint",
-            tool_filter=ToolFilter(),
-            pause_on_tools=frozenset({"builtin:AskUserQuestion"}),
-            max_turns=7,
-        )
+        self.get_spec_calls: list[ModeId] = []
+        self.specs = {
+            ModeId.EXECUTING: ModeSpec(
+                id=ModeId.EXECUTING,
+                title="执行模式",
+                prompt="",
+                tool_filter=ToolFilter(),
+                pause_on_tools=frozenset({"builtin:AskUserQuestion"}),
+                max_turns=7,
+            ),
+            ModeId.PLANNING: ModeSpec(
+                id=ModeId.PLANNING,
+                title="规划模式",
+                prompt="planning-constraint",
+                tool_filter=ToolFilter(include_names=frozenset({"builtin:AskUserQuestion"})),
+                pause_on_tools=frozenset({"builtin:AskUserQuestion"}),
+                max_turns=7,
+            ),
+        }
+        self.spec = self.specs[self.mode]
 
     def get_mode(self, history_store: Any, branch_tip: str | None = None) -> ModeId:
         del history_store
@@ -121,8 +134,9 @@ class _RecordingModeManager:
         return self.mode
 
     def get_spec(self, mode: ModeId | str) -> ModeSpec:
-        assert ModeId(str(mode)) == self.mode
-        return self.spec
+        mode_id = ModeId(str(mode))
+        self.get_spec_calls.append(mode_id)
+        return self.specs[mode_id]
 
 
 class _RecordingSessionManager:
@@ -149,6 +163,9 @@ class _RecordingSessionManager:
         return self._session_dir
 
     def user_workspace(self, session_id: str) -> Path:
+        return self.session_dir(session_id)
+
+    def sandbox_workspace_for_session(self, session_id: str) -> Path:
         return self.session_dir(session_id)
 
     def read_session_setup_snapshot(self, session_id: str) -> dict[str, Any] | None:
@@ -280,6 +297,102 @@ def test_build_mode_tool_registry_accepts_legacy_expose_skill_search_kwarg() -> 
     assert registry.subset_calls == [
         (None, {"skill:SearchSkills"}),
     ]
+
+
+def test_submit_result_spec_injects_err_msg_for_schema() -> None:
+    spec = build_submit_result_spec(
+        {
+            "type": "object",
+            "properties": {"answer": {"type": "integer"}},
+            "required": ["answer"],
+        }
+    )
+
+    assert spec.name == "submit_result"
+    assert spec.parameters["properties"]["answer"] == {"type": "integer"}
+    assert spec.parameters["properties"]["err_msg"]["type"] == "string"
+    assert spec.parameters["required"] == ["answer", "err_msg"]
+
+
+def test_submit_result_spec_defaults_to_text_result() -> None:
+    spec = build_submit_result_spec()
+
+    assert spec.parameters["properties"]["result"]["type"] == "string"
+    assert spec.parameters["properties"]["err_msg"]["type"] == "string"
+    assert spec.parameters["required"] == ["result", "err_msg"]
+
+
+@pytest.mark.asyncio
+async def test_submit_result_provider_validates_required_and_types() -> None:
+    provider = SubmitResultToolProvider(
+        {
+            "type": "object",
+            "properties": {"answer": {"type": "integer"}},
+            "required": ["answer"],
+        }
+    )
+
+    missing = await provider.call_tool(
+        "submit_result",
+        {"err_msg": ""},
+        context=SimpleNamespace(),
+    )
+    failed_submission = await provider.call_tool(
+        "submit_result",
+        {"err_msg": "原因"},
+        context=SimpleNamespace(),
+    )
+    failed_submission_with_bad_business_field = await provider.call_tool(
+        "submit_result",
+        {"answer": None, "err_msg": "原因"},
+        context=SimpleNamespace(),
+    )
+    missing_err_msg = await provider.call_tool(
+        "submit_result",
+        {},
+        context=SimpleNamespace(),
+    )
+    wrong_type = await provider.call_tool(
+        "submit_result",
+        {"answer": "42", "err_msg": ""},
+        context=SimpleNamespace(),
+    )
+    ok = await provider.call_tool(
+        "submit_result",
+        {"answer": 42, "err_msg": ""},
+        context=SimpleNamespace(),
+    )
+
+    assert missing.is_error is True
+    assert failed_submission.is_error is False
+    assert failed_submission_with_bad_business_field.is_error is False
+    assert missing_err_msg.is_error is True
+    assert wrong_type.is_error is True
+    assert ok.is_error is False
+
+
+def test_prompt_builder_adds_headless_constraint_before_date() -> None:
+    prompt = PromptBuilder().build_prompt(
+        mode=ModeSpec(id=ModeId.EXECUTING, title="执行模式"),
+        headless=True,
+        output_schema={"type": "object", "properties": {"answer": {"type": "string"}}},
+        today=datetime(2026, 5, 29, tzinfo=timezone.utc).date(),
+    )
+
+    assert "<headless-mode>" in prompt.system_prompt
+    assert "必须调用 submit_result 工具" in prompt.system_prompt
+    assert prompt.system_prompt.index("<headless-mode>") < prompt.system_prompt.index("# currentDate")
+
+
+def test_prompt_builder_shows_headless_tool_by_llm_name() -> None:
+    prompt = PromptBuilder().build_prompt(
+        mode=ModeSpec(id=ModeId.EXECUTING, title="执行模式"),
+        tools=[build_submit_result_spec()],
+        headless=True,
+    )
+
+    assert "`submit_result`" in prompt.system_prompt
+    assert "headless__submit_result" not in prompt.system_prompt
 
 
 class _RecordingSkillRegistry:
@@ -512,6 +625,221 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     assert prompt_builder.build_calls[0]["template"].id == TemplateId.DEFAULT
     assert prompt_builder.build_calls[0]["mode"].id == ModeId.EXECUTING
     assert memory_store.increment_calls == [[9]]
+
+
+@pytest.mark.asyncio
+async def test_chat_orchestrator_headless_wires_tools_and_result(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        captured.update(kwargs)
+        assert any(
+            item["function"]["name"] == "submit_result"
+            for item in kwargs["get_tool_specs"]()
+        )
+        return AgentLoopResult(
+            output="",
+            turns_used=1,
+            finish_reason="terminal_tool",
+            terminal_payload={"answer": 42, "err_msg": ""},
+        )
+
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
+
+    session_manager = _RecordingSessionManager(tmp_path)
+    tool_registry = _RecordingToolRegistry()
+    prompt_builder = _RecordingPromptBuilder()
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(),
+        session_manager=session_manager,
+        tool_registry=tool_registry,
+        prompt_builder=prompt_builder,
+        skill_registry=_RecordingSkillRegistry(),
+    )
+    handler = _RecordingEventHandler()
+
+    result = await orchestrator.chat(
+        ChatRequest(
+            session_id="session-1",
+            message="hello",
+            headless=True,
+            output_schema={
+                "type": "object",
+                "properties": {"answer": {"type": "integer"}},
+                "required": ["answer"],
+            },
+        ),
+        event_handler=handler,
+    )
+
+    assert tool_registry.subset_calls[0][1] == {"builtin:AskUserQuestion", "fork:Agent"}
+    assert captured["pause_on_tools"] == set()
+    assert captured["terminal_tools"] == {"headless:submit_result"}
+    assert captured["on_no_tool_call"] is not None
+    assert captured["tool_approval"].__class__.__name__ == "AutoApproveToolApproval"
+    assert prompt_builder.build_calls[0]["headless"] is True
+    tool_names = [tool.name for tool in prompt_builder.build_calls[0]["tools"]]
+    assert "submit_result" in tool_names
+    assert "headless:submit_result" not in tool_names
+    assert result.status == "completed"
+    assert result.structured_result == {"answer": 42, "err_msg": ""}
+    assert handler.events[-1].type == "chat:end"
+    assert handler.events[-1].payload["finish_reason"] == "terminal_tool"
+    assert handler.events[-1].payload["result"] == {"answer": 42, "err_msg": ""}
+
+
+@pytest.mark.asyncio
+async def test_chat_orchestrator_headless_terminal_err_msg_marks_failed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        del kwargs
+        return AgentLoopResult(
+            output="",
+            turns_used=1,
+            finish_reason="terminal_tool",
+            terminal_payload={"err_msg": "无法完成"},
+        )
+
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
+
+    session_manager = _RecordingSessionManager(tmp_path)
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(),
+        session_manager=session_manager,
+        tool_registry=_RecordingToolRegistry(),
+        prompt_builder=_RecordingPromptBuilder(),
+        skill_registry=_RecordingSkillRegistry(),
+    )
+    handler = _RecordingEventHandler()
+
+    result = await orchestrator.chat(
+        ChatRequest(session_id="session-1", message="hello", headless=True),
+        event_handler=handler,
+    )
+
+    assert result.status == "failed"
+    assert result.structured_result == {"err_msg": "无法完成"}
+    assert session_manager.index.status_updates[-1] == ("session-1", SessionStatus.FAILED)
+    assert handler.events[-1].payload["status"] == "failed"
+    assert handler.events[-1].payload["result"] == {"err_msg": "无法完成"}
+
+
+@pytest.mark.asyncio
+async def test_chat_orchestrator_headless_forces_executing_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        captured.update(kwargs)
+        return AgentLoopResult(
+            output="",
+            turns_used=1,
+            finish_reason="terminal_tool",
+            terminal_payload={"result": "ok", "err_msg": ""},
+        )
+
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
+
+    session_manager = _RecordingSessionManager(tmp_path, mode="planning")
+    prompt_builder = _RecordingPromptBuilder()
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(),
+        session_manager=session_manager,
+        tool_registry=_RecordingToolRegistry(),
+        prompt_builder=prompt_builder,
+        skill_registry=_RecordingSkillRegistry(),
+    )
+
+    await orchestrator.chat(
+        ChatRequest(session_id="session-1", message="hello", headless=True),
+        event_handler=_RecordingEventHandler(),
+    )
+
+    assert session_manager.mode_manager.get_mode_calls == [None]
+    assert session_manager.mode_manager.get_spec_calls == [ModeId.EXECUTING]
+    assert prompt_builder.build_calls[0]["mode"].id == ModeId.EXECUTING
+    assert prompt_builder.build_calls[0]["mode"].prompt == ""
+    assert captured["context"].mode == "executing"
+    assert prompt_builder.build_calls[0]["tools"]
+    assert all(tool.name != "fork:Agent" for tool in prompt_builder.build_calls[0]["tools"])
+
+
+@pytest.mark.asyncio
+async def test_chat_orchestrator_headless_fallback_result_on_missing_submit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        del kwargs
+        return AgentLoopResult(
+            output="普通文本",
+            turns_used=1,
+            finish_reason="completed",
+        )
+
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
+
+    session_manager = _RecordingSessionManager(tmp_path)
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(),
+        session_manager=session_manager,
+        tool_registry=_RecordingToolRegistry(),
+        prompt_builder=_RecordingPromptBuilder(),
+        skill_registry=_RecordingSkillRegistry(),
+    )
+    handler = _RecordingEventHandler()
+
+    result = await orchestrator.chat(
+        ChatRequest(session_id="session-1", message="hello", headless=True),
+        event_handler=handler,
+    )
+
+    assert result.status == "failed"
+    assert result.structured_result == {
+        "err_msg": "未通过 submit_result 交付最终结果",
+        "result": "普通文本",
+    }
+    assert session_manager.index.status_updates[-1] == ("session-1", SessionStatus.FAILED)
+    assert handler.events[-1].payload["status"] == "failed"
+    assert handler.events[-1].payload["result"] == result.structured_result
+
+
+@pytest.mark.asyncio
+async def test_chat_orchestrator_headless_exception_end_includes_result(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        del kwargs
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
+
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(),
+        session_manager=_RecordingSessionManager(tmp_path),
+        tool_registry=_RecordingToolRegistry(),
+        prompt_builder=_RecordingPromptBuilder(),
+        skill_registry=_RecordingSkillRegistry(),
+    )
+    handler = _RecordingEventHandler()
+
+    with pytest.raises(RuntimeError, match="boom"):
+        await orchestrator.chat(
+            ChatRequest(session_id="session-1", message="hello", headless=True),
+            event_handler=handler,
+        )
+
+    assert handler.events[-1].type == "chat:end"
+    assert handler.events[-1].payload["status"] == "failed"
+    assert handler.events[-1].payload["result"] == {"err_msg": "boom", "result": ""}
 
 
 @pytest.mark.asyncio

@@ -36,6 +36,8 @@ class ChatService:
         askuser_answer: dict[str, Any] | None = None,
         registry_token: str | None = None,
         tool_approval_override: "ToolApproval | None" = None,
+        headless: bool = False,
+        output_schema: dict[str, Any] | None = None,
     ) -> ChatResult:
         return await self._engine._chat(
             session_id,
@@ -47,6 +49,8 @@ class ChatService:
             askuser_answer=askuser_answer,
             registry_token=registry_token,
             tool_approval_override=tool_approval_override,
+            headless=headless,
+            output_schema=output_schema,
         )
 
     def emit_partner_skill_installed(
