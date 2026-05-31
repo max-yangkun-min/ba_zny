@@ -8,7 +8,7 @@ from dataclasses import asdict
 import json
 import shlex
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -434,7 +434,11 @@ async def _run_prod_agent_init_script(
         raise HTTPException(500, "execution runtime unavailable")
     workspace = engine._session_manager.user_workspace(session_id)
     activate = getattr(runtime, "activate_session", None)
-    ctx = activate(session_id) if callable(activate) else contextlib.nullcontext()
+    ctx = (
+        cast(contextlib.AbstractContextManager[Any], activate(session_id))
+        if callable(activate)
+        else contextlib.nullcontext()
+    )
     with ctx:
         result = await runtime.run_command(
             f"bash -lc {shlex.quote(script)}",

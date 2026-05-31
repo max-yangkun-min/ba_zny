@@ -112,7 +112,7 @@ def _dag_steps(payload: DagPayload) -> list[dict[str, Any]]:
     steps: list[dict[str, Any]] = []
     for node in nodes:
         node_id = str(node.get("id", ""))
-        step = {
+        step: dict[str, Any] = {
             "id": node_id,
             "type": str(node.get("type", "task")),
             "name": str(node.get("name") or node.get("title") or node_id),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from contextlib import contextmanager
 import json
 import sqlite3
@@ -949,7 +950,7 @@ class ProdSolutionStore:
                 raise KeyError(solution_id)
             conn.commit()
 
-    def _row_to_prod_solution(self, row: sqlite3.Row | tuple[Any, ...]) -> dict[str, Any]:
+    def _row_to_prod_solution(self, row: Sequence[Any]) -> dict[str, Any]:
         flow_session_id = str(row[10]) if len(row) > 10 and row[10] is not None else None
         architecture_session_id = str(row[12]) if len(row) > 12 and row[12] is not None else None
         legacy_session_id = str(row[8]) if len(row) > 8 and row[8] is not None else None
