@@ -264,6 +264,15 @@ export interface WorkspaceMember {
   [key: string]: unknown
 }
 
+export interface WorkspaceAssistantSession {
+  user_id?: string
+  workspace_id: string
+  biz_role_id: string
+  session_id?: string | null
+  created_at?: string | null
+  updated_at?: string | null
+}
+
 export async function listProdSolutions(): Promise<ProdSolution[]> {
   const payload = await apiFetch<{ items?: ProdSolution[] }>("/api/prod_solution")
   return Array.isArray(payload.items) ? payload.items : []
@@ -314,6 +323,29 @@ export async function listWorkspaceMembers(workspaceId: string): Promise<Workspa
     `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/members`,
   )
   return Array.isArray(payload.items) ? payload.items : []
+}
+
+export async function getWorkspaceAssistantSession(
+  workspaceId: string,
+  bizRoleId: string,
+): Promise<WorkspaceAssistantSession> {
+  const search = new URLSearchParams({ biz_role_id: bizRoleId })
+  return apiFetch<WorkspaceAssistantSession>(
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/assistant-session?${search}`,
+  )
+}
+
+export async function upsertWorkspaceAssistantSession(
+  workspaceId: string,
+  request: { biz_role_id: string; session_id: string },
+): Promise<WorkspaceAssistantSession> {
+  return apiFetch<WorkspaceAssistantSession>(
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/assistant-session`,
+    {
+      method: "PUT",
+      body: JSON.stringify(request),
+    },
+  )
 }
 
 export async function createWorkspaceIssue(

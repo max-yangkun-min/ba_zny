@@ -35,6 +35,7 @@ from .scheduled_tasks import ScheduledTaskStore
 from .scheduler import SchedulerService
 from .prod_solution_store import ProdSolutionStore
 from .session_access import SessionAccessHostStore
+from .workspace_assistant_store import WorkspaceAssistantSessionStore
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,7 @@ _publish_service: PublishService | None = None
 _prod_solution_store: ProdSolutionStore | None = None
 _agent_biz_role_store: AgentBizRoleStore | None = None
 _agent_platform_service: AgentPlatformService | None = None
+_workspace_assistant_session_store: WorkspaceAssistantSessionStore | None = None
 _background_sessions: dict[str, asyncio.Task] = {}
 _runtime_env_store: "RuntimeEnvStore | None" = None
 _session_access_host_store: SessionAccessHostStore | None = None
@@ -122,6 +124,7 @@ def init_deps(
     global _sandbox_port_pool, _publish_service
     global _agent_biz_role_store
     global _agent_platform_service
+    global _workspace_assistant_session_store
     config = EngineConfig()
     engine = Engine(
         skill_source_paths=skill_config.source_paths,
@@ -146,6 +149,7 @@ def init_deps(
     _prod_solution_store = ProdSolutionStore(workspace / ".sessions.db")
     _agent_biz_role_store = AgentBizRoleStore(workspace / ".sessions.db")
     _agent_platform_service = AgentPlatformService(workspace / ".sessions.db")
+    _workspace_assistant_session_store = WorkspaceAssistantSessionStore(workspace / ".sessions.db")
     _api_key_store = ApiKeyStore(workspace / ".sessions.db")
     _api_key_last_used_buffer = LastUsedBuffer()
     _scheduled_task_store = ScheduledTaskStore(workspace / ".sessions.db")
@@ -248,6 +252,13 @@ def get_agent_biz_role_store() -> AgentBizRoleStore:
 def get_agent_platform_service() -> AgentPlatformService:
     assert _agent_platform_service is not None, "AgentPlatformService not initialized"
     return _agent_platform_service
+
+
+def get_workspace_assistant_session_store() -> WorkspaceAssistantSessionStore:
+    assert _workspace_assistant_session_store is not None, (
+        "WorkspaceAssistantSessionStore not initialized"
+    )
+    return _workspace_assistant_session_store
 
 
 def get_multica_service() -> AgentPlatformService:

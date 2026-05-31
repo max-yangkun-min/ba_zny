@@ -11,7 +11,11 @@ import httpx
 from pydantic import BaseModel, Field
 
 from blade_agent.server.auth import AuthenticatedUser
-from blade_agent.server.deps import get_agent_platform_service, get_current_auth
+from blade_agent.server.deps import (
+    get_agent_platform_service,
+    get_current_auth,
+    get_workspace_assistant_session_store,
+)
 
 router = APIRouter(prefix="/api/prod_workspaces", tags=["prod-workspaces"])
 
@@ -35,6 +39,11 @@ class WorkspaceIssueCreateRequest(BaseModel):
     assignee: str | None = None
     assignee_id: str | None = None
     project: str | None = None
+
+
+class WorkspaceAssistantSessionUpsertRequest(BaseModel):
+    biz_role_id: str = Field(min_length=1, max_length=128)
+    session_id: str = Field(min_length=1, max_length=128)
 
 
 _ISSUE_PRIORITY_SET = {"urgent", "high", "medium", "low", "none"}
@@ -278,6 +287,40 @@ def list_workspace_members(
     )
     items = payload if isinstance(payload, list) else _extract_list_payload(payload, "items", "members")
     return {"items": items}
+
+
+@router.get("/{workspace_id}/assistant-session")
+def get_workspace_assistant_session(
+    workspace_id: str,
+    biz_role_id: str = "multica_assistant",
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    _resolve_user_token_for_workspace(workspace_id, auth=auth)
+    role_id = biz_role_id.strip()
+    if not role_id:
+        raise HTTPException(422, "biz_role_id is required")
+    store = get_workspace_assistant_session_store()
+    return store.get_session(
+        user_id=auth.user_id,
+        workspace_id=workspace_id,
+        biz_role_id=role_id,
+    )
+
+
+@router.put("/{workspace_id}/assistant-session")
+def upsert_workspace_assistant_session(
+    workspace_id: str,
+    body: WorkspaceAssistantSessionUpsertRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    _resolve_user_token_for_workspace(workspace_id, auth=auth)
+    store = get_workspace_assistant_session_store()
+    return store.upsert_session(
+        user_id=auth.user_id,
+        workspace_id=workspace_id,
+        biz_role_id=body.biz_role_id.strip(),
+        session_id=body.session_id.strip(),
+    )
 
 
 @router.get("/{workspace_id}/issues/query")

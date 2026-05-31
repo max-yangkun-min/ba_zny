@@ -21,6 +21,7 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import type { ReactNode } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
+import { FloatingAgentChat } from "../../common/FloatingAgentChat"
 import { StudioSharedSidebar } from "../StudioSharedSidebar"
 import { ProdWorkspaceIssuesPanel } from "./ProdWorkspaceIssuesPanel"
 
@@ -41,6 +42,8 @@ const ISSUE_PRIORITY_LABEL = {
   low: "低",
   none: "无优先级",
 } as const
+
+const WORKSPACE_ASSISTANT_BIZ_ROLE_ID = "multica_assistant"
 
 type DuplicateIssueNotice = {
   id?: string
@@ -115,6 +118,36 @@ export function ProdWorkspacePage({
     queryKey: ["prod-users", "workspace-agents", selectedWorkspaceId, issueDialogOpen],
     queryFn: () => prodSolutionApi.listWorkspaceAgents(selectedWorkspaceId),
     enabled: issueDialogOpen && !!selectedWorkspaceId,
+  })
+  const assistantSessionQuery = useQuery({
+    queryKey: [
+      "prod-workspace-assistant-session",
+      selectedWorkspaceId,
+      WORKSPACE_ASSISTANT_BIZ_ROLE_ID,
+    ],
+    queryFn: () =>
+      prodSolutionApi.getWorkspaceAssistantSession(
+        selectedWorkspaceId,
+        WORKSPACE_ASSISTANT_BIZ_ROLE_ID,
+      ),
+    enabled: !!selectedWorkspaceId,
+  })
+  const assistantSessionMutation = useMutation({
+    mutationFn: (sessionId: string) =>
+      prodSolutionApi.upsertWorkspaceAssistantSession(selectedWorkspaceId, {
+        biz_role_id: WORKSPACE_ASSISTANT_BIZ_ROLE_ID,
+        session_id: sessionId,
+      }),
+    onSuccess: (record) => {
+      queryClient.setQueryData(
+        [
+          "prod-workspace-assistant-session",
+          selectedWorkspaceId,
+          WORKSPACE_ASSISTANT_BIZ_ROLE_ID,
+        ],
+        record,
+      )
+    },
   })
   const openIssueDetail = useCallback(
     (nextIssueId: string) => {
@@ -554,6 +587,27 @@ export function ProdWorkspacePage({
             </div>
           </div>
         </div>
+      ) : null}
+      {selectedWorkspaceId && !assistantSessionQuery.isPending ? (
+        <FloatingAgentChat
+          key={selectedWorkspaceId}
+          sessionId={assistantSessionQuery.data?.session_id ?? null}
+          sessionKey={`prod-workspace:${selectedWorkspaceId}:multica-assistant`}
+          solutionId="multica"
+          bizRoleId={WORKSPACE_ASSISTANT_BIZ_ROLE_ID}
+          intent="AI"
+          title="AI"
+          onSessionCreated={async ({ sessionId: createdSessionId }) => {
+            await assistantSessionMutation.mutateAsync(createdSessionId)
+          }}
+          initialPromptKey={`prod-workspace:${selectedWorkspaceId}:multica-assistant:init`}
+          initialPrompt={[
+            "你是当前工作区的任务助手。",
+            `当前 workspace_id: ${selectedWorkspaceId} 。熟悉一下当前工作区情况，不需要总结。当你准备好可以接受任务时告诉我`,
+          ]
+            .filter(Boolean)
+            .join("\n")}
+        />
       ) : null}
     </div>
   )
