@@ -93,8 +93,26 @@ class CreateProdAgentRequest(BaseModel):
     visibility: str | None = "workspace"
 
 
-def _run_multica_json(args: list[str]) -> Any:
-    return get_agent_platform_service().run_command_json(args)
+def _resolve_user_token_from_auth(auth: AuthenticatedUser) -> str:
+    email = ""
+    if isinstance(auth.claims, dict):
+        email = str(auth.claims.get("email") or "").strip().lower()
+    platform_service = get_agent_platform_service()
+    record, _changed = platform_service.ensure_user_token_with_validation(
+        user_id=auth.user_id,
+        email=email or None,
+        name=auth.username,
+        validate_interval_seconds=1800,
+    )
+    return record.token
+
+
+def _run_multica_json(args: list[str], *, auth: AuthenticatedUser | None = None) -> Any:
+    platform_service = get_agent_platform_service()
+    if auth is None:
+        return platform_service.run_command_json(args)
+    user_token = _resolve_user_token_from_auth(auth)
+    return platform_service.run_command_json(args, user_token=user_token)
 
 
 def _dag_steps(payload: DagPayload) -> list[dict[str, Any]]:
@@ -156,7 +174,10 @@ def list_agent_runtimes() -> dict[str, Any]:
 
 
 @router.post("/agents")
-def create_agent_instance(body: CreateProdAgentRequest) -> dict[str, Any]:
+def create_agent_instance(
+    body: CreateProdAgentRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+) -> dict[str, Any]:
     args = [
         "agent",
         "create",
@@ -171,7 +192,7 @@ def create_agent_instance(body: CreateProdAgentRequest) -> dict[str, Any]:
     ]
     if body.instructions and body.instructions.strip():
         args.extend(["--instructions", body.instructions.strip()])
-    payload = _run_multica_json(args)
+    payload = _run_multica_json(args, auth=auth)
     return payload if isinstance(payload, dict) else {"data": payload}
 
 

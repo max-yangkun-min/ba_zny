@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi import FastAPI
@@ -206,7 +207,9 @@ def test_prod_solution_architecture_history_and_validation(tmp_path: Path) -> No
 
 
 def test_multica_agent_routes(tmp_path: Path) -> None:
-    def fake_run_multica_json(args: list[str]):
+    create_auths: list[AuthenticatedUser | None] = []
+
+    def fake_run_multica_json(args: list[str], *, auth: AuthenticatedUser | None = None):
         if args[:2] == ["runtime", "list"]:
             return [{"id": "rt_1", "name": "Python Runtime"}]
         if args[:2] == ["agent", "list"]:
@@ -214,6 +217,7 @@ def test_multica_agent_routes(tmp_path: Path) -> None:
         if args[:2] == ["agent", "get"]:
             return {"id": args[2], "name": "代码审查助手", "runtime_id": "rt_1"}
         if args[:2] == ["agent", "create"]:
+            create_auths.append(auth)
             return {"id": "ag_new", "name": "代码审查助手", "runtime_id": "rt_1"}
         raise AssertionError(f"unexpected args: {args}")
 
@@ -242,3 +246,45 @@ def test_multica_agent_routes(tmp_path: Path) -> None:
             )
             assert created.status_code == 200
             assert created.json()["id"] == "ag_new"
+            assert create_auths == [_auth()]
+
+
+def test_run_multica_json_uses_authenticated_user_token(monkeypatch) -> None:
+    class FakePlatformService:
+        def __init__(self) -> None:
+            self.validated_users: list[tuple[str, str | None, str]] = []
+            self.command_user_tokens: list[str | None] = []
+
+        def ensure_user_token_with_validation(
+            self,
+            *,
+            user_id: str,
+            email: str | None,
+            name: str,
+            validate_interval_seconds: int,
+        ):
+            del validate_interval_seconds
+            self.validated_users.append((user_id, email, name))
+            return SimpleNamespace(token=f"token-{user_id}"), False
+
+        def run_command_json(self, args: list[str], *, user_token: str | None = None):
+            assert args == ["agent", "create", "--output", "json"]
+            self.command_user_tokens.append(user_token)
+            return {"id": "ag_1"}
+
+    service = FakePlatformService()
+    monkeypatch.setattr(prod_solution, "get_agent_platform_service", lambda: service)
+
+    payload = prod_solution._run_multica_json(
+        ["agent", "create", "--output", "json"],
+        auth=AuthenticatedUser(
+            user_id="user-1",
+            username="User One",
+            avatar_url=None,
+            claims={"email": "USER@example.test"},
+        ),
+    )
+
+    assert payload == {"id": "ag_1"}
+    assert service.validated_users == [("user-1", "user@example.test", "User One")]
+    assert service.command_user_tokens == ["token-user-1"]
