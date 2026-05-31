@@ -447,6 +447,18 @@ def test_engine_solution_init_uses_real_workspace_cwd_for_workspace_id(
     assert captured["cwd"] != "."
 
 
+def test_engine_create_session_rejects_workspace_id_with_persistent(tmp_path: Path) -> None:
+    engine = _make_engine(tmp_path)
+
+    with pytest.raises(ValueError, match="workspace_id and is_persistent are mutually exclusive"):
+        engine.create_session(
+            "workspace persistent",
+            user_id="user-1",
+            workspace_id="workspace-1",
+            is_persistent=True,
+        )
+
+
 def test_engine_create_session_rolls_back_when_solution_init_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

@@ -289,6 +289,29 @@ async def test_create_session_with_workspace_id_links_group_workspace(tmp_path: 
 
 
 @pytest.mark.asyncio
+async def test_create_session_rejects_workspace_id_with_persistent(tmp_path: Path) -> None:
+    async with _run_server(tmp_path) as base_url:
+        token = await _register_user(base_url, username="workspace-persistent-user")
+        async with httpx.AsyncClient(
+            base_url=base_url,
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=10,
+            trust_env=False,
+        ) as client:
+            response = await client.post(
+                "/api/sessions",
+                json={
+                    "intent": "workspace persistent",
+                    "workspace_id": "workspace-1",
+                    "is_persistent": True,
+                },
+            )
+
+        assert response.status_code == 422
+        assert "workspace_id and is_persistent are mutually exclusive" in response.text
+
+
+@pytest.mark.asyncio
 async def test_list_sessions_returns_paginated_payload(tmp_path: Path) -> None:
     async with _run_server(tmp_path) as base_url:
         token = await _register_user(base_url, username="list-sessions-user")

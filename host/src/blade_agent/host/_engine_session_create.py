@@ -41,6 +41,8 @@ class EngineSessionCreateMixin:
     ) -> str:
         if solution_id is not None and template_id not in (None, TemplateId.DEFAULT, TemplateId.DEFAULT.value, ""):
             raise ValueError("solution_id and template_id are mutually exclusive")
+        if workspace_id is not None and is_persistent:
+            raise ValueError("workspace_id and is_persistent are mutually exclusive")
         if is_persistent and not user_id:
             raise ValueError("user_id is required for persistent sessions")
         uses_default_template = template_id in (None, TemplateId.DEFAULT, TemplateId.DEFAULT.value, "")
