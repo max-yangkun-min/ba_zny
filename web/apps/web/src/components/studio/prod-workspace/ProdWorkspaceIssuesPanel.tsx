@@ -179,6 +179,8 @@ export function ProdWorkspaceIssuesPanel({
   const issueQueries = useQuery({
     queryKey: ["prod-workspace-issues", "bucketed", workspaceId],
     enabled: !!workspaceId,
+    refetchInterval: 8000,
+    refetchIntervalInBackground: false,
     queryFn: async () => {
       const entries = await Promise.all(
         BOARD_STATUSES.map(async (status) => {
