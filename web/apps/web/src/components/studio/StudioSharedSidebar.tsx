@@ -53,7 +53,7 @@ export function StudioSharedSidebar({
             onClick={onGoUser}
             type="button"
           >
-            用户面板
+            用户
           </button>
         ) : null}
         {onGoWork ? (

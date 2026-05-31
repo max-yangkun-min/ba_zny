@@ -45,7 +45,7 @@ export function ProdUserPage() {
       />
       <main className="flex-1 overflow-hidden">
         <div className="h-full overflow-auto p-5">
-          <div className="mb-4 text-lg font-semibold">用户面板</div>
+          <div className="mb-4 text-lg font-semibold">用户</div>
           {usersQuery.isLoading ? (
             <div className="text-sm text-[hsl(var(--muted-foreground))]">加载中...</div>
           ) : usersQuery.isError ? (
