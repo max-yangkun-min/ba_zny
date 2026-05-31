@@ -1,0 +1,13 @@
+id: multica
+name: Multica 工作台
+manifest_version: 2
+version: 0.1.0
+description: 使用 Multica CLI 管理工作区、智能体、任务、项目与本地运行时
+layout_type: default
+initial_mode: executing
+initial_message: 请告诉我你想在 Multica 里完成什么操作。
+skill_tools_enabled: true
+roles:
+  - id: multica_assistant
+    name: Multica 助手
+    description: 使用 multica 命令协助用户管理工作区、智能体、任务和运行时
