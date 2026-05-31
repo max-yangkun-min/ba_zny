@@ -110,6 +110,7 @@ const STATUS_COLUMN_CLASS: Record<IssueStatus, string> = {
 type ViewMode = "board" | "list"
 type SortBy = "position" | "priority" | "updated_at" | "created_at" | "title"
 type SortDirection = "asc" | "desc"
+type AssigneeScope = "all" | "member" | "agent"
 type CardPropertyKey = "priority" | "description" | "assignee"
 
 const CARD_PROPERTY_LABEL: Record<CardPropertyKey, string> = {
@@ -152,6 +153,7 @@ export function ProdWorkspaceIssuesPanel({
   const [query, setQuery] = useState("")
   const [priority, setPriority] = useState<IssuePriority | "all">("all")
   const [statusFilters, setStatusFilters] = useState<IssueStatus[]>([])
+  const [assigneeScope, setAssigneeScope] = useState<AssigneeScope>("all")
   const [sortBy, setSortBy] = useState<SortBy>("position")
   const [sortDirection, setSortDirection] = useState<SortDirection>("asc")
   const [cardProperties, setCardProperties] = useState<Record<CardPropertyKey, boolean>>({
@@ -205,13 +207,6 @@ export function ProdWorkspaceIssuesPanel({
     () => issueQueries.data?.flatMap(([, payload]) => payload.issues) ?? [],
     [issueQueries.data],
   )
-  const totalsByStatus = useMemo(() => {
-    const map = new Map<IssueStatus, number>()
-    for (const [status, payload] of issueQueries.data ?? []) {
-      map.set(status, payload.total)
-    }
-    return map
-  }, [issueQueries.data])
 
   const filteredIssues = useMemo(() => {
     const text = query.trim().toLowerCase()
@@ -219,13 +214,18 @@ export function ProdWorkspaceIssuesPanel({
       if (statusFilters.length > 0 && !statusFilters.includes(normalizeStatus(issue.status))) {
         return false
       }
+      if (assigneeScope !== "all") {
+        const assigneeType = String(issue.assignee_type ?? "").trim()
+        const assigneeId = String(issue.assignee_id ?? "").trim()
+        if (assigneeType !== assigneeScope || !assigneeId) return false
+      }
       if (priority !== "all" && normalizePriority(issue.priority) !== priority) return false
       if (!text) return true
       return [issue.title, issue.identifier, issue.description]
         .filter(Boolean)
         .some((item) => String(item).toLowerCase().includes(text))
     }), sortBy, sortDirection)
-  }, [allIssues, priority, query, sortBy, sortDirection, statusFilters])
+  }, [allIssues, assigneeScope, priority, query, sortBy, sortDirection, statusFilters])
 
   const issueCounts = useMemo(() => countIssues(allIssues), [allIssues])
   const visibleStatuses = statusFilters.length > 0 ? BOARD_STATUSES.filter((status) => statusFilters.includes(status)) : BOARD_STATUSES
@@ -240,6 +240,13 @@ export function ProdWorkspaceIssuesPanel({
     }
     return map
   }, [filteredIssues])
+  const filteredTotalsByStatus = useMemo(() => {
+    const map = new Map<IssueStatus, number>()
+    for (const status of BOARD_STATUSES) {
+      map.set(status, issuesByStatus.get(status)?.length ?? 0)
+    }
+    return map
+  }, [issuesByStatus])
 
   const selectedIssue =
     selectedIssueId != null ? allIssues.find((issue) => issue.id === selectedIssueId) : null
@@ -291,19 +298,22 @@ export function ProdWorkspaceIssuesPanel({
           <div className="flex items-center gap-1">
             <button
               type="button"
-              className={scopeButtonClass(true)}
+              className={scopeButtonClass(assigneeScope === "all")}
+              onClick={() => setAssigneeScope("all")}
             >
               全部
             </button>
             <button
               type="button"
-              className={scopeButtonClass(false)}
+              className={scopeButtonClass(assigneeScope === "member")}
+              onClick={() => setAssigneeScope("member")}
             >
-              成员
+              人员
             </button>
             <button
               type="button"
-              className={scopeButtonClass(false)}
+              className={scopeButtonClass(assigneeScope === "agent")}
+              onClick={() => setAssigneeScope("agent")}
             >
               智能体
             </button>
@@ -396,7 +406,7 @@ export function ProdWorkspaceIssuesPanel({
               <IssueColumn
                 key={status}
                 status={status}
-                total={totalsByStatus.get(status) ?? 0}
+                total={filteredTotalsByStatus.get(status) ?? 0}
                 issues={issuesByStatus.get(status) ?? []}
                 selectedIssueId={selectedIssueId ?? null}
                 onSelectIssue={onSelectIssue}
@@ -414,7 +424,7 @@ export function ProdWorkspaceIssuesPanel({
         ) : (
           <IssueList
             issuesByStatus={issuesByStatus}
-            totalsByStatus={totalsByStatus}
+            totalsByStatus={filteredTotalsByStatus}
             selectedIssueId={selectedIssueId ?? null}
             onSelectIssue={onSelectIssue}
             actorProfiles={actorProfiles}

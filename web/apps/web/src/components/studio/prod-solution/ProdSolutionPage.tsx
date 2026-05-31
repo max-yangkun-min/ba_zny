@@ -3,18 +3,15 @@ import {
   type DagVersion,
   type DagVersionListItem,
   type ProdSolution,
-  getSocket,
   prodSolutionApi,
   sessionsApi,
-  useChatStore,
-  useSessionStore,
 } from "@blade-hq/agent-kit/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { CheckCheck, Clock3, GitBranch, MessageSquare, Pencil, Play, Plus, Rows3, Trash2, Undo2, X } from "lucide-react"
+import { CheckCheck, Clock3, GitBranch, Pencil, Play, Plus, Rows3, Trash2, Undo2, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 import { useLocation, useRoute } from "wouter"
-import { CenterPanel } from "../../layout/CenterPanel"
+import { FloatingAgentChat } from "../../common/FloatingAgentChat"
 import { StudioSharedSidebar } from "../StudioSharedSidebar"
 import { SimpleDagFlowEditor } from "./SimpleDagFlowEditor"
 
@@ -408,100 +405,48 @@ function ProdSolutionEditor({
   const [draftInitialized, setDraftInitialized] = useState(false)
   const [draftText, setDraftText] = useState("")
   const [textError, setTextError] = useState<string | null>(null)
-  const [chatCollapsed, setChatCollapsed] = useState(true)
-  const [chatPanelMounted, setChatPanelMounted] = useState(false)
-  const [chatPanelOpen, setChatPanelOpen] = useState(false)
   const [showMetaDialog, setShowMetaDialog] = useState(false)
   const [metaName, setMetaName] = useState(solution.name)
   const [metaDescription, setMetaDescription] = useState(solution.description ?? "")
-  const [chatPanelPosition, setChatPanelPosition] = useState<{ x: number; y: number } | null>(null)
-  const chatPanelDragRef = useRef<{
-    offsetX: number
-    offsetY: number
-    width: number
-    height: number
-  } | null>(null)
   const sessionId = solution.session_id ?? null
-  const setActiveSession = useSessionStore((s) => s.setActiveSession)
-
-  // 进入编辑页时激活 session，CenterPanel 自动关联
-  useEffect(() => {
-    if (sessionId) setActiveSession(sessionId)
-  }, [sessionId, setActiveSession])
-  const chatMessages = useChatStore((s) => (sessionId ? s.messages[sessionId] : undefined))
-  const specWrittenRef = useRef(false)
+  const specWrittenSessionRef = useRef<string | null>(null)
+  const prevDagFileRef = useRef<string | null>(null)
+  const lastUserEditRef = useRef(0)
 
   // 写入 dag-spec.md 到工作区
   useEffect(() => {
-    if (!sessionId || specWrittenRef.current) return
-    specWrittenRef.current = true
+    if (!sessionId || specWrittenSessionRef.current === sessionId) return
+    specWrittenSessionRef.current = sessionId
     void sessionsApi.writeFile(sessionId, "dag-spec.md", DAG_SPEC_CONTENT)
   }, [sessionId])
 
-  // AI 辅助：自动发送初始提示词
-  useEffect(() => {
-    if (!sessionId || !solution.ai_assist) return
-    // Wait for history to load; only auto-send when loaded and truly empty.
-    if (!chatMessages) return
-    if (chatMessages.length > 0) return
-    const key = `dag-kickoff:${solution.id}`
-    if (window.sessionStorage.getItem(key)) return
-    window.sessionStorage.setItem(key, "1")
+  const aiInitialPrompt = useMemo(() => {
     const parts = [`请为方案「${solution.name}」设计流程。`]
     if (solution.description) parts.push(`描述：${solution.description}`)
     parts.push("请根据 /workspace/dag-spec.md 中的规范生成 DAG，写入 /workspace/dag.json。")
-    setChatCollapsed(false)
-    getSocket().send(sessionId, parts.join("\n"))
-  }, [sessionId, solution, chatMessages])
-
-  useEffect(() => {
-    if (!sessionId) {
-      setChatPanelMounted(false)
-      setChatPanelOpen(false)
-      return
-    }
-    if (chatCollapsed) {
-      setChatPanelOpen(false)
-      const timer = window.setTimeout(() => {
-        setChatPanelMounted(false)
-      }, 220)
-      return () => window.clearTimeout(timer)
-    }
-    setChatPanelMounted(true)
-    const raf = window.requestAnimationFrame(() => setChatPanelOpen(true))
-    return () => window.cancelAnimationFrame(raf)
-  }, [chatCollapsed, sessionId])
+    return parts.join("\n")
+  }, [solution.description, solution.name])
 
   // 轮询读取工作区 dag.json → 同步到编辑器（与 factory 的 topics-list.json 同步机制一致）
-  const isStreaming = useChatStore((s) => (sessionId ? (s.isStreaming[sessionId] ?? false) : false))
-  const prevDagFileRef = useRef<string | null>(null)
-  const dagFileQuery = useQuery({
-    queryKey: ["dag-file-sync", sessionId],
-    queryFn: async (): Promise<DagPayload["steps"] | null> => {
-      if (!sessionId) return null
-      try {
-        const res = await fetch(`/api/sessions/${sessionId}/files/${encodeURIComponent("dag.json")}`)
-        if (!res.ok) return null
-        const text = await res.text()
-        const parsed = JSON.parse(text)
-        return Array.isArray(parsed) ? (parsed as DagPayload["steps"]) : null
-      } catch { return null }
-    },
-    enabled: !!sessionId,
-    refetchInterval: 3000,
-    refetchIntervalInBackground: true,
-  })
-  useEffect(() => {
-    const steps = dagFileQuery.data
-    if (!steps || !Array.isArray(steps)) return
+  const syncDagFromFile = useCallback((content: string) => {
+    const parsed = JSON.parse(content)
+    if (!Array.isArray(parsed)) return
     // 用户刚编辑过 5 秒内不从文件同步，避免覆盖用户修改
     if (Date.now() - lastUserEditRef.current < 5000) return
-    const key = JSON.stringify(steps)
+    const key = JSON.stringify(parsed)
     if (key === prevDagFileRef.current) return
     prevDagFileRef.current = key
-    setDraftDag({ steps, viewport: { x: 0, y: 0, zoom: 1 } })
-    setDraftText(prettyJson(steps))
-  }, [dagFileQuery.data])
+    setDraftDag({ steps: parsed as DagPayload["steps"], viewport: { x: 0, y: 0, zoom: 1 } })
+    setDraftText(prettyJson(parsed))
+  }, [])
+  const aiWatchFiles = useMemo(() => [
+    {
+      path: "dag.json",
+      enabled: !!sessionId,
+      intervalMs: 3000,
+      onChange: syncDagFromFile,
+    },
+  ], [sessionId, syncDagFromFile])
 
   const dagQuery = useQuery({
     queryKey: ["prod-solution", "dag", solution.id],
@@ -556,7 +501,6 @@ function ProdSolutionEditor({
     setDraftInitialized(true)
   }, [baseDag, selectedVersion])
 
-  const lastUserEditRef = useRef(0)
   const handleDagChange = useCallback((nextDag: DagPayload) => {
     setDraftDag(nextDag)
     setDraftText(prettyJson(nextDag.steps))
@@ -695,41 +639,6 @@ function ProdSolutionEditor({
     }
   }
 
-  const startDragChatPanel = (event: React.MouseEvent<HTMLDivElement>) => {
-    event.preventDefault()
-    const panel = event.currentTarget.closest("[data-ai-chat-panel]") as HTMLDivElement | null
-    const rect = panel?.getBoundingClientRect()
-    if (!rect) return
-    chatPanelDragRef.current = {
-      offsetX: event.clientX - rect.left,
-      offsetY: event.clientY - rect.top,
-      width: rect.width,
-      height: rect.height,
-    }
-
-    const onMouseMove = (moveEvent: MouseEvent) => {
-      const drag = chatPanelDragRef.current
-      if (!drag) return
-      const nextX = moveEvent.clientX - drag.offsetX
-      const nextY = moveEvent.clientY - drag.offsetY
-      const maxX = Math.max(0, window.innerWidth - drag.width)
-      const maxY = Math.max(0, window.innerHeight - drag.height)
-      setChatPanelPosition({
-        x: Math.max(0, Math.min(maxX, nextX)),
-        y: Math.max(0, Math.min(maxY, nextY)),
-      })
-    }
-
-    const onMouseUp = () => {
-      chatPanelDragRef.current = null
-      window.removeEventListener("mousemove", onMouseMove)
-      window.removeEventListener("mouseup", onMouseUp)
-    }
-
-    window.addEventListener("mousemove", onMouseMove)
-    window.addEventListener("mouseup", onMouseUp)
-  }
-
   return (
     <div className="relative flex h-full flex-col">
       <header className="border-b border-[hsl(var(--border))] px-4 py-2.5">
@@ -773,16 +682,6 @@ function ProdSolutionEditor({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {sessionId ? (
-              <button
-                className="inline-flex items-center gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1 text-xs"
-                onClick={() => setChatCollapsed(!chatCollapsed)}
-                type="button"
-              >
-                <MessageSquare className="h-3 w-3" />
-                AI
-              </button>
-            ) : null}
             <button
               className="inline-flex items-center gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1 text-xs"
               onClick={() => setMode((current) => (current === "visual" ? "text" : "visual"))}
@@ -969,34 +868,19 @@ function ProdSolutionEditor({
       <footer className="border-t border-[hsl(var(--border))] px-4 py-2 text-xs text-[hsl(var(--muted-foreground))]">
         当前状态：{solution.status} · 当前版本：{solution.current_dag_version}
       </footer>
-      {chatPanelMounted && sessionId ? (
-        <section
-          data-ai-chat-panel
-          className={`fixed bottom-3 right-3 z-30 flex h-[min(72vh,640px)] w-[420px] max-w-[calc(100vw-24px)] flex-col rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 shadow-2xl transition-all duration-200 ease-out ${
-            chatPanelOpen
-              ? "translate-y-0 scale-100 opacity-100"
-              : "translate-y-4 scale-95 opacity-0"
-          }`}
-          style={chatPanelPosition ? { left: chatPanelPosition.x, top: chatPanelPosition.y } : undefined}
-        >
-          <div
-            className="flex cursor-move items-center justify-between border-b border-[hsl(var(--border))] pb-2 select-none"
-            onMouseDown={startDragChatPanel}
-            title="按住拖动"
-          >
-            <span className="text-sm font-medium">AI 辅助</span>
-            <button
-              type="button"
-              className="rounded border px-2 py-1 text-xs hover:bg-[hsl(var(--muted))]"
-              onClick={() => setChatCollapsed(true)}
-            >
-              ×
-            </button>
-          </div>
-          <div className="mt-2 min-h-0 flex-1 overflow-hidden">
-            <CenterPanel />
-          </div>
-        </section>
+      {sessionId ? (
+        <FloatingAgentChat
+          key={solution.id}
+          sessionId={sessionId}
+          sessionKey={`prod-solution:${solution.id}:ai-assist`}
+          intent={solution.name || "AI"}
+          title="AI 辅助"
+          defaultOpen={Boolean(solution.ai_assist)}
+          createOn="mount"
+          initialPrompt={solution.ai_assist ? aiInitialPrompt : undefined}
+          initialPromptKey={`prod-solution:${solution.id}:dag-kickoff`}
+          watchFiles={aiWatchFiles}
+        />
       ) : null}
       {showHistory ? (
         <div className="absolute right-4 top-20 z-20 h-[calc(100%-6rem)] w-80 overflow-y-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 shadow-xl">
