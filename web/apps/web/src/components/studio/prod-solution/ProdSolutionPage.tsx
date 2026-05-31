@@ -877,6 +877,7 @@ function ProdSolutionEditor({
           title="AI 辅助"
           defaultOpen={Boolean(solution.ai_assist)}
           createOn="mount"
+          showResetButton={false}
           initialPrompt={solution.ai_assist ? aiInitialPrompt : undefined}
           initialPromptKey={`prod-solution:${solution.id}:dag-kickoff`}
           watchFiles={aiWatchFiles}

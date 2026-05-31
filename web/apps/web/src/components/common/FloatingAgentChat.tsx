@@ -52,6 +52,7 @@ export interface FloatingAgentChatProps {
   initialPromptKey?: string
   defaultOpen?: boolean
   createOn?: "open" | "mount"
+  showResetButton?: boolean
   triggerLabel?: ReactNode
   className?: string
   panelClassName?: string
@@ -82,6 +83,7 @@ export function FloatingAgentChat({
   initialPromptKey,
   defaultOpen = false,
   createOn = "open",
+  showResetButton = true,
   triggerLabel,
   className,
   panelClassName,
@@ -327,16 +329,18 @@ export function FloatingAgentChat({
               {title}
             </span>
             <div className="flex items-center gap-1">
-              <button
-                type="button"
-                className="inline-flex h-7 w-7 items-center justify-center rounded border border-[hsl(var(--border))] hover:bg-[hsl(var(--muted))] disabled:cursor-not-allowed disabled:opacity-50"
-                onClick={() => void resetSession()}
-                disabled={loading}
-                aria-label="重置会话"
-                title="重置会话"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-              </button>
+              {showResetButton ? (
+                <button
+                  type="button"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded border border-[hsl(var(--border))] hover:bg-[hsl(var(--muted))] disabled:cursor-not-allowed disabled:opacity-50"
+                  onClick={() => void resetSession()}
+                  disabled={loading}
+                  aria-label="重置会话"
+                  title="重置会话"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="inline-flex h-7 w-7 items-center justify-center rounded border border-[hsl(var(--border))] hover:bg-[hsl(var(--muted))] disabled:cursor-not-allowed disabled:opacity-50"
