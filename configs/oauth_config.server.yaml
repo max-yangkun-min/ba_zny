@@ -73,5 +73,11 @@ cookie:
   secure: false          # HTTPS 生产必须 true
   same_site: lax         # lax | strict | none（跨站 iframe 需要 none + secure=true）
 
+pat:
+  # sk-blade-v2-* PAT signing secret. All services that should accept the
+  # same PATs must use the same value. Production should inject this through
+  # BLADE_PAT_SIGNING_SECRET or a mounted config file.
+  signing_secret: change-me-shared-pat-secret
+
 jwks_cache_ttl_seconds: 300
 callback_base_url: null   # 一般不用，仅在 request 完全没 Host 时才兜底
