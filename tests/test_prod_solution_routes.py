@@ -93,6 +93,64 @@ def test_prod_solution_crud_and_dag_history(tmp_path: Path) -> None:
         assert rollback.json()["rollback_from_version"] == 2
 
 
+def test_list_prod_solutions_only_returns_current_user_items(tmp_path: Path) -> None:
+    db_path = tmp_path / ".sessions.db"
+    store = ProdSolutionStore(db_path)
+    user_solution = store.create_prod_solution(
+        name="我的方案",
+        description=None,
+        user_id="user-1",
+    )
+    store.create_prod_solution(
+        name="其他人的方案",
+        description=None,
+        user_id="user-2",
+    )
+    app = FastAPI()
+    app.include_router(prod_solution.router)
+    app.dependency_overrides[prod_solution.get_current_auth] = lambda: _auth("user-1")
+    app.dependency_overrides[prod_solution.get_prod_solution_store] = lambda: store
+
+    with TestClient(app) as client:
+        listing = client.get("/api/prod_solution")
+
+    assert listing.status_code == 200
+    assert [item["id"] for item in listing.json()["items"]] == [user_solution["id"]]
+
+
+def test_prod_solution_mutations_are_scoped_to_owner(tmp_path: Path) -> None:
+    db_path = tmp_path / ".sessions.db"
+    store = ProdSolutionStore(db_path)
+    other_solution = store.create_prod_solution(
+        name="其他人的方案",
+        description=None,
+        user_id="user-2",
+        session_id="session-before",
+    )
+    app = FastAPI()
+    app.include_router(prod_solution.router)
+    app.dependency_overrides[prod_solution.get_current_auth] = lambda: _auth("user-1")
+    app.dependency_overrides[prod_solution.get_prod_solution_store] = lambda: store
+
+    with TestClient(app) as client:
+        patched = client.patch(
+            f"/api/prod_solution/{other_solution['id']}",
+            json={"name": "被篡改的方案"},
+        )
+        session_updated = client.put(
+            f"/api/prod_solution/{other_solution['id']}/session",
+            json={"session_id": "session-after"},
+        )
+        deleted = client.delete(f"/api/prod_solution/{other_solution['id']}")
+
+    assert patched.status_code == 404
+    assert session_updated.status_code == 404
+    assert deleted.status_code == 404
+    unchanged = store.get_prod_solution(other_solution["id"])
+    assert unchanged["name"] == "其他人的方案"
+    assert unchanged["session_id"] == "session-before"
+
+
 def test_save_dag_conflict_and_validate(tmp_path: Path) -> None:
     with _client(tmp_path) as client:
         created = client.post("/api/prod_solution", json={"name": "法务审查"})

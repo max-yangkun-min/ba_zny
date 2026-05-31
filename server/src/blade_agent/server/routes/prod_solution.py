@@ -144,9 +144,10 @@ def _dag_steps(payload: DagPayload) -> list[dict[str, Any]]:
 
 @router.get("")
 def list_prod_solutions(
+    auth: AuthenticatedUser = Depends(get_current_auth),
     store: ProdSolutionStore = Depends(get_prod_solution_store),
 ) -> dict[str, list[dict[str, Any]]]:
-    return {"items": store.list_prod_solutions()}
+    return {"items": store.list_prod_solutions(user_id=auth.user_id)}
 
 
 @router.post("")
@@ -229,11 +230,13 @@ def get_prod_solution(
 def patch_prod_solution(
     prod_solution_id: str,
     body: UpdateProdSolutionRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
     store: ProdSolutionStore = Depends(get_prod_solution_store),
 ) -> dict[str, Any]:
     try:
         return store.update_prod_solution(
             prod_solution_id,
+            user_id=auth.user_id,
             name=body.name,
             description=body.description,
             status=body.status,
@@ -250,10 +253,11 @@ class UpdateSessionRequest(BaseModel):
 def update_session(
     prod_solution_id: str,
     body: UpdateSessionRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
     store: ProdSolutionStore = Depends(get_prod_solution_store),
 ) -> dict[str, bool]:
     try:
-        store.update_session_id(prod_solution_id, body.session_id)
+        store.update_session_id(prod_solution_id, body.session_id, user_id=auth.user_id)
         return {"ok": True}
     except KeyError as exc:
         raise HTTPException(404, f"prod_solution not found: {prod_solution_id}") from exc
@@ -262,10 +266,11 @@ def update_session(
 @router.delete("/{prod_solution_id}")
 def delete_prod_solution(
     prod_solution_id: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
     store: ProdSolutionStore = Depends(get_prod_solution_store),
 ) -> dict[str, bool]:
     try:
-        store.delete_prod_solution(prod_solution_id)
+        store.delete_prod_solution(prod_solution_id, user_id=auth.user_id)
         return {"ok": True}
     except KeyError as exc:
         raise HTTPException(404, f"prod_solution not found: {prod_solution_id}") from exc

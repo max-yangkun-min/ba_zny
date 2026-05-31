@@ -171,7 +171,7 @@ class ProdSolutionStore:
         if name not in cols:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
 
-    def list_prod_solutions(self) -> list[dict[str, Any]]:
+    def list_prod_solutions(self, *, user_id: str) -> list[dict[str, Any]]:
         with self._connection() as conn:
             rows = conn.execute(
                 """
@@ -179,8 +179,10 @@ class ProdSolutionStore:
                        session_id, ai_assist, flow_session_id, flow_ai_assist,
                        architecture_session_id, architecture_ai_assist, current_architecture_version
                 FROM prod_solution
+                WHERE created_by = ?
                 ORDER BY updated_at DESC
-                """
+                """,
+                (user_id,),
             ).fetchall()
         return [self._row_to_prod_solution(row) for row in rows]
 
@@ -278,17 +280,22 @@ class ProdSolutionStore:
             conn.commit()
         return self.get_prod_solution(solution_id)
 
-    def get_prod_solution(self, solution_id: str) -> dict[str, Any]:
+    def get_prod_solution(self, solution_id: str, *, user_id: str | None = None) -> dict[str, Any]:
+        where_clause = "WHERE id = ?"
+        values: tuple[Any, ...] = (solution_id,)
+        if user_id is not None:
+            where_clause = "WHERE id = ? AND created_by = ?"
+            values = (solution_id, user_id)
         with self._connection() as conn:
             row = conn.execute(
-                """
+                f"""
                 SELECT id, name, description, status, current_dag_version, created_by, created_at, updated_at,
                        session_id, ai_assist, flow_session_id, flow_ai_assist,
                        architecture_session_id, architecture_ai_assist, current_architecture_version
                 FROM prod_solution
-                WHERE id = ?
+                {where_clause}
                 """,
-                (solution_id,),
+                values,
             ).fetchone()
         if row is None:
             raise KeyError(solution_id)
@@ -298,6 +305,7 @@ class ProdSolutionStore:
         self,
         solution_id: str,
         *,
+        user_id: str,
         name: str | None,
         description: str | None,
         status: str | None,
@@ -314,23 +322,31 @@ class ProdSolutionStore:
             fields.append("status = ?")
             values.append(status.strip())
         if not fields:
-            return self.get_prod_solution(solution_id)
+            return self.get_prod_solution(solution_id, user_id=user_id)
         fields.append("updated_at = ?")
         values.append(datetime.now(timezone.utc).isoformat())
         values.append(solution_id)
+        values.append(user_id)
         with self._connection() as conn:
             cursor = conn.execute(
-                f"UPDATE prod_solution SET {', '.join(fields)} WHERE id = ?",
+                f"UPDATE prod_solution SET {', '.join(fields)} WHERE id = ? AND created_by = ?",
                 values,
             )
             conn.commit()
         if cursor.rowcount == 0:
             raise KeyError(solution_id)
-        return self.get_prod_solution(solution_id)
+        return self.get_prod_solution(solution_id, user_id=user_id)
 
-    def delete_prod_solution(self, solution_id: str) -> None:
+    def delete_prod_solution(self, solution_id: str, *, user_id: str) -> None:
         with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.execute(
+                "DELETE FROM prod_solution WHERE id = ? AND created_by = ?",
+                (solution_id, user_id),
+            )
+            if cursor.rowcount == 0:
+                conn.rollback()
+                raise KeyError(solution_id)
             conn.execute(
                 "DELETE FROM prod_solution_dag WHERE prod_solution_id = ?",
                 (solution_id,),
@@ -339,13 +355,7 @@ class ProdSolutionStore:
                 "DELETE FROM prod_solution_architecture WHERE prod_solution_id = ?",
                 (solution_id,),
             )
-            cursor = conn.execute(
-                "DELETE FROM prod_solution WHERE id = ?",
-                (solution_id,),
-            )
             conn.commit()
-        if cursor.rowcount == 0:
-            raise KeyError(solution_id)
 
     def get_current_dag(self, solution_id: str) -> dict[str, Any]:
         solution = self.get_prod_solution(solution_id)
@@ -940,11 +950,15 @@ class ProdSolutionStore:
             node.setdefault("dashed_parent_ids", [])
         return normalized
 
-    def update_session_id(self, solution_id: str, session_id: str) -> None:
+    def update_session_id(self, solution_id: str, session_id: str, *, user_id: str) -> None:
         with self._connection() as conn:
             cursor = conn.execute(
-                "UPDATE prod_solution SET session_id = ?, updated_at = ? WHERE id = ?",
-                (session_id, datetime.now(timezone.utc).isoformat(), solution_id),
+                """
+                UPDATE prod_solution
+                SET session_id = ?, updated_at = ?
+                WHERE id = ? AND created_by = ?
+                """,
+                (session_id, datetime.now(timezone.utc).isoformat(), solution_id, user_id),
             )
             if cursor.rowcount == 0:
                 raise KeyError(solution_id)
