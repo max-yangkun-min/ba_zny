@@ -53,6 +53,7 @@ const DAG_SPEC_CONTENT = `# DAG DSL 编写说明
 `
 
 type EditorMode = "visual" | "text"
+type EditorTab = "flow" | "architecture"
 
 function formatDateTime(value: string) {
   return new Intl.DateTimeFormat("zh-CN", {
@@ -226,7 +227,7 @@ function SolutionListPanel({
       <div>
         <div className="mb-4 flex items-center justify-between">
           <div>
-            <div className="text-base font-semibold">方案列表</div>
+            <div className="text-base font-semibold">拓扑列表</div>
           </div>
           <button
             className="inline-flex items-center gap-2 rounded bg-[hsl(var(--primary))] px-3 py-1.5 text-xs text-[hsl(var(--primary-foreground))]"
@@ -331,7 +332,7 @@ function SolutionListPanel({
                   onChange={(e) => setAiAssist(e.target.checked)}
                   className="h-4 w-4 rounded border-[hsl(var(--border))]"
                 />
-                <label htmlFor="ai-assist" className="cursor-pointer text-sm">生成基本编排(AI辅助)</label>
+                <label htmlFor="ai-assist" className="cursor-pointer text-sm">自动生成流程(AI辅助)</label>
               </div>
               <div>
                 <span className="mb-1 block text-sm">上传参考资料（可选）</span>
@@ -395,9 +396,8 @@ function ProdSolutionEditor({
   solution: ProdSolution
   onUnpublishedChange: (value: boolean) => void
 }) {
-  const [activeTab, setActiveTab] = useState<"flow" | "collab">("flow")
-  const [agentQuery, setAgentQuery] = useState("")
   const queryClient = useQueryClient()
+  const [activeTab, setActiveTab] = useState<EditorTab>("flow")
   const [mode, setMode] = useState<EditorMode>("visual")
   const [showHistory, setShowHistory] = useState(false)
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null)
@@ -574,30 +574,6 @@ function ProdSolutionEditor({
       }
     },
   })
-  const prodAgentListQuery = useQuery({
-    queryKey: ["prod-agents", "list", "solution-collab"],
-    queryFn: () => prodSolutionApi.listProdAgents(),
-    enabled: activeTab === "collab",
-  })
-  const bindingQuery = useQuery({
-    queryKey: ["prod-solution", solution.id, "agent-binding"],
-    queryFn: () => prodSolutionApi.getProdSolutionAgentBinding(solution.id),
-    enabled: activeTab === "collab",
-  })
-  const bindMutation = useMutation({
-    mutationFn: (prodAgentId: string) => prodSolutionApi.setProdSolutionAgentBinding(solution.id, prodAgentId),
-    onSuccess: () => {
-      toast.success("已关联智能体")
-      void queryClient.invalidateQueries({ queryKey: ["prod-solution", solution.id, "agent-binding"] })
-    },
-  })
-  const clearBindingMutation = useMutation({
-    mutationFn: (prodAgentId: string) => prodSolutionApi.removeProdSolutionAgentBinding(solution.id, prodAgentId),
-    onSuccess: () => {
-      toast.success("已取消关联")
-      void queryClient.invalidateQueries({ queryKey: ["prod-solution", solution.id, "agent-binding"] })
-    },
-  })
   const updateMetaMutation = useMutation({
     mutationFn: () =>
       prodSolutionApi.updateProdSolution(solution.id, {
@@ -613,21 +589,6 @@ function ProdSolutionEditor({
     setMetaName(solution.name)
     setMetaDescription(solution.description ?? "")
   }, [solution.id, solution.name, solution.description])
-  const boundAgentIds = useMemo(
-    () => new Set((bindingQuery.data ?? []).map((item) => item.prod_agent_id)),
-    [bindingQuery.data],
-  )
-  const suggestedAgents = useMemo(() => {
-    const q = agentQuery.trim().toLowerCase()
-    return (prodAgentListQuery.data ?? [])
-      .filter((agent) => !boundAgentIds.has(agent.id))
-      .filter((agent) => {
-        if (!q) return true
-        return agent.name.toLowerCase().includes(q) || agent.id.toLowerCase().includes(q)
-      })
-      .slice(0, 8)
-  }, [agentQuery, prodAgentListQuery.data, boundAgentIds])
-
   const applyTextToDag = () => {
     try {
       const steps = parseDagText(draftText)
@@ -671,13 +632,13 @@ function ProdSolutionEditor({
               <button
                 type="button"
                 className={`rounded px-2 py-1 ${
-                  activeTab === "collab"
+                  activeTab === "architecture"
                     ? "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]"
                     : "text-[hsl(var(--muted-foreground))]"
                 }`}
-                onClick={() => setActiveTab("collab")}
+                onClick={() => setActiveTab("architecture")}
               >
-                协作
+                架构
               </button>
             </div>
           </div>
@@ -725,144 +686,80 @@ function ProdSolutionEditor({
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="relative min-w-0 flex flex-1 flex-col overflow-hidden">
-        {activeTab === "flow" ? (
-          <>
-        {isPreview ? (
-          <div className="pointer-events-auto absolute left-3 top-2 z-20 flex items-center gap-2 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1 text-xs text-[hsl(var(--muted-foreground))]">
-            <span>当前在预览 v{selectedVersion}</span>
-            <button
-              className="inline-flex h-6 w-6 items-center justify-center rounded border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
-              onClick={() => setSelectedVersion(null)}
-              type="button"
-              aria-label="退出预览"
-              title="退出预览"
-            >
-              <Undo2 className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        ) : null}
-
-        {validateMutation.data && !validateMutation.data.ok ? (
-          <div className="mb-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-xs">
-            {`校验失败：${validateMutation.data.errors.map((item) => item.message).join("；")}`}
-          </div>
-        ) : null}
-
-        {mode === "visual" ? (
-          <div className="min-h-0 flex-1 overflow-hidden bg-[hsl(var(--card))]">
-            {!effectiveDag ? (
-              <div className="flex h-full items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">加载中...</div>
-            ) : (
-              <SimpleDagFlowEditor
-                key={flowSyncKey}
-                dag={{
-                  steps: isPreview ? effectiveDag.steps : (draftDag.steps.length > 0 ? draftDag.steps : effectiveDag.steps),
-                  viewport: effectiveDag.viewport,
-                }}
-                editable={!isPreview}
-                onChange={handleDagChange}
-              />
-            )}
-          </div>
-        ) : (
-          <div className="min-h-0 flex flex-1 flex-col">
-            <textarea
-              className="min-h-0 flex-1 w-full resize-none bg-[hsl(var(--card))] p-3 font-mono text-xs leading-5"
-              onChange={(event) => setDraftText(event.target.value)}
-              value={draftText}
-            />
-            <div className="mt-2 flex items-center gap-2">
+          {activeTab === "flow" ? (
+            <>
+          {isPreview ? (
+            <div className="pointer-events-auto absolute left-3 top-2 z-20 flex items-center gap-2 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1 text-xs text-[hsl(var(--muted-foreground))]">
+              <span>当前在预览 v{selectedVersion}</span>
               <button
-                className="rounded-lg border border-[hsl(var(--border))] px-3 py-1.5 text-sm"
-                disabled={isPreview}
-                onClick={applyTextToDag}
+                className="inline-flex h-6 w-6 items-center justify-center rounded border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                onClick={() => setSelectedVersion(null)}
                 type="button"
+                aria-label="退出预览"
+                title="退出预览"
               >
-                应用文本到画布
+                <Undo2 className="h-3.5 w-3.5" />
               </button>
-              {textError ? <span className="text-xs text-red-500">{textError}</span> : null}
             </div>
-          </div>
-        )}
-        {publishMutation.isError ? (
-          <div className="mt-2 text-xs text-red-500">{publishMutation.error.message}</div>
-        ) : null}
-          </>
-        ) : (
-          <div className="min-h-0 flex-1 overflow-hidden">
-            <div className="flex h-full flex-col bg-[hsl(var(--card))] p-4">
-              <div className="text-sm font-medium">智能体关联</div>
-              <div className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
-                选择一个智能体并绑定到当前方案。
-              </div>
-              <div className="mt-4 flex max-w-[560px] items-center gap-2">
-                <input
-                  className="min-w-0 flex-1 rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm"
-                  placeholder="输入智能体名称或ID筛选并添加"
-                  value={agentQuery}
-                  onChange={(event) => setAgentQuery(event.target.value)}
-                  disabled={prodAgentListQuery.isLoading || bindMutation.isPending}
+          ) : null}
+
+          {validateMutation.data && !validateMutation.data.ok ? (
+            <div className="mb-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-xs">
+              {`校验失败：${validateMutation.data.errors.map((item) => item.message).join("；")}`}
+            </div>
+          ) : null}
+
+          {mode === "visual" ? (
+            <div className="min-h-0 flex-1 overflow-hidden bg-[hsl(var(--card))]">
+              {!effectiveDag ? (
+                <div className="flex h-full items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">加载中...</div>
+              ) : (
+                <SimpleDagFlowEditor
+                  key={flowSyncKey}
+                  dag={{
+                    steps: isPreview ? effectiveDag.steps : (draftDag.steps.length > 0 ? draftDag.steps : effectiveDag.steps),
+                    viewport: effectiveDag.viewport,
+                  }}
+                  editable={!isPreview}
+                  onChange={handleDagChange}
                 />
-              </div>
-              <div className="mt-2 max-w-[560px] rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2">
-                {suggestedAgents.length > 0 ? (
-                  <div className="flex flex-wrap gap-2">
-                    {suggestedAgents.map((agent) => (
-                      <button
-                        key={agent.id}
-                        type="button"
-                        className="rounded border border-[hsl(var(--border))] px-2 py-1 text-xs hover:bg-[hsl(var(--muted))]"
-                        onClick={() => {
-                          if (!agent.instantiated) {
-                            const go = window.confirm("该智能体尚未实例化，是否继续关联？")
-                            if (!go) return
-                          }
-                          bindMutation.mutate(agent.id)
-                        }}
-                      >
-                        {agent.name}（{agent.id}）
-                      </button>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="text-xs text-[hsl(var(--muted-foreground))]">无可添加智能体</div>
-                )}
-              </div>
-              {prodAgentListQuery.isError ? (
-                <div className="mt-2 text-xs text-red-500">{prodAgentListQuery.error.message}</div>
-              ) : null}
-              {bindingQuery.isError ? (
-                <div className="mt-2 text-xs text-red-500">{bindingQuery.error.message}</div>
-              ) : null}
-              <div className="mt-3 flex max-w-[560px] flex-wrap gap-2">
-                {(bindingQuery.data ?? []).length > 0 ? (
-                  (bindingQuery.data ?? []).map((binding) => {
-                    const agent = (prodAgentListQuery.data ?? []).find((item) => item.id === binding.prod_agent_id)
-                    return (
-                      <div
-                        key={binding.prod_agent_id}
-                        className="inline-flex items-center gap-2 border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-2 py-1 text-xs"
-                      >
-                        <span className="max-w-[220px] truncate">{agent?.name ?? binding.prod_agent_id}</span>
-                        <button
-                          type="button"
-                          className="inline-flex h-4 w-4 items-center justify-center border border-[hsl(var(--border))] text-[10px] hover:bg-[hsl(var(--card))]"
-                          onClick={() => clearBindingMutation.mutate(binding.prod_agent_id)}
-                          aria-label={`移除 ${binding.prod_agent_id}`}
-                        >
-                          ×
-                        </button>
-                      </div>
-                    )
-                  })
-                ) : (
-                  <div className="text-xs text-[hsl(var(--muted-foreground))]">当前未关联智能体</div>
-                )}
+              )}
+            </div>
+          ) : (
+            <div className="min-h-0 flex flex-1 flex-col">
+              <textarea
+                className="min-h-0 flex-1 w-full resize-none bg-[hsl(var(--card))] p-3 font-mono text-xs leading-5"
+                onChange={(event) => setDraftText(event.target.value)}
+                value={draftText}
+              />
+              <div className="mt-2 flex items-center gap-2">
+                <button
+                  className="rounded-lg border border-[hsl(var(--border))] px-3 py-1.5 text-sm"
+                  disabled={isPreview}
+                  onClick={applyTextToDag}
+                  type="button"
+                >
+                  应用文本到画布
+                </button>
+                {textError ? <span className="text-xs text-red-500">{textError}</span> : null}
               </div>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+          {publishMutation.isError ? (
+            <div className="mt-2 text-xs text-red-500">{publishMutation.error.message}</div>
+          ) : null}
+            </>
+          ) : (
+            <div className="flex min-h-0 flex-1 items-center justify-center bg-[hsl(var(--card))] px-6 text-center">
+              <div>
+                <div className="text-sm font-medium">架构</div>
+                <div className="mt-2 text-xs text-[hsl(var(--muted-foreground))]">
+                  架构视图待规划。
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
 
       </div>
       <footer className="border-t border-[hsl(var(--border))] px-4 py-2 text-xs text-[hsl(var(--muted-foreground))]">
