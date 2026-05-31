@@ -37,6 +37,7 @@ class WorkspaceIssueCreateRequest(BaseModel):
     priority: str | None = None
     status: str | None = None
     assignee: str | None = None
+    assignee_type: str | None = None
     assignee_id: str | None = None
     project: str | None = None
 
@@ -48,6 +49,7 @@ class WorkspaceAssistantSessionUpsertRequest(BaseModel):
 
 _ISSUE_PRIORITY_SET = {"urgent", "high", "medium", "low", "none"}
 _ISSUE_STATUS_SET = {"backlog", "todo", "in_progress", "in_review", "done", "blocked", "cancelled"}
+_ISSUE_ASSIGNEE_TYPE_SET = {"member", "agent", "squad"}
 _WORKSPACE_USER_TOKEN_CACHE: dict[str, str] = {}
 
 
@@ -280,10 +282,10 @@ def list_workspace_members(
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
     user_token = _resolve_user_token_for_workspace(workspace_id, auth=auth)
-    payload = _multica_api_json(
+    platform_service = get_agent_platform_service()
+    payload = platform_service.run_command_json(
+        ["workspace", "member", "list", workspace_id, "--output", "json"],
         user_token=user_token,
-        method="GET",
-        path=f"/api/workspaces/{workspace_id}/members",
     )
     items = payload if isinstance(payload, list) else _extract_list_payload(payload, "items", "members")
     return {"items": items}
@@ -462,9 +464,14 @@ def create_workspace_issue(
     if status and status not in _ISSUE_STATUS_SET:
         raise HTTPException(422, "invalid status")
     assignee = (body.assignee or "").strip()
+    assignee_type = (body.assignee_type or "").strip().lower()
     assignee_id = (body.assignee_id or "").strip()
     if assignee and assignee_id:
         raise HTTPException(422, "assignee and assignee_id cannot both be set")
+    if assignee_type and assignee_type not in _ISSUE_ASSIGNEE_TYPE_SET:
+        raise HTTPException(422, "invalid assignee_type")
+    if assignee_type and not assignee_id:
+        raise HTTPException(422, "assignee_type requires assignee_id")
 
     user_token = _resolve_user_token_for_workspace(workspace_id, auth=auth)
     platform_service = get_agent_platform_service()

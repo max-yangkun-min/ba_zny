@@ -158,6 +158,7 @@ export interface WorkspaceIssueCreateRequest {
   priority?: "urgent" | "high" | "medium" | "low" | "none"
   status?: "backlog" | "todo" | "in_progress" | "in_review" | "done" | "blocked" | "cancelled"
   assignee?: string
+  assignee_type?: IssueAssigneeType
   assignee_id?: string
   project?: string
 }

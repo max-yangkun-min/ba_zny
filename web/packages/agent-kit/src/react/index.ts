@@ -55,6 +55,7 @@ export type {
   WorkspaceIssueTimelineEntry,
   WorkspaceIssueUsageSummary,
   WorkspaceMember,
+  IssueAssigneeType,
   IssuePriority,
   IssueStatus,
   ProdSolutionAgentBinding,

@@ -1,4 +1,9 @@
-import type { UserWorkspace, WorkspaceIssue } from "@blade-hq/agent-kit/react"
+import type {
+  IssueAssigneeType,
+  UserWorkspace,
+  WorkspaceIssue,
+  WorkspaceMember,
+} from "@blade-hq/agent-kit/react"
 import { prodSolutionApi } from "@blade-hq/agent-kit/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
@@ -15,6 +20,7 @@ import {
   Minimize2,
   MoreHorizontal,
   Paperclip,
+  UsersRound,
   X,
 } from "lucide-react"
 import { useCallback, useEffect, useMemo, useState } from "react"
@@ -52,6 +58,15 @@ type DuplicateIssueNotice = {
 }
 
 type BucketedIssuesData = Array<readonly [string, { issues?: WorkspaceIssue[] }]>
+type CreateIssueAssigneeOption = {
+  value: string
+  label: string
+  type: IssueAssigneeType | null
+  id: string
+  avatarUrl?: string | null
+  group?: "成员" | "智能体"
+}
+type CreateIssueSelectOption = readonly [string, string] | CreateIssueAssigneeOption
 
 export function ProdWorkspacePage({
   workspaceSlug,
@@ -105,6 +120,7 @@ export function ProdWorkspacePage({
   const [issueDescription, setIssueDescription] = useState("")
   const [issuePriority, setIssuePriority] = useState("none")
   const [issueStatus, setIssueStatus] = useState("todo")
+  const [issueAssigneeType, setIssueAssigneeType] = useState<IssueAssigneeType | "">("")
   const [issueAssigneeId, setIssueAssigneeId] = useState("")
   const [issueAssigneeName, setIssueAssigneeName] = useState("")
   const [issueProject, setIssueProject] = useState("")
@@ -119,6 +135,50 @@ export function ProdWorkspacePage({
     queryFn: () => prodSolutionApi.listWorkspaceAgents(selectedWorkspaceId),
     enabled: issueDialogOpen && !!selectedWorkspaceId,
   })
+  const workspaceMembersQuery = useQuery({
+    queryKey: ["prod-users", "workspace-members", selectedWorkspaceId, issueDialogOpen],
+    queryFn: () => prodSolutionApi.listWorkspaceMembers(selectedWorkspaceId),
+    enabled: issueDialogOpen && !!selectedWorkspaceId,
+  })
+  const assigneeOptions = useMemo<CreateIssueAssigneeOption[]>(() => {
+    const members = (workspaceMembersQuery.data ?? [])
+      .map((item: WorkspaceMember): CreateIssueAssigneeOption | null => {
+        const id = String(item.user_id || item.id || "").trim()
+        const role = String(item.role || "").trim().toLowerCase()
+        const name = String(item.name || "").trim()
+        const email = String(item.email || "").trim()
+        if (!id || role === "system" || name.toLowerCase() === "system" || email.toLowerCase() === "system") {
+          return null
+        }
+        return {
+          value: `member:${id}`,
+          label: name || email || id,
+          type: "member" as const,
+          id,
+          avatarUrl: item.avatar_url ?? null,
+          group: "成员" as const,
+        }
+      })
+      .filter((item): item is CreateIssueAssigneeOption => item !== null)
+    const agents = (workspaceAgentsQuery.data ?? [])
+      .map((item): CreateIssueAssigneeOption | null => {
+        const id = String(item.id ?? "").trim()
+        if (!id) return null
+        return {
+          value: `agent:${id}`,
+          label: String(item.name || id),
+          type: "agent" as const,
+          id,
+          group: "智能体" as const,
+        }
+      })
+      .filter((item): item is CreateIssueAssigneeOption => item !== null)
+    return [
+      { value: "", label: "未分配", type: null, id: "" },
+      ...members,
+      ...agents,
+    ]
+  }, [workspaceAgentsQuery.data, workspaceMembersQuery.data])
   const assistantSessionQuery = useQuery({
     queryKey: [
       "prod-workspace-assistant-session",
@@ -224,6 +284,7 @@ export function ProdWorkspacePage({
             | "done"
             | "blocked"
             | "cancelled") || undefined,
+        assignee_type: issueAssigneeType || undefined,
         assignee_id: issueAssigneeId || undefined,
         assignee: issueAssigneeId ? undefined : issueAssigneeName || undefined,
         project: issueProject || undefined,
@@ -234,6 +295,7 @@ export function ProdWorkspacePage({
       setIssueTitle("")
       setIssueDescription("")
       setIssueAssigneeId("")
+      setIssueAssigneeType("")
       setIssueAssigneeName("")
       setIssueProject("")
       setIssueStartDate("")
@@ -424,17 +486,14 @@ export function ProdWorkspacePage({
               <CreateIssueSelectPill
                 icon={<Bot className="h-3.5 w-3.5" />}
                 variant="assignee"
-                value={issueAssigneeId}
+                value={issueAssigneeType && issueAssigneeId ? `${issueAssigneeType}:${issueAssigneeId}` : ""}
                 onChange={(value) => {
-                  setIssueAssigneeId(value)
-                  if (value) setIssueAssigneeName("")
+                  const parsed = parseCreateIssueAssigneeValue(value)
+                  setIssueAssigneeType(parsed.type)
+                  setIssueAssigneeId(parsed.id)
+                  setIssueAssigneeName("")
                 }}
-                options={[
-                  ["", "未分配"],
-                  ...(workspaceAgentsQuery.data ?? [])
-                    .map((item) => [String(item.id ?? ""), String(item.name ?? item.id ?? "")] as const)
-                    .filter(([id]) => id),
-                ]}
+                options={assigneeOptions}
               />
               <CreateIssueDatePill
                 icon={<CalendarClock className="h-3.5 w-3.5" />}
@@ -624,10 +683,12 @@ function CreateIssueSelectPill({
   variant?: "default" | "status" | "priority" | "assignee"
   value: string
   onChange: (value: string) => void
-  options: ReadonlyArray<readonly [string, string]>
+  options: ReadonlyArray<CreateIssueSelectOption>
 }) {
   const [open, setOpen] = useState(false)
-  const label = options.find(([optionValue]) => optionValue === value)?.[1] ?? value
+  const normalizedOptions = options.map(normalizeCreateIssueSelectOption)
+  const selectedOption = normalizedOptions.find((option) => option.value === value)
+  const label = selectedOption?.label ?? value
   return (
     <div className="relative">
       <button
@@ -635,31 +696,53 @@ function CreateIssueSelectPill({
         className="inline-flex h-7 items-center gap-1.5 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 text-xs text-[hsl(var(--foreground))] shadow-sm transition-colors hover:bg-[hsl(var(--accent)/0.65)]"
         onClick={() => setOpen((current) => !current)}
       >
-        {renderCreateIssueOptionIcon(variant, value, icon)}
+        {renderCreateIssueOptionIcon(variant, value, icon, selectedOption)}
         <span>{label}</span>
         <ChevronDown className="h-3 w-3 text-[hsl(var(--muted-foreground))]" />
       </button>
       {open ? (
-        <div className="absolute left-0 top-full z-[70] mt-1 min-w-44 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-1.5 shadow-xl">
-          {options.map(([optionValue, optionLabel]) => (
-            <button
-              key={optionValue}
-              type="button"
-              className="flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition-colors hover:bg-[hsl(var(--accent))]"
-              onClick={() => {
-                onChange(optionValue)
-                setOpen(false)
-              }}
-            >
-              {renderCreateIssueOptionIcon(variant, optionValue, icon)}
-              <span className="min-w-0 flex-1 truncate">{optionLabel}</span>
-              {optionValue === value ? <Check className="h-4 w-4 text-[hsl(var(--muted-foreground))]" /> : null}
-            </button>
-          ))}
+        <div className="absolute left-0 top-full z-[70] mt-1 max-h-72 min-w-52 overflow-y-auto rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-1.5 shadow-xl">
+          {normalizedOptions.map((option, index) => {
+            const previousGroup = normalizedOptions[index - 1]?.group
+            const showGroup = option.group && option.group !== previousGroup
+            return (
+              <div key={option.value || "unassigned"}>
+                {showGroup ? (
+                  <div className="px-2 pb-1 pt-2 text-[11px] font-medium text-[hsl(var(--muted-foreground))]">
+                    {option.group}
+                  </div>
+                ) : null}
+                <button
+                  type="button"
+                  className="flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition-colors hover:bg-[hsl(var(--accent))]"
+                  onClick={() => {
+                    onChange(option.value)
+                    setOpen(false)
+                  }}
+                >
+                  {renderCreateIssueOptionIcon(variant, option.value, icon, option)}
+                  <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                  {option.value === value ? <Check className="h-4 w-4 text-[hsl(var(--muted-foreground))]" /> : null}
+                </button>
+              </div>
+            )
+          })}
         </div>
       ) : null}
     </div>
   )
+}
+
+function normalizeCreateIssueSelectOption(option: CreateIssueSelectOption): CreateIssueAssigneeOption {
+  if (!("value" in option)) {
+    return {
+      value: option[0],
+      label: option[1],
+      type: null,
+      id: option[0],
+    }
+  }
+  return option
 }
 
 function CreateIssueDatePill({
@@ -746,13 +829,45 @@ function renderCreateIssueOptionIcon(
   variant: "default" | "status" | "priority" | "assignee",
   value: string,
   fallback?: ReactNode,
+  option?: CreateIssueAssigneeOption,
 ) {
   if (variant === "priority") return <CreateIssuePriorityIcon priority={value} />
   if (variant === "status") return <Circle className="h-3.5 w-3.5 text-[hsl(var(--muted-foreground))]" />
-  if (variant === "assignee") return <Bot className="h-3.5 w-3.5 text-[hsl(var(--muted-foreground))]" />
+  if (variant === "assignee") {
+    if (!value) return <span className="w-4 text-center text-[hsl(var(--muted-foreground))]">-</span>
+    if (value.startsWith("member:")) {
+      return <CreateIssueMemberAvatar option={option} />
+    }
+    if (value.startsWith("squad:")) {
+      return <UsersRound className="h-3.5 w-3.5 text-[hsl(var(--muted-foreground))]" />
+    }
+    return <Bot className="h-3.5 w-3.5 text-[hsl(var(--muted-foreground))]" />
+  }
   if (fallback) return fallback
   if (value === "none") return <span className="text-[hsl(var(--muted-foreground))]">-</span>
   return null
+}
+
+function CreateIssueMemberAvatar({ option }: { option?: CreateIssueAssigneeOption }) {
+  const label = option?.label?.trim() || "未"
+  const initial = label.slice(0, 1).toUpperCase()
+  if (option?.avatarUrl) {
+    return <img src={option.avatarUrl} alt={label} className="h-4 w-4 rounded-full object-cover" />
+  }
+  return (
+    <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--muted))] text-[10px] font-medium text-[hsl(var(--muted-foreground))]">
+      {initial}
+    </span>
+  )
+}
+
+function parseCreateIssueAssigneeValue(value: string): { type: IssueAssigneeType | ""; id: string } {
+  const [rawType, ...idParts] = value.split(":")
+  const id = idParts.join(":").trim()
+  if ((rawType === "member" || rawType === "agent" || rawType === "squad") && id) {
+    return { type: rawType, id }
+  }
+  return { type: "", id: "" }
 }
 
 function CreateIssuePriorityIcon({ priority }: { priority: string }) {
