@@ -36,6 +36,8 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { useLocation, useRoute } from "wouter"
 import { StudioSharedSidebar } from "../StudioSharedSidebar"
 import { SkillsPage } from "../skills/SkillsPage"
+import { ProdAgentDesignPage } from "./ProdAgentDesignPage"
+import { STUDIO_LAYOUT_TYPES, getSupportedStudioLayoutType } from "./layout-types"
 
 const DEFAULT_AGENT_TEMPLATE = `你是智能体
 
@@ -234,7 +236,7 @@ export function ProdAgentPage() {
     setSolutionId(next)
     const found = (catalogQuery.data ?? []).find((item) => item.id === next)
     if (found) {
-      setLayoutType("default")
+      setLayoutType(getSupportedStudioLayoutType(found.layout_type))
       setInitialMode(found.initial_mode || "executing")
       return
     }
@@ -460,11 +462,7 @@ export function ProdAgentPage() {
             </div>
           </div>
         ) : activePanel === "design" ? (
-          <div className="h-full">
-            <div className="flex min-h-0 items-center justify-center border-l border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6 text-sm text-[hsl(var(--muted-foreground))]">
-              设计页签暂未开放
-            </div>
-          </div>
+          <ProdAgentDesignPage />
         ) : (
           <div className="h-full grid grid-cols-1 gap-0 lg:grid-cols-[minmax(200px,240px)_minmax(600px,1fr)]">
             <div className="min-h-0 bg-[hsl(var(--card))] p-4">
@@ -607,7 +605,7 @@ export function ProdAgentPage() {
                         setBizRoleId(selectedAgent.biz_role_id)
                         setRuntimeProvider(selectedAgent.runtime_provider || "bladeai")
                         setInitialMode(selectedAgent.initial_mode || "executing")
-                        setLayoutType(selectedAgent.layout_type || "default")
+                        setLayoutType(getSupportedStudioLayoutType(selectedAgent.layout_type))
                         setAgentTemplate(selectedAgent.agent_template || DEFAULT_AGENT_TEMPLATE)
                         setInitScript(selectedAgent.init_script || "")
                         setPreviewRows(
@@ -908,7 +906,9 @@ export function ProdAgentPage() {
                       value={layoutType}
                       onChange={(e) => setLayoutType(e.target.value)}
                     >
-                      <option value="default">default</option>
+                      {STUDIO_LAYOUT_TYPES.map((item) => (
+                        <option key={item.id} value={item.id}>{item.id}</option>
+                      ))}
                     </select>
                   </div>
                 </div>
