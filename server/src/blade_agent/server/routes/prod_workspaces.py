@@ -50,7 +50,7 @@ class WorkspaceAssistantSessionUpsertRequest(BaseModel):
 _ISSUE_PRIORITY_SET = {"urgent", "high", "medium", "low", "none"}
 _ISSUE_STATUS_SET = {"backlog", "todo", "in_progress", "in_review", "done", "blocked", "cancelled"}
 _ISSUE_ASSIGNEE_TYPE_SET = {"member", "agent", "squad"}
-_WORKSPACE_USER_TOKEN_CACHE: dict[str, str] = {}
+_WORKSPACE_USER_TOKEN_CACHE: dict[tuple[str, str], str] = {}
 
 
 def _extract_list_payload(payload: Any, *candidate_keys: str) -> list[dict[str, Any]]:
@@ -172,7 +172,8 @@ def _resolve_user_token_from_auth(auth: AuthenticatedUser) -> str:
 
 
 def _resolve_user_token_for_workspace(workspace_id: str, *, auth: AuthenticatedUser) -> str:
-    cached = _WORKSPACE_USER_TOKEN_CACHE.get(workspace_id)
+    cache_key = (auth.user_id, workspace_id)
+    cached = _WORKSPACE_USER_TOKEN_CACHE.get(cache_key)
     if cached:
         return cached
 
@@ -186,7 +187,7 @@ def _resolve_user_token_for_workspace(workspace_id: str, *, auth: AuthenticatedU
     except HTTPException as exc:
         raise HTTPException(404, f"workspace not found or current user cannot access it: {workspace_id}") from exc
     if isinstance(payload, dict) and str(payload.get("id") or "") == workspace_id:
-        _WORKSPACE_USER_TOKEN_CACHE[workspace_id] = auth_token
+        _WORKSPACE_USER_TOKEN_CACHE[cache_key] = auth_token
         return auth_token
     raise HTTPException(404, f"workspace not found or current user cannot access it: {workspace_id}")
 
