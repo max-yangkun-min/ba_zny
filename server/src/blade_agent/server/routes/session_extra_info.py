@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 
 from blade_agent.host.sessions import SessionInfo
-from blade_agent.host.sessions.index import SessionExtraInfo
+from blade_agent.host.sessions._index_models import SessionExtraInfo
 from blade_agent.server.deps import get_current_user_id, get_engine
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
