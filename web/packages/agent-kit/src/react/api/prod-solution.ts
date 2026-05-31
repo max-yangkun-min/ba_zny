@@ -6,11 +6,16 @@ export interface ProdSolution {
   description?: string | null
   status: string
   current_dag_version: number
+  current_architecture_version?: number
   created_by: string
   created_at: string
   updated_at: string
   session_id?: string | null
   ai_assist?: boolean
+  flow_session_id?: string | null
+  flow_ai_assist?: boolean
+  architecture_session_id?: string | null
+  architecture_ai_assist?: boolean
 }
 
 export interface DslStep {
@@ -52,6 +57,33 @@ export interface DagVersionListItem {
   rollback_from_version?: number | null
   is_published: boolean
 }
+
+export interface ArchitectureNode {
+  id: string
+  name: string
+  parent_id?: string | null
+  dashed_parent_ids?: string[]
+  title?: string
+  description?: string
+}
+
+export interface ArchitecturePayload {
+  nodes: ArchitectureNode[]
+  viewport?: Record<string, unknown> | null
+}
+
+export interface ArchitectureVersion extends ArchitecturePayload {
+  solution_id: string
+  version: number
+  created_at: string
+  created_by: string
+  message?: string | null
+  change_type: string
+  rollback_from_version?: number | null
+  is_published: boolean
+}
+
+export type ArchitectureVersionListItem = DagVersionListItem
 
 export interface MulticaRuntime {
   id: string
@@ -488,6 +520,10 @@ export async function createProdSolution(request: {
   description?: string | null
   session_id?: string | null
   ai_assist?: boolean
+  flow_session_id?: string | null
+  flow_ai_assist?: boolean
+  architecture_session_id?: string | null
+  architecture_ai_assist?: boolean
 }): Promise<ProdSolution> {
   return apiFetch<ProdSolution>("/api/prod_solution", {
     method: "POST",
@@ -622,6 +658,90 @@ export async function deleteVersion(solutionId: string, version: number): Promis
   return apiFetch(`/api/prod_solution/dag/${encodeURIComponent(solutionId)}/versions/${encodeURIComponent(String(version))}`, {
     method: "DELETE",
   })
+}
+
+export async function getCurrentArchitecture(solutionId: string): Promise<ArchitectureVersion> {
+  return apiFetch<ArchitectureVersion>(`/api/prod_solution/architecture/${encodeURIComponent(solutionId)}`)
+}
+
+export async function saveArchitecture(
+  solutionId: string,
+  request: {
+    base_version: number
+    architecture: ArchitecturePayload
+    message?: string | null
+  },
+): Promise<ArchitectureVersion> {
+  return apiFetch<ArchitectureVersion>(`/api/prod_solution/architecture/${encodeURIComponent(solutionId)}`, {
+    method: "PUT",
+    body: JSON.stringify(request),
+  })
+}
+
+export async function validateArchitecture(solutionId: string, architecture: ArchitecturePayload): Promise<{
+  ok: boolean
+  errors: Array<{ code: string; message: string }>
+}> {
+  return apiFetch(`/api/prod_solution/architecture/${encodeURIComponent(solutionId)}/validate`, {
+    method: "POST",
+    body: JSON.stringify({ architecture }),
+  })
+}
+
+export async function publishArchitecture(
+  solutionId: string,
+  request: { architecture?: ArchitecturePayload; version?: number; message?: string | null } = {},
+): Promise<ArchitectureVersion> {
+  return apiFetch<ArchitectureVersion>(
+    `/api/prod_solution/architecture/${encodeURIComponent(solutionId)}/publish`,
+    {
+      method: "POST",
+      body: JSON.stringify(request),
+    },
+  )
+}
+
+export async function listArchitectureVersions(
+  solutionId: string,
+): Promise<ArchitectureVersionListItem[]> {
+  const payload = await apiFetch<{ items?: ArchitectureVersionListItem[] }>(
+    `/api/prod_solution/architecture/${encodeURIComponent(solutionId)}/versions`,
+  )
+  return Array.isArray(payload.items) ? payload.items : []
+}
+
+export async function getArchitectureVersion(
+  solutionId: string,
+  version: number,
+): Promise<ArchitectureVersion> {
+  return apiFetch<ArchitectureVersion>(
+    `/api/prod_solution/architecture/${encodeURIComponent(solutionId)}/versions/${encodeURIComponent(String(version))}`,
+  )
+}
+
+export async function rollbackArchitecture(
+  solutionId: string,
+  request: { from_version: number; message?: string | null },
+): Promise<ArchitectureVersion> {
+  return apiFetch<ArchitectureVersion>(
+    `/api/prod_solution/architecture/${encodeURIComponent(solutionId)}/rollback`,
+    {
+      method: "POST",
+      body: JSON.stringify(request),
+    },
+  )
+}
+
+export async function deleteArchitectureVersion(
+  solutionId: string,
+  version: number,
+): Promise<{ ok: boolean }> {
+  return apiFetch(
+    `/api/prod_solution/architecture/${encodeURIComponent(solutionId)}/versions/${encodeURIComponent(String(version))}`,
+    {
+      method: "DELETE",
+    },
+  )
 }
 
 export async function listAgentRuntimes(): Promise<MulticaRuntime[]> {

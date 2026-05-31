@@ -141,6 +141,70 @@ def test_delete_prod_solution(tmp_path: Path) -> None:
         assert missing.status_code == 404
 
 
+def test_prod_solution_architecture_history_and_validation(tmp_path: Path) -> None:
+    with _client(tmp_path) as client:
+        created = client.post(
+            "/api/prod_solution",
+            json={
+                "name": "组织协作拓扑",
+                "flow_session_id": "flow-1",
+                "architecture_session_id": "architecture-1",
+                "architecture_ai_assist": True,
+            },
+        )
+        assert created.status_code == 200
+        solution = created.json()
+        solution_id = solution["id"]
+        assert solution["flow_session_id"] == "flow-1"
+        assert solution["architecture_session_id"] == "architecture-1"
+        assert solution["current_architecture_version"] == 1
+
+        current = client.get(f"/api/prod_solution/architecture/{solution_id}")
+        assert current.status_code == 200
+        assert current.json()["nodes"][0]["id"] == "root"
+
+        saved = client.put(
+            f"/api/prod_solution/architecture/{solution_id}",
+            json={
+                "base_version": 1,
+                "architecture": {
+                    "nodes": [
+                        {"id": "root", "name": "组织", "parent_id": None, "dashed_parent_ids": []},
+                        {"id": "finance", "name": "财务部", "parent_id": "root", "dashed_parent_ids": ["legal"]},
+                        {"id": "legal", "name": "法务部", "parent_id": "root", "dashed_parent_ids": []},
+                    ],
+                    "viewport": {"x": 0, "y": 0, "zoom": 1},
+                },
+                "message": "补充部门架构",
+            },
+        )
+        assert saved.status_code == 200
+        assert saved.json()["version"] == 2
+
+        invalid = client.post(
+            f"/api/prod_solution/architecture/{solution_id}/validate",
+            json={
+                "architecture": {
+                    "nodes": [
+                        {"id": "root", "name": "组织", "parent_id": None, "dashed_parent_ids": []},
+                        {"id": "finance", "name": "财务部", "parent_id": "missing", "dashed_parent_ids": []},
+                        {"id": "legal", "name": "法务部", "parent_id": "root", "dashed_parent_ids": []},
+                    ],
+                }
+            },
+        )
+        assert invalid.status_code == 200
+        assert invalid.json()["ok"] is False
+
+        published = client.post(
+            f"/api/prod_solution/architecture/{solution_id}/publish",
+            json={"version": 2, "message": "发布组织架构"},
+        )
+        assert published.status_code == 200
+        assert published.json()["version"] == 3
+        assert published.json()["is_published"] is True
+
+
 def test_multica_agent_routes(tmp_path: Path) -> None:
     def fake_run_multica_json(args: list[str]):
         if args[:2] == ["runtime", "list"]:

@@ -1,4 +1,7 @@
 import {
+  type ArchitecturePayload,
+  type ArchitectureVersion,
+  type ArchitectureVersionListItem,
   type DagPayload,
   type DagVersion,
   type DagVersionListItem,
@@ -13,6 +16,7 @@ import { toast } from "sonner"
 import { useLocation, useRoute } from "wouter"
 import { FloatingAgentChat } from "../../common/FloatingAgentChat"
 import { StudioSharedSidebar } from "../StudioSharedSidebar"
+import { ArchitectureFlowEditor } from "./ArchitectureFlowEditor"
 import { SimpleDagFlowEditor } from "./SimpleDagFlowEditor"
 
 const DAG_SPEC_CONTENT = `# DAG DSL 编写说明
@@ -52,6 +56,25 @@ const DAG_SPEC_CONTENT = `# DAG DSL 编写说明
 请将生成的 DAG 数据写入 /workspace/dag.json（纯 JSON 数组，不含其他包装）。
 `
 
+const ARCHITECTURE_SPEC_CONTENT = `# 架构编写说明
+
+请用 JSON 对象描述组织架构，格式如下：
+
+\`\`\`json
+{
+  "nodes": [
+    { "id": "root", "name": "组织", "parent_id": null, "dashed_parent_ids": [] },
+    { "id": "finance", "name": "财务部", "parent_id": "root", "dashed_parent_ids": [] }
+  ]
+}
+\`\`\`
+
+要求：
+- parent_id 表示主汇报上级，每个节点最多只能有一个主上级。
+- dashed_parent_ids 表示其他汇报上级，可以有多个，不参与主树约束。
+- 请将生成结果写入 /workspace/architecture.json。
+`
+
 type EditorMode = "visual" | "text"
 type EditorTab = "flow" | "architecture"
 
@@ -77,6 +100,40 @@ function parseDagText(value: string): DagPayload["steps"] {
   return parsed
 }
 
+function parseArchitectureText(value: string): ArchitecturePayload {
+  const parsed = JSON.parse(value)
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("架构 JSON 必须是对象")
+  }
+  const nodes = (parsed as ArchitecturePayload).nodes
+  if (!Array.isArray(nodes)) {
+    throw new Error("架构 JSON 必须包含 nodes 数组")
+  }
+  return {
+    nodes,
+    viewport: (parsed as ArchitecturePayload).viewport ?? { x: 0, y: 0, zoom: 1 },
+  }
+}
+
+function readStoredAssistantOpen(key: string): boolean | null {
+  try {
+    const value = window.localStorage.getItem(key)
+    if (value === "open") return true
+    if (value === "closed") return false
+  } catch {
+    return null
+  }
+  return null
+}
+
+function writeStoredAssistantOpen(key: string, open: boolean) {
+  try {
+    window.localStorage.setItem(key, open ? "open" : "closed")
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
 export function ProdSolutionPage() {
   const [matchedSolution, solutionParams] = useRoute("/studio/prod_solution/:prodSolutionId")
   const currentId = matchedSolution ? solutionParams?.prodSolutionId ?? null : null
@@ -89,16 +146,26 @@ export function ProdSolutionPage() {
   })
 
   const createMutation = useMutation({
-    mutationFn: async (request: { name: string; description?: string; ai_assist: boolean; files?: File[] }) => {
-      const session = await sessionsApi.createSessionWithRequest({ intent: request.name })
+    mutationFn: async (request: {
+      name: string
+      description?: string
+      flow_ai_assist: boolean
+      architecture_ai_assist: boolean
+      files?: File[]
+    }) => {
+      const flowSession = await sessionsApi.createSessionWithRequest({ intent: `${request.name} 流程` })
+      const architectureSession = await sessionsApi.createSessionWithRequest({ intent: `${request.name} 架构` })
       if (request.files && request.files.length > 0) {
-        await sessionsApi.uploadFiles(session.session_id, ".", request.files)
+        await sessionsApi.uploadFiles(flowSession.session_id, ".", request.files)
+        await sessionsApi.uploadFiles(architectureSession.session_id, ".", request.files)
       }
       return prodSolutionApi.createProdSolution({
         name: request.name,
         description: request.description,
-        session_id: session.session_id,
-        ai_assist: request.ai_assist,
+        flow_session_id: flowSession.session_id,
+        flow_ai_assist: request.flow_ai_assist,
+        architecture_session_id: architectureSession.session_id,
+        architecture_ai_assist: request.architecture_ai_assist,
       })
     },
     onSuccess: (created) => {
@@ -196,14 +263,21 @@ function SolutionListPanel({
   creating: boolean
   deleting: boolean
   selectedId: string | null
-  onCreate: (request: { name: string; description?: string; ai_assist: boolean; files?: File[] }) => void
+  onCreate: (request: {
+    name: string
+    description?: string
+    flow_ai_assist: boolean
+    architecture_ai_assist: boolean
+    files?: File[]
+  }) => void
   onDelete: (solutionId: string) => void
   onSelect: (solutionId: string) => void
 }) {
   const [showDialog, setShowDialog] = useState(false)
   const [name, setName] = useState("")
   const [description, setDescription] = useState("")
-  const [aiAssist, setAiAssist] = useState(false)
+  const [flowAiAssist, setFlowAiAssist] = useState(false)
+  const [architectureAiAssist, setArchitectureAiAssist] = useState(false)
   const [uploadedFiles, setUploadedFiles] = useState<File[]>([])
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -212,13 +286,15 @@ function SolutionListPanel({
     onCreate({
       name: name.trim(),
       description: description.trim() || undefined,
-      ai_assist: aiAssist,
+      flow_ai_assist: flowAiAssist,
+      architecture_ai_assist: architectureAiAssist,
       files: uploadedFiles.length > 0 ? uploadedFiles : undefined,
     })
     setShowDialog(false)
     setName("")
     setDescription("")
-    setAiAssist(false)
+    setFlowAiAssist(false)
+    setArchitectureAiAssist(false)
     setUploadedFiles([])
   }
 
@@ -328,11 +404,23 @@ function SolutionListPanel({
                 <input
                   type="checkbox"
                   id="ai-assist"
-                  checked={aiAssist}
-                  onChange={(e) => setAiAssist(e.target.checked)}
+                  checked={flowAiAssist}
+                  onChange={(e) => setFlowAiAssist(e.target.checked)}
                   className="h-4 w-4 rounded border-[hsl(var(--border))]"
                 />
                 <label htmlFor="ai-assist" className="cursor-pointer text-sm">自动生成流程(AI辅助)</label>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  id="architecture-ai-assist"
+                  checked={architectureAiAssist}
+                  onChange={(e) => setArchitectureAiAssist(e.target.checked)}
+                  className="h-4 w-4 rounded border-[hsl(var(--border))]"
+                />
+                <label htmlFor="architecture-ai-assist" className="cursor-pointer text-sm">
+                  自动生成架构(AI辅助)
+                </label>
               </div>
               <div>
                 <span className="mb-1 block text-sm">上传参考资料（可选）</span>
@@ -402,16 +490,35 @@ function ProdSolutionEditor({
   const [showHistory, setShowHistory] = useState(false)
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null)
   const [draftDag, setDraftDag] = useState<DagPayload>({ steps: [], viewport: { x: 0, y: 0, zoom: 1 } })
+  const [draftArchitecture, setDraftArchitecture] = useState<ArchitecturePayload>({
+    nodes: [],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  })
   const [draftInitialized, setDraftInitialized] = useState(false)
+  const [architectureDraftInitialized, setArchitectureDraftInitialized] = useState(false)
   const [draftText, setDraftText] = useState("")
+  const [architectureText, setArchitectureText] = useState("")
   const [textError, setTextError] = useState<string | null>(null)
+  const [architectureTextError, setArchitectureTextError] = useState<string | null>(null)
   const [showMetaDialog, setShowMetaDialog] = useState(false)
   const [metaName, setMetaName] = useState(solution.name)
   const [metaDescription, setMetaDescription] = useState(solution.description ?? "")
-  const sessionId = solution.session_id ?? null
+  const sessionId = solution.flow_session_id ?? solution.session_id ?? null
+  const architectureSessionId = solution.architecture_session_id ?? null
+  const flowAssistantOpenKey = `blade:prod-solution:${solution.id}:flow-ai-open`
+  const architectureAssistantOpenKey = `blade:prod-solution:${solution.id}:architecture-ai-open`
+  const flowAssistantDefaultOpen = readStoredAssistantOpen(flowAssistantOpenKey)
+    ?? Boolean(solution.flow_ai_assist ?? solution.ai_assist)
+  const architectureAssistantDefaultOpen = readStoredAssistantOpen(architectureAssistantOpenKey)
+    ?? Boolean(solution.architecture_ai_assist)
   const specWrittenSessionRef = useRef<string | null>(null)
+  const architectureSpecWrittenSessionRef = useRef<string | null>(null)
   const prevDagFileRef = useRef<string | null>(null)
+  const prevArchitectureFileRef = useRef<string | null>(null)
   const lastUserEditRef = useRef(0)
+  const lastArchitectureUserEditRef = useRef(0)
+  const prevSolutionIdRef = useRef(solution.id)
+  const prevActiveTabRef = useRef(activeTab)
 
   // 写入 dag-spec.md 到工作区
   useEffect(() => {
@@ -420,10 +527,23 @@ function ProdSolutionEditor({
     void sessionsApi.writeFile(sessionId, "dag-spec.md", DAG_SPEC_CONTENT)
   }, [sessionId])
 
+  useEffect(() => {
+    if (!architectureSessionId || architectureSpecWrittenSessionRef.current === architectureSessionId) return
+    architectureSpecWrittenSessionRef.current = architectureSessionId
+    void sessionsApi.writeFile(architectureSessionId, "architecture-spec.md", ARCHITECTURE_SPEC_CONTENT)
+  }, [architectureSessionId])
+
   const aiInitialPrompt = useMemo(() => {
     const parts = [`请为方案「${solution.name}」设计流程。`]
     if (solution.description) parts.push(`描述：${solution.description}`)
     parts.push("请根据 /workspace/dag-spec.md 中的规范生成 DAG，写入 /workspace/dag.json。")
+    return parts.join("\n")
+  }, [solution.description, solution.name])
+
+  const architectureAiInitialPrompt = useMemo(() => {
+    const parts = [`请为方案「${solution.name}」设计组织架构。`]
+    if (solution.description) parts.push(`描述：${solution.description}`)
+    parts.push("请根据 /workspace/architecture-spec.md 中的规范生成架构，写入 /workspace/architecture.json。")
     return parts.join("\n")
   }, [solution.description, solution.name])
 
@@ -448,6 +568,24 @@ function ProdSolutionEditor({
     },
   ], [sessionId, syncDagFromFile])
 
+  const syncArchitectureFromFile = useCallback((content: string) => {
+    const parsed = parseArchitectureText(content)
+    if (Date.now() - lastArchitectureUserEditRef.current < 5000) return
+    const key = JSON.stringify(parsed)
+    if (key === prevArchitectureFileRef.current) return
+    prevArchitectureFileRef.current = key
+    setDraftArchitecture(parsed)
+    setArchitectureText(prettyJson(parsed))
+  }, [])
+  const architectureAiWatchFiles = useMemo(() => [
+    {
+      path: "architecture.json",
+      enabled: !!architectureSessionId,
+      intervalMs: 3000,
+      onChange: syncArchitectureFromFile,
+    },
+  ], [architectureSessionId, syncArchitectureFromFile])
+
   const dagQuery = useQuery({
     queryKey: ["prod-solution", "dag", solution.id],
     queryFn: () => prodSolutionApi.getCurrentDag(solution.id),
@@ -464,9 +602,28 @@ function ProdSolutionEditor({
     queryFn: () => prodSolutionApi.getDagVersion(solution.id, selectedVersion as number),
   })
 
+  const architectureQuery = useQuery({
+    queryKey: ["prod-solution", "architecture", solution.id],
+    queryFn: () => prodSolutionApi.getCurrentArchitecture(solution.id),
+  })
+
+  const architectureVersionsQuery = useQuery({
+    queryKey: ["prod-solution", "architecture", solution.id, "versions"],
+    queryFn: () => prodSolutionApi.listArchitectureVersions(solution.id),
+  })
+
+  const architectureVersionPreviewQuery = useQuery({
+    enabled: selectedVersion !== null && activeTab === "architecture",
+    queryKey: ["prod-solution", "architecture", solution.id, "version", selectedVersion],
+    queryFn: () => prodSolutionApi.getArchitectureVersion(solution.id, selectedVersion as number),
+  })
+
   const baseDag = dagQuery.data
   const previewDag = versionPreviewQuery.data
   const effectiveDag: DagVersion | undefined = previewDag ?? baseDag
+  const baseArchitecture = architectureQuery.data
+  const previewArchitecture = architectureVersionPreviewQuery.data
+  const effectiveArchitecture: ArchitectureVersion | undefined = previewArchitecture ?? baseArchitecture
   const isPreview = selectedVersion !== null
   const flowSyncKey = isPreview
     ? `preview:${selectedVersion ?? "none"}`
@@ -476,15 +633,34 @@ function ProdSolutionEditor({
     if (!baseDag) return false
     return JSON.stringify(draftDag.steps) !== JSON.stringify(baseDag.steps)
   }, [baseDag, draftDag.steps, draftInitialized])
-  const hasUnpublished = hasDraftDiff
+  const hasArchitectureDraftDiff = useMemo(() => {
+    if (!architectureDraftInitialized) return false
+    if (!baseArchitecture) return false
+    return JSON.stringify({
+      nodes: draftArchitecture.nodes,
+    }) !== JSON.stringify({
+      nodes: baseArchitecture.nodes,
+    })
+  }, [architectureDraftInitialized, baseArchitecture, draftArchitecture.nodes])
+  const hasUnpublished = hasDraftDiff || hasArchitectureDraftDiff
   useEffect(() => {
     onUnpublishedChange(hasUnpublished)
     return () => onUnpublishedChange(false)
   }, [hasUnpublished, onUnpublishedChange])
 
   useEffect(() => {
+    if (prevSolutionIdRef.current === solution.id) return
+    prevSolutionIdRef.current = solution.id
     setDraftInitialized(false)
+    setArchitectureDraftInitialized(false)
+    setSelectedVersion(null)
   }, [solution.id])
+
+  useEffect(() => {
+    if (prevActiveTabRef.current === activeTab) return
+    prevActiveTabRef.current = activeTab
+    setSelectedVersion(null)
+  }, [activeTab])
 
   useEffect(() => {
     if (!baseDag || selectedVersion !== null) {
@@ -501,11 +677,33 @@ function ProdSolutionEditor({
     setDraftInitialized(true)
   }, [baseDag, selectedVersion])
 
+  useEffect(() => {
+    if (!baseArchitecture || selectedVersion !== null) {
+      return
+    }
+    const nextArchitecture: ArchitecturePayload = {
+      nodes: baseArchitecture.nodes,
+      viewport: baseArchitecture.viewport ?? { x: 0, y: 0, zoom: 1 },
+    }
+    setDraftArchitecture(nextArchitecture)
+    setArchitectureText(prettyJson(nextArchitecture))
+    prevArchitectureFileRef.current = JSON.stringify(nextArchitecture)
+    setArchitectureTextError(null)
+    setArchitectureDraftInitialized(true)
+  }, [baseArchitecture, selectedVersion])
+
   const handleDagChange = useCallback((nextDag: DagPayload) => {
     setDraftDag(nextDag)
     setDraftText(prettyJson(nextDag.steps))
     prevDagFileRef.current = JSON.stringify(nextDag.steps)
     lastUserEditRef.current = Date.now()
+  }, [])
+
+  const handleArchitectureChange = useCallback((nextArchitecture: ArchitecturePayload) => {
+    setDraftArchitecture(nextArchitecture)
+    setArchitectureText(prettyJson(nextArchitecture))
+    prevArchitectureFileRef.current = JSON.stringify(nextArchitecture)
+    lastArchitectureUserEditRef.current = Date.now()
   }, [])
 
   const validateBeforePublish = useCallback((): string | null => {
@@ -515,7 +713,6 @@ function ProdSolutionEditor({
     if (starts.length !== 1) return `必须有且仅有 1 个开始节点，当前有 ${starts.length} 个`
     if (ends.length < 1) return "至少需要 1 个结束节点"
     // 检查从开始节点出发能否到达所有结束节点
-    const endIds = new Set(ends.map((s) => s.id))
     const stepMap = new Map(steps.map((s) => [s.id, s]))
     const reachable = new Set<string>()
     const queue = [starts[0].id]
@@ -543,31 +740,49 @@ function ProdSolutionEditor({
     return null
   }, [draftDag])
 
-  const publishMutation = useMutation({
+  const publishMutation = useMutation<DagVersion | ArchitectureVersion, Error>({
     mutationFn: () => {
+      if (activeTab === "architecture") {
+        return prodSolutionApi.publishArchitecture(solution.id, {
+          architecture: draftArchitecture,
+          message: "发布架构",
+        })
+      }
       const error = validateBeforePublish()
       if (error) throw new Error(error)
-      return prodSolutionApi.publishDag(solution.id, { dag: draftDag, message: "发布" })
+      return prodSolutionApi.publishDag(solution.id, { dag: draftDag, message: "发布流程" })
     },
     onSuccess: () => {
       setSelectedVersion(null)
       void queryClient.invalidateQueries({ queryKey: ["prod-solution", "dag", solution.id] })
       void queryClient.invalidateQueries({ queryKey: ["prod-solution", "dag", solution.id, "versions"] })
+      void queryClient.invalidateQueries({ queryKey: ["prod-solution", "architecture", solution.id] })
+      void queryClient.invalidateQueries({ queryKey: ["prod-solution", "architecture", solution.id, "versions"] })
       void queryClient.invalidateQueries({ queryKey: ["prod-solution", "list"] })
     },
   })
 
   const deleteVersionMutation = useMutation({
-    mutationFn: (version: number) => prodSolutionApi.deleteVersion(solution.id, version),
+    mutationFn: (version: number) => (
+      activeTab === "architecture"
+        ? prodSolutionApi.deleteArchitectureVersion(solution.id, version)
+        : prodSolutionApi.deleteVersion(solution.id, version)
+    ),
     onSuccess: () => {
       setSelectedVersion(null)
       void queryClient.invalidateQueries({ queryKey: ["prod-solution", "dag", solution.id] })
       void queryClient.invalidateQueries({ queryKey: ["prod-solution", "dag", solution.id, "versions"] })
+      void queryClient.invalidateQueries({ queryKey: ["prod-solution", "architecture", solution.id] })
+      void queryClient.invalidateQueries({ queryKey: ["prod-solution", "architecture", solution.id, "versions"] })
     },
   })
 
   const validateMutation = useMutation({
-    mutationFn: async () => prodSolutionApi.validateDag(solution.id, draftDag),
+    mutationFn: async () => (
+      activeTab === "architecture"
+        ? prodSolutionApi.validateArchitecture(solution.id, draftArchitecture)
+        : prodSolutionApi.validateDag(solution.id, draftDag)
+    ),
     onSuccess: (result) => {
       if (result.ok) {
         toast.success("校验通过")
@@ -588,7 +803,7 @@ function ProdSolutionEditor({
   useEffect(() => {
     setMetaName(solution.name)
     setMetaDescription(solution.description ?? "")
-  }, [solution.id, solution.name, solution.description])
+  }, [solution.name, solution.description])
   const applyTextToDag = () => {
     try {
       const steps = parseDagText(draftText)
@@ -597,6 +812,18 @@ function ProdSolutionEditor({
     } catch (error) {
       const message = error instanceof Error ? error.message : "文本解析失败"
       setTextError(message)
+    }
+  }
+
+  const applyTextToArchitecture = () => {
+    try {
+      const next = parseArchitectureText(architectureText)
+      setDraftArchitecture(next)
+      setArchitectureTextError(null)
+      lastArchitectureUserEditRef.current = Date.now()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "文本解析失败"
+      setArchitectureTextError(message)
     }
   }
 
@@ -642,9 +869,14 @@ function ProdSolutionEditor({
               </button>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+        </div>
+      </header>
+
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div className="relative min-w-0 flex flex-1 flex-col overflow-hidden">
+          <div className="pointer-events-auto absolute right-3 top-3 z-20 flex flex-wrap items-center gap-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]/95 p-1.5 shadow-sm">
             <button
-              className="inline-flex items-center gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1 text-xs"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs hover:bg-[hsl(var(--muted))]"
               onClick={() => setMode((current) => (current === "visual" ? "text" : "visual"))}
               type="button"
             >
@@ -652,7 +884,7 @@ function ProdSolutionEditor({
               图形/文本
             </button>
             <button
-              className="inline-flex items-center gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1 text-xs"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs hover:bg-[hsl(var(--muted))]"
               onClick={() => setShowHistory((current) => !current)}
               type="button"
             >
@@ -660,7 +892,7 @@ function ProdSolutionEditor({
               历史
             </button>
             <button
-              className="inline-flex items-center gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1 text-xs"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs hover:bg-[hsl(var(--muted))] disabled:opacity-50"
               disabled={publishMutation.isPending || isPreview}
               onClick={() => {
                 publishMutation.reset()
@@ -672,7 +904,7 @@ function ProdSolutionEditor({
               {publishMutation.isPending ? "发布中" : "发布"}
             </button>
             <button
-              className="inline-flex items-center gap-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1 text-xs"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs hover:bg-[hsl(var(--muted))] disabled:opacity-50"
               disabled={validateMutation.isPending || isPreview}
               onClick={() => validateMutation.mutate()}
               type="button"
@@ -681,11 +913,6 @@ function ProdSolutionEditor({
               校验
             </button>
           </div>
-        </div>
-      </header>
-
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div className="relative min-w-0 flex flex-1 flex-col overflow-hidden">
           {activeTab === "flow" ? (
             <>
           {isPreview ? (
@@ -750,34 +977,108 @@ function ProdSolutionEditor({
           ) : null}
             </>
           ) : (
-            <div className="flex min-h-0 flex-1 items-center justify-center bg-[hsl(var(--card))] px-6 text-center">
-              <div>
-                <div className="text-sm font-medium">架构</div>
-                <div className="mt-2 text-xs text-[hsl(var(--muted-foreground))]">
-                  架构视图待规划。
+            <>
+              {isPreview ? (
+                <div className="pointer-events-auto absolute left-3 top-2 z-20 flex items-center gap-2 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1 text-xs text-[hsl(var(--muted-foreground))]">
+                  <span>当前在预览 v{selectedVersion}</span>
+                  <button
+                    className="inline-flex h-6 w-6 items-center justify-center rounded border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                    onClick={() => setSelectedVersion(null)}
+                    type="button"
+                    aria-label="退出预览"
+                    title="退出预览"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" />
+                  </button>
                 </div>
-              </div>
-            </div>
+              ) : null}
+              {validateMutation.data && !validateMutation.data.ok ? (
+                <div className="mb-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-xs">
+                  {`校验失败：${validateMutation.data.errors.map((item) => item.message).join("；")}`}
+                </div>
+              ) : null}
+              {mode === "visual" ? (
+                <div className="min-h-0 flex-1 overflow-hidden bg-[hsl(var(--card))]">
+                  {!effectiveArchitecture ? (
+                    <div className="flex h-full items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">加载中...</div>
+                  ) : (
+                    <ArchitectureFlowEditor
+                      key={isPreview ? `architecture-preview:${selectedVersion ?? "none"}` : `architecture:${baseArchitecture?.version ?? 0}`}
+                      architecture={{
+                        nodes: isPreview
+                          ? effectiveArchitecture.nodes
+                          : (draftArchitecture.nodes.length > 0 ? draftArchitecture.nodes : effectiveArchitecture.nodes),
+                        viewport: effectiveArchitecture.viewport,
+                      }}
+                      editable={!isPreview}
+                      onChange={handleArchitectureChange}
+                    />
+                  )}
+                </div>
+              ) : (
+                <div className="min-h-0 flex flex-1 flex-col pt-12">
+                  <textarea
+                    className="min-h-0 flex-1 w-full resize-none bg-[hsl(var(--card))] p-3 font-mono text-xs leading-5"
+                    onChange={(event) => setArchitectureText(event.target.value)}
+                    value={architectureText}
+                  />
+                  <div className="mt-2 flex items-center gap-2 px-3 pb-3">
+                    <button
+                      className="rounded-lg border border-[hsl(var(--border))] px-3 py-1.5 text-sm"
+                      disabled={isPreview}
+                      onClick={applyTextToArchitecture}
+                      type="button"
+                    >
+                      应用文本到画布
+                    </button>
+                    {architectureTextError ? <span className="text-xs text-red-500">{architectureTextError}</span> : null}
+                  </div>
+                </div>
+              )}
+              {publishMutation.isError ? (
+                <div className="mt-2 text-xs text-red-500">{publishMutation.error.message}</div>
+              ) : null}
+            </>
           )}
         </div>
 
       </div>
       <footer className="border-t border-[hsl(var(--border))] px-4 py-2 text-xs text-[hsl(var(--muted-foreground))]">
-        当前状态：{solution.status} · 当前版本：{solution.current_dag_version}
+        当前状态：{solution.status} · 当前版本：
+        {activeTab === "architecture"
+          ? (solution.current_architecture_version ?? baseArchitecture?.version ?? 1)
+          : solution.current_dag_version}
       </footer>
-      {sessionId ? (
+      {activeTab === "flow" && sessionId ? (
         <FloatingAgentChat
-          key={solution.id}
+          key={`${solution.id}:flow`}
           sessionId={sessionId}
           sessionKey={`prod-solution:${solution.id}:ai-assist`}
           intent={solution.name || "AI"}
           title="AI 辅助"
-          defaultOpen={Boolean(solution.ai_assist)}
+          defaultOpen={flowAssistantDefaultOpen}
           createOn="mount"
           showResetButton={false}
-          initialPrompt={solution.ai_assist ? aiInitialPrompt : undefined}
+          onOpenChange={(open) => writeStoredAssistantOpen(flowAssistantOpenKey, open)}
+          initialPrompt={(solution.flow_ai_assist ?? solution.ai_assist) ? aiInitialPrompt : undefined}
           initialPromptKey={`prod-solution:${solution.id}:dag-kickoff`}
           watchFiles={aiWatchFiles}
+        />
+      ) : null}
+      {activeTab === "architecture" && architectureSessionId ? (
+        <FloatingAgentChat
+          key={`${solution.id}:architecture`}
+          sessionId={architectureSessionId}
+          sessionKey={`prod-solution:${solution.id}:architecture-ai-assist`}
+          intent={`${solution.name} 架构`}
+          title="架构 AI 辅助"
+          defaultOpen={architectureAssistantDefaultOpen}
+          createOn="mount"
+          showResetButton={false}
+          onOpenChange={(open) => writeStoredAssistantOpen(architectureAssistantOpenKey, open)}
+          initialPrompt={solution.architecture_ai_assist ? architectureAiInitialPrompt : undefined}
+          initialPromptKey={`prod-solution:${solution.id}:architecture-kickoff`}
+          watchFiles={architectureAiWatchFiles}
         />
       ) : null}
       {showHistory ? (
@@ -793,7 +1094,7 @@ function ProdSolutionEditor({
             </button>
           </div>
           <div className="space-y-2">
-            {(versionsQuery.data ?? []).map((item: DagVersionListItem) => (
+            {((activeTab === "architecture" ? architectureVersionsQuery.data : versionsQuery.data) ?? []).map((item: DagVersionListItem | ArchitectureVersionListItem) => (
               <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-2" key={item.version}>
                 <button
                   className="w-full text-left"
@@ -820,7 +1121,24 @@ function ProdSolutionEditor({
                         const preview = queryClient.getQueryData<DagVersion>(
                           ["prod-solution", "dag", solution.id, "version", item.version],
                         )
-                        if (preview) {
+                        const architecturePreview = queryClient.getQueryData<ArchitectureVersion>(
+                          ["prod-solution", "architecture", solution.id, "version", item.version],
+                        )
+                        if (activeTab === "architecture" && architecturePreview) {
+                          setDraftArchitecture({
+                            nodes: architecturePreview.nodes,
+                            viewport: architecturePreview.viewport,
+                          })
+                          setArchitectureText(prettyJson({
+                            nodes: architecturePreview.nodes,
+                            viewport: architecturePreview.viewport,
+                          }))
+                        } else if (activeTab === "architecture") {
+                          prodSolutionApi.getArchitectureVersion(solution.id, item.version).then((v) => {
+                            setDraftArchitecture({ nodes: v.nodes, viewport: v.viewport })
+                            setArchitectureText(prettyJson({ nodes: v.nodes, viewport: v.viewport }))
+                          })
+                        } else if (preview) {
                           setDraftDag({ steps: preview.steps, viewport: preview.viewport })
                           setDraftText(prettyJson(preview.steps))
                         } else {

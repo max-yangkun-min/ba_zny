@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import get_agent_platform_service, get_current_auth, get_prod_solution_store
-from blade_agent.server.prod_solution_store import DagDocument, ProdSolutionStore
+from blade_agent.server.prod_solution_store import ArchitectureDocument, DagDocument, ProdSolutionStore
 
 router = APIRouter(prefix="/api/prod_solution", tags=["prod-solution"])
 
@@ -20,6 +20,10 @@ class CreateProdSolutionRequest(BaseModel):
     description: str | None = None
     session_id: str | None = None
     ai_assist: bool = False
+    flow_session_id: str | None = None
+    flow_ai_assist: bool | None = None
+    architecture_session_id: str | None = None
+    architecture_ai_assist: bool = False
 
 
 class UpdateProdSolutionRequest(BaseModel):
@@ -29,7 +33,14 @@ class UpdateProdSolutionRequest(BaseModel):
 
 
 class DagPayload(BaseModel):
-    steps: list[dict[str, Any]]
+    steps: list[dict[str, Any]] | None = None
+    nodes: list[dict[str, Any]] | None = None
+    edges: list[dict[str, Any]] | None = None
+    viewport: dict[str, Any] | None = None
+
+
+class ArchitecturePayload(BaseModel):
+    nodes: list[dict[str, Any]]
     viewport: dict[str, Any] | None = None
 
 
@@ -54,11 +65,63 @@ class RollbackDagRequest(BaseModel):
     message: str | None = None
 
 
+class SaveArchitectureRequest(BaseModel):
+    base_version: int = Field(ge=1)
+    architecture: ArchitecturePayload
+    message: str | None = None
+
+
+class ValidateArchitectureRequest(BaseModel):
+    architecture: ArchitecturePayload
+
+
+class PublishArchitectureRequest(BaseModel):
+    architecture: ArchitecturePayload | None = None
+    version: int | None = Field(default=None, ge=1)
+    message: str | None = None
+
+
+class RollbackArchitectureRequest(BaseModel):
+    from_version: int = Field(ge=1)
+    message: str | None = None
+
+
 class CreateProdAgentRequest(BaseModel):
     name: str = Field(min_length=1)
     runtime_id: str = Field(min_length=1)
     instructions: str | None = None
     visibility: str | None = "workspace"
+
+
+def _run_multica_json(args: list[str]) -> Any:
+    return get_agent_platform_service().run_command_json(args)
+
+
+def _dag_steps(payload: DagPayload) -> list[dict[str, Any]]:
+    if payload.steps is not None:
+        return payload.steps
+    nodes = payload.nodes or []
+    edges = payload.edges or []
+    next_by_source: dict[str, list[str]] = {}
+    for edge in edges:
+        source = str(edge.get("source") or edge.get("from") or "")
+        target = str(edge.get("target") or edge.get("to") or "")
+        if not source or not target:
+            continue
+        next_by_source.setdefault(source, []).append(target)
+    steps: list[dict[str, Any]] = []
+    for node in nodes:
+        node_id = str(node.get("id", ""))
+        step = {
+            "id": node_id,
+            "type": str(node.get("type", "task")),
+            "name": str(node.get("name") or node.get("title") or node_id),
+        }
+        next_ids = next_by_source.get(node_id)
+        if next_ids:
+            step["next"] = next_ids
+        steps.append(step)
+    return steps
 
 
 @router.get("")
@@ -77,12 +140,15 @@ def create_prod_solution(
     return store.create_prod_solution(
         name=body.name, description=body.description, user_id=auth.user_id,
         session_id=body.session_id, ai_assist=body.ai_assist,
+        flow_session_id=body.flow_session_id, flow_ai_assist=body.flow_ai_assist,
+        architecture_session_id=body.architecture_session_id,
+        architecture_ai_assist=body.architecture_ai_assist,
     )
 
 
 @router.get("/agents/runtimes")
 def list_agent_runtimes() -> dict[str, Any]:
-    payload = get_agent_platform_service().run_command_json(["runtime", "list", "--output", "json"])
+    payload = _run_multica_json(["runtime", "list", "--output", "json"])
     items = payload if isinstance(payload, list) else payload.get("items", payload)
     if not isinstance(items, list):
         items = []
@@ -105,7 +171,7 @@ def create_agent_instance(body: CreateProdAgentRequest) -> dict[str, Any]:
     ]
     if body.instructions and body.instructions.strip():
         args.extend(["--instructions", body.instructions.strip()])
-    payload = get_agent_platform_service().run_command_json(args)
+    payload = _run_multica_json(args)
     return payload if isinstance(payload, dict) else {"data": payload}
 
 
@@ -114,7 +180,7 @@ def list_agent_instances(include_archived: bool = False) -> dict[str, Any]:
     args = ["agent", "list", "--output", "json"]
     if include_archived:
         args.append("--include-archived")
-    payload = get_agent_platform_service().run_command_json(args)
+    payload = _run_multica_json(args)
     items = payload if isinstance(payload, list) else payload.get("items", payload)
     if not isinstance(items, list):
         items = []
@@ -123,7 +189,7 @@ def list_agent_instances(include_archived: bool = False) -> dict[str, Any]:
 
 @router.get("/agents/{agent_id}")
 def get_agent_instance(agent_id: str) -> dict[str, Any]:
-    payload = get_agent_platform_service().run_command_json(["agent", "get", agent_id, "--output", "json"])
+    payload = _run_multica_json(["agent", "get", agent_id, "--output", "json"])
     return payload if isinstance(payload, dict) else {"data": payload}
 
 
@@ -247,7 +313,7 @@ def save_dag(
     auth: AuthenticatedUser = Depends(get_current_auth),
     store: ProdSolutionStore = Depends(get_prod_solution_store),
 ) -> dict[str, Any]:
-    document = DagDocument(steps=body.dag.steps, viewport=body.dag.viewport)
+    document = DagDocument(steps=_dag_steps(body.dag), viewport=body.dag.viewport)
     try:
         return store.save_dag(
             prod_solution_id,
@@ -278,7 +344,7 @@ def validate_dag(
         store.get_prod_solution(prod_solution_id)
     except KeyError as exc:
         raise HTTPException(404, f"prod_solution not found: {prod_solution_id}") from exc
-    return store.validate_dag(DagDocument(steps=body.dag.steps, viewport=body.dag.viewport))
+    return store.validate_dag(DagDocument(steps=_dag_steps(body.dag), viewport=body.dag.viewport))
 
 
 @router.post("/dag/{prod_solution_id}/publish")
@@ -288,7 +354,7 @@ def publish_dag(
     auth: AuthenticatedUser = Depends(get_current_auth),
     store: ProdSolutionStore = Depends(get_prod_solution_store),
 ) -> dict[str, Any]:
-    document = DagDocument(steps=body.dag.steps, viewport=body.dag.viewport) if body.dag else None
+    document = DagDocument(steps=_dag_steps(body.dag), viewport=body.dag.viewport) if body.dag else None
     try:
         return store.publish_dag(
             prod_solution_id,
@@ -348,6 +414,153 @@ def rollback_dag(
 ) -> dict[str, Any]:
     try:
         return store.rollback(
+            prod_solution_id,
+            from_version=body.from_version,
+            message=body.message,
+            user_id=auth.user_id,
+        )
+    except KeyError as exc:
+        raise HTTPException(404, f"prod_solution or version not found: {exc}") from exc
+
+
+@router.get("/architecture/{prod_solution_id}")
+def get_current_architecture(
+    prod_solution_id: str,
+    store: ProdSolutionStore = Depends(get_prod_solution_store),
+) -> dict[str, Any]:
+    try:
+        return store.get_current_architecture(prod_solution_id)
+    except KeyError as exc:
+        raise HTTPException(404, f"prod_solution not found: {prod_solution_id}") from exc
+
+
+@router.put("/architecture/{prod_solution_id}")
+def save_architecture(
+    prod_solution_id: str,
+    body: SaveArchitectureRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+    store: ProdSolutionStore = Depends(get_prod_solution_store),
+) -> dict[str, Any]:
+    document = ArchitectureDocument(
+        nodes=body.architecture.nodes,
+        viewport=body.architecture.viewport,
+    )
+    try:
+        return store.save_architecture(
+            prod_solution_id,
+            base_version=body.base_version,
+            document=document,
+            message=body.message,
+            user_id=auth.user_id,
+        )
+    except KeyError as exc:
+        raise HTTPException(404, f"prod_solution not found: {prod_solution_id}") from exc
+    except ValueError as exc:
+        try:
+            detail = json.loads(str(exc))
+        except json.JSONDecodeError:
+            detail = str(exc)
+        raise HTTPException(422, detail) from exc
+
+
+@router.post("/architecture/{prod_solution_id}/validate")
+def validate_architecture(
+    prod_solution_id: str,
+    body: ValidateArchitectureRequest,
+    store: ProdSolutionStore = Depends(get_prod_solution_store),
+) -> dict[str, Any]:
+    try:
+        store.get_prod_solution(prod_solution_id)
+    except KeyError as exc:
+        raise HTTPException(404, f"prod_solution not found: {prod_solution_id}") from exc
+    return store.validate_architecture(
+        ArchitectureDocument(
+            nodes=body.architecture.nodes,
+            viewport=body.architecture.viewport,
+        ),
+    )
+
+
+@router.post("/architecture/{prod_solution_id}/publish")
+def publish_architecture(
+    prod_solution_id: str,
+    body: PublishArchitectureRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+    store: ProdSolutionStore = Depends(get_prod_solution_store),
+) -> dict[str, Any]:
+    document = (
+        ArchitectureDocument(
+            nodes=body.architecture.nodes,
+            viewport=body.architecture.viewport,
+        )
+        if body.architecture
+        else None
+    )
+    try:
+        return store.publish_architecture(
+            prod_solution_id,
+            document=document,
+            version=body.version,
+            message=body.message,
+            user_id=auth.user_id,
+        )
+    except KeyError as exc:
+        raise HTTPException(404, f"prod_solution or version not found: {exc}") from exc
+    except ValueError as exc:
+        try:
+            detail = json.loads(str(exc))
+        except json.JSONDecodeError:
+            detail = str(exc)
+        raise HTTPException(422, detail) from exc
+
+
+@router.get("/architecture/{prod_solution_id}/versions")
+def list_architecture_versions(
+    prod_solution_id: str,
+    store: ProdSolutionStore = Depends(get_prod_solution_store),
+) -> dict[str, list[dict[str, Any]]]:
+    try:
+        return {"items": store.list_architecture_versions(prod_solution_id)}
+    except KeyError as exc:
+        raise HTTPException(404, f"prod_solution not found: {prod_solution_id}") from exc
+
+
+@router.get("/architecture/{prod_solution_id}/versions/{version}")
+def get_architecture_version(
+    prod_solution_id: str,
+    version: int,
+    store: ProdSolutionStore = Depends(get_prod_solution_store),
+) -> dict[str, Any]:
+    try:
+        return store.get_architecture_version(prod_solution_id, version)
+    except KeyError as exc:
+        raise HTTPException(404, f"prod_solution or version not found: {exc}") from exc
+
+
+@router.delete("/architecture/{prod_solution_id}/versions/{version}")
+def delete_architecture_version(
+    prod_solution_id: str,
+    version: int,
+    store: ProdSolutionStore = Depends(get_prod_solution_store),
+) -> dict[str, bool]:
+    try:
+        store.delete_architecture_version(prod_solution_id, version)
+        return {"ok": True}
+    except KeyError as exc:
+        raise HTTPException(404, f"version not found: {exc}") from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/architecture/{prod_solution_id}/rollback")
+def rollback_architecture(
+    prod_solution_id: str,
+    body: RollbackArchitectureRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+    store: ProdSolutionStore = Depends(get_prod_solution_store),
+) -> dict[str, Any]:
+    try:
+        return store.rollback_architecture(
             prod_solution_id,
             from_version=body.from_version,
             message=body.message,
