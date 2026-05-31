@@ -186,6 +186,7 @@ dependencies = [
     { name = "blade-agent-server" },
     { name = "ecdsa" },
     { name = "pillow" },
+    { name = "pypinyin" },
 ]
 
 [package.dev-dependencies]
@@ -207,6 +208,7 @@ requires-dist = [
     { name = "blade-agent-server", editable = "server" },
     { name = "ecdsa", specifier = ">=0.19.1" },
     { name = "pillow", specifier = ">=11.0.0" },
+    { name = "pypinyin", specifier = ">=0.55.0" },
 ]
 
 [package.metadata.requires-dev]
@@ -378,7 +380,7 @@ requires-dist = [
 
 [[package]]
 name = "blade-auth-client"
-version = "0.4.6"
+version = "0.4.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
@@ -388,9 +390,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "sqlalchemy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4f/28/969b8c4ec7f29efc731fb4233e926ffbef32498c1bbaa172c8b23895fe92/blade_auth_client-0.4.6.tar.gz", hash = "sha256:6601fa4085eef3987f141cae5b097addf9eb4ba312a8ebe6c2a3323932312830", size = 128522, upload-time = "2026-05-25T12:00:37.357Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/10/83/5f640ed19f4021ca3d29d9e41cfdf0dc5539eb8046f8dbdecdd519826473/blade_auth_client-0.4.8.tar.gz", hash = "sha256:e03fd555158ab8299c23a9057f07402099b461f181b3766ce0ab9e7120ae62e8", size = 128524, upload-time = "2026-05-27T04:15:05.823Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f0/21/c16a8425eaf86a0a30c8d0c6915dc819f8418febf217dd83e6a4ae4baf71/blade_auth_client-0.4.6-py3-none-any.whl", hash = "sha256:84fc4e0ead57c16882435c23d53fabf24762dfa6ccbcf847fb0b522d5d4cd83f", size = 45854, upload-time = "2026-05-25T12:00:35.849Z" },
+    { url = "https://files.pythonhosted.org/packages/1a/fc/676cd493a2dee82cda551bfa46adf8fff7c34f0672615a7c74dbe397b85d/blade_auth_client-0.4.8-py3-none-any.whl", hash = "sha256:973937d884db75d9fb3ef131550e11e8f42ba730c2f0799734fbdd6ae4380a72", size = 45855, upload-time = "2026-05-27T04:15:04.519Z" },
 ]
 
 [package.optional-dependencies]
@@ -2116,6 +2118,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/f8/78/cbaebba88e05e2dcda13ca203131b38d3640219f20ebb49676d26714861b/pypika-0.51.1.tar.gz", hash = "sha256:c30c7c1048fbf056fd3920c5a2b88b0c29dd190a9b2bee971fd17e4abe4d0ebe", size = 80919, upload-time = "2026-02-04T11:27:48.304Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/57/83/c77dfeed04022e8930b08eedca2b6e5efed256ab3321396fde90066efb65/pypika-0.51.1-py2.py3-none-any.whl", hash = "sha256:77985b4d7ce71b9905255bf12468cf598349e98837c037541cfc240e528aec46", size = 60585, upload-time = "2026-02-04T11:27:46.251Z" },
+]
+
+[[package]]
+name = "pypinyin"
+version = "0.55.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/b4/a4/784cf98c09e0dc22776b0d7d8a4a5b761218bcae4608c2416ce1e167c8af/pypinyin-0.55.0.tar.gz", hash = "sha256:b5711b3a0c6f76e67408ec6b2e3c4987a3a806b7c528076e7c7b86fcf0eaa66b", size = 839836, upload-time = "2025-07-20T12:01:50.657Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b9/7b/4cabc76fcc21c3c7d5c671d8783984d30ac9d3bb387c4ba784fca3cdfa3a/pypinyin-0.55.0-py2.py3-none-any.whl", hash = "sha256:d53b1e8ad2cdb815fb2cb604ed3123372f5a28c6f447571244aca36fc62a286f", size = 840203, upload-time = "2025-07-20T12:01:48.535Z" },
 ]
 
 [[package]]

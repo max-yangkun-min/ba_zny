@@ -9,6 +9,7 @@ dependencies = [
     "blade-agent-server",
     "ecdsa>=0.19.1",
     "pillow>=11.0.0",
+    "pypinyin>=0.55.0",
 ]
 
 [tool.uv]
