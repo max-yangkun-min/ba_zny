@@ -461,9 +461,12 @@ function SkillCreatorLeftPanel({
   const skillTestSessionId = skillInfo?.skill_test_session_id ?? null
   const activeWorkspaceTab = useSkillCreatorStore((s) => s.activeWorkspaceTab)
   const setActiveWorkspaceTab = useSkillCreatorStore((s) => s.setActiveWorkspaceTab)
+  const workspaceTabSessionRef = useRef<string | null>(null)
   // 切换 skill session 时，把工作区 tab 重置为 "skill"，避免上一会话遗留的
   // "test" 选择直接套到新会话上、默认进入测试工作区。
   useEffect(() => {
+    if (workspaceTabSessionRef.current === sessionId) return
+    workspaceTabSessionRef.current = sessionId
     setActiveWorkspaceTab("skill")
   }, [sessionId, setActiveWorkspaceTab])
   const effectiveWorkspaceTab: "skill" | "test" =

@@ -734,8 +734,8 @@ export async function listProdAgents(): Promise<ProdAgentRecord[]> {
   return Array.isArray(payload.items) ? payload.items : []
 }
 
-export async function getProdAgent(providerKey: string): Promise<Record<string, unknown>> {
-  return apiFetch<Record<string, unknown>>(`/api/prod_agents/${encodeURIComponent(providerKey)}`)
+export async function getProdAgent(providerKey: string): Promise<ProdAgentRecord> {
+  return apiFetch<ProdAgentRecord>(`/api/prod_agents/${encodeURIComponent(providerKey)}`)
 }
 
 export async function listProdAgentCatalogSolutions(): Promise<ProdAgentCatalogSolution[]> {

@@ -205,8 +205,8 @@ export function ProdAgentPage() {
     return all.filter((item) => (item.runtime_provider ?? "").toLowerCase().includes("bladeai"))
   }, [agentListQuery.data])
   const selectedAgent = useMemo(
-    () => bladeaiAgents.find((item) => item.id === routeAgentId) ?? null,
-    [bladeaiAgents, routeAgentId],
+    () => agentDetailQuery.data ?? bladeaiAgents.find((item) => item.id === routeAgentId) ?? null,
+    [agentDetailQuery.data, bladeaiAgents, routeAgentId],
   )
   const isGeneralAssistant = (item: ProdAgentRecord | null) =>
     item?.id === "bladeai-general-assistant" || (item as { is_general_assistant?: boolean } | null)?.is_general_assistant === true

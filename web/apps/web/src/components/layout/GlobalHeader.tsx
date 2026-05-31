@@ -507,6 +507,7 @@ export function GlobalHeader() {
   const [titleSaving, setTitleSaving] = useState(false)
   const titleInputRef = useRef<HTMLInputElement | null>(null)
   const saveTitleGenRef = useRef(0)
+  const titleSessionRef = useRef<string | null | undefined>(undefined)
 
   const title = session?.intent?.trim() || "Blade"
   const isOwner = session?.viewer_role !== "viewer"
@@ -602,6 +603,8 @@ export function GlobalHeader() {
   }, [editingTitle])
 
   useEffect(() => {
+    if (titleSessionRef.current === activeSessionId) return
+    titleSessionRef.current = activeSessionId
     setEditingTitle(false)
     setTitleDraft("")
     setTitleSaving(false)
