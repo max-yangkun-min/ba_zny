@@ -119,38 +119,8 @@ class ProdSolutionStore:
             ON prod_solution_architecture(prod_solution_id, version DESC)
             """
         )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS prod_solution_agent_binding_item (
-                prod_solution_id TEXT NOT NULL,
-                prod_agent_id TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                PRIMARY KEY (prod_solution_id, prod_agent_id)
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_prod_solution_agent_binding_item_agent
-            ON prod_solution_agent_binding_item(prod_agent_id)
-            """
-        )
-        legacy_tables = {
-            str(row[0])
-            for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            ).fetchall()
-        }
-        if "prod_solution_agent_binding" in legacy_tables:
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO prod_solution_agent_binding_item
-                (prod_solution_id, prod_agent_id, created_at, updated_at)
-                SELECT prod_solution_id, prod_agent_id, created_at, updated_at
-                FROM prod_solution_agent_binding
-                """
-            )
+        conn.execute("DROP TABLE IF EXISTS prod_solution_agent_binding_item")
+        conn.execute("DROP TABLE IF EXISTS prod_solution_agent_binding")
         self._ensure_column(conn, "prod_solution", "session_id", "TEXT")
         self._ensure_column(conn, "prod_solution", "ai_assist", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column(conn, "prod_solution", "flow_session_id", "TEXT")
@@ -360,10 +330,6 @@ class ProdSolutionStore:
     def delete_prod_solution(self, solution_id: str) -> None:
         with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            conn.execute(
-                "DELETE FROM prod_solution_agent_binding_item WHERE prod_solution_id = ?",
-                (solution_id,),
-            )
             conn.execute(
                 "DELETE FROM prod_solution_dag WHERE prod_solution_id = ?",
                 (solution_id,),
@@ -981,63 +947,6 @@ class ProdSolutionStore:
             )
             if cursor.rowcount == 0:
                 raise KeyError(solution_id)
-            conn.commit()
-
-    def list_agent_bindings(self, solution_id: str) -> list[dict[str, Any]]:
-        self.get_prod_solution(solution_id)
-        with self._connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT prod_solution_id, prod_agent_id, created_at, updated_at
-                FROM prod_solution_agent_binding_item
-                WHERE prod_solution_id = ?
-                ORDER BY created_at ASC
-                """,
-                (solution_id,),
-            ).fetchall()
-        return [
-            {
-                "solution_id": str(row[0]),
-                "prod_agent_id": str(row[1]),
-                "created_at": str(row[2]),
-                "updated_at": str(row[3]),
-            }
-            for row in rows
-        ]
-
-    def add_agent_binding(self, solution_id: str, prod_agent_id: str) -> dict[str, Any]:
-        self.get_prod_solution(solution_id)
-        now = datetime.now(timezone.utc).isoformat()
-        with self._connection() as conn:
-            agent_row = conn.execute(
-                "SELECT 1 FROM agent_biz_role WHERE id = ?",
-                (prod_agent_id,),
-            ).fetchone()
-            if agent_row is None:
-                raise KeyError(f"prod_agent not found: {prod_agent_id}")
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO prod_solution_agent_binding_item
-                (prod_solution_id, prod_agent_id, created_at, updated_at)
-                VALUES (?, ?, ?, ?)
-                """,
-                (solution_id, prod_agent_id, now, now),
-            )
-            conn.commit()
-        return {
-            "solution_id": solution_id,
-            "prod_agent_id": prod_agent_id,
-            "created_at": now,
-            "updated_at": now,
-        }
-
-    def remove_agent_binding(self, solution_id: str, prod_agent_id: str) -> None:
-        self.get_prod_solution(solution_id)
-        with self._connection() as conn:
-            conn.execute(
-                "DELETE FROM prod_solution_agent_binding_item WHERE prod_solution_id = ? AND prod_agent_id = ?",
-                (solution_id, prod_agent_id),
-            )
             conn.commit()
 
     def _row_to_prod_solution(self, row: sqlite3.Row | tuple[Any, ...]) -> dict[str, Any]:

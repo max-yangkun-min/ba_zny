@@ -225,10 +225,6 @@ class UpdateSessionRequest(BaseModel):
     session_id: str = Field(min_length=1)
 
 
-class UpdateAgentBindingRequest(BaseModel):
-    prod_agent_id: str = Field(min_length=1)
-
-
 @router.put("/{prod_solution_id}/session")
 def update_session(
     prod_solution_id: str,
@@ -237,47 +233,6 @@ def update_session(
 ) -> dict[str, bool]:
     try:
         store.update_session_id(prod_solution_id, body.session_id)
-        return {"ok": True}
-    except KeyError as exc:
-        raise HTTPException(404, f"prod_solution not found: {prod_solution_id}") from exc
-
-
-@router.get("/{prod_solution_id}/agent-binding")
-def get_agent_binding(
-    prod_solution_id: str,
-    store: ProdSolutionStore = Depends(get_prod_solution_store),
-) -> dict[str, Any]:
-    try:
-        bindings = store.list_agent_bindings(prod_solution_id)
-    except KeyError as exc:
-        raise HTTPException(404, f"prod_solution not found: {prod_solution_id}") from exc
-    return {"items": bindings}
-
-
-@router.put("/{prod_solution_id}/agent-binding")
-def update_agent_binding(
-    prod_solution_id: str,
-    body: UpdateAgentBindingRequest,
-    store: ProdSolutionStore = Depends(get_prod_solution_store),
-) -> dict[str, Any]:
-    try:
-        item = store.add_agent_binding(prod_solution_id, body.prod_agent_id)
-        return {"item": item}
-    except KeyError as exc:
-        detail = str(exc)
-        if "prod_agent not found" in detail:
-            raise HTTPException(404, detail) from exc
-        raise HTTPException(404, f"prod_solution not found: {prod_solution_id}") from exc
-
-
-@router.delete("/{prod_solution_id}/agent-binding")
-def delete_agent_binding(
-    prod_solution_id: str,
-    prod_agent_id: str,
-    store: ProdSolutionStore = Depends(get_prod_solution_store),
-) -> dict[str, bool]:
-    try:
-        store.remove_agent_binding(prod_solution_id, prod_agent_id)
         return {"ok": True}
     except KeyError as exc:
         raise HTTPException(404, f"prod_solution not found: {prod_solution_id}") from exc

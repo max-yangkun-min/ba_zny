@@ -148,13 +148,6 @@ export interface ProdAgentRecord {
   updated_at: string
 }
 
-export interface ProdSolutionAgentBinding {
-  solution_id: string
-  prod_agent_id: string
-  created_at: string
-  updated_at: string
-}
-
 export interface ProdUser {
   sub: string
   email?: string
@@ -556,41 +549,6 @@ export async function updateSessionId(solutionId: string, sessionId: string): Pr
     method: "PUT",
     body: JSON.stringify({ session_id: sessionId }),
   })
-}
-
-export async function getProdSolutionAgentBinding(
-  solutionId: string,
-): Promise<ProdSolutionAgentBinding[]> {
-  const payload = await apiFetch<{ items?: ProdSolutionAgentBinding[] }>(
-    `/api/prod_solution/${encodeURIComponent(solutionId)}/agent-binding`,
-  )
-  return Array.isArray(payload.items) ? payload.items : []
-}
-
-export async function setProdSolutionAgentBinding(
-  solutionId: string,
-  prodAgentId: string,
-): Promise<ProdSolutionAgentBinding> {
-  const payload = await apiFetch<{ item: ProdSolutionAgentBinding }>(
-    `/api/prod_solution/${encodeURIComponent(solutionId)}/agent-binding`,
-    {
-      method: "PUT",
-      body: JSON.stringify({ prod_agent_id: prodAgentId }),
-    },
-  )
-  return payload.item
-}
-
-export async function removeProdSolutionAgentBinding(
-  solutionId: string,
-  prodAgentId: string,
-): Promise<{ ok: boolean }> {
-  return apiFetch<{ ok: boolean }>(
-    `/api/prod_solution/${encodeURIComponent(solutionId)}/agent-binding?prod_agent_id=${encodeURIComponent(prodAgentId)}`,
-    {
-    method: "DELETE",
-    },
-  )
 }
 
 export async function getCurrentDag(solutionId: string): Promise<DagVersion> {
