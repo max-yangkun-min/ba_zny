@@ -262,20 +262,22 @@ export function PreviewPanel({ artifacts, activeIndex }: Props) {
                   if (e.key === "Enter" || e.key === " ") setActive(i)
                 }}
                 className={cn(
-                  "group flex items-center gap-1 border-r px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer",
+                  "group flex shrink-0 items-center gap-1 border-r px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer",
                   i === activeIndex
                     ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))]"
                     : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]",
                 )}
               >
-                <span className="truncate max-w-[120px]">{tabTitles[i]}</span>
+                <span className="max-w-[120px] min-w-0 truncate">{tabTitles[i]}</span>
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation()
                     closeArtifactWithState(i)
                   }}
-                  className="ml-1 rounded p-0.5 opacity-0 group-hover:opacity-100 hover:bg-[hsl(var(--accent))] transition-opacity"
+                  className="ml-1 flex h-4 w-4 shrink-0 items-center justify-center rounded text-[hsl(var(--muted-foreground))] opacity-0 transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] focus:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] group-hover:opacity-100"
+                  aria-label="关闭预览"
+                  title="关闭预览"
                 >
                   <X size={10} />
                 </button>
