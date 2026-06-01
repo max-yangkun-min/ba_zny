@@ -78,10 +78,7 @@ class BladeOsClient:
         return _extract_blade_app_ids(result.data)
 
     async def _request(self, method: str, path: str, *, json: dict[str, Any] | None = None) -> BladeOsResult:
-        if not self._service_token:
-            logger.error("Blade OS service token is missing while BLADE_OS_BASE_URL is configured")
-            return BladeOsResult(ok=False, reason="鉴权失败", state="auth_failed")
-        headers = {"Authorization": f"Bearer {self._service_token}"}
+        headers = {"Authorization": f"Bearer {self._service_token}"} if self._service_token else {}
         try:
             async with httpx.AsyncClient(
                 base_url=self._base_url,
@@ -119,6 +116,7 @@ class BladeOsClient:
             except ValueError:
                 data = None
         return BladeOsResult(ok=True, reason="", state="ok", data=data)
+
 
 def _extract_blade_app_ids(data: Any) -> set[str]:
     if isinstance(data, dict):

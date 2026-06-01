@@ -415,6 +415,29 @@ def test_env_resolver_keeps_blade_vars_in_final_overlay(monkeypatch: pytest.Monk
 async def test_blade_os_client_maps_auth_unreachable_and_filters_registry(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    captured_headers: list[str | None] = []
+    local_client = BladeOsClient(
+        base_url="http://blade-os.test",
+        service_token="",
+        transport=httpx.MockTransport(
+            lambda request: (
+                captured_headers.append(request.headers.get("authorization")),
+                httpx.Response(201, json={"id": "blade-app-local"}),
+            )[1]
+        ),
+    )
+
+    local_result = await local_client.install(
+        os_app_id="blade-app-local",
+        title="Local App",
+        icon="L",
+        external_url="http://{HOST}:25001",
+        open_in="newTab",
+    )
+
+    assert local_result.ok is True
+    assert captured_headers == [None]
+
     auth_client = BladeOsClient(
         base_url="http://blade-os.test",
         service_token="bad",
