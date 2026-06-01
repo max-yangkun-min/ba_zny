@@ -29,6 +29,7 @@ except Exception:  # pragma: no cover - optional dependency
 class WorkspaceCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     description: str | None = Field(default=None, max_length=1000)
+    member_user_ids: list[str] = Field(default_factory=list)
 
 
 class WorkspaceIssueCreateRequest(BaseModel):
@@ -51,6 +52,7 @@ _ISSUE_PRIORITY_SET = {"urgent", "high", "medium", "low", "none"}
 _ISSUE_STATUS_SET = {"backlog", "todo", "in_progress", "in_review", "done", "blocked", "cancelled"}
 _ISSUE_ASSIGNEE_TYPE_SET = {"member", "agent", "squad"}
 _WORKSPACE_USER_TOKEN_CACHE: dict[tuple[str, str], str] = {}
+_WORKSPACE_MEMBER_ROLE_SET = {"owner", "admin", "member"}
 
 
 def _extract_list_payload(payload: Any, *candidate_keys: str) -> list[dict[str, Any]]:
@@ -70,6 +72,13 @@ def _extract_list_payload(payload: Any, *candidate_keys: str) -> list[dict[str, 
 
 def _multica_server_base_url() -> str:
     return os.environ.get("MULTICA_SERVER_URL", "").strip().rstrip("/")
+
+
+def _multica_system_token() -> str:
+    token = os.environ.get("MULTICA_SYSTEM_TOKEN", "").strip()
+    if not token:
+        raise HTTPException(500, "MULTICA_SYSTEM_TOKEN is required")
+    return token
 
 
 def _multica_api_json(
@@ -103,6 +112,20 @@ def _multica_api_json(
         return response.json()
     except ValueError as exc:
         raise HTTPException(502, f"multica api returned invalid JSON: {response.text[:400]}") from exc
+
+
+def _multica_system_api_json(
+    *,
+    method: str,
+    path: str,
+    json_body: Any | None = None,
+) -> Any:
+    return _multica_api_json(
+        user_token=_multica_system_token(),
+        method=method,
+        path=path,
+        json_body=json_body,
+    )
 
 
 def _forward_query_params(request: Request, *, workspace_id: str) -> dict[str, Any]:
@@ -158,6 +181,10 @@ def _ensure_unique_workspace_slug(base_slug: str, user_token: str) -> str:
 
 
 def _resolve_user_token_from_auth(auth: AuthenticatedUser) -> str:
+    return _resolve_multica_user_from_auth(auth).token
+
+
+def _resolve_multica_user_from_auth(auth: AuthenticatedUser):
     email = ""
     if isinstance(auth.claims, dict):
         email = str(auth.claims.get("email") or "").strip().lower()
@@ -168,7 +195,102 @@ def _resolve_user_token_from_auth(auth: AuthenticatedUser) -> str:
         name=auth.username,
         validate_interval_seconds=1800,
     )
-    return record.token
+    return record
+
+
+def _prod_users_by_sub() -> dict[str, dict[str, Any]]:
+    from blade_agent.server.routes.prod_users import _read_mock_users
+
+    return {str(item.get("sub") or "").strip(): item for item in _read_mock_users()}
+
+
+def _resolve_multica_user_from_prod_user(user: dict[str, Any]):
+    email = str(user.get("email") or "").strip().lower()
+    name = str(user.get("name") or user.get("preferred_username") or email).strip()
+    if not email:
+        raise HTTPException(422, "selected user is missing email")
+    platform_service = get_agent_platform_service()
+    record, _changed = platform_service.ensure_user_token_with_validation(
+        email=email,
+        name=name or email,
+        validate_interval_seconds=1800,
+    )
+    return record
+
+
+def _is_system_prod_user(user: dict[str, Any]) -> bool:
+    values = [
+        str(user.get("sub") or "").strip().lower(),
+        str(user.get("name") or "").strip().lower(),
+        str(user.get("preferred_username") or "").strip().lower(),
+        str(user.get("email") or "").strip().lower(),
+    ]
+    return any(value in {"system", "system@bladeai.com"} for value in values)
+
+
+def _is_current_auth_prod_user(user: dict[str, Any], auth: AuthenticatedUser) -> bool:
+    auth_values = {
+        str(auth.user_id or "").strip().lower(),
+        str(auth.username or "").strip().lower(),
+    }
+    if isinstance(auth.claims, dict):
+        auth_values.update(
+            str(auth.claims.get(key) or "").strip().lower()
+            for key in ("sub", "email", "name", "preferred_username")
+        )
+    auth_values.discard("")
+    user_values = [
+        str(user.get("sub") or "").strip().lower(),
+        str(user.get("name") or "").strip().lower(),
+        str(user.get("preferred_username") or "").strip().lower(),
+        str(user.get("email") or "").strip().lower(),
+    ]
+    return any(value in auth_values for value in user_values if value)
+
+
+def _selected_workspace_member_users(member_user_ids: list[str]) -> list[dict[str, Any]]:
+    if not member_user_ids:
+        return []
+    users_by_sub = _prod_users_by_sub()
+    selected: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw_id in member_user_ids:
+        user_id = str(raw_id or "").strip()
+        if not user_id or user_id in seen:
+            continue
+        seen.add(user_id)
+        user = users_by_sub.get(user_id)
+        if user is None:
+            raise HTTPException(422, f"selected user not found: {user_id}")
+        selected.append(user)
+    return selected
+
+
+def _add_workspace_member_with_system_token(
+    *,
+    workspace_id: str,
+    user_id: str,
+    role: str,
+) -> Any:
+    normalized_role = role.strip().lower()
+    if normalized_role not in _WORKSPACE_MEMBER_ROLE_SET:
+        raise HTTPException(422, f"invalid workspace member role: {role}")
+    return _multica_system_api_json(
+        method="POST",
+        path=f"/api/system/workspaces/{workspace_id}/members",
+        json_body={
+            "user_id": user_id,
+            "role": normalized_role,
+        },
+    )
+
+
+def _workspace_identifier(payload: dict[str, Any], fallback_slug: str) -> str:
+    for key in ("id", "workspace_id", "slug"):
+        value = str(payload.get(key) or "").strip()
+        if value:
+            return value
+    return fallback_slug
 
 
 def _resolve_user_token_for_workspace(workspace_id: str, *, auth: AuthenticatedUser) -> str:
@@ -230,33 +352,41 @@ def create_user_workspace(
     name = body.name.strip()
     if not name:
         raise HTTPException(422, "name is required")
-    user_token = _resolve_user_token_from_auth(auth)
-    slug = _ensure_unique_workspace_slug(_workspace_slug_from_name(name), user_token)
-    base_url = _multica_server_base_url()
-    if not base_url:
-        raise HTTPException(500, "MULTICA_SERVER_URL is required")
-    payload = {
-        "name": name,
-        "slug": slug,
-        "description": (body.description or "").strip(),
-        "starter_issue": False,
-    }
-    with httpx.Client(timeout=20.0) as client:
-        response = client.post(
-            f"{base_url}/api/workspaces",
-            headers={
-                "Authorization": f"Bearer {user_token}",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-        )
-    if response.status_code >= 400:
-        detail = response.text.strip() or f"create workspace failed ({response.status_code})"
-        raise HTTPException(422, detail)
-    data = response.json()
+    owner = _resolve_multica_user_from_auth(auth)
+    system_token = _multica_system_token()
+    slug = _ensure_unique_workspace_slug(_workspace_slug_from_name(name), system_token)
+    description = (body.description or "").strip()
+    data = _multica_system_api_json(
+        method="POST",
+        path="/api/workspaces",
+        json_body={
+            "name": name,
+            "slug": slug,
+            "description": description,
+            "starter_issue": False,
+        },
+    )
     if not isinstance(data, dict):
-        return {"data": data}
+        raise HTTPException(502, "create workspace returned invalid payload")
     data.setdefault("slug", slug)
+    workspace_identifier = _workspace_identifier(data, slug)
+    _add_workspace_member_with_system_token(
+        workspace_id=workspace_identifier,
+        user_id=owner.user_id,
+        role="owner",
+    )
+    owner_id = str(owner.user_id)
+    for member in _selected_workspace_member_users(body.member_user_ids):
+        if _is_system_prod_user(member) or _is_current_auth_prod_user(member, auth):
+            continue
+        record = _resolve_multica_user_from_prod_user(member)
+        if str(record.user_id) == owner_id:
+            continue
+        _add_workspace_member_with_system_token(
+            workspace_id=workspace_identifier,
+            user_id=record.user_id,
+            role="member",
+        )
     return data
 
 
@@ -268,7 +398,7 @@ def list_workspace_agents(
     user_token = _resolve_user_token_for_workspace(workspace_id, auth=auth)
     platform_service = get_agent_platform_service()
     payload = platform_service.run_command_json(
-        ["agent", "list", "--output", "json"],
+        ["agent", "list", "--workspace-id", workspace_id, "--output", "json"],
         user_token=user_token,
     )
     items = payload if isinstance(payload, list) else payload.get("items", payload)

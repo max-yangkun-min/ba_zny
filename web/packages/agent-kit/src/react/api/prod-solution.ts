@@ -175,6 +175,7 @@ export interface UserWorkspace {
 export interface CreateUserWorkspaceRequest {
   name: string
   description?: string
+  member_user_ids?: string[]
 }
 
 export interface WorkspaceIssueCreateRequest {

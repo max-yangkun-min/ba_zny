@@ -1,10 +1,11 @@
 import type {
   IssueAssigneeType,
+  ProdUser,
   UserWorkspace,
   WorkspaceIssue,
   WorkspaceMember,
 } from "@blade-hq/agent-kit/react"
-import { prodSolutionApi } from "@blade-hq/agent-kit/react"
+import { prodSolutionApi, useAuthStore } from "@blade-hq/agent-kit/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ArrowLeftRight,
@@ -77,6 +78,7 @@ export function ProdWorkspacePage({
 }) {
   const [, setLocation] = useLocation()
   const queryClient = useQueryClient()
+  const currentUser = useAuthStore((state) => state.user)
 
   const workspacesQuery = useQuery({
     queryKey: ["prod-users", "workspaces"],
@@ -116,6 +118,8 @@ export function ProdWorkspacePage({
   const [workspaceDialogOpen, setWorkspaceDialogOpen] = useState(false)
   const [workspaceName, setWorkspaceName] = useState("")
   const [workspaceDescription, setWorkspaceDescription] = useState("")
+  const [workspaceMemberUserIds, setWorkspaceMemberUserIds] = useState<string[]>([])
+  const [workspaceMemberSelectOpen, setWorkspaceMemberSelectOpen] = useState(false)
   const [issueTitle, setIssueTitle] = useState("")
   const [issueDescription, setIssueDescription] = useState("")
   const [issuePriority, setIssuePriority] = useState("none")
@@ -139,6 +143,11 @@ export function ProdWorkspacePage({
     queryKey: ["prod-users", "workspace-members", selectedWorkspaceId, issueDialogOpen],
     queryFn: () => prodSolutionApi.listWorkspaceMembers(selectedWorkspaceId),
     enabled: issueDialogOpen && !!selectedWorkspaceId,
+  })
+  const prodUsersQuery = useQuery({
+    queryKey: ["prod-users", "workspace-create-users", workspaceDialogOpen],
+    queryFn: () => prodSolutionApi.listProdUsers(),
+    enabled: workspaceDialogOpen,
   })
   const assigneeOptions = useMemo<CreateIssueAssigneeOption[]>(() => {
     const members = (workspaceMembersQuery.data ?? [])
@@ -315,17 +324,61 @@ export function ProdWorkspacePage({
       prodSolutionApi.createUserWorkspace({
         name: workspaceName,
         description: workspaceDescription || undefined,
+        member_user_ids: workspaceMemberUserIds,
       }),
     onSuccess: (created) => {
       setWorkspaceDialogOpen(false)
       setWorkspaceName("")
       setWorkspaceDescription("")
+      setWorkspaceMemberUserIds([])
       workspacesQuery.refetch()
       if (created.id) {
         setSelectedWorkspaceId(String(created.id))
       }
     },
   })
+  const prodUsers = prodUsersQuery.data ?? []
+  const selectedWorkspaceMemberIds = useMemo(
+    () => new Set(workspaceMemberUserIds),
+    [workspaceMemberUserIds],
+  )
+  const selectedWorkspaceMembers = useMemo(
+    () =>
+      prodUsers.filter((user) => {
+        const userId = String(user.sub || "").trim()
+        return selectedWorkspaceMemberIds.has(userId)
+      }),
+    [prodUsers, selectedWorkspaceMemberIds],
+  )
+  const availableWorkspaceMembers = useMemo(
+    () =>
+      prodUsers.filter((user) => {
+        const userId = String(user.sub || "").trim()
+        return (
+          userId &&
+          !selectedWorkspaceMemberIds.has(userId) &&
+          !isSystemProdUser(user) &&
+          !isCurrentProdUser(user, currentUser)
+        )
+      }),
+    [currentUser, prodUsers, selectedWorkspaceMemberIds],
+  )
+  const addWorkspaceMember = useCallback((userId: string) => {
+    const normalizedUserId = userId.trim()
+    if (!normalizedUserId) return
+    setWorkspaceMemberUserIds((current) =>
+      current.includes(normalizedUserId) ? current : [...current, normalizedUserId],
+    )
+    setWorkspaceMemberSelectOpen(false)
+  }, [])
+  const removeWorkspaceMember = useCallback((userId: string) => {
+    setWorkspaceMemberUserIds((current) => current.filter((item) => item !== userId))
+  }, [])
+  const closeWorkspaceDialog = useCallback(() => {
+    setWorkspaceDialogOpen(false)
+    setWorkspaceMemberUserIds([])
+    setWorkspaceMemberSelectOpen(false)
+  }, [])
 
   return (
     <div className="studio flex h-screen bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
@@ -623,6 +676,91 @@ export function ProdWorkspacePage({
                   placeholder="工作区用途说明"
                 />
               </div>
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-1.5 text-xs text-[hsl(var(--muted-foreground))]">
+                    <UsersRound className="h-3.5 w-3.5" />
+                    参与用户
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  <div className="relative">
+                    <button
+                      type="button"
+                      disabled={prodUsersQuery.isLoading || prodUsersQuery.isError}
+                      className="flex h-9 w-full items-center justify-between rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 text-left text-sm disabled:cursor-not-allowed disabled:opacity-60"
+                      onClick={() => setWorkspaceMemberSelectOpen((value) => !value)}
+                    >
+                      <span className="truncate text-[hsl(var(--muted-foreground))]">
+                        {prodUsersQuery.isLoading
+                          ? "加载用户中..."
+                          : prodUsersQuery.isError
+                            ? "用户加载失败"
+                            : "选择参与用户"}
+                      </span>
+                      <ChevronDown className="h-4 w-4 text-[hsl(var(--muted-foreground))]" />
+                    </button>
+                    {workspaceMemberSelectOpen ? (
+                      <div className="absolute left-0 right-0 top-10 z-10 max-h-56 overflow-y-auto rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 shadow-lg">
+                        {availableWorkspaceMembers.length ? (
+                          availableWorkspaceMembers.map((user: ProdUser) => {
+                            const userId = String(user.sub || "").trim()
+                            const label = workspaceUserLabel(user)
+                            return (
+                              <button
+                                key={userId}
+                                type="button"
+                                className="flex w-full items-center gap-2 px-2 py-2 text-left text-sm hover:bg-[hsl(var(--accent)/0.65)]"
+                                onClick={() => addWorkspaceMember(userId)}
+                              >
+                                <WorkspaceUserAvatar label={label} />
+                                <span className="min-w-0 flex-1">
+                                  <span className="block truncate font-medium">{label}</span>
+                                  <span className="block truncate text-xs text-[hsl(var(--muted-foreground))]">
+                                    {user.email || user.preferred_username || userId}
+                                  </span>
+                                </span>
+                              </button>
+                            )
+                          })
+                        ) : (
+                          <div className="px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
+                            暂无可选用户
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                  {prodUsersQuery.isError ? (
+                    <div className="text-xs text-red-500">{prodUsersQuery.error.message}</div>
+                  ) : null}
+                  {selectedWorkspaceMembers.length ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedWorkspaceMembers.map((user: ProdUser) => {
+                        const userId = String(user.sub || "").trim()
+                        const label = workspaceUserLabel(user)
+                        return (
+                          <span
+                            key={userId}
+                            className="inline-flex h-8 max-w-full items-center gap-1.5 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.45)] pl-1 pr-2 text-xs"
+                          >
+                            <WorkspaceUserAvatar label={label} />
+                            <span className="truncate">{label}</span>
+                            <button
+                              type="button"
+                              className="rounded-full p-0.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                              onClick={() => removeWorkspaceMember(userId)}
+                              title="移除"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </span>
+                        )
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
               {workspaceCreateMutation.isError ? (
                 <div className="text-xs text-red-500">{workspaceCreateMutation.error.message}</div>
               ) : null}
@@ -630,7 +768,7 @@ export function ProdWorkspacePage({
                 <button
                   type="button"
                   className="rounded border border-[hsl(var(--border))] px-3 py-1.5 text-xs"
-                  onClick={() => setWorkspaceDialogOpen(false)}
+                  onClick={closeWorkspaceDialog}
                 >
                   取消
                 </button>
@@ -846,6 +984,41 @@ function renderCreateIssueOptionIcon(
   if (fallback) return fallback
   if (value === "none") return <span className="text-[hsl(var(--muted-foreground))]">-</span>
   return null
+}
+
+function workspaceUserLabel(user: ProdUser): string {
+  const userId = String(user.sub || "").trim()
+  return String(user.name || user.preferred_username || user.email || userId).trim() || "用户"
+}
+
+function isSystemProdUser(user: ProdUser): boolean {
+  return [user.sub, user.name, user.preferred_username, user.email]
+    .map((value) => String(value || "").trim().toLowerCase())
+    .some((value) => value === "system" || value === "system@bladeai.com")
+}
+
+function isCurrentProdUser(
+  prodUser: ProdUser,
+  currentUser: { id: string; username: string; display_name?: string | null } | null,
+): boolean {
+  if (!currentUser) return false
+  const currentValues = new Set(
+    [currentUser.id, currentUser.username, currentUser.display_name]
+      .map((value) => String(value || "").trim().toLowerCase())
+      .filter(Boolean),
+  )
+  return [prodUser.sub, prodUser.name, prodUser.preferred_username, prodUser.email]
+    .map((value) => String(value || "").trim().toLowerCase())
+    .some((value) => currentValues.has(value))
+}
+
+function WorkspaceUserAvatar({ label }: { label: string }) {
+  const initial = label.trim().slice(0, 1).toUpperCase() || "用"
+  return (
+    <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--primary)/0.12)] text-[11px] font-semibold text-[hsl(var(--primary))]">
+      {initial}
+    </span>
+  )
 }
 
 function CreateIssueMemberAvatar({ option }: { option?: CreateIssueAssigneeOption }) {
