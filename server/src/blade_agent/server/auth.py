@@ -350,6 +350,11 @@ class UserDB:
         with self._connection() as conn:
             return self._get_by_id_with_conn(conn, user_id)
 
+    def list_user_ids(self) -> list[str]:
+        with self._connection() as conn:
+            rows = conn.execute("SELECT id FROM users ORDER BY created_at ASC").fetchall()
+        return [str(row[0]) for row in rows if row and row[0] is not None]
+
     def _get_by_id_with_conn(self, conn: sqlite3.Connection, user_id: str) -> User | None:
         row = conn.execute(
             "SELECT id, username, avatar_url, created_at FROM users WHERE id = ?",

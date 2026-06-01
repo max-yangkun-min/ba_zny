@@ -36,7 +36,36 @@ export type {
   PublishedAppStatus,
   UnpublishAppResponse,
 } from "./schemas/published-apps"
+export * as prodSolutionApi from "./api/prod-solution"
+export type {
+  DagPayload,
+  DagVersion,
+  DagVersionListItem,
+  DslStep,
+  ArchitectureNode,
+  ArchitecturePayload,
+  ArchitectureVersion,
+  ArchitectureVersionListItem,
+  MulticaAgent,
+  MulticaRuntime,
+  ProdAgentCatalogSolution,
+  ProdAgentRecord,
+  ProdAgentPreviewUrl,
+  ProdUser,
+  ProdUserTokenStatus,
+  UserWorkspace,
+  WorkspaceIssue,
+  WorkspaceIssueTaskRun,
+  WorkspaceIssueTimelineEntry,
+  WorkspaceIssueUsageSummary,
+  WorkspaceMember,
+  IssueAssigneeType,
+  IssuePriority,
+  IssueStatus,
+  ProdSolution,
+} from "./api/prod-solution"
 export * as sessionsApi from "./api/sessions"
+export type { SessionExtraInfo } from "./api/sessions"
 export * as userPreferencesApi from "./api/user-preferences"
 export * as solutionsApi from "./api/solutions"
 export * as scenariosApi from "./api/scenarios"

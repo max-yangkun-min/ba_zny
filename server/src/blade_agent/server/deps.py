@@ -13,6 +13,7 @@ from fastapi import Request
 
 from blade_agent.host import Engine, EngineConfig
 from blade_agent.host._engine_helpers import build_sandbox_config
+from blade_agent.host.agent_biz_role import AgentBizRoleStore
 from blade_agent.host.deploy import DeployManager
 from blade_agent.host.sessions import PayloadLogStore
 from blade_agent.host.memory import Mem0Client
@@ -21,9 +22,10 @@ from blade_agent.host.skills.source_paths import SkillSourceConfig
 from blade_agent.host.quick_scenarios import QuickScenarioStore
 from blade_agent.host.software_factory import ModuleBlueprint, SoftwareFactoryStore
 from blade_agent.host.vibe_coding import VibeCodingConfigStore
-from blade_agent.services.sandbox_port_pool import SandboxPortPool
 from blade_agent.services.app_publish import PublishService
 from blade_agent.services.blade_os_client import BladeOsClient
+from blade_agent.services.multica import AgentPlatformService
+from blade_agent.services.sandbox_port_pool import SandboxPortPool
 
 from .api_key_middleware import LastUsedBuffer
 from .api_keys import ApiKeyQuotaExceeded, ApiKeyStore
@@ -31,7 +33,9 @@ from .auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from .auth_setup import authenticate_request, init_auth
 from .scheduled_tasks import ScheduledTaskStore
 from .scheduler import SchedulerService
+from .prod_solution_store import ProdSolutionStore
 from .session_access import SessionAccessHostStore
+from .workspace_assistant_store import WorkspaceAssistantSessionStore
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +52,10 @@ _scheduled_task_store: ScheduledTaskStore | None = None
 _scheduler: SchedulerService | None = None
 _sandbox_port_pool: SandboxPortPool | None = None
 _publish_service: PublishService | None = None
+_prod_solution_store: ProdSolutionStore | None = None
+_agent_biz_role_store: AgentBizRoleStore | None = None
+_agent_platform_service: AgentPlatformService | None = None
+_workspace_assistant_session_store: WorkspaceAssistantSessionStore | None = None
 _background_sessions: dict[str, asyncio.Task] = {}
 _runtime_env_store: "RuntimeEnvStore | None" = None
 _session_access_host_store: SessionAccessHostStore | None = None
@@ -111,8 +119,12 @@ def init_deps(
 ) -> None:
     global _engine, _user_db, _vibe_coding_store, _quick_scenario_store, _software_factory_store
     global _runtime_env_store, _session_access_host_store
+    global _prod_solution_store
     global _api_key_store, _api_key_last_used_buffer, _scheduled_task_store, _scheduler
     global _sandbox_port_pool, _publish_service
+    global _agent_biz_role_store
+    global _agent_platform_service
+    global _workspace_assistant_session_store
     config = EngineConfig()
     engine = Engine(
         skill_source_paths=skill_config.source_paths,
@@ -134,6 +146,10 @@ def init_deps(
         workspace / ".sessions.db",
         module_blueprints=_software_factory_module_blueprints(engine),
     )
+    _prod_solution_store = ProdSolutionStore(workspace / ".sessions.db")
+    _agent_biz_role_store = AgentBizRoleStore(workspace / ".sessions.db")
+    _agent_platform_service = AgentPlatformService(workspace / ".sessions.db")
+    _workspace_assistant_session_store = WorkspaceAssistantSessionStore(workspace / ".sessions.db")
     _api_key_store = ApiKeyStore(workspace / ".sessions.db")
     _api_key_last_used_buffer = LastUsedBuffer()
     _scheduled_task_store = ScheduledTaskStore(workspace / ".sessions.db")
@@ -221,6 +237,33 @@ def get_quick_scenario_store() -> QuickScenarioStore:
 def get_software_factory_store() -> SoftwareFactoryStore:
     assert _software_factory_store is not None, "SoftwareFactoryStore not initialized"
     return _software_factory_store
+
+
+def get_prod_solution_store() -> ProdSolutionStore:
+    assert _prod_solution_store is not None, "ProdSolutionStore not initialized"
+    return _prod_solution_store
+
+
+def get_agent_biz_role_store() -> AgentBizRoleStore:
+    assert _agent_biz_role_store is not None, "AgentBizRoleStore not initialized"
+    return _agent_biz_role_store
+
+
+def get_agent_platform_service() -> AgentPlatformService:
+    assert _agent_platform_service is not None, "AgentPlatformService not initialized"
+    return _agent_platform_service
+
+
+def get_workspace_assistant_session_store() -> WorkspaceAssistantSessionStore:
+    assert _workspace_assistant_session_store is not None, (
+        "WorkspaceAssistantSessionStore not initialized"
+    )
+    return _workspace_assistant_session_store
+
+
+def get_multica_service() -> AgentPlatformService:
+    # Backward-compatible alias for existing callers.
+    return get_agent_platform_service()
 
 
 def get_background_sessions() -> dict[str, asyncio.Task]:

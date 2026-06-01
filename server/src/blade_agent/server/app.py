@@ -50,10 +50,15 @@ from .routes import (
     memories,
     payload_logs,
     published_apps,
+    prod_agents,
+    prod_users,
+    prod_workspaces,
+    prod_solution,
     registry,
     scheduled_tasks,
     software_factory,
     scenarios,
+    session_extra_info,
     sessions,
     share,
     skill_data,
@@ -340,6 +345,15 @@ def create_app(
             )
             logger.warning("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!", exc_info=True)
 
+        try:
+            user_ids = get_user_db().list_user_ids()
+            for user_id in user_ids:
+                prod_agents._sync_builtin_prod_agents_for_user(user_id)
+            if user_ids:
+                logger.info("builtin prod agents sync finished for %d user(s)", len(user_ids))
+        except Exception:
+            logger.warning("builtin prod agents sync at startup failed (non-fatal)", exc_info=True)
+
         api_key_store = get_api_key_store()
         api_key_buffer = get_api_key_last_used_buffer()
         flush_task = asyncio.create_task(
@@ -490,6 +504,7 @@ def create_app(
     app.include_router(gis.router)
     app.include_router(skill_data.router)
     app.include_router(sessions.router)
+    app.include_router(session_extra_info.router)
     app.include_router(user_preferences.router)
     app.include_router(user_env.router)
     app.include_router(admin_env.router)
@@ -506,6 +521,10 @@ def create_app(
     app.include_router(memories.router)
     app.include_router(payload_logs.router)
     app.include_router(published_apps.router)
+    app.include_router(prod_solution.router)
+    app.include_router(prod_agents.router)
+    app.include_router(prod_users.router)
+    app.include_router(prod_workspaces.router)
     app.include_router(scenarios.router)
     app.include_router(software_factory.router)
     app.include_router(registry.router)

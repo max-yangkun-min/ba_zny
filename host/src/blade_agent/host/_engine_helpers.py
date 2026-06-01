@@ -112,6 +112,47 @@ def _apply_session_setup_snapshot(session_manager: Any, session_id: str, solutio
     return replace(solution, roles=(role,))
 
 
+def _build_virtual_solution_from_session_setup_snapshot(
+    session_manager: Any,
+    session_id: str,
+) -> tuple[Solution | None, str | None]:
+    read_snapshot = getattr(session_manager, "read_session_setup_snapshot", None)
+    if read_snapshot is None:
+        return None, None
+    snapshot = read_snapshot(session_id)
+    if not isinstance(snapshot, dict):
+        return None, None
+    if not bool(snapshot.get("virtual_solution")):
+        return None, None
+    prompt_source = snapshot.get("prompt_source")
+    if not isinstance(prompt_source, str) or not prompt_source.strip():
+        return None, None
+    solution_id = str(snapshot.get("solution_id") or "prod_agent").strip() or "prod_agent"
+    biz_role_id = str(snapshot.get("biz_role_id") or "default").strip() or "default"
+    biz_role_name = str(snapshot.get("biz_role_name") or biz_role_id).strip() or biz_role_id
+    setup_dir_value = snapshot.get("role_setup_dir")
+    setup_dir = Path(setup_dir_value) if isinstance(setup_dir_value, str) else Path(".")
+    role = BizRole(
+        id=biz_role_id,
+        name=biz_role_name,
+        setup_dir=setup_dir,
+        compiled_template=compile_template(
+            prompt_source,
+            name=f"session:{session_id}:virtual-setup",
+        ),
+    )
+    solution = Solution(
+        id=solution_id,
+        name=solution_id,
+        version="prod-agent",
+        layout_type="default",
+        source_dir=setup_dir,
+        compiled_template=role.compiled_template,
+        roles=(role,),
+    )
+    return solution, biz_role_id
+
+
 def _with_parent_fork_tool_call_id(
     entry: dict[str, Any],
     parent_tool_call_id: str | None,
@@ -264,6 +305,7 @@ def _memory_visible_message(message: dict[str, Any]) -> dict[str, Any]:
 
 
 def write_session_skill_sources_manifest(skill_root: Path, synced_from_sources: list[str]) -> None:
+    skill_root.mkdir(parents=True, exist_ok=True)
     manifest = {
         "version": 1,
         "synced_from_sources": synced_from_sources,

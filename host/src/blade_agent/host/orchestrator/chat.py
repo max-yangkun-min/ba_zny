@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -17,9 +15,6 @@ from blade_agent.core.events import EventHandler, emit
 from blade_agent.core.hooks import (
     HookRunner,
     LlmRequestHook,
-    LlmRequestHookInput,
-    LlmRequestHookOutput,
-    copy_messages,
 )
 from blade_agent.core.protocols.execution import EnvResolver
 from blade_agent.core.protocols.llm import LLMClient
@@ -27,13 +22,11 @@ from blade_agent.core.protocols.tracing import TracingProvider
 from blade_agent.core.protocols.tool_host import ToolApproval
 from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import (
-    LLMRequestConfig,
     ToolCallContext,
 )
 from blade_agent.core.tracing import TracingLLMClient, build_trace_headers
 
 from ..llm import ContextLengthExceeded, OpenAICompatLLMClient
-from ..sessions.compaction import CompactionSkipped
 from ..memory import (
     InjectionResult,
     MemoryInjectionCoordinator,
@@ -55,18 +48,15 @@ from ..sessions import (
 )
 from ..sessions.templates import DEFAULT_TEMPLATE
 from ..skills import SkillRegistry
-from ..solutions import BizRole, Solution, SolutionRegistry, compile_template, resolve_for_db
+from ..solutions import Solution, SolutionRegistry, resolve_for_db
 from ..tool_approval import AutoApproveToolApproval
 from ..tool_host import (
-    MutableLoopToolRegistry,
-    ToolConflictError,
     ToolRegistry,
     ensure_mcp_providers_for_session_skills,
 )
 from ..tool_host.mcp import discover_mcp_provider_names_for_session_skills, narrow_mode_registry_to_session_mcp
 from .chat_compaction import (
     CompactionTaskState,
-    _bind_event_handler,
     cancel_compaction_task,
     maybe_run_auto_compaction,
     run_forced_retry_compaction,
@@ -79,6 +69,24 @@ from .chat_history import (
     _persist_runtime_entry,
     normalize_runtime_entry_in_place,
 )
+from .chat_hooks import (
+    CompressLlmRequestHook,
+    McpInjectionLlmRequestHook,
+    compact_history_before_turn,
+    latest_branch_tip,
+)
+from .chat_llm_config import build_llm_config
+from .chat_messages import (
+    inject_user_message,
+    message_preview,
+    message_text_for_memory,
+    replace_current_user_content,
+)
+from .chat_solution_setup import (
+    apply_session_setup_snapshot,
+    build_virtual_solution_from_session_setup_snapshot,
+)
+from .chat_tracing import finish_chat_tracing
 from .chat_types import ChatRequest, ChatResult
 from .headless_setup import (
     HEADLESS_TERMINAL_TOOLS,
@@ -99,242 +107,6 @@ logger = logging.getLogger(__name__)
 
 
 _MODE_MAX_TURNS_DEFAULT = int(ModeSpec.__dataclass_fields__["max_turns"].default)
-
-
-@dataclass(slots=True)
-class _CompressLlmRequestHook:
-    compactor: Any
-    session_id: str
-    history_store: Any
-    context_builder: Any
-    current_branch_tip_ref: list[str | None]
-    current_turn_start_entry_id: str | None
-
-    async def prepare_llm_request(
-        self,
-        request: LlmRequestHookInput,
-    ) -> LlmRequestHookOutput | None:
-        branch_tip = _latest_branch_tip(self.history_store, self.current_branch_tip_ref[0])
-        self.current_branch_tip_ref[0] = branch_tip
-
-        archive_large_tool_results = getattr(self.compactor, "archive_large_tool_results", None)
-        if not callable(archive_large_tool_results):
-            return None
-        context_entries = self.context_builder.build_llm_context_entries(branch_tip=branch_tip)
-        current_turn_entries = _entries_since(context_entries, self.current_turn_start_entry_id)
-        if not current_turn_entries:
-            return None
-        try:
-            _bind_event_handler(self.compactor, request.context._event_handler)
-            result = archive_large_tool_results(
-                session_id=self.session_id,
-                branch_tip=branch_tip,
-                context_entries=current_turn_entries,
-                trigger="auto",
-            )
-        except CompactionSkipped:
-            return None
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception(
-                "LLM request hook failed for session %s",
-                self.session_id,
-            )
-            return None
-        if result is None:
-            return None
-        self.current_branch_tip_ref[0] = result.new_branch_tip
-        prepared_history = self.context_builder.build_llm_context(
-            branch_tip=result.new_branch_tip
-        )
-        system_messages = [
-            message for message in request.messages if message.get("role") == "system"
-        ]
-        return LlmRequestHookOutput(
-            messages=[
-                *copy_messages(system_messages),
-                *copy_messages(prepared_history),
-            ],
-        )
-
-
-# ---------------------------------------------------------------------------
-# MCP mid-turn 注入 hook
-# ---------------------------------------------------------------------------
-
-# GetSkillContent / Agent / RunSkillTool 调用时使用的 skill_id 参数名映射
-_SKILL_LOAD_TOOL_KEYS: dict[str, list[str]] = {
-    "Agent": ["skill_id"],
-    "GetSkillContent": ["skill_name", "skill_id"],
-    "RunSkillTool": ["skill_id"],
-}
-
-
-def _extract_skill_ids_from_messages(messages: list[dict[str, Any]]) -> frozenset[str]:
-    """从对话消息中提取所有已加载的 Skill ID（支持有/无命名空间前缀的工具名）。"""
-    ids: set[str] = set()
-    for msg in messages:
-        if msg.get("role") != "assistant":
-            continue
-        for tc in msg.get("tool_calls", []):
-            fn = tc.get("function", {})
-            name = str(fn.get("name", ""))
-            # 去掉命名空间前缀，例如 "skill:GetSkillContent" → "GetSkillContent"
-            base = name.split(":", 1)[-1].strip() if ":" in name else name
-            arg_keys = _SKILL_LOAD_TOOL_KEYS.get(base)
-            if not arg_keys:
-                continue
-            try:
-                args = json.loads(fn.get("arguments", "{}"))
-            except (json.JSONDecodeError, TypeError):
-                continue
-            for k in arg_keys:
-                sid = args.get(k, "")
-                if isinstance(sid, str) and sid.strip():
-                    ids.add(sid.strip())
-    return frozenset(ids)
-
-
-@dataclass(slots=True)
-class _McpInjectionLlmRequestHook:
-    """在当前 turn 内首次加载含 MCP 声明的 Skill 后，于下一次 LLM 请求前自动连接
-    MCP 并将工具注入 mode_registry，使同一 turn 内即可调用，无需等到下一轮对话。
-
-    注入对 mode_registry 是幂等的：同一 provider 第二次注入时静默跳过。
-    """
-
-    skill_registry: SkillRegistry
-    global_tool_registry: ToolRegistry
-    mode_registry: MutableLoopToolRegistry
-    session_workspace: Path | None
-    _seen_skill_ids: set[str] = field(default_factory=set)
-    _injected_providers: set[str] = field(default_factory=set)
-
-    async def prepare_llm_request(
-        self, request: LlmRequestHookInput
-    ) -> LlmRequestHookOutput | None:
-        new_ids = _extract_skill_ids_from_messages(request.messages) - self._seen_skill_ids
-        if not new_ids:
-            return None
-        self._seen_skill_ids.update(new_ids)
-
-        # 为新 Skill 连接 MCP（幂等：已注册 provider 会跳过）
-        await ensure_mcp_providers_for_session_skills(
-            skill_registry=self.skill_registry,
-            tool_registry=self.global_tool_registry,
-            primary_skill_id=None,
-            bound_skill_id=None,
-            extra_skill_ids=list(new_ids),
-            session_workspace=self.session_workspace,
-        )
-
-        # 将 global registry 中新增的 MCP provider 工具注入 mode_registry
-        for provider_name in self.global_tool_registry.mcp_provider_names():
-            if provider_name in self._injected_providers:
-                continue
-            entries = self.global_tool_registry.provider_as_dynamic_entries(provider_name)
-            if not entries:
-                continue
-            try:
-                self.mode_registry.load_dynamic_tools(entries)
-                logger.debug(
-                    "MCP 工具已注入 mode_registry provider=%s count=%d", provider_name, len(entries)
-                )
-            except ToolConflictError:
-                pass
-            # 无论注入是否冲突，记录已尝试，避免后续循环重复
-            self._injected_providers.add(provider_name)
-
-        return None
-
-
-def _latest_branch_tip(history_store: Any, branch_tip: str | None) -> str | None:
-    active_branch = getattr(history_store, "active_branch", None)
-    if isinstance(active_branch, str) and active_branch:
-        return active_branch
-    return branch_tip
-
-
-def _entries_since(
-    entries: list[dict[str, Any]],
-    start_entry_id: str | None,
-) -> list[dict[str, Any]]:
-    if start_entry_id is None:
-        return []
-    for index, entry in enumerate(entries):
-        if entry.get("id") == start_entry_id:
-            return entries[index:]
-    return []
-
-
-async def _compact_history_before_turn(
-    *,
-    compactor: Any,
-    session_id: str,
-    branch_tip: str | None,
-    history_store: Any,
-    context_builder: Any,
-    event_handler: EventHandler | None,
-) -> str | None:
-    messages = context_builder.build_llm_context(branch_tip=branch_tip)
-    history_entries = history_store.entries(branch_tip=branch_tip)
-    if not compactor.should_run(messages, history_entries=history_entries):
-        return None
-    try:
-        _bind_event_handler(compactor, event_handler)
-        result = await compactor.run(
-            session_id=session_id,
-            branch_tip=branch_tip,
-            cancel_event=asyncio.Event(),
-            trigger="auto",
-        )
-    except CompactionSkipped:
-        return None
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        logger.exception(
-            "failed to compact history before chat turn for session %s",
-            session_id,
-        )
-        return None
-    return result.new_branch_tip
-
-
-def _replace_current_user_content(
-    messages: list[dict[str, Any]],
-    *,
-    runtime_user_message: dict[str, Any] | None,
-) -> list[dict[str, Any]]:
-    if runtime_user_message is None:
-        return copy_messages(messages)
-    replaced = copy_messages(messages)
-    runtime_content = runtime_user_message.get("content")
-    for index in range(len(replaced) - 1, -1, -1):
-        message = replaced[index]
-        if message.get("role") == "user" and message.get("content") == runtime_content:
-            replaced[index] = dict(runtime_user_message)
-            return replaced
-    replaced.append(dict(runtime_user_message))
-    return replaced
-
-
-def _message_text_for_memory(message: Any) -> str:
-    if isinstance(message, str):
-        return message
-    if isinstance(message, list):
-        parts: list[str] = []
-        for item in message:
-            if isinstance(item, dict):
-                value = item.get("text") or item.get("content")
-                if isinstance(value, str):
-                    parts.append(value)
-        return "\n".join(parts)
-    if isinstance(message, dict):
-        value = message.get("text") or message.get("content")
-        return value if isinstance(value, str) else ""
-    return str(message or "")
 
 
 class ChatOrchestrator:
@@ -510,6 +282,7 @@ class ChatOrchestrator:
         resolved_id = resolved.id
         template: SessionTemplate | None = None
         solution: Solution | None = None
+        prompt_biz_role_id: str | None = getattr(session_info, "biz_role_id", None)
         if resolved_kind == "solution":
             if self._solution_registry is None:
                 if resolved_id == TemplateId.DEFAULT.value:
@@ -518,13 +291,25 @@ class ChatOrchestrator:
                     raise ValueError("solution registry is not configured")
             else:
                 solution = self._solution_registry.get(resolved_id)
-                solution = self._apply_session_setup_snapshot(request.session_id, solution)
+                solution = apply_session_setup_snapshot(
+                    self._session_manager,
+                    request.session_id,
+                    solution,
+                )
         else:
             template = (
                 DEFAULT_TEMPLATE
                 if resolved_id == TemplateId.DEFAULT.value
                 else TEMPLATES[TemplateId(resolved_id)]
             )
+            virtual_solution, virtual_biz_role_id = build_virtual_solution_from_session_setup_snapshot(
+                self._session_manager,
+                request.session_id
+            )
+            if virtual_solution is not None:
+                solution = virtual_solution
+                if virtual_biz_role_id:
+                    prompt_biz_role_id = virtual_biz_role_id
         mode_manager: ModeManager = self._session_manager.mode_manager
         mode_id = mode_manager.get_mode(
             history_store,
@@ -570,6 +355,7 @@ class ChatOrchestrator:
             self._tool_registry,
             effective_tool_filter,
             skill_tools_enabled=solution.skill_tools_enabled if solution is not None else True,
+            disable_tools=getattr(session_info, "disable_tools", ()),
         )
         mode_registry = narrow_mode_registry_to_session_mcp(
             mode_registry,
@@ -604,7 +390,7 @@ class ChatOrchestrator:
             else None
         )
         if compactor is not None:
-            compacted_tip = await _compact_history_before_turn(
+            compacted_tip = await compact_history_before_turn(
                 compactor=compactor,
                 session_id=request.session_id,
                 branch_tip=current_branch_tip,
@@ -630,7 +416,7 @@ class ChatOrchestrator:
             message=request.message,
             template=template,
             solution=solution,
-            biz_role_id=getattr(session_info, "biz_role_id", None),
+            biz_role_id=prompt_biz_role_id,
             session_id=session_info.id,
             mode=mode,
             session_user_id=session_info.user_id,
@@ -644,7 +430,14 @@ class ChatOrchestrator:
             headless=request.headless,
             output_schema=request.output_schema,
         )
-        llm_config = self._build_llm_config(request, mode=mode)
+        llm_config = build_llm_config(
+            request=request,
+            mode=mode,
+            session_config=self._session_manager.get_session_config(request.session_id),
+            default_model=self._llm.default_model,
+            default_enable_thinking=self._default_enable_thinking,
+            context_window=self._context_window,
+        )
         chat_run_id = str(uuid.uuid4())
         first_turn_id = str(uuid.uuid4())
 
@@ -699,7 +492,7 @@ class ChatOrchestrator:
             runtime_message = _inject_image_attachments(request.message, user_workspace)
             runtime_user_message = {
                 "role": "user",
-                "content": self._inject_user_message(
+                "content": inject_user_message(
                     runtime_message,
                     prompt.user_message_injections,
                 ),
@@ -807,7 +600,7 @@ class ChatOrchestrator:
             llm_request_hooks: list[LlmRequestHook] = []
             if compactor is not None:
                 llm_request_hooks.append(
-                    _CompressLlmRequestHook(
+                    CompressLlmRequestHook(
                         compactor=compactor,
                         session_id=request.session_id,
                         history_store=history_store,
@@ -818,7 +611,7 @@ class ChatOrchestrator:
                 )
             if self._skill_registry is not None:
                 llm_request_hooks.append(
-                    _McpInjectionLlmRequestHook(
+                    McpInjectionLlmRequestHook(
                         skill_registry=self._skill_registry,
                         global_tool_registry=self._tool_registry,
                         mode_registry=mode_registry,
@@ -881,53 +674,13 @@ class ChatOrchestrator:
         started = time.monotonic()
         tracker_registered = False
 
-        def _finish_tracing(status: str, duration_ms: int) -> None:
-            provider = self._tracing_provider
-            if provider is None:
-                return
-            # on_chat_end 只做内存里的 span 收尾，不阻塞，可留在事件循环线程。
-            try:
-                provider.on_chat_end(
-                    session_id=request.session_id,
-                    chat_run_id=chat_run_id,
-                    loop_name="root",
-                    metadata={"status": status, "duration_ms": duration_ms},
-                )
-            except Exception:
-                logger.warning("tracing on_chat_end failed", exc_info=True)
-            # flush() 会阻塞到 Langfuse 上传队列清空；Langfuse 不可达时会无限期
-            # 阻塞。绝不能在事件循环线程上调用，否则整个服务器停止响应。
-            # 改为后台 daemon 线程，并用非阻塞锁保证同一时刻最多一个 flush，
-            # 避免 Langfuse 长期不可用时线程数无界增长。
-            def _flush_in_background() -> None:
-                if not self._tracing_flush_lock.acquire(blocking=False):
-                    return
-                try:
-                    provider.flush()
-                except Exception:
-                    logger.warning("tracing flush failed", exc_info=True)
-                finally:
-                    self._tracing_flush_lock.release()
-
-            # tracing 一律 fail-open：线程创建本身也可能失败（资源耗尽、
-            # 解释器关闭期），不能让它把一个已完成的 chat 拖成失败、或盖掉
-            # 原本的异常路径。
-            try:
-                threading.Thread(
-                    target=_flush_in_background,
-                    name="tracing-flush",
-                    daemon=True,
-                ).start()
-            except Exception:
-                logger.warning("tracing flush thread start failed", exc_info=True)
-
         try:
             if self._set_plan_tracker is not None:
                 self._set_plan_tracker(request.session_id, plan_progress_tracker)
                 tracker_registered = True
 
             self._session_manager.index.update_status(request.session_id, SessionStatus.RUNNING)
-            emit(handler, "chat:start", request.session_id, message=self._message_preview(request.message))
+            emit(handler, "chat:start", request.session_id, message=message_preview(request.message))
             if self._tracing_provider is not None:
                 try:
                     self._tracing_provider.on_chat_start(
@@ -947,7 +700,7 @@ class ChatOrchestrator:
                 )
             except ContextLengthExceeded as exc:
                 try:
-                    retry_branch_tip_input = _latest_branch_tip(
+                    retry_branch_tip_input = latest_branch_tip(
                         history_store,
                         current_branch_tip_ref[0],
                     )
@@ -968,7 +721,7 @@ class ChatOrchestrator:
                 current_branch_tip_ref[0] = retry_branch_tip
                 try:
                     retry_history = context_builder.build_llm_context(branch_tip=retry_branch_tip)
-                    retry_history = _replace_current_user_content(
+                    retry_history = replace_current_user_content(
                         retry_history,
                         runtime_user_message=runtime_user_message,
                     )
@@ -988,7 +741,14 @@ class ChatOrchestrator:
                 status="interrupted",
                 duration_ms=duration_ms,
             )
-            _finish_tracing("interrupted", duration_ms)
+            finish_chat_tracing(
+                provider=self._tracing_provider,
+                flush_lock=self._tracing_flush_lock,
+                session_id=request.session_id,
+                chat_run_id=chat_run_id,
+                status="interrupted",
+                duration_ms=duration_ms,
+            )
             raise
         except Exception as exc:
             duration_ms = int((time.monotonic() - started) * 1000)
@@ -1009,7 +769,14 @@ class ChatOrchestrator:
                 request.session_id,
                 **failed_end_payload,
             )
-            _finish_tracing("failed", duration_ms)
+            finish_chat_tracing(
+                provider=self._tracing_provider,
+                flush_lock=self._tracing_flush_lock,
+                session_id=request.session_id,
+                chat_run_id=chat_run_id,
+                status="failed",
+                duration_ms=duration_ms,
+            )
             raise
         finally:
             if tracker_registered and self._set_plan_tracker is not None:
@@ -1108,7 +875,14 @@ class ChatOrchestrator:
                 _run_exit_auto_compaction(),
                 name=f"auto-compact-exit:{request.session_id}",
             )
-        _finish_tracing(status, duration_ms)
+        finish_chat_tracing(
+            provider=self._tracing_provider,
+            flush_lock=self._tracing_flush_lock,
+            session_id=request.session_id,
+            chat_run_id=chat_run_id,
+            status=status,
+            duration_ms=duration_ms,
+        )
         return ChatResult(
             output=loop_result.output,
             status=status,
@@ -1156,7 +930,7 @@ class ChatOrchestrator:
             )
             injection_result = coordinator.inject_for_chat(
                 user_id=session_user_id,
-                query=_message_text_for_memory(message),
+                query=message_text_for_memory(message),
                 biz_role_owner=biz_role_owner,
             )
             memories_text = injection_result["text"]
@@ -1211,87 +985,3 @@ class ChatOrchestrator:
             output_schema=output_schema,
         )
         return prompt, injection_result
-
-    def _apply_session_setup_snapshot(self, session_id: str, solution: Solution) -> Solution:
-        snapshot = self._session_manager.read_session_setup_snapshot(session_id)
-        if not isinstance(snapshot, dict) or snapshot.get("solution_id") != solution.id:
-            return solution
-        biz_role_id = snapshot.get("biz_role_id")
-        prompt_source = snapshot.get("prompt_source")
-        if not isinstance(biz_role_id, str) or not isinstance(prompt_source, str):
-            return solution
-        setup_dir_value = snapshot.get("role_setup_dir")
-        setup_dir = Path(setup_dir_value) if isinstance(setup_dir_value, str) else solution.source_dir
-        role = BizRole(
-            id=biz_role_id,
-            name=str(snapshot.get("biz_role_name") or biz_role_id),
-            version=str(snapshot.get("biz_role_version") or ""),
-            setup_dir=setup_dir,
-            layout_type=str(snapshot.get("layout_type")) if isinstance(snapshot.get("layout_type"), str) else None,
-            initial_mode=str(snapshot.get("initial_mode")) if isinstance(snapshot.get("initial_mode"), str) else None,
-            initial_message=(
-                str(snapshot.get("initial_message"))
-                if isinstance(snapshot.get("initial_message"), str)
-                else None
-            ),
-            compiled_template=compile_template(
-                prompt_source,
-                name=f"session:{session_id}:setup",
-            ),
-        )
-        return replace(solution, roles=(role,))
-
-    def _build_llm_config(
-        self,
-        request: ChatRequest,
-        *,
-        mode: ModeSpec,
-    ) -> LLMRequestConfig:
-        session_config = self._session_manager.get_session_config(request.session_id)
-        enable_thinking = (
-            request.thinking_override
-            if request.thinking_override is not None
-            else (
-                session_config.enable_thinking
-                if session_config.enable_thinking is not None
-                else self._default_enable_thinking
-            )
-        )
-        return LLMRequestConfig(
-            model=(
-                request.model_override
-                or mode.model_override
-                or session_config.model
-                or self._llm.default_model
-            ),
-            enable_thinking=enable_thinking,
-            context_window=self._context_window,
-        )
-    @staticmethod
-    def _inject_user_message(message: Any | None, injections: tuple[str, ...]) -> Any | None:
-        if message is None:
-            return None
-        if not injections:
-            return message
-        prefix = "\n\n".join(item for item in injections if item)
-        if not prefix:
-            return message
-        if isinstance(message, str):
-            return f"{prefix}\n\n{message}"
-        if isinstance(message, list):
-            return [{"type": "text", "text": prefix}, *message]
-        return f"{prefix}\n\n{message}"
-
-    @staticmethod
-    def _message_preview(message: Any | None) -> str:
-        if message is None:
-            return ""
-        if isinstance(message, str):
-            return message
-        if isinstance(message, list):
-            parts: list[str] = []
-            for item in message:
-                if isinstance(item, dict) and item.get("type") == "text":
-                    parts.append(str(item.get("text", "")))
-            return " ".join(part for part in parts if part).strip()
-        return str(message)

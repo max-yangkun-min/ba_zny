@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -33,10 +34,15 @@ class EngineSessionCreateMixin:
         memory_enabled: bool = True,
         is_persistent: bool = False,
         session_env: dict[str, str] | None = None,
+        workspace_id: str | None = None,
+        disable_tools: tuple[str, ...] | list[str] | None = None,
+        pre_workspace_hook: Callable[[str, Path], None] | None = None,
         pre_init_hook: Callable[[str, Path], None] | None = None,
     ) -> str:
         if solution_id is not None and template_id not in (None, TemplateId.DEFAULT, TemplateId.DEFAULT.value, ""):
             raise ValueError("solution_id and template_id are mutually exclusive")
+        if workspace_id is not None and is_persistent:
+            raise ValueError("workspace_id and is_persistent are mutually exclusive")
         if is_persistent and not user_id:
             raise ValueError("user_id is required for persistent sessions")
         uses_default_template = template_id in (None, TemplateId.DEFAULT, TemplateId.DEFAULT.value, "")
@@ -83,7 +89,11 @@ class EngineSessionCreateMixin:
             memory_enabled=memory_enabled,
             is_persistent=is_persistent,
             session_env=session_env,
+            workspace_id=workspace_id,
+            disable_tools=disable_tools,
         )
+        if pre_workspace_hook is not None:
+            pre_workspace_hook(session_id, self._session_manager.user_workspace(session_id))
         # 持久 session 容器挂的是 user 级共享 workspace，初始化文件必须写到同一路径，
         # 否则容器内 /workspace 看不到 skills / solution snapshot。
         user_workspace = self._session_manager.sandbox_workspace_for_session(session_id)
@@ -194,20 +204,24 @@ class EngineSessionCreateMixin:
 
         runtime = self._execution_runtime
         workspace_dir = self._session_manager.sandbox_workspace_for_session(session_id)
+        session = self._session_manager.index.get(session_id)
+        init_cwd: str | None = None
+        if session is not None and getattr(session, "workspace_id", None):
+            init_cwd = str(self._session_manager.user_workspace(session_id))
 
         async def _run() -> None:
             # 持久 session 下 workspace_dir 是 user 级共享路径，落到 _runtime_for_path
             # 时无法从 path 反推 session_id（会主动 raise）。必须先 activate_session
             # 让 contextvar 提供真实 session_id。
-            from contextlib import nullcontext
             activate = getattr(runtime, "activate_session", None)
-            scope = activate(session_id) if callable(activate) else nullcontext()
+            scope = activate(session_id) if callable(activate) else contextlib.nullcontext()
             with scope:
                 await run_solution_init(
                     init_script=init_script,
                     workspace_dir=workspace_dir,
                     solution_dir=role.setup_dir,
                     command_runner=runtime,
+                    cwd=init_cwd,
                 )
 
         coro = _run()

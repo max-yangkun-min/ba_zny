@@ -25,6 +25,7 @@ from .solutions import resolve_for_db
 from ._engine_helpers import (
     _CHILD_AGENT_ASKUSER_INSTRUCTION,
     _apply_session_setup_snapshot,
+    _build_virtual_solution_from_session_setup_snapshot,
     _find_session_skill,
     _with_parent_fork_tool_call_id,
     build_loop_turn_id_factory,
@@ -74,6 +75,7 @@ async def spawn_fork_agent(
     resolved_id = resolved.id
     template = None
     solution = None
+    prompt_biz_role_id = getattr(session_info, "biz_role_id", None)
     if resolved_kind == "solution":
         if solution_registry is None:
             if resolved_id != TemplateId.DEFAULT.value:
@@ -88,6 +90,14 @@ async def spawn_fork_agent(
             if resolved_id == TemplateId.DEFAULT.value
             else TEMPLATES[TemplateId(resolved_id)]
         )
+        virtual_solution, virtual_biz_role_id = _build_virtual_solution_from_session_setup_snapshot(
+            session_manager,
+            session_id,
+        )
+        if virtual_solution is not None:
+            solution = virtual_solution
+            if virtual_biz_role_id:
+                prompt_biz_role_id = virtual_biz_role_id
 
     skill_layer = None
     if request.skill_id:
@@ -131,7 +141,7 @@ async def spawn_fork_agent(
     prompt = prompt_builder.build_prompt(
         template=template,
         solution=solution,
-        biz_role_id=getattr(session_info, "biz_role_id", None),
+        biz_role_id=prompt_biz_role_id,
         session_id=session_id,
         user_id=getattr(session_info, "user_id", None),
         mode=session_manager.mode_manager.get_spec(request.context.mode),

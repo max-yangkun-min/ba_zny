@@ -67,6 +67,7 @@ export const SessionInfo = type({
   "pinned_at?": "string | null",
   "is_example?": "boolean",
   "ports?": "unknown",
+  "disable_tools?": "string[]",
   "match?": "unknown",
 })
 export type SessionInfo = Omit<
@@ -89,6 +90,7 @@ export type SessionInfo = Omit<
   pinned_at?: string | null
   is_example?: boolean
   ports?: SessionPortMapping[]
+  disable_tools?: string[]
   /** 仅在带 q 搜索的列表响应中出现；普通列表里此字段缺省。 */
   match?: SessionSearchMatch | null
 }

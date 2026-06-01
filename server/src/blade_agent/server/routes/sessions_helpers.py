@@ -152,6 +152,7 @@ def _session_to_dict(
         "user_id": session.user_id if is_owner else None,
         "solution_id": getattr(session, "solution_id", None),
         "biz_role_id": getattr(session, "biz_role_id", None),
+        "workspace_id": getattr(session, "workspace_id", None),
         "template_id": session.template_id,
         "model": getattr(session, "model", None),
         "shared": session.shared,
@@ -163,6 +164,7 @@ def _session_to_dict(
         "is_pinned": bool(getattr(session, "is_pinned", False)),
         "pinned_at": getattr(session, "pinned_at", None),
         "is_example": bool(getattr(session, "is_example", False)),
+        "disable_tools": list(getattr(session, "disable_tools", ()) or ()),
     }
     # session_env 可能含 API token 等凭证，仅在明确需要的 detail/update 响应中返回，
     # 不进入 list/search 等汇总响应，避免凭证被批量序列化和缓存。

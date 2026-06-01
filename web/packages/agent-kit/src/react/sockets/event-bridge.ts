@@ -245,20 +245,6 @@ function isOomResult(value: unknown): boolean {
   return false
 }
 
-function normalizeSocketUrl(backendUrl: string) {
-  const normalizedUrl = backendUrl.trim().replace(/\/$/, "")
-
-  if (normalizedUrl) {
-    return normalizedUrl
-  }
-
-  if (typeof window !== "undefined") {
-    return window.location.origin
-  }
-
-  return ""
-}
-
 function hasAuthenticatedSession(client: BladeClient) {
   if (hasTokenValue(resolveClientToken(client))) return true
   const { token, socketAuthToken, user } = useAuthStore.getState()

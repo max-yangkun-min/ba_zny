@@ -34,6 +34,22 @@ const SkillsPage = lazyNamed(
   () => import("./components/studio/skills/SkillsPage"),
   "SkillsPage",
 )
+const ProdSolutionPage = lazyNamed(
+  () => import("./components/studio/prod-solution/ProdSolutionPage"),
+  "ProdSolutionPage",
+)
+const ProdAgentPage = lazyNamed(
+  () => import("./components/studio/prod-agent/ProdAgentPage"),
+  "ProdAgentPage",
+)
+const ProdUserPage = lazyNamed(
+  () => import("./components/studio/prod-user/ProdUserPage"),
+  "ProdUserPage",
+)
+const ProdWorkspacePage = lazyNamed(
+  () => import("./components/studio/prod-workspace/ProdWorkspacePage"),
+  "ProdWorkspacePage",
+)
 const VibeCodingPage = lazyNamed(
   () => import("./components/studio/vibe-coding/VibeCodingPage"),
   "VibeCodingPage",
@@ -141,6 +157,16 @@ function MainApp() {
       <Route path="/memories" component={MemoriesPage} />
       <Route path="/apps" component={PublishedAppsPage} />
       <Route path="/studio/skill-editor" component={SkillsPage} />
+      <Route path="/studio/prod_agents/:agentId" component={ProdAgentPage} />
+      <Route path="/studio/prod_agents" component={ProdAgentPage} />
+      <Route
+        path="/studio/prod_workspaces/:workspaceSlug/issue/:issueId"
+        component={ProdWorkspaceIssueRoute}
+      />
+      <Route path="/studio/prod_workspaces">{() => <ProdWorkspacePage />}</Route>
+      <Route path="/studio/prod_users" component={ProdUserPage} />
+      <Route path="/studio/prod_solution/:prodSolutionId" component={ProdSolutionPage} />
+      <Route path="/studio/prod_solution" component={ProdSolutionPage} />
       <Route path="/studio/vibe-coding" component={VibeCodingPage} />
       <Route path="/ship-attack" component={ShipAttackPage} />
       <Route path="/skill_test" component={SkillTestPage} />
@@ -179,6 +205,26 @@ function MainApp() {
         <Redirect to="/chat" />
       </Route>
     </Switch>
+  )
+}
+
+type ProdWorkspaceIssueRouteParams = {
+  workspaceSlug?: string
+  issueId?: string
+}
+
+function ProdWorkspaceIssueRoute() {
+  const [matched, params] = useRoute<ProdWorkspaceIssueRouteParams>(
+    "/studio/prod_workspaces/:workspaceSlug/issue/:issueId",
+  )
+  if (!matched || !params?.workspaceSlug || !params?.issueId) {
+    return <Redirect to="/studio/prod_workspaces" />
+  }
+  return (
+    <ProdWorkspacePage
+      workspaceSlug={decodeURIComponent(params.workspaceSlug)}
+      issueId={decodeURIComponent(params.issueId)}
+    />
   )
 }
 

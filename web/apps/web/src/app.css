@@ -150,6 +150,18 @@
   color: hsl(var(--primary));
 }
 
+.prod-agent-design-preview-canvas .h-screen {
+  height: 1080px;
+}
+
+.prod-agent-design-preview-canvas .min-h-screen {
+  min-height: 1080px;
+}
+
+.prod-agent-design-preview-canvas .max-h-screen {
+  max-height: 1080px;
+}
+
 /* ============================================================
    Light-theme overrides for hardcoded dark utility classes.
    Centralised here so every component gets the fix for free.

@@ -7,11 +7,21 @@ import threading
 import secrets
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from enum import Enum
+from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
+from . import _index_serialization
+from ._index_models import SessionExtraInfo, SessionInfo, SessionShareInfo, SessionStatus
+from ._index_serialization import (
+    clean_optional as _clean_optional,
+    dump_session_env as _dump_session_env,
+    escape_like_prefix as _escape_like_prefix,
+    extract_task_ids as _extract_task_ids,
+    now as _now,
+    row_to_info as _row_to_info,
+    row_to_share as _row_to_share,
+)
 from .templates import (
     LEGACY_ENTRY_TYPE_TO_TEMPLATE_ID,
     TemplateId,
@@ -19,65 +29,10 @@ from .templates import (
     legacy_entry_type_from_template_id,
     template_prefix_from_legacy,
 )
-from ..solutions import CorruptedSessionError, resolve_for_db
 
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def _escape_like_prefix(value: str) -> str:
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-class SessionStatus(str, Enum):
-    CREATED = "created"
-    RUNNING = "running"
-    COMPLETED = "completed"
-    FAILED = "failed"
-    INTERRUPTED = "interrupted"
-    WAITING_FOR_INPUT = "waiting_for_input"
-
-
-@dataclass(frozen=True, slots=True)
-class SessionInfo:
-    id: str
-    intent: str
-    status: SessionStatus
-    created_at: datetime
-    updated_at: datetime
-    plan_summary: str | None = None
-    user_id: str | None = None
-    solution_id: str | None = None
-    biz_role_id: str | None = None
-    template_id: str | None = None
-    model: str | None = None
-    shared: bool = False
-    legacy: bool = False
-    # v2：ship-attack 页面骨架来源。创建 session 时显式写入后不再变更；
-    # 配置快照存在 session_root/.blade/primary-skill.json（见 SessionManager）。
-    primary_skill_id: str | None = None
-    # ship-attack v2：session 第一次触发某个 skill（斜杠调用或 LLM 自主调用）时
-    # 写入；写入后不再变更。与 primary_skill_id 并列，专用于用户手动新建 session
-    # 的"延后绑定"场景（见 docs/specs/260424-ship-attack-v2/）。
-    bound_skill_id: str | None = None
-    replay_state: dict[str, object] | None = None
-    is_pinned: bool = False
-    pinned_at: datetime | None = None
-    is_example: bool = False
-    memory_enabled: bool = True
-    is_persistent: bool = False
-    session_env: dict[str, str] | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class SessionShareInfo:
-    token: str
-    session_id: str
-    created_by: str | None
-    created_at: datetime
-    expires_at: datetime | None
-    revoked: bool = False
+_load_replay_state = _index_serialization.load_replay_state
+_load_session_env = _index_serialization.load_session_env
+_load_string_list_json = _index_serialization.load_string_list_json
 
 
 class SessionIndex:
@@ -86,7 +41,8 @@ class SessionIndex:
     _SELECT_COLUMNS = (
         "id, intent, status, created_at, updated_at, plan_summary, user_id, "
         "solution_id, biz_role_id, template_id, model, shared, primary_skill_id, bound_skill_id, "
-        "replay_state, is_pinned, pinned_at, is_example, memory_enabled, is_persistent, session_env"
+        "replay_state, is_pinned, pinned_at, is_example, memory_enabled, "
+        "is_persistent, session_env, workspace_id, disable_tools_json"
     )
 
     def __init__(
@@ -151,7 +107,10 @@ class SessionIndex:
         self._ensure_column("memory_enabled", "INTEGER NOT NULL DEFAULT 1")
         self._ensure_column("is_persistent", "INTEGER DEFAULT 0")
         self._ensure_column("session_env", "TEXT")
+        self._ensure_column("workspace_id", "TEXT")
+        self._ensure_column("disable_tools_json", "TEXT NOT NULL DEFAULT '[]'")
         self._ensure_share_schema()
+        self._ensure_extra_info_schema()
         self._migrate_entry_type_to_template_id()
         self._backfill_entry_type_from_template_id()
         self._conn.commit()
@@ -183,6 +142,60 @@ class SessionIndex:
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_session_shares_session "
             "ON session_shares(session_id)"
+        )
+
+    def _ensure_extra_info_schema(self) -> None:
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS session_extra_info (
+                session_id TEXT PRIMARY KEY,
+                extra_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS session_extra_task_index (
+                task_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (task_id, session_id)
+            )
+            """
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_session_extra_task_task "
+            "ON session_extra_task_index(task_id)"
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_session_extra_task_session "
+            "ON session_extra_task_index(session_id)"
+        )
+        indexed_count = self._conn.execute(
+            "SELECT COUNT(*) FROM session_extra_task_index"
+        ).fetchone()
+        if indexed_count is not None and int(indexed_count[0]) > 0:
+            return
+        rows = self._conn.execute(
+            "SELECT session_id, extra_json, created_at, updated_at FROM session_extra_info"
+        ).fetchall()
+        index_rows: list[tuple[str, str, str, str]] = []
+        for session_id, extra_json, created_at, updated_at in rows:
+            extra = json.loads(str(extra_json))
+            if not isinstance(extra, dict):
+                continue
+            for task_id in sorted(_extract_task_ids(extra)):
+                index_rows.append((task_id, str(session_id), str(created_at), str(updated_at)))
+        self._conn.executemany(
+            """
+            INSERT OR IGNORE INTO session_extra_task_index
+                (task_id, session_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            index_rows,
         )
 
     def _migrate_entry_type_to_template_id(self) -> None:
@@ -228,6 +241,8 @@ class SessionIndex:
         memory_enabled: bool = True,
         is_persistent: bool = False,
         session_env: dict[str, str] | None = None,
+        workspace_id: str | None = None,
+        disable_tools: tuple[str, ...] | list[str] | None = None,
     ) -> SessionInfo:
         now = _now()
         now_str = now.isoformat()
@@ -244,6 +259,11 @@ class SessionIndex:
             raise ValueError("solution_id and primary_skill_id are mutually exclusive")
         if biz_role_id and not solution_id:
             raise ValueError("biz_role_id requires solution_id")
+        workspace_id = _clean_optional(workspace_id)
+        disable_tools_json = json.dumps(
+            [str(item).strip() for item in (disable_tools or []) if str(item).strip()],
+            ensure_ascii=False,
+        )
         legacy_entry_type = legacy_entry_type_from_template_id(template_id)
         serialized_session_env = _dump_session_env(session_env)
         with self._lock:
@@ -251,8 +271,8 @@ class SessionIndex:
                 "INSERT INTO sessions "
                 "(id, intent, status, created_at, updated_at, user_id, "
                 "solution_id, biz_role_id, template_id, model, entry_type, primary_skill_id, "
-                "memory_enabled, is_persistent, session_env) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "memory_enabled, is_persistent, session_env, workspace_id, disable_tools_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     session_id,
                     intent,
@@ -269,6 +289,8 @@ class SessionIndex:
                     int(memory_enabled),
                     int(is_persistent),
                     serialized_session_env,
+                    workspace_id,
+                    disable_tools_json,
                 ),
             )
             self._conn.commit()
@@ -287,6 +309,12 @@ class SessionIndex:
             memory_enabled=memory_enabled,
             is_persistent=is_persistent,
             session_env=dict(session_env or {}),
+            workspace_id=workspace_id,
+            disable_tools=tuple(
+                str(item).strip()
+                for item in (disable_tools or [])
+                if str(item).strip()
+            ),
         )
 
     def update_session_env(self, session_id: str, session_env: dict[str, str]) -> SessionInfo | None:
@@ -451,7 +479,7 @@ class SessionIndex:
                 f"SELECT {self._SELECT_COLUMNS} FROM sessions WHERE id=?",
                 (session_id,),
             ).fetchone()
-        return None if row is None else self._row_to_info(row)
+        return None if row is None else _row_to_info(row, legacy_checker=self._legacy_checker)
 
     @staticmethod
     def _build_filters(
@@ -502,7 +530,7 @@ class SessionIndex:
             params.extend((limit, offset))
         with self._lock:
             rows = self._conn.execute(query, params).fetchall()
-        return [self._row_to_info(row) for row in rows]
+        return [_row_to_info(row, legacy_checker=self._legacy_checker) for row in rows]
 
     def count(
         self,
@@ -535,7 +563,7 @@ class SessionIndex:
                 "WHERE status IN (?, ?) ORDER BY updated_at DESC",
                 (SessionStatus.INTERRUPTED.value, SessionStatus.RUNNING.value),
             ).fetchall()
-        return [self._row_to_info(row) for row in rows]
+        return [_row_to_info(row, legacy_checker=self._legacy_checker) for row in rows]
 
     def list_active_persistent(self, user_id: str) -> list[SessionInfo]:
         with self._lock:
@@ -550,7 +578,7 @@ class SessionIndex:
                     SessionStatus.WAITING_FOR_INPUT.value,
                 ),
             ).fetchall()
-        return [self._row_to_info(row) for row in rows]
+        return [_row_to_info(row, legacy_checker=self._legacy_checker) for row in rows]
 
     def find_stale_unpinned(self, cutoff: datetime) -> list[str]:
         with self._lock:
@@ -628,7 +656,7 @@ class SessionIndex:
                 "FROM session_shares WHERE token=?",
                 (token,),
             ).fetchone()
-        return None if row is None else self._row_to_share(row)
+        return None if row is None else _row_to_share(row)
 
     def resolve_share(self, token: str) -> str | None:
         share = self.get_share(token)
@@ -645,7 +673,96 @@ class SessionIndex:
                 "FROM session_shares WHERE session_id=? ORDER BY created_at DESC",
                 (session_id,),
             ).fetchall()
-        return [self._row_to_share(row) for row in rows]
+        return [_row_to_share(row) for row in rows]
+
+    def upsert_extra_info(
+        self,
+        session_id: str,
+        extra: dict[str, Any],
+    ) -> SessionExtraInfo:
+        now = _now()
+        now_text = now.isoformat()
+        extra_json = json.dumps(extra, ensure_ascii=False, sort_keys=True)
+        task_ids = sorted(_extract_task_ids(extra))
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT created_at FROM session_extra_info WHERE session_id=?",
+                (session_id,),
+            ).fetchone()
+            created_at_text = str(row[0]) if row is not None else now_text
+            self._conn.execute(
+                """
+                INSERT INTO session_extra_info
+                    (session_id, extra_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    extra_json=excluded.extra_json,
+                    updated_at=excluded.updated_at
+                """,
+                (session_id, extra_json, created_at_text, now_text),
+            )
+            self._conn.execute(
+                "DELETE FROM session_extra_task_index WHERE session_id=?",
+                (session_id,),
+            )
+            self._conn.executemany(
+                """
+                INSERT INTO session_extra_task_index
+                    (task_id, session_id, created_at, updated_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                [(task_id, session_id, now_text, now_text) for task_id in task_ids],
+            )
+            self._conn.commit()
+        return SessionExtraInfo(
+            session_id=session_id,
+            extra=extra,
+            created_at=datetime.fromisoformat(created_at_text),
+            updated_at=now,
+        )
+
+    def get_extra_info(self, session_id: str) -> SessionExtraInfo | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT session_id, extra_json, created_at, updated_at "
+                "FROM session_extra_info WHERE session_id=?",
+                (session_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        extra = json.loads(str(row[1]))
+        if not isinstance(extra, dict):
+            extra = {}
+        return SessionExtraInfo(
+            session_id=str(row[0]),
+            extra=extra,
+            created_at=datetime.fromisoformat(str(row[2])),
+            updated_at=datetime.fromisoformat(str(row[3])),
+        )
+
+    def find_extra_info_by_task_id(self, task_id: str) -> list[SessionExtraInfo]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT info.session_id, info.extra_json, info.created_at, info.updated_at "
+                "FROM session_extra_task_index idx "
+                "JOIN session_extra_info info ON info.session_id = idx.session_id "
+                "WHERE idx.task_id=? ORDER BY idx.updated_at DESC",
+                (task_id,),
+            ).fetchall()
+        result: list[SessionExtraInfo] = []
+        for row in rows:
+            extra = json.loads(str(row[1]))
+            if not isinstance(extra, dict):
+                continue
+            result.append(
+                SessionExtraInfo(
+                    session_id=str(row[0]),
+                    extra=extra,
+                    created_at=datetime.fromisoformat(str(row[2])),
+                    updated_at=datetime.fromisoformat(str(row[3])),
+                )
+            )
+        return result
 
     def next_sequence(self, session_id: str) -> int:
         with self._lock:
@@ -683,135 +800,16 @@ class SessionIndex:
                 "DELETE FROM session_shares WHERE session_id=?",
                 (session_id,),
             )
+            self._conn.execute(
+                "DELETE FROM session_extra_info WHERE session_id=?",
+                (session_id,),
+            )
+            self._conn.execute(
+                "DELETE FROM session_extra_task_index WHERE session_id=?",
+                (session_id,),
+            )
             self._conn.commit()
         return cursor.rowcount > 0
 
     def close(self) -> None:
         self._conn.close()
-
-    def _row_to_info(self, row: tuple[object, ...]) -> SessionInfo:
-        (
-            sid,
-            intent,
-            status,
-            created,
-            updated,
-            summary,
-            uid,
-            solution_id,
-            biz_role_id,
-            template_id,
-            model,
-            shared,
-            primary_skill_id,
-            bound_skill_id,
-            replay_state,
-            is_pinned,
-            pinned_at,
-            is_example,
-            memory_enabled,
-            is_persistent,
-            session_env,
-        ) = row
-        session_id = str(sid)
-        clean_solution_id = _clean_optional(None if solution_id is None else str(solution_id))
-        clean_template_id = _clean_optional(None if template_id is None else str(template_id))
-        if clean_solution_id and clean_template_id == TemplateId.DEFAULT.value:
-            clean_template_id = None
-        if clean_solution_id and clean_template_id:
-            raise CorruptedSessionError(
-                f"session {session_id!r} has both solution_id={clean_solution_id!r} "
-                f"and template_id={clean_template_id!r}"
-            )
-        if clean_template_id is not None:
-            try:
-                clean_template_id = coerce_template_id(clean_template_id).value
-            except ValueError:
-                pass
-        resolved = resolve_for_db(
-            solution_id=clean_solution_id,
-            template_id=clean_template_id,
-        )
-        clean_solution_id = resolved.id if resolved.kind == "solution" else None
-        clean_template_id = (
-            resolved.id
-            if resolved.kind == "template" and resolved.id != TemplateId.DEFAULT.value
-            else None
-        )
-        return SessionInfo(
-            id=session_id,
-            intent=str(intent),
-            status=SessionStatus(str(status)),
-            created_at=datetime.fromisoformat(str(created).replace("Z", "+00:00")),
-            updated_at=datetime.fromisoformat(str(updated).replace("Z", "+00:00")),
-            plan_summary=None if summary is None else str(summary),
-            user_id=None if uid is None else str(uid),
-            solution_id=clean_solution_id,
-            template_id=clean_template_id,
-            biz_role_id=None if biz_role_id is None else str(biz_role_id),
-            model=None if model is None else str(model),
-            shared=bool(shared) if shared is not None else False,
-            legacy=self._legacy_checker(session_id) if self._legacy_checker is not None else False,
-            primary_skill_id=None if primary_skill_id is None else str(primary_skill_id),
-            bound_skill_id=None if bound_skill_id is None else str(bound_skill_id),
-            replay_state=_load_replay_state(replay_state),
-            is_pinned=bool(is_pinned) if is_pinned is not None else False,
-            pinned_at=(
-                None
-                if pinned_at is None
-                else datetime.fromisoformat(str(pinned_at).replace("Z", "+00:00"))
-            ),
-            is_example=bool(is_example) if is_example is not None else False,
-            memory_enabled=bool(memory_enabled) if memory_enabled is not None else True,
-            is_persistent=bool(is_persistent) if is_persistent is not None else False,
-            session_env=_load_session_env(session_env),
-        )
-
-    @staticmethod
-    def _row_to_share(row: tuple[object, ...]) -> SessionShareInfo:
-        token, session_id, created_by, created_at, expires_at, revoked = row
-        return SessionShareInfo(
-            token=str(token),
-            session_id=str(session_id),
-            created_by=None if created_by is None else str(created_by),
-            created_at=datetime.fromisoformat(str(created_at).replace("Z", "+00:00")),
-            expires_at=(
-                None
-                if expires_at is None
-                else datetime.fromisoformat(str(expires_at).replace("Z", "+00:00"))
-            ),
-            revoked=bool(revoked),
-        )
-
-
-def _clean_optional(value: str | None) -> str | None:
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None
-
-
-def _load_replay_state(value: object) -> dict[str, object] | None:
-    if value is None:
-        return None
-    try:
-        loaded = json.loads(str(value))
-    except (TypeError, ValueError):
-        return None
-    return loaded if isinstance(loaded, dict) else None
-
-
-def _dump_session_env(value: dict[str, str] | None) -> str:
-    return json.dumps(dict(value or {}), ensure_ascii=False, separators=(",", ":"))
-
-
-def _load_session_env(value: object) -> dict[str, str]:
-    if value is None:
-        return {}
-    try:
-        loaded = json.loads(str(value))
-    except (TypeError, ValueError):
-        return {}
-    if not isinstance(loaded, dict):
-        return {}
-    return {str(key): str(item) for key, item in loaded.items()}
