@@ -332,6 +332,58 @@ jobs:
           packages-dir: dist
           skip-existing: true
 
+  # blade CLI 和沙盒镜像内容更新较频繁。每次主 app release 时,若 cli/ 或
+  # docker/sandbox-images/ 自上个 sandbox-v* tag 以来有改动,就自动 bump patch
+  # 版本、打 sandbox-v* tag 并触发 sandbox-image workflow 跟随发布新沙盒镜像。
+  # 不 needs 主镜像构建:沙盒跟发独立判断,不受主镜像成败牵连。
+  sandbox-followup:
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Trigger sandbox release when CLI or image changed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          last_tag="$(git tag -l 'sandbox-v*' | sort -V | tail -1)"
+          if [ -z "${last_tag}" ]; then
+            echo "::error::找不到任何 sandbox-v* tag,无法确定变更基准。"
+            exit 1
+          fi
+          echo "上个沙盒版本: ${last_tag}"
+
+          if git diff --quiet "${last_tag}" HEAD -- cli/ docker/sandbox-images/; then
+            echo "cli/ 和 docker/sandbox-images/ 自 ${last_tag} 以来无变更,跳过沙盒发版。"
+            exit 0
+          fi
+
+          echo "检测到沙盒相关变更:"
+          git diff --stat "${last_tag}" HEAD -- cli/ docker/sandbox-images/
+
+          base="${last_tag#sandbox-v}"
+          major="${base%%.*}"
+          rest="${base#*.}"
+          minor="${rest%%.*}"
+          patch="${rest##*.}"
+          new_tag="sandbox-v${major}.${minor}.$((patch + 1))"
+          echo "新沙盒版本: ${new_tag}"
+
+          git tag "${new_tag}"
+          git push origin "${new_tag}"
+
+          gh workflow run sandbox-image.yml --ref "${new_tag}" -f version="${new_tag}"
+          echo "已触发 sandbox-image 构建 ${new_tag}。"
+
   prepare-notify:
     needs:
       - prepare
