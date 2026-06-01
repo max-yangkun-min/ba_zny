@@ -176,6 +176,7 @@ export interface CreateUserWorkspaceRequest {
   name: string
   description?: string
   member_user_ids?: string[]
+  agent_ids?: string[]
 }
 
 export interface WorkspaceIssueCreateRequest {
@@ -345,11 +346,37 @@ export async function listWorkspaceAgents(workspaceId: string): Promise<Array<Re
   return Array.isArray(payload.items) ? payload.items : []
 }
 
+export async function connectWorkspaceAgent(
+  workspaceId: string,
+  request: { agent_id: string },
+): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/agents`,
+    {
+      method: "POST",
+      body: JSON.stringify(request),
+    },
+  )
+}
+
 export async function listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMember[]> {
   const payload = await apiFetch<{ items?: WorkspaceMember[] }>(
     `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/members`,
   )
   return Array.isArray(payload.items) ? payload.items : []
+}
+
+export async function addWorkspaceMember(
+  workspaceId: string,
+  request: { user_id: string; role?: "owner" | "admin" | "member" },
+): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/members`,
+    {
+      method: "POST",
+      body: JSON.stringify(request),
+    },
+  )
 }
 
 export async function getWorkspaceAssistantSession(
@@ -737,6 +764,22 @@ export async function listProdAgents(): Promise<ProdAgentRecord[]> {
 
 export async function getProdAgent(providerKey: string): Promise<ProdAgentRecord> {
   return apiFetch<ProdAgentRecord>(`/api/prod_agents/${encodeURIComponent(providerKey)}`)
+}
+
+export interface ProdAgentWorkspaceReference {
+  id: string
+  name: string
+  slug?: string | null
+}
+
+export async function getProdAgentWorkspaceReferences(
+  recordId: string,
+  options: { refresh?: boolean } = {},
+): Promise<{ items: ProdAgentWorkspaceReference[]; count: number; cached?: boolean }> {
+  const search = options.refresh ? "?refresh=true" : ""
+  return apiFetch<{ items: ProdAgentWorkspaceReference[]; count: number; cached?: boolean }>(
+    `/api/prod_agents/${encodeURIComponent(recordId)}/workspace-references${search}`,
+  )
 }
 
 export async function listProdAgentCatalogSolutions(): Promise<ProdAgentCatalogSolution[]> {
