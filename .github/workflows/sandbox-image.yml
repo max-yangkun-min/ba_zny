@@ -116,6 +116,10 @@ jobs:
           platforms: ${{ matrix.platform }}
           push: ${{ needs.prepare.outputs.should_push == 'true' }}
           tags: ${{ needs.prepare.outputs.aliyun_image }}:${{ needs.prepare.outputs.release_tag }}-${{ matrix.arch }}
+          # build-push-action@v6 默认 provenance: true 会生成 attestation manifest，
+          # 这会让 registry 类型的 cache-to 静默不导出缓存，导致每次构建 0 命中、全量重装依赖。
+          # 沙盒镜像不需要 provenance/SBOM，显式关闭以恢复构建缓存导出。
+          provenance: false
           cache-from: type=registry,ref=${{ needs.prepare.outputs.ghcr_image }}:buildcache-${{ matrix.arch }}
           cache-to: type=registry,ref=${{ needs.prepare.outputs.ghcr_image }}:buildcache-${{ matrix.arch }},mode=max
           build-args: |
