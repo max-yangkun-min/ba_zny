@@ -192,7 +192,11 @@ jobs:
           push: true
           tags: ${{ needs.prepare.outputs.aliyun_image }}:${{ needs.prepare.outputs.release_tag }}-${{ matrix.arch }}
           cache-from: type=registry,ref=${{ needs.prepare.outputs.ghcr_image }}:buildcache-${{ matrix.arch }}
-          cache-to: type=registry,ref=${{ needs.prepare.outputs.ghcr_image }}:buildcache-${{ matrix.arch }},mode=max
+          # mode=min 只缓存最终镜像层, 不导出 builder 中间层。
+          # mode=max 会把 PyArmor 加密产物 / 整个 .venv / apt 字体等所有中间层
+          # 物化压缩上传, 在 16GB 的 hosted ARM runner 上导出阶段会 OOM (buildkit
+          # 被无声 SIGKILL)。基础层很少变, min 复用率影响很小但导出稳定得多。
+          cache-to: type=registry,ref=${{ needs.prepare.outputs.ghcr_image }}:buildcache-${{ matrix.arch }},mode=min
           build-args: |
             ENCRYPT=true
             APT_MIRROR=${{ matrix.apt_mirror }}

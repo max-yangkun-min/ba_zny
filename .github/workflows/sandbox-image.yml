@@ -121,7 +121,10 @@ jobs:
           # 沙盒镜像不需要 provenance/SBOM，显式关闭以恢复构建缓存导出。
           provenance: false
           cache-from: type=registry,ref=${{ needs.prepare.outputs.ghcr_image }}:buildcache-${{ matrix.arch }}
-          cache-to: type=registry,ref=${{ needs.prepare.outputs.ghcr_image }}:buildcache-${{ matrix.arch }},mode=max
+          # mode=min 只缓存最终镜像层, 不导出 builder 中间层。mode=max 会把所有
+          # 中间层物化压缩上传, 在 16GB 的 hosted ARM runner 上导出阶段可能 OOM
+          # (buildkit 被无声 SIGKILL)。与主镜像保持一致, 用 min 换导出稳定。
+          cache-to: type=registry,ref=${{ needs.prepare.outputs.ghcr_image }}:buildcache-${{ matrix.arch }},mode=min
           build-args: |
             PYTHON_IMAGE=python:3.12-slim
             APT_MIRROR=deb.debian.org
