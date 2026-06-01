@@ -89,7 +89,7 @@ export function ModelSelector({
 
       {isOpen && (
         <div
-          className={`absolute right-0 z-50 w-[260px] overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] shadow-xl ${
+          className={`absolute left-0 z-50 w-[260px] overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] shadow-xl ${
             dropdownPosition
           }`}
         >
