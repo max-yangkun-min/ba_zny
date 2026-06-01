@@ -162,6 +162,7 @@ export interface ProdUserTokenStatus {
   ok: boolean
   changed: boolean
   message: string
+  token_prefix?: string
 }
 
 export interface UserWorkspace {
@@ -317,6 +318,13 @@ export async function checkProdUserTokenStatus(users: ProdUser[]): Promise<ProdU
     body: JSON.stringify({ users }),
   })
   return Array.isArray(payload.items) ? payload.items : []
+}
+
+export async function refreshProdUserToken(user: ProdUser): Promise<ProdUserTokenStatus> {
+  return apiFetch<ProdUserTokenStatus>("/api/prod_users/token-refresh", {
+    method: "POST",
+    body: JSON.stringify({ user }),
+  })
 }
 
 export async function listUserWorkspaces(): Promise<UserWorkspace[]> {

@@ -77,6 +77,10 @@ class AgentPlatformService:
             "CREATE INDEX IF NOT EXISTS idx_multica_user_token_email "
             "ON multica_user_token_map(email)"
         )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_multica_user_token_identity "
+            "ON multica_user_token_map(email, name)"
+        )
         conn.commit()
 
     def _ensure_column(self, conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
@@ -130,6 +134,35 @@ class AgentPlatformService:
         except json.JSONDecodeError as exc:
             raise HTTPException(502, f"multica 输出不是合法 JSON: {stdout[:400]}") from exc
 
+    def run_command(
+        self,
+        args: list[str],
+        *,
+        timeout: int = 30,
+        user_token: str | None = None,
+    ) -> str:
+        if shutil.which("multica") is None:
+            raise HTTPException(500, "multica CLI 不可用，请先安装并确保在 PATH 中")
+        env = os.environ.copy()
+        if user_token and user_token.strip():
+            env["MULTICA_TOKEN"] = user_token.strip()
+        proc = subprocess.run(
+            ["multica", *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+            env=env,
+        )
+        stdout = (proc.stdout or "").strip()
+        stderr = (proc.stderr or "").strip()
+        if proc.returncode != 0:
+            detail = stderr or stdout or f"multica 命令执行失败 (exit={proc.returncode})"
+            if "workspace_id" in detail or "server_url" in detail:
+                detail = f"{detail}；请先执行 multica setup 或 multica login"
+            raise HTTPException(422, detail)
+        return stdout
+
     @staticmethod
     def _system_token() -> str:
         value = os.environ.get("MULTICA_SYSTEM_TOKEN", "").strip()
@@ -150,6 +183,39 @@ class AgentPlatformService:
         if not isinstance(payload, list):
             return []
         return [item for item in payload if isinstance(item, dict)]
+
+    def create_system_user(
+        self,
+        *,
+        email: str,
+        name: str,
+        user_id: str | None = None,
+    ) -> dict[str, Any]:
+        normalized_email = email.strip().lower()
+        payload: dict[str, Any] = {
+            "email": normalized_email,
+            "name": name.strip() or normalized_email,
+        }
+        if user_id and user_id.strip():
+            payload["id"] = user_id.strip()
+            payload["user_id"] = user_id.strip()
+        url = f"{self._server_url()}/api/system/users"
+        token = self._system_token()
+        with httpx.Client(timeout=20.0) as client:
+            response = client.post(
+                url,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json",
+                },
+                content=json.dumps(payload, ensure_ascii=False),
+            )
+            if response.status_code >= 400:
+                raise RuntimeError(self._response_error_message(response))
+            data = response.json()
+        if not isinstance(data, dict):
+            raise RuntimeError("unexpected platform user response")
+        return data
 
     def _get_cached_by_user_id(self, user_id: str) -> MulticaUserTokenRecord | None:
         with self._lock:
@@ -174,6 +240,8 @@ class AgentPlatformService:
                            token_hash, last_used_at, last_verified_at, created_at, updated_at
                     FROM multica_user_token_map
                     WHERE email = ?
+                    ORDER BY updated_at DESC
+                    LIMIT 1
                     """,
                     (email,),
                 ).fetchone()
@@ -216,10 +284,22 @@ class AgentPlatformService:
         with self._lock:
             with self._connection() as conn:
                 existing = conn.execute(
-                    "SELECT created_at FROM multica_user_token_map WHERE user_id = ?",
-                    (user_id,),
+                    """
+                    SELECT created_at FROM multica_user_token_map
+                    WHERE user_id = ? OR (email = ? AND name = ?)
+                    ORDER BY CASE WHEN user_id = ? THEN 0 ELSE 1 END, updated_at DESC
+                    LIMIT 1
+                    """,
+                    (user_id, email, name, user_id),
                 ).fetchone()
                 created_at = str(existing[0]) if existing else now
+                conn.execute(
+                    """
+                    DELETE FROM multica_user_token_map
+                    WHERE user_id != ? AND email = ?
+                    """,
+                    (user_id, email),
+                )
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO multica_user_token_map (
@@ -279,19 +359,74 @@ class AgentPlatformService:
                 return AgentPlatformService._normalize_hash(raw)
         return ""
 
+    @staticmethod
+    def _extract_token_hashes(payload: dict[str, Any]) -> set[str]:
+        raw = payload.get("token_hashes")
+        if not isinstance(raw, list):
+            return set()
+        return {
+            AgentPlatformService._normalize_hash(value)
+            for value in raw
+            if isinstance(value, str) and value.strip()
+        }
+
+    @staticmethod
+    def _system_user_email(payload: dict[str, Any]) -> str:
+        return str(payload.get("email") or "").strip().lower()
+
+    @staticmethod
+    def _system_user_id(payload: dict[str, Any]) -> str:
+        return str(payload.get("id") or payload.get("user_id") or "").strip()
+
+    def _local_token_hash_candidates(self, record: MulticaUserTokenRecord) -> set[str]:
+        candidates = {self._sha256_hex(record.token)}
+        if record.token_hash:
+            candidates.add(self._normalize_hash(record.token_hash))
+        return {item for item in candidates if item}
+
+    def _find_system_user(
+        self,
+        *,
+        email: str | None = None,
+        user_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        normalized_email = (email or "").strip().lower()
+        normalized_user_id = (user_id or "").strip()
+        for user in self.list_system_users():
+            if normalized_email and self._system_user_email(user) == normalized_email:
+                return user
+            if normalized_user_id and self._system_user_id(user) == normalized_user_id:
+                return user
+        return None
+
+    @staticmethod
+    def _response_error_message(response: httpx.Response) -> str:
+        try:
+            payload = response.json()
+        except json.JSONDecodeError:
+            return response.text.strip() or response.reason_phrase
+        if isinstance(payload, dict):
+            for key in ("error", "detail", "message"):
+                value = payload.get(key)
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+        return response.text.strip() or response.reason_phrase
+
     def _create_or_reuse_bladeai_pat(
         self,
         *,
-        user_id: str | None = None,
         email: str | None = None,
         name: str | None = None,
     ) -> dict[str, Any]:
-        payload: dict[str, Any] = {}
-        if user_id:
-            payload["user_id"] = user_id
-        else:
-            payload["email"] = (email or "").strip()
-            payload["name"] = (name or "").strip() or payload["email"]
+        normalized_email = (email or "").strip().lower()
+        if not normalized_email:
+            raise RuntimeError("email is required")
+        payload: dict[str, Any] = {
+            "email": normalized_email,
+        }
+        normalized_name = (name or "").strip()
+        if normalized_name:
+            payload["name"] = normalized_name
         url = f"{self._server_url()}/api/system/tokens/bladeai"
         token = self._system_token()
         with httpx.Client(timeout=20.0) as client:
@@ -303,6 +438,8 @@ class AgentPlatformService:
                 },
                 content=json.dumps(payload, ensure_ascii=False),
             )
+            if response.status_code == 404:
+                raise RuntimeError(self._response_error_message(response))
             response.raise_for_status()
             data = response.json()
         if not isinstance(data, dict):
@@ -328,58 +465,10 @@ class AgentPlatformService:
             if cached and cached.token:
                 return cached, False
 
-        token_payload = self._create_or_reuse_bladeai_pat(
+        record = self.repair_user_token(
             user_id=normalized_user_id or None,
             email=normalized_email or None,
             name=(name or "").strip() or None,
-        )
-        plain_token = str(token_payload.get("token") or "").strip()
-        if not plain_token:
-            raise RuntimeError("multica token response missing token")
-        token_hash = self._extract_token_hash(token_payload) or self._sha256_hex(plain_token)
-
-        resolved_user_id = normalized_user_id
-        resolved_email = normalized_email
-        resolved_name = (name or "").strip()
-        if not resolved_user_id:
-            users = self.list_system_users()
-            if normalized_email:
-                matched = next(
-                    (
-                        item
-                        for item in users
-                        if str(item.get("email") or "").strip().lower() == normalized_email
-                    ),
-                    None,
-                )
-                if matched is not None:
-                    resolved_user_id = str(matched.get("id") or "").strip()
-                    resolved_name = str(matched.get("name") or "").strip() or resolved_name
-                    resolved_email = (
-                        str(matched.get("email") or "").strip().lower() or resolved_email
-                    )
-        if not resolved_user_id:
-            raise RuntimeError("cannot resolve platform user_id for mapping")
-
-        record = self._save_mapping(
-            user_id=resolved_user_id,
-            email=resolved_email,
-            name=resolved_name,
-            token=plain_token,
-            pat_id=str(token_payload.get("id") or "").strip(),
-            token_prefix=str(token_payload.get("token_prefix") or "").strip(),
-            token_hash=token_hash,
-            expires_at=(
-                str(token_payload.get("expires_at"))
-                if token_payload.get("expires_at") is not None
-                else None
-            ),
-            last_used_at=(
-                str(token_payload.get("last_used_at"))
-                if token_payload.get("last_used_at") is not None
-                else None
-            ),
-            last_verified_at=datetime.now(timezone.utc).isoformat(),
         )
         return record, True
 
@@ -405,50 +494,144 @@ class AgentPlatformService:
         if not refresh:
             return record, False
 
-        # 只取 hash 校验，不依赖返回明文 token。
-        payload = self._create_or_reuse_bladeai_pat(user_id=record.user_id)
-        expected_hash = self._extract_token_hash(payload)
-        local_hash = self._sha256_hex(record.token)
-        if expected_hash and expected_hash == local_hash:
-            return self._save_mapping(
+        platform_user = self._find_system_user(email=record.email, user_id=record.user_id)
+        if platform_user is None:
+            repaired = self.repair_user_token(
                 user_id=record.user_id,
                 email=record.email,
                 name=record.name,
+            )
+            return repaired, True
+        token_hashes = self._extract_token_hashes(platform_user)
+        if not token_hashes:
+            raise RuntimeError("platform token hash unavailable")
+        matched_hashes = self._local_token_hash_candidates(record) & token_hashes
+        if matched_hashes:
+            matched_hash = next(iter(matched_hashes))
+            return self._save_mapping(
+                user_id=self._system_user_id(platform_user) or record.user_id,
+                email=self._system_user_email(platform_user) or record.email,
+                name=str(platform_user.get("name") or "").strip() or record.name,
                 token=record.token,
                 pat_id=record.pat_id,
                 token_prefix=record.token_prefix,
-                token_hash=expected_hash,
+                token_hash=matched_hash,
                 expires_at=record.expires_at,
                 last_used_at=record.last_used_at,
                 last_verified_at=datetime.now(timezone.utc).isoformat(),
             ), False
 
-        # hash 不匹配：重新生成并覆盖
-        rotated = self._create_or_reuse_bladeai_pat(user_id=record.user_id)
-        rotated_token = str(rotated.get("token") or "").strip()
-        if not rotated_token:
-            raise RuntimeError("platform rotate token response missing token")
-        rotated_hash = self._extract_token_hash(rotated) or self._sha256_hex(rotated_token)
+        raise RuntimeError("token mismatch")
+
+    def repair_user_token(
+        self,
+        *,
+        user_id: str | None = None,
+        email: str | None = None,
+        name: str | None = None,
+    ) -> MulticaUserTokenRecord:
+        normalized_user_id = (user_id or "").strip()
+        normalized_email = (email or "").strip().lower()
+        normalized_name = (name or "").strip() or normalized_email
+        if not normalized_email and not normalized_user_id:
+            raise RuntimeError("email or user_id is required")
+
+        created_user = self._find_system_user(email=normalized_email, user_id=normalized_user_id)
+        if created_user is None:
+            created_user = self.create_system_user(
+                email=normalized_email,
+                name=normalized_name,
+                user_id=normalized_user_id or None,
+            )
+        resolved_user_id = (
+            str(created_user.get("id") or created_user.get("user_id") or "").strip()
+            or normalized_user_id
+        )
+        resolved_email = (
+            str(created_user.get("email") or "").strip().lower()
+            or normalized_email
+        )
+        resolved_name = str(created_user.get("name") or "").strip() or normalized_name
+
+        token_payload = self._create_or_reuse_bladeai_pat(
+            email=resolved_email or None,
+            name=resolved_name or None,
+        )
+        plain_token = str(token_payload.get("token") or "").strip()
+        if not plain_token:
+            raise RuntimeError("multica token response missing token")
+        token_hash = self._extract_token_hash(token_payload) or self._sha256_hex(plain_token)
+
+        if not resolved_user_id:
+            matched = self._find_system_user(email=resolved_email)
+            if matched is not None:
+                resolved_user_id = self._system_user_id(matched)
+        if not resolved_user_id:
+            raise RuntimeError("cannot resolve platform user_id for mapping")
+
         return self._save_mapping(
-            user_id=record.user_id,
-            email=record.email,
-            name=record.name,
-            token=rotated_token,
-            pat_id=str(rotated.get("id") or "").strip() or record.pat_id,
-            token_prefix=str(rotated.get("token_prefix") or "").strip() or record.token_prefix,
-            token_hash=rotated_hash,
+            user_id=resolved_user_id,
+            email=resolved_email,
+            name=resolved_name,
+            token=plain_token,
+            pat_id=str(token_payload.get("id") or "").strip(),
+            token_prefix=str(token_payload.get("token_prefix") or "").strip(),
+            token_hash=token_hash,
             expires_at=(
-                str(rotated.get("expires_at"))
-                if rotated.get("expires_at") is not None
-                else record.expires_at
+                str(token_payload.get("expires_at"))
+                if token_payload.get("expires_at") is not None
+                else None
             ),
             last_used_at=(
-                str(rotated.get("last_used_at"))
-                if rotated.get("last_used_at") is not None
-                else record.last_used_at
+                str(token_payload.get("last_used_at"))
+                if token_payload.get("last_used_at") is not None
+                else None
             ),
             last_verified_at=datetime.now(timezone.utc).isoformat(),
-        ), True
+        )
+
+    def check_cached_user_token(
+        self,
+        *,
+        user_id: str | None = None,
+        email: str | None = None,
+    ) -> tuple[bool, str, str]:
+        normalized_user_id = (user_id or "").strip()
+        normalized_email = (email or "").strip().lower()
+        record = None
+        if normalized_user_id:
+            record = self._get_cached_by_user_id(normalized_user_id)
+        if record is None and normalized_email:
+            record = self._get_cached_by_email(normalized_email)
+        if record is None or not record.token:
+            return False, "missing local token", ""
+        token_prefix = record.token[:12]
+
+        platform_user = self._find_system_user(email=record.email, user_id=record.user_id)
+        if platform_user is None:
+            return False, "user not found", token_prefix
+        token_hashes = self._extract_token_hashes(platform_user)
+        if not token_hashes:
+            return False, "platform token hash unavailable", token_prefix
+
+        matched_hashes = self._local_token_hash_candidates(record) & token_hashes
+        if not matched_hashes:
+            return False, "token mismatch", token_prefix
+        matched_hash = next(iter(matched_hashes))
+
+        self._save_mapping(
+            user_id=self._system_user_id(platform_user) or record.user_id,
+            email=self._system_user_email(platform_user) or record.email,
+            name=str(platform_user.get("name") or "").strip() or record.name,
+            token=record.token,
+            pat_id=record.pat_id,
+            token_prefix=record.token_prefix,
+            token_hash=matched_hash,
+            expires_at=record.expires_at,
+            last_used_at=record.last_used_at,
+            last_verified_at=datetime.now(timezone.utc).isoformat(),
+        )
+        return True, "ok", token_prefix
 
 
 # Backward-compatible alias
