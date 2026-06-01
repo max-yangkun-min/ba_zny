@@ -329,7 +329,7 @@ export async function refreshProdUserToken(user: ProdUser): Promise<ProdUserToke
 
 export async function listUserWorkspaces(): Promise<UserWorkspace[]> {
   const payload = await apiFetch<{ items?: UserWorkspace[] }>("/api/prod_workspaces")
-  return Array.isArray(payload.items) ? payload.items : []
+  return Array.isArray(payload.items) ? [...payload.items].reverse() : []
 }
 
 export async function createUserWorkspace(
@@ -344,6 +344,19 @@ export async function createUserWorkspace(
 export async function getUserWorkspace(workspaceId: string): Promise<Record<string, unknown>> {
   return apiFetch<Record<string, unknown>>(
     `/api/prod_workspaces/${encodeURIComponent(workspaceId)}`,
+  )
+}
+
+export async function updateUserWorkspace(
+  workspaceId: string,
+  request: { name?: string; description?: string },
+): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(request),
+    },
   )
 }
 
@@ -367,6 +380,18 @@ export async function connectWorkspaceAgent(
   )
 }
 
+export async function removeWorkspaceAgent(
+  workspaceId: string,
+  agentId: string,
+): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}`,
+    {
+      method: "DELETE",
+    },
+  )
+}
+
 export async function listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMember[]> {
   const payload = await apiFetch<{ items?: WorkspaceMember[] }>(
     `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/members`,
@@ -383,6 +408,18 @@ export async function addWorkspaceMember(
     {
       method: "POST",
       body: JSON.stringify(request),
+    },
+  )
+}
+
+export async function removeWorkspaceMember(
+  workspaceId: string,
+  userId: string,
+): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}`,
+    {
+      method: "DELETE",
     },
   )
 }

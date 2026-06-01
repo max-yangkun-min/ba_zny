@@ -1,5 +1,6 @@
 import type {
   IssueAssigneeType,
+  ProdAgentRecord,
   ProdUser,
   UserWorkspace,
   WorkspaceIssue,
@@ -21,10 +22,12 @@ import {
   Minimize2,
   MoreHorizontal,
   Paperclip,
+  Plus,
+  Settings2,
   UsersRound,
   X,
 } from "lucide-react"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { ReactNode } from "react"
 import { toast } from "sonner"
 import { useLocation } from "wouter"
@@ -51,6 +54,7 @@ const ISSUE_PRIORITY_LABEL = {
 } as const
 
 const WORKSPACE_ASSISTANT_BIZ_ROLE_ID = "multica_assistant"
+const GENERAL_BLADEAI_AGENT_ID = "bladeai-general-assistant"
 
 type DuplicateIssueNotice = {
   id?: string
@@ -59,6 +63,7 @@ type DuplicateIssueNotice = {
 }
 
 type BucketedIssuesData = Array<readonly [string, { issues?: WorkspaceIssue[] }]>
+type WorkspaceEditTab = "info" | "members" | "agents"
 type CreateIssueAssigneeOption = {
   value: string
   label: string
@@ -119,7 +124,19 @@ export function ProdWorkspacePage({
   const [workspaceName, setWorkspaceName] = useState("")
   const [workspaceDescription, setWorkspaceDescription] = useState("")
   const [workspaceMemberUserIds, setWorkspaceMemberUserIds] = useState<string[]>([])
+  const [workspaceAgentIds, setWorkspaceAgentIds] = useState<string[]>([])
   const [workspaceMemberSelectOpen, setWorkspaceMemberSelectOpen] = useState(false)
+  const [workspaceAgentSelectOpen, setWorkspaceAgentSelectOpen] = useState(false)
+  const [workspaceEditOpen, setWorkspaceEditOpen] = useState(false)
+  const [workspaceEditTab, setWorkspaceEditTab] = useState<WorkspaceEditTab>("info")
+  const [workspaceEditName, setWorkspaceEditName] = useState("")
+  const [workspaceEditDescription, setWorkspaceEditDescription] = useState("")
+  const [workspaceEditMemberSelectOpen, setWorkspaceEditMemberSelectOpen] = useState(false)
+  const [workspaceEditAgentSelectOpen, setWorkspaceEditAgentSelectOpen] = useState(false)
+  const workspaceMemberSelectRef = useRef<HTMLDivElement | null>(null)
+  const workspaceAgentSelectRef = useRef<HTMLDivElement | null>(null)
+  const workspaceEditMemberSelectRef = useRef<HTMLDivElement | null>(null)
+  const workspaceEditAgentSelectRef = useRef<HTMLDivElement | null>(null)
   const [issueTitle, setIssueTitle] = useState("")
   const [issueDescription, setIssueDescription] = useState("")
   const [issuePriority, setIssuePriority] = useState("none")
@@ -134,21 +151,77 @@ export function ProdWorkspacePage({
   const [issueDialogExpanded, setIssueDialogExpanded] = useState(false)
   const [duplicateIssueNotice, setDuplicateIssueNotice] = useState<DuplicateIssueNotice | null>(null)
 
+  useEffect(() => {
+    if (
+      !workspaceMemberSelectOpen &&
+      !workspaceAgentSelectOpen &&
+      !workspaceEditMemberSelectOpen &&
+      !workspaceEditAgentSelectOpen
+    ) {
+      return
+    }
+    const closeDropdownsOnOutsidePointer = (event: PointerEvent) => {
+      const target = event.target
+      if (!(target instanceof Node)) return
+      if (workspaceMemberSelectOpen && !workspaceMemberSelectRef.current?.contains(target)) {
+        setWorkspaceMemberSelectOpen(false)
+      }
+      if (workspaceAgentSelectOpen && !workspaceAgentSelectRef.current?.contains(target)) {
+        setWorkspaceAgentSelectOpen(false)
+      }
+      if (workspaceEditMemberSelectOpen && !workspaceEditMemberSelectRef.current?.contains(target)) {
+        setWorkspaceEditMemberSelectOpen(false)
+      }
+      if (workspaceEditAgentSelectOpen && !workspaceEditAgentSelectRef.current?.contains(target)) {
+        setWorkspaceEditAgentSelectOpen(false)
+      }
+    }
+    document.addEventListener("pointerdown", closeDropdownsOnOutsidePointer)
+    return () => {
+      document.removeEventListener("pointerdown", closeDropdownsOnOutsidePointer)
+    }
+  }, [
+    workspaceAgentSelectOpen,
+    workspaceEditAgentSelectOpen,
+    workspaceEditMemberSelectOpen,
+    workspaceMemberSelectOpen,
+  ])
+
   const workspaceAgentsQuery = useQuery({
-    queryKey: ["prod-users", "workspace-agents", selectedWorkspaceId, issueDialogOpen],
+    queryKey: ["prod-users", "workspace-agents", selectedWorkspaceId, issueDialogOpen, workspaceEditOpen],
     queryFn: () => prodSolutionApi.listWorkspaceAgents(selectedWorkspaceId),
-    enabled: issueDialogOpen && !!selectedWorkspaceId,
+    enabled: (issueDialogOpen || workspaceEditOpen) && !!selectedWorkspaceId,
   })
   const workspaceMembersQuery = useQuery({
-    queryKey: ["prod-users", "workspace-members", selectedWorkspaceId, issueDialogOpen],
+    queryKey: ["prod-users", "workspace-members", selectedWorkspaceId, issueDialogOpen, workspaceEditOpen],
     queryFn: () => prodSolutionApi.listWorkspaceMembers(selectedWorkspaceId),
-    enabled: issueDialogOpen && !!selectedWorkspaceId,
+    enabled: (issueDialogOpen || workspaceEditOpen) && !!selectedWorkspaceId,
   })
   const prodUsersQuery = useQuery({
-    queryKey: ["prod-users", "workspace-create-users", workspaceDialogOpen],
+    queryKey: ["prod-users", "workspace-create-users", workspaceDialogOpen, workspaceEditOpen],
     queryFn: () => prodSolutionApi.listProdUsers(),
-    enabled: workspaceDialogOpen,
+    enabled: workspaceDialogOpen || workspaceEditOpen,
   })
+  const prodAgentsQuery = useQuery({
+    queryKey: ["prod-agents", "workspace-connect-options", workspaceDialogOpen, workspaceEditOpen],
+    queryFn: () => prodSolutionApi.listProdAgents(),
+    enabled: workspaceDialogOpen || workspaceEditOpen,
+  })
+  useEffect(() => {
+    if (!workspaceEditOpen || !selectedWorkspaceId) return
+    setWorkspaceEditName(
+      String(workspaceDetailQuery.data?.name || selectedWorkspace?.name || selectedWorkspaceId),
+    )
+    setWorkspaceEditDescription(
+      String(workspaceDetailQuery.data?.description || selectedWorkspace?.description || ""),
+    )
+  }, [
+    selectedWorkspace?.description,
+    selectedWorkspace?.name,
+    selectedWorkspaceId,
+    workspaceDetailQuery.data,
+    workspaceEditOpen,
+  ])
   const assigneeOptions = useMemo<CreateIssueAssigneeOption[]>(() => {
     const members = (workspaceMembersQuery.data ?? [])
       .map((item: WorkspaceMember): CreateIssueAssigneeOption | null => {
@@ -325,22 +398,107 @@ export function ProdWorkspacePage({
         name: workspaceName,
         description: workspaceDescription || undefined,
         member_user_ids: workspaceMemberUserIds,
+        agent_ids: workspaceAgentIds,
       }),
     onSuccess: (created) => {
       setWorkspaceDialogOpen(false)
       setWorkspaceName("")
       setWorkspaceDescription("")
       setWorkspaceMemberUserIds([])
+      setWorkspaceAgentIds([])
       workspacesQuery.refetch()
       if (created.id) {
         setSelectedWorkspaceId(String(created.id))
       }
+      if (created.agent_connection_warning) {
+        toast.warning(String(created.agent_connection_warning))
+      }
+    },
+  })
+  const workspaceAddMemberMutation = useMutation({
+    mutationFn: (userId: string) =>
+      prodSolutionApi.addWorkspaceMember(selectedWorkspaceId, {
+        user_id: userId,
+        role: "member",
+      }),
+    onSuccess: () => {
+      setWorkspaceEditMemberSelectOpen(false)
+      queryClient.invalidateQueries({
+        queryKey: ["prod-users", "workspace-members", selectedWorkspaceId],
+      })
+      toast.success("已添加成员")
+    },
+    onError: (error) => {
+      toast.error(error.message || "添加成员失败")
+    },
+  })
+  const workspaceUpdateMutation = useMutation({
+    mutationFn: () =>
+      prodSolutionApi.updateUserWorkspace(selectedWorkspaceId, {
+        name: workspaceEditName.trim(),
+        description: workspaceEditDescription,
+      }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(["prod-users", "workspace-detail", selectedWorkspaceId], updated)
+      queryClient.invalidateQueries({ queryKey: ["prod-users", "workspaces"] })
+      toast.success("工作区信息已更新")
+    },
+    onError: (error) => {
+      toast.error(error.message || "更新工作区失败")
+    },
+  })
+  const workspaceConnectAgentMutation = useMutation({
+    mutationFn: (agentId: string) =>
+      prodSolutionApi.connectWorkspaceAgent(selectedWorkspaceId, {
+        agent_id: agentId,
+      }),
+    onSuccess: () => {
+      setWorkspaceEditAgentSelectOpen(false)
+      queryClient.invalidateQueries({
+        queryKey: ["prod-users", "workspace-agents", selectedWorkspaceId],
+      })
+      toast.success("已连接智能体")
+    },
+    onError: (error) => {
+      toast.error(error.message || "连接失败，请稍后手动连接")
+    },
+  })
+  const workspaceRemoveMemberMutation = useMutation({
+    mutationFn: (userId: string) => prodSolutionApi.removeWorkspaceMember(selectedWorkspaceId, userId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({
+        queryKey: ["prod-users", "workspace-members", selectedWorkspaceId],
+      })
+      queryClient.invalidateQueries({ queryKey: ["prod-users", "workspaces"] })
+      toast.success("已移除成员")
+    },
+    onError: (error) => {
+      toast.error(error.message || "移除成员失败")
+    },
+  })
+  const workspaceRemoveAgentMutation = useMutation({
+    mutationFn: (agentId: string) => prodSolutionApi.removeWorkspaceAgent(selectedWorkspaceId, agentId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({
+        queryKey: ["prod-users", "workspace-agents", selectedWorkspaceId],
+      })
+      toast.success("已移除智能体")
+    },
+    onError: (error) => {
+      toast.error(error.message || "移除智能体失败")
     },
   })
   const prodUsers = prodUsersQuery.data ?? []
+  const workspaceMembers = workspaceMembersQuery.data ?? []
+  const workspaceAgents = workspaceAgentsQuery.data ?? []
+  const prodAgents = prodAgentsQuery.data ?? []
   const selectedWorkspaceMemberIds = useMemo(
     () => new Set(workspaceMemberUserIds),
     [workspaceMemberUserIds],
+  )
+  const selectedWorkspaceAgentIds = useMemo(
+    () => new Set(workspaceAgentIds),
+    [workspaceAgentIds],
   )
   const selectedWorkspaceMembers = useMemo(
     () =>
@@ -363,6 +521,39 @@ export function ProdWorkspacePage({
       }),
     [currentUser, prodUsers, selectedWorkspaceMemberIds],
   )
+  const selectedWorkspaceAgents = useMemo(
+    () =>
+      prodAgents.filter((agent) => {
+        const agentId = prodAgentConnectId(agent)
+        return isConnectableProdAgent(agent) && selectedWorkspaceAgentIds.has(agentId)
+      }),
+    [prodAgents, selectedWorkspaceAgentIds],
+  )
+  const availableWorkspaceAgents = useMemo(
+    () =>
+      prodAgents.filter((agent) => {
+        const agentId = prodAgentConnectId(agent)
+        return isConnectableProdAgent(agent) && agentId && !selectedWorkspaceAgentIds.has(agentId)
+      }),
+    [prodAgents, selectedWorkspaceAgentIds],
+  )
+  const availableWorkspaceEditMembers = useMemo(
+    () =>
+      prodUsers.filter((user) => {
+        return (
+          !isSystemProdUser(user) &&
+          !isCurrentProdUser(user, currentUser) &&
+          !isProdUserInWorkspaceMembers(user, workspaceMembers)
+        )
+      }),
+    [currentUser, prodUsers, workspaceMembers],
+  )
+  const availableWorkspaceEditAgents = useMemo(() => {
+    return prodAgents.filter((agent) => {
+      const agentId = prodAgentConnectId(agent)
+      return isConnectableProdAgent(agent) && agentId && !isProdAgentConnectedToWorkspace(agent, workspaceAgents)
+    })
+  }, [prodAgents, workspaceAgents])
   const addWorkspaceMember = useCallback((userId: string) => {
     const normalizedUserId = userId.trim()
     if (!normalizedUserId) return
@@ -374,10 +565,29 @@ export function ProdWorkspacePage({
   const removeWorkspaceMember = useCallback((userId: string) => {
     setWorkspaceMemberUserIds((current) => current.filter((item) => item !== userId))
   }, [])
+  const addWorkspaceAgent = useCallback((agentId: string) => {
+    const normalizedAgentId = agentId.trim()
+    if (!normalizedAgentId) return
+    setWorkspaceAgentIds((current) =>
+      current.includes(normalizedAgentId) ? current : [...current, normalizedAgentId],
+    )
+    setWorkspaceAgentSelectOpen(false)
+  }, [])
+  const removeWorkspaceAgent = useCallback((agentId: string) => {
+    setWorkspaceAgentIds((current) => current.filter((item) => item !== agentId))
+  }, [])
   const closeWorkspaceDialog = useCallback(() => {
     setWorkspaceDialogOpen(false)
     setWorkspaceMemberUserIds([])
+    setWorkspaceAgentIds([])
     setWorkspaceMemberSelectOpen(false)
+    setWorkspaceAgentSelectOpen(false)
+  }, [])
+  const closeWorkspaceEdit = useCallback(() => {
+    setWorkspaceEditOpen(false)
+    setWorkspaceEditMemberSelectOpen(false)
+    setWorkspaceEditAgentSelectOpen(false)
+    setWorkspaceEditTab("info")
   }, [])
 
   return (
@@ -415,22 +625,43 @@ export function ProdWorkspacePage({
               ) : (
                 <div className="space-y-2">
                   {workspaceItems.map((item: UserWorkspace) => (
-                    <button
+                    <div
                       key={item.id}
-                      type="button"
                       className={`w-full rounded border px-2 py-1.5 text-left text-xs ${
                         selectedWorkspaceId === item.id
                           ? "border-[hsl(var(--primary))] bg-[hsl(var(--muted)/0.3)]"
                           : "border-[hsl(var(--border))]"
                       }`}
-                      onClick={() => {
-                        setSelectedWorkspaceId(item.id)
-                        setLocation("/studio/prod_workspaces")
-                      }}
                     >
-                      <div className="font-medium">{item.name || item.id}</div>
-                      <div className="text-[hsl(var(--muted-foreground))]">{item.slug || "-"}</div>
-                    </button>
+                      <div className="flex items-start gap-2">
+                        <button
+                          type="button"
+                          className="min-w-0 flex-1 text-left"
+                          onClick={() => {
+                            setSelectedWorkspaceId(item.id)
+                            setLocation("/studio/prod_workspaces")
+                          }}
+                        >
+                          <div className="truncate font-medium">{item.name || item.id}</div>
+                          <div className="truncate text-[hsl(var(--muted-foreground))]">{item.slug || "-"}</div>
+                        </button>
+                        {canEditWorkspace(item) ? (
+                          <button
+                            type="button"
+                            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                            onClick={() => {
+                              setSelectedWorkspaceId(item.id)
+                              setWorkspaceEditTab("info")
+                              setWorkspaceEditOpen(true)
+                            }}
+                            title="编辑工作区"
+                            aria-label="编辑工作区"
+                          >
+                            <Settings2 className="h-3.5 w-3.5" />
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
                   ))}
                 </div>
               )}
@@ -655,110 +886,182 @@ export function ProdWorkspacePage({
       ) : null}
       {workspaceDialogOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4">
-          <div className="w-full max-w-lg rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 shadow-xl">
+          <div className="w-full max-w-6xl rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 shadow-xl">
             <div className="mb-3 text-base font-semibold">新增工作区</div>
             <div className="space-y-3">
-              <div>
-                <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">名称（必填）</div>
-                <input
-                  value={workspaceName}
-                  onChange={(e) => setWorkspaceName(e.target.value)}
-                  className="w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-sm"
-                  placeholder="例如：我的工作"
-                />
-              </div>
-              <div>
-                <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">描述</div>
-                <textarea
-                  value={workspaceDescription}
-                  onChange={(e) => setWorkspaceDescription(e.target.value)}
-                  className="h-24 w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-sm"
-                  placeholder="工作区用途说明"
-                />
-              </div>
-              <div>
-                <div className="mb-1 flex items-center justify-between gap-2">
-                  <div className="inline-flex items-center gap-1.5 text-xs text-[hsl(var(--muted-foreground))]">
-                    <UsersRound className="h-3.5 w-3.5" />
-                    参与用户
+              <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
+                <div className="space-y-3">
+                  <div>
+                    <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">名称（必填）</div>
+                    <input
+                      value={workspaceName}
+                      onChange={(e) => setWorkspaceName(e.target.value)}
+                      className="w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-sm"
+                      placeholder="例如：我的工作"
+                    />
+                  </div>
+                  <div>
+                    <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">描述</div>
+                    <textarea
+                      value={workspaceDescription}
+                      onChange={(e) => setWorkspaceDescription(e.target.value)}
+                      className="h-44 w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-sm"
+                      placeholder="工作区用途说明"
+                    />
                   </div>
                 </div>
-                <div className="space-y-2">
-                  <div className="relative">
-                    <button
-                      type="button"
-                      disabled={prodUsersQuery.isLoading || prodUsersQuery.isError}
-                      className="flex h-9 w-full items-center justify-between rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 text-left text-sm disabled:cursor-not-allowed disabled:opacity-60"
-                      onClick={() => setWorkspaceMemberSelectOpen((value) => !value)}
-                    >
-                      <span className="truncate text-[hsl(var(--muted-foreground))]">
-                        {prodUsersQuery.isLoading
-                          ? "加载用户中..."
-                          : prodUsersQuery.isError
-                            ? "用户加载失败"
-                            : "选择参与用户"}
-                      </span>
-                      <ChevronDown className="h-4 w-4 text-[hsl(var(--muted-foreground))]" />
-                    </button>
-                    {workspaceMemberSelectOpen ? (
-                      <div className="absolute left-0 right-0 top-10 z-10 max-h-56 overflow-y-auto rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 shadow-lg">
-                        {availableWorkspaceMembers.length ? (
-                          availableWorkspaceMembers.map((user: ProdUser) => {
+                <div className="grid min-w-0 gap-3 md:grid-cols-2">
+                  <section className="min-w-0">
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <div className="text-sm font-medium">人员</div>
+                      <div ref={workspaceMemberSelectRef} className="relative">
+                        <button
+                          type="button"
+                          disabled={prodUsersQuery.isLoading || prodUsersQuery.isError}
+                          className="inline-flex h-7 items-center gap-1 rounded border border-[hsl(var(--border))] px-2 text-xs disabled:cursor-not-allowed disabled:opacity-60"
+                          onClick={() => setWorkspaceMemberSelectOpen((value) => !value)}
+                        >
+                          <Plus className="h-3 w-3" />
+                          添加人员
+                        </button>
+                        {workspaceMemberSelectOpen ? (
+                          <div className="absolute right-0 top-8 z-10 max-h-56 w-64 overflow-y-auto rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 shadow-lg">
+                            {availableWorkspaceMembers.length ? (
+                              availableWorkspaceMembers.map((user: ProdUser) => {
+                                const userId = String(user.sub || "").trim()
+                                const label = workspaceUserLabel(user)
+                                return (
+                                  <button
+                                    key={userId}
+                                    type="button"
+                                    className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-xs hover:bg-[hsl(var(--accent)/0.65)]"
+                                    onClick={() => addWorkspaceMember(userId)}
+                                  >
+                                    <WorkspaceUserAvatar label={label} size="sm" />
+                                    <span className="min-w-0 flex-1">
+                                      <span className="block truncate font-medium">{label}</span>
+                                      <span className="block truncate text-[11px] text-[hsl(var(--muted-foreground))]">
+                                        {user.email || user.preferred_username || userId}
+                                      </span>
+                                    </span>
+                                  </button>
+                                )
+                              })
+                            ) : (
+                              <div className="px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
+                                暂无可选用户
+                              </div>
+                            )}
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+                    <div className="space-y-2">
+                      {prodUsersQuery.isError ? (
+                        <div className="text-xs text-red-500">{prodUsersQuery.error.message}</div>
+                      ) : null}
+                      {selectedWorkspaceMembers.length ? (
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {selectedWorkspaceMembers.map((user: ProdUser) => {
                             const userId = String(user.sub || "").trim()
                             const label = workspaceUserLabel(user)
                             return (
-                              <button
+                              <div
                                 key={userId}
-                                type="button"
-                                className="flex w-full items-center gap-2 px-2 py-2 text-left text-sm hover:bg-[hsl(var(--accent)/0.65)]"
-                                onClick={() => addWorkspaceMember(userId)}
+                                className="flex min-w-0 items-center gap-1.5 rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1"
                               >
-                                <WorkspaceUserAvatar label={label} />
-                                <span className="min-w-0 flex-1">
-                                  <span className="block truncate font-medium">{label}</span>
-                                  <span className="block truncate text-xs text-[hsl(var(--muted-foreground))]">
-                                    {user.email || user.preferred_username || userId}
-                                  </span>
-                                </span>
-                              </button>
+                                <WorkspaceUserAvatar label={label} size="sm" />
+                                <span className="min-w-0 flex-1 truncate text-xs">{label}</span>
+                                <button
+                                  type="button"
+                                  className="rounded-full p-0.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                                  onClick={() => removeWorkspaceMember(userId)}
+                                  title="移除"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </div>
                             )
-                          })
-                        ) : (
-                          <div className="px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
-                            暂无可选用户
-                          </div>
-                        )}
-                      </div>
-                    ) : null}
-                  </div>
-                  {prodUsersQuery.isError ? (
-                    <div className="text-xs text-red-500">{prodUsersQuery.error.message}</div>
-                  ) : null}
-                  {selectedWorkspaceMembers.length ? (
-                    <div className="flex flex-wrap gap-1.5">
-                      {selectedWorkspaceMembers.map((user: ProdUser) => {
-                        const userId = String(user.sub || "").trim()
-                        const label = workspaceUserLabel(user)
-                        return (
-                          <span
-                            key={userId}
-                            className="inline-flex h-8 max-w-full items-center gap-1.5 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.45)] pl-1 pr-2 text-xs"
-                          >
-                            <WorkspaceUserAvatar label={label} />
-                            <span className="truncate">{label}</span>
-                            <button
-                              type="button"
-                              className="rounded-full p-0.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-                              onClick={() => removeWorkspaceMember(userId)}
-                              title="移除"
-                            >
-                              <X className="h-3 w-3" />
-                            </button>
-                          </span>
-                        )
-                      })}
+                          })}
+                        </div>
+                      ) : null}
                     </div>
-                  ) : null}
+                  </section>
+
+                  <section className="min-w-0">
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <div className="text-sm font-medium">参与的智能体</div>
+                      <div ref={workspaceAgentSelectRef} className="relative">
+                        <button
+                          type="button"
+                          disabled={prodAgentsQuery.isLoading || prodAgentsQuery.isError}
+                          className="inline-flex h-7 items-center gap-1 rounded border border-[hsl(var(--border))] px-2 text-xs disabled:cursor-not-allowed disabled:opacity-60"
+                          onClick={() => setWorkspaceAgentSelectOpen((value) => !value)}
+                        >
+                          <Plus className="h-3 w-3" />
+                          添加智能体
+                        </button>
+                        {workspaceAgentSelectOpen ? (
+                          <div className="absolute right-0 top-8 z-10 max-h-56 w-72 overflow-y-auto rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 shadow-lg">
+                            {availableWorkspaceAgents.length ? (
+                              availableWorkspaceAgents.map((agent: ProdAgentRecord) => {
+                                const agentId = prodAgentConnectId(agent)
+                                return (
+                                  <button
+                                    key={agent.id}
+                                    type="button"
+                                    className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-xs hover:bg-[hsl(var(--accent)/0.65)]"
+                                    onClick={() => addWorkspaceAgent(agentId)}
+                                  >
+                                    <Bot className="h-4 w-4 shrink-0 text-[hsl(var(--muted-foreground))]" />
+                                    <span className="min-w-0 flex-1">
+                                      <span className="block truncate font-medium">{agent.name}</span>
+                                      <span className="block truncate text-[11px] text-[hsl(var(--muted-foreground))]">
+                                        {agentId}
+                                      </span>
+                                    </span>
+                                  </button>
+                                )
+                              })
+                            ) : (
+                              <div className="px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
+                                暂无可选智能体
+                              </div>
+                            )}
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+                    <div className="space-y-2">
+                      {prodAgentsQuery.isError ? (
+                        <div className="text-xs text-red-500">{prodAgentsQuery.error.message}</div>
+                      ) : null}
+                      {selectedWorkspaceAgents.length ? (
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {selectedWorkspaceAgents.map((agent: ProdAgentRecord) => {
+                            const agentId = prodAgentConnectId(agent)
+                            return (
+                              <div
+                                key={agent.id}
+                                className="flex min-w-0 items-center gap-1.5 rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1"
+                              >
+                                <Bot className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--muted-foreground))]" />
+                                <span className="min-w-0 flex-1 truncate text-xs">{agent.name || agentId}</span>
+                                <button
+                                  type="button"
+                                  className="rounded-full p-0.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                                  onClick={() => removeWorkspaceAgent(agentId)}
+                                  title="移除"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      ) : null}
+                    </div>
+                  </section>
                 </div>
               </div>
               {workspaceCreateMutation.isError ? (
@@ -782,6 +1085,256 @@ export function ProdWorkspacePage({
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      ) : null}
+      {workspaceEditOpen && selectedWorkspaceId ? (
+        <div className="fixed inset-y-0 right-0 left-[calc(9rem+240px)] z-50 flex flex-col border-l border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl max-lg:left-0">
+          <div className="flex shrink-0 items-center justify-between border-b border-[hsl(var(--border))] px-5 py-4">
+            <div>
+              <div className="text-base font-semibold">编辑工作区</div>
+              <div className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">
+                {selectedWorkspace?.slug || selectedWorkspaceId}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="rounded-sm p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent)/0.7)] hover:text-[hsl(var(--foreground))]"
+              onClick={closeWorkspaceEdit}
+              title="关闭"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+            <div className="mb-4 inline-flex items-center rounded border border-[hsl(var(--border))] p-0.5 text-xs">
+              {[
+                ["info", "基本信息"],
+                ["members", "人员"],
+                ["agents", "智能体"],
+              ].map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={`rounded px-2 py-1 ${
+                    workspaceEditTab === value
+                      ? "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]"
+                      : "text-[hsl(var(--muted-foreground))]"
+                  }`}
+                  onClick={() => setWorkspaceEditTab(value as WorkspaceEditTab)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {workspaceEditTab === "info" ? (
+              <section>
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <div className="text-sm font-medium">基本信息</div>
+                  <button
+                    type="button"
+                    disabled={!workspaceEditName.trim() || workspaceUpdateMutation.isPending}
+                    className="inline-flex h-7 items-center rounded bg-[hsl(var(--primary))] px-3 text-xs font-medium text-[hsl(var(--primary-foreground))] disabled:cursor-not-allowed disabled:opacity-60"
+                    onClick={() => workspaceUpdateMutation.mutate()}
+                  >
+                    {workspaceUpdateMutation.isPending ? "保存中..." : "保存"}
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 gap-3">
+                  <div>
+                    <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">名称</div>
+                    <input
+                      value={workspaceEditName}
+                      onChange={(event) => setWorkspaceEditName(event.target.value)}
+                      className="w-full rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:border-[hsl(var(--primary))]"
+                      placeholder="工作区名称"
+                    />
+                  </div>
+                  <div>
+                    <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">描述</div>
+                    <textarea
+                      value={workspaceEditDescription}
+                      onChange={(event) => setWorkspaceEditDescription(event.target.value)}
+                      className="min-h-32 w-full resize-y rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm outline-none focus:border-[hsl(var(--primary))]"
+                      placeholder="工作区用途说明"
+                    />
+                  </div>
+                </div>
+              </section>
+            ) : null}
+
+            {workspaceEditTab === "members" ? (
+              <section className="min-w-0">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <div className="text-sm font-medium">人员</div>
+                  <div ref={workspaceEditMemberSelectRef} className="relative">
+                    <button
+                      type="button"
+                      className="inline-flex h-7 items-center gap-1 rounded border border-[hsl(var(--border))] px-2 text-xs disabled:cursor-not-allowed disabled:opacity-60"
+                      disabled={prodUsersQuery.isLoading || workspaceAddMemberMutation.isPending}
+                      onClick={() => setWorkspaceEditMemberSelectOpen((value) => !value)}
+                    >
+                      <Plus className="h-3 w-3" />
+                      添加人员
+                    </button>
+                    {workspaceEditMemberSelectOpen ? (
+                      <div className="absolute right-0 top-8 z-20 max-h-56 w-64 overflow-y-auto rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 shadow-lg">
+                        {availableWorkspaceEditMembers.length ? (
+                          availableWorkspaceEditMembers.map((user: ProdUser) => {
+                            const userId = String(user.sub || "").trim()
+                            const label = workspaceUserLabel(user)
+                            return (
+                              <button
+                                key={userId}
+                                type="button"
+                                className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-xs hover:bg-[hsl(var(--accent)/0.65)]"
+                                onClick={() => workspaceAddMemberMutation.mutate(userId)}
+                              >
+                                <WorkspaceUserAvatar label={label} size="sm" />
+                                <span className="min-w-0 flex-1">
+                                  <span className="block truncate font-medium">{label}</span>
+                                  <span className="block truncate text-[11px] text-[hsl(var(--muted-foreground))]">
+                                    {user.email || user.preferred_username || userId}
+                                  </span>
+                                </span>
+                              </button>
+                            )
+                          })
+                        ) : (
+                          <div className="px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
+                            暂无可添加人员
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+                {workspaceMembersQuery.isLoading ? (
+                  <div className="text-xs text-[hsl(var(--muted-foreground))]">加载人员中...</div>
+                ) : workspaceMembersQuery.isError ? (
+                  <div className="text-xs text-red-500">{workspaceMembersQuery.error.message}</div>
+                ) : workspaceMembers.length ? (
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {workspaceMembers.map((member) => {
+                      const label = workspaceMemberLabel(member)
+                      const id = workspaceMemberId(member) || label
+                      return (
+                        <div
+                          key={id}
+                          className="group min-w-0 rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5"
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <WorkspaceUserAvatar label={label} size="sm" />
+                            <div className="min-w-0 flex-1 truncate text-xs font-medium">{label}</div>
+                            <button
+                              type="button"
+                              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[hsl(var(--muted-foreground))] opacity-0 hover:bg-[hsl(var(--muted))] hover:text-red-600 focus:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40"
+                              disabled={!workspaceMemberId(member) || workspaceRemoveMemberMutation.isPending}
+                              title="移除成员"
+                              onClick={() => workspaceRemoveMemberMutation.mutate(workspaceMemberId(member))}
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </div>
+                          <div className="mt-1 truncate text-[11px] text-[hsl(var(--muted-foreground))]">
+                            {member.email || id}
+                          </div>
+                          <span className="mt-1 inline-flex rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[11px] text-[hsl(var(--muted-foreground))]">
+                            {member.role || "member"}
+                          </span>
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <div className="text-xs text-[hsl(var(--muted-foreground))]">暂无人员</div>
+                )}
+              </section>
+            ) : null}
+
+            {workspaceEditTab === "agents" ? (
+              <section className="min-w-0">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <div className="text-sm font-medium">参与的智能体</div>
+                  <div ref={workspaceEditAgentSelectRef} className="relative">
+                    <button
+                      type="button"
+                      className="inline-flex h-7 items-center gap-1 rounded border border-[hsl(var(--border))] px-2 text-xs disabled:cursor-not-allowed disabled:opacity-60"
+                      disabled={prodAgentsQuery.isLoading || workspaceConnectAgentMutation.isPending}
+                      onClick={() => setWorkspaceEditAgentSelectOpen((value) => !value)}
+                    >
+                      <Plus className="h-3 w-3" />
+                      连接智能体
+                    </button>
+                    {workspaceEditAgentSelectOpen ? (
+                      <div className="absolute right-0 top-8 z-20 max-h-56 w-72 overflow-y-auto rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 shadow-lg">
+                        {availableWorkspaceEditAgents.length ? (
+                          availableWorkspaceEditAgents.map((agent: ProdAgentRecord) => {
+                            const agentId = prodAgentConnectId(agent)
+                            return (
+                              <button
+                                key={agent.id}
+                                type="button"
+                                className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-xs hover:bg-[hsl(var(--accent)/0.65)]"
+                                onClick={() => workspaceConnectAgentMutation.mutate(agentId)}
+                              >
+                                <Bot className="h-4 w-4 shrink-0 text-[hsl(var(--muted-foreground))]" />
+                                <span className="min-w-0 flex-1">
+                                  <span className="block truncate font-medium">{agent.name}</span>
+                                  <span className="block truncate text-[11px] text-[hsl(var(--muted-foreground))]">
+                                    {agentId}
+                                  </span>
+                                </span>
+                              </button>
+                            )
+                          })
+                        ) : (
+                          <div className="px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
+                            暂无可连接智能体
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+                {workspaceAgentsQuery.isLoading ? (
+                  <div className="text-xs text-[hsl(var(--muted-foreground))]">加载智能体中...</div>
+                ) : workspaceAgentsQuery.isError ? (
+                  <div className="text-xs text-red-500">{workspaceAgentsQuery.error.message}</div>
+                ) : workspaceAgents.length ? (
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {workspaceAgents.map((agent) => {
+                      const id = workspaceAgentId(agent) || String(agent.name || "agent")
+                      const label = workspaceAgentLabel(agent)
+                      return (
+                        <div
+                          key={id}
+                          className="group min-w-0 rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5"
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <Bot className="h-3.5 w-3.5 shrink-0 text-[hsl(var(--muted-foreground))]" />
+                            <div className="min-w-0 flex-1 truncate text-xs font-medium">{label}</div>
+                            <button
+                              type="button"
+                              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[hsl(var(--muted-foreground))] opacity-0 hover:bg-[hsl(var(--muted))] hover:text-red-600 focus:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40"
+                              disabled={!workspaceAgentId(agent) || workspaceRemoveAgentMutation.isPending}
+                              title="移除智能体"
+                              onClick={() => workspaceRemoveAgentMutation.mutate(workspaceAgentId(agent))}
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </div>
+                          <div className="mt-1 truncate text-[11px] text-[hsl(var(--muted-foreground))]">{id}</div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <div className="text-xs text-[hsl(var(--muted-foreground))]">暂无参与智能体</div>
+                )}
+              </section>
+            ) : null}
           </div>
         </div>
       ) : null}
@@ -991,6 +1544,94 @@ function workspaceUserLabel(user: ProdUser): string {
   return String(user.name || user.preferred_username || user.email || userId).trim() || "用户"
 }
 
+function workspaceMemberLabel(member: WorkspaceMember): string {
+  const id = String(member.user_id || member.id || "").trim()
+  return String(member.name || member.email || id).trim() || "成员"
+}
+
+function workspaceMemberId(member: WorkspaceMember): string {
+  return String(member.user_id || member.id || "").trim()
+}
+
+function isProdUserInWorkspaceMembers(user: ProdUser, members: WorkspaceMember[]): boolean {
+  const values = new Set(
+    [user.sub, user.email, user.name, user.preferred_username]
+      .map((value) => String(value || "").trim().toLowerCase())
+      .filter(Boolean),
+  )
+  return members.some((member) => {
+    return [member.user_id, member.id, member.email, member.name]
+      .map((value) => String(value || "").trim().toLowerCase())
+      .some((value) => values.has(value))
+  })
+}
+
+function workspaceAgentId(agent: Record<string, unknown>): string {
+  return String(agent.id || agent.agent_id || agent.agentId || "").trim()
+}
+
+function workspaceAgentLabel(agent: Record<string, unknown>): string {
+  const id = workspaceAgentId(agent)
+  return String(agent.name || agent.display_name || agent.displayName || id).trim() || "智能体"
+}
+
+function prodAgentConnectId(agent: ProdAgentRecord): string {
+  return String(agent.id).trim()
+}
+
+function isConnectableProdAgent(agent: ProdAgentRecord): boolean {
+  if (isGeneralProdAgent(agent)) {
+    return true
+  }
+  return Boolean(
+    String(agent.solution_id || "").trim() &&
+      String(agent.biz_role_id || "").trim() &&
+      String(agent.runtime_provider || "").trim(),
+  )
+}
+
+function isGeneralProdAgent(agent: ProdAgentRecord): boolean {
+  const flags = agent as ProdAgentRecord & {
+    immutable?: boolean
+    is_general_assistant?: boolean
+  }
+  return Boolean(flags.is_general_assistant || agent.id === GENERAL_BLADEAI_AGENT_ID)
+}
+
+function workspaceAgentCustomEnv(agent: Record<string, unknown>): Record<string, string> {
+  const raw = agent.custom_env ?? agent.customEnv ?? agent.env
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    return Object.fromEntries(
+      Object.entries(raw).map(([key, value]) => [key, String(value ?? "")]),
+    )
+  }
+  return {}
+}
+
+function isProdAgentConnectedToWorkspace(
+  prodAgent: ProdAgentRecord,
+  workspaceAgents: Array<Record<string, unknown>>,
+): boolean {
+  const solutionId = String(prodAgent.solution_id || "").trim()
+  const bizRoleId = String(prodAgent.biz_role_id || "").trim()
+  if (isGeneralProdAgent(prodAgent)) {
+    return workspaceAgents.some((agent) => {
+      const env = workspaceAgentCustomEnv(agent)
+      return String(agent.name || "").trim() === "bladeai" && Object.keys(env).length === 0
+    })
+  }
+  if (!solutionId || !bizRoleId) return false
+  return workspaceAgents.some((agent) => {
+    const env = workspaceAgentCustomEnv(agent)
+    return env.BLADEAI_SOLUTION_ID === solutionId && env.BLADEAI_BIZ_ROLE_ID === bizRoleId
+  })
+}
+
+function canEditWorkspace(workspace: UserWorkspace): boolean {
+  const role = String(workspace.role || "").trim().toLowerCase()
+  return role === "owner" || role === "system"
+}
+
 function isSystemProdUser(user: ProdUser): boolean {
   return [user.sub, user.name, user.preferred_username, user.email]
     .map((value) => String(value || "").trim().toLowerCase())
@@ -1012,10 +1653,11 @@ function isCurrentProdUser(
     .some((value) => currentValues.has(value))
 }
 
-function WorkspaceUserAvatar({ label }: { label: string }) {
+function WorkspaceUserAvatar({ label, size = "md" }: { label: string; size?: "sm" | "md" }) {
   const initial = label.trim().slice(0, 1).toUpperCase() || "用"
+  const sizeClass = size === "sm" ? "h-5 w-5 text-[10px]" : "h-6 w-6 text-[11px]"
   return (
-    <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--primary)/0.12)] text-[11px] font-semibold text-[hsl(var(--primary))]">
+    <span className={`inline-flex shrink-0 items-center justify-center rounded-full bg-[hsl(var(--primary)/0.12)] font-semibold text-[hsl(var(--primary))] ${sizeClass}`}>
       {initial}
     </span>
   )

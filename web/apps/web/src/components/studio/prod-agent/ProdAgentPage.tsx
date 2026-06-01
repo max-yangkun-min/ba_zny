@@ -605,7 +605,7 @@ export function ProdAgentPage() {
                     </div>
                     <div>
                       <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">
-                        {isGeneralAssistant(selectedAgent) ? "类型" : "工作区引用"}
+                        {isGeneralAssistant(selectedAgent) ? "类型" : "参与工作"}
                       </div>
                       <div className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm">
                         {isGeneralAssistant(selectedAgent) ? "内置通用助手" : "业务智能体"}
@@ -614,13 +614,13 @@ export function ProdAgentPage() {
                   </div>
                   <div>
                     <div className="mb-1 flex items-center justify-between gap-2">
-                      <div className="text-xs text-[hsl(var(--muted-foreground))]">工作区引用</div>
+                      <div className="text-xs text-[hsl(var(--muted-foreground))]">参与工作</div>
                       <button
                         type="button"
                         className="inline-flex h-7 items-center gap-1 rounded border border-[hsl(var(--border))] px-2 text-xs text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-60"
                         disabled={refreshWorkspaceReferenceMutation.isPending}
                         onClick={() => refreshWorkspaceReferenceMutation.mutate()}
-                        title="刷新工作区引用"
+                        title="刷新参与工作"
                       >
                         <RefreshCw className={`h-3 w-3 ${refreshWorkspaceReferenceMutation.isPending ? "animate-spin" : ""}`} />
                         刷新
@@ -630,7 +630,7 @@ export function ProdAgentPage() {
                       {workspaceReferenceQuery.isLoading ? (
                         <div className="text-xs text-[hsl(var(--muted-foreground))]">检查工作区使用情况中...</div>
                       ) : workspaceReferenceQuery.isError || refreshWorkspaceReferenceMutation.isError ? (
-                        <div className="text-xs text-red-500">工作区引用检查失败</div>
+                        <div className="text-xs text-red-500">参与工作检查失败</div>
                       ) : (workspaceReferenceQuery.data?.items ?? []).length ? (
                         <div className="grid grid-cols-2 gap-1.5">
                           {(workspaceReferenceQuery.data?.items ?? []).map((workspace) => (
@@ -648,7 +648,7 @@ export function ProdAgentPage() {
                           ))}
                         </div>
                       ) : (
-                        <div className="text-xs text-[hsl(var(--muted-foreground))]">暂无工作区引用</div>
+                        <div className="text-xs text-[hsl(var(--muted-foreground))]">暂无参与工作</div>
                       )}
                     </div>
                   </div>
