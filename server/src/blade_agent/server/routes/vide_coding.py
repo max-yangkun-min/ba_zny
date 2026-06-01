@@ -17,7 +17,6 @@ from pydantic import BaseModel
 
 from blade_agent.host.sessions import TemplateId
 from blade_agent.server.deps import get_current_user_id, get_engine, get_vibe_coding_store
-from blade_agent.services.license import check_license, is_license_check_enabled
 from blade_agent.services import vibe_coding as svc
 
 logger = logging.getLogger(__name__)
@@ -80,11 +79,6 @@ def create_vibe_coding_session(
     body: CreateVibeCodingSessionRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    if is_license_check_enabled():
-        result = check_license()
-        if not result["validate"]:
-            raise HTTPException(500, "License无效  " + result.get("message", ""))
-
     templates_dir = svc.resolve_templates_dir()
     try:
         source_path = svc.template_source_path(templates_dir, body.coding_template)
@@ -198,11 +192,6 @@ def import_session(
     user_id: str = Depends(get_current_user_id),
 ):
     """从导出的 zip 创建新 session，重新分配端口。"""
-    if is_license_check_enabled():
-        result = check_license()
-        if not result["validate"]:
-            raise HTTPException(500, "License无效  " + result.get("message", ""))
-
     content = file.file.read()
     try:
         zf = zipfile.ZipFile(io.BytesIO(content))

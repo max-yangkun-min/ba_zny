@@ -46,7 +46,6 @@ from .routes import (
     frontend_config,
     gis,
     health,
-    licenses,
     memories,
     payload_logs,
     published_apps,
@@ -528,7 +527,6 @@ def create_app(
     app.include_router(scenarios.router)
     app.include_router(software_factory.router)
     app.include_router(registry.router)
-    app.include_router(licenses.router)
     app.include_router(swagger.router)
     app.include_router(frontend_config.router)
     app.include_router(vide_coding.router)

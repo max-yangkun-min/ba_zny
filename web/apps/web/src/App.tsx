@@ -27,7 +27,6 @@ const EmbedView = lazyNamed(() => import("./pages/EmbedView"), "EmbedView")
 const GisSessionRouteComponent = lazyNamed(() => import("./pages/GisPage"), "GisSessionRoute")
 const GisLandingRouteComponent = lazyNamed(() => import("./pages/GisPage"), "GisLandingRoute")
 const HomePage = lazyNamed(() => import("./pages/HomePage"), "HomePage")
-const LicenseView = lazyNamed(() => import("./pages/LicenseView"), "LicenseView")
 const LoginPage = lazyNamed(() => import("./pages/LoginPage"), "LoginPage")
 const SolutionShell = lazyNamed(() => import("./layouts/SolutionShell"), "SolutionShell")
 const SkillsPage = lazyNamed(
@@ -187,7 +186,6 @@ function MainApp() {
         <Redirect to="/chat" />
       </Route>
       <Route path="/history/:sessionId" component={HistoryPage} />
-      <Route path="/license" component={LicenseView} />
       <Route path="/solutions" component={SolutionsPage} />
       <Route path="/scheduled" component={ScheduledTasksPage} />
       <Route path="/debug/:sessionId" component={DebugLogPage} />

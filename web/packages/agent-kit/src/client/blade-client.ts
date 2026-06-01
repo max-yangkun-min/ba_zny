@@ -4,7 +4,6 @@ import { AuthResource } from "./resources/auth"
 import { EnvBucketsResource } from "./resources/env-buckets"
 import { GisResource } from "./resources/gis"
 import { HeadlessResource } from "./resources/headless"
-import { LicensesResource } from "./resources/licenses"
 import { MemoriesResource } from "./resources/memories"
 import { ModelsResource } from "./resources/models"
 import { PublishedAppsResource } from "./resources/published-apps"
@@ -38,7 +37,6 @@ export class BladeClient {
   readonly envBuckets: EnvBucketsResource
   readonly gis: GisResource
   readonly headless: HeadlessResource
-  readonly licenses: LicensesResource
   readonly memories: MemoriesResource
   readonly models: ModelsResource
   readonly publishedApps: PublishedAppsResource
@@ -61,7 +59,6 @@ export class BladeClient {
     this.envBuckets = new EnvBucketsResource(this)
     this.gis = new GisResource(this)
     this.headless = new HeadlessResource(this)
-    this.licenses = new LicensesResource(this)
     this.memories = new MemoriesResource(this)
     this.models = new ModelsResource(this)
     this.publishedApps = new PublishedAppsResource(this)

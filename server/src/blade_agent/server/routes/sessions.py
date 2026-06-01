@@ -76,7 +76,6 @@ from blade_agent.server.routes.sessions_helpers import (
     _should_hide_workspace_entry,
     _sync_skill_resource_index,
 )
-from blade_agent.services.license import check_license, is_license_check_enabled
 from blade_agent.services.sandbox_port_pool import SandboxPortPoolExhausted
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
@@ -233,12 +232,6 @@ def list_sessions(
 
 @router.post("")
 def create_session(body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)):
-    # Check license if enabled
-    if is_license_check_enabled():
-        result = check_license()
-        if not result["validate"]:
-            raise HTTPException(500, "License无效  " + result.get("message", ""))
-
     engine = get_engine()
     try:
         validate_allowed_model(body.model)
@@ -1101,11 +1094,6 @@ def import_session(
     user_id: str = Depends(get_current_user_id),
 ):
     """从导出的 zip 创建新 session。"""
-    if is_license_check_enabled():
-        result = check_license()
-        if not result["validate"]:
-            raise HTTPException(500, "License无效  " + result.get("message", ""))
-
     engine = get_engine()
     return import_session_archive(engine, file, name, user_id, solution_id=solution_id)
 
