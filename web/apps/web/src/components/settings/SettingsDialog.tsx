@@ -85,7 +85,7 @@ export function SettingsDialog({
     setResettingComputer(true)
     try {
       await userPreferencesApi.resetComputer()
-      toast.success("我的电脑已重置")
+      toast.success("云电脑已重置")
       setResetConfirmOpen(false)
     } catch (error) {
       toast.error(await getResetComputerErrorMessage(error))
@@ -97,7 +97,7 @@ export function SettingsDialog({
   const upgradeMutation = useMutation({
     mutationFn: () => userPreferencesApi.upgradeComputer(),
     onSuccess: async () => {
-      toast.success("我的电脑已升级")
+      toast.success("云电脑已升级")
       setUpgradeConfirmOpen(false)
       await queryClient.invalidateQueries({ queryKey: ["computer-upgrade-status"] })
     },
@@ -268,11 +268,11 @@ function ResetComputerConfirmDialog({
         <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] px-5 py-4">
           <MonitorX size={16} className="text-[hsl(var(--destructive))]" />
           <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">
-            重置我的电脑
+            重置云电脑
           </h3>
         </div>
         <div className="px-5 py-4 text-sm leading-6 text-[hsl(var(--foreground))]">
-          重置后，"我的电脑"里所有装过的工具、登录状态、个人文件都会清空，无法恢复。确定重置吗？
+          重置后，"云电脑"里所有装过的工具、登录状态、个人文件都会清空，无法恢复。确定重置吗？
         </div>
         <div className="flex justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
           <button
@@ -529,7 +529,7 @@ function GeneralPanel(props: GeneralPanelProps) {
         )}
         <div className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--destructive))/0.35] bg-[hsl(var(--card))] px-3 py-2">
           <div className="min-w-0">
-            <div className="text-sm text-[hsl(var(--foreground))]">重置我的电脑</div>
+            <div className="text-sm text-[hsl(var(--foreground))]">重置云电脑</div>
             <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
               清空已装工具、登录状态和个人文件。
             </div>
@@ -607,6 +607,6 @@ function getComputerUpgradeDescription(
     case "no_target":
       return "暂无可升级的新版本。"
     case "no_container":
-      return "尚未创建电脑，无需升级。"
+      return "尚未创建云电脑，无需升级。"
   }
 }

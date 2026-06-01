@@ -735,7 +735,7 @@ export function HomeInput({
                     }`}
                   >
                     <Computer size={14} aria-hidden="true" />
-                    <span>我的电脑</span>
+                    <span>云电脑</span>
                   </button>
                 </Tooltip.Trigger>
                 <Tooltip.Portal>
@@ -745,7 +745,7 @@ export function HomeInput({
                     sideOffset={8}
                     className="z-50 max-w-[300px] rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-3 py-2 text-left text-[11px] leading-5 text-[hsl(var(--popover-foreground))] shadow-lg"
                   >
-                    <div className="font-medium">我的电脑（持久会话）</div>
+                    <div className="font-medium">云电脑（持久会话）</div>
                     <div>装过的工具和登录信息会保留，下次回来直接用。适合：长期项目、需要登录账号的服务。</div>
                     <div className="mt-2 font-medium">临时对话（默认）</div>
                     <div>每次都是干净环境，结束自动清理。适合：一次性任务、敏感信息处理。</div>
