@@ -55,6 +55,7 @@ from .routes import (
     prod_solution,
     registry,
     scheduled_tasks,
+    self_test,
     software_factory,
     scenarios,
     session_extra_info,
@@ -528,6 +529,7 @@ def create_app(
     app.include_router(software_factory.router)
     app.include_router(registry.router)
     app.include_router(swagger.router)
+    app.include_router(self_test.router)
     app.include_router(frontend_config.router)
     app.include_router(vide_coding.router)
     app.include_router(env.router)

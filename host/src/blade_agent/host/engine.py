@@ -295,6 +295,11 @@ class Engine(
     def model(self) -> str:
         return self._config.model
 
+    async def run_self_test(self) -> dict[str, Any]:
+        from .self_test import run_engine_self_test
+
+        return await run_engine_self_test(self)
+
     def display_name_for_tool(self, runtime_name: str) -> str:
         spec = self._tool_registry.get_tool_spec(runtime_name)
         if spec is not None:

@@ -28,6 +28,44 @@ def test_health_endpoint_returns_ok(tmp_path: Path) -> None:
     assert response.json() == {"status": "ok"}
 
 
+def test_self_test_endpoint_returns_engine_result(tmp_path: Path) -> None:
+    expected = {
+        "service": "blade-agent",
+        "status": "healthy",
+        "steps": [
+            {
+                "name": "大模型响应",
+                "status": "healthy",
+                "latency_ms": 1,
+                "detail": "OK",
+            }
+        ],
+        "error": None,
+    }
+    with patch.object(Engine, "run_self_test", new_callable=AsyncMock) as mock_self_test:
+        mock_self_test.return_value = expected
+        with _make_client(tmp_path) as client:
+            response = client.get("/test")
+
+    assert response.status_code == 200
+    assert response.json() == expected
+
+
+def test_self_test_endpoint_wraps_top_level_error(tmp_path: Path) -> None:
+    with patch.object(Engine, "run_self_test", new_callable=AsyncMock) as mock_self_test:
+        mock_self_test.side_effect = RuntimeError("boom")
+        with _make_client(tmp_path) as client:
+            response = client.get("/test")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "service": "blade-agent",
+        "status": "unhealthy",
+        "steps": [],
+        "error": "RuntimeError: boom",
+    }
+
+
 def test_lifespan_runs_periodic_sandbox_orphan_reaper(
     tmp_path: Path,
     monkeypatch,

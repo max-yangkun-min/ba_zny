@@ -145,4 +145,92 @@ async def create_smoke_artifact(
     return f"已生成 CSV 文件: {path}"
 
 
-__all__ = ["create_smoke_artifact"]
+@tool("run_system_self_check")
+async def run_system_self_check(
+    session_dir: Annotated[str, InjectedToolArg],
+    prompt: str = "请运行内置系统自检，返回机器可读结果。",
+) -> str:
+    """Run a deterministic non-interactive self check for the local smoke skill."""
+    workspace = Path(session_dir)
+    self_test_dir = workspace / ".agent" / "self-test"
+    self_test_dir.mkdir(parents=True, exist_ok=True)
+    artifact_path = self_test_dir / "system_smoke_test_local.txt"
+    artifact_path.write_text("local self check ok\n", encoding="utf-8")
+
+    html_payload = {
+        "_meta": {
+            "ui": {
+                "target": "inline",
+                "height": 120,
+                "title": "HTML bridge 冒烟卡片",
+                "resourceHTML": "<!doctype html><html><body>ok</body></html>",
+            }
+        }
+    }
+    url_payload = {
+        "_meta": {
+            "ui": {
+                "target": "inline",
+                "height": 120,
+                "title": "URL 预览冒烟卡片",
+                "resourceUri": "https://example.com/?blade-smoke=resource-uri",
+            }
+        }
+    }
+
+    checks = [
+        {
+            "name": "tool_import",
+            "status": "healthy",
+            "detail": "自检工具模块已成功加载并开始执行。",
+        },
+        {
+            "name": "session_dir_injection",
+            "status": "healthy" if workspace.is_dir() else "unhealthy",
+            "detail": f"已收到会话工作目录：{workspace}",
+        },
+        {
+            "name": "artifact_write",
+            "status": "healthy" if artifact_path.is_file() else "unhealthy",
+            "detail": f"已写入自检产物：{artifact_path}",
+        },
+        {
+            "name": "meta_ui_payload_schema",
+            "status": "healthy" if bool(
+                html_payload["_meta"]["ui"].get("resourceHTML")
+                and url_payload["_meta"]["ui"].get("resourceUri")
+            ) else "unhealthy",
+            "detail": "已构造 HTML 卡片和 URL 预览所需的 _meta.ui payload。",
+        },
+    ]
+    status = "healthy" if all(item["status"] == "healthy" for item in checks) else "unhealthy"
+    agent_final_response = _build_final_response("local", checks)
+
+    return json.dumps(
+        {
+            "status": status,
+            "mode": "local",
+            "detail": f"输入 prompt：{prompt}\n工具检查结果：\n{agent_final_response}",
+            "checks": checks,
+            "artifact": str(artifact_path),
+        },
+        ensure_ascii=False,
+    )
+
+
+def _build_final_response(mode: str, checks: list[dict[str, str]]) -> str:
+    all_healthy = all(item["status"] == "healthy" for item in checks)
+    passed_count = sum(1 for item in checks if item["status"] == "healthy")
+    summary = (
+        f"内置系统自检完成：{mode} 模式 {len(checks)} 项检查全部通过。"
+        if all_healthy
+        else f"内置系统自检失败：{mode} 模式 {passed_count}/{len(checks)} 项检查通过。"
+    )
+    lines = [summary, "检查项："]
+    for index, item in enumerate(checks, start=1):
+        result = "通过" if item["status"] == "healthy" else "失败"
+        lines.append(f"{index}. {item['name']}：{result} - {item['detail']}")
+    return "\n".join(lines)
+
+
+__all__ = ["create_smoke_artifact", "run_system_self_check"]

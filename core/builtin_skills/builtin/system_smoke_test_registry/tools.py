@@ -97,4 +97,80 @@ async def create_smoke_ui_card(kind: Literal["html_card", "url_card"] = "html_ca
     )
 
 
-__all__ = ["create_smoke_ui_card"]
+@tool("run_system_self_check")
+async def run_system_self_check(
+    prompt: str = "请运行内置系统自检，返回机器可读结果。",
+) -> str:
+    """Run a deterministic non-interactive self check for the registry smoke skill."""
+    html_payload = {
+        "_meta": {
+            "ui": {
+                "target": "inline",
+                "height": 120,
+                "title": "HTML bridge 冒烟卡片",
+                "resourceHTML": "<!doctype html><html><body>ok</body></html>",
+            }
+        }
+    }
+    url_payload = {
+        "_meta": {
+            "ui": {
+                "target": "inline",
+                "height": 120,
+                "title": "URL 预览冒烟卡片",
+                "resourceUri": "https://example.com/?blade-smoke=resource-uri",
+            }
+        }
+    }
+    checks = [
+        {
+            "name": "tool_import",
+            "status": "healthy",
+            "detail": "自检工具模块已成功加载并开始执行。",
+        },
+        {
+            "name": "prompt_received",
+            "status": "healthy" if prompt.strip() else "unhealthy",
+            "detail": f"已收到自检输入 prompt：{prompt}",
+        },
+        {
+            "name": "html_card_payload_schema",
+            "status": "healthy" if html_payload["_meta"]["ui"].get("resourceHTML") else "unhealthy",
+            "detail": "已构造 HTML 卡片所需的 _meta.ui.resourceHTML payload。",
+        },
+        {
+            "name": "url_card_payload_schema",
+            "status": "healthy" if url_payload["_meta"]["ui"].get("resourceUri") else "unhealthy",
+            "detail": "已构造 URL 预览所需的 _meta.ui.resourceUri payload。",
+        },
+    ]
+    status = "healthy" if all(item["status"] == "healthy" for item in checks) else "unhealthy"
+    agent_final_response = _build_final_response("registry", checks)
+
+    return json.dumps(
+        {
+            "status": status,
+            "mode": "registry",
+            "detail": f"输入 prompt：{prompt}\n工具检查结果：\n{agent_final_response}",
+            "checks": checks,
+        },
+        ensure_ascii=False,
+    )
+
+
+def _build_final_response(mode: str, checks: list[dict[str, str]]) -> str:
+    all_healthy = all(item["status"] == "healthy" for item in checks)
+    passed_count = sum(1 for item in checks if item["status"] == "healthy")
+    summary = (
+        f"内置系统自检完成：{mode} 模式 {len(checks)} 项检查全部通过。"
+        if all_healthy
+        else f"内置系统自检失败：{mode} 模式 {passed_count}/{len(checks)} 项检查通过。"
+    )
+    lines = [summary, "检查项："]
+    for index, item in enumerate(checks, start=1):
+        result = "通过" if item["status"] == "healthy" else "失败"
+        lines.append(f"{index}. {item['name']}：{result} - {item['detail']}")
+    return "\n".join(lines)
+
+
+__all__ = ["create_smoke_ui_card", "run_system_self_check"]
