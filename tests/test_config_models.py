@@ -56,6 +56,139 @@ def test_models_config_returns_default_and_remote_models(monkeypatch) -> None:
     }
 
 
+def test_models_config_only_includes_text_input_models(monkeypatch) -> None:
+    monkeypatch.setenv("MODEL_ID", "text-model")
+    monkeypatch.setenv("BASE_URL", "http://model.test/v1")
+
+    monkeypatch.setattr(
+        config.httpx,
+        "get",
+        lambda *args, **kwargs: httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": "text-model", "input": ["text"]},
+                    {"id": "vision-model", "input": ["image"]},
+                    {"id": "mixed-model", "input": ["image", "text"]},
+                    {"id": "legacy-model"},
+                    {"id": "unknown-input-model", "input": "text"},
+                ]
+            },
+        ),
+    )
+
+    with _client() as client:
+        response = client.get("/api/config/models")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "default": "text-model",
+        "models": [
+            {"id": "text-model", "label": "text-model"},
+            {"id": "mixed-model", "label": "mixed-model"},
+            {"id": "legacy-model", "label": "legacy-model"},
+            {"id": "unknown-input-model", "label": "unknown-input-model"},
+        ],
+    }
+
+
+def test_models_config_reads_openrouter_input_modalities(monkeypatch) -> None:
+    monkeypatch.setenv("MODEL_ID", "text-model")
+    monkeypatch.setenv("BASE_URL", "http://model.test/v1")
+
+    monkeypatch.setattr(
+        config.httpx,
+        "get",
+        lambda *args, **kwargs: httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "text-model",
+                        "architecture": {"input_modalities": ["text"]},
+                    },
+                    {
+                        "id": "image-model",
+                        "architecture": {"input_modalities": ["image"]},
+                    },
+                    {
+                        "id": "mixed-model",
+                        "architecture": {"input_modalities": ["image", "text"]},
+                    },
+                ]
+            },
+        ),
+    )
+
+    with _client() as client:
+        response = client.get("/api/config/models")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "default": "text-model",
+        "models": [
+            {"id": "text-model", "label": "text-model"},
+            {"id": "mixed-model", "label": "mixed-model"},
+        ],
+    }
+
+
+def test_models_config_does_not_fallback_when_all_remote_models_are_non_text(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("MODEL_ID", "vision-model")
+    monkeypatch.setenv("BASE_URL", "http://model.test/v1")
+
+    monkeypatch.setattr(
+        config.httpx,
+        "get",
+        lambda *args, **kwargs: httpx.Response(
+            200,
+            json={"data": [{"id": "vision-model", "input": ["image"]}]},
+        ),
+    )
+
+    with _client() as client:
+        response = client.get("/api/config/models")
+
+    assert response.status_code == 200
+    assert response.json() == {"default": "", "models": []}
+
+
+def test_models_config_keeps_allowed_default_when_remote_omits_it(monkeypatch) -> None:
+    monkeypatch.setenv("MODEL_ID", "provider/default-text-model")
+    monkeypatch.setenv("BASE_URL", "http://model.test/v1")
+    monkeypatch.setenv("BLADE_ALLOWED_MODELS", "default-text-model")
+
+    monkeypatch.setattr(
+        config.httpx,
+        "get",
+        lambda *args, **kwargs: httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": "provider/other-text-model", "input": ["text"]},
+                    {"id": "provider/vision-model", "input": ["image"]},
+                ]
+            },
+        ),
+    )
+
+    with _client() as client:
+        response = client.get("/api/config/models")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "default": "provider/default-text-model",
+        "models": [
+            {
+                "id": "provider/default-text-model",
+                "label": "provider/default-text-model",
+            }
+        ],
+    }
+
+
 def test_models_config_degrades_to_default_when_base_url_missing(monkeypatch) -> None:
     monkeypatch.setenv("MODEL_ID", "env-model")
     monkeypatch.delenv("BASE_URL", raising=False)
