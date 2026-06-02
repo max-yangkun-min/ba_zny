@@ -9,9 +9,8 @@ from typing import Any
 from .docker_runtime import collect_container_env, resolve_container_user
 from .docker_utils import (
     HOST_GATEWAY_ALIAS,
-    LOCAL_NPM_REGISTRY,
-    LOCAL_PIP_INDEX_URL,
     PROXY_ENV_KEYS,
+    apply_package_registry_env,
     rewrite_loopback_proxy,
 )
 
@@ -21,7 +20,8 @@ CONTAINER_AGENT_HOME = f"{WORKSPACE_MOUNT_PATH}/.home"
 
 @dataclass(frozen=True, slots=True)
 class SandboxContainerSpecConfig:
-    local_registry: bool = False
+    pip_index_url: str = ""
+    npm_config_registry: str = ""
     env_passthrough_prefixes: list[str] = field(default_factory=lambda: [
         "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
         "http_proxy", "https_proxy", "no_proxy",
@@ -50,10 +50,11 @@ def build_sandbox_container_spec(
         proxy_env_keys=set(PROXY_ENV_KEYS),
         rewrite_proxy=rewrite_loopback_proxy,
     )
-    if config.local_registry:
-        env["PIP_INDEX_URL"] = LOCAL_PIP_INDEX_URL
-        env["PIP_TRUSTED_HOST"] = HOST_GATEWAY_ALIAS
-        env["NPM_CONFIG_REGISTRY"] = LOCAL_NPM_REGISTRY
+    apply_package_registry_env(
+        env,
+        pip_index_url=config.pip_index_url,
+        npm_config_registry=config.npm_config_registry,
+    )
     return SandboxContainerSpec(
         user=resolve_container_user(),
         working_dir=WORKSPACE_MOUNT_PATH,

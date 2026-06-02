@@ -16,14 +16,21 @@ PROXY_ENV_KEYS = {
     "http_proxy", "https_proxy", "all_proxy",
 }
 
-# 内网包代理：宿主机上 30020 端口的 Nexus（pypi-proxy / npm-proxy）
-LOCAL_REGISTRY_PORT = 30020
-LOCAL_PIP_INDEX_URL = (
-    f"http://{HOST_GATEWAY_ALIAS}:{LOCAL_REGISTRY_PORT}/repository/pypi-proxy/simple/"
-)
-LOCAL_NPM_REGISTRY = (
-    f"http://{HOST_GATEWAY_ALIAS}:{LOCAL_REGISTRY_PORT}/repository/npm-proxy/"
-)
+def apply_package_registry_env(
+    env: dict[str, str],
+    *,
+    pip_index_url: str,
+    npm_config_registry: str,
+) -> None:
+    """Inject package registry settings for sandbox containers."""
+
+    if pip_index_url:
+        env["PIP_INDEX_URL"] = pip_index_url
+        host = urlparse(pip_index_url).hostname
+        if host:
+            env["PIP_TRUSTED_HOST"] = host
+    if npm_config_registry:
+        env["NPM_CONFIG_REGISTRY"] = npm_config_registry
 
 
 def rewrite_loopback_proxy(value: str) -> str:

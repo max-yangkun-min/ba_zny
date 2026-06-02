@@ -322,7 +322,8 @@ class DeployManager:
 
         spec = build_sandbox_container_spec(
             SandboxContainerSpecConfig(
-                local_registry=self._config.local_registry,
+                pip_index_url=self._config.pip_index_url,
+                npm_config_registry=self._config.npm_config_registry,
                 env_passthrough_prefixes=self._config.env_passthrough_prefixes,
             )
         )

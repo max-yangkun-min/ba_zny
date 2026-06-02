@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import pytest
 
+from blade_agent.host._engine_helpers import build_sandbox_config
+from blade_agent.host.llm.config import EngineConfig
 from blade_agent.host.sandbox.docker import DockerSandboxProvider, SandboxConfig
 from blade_agent.host.sandbox.docker_utils import rewrite_loopback_proxy
 
@@ -44,7 +46,7 @@ def test_collect_env_rewrites_proxy(monkeypatch: pytest.MonkeyPatch, tmp_path) -
     assert env["NO_PROXY"] == "localhost,127.0.0.1"
 
 
-def test_collect_env_skips_local_registry_by_default(tmp_path) -> None:
+def test_collect_env_skips_package_registries_by_default(tmp_path) -> None:
     provider = DockerSandboxProvider(
         root=tmp_path,
         session_id="s1",
@@ -57,20 +59,28 @@ def test_collect_env_skips_local_registry_by_default(tmp_path) -> None:
     assert "NPM_CONFIG_REGISTRY" not in env
 
 
-def test_collect_env_injects_local_registry_when_enabled(tmp_path) -> None:
+def test_collect_env_injects_configured_registries(tmp_path) -> None:
     provider = DockerSandboxProvider(
         root=tmp_path,
         session_id="s1",
-        config=SandboxConfig(local_registry=True),
+        config=SandboxConfig(
+            pip_index_url="http://mirror.example.com/pypi/simple",
+            npm_config_registry="http://mirror.example.com/npm/",
+        ),
     )
     env = provider._collect_env()
 
-    assert (
-        env["PIP_INDEX_URL"]
-        == "http://host.docker.internal:30020/repository/pypi-proxy/simple/"
-    )
-    assert env["PIP_TRUSTED_HOST"] == "host.docker.internal"
-    assert (
-        env["NPM_CONFIG_REGISTRY"]
-        == "http://host.docker.internal:30020/repository/npm-proxy/"
-    )
+    assert env["PIP_INDEX_URL"] == "http://mirror.example.com/pypi/simple"
+    assert env["PIP_TRUSTED_HOST"] == "mirror.example.com"
+    assert env["NPM_CONFIG_REGISTRY"] == "http://mirror.example.com/npm/"
+
+def test_engine_config_passes_configured_registries_to_sandbox(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SANDBOX_PIP_INDEX_URL", "http://mirror.example.com/pypi/simple")
+    monkeypatch.setenv("SANDBOX_NPM_CONFIG_REGISTRY", "http://mirror.example.com/npm/")
+
+    config = build_sandbox_config(EngineConfig())
+
+    assert config.pip_index_url == "http://mirror.example.com/pypi/simple"
+    assert config.npm_config_registry == "http://mirror.example.com/npm/"

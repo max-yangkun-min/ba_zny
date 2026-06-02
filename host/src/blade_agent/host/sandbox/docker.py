@@ -40,10 +40,8 @@ from .docker_bg import (
     read_last_active,
 )
 from .docker_utils import (
-    HOST_GATEWAY_ALIAS,
-    LOCAL_NPM_REGISTRY,
-    LOCAL_PIP_INDEX_URL,
     PROXY_ENV_KEYS,
+    apply_package_registry_env,
     close_docker_stream,
     rewrite_loopback_proxy,
     shell_quote,
@@ -164,7 +162,8 @@ class SandboxConfig:
     image: str = "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:latest"
     session_cleanup_timeout_sec: int = 1800
     orphan_grace_period_sec: int = 300
-    local_registry: bool = False
+    pip_index_url: str = ""
+    npm_config_registry: str = ""
     temp_mem_limit: str = "768m"
     temp_cpu_shares: int = 512
     temp_storage_size: str = "5G"
@@ -798,10 +797,11 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
             proxy_env_keys=set(PROXY_ENV_KEYS),
             rewrite_proxy=rewrite_loopback_proxy,
         )
-        if self._config.local_registry:
-            env["PIP_INDEX_URL"] = LOCAL_PIP_INDEX_URL
-            env["PIP_TRUSTED_HOST"] = HOST_GATEWAY_ALIAS
-            env["NPM_CONFIG_REGISTRY"] = LOCAL_NPM_REGISTRY
+        apply_package_registry_env(
+            env,
+            pip_index_url=self._config.pip_index_url,
+            npm_config_registry=self._config.npm_config_registry,
+        )
         return env
 
     def _resolve_container_user(self) -> str | None:

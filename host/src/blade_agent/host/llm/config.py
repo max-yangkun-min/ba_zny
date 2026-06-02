@@ -268,9 +268,16 @@ class EngineConfig(BaseSettings):
         default="registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:latest",
         validation_alias=AliasChoices("SANDBOX_IMAGE", "sandbox_image"),
     )
-    sandbox_local_registry: bool = Field(
-        default=False,
-        validation_alias=AliasChoices("SANDBOX_LOCAL_REGISTRY", "sandbox_local_registry"),
+    sandbox_pip_index_url: str = Field(
+        default="",
+        validation_alias=AliasChoices("SANDBOX_PIP_INDEX_URL", "sandbox_pip_index_url"),
+    )
+    sandbox_npm_config_registry: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "SANDBOX_NPM_CONFIG_REGISTRY",
+            "sandbox_npm_config_registry",
+        ),
     )
     sandbox_max_pipe_capture_bytes: int = Field(
         default=10 * 1024 * 1024,

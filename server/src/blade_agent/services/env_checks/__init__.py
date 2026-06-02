@@ -11,7 +11,6 @@ from ._common import CheckResult
 from . import (
     check_context_window,
     check_image_mode,
-    check_local_registry,
     check_model_api,
     check_sandbox_image,
     check_sandbox_registries,
@@ -35,7 +34,6 @@ CHECK_SPECS: list[tuple[str, str, list[str]]] = [
         ["BASE_URL", "API_KEY", "MODEL_ID", "CONTEXT_WINDOW"],
     ),
     ("sandbox_image", "沙盒:镜像检查", ["SANDBOX_ENABLED", "SANDBOX_IMAGE"]),
-    ("local_registry", "沙盒:宿主机源可用性", ["SANDBOX_LOCAL_REGISTRY"]),
     ("sandbox_registries", "沙盒:自定义依赖源检查", ["SANDBOX_PIP_INDEX_URL", "SANDBOX_NPM_CONFIG_REGISTRY"]),
 ]
 
@@ -47,7 +45,6 @@ CHECK_ORDER = [
     "vision",
     "image_mode",
     "sandbox_image",
-    "local_registry",
     "sandbox_registries",
 ]
 
@@ -64,6 +61,5 @@ def make_runners() -> dict[str, CheckRunner]:
         "image_mode": lambda c, _v: check_image_mode.run(c),
         "context_window": lambda c, _v: check_context_window.run(c),
         "sandbox_image": lambda c, _v: check_sandbox_image.run(c),
-        "local_registry": lambda c, _v: check_local_registry.run(c),
         "sandbox_registries": lambda _c, v: check_sandbox_registries.run(v),
     }

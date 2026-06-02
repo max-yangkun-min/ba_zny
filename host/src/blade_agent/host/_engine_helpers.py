@@ -220,7 +220,8 @@ _CHILD_AGENT_ASKUSER_INSTRUCTION = (
 def build_sandbox_config(host_config: Any) -> SandboxConfig:
     return SandboxConfig(
         image=host_config.sandbox_image,
-        local_registry=host_config.sandbox_local_registry,
+        pip_index_url=getattr(host_config, "sandbox_pip_index_url", ""),
+        npm_config_registry=getattr(host_config, "sandbox_npm_config_registry", ""),
         max_pipe_capture_bytes=host_config.sandbox_max_pipe_capture_bytes,
         temp_mem_limit=getattr(host_config, "sandbox_temp_mem_limit", "768m"),
         temp_cpu_shares=getattr(host_config, "sandbox_temp_cpu_shares", 512),
