@@ -8,7 +8,7 @@ import {
   useUiStore,
 } from "@blade-hq/agent-kit/react"
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query"
-import { Loader2, Pin, Rocket, Search, Upload } from "lucide-react"
+import { Code2, Loader2, Pin, Rocket, Search, Upload } from "lucide-react"
 import { useDeferredValue, useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
@@ -151,6 +151,19 @@ export function HomeSidebar() {
 
       <section className="group/history flex min-h-0 flex-1 flex-col border-t border-sidebar-border pt-6">
         <nav className="mb-4 space-y-1 px-1">
+          <Link
+            href="/studio/vibe-coding"
+            className={cn(
+              "flex items-center gap-2 rounded-md px-2 py-2 font-medium transition-colors",
+              SIDEBAR_PRIMARY_TEXT_CLASS,
+              location === "/studio/vibe-coding"
+                ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
+                : "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
+            )}
+          >
+            <Code2 size={14} aria-hidden="true" />
+            <span>软件工厂</span>
+          </Link>
           <Link
             href="/apps"
             className={cn(

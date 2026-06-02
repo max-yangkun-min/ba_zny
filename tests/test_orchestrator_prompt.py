@@ -121,12 +121,16 @@ def test_vibe_coding_v2_prompt_renders_template_ports_and_blade_ui() -> None:
 
     prompt = result.system_prompt
     assert "| `react-fastapi` | React + FastAPI 前后端 Web 应用，适合带界面的业务应用 |" in prompt
-    assert "cp -R .code_templates/react-fastapi/. ./" in prompt
+    assert 'mkdir -p "$PROJECT_NAME"' in prompt
+    assert 'cp -R .code_templates/react-fastapi/. "$PROJECT_NAME/"' in prompt
     assert "| 5000 | http://app.local:30000 |" in prompt
     assert "| 5001 | http://app.local:30001 |" in prompt
     assert 'blade ui --url "<用户访问地址>"' in prompt
     assert "blade ui --html ./report.html --title 报告" in prompt
     assert "http://localhost:5001" in prompt
+    assert "start: cd backend && python -m uvicorn app:app --host 0.0.0.0 --port 5001" in prompt
+    assert "include:" in prompt
+    assert "清单字段里没有 `copy_dir`" in prompt
 
 
 def test_prompt_builder_tool_guidance_uses_llm_visible_tool_names() -> None:

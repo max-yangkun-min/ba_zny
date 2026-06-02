@@ -1,468 +1,454 @@
 import {
-  type VibeCodingSessionInfo,
-  deleteVibeCodingSession,
-  exportVibeCodingSession,
-  getVibeCodingSessionDebugStatus,
-  getVibeCodingDeployStatus,
-  importVibeCodingSession,
-  listVibeCodingSessionInfos,
-} from "@blade-hq/agent-kit/api/vibe-coding"
-import { useMutation, useQuery, useQueryClient, useQueries } from "@tanstack/react-query"
-import { Code2, Download, ExternalLink, Loader2, Trash2, Triangle, Upload } from "lucide-react"
+  buildMessageContent,
+  getSocket,
+  publishedAppsApi,
+  sessionsApi,
+  type PublishedApp,
+  type PublishedAppStatus,
+  type SessionInfo,
+  useSessionStore,
+} from "@blade-hq/agent-kit/react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import {
+  ArrowRight,
+  ExternalLink,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Rocket,
+  Search,
+  Trash2,
+} from "lucide-react"
+import { type ReactNode, useMemo, useState } from "react"
 import { toast } from "sonner"
-import { type ReactNode, useRef, useState } from "react"
+import { useLocation } from "wouter"
 
-const CODING_TEMPLATES: { id: string; label: string }[] = [
-  { id: "basic-app", label: "基本应用" },
-  { id: "electron-app", label: "桌面应用" },
-  // { id: "single-app", label: "单页应用" },
-]
+const VIBE_CODING_V2_SOLUTION_ID = "vibe-coding-v2"
+const DATE_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+})
 
-// -- 导入弹窗 --
-
-interface ImportModalProps {
-  onClose: () => void
-  onImported: () => void
+const APP_STATUS_LABELS: Record<PublishedAppStatus, string> = {
+  running: "运行中",
+  restarting: "重启中",
+  exited: "已停止",
 }
 
-function ImportModal({ onClose, onImported }: ImportModalProps) {
-  const [name, setName] = useState("")
-  const [file, setFile] = useState<File | null>(null)
-  const fileInputRef = useRef<HTMLInputElement>(null)
+const APP_STATUS_CLASS: Record<PublishedAppStatus, string> = {
+  running: "bg-emerald-500/10 text-emerald-600 ring-emerald-500/20",
+  restarting: "bg-amber-500/10 text-amber-600 ring-amber-500/20",
+  exited: "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] ring-[hsl(var(--border))]",
+}
 
-  const mutation = useMutation({
-    mutationFn: () => {
-      if (!file) throw new Error("请选择文件")
-      return importVibeCodingSession(file, name.trim() || undefined)
-    },
-    onSuccess: () => {
-      onImported()
-      onClose()
-    },
-  })
+const SESSION_STATUS_LABELS: Record<SessionInfo["status"], string> = {
+  created: "已创建",
+  running: "开发中",
+  completed: "已完成",
+  failed: "有异常",
+  interrupted: "已暂停",
+  waiting_for_input: "等待补充",
+}
 
-  function handleSubmit(e: React.FormEvent) {
-    e.preventDefault()
-    if (!file) {
-      toast.error("请选择要导入的 zip 文件")
-      return
-    }
-    mutation.mutate()
+function formatDateTime(value: string | number | null | undefined) {
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || value <= 0) return "-"
+    const millis = value > 10_000_000_000 ? value : value * 1000
+    return DATE_TIME_FORMATTER.format(new Date(millis))
   }
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-      <div className="w-full max-w-sm rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-xl">
-        <h2 className="mb-4 text-base font-semibold text-[hsl(var(--foreground))]">导入项目</h2>
-        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="import-file" className="text-sm text-[hsl(var(--muted-foreground))]">选择文件</label>
-            <input
-              ref={fileInputRef}
-              id="import-file"
-              type="file"
-              accept=".zip"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0] ?? null
-                setFile(f)
-                if (f && !name) {
-                  setName(f.name.replace(/\.zip$/i, ""))
-                }
-              }}
-            />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="flex items-center gap-2 rounded-lg border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-3 py-2 text-sm text-[hsl(var(--muted-foreground))] hover:border-[hsl(var(--foreground))]/30"
-            >
-              <Upload size={14} />
-              {file ? file.name : "点击选择 .zip 文件"}
-            </button>
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="import-name" className="text-sm text-[hsl(var(--muted-foreground))]">项目名称</label>
-            <input
-              id="import-name"
-              className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="我的项目"
-            />
-          </div>
-          {mutation.error && (
-            <p className="text-xs text-red-400">{(mutation.error as Error).message}</p>
-          )}
-          <div className="flex justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg px-4 py-2 text-sm text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
-            >
-              取消
-            </button>
-            <button
-              type="submit"
-              disabled={mutation.isPending || !file}
-              className="flex items-center gap-1.5 rounded-lg bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] hover:opacity-90 disabled:opacity-60"
-            >
-              {mutation.isPending && <Loader2 size={14} className="animate-spin" />}
-              导入
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  )
+  if (!value) return "-"
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return "-"
+  return DATE_TIME_FORMATTER.format(date)
 }
 
-// -- session 卡片 --
-
-interface SessionCardProps {
-  item: VibeCodingSessionInfo
-  deployVersion: string | null
-  deployRunning: boolean
-  deployPort: number | null
-  deployStatusLoading: boolean
-  testRunning: boolean | null
-  testStatusLoading: boolean
-  onDelete: (
-    sessionId: string,
-    testRunning: boolean,
-    deployRunning: boolean,
-    testStatusLoading: boolean,
-    deployStatusLoading: boolean,
-  ) => void
-  deleting: boolean
-  onExport: (sessionId: string) => void
-  exporting: boolean
+function resolveAppUrl(url: string): string {
+  return url.replace("{HOST}", window.location.hostname || "localhost")
 }
 
-interface ServiceRowProps {
-  label: string
-  port: number | null
-  running: boolean
-  visitUrl?: string
-  statusText?: ReactNode
+function sessionTitle(session: SessionInfo) {
+  return session.intent?.trim() || "未命名项目"
 }
-
-function ServiceRow({ label, port, running, visitUrl, statusText }: ServiceRowProps) {
-  return (
-    <div className="flex items-center gap-2 text-xs">
-      <span className="w-12 shrink-0 text-[hsl(var(--muted-foreground))]">{label}</span>
-      <span className="w-12 shrink-0 font-mono text-[hsl(var(--foreground))]">
-        {port ?? <span className="text-[hsl(var(--muted-foreground))]">未分配</span>}
-      </span>
-      <span
-        className={[
-          "flex w-28 shrink-0 items-center gap-1 font-medium",
-          running ? "text-green-400" : "text-[hsl(var(--muted-foreground))]",
-        ].join(" ")}
-      >
-        <span
-          className={[
-            "size-1.5 shrink-0 rounded-full",
-            running ? "bg-green-400" : "bg-[hsl(var(--muted-foreground))]",
-          ].join(" ")}
-        />
-        {statusText ?? (running ? "运行中" : "未运行")}
-      </span>
-      <div className="ml-auto flex items-center gap-1">
-        {visitUrl && running && (
-          <a
-            href={visitUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center gap-1 rounded bg-[hsl(var(--muted))] px-2 py-0.5 text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--muted))]/80"
-          >
-            <ExternalLink size={10} />
-            访问
-          </a>
-        )}
-      </div>
-    </div>
-  )
-}
-
-function SessionCard({
-  item,
-  deployVersion,
-  deployRunning,
-  deployPort,
-  deployStatusLoading,
-  testRunning,
-  testStatusLoading,
-  onDelete,
-  deleting,
-  onExport,
-  exporting,
-}: SessionCardProps) {
-  return (
-    <div className="group flex flex-col gap-2.5 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 transition-shadow hover:shadow-md">
-      {/* 名称 + 模版 + 编辑按钮 */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-semibold text-[hsl(var(--foreground))]">
-            {item.name || item.session_id}
-          </p>
-          <span className="font-mono text-xs text-[hsl(var(--muted-foreground))]">
-            {CODING_TEMPLATES.find((t) => t.id === item.coding_template)?.label ?? (item.coding_template || "—")}
-          </span>
-        </div>
-        <a
-          href={`/chat/${item.session_id}`}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="shrink-0 rounded-lg p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-          title="进入对话"
-        >
-          <Code2 size={15} />
-        </a>
-      </div>
-
-      {/* 服务行 */}
-      <div className="flex flex-col gap-1.5 rounded-lg bg-[hsl(var(--muted))]/50 px-3 py-2">
-        <ServiceRow
-          label="调试"
-          port={item.test_port}
-          running={testRunning ?? false}
-          statusText={
-            testStatusLoading ? (
-              <Loader2 size={10} className="animate-spin" />
-            ) : testRunning
-              ? "运行中"
-              : "未运行"
-          }
-          visitUrl={`http://${window.location.hostname}:${item.test_port}`}
-        />
-        <ServiceRow
-          label="部署"
-          port={deployPort}
-          running={deployRunning}
-          statusText={
-            deployRunning
-              ? `运行中（${deployVersion || "未知"}）`
-              : deployStatusLoading
-                  ? <Loader2 size={10} className="animate-spin" />
-                  : deployVersion
-                    ? "未运行"
-                    : "未发布"
-          }
-          visitUrl={
-            deployRunning && deployPort ? `http://${window.location.hostname}:${deployPort}` : undefined
-          }
-        />
-      </div>
-
-      {/* 底部：session_id + 操作按钮 */}
-      <div className="flex items-center justify-between">
-        <p className="font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
-          {deployVersion ? `${deployVersion}` : "未发布"}
-        </p>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            disabled={exporting}
-            onClick={() => onExport(item.session_id)}
-            className="invisible flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))] opacity-0 transition-all hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] disabled:opacity-30 group-hover:visible group-hover:opacity-100"
-            title="导出项目"
-          >
-            {exporting ? <Loader2 size={10} className="animate-spin" /> : <Download size={10} />}
-            导出
-          </button>
-          <button
-            type="button"
-            disabled={deleting}
-            onClick={() =>
-              onDelete(item.session_id, Boolean(testRunning), deployRunning, Boolean(testStatusLoading), deployStatusLoading)
-            }
-            className="invisible flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))] opacity-0 transition-all hover:bg-red-500/10 hover:text-red-400 disabled:opacity-30 group-hover:visible group-hover:opacity-100"
-            title="删除项目"
-          >
-            {deleting ? <Loader2 size={10} className="animate-spin" /> : <Trash2 size={10} />}
-            删除
-          </button>
-        </div>
-        <p className="font-mono text-[10px] text-[hsl(var(--muted-foreground))]/50">
-          {item.session_id}
-        </p>
-      </div>
-    </div>
-  )
-}
-
-// -- 主页面 --
 
 export function VibeCodingPage() {
+  const [, navigate] = useLocation()
   const queryClient = useQueryClient()
-  const [showImport, setShowImport] = useState(false)
-  const [deletingIds, setDeletingIds] = useState<Set<string>>(new Set())
-  const [exportingIds, setExportingIds] = useState<Set<string>>(new Set())
+  const [projectRequirement, setProjectRequirement] = useState("")
+  const [query, setQuery] = useState("")
 
-  const { data: sessions = [], isLoading: isSessionsLoading } = useQuery({
-    queryKey: ["vibe-coding-sessions"],
-    queryFn: listVibeCodingSessionInfos,
-    refetchInterval: 10_000,
+  const sessionsQuery = useQuery({
+    queryKey: ["vibe-coding-v2", "sessions"],
+    queryFn: () => sessionsApi.listSessions(),
   })
-  const debugStatusQueries = useQueries({
-    queries: sessions.map((session) => ({
-      queryKey: ["vibe-coding-debug-status", session.session_id],
-      queryFn: () => getVibeCodingSessionDebugStatus(session.session_id),
-      refetchInterval: 10_000,
-      enabled: !!session.session_id,
-    })),
-  })
-  const deployStatusQueries = useQueries({
-    queries: sessions.map((session) => ({
-      queryKey: ["vibe-coding-deploy-status", session.session_id],
-      queryFn: () => getVibeCodingDeployStatus(session.session_id),
-      refetchInterval: 10_000,
-      enabled: !!session.session_id,
-    })),
-  })
-  const deployStatusMap = Object.fromEntries(
-    sessions.map((session, index) => {
-      const query = deployStatusQueries[index]
-      return [session.session_id, query]
-    }),
-  ) as Record<
-    string,
-    {
-      data?: { deploy_running: boolean; deploy_version: string | null; deploy_port: number | null }
-      isLoading: boolean
-    }
-  >
-  const debugStatusMap = Object.fromEntries(
-    sessions.map((session, index) => {
-      const query = debugStatusQueries[index]
-      return [session.session_id, query]
-    }),
-  ) as Record<
-    string,
-    {
-      data?: { running: boolean }
-      isLoading: boolean
-    }
-  >
 
-  function invalidate() {
-    queryClient.invalidateQueries({ queryKey: ["vibe-coding-sessions"] })
-    queryClient.invalidateQueries({ queryKey: ["vibe-coding-debug-status"] })
-    queryClient.invalidateQueries({ queryKey: ["vibe-coding-deploy-status"] })
-  }
+  const publishedAppsQuery = useQuery({
+    queryKey: ["published-apps"],
+    queryFn: () => publishedAppsApi.listPublishedApps(),
+  })
 
-  async function handleDelete(
-    sessionId: string,
-    testRunning: boolean,
-    deployRunning: boolean,
-    testStatusLoading: boolean,
-    deployStatusLoading: boolean,
-  ) {
-    if (testStatusLoading || deployStatusLoading) {
-      toast.error("服务状态正在同步中，请稍后再试。")
-      return
-    }
-    if (testRunning || deployRunning) {
-      toast.error("当前有服务正在运行，请先停止测试/部署服务后再删除。")
-      return
-    }
-    if (!window.confirm(`确认要删除项目 ${sessionId} 吗？删除后不可恢复。`)) {
-      return
-    }
-    setDeletingIds((prev) => new Set(prev).add(sessionId))
-    try {
-      await deleteVibeCodingSession(sessionId)
-      invalidate()
-    } finally {
-      setDeletingIds((prev) => {
-        const next = new Set(prev)
-        next.delete(sessionId)
-        return next
+  const createMutation = useMutation({
+    mutationFn: async (requirement: string) => {
+      const trimmedRequirement = requirement.trim()
+      const result = await sessionsApi.createSessionWithRequest({
+        intent: trimmedRequirement || "新建项目需求",
+        solution_id: VIBE_CODING_V2_SOLUTION_ID,
+        model: null,
       })
-    }
-  }
+      return { ...result, requirement: trimmedRequirement }
+    },
+    onSuccess: async (result) => {
+      const now = new Date().toISOString()
+      const intent = result.requirement || "新建项目需求"
+      useSessionStore.getState().registerCreatedSession(
+        {
+          id: result.session_id,
+          intent,
+          status: "created",
+          created_at: now,
+          updated_at: now,
+          solution_id: VIBE_CODING_V2_SOLUTION_ID,
+        },
+        "executing",
+      )
+      useSessionStore.getState().setMode(result.session_id, "executing")
+      setProjectRequirement("")
+      await queryClient.invalidateQueries({ queryKey: ["vibe-coding-v2", "sessions"] })
+      navigate(`/sol/${VIBE_CODING_V2_SOLUTION_ID}/sess/${result.session_id}`)
+      const message = buildMessageContent(
+        `阅读当前项目框架内《开发规范》然后开发应用：${intent}`,
+        [],
+      )
+      getSocket().send(result.session_id, message, "executing")
+    },
+    onError: (error) => {
+      toast.error(error instanceof Error ? error.message : "创建失败")
+    },
+  })
 
-  async function handleExport(sessionId: string) {
-    setExportingIds((prev) => new Set(prev).add(sessionId))
-    try {
-      await exportVibeCodingSession(sessionId)
-    } catch (err) {
-      toast.error(`导出失败: ${(err as Error).message}`)
-    } finally {
-      setExportingIds((prev) => {
-        const next = new Set(prev)
-        next.delete(sessionId)
-        return next
-      })
-    }
-  }
+  const unpublishMutation = useMutation({
+    mutationFn: (sessionId: string) => publishedAppsApi.unpublishApp(sessionId),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["published-apps"] })
+      toast.success("应用已下线")
+    },
+    onError: (error) => {
+      toast.error(error instanceof Error ? error.message : "下线失败")
+    },
+  })
+
+  const sessions = useMemo(() => {
+    const keyword = query.trim().toLowerCase()
+    const items = (sessionsQuery.data ?? [])
+      .filter((session) => session.solution_id === VIBE_CODING_V2_SOLUTION_ID)
+      .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
+    if (!keyword) return items
+    return items.filter((session) => sessionTitle(session).toLowerCase().includes(keyword))
+  }, [query, sessionsQuery.data])
+
+  const publishedApps = useMemo(
+    () => [...(publishedAppsQuery.data ?? [])].sort((a, b) => b.created_at - a.created_at),
+    [publishedAppsQuery.data],
+  )
 
   return (
-    <div className="flex min-h-screen flex-col bg-[hsl(var(--background))]">
-      {/* 顶部栏 */}
-      <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-8 py-4">
-        <div>
-          <h1 className="text-lg font-semibold text-[hsl(var(--foreground))]">Vibe Coding</h1>
-          <p className="mt-0.5 text-sm text-[hsl(var(--muted-foreground))]">
-            管理你的编码项目，一键启动测试服务
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowImport(true)}
-            className="flex items-center gap-1.5 rounded-lg border border-[hsl(var(--border))] px-4 py-2 text-sm font-medium text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]"
-          >
-            <Upload size={15} />
-            导入项目
-          </button>
-        </div>
-      </div>
-
-      {/* 内容区 */}
-      <div className="flex-1 px-8 py-6">
-        {isSessionsLoading ? (
-          <div className="flex items-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
-            <Loader2 size={15} className="animate-spin" />
-            加载中...
-          </div>
-        ) : sessions.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-3 pt-20 text-center">
-            <div className="flex size-12 items-center justify-center rounded-xl bg-[hsl(var(--muted))]">
-              <Triangle size={20} className="rotate-90 text-[hsl(var(--muted-foreground))]" />
-            </div>
-            <p className="text-sm text-[hsl(var(--muted-foreground))]">
-              暂无 V1 历史项目
+    <div className="min-h-screen bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
+      <div className="mx-auto flex w-full max-w-7xl flex-col gap-8 px-6 py-8">
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-[hsl(var(--border))] pb-5">
+          <div>
+            <h1 className="text-2xl font-semibold">软件工厂</h1>
+            <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">
+              统一管理新建项目、历史项目和已上线项目。
             </p>
           </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {sessions.map((item) => {
-              const debugStatusQuery = debugStatusMap[item.session_id]
-              return (
-                <SessionCard
-                  key={item.session_id}
-                  item={item}
-                  deployVersion={deployStatusMap[item.session_id]?.data?.deploy_version ?? null}
-                  deployRunning={deployStatusMap[item.session_id]?.data?.deploy_running ?? false}
-                  deployPort={deployStatusMap[item.session_id]?.data?.deploy_port ?? null}
-                  deployStatusLoading={deployStatusMap[item.session_id]?.isLoading ?? true}
-                  testRunning={debugStatusQuery?.data?.running ?? null}
-                  testStatusLoading={debugStatusQuery?.isLoading ?? true}
-                  onDelete={handleDelete}
-                  deleting={deletingIds.has(item.session_id)}
-                  onExport={handleExport}
-                  exporting={exportingIds.has(item.session_id)}
-                />
-              )
-            })}
-          </div>
-        )}
-      </div>
+          <button
+            type="button"
+            onClick={() => {
+              void sessionsQuery.refetch()
+              void publishedAppsQuery.refetch()
+            }}
+            disabled={sessionsQuery.isFetching || publishedAppsQuery.isFetching}
+            className="inline-flex items-center gap-2 rounded-md border border-[hsl(var(--border))] px-3 py-2 text-sm hover:bg-[hsl(var(--accent))] disabled:opacity-60"
+          >
+            {sessionsQuery.isFetching || publishedAppsQuery.isFetching ? (
+              <Loader2 size={16} className="animate-spin" />
+            ) : (
+              <RefreshCw size={16} />
+            )}
+            刷新
+          </button>
+        </header>
 
-      {showImport && (
-        <ImportModal onClose={() => setShowImport(false)} onImported={invalidate} />
-      )}
+        <section className="grid gap-4 lg:grid-cols-[minmax(280px,0.85fr)_minmax(0,1.15fr)]">
+          <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]">
+                <Plus size={20} />
+              </div>
+              <div>
+                <h2 className="text-base font-semibold">新建</h2>
+                <p className="mt-0.5 text-sm text-[hsl(var(--muted-foreground))]">
+                  创建后直接进入应用开发工作区。
+                </p>
+              </div>
+            </div>
+            <div className="mt-5 flex flex-col gap-3 sm:flex-row lg:flex-col xl:flex-row">
+              <input
+                value={projectRequirement}
+                onChange={(event) => setProjectRequirement(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !createMutation.isPending) {
+                    createMutation.mutate(projectRequirement)
+                  }
+                }}
+                placeholder="项目需求，例如：为民宿前台生成住宿登记系统"
+                className="min-h-10 min-w-0 flex-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
+              />
+              <button
+                type="button"
+                onClick={() => createMutation.mutate(projectRequirement)}
+                disabled={createMutation.isPending}
+                className="inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-md bg-[hsl(var(--primary))] px-4 text-sm font-medium text-[hsl(var(--primary-foreground))] hover:opacity-90 disabled:opacity-60"
+              >
+                {createMutation.isPending ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
+                新建
+              </button>
+            </div>
+          </div>
+
+          <PublishedAppsPanel
+            apps={publishedApps}
+            isLoading={publishedAppsQuery.isPending}
+            isError={publishedAppsQuery.isError}
+            unpublishingSessionId={
+              unpublishMutation.isPending
+                ? (unpublishMutation.variables as string | undefined)
+                : undefined
+            }
+            onOpenAll={() => navigate("/apps")}
+            onUnpublish={(sessionId) => unpublishMutation.mutate(sessionId)}
+          />
+        </section>
+
+        <section className="min-h-[28rem] rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[hsl(var(--border))] px-5 py-4">
+            <div>
+              <h2 className="text-base font-semibold">历史项目列表</h2>
+              <p className="mt-0.5 text-sm text-[hsl(var(--muted-foreground))]">
+                继续开发之前创建的项目。
+              </p>
+            </div>
+            <label className="flex h-10 w-full items-center gap-2 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 text-sm text-[hsl(var(--muted-foreground))] focus-within:ring-2 focus-within:ring-[hsl(var(--ring))] sm:w-72">
+              <Search size={15} />
+              <input
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="搜索项目"
+                className="min-w-0 flex-1 bg-transparent text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground))]"
+              />
+            </label>
+          </div>
+          <SessionList
+            sessions={sessions}
+            isLoading={sessionsQuery.isPending}
+            isError={sessionsQuery.isError}
+            onOpen={(sessionId) => navigate(`/sol/${VIBE_CODING_V2_SOLUTION_ID}/sess/${sessionId}`)}
+          />
+        </section>
+      </div>
+    </div>
+  )
+}
+
+function PublishedAppsPanel({
+  apps,
+  isLoading,
+  isError,
+  unpublishingSessionId,
+  onOpenAll,
+  onUnpublish,
+}: {
+  apps: PublishedApp[]
+  isLoading: boolean
+  isError: boolean
+  unpublishingSessionId?: string
+  onOpenAll: () => void
+  onUnpublish: (sessionId: string) => void
+}) {
+  return (
+    <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-base font-semibold">已经上线的项目</h2>
+          <p className="mt-0.5 text-sm text-[hsl(var(--muted-foreground))]">
+            查看访问地址，也可以下线不再使用的应用。
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onOpenAll}
+          className="inline-flex items-center gap-1.5 rounded-md border border-[hsl(var(--border))] px-3 py-2 text-sm hover:bg-[hsl(var(--accent))]"
+        >
+          管理全部
+          <ArrowRight size={14} />
+        </button>
+      </div>
+      <PublishedAppsPreview
+        apps={apps}
+        isLoading={isLoading}
+        isError={isError}
+        unpublishingSessionId={unpublishingSessionId}
+        onUnpublish={onUnpublish}
+      />
+    </div>
+  )
+}
+
+function SessionList({
+  sessions,
+  isLoading,
+  isError,
+  onOpen,
+}: {
+  sessions: SessionInfo[]
+  isLoading: boolean
+  isError: boolean
+  onOpen: (sessionId: string) => void
+}) {
+  if (isLoading) return <PanelLoading label="项目加载中" />
+  if (isError) return <PanelEmpty icon={<Rocket size={28} />} title="项目列表加载失败" />
+  if (sessions.length === 0) return <PanelEmpty icon={<Rocket size={28} />} title="暂无历史项目" />
+
+  return (
+    <div className="divide-y divide-[hsl(var(--border))]">
+      {sessions.map((session) => (
+        <button
+          key={session.id}
+          type="button"
+          onClick={() => onOpen(session.id)}
+          className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left hover:bg-[hsl(var(--accent))]"
+        >
+          <div className="min-w-0">
+            <div className="truncate text-sm font-medium">{sessionTitle(session)}</div>
+            <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-[hsl(var(--muted-foreground))]">
+              <span>最近更新：{formatDateTime(session.updated_at)}</span>
+              <span>状态：{SESSION_STATUS_LABELS[session.status]}</span>
+            </div>
+          </div>
+          <ArrowRight size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function PublishedAppsPreview({
+  apps,
+  isLoading,
+  isError,
+  unpublishingSessionId,
+  onUnpublish,
+}: {
+  apps: PublishedApp[]
+  isLoading: boolean
+  isError: boolean
+  unpublishingSessionId?: string
+  onUnpublish: (sessionId: string) => void
+}) {
+  if (isLoading) return <PanelLoading label="应用加载中" compact />
+  if (isError) return <PanelEmpty icon={<Rocket size={24} />} title="应用列表加载失败" compact />
+  if (apps.length === 0) return <PanelEmpty icon={<Rocket size={24} />} title="暂无已上线项目" compact />
+
+  return (
+    <div className="mt-4 grid gap-2">
+      {apps.slice(0, 3).map((app) => {
+        const url = resolveAppUrl(app.url)
+        const disabledLink = app.status !== "running"
+        const isUnpublishing = unpublishingSessionId === app.session_id
+
+        return (
+          <div
+            key={app.session_id}
+            className="flex items-center justify-between gap-3 rounded-md border border-[hsl(var(--border))] px-3 py-3"
+          >
+            <div className="min-w-0">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="truncate text-sm font-medium">{app.name || "未命名应用"}</span>
+                <span
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ${APP_STATUS_CLASS[app.status]}`}
+                >
+                  {APP_STATUS_LABELS[app.status]}
+                </span>
+              </div>
+              <a
+                href={url}
+                target="_blank"
+                rel="noreferrer"
+                aria-disabled={disabledLink}
+                className={`mt-1 inline-flex max-w-full items-center gap-1 text-xs ${
+                  disabledLink
+                    ? "pointer-events-none text-[hsl(var(--muted-foreground))]"
+                    : "text-[hsl(var(--primary))] hover:underline"
+                }`}
+              >
+                <span className="truncate">{url}</span>
+                <ExternalLink size={12} className="shrink-0" />
+              </a>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (window.confirm(`确认下线「${app.name || "未命名应用"}」？`)) {
+                  onUnpublish(app.session_id)
+                }
+              }}
+              disabled={isUnpublishing}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[hsl(var(--destructive))] hover:bg-[hsl(var(--destructive))]/10 disabled:opacity-60"
+              aria-label="下线应用"
+              title="下线应用"
+            >
+              {isUnpublishing ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+            </button>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+function PanelLoading({ label, compact = false }: { label: string; compact?: boolean }) {
+  return (
+    <div
+      className={`flex items-center justify-center text-sm text-[hsl(var(--muted-foreground))] ${
+        compact ? "mt-4 min-h-32" : "min-h-80"
+      }`}
+    >
+      <Loader2 size={16} className="mr-2 animate-spin" />
+      {label}
+    </div>
+  )
+}
+
+function PanelEmpty({
+  icon,
+  title,
+  compact = false,
+}: {
+  icon: ReactNode
+  title: string
+  compact?: boolean
+}) {
+  return (
+    <div
+      className={`flex flex-col items-center justify-center text-center text-[hsl(var(--muted-foreground))] ${
+        compact ? "mt-4 min-h-32" : "min-h-80"
+      }`}
+    >
+      {icon}
+      <div className="mt-3 text-sm font-medium">{title}</div>
     </div>
   )
 }

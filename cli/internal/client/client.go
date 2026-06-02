@@ -1,6 +1,7 @@
 package client
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -160,18 +161,48 @@ func (c *Client) handle(resp *resty.Response, err error) error {
 		return newError(ErrNetwork, "network: %v", err)
 	}
 	code := resp.StatusCode()
+	body := errorMessage(resp.String())
 	switch {
 	case code >= 200 && code < 300:
 		return nil
 	case code == 401 || code == 403:
-		return newError(ErrAuth, "auth failed (status %d): %s", code, snippet(resp.String()))
+		return newError(ErrAuth, "auth failed (status %d): %s", code, body)
 	case code >= 400 && code < 500:
-		return newError(ErrInput, "request rejected (status %d): %s", code, snippet(resp.String()))
+		return newError(ErrInput, "request rejected (status %d): %s", code, body)
 	case code >= 500:
-		return newError(ErrServer, "server error (status %d): %s", code, snippet(resp.String()))
+		return newError(ErrServer, "server error (status %d): %s", code, body)
 	default:
-		return newError(ErrUnknown, "unexpected status %d: %s", code, snippet(resp.String()))
+		return newError(ErrUnknown, "unexpected status %d: %s", code, body)
 	}
+}
+
+func errorMessage(body string) string {
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return "<empty response>"
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(body), &payload); err == nil {
+		for _, key := range []string{"detail", "message", "error"} {
+			if value, ok := payload[key]; ok {
+				return snippet(formatErrorValue(value))
+			}
+		}
+	}
+	return snippet(body)
+}
+
+func formatErrorValue(value any) string {
+	switch typed := value.(type) {
+	case string:
+		return strings.TrimSpace(typed)
+	case []any, map[string]any:
+		raw, err := json.Marshal(typed)
+		if err == nil {
+			return string(raw)
+		}
+	}
+	return strings.TrimSpace(fmt.Sprint(value))
 }
 
 func snippet(body string) string {

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
@@ -9,6 +11,7 @@ from blade_agent.server.deps import get_current_user_id, get_publish_service
 from blade_agent.services.app_publish import PublishError, PublishService
 
 router = APIRouter(prefix="/api/published-apps", tags=["published-apps"])
+logger = logging.getLogger(__name__)
 
 
 class PublishRequest(BaseModel):
@@ -22,6 +25,12 @@ def _http_error(exc: PublishError) -> HTTPException:
     if "不存在" in message or "尚未发布" in message:
         status_code = 404
     return HTTPException(status_code=status_code, detail=message)
+
+
+def _unexpected_error(action: str, exc: Exception) -> HTTPException:
+    logger.exception("published app %s failed", action)
+    message = str(exc).strip() or exc.__class__.__name__
+    return HTTPException(status_code=500, detail=f"{action}失败：{message}")
 
 
 @router.post("")
@@ -38,6 +47,8 @@ async def publish_app(
         )
     except PublishError as exc:
         raise _http_error(exc) from exc
+    except Exception as exc:
+        raise _unexpected_error("发布应用", exc) from exc
 
 
 @router.get("")
@@ -45,7 +56,10 @@ async def list_apps(
     user_id: str = Depends(get_current_user_id),
     service: PublishService = Depends(get_publish_service),
 ):
-    return {"items": await service.list_apps(user_id=user_id)}
+    try:
+        return {"items": await service.list_apps(user_id=user_id)}
+    except Exception as exc:
+        raise _unexpected_error("获取已发布应用列表", exc) from exc
 
 
 @router.get("/{session_id}")
@@ -58,6 +72,8 @@ async def get_app(
         return await service.get_app(session_id=session_id, user_id=user_id)
     except PublishError as exc:
         raise _http_error(exc) from exc
+    except Exception as exc:
+        raise _unexpected_error("获取应用发布状态", exc) from exc
 
 
 @router.delete("/{session_id}")
@@ -70,3 +86,5 @@ async def unpublish_app(
         return await service.unpublish(session_id=session_id, user_id=user_id)
     except PublishError as exc:
         raise _http_error(exc) from exc
+    except Exception as exc:
+        raise _unexpected_error("下线应用", exc) from exc

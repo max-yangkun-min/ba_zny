@@ -33,64 +33,108 @@ export function AccessUrlPanel({ sessionId }: AccessUrlPanelProps) {
     <div className="h-full overflow-y-auto bg-[hsl(var(--background))] p-4">
       <div className="mx-auto max-w-2xl">
         <div className="mb-4">
-          <h2 className="text-sm font-semibold text-[hsl(var(--foreground))]">应用访问地址</h2>
+          <h2 className="text-sm font-semibold text-[hsl(var(--foreground))]">应用预览</h2>
           <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
-            服务启动后，用下面的地址在浏览器中打开应用。
+            应用启动后，优先打开主入口预览页面。
           </p>
         </div>
         {ports.length === 0 ? (
           <div className="rounded-lg border border-dashed border-[hsl(var(--border))] p-5 text-sm text-[hsl(var(--muted-foreground))]">
-            当前会话还没有分配应用端口。
+            当前项目还没有可用的预览入口。
           </div>
         ) : (
-          <div className="space-y-2">
-            {ports.map((port) => {
-              const url = accessUrl(port.host_port)
-              return (
-                <div
-                  key={`${port.container_port}:${port.host_port}`}
-                  className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-3"
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs text-[hsl(var(--muted-foreground))]">
-                      容器端口 {port.container_port}
-                    </div>
-                    <a
-                      href={url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="mt-1 block truncate text-sm font-medium text-[hsl(var(--primary))] hover:underline"
-                    >
-                      {url}
-                    </a>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <button
-                      type="button"
-                      className="rounded-md p-2 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-                      title="复制地址"
-                      onClick={async () => {
-                        await navigator.clipboard.writeText(url)
-                        toast.success("已复制访问地址")
-                      }}
-                    >
-                      <Copy size={15} />
-                    </button>
-                    <a
-                      href={url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="rounded-md p-2 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-                      title="打开地址"
-                    >
-                      <ExternalLink size={15} />
-                    </a>
+          <div className="space-y-3">
+            <AccessUrlCard
+              label="主入口"
+              url={accessUrl(ports[0].host_port)}
+              description="通常从这里打开正在开发的应用。"
+              emphasized
+            />
+            {ports.length > 1 ? (
+              <details className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+                <summary className="cursor-pointer px-3 py-3 text-sm font-medium text-[hsl(var(--foreground))]">
+                  备用地址
+                  <span className="ml-2 text-xs font-normal text-[hsl(var(--muted-foreground))]">
+                    {ports.length - 1} 个预留入口
+                  </span>
+                </summary>
+                <div className="border-t border-[hsl(var(--border))] px-3 py-3">
+                  <p className="mb-3 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+                    这些地址预留给应用内部服务，通常不需要打开；只有主入口不可用或应用明确提示时再尝试。
+                  </p>
+                  <div className="space-y-2">
+                    {ports.slice(1).map((port, index) => (
+                      <AccessUrlCard
+                        key={`${port.container_port}:${port.host_port}`}
+                        label={`备用入口 ${index + 1}`}
+                        url={accessUrl(port.host_port)}
+                      />
+                    ))}
                   </div>
                 </div>
-              )
-            })}
+              </details>
+            ) : null}
           </div>
         )}
+      </div>
+    </div>
+  )
+}
+
+function AccessUrlCard({
+  label,
+  url,
+  description,
+  emphasized = false,
+}: {
+  label: string
+  url: string
+  description?: string
+  emphasized?: boolean
+}) {
+  return (
+    <div
+      className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-3 ${
+        emphasized
+          ? "border-[hsl(var(--primary)/0.35)] bg-[hsl(var(--primary)/0.04)]"
+          : "border-[hsl(var(--border))] bg-[hsl(var(--background))]"
+      }`}
+    >
+      <div className="min-w-0">
+        <div className="text-xs font-medium text-[hsl(var(--muted-foreground))]">{label}</div>
+        {description ? (
+          <div className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">{description}</div>
+        ) : null}
+        <a
+          href={url}
+          target="_blank"
+          rel="noreferrer"
+          className="mt-1 block truncate text-sm font-medium text-[hsl(var(--primary))] hover:underline"
+        >
+          {url}
+        </a>
+      </div>
+      <div className="flex shrink-0 items-center gap-1">
+        <button
+          type="button"
+          className="rounded-md p-2 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+          title="复制地址"
+          onClick={async () => {
+            await navigator.clipboard.writeText(url)
+            toast.success("已复制预览地址")
+          }}
+        >
+          <Copy size={15} />
+        </button>
+        <a
+          href={url}
+          target="_blank"
+          rel="noreferrer"
+          className="rounded-md p-2 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+          title="打开地址"
+        >
+          <ExternalLink size={15} />
+        </a>
       </div>
     </div>
   )

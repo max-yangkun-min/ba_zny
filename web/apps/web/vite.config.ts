@@ -4,6 +4,8 @@ import react from "@vitejs/plugin-react"
 import { defineConfig } from "vite"
 import { webdavDevPlugin } from "./vite-plugins/webdav-dev-plugin"
 
+const backendUrl = process.env.VITE_BACKEND_URL || "http://localhost:8020"
+
 export default defineConfig({
   plugins: [react(), tailwindcss(), webdavDevPlugin()],
   build: {
@@ -50,13 +52,13 @@ export default defineConfig({
         rewrite: (path) => path.replace(/^\/api-registry/, "/api"),
       },
       "/api": {
-        target: "http://localhost:8020",
+        target: backendUrl,
         configure: (proxy) => {
           proxy.on("error", () => {})
         },
       },
       "/socket.io": {
-        target: "http://localhost:8020",
+        target: backendUrl,
         ws: true,
         configure: (proxy) => {
           proxy.on("error", () => {})

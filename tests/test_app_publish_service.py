@@ -368,7 +368,7 @@ async def test_failed_republish_keeps_old_release_version(tmp_path: Path) -> Non
         blade_os_client=BladeOsClient(base_url=""),
     )
 
-    with pytest.raises(RuntimeError, match="deploy failed"):
+    with pytest.raises(PublishError, match="发布容器启动失败：deploy failed"):
         await service.publish(session_id="s1", user_id="u1")
 
     assert (old_release / "app.py").read_text(encoding="utf-8") == "old working code"

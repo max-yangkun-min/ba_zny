@@ -1,6 +1,8 @@
 import {
   type ActiveRightTab,
+  buildMessageContent,
   getSocket,
+  publishedAppsApi,
   useChatStore,
   useCheckSkillFile,
   useSessionStore,
@@ -13,6 +15,7 @@ import {
   PanelRightOpen,
   Upload,
   Loader2,
+  Trash2,
 } from "lucide-react"
 import type { ComponentType, ReactNode, FormEvent } from "react"
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react"
@@ -276,6 +279,16 @@ export function RightPanel() {
     enabled: Boolean(isVibeCoding && activeSessionId),
     staleTime: 0,
   })
+  const { data: publishedApps } = useQuery({
+    queryKey: ["published-apps"],
+    queryFn: () => publishedAppsApi.listPublishedApps(),
+    enabled: Boolean(isVibeCodingV2 && activeSessionId),
+    refetchInterval: isVibeCodingV2 ? 8_000 : false,
+  })
+  const isVibeCodingV2Published = useMemo(
+    () => Boolean(publishedApps?.some((app) => app.session_id === activeSessionId)),
+    [activeSessionId, publishedApps],
+  )
 
   const latestDeployVersion = useMemo(
     () =>
@@ -369,6 +382,26 @@ export function RightPanel() {
     >
       <Upload size={13} />
       发布
+    </button>
+  ) : isVibeCodingV2 && activeSessionId ? (
+    <button
+      type="button"
+      disabled={isStreaming}
+      onClick={() => {
+        const text = isVibeCodingV2Published ? "下线此应用" : "发布此应用"
+        if (isVibeCodingV2Published && !window.confirm("确认下线此应用？")) {
+          return
+        }
+        getSocket().send(activeSessionId, buildMessageContent(text, []), "executing")
+      }}
+      className={`my-1.5 flex items-center gap-1 rounded-lg px-3 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-50 ${
+        isVibeCodingV2Published
+          ? "bg-[hsl(var(--destructive))]/10 text-[hsl(var(--destructive))] hover:bg-[hsl(var(--destructive))]/15"
+          : "bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/20"
+      }`}
+    >
+      {isVibeCodingV2Published ? <Trash2 size={13} /> : <Upload size={13} />}
+      {isVibeCodingV2Published ? "下线" : "发布"}
     </button>
   ) : null
 

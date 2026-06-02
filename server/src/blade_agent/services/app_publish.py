@@ -17,6 +17,7 @@ from typing import Any
 import yaml
 
 from blade_agent.host.deploy import DeployAppSpec, DeployManager, DeployRecord
+from blade_agent.host.deploy.manager import DeployError
 
 from .blade_os_client import BladeOsClient
 
@@ -340,9 +341,12 @@ class PublishService:
                     release_dir=release_dir,
                     os_app_id=os_app_id if configured else "",
                 )
-            except Exception:
+            except DeployError as exc:
                 shutil.rmtree(release_dir, ignore_errors=True)
-                raise
+                raise PublishError(f"发布容器启动失败：{exc}") from exc
+            except Exception as exc:
+                shutil.rmtree(release_dir, ignore_errors=True)
+                raise PublishError(f"发布容器启动失败：{exc}") from exc
             try:
                 cleanup_release_versions(release_root / session_id, release_dir)
             except Exception:
