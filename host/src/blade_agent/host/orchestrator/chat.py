@@ -99,7 +99,13 @@ from .headless_setup import (
 )
 from .plan_progress import PlanProgressTracker
 from .port_context import build_sandbox_port_mappings as build_ports
-from .prompt import DEFAULT_BASE_PROMPT, DEFAULT_NO_SKILL_BASE_PROMPT, PromptBuildResult, PromptBuilder
+from .prompt import (
+    DEFAULT_BASE_PROMPT,
+    DEFAULT_NO_SKILL_BASE_PROMPT,
+    PromptBuildResult,
+    PromptBuilder,
+    build_workspace_tree,
+)
 from .tool_registry_setup import build_mode_tool_registry as _build_mode_tool_registry
 from .tool_registry_setup import is_skill_tool_runtime as _is_skill_tool_runtime
 
@@ -168,6 +174,9 @@ class ChatOrchestrator:
         self._running_tasks: dict[str, asyncio.Task[ChatResult]] = {}
         self._compaction_tasks: dict[str, CompactionTaskState] = {}
         self._paused_root_dynamic_tools: dict[str, tuple[Any, ...]] = {}
+        # 工作区目录树 reminder 每个 session 只注入一次（首次发现 workspace 非空时）。
+        # 内存态：后端重启后同一 session 至多再注入一次，无害。
+        self._workspace_tree_injected_sessions: set[str] = set()
 
     @property
     def running_tasks(self) -> dict[str, asyncio.Task[ChatResult]]:
@@ -976,6 +985,7 @@ class ChatOrchestrator:
             auto_search_skills=remote_auto_search,
             cwd=cwd_display,
             user_workspace=Path(session_dir),
+            workspace_tree=self._maybe_build_workspace_tree(session_id, session_dir),
             sandbox_enabled=self._sandbox_enabled,
             compaction_enabled=self._compaction_enabled,
             available_env_keys=available_env_keys,
@@ -985,3 +995,14 @@ class ChatOrchestrator:
             output_schema=output_schema,
         )
         return prompt, injection_result
+
+    def _maybe_build_workspace_tree(self, session_id: str, session_dir: Any) -> str | None:
+        """首次发现工作区非空时，生成一次目录树 reminder；之后本 session 不再注入。"""
+        if session_id in self._workspace_tree_injected_sessions:
+            return None
+        tree = build_workspace_tree(Path(session_dir))
+        if tree is None:
+            # 工作区仍为空：不标记，留待后续回合再尝试。
+            return None
+        self._workspace_tree_injected_sessions.add(session_id)
+        return tree

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import date
+from itertools import islice
 from html import escape
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Sequence
@@ -77,6 +78,90 @@ _COMPACTION_ARCHIVE_HINT = """\
 这些归档文件是真实的历史内容，不是推测。当你需要回看早期工具结果的细节时，直接用 Read \
 工具读取对应路径即可——先看摘要，只在确实需要更多细节时才回读归档。"""
 
+_WORKSPACE_TREE_REMINDER_TEMPLATE = """\
+<system-reminder>
+# 工作区目录结构
+以下是当前工作区的目录结构（深度 2），由系统自动生成，可能与你的当前任务无关，仅供你了解工作区已有哪些内容时参考：
+
+{tree}
+</system-reminder>"""
+
+
+def build_workspace_tree(
+    root: Path,
+    *,
+    max_depth: int = 2,
+    max_entries: int = 200,
+) -> str | None:
+    """生成工作区的浅层目录树（宿主侧执行，不触发沙盒容器）。
+
+    忽略以 `.` 开头的隐藏条目（如 `.blade`、`.agent` 等内部目录）。若工作区为空或读取失败，返回 None。
+    """
+    try:
+        base = Path(root).resolve()
+        if not base.is_dir():
+            return None
+        lines = _collect_tree_lines(base, max_depth=max_depth, max_entries=max_entries)
+    except OSError:
+        return None
+    if not lines:
+        return None
+    return "\n".join([".", *lines])
+
+
+def _sanitize_tree_name(name: str) -> str:
+    """中和文件名里的注入风险。
+
+    文件名可能由用户控制（上传或智能体生成），Unix 下甚至允许包含换行符。
+    直接拼进 `<system-reminder>` 会让构造的文件名（如含换行或 `</system-reminder>`）
+    在系统提示词层级注入额外指令。先把控制字符替换为空格，再转义尖括号。
+    """
+    cleaned = "".join(ch if ch.isprintable() else " " for ch in name)
+    return escape(cleaned, quote=False)
+
+
+def _is_real_dir(path: Path) -> bool:
+    """是否为真实目录。符号链接一律视为非目录（叶子），从不跟随。
+
+    `Path.is_dir()` 默认会跟随符号链接，因此必须先用 `is_symlink()` 短路；否则在
+    排序或判定阶段就会 stat 工作区外的宿主路径，把宿主文件系统结构泄露进提示词。
+    """
+    return not path.is_symlink() and path.is_dir()
+
+
+def _collect_tree_lines(base: Path, *, max_depth: int, max_entries: int) -> list[str]:
+    lines: list[str] = []
+    state = {"count": 0, "truncated": False}
+
+    def walk(dir_path: Path, prefix: str, depth: int) -> None:
+        if state["truncated"]:
+            return
+        try:
+            # 先用 islice 限制读取量再排序：避免某个目录条目极多时把整个目录读进来
+            # 全量 stat + 排序。多读一条用于判断是否需要「省略」标记。
+            visible = (p for p in dir_path.iterdir() if not p.name.startswith("."))
+            capped = list(islice(visible, max_entries + 1))
+            children = sorted(capped, key=lambda p: (not _is_real_dir(p), p.name.lower()))
+        except OSError:
+            return
+        for index, child in enumerate(children):
+            if state["count"] >= max_entries:
+                state["truncated"] = True
+                lines.append(f"{prefix}└── … (更多内容已省略)")
+                return
+            is_last = index == len(children) - 1
+            connector = "└── " if is_last else "├── "
+            is_dir = _is_real_dir(child)
+            safe_name = _sanitize_tree_name(child.name)
+            name = f"{safe_name}/" if is_dir else safe_name
+            lines.append(f"{prefix}{connector}{name}")
+            state["count"] += 1
+            if is_dir and depth < max_depth:
+                walk(child, prefix + ("    " if is_last else "│   "), depth + 1)
+
+    walk(base, "", 1)
+    return lines
+
 
 @dataclass(frozen=True, slots=True)
 class PromptBuildResult:
@@ -107,6 +192,7 @@ class PromptBuilder:
         auto_search_skills: Sequence[SkillMeta] = (),
         cwd: str | None = None,
         user_workspace: Path | None = None,
+        workspace_tree: str | None = None,
         sandbox_enabled: bool = False,
         compaction_enabled: bool = False,
         available_env_keys: Sequence[str] = (),
@@ -161,6 +247,7 @@ class PromptBuilder:
             _COMPACTION_ARCHIVE_HINT if compaction_enabled else None,
             memory,
             self._build_cwd_info(cwd, sandbox_enabled=sandbox_enabled),
+            self._build_workspace_tree_reminder(workspace_tree),
             self._build_agents_md(
                 user_workspace=user_workspace,
                 sandbox_agents_md=sandbox_agents_md,
@@ -455,6 +542,12 @@ class PromptBuilder:
     @staticmethod
     def build_runtime_context(*, network_online: bool) -> str:
         return PromptBuilder._build_runtime_context(network_online=network_online)
+
+    @staticmethod
+    def _build_workspace_tree_reminder(tree_text: str | None) -> str:
+        if not tree_text or not tree_text.strip():
+            return ""
+        return _WORKSPACE_TREE_REMINDER_TEMPLATE.format(tree=tree_text.strip())
 
     @staticmethod
     def _build_date_reminder(today: date | None = None) -> str:
