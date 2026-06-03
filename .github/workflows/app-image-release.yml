@@ -406,6 +406,159 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          fetch-tags: true
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login to Aliyun registry
+        continue-on-error: true
+        shell: bash
+        env:
+          ALIYUN_REGISTRY_USERNAME: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+          ALIYUN_REGISTRY_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+        run: |
+          printf '%s' "${ALIYUN_REGISTRY_PASSWORD}" | docker login "${ALIYUN_REGISTRY}" \
+            --username "${ALIYUN_REGISTRY_USERNAME}" \
+            --password-stdin
+
+      - name: Analyze layer reuse vs previous release
+        continue-on-error: true
+        id: layer_reuse
+        shell: bash
+        env:
+          ALIYUN_IMAGE: ${{ needs.prepare.outputs.aliyun_image }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+
+          prev_tag="$(git tag -l 'v*' --sort=-v:refname | grep -v "${RELEASE_TAG}" | head -1 || true)"
+          if [ -z "${prev_tag}" ]; then
+            echo "summary=（首次发布，无历史版本可比较）" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          echo "比较镜像层: ${prev_tag} → ${RELEASE_TAG}"
+
+          fetch_layers() {
+            local tag="$1"
+            docker buildx imagetools inspect --raw "${ALIYUN_IMAGE}:${tag}" 2>/dev/null \
+              | python3 -c "
+          import sys, json
+
+          data = json.load(sys.stdin)
+
+          # fat manifest (multi-arch) → 逐平台取 layers
+          if data.get('mediaType', '').endswith('.list.v2+json') or 'manifests' in data:
+              # 需要再次 inspect 每个平台
+              print('FAT_MANIFEST')
+              sys.exit(0)
+
+          layers = data.get('layers', [])
+          for l in layers:
+              print(f\"{l['digest']}\t{l.get('size', 0)}\")
+          " 2>/dev/null || echo "INSPECT_FAILED"
+          }
+
+          # 对 multi-arch manifest，取 amd64 单架构做比较（两个版本取同一架构即可）
+          fetch_arch_layers() {
+            local tag="$1"
+            docker buildx imagetools inspect --raw "${ALIYUN_IMAGE}:${tag}-amd64" 2>/dev/null \
+              | python3 -c "
+          import sys, json
+          data = json.load(sys.stdin)
+          # OCI index (provenance attestation) → 取第一个 image manifest 的 digest 再 inspect
+          if data.get('mediaType', '').endswith('.index.v1+json') or (data.get('manifests') and 'layers' not in data):
+              print('INDEX_MANIFEST')
+              sys.exit(0)
+          if not data.get('layers'):
+              print('INSPECT_FAILED')
+              sys.exit(0)
+          for l in data.get('layers', []):
+              print(f\"{l['digest']}\t{l.get('size', 0)}\")
+          " 2>/dev/null || echo "INSPECT_FAILED"
+          }
+
+          # 如果 arch tag 是 OCI index（带 provenance），解引用到实际 image manifest
+          resolve_layers() {
+            local tag="$1"
+            local result
+            result="$(fetch_arch_layers "${tag}")"
+            if echo "${result}" | grep -q "INDEX_MANIFEST"; then
+              # 从 index 中取第一个 image manifest digest，再 inspect
+              local digest
+              digest="$(docker buildx imagetools inspect --raw "${ALIYUN_IMAGE}:${tag}-amd64" 2>/dev/null \
+                | python3 -c "
+          import sys, json
+          data = json.load(sys.stdin)
+          for m in data.get('manifests', []):
+              mt = m.get('mediaType', '')
+              if 'image.manifest' in mt or 'oci.image' in mt:
+                  print(m['digest']); sys.exit(0)
+          print('INSPECT_FAILED')
+          " 2>/dev/null || echo "INSPECT_FAILED")"
+              if [ "${digest}" = "INSPECT_FAILED" ] || [ -z "${digest}" ]; then
+                echo "INSPECT_FAILED"
+                return
+              fi
+              docker buildx imagetools inspect --raw "${ALIYUN_IMAGE}:${tag}-amd64@${digest}" 2>/dev/null \
+                | python3 -c "
+          import sys, json
+          data = json.load(sys.stdin)
+          for l in data.get('layers', []):
+              print(f\"{l['digest']}\t{l.get('size', 0)}\")
+          " 2>/dev/null || echo "INSPECT_FAILED"
+            else
+              echo "${result}"
+            fi
+          }
+
+          new_layers="$(resolve_layers "${RELEASE_TAG}")"
+          old_layers="$(resolve_layers "${prev_tag}")"
+
+          if echo "${new_layers}" | grep -q "INSPECT_FAILED" || echo "${old_layers}" | grep -q "INSPECT_FAILED"; then
+            echo "summary=（镜像层分析失败，跳过）" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          python3 - <<'PY' "${new_layers}" "${old_layers}" "${prev_tag}"
+          import sys, os
+
+          new_raw, old_raw, prev_tag = sys.argv[1], sys.argv[2], sys.argv[3]
+
+          def parse_layers(raw):
+              result = {}
+              for line in raw.strip().split('\n'):
+                  if not line or '\t' not in line:
+                      continue
+                  digest, size = line.split('\t', 1)
+                  result[digest] = int(size)
+              return result
+
+          new = parse_layers(new_raw)
+          old = parse_layers(old_raw)
+
+          shared_digests = set(new.keys()) & set(old.keys())
+          new_only = set(new.keys()) - shared_digests
+
+          shared_size = sum(new[d] for d in shared_digests)
+          new_size = sum(new[d] for d in new_only)
+          total_size = sum(new.values())
+
+          def fmt(b):
+              if b >= 1024**3:
+                  return f"{b / 1024**3:.1f} GB"
+              return f"{b / 1024**2:.1f} MB"
+
+          reuse_pct = (shared_size / total_size * 100) if total_size > 0 else 0
+
+          summary = (
+              f"与 {prev_tag} 相比（amd64）：复用 {fmt(shared_size)}（{reuse_pct:.0f}%），"
+              f"新拉取 {fmt(new_size)}，总大小 {fmt(total_size)}"
+          )
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"summary={summary}\n")
+          PY
 
       - name: Render notification payload
         id: render
@@ -416,6 +569,7 @@ jobs:
           PACKAGE_STATUS: ${{ needs.publish-packages.result }}
           ALIYUN_IMAGE: ${{ needs.prepare.outputs.aliyun_image }}
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          LAYER_REUSE: ${{ steps.layer_reuse.outputs.summary }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           raw_changelog="$(bash cicd/release_changelog.sh "${RELEASE_TAG}")"
@@ -456,6 +610,9 @@ jobs:
           发布包：
           - NPM: @blade-hq/agent-kit@${RELEASE_TAG#v}
           - PyPI: blade-agent-kit==${RELEASE_TAG#v}
+
+          镜像层复用：
+          ${LAYER_REUSE}
 
           变更摘要：
           ${raw_changelog}
