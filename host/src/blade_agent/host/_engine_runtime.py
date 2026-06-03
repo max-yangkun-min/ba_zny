@@ -53,7 +53,11 @@ def _resolve_user_home_host_path(session: Any | None) -> Path | None:
         return None
     path = _USER_FILES_ROOT / str(os_user_id)
     if not path.is_dir():
-        logger.warning("用户文件目录不存在: %s", path)
+        logger.error(
+            "用户文件目录不存在: %s — blade-os 已配置(BLADE_OS_BASE_URL=%s)但共享目录未挂载，"
+            "sandbox 将无法与文件管理器共享文件。请检查 box-deploy 是否挂载了 /opt/box/files。",
+            path, base_url,
+        )
         return None
     return path
 
