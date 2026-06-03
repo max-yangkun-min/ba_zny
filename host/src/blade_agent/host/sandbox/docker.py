@@ -704,14 +704,38 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
                 client.containers.run,
                 **run_kwargs,
             )
+        except docker.errors.APIError as exc:
+            if "storage_opt" in run_kwargs and "storage-opt" in str(exc).lower():
+                logger.warning(
+                    "storage_opt 被 Docker 拒绝（XFS 可能未开启 pquota），不带配额重试: %s",
+                    exc,
+                )
+                run_kwargs.pop("storage_opt")
+                try:
+                    container = await _to_thread(
+                        client.containers.run,
+                        **run_kwargs,
+                    )
+                except docker.errors.ImageNotFound:
+                    raise SandboxCreateError(
+                        f"沙盒镜像 '{image}' 不存在，请先构建: docker build -t {image} <dockerfile-path>"
+                    )
+                except docker.errors.APIError as retry_exc:
+                    raise SandboxCreateError(
+                        f"创建容器失败 (image={image}): {retry_exc}"
+                    ) from retry_exc
+            elif "No such image" in str(exc) or isinstance(exc, docker.errors.ImageNotFound):
+                raise SandboxCreateError(
+                    f"沙盒镜像 '{image}' 不存在，请先构建: docker build -t {image} <dockerfile-path>"
+                )
+            else:
+                raise SandboxCreateError(
+                    f"创建容器失败 (image={image}): {exc}"
+                ) from exc
         except docker.errors.ImageNotFound:
             raise SandboxCreateError(
                 f"沙盒镜像 '{image}' 不存在，请先构建: docker build -t {image} <dockerfile-path>"
             )
-        except docker.errors.APIError as exc:
-            raise SandboxCreateError(
-                f"创建容器失败 (image={image}): {exc}"
-            ) from exc
 
         # 刷新状态；reload 超时或失败时主动移除，避免产生幽灵容器。
         try:
