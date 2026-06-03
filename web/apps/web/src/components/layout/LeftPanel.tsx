@@ -1,4 +1,5 @@
-import { useSession } from "@blade-hq/agent-kit/react"
+import { sessionsApi, useSession } from "@blade-hq/agent-kit/react"
+import { useQuery } from "@tanstack/react-query"
 import { useState } from "react"
 import { useRoute } from "wouter"
 import { isReplaySession } from "../session/session-utils"
@@ -19,6 +20,14 @@ export function LeftPanel({ showSessionHeader = true, onShareFile, onSyncShare }
   const [historyOpen, setHistoryOpen] = useState(false)
   const isViewer = activeSession?.viewer_role === "viewer"
   const isReplay = activeSession ? isReplaySession(activeSession) : false
+  const sessionId = activeSession?.id ?? null
+
+  const { data: homeEntries } = useQuery({
+    queryKey: ["file-tree", sessionId, ".home"],
+    queryFn: () => sessionsApi.listDir(sessionId!, ".home"),
+    enabled: !!sessionId,
+  })
+  const showHomePanel = homeEntries && homeEntries.length > 0
 
   return (
     <div className="flex h-full flex-col bg-[hsl(var(--card))]">
@@ -32,15 +41,25 @@ export function LeftPanel({ showSessionHeader = true, onShareFile, onSyncShare }
       ) : null}
       <WorkspaceFilesPanel
         key={activeSession?.id ?? "workspace-empty"}
-        sessionId={activeSession?.id ?? null}
+        sessionId={sessionId}
         className="min-h-0 flex-1 px-3 py-3"
         treeContainerClassName="min-h-0 flex-1 overflow-y-auto"
         onShareFile={onShareFile}
       />
+      {showHomePanel ? (
+        <WorkspaceFilesPanel
+          key={`${sessionId}-home`}
+          sessionId={sessionId}
+          className="max-h-56 border-t px-3 py-3"
+          treeContainerClassName="max-h-44 overflow-y-auto"
+          title="我的文档"
+          rootPath=".home"
+        />
+      ) : null}
       {isFactoryTopicSessionPage ? (
         <WorkspaceFilesPanel
           key={`${activeSession?.id ?? "workspace-empty"}-share`}
-          sessionId={activeSession?.id ?? null}
+          sessionId={sessionId}
           className="max-h-56 border-t px-3 py-3"
           treeContainerClassName="max-h-44 overflow-y-auto"
           title="产物共享区"
