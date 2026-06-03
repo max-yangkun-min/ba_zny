@@ -27,6 +27,36 @@ from .tool_host import (
 
 logger = logging.getLogger(__name__)
 
+_USER_FILES_ROOT = Path("/opt/box/files/users")
+
+
+def _resolve_user_home_host_path(session: Any | None) -> Path | None:
+    """通过 session.user_id（不可伪造的 oauth sub）查询 blade-os 获取用户文件目录。"""
+    if session is None or not getattr(session, "user_id", None):
+        return None
+    base_url = os.environ.get("BLADE_OS_BASE_URL", "").strip()
+    if not base_url:
+        return None
+    service_token = os.environ.get("BLADE_OS_SERVICE_TOKEN", "").strip()
+    try:
+        import httpx
+        headers = {"Authorization": f"Bearer {service_token}"} if service_token else {}
+        with httpx.Client(base_url=base_url, timeout=5) as client:
+            resp = client.get(f"/api/v1/internal/resolve-user?sub={session.user_id}", headers=headers)
+        if resp.status_code >= 400:
+            return None
+        os_user_id = resp.json().get("user_id")
+    except Exception:
+        logger.warning("blade-os user_id 解析失败: user=%s", session.user_id, exc_info=True)
+        return None
+    if os_user_id is None:
+        return None
+    path = _USER_FILES_ROOT / str(os_user_id)
+    if not path.is_dir():
+        logger.warning("用户文件目录不存在: %s", path)
+        return None
+    return path
+
 
 class EngineRuntimeMixin:
     def _register_builtin_providers(self, runtime: Any) -> None:
@@ -115,6 +145,7 @@ class EngineRuntimeMixin:
             if session_id
             else []
         )
+        user_home_host_path = _resolve_user_home_host_path(session)
         return DockerSandboxProvider(
             root or self._workspace,
             bg_logs_dir=self._session_manager.bg_logs_dir(session_id) if session_id else None,
@@ -126,6 +157,7 @@ class EngineRuntimeMixin:
             user_id=session.user_id if session is not None else None,
             is_persistent=session.is_persistent if session is not None else False,
             port_bindings=sandbox_ports,
+            user_home_host_path=user_home_host_path,
         )
 
     async def _spawn_fork_agent(self, request: ForkRequest) -> ToolResult:

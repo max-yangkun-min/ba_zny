@@ -43,6 +43,33 @@ class BladeOsClient:
     def is_configured(self) -> bool:
         return bool(self._base_url)
 
+    async def resolve_user_id(self, oauth_sub: str) -> int | None:
+        """通过 oauth sub 查询 blade-os 内部 user_id。"""
+        if not self.is_configured():
+            return None
+        result = await self._request("GET", f"/api/v1/internal/resolve-user?sub={oauth_sub}")
+        if result.ok and result.data:
+            return result.data.get("user_id")
+        return None
+
+    def resolve_user_id_sync(self, oauth_sub: str) -> int | None:
+        """同步版 resolve_user_id，用于非 async 上下文。"""
+        if not self.is_configured():
+            return None
+        try:
+            with httpx.Client(
+                base_url=self._base_url,
+                timeout=self._timeout,
+            ) as client:
+                headers = {"Authorization": f"Bearer {self._service_token}"} if self._service_token else {}
+                response = client.get(f"/api/v1/internal/resolve-user?sub={oauth_sub}", headers=headers)
+            if response.status_code < 400 and response.content:
+                data = response.json()
+                return data.get("user_id")
+        except Exception:
+            logger.warning("resolve_user_id_sync failed for sub=%s", oauth_sub, exc_info=True)
+        return None
+
     async def install(
         self,
         *,

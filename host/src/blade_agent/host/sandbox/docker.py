@@ -206,6 +206,7 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
         user_id: str | None = None,
         is_persistent: bool = False,
         port_bindings: Sequence[Any] | Mapping[int, int] | None = None,
+        user_home_host_path: Path | None = None,
     ) -> None:
         if is_persistent and not user_id:
             raise ValueError("user_id is required for persistent Docker sandbox")
@@ -213,7 +214,9 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
         self._root.mkdir(parents=True, exist_ok=True)
         # 预建容器 HOME 目录（CONTAINER_AGENT_HOME=/workspace/.home），否则容器内
         # 很多工具会因 HOME 不存在而报错。workspace 是 bind mount，host 侧建好即可。
-        (self._root / ".home").mkdir(parents=True, exist_ok=True)
+        if user_home_host_path is None:
+            (self._root / ".home").mkdir(parents=True, exist_ok=True)
+        self._user_home_host_path = user_home_host_path
         self._session_root = self._root.parent
         self._skills_root = skills_root.resolve() if skills_root is not None else None
         self._bg_logs_root = (
@@ -651,10 +654,14 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
             except ValueError as exc:
                 raise SandboxCreateError(str(exc)) from exc
             volumes[skills_str] = {"bind": SKILLS_MOUNT_PATH, "mode": "ro"}
-        if self._is_persistent:
+        if self._user_home_host_path is not None:
+            # 用户文件目录挂载到 $HOME（/workspace/.home），与 blade-os 文件管理器共享
+            volumes[str(self._user_home_host_path)] = {
+                "bind": CONTAINER_AGENT_HOME,
+                "mode": "rw",
+            }
+        elif self._is_persistent:
             assert self._user_id is not None
-            # 持久化 /root：HOME 已移到 /workspace/.home，但 /root 仍承载 baked
-            # AGENTS.md（BAKED_AGENTS_MD_PATH）等镜像内容，故保留该 per-user volume。
             volumes[_build_user_home_volume_name(self._user_id)] = {
                 "bind": CONTAINER_HOME,
                 "mode": "rw",
