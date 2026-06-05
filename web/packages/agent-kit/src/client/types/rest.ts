@@ -10945,6 +10945,10 @@ export interface operations {
             query?: {
                 type?: string | null;
                 subtype?: string | null;
+                /** @description 可选过滤；目前只接受 'me'，返回调用者自己拥有的 resource。 */
+                owner?: string | null;
+                /** @description 返回 secret 明文（仅 caller 是 owner 时生效）；CLI / 前端要 secret 才透传。 */
+                reveal?: boolean;
                 limit?: number;
                 offset?: number;
             };
@@ -10979,6 +10983,10 @@ export interface operations {
             query?: {
                 type?: string | null;
                 subtype?: string | null;
+                /** @description 可选过滤；目前只接受 'me'，返回调用者自己拥有的 resource。 */
+                owner?: string | null;
+                /** @description 返回 secret 明文（仅 caller 是 owner 时生效）；CLI / 前端要 secret 才透传。 */
+                reveal?: boolean;
                 limit?: number;
                 offset?: number;
             };
@@ -11010,7 +11018,10 @@ export interface operations {
     };
     get_resource_api_registry_resources__resource_id__get: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 返回 secret 明文（仅 caller 是 owner 时生效）。 */
+                reveal?: boolean;
+            };
             header?: never;
             path: {
                 resource_id: string;
@@ -11041,7 +11052,10 @@ export interface operations {
     };
     get_resource_api_registry_resources__resource_id__get_2: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 返回 secret 明文（仅 caller 是 owner 时生效）。 */
+                reveal?: boolean;
+            };
             header?: never;
             path: {
                 resource_id: string;

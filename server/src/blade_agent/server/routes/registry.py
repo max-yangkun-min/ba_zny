@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -54,6 +54,14 @@ async def _proxy(target: str, *, registry_token: str | None = None) -> Any:
 async def list_resources(
     type: str | None = Query(None),
     subtype: str | None = Query(None),
+    owner: str | None = Query(
+        None,
+        description="可选过滤；目前只接受 'me'，返回调用者自己拥有的 resource。",
+    ),
+    reveal: bool = Query(
+        False,
+        description="返回 secret 明文（仅 caller 是 owner 时生效）；CLI / 前端要 secret 才透传。",
+    ),
     limit: int = Query(200),
     offset: int = Query(0),
     auth: AuthenticatedUser = Depends(get_current_auth),
@@ -63,6 +71,10 @@ async def list_resources(
         params["type"] = type
     if subtype:
         params["subtype"] = subtype
+    if owner:
+        params["owner"] = owner
+    if reveal:
+        params["reveal"] = "true"
     params["limit"] = str(limit)
     params["offset"] = str(offset)
     return await _proxy(
@@ -75,10 +87,20 @@ async def list_resources(
 @router.get("/api/registry/resources/{resource_id}")
 async def get_resource(
     resource_id: str,
+    reveal: bool = Query(
+        False,
+        description="返回 secret 明文（仅 caller 是 owner 时生效）。",
+    ),
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
+    # FastAPI 已经 decode 了 path param——resource_id 此时是明文，含 `?` /
+    # `/` / `#` 等保留字符直接 string-interpolate 会破坏 upstream URL
+    # 结构。re-encode 一次再拼。reveal 用 urlencode 也能保证 query 正确。
+    target = f"resources/{quote(resource_id, safe='')}"
+    if reveal:
+        target += f"?{urlencode({'reveal': 'true'})}"
     return await _proxy(
-        f"resources/{resource_id}",
+        target,
         registry_token=get_registry_pat_for_user(auth.user_id),
     )
 
