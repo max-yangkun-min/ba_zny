@@ -21,10 +21,10 @@ def _python_command(code: str) -> str:
 
 def _sandbox(tmp_path: Path) -> Sandbox:
     workspace = tmp_path / "workspace"
-    bg_logs_dir = tmp_path / "session" / ".agent" / "bg_logs"
+    bg_tasks_dir = tmp_path / "session" / ".agent" / "bg_tasks"
     workspace.mkdir(parents=True, exist_ok=True)
-    bg_logs_dir.mkdir(parents=True, exist_ok=True)
-    return Sandbox(LocalSandboxProvider(workspace, bg_logs_dir=bg_logs_dir))
+    bg_tasks_dir.mkdir(parents=True, exist_ok=True)
+    return Sandbox(LocalSandboxProvider(workspace, bg_logs_dir=bg_tasks_dir))
 
 
 async def _wait_for_status(
@@ -91,8 +91,10 @@ async def test_local_background_start_status_log_and_exit(tmp_path: Path) -> Non
     assert set(running) == {
         "run_nonce",
         "status",
+        "legacy_status",
         "started_at",
         "ended_at",
+        "finished_at",
         "pid",
         "pgid",
         "exit_code",
@@ -100,19 +102,22 @@ async def test_local_background_start_status_log_and_exit(tmp_path: Path) -> Non
         "extra",
     }
     assert running["ended_at"] is None
+    assert running["finished_at"] is None
     assert running["exit_code"] is None
     assert running["run_nonce"]
     assert running["status"] == "running"
+    assert running["legacy_status"] == "running"
     assert running["pid"] > 0
     assert Path(running["log_path"]).is_absolute()
-    assert Path(running["log_path"]).name == "log"
+    assert Path(running["log_path"]).name == "combined.log"
     assert running["extra"] is None
 
     completed = await _wait_for_status(
         sandbox,
         "bg-local",
-        lambda item: item["status"] == "done",
+        lambda item: item["status"] == "succeeded",
     )
+    assert completed["legacy_status"] == "done"
     assert completed["exit_code"] == 0
     assert completed["ended_at"] is not None
     assert completed["ended_at"] >= completed["started_at"]
@@ -148,7 +153,8 @@ async def test_local_background_stop_terminates_process(tmp_path: Path) -> None:
     completed = await _wait_for_status(
         sandbox,
         "bg-stop",
-        lambda item: item["status"] in {"done", "failed"} and item["exit_code"] is not None,
+        lambda item: item["status"] in {"succeeded", "failed", "cancelled"}
+        and item["exit_code"] is not None,
     )
     assert completed["pid"] == pid
     assert not _pid_exists(pid)

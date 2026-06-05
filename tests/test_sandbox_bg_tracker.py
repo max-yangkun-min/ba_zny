@@ -114,10 +114,10 @@ class _FakeBackgroundProvider:
         return self._expected_run_nonces.get(bg_id)
 
     def _tracker_background_log_path(self, bg_id: str) -> Path:
-        return self._root / ".agent" / "bg_logs" / bg_id / "log"
+        return self._root / ".agent" / "bg_tasks" / bg_id / "combined.log"
 
     def _tracker_background_logical_path(self, bg_id: str) -> str:
-        return f"/workspace/.agent/bg_logs/{bg_id}/log"
+        return f"/workspace/.agent/bg_tasks/{bg_id}/combined.log"
 
     def _tracker_check_background_liveness(
         self,
@@ -152,6 +152,7 @@ class _FakeBackgroundProvider:
         self._status_by_id[bg_id] = {
             "run_nonce": run_nonce,
             "status": status,
+            "legacy_status": "done" if status == "done" else status,
             "started_at": time.time() - 1,
             "ended_at": None,
             "pid": 101,
@@ -179,7 +180,7 @@ async def test_sandbox_bg_tracker_returns_starting_when_status_missing_within_re
 
     assert status is not None
     assert status["status"] == "starting"
-    assert status["log_path"] == "/workspace/.agent/bg_logs/bg-1/log"
+    assert status["log_path"] == "/workspace/.agent/bg_tasks/bg-1/combined.log"
     assert status["extra"] is None
 
     await tracker.stop_all_async()
@@ -205,7 +206,7 @@ async def test_sandbox_bg_tracker_marks_failed_when_status_missing_after_ready_w
 
     status = tracker.get_status("bg-1")
     assert status is not None
-    assert status["status"] == "failed"
+    assert status["status"] == "lost"
     assert status["extra"] == {"note": "supervisor_missing"}
 
     await tracker.stop_all_async()
@@ -274,7 +275,7 @@ async def test_sandbox_bg_tracker_marks_failed_when_container_disappears(
     status = tracker.get_status("bg-1")
 
     assert status is not None
-    assert status["status"] == "failed"
+    assert status["status"] == "lost"
     assert status["extra"] == {"note": "container_gone"}
 
     await tracker.stop_all_async()
@@ -293,7 +294,7 @@ async def test_sandbox_bg_tracker_marks_failed_when_process_group_is_lost(
     status = tracker.get_status("bg-1")
 
     assert status is not None
-    assert status["status"] == "failed"
+    assert status["status"] == "lost"
     assert status["extra"] == {"note": "pgroup_lost"}
 
     await tracker.stop_all_async()

@@ -1,20 +1,21 @@
 ---
 name: blade-cli
 description: >
-  Blade CLI 用法手册：在沙盒里通过 `blade` 命令操作记忆（memory）和历史会话（session）。
+  Blade CLI 用法手册：在沙盒里通过 `blade` 命令操作记忆（memory）、历史会话（session）和后台任务（bg）。
   当用户要求记住偏好/事实/角色心得、想召回旧记忆、问"我有哪些记忆/笔记/经验"、说"记住这个"、
   "忘记那个"、"查一下之前怎么处理的"、"看看 memory"、或任何与 memory / 记忆 / 召回 /
   偏好持久化相关的请求时，先读本 skill 了解命令，然后直接在 bash 里调用 `blade memory ...`。
   当用户提及"上次"、"之前做的"、"昨天的文件"、"之前那个会话"、"历史任务"等跨会话信息需求时，
   使用 `blade session ...` 查找历史会话和文件。
+  当需要查看、读取后台任务运行状态或日志时，使用 `blade bg ...`，不要直接读取 `.agent/bg_tasks` 内部文件。
   也覆盖 skill_comment（对某 skill 的使用心得）与 biz_role（业务角色记忆）的写入。
   当用户在应用开发场景要把做好的应用上线/发布/部署/分享时，用 `blade deploy`（配合工作区根目录的 blade-app.yaml 清单）。
 ---
 
 # Blade CLI
 
-Blade Agent 的命令行工具，沙盒内可直接使用。环境变量 `BLADE_API_URL` 与
-`BLADE_API_TOKEN` 由后端在会话启动时自动注入，**无需手动登录**。
+Blade Agent 的命令行工具，沙盒内可直接使用。环境变量 `BLADE_API_URL`、
+`BLADE_API_TOKEN` 与 `BLADE_SESSION_ID` 由后端在会话启动时自动注入，**无需手动登录**。
 
 ## 何时该用
 
@@ -27,6 +28,14 @@ Blade Agent 的命令行工具，沙盒内可直接使用。环境变量 `BLADE_
 - 用户提到"上次"、"之前做的"、"昨天"、"历史任务"等跨会话信息
 - 需要复用其他会话里已生成的文件（把历史文件拷到当前工作目录）
 - 不知道文件在哪个会话里，需要按文件名或关键词搜索
+
+### blade bg
+- 查看当前会话后台任务列表、状态和日志
+- BgBash 启动后，先用 `blade bg list --json` 获取任务句柄（如 `t1`）
+- 用 `blade bg status t1 --json` 获取状态、PID/PGID、退出码和最近输出
+- 用 `blade bg logs t1 --tail 80 --json` 获取受控长度的日志
+- 用 `blade bg stop t1 --json` 停止不再需要的后台任务
+- **不要**默认执行 `cat .agent/bg_tasks/...`、`cat combined.log`、`cat status.json`、`cat exitcode`
 
 ### blade deploy
 - 应用开发完成、用户要把应用正式上线 / 长期访问 / 分享
@@ -47,6 +56,11 @@ blade session search <query> [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--limit N]
 blade session files <id>     [--dir <子目录路径>]
 blade session find-file <pattern>  [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--session-limit N]
 blade session copy-file <id> <file-path>  [--out <本地路径>]
+
+blade bg list               # 列出当前会话后台任务
+blade bg status [handle]    # 查看任务状态；只有一个任务时可省略 handle
+blade bg logs [handle]      [--tail N]  # 读取最近 N 行日志；只有一个任务时可省略 handle
+blade bg stop [handle]      # 停止任务；只有一个任务时可省略 handle
 
 blade deploy                 # 发布/更新当前会话应用（读工作区 blade-app.yaml，自动识别会话）
 blade deploy status          # 查看当前会话应用的发布状态
@@ -218,6 +232,31 @@ start: <启动命令>     # 必填，发布容器内启动应用的命令，应�
 port: 3000           # 必填，应用在容器内监听的端口
 icon: "📋"           # 可选，一个 emoji 作图标
 ```
+
+---
+
+## blade bg
+
+后台任务使用公开句柄（`t1`、`t2`），不要把内部任务 ID 或 `.agent/bg_tasks` 路径展示给用户。
+
+```bash
+# 列出后台任务，获取 handle
+blade bg list --json
+
+# 查看任务状态，包含 status、pid、pgid、exit_code、recent_output
+blade bg status t1 --json
+
+# 读取受控长度日志，由你根据日志判断下一步
+blade bg logs t1 --tail 80 --json
+
+# 停止不再需要的任务
+blade bg stop t1 --json
+```
+
+- CLI 不做日志总结，也不做失败原因分析；你根据 JSON 和日志判断。
+- `pid` / `pgid` 默认返回，便于需要时用 `ps`、`lsof`、`kill` 排查和控制进程。
+- 只有排查 runtime 内部协议时才使用 `--debug`，例如 `blade bg status t1 --debug --json`。
+- 不要默认直接读取 `.agent/bg_tasks`、`combined.log`、`status.json`、`exitcode`。
 
 然后：
 

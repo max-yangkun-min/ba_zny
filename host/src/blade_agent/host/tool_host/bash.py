@@ -59,6 +59,44 @@ def _coerce_description(value: Any) -> str:
     return description
 
 
+def _contains_unquoted_background_operator(command: str) -> bool:
+    in_single = False
+    in_double = False
+    escaped = False
+    index = 0
+    while index < len(command):
+        char = command[index]
+        if escaped:
+            escaped = False
+            index += 1
+            continue
+        if char == "\\" and not in_single:
+            escaped = True
+            index += 1
+            continue
+        if char == "'" and not in_double:
+            in_single = not in_single
+            index += 1
+            continue
+        if char == '"' and not in_single:
+            in_double = not in_double
+            index += 1
+            continue
+        if char != "&" or in_single or in_double:
+            index += 1
+            continue
+        previous_char = command[index - 1] if index > 0 else ""
+        next_char = command[index + 1] if index + 1 < len(command) else ""
+        if next_char in {"&", ">"}:
+            index += 2
+            continue
+        if previous_char in {"|", ">", "<"}:
+            index += 1
+            continue
+        return True
+    return False
+
+
 class BashToolProvider:
     name = "bash"
 
@@ -69,11 +107,13 @@ class BashToolProvider:
         on_bg_complete: Callable[[str, dict[str, Any]], None] | None = None,
         sandbox_enabled: bool = False,
         env_resolver: EnvResolver | None = None,
+        background_handle_allocator: Callable[[str, str, str], str | None] | None = None,
     ) -> None:
         self._command_runner = command_runner
         self._on_bg_complete = on_bg_complete
         self._sandbox_enabled = sandbox_enabled
         self._env_resolver = env_resolver
+        self._background_handle_allocator = background_handle_allocator
 
     async def _get_background_status(self, task_id: str) -> dict[str, Any] | None:
         getter = getattr(self._command_runner, "get_background_status", None)
@@ -95,7 +135,13 @@ class BashToolProvider:
                 parameters={
                     "type": "object",
                     "properties": {
-                        "command": {"type": "string", "description": "要执行的命令"},
+                        "command": {
+                            "type": "string",
+                            "description": (
+                                "要执行的前台命令。禁止使用 shell 后台操作符 &；"
+                                "需要启动服务、监听日志、运行 watch/dev server 时必须改用 BgBash"
+                            ),
+                        },
                         "cwd": {
                             "type": "string",
                             "description": "工作目录，默认使用当前会话目录",
@@ -129,7 +175,13 @@ class BashToolProvider:
                 parameters={
                     "type": "object",
                     "properties": {
-                        "command": {"type": "string", "description": "要执行的命令"},
+                        "command": {
+                            "type": "string",
+                            "description": (
+                                "要在后台执行的命令。不要在命令末尾添加 &；"
+                                "BgBash 会自动后台运行并追踪状态和日志"
+                            ),
+                        },
                         "cwd": {
                             "type": "string",
                             "description": "工作目录，默认使用当前会话目录",
@@ -169,6 +221,17 @@ class BashToolProvider:
                 description = _coerce_description(arguments.get("description"))
             except ValueError as exc:
                 return _json_error(str(exc))
+        if _contains_unquoted_background_operator(command):
+            if local_name == "Bash":
+                return _json_error(
+                    "Bash 不允许使用 shell 后台操作符 `&`。需要后台运行时请改用 BgBash，"
+                    "并移除命令末尾的 `&`；这样系统才能追踪状态和日志。"
+                )
+            if local_name == "BgBash":
+                return _json_error(
+                    "BgBash 会自动在后台运行命令，不要在 command 中使用 `&`；"
+                    "请移除 `&`，否则状态无法追踪。"
+                )
 
         try:
             cwd = _resolve_cwd(arguments.get("cwd"), context, sandbox_enabled=self._sandbox_enabled)
@@ -284,15 +347,18 @@ class BashToolProvider:
             )
             display_cwd = cwd.as_display(sandbox=self._sandbox_enabled)
             display_root = root_cwd.as_display(sandbox=self._sandbox_enabled)
+            handle = self._allocate_background_handle(
+                context.session_id,
+                task_id,
+                description,
+            )
             bg_payload: dict[str, Any] = {
-                "task_id": task_id,
-                "command": command,
-                "cwd": display_cwd,
+                "status": "running",
                 "description": description,
+                "cwd": display_cwd,
             }
-            background_status = await self._get_background_status(task_id)
-            if background_status is not None and background_status.get("log_path") is not None:
-                bg_payload["log_path"] = background_status["log_path"]
+            if handle:
+                bg_payload["handle"] = handle
             if cwd.differs_from(root_cwd):
                 bg_payload["cwd_reset"] = display_root
                 bg_payload["cwd_reset_note"] = (
@@ -304,3 +370,18 @@ class BashToolProvider:
             )
 
         return _json_error(f"未知工具: {tool_name}")
+
+    def _allocate_background_handle(
+        self,
+        session_id: str,
+        task_id: str,
+        description: str,
+    ) -> str:
+        if self._background_handle_allocator is None:
+            return ""
+        try:
+            handle = self._background_handle_allocator(session_id, task_id, description)
+        except Exception:
+            logger.exception("Failed to allocate public background handle: %s", task_id)
+            return ""
+        return str(handle or "").strip()

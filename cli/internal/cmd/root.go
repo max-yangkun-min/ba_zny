@@ -27,7 +27,8 @@ v1 范围：记忆机制（memory search/list/get/write）。
 
 环境变量：
   BLADE_API_URL    后端地址（沙盒内由后端自动注入）
-  BLADE_API_TOKEN  个人 API token（沙盒内由后端自动注入）`,
+  BLADE_API_TOKEN  个人 API token（沙盒内由后端自动注入）
+  BLADE_SESSION_ID 当前会话 ID（沙盒内由后端自动注入）`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -38,6 +39,7 @@ v1 范围：记忆机制（memory search/list/get/write）。
 
 	root.AddCommand(newMemoryCmd())
 	root.AddCommand(newResourceCmd())
+	root.AddCommand(newBgCmd())
 	root.AddCommand(newDeployCmd())
 	root.AddCommand(newUndeployCmd())
 	root.AddCommand(newSessionCmd())

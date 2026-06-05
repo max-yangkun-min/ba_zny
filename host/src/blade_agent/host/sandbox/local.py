@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import shutil
 import subprocess
@@ -153,7 +154,7 @@ class LocalSandboxProvider:
         self._bg_logs_dir = (
             bg_logs_dir.resolve()
             if bg_logs_dir is not None
-            else (self._root / ".agent" / "bg_logs").resolve()
+            else (self._root / ".agent" / "bg_tasks").resolve()
         )
         self._max_output_bytes = max_output_bytes
         self._max_pipe_capture_bytes = max(1, max_pipe_capture_bytes)
@@ -503,9 +504,37 @@ class LocalSandboxProvider:
         if bg_dir.exists():
             shutil.rmtree(bg_dir)
         bg_dir.mkdir(parents=True, exist_ok=True)
+        (bg_dir / "artifacts").mkdir(exist_ok=True)
 
         log_path = self._background_log_path(bg_id)
         run_nonce = uuid.uuid4().hex
+        started_at = time.time()
+        (bg_dir / "cmd.sh").write_text(command, encoding="utf-8")
+        (bg_dir / "cmd.sh").chmod(0o700)
+        self._write_background_json(
+            bg_dir / "meta.json",
+            {
+                "id": bg_id,
+                "run_nonce": run_nonce,
+                "command": command,
+                "cwd": cwd,
+                "backend": "local",
+                "log_path": str(log_path),
+                "created_at": started_at,
+            },
+        )
+        (bg_dir / "started_at").write_text(f"{started_at}\n", encoding="utf-8")
+        self._write_status_file(
+            bg_id,
+            run_nonce=run_nonce,
+            status="starting",
+            legacy_status="running",
+            started_at=started_at,
+            ended_at=None,
+            pid=None,
+            pgid=None,
+            exit_code=None,
+        )
         task_id = f"local-bg-{bg_id}-{uuid.uuid4().hex[:8]}"
         task_id = await self._background_manager.run(
             command,
@@ -521,10 +550,25 @@ class LocalSandboxProvider:
         self._bg_metadata[bg_id] = _LocalBackgroundTask(
             task_id=task_id,
             run_nonce=run_nonce,
-            started_at=time.time(),
+            started_at=started_at,
             log_path=log_path,
             pid=pid,
             pgid=_get_pgid(pid),
+        )
+        self._write_status_file(
+            bg_id,
+            run_nonce=run_nonce,
+            status="running",
+            legacy_status="running",
+            started_at=started_at,
+            ended_at=None,
+            pid=pid,
+            pgid=_get_pgid(pid),
+            exit_code=None,
+        )
+        self._bg_metadata[bg_id].heartbeat_task = asyncio.create_task(
+            self._heartbeat_background_task(bg_id),
+            name=f"local-bg-heartbeat:{bg_id}",
         )
 
     async def stop_background(
@@ -540,9 +584,29 @@ class LocalSandboxProvider:
         metadata = self._bg_metadata.get(bg_id)
         if metadata is not None:
             metadata.stop_requested = True
+            (self._background_dir(bg_id) / "stop_requested_at").write_text(
+                f"{time.time()}\n",
+                encoding="utf-8",
+            )
         await self._background_manager.stop(task_id)
 
     async def read_background_status(self, bg_id: str) -> dict[str, Any] | None:
+        return self._read_background_status_sync(bg_id)
+
+    def _tracker_read_background_status(self, bg_id: str) -> dict[str, Any] | None:
+        return self._read_background_status_sync(bg_id)
+
+    def _tracker_expected_run_nonce(self, bg_id: str) -> str | None:
+        metadata = self._bg_metadata.get(bg_id)
+        return None if metadata is None else metadata.run_nonce
+
+    def _tracker_background_log_path(self, bg_id: str) -> Path:
+        return self._background_log_path(bg_id)
+
+    def _tracker_background_logical_path(self, bg_id: str) -> str:
+        return str(self._background_log_path(bg_id))
+
+    def _read_background_status_sync(self, bg_id: str) -> dict[str, Any] | None:
         metadata = self._bg_metadata.get(bg_id)
         task_id = self._bg_task_ids.get(bg_id)
         if metadata is None or task_id is None:
@@ -557,42 +621,47 @@ class LocalSandboxProvider:
         if metadata.pgid is None and metadata.pid is not None:
             metadata.pgid = _get_pgid(metadata.pid)
 
-        status = task.status.value
-        if metadata.stop_requested and status == BgTaskStatus.DONE.value and task.exit_code not in (None, 0):
-            status = BgTaskStatus.FAILED.value
+        status = self._to_background_status(task.status.value, task.exit_code, metadata.stop_requested)
+        legacy_status = self._to_legacy_status(status)
 
         ended_at: float | None = None
         if task.finished_at is not None:
             ended_at = metadata.started_at + max(task.finished_at - task.started_at, 0.0)
+            bg_dir = self._background_dir(bg_id)
+            (bg_dir / "finished_at").write_text(f"{ended_at}\n", encoding="utf-8")
+            if task.exit_code is not None:
+                (bg_dir / "exitcode").write_text(f"{task.exit_code}\n", encoding="utf-8")
+            heartbeat_task = metadata.heartbeat_task
+            if heartbeat_task is not None and not heartbeat_task.done():
+                heartbeat_task.cancel()
 
-        return {
-            "run_nonce": metadata.run_nonce,
-            "status": status,
-            "started_at": metadata.started_at,
-            "ended_at": ended_at,
-            "pid": metadata.pid,
-            "pgid": metadata.pgid,
-            "exit_code": task.exit_code,
-            "log_path": str(metadata.log_path),
-            "extra": None,
-        }
+        status_data = self._write_status_file(
+            bg_id,
+            run_nonce=metadata.run_nonce,
+            status=status,
+            legacy_status=legacy_status,
+            started_at=metadata.started_at,
+            ended_at=ended_at,
+            pid=metadata.pid,
+            pgid=metadata.pgid,
+            exit_code=task.exit_code,
+        )
+        return status_data
+
 
     async def read_background_log(self, bg_id: str, *, tail: int | None = None) -> str:
         metadata = self._bg_metadata.get(bg_id)
         if metadata is None:
             return ""
 
-        def _read() -> str:
-            try:
-                content = metadata.log_path.read_text(encoding="utf-8", errors="replace")
-            except FileNotFoundError:
-                return ""
-            normalized = content.replace("\r\n", "\n")
-            if tail is None:
-                return normalized
-            return "\n".join(normalized.splitlines()[-max(tail, 0) :])
-
-        return await asyncio.to_thread(_read)
+        try:
+            content = metadata.log_path.read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            return ""
+        normalized = content.replace("\r\n", "\n")
+        if tail is None:
+            return normalized
+        return "\n".join(normalized.splitlines()[-max(tail, 0) :])
 
     def _resolve_background_cwd(self, cwd: str) -> Path:
         candidate = Path(cwd)
@@ -604,7 +673,69 @@ class LocalSandboxProvider:
         return background_dir(self._bg_logs_dir, bg_id)
 
     def _background_log_path(self, bg_id: str) -> Path:
-        return self._background_dir(bg_id) / "log"
+        return self._background_dir(bg_id) / "combined.log"
+
+    async def _heartbeat_background_task(self, bg_id: str) -> None:
+        heartbeat = self._background_dir(bg_id) / "heartbeat"
+        try:
+            while True:
+                heartbeat.write_text(f"{time.time()}\n", encoding="utf-8")
+                await asyncio.sleep(1)
+        except asyncio.CancelledError:
+            raise
+
+    def _write_status_file(
+        self,
+        bg_id: str,
+        *,
+        run_nonce: str,
+        status: str,
+        legacy_status: str,
+        started_at: float,
+        ended_at: float | None,
+        pid: int | None,
+        pgid: int | None,
+        exit_code: int | None,
+    ) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "run_nonce": run_nonce,
+            "status": status,
+            "legacy_status": legacy_status,
+            "started_at": started_at,
+            "ended_at": ended_at,
+            "finished_at": ended_at,
+            "pid": pid,
+            "pgid": pgid,
+            "exit_code": exit_code,
+            "log_path": str(self._background_log_path(bg_id)),
+            "extra": None,
+        }
+        self._write_background_json(self._background_dir(bg_id) / "status.json", data)
+        return data
+
+    @staticmethod
+    def _write_background_json(path: Path, data: dict[str, Any]) -> None:
+        tmp_path = path.with_name(f"{path.name}.tmp.{uuid.uuid4().hex}")
+        tmp_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        tmp_path.replace(path)
+
+    @staticmethod
+    def _to_background_status(status: str, exit_code: int | None, stopped: bool) -> str:
+        if status == BgTaskStatus.RUNNING.value:
+            return "running"
+        if stopped:
+            return "cancelled"
+        if status == BgTaskStatus.DONE.value and exit_code in (None, 0):
+            return "succeeded"
+        return "failed"
+
+    @staticmethod
+    def _to_legacy_status(status: str) -> str:
+        if status == "succeeded":
+            return "done"
+        if status in {"failed", "cancelled", "timeout", "lost"}:
+            return "failed"
+        return "running"
 
 
 @dataclass(slots=True)
@@ -616,6 +747,7 @@ class _LocalBackgroundTask:
     pid: int | None
     pgid: int | None
     stop_requested: bool = False
+    heartbeat_task: asyncio.Task[None] | None = None
 
 
 def _get_pgid(pid: int | None) -> int | None:

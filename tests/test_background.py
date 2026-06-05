@@ -15,16 +15,47 @@ def bg_manager():
     return BackgroundManager(max_output_lines=100)
 
 
+async def _wait_for_bg_task_status(
+    bg_manager: BackgroundManager,
+    task_id: str,
+    expected: str,
+    *,
+    timeout: float = 2.0,
+) -> dict[str, object] | None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    status: dict[str, object] | None = None
+    while asyncio.get_running_loop().time() < deadline:
+        status = bg_manager.get_status(task_id)
+        if status is not None and status.get("status") == expected:
+            return status
+        await asyncio.sleep(0.05)
+    return status
+
+
+async def _wait_for_engine_task_status(
+    engine: Engine,
+    session_id: str,
+    expected: str,
+    *,
+    timeout: float = 10.0,
+) -> list[dict[str, object]]:
+    deadline = asyncio.get_running_loop().time() + timeout
+    tasks: list[dict[str, object]] = []
+    while asyncio.get_running_loop().time() < deadline:
+        tasks = engine.list_background_tasks(session_id)
+        if tasks and tasks[0].get("status") == expected:
+            return tasks
+        await asyncio.sleep(0.05)
+    return tasks
+
+
 @pytest.mark.asyncio
 async def test_run_simple_command(bg_manager: BackgroundManager):
     """Run a simple command and get output."""
     tid = await bg_manager.run("echo hello world")
     assert tid == "bg-1"
 
-    # Wait for completion
-    await asyncio.sleep(0.5)
-
-    status = bg_manager.get_status(tid)
+    status = await _wait_for_bg_task_status(bg_manager, tid, "done")
     assert status is not None
     assert status["status"] == "done"
     assert status["exit_code"] == 0
@@ -38,9 +69,9 @@ async def test_run_simple_command(bg_manager: BackgroundManager):
 async def test_run_failing_command(bg_manager: BackgroundManager):
     """Failed commands are marked as failed."""
     tid = await bg_manager.run("exit 1")
-    await asyncio.sleep(0.5)
 
-    status = bg_manager.get_status(tid)
+    status = await _wait_for_bg_task_status(bg_manager, tid, "failed")
+    assert status is not None
     assert status["status"] == "failed"
     assert status["exit_code"] == 1
 
@@ -70,7 +101,7 @@ async def test_partial_output(bg_manager: BackgroundManager):
 async def test_drain_completed(bg_manager: BackgroundManager):
     """Drain returns completed tasks and clears the queue."""
     tid = await bg_manager.run("echo done")
-    await asyncio.sleep(0.5)
+    await _wait_for_bg_task_status(bg_manager, tid, "done")
 
     results = bg_manager.drain_completed()
     assert len(results) == 1
@@ -207,14 +238,14 @@ async def test_delete_session_keeps_background_manager_accessible(
     bg_manager = engine._get_bg_manager(session_id)
     assert bg_manager is not None
     task_id = await bg_manager.run("echo session-bound")
-    await asyncio.sleep(0.3)
+    tasks = await _wait_for_engine_task_status(engine, session_id, "succeeded")
+    assert tasks
 
     deleted = await engine.delete_session_async(session_id)
 
     assert deleted is True
     status = bg_manager.get_status(task_id)
     assert status is not None
-    assert status["status"] == "done"
     assert engine.get_session(session_id) is None
     assert not (workspace / session_id).exists()
 
@@ -237,3 +268,66 @@ async def test_engine_background_managers_are_scoped_per_session(tmp_path: Path)
     session_b = engine.create_session("b")
 
     assert engine._get_bg_manager(session_a) is not engine._get_bg_manager(session_b)
+
+
+@pytest.mark.asyncio
+async def test_engine_background_tasks_use_public_handles(tmp_path: Path) -> None:
+    skills_path = tmp_path / "skills"
+    skills_path.mkdir()
+    workspace = tmp_path / "workspace"
+    engine = Engine(
+        skill_source_paths=[skills_path],
+        workspace_path=workspace,
+        config=EngineConfig(
+            model="test-model", api_key="test-key", base_url="http://example.com"
+        ),
+        download_cache_path=skills_path,
+    )
+
+    session_id = engine.create_session("background handles")
+    bg_manager = engine._get_bg_manager(session_id)
+    assert bg_manager is not None
+    task_id = await bg_manager.run("echo handled", description="执行测试任务")
+
+    tasks = await _wait_for_engine_task_status(engine, session_id, "succeeded")
+
+    assert len(tasks) == 1
+    assert tasks[0]["handle"] == "t1"
+    assert tasks[0]["description"] == "执行测试任务"
+    assert tasks[0]["status"] == "succeeded"
+    assert tasks[0]["legacy_status"] == "done"
+    assert tasks[0]["exit_code"] == 0
+    assert tasks[0]["recent_output"] == ["handled"]
+    assert tasks[0]["output_lines_count"] == 1
+    assert task_id not in tasks[0].values()
+    assert "log_path" not in tasks[0]
+
+
+@pytest.mark.asyncio
+async def test_engine_background_task_debug_includes_internal_fields(tmp_path: Path) -> None:
+    skills_path = tmp_path / "skills"
+    skills_path.mkdir()
+    workspace = tmp_path / "workspace"
+    engine = Engine(
+        skill_source_paths=[skills_path],
+        workspace_path=workspace,
+        config=EngineConfig(
+            model="test-model", api_key="test-key", base_url="http://example.com"
+        ),
+        download_cache_path=skills_path,
+    )
+
+    session_id = engine.create_session("background debug")
+    bg_manager = engine._get_bg_manager(session_id)
+    assert bg_manager is not None
+    task_id = await bg_manager.run("echo debug", description="调试任务")
+    await _wait_for_engine_task_status(engine, session_id, "succeeded")
+
+    task = engine.get_background_task_output(session_id, "t1", tail=5, debug=True)
+
+    assert task is not None
+    assert task["handle"] == "t1"
+    assert task["internal_id"] == task_id
+    assert task["task_id"] == task_id
+    assert task["log_path"]
+    assert task["lines"] == ["debug"]

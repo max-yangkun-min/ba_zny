@@ -640,10 +640,14 @@ def update_session_memory(
 
 
 @router.get("/{session_id}/background-tasks")
-def list_background_tasks(session_id: str, user_id: str = Depends(get_current_user_id)):
+def list_background_tasks(
+    session_id: str,
+    debug: bool = False,
+    user_id: str = Depends(get_current_user_id),
+):
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
-    return engine.list_background_tasks(session_id)
+    return engine.list_background_tasks(session_id, debug=debug)
 
 
 @router.get("/{session_id}/skill-stats")
@@ -668,6 +672,7 @@ def get_background_task(
     session_id: str,
     task_id: str,
     tail: int = 100,
+    debug: bool = False,
     user_id: str = Depends(get_current_user_id),
 ):
     engine = get_engine()
@@ -676,7 +681,7 @@ def get_background_task(
         raise HTTPException(404, "Session not found")
     if session.user_id != user_id:
         raise HTTPException(403, "Access denied")
-    task = engine.get_background_task_output(session_id, task_id, tail=tail)
+    task = engine.get_background_task_output(session_id, task_id, tail=tail, debug=debug)
     if not task:
         raise HTTPException(404, "Task not found")
     return task
@@ -686,6 +691,7 @@ def get_background_task(
 async def stop_background_task(
     session_id: str,
     task_id: str,
+    debug: bool = False,
     user_id: str = Depends(get_current_user_id),
 ):
     engine = get_engine()
@@ -694,7 +700,7 @@ async def stop_background_task(
         raise HTTPException(404, "Session not found")
     if session.user_id != user_id:
         raise HTTPException(403, "Access denied")
-    task = await engine.stop_background_task(session_id, task_id)
+    task = await engine.stop_background_task(session_id, task_id, debug=debug)
     if not task:
         raise HTTPException(404, "Task not found")
     return task

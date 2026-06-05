@@ -11,7 +11,6 @@ from typing import Any
 
 from blade_agent.core.events import EventHandler, emit
 from blade_agent.core.protocols.execution import (
-    BackgroundTaskManager,
     EnvResolver,
     ExecutionRuntime,
 )
@@ -21,6 +20,7 @@ from blade_agent.core.protocols.tool_host import ToolApproval
 from blade_agent.core.tracing import TracingLLMClient
 
 from ._chat_service import ChatService as _ChatService
+from ._engine_background import EngineBackgroundMixin
 from ._engine_compaction import build_compactor_factory, cleanup_orphan_archive_tmp_dirs
 from ._engine_helpers import (
     EngineHelperMixin,
@@ -97,6 +97,7 @@ class Engine(
     EngineMemoryMixin,
     EngineReplayMixin,
     EngineSessionCreateMixin,
+    EngineBackgroundMixin,
     EngineHelperMixin,
     EngineRuntimeMixin,
 ):
@@ -500,18 +501,6 @@ class Engine(
         self._execution_runtime.drop_session(session_id)
         self._session_manager.delete_session(session_id)
 
-    def _get_bg_manager(self, session_id: str) -> BackgroundTaskManager | None:
-        return self._execution_runtime.background_manager_for_session(session_id)
-
-    def _build_background_task_drainer(self):
-        def _get_drainer(session_id: str):
-            manager = self._get_bg_manager(session_id)
-            if manager is None:
-                return None
-            return manager.drain_completed
-
-        return _get_drainer
-
     def stop(self, session_id: str) -> bool:
         return self._chat_orchestrator.stop(session_id)
 
@@ -536,12 +525,6 @@ class Engine(
             }
         )
 
-    def list_background_tasks(self, session_id: str) -> list[dict[str, Any]]:
-        manager = self._get_bg_manager(session_id)
-        if manager is None:
-            return []
-        return [dict(task) for task in manager.list_tasks()]
-
     def get_tasks(
         self,
         session_id: str,
@@ -551,42 +534,6 @@ class Engine(
         store = self._session_manager.history_store(session_id)
         plan_yaml = extract_plan_yaml_from_history_entries(store.entries(branch_tip=branch_tip))
         return load_tasks_from_plan_yaml(plan_yaml)
-
-    def get_background_task_output(
-        self,
-        session_id: str,
-        task_id: str,
-        *,
-        tail: int = 100,
-    ) -> dict[str, Any] | None:
-        manager = self._get_bg_manager(session_id)
-        if manager is None:
-            return None
-        status = manager.get_status(task_id)
-        if status is None:
-            return None
-        output = manager.get_output(task_id, tail=tail)
-        return {
-            **status,
-            "output": output,
-        }
-
-    async def stop_background_task(
-        self,
-        session_id: str,
-        task_id: str,
-    ) -> dict[str, Any] | None:
-        manager = self._get_bg_manager(session_id)
-        if manager is None:
-            return None
-        task = manager.get_status(task_id)
-        if task is None:
-            return None
-        message = await manager.stop(task_id)
-        return {
-            "message": message,
-            "task": manager.get_status(task_id),
-        }
 
     def get_mode(self, session_id: str, *, branch_tip: str | None = None) -> str:
         return self._session_manager.get_mode(session_id, branch_tip=branch_tip)

@@ -6089,7 +6089,9 @@ export interface operations {
     };
     list_background_tasks_api_sessions__session_id__background_tasks_get: {
         parameters: {
-            query?: never;
+            query?: {
+                debug?: boolean;
+            };
             header?: never;
             path: {
                 session_id: string;
@@ -6184,6 +6186,7 @@ export interface operations {
         parameters: {
             query?: {
                 tail?: number;
+                debug?: boolean;
             };
             header?: never;
             path: {
@@ -6216,7 +6219,9 @@ export interface operations {
     };
     stop_background_task_api_sessions__session_id__background_tasks__task_id__stop_post: {
         parameters: {
-            query?: never;
+            query?: {
+                debug?: boolean;
+            };
             header?: never;
             path: {
                 session_id: string;

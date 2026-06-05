@@ -130,7 +130,7 @@ func newUndeployCmd() *cobra.Command {
 func currentSessionID() (string, error) {
 	sessionID := strings.TrimSpace(os.Getenv(envSessionID))
 	if sessionID == "" {
-		return "", client.NewInputError("%s 未设置；请在 Blade Agent 会话沙盒内运行 blade deploy", envSessionID)
+		return "", client.NewInputError("%s 未设置；请在 Blade Agent 会话沙盒内运行 blade", envSessionID)
 	}
 	return sessionID, nil
 }

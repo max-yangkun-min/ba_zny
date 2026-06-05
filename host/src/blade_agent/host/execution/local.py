@@ -140,7 +140,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
         on_complete: Callable[[dict[str, object]], None] | None = None,
     ) -> str:
         # caller 可通过 task_id 指定 bg_id（BgBash 工具暴露此参数）；缺省才生成。
-        # 必须校验格式以防"/tmp/x" 或 "../" 等路径穿越破坏 .agent/bg_logs 边界。
+        # 必须校验格式以防"/tmp/x" 或 "../" 等路径穿越破坏 .agent/bg_tasks 边界。
         # 跨 session 隔离由前缀维护，caller 若传冲突 id 是 caller 自己的职责。
         if isinstance(task_id, str) and task_id.strip():
             try:
@@ -524,7 +524,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
         return self._provider is not None and isinstance(provider, BackgroundProvider)
 
     def _background_log_path(self, bg_id: str) -> Path:
-        return self.workspace_root / ".agent" / "bg_logs" / bg_id / "log"
+        return self.workspace_root / ".agent" / "bg_tasks" / bg_id / "combined.log"
 
 
 class _RuntimeBackgroundManager:

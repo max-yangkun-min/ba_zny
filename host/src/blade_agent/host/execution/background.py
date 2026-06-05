@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import time
@@ -97,19 +98,21 @@ class BackgroundManager:
     async def _read_output(self, task: BgTask) -> None:
         try:
             assert task._process is not None and task._process.stdout is not None
-            while True:
-                line = await task._process.stdout.readline()
-                if not line:
-                    break
-                decoded = line.decode("utf-8", errors="replace")
-                if task._log_handle is not None:
-                    task._log_handle.write(decoded)
-                decoded = decoded.rstrip("\n")
-                if len(task.output_lines) < self._max_output_lines:
-                    task.output_lines.append(decoded)
-                elif len(task.output_lines) == self._max_output_lines:
-                    task.output_lines.append("... (output truncated)")
+
+            async def read_stream() -> None:
+                assert task._process is not None and task._process.stdout is not None
+                while line := await task._process.stdout.readline():
+                    self._record_output_line(task, line)
+
+            stream_task = asyncio.create_task(read_stream())
             await task._process.wait()
+            if not stream_task.done():
+                try:
+                    await asyncio.wait_for(stream_task, timeout=0.1)
+                except asyncio.TimeoutError:
+                    stream_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await stream_task
             task.exit_code = task._process.returncode
             task.status = BgTaskStatus.DONE if task.exit_code == 0 else BgTaskStatus.FAILED
             task.finished_at = time.monotonic()
@@ -127,6 +130,16 @@ class BackgroundManager:
             self._close_process_transport(task._process)
             task._process = None
             task._reader_task = None
+
+    def _record_output_line(self, task: BgTask, line: bytes) -> None:
+        decoded = line.decode("utf-8", errors="replace")
+        if task._log_handle is not None:
+            task._log_handle.write(decoded)
+        decoded = decoded.rstrip("\n")
+        if len(task.output_lines) < self._max_output_lines:
+            task.output_lines.append(decoded)
+        elif len(task.output_lines) == self._max_output_lines:
+            task.output_lines.append("... (output truncated)")
 
     def _mark_completed(self, task: BgTask) -> None:
         status = self.get_status(task.id)

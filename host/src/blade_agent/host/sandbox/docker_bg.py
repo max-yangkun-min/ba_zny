@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 SUPERVISOR_CONTAINER_PATH = "/var/blade/_supervisor.sh"
 BACKGROUND_MOUNT_PATH = "/var/blade/bg"
-BACKGROUND_LOG_PATH_PREFIX = "/workspace/.agent/bg_logs"
+BACKGROUND_LOG_PATH_PREFIX = "/workspace/.agent/bg_tasks"
 BACKGROUND_READY_TIMEOUT_SEC = 3.0
 
 
@@ -65,10 +65,10 @@ class DockerBackgroundMixin:
         return background_dir(self._bg_logs_root, bg_id)
 
     def _background_logical_path(self, bg_id: str) -> str:
-        return f"{BACKGROUND_LOG_PATH_PREFIX}/{bg_id}/log"
+        return f"{BACKGROUND_LOG_PATH_PREFIX}/{bg_id}/combined.log"
 
     def _background_log_path(self, bg_id: str) -> Path:
-        return self._background_dir(bg_id) / "log"
+        return self._background_dir(bg_id) / "combined.log"
 
     def _background_status_path(self, bg_id: str) -> Path:
         return self._background_dir(bg_id) / "status.json"
@@ -139,7 +139,7 @@ class DockerBackgroundMixin:
     ) -> Path:
         return self._resolve_background_mount_source(
             self._bg_logs_root,
-            label="bg_logs_dir",
+            label="bg_tasks_dir",
             current_mounts=current_mounts,
             running_in_container=running_in_container,
         )
@@ -186,6 +186,24 @@ class DockerBackgroundMixin:
         run_nonce = uuid.uuid4().hex
         self._background_run_nonces[bg_id] = run_nonce
         self._last_known_background_status[bg_id] = None
+        (bg_dir / "artifacts").mkdir(exist_ok=True)
+        (bg_dir / "cmd.sh").write_text(command, encoding="utf-8")
+        (bg_dir / "cmd.sh").chmod(0o700)
+        (bg_dir / "meta.json").write_text(
+            json.dumps(
+                {
+                    "id": bg_id,
+                    "run_nonce": run_nonce,
+                    "command": command,
+                    "cwd": cwd,
+                    "backend": "docker",
+                    "log_path": self._background_logical_path(bg_id),
+                    "created_at": time.time(),
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
 
         assert container.client is not None, "Container has no Docker client"
         api = container.client.api
@@ -199,7 +217,6 @@ class DockerBackgroundMixin:
                     bg_id,
                     run_nonce,
                     cwd,
-                    command,
                 ],
                 environment=dict(env) if env else None,
             )

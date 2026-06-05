@@ -33,7 +33,7 @@ def _require_image(client, image: str) -> None:
 def _make_provider(tmp_path: Path, session_id: str) -> tuple[DockerSandboxProvider, Sandbox]:
     session_root = tmp_path / session_id
     workspace = session_root / "workspace"
-    bg_logs_dir = workspace / ".agent" / "bg_logs"
+    bg_logs_dir = workspace / ".agent" / "bg_tasks"
     workspace.mkdir(parents=True)
     bg_logs_dir.mkdir(parents=True, exist_ok=True)
     provider = DockerSandboxProvider(
@@ -99,7 +99,7 @@ async def test_background_start_and_natural_exit(tmp_path: Path) -> None:
         completed = await _wait_for_status(
             sandbox,
             "bg-natural",
-            lambda item: item["status"] == "done",
+            lambda item: item["status"] == "succeeded",
         )
         assert completed["exit_code"] == 0
         assert "hi" in await sandbox.read_background_log("bg-natural")

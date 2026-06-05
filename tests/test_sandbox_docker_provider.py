@@ -48,7 +48,7 @@ def _expected_extra_mounts(base: Path) -> dict[str, dict[str, str]]:
             "bind": SUPERVISOR_CONTAINER_PATH,
             "mode": "ro",
         },
-        str(base / "workspace" / ".agent" / "bg_logs"): {
+        str(base / "workspace" / ".agent" / "bg_tasks"): {
             "bind": BACKGROUND_MOUNT_PATH,
             "mode": "rw",
         },

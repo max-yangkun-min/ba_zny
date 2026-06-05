@@ -34,9 +34,10 @@ def sync_solution_skills(
 
     local_root = solution.source_dir / "skills"
     for local_id in role.local_skills:
-        _check_collision(local_id, seen, source="local")
-        _copy_skill_dir(local_root / local_id, target_root / local_id, target_root, local_id)
-        seen.add(local_id)
+        dest_id = _local_skill_snapshot_id(solution.id, local_id)
+        _check_collision(dest_id, seen, source="local")
+        _copy_skill_dir(local_root / local_id, target_root / dest_id, target_root, dest_id)
+        seen.add(dest_id)
 
     for imported_id in solution.imported_skills:
         _copy_imported_skill(
@@ -96,6 +97,12 @@ def _resolve_imported_skill(skill_registry: Any, imported_id: str, target_root: 
         if meta is not None:
             return meta
     raise SolutionLoadError(f"imported_skills: {imported_id} not in registry")
+
+
+def _local_skill_snapshot_id(solution_id: str, local_id: str) -> str:
+    if solution_id == "skill_editor" and local_id == "skill_editor_guide":
+        return "builtin/skill_editor_guide"
+    return local_id
 
 
 def _check_collision(name: str, seen: set[str], *, source: str) -> None:

@@ -45,7 +45,7 @@ class _FakeCommandRunner:
     ) -> str:
         self.bg_calls.append((command, cwd, task_id, description))
         bg_id = task_id or "bg-1"
-        log_path = f"/workspace/.agent/bg_logs/{bg_id}/log"
+        log_path = f"/workspace/.agent/bg_tasks/{bg_id}/combined.log"
         self.bg_status_by_id[bg_id] = {
             "task_id": bg_id,
             "status": "running",
@@ -59,7 +59,8 @@ class _FakeCommandRunner:
                     "task_id": bg_id,
                     "command": command,
                     "description": description,
-                    "status": "done",
+                    "status": "succeeded",
+                    "legacy_status": "done",
                     "exit_code": 0,
                     "elapsed_seconds": 0.1,
                     "output_preview": ["done"],
@@ -113,7 +114,7 @@ async def test_bash_tool_provider_rewrites_cwd_for_sandbox_display(tmp_path: Pat
     assert fg_payload["cwd_reset"] == "/workspace"
     assert fg_payload["cwd_reset_note"] == "工作目录已恢复为 /workspace"
     assert bg_payload["cwd"] == "/workspace/sub"
-    assert bg_payload["log_path"] == "/workspace/.agent/bg_logs/bg-1/log"
+    assert bg_payload["log_path"] == "/workspace/.agent/bg_tasks/bg-1/combined.log"
     assert bg_payload["cwd_reset"] == "/workspace"
 
 

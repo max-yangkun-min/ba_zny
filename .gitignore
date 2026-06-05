@@ -39,6 +39,10 @@ __pycache__/
 dist/
 build/
 .venv
+.local/
+.corepack/
+.uv-cache/
+.uv-python/
 .pytest_cache/
 .coverage
 .coverage.*

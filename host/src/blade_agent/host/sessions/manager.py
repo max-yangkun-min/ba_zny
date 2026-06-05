@@ -168,6 +168,9 @@ class SessionManager:
     def bg_logs_dir(self, session_id: str) -> Path:
         return self.agent_meta_dir(session_id) / "bg_logs"
 
+    def bg_tasks_dir(self, session_id: str) -> Path:
+        return self.agent_meta_dir(session_id) / "bg_tasks"
+
     def workspace_version_file(self, session_id: str) -> Path:
         return self.agent_meta_dir(session_id) / "version"
 
@@ -207,6 +210,7 @@ class SessionManager:
             self.skill_root(session_id),
             self.artifacts_dir(session_id),
             self.bg_logs_dir(session_id),
+            self.bg_tasks_dir(session_id),
             self.history_dir(session_id),
             self.blade_meta_dir(session_id) / "forks",
             self.blade_meta_dir(session_id) / "trace",

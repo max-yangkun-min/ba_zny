@@ -16,7 +16,8 @@ from blade_agent.host.sandbox import DockerSandboxProvider, LocalSandboxProvider
 
 logger = logging.getLogger(__name__)
 
-_TERMINAL_STATUSES = {"done", "failed"}
+_TERMINAL_STATUSES = {"done", "succeeded", "failed", "cancelled", "timeout", "lost"}
+_ACTIVE_STATUSES = {"queued", "starting", "running"}
 
 
 @dataclass(slots=True)
@@ -110,7 +111,7 @@ class SandboxBgTracker:
         status = self.get_status(bg_id)
         if status is None:
             return f"Task '{bg_id}' not found"
-        if str(status.get("status")) in _TERMINAL_STATUSES:
+        if self._is_terminal_status(status):
             return f"Task '{bg_id}' is already {status['status']}"
 
         task = self._tasks[bg_id]
@@ -121,12 +122,15 @@ class SandboxBgTracker:
             task.poll_task = None
 
         terminal = await self._wait_for_terminal_status(bg_id)
-        if str(terminal.get("status")) in _TERMINAL_STATUSES:
+        if self._is_terminal_status(terminal):
             self._mark_completed(bg_id, terminal)
             return f"Task '{bg_id}' stopped"
         # stop 是 no-op（如控制文件损坏），进程仍在跑。恢复轮询让调用方继续监控，
         # 不要伪造 completed，避免调用者误以为任务已结束。
-        task.poll_task = asyncio.create_task(self._poll_loop(bg_id))
+        task.poll_task = asyncio.create_task(
+            self._poll_until_complete(bg_id),
+            name=f"sandbox-bg:{bg_id}",
+        )
         return (
             f"Task '{bg_id}' stop signal delivered but process still running; "
             "monitoring resumed"
@@ -138,7 +142,7 @@ class SandboxBgTracker:
             for task_id, status in (
                 (task_id, self.get_status(task_id)) for task_id in self._tasks
             )
-            if status is not None and str(status.get("status")) not in _TERMINAL_STATUSES
+            if status is not None and not self._is_terminal_status(status)
         ]
         if not active_ids:
             return
@@ -157,11 +161,39 @@ class SandboxBgTracker:
             for task_id, status in (
                 (task_id, self.get_status(task_id)) for task_id in self._tasks
             )
-            if status is not None and str(status.get("status")) not in _TERMINAL_STATUSES
+            if status is not None and not self._is_terminal_status(status)
         ]
+        terminal_tasks = [
+            task
+            for task_id, task in self._tasks.items()
+            if task_id not in active_ids and task.poll_task is not None and not task.poll_task.done()
+        ]
+        for task in terminal_tasks:
+            task.poll_task.cancel()
+        if terminal_tasks:
+            await asyncio.gather(
+                *(task.poll_task for task in terminal_tasks if task.poll_task is not None),
+                return_exceptions=True,
+            )
+            for task in terminal_tasks:
+                task.poll_task = None
         if not active_ids:
             return
         await asyncio.gather(*(self.stop(task_id) for task_id in active_ids), return_exceptions=True)
+        remaining_tasks = [
+            task
+            for task in self._tasks.values()
+            if task.poll_task is not None and not task.poll_task.done()
+        ]
+        for task in remaining_tasks:
+            task.poll_task.cancel()
+        if remaining_tasks:
+            await asyncio.gather(
+                *(task.poll_task for task in remaining_tasks if task.poll_task is not None),
+                return_exceptions=True,
+            )
+            for task in remaining_tasks:
+                task.poll_task = None
 
     def drain_completed(self) -> list[dict[str, object]]:
         drained: list[dict[str, object]] = []
@@ -181,7 +213,7 @@ class SandboxBgTracker:
 
     def has_running(self) -> bool:
         return any(
-            str(status.get("status")) in {"starting", "running"}
+            str(status.get("status")) in _ACTIVE_STATUSES
             for task_id in self._tasks
             if (status := self.get_status(task_id)) is not None
         )
@@ -201,10 +233,10 @@ class SandboxBgTracker:
     async def _poll_until_complete(self, bg_id: str) -> None:
         try:
             while True:
-                status = await asyncio.to_thread(self.get_status, bg_id)
+                status = self.get_status(bg_id)
                 if status is None:
                     return
-                if str(status.get("status")) in _TERMINAL_STATUSES:
+                if self._is_terminal_status(status):
                     self._mark_completed(bg_id, status)
                     return
                 await asyncio.sleep(self._poll_interval_sec)
@@ -228,10 +260,10 @@ class SandboxBgTracker:
             if status is None:
                 break
             fallback = status
-            if str(status.get("status")) in _TERMINAL_STATUSES:
+            if self._is_terminal_status(status):
                 return status
             await asyncio.sleep(0.1)
-        if fallback is not None and str(fallback.get("status")) in {"starting", "running"}:
+        if fallback is not None and str(fallback.get("status")) in _ACTIVE_STATUSES:
             return fallback
         return fallback or self._overlay_failed(self._tasks[bg_id], None, note="pgroup_lost")
 
@@ -306,7 +338,10 @@ class SandboxBgTracker:
             "command": task.command,
             "description": task.description,
             "status": "starting",
+            "legacy_status": "running",
             "exit_code": None,
+            "pid": None,
+            "pgid": None,
             "elapsed_seconds": round(time.monotonic() - task.started_monotonic, 1),
             "output_lines_count": len(output_lines),
             "output_preview": output_lines[-5:],
@@ -328,8 +363,11 @@ class SandboxBgTracker:
             "id": task.id,
             "command": task.command,
             "description": task.description,
-            "status": "failed",
+            "status": "lost" if note in {"supervisor_missing", "pgroup_lost", "container_gone"} else "failed",
+            "legacy_status": "failed",
             "exit_code": exit_code,
+            "pid": None if fallback is None else fallback.get("pid"),
+            "pgid": None if fallback is None else fallback.get("pgid"),
             "elapsed_seconds": round(time.monotonic() - task.started_monotonic, 1),
             "output_lines_count": len(lines),
             "output_preview": lines[-5:],
@@ -354,11 +392,20 @@ class SandboxBgTracker:
             "command": task.command,
             "description": task.description,
             "status": str(raw_status.get("status") or "starting"),
+            "legacy_status": str(
+                raw_status.get("legacy_status")
+                or self._legacy_status(str(raw_status.get("status") or "starting"))
+            ),
             "exit_code": raw_status.get("exit_code"),
+            "pid": raw_status.get("pid"),
+            "pgid": raw_status.get("pgid"),
             "elapsed_seconds": round(max(elapsed, 0.0), 1),
             "output_lines_count": len(output_lines),
             "output_preview": output_lines[-5:],
             "log_path": raw_status.get("log_path") or task.logical_log_path,
+            "started_at": started_at,
+            "finished_at": ended_at,
+            "heartbeat_at": self._heartbeat_at(task.id),
             "extra": copy.deepcopy(raw_status.get("extra")),
         }
 
@@ -372,40 +419,6 @@ class SandboxBgTracker:
         if isinstance(provider, DockerSandboxProvider):
             result = provider._read_background_status_file(bg_id)
             return copy.deepcopy(result) if result is not None else None
-
-        if isinstance(provider, LocalSandboxProvider):
-            metadata = provider._bg_metadata.get(bg_id)
-            task_id = provider._bg_task_ids.get(bg_id)
-            if metadata is None or task_id is None:
-                return None
-            task = provider._background_manager._tasks.get(task_id)
-            if task is None:
-                return None
-            if metadata.pid is None and task._process is not None:
-                metadata.pid = task._process.pid
-            if metadata.pgid is None and metadata.pid is not None and hasattr(os, "getpgid"):
-                try:
-                    metadata.pgid = os.getpgid(metadata.pid)
-                except ProcessLookupError:
-                    metadata.pgid = None
-
-            ended_at: float | None = None
-            if task.finished_at is not None:
-                ended_at = metadata.started_at + max(task.finished_at - task.started_at, 0.0)
-            status = task.status.value
-            if metadata.stop_requested and status == "done" and task.exit_code not in (None, 0):
-                status = "failed"
-            return {
-                "run_nonce": metadata.run_nonce,
-                "status": status,
-                "started_at": metadata.started_at,
-                "ended_at": ended_at,
-                "pid": metadata.pid,
-                "pgid": metadata.pgid,
-                "exit_code": task.exit_code,
-                "log_path": str(metadata.log_path),
-                "extra": None,
-            }
 
         return None
 
@@ -545,6 +558,20 @@ class SandboxBgTracker:
 
         return True, None
 
+    def _heartbeat_at(self, bg_id: str) -> float | None:
+        provider = self._sandbox.provider
+        background_dir_fn = getattr(provider, "_background_dir", None)
+        if not callable(background_dir_fn):
+            return None
+        try:
+            value = Path(background_dir_fn(bg_id), "heartbeat").read_text(
+                encoding="utf-8",
+                errors="replace",
+            )
+        except (FileNotFoundError, OSError):
+            return None
+        return self._coerce_float(value.strip())
+
     @staticmethod
     def _read_log_lines(path: Path | None) -> list[str]:
         if path is None:
@@ -570,3 +597,15 @@ class SandboxBgTracker:
             return None
         text = str(value).strip()
         return text or None
+
+    @staticmethod
+    def _legacy_status(status: str) -> str:
+        if status == "succeeded":
+            return "done"
+        if status in {"failed", "cancelled", "timeout", "lost"}:
+            return "failed"
+        return "running"
+
+    @staticmethod
+    def _is_terminal_status(status: dict[str, object]) -> bool:
+        return str(status.get("status")) in _TERMINAL_STATUSES

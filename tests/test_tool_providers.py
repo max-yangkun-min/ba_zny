@@ -25,7 +25,10 @@ from ._tool_providers_helpers import (
 async def test_bash_tool_provider_runs_foreground_and_background(tmp_path: Path) -> None:
     handler = CollectingHandler()
     runner = FakeCommandRunner()
-    provider = BashToolProvider(runner)
+    provider = BashToolProvider(
+        runner,
+        background_handle_allocator=lambda _session_id, _task_id, _description: "t1",
+    )
 
     result = await provider.call_tool(
         "Bash",
@@ -44,7 +47,14 @@ async def test_bash_tool_provider_runs_foreground_and_background(tmp_path: Path)
     )
 
     assert json.loads(result.output)["output"] == "hello"
-    assert json.loads(bg_result.output)["task_id"] == "task-1"
+    bg_payload = json.loads(bg_result.output)
+    assert bg_payload == {
+        "status": "running",
+        "description": "运行任务",
+        "cwd": str(tmp_path),
+        "handle": "t1",
+    }
+    assert bg_result.metadata == {"task_id": "task-1"}
     assert runner.bg_calls == [
         ("sleep 1", str(tmp_path), "task-1", "运行任务")
     ]
@@ -58,12 +68,18 @@ def test_bash_tool_description_schema_requires_chinese() -> None:
     specs = {tool.name: tool for tool in provider.list_tools()}
 
     bash_description = specs["Bash"].parameters["properties"]["description"]["description"]
+    bash_command = specs["Bash"].parameters["properties"]["command"]["description"]
     bg_description = specs["BgBash"].parameters["properties"]["description"]["description"]
+    bg_command = specs["BgBash"].parameters["properties"]["command"]["description"]
 
     assert "必须使用中文" in bash_description
     assert "run tests" in bash_description
+    assert "禁止使用 shell 后台操作符 &" in bash_command
+    assert "必须改用 BgBash" in bash_command
     assert "必须使用中文" in bg_description
     assert "run server" in bg_description
+    assert "不要在命令末尾添加 &" in bg_command
+    assert "追踪状态和日志" in bg_command
 
 
 @pytest.mark.asyncio
@@ -82,6 +98,53 @@ async def test_bash_tool_provider_requires_description(
 
     assert result.is_error is True
     assert json.loads(result.output) == {"error": "description 参数必填"}
+
+
+@pytest.mark.asyncio
+async def test_bash_tool_provider_rejects_shell_background_operator(tmp_path: Path) -> None:
+    runner = FakeCommandRunner()
+    provider = BashToolProvider(runner)
+
+    result = await provider.call_tool(
+        "Bash",
+        {"command": "npm run dev &", "description": "启动服务"},
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error is True
+    assert "改用 BgBash" in json.loads(result.output)["error"]
+    assert runner.run_calls == []
+
+
+@pytest.mark.asyncio
+async def test_bg_bash_tool_provider_rejects_shell_background_operator(tmp_path: Path) -> None:
+    runner = FakeCommandRunner()
+    provider = BashToolProvider(runner)
+
+    result = await provider.call_tool(
+        "BgBash",
+        {"command": "npm run dev &", "description": "启动服务"},
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error is True
+    assert "不要在 command 中使用 `&`" in json.loads(result.output)["error"]
+    assert runner.bg_calls == []
+
+
+@pytest.mark.asyncio
+async def test_bash_tool_provider_allows_non_background_ampersands(tmp_path: Path) -> None:
+    runner = FakeCommandRunner()
+    provider = BashToolProvider(runner)
+
+    result = await provider.call_tool(
+        "Bash",
+        {"command": "printf hello && printf world 2>&1", "description": "打印内容"},
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error is False
+    assert runner.run_calls[0][0] == "printf hello && printf world 2>&1"
 
 
 @pytest.mark.asyncio

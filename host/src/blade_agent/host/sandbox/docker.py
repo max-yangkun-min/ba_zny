@@ -87,6 +87,7 @@ __all__ = [
 ]
 
 SKILLS_MOUNT_PATH = "/opt/blade/skills"
+BLADE_CLI_CONTAINER_PATH = "/usr/local/bin/blade"
 CONTAINER_HOME = "/root"
 # Hack：把容器内 HOME 指到 workspace 下的子目录，而不是 /root。
 # 目的：让 pip install --user、npm/pnpm 缓存、~/.config 等"用户级"安装与缓存
@@ -100,6 +101,22 @@ LABEL_SESSION = "blade.session_id"
 LABEL_TYPE = "blade.sandbox_type"
 LABEL_LAST_ACTIVE = "blade.last_active"
 HEARTBEAT_FILE = "/tmp/.blade_last_active"
+
+
+def _default_blade_cli_path() -> Path:
+    return Path(__file__).resolve().parents[5] / "cli" / "dist" / "blade"
+
+
+def _resolve_blade_cli_path() -> Path | None:
+    override = os.environ.get("BLADE_CLI_PATH", "").strip()
+    candidate = Path(override).expanduser() if override else _default_blade_cli_path()
+    try:
+        resolved = candidate.resolve()
+    except OSError:
+        return None
+    if resolved.is_file():
+        return resolved
+    return None
 
 
 def _build_container_name(session_id: str, sandbox_type: str) -> str:
@@ -226,7 +243,7 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
         self._bg_logs_root = (
             bg_logs_dir.resolve()
             if bg_logs_dir is not None
-            else (self._root / ".agent" / "bg_logs").resolve()
+            else (self._root / ".agent" / "bg_tasks").resolve()
         )
         self._bg_logs_root.mkdir(parents=True, exist_ok=True)
         self._image = image
@@ -658,6 +675,27 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
             except ValueError as exc:
                 raise SandboxCreateError(str(exc)) from exc
             volumes[skills_str] = {"bind": SKILLS_MOUNT_PATH, "mode": "ro"}
+        blade_cli_path = _resolve_blade_cli_path()
+        if blade_cli_path is not None:
+            blade_cli_host = self._remap_to_host(blade_cli_path)
+            if blade_cli_host is not None:
+                blade_cli_str = str(blade_cli_host)
+            else:
+                blade_cli_source = resolve_mount_source(blade_cli_path, current_mounts)
+                if running_in_container and blade_cli_source is None:
+                    logger.warning(
+                        "blade CLI 路径未出现在当前容器挂载中，跳过 sandbox CLI 注入: %s",
+                        blade_cli_path,
+                    )
+                    blade_cli_str = ""
+                else:
+                    blade_cli_str = str(blade_cli_source or blade_cli_path)
+            if blade_cli_str:
+                volumes[blade_cli_str] = {"bind": BLADE_CLI_CONTAINER_PATH, "mode": "ro"}
+        else:
+            logger.warning(
+                "blade CLI 二进制不存在，sandbox 内不会注入 blade 命令；请先运行 cd cli && make build"
+            )
         if self._user_home_host_path is not None:
             # 用户文件目录挂载到 $HOME（/workspace/.home），与 blade-os 文件管理器共享
             volumes[str(self._user_home_host_path)] = {

@@ -80,6 +80,7 @@ def test_server_file_routes_allow_relative_paths_and_absolute_workspace_alias(
     assert list_agent.json() == [
         {"name": "artifacts", "path": ".agent/artifacts", "is_dir": True},
         {"name": "bg_logs", "path": ".agent/bg_logs", "is_dir": True},
+        {"name": "bg_tasks", "path": ".agent/bg_tasks", "is_dir": True},
         {"name": "skills", "path": ".agent/skills", "is_dir": True},
     ]
 

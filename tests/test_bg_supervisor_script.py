@@ -24,7 +24,7 @@ def _supervisor_env(tmp_path: Path) -> tuple[dict[str, str], Path, Path]:
 
     env = os.environ.copy()
     env["BLADE_BG_ROOT"] = str(bg_root)
-    env["BLADE_BG_LOG_PATH_PREFIX"] = "/workspace/.agent/bg_logs"
+    env["BLADE_BG_LOG_PATH_PREFIX"] = "/workspace/.agent/bg_tasks"
     return env, bg_root, workspace
 
 
@@ -108,7 +108,9 @@ def test_bg_supervisor_start_and_natural_exit_persist_status_and_log(tmp_path: P
     run_nonce = "nonce-natural-exit"
     bg_dir = bg_root / bg_id
     status_path = bg_dir / "status.json"
-    log_path = bg_dir / "log"
+    log_path = bg_dir / "combined.log"
+    bg_dir.mkdir(parents=True)
+    (bg_dir / "cmd.sh").write_text("printf 'ready\\n'; sleep 1", encoding="utf-8")
 
     supervisor = subprocess.Popen(
         [
@@ -118,7 +120,6 @@ def test_bg_supervisor_start_and_natural_exit_persist_status_and_log(tmp_path: P
             bg_id,
             run_nonce,
             str(workspace),
-            "printf 'ready\\n'; sleep 1",
         ],
         env=env,
         stdout=subprocess.DEVNULL,
@@ -129,12 +130,14 @@ def test_bg_supervisor_start_and_natural_exit_persist_status_and_log(tmp_path: P
     assert running == {
         "run_nonce": run_nonce,
         "status": "running",
+        "legacy_status": "running",
         "started_at": running["started_at"],
         "pid": running["pid"],
         "pgid": running["pgid"],
         "exit_code": None,
         "ended_at": None,
-        "log_path": f"/workspace/.agent/bg_logs/{bg_id}/log",
+        "finished_at": None,
+        "log_path": f"/workspace/.agent/bg_tasks/{bg_id}/combined.log",
     }
     assert isinstance(running["started_at"], int)
     assert isinstance(running["pid"], int)
@@ -150,12 +153,13 @@ def test_bg_supervisor_start_and_natural_exit_persist_status_and_log(tmp_path: P
 
     assert supervisor.wait(timeout=10) == 0
 
-    completed = _wait_for_status(status_path, "done")
+    completed = _wait_for_status(status_path, "succeeded")
     assert completed["run_nonce"] == run_nonce
+    assert completed["legacy_status"] == "done"
     assert completed["exit_code"] == 0
     assert isinstance(completed["ended_at"], int)
     assert completed["ended_at"] >= completed["started_at"]
-    assert completed["log_path"] == f"/workspace/.agent/bg_logs/{bg_id}/log"
+    assert completed["log_path"] == f"/workspace/.agent/bg_tasks/{bg_id}/combined.log"
     assert not list(bg_dir.glob("status.json.tmp*"))
 
 
@@ -164,7 +168,10 @@ def test_bg_supervisor_stop_kills_entire_process_group(tmp_path: Path) -> None:
     env, bg_root, workspace = _supervisor_env(tmp_path)
     bg_id = "bg-2"
     run_nonce = "nonce-stop"
-    status_path = bg_root / bg_id / "status.json"
+    bg_dir = bg_root / bg_id
+    status_path = bg_dir / "status.json"
+    bg_dir.mkdir(parents=True)
+    (bg_dir / "cmd.sh").write_text("sleep 30 & sleep 30 & wait", encoding="utf-8")
 
     supervisor = subprocess.Popen(
         [
@@ -174,7 +181,6 @@ def test_bg_supervisor_stop_kills_entire_process_group(tmp_path: Path) -> None:
             bg_id,
             run_nonce,
             str(workspace),
-            "sleep 30 & sleep 30 & wait",
         ],
         env=env,
         stdout=subprocess.DEVNULL,
@@ -199,8 +205,9 @@ def test_bg_supervisor_stop_kills_entire_process_group(tmp_path: Path) -> None:
     assert stop.returncode == 0, stop.stderr
     assert supervisor.wait(timeout=10) == 0
 
-    completed = _wait_for_status(status_path, "failed")
+    completed = _wait_for_status(status_path, "cancelled")
     assert completed["run_nonce"] == run_nonce
+    assert completed["legacy_status"] == "failed"
     assert completed["exit_code"] in {137, 143}
     assert isinstance(completed["ended_at"], int)
 
