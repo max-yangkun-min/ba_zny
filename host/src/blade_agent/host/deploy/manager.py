@@ -17,10 +17,10 @@ from blade_agent.host.sandbox._docker_persistent import (
     _sanitize_container_name_part,
 )
 from blade_agent.host.sandbox.container_spec import (
-    WORKSPACE_MOUNT_PATH,
     SandboxContainerSpecConfig,
     build_sandbox_container_spec,
 )
+from blade_agent.host.container_paths import container_workspace_path
 from blade_agent.host.sandbox.docker import LABEL_SESSION, SandboxConfig
 from blade_agent.host.sandbox.docker_runtime import resolve_host_bind_path
 
@@ -325,7 +325,8 @@ class DeployManager:
                 pip_index_url=self._config.pip_index_url,
                 npm_config_registry=self._config.npm_config_registry,
                 env_passthrough_prefixes=self._config.env_passthrough_prefixes,
-            )
+            ),
+            workspace_path=container_workspace_path(session_id),
         )
         labels = {
             LABEL_DEPLOY: "true",
@@ -344,7 +345,7 @@ class DeployManager:
             "detach": True,
             "name": self._container_name(session_id),
             "user": spec.user,
-            "volumes": {str(release_dir): {"bind": WORKSPACE_MOUNT_PATH, "mode": "rw"}},
+            "volumes": {str(release_dir): {"bind": spec.working_dir, "mode": "rw"}},
             "working_dir": spec.working_dir,
             "environment": spec.environment,
             "labels": labels,

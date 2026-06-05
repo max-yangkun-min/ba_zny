@@ -196,10 +196,10 @@ blade session find-file "*.docx" --session-limit 50
 blade session copy-file abc12345 "output/年度报告.pptx"
 
 # 指定输出路径
-blade session copy-file abc12345 "output/年度报告.pptx" --out /workspace/report.pptx
+blade session copy-file abc12345 "output/年度报告.pptx" --out ./report.pptx
 ```
 
-成功输出：`copied to: /workspace/年度报告.pptx`
+成功输出：`copied to: ./年度报告.pptx`
 
 ### 典型工作流：找到历史文件并复用
 

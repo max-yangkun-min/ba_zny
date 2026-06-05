@@ -80,10 +80,10 @@ async def test_get_skill_content_and_read_use_session_manager_skill_root(tmp_pat
     assert "会话技能" in payload["description"]
     assert "name: custom/demo" in payload["content"]
 
-    file_provider = FileToolProvider(LocalExecutionRuntime(user_workspace), sandbox_enabled=True)
+    file_provider = FileToolProvider(LocalExecutionRuntime(user_workspace))
     read_result = await file_provider.call_tool(
         "Read",
-        {"file_path": "/workspace/.agent/skills/custom/demo/SKILL.md"},
+        {"file_path": "/root/智能助手工作空间/session-skill-root/.agent/skills/custom/demo/SKILL.md"},
         context=_context(session_id, user_workspace),
     )
 

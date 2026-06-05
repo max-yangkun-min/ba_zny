@@ -129,6 +129,46 @@ def test_upload_folder_paths_preserve_relative_paths_and_reject_traversal(tmp_pa
     assert not (sandbox / "escape.txt").exists()
 
 
+def test_upload_allows_user_home_root(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    session_id, _sandbox = _create_session()
+    user_home = tmp_path / "user-home"
+    user_home.mkdir()
+    get_engine().session_manager.register_user_home("u1", user_home)
+
+    response = client.post(
+        f"/api/sessions/{session_id}/upload/%2Froot",
+        headers=_auth(),
+        files=[("files", ("home-note.txt", b"hello", "text/plain"))],
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"uploaded": ["home-note.txt"], "failed": []}
+    assert (user_home / "home-note.txt").read_text(encoding="utf-8") == "hello"
+
+
+def test_root_uses_session_home_fallback_without_registered_user_home(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    session_id, sandbox = _create_session()
+
+    upload_response = client.post(
+        f"/api/sessions/{session_id}/upload/%2Froot",
+        headers=_auth(),
+        files=[("files", ("fallback-note.txt", b"hello", "text/plain"))],
+    )
+
+    assert upload_response.status_code == 200
+    assert upload_response.json() == {"uploaded": ["fallback-note.txt"], "failed": []}
+    assert (sandbox / ".root" / "fallback-note.txt").read_text(encoding="utf-8") == "hello"
+
+    ls_response = client.get(
+        f"/api/sessions/{session_id}/ls/%2Froot",
+        headers=_auth(),
+    )
+    assert ls_response.status_code == 200
+    assert ls_response.json()[0]["path"] == "/root/fallback-note.txt"
+
+
 def test_ls_allows_shared_viewer_access(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     session_id, sandbox = _create_session(user_id="owner-a")
@@ -145,6 +185,78 @@ def test_ls_allows_shared_viewer_access(tmp_path: Path) -> None:
     assert entry["name"] == "shared.txt"
     assert entry["path"] == "shared.txt"
     assert entry["is_dir"] is False
+
+
+def test_ls_root_lists_user_home_with_root_paths(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    session_id, _sandbox = _create_session()
+    user_home = tmp_path / "user-home"
+    workspace_root = user_home / "智能助手工作空间"
+    current_session = workspace_root / session_id
+    other_session = workspace_root / "other-session"
+    other_session.mkdir(parents=True)
+    (other_session / "report.docx").write_bytes(b"docx")
+    current_session.mkdir(parents=True)
+    (current_session / "note.txt").write_text("note", encoding="utf-8")
+    get_engine().session_manager.register_user_home("u1", user_home)
+
+    response = client.get(
+        f"/api/sessions/{session_id}/ls/%2Froot",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {
+            "name": "智能助手工作空间",
+            "path": "/root/智能助手工作空间",
+            "is_dir": True,
+            "created_at": response.json()[0]["created_at"],
+            "tags": [],
+        }
+    ]
+
+    nested = client.get(
+        f"/api/sessions/{session_id}/ls/%2Froot%2F智能助手工作空间",
+        headers=_auth(),
+    )
+
+    assert nested.status_code == 200
+    entries = {entry["name"]: entry for entry in nested.json()}
+    assert entries[session_id]["path"] == f"/root/智能助手工作空间/{session_id}"
+    assert entries["other-session"]["path"] == "/root/智能助手工作空间/other-session"
+
+
+def test_absolute_session_workspace_path_round_trips_for_file_routes(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    session_id, sandbox = _create_session()
+    (sandbox / "report.txt").write_text("report", encoding="utf-8")
+
+    response = client.get(
+        f"/api/sessions/{session_id}/ls/%2Froot%2F智能助手工作空间%2F{session_id}",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 200
+    assert response.json()[0]["path"] == "report.txt"
+
+
+def test_home_file_paths_keep_root_prefix_when_listing_nested_dirs(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    session_id, _sandbox = _create_session()
+    user_home = tmp_path / "user-home"
+    docs = user_home / "Documents"
+    docs.mkdir(parents=True)
+    (docs / "home-note.txt").write_text("hello", encoding="utf-8")
+    get_engine().session_manager.register_user_home("u1", user_home)
+
+    response = client.get(
+        f"/api/sessions/{session_id}/ls/%2Froot%2FDocuments",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 200
+    assert response.json()[0]["path"] == "/root/Documents/home-note.txt"
 
 
 def test_ls_rejects_private_viewer_access(tmp_path: Path) -> None:

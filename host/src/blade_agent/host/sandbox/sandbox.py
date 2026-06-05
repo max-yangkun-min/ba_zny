@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 from collections.abc import AsyncIterator
@@ -21,6 +22,9 @@ from blade_agent.core.protocols.execution import (
     WriteResult,
 )
 
+from blade_agent.host.paths import to_display_cwd
+
+from ..container_paths import CONTAINER_AGENT_HOME
 from ._shell_output_text import decode_shell_output
 from .protocol import (
     BackgroundProvider,
@@ -36,6 +40,72 @@ if TYPE_CHECKING:
 
 def _checksum(content: str) -> str:
     return hashlib.md5(content.encode("utf-8")).hexdigest()
+
+
+def _is_under(path: PurePosixPath, root: PurePosixPath) -> bool:
+    return path == root or root in path.parents
+
+
+def _normalize_container_path(
+    path: str,
+    *,
+    container_workspace: str,
+    workspace_root: Path | None = None,
+) -> str:
+    raw_text = (path or ".").strip() or "."
+    if workspace_root is not None:
+        host_candidate = Path(raw_text)
+        if host_candidate.is_absolute():
+            workspace_resolved = Path(os.path.realpath(workspace_root))
+            resolved_host = Path(os.path.realpath(host_candidate))
+            try:
+                rel = resolved_host.relative_to(workspace_resolved)
+            except ValueError:
+                root_host = workspace_resolved / ".root"
+                try:
+                    home_rel = resolved_host.relative_to(root_host)
+                except ValueError:
+                    pass
+                else:
+                    return (
+                        PurePosixPath(CONTAINER_AGENT_HOME) / PurePosixPath(*home_rel.parts)
+                    ).as_posix()
+            else:
+                return (
+                    PurePosixPath(container_workspace) / PurePosixPath(*rel.parts)
+                ).as_posix()
+
+    raw = PurePosixPath(raw_text)
+    if raw.is_absolute():
+        normalized = PurePosixPath(posixpath.normpath(raw.as_posix()))
+    else:
+        normalized = PurePosixPath(container_workspace) / raw
+        normalized = PurePosixPath(posixpath.normpath(normalized.as_posix()))
+
+    allowed_roots = (PurePosixPath(container_workspace), PurePosixPath(CONTAINER_AGENT_HOME))
+    if any(_is_under(normalized, root) for root in allowed_roots):
+        return normalized.as_posix()
+    raise ValueError(
+        f"路径 '{path}' 不在允许的容器目录内，请使用 {container_workspace} 或 /root 下的路径"
+    )
+
+
+def _build_grep_command(pattern: str, path: str, *, fixed_string: bool) -> str:
+    import shlex
+
+    pattern_arg = shlex.quote(pattern)
+    path_arg = shlex.quote(path)
+    rg_mode = "-F" if fixed_string else ""
+    grep_mode = "-F" if fixed_string else "-E"
+    return (
+        "if command -v rg >/dev/null 2>&1; then "
+        f"rg --with-filename --line-number --no-heading --color never --no-ignore --glob '!.*' {rg_mode} -e {pattern_arg} -- {path_arg}; "
+        "status=$?; [ \"$status\" -eq 1 ] && exit 0; exit \"$status\"; "
+        "else "
+        f"grep -RHIn {grep_mode} --exclude-dir='.*' -- {pattern_arg} {path_arg}; "
+        "status=$?; [ \"$status\" -eq 1 ] && exit 0; exit \"$status\"; "
+        "fi"
+    )
 
 
 class Sandbox:
@@ -78,6 +148,18 @@ class Sandbox:
 
     def resolve_path(self, path: str) -> Path:
         """将用户输入路径解析为 host 侧绝对路径，带越界校验。"""
+        container_workspace = (
+            self.container_session_dir if self._uses_container_paths() else to_display_cwd(self.root)
+        )
+        if self._uses_container_paths() or str(path).startswith("/root"):
+            container_path = PurePosixPath(self.normalize_path(path))
+            if _is_under(container_path, PurePosixPath(container_workspace)):
+                rel = container_path.relative_to(PurePosixPath(container_workspace))
+                return self.root / Path(*rel.parts)
+            if _is_under(container_path, PurePosixPath(CONTAINER_AGENT_HOME)):
+                rel = container_path.relative_to(PurePosixPath(CONTAINER_AGENT_HOME))
+                return self.root / ".root" / Path(*rel.parts)
+            raise ValueError(f"路径 '{path}' 不在允许的容器目录内")
         root = Path(os.path.realpath(self.root))
         raw = Path(os.path.normpath(path))
         if not raw.is_absolute():
@@ -97,9 +179,30 @@ class Sandbox:
 
     def normalize_path(self, path: str) -> str:
         """将用户输入路径规范化为沙盒内相对路径，给 provider 使用。"""
+        if self._uses_container_paths() or str(path).startswith("/root"):
+            return _normalize_container_path(
+                path,
+                container_workspace=(
+                    self.container_session_dir
+                    if self._uses_container_paths()
+                    else to_display_cwd(self.root)
+                ),
+                workspace_root=self.root,
+            )
         resolved = self.resolve_path(path)
         relative = resolved.relative_to(self.root)
         return "." if not relative.parts else str(relative)
+
+    def _provider_path(self, path: str) -> str:
+        if self._uses_container_paths():
+            return self.normalize_path(path)
+        resolved = self.resolve_path(path)
+        relative = resolved.relative_to(self.root)
+        return "." if not relative.parts else str(relative)
+
+    def _uses_container_paths(self) -> bool:
+        container_dir = getattr(self._provider, "CONTAINER_SESSION_DIR", None)
+        return isinstance(container_dir, str) and container_dir.startswith("/")
 
     # ------------------------------------------------------------------
     # Capability 判断
@@ -121,7 +224,7 @@ class Sandbox:
     def container_session_dir(self) -> str:
         """返回容器内 session 工作目录路径，供 skill runner 注入使用。
 
-        Docker provider 挂载点是 /workspace，本地直接用 host 路径。
+        Docker provider 使用容器内 session 工作目录，本地直接用 host 路径。
         """
         container_dir = getattr(self._provider, "CONTAINER_SESSION_DIR", None)
         if container_dir is not None:
@@ -159,7 +262,7 @@ class Sandbox:
         否则直接走 execute_command。
         """
         effective_timeout = timeout if timeout is not None else self._default_timeout
-        effective_cwd = self.normalize_path(cwd) if cwd else "."
+        effective_cwd = self._provider_path(cwd) if cwd else "."
 
         if not self.supports_streaming() or not self._event_handler or not event_metadata:
             return await self._provider.execute_command(
@@ -252,7 +355,7 @@ class Sandbox:
         offset: int = 0,
         limit: int | None = None,
     ) -> ReadResult:
-        norm = self.normalize_path(path)
+        norm = self._provider_path(path)
         content = await self._provider.read_file(norm)
         lines = content.splitlines(keepends=True)
         start = max(offset, 0)
@@ -260,14 +363,22 @@ class Sandbox:
         paged = "".join(lines[start:end])
         return ReadResult(content=paged, checksum=_checksum(content), total_lines=len(lines))
 
+    async def read_bytes(self, path: str) -> bytes:
+        norm = self._provider_path(path)
+        reader = getattr(self._provider, "read_file_bytes", None)
+        if callable(reader):
+            return await reader(norm)
+        content = await self._provider.read_file(norm)
+        return content.encode("utf-8")
+
     async def write(self, path: str, content: str) -> WriteResult:
-        norm = self.normalize_path(path)
+        norm = self._provider_path(path)
         await self._provider.write_file(norm, content)
         resolved = self.resolve_path(path)
         return WriteResult(chars_written=len(content), path=str(resolved))
 
     async def edit(self, path: str, old_string: str, new_string: str) -> EditResult:
-        norm = self.normalize_path(path)
+        norm = self._provider_path(path)
         current = await self._provider.read_file(norm)
         normalized = current.replace("\r\n", "\n")
         old_norm = old_string.replace("\r\n", "\n")
@@ -279,7 +390,7 @@ class Sandbox:
         return EditResult(path=str(self.resolve_path(path)))
 
     async def ls(self, path: str = ".") -> list[LsEntry]:
-        norm = self.normalize_path(path)
+        norm = self._provider_path(path)
         return await self._provider.list_directory(norm)
 
     def _is_binary_file(self, resolved: Path) -> bool:
@@ -413,6 +524,39 @@ class Sandbox:
         *,
         fixed_string: bool = True,
     ) -> list[GrepMatch]:
+        if self._uses_container_paths():
+            norm = self.normalize_path(path)
+            command = _build_grep_command(pattern, norm, fixed_string=fixed_string)
+            result = await self._provider.execute_command(
+                command,
+                cwd=self.container_session_dir,
+                timeout=60,
+            )
+            if result.exit_code not in (0, 1):
+                raise RuntimeError(result.output.strip() or f"grep failed: {result.exit_code}")
+            matches: list[GrepMatch] = []
+            for line in result.output.splitlines():
+                if not line:
+                    continue
+                file_path, sep, rest = line.partition(":")
+                if not sep:
+                    continue
+                line_no_text, sep, text = rest.partition(":")
+                if not sep:
+                    continue
+                try:
+                    line_number = int(line_no_text)
+                except ValueError:
+                    line_number = 0
+                matches.append(
+                    GrepMatch(
+                        path=file_path,
+                        line_number=line_number,
+                        line=text,
+                    )
+                )
+            return matches
+
         resolved = self.resolve_path(path)
         if not resolved.exists():
             raise FileNotFoundError(resolved)
@@ -501,7 +645,9 @@ class Sandbox:
 
     def _normalize_background_cwd(self, cwd: str | None) -> str:
         base = self.container_session_dir
-        relative = self.normalize_path(cwd) if cwd else "."
+        relative = self._provider_path(cwd) if cwd else "."
+        if relative.startswith("/"):
+            return relative
         if relative == ".":
             return base
         if base.startswith("/"):

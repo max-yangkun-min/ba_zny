@@ -268,6 +268,7 @@ function FolderNode({
   const queryClient = useQueryClient()
   const isExpanded = expandedDirs.has(entry.path)
   const isSelected = selectedPath === entry.path
+  const isCurrentSessionDir = entry.name === sessionId
   const renameInputRef = useRef<HTMLInputElement>(null)
   const [isRenaming, setIsRenaming] = useState(false)
   const [renamingValue, setRenamingValue] = useState(entry.name)
@@ -392,6 +393,11 @@ function FolderNode({
             >
               <FileTreeIcon>{getFolderIcon()}</FileTreeIcon>
               <FileTreeName className="min-w-0 flex-1">{entry.name}</FileTreeName>
+              {isCurrentSessionDir ? (
+                <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-[2px] text-[11px] font-medium leading-[14px] text-emerald-700">
+                  当前对话
+                </span>
+              ) : null}
             </button>
           )}
           {!readOnly ? <FileTreeActions className="ml-auto hidden shrink-0 group-hover:flex">
@@ -424,24 +430,25 @@ function FolderNode({
             >
               {activeAction === "copy" ? <Loader2 size={12} className="animate-spin" /> : <Copy size={12} />}
             </TreeActionButton>
-            <TreeActionButton
-              disabled={activeAction !== null || !onShareFile}
-              onClick={async () => {
-                if (!onShareFile) return
-                setActiveAction("share")
-                try {
-                  await onShareFile(entry.path, entry.name)
-                  await queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
-                } catch (error) {
-                  alert(getErrorMessage(error, "共享失败"))
-                } finally {
-                  setActiveAction(null)
-                }
-              }}
-              title="共享到 .share"
-            >
-              {activeAction === "share" ? <Loader2 size={12} className="animate-spin" /> : <Link2 size={12} />}
-            </TreeActionButton>
+            {onShareFile ? (
+              <TreeActionButton
+                disabled={activeAction !== null}
+                onClick={async () => {
+                  setActiveAction("share")
+                  try {
+                    await onShareFile(entry.path, entry.name)
+                    await queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
+                  } catch (error) {
+                    alert(getErrorMessage(error, "共享失败"))
+                  } finally {
+                    setActiveAction(null)
+                  }
+                }}
+                title="共享到产物区"
+              >
+                {activeAction === "share" ? <Loader2 size={12} className="animate-spin" /> : <Link2 size={12} />}
+              </TreeActionButton>
+            ) : null}
             <TreeActionButton
               disabled={activeAction !== null}
               onClick={() => void handleDelete()}
@@ -668,24 +675,25 @@ function FileNode({
           >
             {activeAction === "copy" ? <Loader2 size={12} className="animate-spin" /> : <Copy size={12} />}
           </TreeActionButton>
-          <TreeActionButton
-            disabled={activeAction !== null || !onShareFile}
-            onClick={async () => {
-              if (!onShareFile) return
-              setActiveAction("share")
-              try {
-                await onShareFile(entry.path, entry.name)
-                await queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
-              } catch (error) {
-                alert(getErrorMessage(error, "共享失败"))
-              } finally {
-                setActiveAction(null)
-              }
-            }}
-            title="共享到 .share"
-          >
-            {activeAction === "share" ? <Loader2 size={12} className="animate-spin" /> : <Link2 size={12} />}
-          </TreeActionButton>
+          {onShareFile ? (
+            <TreeActionButton
+              disabled={activeAction !== null}
+              onClick={async () => {
+                setActiveAction("share")
+                try {
+                  await onShareFile(entry.path, entry.name)
+                  await queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
+                } catch (error) {
+                  alert(getErrorMessage(error, "共享失败"))
+                } finally {
+                  setActiveAction(null)
+                }
+              }}
+              title="共享到产物区"
+            >
+              {activeAction === "share" ? <Loader2 size={12} className="animate-spin" /> : <Link2 size={12} />}
+            </TreeActionButton>
+          ) : null}
           <TreeActionButton
             disabled={activeAction !== null}
             onClick={() => void handleDelete()}
@@ -812,21 +820,22 @@ function LazyDirChildren({
 }
 
 const TAG_STYLES: Record<string, string> = {
-  "AI 生成": "border-purple-500/30 bg-purple-500/10 text-purple-400",
-  "用户上传": "border-blue-500/30 bg-blue-500/10 text-blue-400",
-  产物: "border-amber-500/30 bg-amber-500/10 text-amber-400",
+  "AI 生成": "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]",
+  "用户上传": "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]",
+  产物: "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]",
 }
 
-const DEFAULT_TAG_STYLE = "border-[hsl(var(--border))] bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
+const DEFAULT_TAG_STYLE = "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
 
 function FileTagList({ tags }: { tags?: string[] }) {
-  if (!tags || tags.length === 0) return null
+  const normalizedTags = normalizeDisplayTags(tags)
+  if (normalizedTags.length === 0) return null
   return (
     <span className="ml-1 flex min-w-0 shrink-0 items-center gap-1">
-      {tags.map((tag) => (
+      {normalizedTags.map((tag) => (
         <span
           key={tag}
-          className={`max-w-20 truncate rounded-full border px-1.5 py-0.5 text-[9px] font-medium leading-none ${TAG_STYLES[tag] ?? DEFAULT_TAG_STYLE}`}
+          className={`max-w-20 truncate rounded-full px-2 py-[2px] text-[11px] font-medium leading-[14px] ${TAG_STYLES[tag] ?? DEFAULT_TAG_STYLE}`}
           title={tag}
         >
           {tag}
@@ -834,6 +843,22 @@ function FileTagList({ tags }: { tags?: string[] }) {
       ))}
     </span>
   )
+}
+
+function normalizeDisplayTags(tags?: string[]) {
+  if (!tags) return []
+  return tags.flatMap((tag) => {
+    const trimmed = tag.trim()
+    if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) {
+      return trimmed ? [trimmed] : []
+    }
+    try {
+      const parsed = JSON.parse(trimmed)
+      return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [trimmed]
+    } catch {
+      return [trimmed]
+    }
+  })
 }
 
 function TreeActionButton({

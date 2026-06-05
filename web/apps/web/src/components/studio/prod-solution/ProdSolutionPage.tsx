@@ -53,7 +53,7 @@ const DAG_SPEC_CONTENT = `# DAG DSL 编写说明
 ]
 \`\`\`
 
-请将生成的 DAG 数据写入 /workspace/dag.json（纯 JSON 数组，不含其他包装）。
+请将生成的 DAG 数据写入当前工作空间的 dag.json（纯 JSON 数组，不含其他包装）。
 `
 
 const ARCHITECTURE_SPEC_CONTENT = `# 架构编写说明
@@ -72,7 +72,7 @@ const ARCHITECTURE_SPEC_CONTENT = `# 架构编写说明
 要求：
 - parent_id 表示主汇报上级，每个节点最多只能有一个主上级。
 - dashed_parent_ids 表示其他汇报上级，可以有多个，不参与主树约束。
-- 请将生成结果写入 /workspace/architecture.json。
+- 请将生成结果写入当前工作空间的 architecture.json。
 `
 
 type EditorMode = "visual" | "text"
@@ -536,16 +536,18 @@ function ProdSolutionEditor({
   const aiInitialPrompt = useMemo(() => {
     const parts = [`请为方案「${solution.name}」设计流程。`]
     if (solution.description) parts.push(`描述：${solution.description}`)
-    parts.push("请根据 /workspace/dag-spec.md 中的规范生成 DAG，写入 /workspace/dag.json。")
+    const workspaceRoot = sessionId ? `/root/智能助手工作空间/${sessionId}` : "."
+    parts.push(`请根据 ${workspaceRoot}/dag-spec.md 中的规范生成 DAG，写入 ${workspaceRoot}/dag.json。`)
     return parts.join("\n")
-  }, [solution.description, solution.name])
+  }, [sessionId, solution.description, solution.name])
 
   const architectureAiInitialPrompt = useMemo(() => {
     const parts = [`请为方案「${solution.name}」设计组织架构。`]
     if (solution.description) parts.push(`描述：${solution.description}`)
-    parts.push("请根据 /workspace/architecture-spec.md 中的规范生成架构，写入 /workspace/architecture.json。")
+    const workspaceRoot = architectureSessionId ? `/root/智能助手工作空间/${architectureSessionId}` : "."
+    parts.push(`请根据 ${workspaceRoot}/architecture-spec.md 中的规范生成架构，写入 ${workspaceRoot}/architecture.json。`)
     return parts.join("\n")
-  }, [solution.description, solution.name])
+  }, [architectureSessionId, solution.description, solution.name])
 
   // 轮询读取工作区 dag.json → 同步到编辑器（与 factory 的 topics-list.json 同步机制一致）
   const syncDagFromFile = useCallback((content: string) => {

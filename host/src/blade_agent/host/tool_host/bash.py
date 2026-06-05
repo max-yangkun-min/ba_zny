@@ -41,14 +41,11 @@ def _coerce_env(value: Any) -> Mapping[str, str] | None:
 def _resolve_cwd(
     value: Any,
     context: ToolCallContext,
-    *,
-    sandbox_enabled: bool = False,
 ) -> ResolvedWorkspacePath:
     raw = str(value or context.cwd or ".")
     return resolve_tool_path(
         raw,
         user_workspace=context.cwd,
-        sandbox_enabled=sandbox_enabled,
     )
 
 
@@ -105,13 +102,11 @@ class BashToolProvider:
         command_runner: CommandRunner,
         *,
         on_bg_complete: Callable[[str, dict[str, Any]], None] | None = None,
-        sandbox_enabled: bool = False,
         env_resolver: EnvResolver | None = None,
         background_handle_allocator: Callable[[str, str, str], str | None] | None = None,
     ) -> None:
         self._command_runner = command_runner
         self._on_bg_complete = on_bg_complete
-        self._sandbox_enabled = sandbox_enabled
         self._env_resolver = env_resolver
         self._background_handle_allocator = background_handle_allocator
 
@@ -234,11 +229,10 @@ class BashToolProvider:
                 )
 
         try:
-            cwd = _resolve_cwd(arguments.get("cwd"), context, sandbox_enabled=self._sandbox_enabled)
+            cwd = _resolve_cwd(arguments.get("cwd"), context)
             root_cwd = resolve_tool_path(
                 context.cwd,
                 user_workspace=context.cwd,
-                sandbox_enabled=self._sandbox_enabled,
             )
             env = _coerce_env(arguments.get("env"))
         except (TypeError, ValueError) as exc:
@@ -257,21 +251,20 @@ class BashToolProvider:
                 with activation_scope(self._command_runner, context.session_id):
                     result = await self._command_runner.run_command(
                         command,
-                        cwd=str(cwd.as_host_path()),
+                        cwd=cwd.as_display(),
                         timeout=_coerce_timeout_ms(arguments.get("timeout")),
                         env=merged_env or None,
                     )
             except Exception as exc:
                 logger.exception("Failed to execute foreground command: %s", command)
                 return _json_error(str(exc))
-            display_cwd = cwd.as_display(sandbox=self._sandbox_enabled)
-            display_root = root_cwd.as_display(sandbox=self._sandbox_enabled)
+            display_cwd = cwd.as_display()
+            display_root = root_cwd.as_display()
             if not (result.output or "").strip():
                 logger.warning(
-                    "Bash tool captured empty output: exit_code=%s timed_out=%s sandbox=%s cwd=%r cmd=%r",
+                    "Bash tool captured empty output: exit_code=%s timed_out=%s cwd=%r cmd=%r",
                     result.exit_code,
                     result.timed_out,
-                    self._sandbox_enabled,
                     display_cwd,
                     command[:800],
                 )
@@ -328,7 +321,7 @@ class BashToolProvider:
                 with activation_scope(self._command_runner, context.session_id):
                     task_id = await self._command_runner.run_background(
                         command,
-                        cwd=str(cwd.as_host_path()),
+                        cwd=cwd.as_display(),
                         task_id=task_id_value,
                         description=description,
                         on_complete=_emit_completed,
@@ -345,8 +338,8 @@ class BashToolProvider:
                 command=command,
                 description=description,
             )
-            display_cwd = cwd.as_display(sandbox=self._sandbox_enabled)
-            display_root = root_cwd.as_display(sandbox=self._sandbox_enabled)
+            display_cwd = cwd.as_display()
+            display_root = root_cwd.as_display()
             handle = self._allocate_background_handle(
                 context.session_id,
                 task_id,

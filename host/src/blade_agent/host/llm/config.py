@@ -260,10 +260,6 @@ class EngineConfig(BaseSettings):
         default="",
         validation_alias=AliasChoices("FAST_API_KEY", "fast_api_key"),
     )
-    sandbox_enabled: bool = Field(
-        default=False,
-        validation_alias=AliasChoices("SANDBOX_ENABLED", "sandbox_enabled"),
-    )
     sandbox_image: str = Field(
         default="registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:latest",
         validation_alias=AliasChoices("SANDBOX_IMAGE", "sandbox_image"),

@@ -16,6 +16,7 @@ from docker.client import DockerClient as _DockerSDKClient
 from docker.errors import DockerException, ImageNotFound
 from docker.models.containers import Container as _Container
 
+from blade_agent.host.container_paths import container_workspace_path
 from blade_agent.host.vibe_coding import VibeCodingConfig, VibeCodingSettings
 from blade_agent.host.vibe_coding.store import VibeCodingConfigStore
 
@@ -35,17 +36,17 @@ CODING_TEMPLATE_CONFIGS: dict[str, dict[str, str]] = {
     "basic-app": {
         "debug_command": (
             'bash -c "'
-            "        mkdir -p /workspace/backend/logs /workspace/frontend/logs;\n"
-            "        cd /workspace/frontend && npm install 2>/workspace/frontend/logs/startup.error.log && npm run dev -- --port 5173 --host 0.0.0.0 &\n"
-            "        cd /workspace/backend && python -m pip install -r requirements.txt 2>/workspace/backend/logs/startup.error.log && python -m uvicorn app:app --port 80 --host 0.0.0.0 &\n"
+            "        mkdir -p {workspace_dir}/backend/logs {workspace_dir}/frontend/logs;\n"
+            "        cd {workspace_dir}/frontend && npm install 2>{workspace_dir}/frontend/logs/startup.error.log && npm run dev -- --port 5173 --host 0.0.0.0 &\n"
+            "        cd {workspace_dir}/backend && python -m pip install -r requirements.txt 2>{workspace_dir}/backend/logs/startup.error.log && python -m uvicorn app:app --port 80 --host 0.0.0.0 &\n"
             "        wait\n"
             '      "'
         ),
         "deploy_command": (
             'bash -c "'
-            "        mkdir -p /workspace/backend/logs /workspace/frontend/logs;\n"
-            "        cd /workspace/frontend && npm install 2>/workspace/frontend/logs/startup.error.log && npm run dev -- --port 5173 --host 0.0.0.0 &\n"
-            "        cd /workspace/backend && python -m pip install -r requirements.txt 2>/workspace/backend/logs/startup.error.log && python -m uvicorn app:app --port 80 --host 0.0.0.0 &\n"
+            "        mkdir -p {workspace_dir}/backend/logs {workspace_dir}/frontend/logs;\n"
+            "        cd {workspace_dir}/frontend && npm install 2>{workspace_dir}/frontend/logs/startup.error.log && npm run dev -- --port 5173 --host 0.0.0.0 &\n"
+            "        cd {workspace_dir}/backend && python -m pip install -r requirements.txt 2>{workspace_dir}/backend/logs/startup.error.log && python -m uvicorn app:app --port 80 --host 0.0.0.0 &\n"
             "        wait\n"
             '      "'
         ),
@@ -53,14 +54,14 @@ CODING_TEMPLATE_CONFIGS: dict[str, dict[str, str]] = {
     "electron-app": {
         "debug_command": (
             'bash -c "'
-            "mkdir -p /workspace/logs;\n"
-            "cd /workspace && npm install 2>/workspace/logs/startup.error.log && npm run dev -- --port 5173 --host 0.0.0.0\n"
+            "mkdir -p {workspace_dir}/logs;\n"
+            "cd {workspace_dir} && npm install 2>{workspace_dir}/logs/startup.error.log && npm run dev -- --port 5173 --host 0.0.0.0\n"
             '      "'
         ),
         "deploy_command": (
             'bash -c "'
-            "mkdir -p /workspace/logs;\n"
-            "cd /workspace && npm install 2>/workspace/logs/startup.error.log && npm run dev -- --port 5173 --host 0.0.0.0\n"
+            "mkdir -p {workspace_dir}/logs;\n"
+            "cd {workspace_dir} && npm install 2>{workspace_dir}/logs/startup.error.log && npm run dev -- --port 5173 --host 0.0.0.0\n"
             '      "'
         ),
     },
@@ -71,9 +72,9 @@ services:
   {debug_service_name}:
     image: {sandbox_image}
     volumes:
-      - {volume_prefix}:/workspace
+      - {volume_prefix}:{workspace_dir}
     restart: always
-    working_dir: /workspace
+    working_dir: {workspace_dir}
     ports:
       - "{test_port}:5173"
     extra_hosts:
@@ -90,9 +91,9 @@ services:
   {service_name}:
     image: {sandbox_image}
     volumes:
-      - {volume_mount}:/workspace
+      - {volume_mount}:{workspace_dir}
     restart: always
-    working_dir: /workspace
+    working_dir: {workspace_dir}
     ports:
       - "{deploy_port}:5173"
     extra_hosts:
@@ -191,12 +192,14 @@ def generate_debug_compose_content(
     if settings().volume_prefix != ".":
         volume_prefix = settings().volume_prefix + "/" + session_id + "/workspace"
     tmpl_cfg = get_template_config(coding_template)
+    workspace_dir = container_workspace_path(session_id)
     return _DOCKER_COMPOSE_TEMPLATE.format(
         debug_service_name=debug_service_name,
         test_port=test_port,
         volume_prefix=volume_prefix,
+        workspace_dir=workspace_dir,
         sandbox_image=tmpl_cfg["image"],
-        debug_command=tmpl_cfg["debug_command"],
+        debug_command=tmpl_cfg["debug_command"].format(workspace_dir=workspace_dir),
         environment=build_sandbox_environment_block(),
     )
 
@@ -390,12 +393,14 @@ def write_deploy_compose_file(
 ) -> None:
     tmpl_cfg = get_template_config(coding_template)
     service_name = resolve_service_name(deploy_service, session_id, "deploy")
+    workspace_dir = container_workspace_path(session_id)
     compose_content = _DOCKER_COMPOSE_DEPLOY_TEMPLATE.format(
         service_name=service_name,
         deploy_port=deploy_port,
         sandbox_image=tmpl_cfg["image"],
-        deploy_command=tmpl_cfg["deploy_command"],
+        deploy_command=tmpl_cfg["deploy_command"].format(workspace_dir=workspace_dir),
         volume_mount=deploy_workspace_mount(session_dir, session_id, version),
+        workspace_dir=workspace_dir,
         environment=build_sandbox_environment_block(),
     )
     compose_path = release_dir_path / DEPLOY_COMPOSE_FILE

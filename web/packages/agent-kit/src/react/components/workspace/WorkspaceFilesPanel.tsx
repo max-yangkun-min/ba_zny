@@ -108,17 +108,27 @@ export function WorkspaceFilesPanel({
   const uploadTargetDir = () => {
     const candidates = Array.from(expandedDirs)
       .filter((path) => path !== ".")
+      .filter((path) => path !== rootPath)
       .filter((path) => {
         const parts = path.split("/").filter(Boolean)
+        const rootParts = rootPath.split("/").filter(Boolean)
+        const ancestorPrefix = path.startsWith("/") ? "/" : ""
+        if (rootParts.length === 0 && path.startsWith("/")) {
+          return false
+        }
+        if (rootParts.length > 0 && !rootParts.every((part, index) => parts[index] === part)) {
+          return false
+        }
         for (let index = 1; index < parts.length; index += 1) {
-          const ancestor = parts.slice(0, index).join("/")
+          const ancestor = `${ancestorPrefix}${parts.slice(0, index).join("/")}`
+          if (rootParts.length > 0 && index < rootParts.length) continue
           if (!expandedDirs.has(ancestor)) return false
         }
         return true
       })
 
     if (candidates.length === 0) {
-      return "."
+      return rootPath
     }
 
     return candidates.reduce((deepestPath, currentPath) => {

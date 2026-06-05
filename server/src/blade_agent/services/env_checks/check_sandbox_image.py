@@ -9,7 +9,6 @@ from ._common import CheckResult
 
 async def run(cfg: EngineConfig) -> CheckResult:
     config: dict[str, object] = {
-        "SANDBOX_ENABLED": cfg.sandbox_enabled,
         "SANDBOX_IMAGE": cfg.sandbox_image,
     }
     image = cfg.sandbox_image

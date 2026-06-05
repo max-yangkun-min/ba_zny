@@ -12,7 +12,8 @@ from blade_agent.host.tool_host import file_ops as file_ops_module
 
 
 class FakeFileSystem:
-    def __init__(self) -> None:
+    def __init__(self, root: Path) -> None:
+        self.root = root
         self.read_calls: list[tuple[str, int, int | None]] = []
         self.write_calls: list[tuple[str, str]] = []
         self.edit_calls: list[tuple[str, str, str]] = []
@@ -35,6 +36,17 @@ class FakeFileSystem:
             return ReadResult("one\nthree\n", "sum-3", 2)
         return self._reads[name]
 
+    async def read_file_bytes(self, path: str) -> bytes:
+        marker = "/智能助手工作空间/"
+        if marker in path:
+            _, _, relative = path.partition(marker)
+            parts = relative.split("/", 1)
+            relative_path = parts[1] if len(parts) > 1 else ""
+            host_path = self.root / relative_path
+        else:
+            host_path = self.root / path
+        return host_path.read_bytes()
+
     async def write_file(self, path: str, content: str) -> WriteResult:
         self.write_calls.append((path, content))
         return WriteResult(chars_written=len(content), path=f"/tmp/{Path(path).name}")
@@ -51,6 +63,10 @@ def _context(tmp_path: Path) -> ToolCallContext:
         loop_name="root",
         cwd=str(tmp_path),
     )
+
+
+def _display_path(tmp_path: Path, filename: str) -> str:
+    return f"/root/智能助手工作空间/{tmp_path.name}/{filename}"
 
 
 def _write_minimal_docx(path: Path) -> None:
@@ -130,7 +146,7 @@ async def test_file_tool_provider_reads_docx_in_light_mode(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    provider = FileToolProvider(FakeFileSystem())
+    provider = FileToolProvider(FakeFileSystem(tmp_path))
     target = tmp_path / "report.docx"
     _write_minimal_docx(target)
 
@@ -158,7 +174,7 @@ async def test_file_tool_provider_reads_docx_in_light_mode(
         "offset": 1,
         "parser": "light",
         "document_kind": "docx",
-        "path": str(target.resolve()),
+            "path": _display_path(tmp_path, "report.docx"),
         "readonly": True,
     }
 
@@ -168,7 +184,7 @@ async def test_file_tool_provider_reads_xlsx_in_light_mode(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    provider = FileToolProvider(FakeFileSystem())
+    provider = FileToolProvider(FakeFileSystem(tmp_path))
     target = tmp_path / "sheet.xlsx"
     _write_minimal_xlsx(target)
 
@@ -196,7 +212,7 @@ async def test_file_tool_provider_reads_xlsx_in_light_mode(
         "offset": 1,
         "parser": "light",
         "document_kind": "xlsx",
-        "path": str(target.resolve()),
+            "path": _display_path(tmp_path, "sheet.xlsx"),
         "readonly": True,
     }
 
@@ -206,7 +222,7 @@ async def test_file_tool_provider_reads_xls_via_legacy_reader(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    provider = FileToolProvider(FakeFileSystem())
+    provider = FileToolProvider(FakeFileSystem(tmp_path))
     target = tmp_path / "sheet.xls"
     target.write_bytes(b"stub")
 
@@ -233,7 +249,7 @@ async def test_file_tool_provider_reads_xls_via_legacy_reader(
         "offset": 1,
         "parser": "legacy",
         "document_kind": "xls",
-        "path": str(target.resolve()),
+            "path": _display_path(tmp_path, "sheet.xls"),
         "readonly": True,
     }
 
@@ -243,7 +259,7 @@ async def test_file_tool_provider_reads_pdf_with_pages_via_document_reader(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    provider = FileToolProvider(FakeFileSystem())
+    provider = FileToolProvider(FakeFileSystem(tmp_path))
     target = tmp_path / "report.pdf"
     target.write_bytes(b"%PDF-1.4")
 
@@ -269,7 +285,7 @@ async def test_file_tool_provider_reads_pdf_with_pages_via_document_reader(
         "offset": 1,
         "parser": "light",
         "document_kind": "pdf",
-        "path": str(target.resolve()),
+            "path": _display_path(tmp_path, "report.pdf"),
         "readonly": True,
     }
 
@@ -279,7 +295,7 @@ async def test_file_tool_provider_reads_image_pdf_as_multimodal_when_supported(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    provider = FileToolProvider(FakeFileSystem())
+    provider = FileToolProvider(FakeFileSystem(tmp_path))
     target = tmp_path / "scan.pdf"
     target.write_bytes(b"%PDF-1.4")
 
@@ -326,7 +342,7 @@ async def test_file_tool_provider_keeps_text_for_pdf_with_extractable_text(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    provider = FileToolProvider(FakeFileSystem())
+    provider = FileToolProvider(FakeFileSystem(tmp_path))
     target = tmp_path / "text.pdf"
     target.write_bytes(b"%PDF-1.4")
     rendered = {"called": False}
@@ -363,7 +379,7 @@ async def test_file_tool_provider_prefers_docling_when_available(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    provider = FileToolProvider(FakeFileSystem())
+    provider = FileToolProvider(FakeFileSystem(tmp_path))
     target = tmp_path / "report.docx"
     target.write_text("stub", encoding="utf-8")
 
@@ -389,7 +405,7 @@ async def test_file_tool_provider_prefers_docling_when_available(
         "offset": 1,
         "parser": "docling",
         "document_kind": "docx",
-        "path": str(target.resolve()),
+            "path": _display_path(tmp_path, "report.docx"),
         "readonly": True,
     }
 
@@ -399,7 +415,7 @@ async def test_file_tool_provider_reads_doc_via_legacy_reader(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    provider = FileToolProvider(FakeFileSystem())
+    provider = FileToolProvider(FakeFileSystem(tmp_path))
     target = tmp_path / "legacy.doc"
     target.write_bytes(b"binary")
 
@@ -425,6 +441,6 @@ async def test_file_tool_provider_reads_doc_via_legacy_reader(
         "offset": 1,
         "parser": "legacy",
         "document_kind": "doc",
-        "path": str(target.resolve()),
+            "path": _display_path(tmp_path, "legacy.doc"),
         "readonly": True,
     }

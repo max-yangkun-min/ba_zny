@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import io
+import tarfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,6 +12,10 @@ import blade_agent.host.sandbox.docker_runtime as docker_runtime_module
 from blade_agent.host.sandbox.docker import DockerSandboxProvider, SandboxConfig
 from blade_agent.host.sandbox.docker_bg import BACKGROUND_MOUNT_PATH, SUPERVISOR_CONTAINER_PATH
 from blade_agent.host.sandbox.docker_runtime import CurrentContainerMount
+
+
+def _container_workspace(session_id: str) -> str:
+    return f"/root/智能助手工作空间/{session_id}"
 
 
 class _FakeImage:
@@ -25,6 +31,34 @@ class _FakeContainer:
 
     def reload(self) -> None:
         return None
+
+
+class _ArchiveContainer:
+    def __init__(self, members: list[tuple[str, bytes | None]]) -> None:
+        self._members = members
+
+    def get_archive(self, path: str):
+        del path
+        payload = io.BytesIO()
+        with tarfile.open(fileobj=payload, mode="w") as tar:
+            for name, content in self._members:
+                data = content or b""
+                info = tarfile.TarInfo(name)
+                if content is None:
+                    info.type = tarfile.DIRTYPE
+                else:
+                    info.size = len(data)
+                tar.addfile(info, None if content is None else io.BytesIO(data))
+        payload.seek(0)
+        return [payload.getvalue()], {}
+
+
+class _PutArchiveContainer:
+    def __init__(self) -> None:
+        self.put_calls: list[tuple[str, object]] = []
+
+    def put_archive(self, path: str, data: object) -> None:
+        self.put_calls.append((path, data))
 
 
 class _FakeContainers:
@@ -53,6 +87,57 @@ def _expected_extra_mounts(base: Path) -> dict[str, dict[str, str]]:
             "mode": "rw",
         },
     }
+
+
+def _expected_temp_root_mount(workspace_source: Path) -> dict[str, dict[str, str]]:
+    return {
+        str(workspace_source / ".root"): {
+            "bind": "/root",
+            "mode": "rw",
+        }
+    }
+
+
+@pytest.mark.asyncio
+async def test_read_file_bytes_rejects_directory_archives(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    provider = DockerSandboxProvider(
+        root=workspace,
+        image="blade-sandbox:default",
+        session_id="session-archive-dir",
+    )
+
+    with pytest.raises(IsADirectoryError):
+        await provider.read_file_bytes(
+            f"{_container_workspace('session-archive-dir')}/reports",
+            container=_ArchiveContainer([
+                ("reports", None),
+                ("reports/first.txt", b"wrong"),
+            ]),
+        )
+
+
+@pytest.mark.asyncio
+async def test_write_file_rejects_sandbox_root_targets(tmp_path: Path, monkeypatch) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    provider = DockerSandboxProvider(
+        root=workspace,
+        image="blade-sandbox:default",
+        session_id="session-write-root",
+    )
+    container = _PutArchiveContainer()
+
+    async def _fake_ensure_container(_sandbox_type: str):
+        return container
+
+    monkeypatch.setattr(provider, "_ensure_container", _fake_ensure_container)
+
+    with pytest.raises(IsADirectoryError):
+        await provider.write_file(_container_workspace("session-write-root"), "wrong")
+
+    assert container.put_calls == []
 
 
 @pytest.mark.asyncio
@@ -88,10 +173,14 @@ async def test_create_container_translates_workspace_bind_source(tmp_path: Path,
 
     call = fake_client.containers.run_calls[0]
     assert call["volumes"] == {
-        str(host_workspace / "session-a" / "workspace"): {"bind": "/workspace", "mode": "rw"},
+        str(host_workspace / "session-a" / "workspace"): {
+            "bind": _container_workspace("session-a"),
+            "mode": "rw",
+        },
         **_expected_extra_mounts(host_workspace / "session-a"),
+        **_expected_temp_root_mount(host_workspace / "session-a" / "workspace"),
     }
-    assert call["working_dir"] == "/workspace"
+    assert call["working_dir"] == _container_workspace("session-a")
 
 
 @pytest.mark.asyncio
@@ -128,10 +217,14 @@ async def test_create_container_translates_named_volume_mount_source(tmp_path: P
 
     call = fake_client.containers.run_calls[0]
     assert call["volumes"] == {
-        str(volume_mountpoint / "session-b" / "workspace"): {"bind": "/workspace", "mode": "rw"},
+        str(volume_mountpoint / "session-b" / "workspace"): {
+            "bind": _container_workspace("session-b"),
+            "mode": "rw",
+        },
         **_expected_extra_mounts(volume_mountpoint / "session-b"),
+        **_expected_temp_root_mount(volume_mountpoint / "session-b" / "workspace"),
     }
-    assert call["working_dir"] == "/workspace"
+    assert call["working_dir"] == _container_workspace("session-b")
 
 
 @pytest.mark.asyncio
@@ -156,8 +249,12 @@ async def test_create_container_keeps_existing_path_when_not_running_in_containe
 
     call = fake_client.containers.run_calls[0]
     assert call["volumes"] == {
-        str(user_workspace.resolve()): {"bind": "/workspace", "mode": "rw"},
+        str(user_workspace.resolve()): {
+            "bind": _container_workspace("session-c"),
+            "mode": "rw",
+        },
         **_expected_extra_mounts(user_workspace.resolve().parent),
+        **_expected_temp_root_mount(user_workspace.resolve()),
     }
 
 
@@ -395,10 +492,14 @@ async def test_create_container_keeps_single_workspace_volume_when_skills_dir_ex
 
     call = fake_client.containers.run_calls[0]
     assert call["volumes"] == {
-        str(user_workspace.resolve()): {"bind": "/workspace", "mode": "rw"},
+        str(user_workspace.resolve()): {
+            "bind": _container_workspace("session-e"),
+            "mode": "rw",
+        },
         **_expected_extra_mounts(user_workspace.resolve().parent),
+        **_expected_temp_root_mount(user_workspace.resolve()),
     }
-    assert len(call["volumes"]) == 3
+    assert len(call["volumes"]) == 4
 
 def test_resolve_container_user_is_root() -> None:
     provider = DockerSandboxProvider(

@@ -105,7 +105,7 @@ def test_builtin_software_factory_exposes_roles() -> None:
     assert "产品经理视角" in render(
         solution.role("sf_prd").compiled_template,
         SolutionRenderContext(
-            workspace_dir="/workspace",
+            workspace_dir="/root/智能助手工作空间/sess-1",
             current_date="2026-05-06",
             session_id="sess-1",
             solution_id=solution.id,
@@ -123,7 +123,7 @@ def test_builtin_skill_editor_prompt_guides_skill_creation() -> None:
     prompt = render(
         solution.compiled_template,
         SolutionRenderContext(
-            workspace_dir="/workspace",
+            workspace_dir="/root/智能助手工作空间/sess-1",
             current_date="2026-05-06",
             session_id="sess-1",
             solution_id=solution.id,
@@ -248,7 +248,10 @@ def test_agents_prompt_file_is_optional(tmp_path: Path) -> None:
     solution = registry.get("default")
     prompt = render(
         solution.compiled_template,
-        SolutionRenderContext(workspace_dir="/workspace", current_date="2026-05-06"),
+        SolutionRenderContext(
+            workspace_dir="/root/智能助手工作空间/test-session",
+            current_date="2026-05-06",
+        ),
     )
     assert prompt == ""
 

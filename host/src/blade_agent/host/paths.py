@@ -5,8 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from os.path import realpath
 from pathlib import Path, PurePosixPath
+import posixpath
 
-_SANDBOX_ROOT = "/workspace"
+from .container_paths import AGENT_WORKSPACE_DIR_NAME, CONTAINER_AGENT_HOME
+
+_SANDBOX_HOME = "/root"
 
 
 class PathOutsideWorkspaceError(ValueError):
@@ -21,22 +24,27 @@ class ResolvedWorkspacePath:
 
     _host_path: Path
     _user_workspace: Path
+    _user_home: Path
+    _sandbox_path: str | None = None
 
     def as_host_path(self) -> Path:
         """Return the absolute host path for filesystem and command execution."""
         return self._host_path
 
     def as_sandbox_path(self) -> str:
-        """Return the container-visible `/workspace[/...]` path."""
+        """Return the container-visible session workspace path."""
+        if self._sandbox_path is not None:
+            return self._sandbox_path
         rel = self._host_path.relative_to(self._user_workspace)
         rel_str = rel.as_posix()
+        root = _container_workspace_path_for_host_workspace(self._user_workspace)
         if rel_str in ("", "."):
-            return _SANDBOX_ROOT
-        return f"{_SANDBOX_ROOT}/{rel_str}"
+            return root
+        return f"{root}/{rel_str}"
 
-    def as_display(self, *, sandbox: bool) -> str:
-        """Return the appropriate user-facing form for the current runtime."""
-        return self.as_sandbox_path() if sandbox else str(self._host_path)
+    def as_display(self) -> str:
+        """Return the container-visible path shown to tools and the model."""
+        return self.as_sandbox_path()
 
     def differs_from(self, other: "ResolvedWorkspacePath") -> bool:
         """Whether this path points to a different host location than `other`."""
@@ -47,41 +55,142 @@ def resolve_tool_path(
     raw: str,
     *,
     user_workspace: str | Path,
-    sandbox_enabled: bool = False,
 ) -> ResolvedWorkspacePath:
     """Resolve a raw tool path and ensure its realpath stays inside user_workspace."""
-    from .tool_host._path_resolution import _resolve_user_path
-
     workspace = Path(user_workspace)
-    try:
-        host_path = _resolve_user_path(
-            raw,
-            user_workspace=workspace,
-            sandbox_enabled=sandbox_enabled,
-        )
-    except ValueError as exc:
-        raise PathOutsideWorkspaceError(str(exc)) from exc
-
+    user_home = _infer_user_home(workspace)
+    workspace_root = _container_workspace_path_for_host_workspace(workspace)
+    sandbox_path = _normalize_sandbox_tool_path(
+        raw,
+        workspace=workspace,
+        user_home=user_home,
+        workspace_root=workspace_root,
+    )
+    host_path = _sandbox_path_to_host(
+        sandbox_path,
+        workspace=workspace,
+        user_home=user_home,
+        workspace_root=workspace_root,
+    )
+    workspace_resolved = Path(realpath(workspace))
+    home_resolved = Path(realpath(user_home))
+    if _is_under(PurePosixPath(sandbox_path), PurePosixPath(_SANDBOX_HOME)) and not _is_under(
+        PurePosixPath(sandbox_path),
+        PurePosixPath(workspace_root),
+    ):
+        try:
+            rel = host_path.relative_to(home_resolved)
+        except ValueError as exc:
+            raise PathOutsideWorkspaceError(
+                f"path '{raw}' must stay within {workspace_root} or {_SANDBOX_HOME}"
+            ) from exc
+        sandbox_path = (PurePosixPath(_SANDBOX_HOME) / PurePosixPath(*rel.parts)).as_posix()
+    else:
+        try:
+            rel = host_path.relative_to(workspace_resolved)
+        except ValueError as exc:
+            raise PathOutsideWorkspaceError(
+                f"path '{raw}' must stay within {workspace_root} or {_SANDBOX_HOME}"
+            ) from exc
+        sandbox_path = (PurePosixPath(workspace_root) / PurePosixPath(*rel.parts)).as_posix()
     return ResolvedWorkspacePath(
         _host_path=host_path,
-        _user_workspace=Path(realpath(workspace)),
+        _user_workspace=workspace_resolved,
+        _user_home=home_resolved,
+        _sandbox_path=sandbox_path,
     )
 
 
 def to_display_cwd(
     user_workspace: str | Path,
     *,
-    sandbox_enabled: bool = False,
     rel: str | Path | None = None,
 ) -> str:
     """Return the display form of the workspace cwd, optionally for a subpath."""
-    workspace = Path(user_workspace)
     relative = Path(rel) if rel is not None else Path(".")
+    rel_posix = PurePosixPath(*relative.parts).as_posix()
+    root = _container_workspace_path_for_host_workspace(Path(user_workspace))
+    if rel_posix in ("", "."):
+        return root
+    return f"{root}/{rel_posix}"
 
-    if sandbox_enabled:
-        rel_posix = PurePosixPath(*relative.parts).as_posix()
-        if rel_posix in ("", "."):
-            return _SANDBOX_ROOT
-        return f"{_SANDBOX_ROOT}/{rel_posix}"
 
-    return str(workspace if rel is None else workspace / relative)
+def _normalize_sandbox_tool_path(
+    raw: str,
+    *,
+    workspace: Path,
+    user_home: Path,
+    workspace_root: str,
+) -> str:
+    text = (raw or ".").strip() or "."
+    host_candidate = Path(text)
+    workspace_resolved = Path(realpath(workspace))
+    home_resolved = Path(realpath(user_home))
+    if host_candidate.is_absolute():
+        resolved_host = Path(realpath(host_candidate))
+        try:
+            rel = resolved_host.relative_to(workspace_resolved)
+        except ValueError:
+            try:
+                home_rel = resolved_host.relative_to(home_resolved)
+            except ValueError:
+                pass
+            else:
+                return (PurePosixPath(_SANDBOX_HOME) / PurePosixPath(*home_rel.parts)).as_posix()
+        else:
+            return (PurePosixPath(workspace_root) / PurePosixPath(*rel.parts)).as_posix()
+
+    path = PurePosixPath(text)
+    if path.is_absolute():
+        normalized = PurePosixPath(posixpath.normpath(path.as_posix()))
+        if _is_under(normalized, PurePosixPath(workspace_root)):
+            return normalized.as_posix()
+        if _is_under(normalized, PurePosixPath(_SANDBOX_HOME)):
+            return normalized.as_posix()
+    else:
+        normalized = PurePosixPath(workspace_root) / path
+        normalized = PurePosixPath(posixpath.normpath(normalized.as_posix()))
+    if _is_under(normalized, PurePosixPath(workspace_root)):
+        return normalized.as_posix()
+    raise PathOutsideWorkspaceError(
+        f"path '{raw}' must stay within {workspace_root} or {_SANDBOX_HOME}"
+    )
+
+
+def _sandbox_path_to_host(
+    sandbox_path: str,
+    *,
+    workspace: Path,
+    user_home: Path,
+    workspace_root: str,
+) -> Path:
+    path = PurePosixPath(sandbox_path)
+    if _is_under(path, PurePosixPath(workspace_root)):
+        rel = path.relative_to(PurePosixPath(workspace_root))
+        return Path(realpath(workspace / Path(*rel.parts)))
+    if _is_under(path, PurePosixPath(_SANDBOX_HOME)):
+        rel = path.relative_to(PurePosixPath(_SANDBOX_HOME))
+        return Path(realpath(user_home / Path(*rel.parts)))
+    raise PathOutsideWorkspaceError(f"path '{sandbox_path}' must stay within sandbox roots")
+
+
+def _is_under(path: PurePosixPath, root: PurePosixPath) -> bool:
+    return path == root or root in path.parents
+
+
+def _infer_user_home(workspace: Path) -> Path:
+    resolved = Path(realpath(workspace))
+    if resolved.parent.name == AGENT_WORKSPACE_DIR_NAME:
+        return resolved.parent.parent
+    return resolved / ".root"
+
+
+def _container_workspace_path_for_host_workspace(workspace: Path) -> str:
+    resolved = Path(workspace)
+    if resolved.parent.name == AGENT_WORKSPACE_DIR_NAME:
+        session_id = resolved.name
+    elif resolved.name == "workspace" and resolved.parent.name:
+        session_id = resolved.parent.name
+    else:
+        session_id = resolved.name or "session"
+    return f"{CONTAINER_AGENT_HOME}/{AGENT_WORKSPACE_DIR_NAME}/{session_id}"

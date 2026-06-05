@@ -168,8 +168,8 @@ async def test_deploy_reuses_existing_session_port_and_removes_old_after_success
     assert call["labels"][LABEL_SESSION] == "s1"
     assert call["labels"][LABEL_USER_ID] == "u1"
     assert call["restart_policy"] == {"Name": "unless-stopped"}
-    assert call["working_dir"] == "/workspace"
-    assert call["environment"]["HOME"] == "/workspace/.home"
+    assert call["working_dir"] == "/root/智能助手工作空间/s1"
+    assert call["environment"]["HOME"] == "/root"
     assert call["extra_hosts"] == {"host.docker.internal": "host-gateway"}
 
 
@@ -331,7 +331,7 @@ async def test_deploy_remaps_release_dir_when_server_runs_in_container(
     )
 
     assert client.containers.run_calls[0]["volumes"] == {
-        str(host_release_dir): {"bind": "/workspace", "mode": "rw"}
+        str(host_release_dir): {"bind": "/root/智能助手工作空间/s1", "mode": "rw"}
     }
 
 

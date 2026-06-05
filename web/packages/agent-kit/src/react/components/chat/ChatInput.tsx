@@ -1663,7 +1663,12 @@ export function ChatInput({
               if (fileRef) {
                 try {
                   const { path, name } = JSON.parse(fileRef) as { path: string; name: string }
-                  const sandboxPath = `/workspace/${path}`
+                  const normalizedPath = path.replace(/^\.?\//, "")
+                  const sandboxPath = path.startsWith("/")
+                    ? path
+                    : activeSessionId
+                      ? `/root/智能助手工作空间/${activeSessionId}/${normalizedPath}`
+                      : normalizedPath
                   const editor = editorRef.current
                   if (editor) {
                     editor.commands.focus("end")

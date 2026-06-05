@@ -10,10 +10,9 @@ from .docker_utils import shell_quote
 
 logger = logging.getLogger(__name__)
 
-WORKSPACE_MOUNT_PATH = "/workspace"
-
 
 class DockerDepsMixin:
+    CONTAINER_SESSION_DIR: str
     _CLEAN_INSTALL_ENV: dict[str, str] = {
         "HTTP_PROXY": "",
         "HTTPS_PROXY": "",
@@ -81,7 +80,7 @@ class DockerDepsMixin:
 
         async for chunk in self._exec_stream_internal(
             container, cmd,
-            workdir=WORKSPACE_MOUNT_PATH,
+            workdir=self.CONTAINER_SESSION_DIR,
             timeout=300,
             env=self._CLEAN_INSTALL_ENV,
         ):
@@ -103,7 +102,7 @@ class DockerDepsMixin:
     ) -> None:
         async for chunk in self._exec_stream_internal(
             container, command,
-            workdir=WORKSPACE_MOUNT_PATH,
+            workdir=self.CONTAINER_SESSION_DIR,
             timeout=60,
         ):
             if chunk.kind == "end" and chunk.exit_code != 0:

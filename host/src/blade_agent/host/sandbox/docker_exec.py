@@ -1,0 +1,244 @@
+"""Docker exec and streaming helpers."""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import tarfile
+import time
+from collections.abc import AsyncIterator, Mapping
+from typing import TYPE_CHECKING, Any
+
+from blade_agent.core.protocols.execution import ExecuteResult
+
+from .docker_bg import HEARTBEAT_FILE
+from .docker_utils import close_docker_stream, shell_quote, unwrap_exec_id
+from .protocol import SandboxExecChunk
+
+if TYPE_CHECKING:
+    import docker.models.containers
+
+
+class DockerExecMixin:
+    _background_tasks: set[asyncio.Task[Any]]
+    _max_output_bytes: int
+    CONTAINER_SESSION_DIR: str
+
+    def _comm_error(self, message: str) -> Exception:
+        from .docker import SandboxCommError
+
+        return SandboxCommError(message)
+
+    async def _ensure_container(self, sandbox_type: str) -> docker.models.containers.Container:
+        raise NotImplementedError
+
+    async def execute_command(
+        self,
+        command: str,
+        *,
+        cwd: str,
+        timeout: float,
+        env: Mapping[str, str] | None = None,
+        sandbox_type: str = "default",
+    ) -> ExecuteResult:
+        parts: list[str] = []
+        total_bytes = 0
+        truncated = False
+        exit_code: int | None = None
+        timed_out = False
+
+        async for chunk in self.execute_stream(
+            command, cwd=cwd, timeout=timeout, env=env, sandbox_type=sandbox_type,
+        ):
+            if chunk.kind in ("stdout", "stderr"):
+                data = chunk.data
+                if not truncated:
+                    remaining = self._max_output_bytes - total_bytes
+                    encoded = data.encode("utf-8", errors="replace")
+                    if len(encoded) > remaining:
+                        data = encoded[:remaining].decode("utf-8", errors="replace")
+                        truncated = True
+                    total_bytes += len(encoded)
+                    parts.append(data)
+            elif chunk.kind == "end":
+                exit_code = chunk.exit_code
+                timed_out = chunk.timed_out
+
+        output = "".join(parts)
+        if truncated:
+            output += "\n... (truncated)"
+        if timed_out and exit_code is None:
+            exit_code = -1
+
+        return ExecuteResult(
+            output=output,
+            exit_code=exit_code,
+            truncated=truncated,
+            timed_out=timed_out,
+        )
+
+    async def execute_stream(
+        self,
+        command: str,
+        *,
+        cwd: str,
+        timeout: float,
+        env: Mapping[str, str] | None = None,
+        sandbox_type: str = "default",
+    ) -> AsyncIterator[SandboxExecChunk]:
+        container = await self._ensure_container(sandbox_type)
+        container_session_dir = self.CONTAINER_SESSION_DIR
+        if cwd and cwd != ".":
+            workdir = cwd if cwd.startswith("/") else f"{container_session_dir}/{cwd}"
+        else:
+            workdir = container_session_dir
+
+        async for chunk in self._exec_stream_internal(
+            container, command, workdir=workdir, timeout=timeout, env=env,
+        ):
+            yield chunk
+
+    async def _exec_stream_internal(
+        self,
+        container: docker.models.containers.Container,
+        command: str,
+        *,
+        workdir: str,
+        timeout: float,
+        env: Mapping[str, str] | None = None,
+    ) -> AsyncIterator[SandboxExecChunk]:
+        import logging
+
+        logger = logging.getLogger(__name__)
+        assert container.client is not None, "Container has no Docker client"
+        api = container.client.api
+        timeout_sec = max(1, math.ceil(timeout))
+        wrapped_cmd = f"timeout {timeout_sec} bash -c {shell_quote(command)}"
+        exec_env = dict(env) if env else None
+
+        try:
+            resp = await asyncio.to_thread(
+                api.exec_create,
+                container.id,
+                cmd=["bash", "-c", wrapped_cmd],
+                workdir=workdir,
+                environment=exec_env,
+            )
+            exec_id = unwrap_exec_id(resp)
+        except Exception as exc:
+            raise self._comm_error(
+                f"与容器 {container.short_id} 通信失败: {exc}"
+            ) from exc
+
+        try:
+            output_gen = await asyncio.to_thread(
+                api.exec_start, exec_id, stream=True, demux=True,
+            )
+        except Exception as exc:
+            raise self._comm_error(f"启动流式执行失败: {exc}") from exc
+
+        chunk_queue: asyncio.Queue[SandboxExecChunk | None] = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+        cancelled = False
+
+        def _consume_stream() -> None:
+            try:
+                for stdout_bytes, stderr_bytes in output_gen:
+                    if cancelled:
+                        break
+                    if stdout_bytes:
+                        loop.call_soon_threadsafe(
+                            chunk_queue.put_nowait,
+                            SandboxExecChunk(
+                                kind="stdout",
+                                data=stdout_bytes.decode("utf-8", errors="replace"),
+                            ),
+                        )
+                    if stderr_bytes:
+                        loop.call_soon_threadsafe(
+                            chunk_queue.put_nowait,
+                            SandboxExecChunk(
+                                kind="stderr",
+                                data=stderr_bytes.decode("utf-8", errors="replace"),
+                            ),
+                        )
+            except Exception as exc:
+                if not cancelled:
+                    logger.warning("读取流式输出失败: %s", exc)
+                    loop.call_soon_threadsafe(
+                        chunk_queue.put_nowait,
+                        SandboxExecChunk(kind="stderr", data=f"Stream error: {exc}"),
+                    )
+            finally:
+                loop.call_soon_threadsafe(chunk_queue.put_nowait, None)
+
+        consume_future = loop.run_in_executor(None, _consume_stream)
+
+        try:
+            while True:
+                try:
+                    chunk = await asyncio.wait_for(
+                        chunk_queue.get(), timeout=timeout_sec + 5,
+                    )
+                except asyncio.TimeoutError:
+                    yield SandboxExecChunk(kind="end", exit_code=-1, timed_out=True)
+                    return
+
+                if chunk is None:
+                    break
+                yield chunk
+        finally:
+            cancelled = True
+            close_docker_stream(output_gen)
+            try:
+                await asyncio.wait_for(asyncio.shield(consume_future), timeout=5.0)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                logger.warning(
+                    "流式输出消费线程未能及时结束: container=%s", container.short_id,
+                )
+
+        try:
+            inspect = await asyncio.to_thread(api.exec_inspect, exec_id)
+            exit_code = inspect.get("ExitCode", -1)
+        except Exception:
+            exit_code = -1
+
+        timed_out = exit_code == 124
+        await self._persist_heartbeat(container)
+
+        yield SandboxExecChunk(kind="end", exit_code=exit_code, timed_out=timed_out)
+
+    def _fire_and_forget_heartbeat(
+        self, container: docker.models.containers.Container,
+    ) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+            task = loop.create_task(self._persist_heartbeat(container))
+            self._background_tasks.add(task)
+            task.add_done_callback(self._background_tasks.discard)
+        except RuntimeError:
+            pass
+
+    async def _persist_heartbeat(
+        self, container: docker.models.containers.Container,
+    ) -> None:
+        import io
+        import logging
+
+        logger = logging.getLogger(__name__)
+        wall_time = str(time.time())
+        try:
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w") as tar:
+                data = wall_time.encode("utf-8")
+                info = tarfile.TarInfo(name=HEARTBEAT_FILE.rsplit("/", 1)[-1])
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+            buf.seek(0)
+            await asyncio.to_thread(
+                container.put_archive,
+                HEARTBEAT_FILE.rsplit("/", 1)[0],
+                buf,
+            )
+        except Exception:
+            logger.debug("写入心跳文件失败: container=%s", container.short_id)

@@ -146,10 +146,14 @@ async def test_compaction_artifacts_are_written_under_agent_dir_and_readable(tmp
     archived_path = user_workspace / archived_files[0]["relative_path"]
     assert archived_path.is_file()
 
-    file_provider = FileToolProvider(LocalExecutionRuntime(user_workspace), sandbox_enabled=True)
+    file_provider = FileToolProvider(LocalExecutionRuntime(user_workspace))
     read_result = await file_provider.call_tool(
         "Read",
-        {"file_path": f"/workspace/{archived_files[0]['relative_path']}"},
+        {
+            "file_path": (
+                f"/root/智能助手工作空间/{session_id}/{archived_files[0]['relative_path']}"
+            )
+        },
         context=_context(session_id, user_workspace),
     )
 

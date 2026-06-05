@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shlex
 from collections.abc import Mapping
 from pathlib import Path
 import sys
@@ -231,7 +232,7 @@ def test_session_execution_runtime_rejects_workspace_root_path_without_session_i
 class FakeDockerProvider:
     """Fake sandbox provider that implements DepsInstallProvider for testing."""
 
-    CONTAINER_SESSION_DIR = "/workspace"
+    CONTAINER_SESSION_DIR = "/root/智能助手工作空间/test-session"
 
     def __init__(self, root: Path) -> None:
         self._root = root
@@ -263,9 +264,9 @@ class FakeDockerProvider:
         # Simulate what the runner does inside the container:
         # read request JSON, find the tool, invoke it, write result JSON.
         # We map container paths back to host paths and run the runner locally.
-        parts = command.split()
-        container_request = parts[-1]  # e.g. /workspace/.agent/runner/xxx.json
-        host_request_path = self._root / container_request.removeprefix("/workspace/")
+        parts = shlex.split(command)
+        container_request = parts[-1]
+        host_request_path = self._root / container_request.removeprefix(f"{self.CONTAINER_SESSION_DIR}/")
 
         # Rewrite tool_path in request to use host path for local execution
         request_data = json.loads(host_request_path.read_text(encoding="utf-8"))
@@ -274,8 +275,8 @@ class FakeDockerProvider:
         if original_tool_path.startswith("/opt/blade/skills/"):
             rel = original_tool_path.removeprefix("/opt/blade/skills/")
             request_data["tool_path"] = str(self._root / rel)
-        elif original_tool_path.startswith("/workspace/"):
-            rel = original_tool_path.removeprefix("/workspace/")
+        elif original_tool_path.startswith(f"{self.CONTAINER_SESSION_DIR}/"):
+            rel = original_tool_path.removeprefix(f"{self.CONTAINER_SESSION_DIR}/")
             request_data["tool_path"] = str(self._root / rel)
         host_request_path.write_text(json.dumps(request_data, ensure_ascii=False), encoding="utf-8")
 
@@ -364,8 +365,8 @@ async def test_run_skill_tool_docker_mode(tmp_path: Path) -> None:
     assert len(provider.execute_calls) == 1
     call = provider.execute_calls[0]
     assert "python3" in call["command"]
-    assert "/workspace/.agent/runner/langchain_runner.py" in call["command"]
-    assert call["cwd"] == "."
+    assert "/root/智能助手工作空间/test-session/.agent/runner/langchain_runner.py" in call["command"]
+    assert call["cwd"] == "/root/智能助手工作空间/test-session"
     assert call["sandbox_type"] == "default"
 
     # Verify runner script was copied to workspace
@@ -402,7 +403,7 @@ async def test_run_skill_tool_docker_container_tool_path_package_entry(tmp_path:
 
 @pytest.mark.asyncio
 async def test_run_skill_tool_docker_container_tool_path_session(tmp_path: Path) -> None:
-    """Verify session skill gets /workspace/.agent/skills/<org>/<skill>/tools.py path."""
+    """Verify session skill gets /root/智能助手工作空间/<session>/.agent/skills/<org>/<skill>/tools.py path."""
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
 
@@ -411,7 +412,7 @@ async def test_run_skill_tool_docker_container_tool_path_session(tmp_path: Path)
     session_skill_dir.mkdir(parents=True)
 
     container_path = runtime._container_tool_path(session_skill_dir)
-    assert container_path == "/workspace/.agent/skills/user/skill/tools.py"
+    assert container_path == "/root/智能助手工作空间/test-session/.agent/skills/user/skill/tools.py"
 
 
 @pytest.mark.asyncio

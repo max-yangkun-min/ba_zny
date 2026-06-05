@@ -32,6 +32,7 @@ from blade_agent.server.model_options import validate_allowed_model
 from blade_agent.server.routes._session_file_helpers import (
     _build_copy_path,
     _deduplicate_filename,
+    _is_within,
     _normalize_upload_relative_path,
     _path_exists,
     _resolve_sandbox_path,
@@ -713,6 +714,7 @@ def list_dir(session_id: str, dir_path: str, user_id: str = Depends(get_current_
     resolved = _resolve_sandbox_path(ctx.sandbox, dir_path, user_home=ctx.user_home)
     if not resolved.exists() or not resolved.is_dir():
         return []
+    prefer_user_home = dir_path == "/root" or dir_path.startswith("/root/")
     entries = []
     for child in resolved.iterdir():
         if _should_hide_workspace_entry(child):
@@ -727,7 +729,12 @@ def list_dir(session_id: str, dir_path: str, user_id: str = Depends(get_current_
         entries.append(
             {
                 "name": child.name,
-                "path": _to_sandbox_path(ctx.sandbox, child, user_home=ctx.user_home),
+                "path": _to_sandbox_path(
+                    ctx.sandbox,
+                    child,
+                    user_home=ctx.user_home,
+                    prefer_user_home=prefer_user_home,
+                ),
                 "is_dir": child.is_dir() and not child.is_symlink(),
                 "created_at": created_at,
                 "tags": [] if child.is_dir() else read_file_tags(child),
@@ -817,11 +824,18 @@ async def upload_files(
             continue
         if _path_exists(target_file):
             target_file = _deduplicate_filename(target_file.parent, target_file.name).resolve()
-            target_name_for_response = _to_sandbox_path(target_dir, target_file)
-        # Prevent symlink escape outside sandbox
-        try:
-            target_file.relative_to(ctx.sandbox)
-        except ValueError:
+            target_name_for_response = _to_sandbox_path(
+                ctx.sandbox,
+                target_file,
+                user_home=ctx.user_home,
+                prefer_user_home=_is_within(target_dir.resolve(), ctx.user_home.resolve())
+                if ctx.user_home is not None
+                else False,
+            )
+        allowed_upload_roots = [ctx.sandbox.resolve()]
+        if ctx.user_home is not None:
+            allowed_upload_roots.append(ctx.user_home.resolve())
+        if not any(_is_within(target_file.resolve(), root) for root in allowed_upload_roots):
             failed.append(target_name)
             await upload.close()
             continue
@@ -836,10 +850,8 @@ async def upload_files(
         # Remove any pre-existing symlink at tmp path to prevent sandbox escape
         if tmp_file.is_symlink():
             tmp_file.unlink()
-        # Validate tmp_file resolves within sandbox
-        try:
-            tmp_file.resolve().relative_to(ctx.sandbox)
-        except ValueError:
+        # Validate tmp_file resolves within an allowed file root.
+        if not any(_is_within(tmp_file.resolve(), root) for root in allowed_upload_roots):
             failed.append(target_name)
             await upload.close()
             continue

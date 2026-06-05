@@ -318,9 +318,7 @@ def compose_blade_cli_env(user_id: str, *, session_id: str | None = None) -> dic
         env["BLADE_API_URL"] = override
     else:
         base = _DEFAULT_LOOPBACK_API_URL
-        engine = _engine
-        sandbox_enabled = bool(engine and engine._config.sandbox_enabled)
-        env["BLADE_API_URL"] = rewrite_loopback_proxy(base) if sandbox_enabled else base
+        env["BLADE_API_URL"] = rewrite_loopback_proxy(base)
 
     store = _api_key_store
     if store is not None:

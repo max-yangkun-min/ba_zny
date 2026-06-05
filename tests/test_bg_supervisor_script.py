@@ -24,7 +24,7 @@ def _supervisor_env(tmp_path: Path) -> tuple[dict[str, str], Path, Path]:
 
     env = os.environ.copy()
     env["BLADE_BG_ROOT"] = str(bg_root)
-    env["BLADE_BG_LOG_PATH_PREFIX"] = "/workspace/.agent/bg_tasks"
+    env["BLADE_BG_LOG_PATH_PREFIX"] = "/root/智能助手工作空间/test-session/.agent/bg_tasks"
     return env, bg_root, workspace
 
 
@@ -137,7 +137,7 @@ def test_bg_supervisor_start_and_natural_exit_persist_status_and_log(tmp_path: P
         "exit_code": None,
         "ended_at": None,
         "finished_at": None,
-        "log_path": f"/workspace/.agent/bg_tasks/{bg_id}/combined.log",
+        "log_path": f"/root/智能助手工作空间/test-session/.agent/bg_tasks/{bg_id}/combined.log",
     }
     assert isinstance(running["started_at"], int)
     assert isinstance(running["pid"], int)
@@ -159,7 +159,7 @@ def test_bg_supervisor_start_and_natural_exit_persist_status_and_log(tmp_path: P
     assert completed["exit_code"] == 0
     assert isinstance(completed["ended_at"], int)
     assert completed["ended_at"] >= completed["started_at"]
-    assert completed["log_path"] == f"/workspace/.agent/bg_tasks/{bg_id}/combined.log"
+    assert completed["log_path"] == f"/root/智能助手工作空间/test-session/.agent/bg_tasks/{bg_id}/combined.log"
     assert not list(bg_dir.glob("status.json.tmp*"))
 
 

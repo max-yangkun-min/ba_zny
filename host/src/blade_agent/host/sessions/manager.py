@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import tempfile
 from dataclasses import dataclass
@@ -13,10 +14,15 @@ from .context import ContextBuilder
 from .history import JsonlHistoryStore
 from .index import SessionIndex, SessionInfo
 from .modes import ModeManager
+from ..container_paths import AGENT_WORKSPACE_DIR_NAME
 
 
 CURRENT_WORKSPACE_VERSION = 1
-AGENT_WORKSPACE_DIR_NAME = "智能助手工作空间"
+_LOCAL_USER_HOME_SAFE_RE = re.compile(r"[^A-Za-z0-9_.-]+")
+
+
+def _local_user_home_name(user_id: str) -> str:
+    return _LOCAL_USER_HOME_SAFE_RE.sub("-", user_id).strip("/.") or "anon"
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,23 +100,14 @@ class SessionManager:
     def user_workspace(self, session_id: str) -> Path:
         return self.session_root(session_id) / "workspace"
 
-    def persistent_user_workspace(self, user_id: str) -> Path:
-        """持久会话共享的 user 级 workspace —— 模拟"我的电脑"统一文件存储。
+    def local_user_home(self, user_id: str) -> Path:
+        """本地/mock 用户文件根目录。
 
-        与 session 维度的 user_workspace() 互不重叠：路径前缀 persistent-* 不会
-        与 session_id（uuid 形式）冲突。
-
-        转换 user_id 为安全字符的规则必须与 _build_user_home_volume_name /
-        _build_persistent_container_name 完全一致。否则两个不同的 user_id 经过
-        Docker name 规则（只允许 [a-zA-Z0-9_.-]）转换后可能映射到同一个容器/卷名，
-        但 workspace 目录因为转换规则更宽松而保持不同 —— 这样一个用户的"重置我的
-        电脑"会清掉另一个用户共享的容器/卷，但他自己的 workspace 文件却还在，
-        造成状态错乱。
+        真实部署会通过 register_user_home() 注册 blade-os 的用户文件目录；
+        本地与测试环境没有 blade-os 时，也使用同样的 user home 语义，只是
+        host 路径落在仓库 workspace/users/{user_id} 下。
         """
-        from ..sandbox._docker_persistent import _sanitize_container_name_part
-
-        sanitized = _sanitize_container_name_part(user_id, "anon")
-        return self._workspace / f"persistent-{sanitized}" / "workspace"
+        return self._workspace / "users" / _local_user_home_name(user_id)
 
     def purge_persistent_user_workspace(self, user_id: str) -> bool:
         """删除该用户的持久 workspace 目录。供"重置我的电脑"调用。
@@ -118,9 +115,7 @@ class SessionManager:
         返回 True 表示目录存在并被删；False 表示目录本来就不存在。
         删除失败抛 OSError，由调用方决定如何上报。
         """
-        # persistent_user_workspace 返回 <root>/persistent-{sanitized}/workspace，
-        # 这里要删的是上一层目录（含 .agent/ 等内部状态）。
-        root = self.persistent_user_workspace(user_id).parent
+        root = self.local_user_home(user_id)
         if not root.exists():
             return False
         import shutil
@@ -140,7 +135,7 @@ class SessionManager:
                 path = user_home / AGENT_WORKSPACE_DIR_NAME / session_id
                 path.mkdir(parents=True, exist_ok=True)
                 return path
-            path = self.persistent_user_workspace(session.user_id)
+            path = self.local_user_home(session.user_id) / AGENT_WORKSPACE_DIR_NAME / session_id
             path.mkdir(parents=True, exist_ok=True)
             return path
         return self.user_workspace(session_id)
@@ -155,7 +150,7 @@ class SessionManager:
         return self.agent_meta_dir(session_id) / "skills"
 
     def sandbox_skill_root(self, session_id: str) -> Path:
-        """容器内 /workspace/.agent/skills 对应的 host 路径。
+        """容器内 session 工作目录 .agent/skills 对应的 host 路径。
 
         持久 session 时返回 user 级共享 workspace 的 .agent/skills（与
         sandbox_workspace_for_session 一致）；临时 session 时与 skill_root 相同。

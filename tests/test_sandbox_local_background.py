@@ -72,6 +72,21 @@ def _pid_exists(pid: int) -> bool:
 
 
 @pytest.mark.asyncio
+async def test_local_execute_accepts_container_workspace_absolute_cwd(tmp_path: Path) -> None:
+    sandbox = _sandbox(tmp_path)
+    subdir = tmp_path / "workspace" / ".root" / "智能助手工作空间" / "test-session" / "sub"
+    subdir.mkdir(parents=True)
+
+    result = await sandbox.execute(
+        _python_command("import pathlib; print(pathlib.Path.cwd().name)"),
+        cwd="/root/智能助手工作空间/test-session/sub",
+    )
+
+    assert result.exit_code == 0
+    assert result.output.strip() == "sub"
+
+
+@pytest.mark.asyncio
 async def test_local_background_start_status_log_and_exit(tmp_path: Path) -> None:
     sandbox = _sandbox(tmp_path)
     command = _python_command(

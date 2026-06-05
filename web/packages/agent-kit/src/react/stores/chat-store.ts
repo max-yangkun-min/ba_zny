@@ -122,6 +122,13 @@ function buildReasoning(turn: TurnProjection): string | undefined {
   return thinking.join("\n\n")
 }
 
+function buildAskUserAnswerContent(turn: TurnProjection): MessageContent | null {
+  const answerBlock = turn.blocks.find((block) => block.type === "ask_user_answer")
+  if (!answerBlock || !isRecord(answerBlock.content)) return null
+  const answer = answerBlock.content.answer
+  return typeof answer === "string" && answer.trim().length > 0 ? answer : null
+}
+
 function isModeChangeContent(value: unknown): value is { from: string; to: string } {
   return (
     typeof value === "object" &&
@@ -206,7 +213,19 @@ function projectionToMessage(turn: TurnProjection): ChatMessage | null {
   }
 
   if (turn.blocks.some((block) => block.type === "ask_user_answer")) {
-    return null
+    const answerContent = buildAskUserAnswerContent(turn)
+    if (answerContent === null) return null
+    return {
+      role: "user",
+      content: answerContent,
+      blocks: turn.blocks,
+      kind: "ask_user_answer",
+      loop_name: turn.loop_id,
+      entry_id: turn.turn_id,
+      status: turn.status,
+      ...(typeof turn.duration_ms === "number" ? { duration_ms: turn.duration_ms } : {}),
+      ...(turn.started_at ? { timestamp: turn.started_at } : {}),
+    }
   }
 
   const content = buildMessageContent(turn)

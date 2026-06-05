@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ._background_ids import background_dir
+from ..container_paths import WORKSPACE_PARENT_PATH
 from .docker_runtime import CurrentContainerMount, remap_to_host_from_env, resolve_mount_source
 from .docker_utils import unwrap_exec_id
 
@@ -25,8 +26,9 @@ logger = logging.getLogger(__name__)
 
 SUPERVISOR_CONTAINER_PATH = "/var/blade/_supervisor.sh"
 BACKGROUND_MOUNT_PATH = "/var/blade/bg"
-BACKGROUND_LOG_PATH_PREFIX = "/workspace/.agent/bg_tasks"
+BACKGROUND_LOG_PATH_PREFIX = WORKSPACE_PARENT_PATH
 BACKGROUND_READY_TIMEOUT_SEC = 3.0
+HEARTBEAT_FILE = "/tmp/.blade_last_active"
 
 
 def _raise_create_error(message: str, exc: Exception | None = None) -> None:
@@ -48,6 +50,7 @@ def _raise_comm_error(message: str, exc: Exception | None = None) -> None:
 class DockerBackgroundMixin:
     _session_id: str
     _session_root: Path
+    CONTAINER_SESSION_DIR: str
 
     def _remap_to_host(self, container_path: Path) -> Path | None:
         """若配置了 BLADE_AGENT_HOST_DIR，将容器内路径映射为宿主机路径。
@@ -65,7 +68,7 @@ class DockerBackgroundMixin:
         return background_dir(self._bg_logs_root, bg_id)
 
     def _background_logical_path(self, bg_id: str) -> str:
-        return f"{BACKGROUND_LOG_PATH_PREFIX}/{bg_id}/combined.log"
+        return f"{self.CONTAINER_SESSION_DIR}/.agent/bg_tasks/{bg_id}/combined.log"
 
     def _background_log_path(self, bg_id: str) -> Path:
         return self._background_dir(bg_id) / "combined.log"
@@ -218,7 +221,10 @@ class DockerBackgroundMixin:
                     run_nonce,
                     cwd,
                 ],
-                environment=dict(env) if env else None,
+                environment={
+                    **(dict(env) if env else {}),
+                    "BLADE_BG_LOG_PATH_PREFIX": f"{self.CONTAINER_SESSION_DIR}/.agent/bg_tasks",
+                },
             )
             exec_id = unwrap_exec_id(resp)
             await asyncio.to_thread(api.exec_start, exec_id, detach=True)
@@ -336,7 +342,7 @@ async def read_last_active(
         try:
             exit_code, output = await asyncio.to_thread(
                 container.exec_run,
-                cmd=["cat", "/tmp/.blade_last_active"],
+                cmd=["cat", HEARTBEAT_FILE],
             )
             if exit_code == 0:
                 return float(output.strip())

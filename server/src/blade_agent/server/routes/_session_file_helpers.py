@@ -9,6 +9,8 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from fastapi import HTTPException
 
+from blade_agent.host.container_paths import AGENT_WORKSPACE_DIR_NAME
+
 FILENAME_SUFFIX_PATTERN = re.compile(r"^(?P<base>.+?)_(?P<index>\d+)$")
 MAX_PATH_SUFFIX_ATTEMPTS = 10_000
 HIDDEN_WORKSPACE_DIR_NAMES = {"__pycache__"}
@@ -107,20 +109,21 @@ def _resolve_sandbox_path(
     candidate = Path(relative_path)
 
     if candidate.is_absolute():
-        try:
-            rel = candidate.relative_to("/workspace")
-        except ValueError:
-            target = candidate
-        else:
+        posix_candidate = PurePosixPath(candidate.as_posix())
+        workspace_root = PurePosixPath("/root") / AGENT_WORKSPACE_DIR_NAME / session_root.name
+        if _posix_is_within(posix_candidate, workspace_root):
+            rel = posix_candidate.relative_to(workspace_root)
             target = sandbox / rel
-        normalized_parts = list(rel.parts) if "rel" in locals() else list(candidate.parts)
+        elif user_home is not None and _posix_is_within(posix_candidate, PurePosixPath("/root")):
+            rel = posix_candidate.relative_to(PurePosixPath("/root"))
+            target = user_home.joinpath(*rel.parts)
+        else:
+            target = candidate
+        normalized_parts = list(rel.parts) if "rel" in locals() else list(posix_candidate.parts)
     else:
         normalized_parts = [part for part in candidate.parts if part not in {"", "."}]
         if normalized_parts and normalized_parts[0] == ".blade":
             target = session_root.joinpath(*normalized_parts)
-        elif normalized_parts and normalized_parts[0] == ".home" and user_home is not None:
-            # .home 路径直接映射到用户文件目录（不依赖文件系统 symlink）
-            target = user_home.joinpath(*normalized_parts[1:])
         else:
             target = sandbox.joinpath(*normalized_parts)
 
@@ -130,8 +133,8 @@ def _resolve_sandbox_path(
 
     if follow_leaf:
         resolved = Path(os.path.realpath(target))
-    elif target == sandbox:
-        resolved = sandbox
+    elif any(target == root for root in allowed_roots):
+        resolved = target.resolve()
     else:
         parent = Path(os.path.realpath(target.parent))
         if not any(_is_within(parent, root) for root in allowed_roots):
@@ -151,9 +154,22 @@ def _resolve_sandbox_path(
     return resolved
 
 
-def _to_sandbox_path(sandbox: Path, path: Path, *, user_home: Path | None = None) -> str:
+def _to_sandbox_path(
+    sandbox: Path,
+    path: Path,
+    *,
+    user_home: Path | None = None,
+    prefer_user_home: bool = False,
+) -> str:
     sandbox = sandbox.resolve()
     path = path.resolve()
+    if prefer_user_home and user_home is not None:
+        user_home_resolved = user_home.resolve()
+        try:
+            rel = path.relative_to(user_home_resolved)
+            return "/root" if str(rel) == "." else f"/root/{rel.as_posix()}"
+        except ValueError:
+            pass
     try:
         return path.relative_to(sandbox).as_posix()
     except ValueError:
@@ -161,10 +177,14 @@ def _to_sandbox_path(sandbox: Path, path: Path, *, user_home: Path | None = None
             user_home_resolved = user_home.resolve()
             try:
                 rel = path.relative_to(user_home_resolved)
-                return f".home/{rel.as_posix()}" if str(rel) != "." else ".home"
+                return "/root" if str(rel) == "." else f"/root/{rel.as_posix()}"
             except ValueError:
                 pass
         raise
+
+
+def _posix_is_within(path: PurePosixPath, root: PurePosixPath) -> bool:
+    return path == root or root in path.parents
 
 
 def _validate_new_name(new_name: str) -> str:

@@ -3,7 +3,7 @@
 set -eu
 
 BG_ROOT=${BLADE_BG_ROOT:-/var/blade/bg}
-LOG_PATH_PREFIX=${BLADE_BG_LOG_PATH_PREFIX:-/workspace/.agent/bg_tasks}
+LOG_PATH_PREFIX=${BLADE_BG_LOG_PATH_PREFIX:-/root/智能助手工作空间/session/.agent/bg_tasks}
 
 usage() {
     printf '%s\n' "usage: $0 start <bg_id> <run_nonce> <cwd> | stop <bg_id>" >&2

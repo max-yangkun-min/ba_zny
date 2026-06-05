@@ -445,6 +445,17 @@ class LocalSandboxProvider:
         content = await asyncio.to_thread(_read)
         return content.replace("\r\n", "\n")
 
+    async def read_file_bytes(self, path: str) -> bytes:
+        resolved = (self._root / path).resolve()
+        resolved.relative_to(self._root)
+
+        def _read() -> bytes:
+            if not resolved.exists():
+                raise FileNotFoundError(f"文件不存在: {resolved}")
+            return resolved.read_bytes()
+
+        return await asyncio.to_thread(_read)
+
     async def write_file(self, path: str, content: str) -> None:
         resolved = (self._root / path).resolve()
         resolved.relative_to(self._root)

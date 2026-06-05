@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -35,7 +36,7 @@ class FakeDockerProvider:
     Runs the real langchain_runner locally with container→host path remapping.
     """
 
-    CONTAINER_SESSION_DIR = "/workspace"
+    CONTAINER_SESSION_DIR = "/root/智能助手工作空间/test-session"
 
     def __init__(self, root: Path) -> None:
         self._root = root
@@ -66,17 +67,17 @@ class FakeDockerProvider:
             "env": dict(env or {}),
         })
         # Rewrite container paths → host paths in the request JSON, then run locally
-        parts = command.split()
+        parts = shlex.split(command)
         container_request = parts[-1]
-        host_request_path = self._root / container_request.removeprefix("/workspace/")
+        host_request_path = self._root / container_request.removeprefix(f"{self.CONTAINER_SESSION_DIR}/")
 
         request_data = json.loads(host_request_path.read_text(encoding="utf-8"))
         original_tool_path = request_data["tool_path"]
         if original_tool_path.startswith("/opt/blade/skills/"):
             rel = original_tool_path.removeprefix("/opt/blade/skills/")
             request_data["tool_path"] = str(self._root / "skills" / rel)
-        elif original_tool_path.startswith("/workspace/"):
-            rel = original_tool_path.removeprefix("/workspace/")
+        elif original_tool_path.startswith(f"{self.CONTAINER_SESSION_DIR}/"):
+            rel = original_tool_path.removeprefix(f"{self.CONTAINER_SESSION_DIR}/")
             request_data["tool_path"] = str(self._root / rel)
         host_request_path.write_text(
             json.dumps(request_data, ensure_ascii=False), encoding="utf-8",
@@ -761,15 +762,15 @@ async def test_docker_mode_injects_container_skill_state_dir(tmp_path: Path) -> 
 
     assert result.is_error is False
     payload = json.loads(result.output)
-    expected_state_dir = "/workspace/.agent/skills/docker/state"
+    expected_state_dir = "/root/智能助手工作空间/test-session/.agent/skills/docker/state"
     assert payload["result"] == {
-        "session_dir": "/workspace",
+        "session_dir": "/root/智能助手工作空间/test-session",
         "skill_state_dir": expected_state_dir,
-        "session_dir_env": "/workspace",
+        "session_dir_env": "/root/智能助手工作空间/test-session",
         "skill_state_dir_env": expected_state_dir,
     }
     assert provider.execute_calls[0]["env"] == {
-        "SESSION_DIR": "/workspace",
+        "SESSION_DIR": "/root/智能助手工作空间/test-session",
         "SKILL_STATE_DIR": expected_state_dir,
     }
 

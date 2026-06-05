@@ -66,6 +66,9 @@ def _user_workspace(tmp_path: Path) -> Path:
     return workspace
 
 
+DISPLAY_ROOT = "/root/智能助手工作空间/session-1"
+
+
 @pytest.mark.asyncio
 async def test_file_tool_provider_resolves_relative_paths_from_context_cwd(tmp_path: Path) -> None:
     file_system = _FakeFileSystem()
@@ -73,6 +76,7 @@ async def test_file_tool_provider_resolves_relative_paths_from_context_cwd(tmp_p
     user_workspace = _user_workspace(tmp_path)
     nested = user_workspace / "nested"
     nested.mkdir(parents=True)
+    (nested / "notes.txt").write_text("alpha\nbeta\n", encoding="utf-8")
 
     await provider.call_tool("Read", {"file_path": "nested/notes.txt"}, context=_context(user_workspace))
     await provider.call_tool(
@@ -97,54 +101,45 @@ async def test_file_tool_provider_resolves_relative_paths_from_context_cwd(tmp_p
         context=_context(user_workspace),
     )
 
-    notes_path = str((nested / "notes.txt").resolve())
-    written_path = str((nested / "written.txt").resolve())
-    edited_path = str((nested / "edited.txt").resolve())
-    nested_path = str(nested.resolve())
-
     assert file_system.read_calls == [
-        (notes_path, 0, 2000),
-        (edited_path, 0, None),
-        (edited_path, 0, None),
+        (f"{DISPLAY_ROOT}/nested/notes.txt", 0, 2000),
+        (f"{DISPLAY_ROOT}/nested/edited.txt", 0, None),
+        (f"{DISPLAY_ROOT}/nested/edited.txt", 0, None),
     ]
-    assert file_system.write_calls == [(written_path, "hello")]
-    assert file_system.edit_calls == [(edited_path, "two", "three")]
-    assert file_system.list_calls == [nested_path]
-    assert file_system.grep_calls == [("print", nested_path, None)]
+    assert file_system.write_calls == [(f"{DISPLAY_ROOT}/nested/written.txt", "hello")]
+    assert file_system.edit_calls == [(f"{DISPLAY_ROOT}/nested/edited.txt", "two", "three")]
+    assert file_system.list_calls == [f"{DISPLAY_ROOT}/nested"]
+    assert file_system.grep_calls == [("print", f"{DISPLAY_ROOT}/nested", None)]
 
 
 @pytest.mark.asyncio
-async def test_file_tool_provider_rewrites_sandbox_workspace_absolute_paths(
+async def test_file_tool_provider_rewrites_root_workspace_absolute_paths(
     tmp_path: Path,
 ) -> None:
-    """沙盒启用时 LLM 用 /workspace/xxx 绝对路径，应映射到宿主 session_dir。"""
+    """沙盒启用时 LLM 用 /root/智能助手工作空间/xxx 绝对路径，应映射到宿主 session_dir。"""
     file_system = _FakeFileSystem()
-    provider = FileToolProvider(file_system, sandbox_enabled=True)
+    provider = FileToolProvider(file_system)
     user_workspace = _user_workspace(tmp_path)
 
     await provider.call_tool(
         "Read",
-        {"file_path": "/workspace/notes.txt"},
+        {"file_path": f"{DISPLAY_ROOT}/notes.txt"},
         context=_context(user_workspace),
     )
     await provider.call_tool(
         "Write",
-        {"file_path": "/workspace/sub/out.txt", "content": "hi"},
+        {"file_path": f"{DISPLAY_ROOT}/sub/out.txt", "content": "hi"},
         context=_context(user_workspace),
     )
     await provider.call_tool(
         "Ls",
-        {"path": "/workspace"},
+        {"path": DISPLAY_ROOT},
         context=_context(user_workspace),
     )
 
-    expected_read = str((user_workspace / "notes.txt").resolve())
-    expected_write = str((user_workspace / "sub" / "out.txt").resolve())
-    expected_ls = str(user_workspace.resolve())
-
-    assert file_system.read_calls == [(expected_read, 0, 2000)]
-    assert file_system.write_calls == [(expected_write, "hi")]
-    assert file_system.list_calls == [expected_ls]
+    assert file_system.read_calls == [(f"{DISPLAY_ROOT}/notes.txt", 0, 2000)]
+    assert file_system.write_calls == [(f"{DISPLAY_ROOT}/sub/out.txt", "hi")]
+    assert file_system.list_calls == [DISPLAY_ROOT]
 
 
 @pytest.mark.asyncio
@@ -152,16 +147,16 @@ async def test_file_tool_provider_rejects_absolute_paths_outside_user_workspace(
     tmp_path: Path,
 ) -> None:
     file_system = _FakeFileSystem()
-    provider = FileToolProvider(file_system)  # sandbox_enabled 默认 False
+    provider = FileToolProvider(file_system)
     user_workspace = _user_workspace(tmp_path)
 
     result = await provider.call_tool(
         "Ls",
-        {"path": "/workspace/sub"},
+        {"path": "/tmp/sub"},
         context=_context(user_workspace),
     )
 
     payload = json.loads(result.output)
     assert result.is_error is True
-    assert "must stay within user_workspace" in payload["error"]
+    assert "must stay within" in payload["error"]
     assert file_system.list_calls == []

@@ -40,7 +40,7 @@ oauth:
   mock: true # 本地测试时候开启为true
   mock_login_page: false           # 0.4.3+：mock 下直接签发本地登录态
   mock_user:
-    sub: local-dev                 # OAuth provider 侧稳定 id，provisioner 做绑定 key
+    sub: "-1"                      # OAuth provider 侧稳定 id，provisioner 做绑定 key
     email: dev@local
     name: Local Dev
     preferred_username: dev

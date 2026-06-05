@@ -20,7 +20,7 @@ Blade OS 新增了用户级文件管理器（PR #70），每个用户有独立�
 - **D-02**：工作区改为 `/root/智能助手工作空间/{session_id}`，每个会话在用户文件目录下有独立子目录
 - **D-03**：去掉 `/root` named volume（`blade-home-{user_id}`），baked AGENTS.md 改为容器启动时从镜像层复制到 `/root/.blade/AGENTS.md`
 - **D-04**：blade-os 内部 user_id（自增整数）通过调 blade-os API 获取，映射 oauth sub → user_id → 文件路径
-- **D-05**：精简环境变量——`BLADE_USER_FILES_ROOT` 可覆盖默认的 `/opt/box/files/users`，本地开发无需 blade-os API
+- **D-05**：精简环境变量——本地/mock 默认使用 `workspace/users/{user_id}`，无需额外用户文件根环境变量
 - **D-06**：blade-os `DEFAULT_FOLDERS` 新增"智能助手工作空间"，用户首次登录时自动创建
 
 ## 需求
@@ -86,14 +86,13 @@ Blade OS 新增了用户级文件管理器（PR #70），每个用户有独立�
 
 #### 验收标准
 
-1. 配置 `BLADE_USER_FILES_ROOT` 即可指定本地用户文件目录，无需 `BLADE_OS_BASE_URL`
-2. 未配置任何相关环境变量时，退回现有行为（workspace 在本地目录）
-3. 本地开发时"我的文件"面板能正常显示配置目录的内容
+1. 未配置 `BLADE_OS_BASE_URL` 时，系统应该自动使用 `workspace/users/{user_id}` 作为用户文件根目录
+2. mock user 默认 user_id 应该稳定为 `-1`
+3. 本地开发时"我的文件"面板能正常显示用户文件根目录的内容
 
 ### 需求 5 — 环境变量
 
 #### 验收标准
 
-1. `BLADE_USER_FILES_ROOT`：覆盖用户文件根目录（默认 `/opt/box/files/users`）
-2. 不新增其他必填环境变量
-3. `WORKSPACE_PATH` 保留但改为可选 fallback
+1. 不新增用户文件根目录环境变量
+2. `WORKSPACE_PATH` 保留但改为可选 fallback

@@ -70,6 +70,60 @@ def _force_remove_session_containers(client, session_id: str) -> None:
             pass
 
 
+@pytest.mark.asyncio
+async def test_real_runtime_file_tools_share_container_filesystem_and_root_home(
+    tmp_path: Path,
+) -> None:
+    client = _docker_client()
+    _require_images(client, "blade-sandbox:default")
+
+    session_id = f"risk-files-{uuid.uuid4().hex[:8]}"
+    workspace = tmp_path / "workspace" / session_id
+    skills_root = tmp_path / "skills"
+    workspace.mkdir(parents=True)
+    skills_root.mkdir()
+    provider = DockerSandboxProvider(
+        root=workspace,
+        image="blade-sandbox:default",
+        session_id=session_id,
+        skills_root=skills_root,
+    )
+    runtime = LocalExecutionRuntime(workspace, provider=provider)
+    container_workspace = provider.CONTAINER_SESSION_DIR
+
+    try:
+        home = await runtime.run_command("printf %s \"$HOME\"", cwd=container_workspace)
+        assert home.exit_code == 0
+        assert home.output == "/root"
+
+        wrote_workspace = await runtime.run_command(
+            f"printf workspace-ok > {container_workspace}/from-bash.txt",
+            cwd=container_workspace,
+        )
+        assert wrote_workspace.exit_code == 0
+        read_workspace = await runtime.read_file(f"{container_workspace}/from-bash.txt")
+        assert read_workspace.content == "workspace-ok"
+
+        wrote_root = await runtime.run_command(
+            "printf root-ok > /root/from-bash.txt",
+            cwd=container_workspace,
+        )
+        assert wrote_root.exit_code == 0
+        read_root = await runtime.read_file("/root/from-bash.txt")
+        assert read_root.content == "root-ok"
+
+        await runtime.write_file(f"{container_workspace}/from-write.txt", "write-ok")
+        checked_write = await runtime.run_command(
+            f"cat {container_workspace}/from-write.txt",
+            cwd=container_workspace,
+        )
+        assert checked_write.exit_code == 0
+        assert checked_write.output == "write-ok"
+    finally:
+        await runtime.drop_session_async(session_id)
+        _force_remove_session_containers(client, session_id)
+
+
 def _write_pyproject_skill(skill_dir: Path, package_name: str, value: str) -> None:
     skill_dir.mkdir(parents=True, exist_ok=True)
     (skill_dir / "pyproject.toml").write_text(
@@ -332,17 +386,18 @@ async def test_real_deps_cache_key_isolation_for_same_container(tmp_path: Path) 
         session_id=session_id,
         skills_root=skills_root,
     )
+    container_workspace = provider.CONTAINER_SESSION_DIR
 
     try:
         await provider.install_requirements(
             cache_key="builtin:demo",
             sandbox_type="default",
-            requirements_path="/workspace/empty-requirements.txt",
+            requirements_path=f"{container_workspace}/empty-requirements.txt",
         )
         await provider.install_requirements(
             cache_key="session:demo",
             sandbox_type="default",
-            requirements_path="/workspace/empty-requirements.txt",
+            requirements_path=f"{container_workspace}/empty-requirements.txt",
         )
 
         entries = {
@@ -439,7 +494,6 @@ def test_server_startup_reaps_expired_orphans(tmp_path: Path, monkeypatch: pytes
         )
         assert _session_containers(client, session_id)
 
-        monkeypatch.setenv("SANDBOX_ENABLED", "true")
         monkeypatch.setenv("SANDBOX_IMAGE", "blade-sandbox:default")
 
         with TestClient(create_app(workspace=workspace, skills_path=skills_root)):
@@ -481,7 +535,7 @@ async def test_real_full_chain_run_skill_tool_uses_python_data_container(tmp_pat
                 '        "math": math.__name__,\n'
                 '        "python": sys.executable,\n'
                 '        "in_container": Path("/.dockerenv").exists(),\n'
-                '        "workspace_exists": Path("/workspace").exists(),\n'
+                f'        "workspace_exists": Path("/root/智能助手工作空间/{session_id}").exists(),\n'
                 '        "skill_mounted": Path("/opt/blade/skills/numskill/tools.py").exists(),\n'
                 "    }\n"
             ),
@@ -544,7 +598,7 @@ async def test_real_full_chain_run_skill_tool_installs_requirements_txt(tmp_path
         "installed-from-requirements",
     )
     (session_skill_dir / "requirements.txt").write_text(
-        "/workspace/.agent/skills/reqskill/vendorpkg\n",
+        f"/root/智能助手工作空间/{session_id}/.agent/skills/reqskill/vendorpkg\n",
         encoding="utf-8",
     )
 
@@ -591,8 +645,8 @@ async def test_real_full_chain_run_skill_tool_installs_requirements_txt(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_real_session_dir_injected_as_workspace(tmp_path: Path) -> None:
-    """Verify that session_dir injected to skill inside Docker container is /workspace."""
+async def test_real_session_dir_injected_as_container_workspace(tmp_path: Path) -> None:
+    """Verify that session_dir injected to skill is the container-visible workspace."""
     client = _docker_client()
     _require_images(client, "blade-sandbox:default")
 
@@ -640,8 +694,7 @@ async def test_real_session_dir_injected_as_workspace(tmp_path: Path) -> None:
 
         assert result.is_error is False
         payload = __import__("json").loads(result.output)
-        # Inside Docker, session_dir should be the container-visible /workspace
-        assert payload["result"] == "/workspace"
+        assert payload["result"] == provider.CONTAINER_SESSION_DIR
     finally:
         await provider.stop()
         _force_remove_session_containers(client, session_id)
@@ -662,7 +715,6 @@ async def test_real_engine_delete_session_async_removes_containers(tmp_path: Pat
         workspace,
         EngineConfig(
             model="test-model",
-            sandbox_enabled=True,
             sandbox_image="blade-sandbox:default",
         ),
         llm_client=_StubLLM(),

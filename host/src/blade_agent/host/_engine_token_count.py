@@ -157,12 +157,8 @@ class EngineTokenCountMixin:
             base_prompt=DEFAULT_BASE_PROMPT,
             tools=self._tool_registry.list_tools(),
             skills=session_skills,
-            cwd=to_display_cwd(
-                session_dir,
-                sandbox_enabled=self._config.sandbox_enabled,
-            ),
+            cwd=to_display_cwd(session_dir),
             user_workspace=Path(session_dir),
-            sandbox_enabled=self._config.sandbox_enabled,
             compaction_enabled=self._config.compaction_ratio > 0,
             sandbox_ports=sandbox_ports,
         )

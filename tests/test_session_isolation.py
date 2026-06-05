@@ -60,14 +60,17 @@ async def test_file_tool_provider_rejects_cross_session_and_blade_access(
     )
     sandbox_alias_escape = await provider.call_tool(
         "Read",
-        {"file_path": "/workspace/../../session-b/workspace/notes.txt"},
+        {"file_path": "/root/智能助手工作空间/session-a/../../session-b/workspace/notes.txt"},
         context=_context("session-a", user_workspace_a),
     )
 
-    for result in (cross_session, blade_access, sandbox_alias_escape):
+    for result in (cross_session, blade_access):
         payload = json.loads(result.output)
         assert result.is_error is True
-        assert "must stay within user_workspace" in payload["error"]
+        assert "must stay within" in payload["error"]
+    sandbox_payload = json.loads(sandbox_alias_escape.output)
+    assert sandbox_alias_escape.is_error is True
+    assert str(tmp_path) not in sandbox_payload["error"]
 
     assert calls == []
 
@@ -124,6 +127,6 @@ async def test_file_tool_provider_rejects_cross_session_document_reads_and_symli
     for result in (pdf_result, docx_result, linked_pdf_result, linked_blade_result):
         payload = json.loads(result.output)
         assert result.is_error is True
-        assert "must stay within user_workspace" in payload["error"]
+        assert "must stay within" in payload["error"]
 
     assert calls == []

@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Sequence
 
 from blade_agent.core.runtime.types import ToolSpec
+from blade_agent.host.paths import to_display_cwd
 from blade_agent.host.sessions.modes import ModeSpec
 from blade_agent.host.sessions.templates import SessionTemplate
 from blade_agent.host.solutions import PortMapping, Solution, SolutionRenderContext, render
@@ -194,7 +195,6 @@ class PromptBuilder:
         cwd: str | None = None,
         user_workspace: Path | None = None,
         workspace_tree: str | None = None,
-        sandbox_enabled: bool = False,
         compaction_enabled: bool = False,
         available_env_keys: Sequence[str] = (),
         sandbox_agents_md: str | None = None,
@@ -216,9 +216,9 @@ class PromptBuilder:
                 template_to_render,
                 SolutionRenderContext(
                     workspace_dir=(
-                        "/workspace"
-                        if sandbox_enabled
-                        else str(user_workspace or cwd or "")
+                        to_display_cwd(user_workspace)
+                        if user_workspace is not None
+                        else "/root/智能助手工作空间/session"
                     ),
                     current_date=(today or date.today()).isoformat(),
                     user_email=user_id or "",
@@ -243,11 +243,10 @@ class PromptBuilder:
             self._build_skills_prompt(
                 skills,
                 user_workspace=user_workspace,
-                sandbox_enabled=sandbox_enabled,
             ),
             _COMPACTION_ARCHIVE_HINT if compaction_enabled else None,
             memory,
-            self._build_cwd_info(cwd, sandbox_enabled=sandbox_enabled),
+            self._build_cwd_info(cwd),
             self._build_workspace_tree_reminder(workspace_tree),
             self._build_agents_md(
                 user_workspace=user_workspace,
@@ -388,7 +387,6 @@ class PromptBuilder:
         skills: Sequence[SkillMeta],
         *,
         user_workspace: Path | None = None,
-        sandbox_enabled: bool = False,
     ) -> str:
         if not skills:
             return ""
@@ -404,18 +402,16 @@ class PromptBuilder:
             raw_md_path = str(skill.md_path or "").strip()
             if raw_md_path:
                 raw_path = Path(raw_md_path)
-                if sandbox_enabled and workspace_root is not None and raw_path.is_absolute():
+                if workspace_root is not None and raw_path.is_absolute():
                     try:
                         rel_path = raw_path.resolve().relative_to(workspace_root)
                     except (OSError, RuntimeError, ValueError):
                         path_attr = ""
                     else:
-                        sandbox_path = PurePosixPath("/workspace") / PurePosixPath(
+                        sandbox_path = PurePosixPath(to_display_cwd(workspace_root)) / PurePosixPath(
                             rel_path.as_posix()
                         )
                         path_attr = f' path="{escape(str(sandbox_path), quote=True)}"'
-                elif not sandbox_enabled:
-                    path_attr = f' path="{escape(raw_md_path, quote=True)}"'
             lines.append(f'  <skill id="{skill_id}"{path_attr}>{description}</skill>')
         lines.append("</available_skills>")
         return "\n".join(lines)
@@ -425,36 +421,21 @@ class PromptBuilder:
         skills: Sequence[SkillMeta],
         *,
         user_workspace: Path | None = None,
-        sandbox_enabled: bool = False,
     ) -> str:
         return PromptBuilder._build_skills_prompt(
             skills,
             user_workspace=user_workspace,
-            sandbox_enabled=sandbox_enabled,
         )
 
     @staticmethod
-    def _build_cwd_info(cwd: str | None, *, sandbox_enabled: bool = False) -> str:
+    def _build_cwd_info(cwd: str | None) -> str:
         if not cwd:
             return ""
-        if sandbox_enabled:
-            return (
-                f"<workspace-info>\n"
-                f"主机: Linux (Docker 沙盒)\n"
-                f"用户主目录: /workspace/.home\n"
-                f"当前工作目录: {cwd}\n"
-                f"\n"
-                f"用户的个人文件在 `$HOME`（即 `~/文档`、`~/图片`、`~/项目`、`~/数据集` 等），"
-                f"这些目录与用户在文件管理器中看到的内容同步。\n"
-                f"文件操作工具（Read、Write、Edit、Ls、Grep 等）的路径参数优先使用相对路径"
-                f"（如 `./subdir/file.md`）。\n"
-                f"每次 Bash 调用在独立 shell 中执行：`cd`、`export`、shell 函数定义等只在当次命令有效，下次调用会重置到工作目录。"
-                f"若需在特定子目录执行命令，请通过 Bash 的 `cwd` 参数传入绝对路径。\n"
-                f"</workspace-info>"
-            )
         return (
             f"<workspace-info>\n"
             f"当前工作目录: {cwd}\n"
+            f"Bash 命令在 Docker 沙盒内执行，`$HOME` 固定为 `/root`。\n"
+            f"用户文件根目录是 `/root`，当前会话工作目录位于 `/root/智能助手工作空间/<session_id>`。\n"
             f"文件操作工具（Read、Write、Edit、Ls、Grep 等）的路径参数优先使用相对路径"
             f"（如 `./subdir/file.md`）。\n"
             f"每次 Bash 调用在独立 shell 中执行：`cd`、`export`、shell 函数定义等只在当次命令有效，下次调用会重置到工作目录。"
@@ -463,8 +444,8 @@ class PromptBuilder:
         )
 
     @staticmethod
-    def build_cwd_info(cwd: str | None, *, sandbox_enabled: bool = False) -> str:
-        return PromptBuilder._build_cwd_info(cwd, sandbox_enabled=sandbox_enabled)
+    def build_cwd_info(cwd: str | None) -> str:
+        return PromptBuilder._build_cwd_info(cwd)
 
     @staticmethod
     def _build_agents_md(

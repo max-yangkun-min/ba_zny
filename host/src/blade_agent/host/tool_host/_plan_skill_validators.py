@@ -65,12 +65,10 @@ def format_plan_parse_feedback(content: str) -> str:
 def validate_planning_write_path(
     file_path: str,
     cwd: str,
-    *,
-    sandbox_enabled: bool = False,
 ) -> tuple[ResolvedWorkspacePath | None, str | None]:
     basename = Path(file_path).name
     workspace_root = Path(os.path.realpath(cwd))
-    display_plan_path = to_display_cwd(cwd, sandbox_enabled=sandbox_enabled, rel="PLAN.yaml")
+    display_plan_path = to_display_cwd(cwd, rel="PLAN.yaml")
     if basename not in _PLANNING_WRITE_ALLOWLIST:
         allowlist = ", ".join(sorted(_PLANNING_WRITE_ALLOWLIST))
         return None, (
@@ -82,7 +80,6 @@ def validate_planning_write_path(
         resolved_path = resolve_tool_path(
             file_path,
             user_workspace=cwd,
-            sandbox_enabled=sandbox_enabled,
         )
     except PathOutsideWorkspaceError:
         return None, (

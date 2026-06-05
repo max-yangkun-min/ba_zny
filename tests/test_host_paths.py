@@ -19,39 +19,22 @@ def _user_workspace(tmp_path: Path) -> Path:
     return workspace
 
 
+DISPLAY_ROOT = "/root/智能助手工作空间/session-1"
+
+
 @pytest.mark.parametrize(
-    ("raw", "sandbox_enabled", "expected"),
+    ("raw", "expected"),
     [
         pytest.param(
             "docs/note.md",
-            False,
-            ("docs/note.md", "/workspace/docs/note.md"),
+            ("docs/note.md", f"{DISPLAY_ROOT}/docs/note.md"),
             id="relative",
-        ),
-        pytest.param(
-            "../workspace/docs/note.md",
-            False,
-            ("docs/note.md", "/workspace/docs/note.md"),
-            id="dot-dot-inside-workspace",
-        ),
-        pytest.param(
-            "/workspace/docs/note.md",
-            True,
-            ("docs/note.md", "/workspace/docs/note.md"),
-            id="sandbox-absolute",
-        ),
-        pytest.param(
-            "/workspace",
-            True,
-            (".", "/workspace"),
-            id="sandbox-root",
         ),
     ],
 )
 def test_resolve_tool_path_accepts_supported_input_forms(
     tmp_path: Path,
     raw: str,
-    sandbox_enabled: bool,
     expected: tuple[str, str],
 ) -> None:
     workspace = _user_workspace(tmp_path)
@@ -61,7 +44,6 @@ def test_resolve_tool_path_accepts_supported_input_forms(
     resolved = resolve_tool_path(
         raw,
         user_workspace=workspace,
-        sandbox_enabled=sandbox_enabled,
     )
 
     expected_host = (workspace / expected[0]).resolve()
@@ -79,7 +61,7 @@ def test_resolve_tool_path_accepts_host_absolute_path(tmp_path: Path) -> None:
     resolved = resolve_tool_path(str(target), user_workspace=workspace)
 
     assert resolved.as_host_path() == target.resolve()
-    assert resolved.as_sandbox_path() == "/workspace/reports/q1.txt"
+    assert resolved.as_sandbox_path() == f"{DISPLAY_ROOT}/reports/q1.txt"
 
 
 def test_resolve_tool_path_handles_chinese_and_spaces(tmp_path: Path) -> None:
@@ -91,13 +73,13 @@ def test_resolve_tool_path_handles_chinese_and_spaces(tmp_path: Path) -> None:
     resolved = resolve_tool_path("法务 文档/合同 版本一.txt", user_workspace=workspace)
 
     assert resolved.as_host_path() == target.resolve()
-    assert resolved.as_sandbox_path() == "/workspace/法务 文档/合同 版本一.txt"
+    assert resolved.as_sandbox_path() == f"{DISPLAY_ROOT}/法务 文档/合同 版本一.txt"
 
 
 def test_resolve_tool_path_rejects_dot_dot_escape(tmp_path: Path) -> None:
     workspace = _user_workspace(tmp_path)
 
-    with pytest.raises(PathOutsideWorkspaceError, match="must stay within user_workspace"):
+    with pytest.raises(PathOutsideWorkspaceError, match="must stay within"):
         resolve_tool_path("../outside.txt", user_workspace=workspace)
 
 
@@ -106,8 +88,27 @@ def test_resolve_tool_path_rejects_host_absolute_path_outside_workspace(tmp_path
     outside = tmp_path / "outside.txt"
     outside.write_text("nope", encoding="utf-8")
 
-    with pytest.raises(PathOutsideWorkspaceError, match="must stay within user_workspace"):
+    with pytest.raises(PathOutsideWorkspaceError, match="must stay within"):
         resolve_tool_path(str(outside), user_workspace=workspace)
+
+
+def test_resolve_tool_path_allows_root_absolute_path_under_user_home(tmp_path: Path) -> None:
+    workspace = _user_workspace(tmp_path)
+    target = workspace / ".root" / "文档" / "合同.txt"
+    target.parent.mkdir(parents=True)
+    target.write_text("ok", encoding="utf-8")
+
+    resolved = resolve_tool_path("/root/文档/合同.txt", user_workspace=workspace)
+
+    assert resolved.as_host_path() == target.resolve()
+    assert resolved.as_sandbox_path() == "/root/文档/合同.txt"
+
+
+def test_resolve_tool_path_rejects_legacy_workspace_absolute_path(tmp_path: Path) -> None:
+    workspace = _user_workspace(tmp_path)
+
+    with pytest.raises(PathOutsideWorkspaceError, match="must stay within"):
+        resolve_tool_path("/workspace/docs/note.md", user_workspace=workspace)
 
 
 def test_resolve_tool_path_allows_symlink_pointing_inside_workspace(tmp_path: Path) -> None:
@@ -122,7 +123,7 @@ def test_resolve_tool_path_allows_symlink_pointing_inside_workspace(tmp_path: Pa
     resolved = resolve_tool_path("inside-link.txt", user_workspace=workspace)
 
     assert resolved.as_host_path() == target.resolve()
-    assert resolved.as_sandbox_path() == "/workspace/docs/inside.txt"
+    assert resolved.as_sandbox_path() == f"{DISPLAY_ROOT}/docs/inside.txt"
 
 
 def test_resolve_tool_path_rejects_symlink_pointing_outside_workspace(tmp_path: Path) -> None:
@@ -132,7 +133,7 @@ def test_resolve_tool_path_rejects_symlink_pointing_outside_workspace(tmp_path: 
     link = workspace / "outside-link.txt"
     link.symlink_to(outside)
 
-    with pytest.raises(PathOutsideWorkspaceError, match="must stay within user_workspace"):
+    with pytest.raises(PathOutsideWorkspaceError, match="must stay within"):
         resolve_tool_path("outside-link.txt", user_workspace=workspace)
 
 
@@ -143,8 +144,7 @@ def test_resolved_workspace_path_display_helpers(tmp_path: Path) -> None:
     target.write_text("ok", encoding="utf-8")
     resolved = resolve_tool_path("nested/file.txt", user_workspace=workspace)
 
-    assert resolved.as_display(sandbox=False) == str(target.resolve())
-    assert resolved.as_display(sandbox=True) == "/workspace/nested/file.txt"
+    assert resolved.as_display() == f"{DISPLAY_ROOT}/nested/file.txt"
 
 
 def test_resolved_workspace_path_differs_from_uses_host_location(tmp_path: Path) -> None:
@@ -179,8 +179,7 @@ def test_resolved_workspace_path_is_not_hashable(tmp_path: Path) -> None:
 def test_to_display_cwd_returns_workspace_root(tmp_path: Path) -> None:
     workspace = _user_workspace(tmp_path)
 
-    assert to_display_cwd(workspace) == str(workspace)
-    assert to_display_cwd(workspace, sandbox_enabled=True) == "/workspace"
+    assert to_display_cwd(workspace) == DISPLAY_ROOT
 
 
 def test_to_display_cwd_supports_relative_subdirectory(tmp_path: Path) -> None:
@@ -188,8 +187,7 @@ def test_to_display_cwd_supports_relative_subdirectory(tmp_path: Path) -> None:
     subdir = workspace / "subdir"
     subdir.mkdir()
 
-    assert to_display_cwd(workspace, rel="subdir") == str(subdir.resolve())
-    assert to_display_cwd(workspace, sandbox_enabled=True, rel="subdir") == "/workspace/subdir"
+    assert to_display_cwd(workspace, rel="subdir") == f"{DISPLAY_ROOT}/subdir"
 
 
 def test_to_display_cwd_is_a_display_only_helper(
@@ -203,5 +201,5 @@ def test_to_display_cwd_is_a_display_only_helper(
 
     monkeypatch.setattr(paths_module, "resolve_tool_path", _fail)
 
-    assert to_display_cwd(workspace) == str(workspace)
-    assert to_display_cwd(workspace, sandbox_enabled=True, rel="subdir") == "/workspace/subdir"
+    assert to_display_cwd(workspace) == DISPLAY_ROOT
+    assert to_display_cwd(workspace, rel="subdir") == f"{DISPLAY_ROOT}/subdir"

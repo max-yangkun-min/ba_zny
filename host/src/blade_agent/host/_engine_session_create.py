@@ -95,7 +95,7 @@ class EngineSessionCreateMixin:
         if pre_workspace_hook is not None:
             pre_workspace_hook(session_id, self._session_manager.user_workspace(session_id))
         # 持久 session 容器挂的是 user 级共享 workspace，初始化文件必须写到同一路径，
-        # 否则容器内 /workspace 看不到 skills / solution snapshot。
+        # 否则容器内 session 工作目录看不到 skills / solution snapshot。
         user_workspace = self._session_manager.sandbox_workspace_for_session(session_id)
         skill_manifest_dir = user_workspace / ".agent" / "skills"
         history = self._session_manager.history_store(session_id)

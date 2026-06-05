@@ -120,7 +120,7 @@ def test_archiver_inline_archives_large_read_results(monkeypatch, tmp_path: Path
                     "type": "function",
                     "function": {
                         "name": "Read",
-                        "arguments": '{"file_path":"/workspace/paper-1.pdf"}',
+                        "arguments": '{"file_path":"/root/智能助手工作空间/session-1/paper-1.pdf"}',
                     },
                 }
             ],
@@ -133,7 +133,7 @@ def test_archiver_inline_archives_large_read_results(monkeypatch, tmp_path: Path
     assert result.archived_files[0].filename == "read-1.json"
     assert result.archived_tool_calls[0].tool_call_id == "read-1"
     assert "[已归档工具结果]" in result.rewritten_messages[1]["content"]
-    assert "原始文件: /workspace/paper-1.pdf" in result.rewritten_messages[1]["content"]
+    assert "原始文件: /root/智能助手工作空间/session-1/paper-1.pdf" in result.rewritten_messages[1]["content"]
     assert "不要读取归档路径" in result.rewritten_messages[1]["content"]
     archiver.commit(result.txn)
     assert (tmp_path / ".agent" / "artifacts" / "cmp-read" / "read-1.json").exists()

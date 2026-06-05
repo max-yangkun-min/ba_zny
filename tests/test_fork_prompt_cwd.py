@@ -42,19 +42,9 @@ class _ToolRegistryStub:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("sandbox_enabled", "expected_prompt_cwd"),
-    [
-        pytest.param(False, None, id="host"),
-        pytest.param(True, "/workspace", id="sandbox"),
-    ],
-)
 async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_on_user_workspace(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    *,
-    sandbox_enabled: bool,
-    expected_prompt_cwd: str | None,
 ) -> None:
     session_manager = SessionManager(tmp_path / "workspace", default_model="session-model")
     session_id = "session-1"
@@ -92,23 +82,15 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
         prompt_builder=prompt_builder,
         llm=object(),
         event_handler=None,
-        sandbox_enabled=sandbox_enabled,
     )
 
     assert result.output == "done"
     assert len(prompt_builder.calls) == 1
     prompt_kwargs = prompt_builder.calls[0]
-    assert prompt_kwargs["sandbox_enabled"] is sandbox_enabled
-    if expected_prompt_cwd is None:
-        assert prompt_kwargs["cwd"] == str(user_workspace)
-        assert "<workspace-info>" in captured["system_prompt"]
-        assert f"当前工作目录: {user_workspace}" in captured["system_prompt"]
-        assert "Docker 沙盒" not in captured["system_prompt"]
-    else:
-        assert prompt_kwargs["cwd"] == expected_prompt_cwd
-        assert "<workspace-info>" in captured["system_prompt"]
-        assert f"当前工作目录: {expected_prompt_cwd}" in captured["system_prompt"]
-        assert "Docker 沙盒" in captured["system_prompt"]
+    assert prompt_kwargs["cwd"] == "/root/智能助手工作空间/session-1"
+    assert "<workspace-info>" in captured["system_prompt"]
+    assert "当前工作目录: /root/智能助手工作空间/session-1" in captured["system_prompt"]
+    assert "Docker 沙盒" in captured["system_prompt"]
 
     child_context = captured["context"]
     assert child_context.cwd == str(user_workspace)

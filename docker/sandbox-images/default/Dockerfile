@@ -169,7 +169,7 @@ RUN set -e; \
     step_end="$(date +%s)"; \
     echo "sandbox build step done: apt cleanup $(date -Is) elapsed=$((step_end - step_start))s"
 
-RUN mkdir -p /workspace /opt/blade/skills /root/.blade /opt/blade/sandbox-meta
+RUN mkdir -p "/root/智能助手工作空间" /opt/blade/skills /root/.blade /opt/blade/sandbox-meta
 
 # AGENTS.md：智能体启动时由 host 自动注入到 system prompt（host 读 ~/.blade/AGENTS.md）
 COPY docker/sandbox-images/default/AGENTS.md.tmpl /root/.blade/AGENTS.md
@@ -191,6 +191,6 @@ ENV HOME=/root
 # 固化到镜像后，沙盒内 git clone、pip install git+https、go get 等都自动走代理。
 RUN git config --global url."https://ghfast.top/https://github.com/".insteadOf "https://github.com/"
 
-WORKDIR /workspace
+WORKDIR /root
 
 CMD ["sleep", "infinity"]

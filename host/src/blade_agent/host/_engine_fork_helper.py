@@ -43,7 +43,6 @@ async def spawn_fork_agent(
     prompt_builder: Any,
     llm: LLMClientProtocol,
     event_handler: EventHandler | None,
-    sandbox_enabled: bool = False,
     tracing_provider: TracingProvider | None = None,
     memory_store: MemoryStore | None = None,
     on_entry: Callable[[str, dict[str, Any]], None] | None = None,
@@ -148,9 +147,8 @@ async def spawn_fork_agent(
         base_prompt=DEFAULT_BASE_PROMPT,
         tools=request.tool_registry.list_tools(),
         memory=memories_text,
-        cwd=to_display_cwd(user_workspace, sandbox_enabled=sandbox_enabled),
+        cwd=to_display_cwd(user_workspace),
         user_workspace=user_workspace,
-        sandbox_enabled=sandbox_enabled,
         sandbox_ports=sandbox_ports,
     )
     system_prompt = prompt.system_prompt

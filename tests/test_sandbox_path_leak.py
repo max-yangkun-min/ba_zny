@@ -19,6 +19,10 @@ from blade_agent.host.skills import SkillMeta
 from blade_agent.host.tool_host import FileToolProvider, SkillToolProvider
 from blade_agent.host.tool_host import file_ops as file_ops_module
 from blade_agent.host.tool_host.file_ops import scrub_host_path
+from blade_agent.host.sandbox.sandbox import _build_grep_command
+
+
+DISPLAY_ROOT = "/root/智能助手工作空间/session-1"
 
 
 class _SandboxLeakFileSystem:
@@ -34,6 +38,10 @@ class _SandboxLeakFileSystem:
 
     async def write_file(self, path: str, content: str) -> WriteResult:
         return WriteResult(chars_written=len(content), path=path)
+
+    async def read_file_bytes(self, path: str) -> bytes:
+        del path
+        return b"stub"
 
     async def edit_file(self, path: str, old: str, new: str) -> EditResult:  # pragma: no cover
         del old, new
@@ -80,13 +88,25 @@ def test_build_skills_prompt_uses_sandbox_paths_for_session_skills(tmp_path: Pat
     prompt = PromptBuilder.build_skills_prompt(
         [session_skill, global_skill],
         user_workspace=workspace,
-        sandbox_enabled=True,
     )
 
-    assert 'path="/workspace/.agent/skills/demo/SKILL.md"' in prompt
+    assert f'path="{DISPLAY_ROOT}/.agent/skills/demo/SKILL.md"' in prompt
     assert str(workspace) not in prompt
     assert str(global_skill.md_path) not in prompt
     assert '<skill id="global-skill">全局技能</skill>' in prompt
+
+
+def test_sandbox_grep_command_treats_fixed_patterns_literally() -> None:
+    command = _build_grep_command(
+        "-literal.with.dot",
+        "/root/智能助手工作空间/session-1/report.txt",
+        fixed_string=True,
+    )
+
+    assert " rg " in command
+    assert " --with-filename " in command
+    assert " -F -e -literal.with.dot -- " in command
+    assert " grep -RHIn " in command
 
 
 def test_build_skills_prompt_omits_path_for_empty_md_path_in_sandbox(tmp_path: Path) -> None:
@@ -100,7 +120,6 @@ def test_build_skills_prompt_omits_path_for_empty_md_path_in_sandbox(tmp_path: P
     prompt = PromptBuilder.build_skills_prompt(
         [remote_skill],
         user_workspace=workspace,
-        sandbox_enabled=True,
     )
 
     assert '<skill id="remote-skill">远端技能</skill>' in prompt
@@ -118,21 +137,18 @@ def test_scrub_host_path_handles_symlink_trailing_slash_and_case(tmp_path: Path)
     scrubbed_symlink = scrub_host_path(
         f"文件不存在: {real_workspace / 'note.txt'}",
         f"{alias_workspace}/",
-        True,
     )
     scrubbed_case = scrub_host_path(
         f"文件不存在: {str(real_workspace).upper()}/note.txt",
         str(real_workspace),
-        True,
     )
     untouched = scrub_host_path(
         f"文件不存在: {tmp_path / 'workspace-shadow.txt'}",
         str(real_workspace),
-        True,
     )
 
-    assert scrubbed_symlink == "文件不存在: /workspace/note.txt"
-    assert scrubbed_case == "文件不存在: /workspace/note.txt"
+    assert scrubbed_symlink == "文件不存在: /root/智能助手工作空间/alias/note.txt"
+    assert scrubbed_case == "文件不存在: /root/智能助手工作空间/real/note.txt"
     assert untouched.endswith("workspace-shadow.txt")
 
 
@@ -144,7 +160,7 @@ async def test_read_document_metadata_uses_sandbox_path_when_enabled(
     workspace = _workspace(tmp_path)
     target = workspace / "report.docx"
     target.write_bytes(b"stub")
-    provider = FileToolProvider(_SandboxLeakFileSystem(), sandbox_enabled=True)
+    provider = FileToolProvider(_SandboxLeakFileSystem())
 
     monkeypatch.setattr(file_ops_module, "detect_document_kind", lambda _path: "docx")
     monkeypatch.setattr(
@@ -165,7 +181,7 @@ async def test_read_document_metadata_uses_sandbox_path_when_enabled(
         "offset": 1,
         "parser": "light",
         "document_kind": "docx",
-        "path": "/workspace/report.docx",
+            "path": f"{DISPLAY_ROOT}/report.docx",
         "readonly": True,
     }
 
@@ -182,7 +198,13 @@ async def test_run_skill_tool_scrubs_host_paths_from_nested_error_payload(tmp_pa
         md_path=str(skill_dir / "SKILL.md"),
     )
     registry = SimpleNamespace(get_session_skills=lambda _root: [meta])
-    runtime = SimpleNamespace(sandbox=SimpleNamespace(supports_deps_install=lambda: True))
+    runtime = SimpleNamespace(
+        sandbox=SimpleNamespace(supports_deps_install=lambda: True),
+        container_skill_location=lambda _skill_dir: (
+            "session",
+            f"{DISPLAY_ROOT}/.agent/skills/demo",
+        ),
+    )
     provider = SkillToolProvider(
         registry,
         SimpleNamespace(),
@@ -220,14 +242,16 @@ async def test_run_skill_tool_scrubs_host_paths_from_nested_error_payload(tmp_pa
 
     payload = json.loads(result.output)
     assert result.is_error is True
-    assert payload["result"]["error"] == "tool failed at /workspace/.agent/skills/demo/tools.py"
+    assert payload["result"]["error"] == (
+        f"tool failed at {DISPLAY_ROOT}/.agent/skills/demo/tools.py"
+    )
     assert str(workspace) not in result.output
 
 
 @pytest.mark.asyncio
 async def test_write_output_uses_sandbox_path_when_enabled(tmp_path: Path) -> None:
     workspace = _workspace(tmp_path)
-    provider = FileToolProvider(_SandboxLeakFileSystem(), sandbox_enabled=True)
+    provider = FileToolProvider(_SandboxLeakFileSystem())
 
     result = await provider.call_tool(
         "Write",
@@ -236,14 +260,14 @@ async def test_write_output_uses_sandbox_path_when_enabled(tmp_path: Path) -> No
     )
 
     assert result.is_error is False
-    assert "/workspace/nested/out.txt" in result.output
+    assert f"{DISPLAY_ROOT}/nested/out.txt" in result.output
     assert str(workspace) not in result.output
 
 
 @pytest.mark.asyncio
 async def test_read_missing_file_error_scrubs_host_workspace_prefix(tmp_path: Path) -> None:
     workspace = _workspace(tmp_path)
-    provider = FileToolProvider(_SandboxLeakFileSystem(), sandbox_enabled=True)
+    provider = FileToolProvider(_SandboxLeakFileSystem())
 
     result = await provider.call_tool(
         "Read",
@@ -253,14 +277,14 @@ async def test_read_missing_file_error_scrubs_host_workspace_prefix(tmp_path: Pa
 
     payload = json.loads(result.output)
     assert result.is_error is True
-    assert "/workspace" in payload["error"]
+    assert DISPLAY_ROOT in payload["error"]
     assert str(workspace) not in payload["error"]
 
 
 @pytest.mark.asyncio
 async def test_planning_mode_errors_use_sandbox_plan_path(tmp_path: Path) -> None:
     workspace = _workspace(tmp_path)
-    provider = FileToolProvider(_SandboxLeakFileSystem(), sandbox_enabled=True)
+    provider = FileToolProvider(_SandboxLeakFileSystem())
 
     disallowed = await provider.call_tool(
         "Write",
@@ -288,5 +312,5 @@ async def test_planning_mode_errors_use_sandbox_plan_path(tmp_path: Path) -> Non
     assert errors[1].startswith("规划模式下不允许写入工作区外的文件")
     assert errors[2].startswith("PLAN.yaml 必须位于工作区根目录")
     for error in errors:
-        assert "/workspace/PLAN.yaml" in error
+        assert f"{DISPLAY_ROOT}/PLAN.yaml" in error
         assert str(workspace) not in error

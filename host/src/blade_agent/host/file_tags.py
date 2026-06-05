@@ -28,7 +28,12 @@ def _errno_values(*names: str) -> set[int]:
 
 def normalize_file_tags(value: object) -> list[str]:
     if isinstance(value, str):
-        raw_tags: Iterable[object] = [value]
+        try:
+            decoded = json.loads(value)
+        except json.JSONDecodeError:
+            raw_tags: Iterable[object] = [value]
+        else:
+            raw_tags = decoded if isinstance(decoded, Iterable) and not isinstance(decoded, str) else [value]
     elif isinstance(value, Iterable):
         raw_tags = value
     else:

@@ -29,7 +29,7 @@ def scrub_sandbox_error(
 ) -> str:
     if rt is None or not rt.sandbox.supports_deps_install():
         return message
-    return scrub_host_path(message, str(session_workspace), True)
+    return scrub_host_path(message, str(session_workspace))
 
 
 def deps_cache_key(

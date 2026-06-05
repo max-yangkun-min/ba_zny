@@ -11,7 +11,7 @@ import uuid
 from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 import socketio
 from pydantic import BaseModel, ValidationError
@@ -23,7 +23,7 @@ from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.host.orchestrator.whatif_rerun import WhatIfRerunService
 from blade_agent.server.asr import AsrBridge, AsrCallbacks, build_asr_bridge
 from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr_provider
-from blade_agent.host import ProjectionBuilder
+from blade_agent.host import ContentBlock, ProjectionBuilder, TurnProjection
 from blade_agent.server.api_keys import KEY_PREFIX as API_KEY_PREFIX
 from blade_agent.server.api_keys import KEY_V2_PREFIX as API_KEY_V2_PREFIX
 from blade_agent.server.auth_setup import extract_socket_token, get_auth
@@ -58,6 +58,7 @@ _SESSION_ID_RE = re.compile(r"^[a-z0-9-]{8,64}$")
 _SCENARIO_CONFIG_PATH = Path(".agent") / "scenario" / "config.json"
 _SCENARIO_INIT_STATE_PATH = Path(".agent") / "scenario" / "runtime_state.json"
 _INIT_SCRIPT_OUTPUT_LIMIT = 4000
+_SECRET_VALUE_RE = re.compile(r"\b(sk-[A-Za-z0-9_-]{8,}|pk-[A-Za-z0-9_-]{8,})\b")
 
 
 async def _validate_socket_payload(
@@ -145,6 +146,71 @@ def _extract_error_output(stdout: bytes, stderr: bytes) -> str:
     if len(text) <= _INIT_SCRIPT_OUTPUT_LIMIT:
         return text
     return text[-_INIT_SCRIPT_OUTPUT_LIMIT:]
+
+
+def _safe_error_message(error: Exception) -> str:
+    detail = str(error).strip() or error.__class__.__name__
+    detail = _SECRET_VALUE_RE.sub("[redacted]", detail)
+    return f"模型服务暂时不可用，请检查模型配置后重试。\n\n错误详情：{detail}"
+
+
+async def _emit_chat_failure_turn(
+    *,
+    sio: socketio.AsyncServer,
+    engine: Any,
+    session_id: str,
+    session: Any,
+    error: Exception,
+) -> None:
+    message = _safe_error_message(error)
+    entry_id = uuid.uuid4().hex
+    session_manager = getattr(engine, "session_manager", None)
+    history_store_factory = getattr(session_manager, "history_store", None)
+    if callable(history_store_factory):
+        try:
+            history_store = history_store_factory(session_id)
+            append_history = getattr(history_store, "append", None)
+            if callable(append_history):
+                entry_id = str(
+                    append_history(
+                        {
+                            "kind": "message",
+                            "loop_name": "root",
+                            "message": {
+                                "role": "assistant",
+                                "content": message,
+                                "_error": True,
+                            },
+                        }
+                    )
+                )
+        except Exception:
+            log.exception("failed to persist chat failure turn for session %s", session_id)
+
+    sequence = 0
+    next_sequence = getattr(session_manager, "next_sequence", None)
+    if callable(next_sequence):
+        try:
+            sequence = int(cast(Any, next_sequence(session_id)))
+        except Exception:
+            log.exception("failed to allocate failure turn sequence for session %s", session_id)
+
+    payload = TurnProjection(
+        id=entry_id,
+        sequence=sequence,
+        turn_id=entry_id,
+        loop_id="root",
+        role="assistant",
+        status="failed",
+        blocks=[ContentBlock(type="text", content=message)],
+        tool_calls=[],
+    ).model_dump(mode="json")
+    payload["session_id"] = session_id
+    payload["solution_id"] = getattr(session, "solution_id", None)
+    payload["template_id"] = getattr(session, "template_id", None)
+    await sio.emit("turn:end", payload, room=session_id)
+    if bool(getattr(session, "shared", False)):
+        await sio.emit("turn:end", payload, room=shared_viewer_room(session_id))
 
 
 async def _run_scenario_init_script(
@@ -975,6 +1041,13 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                             await _emit_workspace_files_changed()
                 if bridge.chat_ended:
                     return
+                await _emit_chat_failure_turn(
+                    sio=sio,
+                    engine=engine,
+                    session_id=session_id,
+                    session=session,
+                    error=e,
+                )
                 await sio.emit(
                     "system:error",
                     {"message": str(e), "session_id": session_id},

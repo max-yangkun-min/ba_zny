@@ -116,7 +116,6 @@ def test_vibe_coding_v2_prompt_renders_template_ports_and_blade_ui() -> None:
                 "access_url": "http://app.local:30001",
             },
         ],
-        sandbox_enabled=True,
     )
 
     prompt = result.system_prompt
@@ -203,26 +202,18 @@ def test_planning_mode_constraint_references_read_file() -> None:
     assert "ExitPlanMode" in constraint
 
 
-def test_build_cwd_info_without_sandbox_uses_host_path() -> None:
-    info = PromptBuilder.build_cwd_info("/host/workspace/s1")
+def test_build_cwd_info_uses_container_workspace() -> None:
+    cwd = "/root/智能助手工作空间/session-1"
+    info = PromptBuilder.build_cwd_info(cwd)
 
-    assert "当前工作目录: /host/workspace/s1" in info
+    assert f"当前工作目录: {cwd}" in info
     assert "路径参数优先使用相对路径" in info
     assert "每次 Bash 调用在独立 shell 中执行" in info
     assert "请通过 Bash 的 `cwd` 参数传入绝对路径" in info
-    assert "pwd" not in info
-    assert "Docker 沙盒" not in info
-
-
-def test_build_cwd_info_with_sandbox_uses_container_path() -> None:
-    info = PromptBuilder.build_cwd_info("/workspace", sandbox_enabled=True)
-
-    assert "当前工作目录: /workspace" in info
-    assert "用户主目录: /workspace/.home" in info
-    assert "主机: Linux (Docker 沙盒)" in info
-    assert "路径参数优先使用相对路径" in info
-    assert "每次 Bash 调用在独立 shell 中执行" in info
-    assert "请通过 Bash 的 `cwd` 参数传入绝对路径" in info
+    assert "Docker 沙盒" in info
+    assert "`$HOME` 固定为 `/root`" in info
+    assert "用户主目录: /root" in info
+    assert "用户文件根目录是 `/root`" in info
 
 
 def test_build_workspace_tree_returns_none_for_empty_or_hidden_only(tmp_path: Path) -> None:

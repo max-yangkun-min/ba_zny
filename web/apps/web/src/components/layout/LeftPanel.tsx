@@ -16,7 +16,7 @@ type LeftPanelProps = {
 
 type BrowseLocation =
   | { type: "workspace" }
-  | { type: "home"; subPath?: string }
+  | { type: "home" }
 
 export function LeftPanel({ showSessionHeader = true, onShareFile, onSyncShare }: LeftPanelProps) {
   const { activeSession } = useSession()
@@ -31,12 +31,10 @@ export function LeftPanel({ showSessionHeader = true, onShareFile, onSyncShare }
   // 当前 FileTree 的 rootPath
   const currentRootPath = location.type === "workspace"
     ? "."
-    : location.subPath
-      ? `.home/${location.subPath}`
-      : ".home"
+    : "/root"
 
   // 当前 title（传给 WorkspaceFilesPanel 的 tab 标签）
-  const currentTitle = location.type === "workspace" ? "工作区" : "我的文件"
+  const currentTitle = location.type === "workspace" ? "工作空间" : "我的文件"
 
   return (
     <div className="flex h-full flex-col bg-[hsl(var(--card))]">
@@ -49,7 +47,7 @@ export function LeftPanel({ showSessionHeader = true, onShareFile, onSyncShare }
         </div>
       ) : null}
 
-      {/* 切换栏：工作区 | 我的文件 始终可见 */}
+      {/* 切换栏：工作空间 | 我的文件 始终可见 */}
       <div className="flex items-center gap-0.5 rounded-lg bg-[hsl(var(--muted))]/40 p-0.5 mx-3 mt-2.5 mb-1 text-[11px] font-medium">
         <button
           type="button"
@@ -61,7 +59,7 @@ export function LeftPanel({ showSessionHeader = true, onShareFile, onSyncShare }
           }`}
         >
           <FolderTree size={12} />
-          工作区
+          工作空间
         </button>
         <button
           type="button"

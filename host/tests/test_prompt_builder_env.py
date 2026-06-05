@@ -25,7 +25,7 @@ def _build(
         mode=_MODE,
         base_prompt="base prompt",
         today=date(2026, 5, 24),
-        cwd="/workspace",
+        cwd="/root/智能助手工作空间/test-session",
         user_workspace=user_workspace,
         sandbox_agents_md=sandbox_agents_md,
     ).system_prompt

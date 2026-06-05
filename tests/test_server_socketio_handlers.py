@@ -439,6 +439,111 @@ async def test_headless_chat_end_result_matches_submit_result_history(
 
 
 @pytest.mark.asyncio
+async def test_chat_send_engine_error_emits_failed_assistant_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _HistoryStore:
+        def __init__(self) -> None:
+            self._entries: list[dict[str, Any]] = []
+
+        def entries(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+            del args, kwargs
+            return list(self._entries)
+
+        def append(self, entry: dict[str, Any], *args: Any, **kwargs: Any) -> str:
+            del args, kwargs
+            self._entries.append(entry)
+            return f"entry-{len(self._entries)}"
+
+    class _FailingEngine(_FakeEngine):
+        def __init__(self) -> None:
+            super().__init__(mode="executing")
+            self.history_store = _HistoryStore()
+            self._sequence = 0
+            self.session_manager = SimpleNamespace(
+                next_sequence=self._next_sequence,
+                history_store=lambda session_id: self.history_store,
+            )
+
+        def _next_sequence(self, session_id: str) -> int:
+            assert session_id == "session01"
+            self._sequence += 1
+            return self._sequence
+
+        async def chat(
+            self,
+            session_id: str,
+            message: object,
+            *,
+            askuser_answer: dict[str, object] | None = None,
+            registry_token: str | None = None,
+            event_handler=None,
+            model_override: str | None = None,
+            headless: bool = False,
+            output_schema: dict[str, Any] | None = None,
+        ) -> None:
+            del (
+                session_id,
+                message,
+                askuser_answer,
+                registry_token,
+                event_handler,
+                model_override,
+                headless,
+                output_schema,
+            )
+            raise RuntimeError("upstream key sk-test-secret is invalid")
+
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+
+    engine = _FailingEngine()
+    background_sessions: dict[str, object] = {}
+    emitted: list[tuple[str, dict[str, object], str | None]] = []
+
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_background_sessions",
+        lambda: background_sessions,
+    )
+
+    async def fake_get_session(sid: str) -> dict[str, str]:
+        assert sid == "sid-1"
+        return {"user_id": "user-1"}
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del to
+        emitted.append((event, data, room))
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    await sio.handlers["/"]["chat:send"](
+        "sid-1",
+        {"session_id": "session01", "message": "hello"},
+    )
+    await background_sessions["session01"]
+
+    failed_turn = next(data for event, data, _room in emitted if event == "turn:end")
+    assert failed_turn["role"] == "assistant"
+    assert failed_turn["status"] == "failed"
+    assert failed_turn["blocks"][0]["content"].startswith("模型服务暂时不可用")
+    assert "sk-test-secret" not in failed_turn["blocks"][0]["content"]
+    assert any(event == "system:error" for event, _data, _room in emitted)
+    assert any(event == "chat:end" for event, _data, _room in emitted)
+    stored_message = engine.history_store.entries()[-1]["message"]
+    assert stored_message["role"] == "assistant"
+    assert stored_message["_error"] is True
+    assert "sk-test-secret" not in stored_message["content"]
+
+
+@pytest.mark.asyncio
 async def test_chat_send_api_starts_multiple_fork_agents_in_parallel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

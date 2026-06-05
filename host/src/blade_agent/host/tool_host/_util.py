@@ -5,7 +5,10 @@ from __future__ import annotations
 import os
 import re
 from contextlib import nullcontext
+from pathlib import Path
 from typing import Any
+
+from blade_agent.host.paths import to_display_cwd
 
 
 def activation_scope(runtime_like: Any, session_id: str):
@@ -16,9 +19,9 @@ def activation_scope(runtime_like: Any, session_id: str):
     return nullcontext()
 
 
-def scrub_host_path(msg: str, cwd: str, sandbox_enabled: bool) -> str:
-    """Replace occurrences of the host workspace path with /workspace in sandbox mode."""
-    if not sandbox_enabled or not msg:
+def scrub_host_path(msg: str, cwd: str) -> str:
+    """Replace occurrences of the host workspace path with the container display path."""
+    if not msg:
         return msg
 
     boundary = r"(?=$|[\\/:\s'\"`\)\]\}\>,.;!?])"
@@ -34,10 +37,11 @@ def scrub_host_path(msg: str, cwd: str, sandbox_enabled: bool) -> str:
             candidates.append(candidate)
 
     scrubbed = msg
+    display_cwd = to_display_cwd(Path(cwd))
     for candidate in sorted(candidates, key=len, reverse=True):
         scrubbed = re.sub(
             re.escape(candidate) + boundary,
-            "/workspace",
+            display_cwd,
             scrubbed,
             flags=re.IGNORECASE,
         )

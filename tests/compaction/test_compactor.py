@@ -61,7 +61,7 @@ def _single_turn_read_burst_entries(count: int = 10) -> list[dict]:
             "type": "function",
             "function": {
                 "name": "Read",
-                "arguments": f'{{"file_path":"/workspace/iran_papers_pdf_bundle/{index}.pdf"}}',
+                "arguments": f'{{"file_path":"/root/智能助手工作空间/session-1/iran_papers_pdf_bundle/{index}.pdf"}}',
             },
         }
         for index in range(1, count + 1)

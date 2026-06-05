@@ -8,7 +8,7 @@ import pytest
 
 import blade_agent.host._engine_session_create as session_create_module
 from blade_agent.host import Engine, EngineConfig
-from blade_agent.host.sessions import SessionIndex, TemplateId
+from blade_agent.host.sessions import SessionIndex, SessionManager, TemplateId
 from blade_agent.host.sessions.templates import coerce_template_id, template_prefix_from_legacy
 from tests._helpers import make_skill_disk_path
 
@@ -199,6 +199,40 @@ def test_session_index_persists_monotonic_sequence(tmp_path: Path) -> None:
     reopened = SessionIndex(workspace)
     assert reopened.current_sequence("session-1") == 2
     assert reopened.next_sequence("session-1") == 3
+
+
+def test_persistent_session_uses_local_user_home_when_no_registered_home(
+    tmp_path: Path,
+) -> None:
+    manager = SessionManager(tmp_path / "workspace")
+    manager.create_session("session-1", "intent", user_id="-1", is_persistent=True)
+
+    assert manager.sandbox_workspace_for_session("session-1") == (
+        tmp_path / "workspace" / "users" / "-1" / "智能助手工作空间" / "session-1"
+    )
+
+
+def test_persistent_session_uses_registered_user_home(tmp_path: Path) -> None:
+    manager = SessionManager(tmp_path / "workspace")
+    user_home = tmp_path / "users" / "-1"
+    manager.create_session("session-1", "intent", user_id="-1", is_persistent=True)
+    manager.register_user_home("-1", user_home)
+
+    assert manager.sandbox_workspace_for_session("session-1") == (
+        user_home / "智能助手工作空间" / "session-1"
+    )
+
+
+def test_persistent_sandbox_provider_mounts_local_user_home(tmp_path: Path) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = engine.create_session("intent", user_id="-1", is_persistent=True)
+
+    provider = engine._create_sandbox_provider(session_id=session_id)
+
+    assert getattr(provider, "_user_home_host_path") == tmp_path / "workspace" / "users" / "-1"
+    assert engine.session_manager.sandbox_workspace_for_session(session_id) == (
+        tmp_path / "workspace" / "users" / "-1" / "智能助手工作空间" / session_id
+    )
 
 
 def test_session_index_list_filters_by_user_and_template_id_prefix(tmp_path: Path):

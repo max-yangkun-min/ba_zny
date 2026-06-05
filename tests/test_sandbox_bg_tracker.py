@@ -117,7 +117,7 @@ class _FakeBackgroundProvider:
         return self._root / ".agent" / "bg_tasks" / bg_id / "combined.log"
 
     def _tracker_background_logical_path(self, bg_id: str) -> str:
-        return f"/workspace/.agent/bg_tasks/{bg_id}/combined.log"
+        return f"/root/智能助手工作空间/test-session/.agent/bg_tasks/{bg_id}/combined.log"
 
     def _tracker_check_background_liveness(
         self,
@@ -180,7 +180,7 @@ async def test_sandbox_bg_tracker_returns_starting_when_status_missing_within_re
 
     assert status is not None
     assert status["status"] == "starting"
-    assert status["log_path"] == "/workspace/.agent/bg_tasks/bg-1/combined.log"
+    assert status["log_path"] == "/root/智能助手工作空间/test-session/.agent/bg_tasks/bg-1/combined.log"
     assert status["extra"] is None
 
     await tracker.stop_all_async()

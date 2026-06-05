@@ -6,6 +6,7 @@ import base64
 import json
 import logging
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +36,6 @@ from ._plan_skill_validators import (
     validate_planning_write_path,
     validate_skill_md,
 )
-from ._read_fallback import attempt_read_fallback, prepend_read_fallback_notice
 from ._util import activation_scope, scrub_host_path
 
 
@@ -63,8 +63,8 @@ def _format_lines_with_numbers(lines: list[str], start_line: int = 1) -> str:
     return "\n".join(formatted)
 
 
-def _resolve_path(path: str, cwd: str, *, sandbox_enabled: bool = False) -> ResolvedWorkspacePath:
-    return resolve_tool_path(path, user_workspace=cwd, sandbox_enabled=sandbox_enabled)
+def _resolve_path(path: str, cwd: str) -> ResolvedWorkspacePath:
+    return resolve_tool_path(path, user_workspace=cwd)
 
 
 def _format_read_output(
@@ -121,11 +121,9 @@ class FileToolProvider:
         self,
         file_system: FileSystem,
         *,
-        sandbox_enabled: bool = False,
         tool_result_image_mode: str = "user_message",
     ) -> None:
         self._file_system = file_system
-        self._sandbox_enabled = sandbox_enabled
         self._tool_result_image_mode = tool_result_image_mode
 
     def list_tools(self) -> list[ToolSpec]:
@@ -269,55 +267,51 @@ class FileToolProvider:
                 resolved_path = _resolve_path(
                     file_path,
                     context.cwd,
-                    sandbox_enabled=self._sandbox_enabled,
                 )
             except Exception as exc:
-                return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
+                return _json_error(scrub_host_path(str(exc), context.cwd))
             resolved_host_path = resolved_path.as_host_path()
-
-            # --- Step 1: 文件不存在时尝试 fallback 找到相似文件 ---
-            used_fallback = False
-            original_file_path = file_path
-            if not resolved_host_path.exists():
-                fb_path, fb_result = attempt_read_fallback(
-                    file_path,
-                    resolved_host_path,
-                    cwd=context.cwd,
-                    sandbox_enabled=self._sandbox_enabled,
-                )
-                if fb_path is None:
-                    if fb_result is not None:
-                        return fb_result
-                    return _json_error(
-                        f"文件未找到: {resolved_path.as_display(sandbox=self._sandbox_enabled)}"
-                    )
-                try:
-                    resolved_path = _resolve_path(
-                        str(fb_path),
-                        context.cwd,
-                        sandbox_enabled=self._sandbox_enabled,
-                    )
-                except Exception:
-                    return _json_error(
-                        f"文件未找到: {resolved_path.as_display(sandbox=self._sandbox_enabled)}"
-                    )
-                resolved_host_path = resolved_path.as_host_path()
-                used_fallback = True
+            runtime_path = resolved_path.as_display()
 
             def _wrap_result(result: ToolResult) -> ToolResult:
-                """如果使用了 fallback，在结果前添加提示。"""
-                if used_fallback:
-                    return prepend_read_fallback_notice(result, original_file_path, resolved_host_path)
                 return result
 
-            display = resolved_path.as_display(sandbox=self._sandbox_enabled)
+            display = resolved_path.as_display()
+            reader_host_path = resolved_host_path
+            sandbox_file_bytes: bytes | None = None
+            temp_reader_path: Path | None = None
+            should_export_for_local_reader = (
+                resolved_host_path.suffix.lower() in _IMAGE_EXTENSIONS
+                or detect_document_kind(resolved_host_path) is not None
+            )
+            if should_export_for_local_reader:
+                try:
+                    byte_reader = getattr(self._file_system, "read_file_bytes")
+                    if not callable(byte_reader):
+                        raise AttributeError("read_file_bytes")
+                    with activation_scope(self._file_system, context.session_id):
+                        sandbox_file_bytes = await byte_reader(runtime_path)
+                    with tempfile.NamedTemporaryFile(
+                        delete=False,
+                        suffix=resolved_host_path.suffix,
+                    ) as tmp:
+                        tmp.write(sandbox_file_bytes)
+                        temp_reader_path = Path(tmp.name)
+                        reader_host_path = temp_reader_path
+                except AttributeError:
+                    return _json_error("当前文件系统不支持从沙盒导出二进制文件")
+                except Exception as exc:
+                    return _json_error(
+                        scrub_host_path(str(exc), context.cwd)
+                    )
 
             # --- Step 2: 图片文件（忽略 offset/limit）---
             if (
                 resolved_host_path.suffix.lower() in _IMAGE_EXTENSIONS
-                and resolved_host_path.is_file()
             ):
                 if self._tool_result_image_mode == "disabled":
+                    if temp_reader_path is not None:
+                        temp_reader_path.unlink(missing_ok=True)
                     return _wrap_result(ToolResult(
                         output=(
                             f"已读取图片: {display}\n"
@@ -325,21 +319,35 @@ class FileToolProvider:
                         )
                     ))
                 try:
-                    file_size = resolved_host_path.stat().st_size
+                    file_size = (
+                        len(sandbox_file_bytes)
+                        if sandbox_file_bytes is not None
+                        else reader_host_path.stat().st_size
+                    )
                 except OSError:
                     file_size = 0
                 if file_size > _IMAGE_MAX_BYTES:
+                    if temp_reader_path is not None:
+                        temp_reader_path.unlink(missing_ok=True)
                     return _json_error(f"图片文件过大（{file_size} 字节，上限 10MB）: {display}")
                 try:
-                    raw = resolved_host_path.read_bytes()
+                    raw = (
+                        sandbox_file_bytes
+                        if sandbox_file_bytes is not None
+                        else reader_host_path.read_bytes()
+                    )
                 except OSError as exc:
-                    return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
+                    if temp_reader_path is not None:
+                        temp_reader_path.unlink(missing_ok=True)
+                    return _json_error(scrub_host_path(str(exc), context.cwd))
                 try:
                     resized_bytes, mime_type, original_size, resized_size = resize_image(
-                        raw, str(resolved_host_path),
+                        raw, str(reader_host_path),
                     )
                 except Exception as exc:
-                    return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
+                    if temp_reader_path is not None:
+                        temp_reader_path.unlink(missing_ok=True)
+                    return _json_error(scrub_host_path(str(exc), context.cwd))
                 encoded = base64.b64encode(resized_bytes).decode("ascii")
                 output = f"已读取图片: {display}"
                 if original_size != resized_size:
@@ -347,21 +355,26 @@ class FileToolProvider:
                         f" (原始 {original_size[0]}x{original_size[1]},"
                         f" 缩放至 {resized_size[0]}x{resized_size[1]})"
                     )
-                return _wrap_result(ToolResult(
+                image_result = _wrap_result(ToolResult(
                     output=output,
                     extra_content=[{
                         "type": "image_url",
                         "image_url": {"url": f"data:{mime_type};base64,{encoded}"},
                     }],
                 ))
+                if temp_reader_path is not None:
+                    temp_reader_path.unlink(missing_ok=True)
+                return image_result
 
             # --- Step 3: 文档文件（PDF/Word/Excel）---
-            if detect_document_kind(resolved_host_path):
+            if detect_document_kind(reader_host_path):
                 try:
-                    content, metadata = read_document(resolved_host_path, pages=pages)
+                    content, metadata = read_document(reader_host_path, pages=pages)
                 except Exception as exc:
+                    if temp_reader_path is not None:
+                        temp_reader_path.unlink(missing_ok=True)
                     return _json_error(
-                        scrub_host_path(str(exc), context.cwd, self._sandbox_enabled)
+                        scrub_host_path(str(exc), context.cwd)
                     )
                 if (
                     self._tool_result_image_mode != "disabled"
@@ -370,11 +383,13 @@ class FileToolProvider:
                 ):
                     try:
                         urls, total_pages = render_pdf_pages_as_data_urls(
-                            resolved_host_path, pages=pages,
+                            reader_host_path, pages=pages,
                         )
                     except Exception as exc:
+                        if temp_reader_path is not None:
+                            temp_reader_path.unlink(missing_ok=True)
                         return _json_error(
-                            scrub_host_path(str(exc), context.cwd, self._sandbox_enabled)
+                            scrub_host_path(str(exc), context.cwd)
                         )
                     if urls:
                         result = ToolResult(
@@ -398,6 +413,8 @@ class FileToolProvider:
                             "path": display,
                             "readonly": True,
                         }
+                        if temp_reader_path is not None:
+                            temp_reader_path.unlink(missing_ok=True)
                         return _wrap_result(result)
                 document_lines = content.splitlines()
                 total_document_lines = len(document_lines)
@@ -429,19 +446,21 @@ class FileToolProvider:
                     "path": display,
                     "readonly": True,
                 }
+                if temp_reader_path is not None:
+                    temp_reader_path.unlink(missing_ok=True)
                 return _wrap_result(result)
 
             # --- Step 4: 普通文本文件 ---
             try:
                 with activation_scope(self._file_system, context.session_id):
                     result = await self._file_system.read_file(
-                        str(resolved_host_path),
+                        runtime_path,
                         offset=start,
                         limit=limit,
                     )
             except Exception as exc:
                 return _json_error(
-                    scrub_host_path(str(exc), context.cwd, self._sandbox_enabled)
+                    scrub_host_path(str(exc), context.cwd)
                 )
             return _wrap_result(_format_read_output(
                 result.content,
@@ -463,7 +482,6 @@ class FileToolProvider:
                 resolved_path_obj, error = validate_planning_write_path(
                     file_path,
                     context.cwd,
-                    sandbox_enabled=self._sandbox_enabled,
                 )
                 if error is not None:
                     return _json_error(error)
@@ -474,13 +492,13 @@ class FileToolProvider:
                     resolved = _resolve_path(
                         file_path,
                         context.cwd,
-                        sandbox_enabled=self._sandbox_enabled,
                     )
                 except Exception as exc:
                     return _json_error(
-                        scrub_host_path(str(exc), context.cwd, self._sandbox_enabled)
+                        scrub_host_path(str(exc), context.cwd)
                     )
             resolved_host_path = resolved.as_host_path()
+            runtime_path = resolved.as_display()
             if context.mode == "planning":
                 if resolved.as_host_path().name == "PLAN.yaml":
                     normalized_content, error = normalize_plan_yaml(content)
@@ -495,10 +513,10 @@ class FileToolProvider:
                     return _json_error(error)
             try:
                 with activation_scope(self._file_system, context.session_id):
-                    result = await self._file_system.write_file(str(resolved_host_path), content)
+                    result = await self._file_system.write_file(runtime_path, content)
                 set_file_tags(result.path, file_tags if file_tags else ["AI 生成"])
             except Exception as exc:
-                return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
+                return _json_error(scrub_host_path(str(exc), context.cwd))
             _rpath = Path(result.path)
             actual_path = (_rpath if _rpath.is_absolute() else Path(context.cwd) / _rpath).resolve()
             if actual_path.name != "PLAN.yaml":
@@ -514,7 +532,7 @@ class FileToolProvider:
                 )
             output = (
                 f"已写入 {result.chars_written} 字符到 "
-                f"{resolved.as_display(sandbox=self._sandbox_enabled)}"
+                f"{resolved.as_display()}"
             )
             if context.mode == "planning" and resolved_host_path.name == "PLAN.yaml":
                 output = f"{output}\n\n{format_plan_parse_feedback(content)}"
@@ -544,17 +562,17 @@ class FileToolProvider:
                 resolved_path = _resolve_path(
                     file_path,
                     context.cwd,
-                    sandbox_enabled=self._sandbox_enabled,
                 )
             except Exception as exc:
-                return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
+                return _json_error(scrub_host_path(str(exc), context.cwd))
             resolved_host_path = resolved_path.as_host_path()
+            runtime_path = resolved_path.as_display()
 
             try:
                 with activation_scope(self._file_system, context.session_id):
-                    current = await self._file_system.read_file(str(resolved_host_path))
+                    current = await self._file_system.read_file(runtime_path)
             except Exception as exc:
-                return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
+                return _json_error(scrub_host_path(str(exc), context.cwd))
             if current.checksum != expected_checksum:
                 return _json_error("文件自上次读取后已被修改，请重新调用 Read 获取最新 checksum。")
 
@@ -595,24 +613,23 @@ class FileToolProvider:
             try:
                 with activation_scope(self._file_system, context.session_id):
                     result = await self._file_system.edit_file(
-                        str(resolved_host_path),
+                        runtime_path,
                         old_string,
                         new_string,
                     )
-                    updated = await self._file_system.read_file(str(resolved_host_path))
+                    updated = await self._file_system.read_file(runtime_path)
             except Exception as exc:
-                return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
+                return _json_error(scrub_host_path(str(exc), context.cwd))
 
             async def _rollback_edit(message: str) -> ToolResult:
                 try:
                     with activation_scope(self._file_system, context.session_id):
-                        await self._file_system.write_file(str(resolved_host_path), current.content)
+                        await self._file_system.write_file(runtime_path, current.content)
                 except Exception as rollback_exc:
                     return _json_error(
                         scrub_host_path(
                             f"{message}\n回滚失败: {rollback_exc}",
                             context.cwd,
-                            self._sandbox_enabled,
                         )
                     )
                 return _json_error(f"{message}\n已回滚本次编辑。")
@@ -665,15 +682,16 @@ class FileToolProvider:
                 path = _resolve_path(
                     raw_path,
                     context.cwd,
-                    sandbox_enabled=self._sandbox_enabled,
                 )
             except Exception as exc:
-                return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
+                return _json_error(scrub_host_path(str(exc), context.cwd))
             try:
                 with activation_scope(self._file_system, context.session_id):
-                    entries = await self._file_system.list_directory(str(path.as_host_path()))
+                    entries = await self._file_system.list_directory(
+                        path.as_display()
+                    )
             except Exception as exc:
-                return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
+                return _json_error(scrub_host_path(str(exc), context.cwd))
             payload = [
                 {"name": entry.name, "is_dir": entry.is_dir, "size": entry.size}
                 for entry in entries
@@ -689,21 +707,20 @@ class FileToolProvider:
                 path = _resolve_path(
                     raw_path,
                     context.cwd,
-                    sandbox_enabled=self._sandbox_enabled,
                 )
             except Exception as exc:
-                return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
+                return _json_error(scrub_host_path(str(exc), context.cwd))
             include = arguments.get("include")
             include_value = None if include in (None, "") else str(include)
             try:
                 with activation_scope(self._file_system, context.session_id):
                     matches = await self._file_system.grep(
                         pattern,
-                        path=str(path.as_host_path()),
+                        path=path.as_display(),
                         include=include_value,
                     )
             except Exception as exc:
-                return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
+                return _json_error(scrub_host_path(str(exc), context.cwd))
             payload = [
                 {
                     "path": match.path,

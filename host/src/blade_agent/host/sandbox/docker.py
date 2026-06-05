@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import io
+import json
 import logging
-import math
 import os
+import tarfile
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
-from blade_agent.core.protocols.execution import ExecuteResult, LsEntry
+from blade_agent.core.protocols.execution import LsEntry
 
 from ._docker_persistent import (
     LABEL_PERSISTENT,
@@ -39,19 +41,18 @@ from .docker_bg import (
     DockerBackgroundMixin,
     read_last_active,
 )
+from .docker_exec import DockerExecMixin
 from .docker_utils import (
     PROXY_ENV_KEYS,
     apply_package_registry_env,
-    close_docker_stream,
     rewrite_loopback_proxy,
     shell_quote,
-    unwrap_exec_id,
 )
 from .container_spec import (
     CONTAINER_AGENT_HOME,
-    WORKSPACE_MOUNT_PATH,
     build_sandbox_container_spec,
 )
+from ..container_paths import container_workspace_path
 from .docker_runtime import (
     collect_container_env,
     current_container_id,
@@ -60,8 +61,7 @@ from .docker_runtime import (
     resolve_mount_source,
     safe_resolve_dir,
 )
-from .local import DEFAULT_MAX_PIPE_CAPTURE_BYTES, LocalSandboxProvider
-from .protocol import SandboxExecChunk
+from .local import DEFAULT_MAX_PIPE_CAPTURE_BYTES
 
 if TYPE_CHECKING:
     import docker.models.containers
@@ -89,19 +89,10 @@ __all__ = [
 SKILLS_MOUNT_PATH = "/opt/blade/skills"
 BLADE_CLI_CONTAINER_PATH = "/usr/local/bin/blade"
 CONTAINER_HOME = "/root"
-# Hack：把容器内 HOME 指到 workspace 下的子目录，而不是 /root。
-# 目的：让 pip install --user、npm/pnpm 缓存、~/.config 等"用户级"安装与缓存
-# 全部落在 /workspace 内。workspace 是 bind mount（持久 session 下还是 per-user
-# 持久目录），于是这些东西既能跨 session 持久化，又能被 Read/Ls/Grep 等文件工具
-# 读到（文件工具走 host 侧 workspace，读不到 /root）。
-# 用子目录 .home 而非 /workspace 根，避免 .cache/.local/.npm 等隐藏目录污染用户文件树根部。
-# 注意：系统级安装（apt、不带 --user 的 pip 装到 /usr）不受 HOME 影响，仍不持久。
 BAKED_AGENTS_MD_PATH = "/root/.blade/AGENTS.md"
 LABEL_SESSION = "blade.session_id"
 LABEL_TYPE = "blade.sandbox_type"
 LABEL_LAST_ACTIVE = "blade.last_active"
-HEARTBEAT_FILE = "/tmp/.blade_last_active"
-
 
 def _default_blade_cli_path() -> Path:
     return Path(__file__).resolve().parents[5] / "cli" / "dist" / "blade"
@@ -188,7 +179,7 @@ class SandboxConfig:
     persistent_cpu_shares: int = 1024
     persistent_storage_size: str = "8G"
     pids_limit: int = 512
-    #: 本地嵌套 LocalSandboxProvider 每条 PIPE 原始捕获字节上限（与 SANDBOX_MAX_PIPE_CAPTURE_BYTES 对齐）。
+    #: 每条 PIPE 原始捕获字节上限（与 SANDBOX_MAX_PIPE_CAPTURE_BYTES 对齐）。
     max_pipe_capture_bytes: int = DEFAULT_MAX_PIPE_CAPTURE_BYTES
     env_passthrough_prefixes: list[str] = field(default_factory=lambda: [
         "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
@@ -204,10 +195,10 @@ class SandboxCreateError(SandboxError):
 class SandboxCommError(SandboxError):
     """Docker daemon 通信失败。"""
 
-class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
+class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin, DockerExecMixin):
     """Docker 容器沙盒 provider。"""
 
-    CONTAINER_SESSION_DIR: str = WORKSPACE_MOUNT_PATH
+    CONTAINER_SESSION_DIR: str = ""
 
     def __init__(
         self,
@@ -229,14 +220,9 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
             raise ValueError("user_id is required for persistent Docker sandbox")
         self._root = root.resolve()
         self._root.mkdir(parents=True, exist_ok=True)
-        # 预建容器 HOME 目录（CONTAINER_AGENT_HOME=/workspace/.home），否则容器内
-        # 很多工具会因 HOME 不存在而报错。workspace 是 bind mount，host 侧建好即可。
-        # 当 user_home_host_path 存在时，Docker 会直接 bind mount 到 .home，
-        # 不需要在 host 侧创建 symlink —— server 端通过 session_manager.user_home_for_session() 解析。
-        if user_home_host_path is None:
-            home_dir = self._root / ".home"
-            if not home_dir.exists():
-                home_dir.mkdir(parents=True, exist_ok=True)
+        if not is_persistent:
+            temp_root = self._root / ".root"
+            temp_root.mkdir(parents=True, exist_ok=True)
         self._user_home_host_path = user_home_host_path
         self._session_root = self._root.parent
         self._skills_root = skills_root.resolve() if skills_root is not None else None
@@ -249,19 +235,13 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
         self._image = image
         self.event_handler = event_handler
         self._session_id = session_id or f"session-{uuid.uuid4().hex[:12]}"
+        self.CONTAINER_SESSION_DIR = container_workspace_path(self._session_id)
         self._max_output_bytes = max_output_bytes
         self._config = config or SandboxConfig(image=image)
         self._user_id = user_id
         self._is_persistent = is_persistent
         self._port_bindings = _normalize_port_bindings(port_bindings)
         self._id = f"docker-{uuid.uuid4().hex[:12]}"
-
-        # 文件 I/O 委托
-        self._local = LocalSandboxProvider(
-            root=self._root,
-            max_output_bytes=max_output_bytes,
-            max_pipe_capture_bytes=self._config.max_pipe_capture_bytes,
-        )
 
         # 容器池
         self._containers: dict[str, docker.models.containers.Container] = {}
@@ -288,8 +268,7 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
                 import docker.errors
             except ImportError as exc:
                 raise SandboxCreateError(
-                    "SANDBOX_ENABLED=true 需要 docker 包。"
-                    "请安装: pip install blade-agent-host[sandbox]"
+                    "Blade Agent 需要 docker 包。请安装: pip install blade-agent-host[sandbox]"
                 ) from exc
 
             try:
@@ -311,9 +290,9 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
         return self._root
 
     async def read_file(self, path: str) -> str:
-        if path == BAKED_AGENTS_MD_PATH:
-            return await self._read_container_file(path)
-        return await self._local.read_file(path)
+        container = await self._ensure_container("default")
+        data = await self.read_file_bytes(path, container=container)
+        return data.decode("utf-8", errors="replace")
 
     async def read_baked_agents_md(self) -> str | None:
         if self._cached_agents_md is not None:
@@ -326,7 +305,7 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
             if self._agents_md_missing:
                 return None
             try:
-                content = await self._read_container_file(BAKED_AGENTS_MD_PATH)
+                content = await self._cat_container_file(BAKED_AGENTS_MD_PATH)
             except FileNotFoundError:
                 self._agents_md_missing = True
                 return None
@@ -336,10 +315,10 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
             self._cached_agents_md = content
             return self._cached_agents_md
 
-    async def _read_container_file(self, path: str) -> str:
+    async def _cat_container_file(self, path: str) -> str:
         result = await self.execute_command(
             f"cat {shell_quote(path)}",
-            cwd=".",
+            cwd=self.CONTAINER_SESSION_DIR,
             timeout=5,
         )
         if result.exit_code == 0:
@@ -350,71 +329,102 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
             result.exit_code,
             result.output.strip(),
         )
-        # cat exits 1 when the file is absent or unreadable; treat as
-        # permanent. Other exit codes (124 timeout, 130 SIGINT, etc.) are
-        # likely transient — surface them as OSError so callers may retry.
         if result.exit_code == 1:
             raise FileNotFoundError(path)
         raise OSError(f"cat exit_code={result.exit_code} for {path}")
+
+    async def read_file_bytes(
+        self,
+        path: str,
+        *,
+        container: docker.models.containers.Container | None = None,
+    ) -> bytes:
+        container = container or await self._ensure_container("default")
+        try:
+            bits, _stat = await _to_thread(container.get_archive, path)
+            data = b"".join(bits)
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tar:
+                members = tar.getmembers()
+                if not members or not members[0].isfile():
+                    raise IsADirectoryError(path)
+                file_obj = tar.extractfile(members[0])
+                if file_obj is None:
+                    raise FileNotFoundError(path)
+                return file_obj.read()
+        except FileNotFoundError:
+            raise
+        except IsADirectoryError:
+            raise
+        except Exception as exc:
+            message = str(exc)
+            if "404" in message or "Could not find the file" in message:
+                raise FileNotFoundError(path) from exc
+            raise OSError(f"failed to read sandbox file {path}: {exc}") from exc
 
     def cached_agents_md(self) -> str | None:
         return self._cached_agents_md
 
     async def write_file(self, path: str, content: str) -> None:
-        await self._local.write_file(path, content)
+        container = await self._ensure_container("default")
+        normalized_path = path.rstrip("/")
+        if normalized_path in {"", self.CONTAINER_SESSION_DIR, "/root"}:
+            raise IsADirectoryError(path)
+        parent, _, filename = normalized_path.rpartition("/")
+        if not filename:
+            raise IsADirectoryError(path)
+        if not parent:
+            parent = self.CONTAINER_SESSION_DIR
+        mkdir = await self.execute_command(
+            f"mkdir -p {shell_quote(parent)}",
+            cwd=self.CONTAINER_SESSION_DIR,
+            timeout=10,
+        )
+        if mkdir.exit_code not in (0, None):
+            raise OSError(mkdir.output.strip() or f"failed to create directory {parent}")
+        buf = io.BytesIO()
+        data = content.encode("utf-8")
+        with tarfile.open(fileobj=buf, mode="w") as tar:
+            info = tarfile.TarInfo(name=filename)
+            info.size = len(data)
+            info.mtime = int(time.time())
+            tar.addfile(info, io.BytesIO(data))
+        buf.seek(0)
+        await _to_thread(container.put_archive, parent, buf)
 
     async def list_directory(self, path: str = ".") -> list[LsEntry]:
-        return await self._local.list_directory(path)
-
-    async def execute_command(
-        self,
-        command: str,
-        *,
-        cwd: str,
-        timeout: float,
-        env: Mapping[str, str] | None = None,
-        sandbox_type: str = "default",
-    ) -> ExecuteResult:
-        """在容器中执行命令，消费 execute_stream 合并为 ExecuteResult。
-
-        注意：delta 事件不在此层 emit，而是由 Sandbox.execute() 包装层
-        在消费 execute_stream 时 emit（那里有 loop_name/tool_call_id 上下文）。
-        """
-        parts: list[str] = []
-        total_bytes = 0
-        truncated = False
-        exit_code: int | None = None
-        timed_out = False
-
-        async for chunk in self.execute_stream(
-            command, cwd=cwd, timeout=timeout, env=env, sandbox_type=sandbox_type,
-        ):
-            if chunk.kind in ("stdout", "stderr"):
-                data = chunk.data
-                if not truncated:
-                    remaining = self._max_output_bytes - total_bytes
-                    encoded = data.encode("utf-8", errors="replace")
-                    if len(encoded) > remaining:
-                        data = encoded[:remaining].decode("utf-8", errors="replace")
-                        truncated = True
-                    total_bytes += len(encoded)
-                    parts.append(data)
-            elif chunk.kind == "end":
-                exit_code = chunk.exit_code
-                timed_out = chunk.timed_out
-
-        output = "".join(parts)
-        if truncated:
-            output += "\n... (truncated)"
-        if timed_out and exit_code is None:
-            exit_code = -1
-
-        return ExecuteResult(
-            output=output,
-            exit_code=exit_code,
-            truncated=truncated,
-            timed_out=timed_out,
+        command = (
+            "python3 - <<'PY'\n"
+            "import json, os, sys\n"
+            f"path = {path!r}\n"
+            "try:\n"
+            "    names = sorted(os.listdir(path))\n"
+            "except FileNotFoundError:\n"
+            "    raise SystemExit(2)\n"
+            "rows = []\n"
+            "for name in names:\n"
+            "    full = os.path.join(path, name)\n"
+            "    try:\n"
+            "        st = os.stat(full)\n"
+            "    except OSError:\n"
+            "        continue\n"
+            "    rows.append({'name': name, 'is_dir': os.path.isdir(full), 'size': st.st_size})\n"
+            "print(json.dumps(rows, ensure_ascii=False))\n"
+            "PY"
         )
+        result = await self.execute_command(command, cwd=self.CONTAINER_SESSION_DIR, timeout=10)
+        if result.exit_code == 2:
+            raise FileNotFoundError(path)
+        if result.exit_code not in (0, None):
+            raise OSError(result.output.strip() or f"failed to list {path}")
+        rows = json.loads(result.output or "[]")
+        return [
+            LsEntry(
+                name=str(row["name"]),
+                is_dir=bool(row["is_dir"]),
+                size=int(row["size"]),
+            )
+            for row in rows
+        ]
 
     async def start(self) -> None:
         """Provider 级准备。不预创建容器，保持懒创建语义。"""
@@ -648,7 +658,7 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
         except ValueError as exc:
             raise SandboxCreateError(str(exc)) from exc
         volumes: dict[str, dict[str, str]] = {
-            workspace_str: {"bind": WORKSPACE_MOUNT_PATH, "mode": "rw"},
+            workspace_str: {"bind": self.CONTAINER_SESSION_DIR, "mode": "rw"},
             str(self._supervisor_mount_source(
                 current_mounts=current_mounts,
                 running_in_container=running_in_container,
@@ -697,9 +707,8 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
                 "blade CLI 二进制不存在，sandbox 内不会注入 blade 命令；请先运行 cd cli && make build"
             )
         if self._user_home_host_path is not None:
-            # 用户文件目录挂载到 $HOME（/workspace/.home），与 blade-os 文件管理器共享
             volumes[str(self._user_home_host_path)] = {
-                "bind": CONTAINER_AGENT_HOME,
+                "bind": CONTAINER_HOME,
                 "mode": "rw",
             }
         elif self._is_persistent:
@@ -708,8 +717,16 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
                 "bind": CONTAINER_HOME,
                 "mode": "rw",
             }
+        else:
+            volumes[str(Path(workspace_str) / ".root")] = {
+                "bind": CONTAINER_HOME,
+                "mode": "rw",
+            }
 
-        spec = build_sandbox_container_spec(self._config)
+        spec = build_sandbox_container_spec(
+            self._config,
+            workspace_path=self.CONTAINER_SESSION_DIR,
+        )
         env = spec.environment
         mem_limit, cpu_shares, storage_size = self._resource_limits()
         run_kwargs: dict[str, Any] = {
@@ -863,7 +880,6 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
 
     def _collect_env(self) -> dict[str, str]:
         env = collect_container_env(
-            # HOME 指向 /workspace/.home（见 CONTAINER_AGENT_HOME 注释），让用户级安装持久且可读。
             home=CONTAINER_AGENT_HOME,
             prefixes=self._config.env_passthrough_prefixes,
             environ=os.environ,
@@ -908,199 +924,6 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
                 container.short_id,
             )
             return True
-
-    # ------------------------------------------------------------------
-    # StreamingProvider
-    # ------------------------------------------------------------------
-
-    async def execute_stream(
-        self,
-        command: str,
-        *,
-        cwd: str,
-        timeout: float,
-        env: Mapping[str, str] | None = None,
-        sandbox_type: str = "default",
-    ) -> AsyncIterator[SandboxExecChunk]:
-        """流式执行命令（StreamingProvider 实现）。"""
-        container = await self._ensure_container(sandbox_type)
-        workdir = f"{WORKSPACE_MOUNT_PATH}/{cwd}" if cwd and cwd != "." else WORKSPACE_MOUNT_PATH
-
-        async for chunk in self._exec_stream_internal(
-            container, command, workdir=workdir, timeout=timeout, env=env,
-        ):
-            yield chunk
-
-    # ------------------------------------------------------------------
-    # 命令执行内部实现
-    # ------------------------------------------------------------------
-
-    async def _exec_stream_internal(
-        self,
-        container: docker.models.containers.Container,
-        command: str,
-        *,
-        workdir: str,
-        timeout: float,
-        env: Mapping[str, str] | None = None,
-    ) -> AsyncIterator[SandboxExecChunk]:
-        """docker-py 低级 API 流式执行。
-
-        使用 api.exec_create + api.exec_start(stream=True, demux=True)。
-        后台线程消费同步生成器，通过 loop.call_soon_threadsafe 推入 asyncio.Queue。
-        超时通过容器内 timeout 命令实现，宿主侧做 5 秒兜底。
-        """
-        assert container.client is not None, "Container has no Docker client"
-        api = container.client.api
-        timeout_sec = max(1, math.ceil(timeout))
-        wrapped_cmd = f"timeout {timeout_sec} bash -c {shell_quote(command)}"
-
-        # 合并额外环境变量
-        exec_env: dict[str, str] | None = None
-        if env:
-            exec_env = dict(env)
-
-        try:
-            resp = await _to_thread(
-                api.exec_create,
-                container.id,
-                cmd=["bash", "-c", wrapped_cmd],
-                workdir=workdir,
-                environment=exec_env,
-            )
-            exec_id = unwrap_exec_id(resp)
-        except Exception as exc:
-            raise SandboxCommError(
-                f"与容器 {container.short_id} 通信失败: {exc}"
-            ) from exc
-
-        try:
-            output_gen = await _to_thread(
-                api.exec_start, exec_id, stream=True, demux=True,
-            )
-        except Exception as exc:
-            raise SandboxCommError(
-                f"启动流式执行失败: {exc}"
-            ) from exc
-
-        chunk_queue: asyncio.Queue[SandboxExecChunk | None] = asyncio.Queue()
-        loop = asyncio.get_running_loop()
-        cancelled = False  # 信号：通知消费线程提前退出
-
-        def _consume_stream() -> None:
-            """在线程中消费 Docker 流式输出。"""
-            try:
-                for stdout_bytes, stderr_bytes in output_gen:
-                    if cancelled:
-                        break
-                    if stdout_bytes:
-                        loop.call_soon_threadsafe(
-                            chunk_queue.put_nowait,
-                            SandboxExecChunk(
-                                kind="stdout",
-                                data=stdout_bytes.decode("utf-8", errors="replace"),
-                            ),
-                        )
-                    if stderr_bytes:
-                        loop.call_soon_threadsafe(
-                            chunk_queue.put_nowait,
-                            SandboxExecChunk(
-                                kind="stderr",
-                                data=stderr_bytes.decode("utf-8", errors="replace"),
-                            ),
-                        )
-            except Exception as exc:
-                if not cancelled:
-                    logger.warning("读取流式输出失败: %s", exc)
-                    loop.call_soon_threadsafe(
-                        chunk_queue.put_nowait,
-                        SandboxExecChunk(
-                            kind="stderr",
-                            data=f"Stream error: {exc}",
-                        ),
-                    )
-            finally:
-                loop.call_soon_threadsafe(chunk_queue.put_nowait, None)
-
-        consume_future = loop.run_in_executor(None, _consume_stream)
-
-        try:
-            while True:
-                try:
-                    chunk = await asyncio.wait_for(
-                        chunk_queue.get(), timeout=timeout_sec + 5,
-                    )
-                except asyncio.TimeoutError:
-                    yield SandboxExecChunk(kind="end", exit_code=-1, timed_out=True)
-                    return
-
-                if chunk is None:
-                    break
-
-                yield chunk
-        finally:
-            # 关闭 Docker stream 并中断消费线程
-            cancelled = True
-            close_docker_stream(output_gen)
-            try:
-                await asyncio.wait_for(asyncio.shield(consume_future), timeout=5.0)
-            except (asyncio.TimeoutError, asyncio.CancelledError):
-                logger.warning(
-                    "流式输出消费线程未能及时结束: container=%s", container.short_id,
-                )
-
-        # 获取退出码
-        try:
-            inspect = await _to_thread(api.exec_inspect, exec_id)
-            exit_code = inspect.get("ExitCode", -1)
-        except Exception:
-            exit_code = -1
-
-        timed_out = exit_code == 124
-        await self._persist_heartbeat(container)
-
-        yield SandboxExecChunk(kind="end", exit_code=exit_code, timed_out=timed_out)
-
-    def _fire_and_forget_heartbeat(
-        self, container: docker.models.containers.Container,
-    ) -> None:
-        """Fire-and-forget 写入容器内心跳文件。不依赖 exit_code。"""
-        try:
-            loop = asyncio.get_running_loop()
-            task = loop.create_task(self._persist_heartbeat(container))
-            self._background_tasks.add(task)
-            task.add_done_callback(self._background_tasks.discard)
-        except RuntimeError:
-            pass
-
-    async def _persist_heartbeat(
-        self, container: docker.models.containers.Container,
-    ) -> None:
-        """将当前 wall clock 写入容器内心跳文件。
-
-        使用 put_archive 直接写文件，不依赖 exec。
-        注意：reap_orphans/_read_last_active 依赖同一路径和纯文本时间戳格式读取心跳，
-        修改写入路径或格式时需要同步更新读取逻辑。
-        """
-        import io
-        import tarfile
-
-        wall_time = str(time.time())
-        try:
-            buf = io.BytesIO()
-            with tarfile.open(fileobj=buf, mode="w") as tar:
-                data = wall_time.encode("utf-8")
-                info = tarfile.TarInfo(name=HEARTBEAT_FILE.rsplit("/", 1)[-1])
-                info.size = len(data)
-                tar.addfile(info, io.BytesIO(data))
-            buf.seek(0)
-            await _to_thread(
-                container.put_archive,
-                HEARTBEAT_FILE.rsplit("/", 1)[0],  # "/tmp"
-                buf,
-            )
-        except Exception:
-            logger.debug("写入心跳文件失败: container=%s", container.short_id)
 
     def _sandbox_error(self, message: str) -> SandboxError:
         return SandboxError(message)

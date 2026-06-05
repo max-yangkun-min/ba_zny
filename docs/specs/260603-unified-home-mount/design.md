@@ -53,7 +53,7 @@
 
 | 文件 | 改动 |
 |------|------|
-| `_engine_runtime.py` | 新增 `BLADE_USER_FILES_ROOT` 环境变量，本地开发时直接扫描用户目录 |
+| `_engine_runtime.py` | 生产通过 blade-os 解析用户文件目录；本地/mock 默认使用 `workspace/users/{user_id}` |
 | `docker.py` | sandbox 创建时自动建 `.home` → 用户文件目录的 symlink |
 | `file_ops.py` | Agent 写文件时自动打「AI 生成」标签 |
 | `_session_file_helpers.py` | `_resolve_sandbox_path` 支持 `.home` symlink 白名单；`_to_sandbox_path` 支持外部路径转回 `.home/...` 格式 |
@@ -109,7 +109,7 @@ docker exec {container} sh -c '
 
 **`host/sessions/manager.py`:**
 - `sandbox_workspace_for_session(session_id)` → 返回 `{user_files_root}/智能助手工作空间/{session_id}`
-- `persistent_user_workspace()` → 语义调整为返回用户文件根目录
+- `local_user_home(user_id)` → 本地/mock 返回 `workspace/users/{user_id}` 用户文件根目录
 - 去掉 persistent vs temporary workspace 的分支逻辑（都在同一目录结构下）
 
 ### 5. named volume 清理（D-03）
@@ -147,16 +147,16 @@ docker exec {container} sh -c '
 | 环境变量 | 处理 |
 |----------|------|
 | `WORKSPACE_PATH` | 保留，作为本地开发 fallback |
-| `BLADE_USER_FILES_ROOT` | 已实现，覆盖默认 `/opt/box/files/users` |
 | `BLADE_AGENT_HOST_DIR` | 保留（嵌套容器场景） |
 | `BLADE_OS_BASE_URL` | 已有，复用 |
 
 ### 9. 本地开发兼容
 
-当 `BLADE_USER_FILES_ROOT` 已配置但 `BLADE_OS_BASE_URL` 未配置时（本地开发）：
-- 自动扫描 `BLADE_USER_FILES_ROOT` 下第一个用户目录（已实现）
-- sandbox 容器挂载该目录到 `/root/`
-- 前端"我的文件"通过 symlink 访问（已实现，后续改为直接挂载后可去掉）
+当 `BLADE_OS_BASE_URL` 未配置时（本地开发 / mock）：
+- mock user 默认使用稳定 user_id `-1`
+- 用户文件根目录为 `workspace/users/{user_id}`
+- 会话工作区为 `workspace/users/{user_id}/智能助手工作空间/{session_id}`
+- sandbox 容器挂载用户文件根目录到 `/root/`
 
 ## 测试策略
 

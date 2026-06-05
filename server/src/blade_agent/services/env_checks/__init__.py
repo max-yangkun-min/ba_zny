@@ -33,7 +33,7 @@ CHECK_SPECS: list[tuple[str, str, list[str]]] = [
         "模型:最大上下文长度(对模型服务会产生压力，请手动启动检测)",
         ["BASE_URL", "API_KEY", "MODEL_ID", "CONTEXT_WINDOW"],
     ),
-    ("sandbox_image", "沙盒:镜像检查", ["SANDBOX_ENABLED", "SANDBOX_IMAGE"]),
+    ("sandbox_image", "沙盒:镜像检查", ["SANDBOX_IMAGE"]),
     ("sandbox_registries", "沙盒:自定义依赖源检查", ["SANDBOX_PIP_INDEX_URL", "SANDBOX_NPM_CONFIG_REGISTRY"]),
 ]
 

@@ -137,7 +137,6 @@ class ChatOrchestrator:
         on_bg_complete: Callable[[str, dict[str, Any]], None] | None = None,
         set_plan_tracker: Callable[[str, Any | None], None] | None = None,
         tracing_provider: TracingProvider | None = None,
-        sandbox_enabled: bool = False,
         compactor_factory: Callable[[str], Any] | None = None,
         compaction_enabled: bool = False,
         env_resolver: EnvResolver | None = None,
@@ -165,7 +164,6 @@ class ChatOrchestrator:
         # 保证同一时刻只有一个 tracing flush 线程在跑：flush() 在 Langfuse
         # 不可达时会无限阻塞，限制为单线程可避免线程数无界增长。
         self._tracing_flush_lock = threading.Lock()
-        self._sandbox_enabled = sandbox_enabled
         self._compactor_factory = compactor_factory
         self._compaction_enabled = compaction_enabled
         self._env_resolver = env_resolver
@@ -959,7 +957,6 @@ class ChatOrchestrator:
         remote_auto_search = [item for item in auto_search_results if not item.local]
         cwd_display = to_display_cwd(
             session_dir,
-            sandbox_enabled=self._sandbox_enabled,
         )
         # 仅暴露 Bash 作用域的变量名（global 桶 + 会话 runtime_env）；
         # skill 桶的 key 不暴露——LLM 不编写 skill 代码，无需知道。
@@ -986,7 +983,6 @@ class ChatOrchestrator:
             cwd=cwd_display,
             user_workspace=Path(session_dir),
             workspace_tree=self._maybe_build_workspace_tree(session_id, session_dir),
-            sandbox_enabled=self._sandbox_enabled,
             compaction_enabled=self._compaction_enabled,
             available_env_keys=available_env_keys,
             sandbox_agents_md=sandbox_agents_md,

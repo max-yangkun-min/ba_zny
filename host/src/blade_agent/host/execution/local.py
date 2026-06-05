@@ -191,6 +191,9 @@ class LocalExecutionRuntime(ExecutionRuntime):
     ) -> ReadResult:
         return await self._sandbox.read(path, offset=offset, limit=limit)
 
+    async def read_file_bytes(self, path: str) -> bytes:
+        return await self._sandbox.read_bytes(path)
+
     async def write_file(self, path: str, content: str) -> WriteResult:
         return await self._sandbox.write(path, content)
 
@@ -232,7 +235,6 @@ class LocalExecutionRuntime(ExecutionRuntime):
                 scrubbed_tool_path = scrub_host_path(
                     display_tool_path,
                     str(self.workspace_root),
-                    True,
                 )
                 display_tool_path = (
                     tool_path.name if scrubbed_tool_path == display_tool_path else scrubbed_tool_path
@@ -397,7 +399,8 @@ class LocalExecutionRuntime(ExecutionRuntime):
 
     def container_skill_location(self, skill_dir: Path) -> tuple[str, str]:
         """返回 (source_root, 容器内 skill 目录)。"""
-        from ..sandbox.docker import SKILLS_MOUNT_PATH, WORKSPACE_MOUNT_PATH
+        from ..paths import to_display_cwd
+        from ..sandbox.docker import SKILLS_MOUNT_PATH
 
         skill_dir_resolved = skill_dir.resolve()
         workspace_root = self.workspace_root.resolve()
@@ -406,7 +409,12 @@ class LocalExecutionRuntime(ExecutionRuntime):
         agent_skills = workspace_root / ".agent" / "skills"
         try:
             rel = skill_dir_resolved.relative_to(agent_skills)
-            return "session", f"{WORKSPACE_MOUNT_PATH}/.agent/skills/{rel}"
+            container_workspace = (
+                self._sandbox.container_session_dir
+                if self._is_docker_mode
+                else to_display_cwd(workspace_root)
+            )
+            return "session", f"{container_workspace}/.agent/skills/{rel}"
         except ValueError:
             pass
 

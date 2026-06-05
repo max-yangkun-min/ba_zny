@@ -243,7 +243,6 @@ class Engine(
             on_bg_complete=self._on_background_task_completed,
             set_plan_tracker=self.set_plan_tracker,
             tracing_provider=tracing_provider,
-            sandbox_enabled=config.sandbox_enabled,
             compactor_factory=build_compactor_factory(
                 session_manager=self._session_manager,
                 llm=self._llm,
@@ -701,8 +700,6 @@ class Engine(
         *,
         on_reap: Callable[[str], int | None | Awaitable[int | None]] | None = None,
     ) -> None:
-        if not self._config.sandbox_enabled:
-            return
         cfg = build_sandbox_config(self._config)
         try:
             await DockerSandboxProvider.reap_orphans(
@@ -805,8 +802,6 @@ class Engine(
         }
 
     async def list_sandbox_session_ids(self) -> set[str]:
-        if not self._config.sandbox_enabled:
-            return set()
         return await DockerSandboxProvider.list_alive_session_ids()
 
     def take_pending_session_title(self, session_id: str) -> dict[str, Any] | None:

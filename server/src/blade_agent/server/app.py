@@ -23,6 +23,7 @@ from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.host.sessions.payload_cleanup import cleanup_loop
 from blade_agent.host.memory import Mem0Client
 from blade_agent.host.skills.source_paths import resolve_skill_source_paths
+from blade_agent.host.sandbox import run_sandbox_preflight
 from blade_agent.host.tool_host._document_reader_config import describe_document_reader_config
 
 from .api_key_middleware import ApiKeyAuthMiddleware, run_flush_loop
@@ -315,16 +316,30 @@ def create_app(
     async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         import asyncio
 
+        engine = get_engine()
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            logger.warning("skip sandbox preflight in GitHub Actions type-generation job")
+        else:
+            sandbox_result = await asyncio.to_thread(
+                run_sandbox_preflight,
+                engine._config.sandbox_image,
+            )
+            logger.info(
+                "sandbox preflight passed: image=%s docker=%s",
+                sandbox_result.image,
+                sandbox_result.docker_version,
+            )
+
         port_pool = get_sandbox_port_pool()
         try:
-            await get_engine().reap_sandbox_orphans(on_reap=port_pool.release)
+            await engine.reap_sandbox_orphans(on_reap=port_pool.release)
         except Exception:
             logger.debug("orphan reap at startup failed (non-fatal)", exc_info=True)
         try:
-            alive_session_ids = await get_engine().list_sandbox_session_ids()
+            alive_session_ids = await engine.list_sandbox_session_ids()
             # 把"已分配端口但容器尚未启动"的 session 也视为存活：
             # 用户可能刚创建 session 还没发消息（无容器），重启不应误回收它的端口。
-            session_manager = get_engine().session_manager
+            session_manager = engine.session_manager
             for sid in port_pool.allocated_session_ids():
                 if session_manager.read_sandbox_ports(sid):
                     alive_session_ids.add(sid)

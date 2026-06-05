@@ -16,11 +16,11 @@ class _StubLLM:
     default_model = "default-model"
 
 
-def _make_engine(tmp_path: Path, *, sandbox_enabled: bool = False) -> Engine:
+def _make_engine(tmp_path: Path) -> Engine:
     return Engine(
         tmp_path / "skills",
         tmp_path / "workspace",
-        EngineConfig(model="test-model", sandbox_enabled=sandbox_enabled),
+        EngineConfig(model="test-model"),
         llm_client=_StubLLM(),
     )
 
@@ -31,21 +31,8 @@ def _make_engine(tmp_path: Path, *, sandbox_enabled: bool = False) -> Engine:
 
 
 @pytest.mark.asyncio
-async def test_reap_sandbox_orphans_noop_when_disabled(tmp_path: Path) -> None:
-    engine = _make_engine(tmp_path, sandbox_enabled=False)
-
-    with patch(
-        "blade_agent.host.sandbox.docker.DockerSandboxProvider.reap_orphans",
-        new_callable=AsyncMock,
-    ) as mock_reap:
-        await engine.reap_sandbox_orphans()
-
-    mock_reap.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_reap_sandbox_orphans_delegates_when_enabled(tmp_path: Path) -> None:
-    engine = _make_engine(tmp_path, sandbox_enabled=True)
+async def test_reap_sandbox_orphans_delegates_to_sandbox_provider(tmp_path: Path) -> None:
+    engine = _make_engine(tmp_path)
 
     with patch(
         "blade_agent.host.sandbox.docker.DockerSandboxProvider.reap_orphans",
@@ -63,7 +50,7 @@ async def test_reap_sandbox_orphans_delegates_when_enabled(tmp_path: Path) -> No
 
 @pytest.mark.asyncio
 async def test_reap_sandbox_orphans_swallows_exception(tmp_path: Path) -> None:
-    engine = _make_engine(tmp_path, sandbox_enabled=True)
+    engine = _make_engine(tmp_path)
 
     with patch(
         "blade_agent.host.sandbox.docker.DockerSandboxProvider.reap_orphans",
@@ -118,7 +105,7 @@ async def test_create_session_rollback_works_under_event_loop(tmp_path: Path) ->
 
     # Patch sync_builtin_skills to fail — simulates initialization error
     with patch(
-        "blade_agent.host.engine.sync_builtin_skills",
+        "blade_agent.host._engine_session_create.sync_builtin_skills",
         side_effect=RuntimeError("init failed"),
     ):
         with pytest.raises(RuntimeError, match="init failed"):

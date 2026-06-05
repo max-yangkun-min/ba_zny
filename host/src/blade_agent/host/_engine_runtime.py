@@ -30,35 +30,13 @@ logger = logging.getLogger(__name__)
 _DEFAULT_USER_FILES_ROOT = "/opt/box/files/users"
 
 
-def _get_user_files_root() -> Path:
-    return Path(os.environ.get("BLADE_USER_FILES_ROOT", "").strip() or _DEFAULT_USER_FILES_ROOT)
-
-
 def _resolve_user_home_host_path(session: Any | None) -> Path | None:
     """通过 session.user_id（不可伪造的 oauth sub）查询 blade-os 获取用户文件目录。"""
     if session is None or not getattr(session, "user_id", None):
         return None
 
-    user_files_root = _get_user_files_root()
-
-    # 本地开发：BLADE_USER_FILES_ROOT 已配置但没有 BLADE_OS_BASE_URL 时，
-    # 用 session.user_id 的哈希映射到本地用户目录（跳过 API 调用）。
     base_url = os.environ.get("BLADE_OS_BASE_URL", "").strip()
     if not base_url:
-        custom_root = os.environ.get("BLADE_USER_FILES_ROOT", "").strip()
-        if custom_root and user_files_root.is_dir():
-            # 优先精确匹配 user_id 对应的目录
-            user_dirs = sorted(
-                (child for child in user_files_root.iterdir() if child.is_dir() and child.name.isdigit()),
-                key=lambda p: p.name,
-            )
-            if not user_dirs:
-                return None
-            # 用 user_id 哈希稳定映射到某个目录（单用户时就是唯一那个）
-            idx = hash(session.user_id) % len(user_dirs)
-            path = user_dirs[idx]
-            logger.info("本地开发模式: user=%s 映射到用户文件目录 %s", session.user_id, path)
-            return path
         return None
 
     service_token = os.environ.get("BLADE_OS_SERVICE_TOKEN", "").strip()
@@ -75,7 +53,7 @@ def _resolve_user_home_host_path(session: Any | None) -> Path | None:
         return None
     if os_user_id is None:
         return None
-    path = user_files_root / str(os_user_id)
+    path = Path(_DEFAULT_USER_FILES_ROOT) / str(os_user_id)
     if not path.is_dir():
         logger.error(
             "用户文件目录不存在: %s — blade-os 已配置(BLADE_OS_BASE_URL=%s)但共享目录未挂载，"
@@ -98,7 +76,6 @@ class EngineRuntimeMixin:
                 BashToolProvider(
                     runtime,
                     on_bg_complete=self._on_background_task_completed,
-                    sandbox_enabled=self._config.sandbox_enabled,
                     env_resolver=self._resolve_tool_env,
                     background_handle_allocator=self._ensure_background_task_handle,
                 )
@@ -107,7 +84,6 @@ class EngineRuntimeMixin:
             self._tool_registry.register(
                 FileToolProvider(
                     runtime,
-                    sandbox_enabled=self._config.sandbox_enabled,
                     tool_result_image_mode=self._config.tool_result_image_mode,
                 ),
             )
@@ -163,8 +139,6 @@ class EngineRuntimeMixin:
         root: Path | None = None,
         session_id: str = "",
     ) -> SandboxProvider | None:
-        if not self._config.sandbox_enabled:
-            return None
         session = self._session_manager.index.get(session_id) if session_id else None
         sandbox_ports = (
             [
@@ -175,6 +149,8 @@ class EngineRuntimeMixin:
             else []
         )
         user_home_host_path = _resolve_user_home_host_path(session)
+        if user_home_host_path is None and session is not None and session.is_persistent and session.user_id:
+            user_home_host_path = self._session_manager.local_user_home(session.user_id)
         if user_home_host_path is not None and session is not None and session.user_id:
             self._session_manager.register_user_home(session.user_id, user_home_host_path)
         # 注册 user_home 后重新计算 workspace，确保使用「智能助手工作空间/{session_id}」
@@ -206,7 +182,6 @@ class EngineRuntimeMixin:
             prompt_builder=self._prompt_builder,
             llm=self._llm,
             event_handler=self._event_handler,
-            sandbox_enabled=self._config.sandbox_enabled,
             tracing_provider=self._tracing_provider,
             memory_store=self._memory_store,
             on_entry=lambda loop_name, entry: (

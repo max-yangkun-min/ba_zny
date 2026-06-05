@@ -272,6 +272,8 @@ def _require_session_sandbox(session_id: str, user_id: str) -> SandboxContext:
         user_home = _resolve_user_home_host_path(session)
         if user_home is not None and session.user_id:
             engine.session_manager.register_user_home(session.user_id, user_home)
+    if user_home is None:
+        user_home = sandbox / ".root"
     return SandboxContext(sandbox, user_home)
 
 

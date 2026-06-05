@@ -14,6 +14,9 @@ from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host.tool_host import BashToolProvider
 
 
+DISPLAY_ROOT = "/root/智能助手工作空间/session-1"
+
+
 class _FakeCommandRunner:
     def __init__(self) -> None:
         self.fg_calls: list[tuple[str, str, float, dict[str, str] | None]] = []
@@ -45,7 +48,7 @@ class _FakeCommandRunner:
     ) -> str:
         self.bg_calls.append((command, cwd, task_id, description))
         bg_id = task_id or "bg-1"
-        log_path = f"/workspace/.agent/bg_tasks/{bg_id}/combined.log"
+        log_path = f"{DISPLAY_ROOT}/.agent/bg_tasks/{bg_id}/combined.log"
         self.bg_status_by_id[bg_id] = {
             "task_id": bg_id,
             "status": "running",
@@ -90,7 +93,7 @@ def _user_workspace(tmp_path: Path) -> Path:
 @pytest.mark.asyncio
 async def test_bash_tool_provider_rewrites_cwd_for_sandbox_display(tmp_path: Path) -> None:
     runner = _FakeCommandRunner()
-    provider = BashToolProvider(runner, sandbox_enabled=True)
+    provider = BashToolProvider(runner)
     user_workspace = _user_workspace(tmp_path)
 
     (user_workspace / "sub").mkdir()
@@ -108,34 +111,36 @@ async def test_bash_tool_provider_rewrites_cwd_for_sandbox_display(tmp_path: Pat
 
     fg_payload = json.loads(foreground.output)
     bg_payload = json.loads(background.output)
-    assert runner.fg_calls == [("pwd", str((user_workspace / "sub").resolve()), 120.0, None)]
-    assert runner.bg_calls == [("sleep 1", str((user_workspace / "sub").resolve()), None, "bg sub")]
-    assert fg_payload["cwd"] == "/workspace/sub"
-    assert fg_payload["cwd_reset"] == "/workspace"
-    assert fg_payload["cwd_reset_note"] == "工作目录已恢复为 /workspace"
-    assert bg_payload["cwd"] == "/workspace/sub"
-    assert bg_payload["log_path"] == "/workspace/.agent/bg_tasks/bg-1/combined.log"
-    assert bg_payload["cwd_reset"] == "/workspace"
+    assert runner.fg_calls == [("pwd", f"{DISPLAY_ROOT}/sub", 120.0, None)]
+    assert runner.bg_calls == [("sleep 1", f"{DISPLAY_ROOT}/sub", None, "bg sub")]
+    assert fg_payload["cwd"] == f"{DISPLAY_ROOT}/sub"
+    assert fg_payload["cwd_reset"] == DISPLAY_ROOT
+    assert fg_payload["cwd_reset_note"] == f"工作目录已恢复为 {DISPLAY_ROOT}"
+    assert bg_payload["cwd"] == f"{DISPLAY_ROOT}/sub"
+    assert bg_payload["log_path"] == f"{DISPLAY_ROOT}/.agent/bg_tasks/bg-1/combined.log"
+    assert bg_payload["cwd_reset"] == DISPLAY_ROOT
 
 
 @pytest.mark.asyncio
-async def test_bash_tool_provider_accepts_sandbox_absolute_cwd_input(tmp_path: Path) -> None:
-    """LLM 把上一轮结果里的 /workspace/xxx 当作入参回传，应能正常解析到宿主路径。"""
+async def test_bash_tool_provider_accepts_root_workspace_absolute_cwd_input(
+    tmp_path: Path,
+) -> None:
+    """LLM 把上一轮结果里的 /root/智能助手工作空间/xxx 当作入参回传，应能正常解析到宿主路径。"""
     runner = _FakeCommandRunner()
-    provider = BashToolProvider(runner, sandbox_enabled=True)
+    provider = BashToolProvider(runner)
     user_workspace = _user_workspace(tmp_path)
 
     (user_workspace / "sub").mkdir()
 
     result = await provider.call_tool(
         "Bash",
-        {"command": "pwd", "cwd": "/workspace/sub", "description": "看 sub"},
+        {"command": "pwd", "cwd": f"{DISPLAY_ROOT}/sub", "description": "看 sub"},
         context=_context(user_workspace),
     )
 
     payload = json.loads(result.output)
-    assert runner.fg_calls == [("pwd", str((user_workspace / "sub").resolve()), 120.0, None)]
-    assert payload["cwd"] == "/workspace/sub"
+    assert runner.fg_calls == [("pwd", f"{DISPLAY_ROOT}/sub", 120.0, None)]
+    assert payload["cwd"] == f"{DISPLAY_ROOT}/sub"
     # 未报越界错误即说明入参被正确映射到宿主 session_dir
     assert payload["exit_code"] == 0
 
@@ -154,4 +159,4 @@ async def test_bash_tool_provider_rejects_cwd_outside_user_workspace(tmp_path: P
 
     payload = json.loads(result.output)
     assert result.is_error is True
-    assert "must stay within user_workspace" in payload["error"]
+    assert "must stay within" in payload["error"]

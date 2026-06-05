@@ -13,9 +13,7 @@ from .docker_utils import (
     apply_package_registry_env,
     rewrite_loopback_proxy,
 )
-
-WORKSPACE_MOUNT_PATH = "/workspace"
-CONTAINER_AGENT_HOME = f"{WORKSPACE_MOUNT_PATH}/.home"
+from ..container_paths import CONTAINER_AGENT_HOME
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +37,7 @@ class SandboxContainerSpec:
 def build_sandbox_container_spec(
     config: SandboxContainerSpecConfig | Any,
     *,
+    workspace_path: str,
     environ: dict[str, str] | None = None,
 ) -> SandboxContainerSpec:
     """Build the container settings that deploy containers must share with sandboxes."""
@@ -57,7 +56,7 @@ def build_sandbox_container_spec(
     )
     return SandboxContainerSpec(
         user=resolve_container_user(),
-        working_dir=WORKSPACE_MOUNT_PATH,
+        working_dir=workspace_path,
         environment=env,
         extra_hosts={HOST_GATEWAY_ALIAS: "host-gateway"},
     )

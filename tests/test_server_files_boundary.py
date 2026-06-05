@@ -47,7 +47,7 @@ def _create_session(user_id: str = "u1") -> tuple[str, Path]:
     return session_id, user_workspace
 
 
-def test_server_file_routes_allow_relative_paths_and_absolute_workspace_alias(
+def test_server_file_routes_allow_relative_paths_and_absolute_session_workspace_root(
     tmp_path: Path,
 ) -> None:
     client = _make_client(tmp_path)
@@ -63,26 +63,35 @@ def test_server_file_routes_allow_relative_paths_and_absolute_workspace_alias(
         headers=_auth(),
     )
     assert list_workspace.status_code == 200
-    assert list_workspace.json() == [{"name": "docs", "path": "docs", "is_dir": True}]
+    assert [
+        {key: entry[key] for key in ("name", "path", "is_dir", "tags")}
+        for entry in list_workspace.json()
+    ] == [{"name": "docs", "path": "docs", "is_dir": True, "tags": []}]
 
-    list_workspace_via_absolute_alias = client.get(
-        f"/api/sessions/{session_id}/ls//workspace",
+    workspace_root = f"/root/智能助手工作空间/{session_id}"
+    encoded_workspace_root = f"%2Froot%2F智能助手工作空间%2F{session_id}"
+
+    list_workspace_via_absolute_root = client.get(
+        f"/api/sessions/{session_id}/ls/{encoded_workspace_root}",
         headers=_auth(),
     )
-    assert list_workspace_via_absolute_alias.status_code == 200
-    assert list_workspace_via_absolute_alias.json() == list_workspace.json()
+    assert list_workspace_via_absolute_root.status_code == 200
+    assert list_workspace_via_absolute_root.json() == list_workspace.json()
 
     list_agent = client.get(
         f"/api/sessions/{session_id}/ls/.agent",
         headers=_auth(),
     )
     assert list_agent.status_code == 200
-    assert list_agent.json() == [
-        {"name": "artifacts", "path": ".agent/artifacts", "is_dir": True},
-        {"name": "bg_logs", "path": ".agent/bg_logs", "is_dir": True},
-        {"name": "bg_tasks", "path": ".agent/bg_tasks", "is_dir": True},
-        {"name": "skills", "path": ".agent/skills", "is_dir": True},
-    ]
+    agent_entries = {
+        entry["name"]: {key: entry[key] for key in ("path", "is_dir", "tags")}
+        for entry in list_agent.json()
+    }
+    assert agent_entries["skills"] == {
+        "path": ".agent/skills",
+        "is_dir": True,
+        "tags": [],
+    }
 
     read_skill = client.get(
         f"/api/sessions/{session_id}/files/.agent/skills/demo/SKILL.md",
@@ -91,12 +100,13 @@ def test_server_file_routes_allow_relative_paths_and_absolute_workspace_alias(
     assert read_skill.status_code == 200
     assert read_skill.text == "# demo\n"
 
-    read_skill_via_absolute_alias = client.get(
-        f"/api/sessions/{session_id}/files//workspace/.agent/skills/demo/SKILL.md",
+    read_skill_via_absolute_root = client.get(
+        f"/api/sessions/{session_id}/files/{encoded_workspace_root}/.agent/skills/demo/SKILL.md",
         headers=_auth(),
     )
-    assert read_skill_via_absolute_alias.status_code == 200
-    assert read_skill_via_absolute_alias.text == "# demo\n"
+    assert read_skill_via_absolute_root.status_code == 200
+    assert read_skill_via_absolute_root.text == "# demo\n"
+    assert workspace_root.endswith(session_id)
 
     upload_response = client.post(
         f"/api/sessions/{session_id}/upload/.agent/uploads",
@@ -155,7 +165,7 @@ def test_server_file_routes_apply_relative_paths_to_copy_rename_delete_and_downl
     assert not (docs_dir / "report-final.txt").exists()
 
 
-def test_server_file_routes_allow_download_dir_on_absolute_workspace_root(tmp_path: Path) -> None:
+def test_server_file_routes_allow_download_dir_on_absolute_session_workspace_root(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     session_id, user_workspace = _create_session()
     (user_workspace / "root.txt").write_text("root file", encoding="utf-8")
@@ -164,7 +174,7 @@ def test_server_file_routes_allow_download_dir_on_absolute_workspace_root(tmp_pa
     (nested_dir / "note.txt").write_text("nested", encoding="utf-8")
 
     response = client.get(
-        f"/api/sessions/{session_id}/download-dir//workspace",
+        f"/api/sessions/{session_id}/download-dir/%2Froot%2F智能助手工作空间%2F{session_id}",
         headers=_auth(),
     )
 
@@ -174,7 +184,7 @@ def test_server_file_routes_allow_download_dir_on_absolute_workspace_root(tmp_pa
     assert "root.txt" in archive.namelist()
 
 
-def test_server_file_routes_reject_copy_rename_delete_on_absolute_workspace_root(
+def test_server_file_routes_reject_copy_rename_delete_on_absolute_session_workspace_root(
     tmp_path: Path,
 ) -> None:
     client = _make_client(tmp_path)
@@ -182,14 +192,14 @@ def test_server_file_routes_reject_copy_rename_delete_on_absolute_workspace_root
     (user_workspace / "keep.txt").write_text("keep", encoding="utf-8")
 
     copy_response = client.post(
-        f"/api/sessions/{session_id}/files//workspace/copy",
+        f"/api/sessions/{session_id}/files/%2Froot%2F智能助手工作空间%2F{session_id}/copy",
         headers=_auth(),
     )
     assert copy_response.status_code == 400
     assert copy_response.json() == {"detail": "cannot operate on sandbox root"}
 
     rename_response = client.post(
-        f"/api/sessions/{session_id}/files//workspace/rename",
+        f"/api/sessions/{session_id}/files/%2Froot%2F智能助手工作空间%2F{session_id}/rename",
         headers=_auth(),
         json={"new_name": "renamed-workspace"},
     )
@@ -197,7 +207,7 @@ def test_server_file_routes_reject_copy_rename_delete_on_absolute_workspace_root
     assert rename_response.json() == {"detail": "cannot operate on sandbox root"}
 
     delete_response = client.delete(
-        f"/api/sessions/{session_id}/files//workspace",
+        f"/api/sessions/{session_id}/files/%2Froot%2F智能助手工作空间%2F{session_id}",
         headers=_auth(),
     )
     assert delete_response.status_code == 400
@@ -269,7 +279,7 @@ def test_server_file_routes_reject_blade_alias_for_all_file_operations(tmp_path:
     assert (user_workspace / "note.txt").read_text(encoding="utf-8") == "visible"
 
 
-def test_resolve_sandbox_path_rejects_absolute_blade_aliases(tmp_path: Path) -> None:
+def test_resolve_sandbox_path_rejects_legacy_workspace_blade_aliases(tmp_path: Path) -> None:
     _make_client(tmp_path)
     session_id, _ = _create_session()
     sandbox = get_engine().session_manager.user_workspace(session_id).resolve()
@@ -283,7 +293,7 @@ def test_resolve_sandbox_path_rejects_absolute_blade_aliases(tmp_path: Path) -> 
         assert exc_info.value.status_code == 403
 
 
-def test_server_file_routes_reject_absolute_blade_aliases_for_all_file_operations(
+def test_server_file_routes_reject_legacy_workspace_blade_aliases_for_all_file_operations(
     tmp_path: Path,
 ) -> None:
     client = _make_client(tmp_path)

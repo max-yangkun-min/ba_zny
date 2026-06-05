@@ -176,9 +176,9 @@ class SessionExecutionRuntime(ExecutionRuntime):
         session_id = relative.parts[0]
         if not session_id:
             raise ValueError("failed to resolve session_id from path")
-        if session_id.startswith("persistent-"):
-            # 持久 session 的 workspace 是 user 级共享路径，第一段是 persistent-{user_id}
-            # 而不是真实 session_id。这里强行报错，强制调用方使用 activate_session()。
+        if session_id == "users" or session_id.startswith("persistent-"):
+            # 持久 session 的 workspace 是 user home 下的共享路径，第一段不是
+            # 真实 session_id。这里强行报错，强制调用方使用 activate_session()。
             raise ValueError(
                 "cannot resolve session_id from a persistent workspace path "
                 f"'{path}'; the caller must use activate_session() to provide "
@@ -263,6 +263,9 @@ class SessionExecutionRuntime(ExecutionRuntime):
         limit: int | None = None,
     ) -> ReadResult:
         return await self._runtime_for_path(path).read_file(path, offset=offset, limit=limit)
+
+    async def read_file_bytes(self, path: str) -> bytes:
+        return await self._runtime_for_path(path).read_file_bytes(path)
 
     async def write_file(self, path: str, content: str) -> WriteResult:
         return await self._runtime_for_path(path).write_file(path, content)
