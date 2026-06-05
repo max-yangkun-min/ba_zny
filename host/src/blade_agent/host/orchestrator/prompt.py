@@ -440,8 +440,10 @@ class PromptBuilder:
         if sandbox_enabled:
             return (
                 f"<workspace-info>\n"
+                f"主机: Linux (Docker 沙盒)\n"
+                f"用户主目录: /workspace/.home\n"
                 f"当前工作目录: {cwd}\n"
-                f"Bash 命令在 Docker 沙盒内执行，`pwd` 会返回 `{cwd}`，这是正常现象。\n"
+                f"\n"
                 f"用户的个人文件在 `$HOME`（即 `~/文档`、`~/图片`、`~/项目`、`~/数据集` 等），"
                 f"这些目录与用户在文件管理器中看到的内容同步。\n"
                 f"文件操作工具（Read、Write、Edit、Ls、Grep 等）的路径参数优先使用相对路径"

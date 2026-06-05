@@ -218,11 +218,11 @@ def test_build_cwd_info_with_sandbox_uses_container_path() -> None:
     info = PromptBuilder.build_cwd_info("/workspace", sandbox_enabled=True)
 
     assert "当前工作目录: /workspace" in info
-    assert "`pwd` 会返回 `/workspace`" in info
+    assert "用户主目录: /workspace/.home" in info
+    assert "主机: Linux (Docker 沙盒)" in info
     assert "路径参数优先使用相对路径" in info
     assert "每次 Bash 调用在独立 shell 中执行" in info
     assert "请通过 Bash 的 `cwd` 参数传入绝对路径" in info
-    assert "Docker 沙盒" in info
 
 
 def test_build_workspace_tree_returns_none_for_empty_or_hidden_only(tmp_path: Path) -> None:
