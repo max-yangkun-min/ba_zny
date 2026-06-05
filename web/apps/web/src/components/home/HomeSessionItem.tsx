@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils"
 import type { SessionInfo } from "@blade-hq/agent-kit/react"
-import { Loader2, MessageCircle, Monitor, Pencil, Pin, PinOff, Trash2 } from "lucide-react"
+import { Loader2, MessageCircle, Pencil, Pin, PinOff, Trash2 } from "lucide-react"
 import { useState, type MouseEvent as ReactMouseEvent } from "react"
 import {
   Popover,
@@ -170,13 +170,13 @@ export function HomeSessionItem({
             >
               <HighlightedText text={label} query={highlightQuery} />
             </span>
-            {session.is_persistent ? (
+            {!session.is_persistent ? (
               <span
-                className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[hsl(var(--primary))]"
-                title={"云电脑（持久会话）\n装过的工具和登录信息会跨会话保留"}
-                aria-label="云电脑（持久会话）"
+                className="inline-flex shrink-0 items-center rounded-full border border-[hsl(var(--muted-foreground))]/25 px-1.5 py-0.5 text-[9px] font-medium text-[hsl(var(--muted-foreground))]"
+                title="临时会话\n每次干净环境，结束自动清理"
+                aria-label="临时会话"
               >
-                <Monitor size={13} aria-hidden="true" />
+                临时
               </span>
             ) : null}
             {session.is_example ? (

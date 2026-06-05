@@ -43,8 +43,8 @@ def get_gis_state(
     session_id: str,
     user_id: str = Depends(get_current_user_id),
 ) -> GisStateResponse:
-    session_dir = _require_session_sandbox(session_id, user_id)
-    gis_dir = session_dir / ".agent" / "gis"
+    ctx = _require_session_sandbox(session_id, user_id)
+    gis_dir = ctx.sandbox / ".agent" / "gis"
     return GisStateResponse(
         goals=_read_state_file(gis_dir / "goals.json"),
         resources=_read_state_file(gis_dir / "resources.json"),

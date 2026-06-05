@@ -703,8 +703,8 @@ async def stop_background_task(
 @router.get("/{session_id}/ls/{dir_path:path}")
 def list_dir(session_id: str, dir_path: str, user_id: str = Depends(get_current_user_id)):
     """List files in a directory under a session's sandbox."""
-    sandbox = _require_session_sandbox(session_id, user_id)
-    resolved = _resolve_sandbox_path(sandbox, dir_path)
+    ctx = _require_session_sandbox(session_id, user_id)
+    resolved = _resolve_sandbox_path(ctx.sandbox, dir_path, user_home=ctx.user_home)
     if not resolved.exists() or not resolved.is_dir():
         return []
     entries = []
@@ -721,7 +721,7 @@ def list_dir(session_id: str, dir_path: str, user_id: str = Depends(get_current_
         entries.append(
             {
                 "name": child.name,
-                "path": _to_sandbox_path(sandbox, child),
+                "path": _to_sandbox_path(ctx.sandbox, child, user_home=ctx.user_home),
                 "is_dir": child.is_dir() and not child.is_symlink(),
                 "created_at": created_at,
                 "tags": [] if child.is_dir() else read_file_tags(child),
@@ -755,8 +755,8 @@ async def upload_files(
             raise HTTPException(400, "Paths count does not match files count")
         upload_paths = parsed_paths
 
-    sandbox = _require_session_sandbox(session_id, user_id)
-    target_dir = _resolve_sandbox_path(sandbox, dir_path, follow_leaf=False)
+    ctx = _require_session_sandbox(session_id, user_id)
+    target_dir = _resolve_sandbox_path(ctx.sandbox, dir_path, follow_leaf=False, user_home=ctx.user_home)
     if target_dir.is_symlink():
         raise HTTPException(400, "Symbolic links are not supported")
 
@@ -799,9 +799,10 @@ async def upload_files(
             continue
 
         target_file = _resolve_sandbox_path(
-            sandbox,
+            ctx.sandbox,
             str(Path(dir_path) / target_relative_path),
             follow_leaf=False,
+            user_home=ctx.user_home,
         )
         target_name_for_response = target_name
         if target_file.is_symlink():
@@ -813,7 +814,7 @@ async def upload_files(
             target_name_for_response = _to_sandbox_path(target_dir, target_file)
         # Prevent symlink escape outside sandbox
         try:
-            target_file.relative_to(sandbox)
+            target_file.relative_to(ctx.sandbox)
         except ValueError:
             failed.append(target_name)
             await upload.close()
@@ -831,7 +832,7 @@ async def upload_files(
             tmp_file.unlink()
         # Validate tmp_file resolves within sandbox
         try:
-            tmp_file.resolve().relative_to(sandbox)
+            tmp_file.resolve().relative_to(ctx.sandbox)
         except ValueError:
             failed.append(target_name)
             await upload.close()
@@ -868,7 +869,7 @@ async def upload_files(
             await upload.close()
 
     if synced_targets:
-        _sync_skill_resource_index(sandbox, *synced_targets)
+        _sync_skill_resource_index(ctx.sandbox, *synced_targets)
 
     if has_oversized_file:
         return JSONResponse(
@@ -885,17 +886,17 @@ def delete_file_or_dir(
     file_path: str,
     user_id: str = Depends(get_current_user_id),
 ):
-    sandbox = _require_session_sandbox(session_id, user_id)
-    resolved = _resolve_sandbox_path(sandbox, file_path, follow_leaf=False)
-    _reject_sandbox_root_operation(resolved, sandbox)
+    ctx = _require_session_sandbox(session_id, user_id)
+    resolved = _resolve_sandbox_path(ctx.sandbox, file_path, follow_leaf=False, user_home=ctx.user_home)
+    _reject_sandbox_root_operation(resolved, ctx.sandbox, user_home=ctx.user_home)
     if not _path_exists(resolved):
         raise HTTPException(404, "File not found")
     if resolved.is_symlink() or not resolved.is_dir():
         resolved.unlink()
-        _sync_skill_resource_index(sandbox, resolved)
+        _sync_skill_resource_index(ctx.sandbox, resolved)
         return {"deleted": True}
     _safe_delete_tree(resolved)
-    _sync_skill_resource_index(sandbox, resolved)
+    _sync_skill_resource_index(ctx.sandbox, resolved)
     return {"deleted": True}
 
 
@@ -907,25 +908,26 @@ def rename_file(
     body: RenameFileRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    sandbox = _require_session_sandbox(session_id, user_id)
-    resolved = _resolve_sandbox_path(sandbox, file_path, follow_leaf=False)
-    _reject_sandbox_root_operation(resolved, sandbox)
+    ctx = _require_session_sandbox(session_id, user_id)
+    resolved = _resolve_sandbox_path(ctx.sandbox, file_path, follow_leaf=False, user_home=ctx.user_home)
+    _reject_sandbox_root_operation(resolved, ctx.sandbox, user_home=ctx.user_home)
     if not _path_exists(resolved):
         raise HTTPException(404, "File not found")
     _reject_symlink_path(resolved)
 
     new_name = _validate_new_name(body.new_name)
     target = _resolve_sandbox_path(
-        sandbox,
-        _to_sandbox_path(sandbox, resolved.with_name(new_name)),
+        ctx.sandbox,
+        _to_sandbox_path(ctx.sandbox, resolved.with_name(new_name), user_home=ctx.user_home),
         follow_leaf=False,
+        user_home=ctx.user_home,
     )
     if _path_exists(target):
         raise HTTPException(409, "Target already exists")
 
     resolved.rename(target)
-    _sync_skill_resource_index(sandbox, resolved, target)
-    return {"path": _to_sandbox_path(sandbox, target)}
+    _sync_skill_resource_index(ctx.sandbox, resolved, target)
+    return {"path": _to_sandbox_path(ctx.sandbox, target, user_home=ctx.user_home)}
 
 
 @router.post("/{session_id}/files/{file_path:path}/copy")
@@ -934,9 +936,9 @@ def copy_file(
     file_path: str,
     user_id: str = Depends(get_current_user_id),
 ):
-    sandbox = _require_session_sandbox(session_id, user_id)
-    resolved = _resolve_sandbox_path(sandbox, file_path, follow_leaf=False)
-    _reject_sandbox_root_operation(resolved, sandbox)
+    ctx = _require_session_sandbox(session_id, user_id)
+    resolved = _resolve_sandbox_path(ctx.sandbox, file_path, follow_leaf=False, user_home=ctx.user_home)
+    _reject_sandbox_root_operation(resolved, ctx.sandbox, user_home=ctx.user_home)
     if not _path_exists(resolved):
         raise HTTPException(404, "File not found")
     _reject_symlink_path(resolved)
@@ -946,8 +948,8 @@ def copy_file(
         _safe_copy_tree(resolved, target)
     else:
         shutil.copy2(resolved, target, follow_symlinks=False)
-    _sync_skill_resource_index(sandbox, target)
-    return {"path": _to_sandbox_path(sandbox, target)}
+    _sync_skill_resource_index(ctx.sandbox, target)
+    return {"path": _to_sandbox_path(ctx.sandbox, target, user_home=ctx.user_home)}
 
 
 
@@ -964,13 +966,13 @@ def share_file(
     if source_path in {".share", "."} or source_path.startswith(".share/"):
         raise HTTPException(400, "source_path cannot be inside .share")
 
-    sandbox = _require_session_sandbox(session_id, user_id)
-    source = _resolve_sandbox_path(sandbox, source_path)
+    ctx = _require_session_sandbox(session_id, user_id)
+    source = _resolve_sandbox_path(ctx.sandbox, source_path, user_home=ctx.user_home)
     if not source.exists():
         raise HTTPException(404, "Source not found")
     _reject_symlink_path(source)
 
-    share_dir = _resolve_sandbox_path(sandbox, ".share", follow_leaf=False)
+    share_dir = _resolve_sandbox_path(ctx.sandbox, ".share", follow_leaf=False, user_home=ctx.user_home)
     if _path_exists(share_dir) and not share_dir.is_dir():
         raise HTTPException(400, ".share exists and is not a directory")
     share_dir.mkdir(parents=True, exist_ok=True)
@@ -982,9 +984,10 @@ def share_file(
             raise HTTPException(400, "Invalid share folder")
         _, relative_folder = normalized
         target_dir = _resolve_sandbox_path(
-            sandbox,
+            ctx.sandbox,
             str(Path(".share") / relative_folder),
             follow_leaf=False,
+            user_home=ctx.user_home,
         )
         if _path_exists(target_dir) and not target_dir.is_dir():
             raise HTTPException(400, "share folder path is not a directory")
@@ -1023,8 +1026,8 @@ def share_file(
             shutil.copy2(target_link, factory_target, follow_symlinks=False)
 
     return {
-        "path": _to_sandbox_path(sandbox, target_link),
-        "target": _to_sandbox_path(sandbox, source),
+        "path": _to_sandbox_path(ctx.sandbox, target_link, user_home=ctx.user_home),
+        "target": _to_sandbox_path(ctx.sandbox, source, user_home=ctx.user_home),
     }
 
 
@@ -1035,8 +1038,8 @@ def download_dir(
     user_id: str = Depends(get_current_user_id_with_query_token),
 ):
     """Download a directory as a zip archive."""
-    sandbox = _require_session_sandbox(session_id, user_id)
-    resolved = _resolve_sandbox_path(sandbox, dir_path, follow_leaf=False)
+    ctx = _require_session_sandbox(session_id, user_id)
+    resolved = _resolve_sandbox_path(ctx.sandbox, dir_path, follow_leaf=False, user_home=ctx.user_home)
     if not _path_exists(resolved) or not resolved.is_dir():
         raise HTTPException(404, "Directory not found")
     _reject_symlink_path(resolved)
@@ -1106,8 +1109,8 @@ def read_file(
     user_id: str = Depends(get_current_user_id_with_query_token),
 ):
     """Read a file from a session's sandbox directory."""
-    sandbox = _require_session_sandbox(session_id, user_id)
-    resolved = _resolve_sandbox_path(sandbox, file_path)
+    ctx = _require_session_sandbox(session_id, user_id)
+    resolved = _resolve_sandbox_path(ctx.sandbox, file_path, user_home=ctx.user_home)
     if not resolved.exists() or resolved.is_dir():
         raise HTTPException(404, "File not found")
     # Serve binary files (images, PDF, Excel, PPT, video, audio) as FileResponse.
@@ -1153,8 +1156,8 @@ def write_file(
     user_id: str = Depends(get_current_user_id_with_query_token),
 ):
     """Write content to a file in a session's sandbox directory."""
-    sandbox = _require_session_sandbox(session_id, user_id)
-    resolved = _resolve_sandbox_path(sandbox, file_path)
+    ctx = _require_session_sandbox(session_id, user_id)
+    resolved = _resolve_sandbox_path(ctx.sandbox, file_path, user_home=ctx.user_home)
 
     # Create parent directories if needed
     resolved.parent.mkdir(parents=True, exist_ok=True)
@@ -1164,5 +1167,5 @@ def write_file(
         resolved.write_text(content, encoding="utf-8")
     except Exception as e:
         raise HTTPException(500, f"Failed to write file: {e}") from e
-    _sync_skill_resource_index(sandbox, resolved)
+    _sync_skill_resource_index(ctx.sandbox, resolved)
     return {"success": True}

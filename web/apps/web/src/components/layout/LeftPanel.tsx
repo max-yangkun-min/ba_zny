@@ -1,5 +1,5 @@
-import { sessionsApi, useSession } from "@blade-hq/agent-kit/react"
-import { useQuery } from "@tanstack/react-query"
+import { useSession } from "@blade-hq/agent-kit/react"
+import { FolderTree, Monitor } from "lucide-react"
 import { useState } from "react"
 import { useRoute } from "wouter"
 import { isReplaySession } from "../session/session-utils"
@@ -14,6 +14,10 @@ type LeftPanelProps = {
   onSyncShare?: () => Promise<void>
 }
 
+type BrowseLocation =
+  | { type: "workspace" }
+  | { type: "home"; subPath?: string }
+
 export function LeftPanel({ showSessionHeader = true, onShareFile, onSyncShare }: LeftPanelProps) {
   const { activeSession } = useSession()
   const [isFactoryTopicSessionPage] = useRoute("/factory/:softwareId/topic/:topicKey/:sessionId")
@@ -22,12 +26,17 @@ export function LeftPanel({ showSessionHeader = true, onShareFile, onSyncShare }
   const isReplay = activeSession ? isReplaySession(activeSession) : false
   const sessionId = activeSession?.id ?? null
 
-  const { data: homeEntries } = useQuery({
-    queryKey: ["file-tree", sessionId, ".home"],
-    queryFn: () => sessionsApi.listDir(sessionId!, ".home"),
-    enabled: !!sessionId,
-  })
-  const showHomePanel = homeEntries && homeEntries.length > 0
+  const [location, setLocation] = useState<BrowseLocation>({ type: "workspace" })
+
+  // 当前 FileTree 的 rootPath
+  const currentRootPath = location.type === "workspace"
+    ? "."
+    : location.subPath
+      ? `.home/${location.subPath}`
+      : ".home"
+
+  // 当前 title（传给 WorkspaceFilesPanel 的 tab 标签）
+  const currentTitle = location.type === "workspace" ? "工作区" : "我的文件"
 
   return (
     <div className="flex h-full flex-col bg-[hsl(var(--card))]">
@@ -39,23 +48,47 @@ export function LeftPanel({ showSessionHeader = true, onShareFile, onSyncShare }
           <SessionDropdown />
         </div>
       ) : null}
+
+      {/* 切换栏：工作区 | 我的文件 始终可见 */}
+      <div className="flex items-center gap-0.5 rounded-lg bg-[hsl(var(--muted))]/40 p-0.5 mx-3 mt-2.5 mb-1 text-[11px] font-medium">
+        <button
+          type="button"
+          onClick={() => setLocation({ type: "workspace" })}
+          className={`flex flex-1 items-center justify-center gap-1.5 rounded-md px-2 py-1.5 transition-colors ${
+            location.type === "workspace"
+              ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))] shadow-sm"
+              : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+          }`}
+        >
+          <FolderTree size={12} />
+          工作区
+        </button>
+        <button
+          type="button"
+          onClick={() => setLocation({ type: "home" })}
+          className={`flex flex-1 items-center justify-center gap-1.5 rounded-md px-2 py-1.5 transition-colors ${
+            location.type === "home"
+              ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))] shadow-sm"
+              : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+          }`}
+        >
+          <Monitor size={12} />
+          我的文件
+        </button>
+      </div>
+
+      {/* 统一文件面板 */}
       <WorkspaceFilesPanel
-        key={activeSession?.id ?? "workspace-empty"}
+        key={`${sessionId}-${currentRootPath}`}
         sessionId={sessionId}
-        className="min-h-0 flex-1 px-3 py-3"
+        className="min-h-0 flex-1 px-3 py-2"
         treeContainerClassName="min-h-0 flex-1 overflow-y-auto"
-        onShareFile={onShareFile}
+        title={currentTitle}
+        rootPath={currentRootPath}
+        onShareFile={location.type === "workspace" ? onShareFile : undefined}
       />
-      {showHomePanel ? (
-        <WorkspaceFilesPanel
-          key={`${sessionId}-home`}
-          sessionId={sessionId}
-          className="max-h-56 border-t px-3 py-3"
-          treeContainerClassName="max-h-44 overflow-y-auto"
-          title="我的文档"
-          rootPath=".home"
-        />
-      ) : null}
+
+      {/* 产物共享区（仅工厂话题页面） */}
       {isFactoryTopicSessionPage ? (
         <WorkspaceFilesPanel
           key={`${activeSession?.id ?? "workspace-empty"}-share`}
@@ -69,6 +102,7 @@ export function LeftPanel({ showSessionHeader = true, onShareFile, onSyncShare }
           onSync={onSyncShare}
         />
       ) : null}
+
       {showSessionHeader && historyOpen && activeSession && !isViewer && (
         <div className="border-t px-3 py-3">
           <SessionDetail session={activeSession} />

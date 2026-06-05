@@ -1,0 +1,1456 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>左侧面板 — 我的文件 &gt; 工作区 层级设计</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --card: 228 14% 11%;
+    --card-elevated: 228 14% 14%;
+    --background: 228 16% 8%;
+    --foreground: 220 14% 90%;
+    --muted: 225 12% 20%;
+    --muted-foreground: 220 10% 52%;
+    --primary: 210 100% 62%;
+    --primary-soft: 210 60% 25%;
+    --border: 225 10% 18%;
+    --accent-green: 158 64% 52%;
+    --accent-amber: 38 92% 60%;
+    --destructive: 0 72% 58%;
+    --radius: 8px;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    font-family: 'Noto Sans SC', -apple-system, sans-serif;
+    background: hsl(var(--background));
+    color: hsl(var(--foreground));
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-height: 100vh;
+    padding: 40px 20px;
+    gap: 0;
+  }
+
+  .theme-row {
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    gap: 48px;
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
+  .design-label {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    color: hsl(var(--muted-foreground));
+    margin-bottom: 6px;
+    text-transform: uppercase;
+  }
+
+  .scenario-desc {
+    font-size: 12px;
+    color: hsl(var(--muted-foreground));
+    margin-bottom: 16px;
+    line-height: 1.5;
+    max-width: 280px;
+  }
+
+  .column { display: flex; flex-direction: column; align-items: center; }
+
+  /* ── Panel Shell ── */
+  .panel {
+    width: 280px;
+    height: 700px;
+    background: hsl(var(--card));
+    border-radius: 12px;
+    border: 1px solid hsl(var(--border));
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* ── Session Header ── */
+  .session-header {
+    padding: 14px 16px 12px;
+    border-bottom: 1px solid hsl(var(--border));
+    flex-shrink: 0;
+  }
+
+  .session-label {
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: hsl(var(--muted-foreground));
+    margin-bottom: 8px;
+  }
+
+  .session-dropdown {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    background: hsl(var(--card-elevated));
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius);
+    cursor: pointer;
+    transition: border-color 0.15s;
+    width: 100%;
+  }
+
+  .session-dropdown:hover { border-color: hsl(var(--muted-foreground)); }
+
+  .session-dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: hsl(var(--accent-green));
+    flex-shrink: 0;
+    box-shadow: 0 0 6px hsl(var(--accent-green) / 0.4);
+  }
+
+  .session-name {
+    font-size: 13px; font-weight: 500; flex: 1;
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+
+  .session-chevron { flex-shrink: 0; opacity: 0.4; }
+
+  /* ── Breadcrumb / Location Bar ── */
+  .location-bar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 10px 16px 8px;
+    flex-shrink: 0;
+  }
+
+  .loc-crumb {
+    font-size: 11px;
+    font-weight: 500;
+    color: hsl(var(--muted-foreground));
+    cursor: pointer;
+    border: none;
+    background: none;
+    font-family: inherit;
+    padding: 3px 6px;
+    border-radius: 5px;
+    transition: all 0.15s;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .loc-crumb:hover {
+    background: hsl(var(--muted) / 0.4);
+    color: hsl(var(--foreground));
+  }
+
+  .loc-crumb.active {
+    color: hsl(var(--foreground));
+    background: hsl(var(--muted) / 0.5);
+  }
+
+  .loc-sep {
+    color: hsl(var(--muted-foreground));
+    opacity: 0.4;
+    font-size: 11px;
+    flex-shrink: 0;
+  }
+
+  /* ── Toolbar ── */
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 16px 6px;
+    flex-shrink: 0;
+  }
+
+  .toolbar-left {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .sub-tab {
+    font-size: 11px; font-weight: 500;
+    padding: 4px 8px; border-radius: 6px;
+    border: none; background: none;
+    color: hsl(var(--muted-foreground));
+    cursor: pointer; font-family: inherit;
+    transition: all 0.15s;
+  }
+
+  .sub-tab.active {
+    background: hsl(var(--muted) / 0.6);
+    color: hsl(var(--foreground));
+  }
+
+  .sub-tab:hover:not(.active) { color: hsl(var(--foreground)); }
+
+  .toolbar-actions { display: flex; align-items: center; gap: 2px; }
+
+  .icon-btn {
+    display: flex; align-items: center; justify-content: center;
+    width: 26px; height: 26px; border-radius: 6px;
+    border: none; background: none;
+    color: hsl(var(--muted-foreground));
+    cursor: pointer; transition: all 0.15s;
+  }
+
+  .icon-btn:hover {
+    background: hsl(var(--muted) / 0.5);
+    color: hsl(var(--foreground));
+  }
+
+  /* ── File Tree ── */
+  .file-tree-container {
+    flex: 1; min-height: 0;
+    overflow-y: auto; padding: 4px 12px 12px;
+  }
+
+  .file-tree-container::-webkit-scrollbar { width: 4px; }
+  .file-tree-container::-webkit-scrollbar-track { background: transparent; }
+  .file-tree-container::-webkit-scrollbar-thumb { background: hsl(var(--muted)); border-radius: 2px; }
+
+  .tree-item {
+    display: flex; align-items: center; gap: 6px;
+    padding: 5px 8px; border-radius: 6px;
+    cursor: pointer; transition: background 0.12s;
+    font-size: 13px;
+  }
+
+  .tree-item:hover { background: hsl(var(--muted) / 0.35); }
+
+  .tree-item.selected {
+    background: hsl(var(--primary) / 0.1);
+  }
+  .tree-item.selected .tree-name { color: hsl(var(--primary)); }
+
+  .tree-indent { display: flex; align-items: stretch; align-self: stretch; }
+
+  .tree-indent-guide {
+    width: 16px; position: relative; flex-shrink: 0;
+  }
+  .tree-indent-guide::before {
+    content: ''; position: absolute;
+    left: 7px; top: -2px; bottom: -2px;
+    width: 1px; background: hsl(var(--border));
+  }
+
+  .tree-icon {
+    flex-shrink: 0; display: flex; align-items: center; justify-content: center;
+    width: 18px; height: 18px;
+  }
+
+  .tree-icon.folder { color: hsl(var(--accent-amber)); }
+  .tree-icon.file-py { color: hsl(210 70% 65%); }
+  .tree-icon.file-md { color: hsl(var(--muted-foreground)); }
+  .tree-icon.file-json { color: hsl(var(--accent-green)); }
+  .tree-icon.file-pdf { color: hsl(0 65% 58%); }
+  .tree-icon.file-xlsx { color: hsl(140 55% 50%); }
+  .tree-icon.file-doc { color: hsl(210 65% 58%); }
+  .tree-icon.file-img { color: hsl(280 55% 62%); }
+  .tree-icon.drive { color: hsl(var(--primary)); }
+
+  .tree-name {
+    flex: 1; min-width: 0; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap;
+    color: hsl(var(--foreground)); font-size: 13px;
+  }
+
+  .tree-chevron {
+    flex-shrink: 0; color: hsl(var(--muted-foreground));
+    transition: transform 0.15s;
+  }
+  .tree-chevron.open { transform: rotate(90deg); }
+
+  .tree-meta {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px; color: hsl(var(--muted-foreground));
+    flex-shrink: 0;
+  }
+
+  /* ── Workspace Pin Card ── */
+  .workspace-pin {
+    margin: 0 12px 8px;
+    padding: 8px 10px;
+    background: hsl(var(--primary) / 0.07);
+    border: 1px solid hsl(var(--primary) / 0.18);
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    transition: all 0.15s;
+    flex-shrink: 0;
+  }
+
+  .workspace-pin:hover {
+    background: hsl(var(--primary) / 0.12);
+    border-color: hsl(var(--primary) / 0.3);
+  }
+
+  .workspace-pin-icon {
+    width: 28px; height: 28px; border-radius: 6px;
+    background: hsl(var(--primary) / 0.15);
+    display: flex; align-items: center; justify-content: center;
+    color: hsl(var(--primary)); flex-shrink: 0;
+  }
+
+  .workspace-pin-info { flex: 1; min-width: 0; }
+
+  .workspace-pin-label {
+    font-size: 10px; font-weight: 500;
+    color: hsl(var(--primary));
+    letter-spacing: 0.04em;
+  }
+
+  .workspace-pin-path {
+    font-size: 11px; color: hsl(var(--foreground));
+    font-family: 'JetBrains Mono', monospace;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+
+  .workspace-pin-arrow {
+    color: hsl(var(--primary) / 0.5);
+    flex-shrink: 0;
+  }
+
+  /* ── Drive Card ── */
+  .drive-card {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 12px; border-radius: 8px;
+    background: hsl(var(--card-elevated));
+    border: 1px solid hsl(var(--border));
+    cursor: pointer; transition: all 0.15s;
+    margin-bottom: 6px;
+  }
+
+  .drive-card:hover {
+    border-color: hsl(var(--muted-foreground) / 0.3);
+    background: hsl(var(--muted) / 0.2);
+  }
+
+  .drive-icon {
+    width: 32px; height: 32px; border-radius: 6px;
+    background: hsl(var(--muted) / 0.4);
+    display: flex; align-items: center; justify-content: center;
+    color: hsl(var(--foreground));
+    flex-shrink: 0;
+  }
+
+  .drive-info { flex: 1; min-width: 0; }
+
+  .drive-name {
+    font-size: 13px; font-weight: 500;
+    color: hsl(var(--foreground)); margin-bottom: 2px;
+  }
+
+  .drive-desc {
+    font-size: 10px; color: hsl(var(--muted-foreground));
+  }
+
+  /* Usage bar */
+  .usage-bar {
+    height: 3px;
+    background: hsl(var(--muted) / 0.5);
+    border-radius: 2px;
+    margin-top: 6px;
+    overflow: hidden;
+  }
+
+  .usage-fill {
+    height: 100%;
+    border-radius: 2px;
+    background: hsl(var(--primary));
+  }
+
+  .usage-fill.warn { background: hsl(var(--accent-amber)); }
+
+  /* ── Section Divider ── */
+  .section-divider {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 16px 4px;
+    flex-shrink: 0;
+  }
+
+  .section-divider-line {
+    flex: 1; height: 1px;
+    background: hsl(var(--border));
+  }
+
+  .section-divider-label {
+    font-size: 10px; font-weight: 500;
+    color: hsl(var(--muted-foreground));
+    letter-spacing: 0.06em;
+    flex-shrink: 0;
+  }
+
+  /* ── Footer ── */
+  .panel-footer {
+    border-top: 1px solid hsl(var(--border));
+    padding: 10px 16px;
+    display: flex; align-items: center; justify-content: space-between;
+    flex-shrink: 0;
+  }
+
+  .footer-link {
+    font-size: 12px; color: hsl(var(--muted-foreground));
+    display: flex; align-items: center; gap: 5px;
+    cursor: pointer; transition: color 0.15s;
+    border: none; background: none; font-family: inherit;
+  }
+  .footer-link:hover { color: hsl(var(--foreground)); }
+
+  .replay-dot {
+    width: 6px; height: 6px; border-radius: 50%;
+    background: hsl(var(--accent-amber));
+  }
+
+  /* ── Cloud Status ── */
+  .cloud-status {
+    display: flex; align-items: center; gap: 6px;
+    padding: 8px 12px; margin: 8px 12px;
+    background: hsl(var(--card-elevated));
+    border-radius: 8px;
+    border: 1px solid hsl(var(--border));
+    font-size: 11px; color: hsl(var(--muted-foreground));
+    flex-shrink: 0;
+  }
+
+  .cloud-status-dot {
+    width: 6px; height: 6px; border-radius: 50%;
+    background: hsl(var(--accent-green));
+    box-shadow: 0 0 5px hsl(var(--accent-green) / 0.5);
+    animation: pulse-dot 2.5s infinite;
+  }
+
+  @keyframes pulse-dot {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.5; }
+  }
+
+  .cloud-status-label { flex: 1; }
+
+  .cloud-status-size {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+  }
+
+  /* ── Resource Card ── */
+  .resource-card {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 12px; border-radius: 8px;
+    background: hsl(var(--card-elevated));
+    border: 1px solid hsl(var(--border));
+    cursor: pointer; transition: all 0.15s;
+    margin-bottom: 6px;
+  }
+
+  .resource-card:hover {
+    border-color: hsl(var(--primary) / 0.4);
+    background: hsl(var(--primary) / 0.05);
+  }
+
+  .resource-icon {
+    width: 32px; height: 32px; border-radius: 6px;
+    background: hsl(var(--primary) / 0.12);
+    display: flex; align-items: center; justify-content: center;
+    color: hsl(var(--primary)); flex-shrink: 0;
+  }
+
+  .resource-info { flex: 1; min-width: 0; }
+
+  .resource-title {
+    font-size: 12px; font-weight: 500;
+    color: hsl(var(--foreground)); margin-bottom: 2px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+
+  .resource-desc {
+    font-size: 10px; color: hsl(var(--muted-foreground));
+  }
+
+  /* ── Share Section ── */
+  .share-section {
+    border-top: 1px solid hsl(var(--border));
+    padding: 10px 16px; flex-shrink: 0;
+  }
+
+  .share-header {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 6px;
+  }
+
+  .share-title {
+    font-size: 11px; font-weight: 500;
+    color: hsl(var(--muted-foreground));
+    display: flex; align-items: center; gap: 5px;
+  }
+
+  .share-item {
+    display: flex; align-items: center; gap: 6px;
+    padding: 4px 8px; border-radius: 6px;
+    font-size: 12px; color: hsl(var(--foreground));
+    cursor: pointer; transition: background 0.12s;
+  }
+  .share-item:hover { background: hsl(var(--muted) / 0.35); }
+
+  /* ── SVG icon shorthand ── */
+  .ico { flex-shrink: 0; }
+
+  /* ── Light Theme ── */
+  [data-theme="light"] {
+    --card: 0 0% 100%;
+    --card-elevated: 220 14% 96%;
+    --background: 220 14% 96%;
+    --foreground: 224 14% 10%;
+    --muted: 220 12% 90%;
+    --muted-foreground: 220 8% 46%;
+    --primary: 213 94% 45%;
+    --primary-soft: 213 60% 90%;
+    --border: 220 10% 86%;
+    --accent-green: 158 60% 40%;
+    --accent-amber: 38 90% 48%;
+    --destructive: 0 72% 50%;
+  }
+
+  [data-theme="light"] .panel {
+    box-shadow: 0 1px 3px hsl(0 0% 0% / 0.06), 0 4px 12px hsl(0 0% 0% / 0.04);
+  }
+
+  [data-theme="light"] .session-dropdown {
+    background: hsl(220 14% 97%);
+    border-color: hsl(220 10% 84%);
+  }
+
+  [data-theme="light"] .session-name {
+    color: hsl(224 14% 10%);
+  }
+
+  [data-theme="light"] .workspace-pin {
+    background: hsl(var(--primary) / 0.06);
+    border-color: hsl(var(--primary) / 0.15);
+  }
+
+  [data-theme="light"] .workspace-pin:hover {
+    background: hsl(var(--primary) / 0.1);
+    border-color: hsl(var(--primary) / 0.25);
+  }
+
+  [data-theme="light"] .workspace-pin-icon {
+    background: hsl(var(--primary) / 0.1);
+  }
+
+  [data-theme="light"] .resource-card {
+    background: hsl(var(--background));
+  }
+
+  [data-theme="light"] .resource-icon {
+    background: hsl(var(--primary) / 0.08);
+  }
+
+  [data-theme="light"] .session-dot {
+    box-shadow: 0 0 4px hsl(var(--accent-green) / 0.3);
+  }
+
+  [data-theme="light"] .tree-icon.folder { color: hsl(38 80% 45%); }
+  [data-theme="light"] .tree-icon.file-py { color: hsl(210 65% 50%); }
+  [data-theme="light"] .tree-icon.file-json { color: hsl(158 55% 38%); }
+  [data-theme="light"] .tree-icon.file-pdf { color: hsl(0 60% 48%); }
+  [data-theme="light"] .tree-icon.file-xlsx { color: hsl(140 50% 38%); }
+  [data-theme="light"] .tree-icon.file-doc { color: hsl(210 60% 48%); }
+  [data-theme="light"] .tree-icon.file-img { color: hsl(280 45% 52%); }
+
+  /* ── Theme Divider ── */
+  .theme-divider {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 48px 40px 32px;
+  }
+
+  .theme-divider-line {
+    flex: 1;
+    height: 1px;
+    background: hsl(var(--border));
+  }
+
+  .theme-divider-label {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: hsl(var(--muted-foreground));
+    flex-shrink: 0;
+  }
+</style>
+</head>
+<body>
+
+<div class="theme-row">
+<!-- ════════════════════════════════════════════════════════ -->
+<!-- PANEL 1: 默认视图 — 工作区（本次对话的工作目录）          -->
+<!-- 用户打开对话时默认看到的就是工作区文件                     -->
+<!-- ════════════════════════════════════════════════════════ -->
+<div class="column">
+  <div class="design-label">默认视图 — 工作区</div>
+  <div class="scenario-desc">进入对话时默认显示本次对话的工作目录，面包屑可向上导航到我的文件</div>
+  <div class="panel">
+    <!-- Session Header -->
+    <div class="session-header">
+      <div class="session-label">会话</div>
+      <div class="session-dropdown">
+        <span class="session-dot"></span>
+        <span class="session-name">Q2 财务报表分析</span>
+        <svg class="session-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+      </div>
+    </div>
+
+    <!-- Breadcrumb: 我的文件 > 工作区 -->
+    <div class="location-bar">
+      <button class="loc-crumb" title="返回我的文件全局文件">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        我的文件
+      </button>
+      <span class="loc-sep">/</span>
+      <button class="loc-crumb active">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+        工作区
+      </button>
+    </div>
+
+    <!-- Toolbar -->
+    <div class="toolbar">
+      <div class="toolbar-left">
+        <button class="sub-tab active">文件</button>
+        <button class="sub-tab">产物 <span style="font-family:'JetBrains Mono';font-size:10px;opacity:0.5">2</span></button>
+      </div>
+      <div class="toolbar-actions">
+        <button class="icon-btn" title="上传文件">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        </button>
+        <button class="icon-btn" title="上传文件夹">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m18 9-3-3H9.9a2 2 0 0 1-1.69-.9L7.6 4.2A2 2 0 0 0 5.93 3.3H3a2 2 0 0 0-2 2V18a2 2 0 0 0 2 2h18a2 2 0 0 0 2-2V11a2 2 0 0 0-2-2Z"/><polyline points="12 10 12 16"/><polyline points="9 13 12 10 15 13"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- File Tree: workspace files -->
+    <div class="file-tree-container">
+      <div class="tree-item">
+        <span class="tree-chevron open"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></span>
+        <span class="tree-icon folder"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M20 6h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z" opacity="0.85"/></svg></span>
+        <span class="tree-name">analysis</span>
+      </div>
+      <div class="tree-item">
+        <div class="tree-indent"><div class="tree-indent-guide"></div></div>
+        <span class="tree-icon file-py"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">quarterly_report.py</span>
+        <span class="tree-meta">2.1K</span>
+      </div>
+      <div class="tree-item selected">
+        <div class="tree-indent"><div class="tree-indent-guide"></div></div>
+        <span class="tree-icon file-json"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">config.json</span>
+        <span class="tree-meta">428</span>
+      </div>
+      <div class="tree-item">
+        <div class="tree-indent"><div class="tree-indent-guide"></div></div>
+        <span class="tree-icon file-md"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">README.md</span>
+        <span class="tree-meta">1.3K</span>
+      </div>
+
+      <div class="tree-item">
+        <span class="tree-chevron"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></span>
+        <span class="tree-icon folder"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M20 6h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z" opacity="0.85"/></svg></span>
+        <span class="tree-name">data</span>
+      </div>
+
+      <div class="tree-item">
+        <span class="tree-chevron open"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></span>
+        <span class="tree-icon folder"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M20 6h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z" opacity="0.85"/></svg></span>
+        <span class="tree-name">output</span>
+      </div>
+      <div class="tree-item">
+        <div class="tree-indent"><div class="tree-indent-guide"></div></div>
+        <span class="tree-icon file-xlsx"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">Q2_summary.xlsx</span>
+        <span class="tree-meta">86K</span>
+      </div>
+      <div class="tree-item">
+        <div class="tree-indent"><div class="tree-indent-guide"></div></div>
+        <span class="tree-icon file-img"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg></span>
+        <span class="tree-name">chart_revenue.png</span>
+        <span class="tree-meta">240K</span>
+      </div>
+
+      <div class="tree-item">
+        <span class="tree-icon file-py" style="margin-left:18px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">main.py</span>
+        <span class="tree-meta">540</span>
+      </div>
+      <div class="tree-item">
+        <span class="tree-icon file-md" style="margin-left:18px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">requirements.txt</span>
+        <span class="tree-meta">128</span>
+      </div>
+    </div>
+
+    <!-- Footer -->
+    <div class="panel-footer">
+      <button class="footer-link">
+        <span class="replay-dot"></span>
+        会话详情
+      </button>
+      <button class="icon-btn" title="会话设置">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+      </button>
+    </div>
+  </div>
+</div>
+
+
+<!-- ════════════════════════════════════════════════════════ -->
+<!-- PANEL 2: 我的文件全局视图 — 点击面包屑"我的文件"后           -->
+<!-- 展示整机存储，类似"我的电脑"，工作区作为快捷入口置顶      -->
+<!-- ════════════════════════════════════════════════════════ -->
+<div class="column">
+  <div class="design-label">我的文件全局视图</div>
+  <div class="scenario-desc">点击面包屑"我的文件"后，展示整机存储概览，工作区作为快捷入口置顶高亮</div>
+  <div class="panel">
+    <div class="session-header">
+      <div class="session-label">会话</div>
+      <div class="session-dropdown">
+        <span class="session-dot"></span>
+        <span class="session-name">Q2 财务报表分析</span>
+        <svg class="session-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+      </div>
+    </div>
+
+    <!-- Breadcrumb: 我的文件 (current) -->
+    <div class="location-bar">
+      <button class="loc-crumb active">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        我的文件
+      </button>
+    </div>
+
+    <!-- Pinned: Current Workspace -->
+    <div class="workspace-pin">
+      <div class="workspace-pin-icon">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+      </div>
+      <div class="workspace-pin-info">
+        <div class="workspace-pin-label">当前工作区</div>
+        <div class="workspace-pin-path">/workspace</div>
+      </div>
+      <span class="workspace-pin-arrow">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
+      </span>
+    </div>
+
+    <!-- File tree: cloud computer root directories -->
+    <div class="file-tree-container">
+      <!-- Quick access folders -->
+      <div class="tree-item">
+        <span class="tree-chevron"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></span>
+        <span class="tree-icon folder"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M20 6h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z" opacity="0.85"/></svg></span>
+        <span class="tree-name">合同模板</span>
+        <span class="tree-meta">6 项</span>
+      </div>
+
+      <div class="tree-item">
+        <span class="tree-chevron"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></span>
+        <span class="tree-icon folder"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M20 6h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z" opacity="0.85"/></svg></span>
+        <span class="tree-name">财务数据</span>
+        <span class="tree-meta">12 项</span>
+      </div>
+
+      <div class="tree-item">
+        <span class="tree-chevron"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></span>
+        <span class="tree-icon folder"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M20 6h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z" opacity="0.85"/></svg></span>
+        <span class="tree-name">参考资料</span>
+        <span class="tree-meta">8 项</span>
+      </div>
+
+      <div class="tree-item">
+        <span class="tree-chevron"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></span>
+        <span class="tree-icon folder"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M20 6h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z" opacity="0.85"/></svg></span>
+        <span class="tree-name">下载</span>
+        <span class="tree-meta">3 项</span>
+      </div>
+
+      <!-- Root files -->
+      <div class="tree-item">
+        <span class="tree-icon file-pdf" style="margin-left:18px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">公司章程.pdf</span>
+        <span class="tree-meta">1.8M</span>
+      </div>
+
+      <div class="tree-item">
+        <span class="tree-icon file-img" style="margin-left:18px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg></span>
+        <span class="tree-name">公章扫描件.png</span>
+        <span class="tree-meta">520K</span>
+      </div>
+    </div>
+
+    <!-- Footer -->
+    <div class="panel-footer">
+      <button class="footer-link">
+        <span class="replay-dot"></span>
+        会话详情
+      </button>
+      <button class="icon-btn" title="会话设置">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+      </button>
+    </div>
+  </div>
+</div>
+
+
+<!-- ════════════════════════════════════════════════════════ -->
+<!-- PANEL 3: 我的文件 > 具体目录 — 浏览某个子目录              -->
+<!-- ════════════════════════════════════════════════════════ -->
+<div class="column">
+  <div class="design-label">深入浏览 — 子目录</div>
+  <div class="scenario-desc">从我的文件进入具体目录后，面包屑追加层级，可逐级返回</div>
+  <div class="panel">
+    <div class="session-header">
+      <div class="session-label">会话</div>
+      <div class="session-dropdown">
+        <span class="session-dot"></span>
+        <span class="session-name">Q2 财务报表分析</span>
+        <svg class="session-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+      </div>
+    </div>
+
+    <!-- Breadcrumb: 我的文件 > 财务数据 -->
+    <div class="location-bar">
+      <button class="loc-crumb">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        我的文件
+      </button>
+      <span class="loc-sep">/</span>
+      <button class="loc-crumb active">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+        财务数据
+      </button>
+    </div>
+
+    <!-- Toolbar -->
+    <div class="toolbar">
+      <div class="toolbar-left">
+        <button class="sub-tab active">文件</button>
+      </div>
+      <div class="toolbar-actions">
+        <button class="icon-btn" title="上传文件">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        </button>
+        <button class="icon-btn" title="上传文件夹">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m18 9-3-3H9.9a2 2 0 0 1-1.69-.9L7.6 4.2A2 2 0 0 0 5.93 3.3H3a2 2 0 0 0-2 2V18a2 2 0 0 0 2 2h18a2 2 0 0 0 2-2V11a2 2 0 0 0-2-2Z"/><polyline points="12 10 12 16"/><polyline points="9 13 12 10 15 13"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- File tree: 财务数据 contents -->
+    <div class="file-tree-container">
+      <div class="tree-item">
+        <span class="tree-chevron"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></span>
+        <span class="tree-icon folder"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M20 6h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z" opacity="0.85"/></svg></span>
+        <span class="tree-name">2024年度</span>
+      </div>
+
+      <div class="tree-item">
+        <span class="tree-chevron open"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></span>
+        <span class="tree-icon folder"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M20 6h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z" opacity="0.85"/></svg></span>
+        <span class="tree-name">2025年度</span>
+      </div>
+
+      <div class="tree-item">
+        <div class="tree-indent"><div class="tree-indent-guide"></div></div>
+        <span class="tree-icon file-xlsx"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">Q1_营收.xlsx</span>
+        <span class="tree-meta">1.2M</span>
+      </div>
+      <div class="tree-item selected">
+        <div class="tree-indent"><div class="tree-indent-guide"></div></div>
+        <span class="tree-icon file-xlsx"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">Q2_预算.xlsx</span>
+        <span class="tree-meta">890K</span>
+      </div>
+      <div class="tree-item">
+        <div class="tree-indent"><div class="tree-indent-guide"></div></div>
+        <span class="tree-icon file-xlsx"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">Q2_实际支出.xlsx</span>
+        <span class="tree-meta">1.5M</span>
+      </div>
+
+      <div class="tree-item">
+        <span class="tree-icon file-pdf" style="margin-left:18px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">审计报告_2024.pdf</span>
+        <span class="tree-meta">3.4M</span>
+      </div>
+      <div class="tree-item">
+        <span class="tree-icon file-doc" style="margin-left:18px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">费用报销政策.docx</span>
+        <span class="tree-meta">78K</span>
+      </div>
+      <div class="tree-item">
+        <span class="tree-icon file-xlsx" style="margin-left:18px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">年度汇总.xlsx</span>
+        <span class="tree-meta">2.3M</span>
+      </div>
+    </div>
+
+    <!-- Footer -->
+    <div class="panel-footer">
+      <button class="footer-link">
+        <span class="replay-dot"></span>
+        会话详情
+      </button>
+      <button class="icon-btn" title="会话设置">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+      </button>
+    </div>
+  </div>
+</div>
+
+
+<!-- ════════════════════════════════════════════════════════ -->
+<!-- PANEL 4: 工作区 + 产物共享区（工厂话题页面）             -->
+<!-- ════════════════════════════════════════════════════════ -->
+<div class="column">
+  <div class="design-label">工作区 + 产物共享区</div>
+  <div class="scenario-desc">工厂话题页面场景，工作区底部固定显示产物共享区</div>
+  <div class="panel">
+    <div class="session-header">
+      <div class="session-label">会话</div>
+      <div class="session-dropdown">
+        <span class="session-dot"></span>
+        <span class="session-name">合同审查自动化</span>
+        <svg class="session-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+      </div>
+    </div>
+
+    <!-- Breadcrumb -->
+    <div class="location-bar">
+      <button class="loc-crumb">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        我的文件
+      </button>
+      <span class="loc-sep">/</span>
+      <button class="loc-crumb active">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+        工作区
+      </button>
+    </div>
+
+    <!-- Toolbar: resources active -->
+    <div class="toolbar">
+      <div class="toolbar-left">
+        <button class="sub-tab">文件</button>
+        <button class="sub-tab active">产物 <span style="font-family:'JetBrains Mono';font-size:10px;opacity:0.5">3</span></button>
+      </div>
+      <div class="toolbar-actions">
+        <button class="icon-btn" title="上传文件">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Resources View -->
+    <div class="file-tree-container">
+      <div class="resource-card">
+        <div class="resource-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+        </div>
+        <div class="resource-info">
+          <div class="resource-title">营收趋势分析图</div>
+          <div class="resource-desc">可视化产物 · 来自数据分析</div>
+        </div>
+      </div>
+
+      <div class="resource-card">
+        <div class="resource-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+        </div>
+        <div class="resource-info">
+          <div class="resource-title">部门预算对比表</div>
+          <div class="resource-desc">可视化产物 · 来自预算模板</div>
+        </div>
+      </div>
+
+      <div class="resource-card">
+        <div class="resource-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><path d="M14 2v6h6"/></svg>
+        </div>
+        <div class="resource-info">
+          <div class="resource-title">合规检查清单</div>
+          <div class="resource-desc">可视化产物 · 来自合规审查</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Share Section (fixed at bottom) -->
+    <div class="share-section">
+      <div class="share-header">
+        <div class="share-title">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+          产物共享区
+        </div>
+        <button class="icon-btn" title="同步共享区" style="width:22px;height:22px">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+        </button>
+      </div>
+      <div class="share-item">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="hsl(140,55%,50%)" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg>
+        <span style="font-size:12px;flex:1">final_report.xlsx</span>
+        <span class="tree-meta">2.3M</span>
+      </div>
+      <div class="share-item">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="hsl(0,65%,58%)" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg>
+        <span style="font-size:12px;flex:1">summary.pdf</span>
+        <span class="tree-meta">480K</span>
+      </div>
+    </div>
+
+    <!-- Footer -->
+    <div class="panel-footer">
+      <button class="footer-link">
+        <span class="replay-dot"></span>
+        会话详情
+      </button>
+      <button class="icon-btn" title="会话设置">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+      </button>
+    </div>
+  </div>
+</div>
+
+</div><!-- /theme-row dark -->
+
+<!-- ════════════════════════════════════════════════════════ -->
+<!-- LIGHT THEME                                            -->
+<!-- ════════════════════════════════════════════════════════ -->
+<div class="theme-divider">
+  <span class="theme-divider-line"></span>
+  <span class="theme-divider-label">Light Theme</span>
+  <span class="theme-divider-line"></span>
+</div>
+
+<div class="theme-row">
+<!-- LIGHT: 默认视图 — 工作区 -->
+<div class="column" data-theme="light">
+  <div class="design-label">Light — 默认视图 · 工作区</div>
+  <div class="scenario-desc">白色主题下的工作区文件树</div>
+  <div class="panel">
+    <div class="session-header">
+      <div class="session-label">会话</div>
+      <div class="session-dropdown">
+        <span class="session-dot"></span>
+        <span class="session-name">Q2 财务报表分析</span>
+        <svg class="session-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+      </div>
+    </div>
+
+    <div class="location-bar">
+      <button class="loc-crumb" title="返回我的文件全局文件">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        我的文件
+      </button>
+      <span class="loc-sep">/</span>
+      <button class="loc-crumb active">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+        工作区
+      </button>
+    </div>
+
+    <div class="toolbar">
+      <div class="toolbar-left">
+        <button class="sub-tab active">文件</button>
+        <button class="sub-tab">产物 <span style="font-family:'JetBrains Mono';font-size:10px;opacity:0.5">2</span></button>
+      </div>
+      <div class="toolbar-actions">
+        <button class="icon-btn" title="上传文件">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        </button>
+        <button class="icon-btn" title="上传文件夹">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m18 9-3-3H9.9a2 2 0 0 1-1.69-.9L7.6 4.2A2 2 0 0 0 5.93 3.3H3a2 2 0 0 0-2 2V18a2 2 0 0 0 2 2h18a2 2 0 0 0 2-2V11a2 2 0 0 0-2-2Z"/><polyline points="12 10 12 16"/><polyline points="9 13 12 10 15 13"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="file-tree-container">
+      <div class="tree-item">
+        <span class="tree-chevron open"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></span>
+        <span class="tree-icon folder"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M20 6h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z" opacity="0.85"/></svg></span>
+        <span class="tree-name">analysis</span>
+      </div>
+      <div class="tree-item">
+        <div class="tree-indent"><div class="tree-indent-guide"></div></div>
+        <span class="tree-icon file-py"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">quarterly_report.py</span>
+        <span class="tree-meta">2.1K</span>
+      </div>
+      <div class="tree-item selected">
+        <div class="tree-indent"><div class="tree-indent-guide"></div></div>
+        <span class="tree-icon file-json"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">config.json</span>
+        <span class="tree-meta">428</span>
+      </div>
+      <div class="tree-item">
+        <div class="tree-indent"><div class="tree-indent-guide"></div></div>
+        <span class="tree-icon file-md"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">README.md</span>
+        <span class="tree-meta">1.3K</span>
+      </div>
+      <div class="tree-item">
+        <span class="tree-chevron"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></span>
+        <span class="tree-icon folder"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M20 6h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z" opacity="0.85"/></svg></span>
+        <span class="tree-name">data</span>
+      </div>
+      <div class="tree-item">
+        <span class="tree-chevron open"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></span>
+        <span class="tree-icon folder"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M20 6h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z" opacity="0.85"/></svg></span>
+        <span class="tree-name">output</span>
+      </div>
+      <div class="tree-item">
+        <div class="tree-indent"><div class="tree-indent-guide"></div></div>
+        <span class="tree-icon file-xlsx"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">Q2_summary.xlsx</span>
+        <span class="tree-meta">86K</span>
+      </div>
+      <div class="tree-item">
+        <div class="tree-indent"><div class="tree-indent-guide"></div></div>
+        <span class="tree-icon file-img"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg></span>
+        <span class="tree-name">chart_revenue.png</span>
+        <span class="tree-meta">240K</span>
+      </div>
+      <div class="tree-item">
+        <span class="tree-icon file-py" style="margin-left:18px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">main.py</span>
+        <span class="tree-meta">540</span>
+      </div>
+      <div class="tree-item">
+        <span class="tree-icon file-md" style="margin-left:18px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">requirements.txt</span>
+        <span class="tree-meta">128</span>
+      </div>
+    </div>
+
+    <div class="panel-footer">
+      <button class="footer-link">
+        <span class="replay-dot"></span>
+        会话详情
+      </button>
+      <button class="icon-btn" title="会话设置">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+      </button>
+    </div>
+  </div>
+</div>
+
+
+<!-- LIGHT: 我的文件全局视图 -->
+<div class="column" data-theme="light">
+  <div class="design-label">Light — 我的文件全局视图</div>
+  <div class="scenario-desc">白色主题下的我的文件根目录，工作区快捷入口置顶</div>
+  <div class="panel">
+    <div class="session-header">
+      <div class="session-label">会话</div>
+      <div class="session-dropdown">
+        <span class="session-dot"></span>
+        <span class="session-name">Q2 财务报表分析</span>
+        <svg class="session-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+      </div>
+    </div>
+
+    <div class="location-bar">
+      <button class="loc-crumb active">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        我的文件
+      </button>
+    </div>
+
+    <div class="workspace-pin">
+      <div class="workspace-pin-icon">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+      </div>
+      <div class="workspace-pin-info">
+        <div class="workspace-pin-label">当前工作区</div>
+        <div class="workspace-pin-path">/workspace</div>
+      </div>
+      <span class="workspace-pin-arrow">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
+      </span>
+    </div>
+
+    <div class="file-tree-container">
+      <div class="tree-item">
+        <span class="tree-chevron"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></span>
+        <span class="tree-icon folder"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M20 6h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z" opacity="0.85"/></svg></span>
+        <span class="tree-name">合同模板</span>
+        <span class="tree-meta">6 项</span>
+      </div>
+      <div class="tree-item">
+        <span class="tree-chevron"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></span>
+        <span class="tree-icon folder"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M20 6h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z" opacity="0.85"/></svg></span>
+        <span class="tree-name">财务数据</span>
+        <span class="tree-meta">12 项</span>
+      </div>
+      <div class="tree-item">
+        <span class="tree-chevron"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></span>
+        <span class="tree-icon folder"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M20 6h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z" opacity="0.85"/></svg></span>
+        <span class="tree-name">参考资料</span>
+        <span class="tree-meta">8 项</span>
+      </div>
+      <div class="tree-item">
+        <span class="tree-chevron"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></span>
+        <span class="tree-icon folder"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M20 6h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z" opacity="0.85"/></svg></span>
+        <span class="tree-name">下载</span>
+        <span class="tree-meta">3 项</span>
+      </div>
+      <div class="tree-item">
+        <span class="tree-icon file-pdf" style="margin-left:18px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">公司章程.pdf</span>
+        <span class="tree-meta">1.8M</span>
+      </div>
+      <div class="tree-item">
+        <span class="tree-icon file-img" style="margin-left:18px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg></span>
+        <span class="tree-name">公章扫描件.png</span>
+        <span class="tree-meta">520K</span>
+      </div>
+    </div>
+
+    <div class="panel-footer">
+      <button class="footer-link">
+        <span class="replay-dot"></span>
+        会话详情
+      </button>
+      <button class="icon-btn" title="会话设置">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+      </button>
+    </div>
+  </div>
+</div>
+
+
+<!-- LIGHT: 深入浏览子目录 -->
+<div class="column" data-theme="light">
+  <div class="design-label">Light — 深入浏览子目录</div>
+  <div class="scenario-desc">白色主题下浏览我的文件子目录</div>
+  <div class="panel">
+    <div class="session-header">
+      <div class="session-label">会话</div>
+      <div class="session-dropdown">
+        <span class="session-dot"></span>
+        <span class="session-name">Q2 财务报表分析</span>
+        <svg class="session-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+      </div>
+    </div>
+
+    <div class="location-bar">
+      <button class="loc-crumb">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        我的文件
+      </button>
+      <span class="loc-sep">/</span>
+      <button class="loc-crumb active">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+        财务数据
+      </button>
+    </div>
+
+    <div class="toolbar">
+      <div class="toolbar-left">
+        <button class="sub-tab active">文件</button>
+      </div>
+      <div class="toolbar-actions">
+        <button class="icon-btn" title="上传文件">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        </button>
+        <button class="icon-btn" title="上传文件夹">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m18 9-3-3H9.9a2 2 0 0 1-1.69-.9L7.6 4.2A2 2 0 0 0 5.93 3.3H3a2 2 0 0 0-2 2V18a2 2 0 0 0 2 2h18a2 2 0 0 0 2-2V11a2 2 0 0 0-2-2Z"/><polyline points="12 10 12 16"/><polyline points="9 13 12 10 15 13"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="file-tree-container">
+      <div class="tree-item">
+        <span class="tree-chevron"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></span>
+        <span class="tree-icon folder"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M20 6h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z" opacity="0.85"/></svg></span>
+        <span class="tree-name">2024年度</span>
+      </div>
+      <div class="tree-item">
+        <span class="tree-chevron open"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg></span>
+        <span class="tree-icon folder"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M20 6h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z" opacity="0.85"/></svg></span>
+        <span class="tree-name">2025年度</span>
+      </div>
+      <div class="tree-item">
+        <div class="tree-indent"><div class="tree-indent-guide"></div></div>
+        <span class="tree-icon file-xlsx"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">Q1_营收.xlsx</span>
+        <span class="tree-meta">1.2M</span>
+      </div>
+      <div class="tree-item selected">
+        <div class="tree-indent"><div class="tree-indent-guide"></div></div>
+        <span class="tree-icon file-xlsx"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">Q2_预算.xlsx</span>
+        <span class="tree-meta">890K</span>
+      </div>
+      <div class="tree-item">
+        <div class="tree-indent"><div class="tree-indent-guide"></div></div>
+        <span class="tree-icon file-xlsx"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">Q2_实际支出.xlsx</span>
+        <span class="tree-meta">1.5M</span>
+      </div>
+      <div class="tree-item">
+        <span class="tree-icon file-pdf" style="margin-left:18px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">审计报告_2024.pdf</span>
+        <span class="tree-meta">3.4M</span>
+      </div>
+      <div class="tree-item">
+        <span class="tree-icon file-doc" style="margin-left:18px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">费用报销政策.docx</span>
+        <span class="tree-meta">78K</span>
+      </div>
+      <div class="tree-item">
+        <span class="tree-icon file-xlsx" style="margin-left:18px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg></span>
+        <span class="tree-name">年度汇总.xlsx</span>
+        <span class="tree-meta">2.3M</span>
+      </div>
+    </div>
+
+    <div class="panel-footer">
+      <button class="footer-link">
+        <span class="replay-dot"></span>
+        会话详情
+      </button>
+      <button class="icon-btn" title="会话设置">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+      </button>
+    </div>
+  </div>
+</div>
+
+
+<!-- LIGHT: 工作区 + 产物共享区 -->
+<div class="column" data-theme="light">
+  <div class="design-label">Light — 工作区 + 产物共享区</div>
+  <div class="scenario-desc">白色主题下工厂话题页面，底部产物共享区</div>
+  <div class="panel">
+    <div class="session-header">
+      <div class="session-label">会话</div>
+      <div class="session-dropdown">
+        <span class="session-dot"></span>
+        <span class="session-name">合同审查自动化</span>
+        <svg class="session-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+      </div>
+    </div>
+
+    <div class="location-bar">
+      <button class="loc-crumb">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        我的文件
+      </button>
+      <span class="loc-sep">/</span>
+      <button class="loc-crumb active">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+        工作区
+      </button>
+    </div>
+
+    <div class="toolbar">
+      <div class="toolbar-left">
+        <button class="sub-tab">文件</button>
+        <button class="sub-tab active">产物 <span style="font-family:'JetBrains Mono';font-size:10px;opacity:0.5">3</span></button>
+      </div>
+      <div class="toolbar-actions">
+        <button class="icon-btn" title="上传文件">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="file-tree-container">
+      <div class="resource-card">
+        <div class="resource-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+        </div>
+        <div class="resource-info">
+          <div class="resource-title">营收趋势分析图</div>
+          <div class="resource-desc">可视化产物 · 来自数据分析</div>
+        </div>
+      </div>
+      <div class="resource-card">
+        <div class="resource-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+        </div>
+        <div class="resource-info">
+          <div class="resource-title">部门预算对比表</div>
+          <div class="resource-desc">可视化产物 · 来自预算模板</div>
+        </div>
+      </div>
+      <div class="resource-card">
+        <div class="resource-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><path d="M14 2v6h6"/></svg>
+        </div>
+        <div class="resource-info">
+          <div class="resource-title">合规检查清单</div>
+          <div class="resource-desc">可视化产物 · 来自合规审查</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="share-section">
+      <div class="share-header">
+        <div class="share-title">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+          产物共享区
+        </div>
+        <button class="icon-btn" title="同步共享区" style="width:22px;height:22px">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+        </button>
+      </div>
+      <div class="share-item">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="hsl(140,50%,38%)" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg>
+        <span style="font-size:12px;flex:1">final_report.xlsx</span>
+        <span class="tree-meta">2.3M</span>
+      </div>
+      <div class="share-item">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="hsl(0,60%,48%)" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/></svg>
+        <span style="font-size:12px;flex:1">summary.pdf</span>
+        <span class="tree-meta">480K</span>
+      </div>
+    </div>
+
+    <div class="panel-footer">
+      <button class="footer-link">
+        <span class="replay-dot"></span>
+        会话详情
+      </button>
+      <button class="icon-btn" title="会话设置">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+      </button>
+    </div>
+  </div>
+</div>
+
+</div><!-- /theme-row light -->
+
+</body>
+</html>

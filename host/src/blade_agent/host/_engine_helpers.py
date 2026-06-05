@@ -385,7 +385,7 @@ def short_session_id() -> str:
     chars = string.ascii_lowercase + string.digits
     now = datetime.now(timezone.utc)
     rand = "".join(chars[b % len(chars)] for b in os.urandom(4))
-    return f"{now.strftime('%m%d-%H%M')}-{rand}"
+    return f"{now.strftime('%Y-%m%d-%H%M')}-{rand}"
 
 
 def extract_message_text(message: Any) -> str:

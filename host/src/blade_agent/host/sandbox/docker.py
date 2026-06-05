@@ -214,8 +214,12 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin):
         self._root.mkdir(parents=True, exist_ok=True)
         # 预建容器 HOME 目录（CONTAINER_AGENT_HOME=/workspace/.home），否则容器内
         # 很多工具会因 HOME 不存在而报错。workspace 是 bind mount，host 侧建好即可。
+        # 当 user_home_host_path 存在时，Docker 会直接 bind mount 到 .home，
+        # 不需要在 host 侧创建 symlink —— server 端通过 session_manager.user_home_for_session() 解析。
         if user_home_host_path is None:
-            (self._root / ".home").mkdir(parents=True, exist_ok=True)
+            home_dir = self._root / ".home"
+            if not home_dir.exists():
+                home_dir.mkdir(parents=True, exist_ok=True)
         self._user_home_host_path = user_home_host_path
         self._session_root = self._root.parent
         self._skills_root = skills_root.resolve() if skills_root is not None else None

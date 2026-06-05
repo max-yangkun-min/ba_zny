@@ -26,7 +26,7 @@ const initialConfig = getStoredConfigSnapshot()
 export const useConfigStore = create<ConfigState>((set, get) => ({
   backendUrl: initialConfig.backendUrl,
   browserUrl: initialConfig.browserUrl,
-  persistentDefault: false,
+  persistentDefault: true,
   persistentDefaultLoaded: false,
   loading: false,
   initialized: false,

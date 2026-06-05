@@ -652,9 +652,9 @@ export function GlobalHeader() {
               规划模式
             </span>
           )}
-          {activeSessionId && session?.is_persistent ? (
-            <span className="inline-flex h-8 shrink-0 items-center rounded-full border border-[hsl(var(--primary))/0.35] bg-[hsl(var(--primary))/0.12] px-3 font-mono text-[11px] text-[hsl(var(--primary))]">
-              云电脑
+          {activeSessionId && session && !session.is_persistent ? (
+            <span className="inline-flex h-8 shrink-0 items-center rounded-full border border-[hsl(var(--muted-foreground))/0.35] bg-[hsl(var(--muted-foreground))/0.12] px-3 font-mono text-[11px] text-[hsl(var(--muted-foreground))]">
+              临时会话
             </span>
           ) : null}
           {editingTitle ? (

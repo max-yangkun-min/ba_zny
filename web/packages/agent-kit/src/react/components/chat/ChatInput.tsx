@@ -1658,6 +1658,23 @@ export function ChatInput({
             onDrop={(event) => {
               event.preventDefault()
               setDragging(false)
+              // 文件树拖拽引用：插入 fileMention 药丸到编辑器
+              const fileRef = event.dataTransfer.getData("application/blade-file-ref")
+              if (fileRef) {
+                try {
+                  const { path, name } = JSON.parse(fileRef) as { path: string; name: string }
+                  const sandboxPath = `/workspace/${path}`
+                  const editor = editorRef.current
+                  if (editor) {
+                    editor.commands.focus("end")
+                    editor.commands.insertContent([
+                      { type: "fileMention", attrs: { path: sandboxPath, name } },
+                      { type: "text", text: " " },
+                    ])
+                  }
+                } catch { /* ignore malformed data */ }
+                return
+              }
               void stableAppendFiles(event.dataTransfer.files)
             }}
           >
@@ -1678,6 +1695,13 @@ export function ChatInput({
                         : "border-[hsl(var(--border))]"
               }`}
             >
+            {dragging && (
+              <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-[hsl(var(--primary)/0.06)]">
+                <span className="rounded-full bg-[hsl(var(--primary)/0.12)] px-4 py-2 text-sm font-medium text-[hsl(var(--primary))]">
+                  松手引用文件
+                </span>
+              </div>
+            )}
             {composerAttachments.length > 0 && (
               <div className="flex max-h-40 flex-col gap-2 overflow-y-auto border-b border-[hsl(var(--border))] px-3 py-2">
                 {imageAttachments.length > 0 && (

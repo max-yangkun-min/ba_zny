@@ -100,6 +100,7 @@ def _resolve_sandbox_path(
     relative_path: str,
     *,
     follow_leaf: bool = True,
+    user_home: Path | None = None,
 ) -> Path:
     sandbox = sandbox.resolve()
     session_root = sandbox.parent.resolve()
@@ -117,9 +118,15 @@ def _resolve_sandbox_path(
         normalized_parts = [part for part in candidate.parts if part not in {"", "."}]
         if normalized_parts and normalized_parts[0] == ".blade":
             target = session_root.joinpath(*normalized_parts)
+        elif normalized_parts and normalized_parts[0] == ".home" and user_home is not None:
+            # .home 路径直接映射到用户文件目录（不依赖文件系统 symlink）
+            target = user_home.joinpath(*normalized_parts[1:])
         else:
             target = sandbox.joinpath(*normalized_parts)
+
     allowed_roots: list[Path] = [sandbox]
+    if user_home is not None:
+        allowed_roots.append(user_home.resolve())
 
     if follow_leaf:
         resolved = Path(os.path.realpath(target))
@@ -144,10 +151,20 @@ def _resolve_sandbox_path(
     return resolved
 
 
-def _to_sandbox_path(sandbox: Path, path: Path) -> str:
+def _to_sandbox_path(sandbox: Path, path: Path, *, user_home: Path | None = None) -> str:
     sandbox = sandbox.resolve()
     path = path.resolve()
-    return path.relative_to(sandbox).as_posix()
+    try:
+        return path.relative_to(sandbox).as_posix()
+    except ValueError:
+        if user_home is not None:
+            user_home_resolved = user_home.resolve()
+            try:
+                rel = path.relative_to(user_home_resolved)
+                return f".home/{rel.as_posix()}" if str(rel) != "." else ".home"
+            except ValueError:
+                pass
+        raise
 
 
 def _validate_new_name(new_name: str) -> str:

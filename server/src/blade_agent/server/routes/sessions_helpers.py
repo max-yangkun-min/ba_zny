@@ -249,13 +249,30 @@ def _get_session_turns(engine, session_id: str):
     return engine.get_messages(session_id)
 
 
-def _require_session_sandbox(session_id: str, user_id: str) -> Path:
+class SandboxContext:
+    """sandbox 路径 + 用户文件目录，供文件 API 路径解析使用。"""
+    __slots__ = ("sandbox", "user_home")
+
+    def __init__(self, sandbox: Path, user_home: Path | None) -> None:
+        self.sandbox = sandbox
+        self.user_home = user_home
+
+
+def _require_session_sandbox(session_id: str, user_id: str) -> SandboxContext:
     engine = get_engine()
     session = _get_readable_session(engine, session_id, user_id)
     if bool(getattr(session, "is_persistent", False)) and session.user_id != user_id:
         raise HTTPException(403, "Access denied")  # 持久会话已禁止分享，防御性兜底
     engine.session_manager.assert_modern_layout(session_id)
-    return engine.session_manager.sandbox_workspace_for_session(session_id).resolve()
+    sandbox = engine.session_manager.sandbox_workspace_for_session(session_id).resolve()
+    # 先查缓存，没有则动态解析
+    user_home = engine.session_manager.user_home_for_session(session_id)
+    if user_home is None:
+        from blade_agent.host._engine_runtime import _resolve_user_home_host_path
+        user_home = _resolve_user_home_host_path(session)
+        if user_home is not None and session.user_id:
+            engine.session_manager.register_user_home(session.user_id, user_home)
+    return SandboxContext(sandbox, user_home)
 
 
 def _delete_tree_entry(parent_fd: int, name: str) -> None:
@@ -464,9 +481,20 @@ def _reject_symlink_path(path: Path) -> None:
         raise HTTPException(400, "Symbolic links are not supported")
 
 
-def _reject_sandbox_root_operation(path: Path, sandbox: Path) -> None:
+_PROTECTED_USER_HOME_DIRS = {"文档", "图片", "视频", "音乐", "项目", "数据集", "智能助手工作空间"}
+
+
+def _reject_sandbox_root_operation(path: Path, sandbox: Path, *, user_home: Path | None = None) -> None:
     if path == sandbox:
         raise HTTPException(400, "cannot operate on sandbox root")
+    if user_home is not None:
+        user_home_resolved = user_home.resolve()
+        # 用户文件根目录本身不可操作
+        if path.resolve() == user_home_resolved:
+            raise HTTPException(403, "用户文件根目录不允许操作")
+        # 用户文件目录下的根级默认文件夹不可删除/重命名
+        if path.parent.resolve() == user_home_resolved and path.name in _PROTECTED_USER_HOME_DIRS:
+            raise HTTPException(403, f"默认文件夹「{path.name}」不允许操作")
 
 
 def _is_share_excluded(name: str) -> bool:

@@ -496,8 +496,7 @@ class FileToolProvider:
             try:
                 with activation_scope(self._file_system, context.session_id):
                     result = await self._file_system.write_file(str(resolved_host_path), content)
-                if file_tags:
-                    set_file_tags(result.path, file_tags)
+                set_file_tags(result.path, file_tags if file_tags else ["AI 生成"])
             except Exception as exc:
                 return _json_error(scrub_host_path(str(exc), context.cwd, self._sandbox_enabled))
             _rpath = Path(result.path)

@@ -16,6 +16,7 @@ from .modes import ModeManager
 
 
 CURRENT_WORKSPACE_VERSION = 1
+AGENT_WORKSPACE_DIR_NAME = "智能助手工作空间"
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +62,8 @@ class SessionManager:
         self._index.set_legacy_checker(self.is_legacy_layout)
         self._mode_manager = mode_manager or ModeManager()
         self._default_model = default_model
+        # user_id → 用户文件目录的 host 路径（由 engine 注册，server 端路径解析使用）
+        self._user_home_paths: dict[str, Path] = {}
 
     @property
     def workspace(self) -> Path:
@@ -73,6 +76,17 @@ class SessionManager:
     @property
     def mode_manager(self) -> ModeManager:
         return self._mode_manager
+
+    def register_user_home(self, user_id: str, path: Path) -> None:
+        """注册用户文件目录的 host 路径，供 server 端路径解析使用。"""
+        self._user_home_paths[user_id] = path.resolve()
+
+    def user_home_for_session(self, session_id: str) -> Path | None:
+        """查询会话对应的用户文件目录。"""
+        session = self._index.get(session_id) if session_id else None
+        if session is None or not session.user_id:
+            return None
+        return self._user_home_paths.get(session.user_id)
 
     def session_root(self, session_id: str) -> Path:
         return self._workspace / session_id
@@ -114,13 +128,18 @@ class SessionManager:
         return True
 
     def sandbox_workspace_for_session(self, session_id: str) -> Path:
-        """根据 session 是否持久返回 sandbox / file API 实际使用的 workspace root。
+        """返回 sandbox / file API 实际使用的 workspace root。
 
-        持久会话使用 user 级共享路径，避免复用容器时 /workspace 挂载点指向旧
-        session 目录、导致命令和 file API 操作不同步。
+        仅持久会话且用户文件目录已注册时，workspace 在 user_home/智能助手工作空间/{session_id} 下，
+        让文件在 blade-os 文件管理器中可见。临时会话始终 fallback 到本地 workspace 目录。
         """
         session = self._index.get(session_id) if session_id else None
         if session is not None and session.is_persistent and session.user_id:
+            user_home = self._user_home_paths.get(session.user_id)
+            if user_home is not None:
+                path = user_home / AGENT_WORKSPACE_DIR_NAME / session_id
+                path.mkdir(parents=True, exist_ok=True)
+                return path
             path = self.persistent_user_workspace(session.user_id)
             path.mkdir(parents=True, exist_ok=True)
             return path
