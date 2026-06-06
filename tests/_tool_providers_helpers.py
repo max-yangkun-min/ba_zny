@@ -99,8 +99,17 @@ class FakeFileSystem:
             return ReadResult("one\nthree\n", "sum-3", 2)
         return self._reads[name]
 
+    async def read_file_bytes(self, path: str) -> bytes:
+        name = Path(path).name
+        if name == "photo.png":
+            return b"\x89PNG\r\n\x1a\nplaceholder"
+        return self._reads[name].content.encode("utf-8")
+
     async def write_file(self, path: str, content: str) -> WriteResult:
         self.write_calls.append((path, content))
+        name = Path(path).name
+        checksum = "sum-3" if name == "edited.txt" else f"sum-{len(self.write_calls) + 1}"
+        self._reads[name] = ReadResult(content, checksum, len(content.splitlines()))
         return WriteResult(chars_written=len(content), path=f"/tmp/{Path(path).name}")
 
     async def edit_file(self, path: str, old: str, new: str) -> EditResult:

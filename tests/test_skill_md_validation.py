@@ -120,6 +120,10 @@ def _context(cwd: Path, mode: str = "executing") -> ToolCallContext:
     return ToolCallContext(session_id="s1", loop_name="root", cwd=str(cwd), mode=mode)
 
 
+def _display_path(tmp_path: Path, relative_path: str) -> str:
+    return f"/root/智能助手工作空间/{tmp_path.name}/{relative_path}"
+
+
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
@@ -221,9 +225,8 @@ async def test_rolls_back_invalid_skill_md_edit(tmp_path: Path) -> None:
     result = await provider.call_tool(
         "Edit",
         {
-            "file_path": "skill_data/SKILL.md",
-            "old_string": "## 何时使用",
-            "new_string": "## 使用说明",
+            "path": "skill_data/SKILL.md",
+            "edits": [{"old_text": "## 何时使用", "new_text": "## 使用说明"}],
             "expected_checksum": "skill-sum-1",
         },
         context=_context(tmp_path),
@@ -231,4 +234,10 @@ async def test_rolls_back_invalid_skill_md_edit(tmp_path: Path) -> None:
     assert result.is_error is True
     assert "已回滚本次编辑" in json.loads(result.output)["error"]
     assert file_system.content == original
-    assert file_system.write_calls == [(str((tmp_path / "skill_data" / "SKILL.md").resolve()), original)]
+    assert file_system.write_calls == [
+        (
+            _display_path(tmp_path, "skill_data/SKILL.md"),
+            original.replace("## 何时使用", "## 使用说明", 1),
+        ),
+        (_display_path(tmp_path, "skill_data/SKILL.md"), original),
+    ]

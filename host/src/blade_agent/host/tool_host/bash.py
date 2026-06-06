@@ -130,6 +130,14 @@ class BashToolProvider:
                 parameters={
                     "type": "object",
                     "properties": {
+                        "description": {
+                            "type": "string",
+                            "description": (
+                                "命令用途的中文简短说明，必须使用中文概括本次命令要做什么；"
+                                "严禁直接使用英文命令名或英文短语（如 'run tests'、'list files'）；"
+                                "长度控制在 5-10 个汉字。示例：运行单元测试、查看后端日志、列出项目文件"
+                            ),
+                        },
                         "command": {
                             "type": "string",
                             "description": (
@@ -151,16 +159,8 @@ class BashToolProvider:
                             "description": "附加环境变量",
                             "additionalProperties": {"type": "string"},
                         },
-                        "description": {
-                            "type": "string",
-                            "description": (
-                                "命令用途的中文简短说明，必须使用中文概括本次命令要做什么；"
-                                "严禁直接使用英文命令名或英文短语（如 'run tests'、'list files'）；"
-                                "长度控制在 2-20 个汉字。示例：运行测试、查看日志、列出文件"
-                            ),
-                        },
                     },
-                    "required": ["command", "description"],
+                    "required": ["description", "command"],
                 },
             ),
             ToolSpec(
@@ -170,6 +170,14 @@ class BashToolProvider:
                 parameters={
                     "type": "object",
                     "properties": {
+                        "description": {
+                            "type": "string",
+                            "description": (
+                                "后台命令用途的中文简短说明，必须使用中文概括本次命令要做什么；"
+                                "严禁直接使用英文命令名或英文短语（如 'run server'、'watch logs'）；"
+                                "长度控制在 5-10 个汉字。示例：启动后端服务、监听运行日志、构建前端项目"
+                            ),
+                        },
                         "command": {
                             "type": "string",
                             "description": (
@@ -185,16 +193,8 @@ class BashToolProvider:
                             "type": "string",
                             "description": "可选的任务 ID",
                         },
-                        "description": {
-                            "type": "string",
-                            "description": (
-                                "后台命令用途的中文简短说明，必须使用中文概括本次命令要做什么；"
-                                "严禁直接使用英文命令名或英文短语（如 'run server'、'watch logs'）；"
-                                "长度控制在 2-20 个汉字。示例：启动服务、监听日志、构建项目"
-                            ),
-                        },
                     },
-                    "required": ["command", "description"],
+                    "required": ["description", "command"],
                 },
             ),
         ]

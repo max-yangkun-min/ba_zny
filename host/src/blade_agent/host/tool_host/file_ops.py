@@ -49,6 +49,10 @@ _PDF_PAGE_HEADER_PATTERN = re.compile(r"^---\s*Page\s+\d+\s*/\s*\d+\s*---$", re.
 _validate_skill_md = validate_skill_md
 
 
+class _EditMatchError(ValueError):
+    pass
+
+
 def _json_error(message: str) -> ToolResult:
     return ToolResult(output=json.dumps({"error": message}, ensure_ascii=False), is_error=True)
 
@@ -90,6 +94,80 @@ def _format_read_output(
         )
     final_output = f"{output}{note}" if output or note else "（未提取到文本内容）"
     return ToolResult(output=final_output, metadata={"total_lines": total_lines})
+
+
+def _line_number_at(text: str, index: int) -> int:
+    return text.count("\n", 0, index) + 1
+
+
+def _format_occurrence_lines(text: str, indices: list[int]) -> str:
+    lines = [_line_number_at(text, index) for index in indices[:10]]
+    suffix = " 等" if len(indices) > 10 else ""
+    return ", ".join(str(line) for line in lines) + suffix
+
+
+def _find_exact_indices(text: str, old_text: str) -> list[int]:
+    indices: list[int] = []
+    start = 0
+    while True:
+        index = text.find(old_text, start)
+        if index < 0:
+            return indices
+        indices.append(index)
+        start = index + max(len(old_text), 1)
+
+
+def _find_fuzzy_whitespace_matches(text: str, old_text: str) -> list[re.Match[str]]:
+    parts = re.split(r"(\s+)", old_text)
+    pattern = "".join(r"\s+" if part.isspace() else re.escape(part) for part in parts if part)
+    if not pattern:
+        return []
+    return list(re.finditer(pattern, text))
+
+
+def _replace_one_edit(content: str, edit: dict[str, Any]) -> tuple[str, int]:
+    old_text = edit.get("old_text")
+    new_text = edit.get("new_text")
+    replace_all = bool(edit.get("all", False))
+    if not isinstance(old_text, str) or not isinstance(new_text, str):
+        raise _EditMatchError("每个 edit 必须包含字符串 old_text 和 new_text")
+    if old_text == "":
+        raise _EditMatchError("old_text 不能为空。追加文件请使用 Bash，例如 cat >> file <<'EOF' ... EOF")
+
+    old_normalized = old_text.replace("\r\n", "\n")
+    new_normalized = new_text.replace("\r\n", "\n")
+    exact_indices = _find_exact_indices(content, old_normalized)
+    if exact_indices:
+        if len(exact_indices) > 1 and not replace_all:
+            lines = _format_occurrence_lines(content, exact_indices)
+            raise _EditMatchError(
+                f"old_text 匹配了 {len(exact_indices)} 处（行 {lines}），请补充更多上下文或设置 all: true"
+            )
+        count = len(exact_indices) if replace_all else 1
+        if replace_all:
+            return content.replace(old_normalized, new_normalized), count
+        return content.replace(old_normalized, new_normalized, 1), count
+
+    fuzzy_matches = _find_fuzzy_whitespace_matches(content, old_normalized)
+    if fuzzy_matches:
+        if len(fuzzy_matches) > 1:
+            lines = _format_occurrence_lines(content, [match.start() for match in fuzzy_matches])
+            raise _EditMatchError(
+                f"old_text 存在空白差异，模糊匹配到 {len(fuzzy_matches)} 处（行 {lines}），请补充更多上下文"
+            )
+        match = fuzzy_matches[0]
+        return content[: match.start()] + new_normalized + content[match.end() :], 1
+
+    raise _EditMatchError("在文件中未找到 old_text")
+
+
+def _normalize_edit_arguments(arguments: dict[str, Any]) -> tuple[str, list[dict[str, Any]], str]:
+    path_value = arguments.get("path")
+    file_path = str(path_value or "").strip()
+    expected_checksum = str(arguments.get("expected_checksum", "")).strip()
+    edits_value = arguments.get("edits")
+    edits = [edit for edit in edits_value if isinstance(edit, dict)] if isinstance(edits_value, list) else []
+    return file_path, edits, expected_checksum
 
 
 def _log_document_read_strategy(document_path: Path, metadata: dict[str, Any]) -> None:
@@ -152,6 +230,10 @@ class FileToolProvider:
                 parameters={
                     "type": "object",
                     "properties": {
+                        "description": {
+                            "type": "string",
+                            "description": "读取意图的中文简短说明，5-10 个汉字。示例：查看配置文件、确认接口定义",
+                        },
                         "file_path": {"type": "string", "description": "文件路径"},
                         "offset": {"type": "integer", "description": "起始行号，从 1 开始。读取图片时不要传此参数。"},
                         "limit": {
@@ -173,7 +255,7 @@ class FileToolProvider:
                             "description": 'PDF 页码范围，例如 "1-3"、"2,4,6-8"',
                         },
                     },
-                    "required": ["file_path"],
+                    "required": ["description", "file_path"],
                 },
             ),
             ToolSpec(
@@ -183,6 +265,10 @@ class FileToolProvider:
                 parameters={
                     "type": "object",
                     "properties": {
+                        "description": {
+                            "type": "string",
+                            "description": "写入意图的中文简短说明，5-10 个汉字。示例：创建首页组件、更新接口配置",
+                        },
                         "file_path": {"type": "string", "description": "文件路径"},
                         "content": {"type": "string", "description": "完整文件内容"},
                         "tags": {
@@ -193,25 +279,49 @@ class FileToolProvider:
                             ],
                         },
                     },
-                    "required": ["file_path", "content"],
+                    "required": ["description", "file_path", "content"],
                 },
             ),
             ToolSpec(
                 name="Edit",
                 display_name="编辑文件",
-                description="精确替换文件中的一段内容，必须先读取 checksum。",
+                description=(
+                    "对同一个文件执行一组字符串替换，支持空白差异模糊匹配。必须先 Read 文件。"
+                    "追加、前置、按行插入、删除行、正则替换请使用 Bash/sed。"
+                ),
                 parameters={
                     "type": "object",
                     "properties": {
-                        "file_path": {"type": "string", "description": "文件路径"},
-                        "old_string": {"type": "string", "description": "要替换的原始内容"},
-                        "new_string": {"type": "string", "description": "替换后的内容"},
-                        "expected_checksum": {
+                        "description": {
                             "type": "string",
-                            "description": "Read 返回的 checksum",
+                            "description": "编辑意图的中文简短说明，5-10 个汉字。示例：修复提交逻辑、调整页面样式",
+                        },
+                        "path": {"type": "string", "description": "文件路径"},
+                        "edits": {
+                            "type": "array",
+                            "description": "替换列表；按顺序应用到同一个文件",
+                            "minItems": 1,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "old_text": {
+                                        "type": "string",
+                                        "description": "要查找的原始文本，必须非空且默认唯一匹配",
+                                    },
+                                    "new_text": {
+                                        "type": "string",
+                                        "description": "替换后的文本",
+                                    },
+                                    "all": {
+                                        "type": "boolean",
+                                        "description": "为 true 时替换所有精确匹配；默认只允许唯一匹配",
+                                    },
+                                },
+                                "required": ["old_text", "new_text"],
+                            },
                         },
                     },
-                    "required": ["file_path", "old_string", "new_string", "expected_checksum"],
+                    "required": ["description", "path", "edits"],
                 },
             ),
             ToolSpec(
@@ -548,16 +658,11 @@ class FileToolProvider:
             )
 
         if local_name == "Edit":
-            file_path = str(arguments.get("file_path", "")).strip()
-            old_string = str(arguments.get("old_string", ""))
-            new_string = str(arguments.get("new_string", ""))
-            expected_checksum = str(arguments.get("expected_checksum", "")).strip()
+            file_path, edits, expected_checksum = _normalize_edit_arguments(arguments)
             if not file_path:
-                return _json_error("file_path 参数必填")
-            if not old_string:
-                return _json_error("old_string 参数必填")
-            if not expected_checksum:
-                return _json_error("expected_checksum 参数必填")
+                return _json_error("path 参数必填")
+            if not edits:
+                return _json_error("edits 参数必填")
             try:
                 resolved_path = _resolve_path(
                     file_path,
@@ -573,49 +678,24 @@ class FileToolProvider:
                     current = await self._file_system.read_file(runtime_path)
             except Exception as exc:
                 return _json_error(scrub_host_path(str(exc), context.cwd))
-            if current.checksum != expected_checksum:
+            if expected_checksum and current.checksum != expected_checksum:
                 return _json_error("文件自上次读取后已被修改，请重新调用 Read 获取最新 checksum。")
 
             normalized = current.content.replace("\r\n", "\n")
-            old_normalized = old_string.replace("\r\n", "\n")
-            matches = normalized.count(old_normalized)
-            if matches == 0:
-                # 去掉空格再模糊匹配一次，定位可能的空格差异
-                def _strip_spaces(s: str) -> str:
-                    return s.replace(" ", "").replace("\t", "")
-
-                norm_lines = normalized.splitlines(keepends=True)
-                old_lines = old_normalized.splitlines(keepends=True)
-                fuzzy_pos: list[int] = []
-                stripped_old = [_strip_spaces(line) for line in old_lines]
-                for i in range(len(norm_lines) - len(old_lines) + 1):
-                    stripped_chunk = [_strip_spaces(line) for line in norm_lines[i : i + len(old_lines)]]
-                    if stripped_chunk == stripped_old:
-                        fuzzy_pos.append(i + 1)
-
-                if fuzzy_pos:
-                    # 用文件中实际内容替换 old_string 进行编辑
-                    actual_old = "".join(norm_lines[fuzzy_pos[0] - 1 : fuzzy_pos[0] - 1 + len(old_lines)])
-                    if len(fuzzy_pos) > 1:
-                        return _json_error(
-                            f"old_string 存在空格差异，模糊匹配到 {len(fuzzy_pos)} 处（行 "
-                            + ", ".join(str(p) for p in fuzzy_pos)
-                            + "），请补充更多上下文"
-                        )
-                    old_normalized = actual_old
-                    old_string = actual_old
-                else:
-                    return _json_error("在文件中未找到 old_string")
-                matches = 1
-            if matches > 1:
-                return _json_error(f"old_string 匹配了 {matches} 处，请补充更多上下文")
+            try:
+                updated_content = normalized
+                total_replacements = 0
+                for edit in edits:
+                    updated_content, count = _replace_one_edit(updated_content, edit)
+                    total_replacements += count
+            except _EditMatchError as exc:
+                return _json_error(str(exc))
 
             try:
                 with activation_scope(self._file_system, context.session_id):
-                    result = await self._file_system.edit_file(
+                    result = await self._file_system.write_file(
                         runtime_path,
-                        old_string,
-                        new_string,
+                        updated_content,
                     )
                     updated = await self._file_system.read_file(runtime_path)
             except Exception as exc:
@@ -664,7 +744,7 @@ class FileToolProvider:
                 if error is not None:
                     return await _rollback_edit(error)
 
-            output = f"已更新 {Path(result.path).name}。[checksum: {updated.checksum}]"
+            output = f"已更新 {Path(result.path).name}，完成 {total_replacements} 处替换。[checksum: {updated.checksum}]"
             if skill_feedback is not None:
                 output = f"{output}\n\n{skill_feedback}"
             return ToolResult(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from typing import Any
 
 import yaml
@@ -223,6 +224,28 @@ def _tool_result_has_error(raw: Any) -> bool:
 
 
 def _apply_plan_edit(plan_yaml: str, arguments: dict[str, Any]) -> str:
+    edits = arguments.get("edits")
+    if isinstance(edits, list):
+        updated = plan_yaml
+        for edit in edits:
+            if not isinstance(edit, dict):
+                continue
+            old_text = edit.get("old_text")
+            new_text = edit.get("new_text")
+            if not isinstance(old_text, str) or not isinstance(new_text, str):
+                continue
+            if not updated:
+                continue
+            next_updated = _apply_plan_replace_edit(
+                updated,
+                old_text,
+                new_text,
+                replace_all=edit.get("all") is True,
+            )
+            if next_updated is not None:
+                updated = next_updated
+        return updated
+
     old_string = arguments.get("old_string")
     new_string = arguments.get("new_string")
     if not isinstance(old_string, str) or not isinstance(new_string, str):
@@ -230,6 +253,35 @@ def _apply_plan_edit(plan_yaml: str, arguments: dict[str, Any]) -> str:
     if not plan_yaml or old_string not in plan_yaml:
         return plan_yaml
     return plan_yaml.replace(old_string, new_string, 1)
+
+
+def _apply_plan_replace_edit(
+    content: str,
+    old_text: str,
+    new_text: str,
+    *,
+    replace_all: bool,
+) -> str | None:
+    old_normalized = old_text.replace("\r\n", "\n")
+    new_normalized = new_text.replace("\r\n", "\n")
+    if not old_normalized:
+        return None
+    if old_normalized in content:
+        return (
+            content.replace(old_normalized, new_normalized)
+            if replace_all
+            else content.replace(old_normalized, new_normalized, 1)
+        )
+
+    parts = re.split(r"(\s+)", old_normalized)
+    pattern = "".join(r"\s+" if part.isspace() else re.escape(part) for part in parts if part)
+    if not pattern:
+        return None
+    matches = list(re.finditer(pattern, content))
+    if len(matches) != 1:
+        return None
+    match = matches[0]
+    return content[: match.start()] + new_normalized + content[match.end() :]
 
 
 def plan_data_to_tasks(data: Any) -> list[dict[str, Any]]:
@@ -336,9 +388,13 @@ def extract_plan_yaml_from_history_entries(entries: list[dict[str, Any]]) -> str
                 continue
 
             arguments = _load_json_arguments(function.get("arguments"))
-            if not isinstance(arguments, dict) or not _is_plan_yaml_path(
-                arguments.get("file_path")
-            ):
+            if not isinstance(arguments, dict):
+                continue
+            if tool_name == "Edit":
+                path_argument = arguments.get("path") or arguments.get("file_path")
+            else:
+                path_argument = arguments.get("file_path")
+            if not _is_plan_yaml_path(path_argument):
                 continue
 
             if tool_name == "Write":

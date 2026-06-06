@@ -1,6 +1,7 @@
 """Tests for plan progress helper functions and tracker behavior."""
 
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -185,6 +186,161 @@ def test_extract_plan_yaml_from_history_entries_prefers_plan_status_snapshot() -
     )
 
     assert plan_yaml == "title: new"
+
+
+def test_extract_plan_yaml_from_history_entries_replays_replace_mode_edit_path() -> None:
+    plan_yaml = extract_plan_yaml_from_history_entries(
+        [
+            {
+                "kind": "message",
+                "message": {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": "call-1",
+                            "function": {
+                                "name": "Write",
+                                "arguments": json.dumps(
+                                    {
+                                        "file_path": "PLAN.yaml",
+                                        "content": "title: demo\nobjective: old\nsteps: []\n",
+                                    }
+                                ),
+                            },
+                        },
+                        {
+                            "id": "call-2",
+                            "function": {
+                                "name": "Edit",
+                                "arguments": json.dumps(
+                                    {
+                                        "path": "PLAN.yaml",
+                                        "edits": [
+                                            {"old_text": "objective: old", "new_text": "objective: new"}
+                                        ],
+                                    }
+                                ),
+                            },
+                        },
+                    ],
+                },
+            },
+            {
+                "kind": "message",
+                "message": {"role": "tool", "tool_call_id": "call-1", "content": "ok"},
+            },
+            {
+                "kind": "message",
+                "message": {"role": "tool", "tool_call_id": "call-2", "content": "ok"},
+            },
+        ]
+    )
+
+    assert plan_yaml == "title: demo\nobjective: new\nsteps: []\n"
+
+
+def test_extract_plan_yaml_from_history_entries_replays_fuzzy_replace_mode_edit() -> None:
+    plan_yaml = extract_plan_yaml_from_history_entries(
+        [
+            {
+                "kind": "message",
+                "message": {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": "call-1",
+                            "function": {
+                                "name": "Write",
+                                "arguments": json.dumps(
+                                    {
+                                        "file_path": "PLAN.yaml",
+                                        "content": "title: demo\nobjective: ship it\nsteps:\n    - label: old\n",
+                                    }
+                                ),
+                            },
+                        },
+                        {
+                            "id": "call-2",
+                            "function": {
+                                "name": "Edit",
+                                "arguments": json.dumps(
+                                    {
+                                        "path": "PLAN.yaml",
+                                        "edits": [
+                                            {
+                                                "old_text": "steps:\n  - label: old",
+                                                "new_text": "steps:\n    - label: new",
+                                            }
+                                        ],
+                                    }
+                                ),
+                            },
+                        },
+                    ],
+                },
+            },
+            {
+                "kind": "message",
+                "message": {"role": "tool", "tool_call_id": "call-1", "content": "ok"},
+            },
+            {
+                "kind": "message",
+                "message": {"role": "tool", "tool_call_id": "call-2", "content": "ok"},
+            },
+        ]
+    )
+
+    assert plan_yaml == "title: demo\nobjective: ship it\nsteps:\n    - label: new\n"
+
+
+def test_extract_plan_yaml_from_history_entries_replays_legacy_edit_file_path() -> None:
+    plan_yaml = extract_plan_yaml_from_history_entries(
+        [
+            {
+                "kind": "message",
+                "message": {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": "call-1",
+                            "function": {
+                                "name": "Write",
+                                "arguments": json.dumps(
+                                    {
+                                        "file_path": "PLAN.yaml",
+                                        "content": "title: demo\nobjective: old\nsteps: []\n",
+                                    }
+                                ),
+                            },
+                        },
+                        {
+                            "id": "call-2",
+                            "function": {
+                                "name": "Edit",
+                                "arguments": json.dumps(
+                                    {
+                                        "file_path": "PLAN.yaml",
+                                        "old_string": "objective: old",
+                                        "new_string": "objective: new",
+                                    }
+                                ),
+                            },
+                        },
+                    ],
+                },
+            },
+            {
+                "kind": "message",
+                "message": {"role": "tool", "tool_call_id": "call-1", "content": "ok"},
+            },
+            {
+                "kind": "message",
+                "message": {"role": "tool", "tool_call_id": "call-2", "content": "ok"},
+            },
+        ]
+    )
+
+    assert plan_yaml == "title: demo\nobjective: new\nsteps: []\n"
 
 
 class _CollectingHandler:

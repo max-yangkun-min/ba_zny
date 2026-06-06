@@ -122,6 +122,7 @@ def test_vibe_coding_v2_prompt_renders_template_ports_and_blade_ui() -> None:
     assert "| `react-fastapi` | React + FastAPI 前后端 Web 应用，适合带界面的业务应用 |" in prompt
     assert 'mkdir -p "$PROJECT_NAME"' in prompt
     assert 'cp -R .code_templates/react-fastapi/. "$PROJECT_NAME/"' in prompt
+    assert "必须先阅读项目目录内的 `开发规范.md`" in prompt
     assert "| 5000 | http://app.local:30000 |" in prompt
     assert "| 5001 | http://app.local:30001 |" in prompt
     assert 'blade ui --url "<用户访问地址>"' in prompt

@@ -56,4 +56,85 @@ describe("PlanVisualization", () => {
     expect(parsePlanMessages(undefined as never).searchResults).toEqual([])
     expect(extractLatestPlanMessages(undefined as never)).toEqual([])
   })
+
+  it("replays PLAN.yaml edits that use the replace-mode path argument", () => {
+    const originalPlan = [
+      "title: demo",
+      "objective: ship it",
+      "steps:",
+      "  - label: old step",
+      "",
+    ].join("\n")
+    const edited = parsePlanMessages([
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [
+          {
+            id: "write-plan",
+            name: "Write",
+            arguments: JSON.stringify({ file_path: "PLAN.yaml", content: originalPlan }),
+            result: "ok",
+            status: "done",
+          },
+          {
+            id: "edit-plan",
+            name: "Edit",
+            arguments: JSON.stringify({
+              path: "PLAN.yaml",
+              edits: [{ old_text: "old step", new_text: "new step" }],
+            }),
+            result: "ok",
+            status: "done",
+          },
+        ],
+      },
+    ])
+
+    expect(edited.parseError).toBeNull()
+    expect(edited.plan?.root.children[0]?.label).toBe("new step")
+  })
+
+  it("replays fuzzy-whitespace PLAN.yaml edits from replace mode", () => {
+    const originalPlan = [
+      "title: demo",
+      "objective: ship it",
+      "steps:",
+      "    - label: old step",
+      "",
+    ].join("\n")
+    const edited = parsePlanMessages([
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [
+          {
+            id: "write-plan",
+            name: "Write",
+            arguments: JSON.stringify({ file_path: "PLAN.yaml", content: originalPlan }),
+            result: "ok",
+            status: "done",
+          },
+          {
+            id: "edit-plan",
+            name: "Edit",
+            arguments: JSON.stringify({
+              path: "PLAN.yaml",
+              edits: [
+                {
+                  old_text: "steps:\n  - label: old step",
+                  new_text: "steps:\n    - label: new step",
+                },
+              ],
+            }),
+            result: "ok",
+            status: "done",
+          },
+        ],
+      },
+    ])
+
+    expect(edited.parseError).toBeNull()
+    expect(edited.plan?.root.children[0]?.label).toBe("new step")
+  })
 })

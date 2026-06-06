@@ -110,6 +110,30 @@ function buildWritePreview(content: string): DiffLine[] {
   }))
 }
 
+function buildEditPreview(args: Record<string, unknown> | null): DiffLine[] {
+  const edits = Array.isArray(args?.edits) ? args.edits : null
+  if (edits) {
+    return edits.flatMap((rawEdit, index) => {
+      if (!isPlainObject(rawEdit)) {
+        return []
+      }
+      const oldText = getStringValue(rawEdit, "old_text") ?? ""
+      const newText = getStringValue(rawEdit, "new_text") ?? ""
+      const lines = computeDiff(oldText, newText)
+      return index === 0
+        ? lines
+        : [
+            { type: "unchanged", value: "", oldLine: null, newLine: null },
+            ...lines,
+          ]
+    })
+  }
+
+  const oldString = getStringValue(args, "old_string") ?? ""
+  const newString = getStringValue(args, "new_string") ?? ""
+  return computeDiff(oldString, newString)
+}
+
 function extractChecksum(result?: unknown): string | null {
   const text = typeof result === "string" ? result : null
   const match = text?.match(/\[checksum:\s*([^\]]+)\]/)
@@ -124,12 +148,11 @@ export function FileEditRenderer({ toolCall }: ToolRendererProps) {
   const fileName = getFileName(filePath)
   const errorMessage = extractErrorMessage(toolCall.result)
   const checksum = extractChecksum(toolCall.result)
+  const description = getStringValue(args, "description")
 
   const writeContent = getStringValue(args, "content") ?? ""
-  const oldString = getStringValue(args, "old_string") ?? ""
-  const newString = getStringValue(args, "new_string") ?? ""
   const diffLines =
-    normalizedName === "Write" ? buildWritePreview(writeContent) : computeDiff(oldString, newString)
+    normalizedName === "Write" ? buildWritePreview(writeContent) : buildEditPreview(args)
   const resultStr = typeof toolCall.result === "string" ? toolCall.result : null
   const summaryText = resultStr?.trim() && !errorMessage ? resultStr.trim() : null
 
@@ -150,6 +173,12 @@ export function FileEditRenderer({ toolCall }: ToolRendererProps) {
           </span>
         ) : null}
       </div>
+
+      {description ? (
+        <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/35 px-3 py-2 text-[11px] text-[hsl(var(--muted-foreground))]">
+          {description}
+        </div>
+      ) : null}
 
       {errorMessage ? (
         <div className="rounded-lg border border-red-500/30 bg-red-500/8 px-3 py-2 text-[11px] text-red-300">

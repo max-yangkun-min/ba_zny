@@ -274,6 +274,12 @@ export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
       const description = getCommandDescription(args)
       return description ? `后台执行：${description}` : "后台执行命令"
     }
+    case "Read":
+    case "Write":
+    case "Edit": {
+      const description = getCommandDescription(args)
+      return description || baseLabel
+    }
     case "Ls": {
       const path = args && typeof args.path === "string" ? args.path : ""
       return path ? `${baseLabel}「${path}」` : baseLabel

@@ -117,10 +117,7 @@ export function VibeCodingPage() {
       setProjectRequirement("")
       await queryClient.invalidateQueries({ queryKey: ["vibe-coding-v2", "sessions"] })
       navigate(`/sol/${VIBE_CODING_V2_SOLUTION_ID}/sess/${result.session_id}`)
-      const message = buildMessageContent(
-        `阅读当前项目框架内《开发规范》然后开发应用：${intent}`,
-        [],
-      )
+      const message = buildMessageContent(intent, [])
       getSocket().send(result.session_id, message, "executing")
     },
     onError: (error) => {

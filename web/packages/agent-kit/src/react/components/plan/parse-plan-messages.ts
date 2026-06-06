@@ -13,6 +13,45 @@ const READ_FILE_TOOLS = new Set(["Read"])
 const PLAN_WRITE_TOOLS = new Set(["Write"])
 const PLAN_EDIT_TOOLS = new Set(["Edit"])
 
+function isPlanYamlPath(value: unknown): value is string {
+  return typeof value === "string" && (value === "PLAN.yaml" || value.endsWith("/PLAN.yaml"))
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+function applyReplaceEdit(
+  content: string,
+  oldText: string,
+  newText: string,
+  replaceAll: boolean,
+): string | null {
+  if (!oldText) {
+    return null
+  }
+  if (content.includes(oldText)) {
+    return replaceAll ? content.split(oldText).join(newText) : content.replace(oldText, newText)
+  }
+
+  const pattern = oldText
+    .split(/(\s+)/u)
+    .filter((part) => part.length > 0)
+    .map((part) => (/\s+/u.test(part) ? "\\s+" : escapeRegExp(part)))
+    .join("")
+  if (!pattern) {
+    return null
+  }
+  const matches = [...content.matchAll(new RegExp(pattern, "gu"))]
+  if (matches.length !== 1) {
+    return null
+  }
+  const match = matches[0]
+  const start = match.index
+  const end = start + match[0].length
+  return `${content.slice(0, start)}${newText}${content.slice(end)}`
+}
+
 function getSkillId(payload: { skill_id?: string; name?: string } | null | undefined): string {
   if (!payload) {
     return ""
@@ -115,6 +154,22 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
   }
 
   const applyPlanEdit = (args: Record<string, unknown>) => {
+    if (Array.isArray(args.edits)) {
+      for (const rawEdit of args.edits) {
+        if (!rawEdit || typeof rawEdit !== "object" || Array.isArray(rawEdit)) {
+          continue
+        }
+        const edit = rawEdit as Record<string, unknown>
+        const oldText = typeof edit.old_text === "string" ? edit.old_text : ""
+        const newText = typeof edit.new_text === "string" ? edit.new_text : ""
+        if (!planContent) {
+          continue
+        }
+        planContent = applyReplaceEdit(planContent, oldText, newText, edit.all === true) ?? planContent
+      }
+      return
+    }
+
     const oldString = typeof args.old_string === "string" ? args.old_string : ""
     const newString = typeof args.new_string === "string" ? args.new_string : ""
     if (!planContent || !oldString || !planContent.includes(oldString)) {
@@ -223,11 +278,7 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
             file_path?: unknown
             content?: unknown
           }
-          if (
-            typeof args.file_path === "string" &&
-            (args.file_path === "PLAN.yaml" || args.file_path.endsWith("/PLAN.yaml")) &&
-            typeof args.content === "string"
-          ) {
+          if (isPlanYamlPath(args.file_path) && typeof args.content === "string") {
             setPlanContent(args.content, 1)
           }
         } catch {}
@@ -241,13 +292,11 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
         try {
           const args = JSON.parse(tc.arguments) as {
             file_path?: unknown
+            path?: unknown
             old_string?: unknown
             new_string?: unknown
           }
-          if (
-            typeof args.file_path === "string" &&
-            (args.file_path === "PLAN.yaml" || args.file_path.endsWith("/PLAN.yaml"))
-          ) {
+          if (isPlanYamlPath(args.path) || isPlanYamlPath(args.file_path)) {
             applyPlanEdit(args as Record<string, unknown>)
           }
         } catch {}

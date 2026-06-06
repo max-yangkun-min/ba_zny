@@ -77,6 +77,7 @@ async def test_file_tool_provider_resolves_relative_paths_from_context_cwd(tmp_p
     nested = user_workspace / "nested"
     nested.mkdir(parents=True)
     (nested / "notes.txt").write_text("alpha\nbeta\n", encoding="utf-8")
+    (nested / "edited.txt").write_text("", encoding="utf-8")
 
     await provider.call_tool("Read", {"file_path": "nested/notes.txt"}, context=_context(user_workspace))
     await provider.call_tool(
@@ -87,9 +88,8 @@ async def test_file_tool_provider_resolves_relative_paths_from_context_cwd(tmp_p
     await provider.call_tool(
         "Edit",
         {
-            "file_path": "nested/edited.txt",
-            "old_string": "two",
-            "new_string": "three",
+            "path": "nested/edited.txt",
+            "edits": [{"old_text": "two", "new_text": "three"}],
             "expected_checksum": "sum-2",
         },
         context=_context(user_workspace),
@@ -106,8 +106,11 @@ async def test_file_tool_provider_resolves_relative_paths_from_context_cwd(tmp_p
         (f"{DISPLAY_ROOT}/nested/edited.txt", 0, None),
         (f"{DISPLAY_ROOT}/nested/edited.txt", 0, None),
     ]
-    assert file_system.write_calls == [(f"{DISPLAY_ROOT}/nested/written.txt", "hello")]
-    assert file_system.edit_calls == [(f"{DISPLAY_ROOT}/nested/edited.txt", "two", "three")]
+    assert file_system.write_calls == [
+        (f"{DISPLAY_ROOT}/nested/written.txt", "hello"),
+        (f"{DISPLAY_ROOT}/nested/edited.txt", "one\nthree\n"),
+    ]
+    assert file_system.edit_calls == []
     assert file_system.list_calls == [f"{DISPLAY_ROOT}/nested"]
     assert file_system.grep_calls == [("print", f"{DISPLAY_ROOT}/nested", None)]
 
@@ -120,6 +123,7 @@ async def test_file_tool_provider_rewrites_root_workspace_absolute_paths(
     file_system = _FakeFileSystem()
     provider = FileToolProvider(file_system)
     user_workspace = _user_workspace(tmp_path)
+    (user_workspace / "notes.txt").write_text("", encoding="utf-8")
 
     await provider.call_tool(
         "Read",

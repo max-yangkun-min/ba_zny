@@ -873,6 +873,54 @@ async def test_agent_loop_waits_for_background_follow_up_before_returning() -> N
 
 
 @pytest.mark.asyncio
+async def test_agent_loop_merges_user_message_with_background_reminder_for_llm_request() -> None:
+    llm = _FakeLLM([{"role": "assistant", "content": "已处理"}])
+    completed = [
+        {
+            "task_id": "bg-1",
+            "description": "安装前端依赖",
+            "status": "succeeded",
+        }
+    ]
+    entries: list[dict[str, Any]] = []
+
+    def _drain_background_tasks() -> list[dict[str, Any]]:
+        nonlocal completed
+        drained = completed
+        completed = []
+        return drained
+
+    await agent_loop(
+        llm=llm,
+        llm_config=None,
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "你的源是什么？"}],
+        tool_specs=[],
+        call_tool=_ToolCaller(lambda *_args: ToolResult(output="unused")),
+        resolve_tool_name=lambda name: name,
+        context=ToolCallContext(
+            session_id="session-1",
+            loop_name="root",
+            cwd="/tmp/workspace",
+            drain_background_tasks=_drain_background_tasks,
+        ),
+        on_entry=entries.append,
+    )
+
+    assert [entry["role"] for entry in entries] == ["user", "assistant"]
+    assert entries[0]["content"].startswith("<system-reminder>")
+    request_messages = llm.complete_calls[0]
+    assert [message["role"] for message in request_messages] == ["system", "user"]
+    assert request_messages[-1]["content"] == (
+        "你的源是什么？\n\n"
+        "<system-reminder>\n"
+        "以下后台任务已完成：\n"
+        "- bg-1: 安装前端依赖 (succeeded)\n"
+        "</system-reminder>"
+    )
+
+
+@pytest.mark.asyncio
 async def test_agent_loop_emits_workspace_changed_when_tool_result_metadata_requests_it() -> None:
     recorder = _EventRecorder()
     llm = _FakeLLM(

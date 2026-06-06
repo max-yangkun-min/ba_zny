@@ -21,6 +21,11 @@ from ._tool_providers_helpers import (
 )
 
 
+def _display_path(tmp_path: Path, relative_path: str = "") -> str:
+    base = f"/root/智能助手工作空间/{tmp_path.name}"
+    return f"{base}/{relative_path}" if relative_path else base
+
+
 @pytest.mark.asyncio
 async def test_bash_tool_provider_runs_foreground_and_background(tmp_path: Path) -> None:
     handler = CollectingHandler()
@@ -51,12 +56,12 @@ async def test_bash_tool_provider_runs_foreground_and_background(tmp_path: Path)
     assert bg_payload == {
         "status": "running",
         "description": "运行任务",
-        "cwd": str(tmp_path),
+        "cwd": _display_path(tmp_path),
         "handle": "t1",
     }
     assert bg_result.metadata == {"task_id": "task-1"}
     assert runner.bg_calls == [
-        ("sleep 1", str(tmp_path), "task-1", "运行任务")
+        ("sleep 1", _display_path(tmp_path), "task-1", "运行任务")
     ]
     await asyncio.sleep(0)
     assert [event.type for event in handler.events] == ["bg:started", "bg:tasks_completed"]
@@ -72,14 +77,53 @@ def test_bash_tool_description_schema_requires_chinese() -> None:
     bg_description = specs["BgBash"].parameters["properties"]["description"]["description"]
     bg_command = specs["BgBash"].parameters["properties"]["command"]["description"]
 
+    assert list(specs["Bash"].parameters["properties"])[:2] == ["description", "command"]
+    assert specs["Bash"].parameters["required"] == ["description", "command"]
+    assert list(specs["BgBash"].parameters["properties"])[:2] == ["description", "command"]
+    assert specs["BgBash"].parameters["required"] == ["description", "command"]
     assert "必须使用中文" in bash_description
     assert "run tests" in bash_description
+    assert "5-10 个汉字" in bash_description
     assert "禁止使用 shell 后台操作符 &" in bash_command
     assert "必须改用 BgBash" in bash_command
     assert "必须使用中文" in bg_description
     assert "run server" in bg_description
+    assert "5-10 个汉字" in bg_description
     assert "不要在命令末尾添加 &" in bg_command
     assert "追踪状态和日志" in bg_command
+
+
+def test_edit_tool_uses_replace_edits_schema() -> None:
+    provider = FileToolProvider(FakeFileSystem())
+    specs = {tool.name: tool for tool in provider.list_tools()}
+
+    edit_spec = specs["Edit"]
+    edit_properties = edit_spec.parameters["properties"]
+
+    assert edit_spec.parameters["required"] == ["description", "path", "edits"]
+    assert list(edit_properties)[:3] == ["description", "path", "edits"]
+    assert "追加、前置、按行插入、删除行、正则替换请使用 Bash/sed" in edit_spec.description
+    assert "5-10 个汉字" in edit_properties["description"]["description"]
+    assert "path" in edit_properties
+    assert "edits" in edit_properties
+    assert "old_string" not in edit_properties
+
+
+def test_file_tools_put_description_first_in_schema() -> None:
+    provider = FileToolProvider(FakeFileSystem())
+    specs = {tool.name: tool for tool in provider.list_tools()}
+
+    assert list(specs["Read"].parameters["properties"])[:2] == ["description", "file_path"]
+    assert specs["Read"].parameters["required"] == ["description", "file_path"]
+    assert "5-10 个汉字" in specs["Read"].parameters["properties"]["description"]["description"]
+
+    assert list(specs["Write"].parameters["properties"])[:3] == [
+        "description",
+        "file_path",
+        "content",
+    ]
+    assert specs["Write"].parameters["required"] == ["description", "file_path", "content"]
+    assert "5-10 个汉字" in specs["Write"].parameters["properties"]["description"]["description"]
 
 
 @pytest.mark.asyncio
@@ -187,6 +231,8 @@ async def test_bash_tool_provider_notifies_background_completion_callback(tmp_pa
 
 @pytest.mark.asyncio
 async def test_file_tool_provider_formats_read_and_edits_with_checksum(tmp_path: Path) -> None:
+    (tmp_path / "notes.txt").write_text("", encoding="utf-8")
+    (tmp_path / "edited.txt").write_text("", encoding="utf-8")
     provider = FileToolProvider(FakeFileSystem())
 
     read_result = await provider.call_tool("Read", {"file_path": "notes.txt"}, context=_context(tmp_path))
@@ -198,9 +244,8 @@ async def test_file_tool_provider_formats_read_and_edits_with_checksum(tmp_path:
     edit_result = await provider.call_tool(
         "Edit",
         {
-            "file_path": "edited.txt",
-            "old_string": "two",
-            "new_string": "three",
+            "path": "edited.txt",
+            "edits": [{"old_text": "two", "new_text": "three"}],
             "expected_checksum": "sum-2",
         },
         context=_context(tmp_path),
@@ -225,6 +270,54 @@ async def test_file_tool_provider_formats_read_and_edits_with_checksum(tmp_path:
     grep_lines = grep_result.output.splitlines()
     assert grep_lines[0] == "搜索路径: 工作区根目录"
     assert json.loads(grep_lines[1])[0]["path"] == "app.py"
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_replaces_all_occurrences_when_requested(tmp_path: Path) -> None:
+    file_system = FakeFileSystem()
+    file_system._reads["app.py"] = file_system._reads["edited.txt"].__class__(
+        "foo bar foo\n",
+        "sum-app-1",
+        1,
+    )
+    provider = FileToolProvider(file_system)
+
+    result = await provider.call_tool(
+        "Edit",
+        {
+            "path": "app.py",
+            "edits": [{"old_text": "foo", "new_text": "qux", "all": True}],
+            "expected_checksum": "sum-app-1",
+        },
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error is False
+    assert file_system.write_calls == [
+        (
+            _display_path(tmp_path, "app.py"),
+            "qux bar qux\n",
+        )
+    ]
+    assert "完成 2 处替换" in result.output
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_rejects_empty_old_text_with_bash_append_hint(tmp_path: Path) -> None:
+    provider = FileToolProvider(FakeFileSystem())
+
+    result = await provider.call_tool(
+        "Edit",
+        {
+            "path": "edited.txt",
+            "edits": [{"old_text": "", "new_text": "tail\n"}],
+            "expected_checksum": "sum-2",
+        },
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error is True
+    assert "追加文件请使用 Bash" in json.loads(result.output)["error"]
 
 
 @pytest.mark.asyncio
@@ -292,13 +385,13 @@ async def test_file_tool_provider_write_emits_artifact_created_except_plan_yaml(
     )
 
     assert result.metadata == {
-        "path": str((tmp_path / "written.txt").resolve()),
+        "path": _display_path(tmp_path, "written.txt"),
         "chars_written": 5,
         "workspace_changed": True,
     }
     assert [event.type for event in handler.events] == ["artifact:created"]
     assert handler.events[0].payload == {
-        "file_path": "written.txt",
+        "file_path": _display_path(tmp_path, "written.txt"),
         "content_type": "text/plain",
         "title": "written.txt",
         "content": "hello",
@@ -350,7 +443,7 @@ async def test_file_tool_provider_restricts_planning_writes_to_root_plan_yaml(tm
     assert json.loads(invalid_path.output)["error"].startswith("PLAN.yaml 必须位于工作区根目录")
     assert file_system.write_calls == [
         (
-            str((tmp_path / "PLAN.yaml").resolve()),
+            _display_path(tmp_path, "PLAN.yaml"),
             "title: demo\nobjective: ship it\nsteps:\n- label: first step\n  id: '1'\n",
         )
     ]
@@ -391,9 +484,8 @@ async def test_file_tool_provider_rolls_back_invalid_plan_yaml_edit_in_planning_
     result = await provider.call_tool(
         "Edit",
         {
-            "file_path": "PLAN.yaml",
-            "old_string": "objective: ship it",
-            "new_string": "objective: ",
+            "path": "PLAN.yaml",
+            "edits": [{"old_text": "objective: ship it", "new_text": "objective: "}],
             "expected_checksum": "plan-sum-1",
         },
         context=_context(tmp_path, mode="planning"),
@@ -402,4 +494,7 @@ async def test_file_tool_provider_rolls_back_invalid_plan_yaml_edit_in_planning_
     assert result.is_error is True
     assert "已回滚本次编辑" in json.loads(result.output)["error"]
     assert file_system.content == original
-    assert file_system.write_calls == [(str((tmp_path / "PLAN.yaml").resolve()), original)]
+    assert file_system.write_calls == [
+        (_display_path(tmp_path, "PLAN.yaml"), "title: demo\nobjective: \nsteps:\n  - label: first step\n"),
+        (_display_path(tmp_path, "PLAN.yaml"), original),
+    ]

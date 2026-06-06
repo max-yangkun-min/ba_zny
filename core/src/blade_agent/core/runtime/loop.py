@@ -395,6 +395,25 @@ def _append_background_completion_reminder(
     )
 
 
+def _merge_adjacent_user_messages(messages: list[Entry]) -> list[Entry]:
+    merged: list[Entry] = []
+    for message in messages:
+        current = dict(message)
+        if (
+            merged
+            and merged[-1].get("role") == "user"
+            and current.get("role") == "user"
+            and isinstance(merged[-1].get("content"), str)
+            and isinstance(current.get("content"), str)
+        ):
+            previous = dict(merged[-1])
+            previous["content"] = f"{previous['content']}\n\n{current['content']}"
+            merged[-1] = previous
+            continue
+        merged.append(current)
+    return merged
+
+
 def _get_background_follow_up_manager(
     drain_background_tasks: Callable[[], list[dict[str, Any]]] | None,
 ) -> Any | None:
@@ -563,7 +582,8 @@ async def agent_loop(
                 if llm_request_hook_output.changed:
                     conversation = copy_messages(llm_request_hook_output.messages)
                     hook_ctx.history = conversation
-            prepared_history = llm.prepare_history(conversation, config=llm_config)
+            request_conversation = _merge_adjacent_user_messages(conversation)
+            prepared_history = llm.prepare_history(request_conversation, config=llm_config)
             current_tool_specs = (
                 get_tool_specs()
                 if get_tool_specs is not None

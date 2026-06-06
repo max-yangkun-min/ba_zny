@@ -9,6 +9,7 @@ import {
   getNumberValue,
   getResultImageUrls,
   getResultText,
+  getStringValue,
   isPlainObject,
   parseJsonValue,
 } from "./shared"
@@ -74,6 +75,7 @@ export function FileReadRenderer({ toolCall }: ToolRendererProps) {
   const args = isPlainObject(argsValue) ? argsValue : null
   const filePath = extractToolFilePath(toolCall)
   const fileName = getFileName(filePath)
+  const description = getStringValue(args, "description")
 
   // 提取文本和图片
   const resultText = getResultText(toolCall.result)
@@ -115,6 +117,12 @@ export function FileReadRenderer({ toolCall }: ToolRendererProps) {
           ) : null}
         </div>
       </div>
+
+      {description ? (
+        <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/35 px-3 py-2 text-[11px] text-[hsl(var(--muted-foreground))]">
+          {description}
+        </div>
+      ) : null}
 
       {errorMessage ? (
         <div className="rounded-lg border border-red-500/30 bg-red-500/8 px-3 py-2 text-[11px] text-red-300">

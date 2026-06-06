@@ -166,10 +166,7 @@ export function HomePage() {
         await writeSupportedSkillsFile(sessionId, selectedScenario)
       }
 
-      const scenarioRenderedText = renderScenarioPrompt(selectedScenario, text)
-      const finalText = isAppDevMode
-        ? `阅读当前项目框架内《开发规范》然后开发应用：${scenarioRenderedText}`
-        : scenarioRenderedText
+      const finalText = renderScenarioPrompt(selectedScenario, text)
       const message = buildMessageContent(
         finalText,
         attachments.map((attachment) => ({
