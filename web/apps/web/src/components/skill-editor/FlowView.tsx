@@ -443,12 +443,14 @@ function FlowCanvas({
       onDrop={handleDrop}
       fitView
       fitViewOptions={{ padding: 0.25, includeHiddenNodes: false }}
+      maxZoom={100}
       nodesDraggable={false}
       nodesConnectable={false}
       zoomOnScroll
       zoomOnPinch
       panOnScroll={false}
       panOnDrag
+      proOptions={{ hideAttribution: true }}
     >
       <Background
         variant={BackgroundVariant.Dots}
@@ -489,7 +491,7 @@ function SkillNode({ data }: NodeProps<SkillNode>) {
     <div
       className="relative flex w-[540px] flex-col rounded-[16px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-2 text-[hsl(var(--foreground))] shadow-xl"
     >
-      <SkillVisualization sessionId={data.sessionId} hideResources />
+      <SkillVisualization sessionId={data.sessionId} hideResources allowCanvasWheel />
     </div>
   )
 }

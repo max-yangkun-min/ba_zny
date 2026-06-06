@@ -16,6 +16,11 @@ router = APIRouter(tags=["registry"])
 
 _TIMEOUT_SECONDS = 10
 
+
+def _registry_token(auth: AuthenticatedUser) -> str | None:
+    return auth.token or get_registry_pat_for_user(auth.user_id)
+
+
 async def _proxy(target: str, *, registry_token: str | None = None) -> Any:
     registry_url = normalized_registry_url()
     if not registry_enabled(registry_url):
@@ -79,7 +84,7 @@ async def list_resources(
     params["offset"] = str(offset)
     return await _proxy(
         f"resources?{urlencode(params)}",
-        registry_token=get_registry_pat_for_user(auth.user_id),
+        registry_token=_registry_token(auth),
     )
 
 
@@ -101,7 +106,7 @@ async def get_resource(
         target += f"?{urlencode({'reveal': 'true'})}"
     return await _proxy(
         target,
-        registry_token=get_registry_pat_for_user(auth.user_id),
+        registry_token=_registry_token(auth),
     )
 
 
@@ -110,7 +115,7 @@ async def get_resource(
 async def list_skill_orgs(
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    return await _proxy("skills/orgs", registry_token=get_registry_pat_for_user(auth.user_id))
+    return await _proxy("skills/orgs", registry_token=_registry_token(auth))
 
 
 @router.get("/api-registry/templates")
@@ -118,7 +123,7 @@ async def list_skill_orgs(
 async def list_templates(
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
-    return await _proxy("templates", registry_token=get_registry_pat_for_user(auth.user_id))
+    return await _proxy("templates", registry_token=_registry_token(auth))
 
 
 @router.get("/api-registry/templates/{type_key}/{subtype}")
@@ -132,4 +137,4 @@ async def get_template(
     target = f"templates/{type_key}/{subtype}"
     if driver:
         target += f"?driver={driver}"
-    return await _proxy(target, registry_token=get_registry_pat_for_user(auth.user_id))
+    return await _proxy(target, registry_token=_registry_token(auth))

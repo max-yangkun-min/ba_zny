@@ -27,7 +27,7 @@ session_skills_router = APIRouter(prefix="/api/sessions", tags=["skills"])
 
 
 def _registry_token(auth: AuthenticatedUser) -> str | None:
-    return get_registry_pat_for_user(auth.user_id)
+    return auth.token or get_registry_pat_for_user(auth.user_id)
 
 
 @router.get("")

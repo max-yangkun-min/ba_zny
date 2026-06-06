@@ -4,7 +4,12 @@ import {
   computeFileDiff,
   useCoEditStore,
 } from "@agent/collab-editor"
-import { apiFetch } from "@blade-hq/agent-kit/react"
+import {
+  apiFetch,
+  apiFetchText,
+  getCodeLanguageFromFilename,
+  useHighlightedCodeHtml,
+} from "@blade-hq/agent-kit/react"
 import { Save, X } from "lucide-react"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { useEditorStore } from "@/stores/editor-store"
@@ -12,22 +17,68 @@ import { useQueryClient } from "@tanstack/react-query"
 
 interface TextEditorProps {
   sessionId: string
+  defaultFilePath?: string
 }
 
-export function TextEditor({ sessionId }: TextEditorProps) {
+function CodePreview({
+  content,
+  filePath,
+  placeholder,
+}: {
+  content: string
+  filePath: string
+  placeholder: string
+}) {
+  const language = getCodeLanguageFromFilename(filePath)
+  const { highlightedHtml } = useHighlightedCodeHtml(content, language)
+
+  if (!content.trim()) {
+    return (
+      <div className="flex min-h-full items-start p-4 text-sm text-[hsl(var(--muted-foreground))]">
+        {placeholder}
+      </div>
+    )
+  }
+
+  return (
+    <pre
+      className={[
+        "min-h-full overflow-auto bg-[hsl(var(--background))] p-4 font-mono text-[13px]",
+        "leading-6 text-[hsl(var(--foreground))]",
+        language ? "whitespace-pre" : "whitespace-pre-wrap break-words",
+      ].join(" ")}
+    >
+      {highlightedHtml ? (
+        <code
+          className="shiki block font-mono"
+          // biome-ignore lint/security/noDangerouslySetInnerHtml: syntax highlighting output is generated locally
+          dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+        />
+      ) : (
+        <code className="font-mono">{content}</code>
+      )}
+    </pre>
+  )
+}
+
+export function TextEditor({ sessionId, defaultFilePath }: TextEditorProps) {
   const openedFiles = useEditorStore((state) => state.openedFiles)
   const activeFile = useEditorStore((state) => state.activeFile)
+  const openFile = useEditorStore((state) => state.openFile)
   const updateContent = useEditorStore((state) => state.updateContent)
   const closeFile = useEditorStore((state) => state.closeFile)
   const setActiveFile = useEditorStore((state) => state.setActiveFile)
   const completeSave = useEditorStore((state) => state.completeSave)
   const setBaseline = useEditorStore((state) => state.setBaseline)
+  const setFileLoading = useEditorStore((state) => state.setFileLoading)
+  const syncFileContent = useEditorStore((state) => state.syncFileContent)
   const upsertDiff = useCoEditStore((state) => state.upsertDiff)
   const removeDiff = useCoEditStore((state) => state.removeDiff)
   const addQuote = useCoEditStore((state) => state.addQuote)
   const queryClient = useQueryClient()
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved">("idle")
   const editorContainerRef = useRef<HTMLDivElement>(null)
+  const defaultFileRequestRef = useRef<string | null>(null)
 
   // Get files for current session
   const sessionFiles = Object.entries(openedFiles)
@@ -37,6 +88,69 @@ export function TextEditor({ sessionId }: TextEditorProps) {
   // Get current file - check if activeFile belongs to current session
   const currentFile =
     activeFile?.startsWith(`${sessionId}:`) ? openedFiles[activeFile] : null
+  const defaultFileKey = defaultFilePath ? `${sessionId}:${defaultFilePath}` : null
+  const defaultFile = defaultFileKey ? openedFiles[defaultFileKey] : null
+
+  useEffect(() => {
+    if (!defaultFilePath || !defaultFileKey) return
+    if (currentFile && currentFile.path !== defaultFilePath) return
+
+    if (defaultFile && !defaultFile.isLoading) {
+      if (activeFile !== defaultFileKey) {
+        setActiveFile(sessionId, defaultFilePath)
+      }
+      return
+    }
+
+    if (defaultFileRequestRef.current === defaultFileKey) return
+    defaultFileRequestRef.current = defaultFileKey
+
+    if (defaultFile) {
+      setActiveFile(sessionId, defaultFilePath)
+    } else {
+      openFile(sessionId, defaultFilePath, "", true)
+    }
+
+    let cancelled = false
+    void (async () => {
+      try {
+        const content = await apiFetchText(
+          `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(defaultFilePath)}`,
+        )
+        if (!cancelled) {
+          syncFileContent(sessionId, defaultFilePath, content)
+        }
+      } catch (error) {
+        console.error("Failed to open default file:", error)
+        if (!cancelled) {
+          closeFile(sessionId, defaultFilePath)
+        }
+      } finally {
+        if (defaultFileRequestRef.current === defaultFileKey) {
+          defaultFileRequestRef.current = null
+        }
+        if (!cancelled) {
+          setFileLoading(sessionId, defaultFilePath, false)
+        }
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [
+    closeFile,
+    currentFile,
+    activeFile,
+    defaultFile,
+    defaultFileKey,
+    defaultFilePath,
+    openFile,
+    sessionId,
+    setActiveFile,
+    setFileLoading,
+    syncFileContent,
+  ])
 
   const handleSave = useEffectEvent(async () => {
     if (!currentFile) return
@@ -176,6 +290,7 @@ export function TextEditor({ sessionId }: TextEditorProps) {
           filePath={currentFile.path}
           isLoading={currentFile.isLoading}
           placeholder="等待内容加载..."
+          renderCodePreview={(input) => <CodePreview {...input} />}
           onQuote={addQuote}
           onBaselineNormalized={(normalized) => setBaseline(sessionId, currentFile.path, normalized)}
         />

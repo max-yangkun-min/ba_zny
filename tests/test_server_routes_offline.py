@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -7,6 +8,10 @@ from fastapi.testclient import TestClient
 
 from blade_agent.server import deps
 from blade_agent.server.routes import registry, skill_data
+from blade_agent.server.routes.skill_data import (
+    _sync_skill_data_to_test_session,
+    _validate_publishable_skill_metadata,
+)
 
 
 def _build_client() -> TestClient:
@@ -51,3 +56,91 @@ def test_registry_and_skill_data_routes_return_503_when_registry_disabled(monkey
     assert add_resource_response.json() == {"detail": "skill registry disabled"}
     assert publish_response.status_code == 503
     assert publish_response.json() == {"detail": "skill registry disabled"}
+
+
+def test_publish_validation_rejects_default_skill_template() -> None:
+    content = (
+        "---\n"
+        "name: skill_data\n"
+        'description: "待完善"\n'
+        "---\n\n"
+        "## 何时使用\n\n"
+        "（待完善）\n\n"
+        "## 执行流程\n\n"
+        "```mermaid\n"
+        "flowchart TD\n"
+        "    A[开始] --> B[待完善]\n"
+        "    B --> C[结束]\n"
+        "```\n"
+    )
+
+    try:
+        _validate_publishable_skill_metadata(
+            {"_parsed_name": "skill_data", "description": "待完善"},
+            content,
+        )
+    except Exception as exc:
+        assert getattr(exc, "status_code", None) == 400
+        assert "默认占位模板" in str(getattr(exc, "detail", ""))
+    else:
+        raise AssertionError("default skill template should not be publishable")
+
+
+def test_publish_validation_accepts_real_skill_content() -> None:
+    content = (
+        "---\n"
+        "name: 发票核对\n"
+        'description: "当用户需要核对发票信息和报销材料是否一致时使用"\n'
+        "---\n\n"
+        "## 何时使用\n\n"
+        "用户需要核对发票、报销单和附件时使用。\n\n"
+        "## 执行流程\n\n"
+        "```mermaid\n"
+        "flowchart TD\n"
+        "    A[读取材料] --> B[核对金额]\n"
+        "    B --> C[输出问题清单]\n"
+        "```\n"
+    )
+
+    _validate_publishable_skill_metadata(
+        {
+            "_parsed_name": "发票核对",
+            "description": "当用户需要核对发票信息和报销材料是否一致时使用",
+        },
+        content,
+    )
+
+
+def test_sync_skill_data_to_test_session_writes_test_agents_md(tmp_path: Path) -> None:
+    source_sandbox = tmp_path / "source"
+    test_sandbox = tmp_path / "test"
+    skill_data = source_sandbox / "skill_data"
+    skill_data.mkdir(parents=True)
+    (skill_data / "SKILL.md").write_text(
+        (
+            "---\n"
+            "name: 发票核对\n"
+            'description: "当用户需要核对发票信息和报销材料是否一致时使用"\n'
+            "---\n\n"
+            "## 何时使用\n\n"
+            "用户需要核对发票、报销单和附件时使用。\n\n"
+            "## 执行流程\n\n"
+            "```mermaid\n"
+            "flowchart TD\n"
+            "    A[读取材料] --> B[核对金额]\n"
+            "    B --> C[输出问题清单]\n"
+            "```\n"
+        ),
+        encoding="utf-8",
+    )
+
+    skill_id = _sync_skill_data_to_test_session(
+        source_sandbox=source_sandbox,
+        test_sandbox=test_sandbox,
+    )
+
+    assert skill_id == "发票核对"
+    assert (test_sandbox / ".agent" / "skills" / "发票核对" / "SKILL.md").is_file()
+    agents_md = (test_sandbox / ".blade" / "AGENTS.md").read_text(encoding="utf-8")
+    assert "当前会话用于测试技能 `发票核对`" in agents_md
+    assert 'GetSkillContent(skill_id="发票核对")' in agents_md

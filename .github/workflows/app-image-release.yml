@@ -205,6 +205,7 @@ jobs:
             PYTHON_INDEX_TRUSTED_HOST=${{ matrix.python_index_trusted_host }}
             PYTHON_IMAGE=python:3.12-slim
             DOCKER_CLI_IMAGE=docker:27-cli
+            GOLANG_IMAGE=golang:1.22-alpine
 
   publish-manifest:
     needs:

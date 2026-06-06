@@ -84,6 +84,10 @@ router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 _resolve_import_target = _session_import_target
 
 
+def _registry_token(auth: AuthenticatedUser) -> str | None:
+    return auth.token or get_registry_pat_for_user(auth.user_id)
+
+
 class CreateSessionRequest(BaseModel):
     intent: str = ""
     solution_id: str | None = None
@@ -658,7 +662,7 @@ def get_skill_stats(
 ):
     engine = get_engine()
     _get_owned_session(engine, session_id, auth.user_id)
-    return engine.get_skill_stats(session_id, registry_token=get_registry_pat_for_user(auth.user_id))
+    return engine.get_skill_stats(session_id, registry_token=_registry_token(auth))
 
 
 @router.get("/{session_id}/skills")

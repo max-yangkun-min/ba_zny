@@ -448,6 +448,7 @@ async def test_ensure_container_preserves_state_on_remove_failure(
     provider._deps_installed = {("abc123full", "", "default", "cache-1")}
     provider._session_id = "test"
     provider._image = "test:default"
+    provider._is_persistent = False
 
     async def fake_is_healthy(container: Any) -> bool:
         return False

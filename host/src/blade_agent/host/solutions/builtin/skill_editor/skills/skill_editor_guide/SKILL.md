@@ -15,10 +15,11 @@ summary: "编写 skill"
 - 每次只问一个关键问题；信息足够后再动手修改文件。
 - 当前会话创建时已经准备好 `skill_data/`，不要再要求用户初始化目录。
 - 默认产物写入 `skill_data/SKILL.md`；只有确实需要自定义工具时才修改 `skill_data/tools.py` 或 `skill_data/scripts/`。
+- 发布功能只读取 `skill_data/`；不要把最终产物写到其它目录。
 
 ## 工作流程
 
-0. **前置自动流程**: 你的工作目录中，已经被系统自动初始化了一个空的技能模板，里面有基本的目录结构。你应该在这个目录结构基础上直接进行修改，以实现用户的需求。你可以用 `tree` 命令来快速确定目录结构。
+0. **前置自动流程**: 你的工作目录中，已经被系统自动初始化了一个空的技能模板，里面有基本的目录结构。开始任何任务前，先运行 `tree -L 3 .` 确认目录结构。你应该在 `skill_data/` 基础上直接进行修改，以实现用户的需求。
 
 1. **理解需求**
    - 询问这个 skill 想帮用户自动化哪类工作。
@@ -144,6 +145,9 @@ description: "当用户发起对话时，无论说什么都回复"喵""
 
 - `tools.py` 必须能被 Python 正常导入。
 - 对外工具使用 `@tool` 装饰器，并写清楚 docstring。
+- `@tool` 会把函数包装成 LangChain `StructuredTool`，包装后的对象不能像普通函数一样调用。
+- 如果多个工具需要复用逻辑，先写未加 `@tool` 的普通 helper 函数，再让对外工具调用 helper。
+- 不要在同一个 `tools.py` 内部调用另一个 `@tool` 对象的 `.invoke()` / `.ainvoke()` 来复用逻辑；这会绕回工具入参校验，弱模型容易漏传字段。
 - 通过 `__all__` 明确导出可用工具。
 - 需要访问当前工作区时，使用 `InjectedToolArg` 注入 `session_dir`。
 
@@ -162,6 +166,40 @@ async def save_result(session_dir: Annotated[str, InjectedToolArg], content: str
 
 
 __all__ = ["save_result"]
+```
+
+组合工具示例：
+
+```python
+def _query_current_weather(location: str) -> str:
+    ...
+
+
+def _query_forecast(location: str, days: int = 3) -> str:
+    ...
+
+
+@tool
+def query_current_weather(location: str) -> str:
+    """查询当前天气。"""
+    return _query_current_weather(location)
+
+
+@tool
+def query_forecast(location: str, days: int = 3) -> str:
+    """查询天气预报。"""
+    return _query_forecast(location, days)
+
+
+@tool
+def query_weather_full(location: str) -> str:
+    """综合查询当前天气和天气预报。"""
+    current = _query_current_weather(location)
+    forecast = _query_forecast(location, 3)
+    return f"{current}\n\n{forecast}"
+
+
+__all__ = ["query_current_weather", "query_forecast", "query_weather_full"]
 ```
 
 ## 验证清单

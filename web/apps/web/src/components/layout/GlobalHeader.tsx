@@ -509,7 +509,11 @@ export function GlobalHeader() {
   const saveTitleGenRef = useRef(0)
   const titleSessionRef = useRef<string | null | undefined>(undefined)
 
-  const title = session?.intent?.trim() || "Blade"
+  const sessionIntent = session?.intent?.trim()
+  const title =
+    session?.solution?.id === "skill_editor" && sessionIntent === "Skill Editor"
+      ? session.solution.name
+      : sessionIntent || "Blade"
   const isOwner = session?.viewer_role !== "viewer"
   const bizRoleName = useMemo(() => {
     const bizRoleId = session?.biz_role_id?.trim()

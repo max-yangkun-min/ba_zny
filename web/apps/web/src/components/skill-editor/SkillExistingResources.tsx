@@ -138,6 +138,10 @@ export function SkillExistingResources({ sessionId }: { sessionId: string }) {
   const currentGroup = groups.find((group) => group.key === activeGroup) ?? groups[0]
   const currentItems = currentGroup?.items ?? []
 
+  if (!isLoading && totalCount === 0) {
+    return null
+  }
+
   const handleDeleteResource = async () => {
     if (!resourceToDelete) return
 

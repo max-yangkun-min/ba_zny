@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchText, skillDisplayName } from "@blade-hq/agent-kit/react"
+import { apiFetch, apiFetchText, MarkdownContent, skillDisplayName } from "@blade-hq/agent-kit/react"
 import { useQuery } from "@tanstack/react-query"
 import {
   AlertTriangle,
@@ -20,6 +20,7 @@ import { MermaidDiagram } from "./MermaidDiagram"
 interface SkillVisualizationProps {
   sessionId: string
   hideResources?: boolean
+  allowCanvasWheel?: boolean
 }
 
 interface ToolParameter {
@@ -260,7 +261,24 @@ function getResourceName(item: ResourceItem) {
   return filename.replace(".json", "")
 }
 
+function InlineMarkdown({ text }: { text: string }) {
+  return (
+    <MarkdownContent
+      className="inline"
+      components={{
+        p: ({ children }) => <>{children}</>,
+        strong: ({ children }) => (
+          <strong className="font-semibold text-[hsl(var(--foreground))]">{children}</strong>
+        ),
+      }}
+    >
+      {text}
+    </MarkdownContent>
+  )
+}
+
 // Render content lines (list items or plain text)
+
 function ContentLines({ lines, category }: { lines: string[]; category: SectionCategory }) {
   if (lines.length === 0) return null
 
@@ -287,7 +305,9 @@ function ContentLines({ lines, category }: { lines: string[]; category: SectionC
                   isWarning ? "bg-orange-500" : "bg-emerald-500"
                 }`}
               />
-              <span className="text-[hsl(var(--muted-foreground))]">{text}</span>
+              <span className="text-[hsl(var(--muted-foreground))]">
+                <InlineMarkdown text={text} />
+              </span>
             </div>
           )
         })}
@@ -305,7 +325,9 @@ function ContentLines({ lines, category }: { lines: string[]; category: SectionC
           return (
             <div key={i} className="flex items-start gap-2 text-xs">
               <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[hsl(var(--muted-foreground))] opacity-40" />
-              <span className="text-[hsl(var(--muted-foreground))]">{text}</span>
+              <span className="text-[hsl(var(--muted-foreground))]">
+                <InlineMarkdown text={text} />
+              </span>
             </div>
           )
         })}
@@ -316,7 +338,7 @@ function ContentLines({ lines, category }: { lines: string[]; category: SectionC
   // Plain text
   return (
     <p className="text-xs leading-relaxed text-[hsl(var(--muted-foreground))]">
-      {lines.join(" ")}
+      <InlineMarkdown text={lines.join(" ")} />
     </p>
   )
 }
@@ -516,7 +538,11 @@ function SectionContent({ section, category }: { section: SkillSection; category
   return <ContentLines lines={content} category={category} />
 }
 
-export function SkillVisualization({ sessionId, hideResources = false }: SkillVisualizationProps) {
+export function SkillVisualization({
+  sessionId,
+  hideResources = false,
+  allowCanvasWheel = false,
+}: SkillVisualizationProps) {
   // Fetch SKILL.md content
   const { data: skillContent, isLoading: contentLoading } = useQuery({
     queryKey: ["skill-content", sessionId],
@@ -599,7 +625,7 @@ export function SkillVisualization({ sessionId, hideResources = false }: SkillVi
               return (
                 <div
                   key={index}
-                  className={`nowheel rounded-lg border ${style.borderColor} bg-[hsl(var(--card))] p-4 ${hasMermaid ? "" : "max-h-60 overflow-y-auto"}`}
+                  className={`${allowCanvasWheel ? "" : "nowheel"} rounded-lg border ${style.borderColor} bg-[hsl(var(--card))] p-4 ${hasMermaid ? "" : "max-h-60 overflow-y-auto"}`}
                 >
                   <h3 className={`mb-3 flex items-center gap-2 text-sm font-medium ${style.color}`}>
                     <Icon size={14} />

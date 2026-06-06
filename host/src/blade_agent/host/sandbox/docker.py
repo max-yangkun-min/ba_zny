@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import os
+import platform
 import tarfile
 import time
 import uuid
@@ -87,27 +88,11 @@ __all__ = [
 ]
 
 SKILLS_MOUNT_PATH = "/opt/blade/skills"
-BLADE_CLI_CONTAINER_PATH = "/usr/local/bin/blade"
 CONTAINER_HOME = "/root"
 BAKED_AGENTS_MD_PATH = "/root/.blade/AGENTS.md"
 LABEL_SESSION = "blade.session_id"
 LABEL_TYPE = "blade.sandbox_type"
 LABEL_LAST_ACTIVE = "blade.last_active"
-
-def _default_blade_cli_path() -> Path:
-    return Path(__file__).resolve().parents[5] / "cli" / "dist" / "blade"
-
-
-def _resolve_blade_cli_path() -> Path | None:
-    override = os.environ.get("BLADE_CLI_PATH", "").strip()
-    candidate = Path(override).expanduser() if override else _default_blade_cli_path()
-    try:
-        resolved = candidate.resolve()
-    except OSError:
-        return None
-    if resolved.is_file():
-        return resolved
-    return None
 
 
 def _build_container_name(session_id: str, sandbox_type: str) -> str:
@@ -162,6 +147,16 @@ async def _call_reap_callback(
         logger.warning("orphan 回收后释放 session 资源失败: session=%s", session_id, exc_info=True)
 
 
+def _default_blade_cli_binary_path() -> Path | None:
+    arch = platform.machine().lower()
+    binary_name = "blade-linux-arm64" if arch in {"aarch64", "arm64"} else "blade-linux-amd64"
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / "cli" / "dist" / binary_name
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 
 @dataclass
 class SandboxConfig:
@@ -181,6 +176,7 @@ class SandboxConfig:
     pids_limit: int = 512
     #: 每条 PIPE 原始捕获字节上限（与 SANDBOX_MAX_PIPE_CAPTURE_BYTES 对齐）。
     max_pipe_capture_bytes: int = DEFAULT_MAX_PIPE_CAPTURE_BYTES
+    blade_cli_binary_path: str = ""
     env_passthrough_prefixes: list[str] = field(default_factory=lambda: [
         "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
         "http_proxy", "https_proxy", "no_proxy",
@@ -685,27 +681,6 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin, DockerExecMi
             except ValueError as exc:
                 raise SandboxCreateError(str(exc)) from exc
             volumes[skills_str] = {"bind": SKILLS_MOUNT_PATH, "mode": "ro"}
-        blade_cli_path = _resolve_blade_cli_path()
-        if blade_cli_path is not None:
-            blade_cli_host = self._remap_to_host(blade_cli_path)
-            if blade_cli_host is not None:
-                blade_cli_str = str(blade_cli_host)
-            else:
-                blade_cli_source = resolve_mount_source(blade_cli_path, current_mounts)
-                if running_in_container and blade_cli_source is None:
-                    logger.warning(
-                        "blade CLI 路径未出现在当前容器挂载中，跳过 sandbox CLI 注入: %s",
-                        blade_cli_path,
-                    )
-                    blade_cli_str = ""
-                else:
-                    blade_cli_str = str(blade_cli_source or blade_cli_path)
-            if blade_cli_str:
-                volumes[blade_cli_str] = {"bind": BLADE_CLI_CONTAINER_PATH, "mode": "ro"}
-        else:
-            logger.warning(
-                "blade CLI 二进制不存在，sandbox 内不会注入 blade 命令；请先运行 cd cli && make build"
-            )
         if self._user_home_host_path is not None:
             volumes[str(self._user_home_host_path)] = {
                 "bind": CONTAINER_HOME,
@@ -817,12 +792,42 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin, DockerExecMi
 
         # 缓存镜像 digest，用于依赖安装缓存失效
         self._cache_image_digest(sandbox_type, container)
+        await self._install_blade_cli_binary(container)
 
         logger.info(
             "容器已创建: id=%s, session=%s, type=%s, image=%s",
             container.short_id, self._session_id, sandbox_type, image,
         )
         return container
+
+    async def _install_blade_cli_binary(self, container: docker.models.containers.Container) -> None:
+        source = self._resolve_blade_cli_binary()
+        if source is None:
+            return
+        data = source.read_bytes()
+        archive = io.BytesIO()
+        info = tarfile.TarInfo("blade")
+        info.size = len(data)
+        info.mode = 0o755
+        with tarfile.open(fileobj=archive, mode="w") as tar:
+            tar.addfile(info, io.BytesIO(data))
+        archive.seek(0)
+        try:
+            await _to_thread(container.put_archive, "/usr/local/bin", archive.getvalue())
+        except Exception as exc:
+            raise SandboxCreateError(f"安装 Blade CLI 到沙盒失败: {exc}") from exc
+        logger.info("已安装最新 Blade CLI 到沙盒: source=%s", source)
+
+    def _resolve_blade_cli_binary(self) -> Path | None:
+        configured = self._config.blade_cli_binary_path.strip()
+        if configured:
+            path = Path(configured).expanduser()
+            if path.is_file():
+                return path.resolve()
+            logger.warning("BLADE_CLI_BINARY_PATH 指向的文件不存在，跳过注入: %s", path)
+            return None
+        default_path = _default_blade_cli_binary_path()
+        return default_path if default_path is not None and default_path.is_file() else None
 
     def _build_container_name(self, sandbox_type: str) -> str:
         if self._is_persistent:

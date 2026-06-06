@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -47,8 +48,57 @@ class SkillDeleteResourceRequest(BaseModel):
     name: str = ""
 
 
+def _write_skill_test_agents_md(test_sandbox: Path, *, skill_id: str) -> None:
+    blade_dir = test_sandbox / ".blade"
+    blade_dir.mkdir(parents=True, exist_ok=True)
+    (blade_dir / "AGENTS.md").write_text(
+        (
+            "# SKILL 测试会话\n\n"
+            f"- 当前会话用于测试技能 `{skill_id}`。\n"
+            f"- 开始处理用户请求前，必须先调用 `GetSkillContent(skill_id=\"{skill_id}\")` "
+            "读取待测技能内容。\n"
+            "- 后续回答和工具调用都应优先按照该技能的流程执行。\n"
+            "- 如果技能内容与用户请求不匹配，说明不匹配原因，并指出需要回到编辑会话调整的内容。\n"
+        ),
+        encoding="utf-8",
+    )
+
+
+def _sync_skill_data_to_test_session(
+    *,
+    source_sandbox: Path,
+    test_sandbox: Path,
+) -> str | None:
+    from blade_agent.host.skills import (
+        _extract_skill_meta_from_content,
+        canonical_to_disk,
+        resolve_skill_id,
+    )
+
+    source_skill = source_sandbox / "skill_data"
+    if not source_skill.exists() or not source_skill.is_dir():
+        return None
+
+    skill_md = source_skill / "SKILL.md"
+    if not skill_md.exists() or not skill_md.is_file():
+        return None
+
+    content = skill_md.read_text(encoding="utf-8")
+    skill_name, _ = _extract_skill_meta_from_content(
+        content, fallback_name="skill_data"
+    )
+    skill_id = resolve_skill_id(source_skill, skill_name) or skill_name
+    test_skill_dest = test_sandbox / ".agent" / "skills" / canonical_to_disk(skill_id)
+
+    if test_skill_dest.exists():
+        shutil.rmtree(test_skill_dest)
+    shutil.copytree(source_skill, test_skill_dest)
+    _write_skill_test_agents_md(test_sandbox, skill_id=skill_id)
+    return skill_id
+
+
 def _build_registry_auth_headers(auth_user: AuthenticatedUser) -> dict[str, str] | None:
-    token = get_registry_pat_for_user(auth_user.user_id)
+    token = auth_user.token or get_registry_pat_for_user(auth_user.user_id)
     if not token:
         return None
     return {"Authorization": f"Bearer {token}"}
@@ -224,11 +274,6 @@ def create_skill_test_session(
     user_id: str = Depends(get_current_user_id),
 ) -> dict:
     del body
-    from blade_agent.host.skills import (
-        _extract_skill_meta_from_content,
-        canonical_to_disk,
-        resolve_skill_id,
-    )
 
     source_session_id = session_id
     engine = get_engine()
@@ -241,30 +286,20 @@ def create_skill_test_session(
         )
 
         source_sandbox = engine.get_session_sandbox(source_session_id).resolve()
-        source_skill = source_sandbox / "skill_data"
-        if source_skill.exists() and source_skill.is_dir():
-            try:
-                skill_md = source_skill / "SKILL.md"
-                if skill_md.exists() and skill_md.is_file():
-                    content = skill_md.read_text(encoding="utf-8")
-                    skill_name, _ = _extract_skill_meta_from_content(
-                        content, fallback_name="skill_data"
-                    )
-                    skill_id = resolve_skill_id(source_skill, skill_name) or skill_name
-                    test_sandbox = engine.get_session_sandbox(test_session_id).resolve()
-                    test_skill_dest = (
-                        test_sandbox / ".agent" / "skills" / canonical_to_disk(skill_id)
-                    )
-                    if test_skill_dest.exists():
-                        shutil.rmtree(test_skill_dest)
-                    shutil.copytree(source_skill, test_skill_dest)
-            except Exception:
-                log.warning("Failed to sync skill data to test session %s", test_session_id, exc_info=True)
+        test_sandbox = engine.get_session_sandbox(test_session_id).resolve()
+        skill_id = _sync_skill_data_to_test_session(
+            source_sandbox=source_sandbox,
+            test_sandbox=test_sandbox,
+        )
+        if not skill_id:
+            raise HTTPException(400, "skill_data/SKILL.md not found in source session")
 
         agent_dir = source_sandbox / ".agent"
         agent_dir.mkdir(parents=True, exist_ok=True)
         (agent_dir / "SKILL_TEST_SESSION_ID").write_text(test_session_id, encoding="utf-8")
         return {"test_session_id": test_session_id}
+    except HTTPException:
+        raise
     except Exception as exc:
         log.error("Failed to create skill test session: %s", exc)
         raise HTTPException(500, f"Failed to create skill test session: {exc}") from exc
@@ -282,7 +317,16 @@ def reset_skill_test(
     if source_session_id:
         _get_owned_session(engine, source_session_id, user_id)
 
-    return {"success": engine.reset_skill_test(session_id, source_session_id)}
+    success = engine.reset_skill_test(session_id, source_session_id)
+    if success and source_session_id:
+        source_sandbox = engine.get_session_sandbox(source_session_id).resolve()
+        test_sandbox = engine.get_session_sandbox(session_id).resolve()
+        skill_id = _sync_skill_data_to_test_session(
+            source_sandbox=source_sandbox,
+            test_sandbox=test_sandbox,
+        )
+        success = bool(skill_id)
+    return {"success": success}
 
 
 @router.post("/{session_id}/init-skill-test")
@@ -291,12 +335,6 @@ def init_skill_test(
     body: dict,
     user_id: str = Depends(get_current_user_id),
 ) -> dict[str, bool]:
-    from blade_agent.host.skills import (
-        _extract_skill_meta_from_content,
-        canonical_to_disk,
-        resolve_skill_id,
-    )
-
     source_session_id = body.get("source_session_id")
     if not source_session_id:
         raise HTTPException(400, "source_session_id required")
@@ -305,28 +343,14 @@ def init_skill_test(
     _get_owned_session(engine, session_id, user_id)
     _get_owned_session(engine, source_session_id, user_id)
     source_sandbox = engine.get_session_sandbox(source_session_id).resolve()
-    source_skill = source_sandbox / "skill_data"
-
-    if not source_skill.exists() or not source_skill.is_dir():
-        return {"success": False}
+    test_sandbox = engine.get_session_sandbox(session_id).resolve()
 
     try:
-        skill_md = source_skill / "SKILL.md"
-        if not skill_md.exists() or not skill_md.is_file():
-            return {"success": False}
-
-        content = skill_md.read_text(encoding="utf-8")
-        skill_name, _ = _extract_skill_meta_from_content(
-            content, fallback_name="skill_data"
+        skill_id = _sync_skill_data_to_test_session(
+            source_sandbox=source_sandbox,
+            test_sandbox=test_sandbox,
         )
-        skill_id = resolve_skill_id(source_skill, skill_name) or skill_name
-        test_sandbox = engine.get_session_sandbox(session_id).resolve()
-        test_skill_dest = test_sandbox / ".agent" / "skills" / canonical_to_disk(skill_id)
-
-        if test_skill_dest.exists():
-            shutil.rmtree(test_skill_dest)
-        shutil.copytree(source_skill, test_skill_dest)
-        return {"success": True}
+        return {"success": bool(skill_id)}
     except Exception as exc:
         log.error("Failed to init skill test: %s", exc)
         return {"success": False}
@@ -423,6 +447,19 @@ class SkillPublishRequest(BaseModel):
     version: str
 
 
+def _validate_publishable_skill_metadata(metadata: dict[str, Any], content: str) -> None:
+    skill_name = str(metadata.get("_parsed_name") or "").strip()
+    description = str(metadata.get("description") or "").strip()
+    placeholder_markers = ("待完善", "（待完善）")
+
+    if skill_name == "skill_data":
+        raise HTTPException(400, "技能仍是默认占位模板，请先填写真实的技能名称后再发布")
+    if not description or any(marker in description for marker in placeholder_markers):
+        raise HTTPException(400, "技能描述仍是占位内容，请先完善后再发布")
+    if any(marker in content for marker in placeholder_markers):
+        raise HTTPException(400, "技能内容仍包含占位文本，请先完善后再发布")
+
+
 @router.post("/{session_id}/skill-publish")
 async def skill_publish(
     session_id: str,
@@ -456,6 +493,8 @@ async def skill_publish(
     skill_name = metadata.get("_parsed_name")
     if not skill_name:
         raise HTTPException(400, "Cannot extract skill name from SKILL.md")
+    content = skill_md.read_text(encoding="utf-8")
+    _validate_publishable_skill_metadata(metadata, content)
 
     exclude_dirs = {"__pycache__", ".git", ".agent"}
     exclude_files = {".skill_id", ".env"}

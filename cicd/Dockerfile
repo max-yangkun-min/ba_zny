@@ -1,6 +1,7 @@
 ARG NODE_IMAGE=node:24-alpine
 ARG PYTHON_IMAGE=python:3.12-slim
 ARG DOCKER_CLI_IMAGE=docker:27-cli
+ARG GOLANG_IMAGE=golang:1.22-alpine
 
 FROM ${NODE_IMAGE} AS web-build
 
@@ -33,6 +34,18 @@ COPY web ./
 
 RUN --mount=type=cache,id=blade-agent-pnpm-store-${TARGETARCH},target=/pnpm/store,sharing=locked \
     pnpm build
+
+
+FROM ${GOLANG_IMAGE} AS blade-cli-build
+
+ARG TARGETARCH
+ENV CGO_ENABLED=0
+WORKDIR /app/cli
+COPY cli/go.mod cli/go.sum ./
+RUN go mod download
+COPY cli ./
+RUN GOOS=linux GOARCH="${TARGETARCH}" \
+    go build -trimpath -ldflags "-s -w" -o "/out/blade-linux-${TARGETARCH}" .
 
 
 FROM ${PYTHON_IMAGE} AS python-build
@@ -186,6 +199,7 @@ RUN sed -i 's/^Components: main$/Components: main contrib/' /etc/apt/sources.lis
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=python-final /app /app
+COPY --from=blade-cli-build /out/ /app/cli/dist/
 COPY --from=web-build /app/web/apps/web/dist /app/web/apps/web/dist
 COPY --from=third-party-build /third-party/.venv /app/third-party/.venv
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker

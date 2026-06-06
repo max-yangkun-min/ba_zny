@@ -1,5 +1,6 @@
 ARG PYTHON_IMAGE=python:3.12-slim
 ARG DOCKER_CLI_IMAGE=docker:27-cli
+ARG GOLANG_IMAGE=golang:1.22-alpine
 
 FROM ${PYTHON_IMAGE} AS python-base
 
@@ -62,6 +63,18 @@ for model in models:
     client = TokenizerClient(TokenizerClientConfig(model=model))
     print(f"tokenizer ready: model={model} resolved_dir={client.model_dir}")
 PY
+
+
+FROM ${GOLANG_IMAGE} AS blade-cli-build
+
+ARG TARGETARCH
+ENV CGO_ENABLED=0
+WORKDIR /app/cli
+COPY cli/go.mod cli/go.sum ./
+RUN go mod download
+COPY cli ./
+RUN GOOS=linux GOARCH="${TARGETARCH}" \
+    go build -trimpath -ldflags "-s -w" -o "/out/blade-linux-${TARGETARCH}" .
 
 
 FROM python-base AS python-build
@@ -225,6 +238,7 @@ COPY --from=python-final /app/pyproject.toml /app/uv.lock /app/
 COPY --from=python-final-slim /app/core /app/core
 COPY --from=python-final-slim /app/host /app/host
 COPY --from=python-final-slim /app/server /app/server
+COPY --from=blade-cli-build /out/ /app/cli/dist/
 COPY web/apps/web/dist /app/web/apps/web/dist
 
 RUN mkdir -p /app/data/frontend_config /app/workspace /app/agent_env/skills

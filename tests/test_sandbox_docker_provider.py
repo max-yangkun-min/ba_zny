@@ -28,9 +28,17 @@ class _FakeContainer:
     short_id = "cid-1"
     status = "running"
     image = _FakeImage()
+    put_archive_calls: list[tuple[str, bytes]]
+
+    def __init__(self) -> None:
+        self.put_archive_calls = []
 
     def reload(self) -> None:
         return None
+
+    def put_archive(self, path: str, data: bytes) -> bool:
+        self.put_archive_calls.append((path, data))
+        return True
 
 
 class _ArchiveContainer:
@@ -64,10 +72,13 @@ class _PutArchiveContainer:
 class _FakeContainers:
     def __init__(self) -> None:
         self.run_calls: list[dict] = []
+        self.created: list[_FakeContainer] = []
 
     def run(self, **kwargs):
         self.run_calls.append(kwargs)
-        return _FakeContainer()
+        container = _FakeContainer()
+        self.created.append(container)
+        return container
 
 
 class _FakeClient:
@@ -500,6 +511,38 @@ async def test_create_container_keeps_single_workspace_volume_when_skills_dir_ex
         **_expected_temp_root_mount(user_workspace.resolve()),
     }
     assert len(call["volumes"]) == 4
+
+
+@pytest.mark.asyncio
+async def test_create_container_installs_configured_blade_cli_binary(
+    tmp_path: Path, monkeypatch
+) -> None:
+    user_workspace = tmp_path / "workspace" / "session-cli" / "workspace"
+    user_workspace.mkdir(parents=True)
+    blade_binary = tmp_path / "blade-linux-amd64"
+    blade_binary.write_bytes(b"#!/bin/sh\necho blade\n")
+
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-cli",
+        config=SandboxConfig(
+            image="blade-sandbox:default",
+            blade_cli_binary_path=str(blade_binary),
+        ),
+    )
+    fake_client = _FakeClient()
+    provider._docker_client = fake_client
+    monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
+    monkeypatch.setattr(docker_module, "load_current_container_mounts", lambda _client: ())
+
+    await provider._create_container("default")
+
+    container = fake_client.containers.created[0]
+    assert len(container.put_archive_calls) == 1
+    path, archive = container.put_archive_calls[0]
+    assert path == "/usr/local/bin"
+    assert b"echo blade" in archive
 
 def test_resolve_container_user_is_root() -> None:
     provider = DockerSandboxProvider(

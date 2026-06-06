@@ -123,16 +123,29 @@ export function SkillCreatorPanel() {
     if (hasSkillTest) result.push(["skill-test", "SKILL 测试"])
     return result
   }, [hasPlan, hasSkillTest])
+  const tabIds = useMemo(() => new Set(tabs.map(([id]) => id)), [tabs])
 
   useEffect(() => {
     if (!activeSessionId) return
     setTab("visualization" as ActiveRightTab)
   }, [activeSessionId, setTab])
 
-  // If current tab is "situation" but no plan, fall back to "text-editor"
-  // If current tab is "skill-test" but no skill test file, fall back to "text-editor"
+  // Skill Editor owns its center panel. Global preview/file events may switch
+  // activeRightTab to ordinary chat tabs; keep the editor on a valid tab.
   const effectiveTab =
-    tab === "situation" && !hasPlan ? "visualization" : tab === "skill-test" && !hasSkillTest ? "visualization" : (tab as string)
+    tab === "situation" && !hasPlan
+      ? "visualization"
+      : tab === "skill-test" && !hasSkillTest
+        ? "visualization"
+        : tabIds.has(tab as string)
+          ? (tab as string)
+          : "visualization"
+  useEffect(() => {
+    if (!activeSessionId) return
+    if (effectiveTab !== tab) {
+      setTab(effectiveTab as ActiveRightTab)
+    }
+  }, [activeSessionId, effectiveTab, setTab, tab])
   const handleSelectResource = useCallback((resource: ResourceBase) => {
     setSelectedResource(resource)
     setDetailPanelOpen(true)
@@ -144,7 +157,7 @@ export function SkillCreatorPanel() {
       <div className="min-h-0 flex-1">
         {effectiveTab === "text-editor" ? workspaceSessionId ? (
           <Suspense fallback={<PanelLoading label="加载编辑器中..." />}>
-            <TextEditor sessionId={workspaceSessionId} />
+            <TextEditor sessionId={workspaceSessionId} defaultFilePath="skill_data/SKILL.md" />
           </Suspense>
         ) : (
           <EmptyState

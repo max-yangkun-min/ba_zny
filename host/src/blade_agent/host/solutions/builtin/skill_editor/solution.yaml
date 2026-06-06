@@ -1,5 +1,5 @@
 id: skill_editor
-name: Skill Editor
+name: 技能开发
 manifest_version: 3
 version: 0.1.0
 description: 编辑与发布 skill
