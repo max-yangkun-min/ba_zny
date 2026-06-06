@@ -183,6 +183,50 @@ jobs:
       summary: ${{ steps.render.outputs.summary }}
       details: ${{ steps.render.outputs.details }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login to Aliyun registry
+        continue-on-error: true
+        shell: bash
+        env:
+          ALIYUN_USERNAME: ${{ vars.ALIYUN_REGISTRY_USERNAME }}
+          ALIYUN_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+        run: echo "${ALIYUN_PASSWORD}" | docker login "${ALIYUN_REGISTRY}" -u "${ALIYUN_USERNAME}" --password-stdin
+
+      - name: Analyze layer reuse vs previous sandbox release
+        continue-on-error: true
+        id: layer_reuse
+        shell: bash
+        env:
+          ALIYUN_IMAGE: ${{ needs.prepare.outputs.aliyun_image }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+
+          mapfile -t previous_tags < <(
+            git tag -l 'sandbox-v*' --sort=-v:refname \
+              | sed 's/^sandbox-//' \
+              | grep -v "^${RELEASE_TAG}$" || true
+          )
+          if [ "${#previous_tags[@]}" -eq 0 ]; then
+            echo "summary=（首次发布，无历史版本可比较）" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          echo "比较镜像层: ${previous_tags[*]} → ${RELEASE_TAG}"
+          summary="$(
+            cicd/analyze_layer_reuse.py \
+              --image "${ALIYUN_IMAGE}" \
+              --current-tag "${RELEASE_TAG}" \
+              --previous-tags "${previous_tags[@]}"
+          )"
+          echo "summary=${summary}" >> "${GITHUB_OUTPUT}"
+
       - name: Render notification payload
         id: render
         shell: bash
@@ -191,6 +235,7 @@ jobs:
           MANIFEST_STATUS: ${{ needs.publish-manifest.result }}
           ALIYUN_IMAGE: ${{ needs.prepare.outputs.aliyun_image }}
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          LAYER_REUSE: ${{ steps.layer_reuse.outputs.summary }}
         run: |
           trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
           commit_sha="${GITHUB_SHA:0:7}"
@@ -225,6 +270,9 @@ jobs:
           - ${ALIYUN_IMAGE}:latest
           - ${ALIYUN_IMAGE}:${RELEASE_TAG}-amd64
           - ${ALIYUN_IMAGE}:${RELEASE_TAG}-arm64
+
+          镜像层复用：
+          ${LAYER_REUSE}
           EOF
           )"
 
