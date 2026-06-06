@@ -30,10 +30,7 @@ def _display_path(tmp_path: Path, relative_path: str = "") -> str:
 async def test_bash_tool_provider_runs_foreground_and_background(tmp_path: Path) -> None:
     handler = CollectingHandler()
     runner = FakeCommandRunner()
-    provider = BashToolProvider(
-        runner,
-        background_handle_allocator=lambda _session_id, _task_id, _description: "t1",
-    )
+    provider = BashToolProvider(runner)
 
     result = await provider.call_tool(
         "Bash",
@@ -47,21 +44,21 @@ async def test_bash_tool_provider_runs_foreground_and_background(tmp_path: Path)
     )
     bg_result = await provider.call_tool(
         "BgBash",
-        {"command": "sleep 1", "task_id": "task-1", "description": "运行任务"},
+        {"command": "sleep 1", "description": "运行任务"},
         context=_context(tmp_path, handler),
     )
 
     assert json.loads(result.output)["output"] == "hello"
     bg_payload = json.loads(bg_result.output)
     assert bg_payload == {
+        "task_id": "BG01",
         "status": "running",
         "description": "运行任务",
-        "cwd": _display_path(tmp_path),
-        "handle": "t1",
+        "cwd": bg_payload["cwd"],
     }
-    assert bg_result.metadata == {"task_id": "task-1"}
+    assert bg_result.metadata == {"task_id": "BG01"}
     assert runner.bg_calls == [
-        ("sleep 1", _display_path(tmp_path), "task-1", "运行任务")
+        ("sleep 1", bg_payload["cwd"], None, "运行任务")
     ]
     await asyncio.sleep(0)
     assert [event.type for event in handler.events] == ["bg:started", "bg:tasks_completed"]
@@ -89,6 +86,7 @@ def test_bash_tool_description_schema_requires_chinese() -> None:
     assert "必须使用中文" in bg_description
     assert "run server" in bg_description
     assert "5-10 个汉字" in bg_description
+    assert "task_id" not in specs["BgBash"].parameters["properties"]
     assert "不要在命令末尾添加 &" in bg_command
     assert "追踪状态和日志" in bg_command
 
@@ -199,7 +197,7 @@ async def test_bash_tool_provider_notifies_background_completion_callback(tmp_pa
 
     await provider.call_tool(
         "BgBash",
-        {"command": "sleep 1", "task_id": "task-1", "description": "运行任务"},
+        {"command": "sleep 1", "description": "运行任务"},
         context=ToolCallContext(
             session_id="s1",
             loop_name="root",
@@ -216,8 +214,8 @@ async def test_bash_tool_provider_notifies_background_completion_callback(tmp_pa
         (
             "s1",
             {
-                "id": "task-1",
-                "task_id": "task-1",
+                "id": "BG01",
+                "task_id": "BG01",
                 "command": "sleep 1",
                 "description": "运行任务",
                 "status": "done",

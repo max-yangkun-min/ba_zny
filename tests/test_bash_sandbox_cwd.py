@@ -117,7 +117,7 @@ async def test_bash_tool_provider_rewrites_cwd_for_sandbox_display(tmp_path: Pat
     assert fg_payload["cwd_reset"] == DISPLAY_ROOT
     assert fg_payload["cwd_reset_note"] == f"工作目录已恢复为 {DISPLAY_ROOT}"
     assert bg_payload["cwd"] == f"{DISPLAY_ROOT}/sub"
-    assert bg_payload["log_path"] == f"{DISPLAY_ROOT}/.agent/bg_tasks/bg-1/combined.log"
+    assert bg_payload["task_id"] == "bg-1"
     assert bg_payload["cwd_reset"] == DISPLAY_ROOT
 
 

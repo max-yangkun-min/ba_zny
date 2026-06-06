@@ -105,10 +105,10 @@ class BashToolProvider:
         env_resolver: EnvResolver | None = None,
         background_handle_allocator: Callable[[str, str, str], str | None] | None = None,
     ) -> None:
+        del background_handle_allocator
         self._command_runner = command_runner
         self._on_bg_complete = on_bg_complete
         self._env_resolver = env_resolver
-        self._background_handle_allocator = background_handle_allocator
 
     async def _get_background_status(self, task_id: str) -> dict[str, Any] | None:
         getter = getattr(self._command_runner, "get_background_status", None)
@@ -188,10 +188,6 @@ class BashToolProvider:
                         "cwd": {
                             "type": "string",
                             "description": "工作目录，默认使用当前会话目录",
-                        },
-                        "task_id": {
-                            "type": "string",
-                            "description": "可选的任务 ID",
                         },
                     },
                     "required": ["description", "command"],
@@ -289,11 +285,6 @@ class BashToolProvider:
 
         if local_name == "BgBash":
             try:
-                task_id_value = (
-                    None
-                    if arguments.get("task_id") in (None, "")
-                    else str(arguments["task_id"])
-                )
                 def _emit_completed(status: dict[str, object]) -> None:
                     task_id = str(status.get("id") or status.get("task_id") or "").strip()
                     command_value = str(status.get("command") or command)
@@ -322,7 +313,7 @@ class BashToolProvider:
                     task_id = await self._command_runner.run_background(
                         command,
                         cwd=cwd.as_display(),
-                        task_id=task_id_value,
+                        task_id=None,
                         description=description,
                         on_complete=_emit_completed,
                     )
@@ -340,18 +331,12 @@ class BashToolProvider:
             )
             display_cwd = cwd.as_display()
             display_root = root_cwd.as_display()
-            handle = self._allocate_background_handle(
-                context.session_id,
-                task_id,
-                description,
-            )
             bg_payload: dict[str, Any] = {
+                "task_id": task_id,
                 "status": "running",
                 "description": description,
                 "cwd": display_cwd,
             }
-            if handle:
-                bg_payload["handle"] = handle
             if cwd.differs_from(root_cwd):
                 bg_payload["cwd_reset"] = display_root
                 bg_payload["cwd_reset_note"] = (
@@ -363,18 +348,3 @@ class BashToolProvider:
             )
 
         return _json_error(f"未知工具: {tool_name}")
-
-    def _allocate_background_handle(
-        self,
-        session_id: str,
-        task_id: str,
-        description: str,
-    ) -> str:
-        if self._background_handle_allocator is None:
-            return ""
-        try:
-            handle = self._background_handle_allocator(session_id, task_id, description)
-        except Exception:
-            logger.exception("Failed to allocate public background handle: %s", task_id)
-            return ""
-        return str(handle or "").strip()

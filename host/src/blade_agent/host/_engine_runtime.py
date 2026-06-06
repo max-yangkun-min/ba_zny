@@ -77,7 +77,6 @@ class EngineRuntimeMixin:
                     runtime,
                     on_bg_complete=self._on_background_task_completed,
                     env_resolver=self._resolve_tool_env,
-                    background_handle_allocator=self._ensure_background_task_handle,
                 )
             )
         if isinstance(runtime, FileSystem):

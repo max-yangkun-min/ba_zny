@@ -53,7 +53,7 @@ async def _wait_for_engine_task_status(
 async def test_run_simple_command(bg_manager: BackgroundManager):
     """Run a simple command and get output."""
     tid = await bg_manager.run("echo hello world")
-    assert tid == "bg-1"
+    assert tid == "BG01"
 
     status = await _wait_for_bg_task_status(bg_manager, tid, "done")
     assert status is not None
@@ -184,6 +184,38 @@ async def test_stop_task(bg_manager: BackgroundManager):
 
 
 @pytest.mark.asyncio
+async def test_stop_task_freezes_elapsed_time(bg_manager: BackgroundManager):
+    """Stopped task elapsed time does not keep increasing."""
+    tid = await bg_manager.run("sleep 10")
+    await asyncio.sleep(0.2)
+
+    await bg_manager.stop(tid)
+    stopped_status = bg_manager.get_status(tid)
+    await asyncio.sleep(0.3)
+    later_status = bg_manager.get_status(tid)
+
+    assert stopped_status is not None
+    assert later_status is not None
+    assert later_status["elapsed_seconds"] == stopped_status["elapsed_seconds"]
+
+
+@pytest.mark.asyncio
+async def test_stop_all_freezes_elapsed_time(bg_manager: BackgroundManager):
+    """Session cleanup freezes elapsed time for stopped tasks."""
+    tid = await bg_manager.run("sleep 10")
+    await asyncio.sleep(0.2)
+
+    bg_manager.stop_all()
+    stopped_status = bg_manager.get_status(tid)
+    await asyncio.sleep(0.3)
+    later_status = bg_manager.get_status(tid)
+
+    assert stopped_status is not None
+    assert later_status is not None
+    assert later_status["elapsed_seconds"] == stopped_status["elapsed_seconds"]
+
+
+@pytest.mark.asyncio
 async def test_list_tasks(bg_manager: BackgroundManager):
     """List all tasks."""
     await bg_manager.run("echo a")
@@ -271,7 +303,7 @@ async def test_engine_background_managers_are_scoped_per_session(tmp_path: Path)
 
 
 @pytest.mark.asyncio
-async def test_engine_background_tasks_use_public_handles(tmp_path: Path) -> None:
+async def test_engine_background_tasks_use_task_ids(tmp_path: Path) -> None:
     skills_path = tmp_path / "skills"
     skills_path.mkdir()
     workspace = tmp_path / "workspace"
@@ -284,7 +316,7 @@ async def test_engine_background_tasks_use_public_handles(tmp_path: Path) -> Non
         download_cache_path=skills_path,
     )
 
-    session_id = engine.create_session("background handles")
+    session_id = engine.create_session("background tasks")
     bg_manager = engine._get_bg_manager(session_id)
     assert bg_manager is not None
     task_id = await bg_manager.run("echo handled", description="执行测试任务")
@@ -292,14 +324,13 @@ async def test_engine_background_tasks_use_public_handles(tmp_path: Path) -> Non
     tasks = await _wait_for_engine_task_status(engine, session_id, "succeeded")
 
     assert len(tasks) == 1
-    assert tasks[0]["handle"] == "t1"
+    assert tasks[0]["id"] == task_id
     assert tasks[0]["description"] == "执行测试任务"
     assert tasks[0]["status"] == "succeeded"
     assert tasks[0]["legacy_status"] == "done"
     assert tasks[0]["exit_code"] == 0
     assert tasks[0]["recent_output"] == ["handled"]
     assert tasks[0]["output_lines_count"] == 1
-    assert task_id not in tasks[0].values()
     assert "log_path" not in tasks[0]
 
 
@@ -323,11 +354,10 @@ async def test_engine_background_task_debug_includes_internal_fields(tmp_path: P
     task_id = await bg_manager.run("echo debug", description="调试任务")
     await _wait_for_engine_task_status(engine, session_id, "succeeded")
 
-    task = engine.get_background_task_output(session_id, "t1", tail=5, debug=True)
+    task = engine.get_background_task_output(session_id, task_id, tail=5, debug=True)
 
     assert task is not None
-    assert task["handle"] == "t1"
-    assert task["internal_id"] == task_id
+    assert task["id"] == task_id
     assert task["task_id"] == task_id
     assert task["log_path"]
     assert task["lines"] == ["debug"]

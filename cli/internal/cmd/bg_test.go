@@ -15,7 +15,7 @@ func TestBgStopUsesStopEndpoint(t *testing.T) {
 		writeJSON(t, w, bgStopResp{
 			Message: "stopped",
 			Task: bgTask{
-				Handle:      "t1",
+				ID:          "BG01",
 				Description: "运行服务",
 				Status:      "done",
 			},
@@ -24,13 +24,13 @@ func TestBgStopUsesStopEndpoint(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	t.Setenv(envSessionID, "session-1")
-	if _, err := runRootForTest(t, server.URL, "bg", "stop", "t1", "--json"); err != nil {
+	if _, err := runRootForTest(t, server.URL, "bg", "stop", "BG01", "--json"); err != nil {
 		t.Fatalf("execute bg stop: %v", err)
 	}
 	if method != http.MethodPost {
 		t.Fatalf("method = %s, want POST", method)
 	}
-	if path != "/api/sessions/session-1/background-tasks/t1/stop" {
+	if path != "/api/sessions/session-1/background-tasks/BG01/stop" {
 		t.Fatalf("path = %s", path)
 	}
 }

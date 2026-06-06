@@ -650,6 +650,7 @@ export class AgentSocket {
         description: typeof data.description === "string" ? data.description : undefined,
         status: "running",
         elapsed_seconds: typeof data.elapsed_seconds === "number" ? data.elapsed_seconds : 0,
+        started_at: Date.now() / 1000,
       })
     })
     s.on("bg:tasks_completed", (data: BackgroundCompletedEvent) => {
@@ -888,6 +889,7 @@ export class AgentSocket {
       description,
       status: "running",
       elapsed_seconds: 0,
+      started_at: Date.now() / 1000,
     })
   }
 

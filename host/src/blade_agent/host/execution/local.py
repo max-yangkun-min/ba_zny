@@ -65,7 +65,6 @@ class LocalExecutionRuntime(ExecutionRuntime):
         self._host_background_manager = background_manager or BackgroundManager()
         self._sandbox_background_manager = SandboxBgTracker(self._sandbox, emit_event=None)
         self._background_manager = _RuntimeBackgroundManager(self)
-        self._bg_id_prefix = uuid.uuid4().hex[:8]
         self._bg_counter = 0
         self._bg_backends: dict[str, str] = {}
 
@@ -139,9 +138,8 @@ class LocalExecutionRuntime(ExecutionRuntime):
         description: str = "",
         on_complete: Callable[[dict[str, object]], None] | None = None,
     ) -> str:
-        # caller 可通过 task_id 指定 bg_id（BgBash 工具暴露此参数）；缺省才生成。
+        # Internal callers may still provide task_id; BgBash intentionally does not expose it.
         # 必须校验格式以防"/tmp/x" 或 "../" 等路径穿越破坏 .agent/bg_tasks 边界。
-        # 跨 session 隔离由前缀维护，caller 若传冲突 id 是 caller 自己的职责。
         if isinstance(task_id, str) and task_id.strip():
             try:
                 bg_id = validate_background_id(task_id)
@@ -524,8 +522,11 @@ class LocalExecutionRuntime(ExecutionRuntime):
         return resolved
 
     def _next_bg_id(self) -> str:
-        self._bg_counter += 1
-        return f"bg-{self._bg_id_prefix}-{self._bg_counter}"
+        while True:
+            self._bg_counter += 1
+            task_id = f"BG{self._bg_counter:02d}"
+            if task_id not in self._bg_backends:
+                return task_id
 
     def _uses_sandbox_background(self) -> bool:
         provider = self._sandbox.provider

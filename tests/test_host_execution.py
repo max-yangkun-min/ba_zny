@@ -145,7 +145,7 @@ async def test_session_execution_runtime_drop_session_stops_background_tasks(
 
 
 @pytest.mark.asyncio
-async def test_session_execution_runtime_uses_distinct_background_ids_per_session(
+async def test_session_execution_runtime_uses_session_local_background_ids(
     tmp_path: Path,
 ) -> None:
     workspace = tmp_path / "workspace"
@@ -168,9 +168,12 @@ async def test_session_execution_runtime_uses_distinct_background_ids_per_sessio
     )
 
     try:
-        assert task_a != task_b
-        status_a = await runtime.get_background_status(task_a)
-        status_b = await runtime.get_background_status(task_b)
+        assert task_a == "BG01"
+        assert task_b == "BG01"
+        manager_a = runtime.background_manager_for_session("session-a")
+        manager_b = runtime.background_manager_for_session("session-b")
+        status_a = manager_a.get_status(task_a)
+        status_b = manager_b.get_status(task_b)
         assert status_a is not None
         assert status_b is not None
         assert status_a["id"] == task_a
@@ -178,6 +181,76 @@ async def test_session_execution_runtime_uses_distinct_background_ids_per_sessio
     finally:
         await runtime.drop_session_async("session-a")
         await runtime.drop_session_async("session-b")
+
+
+@pytest.mark.asyncio
+async def test_session_execution_runtime_scopes_background_lookup_to_active_session(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    session_a = workspace / "session-a"
+    session_b = workspace / "session-b"
+    session_a.mkdir(parents=True)
+    session_b.mkdir(parents=True)
+    runtime = SessionExecutionRuntime(
+        workspace,
+        session_dir_resolver=lambda session_id: workspace / session_id,
+    )
+
+    task_a = await runtime.run_background(
+        f'"{sys.executable}" -c "import time; time.sleep(10)"',
+        cwd=str(session_a),
+    )
+    task_b = await runtime.run_background(
+        f'"{sys.executable}" -c "import time; time.sleep(10)"',
+        cwd=str(session_b),
+    )
+
+    try:
+        assert task_a == "BG01"
+        assert task_b == "BG01"
+
+        with runtime.activate_session("session-b"):
+            status_b = await runtime.get_background_status("BG01")
+            stop_result = await runtime.stop_background("BG01")
+
+        manager_a = runtime.background_manager_for_session("session-a")
+        manager_b = runtime.background_manager_for_session("session-b")
+        status_a_after_stop = manager_a.get_status("BG01")
+        status_b_after_stop = manager_b.get_status("BG01")
+        assert status_b is not None
+        assert status_b["command"] == f'"{sys.executable}" -c "import time; time.sleep(10)"'
+        assert "stopped" in stop_result
+        assert status_a_after_stop is not None
+        assert status_b_after_stop is not None
+        assert status_a_after_stop["status"] == "running"
+        assert status_b_after_stop["status"] == "done"
+    finally:
+        await runtime.drop_session_async("session-a")
+        await runtime.drop_session_async("session-b")
+
+
+@pytest.mark.asyncio
+async def test_local_execution_runtime_auto_id_skips_explicit_background_id(
+    tmp_path: Path,
+) -> None:
+    runtime = LocalExecutionRuntime(tmp_path)
+
+    explicit_task = await runtime.run_background(
+        f'"{sys.executable}" -c "import time; time.sleep(10)"',
+        task_id="BG01",
+    )
+    auto_task = await runtime.run_background(
+        f'"{sys.executable}" -c "import time; time.sleep(10)"',
+    )
+
+    try:
+        assert explicit_task == "BG01"
+        assert auto_task == "BG02"
+        assert runtime._background_manager.get_status("BG01") is not None
+        assert runtime._background_manager.get_status("BG02") is not None
+    finally:
+        await runtime.stop_all_backgrounds()
 
 
 def test_session_execution_runtime_concurrent_same_session_single_runtime(

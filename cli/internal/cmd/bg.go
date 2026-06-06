@@ -13,7 +13,7 @@ import (
 
 type bgTask struct {
 	OK               bool     `json:"ok,omitempty"`
-	Handle           string   `json:"handle"`
+	ID               string   `json:"id"`
 	Description      string   `json:"description,omitempty"`
 	Status           string   `json:"status"`
 	LegacyStatus     string   `json:"legacy_status,omitempty"`
@@ -26,7 +26,7 @@ type bgTask struct {
 	RecentOutput     []string `json:"recent_output,omitempty"`
 	OutputLinesCount *int     `json:"output_lines_count,omitempty"`
 
-	InternalID  string `json:"internal_id,omitempty"`
+	TaskID      string `json:"task_id,omitempty"`
 	Command     string `json:"command,omitempty"`
 	LogPath     string `json:"log_path,omitempty"`
 	HeartbeatAt any    `json:"heartbeat_at,omitempty"`
@@ -90,7 +90,7 @@ func newBgListCmd() *cobra.Command {
 func newBgStatusCmd() *cobra.Command {
 	var debug bool
 	c := &cobra.Command{
-		Use:   "status [handle]",
+		Use:   "status [task-id]",
 		Short: "查看当前会话后台任务状态",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -102,13 +102,13 @@ func newBgStatusCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			handle, err := resolveBgHandle(cli, sessionID, args)
+			taskID, err := resolveBgTaskID(cli, sessionID, args)
 			if err != nil {
 				return err
 			}
 			var task bgTask
 			if err := cli.Get(
-				bgTaskPath(sessionID, handle),
+				bgTaskPath(sessionID, taskID),
 				debugQuery(debug),
 				&task,
 			); err != nil {
@@ -126,7 +126,7 @@ func newBgLogsCmd() *cobra.Command {
 	var tail int
 	var debug bool
 	c := &cobra.Command{
-		Use:   "logs [handle]",
+		Use:   "logs [task-id]",
 		Short: "读取当前会话后台任务日志",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -141,14 +141,14 @@ func newBgLogsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			handle, err := resolveBgHandle(cli, sessionID, args)
+			taskID, err := resolveBgTaskID(cli, sessionID, args)
 			if err != nil {
 				return err
 			}
 			var resp bgLogsResp
 			query := debugQuery(debug)
 			query["tail"] = strconv.Itoa(tail)
-			if err := cli.Get(bgTaskPath(sessionID, handle), query, &resp); err != nil {
+			if err := cli.Get(bgTaskPath(sessionID, taskID), query, &resp); err != nil {
 				return err
 			}
 			if resp.Lines == nil {
@@ -165,7 +165,7 @@ func newBgLogsCmd() *cobra.Command {
 
 func newBgStopCmd() *cobra.Command {
 	c := &cobra.Command{
-		Use:   "stop [handle]",
+		Use:   "stop [task-id]",
 		Short: "停止当前会话后台任务",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -177,16 +177,16 @@ func newBgStopCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			handle, err := resolveBgHandle(cli, sessionID, args)
+			taskID, err := resolveBgTaskID(cli, sessionID, args)
 			if err != nil {
 				return err
 			}
 			var resp bgStopResp
-			if err := cli.Post(bgTaskPath(sessionID, handle)+"/stop", nil, &resp); err != nil {
+			if err := cli.Post(bgTaskPath(sessionID, taskID)+"/stop", nil, &resp); err != nil {
 				return err
 			}
-			if resp.Task.Handle == "" {
-				resp.Task.Handle = handle
+			if resp.Task.ID == "" {
+				resp.Task.ID = taskID
 			}
 			resp.OK = true
 			return format.Render(os.Stdout, currentFormatOptions(), resp, renderBgStop)
@@ -195,7 +195,7 @@ func newBgStopCmd() *cobra.Command {
 	return c
 }
 
-func resolveBgHandle(cli *client.Client, sessionID string, args []string) (string, error) {
+func resolveBgTaskID(cli *client.Client, sessionID string, args []string) (string, error) {
 	if len(args) == 1 && strings.TrimSpace(args[0]) != "" {
 		return strings.TrimSpace(args[0]), nil
 	}
@@ -211,15 +211,15 @@ func resolveBgHandle(cli *client.Client, sessionID string, args []string) (strin
 		return "", client.NewInputError("当前会话没有后台任务")
 	}
 	if len(tasks) == 1 {
-		return tasks[0].Handle, nil
+		return tasks[0].ID, nil
 	}
-	var handles []string
+	var taskIDs []string
 	for _, task := range tasks {
-		handles = append(handles, task.Handle)
+		taskIDs = append(taskIDs, task.ID)
 	}
 	return "", client.NewInputError(
-		"当前有多个后台任务，请指定任务句柄：%s",
-		strings.Join(handles, ", "),
+		"当前有多个后台任务，请指定任务 ID：%s",
+		strings.Join(taskIDs, ", "),
 	)
 }
 
@@ -230,8 +230,8 @@ func debugQuery(debug bool) map[string]string {
 	return map[string]string{"debug": "true"}
 }
 
-func bgTaskPath(sessionID, handle string) string {
-	return "/api/sessions/" + pathEscape(sessionID) + "/background-tasks/" + pathEscape(handle)
+func bgTaskPath(sessionID, taskID string) string {
+	return "/api/sessions/" + pathEscape(sessionID) + "/background-tasks/" + pathEscape(taskID)
 }
 
 func renderBgList(data any) string {
@@ -245,7 +245,7 @@ func renderBgList(data any) string {
 	var b strings.Builder
 	b.WriteString("后台任务：\n")
 	for i, task := range resp.Tasks {
-		fmt.Fprintf(&b, "\n%d. [%s] %s\n", i+1, task.Handle, bgDescription(task))
+		fmt.Fprintf(&b, "\n%d. [%s] %s\n", i+1, task.ID, bgDescription(task))
 		fmt.Fprintf(&b, "   状态：%s\n", task.Status)
 		if task.ElapsedSeconds != nil {
 			fmt.Fprintf(&b, "   已运行：%.1f 秒\n", *task.ElapsedSeconds)
@@ -269,7 +269,7 @@ func renderBgStatus(data any) string {
 		return fmt.Sprintf("%v\n", data)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "[%s] %s\n", task.Handle, bgDescription(task))
+	fmt.Fprintf(&b, "[%s] %s\n", task.ID, bgDescription(task))
 	fmt.Fprintf(&b, "状态：%s\n", task.Status)
 	if task.ElapsedSeconds != nil {
 		fmt.Fprintf(&b, "已运行：%.1f 秒\n", *task.ElapsedSeconds)
@@ -298,7 +298,7 @@ func renderBgLogs(data any) string {
 		return fmt.Sprintf("%v\n", data)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "[%s] %s\n", resp.Handle, bgDescription(resp.bgTask))
+	fmt.Fprintf(&b, "[%s] %s\n", resp.ID, bgDescription(resp.bgTask))
 	fmt.Fprintf(&b, "状态：%s\n", resp.Status)
 	fmt.Fprintf(&b, "日志：最近 %d 行\n", resp.Tail)
 	for _, line := range resp.Lines {
@@ -319,7 +319,7 @@ func renderBgStop(data any) string {
 	if !ok {
 		return fmt.Sprintf("%v\n", data)
 	}
-	return fmt.Sprintf("[%s] %s\n状态：%s\n", resp.Task.Handle, bgDescription(resp.Task), resp.Task.Status)
+	return fmt.Sprintf("[%s] %s\n状态：%s\n", resp.Task.ID, bgDescription(resp.Task), resp.Task.Status)
 }
 
 func bgDescription(task bgTask) string {

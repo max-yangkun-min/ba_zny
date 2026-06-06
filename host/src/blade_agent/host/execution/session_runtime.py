@@ -241,6 +241,9 @@ class SessionExecutionRuntime(ExecutionRuntime):
         )
 
     async def get_background_status(self, task_id: str) -> dict[str, Any] | None:
+        active = self._active_session.get()
+        if active is not None:
+            return await self.runtime_for_session(active).get_background_status(task_id)
         for runtime in self._runtimes.values():
             status = await runtime.get_background_status(task_id)
             if status is not None:
@@ -248,6 +251,9 @@ class SessionExecutionRuntime(ExecutionRuntime):
         return None
 
     async def stop_background(self, task_id: str) -> str:
+        active = self._active_session.get()
+        if active is not None:
+            return await self.runtime_for_session(active).stop_background(task_id)
         for runtime in self._runtimes.values():
             status = await runtime.get_background_status(task_id)
             if status is None:

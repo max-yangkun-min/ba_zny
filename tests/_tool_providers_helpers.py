@@ -50,8 +50,8 @@ class FakeCommandRunner:
             asyncio.get_running_loop().call_soon(
                 on_complete,
                 {
-                    "id": task_id or "bg-1",
-                    "task_id": task_id or "bg-1",
+                    "id": task_id or "BG01",
+                    "task_id": task_id or "BG01",
                     "command": command,
                     "description": description,
                     "status": "done",
@@ -60,7 +60,7 @@ class FakeCommandRunner:
                     "output_preview": ["done"],
                 },
             )
-        return task_id or "bg-1"
+        return task_id or "BG01"
 
     async def get_background_status(self, task_id: str) -> dict[str, Any] | None:  # pragma: no cover
         return None

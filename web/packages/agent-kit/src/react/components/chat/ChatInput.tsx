@@ -77,6 +77,7 @@ import {
   SkillCompletionMenu,
   type SkillCompletionMenuRef,
 } from "./SkillCompletionMenu"
+import { BackgroundTasksPill } from "./BackgroundTasksPill"
 import { FileSizeLimitDialog } from "./FileSizeLimitDialog"
 import { SkillStatusBar } from "./SkillStatusBar"
 import type { SkillStatusBarComponentProps } from "./customization"
@@ -1648,6 +1649,7 @@ export function ChatInput({
     <>
       <div className={`bg-[hsl(var(--background))] px-5 py-3 ${className ?? ""}`}>
         <div className={`mx-auto ${maxWidthClassName} ${innerClassName ?? ""}`}>
+          {activeSessionId ? <BackgroundTasksPill sessionId={activeSessionId} /> : null}
           <div
             className="relative"
             onDragOver={(event) => {

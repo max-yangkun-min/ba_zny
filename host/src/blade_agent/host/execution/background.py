@@ -31,7 +31,9 @@ class BgTask:
     output_lines: list[str] = field(default_factory=list)
     exit_code: int | None = None
     started_at: float = 0.0
+    started_monotonic: float = 0.0
     finished_at: float | None = None
+    finished_monotonic: float | None = None
     log_path: Path | None = None
     _process: asyncio.subprocess.Process | None = field(default=None, repr=False)
     _reader_task: asyncio.Task[None] | None = field(default=None, repr=False)
@@ -61,8 +63,7 @@ class BackgroundManager:
         log_path: str | Path | None = None,
         on_complete: Callable[[dict[str, object]], None] | None = None,
     ) -> str:
-        self._counter += 1
-        tid = task_id or f"bg-{self._counter}"
+        tid = task_id or self._next_task_id()
         resolved_log_path = Path(log_path).resolve() if log_path is not None else None
         log_handle: TextIO | None = None
         if resolved_log_path is not None:
@@ -85,7 +86,8 @@ class BackgroundManager:
             command=command,
             description=description,
             status=BgTaskStatus.RUNNING,
-            started_at=time.monotonic(),
+            started_at=time.time(),
+            started_monotonic=time.monotonic(),
             log_path=resolved_log_path,
             _process=process,
             _on_complete=on_complete,
@@ -115,13 +117,15 @@ class BackgroundManager:
                         await stream_task
             task.exit_code = task._process.returncode
             task.status = BgTaskStatus.DONE if task.exit_code == 0 else BgTaskStatus.FAILED
-            task.finished_at = time.monotonic()
+            task.finished_at = time.time()
+            task.finished_monotonic = time.monotonic()
             self._mark_completed(task)
         except Exception as exc:
             logger.exception("Background task %s failed while reading output", task.id)
             task.status = BgTaskStatus.FAILED
             task.output_lines.append(f"[ERROR] {exc}")
-            task.finished_at = time.monotonic()
+            task.finished_at = time.time()
+            task.finished_monotonic = time.monotonic()
             self._mark_completed(task)
         finally:
             if task._log_handle is not None:
@@ -159,7 +163,7 @@ class BackgroundManager:
         task = self._tasks.get(task_id)
         if task is None:
             return None
-        elapsed = (task.finished_at or time.monotonic()) - task.started_at
+        elapsed = (task.finished_monotonic or time.monotonic()) - task.started_monotonic
         return {
             "id": task.id,
             "command": task.command,
@@ -170,6 +174,8 @@ class BackgroundManager:
             "output_lines_count": len(task.output_lines),
             "output_preview": task.output_lines[-5:],
             "log_path": str(task.log_path) if task.log_path is not None else None,
+            "started_at": task.started_at,
+            "finished_at": task.finished_at,
             "extra": None,
         }
 
@@ -209,6 +215,14 @@ class BackgroundManager:
     def list_tasks(self) -> list[dict[str, object]]:
         return [status for task_id in self._tasks if (status := self.get_status(task_id))]
 
+    def _next_task_id(self) -> str:
+        self._counter += 1
+        while True:
+            task_id = f"BG{self._counter:02d}"
+            if task_id not in self._tasks:
+                return task_id
+            self._counter += 1
+
     async def stop(self, task_id: str) -> str:
         task = self._tasks.get(task_id)
         if task is None:
@@ -232,7 +246,8 @@ class BackgroundManager:
                 )
         self._close_process_transport(task._process)
         task.status = BgTaskStatus.DONE
-        task.finished_at = time.monotonic()
+        task.finished_at = time.time()
+        task.finished_monotonic = time.monotonic()
         self._mark_completed(task)
         return f"Task '{task_id}' stopped"
 
@@ -253,7 +268,8 @@ class BackgroundManager:
             task._process = None
             task._reader_task = None
             task.status = BgTaskStatus.DONE
-            task.finished_at = time.monotonic()
+            task.finished_at = time.time()
+            task.finished_monotonic = time.monotonic()
             self._mark_completed(task)
 
     @staticmethod

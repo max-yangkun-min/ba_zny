@@ -31,10 +31,10 @@ Blade Agent 的命令行工具，沙盒内可直接使用。环境变量 `BLADE_
 
 ### blade bg
 - 查看当前会话后台任务列表、状态和日志
-- BgBash 启动后，先用 `blade bg list --json` 获取任务句柄（如 `t1`）
-- 用 `blade bg status t1 --json` 获取状态、PID/PGID、退出码和最近输出
-- 用 `blade bg logs t1 --tail 80 --json` 获取受控长度的日志
-- 用 `blade bg stop t1 --json` 停止不再需要的后台任务
+- BgBash 启动后，先用 `blade bg list --json` 获取任务 ID（如 `BG01`）
+- 用 `blade bg status BG01 --json` 获取状态、PID/PGID、退出码和最近输出
+- 用 `blade bg logs BG01 --tail 80 --json` 获取受控长度的日志
+- 用 `blade bg stop BG01 --json` 停止不再需要的后台任务
 - **不要**默认执行 `cat .agent/bg_tasks/...`、`cat combined.log`、`cat status.json`、`cat exitcode`
 
 ### blade deploy
@@ -58,9 +58,9 @@ blade session find-file <pattern>  [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--sess
 blade session copy-file <id> <file-path>  [--out <本地路径>]
 
 blade bg list               # 列出当前会话后台任务
-blade bg status [handle]    # 查看任务状态；只有一个任务时可省略 handle
-blade bg logs [handle]      [--tail N]  # 读取最近 N 行日志；只有一个任务时可省略 handle
-blade bg stop [handle]      # 停止任务；只有一个任务时可省略 handle
+blade bg status [task-id]   # 查看任务状态；只有一个任务时可省略任务 ID
+blade bg logs [task-id]     [--tail N]  # 读取最近 N 行日志；只有一个任务时可省略任务 ID
+blade bg stop [task-id]     # 停止任务；只有一个任务时可省略任务 ID
 
 blade deploy                 # 发布/更新当前会话应用（读工作区 blade-app.yaml，自动识别会话）
 blade deploy status          # 查看当前会话应用的发布状态
@@ -237,25 +237,25 @@ icon: "📋"           # 可选，一个 emoji 作图标
 
 ## blade bg
 
-后台任务使用公开句柄（`t1`、`t2`），不要把内部任务 ID 或 `.agent/bg_tasks` 路径展示给用户。
+后台任务使用任务 ID（`BG01`、`BG02`），不要把 `.agent/bg_tasks` 路径展示给用户。
 
 ```bash
-# 列出后台任务，获取 handle
+# 列出后台任务，获取任务 ID
 blade bg list --json
 
 # 查看任务状态，包含 status、pid、pgid、exit_code、recent_output
-blade bg status t1 --json
+blade bg status BG01 --json
 
 # 读取受控长度日志，由你根据日志判断下一步
-blade bg logs t1 --tail 80 --json
+blade bg logs BG01 --tail 80 --json
 
 # 停止不再需要的任务
-blade bg stop t1 --json
+blade bg stop BG01 --json
 ```
 
 - CLI 不做日志总结，也不做失败原因分析；你根据 JSON 和日志判断。
 - `pid` / `pgid` 默认返回，便于需要时用 `ps`、`lsof`、`kill` 排查和控制进程。
-- 只有排查 runtime 内部协议时才使用 `--debug`，例如 `blade bg status t1 --debug --json`。
+- 只有排查 runtime 内部协议时才使用 `--debug`，例如 `blade bg status BG01 --debug --json`。
 - 不要默认直接读取 `.agent/bg_tasks`、`combined.log`、`status.json`、`exitcode`。
 
 然后：

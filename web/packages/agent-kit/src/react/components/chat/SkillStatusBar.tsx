@@ -2,7 +2,6 @@ import { useQuery } from "@tanstack/react-query"
 import { RefreshCw } from "lucide-react"
 import { type ReactNode, useMemo } from "react"
 import { listSessionSkills } from "../../api/skills"
-import { useBackgroundTasks } from "../../hooks/use-background-tasks"
 import { useContextStats } from "../../hooks/use-context-stats"
 import { useSkillStats } from "../../hooks/use-skill-stats"
 import { useTokenPressure } from "../../hooks/use-token-pressure"
@@ -74,7 +73,7 @@ function HoverPanel({
   children: ReactNode
 }) {
   return (
-    <div className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-2 hidden w-64 max-w-[min(20rem,calc(100vw-2rem))] -translate-x-1/2 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-[11px] text-slate-100 shadow-xl group-hover:block">
+    <div className="absolute bottom-full left-1/2 z-20 mb-2 hidden w-80 max-w-[min(22rem,calc(100vw-2rem))] -translate-x-1/2 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-[11px] text-slate-100 shadow-xl group-hover:block">
       <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-400">
         {title}
       </div>
@@ -105,13 +104,10 @@ export function SkillStatusBar({
     enabled: Boolean(sessionId),
   })
   const { data: contextStats } = useContextStats(sessionId)
-  const { data: tasks } = useBackgroundTasks(sessionId)
   const tokenPressure = useTokenPressure(sessionId)
   const connectionStatus = useConnectionStore((state) => state.status)
   const reconnectAttempt = useConnectionStore((state) => state.reconnectAttempt)
   const hasEverConnected = useConnectionStore((state) => state.hasEverConnected)
-  const runningTaskItems = tasks.filter((task) => task.status === "running")
-  const runningTasks = runningTaskItems.length
   const statsReady = !loading && !error
   const skillStoreConnected = statsReady && skillStats.remote_connected
   const connectionMeta = useMemo(
@@ -125,11 +121,6 @@ export function SkillStatusBar({
   )
 
   const items = [
-    {
-      key: "bg",
-      dotClass: runningTasks > 0 ? "bg-amber-400" : "bg-[hsl(var(--muted-foreground))]",
-      text: `后台任务 ${runningTasks}`,
-    },
     {
       key: "loaded",
       dotClass: statsReady ? "bg-emerald-500" : "bg-[hsl(var(--muted-foreground))]",
@@ -227,28 +218,7 @@ export function SkillStatusBar({
                 <span className="hidden text-[hsl(var(--border))]">·</span>
               )}
               <span className={`inline-block h-1.5 w-1.5 rounded-full ${item.dotClass}`} />
-              {item.key === "bg" ? (
-                <div className="group relative">
-                  <span className="cursor-help font-mono">{item.text}</span>
-                  {runningTaskItems.length > 0 ? (
-                    <HoverPanel title="运行中任务">
-                      <div className="max-h-40 overflow-y-auto">
-                        {runningTaskItems.map((task) => (
-                          <div key={task.id} className="flex items-start gap-2 py-1 leading-relaxed">
-                            <span className="mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full border border-amber-300 bg-transparent" />
-                            <div className="min-w-0">
-                              <div className="font-medium">{task.id}</div>
-                              <div className="break-words text-slate-300/85">
-                                {task.description || task.command}
-                              </div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </HoverPanel>
-                  ) : null}
-                </div>
-              ) : item.key === "loaded" ? (
+              {item.key === "loaded" ? (
                 <div className="group relative flex items-center gap-1.5">
                   <span className="cursor-help font-mono">{item.text}</span>
                   {onResync ? (
