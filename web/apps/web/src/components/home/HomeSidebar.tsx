@@ -1,14 +1,15 @@
 import { cn } from "@/lib/utils"
 import {
   resolveEffectiveTheme,
+  publishedAppsApi,
   type SessionInfo,
   sessionsApi,
   useAuthStore,
   useSessionStore,
   useUiStore,
 } from "@blade-hq/agent-kit/react"
-import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query"
-import { Code2, Loader2, Pin, Rocket, Search, Upload } from "lucide-react"
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
+import { CalendarClock, Code2, Loader2, Pin, Search, Upload } from "lucide-react"
 import { useDeferredValue, useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
@@ -69,6 +70,12 @@ export function HomeSidebar() {
       enabled: Boolean(user),
     })
 
+  const { data: publishedApps } = useQuery({
+    queryKey: ["published-apps"],
+    queryFn: () => publishedAppsApi.listPublishedApps(),
+    enabled: Boolean(user),
+  })
+
   useEffect(() => {
     if (!inView || !hasNextPage || isFetchingNextPage) {
       return
@@ -90,6 +97,7 @@ export function HomeSidebar() {
   )
   const groupedSessions = useMemo(() => groupSessionsByTime(sessions, { includePinned: true }), [sessions])
   const visibleSessionCount = groupedSessions.reduce((sum, group) => sum + group.sessions.length, 0)
+  const onlineAppCount = publishedApps?.filter((app) => app.status !== "exited").length ?? 0
 
   function beginEditTitle(session: SessionInfo) {
     setEditingSessionId(session.id)
@@ -163,19 +171,24 @@ export function HomeSidebar() {
           >
             <Code2 size={14} aria-hidden="true" />
             <span>软件工厂</span>
+            {onlineAppCount > 0 ? (
+              <span className="ml-auto shrink-0 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium leading-snug text-emerald-600 ring-1 ring-emerald-500/20">
+                {onlineAppCount} 个在线
+              </span>
+            ) : null}
           </Link>
           <Link
-            href="/apps"
+            href="/scheduled"
             className={cn(
               "flex items-center gap-2 rounded-md px-2 py-2 font-medium transition-colors",
               SIDEBAR_PRIMARY_TEXT_CLASS,
-              location === "/apps"
+              location === "/scheduled"
                 ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
                 : "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
             )}
           >
-            <Rocket size={14} aria-hidden="true" />
-            <span>我发布的应用</span>
+            <CalendarClock size={14} aria-hidden="true" />
+            <span>定时任务</span>
           </Link>
         </nav>
         <div className="flex items-center justify-between gap-2 px-1">

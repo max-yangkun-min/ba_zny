@@ -7,7 +7,6 @@ import {
 } from "@blade-hq/agent-kit/react"
 import {
   BookMarked,
-  CalendarClock,
   ChevronDown,
   LogOut,
   Moon,
@@ -16,7 +15,6 @@ import {
   X,
 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
-import { useLocation } from "wouter"
 
 interface HeaderActionsProps {
   className?: string
@@ -37,7 +35,6 @@ export function HeaderActions({
   sessionMemoryEnabled,
   onLogout,
 }: HeaderActionsProps) {
-  const [, navigate] = useLocation()
   const memoryEnabled = useRuntimeFeaturesStore((state) => state.memoryEnabled)
   const theme = useUiStore((state) => state.theme)
   const setTheme = useUiStore((state) => state.setTheme)
@@ -134,18 +131,6 @@ export function HeaderActions({
                 我的记忆
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => {
-                setMenuOpen(false)
-                navigate("/scheduled")
-              }}
-              className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
-              role="menuitem"
-            >
-              <CalendarClock size={13} />
-              定时任务
-            </button>
             <button
               type="button"
               onClick={() => {
