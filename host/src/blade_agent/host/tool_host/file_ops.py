@@ -46,6 +46,7 @@ _READ_DEFAULT_LIMIT = 2000
 _IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
 _IMAGE_MAX_BYTES = 10 * 1024 * 1024
 _PDF_PAGE_HEADER_PATTERN = re.compile(r"^---\s*Page\s+\d+\s*/\s*\d+\s*---$", re.IGNORECASE)
+_WHITESPACE_PATTERN = re.compile(r"\s+")
 _validate_skill_md = validate_skill_md
 
 
@@ -69,6 +70,37 @@ def _format_lines_with_numbers(lines: list[str], start_line: int = 1) -> str:
 
 def _resolve_path(path: str, cwd: str) -> ResolvedWorkspacePath:
     return resolve_tool_path(path, user_workspace=cwd)
+
+
+def _without_whitespace(value: str) -> str:
+    return _WHITESPACE_PATTERN.sub("", value)
+
+
+def _resolve_read_path(path: str, cwd: str) -> ResolvedWorkspacePath:
+    resolved = _resolve_path(path, cwd)
+    host_path = resolved.as_host_path()
+    if host_path.exists():
+        return resolved
+
+    parent = host_path.parent
+    if not parent.is_dir():
+        return resolved
+
+    target_name = _without_whitespace(host_path.name)
+    if not target_name:
+        return resolved
+
+    matches = [child for child in parent.iterdir() if _without_whitespace(child.name) == target_name]
+    if len(matches) != 1:
+        return resolved
+
+    corrected = resolve_tool_path(str(matches[0]), user_workspace=cwd)
+    logger.info(
+        "read path whitespace-corrected: requested=%s resolved=%s",
+        resolved.as_display(),
+        corrected.as_display(),
+    )
+    return corrected
 
 
 def _format_read_output(
@@ -117,14 +149,6 @@ def _find_exact_indices(text: str, old_text: str) -> list[int]:
         start = index + max(len(old_text), 1)
 
 
-def _find_fuzzy_whitespace_matches(text: str, old_text: str) -> list[re.Match[str]]:
-    parts = re.split(r"(\s+)", old_text)
-    pattern = "".join(r"\s+" if part.isspace() else re.escape(part) for part in parts if part)
-    if not pattern:
-        return []
-    return list(re.finditer(pattern, text))
-
-
 def _replace_one_edit(content: str, edit: dict[str, Any]) -> tuple[str, int]:
     old_text = edit.get("old_text")
     new_text = edit.get("new_text")
@@ -147,16 +171,6 @@ def _replace_one_edit(content: str, edit: dict[str, Any]) -> tuple[str, int]:
         if replace_all:
             return content.replace(old_normalized, new_normalized), count
         return content.replace(old_normalized, new_normalized, 1), count
-
-    fuzzy_matches = _find_fuzzy_whitespace_matches(content, old_normalized)
-    if fuzzy_matches:
-        if len(fuzzy_matches) > 1:
-            lines = _format_occurrence_lines(content, [match.start() for match in fuzzy_matches])
-            raise _EditMatchError(
-                f"old_text 存在空白差异，模糊匹配到 {len(fuzzy_matches)} 处（行 {lines}），请补充更多上下文"
-            )
-        match = fuzzy_matches[0]
-        return content[: match.start()] + new_normalized + content[match.end() :], 1
 
     raise _EditMatchError("在文件中未找到 old_text")
 
@@ -286,7 +300,7 @@ class FileToolProvider:
                 name="Edit",
                 display_name="编辑文件",
                 description=(
-                    "对同一个文件执行一组字符串替换，支持空白差异模糊匹配。必须先 Read 文件。"
+                    "对同一个文件执行一组严格字符串替换。必须先 Read 文件。"
                     "追加、前置、按行插入、删除行、正则替换请使用 Bash/sed。"
                 ),
                 parameters={
@@ -374,7 +388,7 @@ class FileToolProvider:
             start = max(offset - 1, 0)
 
             try:
-                resolved_path = _resolve_path(
+                resolved_path = _resolve_read_path(
                     file_path,
                     context.cwd,
                 )

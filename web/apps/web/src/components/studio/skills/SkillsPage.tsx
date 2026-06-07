@@ -7,11 +7,14 @@ import {
   FileText,
   Lightbulb,
   Loader2,
+  Plus,
+  RefreshCw,
+  Search,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react"
-import { type ChangeEvent, type DragEvent, useRef, useState } from "react"
+import { type ChangeEvent, type DragEvent, useMemo, useRef, useState } from "react"
 import { useLocation } from "wouter"
 
 interface MaterialCard {
@@ -28,8 +31,18 @@ interface MaterialCard {
 interface DevelopingSkillItem {
   id: string
   title: string
+  status: SessionInfo["status"]
   createdAt: string
   updatedAt: string
+}
+
+const SESSION_STATUS_LABELS: Record<SessionInfo["status"], string> = {
+  created: "已创建",
+  running: "编辑中",
+  completed: "已完成",
+  failed: "有异常",
+  interrupted: "已暂停",
+  waiting_for_input: "等待补充",
 }
 
 const MATERIAL_CARDS: MaterialCard[] = [
@@ -101,6 +114,7 @@ async function loadDevelopingSkills(): Promise<DevelopingSkillItem[]> {
     merged.set(session.id, {
       id: session.id,
       title: getSessionTitle(session),
+      status: session.status,
       createdAt: session.created_at,
       updatedAt: session.updated_at,
     })
@@ -116,6 +130,7 @@ async function loadDevelopingSkills(): Promise<DevelopingSkillItem[]> {
           skillDisplayName({ skill_id: item.skill_id, display_name: item.display_name }) ||
             existing?.title,
         ),
+      status: item.session.status,
       createdAt: item.session.created_at,
       updatedAt: item.session.updated_at,
     })
@@ -134,12 +149,21 @@ export function SkillEditorLanding() {
   const [isCreating, setIsCreating] = useState(false)
   const [isDragOver, setIsDragOver] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [query, setQuery] = useState("")
+  const [showCreatePanel, setShowCreatePanel] = useState(false)
   const queryClient = useQueryClient()
 
   const { data: developingSkills, isLoading, isError } = useQuery({
     queryKey: ["skill-editor", "developing-skills"],
     queryFn: loadDevelopingSkills,
   })
+
+  const filteredSkills = useMemo(() => {
+    const keyword = query.trim().toLowerCase()
+    const items = developingSkills ?? []
+    if (!keyword) return items
+    return items.filter((skill) => skill.title.toLowerCase().includes(keyword))
+  }, [developingSkills, query])
 
   const appendFiles = (files: FileList | File[]) => {
     const nextFiles = Array.from(files)
@@ -244,202 +268,390 @@ export function SkillEditorLanding() {
   }
 
   return (
-    <div className="studio h-[calc(100vh-3.5rem)] overflow-y-auto bg-background text-foreground">
-      <div className="mx-auto max-w-[980px] px-6 py-14">
-        <header className="mb-10 text-center">
-          <h1 className="text-[32px] font-bold tracking-[-0.02em] text-foreground">创建新技能</h1>
+    <div className="studio min-h-[calc(100vh-3.5rem)] bg-background text-foreground">
+      <div className="mx-auto flex w-full max-w-7xl flex-col gap-8 px-6 py-8">
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-5">
+          <div>
+            <h1 className="text-2xl font-semibold">技能编辑器</h1>
+            <p className="mt-1 text-sm text-muted-foreground">
+              查看已有技能编辑记录，也可以从资料开始创建新技能。
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              void queryClient.invalidateQueries({ queryKey: ["skill-editor", "developing-skills"] })
+            }}
+            disabled={isLoading}
+            className="inline-flex h-10 items-center gap-2 rounded-md border border-border px-3 text-sm hover:bg-accent disabled:opacity-60"
+          >
+            {isLoading ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />}
+            刷新
+          </button>
         </header>
 
-        <section className="rounded-[24px] border border-border bg-card px-7 py-7 shadow-[0_24px_80px_rgba(0,0,0,0.08)]">
-          <div className="mb-6 flex items-center gap-2 text-sm text-foreground">
-            <span className="flex h-6 w-6 items-center justify-center rounded-full bg-violet-500/15">
-              <Sparkles className="h-3.5 w-3.5 text-violet-300" />
-            </span>
-            <span className="font-medium">准备好相关资料，可以让 AI 更快地完成创建</span>
-          </div>
-
-          <div className="grid gap-4 lg:grid-cols-3">
-            {MATERIAL_CARDS.map((card) => (
-              <article
-                key={card.title}
-                className="overflow-hidden rounded-[18px] border border-border bg-muted/60 p-3"
-              >
-                <div
-                  className={`relative mb-4 overflow-hidden rounded-[12px] bg-muted ring-1 ${card.imageRing}`}
-                >
-                  <div
-                    className={`pointer-events-none absolute inset-0 bg-gradient-to-br ${card.accentGlow}`}
-                  />
-                  <img
-                    src={card.heroImage}
-                    alt={card.title}
-                    className="relative h-[120px] w-full object-cover"
-                  />
-                </div>
-                <h2 className="text-[17px] font-semibold leading-6 text-foreground">{card.title}</h2>
-                <p className="mt-2 min-h-[39px] text-[13px] leading-[1.5] text-muted-foreground">
-                  {card.description}
-                </p>
-                <div
-                  className={`mt-4 flex min-h-[68px] items-start gap-2 rounded-[10px] px-3 py-3 ${card.tipBackground}`}
-                >
-                  <Lightbulb className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${card.accentText}`} />
-                  <p className="text-[12px] leading-[1.5] text-secondary-foreground">{card.tip}</p>
-                </div>
-              </article>
-            ))}
-          </div>
-
-          <div
-            className={`mt-6 overflow-hidden rounded-[16px] border border-dashed bg-input transition ${
-              isDragOver
-                ? "border-violet-400 bg-violet-500/10"
-                : "border-border"
-            }`}
-            onDragEnter={handleFileDragEnter}
-            onDragOver={handleFileDragOver}
-            onDragLeave={handleFileDragLeave}
-            onDrop={handleFileDrop}
-          >
-            {pendingFiles.length === 0 ? (
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="flex h-[120px] w-full cursor-pointer flex-col items-center justify-center px-6 text-center outline-none transition hover:bg-muted/70"
-              >
-                <CloudUpload className="h-6 w-6 text-secondary-foreground" />
-                <p className="mt-3 text-sm font-medium text-foreground">
-                  已有资料？拖拽文件到此处，或点击上传
-                </p>
-                <p className="mt-2 text-xs leading-5 text-muted-foreground">
-                  支持 Word、Excel、PDF、图片等常见格式，AI 自动识别内容类型
-                </p>
-              </button>
-            ) : (
-              <div className="p-3">
-                <div className="flex max-h-[200px] flex-wrap gap-2 overflow-y-auto">
-                  {pendingFiles.map((file, index) => (
-                    <div
-                      key={`${file.name}-${file.size}-${file.lastModified}`}
-                      className="flex max-w-[260px] items-center gap-2 rounded-lg border border-border bg-muted/70 py-1.5 pl-3 pr-1.5"
-                    >
-                      <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                      <span className="truncate text-xs text-foreground">{file.name}</span>
-                      <span className="shrink-0 text-[10px] text-muted-foreground">{formatFileSize(file.size)}</span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          removeFile(index)
-                        }}
-                        className="shrink-0 rounded-full p-1 text-muted-foreground transition hover:bg-secondary hover:text-foreground"
-                        aria-label={`移除 ${file.name}`}
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    </div>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="flex items-center gap-1.5 rounded-lg border border-dashed border-border px-3 py-1.5 text-xs text-muted-foreground transition hover:border-ring hover:text-foreground"
-                  >
-                    <CloudUpload className="h-3.5 w-3.5" />
-                    添加更多
-                  </button>
-                </div>
+        <section className="grid gap-4 lg:grid-cols-[minmax(280px,0.72fr)_minmax(0,1.28fr)]">
+          <div className="rounded-lg border border-border bg-card p-5">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
+                <Plus size={20} />
               </div>
-            )}
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              className="hidden"
-              onChange={handleFileSelect}
+              <div>
+                <h2 className="text-base font-semibold">新建技能</h2>
+                <p className="mt-0.5 text-sm text-muted-foreground">
+                  上传业务资料、流程文档或参考案例后开始编辑。
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowCreatePanel(true)}
+              className="mt-5 inline-flex h-10 w-full items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:opacity-90"
+            >
+              <Plus size={16} />
+              创建新技能
+            </button>
+          </div>
+
+          <div className="rounded-lg border border-border bg-card p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold">最近编辑</h2>
+                <p className="mt-0.5 text-sm text-muted-foreground">
+                  打开最近的技能会话继续完善。
+                </p>
+              </div>
+              {developingSkills && developingSkills.length > 0 ? (
+                <span className="rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground">
+                  {developingSkills.length} 个技能
+                </span>
+              ) : null}
+            </div>
+            <RecentSkillsPreview
+              skills={(developingSkills ?? []).slice(0, 3)}
+              isLoading={isLoading}
+              isError={isError}
+              onOpen={(sessionId) =>
+                setLocation(`/sol/skill_editor/sess/${encodeURIComponent(sessionId)}`)
+              }
             />
           </div>
         </section>
 
-        <div className="mt-8 flex justify-center">
+        <section className="min-h-[28rem] rounded-lg border border-border bg-card">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-4">
+            <div>
+              <h2 className="text-base font-semibold">技能对话历史</h2>
+              <p className="mt-0.5 text-sm text-muted-foreground">
+                继续编辑之前创建的技能。
+              </p>
+            </div>
+            <label className="flex h-10 w-full items-center gap-2 rounded-md border border-border bg-background px-3 text-sm text-muted-foreground focus-within:ring-2 focus-within:ring-ring sm:w-72">
+              <Search size={15} />
+              <input
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="搜索技能"
+                className="min-w-0 flex-1 bg-transparent text-foreground outline-none placeholder:text-muted-foreground"
+              />
+            </label>
+          </div>
+          <SkillHistoryList
+            skills={filteredSkills}
+            isLoading={isLoading}
+            isError={isError}
+            deletingId={deletingId}
+            onOpen={(sessionId) =>
+              setLocation(`/sol/skill_editor/sess/${encodeURIComponent(sessionId)}`)
+            }
+            onDelete={async (skill) => {
+              if (deletingId) return
+              if (!confirm(`确定要删除「${skill.title}」吗？此操作不可恢复。`)) return
+              setDeletingId(skill.id)
+              try {
+                await sessionsApi.deleteSession(skill.id)
+                await queryClient.invalidateQueries({ queryKey: ["skill-editor", "developing-skills"] })
+              } catch (err) {
+                console.error("Failed to delete skill:", err)
+                alert("删除失败")
+              } finally {
+                setDeletingId(null)
+              }
+            }}
+          />
+        </section>
+      </div>
+
+      {showCreatePanel ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-6">
+          <section className="max-h-[calc(100vh-3rem)] w-full max-w-[980px] overflow-y-auto rounded-[20px] border border-border bg-card px-7 py-7 shadow-2xl">
+            <div className="mb-6 flex items-start justify-between gap-4">
+              <div>
+                <h2 className="text-xl font-semibold text-foreground">创建新技能</h2>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  准备好相关资料，可以让 AI 更快地完成创建。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCreatePanel(false)}
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                aria-label="关闭"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mb-6 flex items-center gap-2 text-sm text-foreground">
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-violet-500/15">
+                <Sparkles className="h-3.5 w-3.5 text-violet-300" />
+              </span>
+              <span className="font-medium">准备好相关资料，可以让 AI 更快地完成创建</span>
+            </div>
+
+            <div className="grid gap-4 lg:grid-cols-3">
+              {MATERIAL_CARDS.map((card) => (
+                <article
+                  key={card.title}
+                  className="overflow-hidden rounded-[18px] border border-border bg-muted/60 p-3"
+                >
+                  <div
+                    className={`relative mb-4 overflow-hidden rounded-[12px] bg-muted ring-1 ${card.imageRing}`}
+                  >
+                    <div
+                      className={`pointer-events-none absolute inset-0 bg-gradient-to-br ${card.accentGlow}`}
+                    />
+                    <img
+                      src={card.heroImage}
+                      alt={card.title}
+                      className="relative h-[120px] w-full object-cover"
+                    />
+                  </div>
+                  <h2 className="text-[17px] font-semibold leading-6 text-foreground">{card.title}</h2>
+                  <p className="mt-2 min-h-[39px] text-[13px] leading-[1.5] text-muted-foreground">
+                    {card.description}
+                  </p>
+                  <div
+                    className={`mt-4 flex min-h-[68px] items-start gap-2 rounded-[10px] px-3 py-3 ${card.tipBackground}`}
+                  >
+                    <Lightbulb className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${card.accentText}`} />
+                    <p className="text-[12px] leading-[1.5] text-secondary-foreground">{card.tip}</p>
+                  </div>
+                </article>
+              ))}
+            </div>
+
+            <div
+              className={`mt-6 overflow-hidden rounded-[16px] border border-dashed bg-input transition ${
+                isDragOver ? "border-violet-400 bg-violet-500/10" : "border-border"
+              }`}
+              onDragEnter={handleFileDragEnter}
+              onDragOver={handleFileDragOver}
+              onDragLeave={handleFileDragLeave}
+              onDrop={handleFileDrop}
+            >
+              {pendingFiles.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex h-[120px] w-full cursor-pointer flex-col items-center justify-center px-6 text-center outline-none transition hover:bg-muted/70"
+                >
+                  <CloudUpload className="h-6 w-6 text-secondary-foreground" />
+                  <p className="mt-3 text-sm font-medium text-foreground">
+                    已有资料？拖拽文件到此处，或点击上传
+                  </p>
+                  <p className="mt-2 text-xs leading-5 text-muted-foreground">
+                    支持 Word、Excel、PDF、图片等常见格式，AI 自动识别内容类型
+                  </p>
+                </button>
+              ) : (
+                <div className="p-3">
+                  <div className="flex max-h-[200px] flex-wrap gap-2 overflow-y-auto">
+                    {pendingFiles.map((file, index) => (
+                      <div
+                        key={`${file.name}-${file.size}-${file.lastModified}`}
+                        className="flex max-w-[260px] items-center gap-2 rounded-lg border border-border bg-muted/70 py-1.5 pl-3 pr-1.5"
+                      >
+                        <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                        <span className="truncate text-xs text-foreground">{file.name}</span>
+                        <span className="shrink-0 text-[10px] text-muted-foreground">
+                          {formatFileSize(file.size)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            removeFile(index)
+                          }}
+                          className="shrink-0 rounded-full p-1 text-muted-foreground transition hover:bg-secondary hover:text-foreground"
+                          aria-label={`移除 ${file.name}`}
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="flex items-center gap-1.5 rounded-lg border border-dashed border-border px-3 py-1.5 text-xs text-muted-foreground transition hover:border-ring hover:text-foreground"
+                    >
+                      <CloudUpload className="h-3.5 w-3.5" />
+                      添加更多
+                    </button>
+                  </div>
+                </div>
+              )}
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={handleFileSelect}
+              />
+            </div>
+
+            <div className="mt-8 flex justify-center">
+              <button
+                type="button"
+                onClick={handleCreateSession}
+                disabled={isCreating}
+                className="inline-flex h-12 w-[280px] items-center justify-center gap-2 rounded-[12px] bg-[linear-gradient(135deg,hsl(var(--studio-cta-from)),hsl(var(--studio-cta-to)))] text-sm font-semibold text-[hsl(var(--studio-primary-fg))] shadow-lg transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-70"
+              >
+                {isCreating ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    创建中
+                  </>
+                ) : (
+                  "开始创建 →"
+                )}
+              </button>
+            </div>
+          </section>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function RecentSkillsPreview({
+  skills,
+  isLoading,
+  isError,
+  onOpen,
+}: {
+  skills: DevelopingSkillItem[]
+  isLoading: boolean
+  isError: boolean
+  onOpen: (sessionId: string) => void
+}) {
+  if (isLoading) return <PanelLoading label="技能加载中" compact />
+  if (isError) return <PanelEmpty title="技能列表加载失败" compact />
+  if (skills.length === 0) return <PanelEmpty title="暂无最近编辑" compact />
+
+  return (
+    <div className="mt-4 grid gap-2">
+      {skills.map((skill) => (
+        <button
+          key={skill.id}
+          type="button"
+          onClick={() => onOpen(skill.id)}
+          className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-3 text-left hover:bg-accent"
+        >
+          <div className="min-w-0">
+            <div className="truncate text-sm font-medium">{skill.title}</div>
+            <div className="mt-1 text-xs text-muted-foreground">
+              最近更新：{formatDateTime(skill.updatedAt)}
+            </div>
+          </div>
+          <ArrowRight size={16} className="shrink-0 text-muted-foreground" />
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function SkillHistoryList({
+  skills,
+  isLoading,
+  isError,
+  deletingId,
+  onOpen,
+  onDelete,
+}: {
+  skills: DevelopingSkillItem[]
+  isLoading: boolean
+  isError: boolean
+  deletingId: string | null
+  onOpen: (sessionId: string) => void
+  onDelete: (skill: DevelopingSkillItem) => void
+}) {
+  if (isLoading) return <PanelLoading label="技能加载中" />
+  if (isError) return <PanelEmpty title="技能列表加载失败" />
+  if (skills.length === 0) return <PanelEmpty title="暂无技能历史" />
+
+  return (
+    <div className="divide-y divide-border">
+      {skills.map((skill) => (
+        <div key={skill.id} className="group flex items-center gap-3 px-5 py-4 hover:bg-accent">
           <button
             type="button"
-            onClick={handleCreateSession}
-            disabled={isCreating}
-            className="inline-flex h-12 w-[280px] items-center justify-center gap-2 rounded-[12px] bg-[linear-gradient(135deg,hsl(var(--studio-cta-from)),hsl(var(--studio-cta-to)))] text-sm font-semibold text-[hsl(var(--studio-primary-fg))] shadow-lg transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-70"
+            onClick={() => onOpen(skill.id)}
+            className="flex min-w-0 flex-1 items-center justify-between gap-4 text-left"
           >
-            {isCreating ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                创建中
-              </>
+            <div className="min-w-0">
+              <div className="truncate text-sm font-medium">{skill.title}</div>
+              <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                <span>最近更新：{formatDateTime(skill.updatedAt)}</span>
+                <span>状态：{SESSION_STATUS_LABELS[skill.status]}</span>
+                <span>创建时间：{formatDateTime(skill.createdAt)}</span>
+              </div>
+            </div>
+            <ArrowRight size={16} className="shrink-0 text-muted-foreground" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onDelete(skill)}
+            disabled={deletingId === skill.id}
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition hover:bg-red-500/15 hover:text-red-500 group-hover:opacity-100 disabled:opacity-50"
+            title="删除"
+            aria-label={`删除 ${skill.title}`}
+          >
+            {deletingId === skill.id ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
-              "开始创建 →"
+              <Trash2 className="h-4 w-4" />
             )}
           </button>
         </div>
+      ))}
+    </div>
+  )
+}
 
-        {!isLoading && !isError && developingSkills && developingSkills.length > 0 && (
-          <div className="mt-10">
-            <h2 className="mb-4 text-lg font-semibold text-foreground">开发中技能</h2>
-            <div className="space-y-2">
-              {developingSkills.map((skill) => (
-                <div
-                  key={skill.id}
-                  className="group flex w-full items-center gap-4 rounded-xl border border-border bg-card px-5 py-3.5 transition hover:border-ring/30 hover:bg-muted/80"
-                >
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setLocation(`/sol/skill_editor/sess/${encodeURIComponent(skill.id)}`)
-                    }
-                    className="flex min-w-0 flex-1 items-center justify-between gap-4 text-left"
-                  >
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-medium text-foreground">{skill.title}</div>
-                      <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
-                        <Clock3 className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate">创建于 {formatDateTime(skill.createdAt)}</span>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5 text-xs text-muted-foreground transition group-hover:text-foreground">
-                      <span className="hidden sm:inline">继续编辑</span>
+function PanelLoading({ label, compact = false }: { label: string; compact?: boolean }) {
+  return (
+    <div
+      className={`flex items-center justify-center text-sm text-muted-foreground ${
+        compact ? "mt-4 min-h-32" : "min-h-80"
+      }`}
+    >
+      <Loader2 size={16} className="mr-2 animate-spin" />
+      {label}
+    </div>
+  )
+}
 
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async (e) => {
-                      e.stopPropagation()
-                      if (deletingId) return
-                      if (!confirm(`确定要删除「${skill.title}」吗？此操作不可恢复。`)) return
-                      setDeletingId(skill.id)
-                      try {
-                        await sessionsApi.deleteSession(skill.id)
-                        queryClient.invalidateQueries({ queryKey: ["skill-editor", "developing-skills"] })
-                      } catch (err) {
-                        console.error("Failed to delete skill:", err)
-                        alert("删除失败")
-                      } finally {
-                        setDeletingId(null)
-                      }
-                    }}
-                    disabled={deletingId === skill.id}
-                    className="shrink-0 rounded-lg p-1.5 text-muted-foreground opacity-0 transition hover:bg-red-500/15 hover:text-red-400 group-hover:opacity-100 disabled:opacity-50"
-                    title="删除"
-                  >
-                    {deletingId === skill.id ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Trash2 className="h-4 w-4" />
-                    )}
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
+function PanelEmpty({ title, compact = false }: { title: string; compact?: boolean }) {
+  return (
+    <div
+      className={`flex flex-col items-center justify-center text-center text-muted-foreground ${
+        compact ? "mt-4 min-h-32" : "min-h-80"
+      }`}
+    >
+      <Clock3 size={compact ? 24 : 28} />
+      <div className="mt-3 text-sm font-medium">{title}</div>
     </div>
   )
 }

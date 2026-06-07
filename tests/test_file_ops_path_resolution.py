@@ -147,6 +147,27 @@ async def test_file_tool_provider_rewrites_root_workspace_absolute_paths(
 
 
 @pytest.mark.asyncio
+async def test_read_corrects_unique_filename_whitespace_difference(tmp_path: Path) -> None:
+    file_system = _FakeFileSystem()
+    file_system._reads["周报-2026-06-07.md"] = ReadResult("weekly\n", "sum-weekly", 1)
+    provider = FileToolProvider(file_system)
+    user_workspace = _user_workspace(tmp_path)
+    (user_workspace / "周报-2026-06-07.md").write_text("weekly\n", encoding="utf-8")
+
+    result = await provider.call_tool(
+        "Read",
+        {"file_path": "周报 -2026-06-07.md"},
+        context=_context(user_workspace),
+    )
+
+    assert result.is_error is False
+    assert "weekly" in result.output
+    assert file_system.read_calls == [
+        (f"{DISPLAY_ROOT}/周报-2026-06-07.md", 0, 2000),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_file_tool_provider_rejects_absolute_paths_outside_user_workspace(
     tmp_path: Path,
 ) -> None:
