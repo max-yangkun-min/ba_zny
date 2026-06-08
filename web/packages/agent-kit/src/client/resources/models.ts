@@ -4,6 +4,8 @@ import type { BladeClient } from "../blade-client"
 export const ModelOption = type({
   id: "string",
   label: "string",
+  "inputModalities?": "string[]",
+  "supportsImage?": "boolean",
 })
 export type ModelOption = typeof ModelOption.infer
 

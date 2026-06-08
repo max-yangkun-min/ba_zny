@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import logging
@@ -23,6 +24,11 @@ from blade_agent.core.runtime.types import LLMRequestConfig
 
 from .compat import OpenAICompat, resolve_compat
 from .config import LLMProfile, get_ssl_verify
+from .model_capabilities import (
+    fetch_model_capabilities,
+    is_model_marked_text_only,
+    mark_model_text_only,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +39,29 @@ class LLMError(RuntimeError):
 
 class ContextLengthExceeded(LLMError):
     """Raised when the upstream model rejects a request for exceeding context limits."""
+
+
+class ImageInputUnsupported(LLMError):
+    """Raised when the upstream model rejects image input."""
+
+
+def _message_indicates_image_input_unsupported(message: str) -> bool:
+    lowered = message.lower()
+    return (
+        "no endpoints found that support image input" in lowered
+        or "does not support image input" in lowered
+        or "image input" in lowered and "not support" in lowered
+    )
+
+
+def _raise_if_image_input_unsupported(exc: Exception, profile: LLMProfile) -> None:
+    status_code, _error, message = _extract_error_details(exc)
+    if status_code in {400, 404} and _message_indicates_image_input_unsupported(message):
+        mark_model_text_only(profile.api_base, profile.model)
+        raise ImageInputUnsupported(
+            f"当前模型 {profile.model} 不支持图片输入，已改为按文本模型处理。"
+            "请切换支持图片的模型，或移除图片后重试。"
+        ) from exc
 
 
 def _extract_reasoning(delta: Any, compat: OpenAICompat) -> str | None:
@@ -62,6 +91,8 @@ def _extract_reasoning_details(
 
 
 _IMAGE_MAX_DIMENSION = 1280
+_IMAGE_PART_TYPES = frozenset({"image_url", "image"})
+_IMAGE_PART_INDICES_FIELD = "_image_part_indices"
 
 
 def _compress_image_part(part: dict[str, Any]) -> dict[str, Any]:
@@ -121,12 +152,19 @@ def _strip_images(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not isinstance(content, list):
             result.append(message)
             continue
-        filtered = [
-            part
-            for part in content
-            if not isinstance(part, dict)
-            or part.get("type") not in {"image_url", "image"}
-        ]
+        image_indices = _valid_image_part_indices(message, content)
+        if image_indices is None:
+            filtered = [
+                part
+                for part in content
+                if not _is_image_part(part)
+            ]
+        else:
+            filtered = [
+                part
+                for index, part in enumerate(content)
+                if index not in image_indices
+            ]
         if not filtered:
             result.append(
                 {
@@ -139,6 +177,30 @@ def _strip_images(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         else:
             result.append(message)
     return result
+
+
+def _is_image_part(part: Any) -> bool:
+    return isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES
+
+
+def _valid_image_part_indices(
+    message: dict[str, Any],
+    content: list[Any],
+) -> set[int] | None:
+    raw_indices = message.get(_IMAGE_PART_INDICES_FIELD)
+    if not isinstance(raw_indices, list):
+        return None
+
+    indices: set[int] = set()
+    for item in raw_indices:
+        if not isinstance(item, int):
+            return None
+        if item < 0 or item >= len(content):
+            return None
+        if not _is_image_part(content[item]):
+            return None
+        indices.add(item)
+    return indices if indices else None
 
 
 def _prepare_messages_for_request(
@@ -207,6 +269,7 @@ def _prepare_messages_for_request(
         converted.pop("_blocks", None)
         converted.pop("_duration_ms", None)
         converted.pop("_skill_origin", None)
+        converted.pop(_IMAGE_PART_INDICES_FIELD, None)
         if converted.get("content") is None:
             converted["content"] = ""
         if converted.get("role") == "tool":
@@ -240,6 +303,35 @@ def _prepare_messages_for_request(
         result.append(converted)
     _flush_pending_tool_images()
     return result
+
+
+def _profile_supports_image_input(profile: LLMProfile) -> bool:
+    if not _profile_supports_image_input_fast(profile):
+        return False
+    capabilities = fetch_model_capabilities(
+        base_url=profile.api_base,
+        api_key=profile.api_key,
+    )
+    if capabilities is None:
+        return False
+    if profile.model not in capabilities.input_modalities_by_id:
+        return False
+    return capabilities.supports_image(
+        profile.model,
+        supports_vision=profile.supports_vision,
+    )
+
+
+def _profile_supports_image_input_fast(profile: LLMProfile) -> bool:
+    if not profile.supports_vision:
+        return False
+    if is_model_marked_text_only(profile.api_base, profile.model):
+        return False
+    return True
+
+
+async def _profile_supports_image_input_async(profile: LLMProfile) -> bool:
+    return await asyncio.to_thread(_profile_supports_image_input, profile)
 
 
 def _build_request_kwargs(
@@ -364,7 +456,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             profile.model,
             profile.api_base,
             profile.backend,
-            supports_vision_override=profile.supports_vision,
+            supports_vision_override=_profile_supports_image_input_fast(profile),
             tool_result_image_mode=profile.tool_result_image_mode,
         )
         return _prepare_messages_for_request(messages, compat)
@@ -384,7 +476,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             profile.model,
             profile.api_base,
             profile.backend,
-            supports_vision_override=profile.supports_vision,
+            supports_vision_override=await _profile_supports_image_input_async(profile),
             tool_result_image_mode=profile.tool_result_image_mode,
         )
         prepared_messages = _prepare_messages_for_request(messages, compat)
@@ -475,6 +567,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                                 if tool_call_delta.function.arguments:
                                     acc["arguments"] += tool_call_delta.function.arguments
             except Exception as exc:
+                _raise_if_image_input_unsupported(exc, profile)
                 _raise_if_context_length_exceeded(exc)
                 raise
 

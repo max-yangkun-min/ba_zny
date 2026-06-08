@@ -3,7 +3,10 @@ from __future__ import annotations
 import base64
 from pathlib import Path
 
-from blade_agent.host.orchestrator.chat_history import _IMAGE_ATTACHMENT_MAX_BYTES
+from blade_agent.host.orchestrator.chat_history import (
+    _IMAGE_ATTACHMENT_MAX_BYTES,
+    ImageAttachmentPolicy,
+)
 from blade_agent.host.orchestrator.chat import _inject_image_attachments
 
 
@@ -55,7 +58,9 @@ def test_inject_image_attachments_skips_oversized_files(tmp_path: Path) -> None:
         "[附件: huge.png] 已上传到工作区路径: huge.png",
         session_dir,
     )
-    assert result == "[附件: huge.png] 已上传到工作区路径: huge.png"
+    assert isinstance(result, str)
+    assert "[图片未发送给模型: huge.png]" in result
+    assert "图片文件超过大小限制" in result
 
 
 def test_inject_image_attachments_handles_paths_with_spaces(tmp_path: Path) -> None:
@@ -85,3 +90,89 @@ def test_inject_image_attachments_falls_back_to_name_without_path(tmp_path: Path
             "url": f"data:image/jpeg;base64,{base64.b64encode(b'jpeg-bytes').decode('ascii')}",
         },
     }
+
+
+def test_inject_image_attachments_does_not_read_files_when_message_has_image_part(
+    tmp_path: Path,
+) -> None:
+    session_dir = tmp_path / "session-direct"
+    session_dir.mkdir()
+    (session_dir / "img.png").write_bytes(b"file-bytes")
+    direct_image = {
+        "type": "image_url",
+        "image_url": {"url": "data:image/png;base64,direct"},
+    }
+
+    result = _inject_image_attachments(
+        [
+            {
+                "type": "text",
+                "text": "[附件: img.png] 已上传到工作区路径: img.png",
+            },
+            direct_image,
+        ],
+        session_dir,
+    )
+
+    assert result == [
+        {
+            "type": "text",
+            "text": "[附件: img.png] 已上传到工作区路径: img.png",
+        },
+        direct_image,
+    ]
+
+
+def test_inject_image_attachments_replaces_direct_image_parts_for_text_model(
+    tmp_path: Path,
+) -> None:
+    session_dir = tmp_path / "session-direct-text"
+    session_dir.mkdir()
+    direct_image = {
+        "type": "image_url",
+        "image_url": {"url": "data:image/png;base64,direct"},
+    }
+
+    result = _inject_image_attachments(
+        [
+            {
+                "type": "text",
+                "text": "[附件: img.png] 已上传到工作区路径: img.png",
+            },
+            direct_image,
+        ],
+        session_dir,
+        ImageAttachmentPolicy(supports_image_input=False),
+    )
+
+    assert isinstance(result, list)
+    assert result == [
+        {
+            "type": "text",
+            "text": "[附件: img.png] 已上传到工作区路径: img.png",
+        },
+        {
+            "type": "text",
+            "text": (
+                "[图片未发送给模型: img.png]\n"
+                "原因: 当前模型不支持图片输入。图片已保存到工作区路径: img.png"
+            ),
+        },
+    ]
+
+
+def test_inject_image_attachments_omits_images_for_text_model(tmp_path: Path) -> None:
+    session_dir = tmp_path / "session-6"
+    session_dir.mkdir()
+    (session_dir / "img.png").write_bytes(b"png-bytes")
+
+    result = _inject_image_attachments(
+        "[附件: img.png] 已上传到工作区路径: img.png",
+        session_dir,
+        ImageAttachmentPolicy(supports_image_input=False),
+    )
+
+    assert isinstance(result, str)
+    assert "image_url" not in result
+    assert "[图片未发送给模型: img.png]" in result
+    assert "当前模型不支持图片输入" in result

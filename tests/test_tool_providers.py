@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from pathlib import Path
 from typing import Any
@@ -8,6 +9,7 @@ from typing import Any
 import pytest
 
 from blade_agent.core.runtime.types import ToolCallContext
+from blade_agent.host.orchestrator.multimodal_policy import MultimodalPolicy
 from blade_agent.host.tool_host import file_ops
 from blade_agent.host.tool_host import BashToolProvider, FileToolProvider
 
@@ -24,6 +26,20 @@ from ._tool_providers_helpers import (
 def _display_path(tmp_path: Path, relative_path: str = "") -> str:
     base = f"/root/智能助手工作空间/{tmp_path.name}"
     return f"{base}/{relative_path}" if relative_path else base
+
+
+_ONE_BY_ONE_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII="
+)
+
+
+class RootedBytesFileSystem(LocalPathFileSystem):
+    def __init__(self, root: Path) -> None:
+        super().__init__()
+        self.root = root
+
+    async def read_file_bytes(self, path: str) -> bytes:
+        return (self.root / Path(path).name).read_bytes()
 
 
 @pytest.mark.asyncio
@@ -356,6 +372,123 @@ async def test_file_tool_provider_returns_placeholder_for_images_when_disabled(t
     assert "已禁用图片返回" in result.output
     assert result.extra_content is None
     assert file_system.read_calls == []
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_returns_placeholder_for_images_with_text_model(
+    tmp_path: Path,
+) -> None:
+    image_path = tmp_path / "photo.png"
+    image_path.write_bytes(b"\x89PNG\r\n\x1a\nplaceholder")
+    provider = FileToolProvider(FakeFileSystem())
+
+    result = await provider.call_tool(
+        "Read",
+        {"file_path": "photo.png"},
+        context=_context(
+            tmp_path,
+            multimodal_policy=MultimodalPolicy(
+                model="text-model",
+                supports_image_input=False,
+            ),
+        ),
+    )
+
+    assert result.is_error is False
+    assert "已读取图片:" in result.output
+    assert "当前模型不支持图片输入" in result.output
+    assert "未向模型发送图片内容" in result.output
+    assert result.extra_content is None
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_validates_image_before_text_model_placeholder(
+    tmp_path: Path,
+) -> None:
+    provider = FileToolProvider(FakeFileSystem())
+
+    result = await provider.call_tool(
+        "Read",
+        {"file_path": "missing.png"},
+        context=_context(
+            tmp_path,
+            multimodal_policy=MultimodalPolicy(
+                model="text-model",
+                supports_image_input=False,
+            ),
+        ),
+    )
+
+    assert result.is_error is True
+    assert "已读取图片:" not in result.output
+    assert "missing.png" in result.output
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_removes_exported_temp_file_for_text_model_placeholder(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "photo.png").write_bytes(_ONE_BY_ONE_PNG)
+    exported_path = tmp_path / "exported.png"
+
+    class FakeNamedTemporaryFile:
+        def __init__(self, *, delete: bool, suffix: str) -> None:
+            self.name = str(exported_path.with_suffix(suffix))
+            self._file = open(self.name, "wb")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            self._file.close()
+
+        def write(self, data: bytes) -> int:
+            return self._file.write(data)
+
+    monkeypatch.setattr(file_ops.tempfile, "NamedTemporaryFile", FakeNamedTemporaryFile)
+    provider = FileToolProvider(RootedBytesFileSystem(tmp_path))
+
+    result = await provider.call_tool(
+        "Read",
+        {"file_path": "photo.png"},
+        context=_context(
+            tmp_path,
+            multimodal_policy=MultimodalPolicy(
+                model="text-model",
+                supports_image_input=False,
+            ),
+        ),
+    )
+
+    assert result.is_error is False
+    assert "当前模型不支持图片输入" in result.output
+    assert not exported_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_returns_image_content_for_vision_model(tmp_path: Path) -> None:
+    (tmp_path / "photo.png").write_bytes(_ONE_BY_ONE_PNG)
+    provider = FileToolProvider(RootedBytesFileSystem(tmp_path))
+
+    result = await provider.call_tool(
+        "Read",
+        {"file_path": "photo.png"},
+        context=_context(
+            tmp_path,
+            multimodal_policy=MultimodalPolicy(
+                model="vision-model",
+                supports_image_input=True,
+            ),
+        ),
+    )
+
+    assert result.is_error is False
+    assert result.output.startswith("已读取图片:")
+    assert "photo.png" in result.output
+    assert result.extra_content is not None
+    assert result.extra_content[0]["type"] == "image_url"
+    assert result.extra_content[0]["image_url"]["url"].startswith("data:image/png;base64,")
 
 
 @pytest.mark.asyncio

@@ -13,6 +13,8 @@ LLM_CONTEXT_KINDS = frozenset(
     {"message", "planning_summary", "compaction", "ask_user_answer", "tool_result"}
 )
 TOOL_RESULT_ARCHIVE_KIND = "tool_result_archive"
+IMAGE_PART_INDICES_FIELD = "_image_part_indices"
+_IMAGE_PART_TYPES = frozenset({"image_url", "image"})
 
 # Prefix injected into content of deprecated entries (R5.9). Kept as a Chinese
 # tag so the LLM gets an unambiguous cue that these messages should be ignored
@@ -480,8 +482,9 @@ class ContextBuilder:
             ensure_ascii=False,
         )
 
-    @staticmethod
+    @classmethod
     def _apply_synthetic_tool_result(
+        cls,
         messages: list[dict[str, Any]],
         *,
         tool_call_id: str,
@@ -495,15 +498,32 @@ class ContextBuilder:
                 continue
             updated = dict(message)
             updated["content"] = content
+            cls._annotate_image_part_indices(updated)
             messages[index] = updated
             return
-        messages.append(
-            {
-                "role": "tool",
-                "tool_call_id": tool_call_id,
-                "content": content,
-            }
-        )
+        message = {
+            "role": "tool",
+            "tool_call_id": tool_call_id,
+            "content": content,
+        }
+        cls._annotate_image_part_indices(message)
+        messages.append(message)
+
+    @staticmethod
+    def _annotate_image_part_indices(message: dict[str, Any]) -> None:
+        content = message.get("content")
+        if not isinstance(content, list):
+            message.pop(IMAGE_PART_INDICES_FIELD, None)
+            return
+        indices = [
+            index
+            for index, part in enumerate(content)
+            if isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES
+        ]
+        if indices:
+            message[IMAGE_PART_INDICES_FIELD] = indices
+        else:
+            message.pop(IMAGE_PART_INDICES_FIELD, None)
 
     def has_marker(self, marker: str, *, branch_tip: str | None = None) -> bool:
         return self.scan_markers([marker], branch_tip=branch_tip).get(marker, False)

@@ -7,7 +7,13 @@ import pytest
 
 from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.host.llm import EngineConfig, LLMProfile, OpenAICompatLLMClient
-from blade_agent.host.llm.client import _build_request_kwargs, _prepare_messages_for_request
+from blade_agent.host.llm import client as llm_client
+from blade_agent.host.llm import model_capabilities
+from blade_agent.host.llm.client import (
+    ImageInputUnsupported,
+    _build_request_kwargs,
+    _prepare_messages_for_request,
+)
 from blade_agent.host.llm.compat import OpenAICompat, resolve_compat
 
 
@@ -125,6 +131,11 @@ def _install_fake_async_client(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("blade_agent.host.llm.client.httpx.AsyncClient", FakeAsyncClient)
 
 
+async def _fake_supports_image_input_async(profile: LLMProfile) -> bool:
+    del profile
+    return True
+
+
 def test_prepare_messages_openrouter_replays_reasoning_content_with_tool_calls() -> None:
     """OpenRouter + thinking 要求历史中 assistant tool_calls 消息带 reasoning_content。"""
     compat = resolve_compat(
@@ -235,6 +246,52 @@ def test_prepare_history_replays_reasoning_for_provider_override() -> None:
     assert "_reasoning" not in prepared[0]
 
 
+def test_prepare_history_uses_runtime_text_only_override_to_strip_images() -> None:
+    model_capabilities.clear_model_capabilities_cache_for_tests()
+    model_capabilities.mark_model_text_only("https://api.example.com/v1", "text-model")
+    client = OpenAICompatLLMClient(
+        LLMProfile(model="text-model", api_base="https://api.example.com/v1")
+    )
+    messages = [
+        {
+            "role": "user",
+            "_image_part_indices": [1],
+            "content": [
+                {"type": "text", "text": "describe"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+            ],
+        }
+    ]
+
+    prepared = client.prepare_history(messages)
+
+    assert prepared == [{"role": "user", "content": [{"type": "text", "text": "describe"}]}]
+
+
+def test_prepare_history_does_not_fetch_model_capabilities(monkeypatch: pytest.MonkeyPatch) -> None:
+    model_capabilities.clear_model_capabilities_cache_for_tests()
+    client = OpenAICompatLLMClient(
+        LLMProfile(model="vision-model", api_base="https://api.example.com/v1")
+    )
+    monkeypatch.setattr(
+        "blade_agent.host.llm.client.fetch_model_capabilities",
+        lambda **kwargs: pytest.fail("prepare_history must not fetch model capabilities"),
+    )
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "describe"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+            ],
+        }
+    ]
+
+    prepared = client.prepare_history(messages)
+
+    assert prepared == messages
+
+
 def test_build_request_kwargs_maps_provider_specific_thinking() -> None:
     profile = LLMProfile(
         model="minimax/minimax-m2.5",
@@ -267,6 +324,77 @@ def test_prepare_messages_strips_images_for_non_vision_models() -> None:
     prepared = _prepare_messages_for_request(messages, compat)
 
     assert prepared[0]["content"] == [{"type": "text", "text": "describe"}]
+
+
+def test_prepare_messages_strips_images_by_recorded_indices_for_text_models() -> None:
+    compat = OpenAICompat(supports_image_input=False)
+    messages = [
+        {
+            "role": "user",
+            "_image_part_indices": [1],
+            "content": [
+                {"type": "text", "text": "describe"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+                {"type": "text", "text": "after"},
+            ],
+        }
+    ]
+
+    prepared = _prepare_messages_for_request(messages, compat)
+
+    assert prepared == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "describe"},
+                {"type": "text", "text": "after"},
+            ],
+        }
+    ]
+
+
+def test_prepare_messages_falls_back_to_scan_when_image_indices_are_stale() -> None:
+    compat = OpenAICompat(supports_image_input=False)
+    messages = [
+        {
+            "role": "user",
+            "_image_part_indices": [0],
+            "content": [
+                {"type": "text", "text": "describe"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+            ],
+        }
+    ]
+
+    prepared = _prepare_messages_for_request(messages, compat)
+
+    assert prepared == [{"role": "user", "content": [{"type": "text", "text": "describe"}]}]
+
+
+def test_prepare_messages_removes_image_indices_for_vision_models() -> None:
+    compat = OpenAICompat(supports_image_input=True)
+    messages = [
+        {
+            "role": "user",
+            "_image_part_indices": [1],
+            "content": [
+                {"type": "text", "text": "describe"},
+                {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}},
+            ],
+        }
+    ]
+
+    prepared = _prepare_messages_for_request(messages, compat)
+
+    assert prepared == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "describe"},
+                {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}},
+            ],
+        }
+    ]
 
 
 def test_prepare_messages_user_message_mode_keeps_tool_results_contiguous() -> None:
@@ -342,6 +470,11 @@ async def test_complete_uses_per_request_config_without_cross_session_leak(
         client_headers,
     )
     _install_fake_async_client(monkeypatch)
+    monkeypatch.setattr(
+        llm_client,
+        "_profile_supports_image_input_async",
+        _fake_supports_image_input_async,
+    )
 
     client = OpenAICompatLLMClient(
         LLMProfile(
@@ -372,6 +505,43 @@ async def test_complete_uses_per_request_config_without_cross_session_leak(
 
 
 @pytest.mark.asyncio
+async def test_complete_offloads_image_capability_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create_calls: list[dict[str, Any]] = []
+    client_headers: list[dict[str, Any]] = []
+    to_thread_calls: list[object] = []
+    _install_fake_openai(
+        monkeypatch,
+        [
+            _fake_chunk(content="hello", finish_reason="stop", usage=FakeUsage(total_tokens=3)),
+        ],
+        create_calls,
+        client_headers,
+    )
+    _install_fake_async_client(monkeypatch)
+
+    async def fake_to_thread(func, /, *args, **kwargs):
+        to_thread_calls.append(func)
+        return True
+
+    monkeypatch.setattr(llm_client.asyncio, "to_thread", fake_to_thread)
+
+    client = OpenAICompatLLMClient(
+        LLMProfile(
+            model="openai/gpt-5",
+            api_base="https://api.example.com/v1",
+            api_key="base-key",
+        )
+    )
+
+    await client.complete([{"role": "user", "content": "hello"}])
+
+    assert create_calls[0]["model"] == "openai/gpt-5"
+    assert to_thread_calls == [llm_client._profile_supports_image_input]
+
+
+@pytest.mark.asyncio
 async def test_complete_raises_when_stream_ends_without_finish_reason(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -386,6 +556,11 @@ async def test_complete_raises_when_stream_ends_without_finish_reason(
         client_headers,
     )
     _install_fake_async_client(monkeypatch)
+    monkeypatch.setattr(
+        llm_client,
+        "_profile_supports_image_input_async",
+        _fake_supports_image_input_async,
+    )
 
     client = OpenAICompatLLMClient(
         LLMProfile(
@@ -397,6 +572,65 @@ async def test_complete_raises_when_stream_ends_without_finish_reason(
 
     with pytest.raises(RuntimeError, match="finish_reason"):
         await client.complete([{"role": "user", "content": "hi"}])
+
+
+@pytest.mark.asyncio
+async def test_complete_converts_image_input_provider_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model_capabilities.clear_model_capabilities_cache_for_tests()
+    _install_fake_async_client(monkeypatch)
+    monkeypatch.setattr(
+        llm_client,
+        "_profile_supports_image_input_async",
+        _fake_supports_image_input_async,
+    )
+
+    class ImageInputError(Exception):
+        status_code = 404
+
+    class FakeCompletions:
+        async def create(self, **kwargs: Any) -> FakeStream:
+            raise ImageInputError("No endpoints found that support image input")
+
+    class FakeChat:
+        def __init__(self) -> None:
+            self.completions = FakeCompletions()
+
+    class FakeAsyncOpenAI:
+        def __init__(self, **kwargs: Any) -> None:
+            self.chat = FakeChat()
+
+    monkeypatch.setattr("blade_agent.host.llm.client.AsyncOpenAI", FakeAsyncOpenAI)
+
+    client = OpenAICompatLLMClient(
+        LLMProfile(
+            model="openrouter/text-model",
+            api_base="https://openrouter.ai/api/v1",
+            api_key="k",
+        )
+    )
+
+    with pytest.raises(ImageInputUnsupported, match="不支持图片输入"):
+        await client.complete(
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "describe"},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": "data:image/png;base64,AAA"},
+                        },
+                    ],
+                }
+            ]
+        )
+
+    assert model_capabilities.is_model_marked_text_only(
+        "https://openrouter.ai/api/v1",
+        "openrouter/text-model",
+    )
 
 
 def test_engine_config_does_not_inject_helicone_headers_into_profiles() -> None:

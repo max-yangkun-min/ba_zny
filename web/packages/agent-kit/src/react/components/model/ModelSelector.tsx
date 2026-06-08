@@ -1,5 +1,6 @@
 import { Loader2, Sparkles } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
+import type { ModelOption } from "../../../client/resources/models"
 import { useModelConfig } from "../../hooks/use-model-preferences"
 
 type ModelSelectorProps = {
@@ -8,6 +9,35 @@ type ModelSelectorProps = {
   disabled?: boolean
   compact?: boolean
   placement?: "top" | "bottom"
+}
+
+const inputModalityLabels: Record<string, string> = {
+  text: "文本",
+  image: "图片",
+  file: "文件",
+  audio: "音频",
+  video: "视频",
+}
+
+function getInputModalities(model: ModelOption): string[] {
+  const values =
+    model.inputModalities && model.inputModalities.length > 0
+      ? model.inputModalities
+      : model.supportsImage
+        ? ["text", "image"]
+        : ["text"]
+
+  const normalized = values
+    .map((value) => value.trim().toLowerCase())
+    .filter((value) => value.length > 0)
+
+  return normalized.length > 0 ? Array.from(new Set(normalized)) : ["text"]
+}
+
+function formatInputModalities(model: ModelOption): string {
+  return getInputModalities(model)
+    .map((value) => inputModalityLabels[value] ?? value)
+    .join("、")
 }
 
 export function ModelSelector({
@@ -37,20 +67,30 @@ export function ModelSelector({
     const normalized = query.trim().toLowerCase()
     if (!normalized) return models
     return models.filter(
-      (model) =>
-        model.id.toLowerCase().includes(normalized) ||
-        model.label.toLowerCase().includes(normalized),
+      (model) => {
+        const inputLabel = formatInputModalities(model).toLowerCase()
+        return (
+          model.id.toLowerCase().includes(normalized) ||
+          model.label.toLowerCase().includes(normalized) ||
+          inputLabel.includes(normalized)
+        )
+      },
     )
   }, [models, query])
 
   const canSelect = models.length > 0
-  const selectedLabel = models.find((model) => model.id === value)?.label
-  const defaultLabel = models.find((model) => model.id === defaultModel)?.label
+  const selectedModel = models.find((model) => model.id === value)
+  const defaultModelOption = models.find((model) => model.id === defaultModel)
+  const selectedLabel = selectedModel?.label
+  const defaultLabel = defaultModelOption?.label
   const label = isLoading
     ? "正在加载模型..."
     : models.length === 0
       ? "无可用模型"
       : selectedLabel || defaultLabel || value.trim() || "未连接到模型"
+  const activeModel = selectedModel ?? defaultModelOption
+  const activeInputLabel = activeModel ? formatInputModalities(activeModel) : ""
+  const selectorTitle = activeInputLabel ? `${label}，支持输入：${activeInputLabel}` : label
   const dropdownPosition =
     placement === "top" ? "bottom-[calc(100%+8px)]" : "top-[calc(100%+8px)]"
 
@@ -79,17 +119,26 @@ export function ModelSelector({
         disabled={disabled}
         onClick={() => setIsOpen((current) => !current)}
         className="flex min-w-0 items-center gap-1 rounded-lg px-2.5 py-[5px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
-        title={label}
+        title={selectorTitle}
       >
         <Sparkles size={14} aria-hidden="true" />
-        <span className={`whitespace-nowrap text-xs ${compact ? "" : "max-w-[180px]"}`}>
+        <span
+          className={`min-w-0 truncate whitespace-nowrap text-xs ${
+            compact ? "max-w-[120px]" : "max-w-[180px]"
+          }`}
+        >
           {label}
         </span>
+        {activeInputLabel ? (
+          <span className="shrink-0 rounded border border-[hsl(var(--border))] px-1 py-0 text-[10px] leading-4 text-[hsl(var(--muted-foreground))]">
+            {activeInputLabel}
+          </span>
+        ) : null}
       </button>
 
       {isOpen && (
         <div
-          className={`absolute left-0 z-50 w-[260px] overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] shadow-xl ${
+          className={`absolute left-0 z-50 w-[320px] overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] shadow-xl ${
             dropdownPosition
           }`}
         >
@@ -107,25 +156,36 @@ export function ModelSelector({
                 没有匹配的模型
               </div>
             ) : (
-              filteredModels.map((model) => (
-                <button
-                  key={model.id}
-                  type="button"
-                  onClick={() => {
-                    onValueChange(model.id)
-                    setIsOpen(false)
-                    setQuery("")
-                  }}
-                  className={`block w-full truncate rounded-lg px-3 py-2 text-left text-xs transition-colors ${
-                    model.id === value
-                      ? "bg-[hsl(var(--accent))] text-[hsl(var(--foreground))]"
-                      : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-                  }`}
-                  title={model.id === model.label ? model.id : `${model.label} (${model.id})`}
-                >
-                  {model.label}
-                </button>
-              ))
+              filteredModels.map((model) => {
+                const inputLabel = formatInputModalities(model)
+                const title =
+                  model.id === model.label
+                    ? `${model.id}，支持输入：${inputLabel}`
+                    : `${model.label} (${model.id})，支持输入：${inputLabel}`
+
+                return (
+                  <button
+                    key={model.id}
+                    type="button"
+                    onClick={() => {
+                      onValueChange(model.id)
+                      setIsOpen(false)
+                      setQuery("")
+                    }}
+                    className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
+                      model.id === value
+                        ? "bg-[hsl(var(--accent))] text-[hsl(var(--foreground))]"
+                        : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                    }`}
+                    title={title}
+                  >
+                    <span className="min-w-0 truncate">{model.label}</span>
+                    <span className="shrink-0 text-[11px] text-[hsl(var(--muted-foreground))]">
+                      {inputLabel}
+                    </span>
+                  </button>
+                )
+              })
             )}
           </div>
         </div>

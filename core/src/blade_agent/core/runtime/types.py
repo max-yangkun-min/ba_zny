@@ -50,6 +50,7 @@ class ToolCallContext:
     event_handler: EventHandler | None = None
     mode: str = "executing"
     tool_registry: ToolRegistry | None = None
+    multimodal_policy: Any | None = None
     persist_entry: Callable[[str, Entry], str] | None = None
     turn_id_factory: Callable[[int], str] | None = None
     drain_background_tasks: Callable[[], list[dict[str, Any]]] | None = None

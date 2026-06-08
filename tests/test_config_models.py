@@ -2,9 +2,8 @@ from __future__ import annotations
 
 import httpx
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
+from blade_agent.host.llm import model_capabilities
 from blade_agent.server.model_options import parse_allowed_model_patterns, parse_model_aliases
 from blade_agent.server.routes import config
 
@@ -14,10 +13,8 @@ def clear_models_cache() -> None:
     config._clear_models_cache_for_tests()
 
 
-def _client() -> TestClient:
-    app = FastAPI()
-    app.include_router(config.router)
-    return TestClient(app)
+def _models_json() -> dict:
+    return config.get_models_config().model_dump(mode="json")
 
 
 def test_models_config_returns_default_and_remote_models(monkeypatch) -> None:
@@ -41,17 +38,23 @@ def test_models_config_returns_default_and_remote_models(monkeypatch) -> None:
             },
         )
 
-    monkeypatch.setattr(config.httpx, "get", fake_get)
+    monkeypatch.setattr(model_capabilities.httpx, "get", fake_get)
 
-    with _client() as client:
-        response = client.get("/api/config/models")
-
-    assert response.status_code == 200
-    assert response.json() == {
+    assert _models_json() == {
         "default": "model-b",
         "models": [
-            {"id": "model-a", "label": "model-a"},
-            {"id": "model-b", "label": "model-b"},
+            {
+                "id": "model-a",
+                "label": "model-a",
+                "inputModalities": ["text"],
+                "supportsImage": False,
+            },
+            {
+                "id": "model-b",
+                "label": "model-b",
+                "inputModalities": ["text"],
+                "supportsImage": False,
+            },
         ],
     }
 
@@ -61,7 +64,7 @@ def test_models_config_only_includes_text_input_models(monkeypatch) -> None:
     monkeypatch.setenv("BASE_URL", "http://model.test/v1")
 
     monkeypatch.setattr(
-        config.httpx,
+        model_capabilities.httpx,
         "get",
         lambda *args, **kwargs: httpx.Response(
             200,
@@ -77,17 +80,33 @@ def test_models_config_only_includes_text_input_models(monkeypatch) -> None:
         ),
     )
 
-    with _client() as client:
-        response = client.get("/api/config/models")
-
-    assert response.status_code == 200
-    assert response.json() == {
+    assert _models_json() == {
         "default": "text-model",
         "models": [
-            {"id": "text-model", "label": "text-model"},
-            {"id": "mixed-model", "label": "mixed-model"},
-            {"id": "legacy-model", "label": "legacy-model"},
-            {"id": "unknown-input-model", "label": "unknown-input-model"},
+            {
+                "id": "text-model",
+                "label": "text-model",
+                "inputModalities": ["text"],
+                "supportsImage": False,
+            },
+            {
+                "id": "mixed-model",
+                "label": "mixed-model",
+                "inputModalities": ["image", "text"],
+                "supportsImage": True,
+            },
+            {
+                "id": "legacy-model",
+                "label": "legacy-model",
+                "inputModalities": ["text"],
+                "supportsImage": False,
+            },
+            {
+                "id": "unknown-input-model",
+                "label": "unknown-input-model",
+                "inputModalities": ["text"],
+                "supportsImage": False,
+            },
         ],
     }
 
@@ -97,7 +116,7 @@ def test_models_config_reads_openrouter_input_modalities(monkeypatch) -> None:
     monkeypatch.setenv("BASE_URL", "http://model.test/v1")
 
     monkeypatch.setattr(
-        config.httpx,
+        model_capabilities.httpx,
         "get",
         lambda *args, **kwargs: httpx.Response(
             200,
@@ -120,15 +139,148 @@ def test_models_config_reads_openrouter_input_modalities(monkeypatch) -> None:
         ),
     )
 
-    with _client() as client:
-        response = client.get("/api/config/models")
-
-    assert response.status_code == 200
-    assert response.json() == {
+    assert _models_json() == {
         "default": "text-model",
         "models": [
-            {"id": "text-model", "label": "text-model"},
-            {"id": "mixed-model", "label": "mixed-model"},
+            {
+                "id": "text-model",
+                "label": "text-model",
+                "inputModalities": ["text"],
+                "supportsImage": False,
+            },
+            {
+                "id": "mixed-model",
+                "label": "mixed-model",
+                "inputModalities": ["image", "text"],
+                "supportsImage": True,
+            },
+        ],
+    }
+
+
+def test_models_config_reads_top_level_input_modalities(monkeypatch) -> None:
+    monkeypatch.setenv("MODEL_ID", "direct-vision-model")
+    monkeypatch.setenv("BASE_URL", "http://model.test/v1")
+
+    monkeypatch.setattr(
+        model_capabilities.httpx,
+        "get",
+        lambda *args, **kwargs: httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": "direct-text-model", "input_modalities": ["text"]},
+                    {
+                        "id": "direct-vision-model",
+                        "input_modalities": ["text", "image"],
+                    },
+                ]
+            },
+        ),
+    )
+
+    assert _models_json() == {
+        "default": "direct-vision-model",
+        "models": [
+            {
+                "id": "direct-text-model",
+                "label": "direct-text-model",
+                "inputModalities": ["text"],
+                "supportsImage": False,
+            },
+            {
+                "id": "direct-vision-model",
+                "label": "direct-vision-model",
+                "inputModalities": ["text", "image"],
+                "supportsImage": True,
+            },
+        ],
+    }
+
+
+def test_models_config_does_not_infer_inputs_from_legacy_modality(monkeypatch) -> None:
+    monkeypatch.setenv("MODEL_ID", "mixed-model")
+    monkeypatch.setenv("BASE_URL", "http://model.test/v1")
+
+    monkeypatch.setattr(
+        model_capabilities.httpx,
+        "get",
+        lambda *args, **kwargs: httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "text-model",
+                        "architecture": {"modality": "text->text"},
+                    },
+                    {
+                        "id": "mixed-model",
+                        "architecture": {"modality": "text+image->text"},
+                    },
+                    {
+                        "id": "image-model",
+                        "architecture": {"modality": "image->text"},
+                    },
+                ]
+            },
+        ),
+    )
+
+    assert _models_json() == {
+        "default": "mixed-model",
+        "models": [
+            {
+                "id": "text-model",
+                "label": "text-model",
+                "inputModalities": ["text"],
+                "supportsImage": False,
+            },
+            {
+                "id": "mixed-model",
+                "label": "mixed-model",
+                "inputModalities": ["text"],
+                "supportsImage": False,
+            },
+            {
+                "id": "image-model",
+                "label": "image-model",
+                "inputModalities": ["text"],
+                "supportsImage": False,
+            },
+        ],
+    }
+
+
+def test_models_config_supports_vision_false_overrides_remote_modalities(monkeypatch) -> None:
+    monkeypatch.setenv("MODEL_ID", "vision-model")
+    monkeypatch.setenv("BASE_URL", "http://model.test/v1")
+    monkeypatch.setenv("SUPPORTS_VISION", "false")
+
+    monkeypatch.setattr(
+        model_capabilities.httpx,
+        "get",
+        lambda *args, **kwargs: httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "vision-model",
+                        "architecture": {"input_modalities": ["text", "image"]},
+                    },
+                ]
+            },
+        ),
+    )
+
+    assert _models_json() == {
+        "default": "vision-model",
+        "models": [
+            {
+                "id": "vision-model",
+                "label": "vision-model",
+                "inputModalities": ["text"],
+                "supportsImage": False,
+            }
         ],
     }
 
@@ -140,7 +292,7 @@ def test_models_config_does_not_fallback_when_all_remote_models_are_non_text(
     monkeypatch.setenv("BASE_URL", "http://model.test/v1")
 
     monkeypatch.setattr(
-        config.httpx,
+        model_capabilities.httpx,
         "get",
         lambda *args, **kwargs: httpx.Response(
             200,
@@ -148,11 +300,7 @@ def test_models_config_does_not_fallback_when_all_remote_models_are_non_text(
         ),
     )
 
-    with _client() as client:
-        response = client.get("/api/config/models")
-
-    assert response.status_code == 200
-    assert response.json() == {"default": "", "models": []}
+    assert _models_json() == {"default": "", "models": []}
 
 
 def test_models_config_keeps_allowed_default_when_remote_omits_it(monkeypatch) -> None:
@@ -161,7 +309,7 @@ def test_models_config_keeps_allowed_default_when_remote_omits_it(monkeypatch) -
     monkeypatch.setenv("BLADE_ALLOWED_MODELS", "default-text-model")
 
     monkeypatch.setattr(
-        config.httpx,
+        model_capabilities.httpx,
         "get",
         lambda *args, **kwargs: httpx.Response(
             200,
@@ -174,16 +322,14 @@ def test_models_config_keeps_allowed_default_when_remote_omits_it(monkeypatch) -
         ),
     )
 
-    with _client() as client:
-        response = client.get("/api/config/models")
-
-    assert response.status_code == 200
-    assert response.json() == {
+    assert _models_json() == {
         "default": "provider/default-text-model",
         "models": [
             {
                 "id": "provider/default-text-model",
                 "label": "provider/default-text-model",
+                "inputModalities": ["text"],
+                "supportsImage": False,
             }
         ],
     }
@@ -193,13 +339,16 @@ def test_models_config_degrades_to_default_when_base_url_missing(monkeypatch) ->
     monkeypatch.setenv("MODEL_ID", "env-model")
     monkeypatch.delenv("BASE_URL", raising=False)
 
-    with _client() as client:
-        response = client.get("/api/config/models")
-
-    assert response.status_code == 200
-    assert response.json() == {
+    assert _models_json() == {
         "default": "env-model",
-        "models": [{"id": "env-model", "label": "env-model"}],
+        "models": [
+            {
+                "id": "env-model",
+                "label": "env-model",
+                "inputModalities": ["text"],
+                "supportsImage": False,
+            }
+        ],
     }
 
 
@@ -208,18 +357,21 @@ def test_models_config_degrades_on_bad_response(monkeypatch) -> None:
     monkeypatch.setenv("BASE_URL", "http://model.test/v1")
 
     monkeypatch.setattr(
-        config.httpx,
+        model_capabilities.httpx,
         "get",
         lambda *args, **kwargs: httpx.Response(200, json={"items": []}),
     )
 
-    with _client() as client:
-        response = client.get("/api/config/models")
-
-    assert response.status_code == 200
-    assert response.json() == {
+    assert _models_json() == {
         "default": "env-model",
-        "models": [{"id": "env-model", "label": "env-model"}],
+        "models": [
+            {
+                "id": "env-model",
+                "label": "env-model",
+                "inputModalities": ["text"],
+                "supportsImage": False,
+            }
+        ],
     }
 
 
@@ -230,15 +382,18 @@ def test_models_config_degrades_on_request_error(monkeypatch) -> None:
     def fail(*args, **kwargs):
         raise httpx.ConnectError("offline")
 
-    monkeypatch.setattr(config.httpx, "get", fail)
+    monkeypatch.setattr(model_capabilities.httpx, "get", fail)
 
-    with _client() as client:
-        response = client.get("/api/config/models")
-
-    assert response.status_code == 200
-    assert response.json() == {
+    assert _models_json() == {
         "default": "env-model",
-        "models": [{"id": "env-model", "label": "env-model"}],
+        "models": [
+            {
+                "id": "env-model",
+                "label": "env-model",
+                "inputModalities": ["text"],
+                "supportsImage": False,
+            }
+        ],
     }
 
 
@@ -248,22 +403,31 @@ def test_models_config_caches_remote_models_for_ten_minutes(monkeypatch) -> None
     now = 1000.0
     calls = 0
 
-    monkeypatch.setattr(config.time, "monotonic", lambda: now)
+    monkeypatch.setattr(model_capabilities.time, "monotonic", lambda: now)
 
     def fake_get(*args, **kwargs):
         nonlocal calls
         calls += 1
         return httpx.Response(200, json={"data": [{"id": f"model-{calls}"}]})
 
-    monkeypatch.setattr(config.httpx, "get", fake_get)
+    monkeypatch.setattr(model_capabilities.httpx, "get", fake_get)
 
-    with _client() as client:
-        first = client.get("/api/config/models")
-        second = client.get("/api/config/models")
+    first = _models_json()
+    second = _models_json()
 
-    expected = {"default": "model-1", "models": [{"id": "model-1", "label": "model-1"}]}
-    assert first.json() == expected
-    assert second.json() == expected
+    expected = {
+        "default": "model-1",
+        "models": [
+            {
+                "id": "model-1",
+                "label": "model-1",
+                "inputModalities": ["text"],
+                "supportsImage": False,
+            }
+        ],
+    }
+    assert first == expected
+    assert second == expected
     assert calls == 1
 
 
@@ -273,27 +437,40 @@ def test_models_config_refreshes_cache_after_ttl(monkeypatch) -> None:
     now = 1000.0
     calls = 0
 
-    monkeypatch.setattr(config.time, "monotonic", lambda: now)
+    monkeypatch.setattr(model_capabilities.time, "monotonic", lambda: now)
 
     def fake_get(*args, **kwargs):
         nonlocal calls
         calls += 1
         return httpx.Response(200, json={"data": [{"id": f"model-{calls}"}]})
 
-    monkeypatch.setattr(config.httpx, "get", fake_get)
+    monkeypatch.setattr(model_capabilities.httpx, "get", fake_get)
 
-    with _client() as client:
-        first = client.get("/api/config/models")
-        now += config.MODELS_CACHE_TTL_SECONDS + 1
-        second = client.get("/api/config/models")
+    first = _models_json()
+    now += model_capabilities.MODEL_CAPABILITIES_CACHE_TTL_SECONDS + 1
+    second = _models_json()
 
-    assert first.json() == {
+    assert first == {
         "default": "model-1",
-        "models": [{"id": "model-1", "label": "model-1"}],
+        "models": [
+            {
+                "id": "model-1",
+                "label": "model-1",
+                "inputModalities": ["text"],
+                "supportsImage": False,
+            }
+        ],
     }
-    assert second.json() == {
+    assert second == {
         "default": "model-2",
-        "models": [{"id": "model-2", "label": "model-2"}],
+        "models": [
+            {
+                "id": "model-2",
+                "label": "model-2",
+                "inputModalities": ["text"],
+                "supportsImage": False,
+            }
+        ],
     }
     assert calls == 2
 
@@ -320,7 +497,7 @@ def test_models_config_filters_and_labels_models(monkeypatch) -> None:
     monkeypatch.setenv("BLADE_MODEL_ALIASES", "provider/deepseek-v4:DeepSeek V4")
 
     monkeypatch.setattr(
-        config.httpx,
+        model_capabilities.httpx,
         "get",
         lambda *args, **kwargs: httpx.Response(
             200,
@@ -334,14 +511,20 @@ def test_models_config_filters_and_labels_models(monkeypatch) -> None:
         ),
     )
 
-    with _client() as client:
-        response = client.get("/api/config/models")
-
-    assert response.status_code == 200
-    assert response.json() == {
+    assert _models_json() == {
         "default": "provider/deepseek-v4",
         "models": [
-            {"id": "provider/deepseek-v4", "label": "DeepSeek V4"},
-            {"id": "moonshot/kimi-k2", "label": "moonshot/kimi-k2"},
+            {
+                "id": "provider/deepseek-v4",
+                "label": "DeepSeek V4",
+                "inputModalities": ["text"],
+                "supportsImage": False,
+            },
+            {
+                "id": "moonshot/kimi-k2",
+                "label": "moonshot/kimi-k2",
+                "inputModalities": ["text"],
+                "supportsImage": False,
+            },
         ],
     }

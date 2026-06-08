@@ -10,6 +10,7 @@ from blade_agent.host.orchestrator.chat_history import (
     _persist_runtime_entry,
     _sanitize_tool_bridge_in_place,
     _sanitize_tool_ui_in_place,
+    annotate_image_part_indices,
     normalize_runtime_entry_in_place,
 )
 from blade_agent.host.sessions import ContextBuilder, JsonlHistoryStore
@@ -431,3 +432,67 @@ def test_normalize_runtime_entry_splits_ui_side_channels_before_persisting() -> 
     assert normalized.bridges == ({"action": "appendInput", "payload": {"text": "继续"}},)
     assert "_turn_id" not in entry
     assert json.loads(entry["content"]) == {"message": "ok"}
+
+
+def test_annotate_image_part_indices_records_multimodal_positions() -> None:
+    message = {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "看图"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+            {"type": "text", "text": "继续"},
+            {"type": "image", "source": {"type": "base64", "data": "BBB"}},
+        ],
+    }
+
+    annotate_image_part_indices(message)
+
+    assert message["_image_part_indices"] == [1, 3]
+
+
+def test_persist_runtime_entry_records_image_part_indices(tmp_path: Path) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    branch_tip_ref: list[str | None] = [None]
+
+    entry_id = _persist_runtime_entry(
+        store,
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "看图"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+            ],
+        },
+        current_branch_tip_ref=branch_tip_ref,
+    )
+
+    [entry] = store.entries(branch_tip=entry_id)
+    assert entry["message"]["_image_part_indices"] == [1]
+
+
+def test_context_builder_records_image_indices_for_synthetic_tool_result(tmp_path: Path) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    _append_message(
+        store,
+        "assistant",
+        "",
+        tool_calls=[{"id": "call-1", "function": {"name": "Read", "arguments": "{}"}}],
+    )
+    store.append(
+        {
+            "kind": "tool_result",
+            "loop_name": "root",
+            "data": {
+                "tool_call_id": "call-1",
+                "content": [
+                    {"type": "text", "text": "已读取图片"},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+                ],
+            },
+        }
+    )
+
+    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+
+    assert context[1]["role"] == "tool"
+    assert context[1]["_image_part_indices"] == [1]

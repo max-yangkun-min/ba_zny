@@ -1,0 +1,68 @@
+"""Request-scoped multimodal policy for chat orchestration."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+
+from blade_agent.core.runtime.types import LLMRequestConfig
+
+from ..llm.config import EngineConfig, LLMProfile
+from ..llm.model_capabilities import (
+    fetch_model_capabilities,
+    is_model_marked_text_only,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class MultimodalPolicy:
+    model: str
+    supports_image_input: bool
+    source: str = "fallback"
+
+
+def build_multimodal_policy(
+    *,
+    profile: LLMProfile | None,
+    llm_config: LLMRequestConfig,
+) -> MultimodalPolicy:
+    if profile is None:
+        profile = EngineConfig().create_profile()
+    profile = profile.with_request(llm_config)
+    model = (llm_config.model or getattr(profile, "model", "") or "").strip()
+    supports_vision = bool(getattr(profile, "supports_vision", True))
+    api_base = str(getattr(profile, "api_base", "") or "")
+    api_key = str(getattr(profile, "api_key", "") or "")
+    if not supports_vision:
+        return MultimodalPolicy(model=model, supports_image_input=False, source="config")
+    if model and is_model_marked_text_only(api_base, model):
+        return MultimodalPolicy(model=model, supports_image_input=False, source="runtime")
+
+    capabilities = fetch_model_capabilities(base_url=api_base, api_key=api_key)
+    if capabilities is not None and model in capabilities.input_modalities_by_id:
+        return MultimodalPolicy(
+            model=model,
+            supports_image_input=capabilities.supports_image(
+                model,
+                supports_vision=supports_vision,
+            ),
+            source="remote",
+        )
+
+    return MultimodalPolicy(
+        model=model,
+        supports_image_input=False,
+        source="fallback",
+    )
+
+
+async def build_multimodal_policy_async(
+    *,
+    profile: LLMProfile | None,
+    llm_config: LLMRequestConfig,
+) -> MultimodalPolicy:
+    return await asyncio.to_thread(
+        build_multimodal_policy,
+        profile=profile,
+        llm_config=llm_config,
+    )

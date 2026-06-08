@@ -206,6 +206,21 @@ def _pdf_text_effectively_empty(content: str) -> bool:
     return len(meaningful_lines) == 0
 
 
+def _context_supports_image_input(context: ToolCallContext) -> bool:
+    policy = getattr(context, "multimodal_policy", None)
+    if policy is None:
+        return True
+    return bool(getattr(policy, "supports_image_input", True))
+
+
+def _image_not_sent_output(display: str) -> str:
+    return (
+        f"已读取图片: {display}\n"
+        "当前模型不支持图片输入，未向模型发送图片内容。"
+        "图片仍保存在工作区，可切换支持图片的模型后重新读取。"
+    )
+
+
 class FileToolProvider:
     name = "file_ops"
 
@@ -401,6 +416,8 @@ class FileToolProvider:
                 return result
 
             display = resolved_path.as_display()
+            supports_image_input = _context_supports_image_input(context)
+
             reader_host_path = resolved_host_path
             sandbox_file_bytes: bytes | None = None
             temp_reader_path: Path | None = None
@@ -429,10 +446,7 @@ class FileToolProvider:
                         scrub_host_path(str(exc), context.cwd)
                     )
 
-            # --- Step 2: 图片文件（忽略 offset/limit）---
-            if (
-                resolved_host_path.suffix.lower() in _IMAGE_EXTENSIONS
-            ):
+            if resolved_host_path.suffix.lower() in _IMAGE_EXTENSIONS:
                 if self._tool_result_image_mode == "disabled":
                     if temp_reader_path is not None:
                         temp_reader_path.unlink(missing_ok=True)
@@ -442,6 +456,15 @@ class FileToolProvider:
                             "当前配置已禁用图片返回，仅提供文本占位信息。"
                         )
                     ))
+                if not supports_image_input:
+                    if temp_reader_path is not None:
+                        temp_reader_path.unlink(missing_ok=True)
+                    return _wrap_result(ToolResult(output=_image_not_sent_output(display)))
+
+            # --- Step 2: 图片文件（忽略 offset/limit）---
+            if (
+                resolved_host_path.suffix.lower() in _IMAGE_EXTENSIONS
+            ):
                 try:
                     file_size = (
                         len(sandbox_file_bytes)
@@ -502,6 +525,7 @@ class FileToolProvider:
                     )
                 if (
                     self._tool_result_image_mode != "disabled"
+                    and supports_image_input
                     and str(metadata.get("document_kind")) == "pdf"
                     and _pdf_text_effectively_empty(content)
                 ):

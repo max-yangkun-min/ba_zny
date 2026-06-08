@@ -247,6 +247,7 @@ def _context(
     *,
     mode: str = "executing",
     max_turns: int | None = None,
+    multimodal_policy: Any | None = None,
 ) -> ToolCallContext:
     return ToolCallContext(
         session_id="s1",
@@ -255,6 +256,7 @@ def _context(
         max_turns=max_turns,
         event_handler=handler,
         mode=mode,
+        multimodal_policy=multimodal_policy,
     )
 
 

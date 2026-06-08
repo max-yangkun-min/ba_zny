@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
 class ModelOption:
     id: str
     label: str
+    inputModalities: list[str] = field(default_factory=lambda: ["text"])
+    supportsImage: bool = False
 
 
 def parse_allowed_model_patterns(raw: str | None = None) -> list[str]:
@@ -38,9 +40,28 @@ def filter_allowed_model_ids(model_ids: list[str], patterns: list[str] | None = 
     return [model_id for model_id in model_ids if any(pattern in model_id for pattern in allowed)]
 
 
-def build_model_options(model_ids: list[str]) -> list[ModelOption]:
+def build_model_options(
+    model_ids: list[str],
+    input_modalities_by_id: dict[str, list[str]] | None = None,
+    *,
+    supports_vision: bool = True,
+) -> list[ModelOption]:
     aliases = parse_model_aliases()
-    return [ModelOption(id=model_id, label=aliases.get(model_id, model_id)) for model_id in model_ids]
+    modalities_by_id = input_modalities_by_id or {}
+    options: list[ModelOption] = []
+    for model_id in model_ids:
+        modalities = modalities_by_id.get(model_id) or ["text"]
+        if not supports_vision:
+            modalities = [modality for modality in modalities if modality != "image"] or ["text"]
+        options.append(
+            ModelOption(
+                id=model_id,
+                label=aliases.get(model_id, model_id),
+                inputModalities=modalities,
+                supportsImage="image" in modalities,
+            )
+        )
+    return options
 
 
 def choose_default_model(default_model: str, allowed_model_ids: list[str]) -> str:

@@ -67,6 +67,7 @@ from .chat_history import (
     _emit_and_persist_tool_ui,
     _inject_image_attachments,
     _persist_runtime_entry,
+    annotate_image_part_indices,
     normalize_runtime_entry_in_place,
 )
 from .chat_hooks import (
@@ -97,6 +98,7 @@ from .headless_setup import (
     inject_submit_result_tool,
     make_no_tool_call_retry,
 )
+from .multimodal_policy import build_multimodal_policy_async
 from .plan_progress import PlanProgressTracker
 from .port_context import build_sandbox_port_mappings as build_ports
 from .prompt import (
@@ -493,10 +495,18 @@ class ChatOrchestrator:
                 user_id=session_info.user_id,
             )
         )
+        multimodal_policy = await build_multimodal_policy_async(
+            profile=None,
+            llm_config=llm_config,
+        )
         runtime_user_message: dict[str, Any] | None = None
         interaction_messages: list[dict[str, Any]] = []
         if request.message is not None:
-            runtime_message = _inject_image_attachments(request.message, user_workspace)
+            runtime_message = _inject_image_attachments(
+                request.message,
+                user_workspace,
+                multimodal_policy,
+            )
             runtime_user_message = {
                 "role": "user",
                 "content": inject_user_message(
@@ -504,11 +514,16 @@ class ChatOrchestrator:
                     prompt.user_message_injections,
                 ),
             }
+            annotate_image_part_indices(runtime_user_message)
             interaction_messages = [{"role": "user", "content": request.message}]
         current_turn_start_entry_id: str | None = None
         if request.message is not None:
             stored_user_message = dict(runtime_user_message or {})
-            stored_user_message["_display_content"] = request.message
+            stored_user_message["_display_content"] = (
+                runtime_message
+                if not multimodal_policy.supports_image_input
+                else request.message
+            )
             current_turn_start_entry_id = history_store.append(
                 {
                     "kind": "message",
@@ -648,6 +663,7 @@ class ChatOrchestrator:
                     event_handler=handler,
                     mode=mode.id.value,
                     tool_registry=mode_registry,
+                    multimodal_policy=multimodal_policy,
                     persist_entry=_persist_shared_entry,
                     turn_id_factory=lambda turn_number: (
                         first_turn_id

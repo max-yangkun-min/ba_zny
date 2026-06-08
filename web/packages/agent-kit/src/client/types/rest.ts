@@ -3814,6 +3814,13 @@ export interface components {
             id: string;
             /** Label */
             label: string;
+            /** Inputmodalities */
+            inputModalities?: string[];
+            /**
+             * Supportsimage
+             * @default false
+             */
+            supportsImage: boolean;
         };
         /** ModelsConfig */
         ModelsConfig: {
@@ -3822,11 +3829,8 @@ export interface components {
              * @default
              */
             default: string;
-            /**
-             * Models
-             * @default []
-             */
-            models: components["schemas"]["ModelOption"][];
+            /** Models */
+            models?: components["schemas"]["ModelOption"][];
         };
         /** PinSessionRequest */
         PinSessionRequest: {
