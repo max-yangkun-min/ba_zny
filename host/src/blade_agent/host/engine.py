@@ -552,8 +552,8 @@ class Engine(
         if current_mode == resolved_target:
             return {
                 "changed": False,
-                "from_mode": current_mode,
-                "to_mode": resolved_target,
+                "from": current_mode,
+                "to": resolved_target,
             }
 
         result: dict[str, Any] = {}
@@ -575,14 +575,13 @@ class Engine(
             "mode:change",
             session_id,
             loop_name="root",
-            from_mode=current_mode,
-            to_mode=resolved_target,
+            **{"from": current_mode, "to": resolved_target},
         )
         return {
             **result,
             "changed": True,
-            "from_mode": current_mode,
-            "to_mode": resolved_target,
+            "from": current_mode,
+            "to": resolved_target,
         }
 
     def enter_planning_mode(
@@ -611,8 +610,7 @@ class Engine(
             "mode:change",
             session_id,
             loop_name="root",
-            from_mode=current_mode,
-            to_mode=ModeId.PLANNING,
+            **{"from": current_mode, "to": ModeId.PLANNING},
         )
         emit(event_handler or self._event_handler, "planning:enter", session_id, loop_name="root")
 

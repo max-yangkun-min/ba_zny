@@ -17,8 +17,6 @@ ContentBlockType = Literal[
     "tool_bridge",
     "system_notification",
     "mode_change",
-    "planning_enter",
-    "planning_exit",
     "plan_status",
     "ask_user_answer",
 ]

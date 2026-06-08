@@ -14,17 +14,11 @@ function parseModeChange(message: ChatMessage): { from: string; to: string } | n
 }
 
 function isPlanningEnter(message: ChatMessage): boolean {
-  if (message.kind === "planning_enter") {
-    return true
-  }
   const modeChange = parseModeChange(message)
   return modeChange?.to === "planning"
 }
 
 function isPlanningExit(message: ChatMessage): boolean {
-  if (message.kind === "planning_exit") {
-    return true
-  }
   const modeChange = parseModeChange(message)
   return modeChange?.from === "planning"
 }

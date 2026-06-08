@@ -41,7 +41,7 @@ type RenderBlock =
   | { type: "message"; message: ChatMessage; key: string }
   | AssistantTurnRenderBlock
   | { type: "compaction"; message: ChatMessage; key: string }
-  | { type: "planning_divider"; kind: "planning_enter" | "planning_exit"; key: string }
+  | { type: "planning_divider"; kind: "enter" | "exit"; key: string }
 
 function parseModeChange(message: ChatMessage): { from: string; to: string } | null {
   if (message.kind !== "mode_change" || typeof message.content !== "string") {
@@ -56,16 +56,13 @@ function parseModeChange(message: ChatMessage): { from: string; to: string } | n
   return null
 }
 
-function getPlanningDividerKind(message: ChatMessage): "planning_enter" | "planning_exit" | null {
-  if (message.kind === "planning_enter" || message.kind === "planning_exit") {
-    return message.kind
-  }
+function getPlanningDividerKind(message: ChatMessage): "enter" | "exit" | null {
   const modeChange = parseModeChange(message)
   if (modeChange?.to === "planning") {
-    return "planning_enter"
+    return "enter"
   }
   if (modeChange?.from === "planning") {
-    return "planning_exit"
+    return "exit"
   }
   return null
 }
@@ -500,7 +497,7 @@ function MessageListContent({
                 ),
               )
               const isFollowedByPlanningExit =
-                nextBlock?.type === "planning_divider" && nextBlock.kind === "planning_exit"
+                nextBlock?.type === "planning_divider" && nextBlock.kind === "exit"
               const showPlanCard =
                 (hasExitPlan || isFollowedByPlanningExit) &&
                 onConfirmPlan &&
@@ -605,8 +602,8 @@ function ScrollToBottomButton() {
   )
 }
 
-function PlanningDivider({ kind }: { kind: "planning_enter" | "planning_exit" }) {
-  const isEnter = kind === "planning_enter"
+function PlanningDivider({ kind }: { kind: "enter" | "exit" }) {
+  const isEnter = kind === "enter"
 
   return (
     <div className="flex items-center gap-3 py-1">

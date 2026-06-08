@@ -232,43 +232,23 @@ function dispatch(sessionId: string, event: MockEvent) {
       store.markInterrupted(sessionId)
       break
 
-    case "planning_enter":
-      useSessionStore.getState().setMode(sessionId, "planning")
+    case "mode_change":
+      useSessionStore.getState().setMode(sessionId, event.to)
       {
         const turnId = nextTurnId(sessionId, "root")
-      store.upsertTurn(sessionId, {
-        id: turnId,
-        turn_id: turnId,
-        sequence: (store.turns[sessionId] ?? []).length + 1,
-        loop_id: "root",
-        role: "assistant",
-        status: "completed",
-        blocks: [{ type: "planning_enter", content: "" }],
-        tool_calls: [],
-        model: null,
-        usage: null,
-        duration_ms: 0,
-      })
-      }
-      break
-
-    case "planning_exit":
-      useSessionStore.getState().setMode(sessionId, "executing")
-      {
-        const turnId = nextTurnId(sessionId, "root")
-      store.upsertTurn(sessionId, {
-        id: turnId,
-        turn_id: turnId,
-        sequence: (store.turns[sessionId] ?? []).length + 1,
-        loop_id: "root",
-        role: "assistant",
-        status: "completed",
-        blocks: [{ type: "planning_exit", content: "" }],
-        tool_calls: [],
-        model: null,
-        usage: null,
-        duration_ms: 0,
-      })
+        store.upsertTurn(sessionId, {
+          id: turnId,
+          turn_id: turnId,
+          sequence: (store.turns[sessionId] ?? []).length + 1,
+          loop_id: "root",
+          role: "assistant",
+          status: "completed",
+          blocks: [{ type: "mode_change", content: { from: event.from, to: event.to } }],
+          tool_calls: [],
+          model: null,
+          usage: null,
+          duration_ms: 0,
+        })
       }
       break
   }

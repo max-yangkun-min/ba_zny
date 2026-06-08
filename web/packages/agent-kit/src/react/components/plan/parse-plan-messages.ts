@@ -93,9 +93,6 @@ function parseModeChange(message: ChatMessage): { from: string; to: string } | n
 }
 
 function isPlanningBoundaryMessage(message: ChatMessage): boolean {
-  if (message.kind === "planning_enter" || message.kind === "planning_exit") {
-    return true
-  }
   const modeChange = parseModeChange(message)
   if (!modeChange) {
     return false
@@ -106,7 +103,7 @@ function isPlanningBoundaryMessage(message: ChatMessage): boolean {
 /**
  * Extract structured plan data from planning phase messages.
  *
- * Expects messages between planning_enter/exit markers containing:
+ * Expects messages between planning-mode mode_change markers containing:
  * - search_skills tool calls (Phase 1)
  * - get_skill_content tool calls (Phase 2)
  * - Write tool call to PLAN.yaml with plan YAML (Phase 3)

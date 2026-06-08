@@ -60,8 +60,7 @@ export type MockEvent =
     }
   | { delay: number; type: "error"; message: string }
   | { delay: number; type: "mark_interrupted" }
-  | { delay: number; type: "planning_enter" }
-  | { delay: number; type: "planning_exit" }
+  | { delay: number; type: "mode_change"; from: "executing" | "planning"; to: "planning" | "executing" }
 
 export interface MockScenarioDefinition {
   key: string
@@ -168,11 +167,11 @@ function agentEnd(delay: number, loopName: string, ok: boolean): MockEvent {
 // ─── 规划 → 执行 完整流程 ─────────────────────────────────
 
 function planEnter(delay: number): MockEvent {
-  return { delay, type: "planning_enter" }
+  return { delay, type: "mode_change", from: "executing", to: "planning" }
 }
 
 function planExit(delay: number): MockEvent {
-  return { delay, type: "planning_exit" }
+  return { delay, type: "mode_change", from: "planning", to: "executing" }
 }
 
 const PLAN_YAML = [
@@ -190,7 +189,7 @@ const PLAN_YAML = [
 /**
  * 场景 1：规划模式 → 执行模式
  *
- * 覆盖：planning_enter/exit、search_skills、get_skill_content、Write、
+ * 覆盖：mode_change、search_skills、get_skill_content、Write、
  * ExitPlanMode、第二轮用户发言（自动折叠）、Agent 子智能体、
  * run_skill_tool、Bash、FinishTask
  */

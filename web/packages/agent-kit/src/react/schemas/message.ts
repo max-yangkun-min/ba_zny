@@ -103,7 +103,7 @@ export interface ChatMessage {
   entry_id?: string
   parent_id?: string | null
   loop_name?: string
-  /** Entry kind from backend — present for non-message entries like planning_enter/exit */
+  /** Entry kind from backend -- present for non-message entries like mode changes. */
   kind?: string
   /** Memory references injected into this turn's context */
   memory_refs?: MemoryRefInfo[]

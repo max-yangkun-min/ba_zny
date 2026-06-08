@@ -292,8 +292,7 @@ def _emit_replayed_entry(
             "mode:change",
             session_id,
             loop_name=loop_name,
-            from_mode=data.get("from"),
-            to_mode=data.get("to"),
+            **{"from": data.get("from"), "to": data.get("to")},
         )
         return
     if kind == "plan_status":

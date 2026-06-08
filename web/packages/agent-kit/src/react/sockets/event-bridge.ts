@@ -201,8 +201,6 @@ function extractModeFromBlocks(blocks: ContentBlock[]): string | null {
   if (modeBlock && isRecord(modeBlock.content) && typeof modeBlock.content.to === "string") {
     return modeBlock.content.to
   }
-  if (blocks.some((block) => block.type === "planning_enter")) return "planning"
-  if (blocks.some((block) => block.type === "planning_exit")) return "executing"
   return null
 }
 

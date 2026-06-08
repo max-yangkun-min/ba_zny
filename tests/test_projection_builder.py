@@ -51,7 +51,7 @@ def test_projection_builder_on_event_accumulates_blocks_and_sequences() -> None:
             event(
                 "mode:change",
                 seconds=7,
-                payload={"loop_name": "root", "from_mode": "executing", "to_mode": "planning"},
+                payload={"loop_name": "root", "from": "executing", "to": "planning"},
             )
         ),
     ]

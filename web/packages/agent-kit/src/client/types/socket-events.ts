@@ -192,7 +192,7 @@ export namespace TurnProjectionPayloadSchema {
   export type TurnKind = ("message" | "compaction")
   export type Role = ("user" | "assistant" | "system")
   export type Status = ("streaming" | "completed" | "paused" | "failed" | "interrupted")
-  export type Type = ("text" | "thinking" | "tool_use" | "tool_result" | "tool_ui" | "tool_bridge" | "system_notification" | "mode_change" | "planning_enter" | "planning_exit" | "plan_status" | "ask_user_answer")
+  export type Type = ("text" | "thinking" | "tool_use" | "tool_result" | "tool_ui" | "tool_bridge" | "system_notification" | "mode_change" | "plan_status" | "ask_user_answer")
   export type Content = string
   export type ToolCallId = (string | null)
   export type ToolName = (string | null)

@@ -140,7 +140,7 @@ class ProjectionBuilder:
                 "mode_change",
                 loop_id,
                 event.timestamp,
-                content=self._mode_change_content(payload.get("from_mode"), payload.get("to_mode")),
+                content=self._mode_change_content(payload.get("from"), payload.get("to")),
             )
 
         if event_type.startswith("compaction:"):

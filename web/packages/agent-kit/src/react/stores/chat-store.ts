@@ -145,8 +145,6 @@ function extractModeFromBlocks(blocks: ContentBlock[]): "planning" | "executing"
       ? modeBlock.content.to
       : null
   }
-  if (blocks.some((block) => block.type === "planning_enter")) return "planning"
-  if (blocks.some((block) => block.type === "planning_exit")) return "executing"
   return null
 }
 
@@ -179,8 +177,6 @@ function projectionToMessage(turn: TurnProjection): ChatMessage | null {
   const planningBlock = turn.blocks.find(
     (block) =>
       block.type === "mode_change" ||
-      block.type === "planning_enter" ||
-      block.type === "planning_exit" ||
       block.type === "plan_status",
   )
   if (planningBlock) {

@@ -127,8 +127,6 @@ function extractModeFromBlocks(blocks: ContentBlock[]): SessionMode | null {
   ) {
     return modeBlock.content.to
   }
-  if (blocks.some((block) => block.type === "planning_enter")) return "planning"
-  if (blocks.some((block) => block.type === "planning_exit")) return "executing"
   return null
 }
 
