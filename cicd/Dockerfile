@@ -45,7 +45,7 @@ COPY cli/go.mod cli/go.sum ./
 RUN go mod download
 COPY cli ./
 RUN GOOS=linux GOARCH="${TARGETARCH}" \
-    go build -trimpath -ldflags "-s -w" -o "/out/blade-linux-${TARGETARCH}" .
+    go build -trimpath -ldflags "-s -w" -o "/out/blade" .
 
 
 FROM ${PYTHON_IMAGE} AS python-build

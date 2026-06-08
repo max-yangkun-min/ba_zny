@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import platform
+import subprocess
 import tarfile
 import time
 import uuid
@@ -147,14 +148,60 @@ async def _call_reap_callback(
         logger.warning("orphan 回收后释放 session 资源失败: session=%s", session_id, exc_info=True)
 
 
-def _default_blade_cli_binary_path() -> Path | None:
-    arch = platform.machine().lower()
-    binary_name = "blade-linux-arm64" if arch in {"aarch64", "arm64"} else "blade-linux-amd64"
+def _default_blade_cli_binary_path(*, build_if_missing: bool = False) -> Path | None:
     for parent in Path(__file__).resolve().parents:
-        candidate = parent / "cli" / "dist" / binary_name
-        if candidate.is_file():
+        dist_dir = parent / "cli" / "dist"
+        candidate = dist_dir / "blade"
+        if candidate.is_file() and _is_linux_elf_for_current_arch(candidate):
             return candidate
+        cli_dir = parent / "cli"
+        if build_if_missing and (cli_dir / "go.mod").is_file():
+            return _build_default_blade_cli_binary(cli_dir, candidate)
     return None
+
+
+def _build_default_blade_cli_binary(cli_dir: Path, output_path: Path) -> Path | None:
+    arch = platform.machine().lower()
+    goarch = "arm64" if arch in {"aarch64", "arm64"} else "amd64"
+    try:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["go", "build", "-trimpath", "-ldflags", "-s -w", "-o", str(output_path), "."],
+            cwd=cli_dir,
+            env={**os.environ, "GOOS": "linux", "GOARCH": goarch, "CGO_ENABLED": "0"},
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        logger.warning("构建 Blade CLI 失败，跳过注入: cli_dir=%s error=%s", cli_dir, exc)
+        return None
+    if output_path.is_file() and _is_linux_elf_for_current_arch(output_path):
+        return output_path
+    logger.warning("构建 Blade CLI 后未得到当前架构 Linux 产物，跳过注入: %s", output_path)
+    return None
+
+
+def _is_linux_elf_for_current_arch(path: Path) -> bool:
+    try:
+        header = path.read_bytes()[:20]
+    except OSError:
+        return False
+    if len(header) < 20 or header[:4] != b"\x7fELF":
+        return False
+
+    ei_data = header[5]
+    if ei_data == 1:
+        byteorder = "little"
+    elif ei_data == 2:
+        byteorder = "big"
+    else:
+        return False
+
+    machine = int.from_bytes(header[18:20], byteorder)
+    arch = platform.machine().lower()
+    expected_machine = 183 if arch in {"aarch64", "arm64"} else 62
+    return machine == expected_machine
 
 
 
@@ -568,8 +615,9 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin, DockerExecMi
             except docker.errors.NotFound:
                 container = await self._create_persistent_container_with_retry(sandbox_type, name)
 
-            self._containers[sandbox_type] = container
+            await self._install_blade_cli_binary(container)
             container_id: str = container.id or container.short_id or ""
+            self._containers[sandbox_type] = container
             self._container_ids[sandbox_type] = container_id
             self._cache_image_digest(sandbox_type, container)
             # ensure 时刷一次心跳，让 reap 看到真实活跃时间。
@@ -826,7 +874,7 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin, DockerExecMi
                 return path.resolve()
             logger.warning("BLADE_CLI_BINARY_PATH 指向的文件不存在，跳过注入: %s", path)
             return None
-        default_path = _default_blade_cli_binary_path()
+        default_path = _default_blade_cli_binary_path(build_if_missing=True)
         return default_path if default_path is not None and default_path.is_file() else None
 
     def _build_container_name(self, sandbox_type: str) -> str:

@@ -11,6 +11,10 @@
 !host/**
 !server/
 !server/**
+!cli/
+!cli/**
+cli/dist/
+cli/dist/**
 
 !cicd/
 !cicd/third-party/

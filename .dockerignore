@@ -11,6 +11,7 @@
 **/*.egg-info
 dist/
 build/
+cli/dist/
 
 # Frontend
 web/**/node_modules

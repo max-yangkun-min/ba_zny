@@ -41,7 +41,8 @@ cd web && pnpm typecheck                        # TypeScript
 
 # Blade CLI（Go 1.22+，沙盒内随后端注入鉴权，供智能体调用）
 cd cli && make build                            # 当前平台，产物 cli/dist/blade
-cd cli && make build-all                        # 沙盒镜像用 linux amd64/arm64
+cd cli && make build-linux-amd64                # Linux amd64，产物 cli/dist/blade
+cd cli && make build-linux-arm64                # Linux arm64，产物 cli/dist/blade
 cd cli && make test                             # go test ./...
 ```
 

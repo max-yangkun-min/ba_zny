@@ -11,13 +11,17 @@ build:
 
 build-linux-amd64:
 	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
-		go build -trimpath -ldflags "$(LDFLAGS)" -o dist/blade-linux-amd64 .
+		go build -trimpath -ldflags "$(LDFLAGS)" -o dist/blade .
 
 build-linux-arm64:
 	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
-		go build -trimpath -ldflags "$(LDFLAGS)" -o dist/blade-linux-arm64 .
+		go build -trimpath -ldflags "$(LDFLAGS)" -o dist/blade .
 
-build-all: build-linux-amd64 build-linux-arm64
+build-all:
+	@case "$$(uname -m)" in \
+		arm64|aarch64) $(MAKE) build-linux-arm64 ;; \
+		*) $(MAKE) build-linux-amd64 ;; \
+	esac
 
 test:
 	go test ./...

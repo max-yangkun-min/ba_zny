@@ -32,11 +32,15 @@ class _FakeContainer:
 
     def __init__(self) -> None:
         self.put_archive_calls = []
+        self.fail_put_archive = False
 
     def reload(self) -> None:
         return None
 
     def put_archive(self, path: str, data: bytes) -> bool:
+        if self.fail_put_archive:
+            self.fail_put_archive = False
+            raise RuntimeError("temporary put_archive failure")
         self.put_archive_calls.append((path, data))
         return True
 
@@ -73,12 +77,16 @@ class _FakeContainers:
     def __init__(self) -> None:
         self.run_calls: list[dict] = []
         self.created: list[_FakeContainer] = []
+        self.by_name: dict[str, _FakeContainer] = {}
 
     def run(self, **kwargs):
         self.run_calls.append(kwargs)
         container = _FakeContainer()
         self.created.append(container)
         return container
+
+    def get(self, name: str) -> _FakeContainer:
+        return self.by_name[name]
 
 
 class _FakeClient:
@@ -107,6 +115,11 @@ def _expected_temp_root_mount(workspace_source: Path) -> dict[str, dict[str, str
             "mode": "rw",
         }
     }
+
+
+def _linux_elf_header_for_current_arch() -> bytes:
+    machine = 183 if docker_module.platform.machine().lower() in {"aarch64", "arm64"} else 62
+    return b"\x7fELF\x02\x01\x01" + (b"\x00" * 11) + machine.to_bytes(2, "little")
 
 
 @pytest.mark.asyncio
@@ -519,7 +532,7 @@ async def test_create_container_installs_configured_blade_cli_binary(
 ) -> None:
     user_workspace = tmp_path / "workspace" / "session-cli" / "workspace"
     user_workspace.mkdir(parents=True)
-    blade_binary = tmp_path / "blade-linux-amd64"
+    blade_binary = tmp_path / "blade"
     blade_binary.write_bytes(b"#!/bin/sh\necho blade\n")
 
     provider = DockerSandboxProvider(
@@ -543,6 +556,141 @@ async def test_create_container_installs_configured_blade_cli_binary(
     path, archive = container.put_archive_calls[0]
     assert path == "/usr/local/bin"
     assert b"echo blade" in archive
+
+
+def test_default_blade_cli_binary_path_uses_local_linux_blade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project_root = tmp_path / "repo"
+    module_path = project_root / "host" / "src" / "blade_agent" / "host" / "sandbox" / "docker.py"
+    blade_binary = project_root / "cli" / "dist" / "blade"
+    module_path.parent.mkdir(parents=True)
+    blade_binary.parent.mkdir(parents=True)
+    module_path.write_text("", encoding="utf-8")
+    blade_binary.write_bytes(_linux_elf_header_for_current_arch() + b"blade\n")
+    monkeypatch.setattr(docker_module, "__file__", str(module_path))
+
+    assert docker_module._default_blade_cli_binary_path() == blade_binary
+
+
+def test_default_blade_cli_binary_path_builds_missing_linux_blade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project_root = tmp_path / "repo"
+    module_path = project_root / "host" / "src" / "blade_agent" / "host" / "sandbox" / "docker.py"
+    cli_dir = project_root / "cli"
+    blade_binary = cli_dir / "dist" / "blade"
+    module_path.parent.mkdir(parents=True)
+    cli_dir.mkdir(parents=True)
+    module_path.write_text("", encoding="utf-8")
+    (cli_dir / "go.mod").write_text("module example\n", encoding="utf-8")
+    monkeypatch.setattr(docker_module, "__file__", str(module_path))
+
+    def _fake_run(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        blade_binary.write_bytes(_linux_elf_header_for_current_arch() + b"built\n")
+
+    monkeypatch.setattr(docker_module.subprocess, "run", _fake_run)
+
+    assert docker_module._default_blade_cli_binary_path(build_if_missing=True) == blade_binary
+
+
+def test_default_blade_cli_binary_path_ignores_host_platform_blade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project_root = tmp_path / "repo"
+    module_path = project_root / "host" / "src" / "blade_agent" / "host" / "sandbox" / "docker.py"
+    blade_binary = project_root / "cli" / "dist" / "blade"
+    module_path.parent.mkdir(parents=True)
+    blade_binary.parent.mkdir(parents=True)
+    module_path.write_text("", encoding="utf-8")
+    blade_binary.write_bytes(b"\xcf\xfa\xed\xfe")
+    monkeypatch.setattr(docker_module, "__file__", str(module_path))
+
+    assert docker_module._default_blade_cli_binary_path() is None
+
+
+@pytest.mark.asyncio
+async def test_ensure_persistent_container_installs_blade_cli_on_reused_container(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_workspace = tmp_path / "workspace" / "session-persist" / "workspace"
+    user_workspace.mkdir(parents=True)
+    blade_binary = tmp_path / "blade"
+    blade_binary.write_bytes(b"#!/bin/sh\necho reused\n")
+
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-persist",
+        config=SandboxConfig(
+            image="blade-sandbox:default",
+            blade_cli_binary_path=str(blade_binary),
+        ),
+        is_persistent=True,
+        user_id="user-1",
+    )
+    fake_client = _FakeClient()
+    container = _FakeContainer()
+    fake_client.containers.by_name[provider._build_container_name("default")] = container
+    provider._docker_client = fake_client
+
+    async def _noop_heartbeat(_container: _FakeContainer) -> None:
+        return None
+
+    monkeypatch.setattr(provider, "_persist_heartbeat", _noop_heartbeat)
+
+    reused = await provider._ensure_persistent_container("default")
+
+    assert reused is container
+    assert len(container.put_archive_calls) == 1
+    path, archive = container.put_archive_calls[0]
+    assert path == "/usr/local/bin"
+    assert b"echo reused" in archive
+
+
+@pytest.mark.asyncio
+async def test_ensure_persistent_container_retries_blade_cli_install_after_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_workspace = tmp_path / "workspace" / "session-retry" / "workspace"
+    user_workspace.mkdir(parents=True)
+    blade_binary = tmp_path / "blade"
+    blade_binary.write_bytes(b"#!/bin/sh\necho retry\n")
+
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-retry",
+        config=SandboxConfig(
+            image="blade-sandbox:default",
+            blade_cli_binary_path=str(blade_binary),
+        ),
+        is_persistent=True,
+        user_id="user-1",
+    )
+    fake_client = _FakeClient()
+    container = _FakeContainer()
+    container.fail_put_archive = True
+    fake_client.containers.by_name[provider._build_container_name("default")] = container
+    provider._docker_client = fake_client
+
+    async def _noop_heartbeat(_container: _FakeContainer) -> None:
+        return None
+
+    monkeypatch.setattr(provider, "_persist_heartbeat", _noop_heartbeat)
+
+    with pytest.raises(Exception, match="安装 Blade CLI 到沙盒失败"):
+        await provider._ensure_persistent_container("default")
+
+    assert "default" not in provider._containers
+
+    reused = await provider._ensure_persistent_container("default")
+
+    assert reused is container
+    assert len(container.put_archive_calls) == 1
+    assert b"echo retry" in container.put_archive_calls[0][1]
+
 
 def test_resolve_container_user_is_root() -> None:
     provider = DockerSandboxProvider(
