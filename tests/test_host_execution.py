@@ -11,11 +11,12 @@ import pytest
 from blade_agent.core.protocols.execution import ExecuteResult
 from blade_agent.host.execution import LocalExecutionRuntime, SessionExecutionRuntime
 from tests._helpers import make_skill_disk_path
+from tests._helpers.fake_sandbox import fake_runtime_provider
 
 
 @pytest.mark.asyncio
 async def test_local_execution_runtime_runs_commands_and_file_ops(tmp_path: Path) -> None:
-    runtime = LocalExecutionRuntime(tmp_path)
+    runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
 
     result = await runtime.run_command("printf hello")
     write = await runtime.write_file("notes.txt", "alpha\nbeta\n")
@@ -32,7 +33,7 @@ async def test_local_execution_runtime_runs_commands_and_file_ops(tmp_path: Path
 
 @pytest.mark.asyncio
 async def test_local_execution_runtime_runs_skill_tool(tmp_path: Path) -> None:
-    runtime = LocalExecutionRuntime(tmp_path)
+    runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
     skill_dir = tmp_path / make_skill_disk_path("demo", "skill")
     skill_dir.mkdir(parents=True)
     (skill_dir / "tools.py").write_text(
@@ -57,7 +58,7 @@ def add(a: int, b: int) -> int:
 
 @pytest.mark.asyncio
 async def test_local_execution_runtime_runs_package_style_skill_tool(tmp_path: Path) -> None:
-    runtime = LocalExecutionRuntime(tmp_path)
+    runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
     skill_dir = tmp_path / make_skill_disk_path("demo", "skill")
     tools_dir = skill_dir / "tools"
     tools_dir.mkdir(parents=True)
@@ -85,9 +86,9 @@ def add(a: int, b: int) -> int:
 async def test_local_execution_runtime_rejects_background_cwd_outside_workspace(
     tmp_path: Path,
 ) -> None:
-    runtime = LocalExecutionRuntime(tmp_path)
+    runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
 
-    with pytest.raises(ValueError, match="workspace_root"):
+    with pytest.raises(ValueError, match="不在允许的容器目录内"):
         await runtime.run_background("echo nope", cwd="../outside")
 
 
@@ -102,6 +103,7 @@ async def test_session_execution_runtime_isolates_workspace_per_session(tmp_path
     runtime = SessionExecutionRuntime(
         workspace,
         session_dir_resolver=lambda session_id: workspace / session_id,
+            sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
     )
 
     await runtime.write_file(str(session_a / "notes.txt"), "alpha")
@@ -124,6 +126,7 @@ async def test_session_execution_runtime_drop_session_stops_background_tasks(
     runtime = SessionExecutionRuntime(
         workspace,
         session_dir_resolver=lambda session_id: workspace / session_id,
+            sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
     )
     manager = runtime.background_manager_for_session("session-a")
 
@@ -137,9 +140,9 @@ async def test_session_execution_runtime_drop_session_stops_background_tasks(
     assert manager.get_status(task_id)["status"] == "running"
 
     runtime.drop_session("session-a")
-    await asyncio.sleep(0)
+    await asyncio.sleep(0.2)
 
-    assert manager.get_status(task_id)["status"] == "done"
+    assert manager.get_status(task_id)["status"] == "cancelled"
     assert manager.has_running() is False
     assert runtime.background_manager_for_session("session-a") is not manager
 
@@ -156,6 +159,7 @@ async def test_session_execution_runtime_uses_session_local_background_ids(
     runtime = SessionExecutionRuntime(
         workspace,
         session_dir_resolver=lambda session_id: workspace / session_id,
+            sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
     )
 
     task_a = await runtime.run_background(
@@ -195,6 +199,7 @@ async def test_session_execution_runtime_scopes_background_lookup_to_active_sess
     runtime = SessionExecutionRuntime(
         workspace,
         session_dir_resolver=lambda session_id: workspace / session_id,
+            sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
     )
 
     task_a = await runtime.run_background(
@@ -224,7 +229,7 @@ async def test_session_execution_runtime_scopes_background_lookup_to_active_sess
         assert status_a_after_stop is not None
         assert status_b_after_stop is not None
         assert status_a_after_stop["status"] == "running"
-        assert status_b_after_stop["status"] == "done"
+        assert status_b_after_stop["status"] == "cancelled"
     finally:
         await runtime.drop_session_async("session-a")
         await runtime.drop_session_async("session-b")
@@ -234,7 +239,7 @@ async def test_session_execution_runtime_scopes_background_lookup_to_active_sess
 async def test_local_execution_runtime_auto_id_skips_explicit_background_id(
     tmp_path: Path,
 ) -> None:
-    runtime = LocalExecutionRuntime(tmp_path)
+    runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
 
     explicit_task = await runtime.run_background(
         f'"{sys.executable}" -c "import time; time.sleep(10)"',
@@ -264,6 +269,7 @@ def test_session_execution_runtime_concurrent_same_session_single_runtime(
     runtime = SessionExecutionRuntime(
         workspace,
         session_dir_resolver=lambda session_id: workspace / session_id,
+            sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
     )
 
     results: list[LocalExecutionRuntime] = []
@@ -291,6 +297,7 @@ def test_session_execution_runtime_rejects_workspace_root_path_without_session_i
     runtime = SessionExecutionRuntime(
         workspace,
         session_dir_resolver=lambda session_id: workspace / session_id,
+            sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
     )
 
     with pytest.raises(ValueError, match="session directory under workspace_root"):
@@ -409,8 +416,7 @@ async def test_run_skill_tool_docker_mode(tmp_path: Path) -> None:
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
 
-    # Verify Docker mode is detected
-    assert runtime._is_docker_mode is True
+    assert runtime.sandbox.supports_deps_install() is True
 
     # Create a skill with tools.py
     skill_dir = tmp_path / make_skill_disk_path("demo", "skill")
@@ -561,6 +567,7 @@ async def test_drop_session_async_nonexistent_session_is_noop(tmp_path: Path) ->
     runtime = SessionExecutionRuntime(
         workspace,
         session_dir_resolver=lambda sid: workspace / sid,
+            sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
     )
 
     # Should not raise
@@ -577,6 +584,7 @@ async def test_drop_session_async_concurrent_delete_no_error(tmp_path: Path) -> 
     runtime = SessionExecutionRuntime(
         workspace,
         session_dir_resolver=lambda sid: workspace / sid,
+            sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
     )
     runtime.runtime_for_session("session-a")
 

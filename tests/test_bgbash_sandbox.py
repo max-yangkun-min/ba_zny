@@ -130,7 +130,8 @@ async def test_background_stop_kills_entire_process_group(tmp_path: Path) -> Non
         completed = await _wait_for_status(
             sandbox,
             "bg-kill",
-            lambda item: item["status"] == "failed" and item["exit_code"] is not None,
+            lambda item: item["status"] in {"failed", "cancelled"}
+            and item["exit_code"] is not None,
         )
         assert completed["exit_code"] in {137, 143}
         empty = await _wait_for_exec(

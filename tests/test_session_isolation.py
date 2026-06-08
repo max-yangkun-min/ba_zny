@@ -7,8 +7,38 @@ import pytest
 
 from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host.execution import LocalExecutionRuntime
+from blade_agent.host.sandbox import LocalSandboxProvider
 from blade_agent.host.tool_host import FileToolProvider
 from blade_agent.host.tool_host import file_ops as file_ops_module
+
+
+class _SandboxRuntimeProvider(LocalSandboxProvider):
+    async def install_requirements(self, **kwargs: object) -> None:
+        del kwargs
+
+    async def start_background(
+        self,
+        bg_id: str,
+        command: str,
+        *,
+        cwd: str,
+        env: dict[str, str] | None = None,
+        sandbox_type: str = "default",
+    ) -> None:
+        await super().start_background(bg_id, command, cwd=cwd, env=env, sandbox_type=sandbox_type)
+
+    async def stop_background(self, bg_id: str, *, sandbox_type: str = "default") -> None:
+        await super().stop_background(bg_id, sandbox_type=sandbox_type)
+
+    async def read_background_status(self, bg_id: str) -> dict[str, object] | None:
+        return await super().read_background_status(bg_id)
+
+    async def read_background_log(self, bg_id: str, *, tail: int | None = None) -> str:
+        return await super().read_background_log(bg_id, tail=tail)
+
+
+def _runtime(workspace: Path) -> LocalExecutionRuntime:
+    return LocalExecutionRuntime(workspace, provider=_SandboxRuntimeProvider(workspace))
 
 
 def _make_session(tmp_path: Path, session_id: str) -> tuple[Path, Path]:
@@ -31,7 +61,7 @@ async def test_file_tool_provider_rejects_cross_session_and_blade_access(
 ) -> None:
     user_workspace_a, blade_dir_a = _make_session(tmp_path, "session-a")
     user_workspace_b, blade_dir_b = _make_session(tmp_path, "session-b")
-    runtime = LocalExecutionRuntime(user_workspace_a)
+    runtime = _runtime(user_workspace_a)
     provider = FileToolProvider(runtime)
 
     (user_workspace_a / "notes.txt").write_text("a", encoding="utf-8")
@@ -82,7 +112,7 @@ async def test_file_tool_provider_rejects_cross_session_document_reads_and_symli
 ) -> None:
     user_workspace_a, blade_dir_a = _make_session(tmp_path, "session-a")
     user_workspace_b, _ = _make_session(tmp_path, "session-b")
-    runtime = LocalExecutionRuntime(user_workspace_a)
+    runtime = _runtime(user_workspace_a)
     provider = FileToolProvider(runtime)
 
     report_pdf = user_workspace_b / "report.pdf"

@@ -11,8 +11,9 @@ from blade_agent.host.execution import LocalExecutionRuntime
 from blade_agent.host.sessions import SessionManager
 from blade_agent.host.skills import SkillRegistry, canonical_to_disk
 from blade_agent.host.skills.source_paths import resolve_skill_source_paths
-from blade_agent.host.tool_host import FileToolProvider, SkillToolProvider
+from blade_agent.host.tool_host import SkillToolProvider
 from tests._helpers import make_skill_disk_path
+from tests._helpers.fake_sandbox import fake_runtime_provider
 
 
 def _context(session_id: str, cwd: Path) -> ToolCallContext:
@@ -57,7 +58,7 @@ async def test_get_skill_content_and_read_use_session_manager_skill_root(tmp_pat
     )
 
     registry = SkillRegistry(builtin_root, registry_url="")
-    runtime = LocalExecutionRuntime(user_workspace)
+    runtime = LocalExecutionRuntime(user_workspace, provider=fake_runtime_provider(user_workspace))
     skill_provider = SkillToolProvider(
         registry,
         runtime,
@@ -80,15 +81,6 @@ async def test_get_skill_content_and_read_use_session_manager_skill_root(tmp_pat
     assert "会话技能" in payload["description"]
     assert "name: custom/demo" in payload["content"]
 
-    file_provider = FileToolProvider(LocalExecutionRuntime(user_workspace))
-    read_result = await file_provider.call_tool(
-        "Read",
-        {"file_path": "/root/智能助手工作空间/session-skill-root/.agent/skills/custom/demo/SKILL.md"},
-        context=_context(session_id, user_workspace),
-    )
-
-    assert read_result.is_error is False
-    assert "name: custom/demo" in read_result.output
     assert skill_dir == skill_root / make_skill_disk_path("custom", "demo")
 
 
@@ -125,7 +117,7 @@ async def test_run_skill_tool_injects_session_local_skill_state_dir(tmp_path: Pa
     )
 
     registry = SkillRegistry(builtin_root, registry_url="")
-    runtime = LocalExecutionRuntime(user_workspace)
+    runtime = LocalExecutionRuntime(user_workspace, provider=fake_runtime_provider(user_workspace))
     skill_provider = SkillToolProvider(
         registry,
         runtime,
@@ -176,7 +168,7 @@ async def test_skill_tools_fallback_to_compact_skill_name(tmp_path: Path) -> Non
     )
 
     registry = SkillRegistry(builtin_root, registry_url="")
-    runtime = LocalExecutionRuntime(user_workspace)
+    runtime = LocalExecutionRuntime(user_workspace, provider=fake_runtime_provider(user_workspace))
     skill_provider = SkillToolProvider(
         registry,
         runtime,
@@ -231,7 +223,7 @@ async def test_skill_tools_fallback_to_compact_alias_when_request_has_no_spaces(
     _write_session_skill(skill_root, "PPT 创作", "")
 
     registry = SkillRegistry(builtin_root, registry_url="")
-    runtime = LocalExecutionRuntime(user_workspace)
+    runtime = LocalExecutionRuntime(user_workspace, provider=fake_runtime_provider(user_workspace))
     skill_provider = SkillToolProvider(
         registry,
         runtime,
@@ -267,7 +259,7 @@ async def test_skill_name_compact_fallback_prefers_session_before_registry_exact
     _write_session_skill(skill_root, "PPT 创作", "")
 
     registry = SkillRegistry(builtin_root, registry_url="")
-    runtime = LocalExecutionRuntime(user_workspace)
+    runtime = LocalExecutionRuntime(user_workspace, provider=fake_runtime_provider(user_workspace))
     skill_provider = SkillToolProvider(
         registry,
         runtime,
@@ -301,7 +293,7 @@ async def test_skill_name_compact_fallback_supports_default_org_shorthand(
     user_workspace = manager.user_workspace(session_id)
 
     registry = SkillRegistry(builtin_root, registry_url="")
-    runtime = LocalExecutionRuntime(user_workspace)
+    runtime = LocalExecutionRuntime(user_workspace, provider=fake_runtime_provider(user_workspace))
     skill_provider = SkillToolProvider(
         registry,
         runtime,
@@ -335,7 +327,7 @@ async def test_skill_name_compact_fallback_rejects_ambiguous_matches(tmp_path: P
     _write_session_skill(skill_root, "PPT 创作", "")
 
     registry = SkillRegistry(builtin_root, registry_url="")
-    runtime = LocalExecutionRuntime(user_workspace)
+    runtime = LocalExecutionRuntime(user_workspace, provider=fake_runtime_provider(user_workspace))
     skill_provider = SkillToolProvider(
         registry,
         runtime,

@@ -80,4 +80,5 @@ async def test_create_container_mounts_workspace_rw_and_skills_root_ro(
             "bind": BACKGROUND_MOUNT_PATH,
             "mode": "rw",
         },
+        str(workspace.resolve() / ".root"): {"bind": "/root", "mode": "rw"},
     }

@@ -50,9 +50,6 @@ def _windows_asyncio_subprocess_supported() -> bool:
 
 def _shell_command(command: str) -> list[str]:
     if sys.platform == "win32":
-        override = (os.environ.get("BLADE_WINDOWS_BASH") or "").strip()
-        if override and Path(override).is_file():
-            return [override, "-lc", command]
         bash_or_sh = shutil.which("bash") or shutil.which("sh")
         if bash_or_sh:
             return [bash_or_sh, "-lc", command]

@@ -109,6 +109,11 @@ class SessionExecutionRuntime(ExecutionRuntime):
                 if self._sandbox_provider_factory is not None
                 else None
             )
+            if sandbox_provider is None:
+                raise RuntimeError(
+                    "Docker sandbox provider is required for production execution; "
+                    "sandbox_provider_factory returned None."
+                )
             runtime = LocalExecutionRuntime(
                 session_dir,
                 provider=sandbox_provider,

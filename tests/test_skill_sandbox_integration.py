@@ -1,11 +1,10 @@
-"""Integration tests for skill tool sandbox execution path (Docker + local).
+"""Integration tests for skill tool sandbox execution path.
 
 Tests the full chain:
 SkillToolProvider → LangChainToolAdapter → LocalExecutionRuntime
 
-Docker mode uses a FakeDockerProvider that simulates container execution
-by running the langchain_runner locally with path remapping.
-Local mode uses the default LocalSandboxProvider (no Docker).
+Fake providers simulate container execution by running the langchain_runner
+locally with path remapping.
 """
 
 from __future__ import annotations
@@ -27,6 +26,7 @@ from blade_agent.host.execution import LocalExecutionRuntime
 from blade_agent.host.skills import SkillRegistry
 from blade_agent.host.tool_host import SkillToolProvider
 from tests._helpers import make_skill_disk_path
+from tests._helpers.fake_sandbox import fake_runtime_provider
 
 
 class FakeDockerProvider:
@@ -487,7 +487,7 @@ async def test_full_chain_session_dir_injection(tmp_path: Path) -> None:
     # Check the request JSON that was sent to the runner
     # The runner was already invoked and files cleaned up, but we can verify
     # via the execute_command call that used container_session_dir
-    assert provider.execute_calls[0]["cwd"] == "."
+    assert provider.execute_calls[0]["cwd"] == provider.CONTAINER_SESSION_DIR
 
 
 # ---------------------------------------------------------------------------
@@ -532,7 +532,7 @@ async def test_skill_lookup_independent_of_cwd_local(tmp_path: Path) -> None:
     skills_dir = tmp_path / "skills"
     _write_skill(skills_dir, "cwd_local")
 
-    runtime = LocalExecutionRuntime(tmp_path)
+    runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
     registry = SkillRegistry(skills_dir, registry_url="")
     skill_provider = SkillToolProvider(registry, runtime)
 
@@ -552,16 +552,13 @@ async def test_skill_lookup_independent_of_cwd_local(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_local_mode_run_skill_tool(tmp_path: Path) -> None:
-    """Local mode: RunSkillTool uses host interpreter, no sandbox.execute()."""
+async def test_fake_sandbox_run_skill_tool(tmp_path: Path) -> None:
     skills_dir = tmp_path / "skills"
     _write_skill(skills_dir, "local_calc")
 
-    # 默认使用 LocalSandboxProvider（非 Docker）
-    runtime = LocalExecutionRuntime(tmp_path)
+    runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
     registry = SkillRegistry(skills_dir, registry_url="")
 
-    # 无 runtime_resolver → 本地模式
     skill_provider = SkillToolProvider(registry, runtime)
 
     result = await skill_provider.call_tool(
@@ -574,8 +571,7 @@ async def test_local_mode_run_skill_tool(tmp_path: Path) -> None:
     payload = json.loads(result.output)
     assert payload["result"] == 300
 
-    # 本地模式不应调用 sandbox.execute()（LocalSandboxProvider 不是 DepsInstallProvider）
-    assert not runtime._is_docker_mode
+    assert runtime.sandbox.supports_deps_install()
 
 
 @pytest.mark.asyncio
@@ -593,7 +589,7 @@ async def test_local_mode_skill_env_injection(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    runtime = LocalExecutionRuntime(tmp_path)
+    runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
     registry = SkillRegistry(skills_dir, registry_url="")
     skill_provider = SkillToolProvider(
         registry,
@@ -632,7 +628,7 @@ async def test_local_mode_session_dir_is_workspace_root(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    runtime = LocalExecutionRuntime(tmp_path)
+    runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
     registry = SkillRegistry(skills_dir, registry_url="")
     skill_provider = SkillToolProvider(registry, runtime)
 
@@ -683,7 +679,7 @@ async def test_local_mode_injects_workspace_cwd_and_skill_state_dir(tmp_path: Pa
         encoding="utf-8",
     )
 
-    runtime = LocalExecutionRuntime(user_workspace)
+    runtime = LocalExecutionRuntime(user_workspace, provider=fake_runtime_provider(user_workspace))
     registry = SkillRegistry(tmp_path / "builtin", registry_url="")
     skill_provider = SkillToolProvider(
         registry,
@@ -776,12 +772,11 @@ async def test_docker_mode_injects_container_skill_state_dir(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
-async def test_local_mode_no_deps_install(tmp_path: Path) -> None:
-    """Local mode: install_requirements is never called even when requirements.txt exists."""
+async def test_fake_sandbox_with_requirements_runs_skill(tmp_path: Path) -> None:
     skills_dir = tmp_path / "skills"
     _write_skill(skills_dir, "deps_local", with_requirements=True)
 
-    runtime = LocalExecutionRuntime(tmp_path)
+    runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
     registry = SkillRegistry(skills_dir, registry_url="")
     skill_provider = SkillToolProvider(registry, runtime)
 
@@ -791,6 +786,5 @@ async def test_local_mode_no_deps_install(tmp_path: Path) -> None:
         context=_context(tmp_path),
     )
 
-    # 本地模式下不会调用 install_requirements，执行仍然成功
     assert result.is_error is False
-    assert not runtime.sandbox.supports_deps_install()
+    assert runtime.sandbox.supports_deps_install()

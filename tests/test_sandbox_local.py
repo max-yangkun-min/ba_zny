@@ -21,6 +21,7 @@ import pytest
 from blade_agent.core.protocols.execution import GrepMatch, LsEntry
 from blade_agent.host.sandbox import LocalSandboxProvider, Sandbox
 from blade_agent.host.sandbox import local as sandbox_local
+from tests._helpers.fake_sandbox import fake_runtime_provider
 
 
 def _md5(content: str) -> str:
@@ -451,7 +452,7 @@ async def test_local_runtime_run_skill_tool_uses_host_interpreter(tmp_path: Path
     """Local mode: RunSkillTool uses the host Python interpreter, not Docker."""
     from blade_agent.host.execution import LocalExecutionRuntime
 
-    runtime = LocalExecutionRuntime(tmp_path)
+    runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
     skill_dir = tmp_path / "demo_skill"
     skill_dir.mkdir()
     (skill_dir / "tools.py").write_text(
@@ -477,7 +478,7 @@ async def test_local_runtime_session_dir_injection_is_workspace_root(tmp_path: P
     """Local mode: session_dir injected to skill is workspace_root, not cwd."""
     from blade_agent.host.execution import LocalExecutionRuntime
 
-    runtime = LocalExecutionRuntime(tmp_path)
+    runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
     skill_dir = tmp_path / "inject_skill"
     skill_dir.mkdir()
     (skill_dir / "tools.py").write_text(
@@ -518,6 +519,7 @@ def test_runtime_for_session_per_session_lock_no_cross_blocking(tmp_path: Path):
     runtime = SessionExecutionRuntime(
         workspace,
         session_dir_resolver=lambda sid: workspace / sid,
+        sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
     )
 
     # Create sessions A and B concurrently
@@ -588,18 +590,8 @@ async def test_blocking_fallback_cancel_propagates(tmp_path: Path, monkeypatch):
         await task
 
 
-def test_shell_command_windows_respects_blade_windows_bash(monkeypatch, tmp_path: Path):
-    monkeypatch.setattr(sandbox_local.sys, "platform", "win32")
-    monkeypatch.setattr(sandbox_local.shutil, "which", lambda _name: None)
-    bash = tmp_path / "custom-bash.exe"
-    bash.write_bytes(b"")
-    monkeypatch.setenv("BLADE_WINDOWS_BASH", str(bash))
-    assert sandbox_local._shell_command("echo hi") == [str(bash), "-lc", "echo hi"]
-
-
 def test_shell_command_windows_uses_which_bash(monkeypatch):
     monkeypatch.setattr(sandbox_local.sys, "platform", "win32")
-    monkeypatch.delenv("BLADE_WINDOWS_BASH", raising=False)
     monkeypatch.setattr(
         sandbox_local.shutil,
         "which",
@@ -610,6 +602,5 @@ def test_shell_command_windows_uses_which_bash(monkeypatch):
 
 def test_shell_command_windows_falls_back_to_cmd(monkeypatch):
     monkeypatch.setattr(sandbox_local.sys, "platform", "win32")
-    monkeypatch.delenv("BLADE_WINDOWS_BASH", raising=False)
     monkeypatch.setattr(sandbox_local.shutil, "which", lambda _name: None)
     assert sandbox_local._shell_command("echo") == ["cmd.exe", "/d", "/s", "/c", "echo"]
