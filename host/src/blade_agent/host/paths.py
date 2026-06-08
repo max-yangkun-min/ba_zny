@@ -105,11 +105,14 @@ def to_display_cwd(
     user_workspace: str | Path,
     *,
     rel: str | Path | None = None,
+    home_alias: bool = False,
 ) -> str:
     """Return the display form of the workspace cwd, optionally for a subpath."""
     relative = Path(rel) if rel is not None else Path(".")
     rel_posix = PurePosixPath(*relative.parts).as_posix()
     root = _container_workspace_path_for_host_workspace(Path(user_workspace))
+    if home_alias and root.startswith(f"{CONTAINER_AGENT_HOME}/"):
+        root = f"$HOME/{root.removeprefix(f'{CONTAINER_AGENT_HOME}/')}"
     if rel_posix in ("", "."):
         return root
     return f"{root}/{rel_posix}"
@@ -123,6 +126,10 @@ def _normalize_sandbox_tool_path(
     workspace_root: str,
 ) -> str:
     text = (raw or ".").strip() or "."
+    if text == "$HOME":
+        text = _SANDBOX_HOME
+    elif text.startswith("$HOME/"):
+        text = f"{_SANDBOX_HOME}/{text.removeprefix('$HOME/')}"
     host_candidate = Path(text)
     workspace_resolved = Path(realpath(workspace))
     home_resolved = Path(realpath(user_home))

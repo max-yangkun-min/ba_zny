@@ -77,14 +77,16 @@ def test_prompt_builder_renders_sandbox_port_access_url() -> None:
         layout_type="default",
         source_dir=Path("/tmp/solution"),
         compiled_template=compile_template(
-            "{% for p in sandbox.ports %}{{ p.container_port }}={{ p.access_url }}\n{% endfor %}",
+            "{{ workspace_dir }}\n{% for p in sandbox.ports %}{{ p.container_port }}={{ p.access_url }}\n{% endfor %}",
             name="test",
         ),
     )
+    user_workspace = Path("/tmp/session-1/workspace")
 
     result = builder.build_prompt(
         solution=solution,
         mode=MODES[ModeId.EXECUTING],
+        user_workspace=user_workspace,
         sandbox_ports=[
             {
                 "container_port": 5000,
@@ -94,6 +96,7 @@ def test_prompt_builder_renders_sandbox_port_access_url() -> None:
         ],
     )
 
+    assert "$HOME/智能助手工作空间/session-1" in result.system_prompt
     assert "5000=http://localhost:30000" in result.system_prompt
 
 
@@ -204,7 +207,7 @@ def test_planning_mode_constraint_references_read_file() -> None:
 
 
 def test_build_cwd_info_uses_container_workspace() -> None:
-    cwd = "/root/智能助手工作空间/session-1"
+    cwd = "$HOME/智能助手工作空间/session-1"
     info = PromptBuilder.build_cwd_info(cwd)
 
     assert f"当前工作目录: {cwd}" in info
@@ -212,9 +215,8 @@ def test_build_cwd_info_uses_container_workspace() -> None:
     assert "每次 Bash 调用在独立 shell 中执行" in info
     assert "请通过 Bash 的 `cwd` 参数传入绝对路径" in info
     assert "Docker 沙盒" in info
-    assert "`$HOME` 固定为 `/root`" in info
-    assert "用户主目录: /root" in info
-    assert "用户文件根目录是 `/root`" in info
+    assert "`$HOME` 是沙盒内用户文件根目录" in info
+    assert "当前会话工作目录位于 `$HOME/智能助手工作空间/<session_id>`" in info
 
 
 def test_build_workspace_tree_returns_none_for_empty_or_hidden_only(tmp_path: Path) -> None:

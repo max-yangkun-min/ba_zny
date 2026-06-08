@@ -147,7 +147,7 @@ async def spawn_fork_agent(
         base_prompt=DEFAULT_BASE_PROMPT,
         tools=request.tool_registry.list_tools(),
         memory=memories_text,
-        cwd=to_display_cwd(user_workspace),
+        cwd=to_display_cwd(user_workspace, home_alias=True),
         user_workspace=user_workspace,
         sandbox_ports=sandbox_ports,
     )

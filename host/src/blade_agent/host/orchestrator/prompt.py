@@ -216,9 +216,9 @@ class PromptBuilder:
                 template_to_render,
                 SolutionRenderContext(
                     workspace_dir=(
-                        to_display_cwd(user_workspace)
+                        to_display_cwd(user_workspace, home_alias=True)
                         if user_workspace is not None
-                        else "/root/智能助手工作空间/session"
+                        else "$HOME/智能助手工作空间/session"
                     ),
                     current_date=(today or date.today()).isoformat(),
                     user_email=user_id or "",
@@ -434,8 +434,8 @@ class PromptBuilder:
         return (
             f"<workspace-info>\n"
             f"当前工作目录: {cwd}\n"
-            f"Bash 命令在 Docker 沙盒内执行，`$HOME` 固定为 `/root`。\n"
-            f"用户文件根目录是 `/root`，当前会话工作目录位于 `/root/智能助手工作空间/<session_id>`。\n"
+            f"Bash 命令在 Docker 沙盒内执行，`$HOME` 是沙盒内用户文件根目录。\n"
+            f"当前会话工作目录位于 `$HOME/智能助手工作空间/<session_id>`。\n"
             f"文件操作工具（Read、Write、Edit、Ls、Grep 等）的路径参数优先使用相对路径"
             f"（如 `./subdir/file.md`）。\n"
             f"每次 Bash 调用在独立 shell 中执行：`cd`、`export`、shell 函数定义等只在当次命令有效，下次调用会重置到工作目录。"

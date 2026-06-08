@@ -957,6 +957,7 @@ class ChatOrchestrator:
         remote_auto_search = [item for item in auto_search_results if not item.local]
         cwd_display = to_display_cwd(
             session_dir,
+            home_alias=True,
         )
         # 仅暴露 Bash 作用域的变量名（global 桶 + 会话 runtime_env）；
         # skill 桶的 key 不暴露——LLM 不编写 skill 代码，无需知道。

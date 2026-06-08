@@ -104,6 +104,18 @@ def test_resolve_tool_path_allows_root_absolute_path_under_user_home(tmp_path: P
     assert resolved.as_sandbox_path() == "/root/文档/合同.txt"
 
 
+def test_resolve_tool_path_accepts_home_workspace_absolute_path(tmp_path: Path) -> None:
+    workspace = _user_workspace(tmp_path)
+    target = workspace / "reports" / "q1.txt"
+    target.parent.mkdir()
+    target.write_text("ok", encoding="utf-8")
+
+    resolved = resolve_tool_path("$HOME/智能助手工作空间/session-1/reports/q1.txt", user_workspace=workspace)
+
+    assert resolved.as_host_path() == target.resolve()
+    assert resolved.as_sandbox_path() == f"{DISPLAY_ROOT}/reports/q1.txt"
+
+
 def test_resolve_tool_path_rejects_legacy_workspace_absolute_path(tmp_path: Path) -> None:
     workspace = _user_workspace(tmp_path)
 
@@ -188,6 +200,12 @@ def test_to_display_cwd_supports_relative_subdirectory(tmp_path: Path) -> None:
     subdir.mkdir()
 
     assert to_display_cwd(workspace, rel="subdir") == f"{DISPLAY_ROOT}/subdir"
+
+
+def test_to_display_cwd_can_use_home_alias(tmp_path: Path) -> None:
+    workspace = _user_workspace(tmp_path)
+
+    assert to_display_cwd(workspace, home_alias=True) == "$HOME/智能助手工作空间/session-1"
 
 
 def test_to_display_cwd_is_a_display_only_helper(
