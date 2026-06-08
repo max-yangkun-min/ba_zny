@@ -337,8 +337,8 @@ jobs:
           packages-dir: dist
           skip-existing: true
 
-  # blade CLI 和沙盒镜像内容更新较频繁。每次主 app release 时,若 cli/ 或
-  # docker/sandbox-images/ 自上个 sandbox-v* tag 以来有改动,就自动 bump patch
+  # 沙盒镜像内容更新较频繁。每次主 app release 时,若 docker/sandbox-images/
+  # 自上个 sandbox-v* tag 以来有改动,就自动 bump patch
   # 版本、打 sandbox-v* tag 并触发 sandbox-image workflow 跟随发布新沙盒镜像。
   # 不 needs 主镜像构建:沙盒跟发独立判断,不受主镜像成败牵连。
   sandbox-followup:
@@ -353,7 +353,7 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      - name: Trigger sandbox release when CLI or image changed
+      - name: Trigger sandbox release when image changed
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -367,13 +367,13 @@ jobs:
           fi
           echo "上个沙盒版本: ${last_tag}"
 
-          if git diff --quiet "${last_tag}" HEAD -- cli/ docker/sandbox-images/; then
-            echo "cli/ 和 docker/sandbox-images/ 自 ${last_tag} 以来无变更,跳过沙盒发版。"
+          if git diff --quiet "${last_tag}" HEAD -- docker/sandbox-images/; then
+            echo "docker/sandbox-images/ 自 ${last_tag} 以来无变更,跳过沙盒发版。"
             exit 0
           fi
 
           echo "检测到沙盒相关变更:"
-          git diff --stat "${last_tag}" HEAD -- cli/ docker/sandbox-images/
+          git diff --stat "${last_tag}" HEAD -- docker/sandbox-images/
 
           base="${last_tag#sandbox-v}"
           major="${base%%.*}"

@@ -110,7 +110,7 @@ jobs:
       - name: Build sandbox image
         uses: docker/build-push-action@v6
         with:
-          # context 为仓库根，让 Dockerfile 能 COPY 同仓库的 cli/（Blade CLI）
+          # context 为仓库根，方便沙盒 Dockerfile 读取 docker/sandbox-images 下的依赖清单。
           context: .
           file: docker/sandbox-images/default/Dockerfile
           platforms: ${{ matrix.platform }}

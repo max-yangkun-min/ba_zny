@@ -17,7 +17,7 @@ build_one() {
     fi
 
     echo "==> Building $tag"
-    # context 用仓库根，让 Dockerfile 能 COPY cli/（Blade CLI）
+    # context 用仓库根，让 Dockerfile 能读取 docker/sandbox-images 下的依赖清单。
     docker build -t "$tag" -f "$dir/Dockerfile" "$REPO_ROOT"
     echo "    Done: $tag"
 }

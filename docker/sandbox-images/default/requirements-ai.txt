@@ -24,3 +24,4 @@ faiss-cpu
 
 # ---- 文本切分 / 工具 ----
 sentence-splitter
+mcp2cli
