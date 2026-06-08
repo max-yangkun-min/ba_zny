@@ -41,6 +41,7 @@ from blade_agent.server.deps import (
 from blade_agent.server.env_validation import coerce_runtime_env
 from blade_agent.server.session_access import extract_session_access_host
 from blade_agent.server.model_options import validate_allowed_model
+from blade_agent.server.routes.sessions_helpers import ensure_session_user_home
 from blade_agent.server.socket_schemas import (
     ChatCompact,
     ChatSend,
@@ -650,6 +651,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         await sio.enter_room(sid, room)
         await _refresh_session_access_host(sid, session_id)
         engine = get_engine()
+        session = engine.get_session(session_id)
+        if session is not None:
+            await asyncio.to_thread(ensure_session_user_home, engine, session)
         workspace_path = engine.get_session_sandbox(session_id)
         if isinstance(workspace_path, Path):
             await workspace_watchers.subscribe(sid, session_id, workspace_path)

@@ -169,6 +169,42 @@ def test_root_uses_session_home_fallback_without_registered_user_home(tmp_path: 
     assert ls_response.json()[0]["path"] == "/root/fallback-note.txt"
 
 
+def test_file_routes_resolve_blade_os_user_home_before_sandbox_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _make_client(tmp_path)
+    _ensure_user("u1")
+    engine = get_engine()
+    user_home = tmp_path / "blade-os-files" / "users" / "1"
+    docs = user_home / "文档"
+    docs.mkdir(parents=True)
+    (docs / "shoulder-explainer.html").write_text("html", encoding="utf-8")
+
+    def fake_resolve_user_home(session):
+        assert session.user_id == "u1"
+        return user_home
+
+    monkeypatch.setattr(
+        engine,
+        "_resolve_user_home_host_path",
+        fake_resolve_user_home,
+    )
+    session_id = engine.create_session("persistent-file-route-test", user_id="u1", is_persistent=True)
+
+    response = client.get(
+        f"/api/sessions/{session_id}/ls/%2Froot%2F文档",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 200
+    assert response.json()[0]["path"] == "/root/文档/shoulder-explainer.html"
+    assert engine.session_manager.sandbox_workspace_for_session(session_id) == (
+        user_home / "智能助手工作空间" / session_id
+    )
+    assert (user_home / "智能助手工作空间" / session_id / ".agent" / "skills").is_dir()
+
+
 def test_ls_allows_shared_viewer_access(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     session_id, sandbox = _create_session(user_id="owner-a")

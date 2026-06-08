@@ -255,20 +255,36 @@ class SandboxContext:
         self.user_home = user_home
 
 
+def ensure_session_user_home(engine: Any, session: Any) -> Path | None:
+    """确保持久会话先注册 Blade OS 用户文件目录，再解析 workspace。"""
+    if session is None or not getattr(session, "user_id", None):
+        return None
+    session_manager = getattr(engine, "session_manager", None)
+    session_id = getattr(session, "id", None)
+    if session_manager is None or not session_id:
+        return None
+    user_home = session_manager.user_home_for_session(session_id)
+    if user_home is not None:
+        return user_home
+    resolve_user_home = getattr(engine, "_resolve_user_home_host_path", None)
+    if not callable(resolve_user_home):
+        return None
+    user_home = resolve_user_home(session)
+    if not isinstance(user_home, Path):
+        return None
+    if user_home is not None:
+        session_manager.register_user_home(session.user_id, user_home)
+    return user_home
+
+
 def _require_session_sandbox(session_id: str, user_id: str) -> SandboxContext:
     engine = get_engine()
     session = _get_readable_session(engine, session_id, user_id)
     if bool(getattr(session, "is_persistent", False)) and session.user_id != user_id:
         raise HTTPException(403, "Access denied")  # 持久会话已禁止分享，防御性兜底
     engine.session_manager.assert_modern_layout(session_id)
+    user_home = ensure_session_user_home(engine, session)
     sandbox = engine.session_manager.sandbox_workspace_for_session(session_id).resolve()
-    # 先查缓存，没有则动态解析
-    user_home = engine.session_manager.user_home_for_session(session_id)
-    if user_home is None:
-        from blade_agent.host._engine_runtime import _resolve_user_home_host_path
-        user_home = _resolve_user_home_host_path(session)
-        if user_home is not None and session.user_id:
-            engine.session_manager.register_user_home(session.user_id, user_home)
     if user_home is None:
         user_home = sandbox / ".root"
     return SandboxContext(sandbox, user_home)

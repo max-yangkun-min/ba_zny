@@ -92,6 +92,12 @@ class EngineSessionCreateMixin:
             workspace_id=workspace_id,
             disable_tools=disable_tools,
         )
+        session = self._session_manager.index.get(session_id)
+        resolve_user_home = getattr(self, "_resolve_user_home_host_path", None)
+        if is_persistent and session is not None and callable(resolve_user_home):
+            user_home = resolve_user_home(session)
+            if user_home is not None and user_id:
+                self._session_manager.register_user_home(user_id, user_home)
         if pre_workspace_hook is not None:
             pre_workspace_hook(session_id, self._session_manager.user_workspace(session_id))
         # 持久 session 容器挂的是 user 级共享 workspace，初始化文件必须写到同一路径，

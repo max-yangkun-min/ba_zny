@@ -65,6 +65,9 @@ def _resolve_user_home_host_path(session: Any | None) -> Path | None:
 
 
 class EngineRuntimeMixin:
+    def _resolve_user_home_host_path(self, session: Any | None) -> Path | None:
+        return _resolve_user_home_host_path(session)
+
     def _register_builtin_providers(self, runtime: Any) -> None:
         self._tool_registry.register(
             BuiltinToolProvider(
@@ -147,7 +150,7 @@ class EngineRuntimeMixin:
             if session_id
             else []
         )
-        user_home_host_path = _resolve_user_home_host_path(session)
+        user_home_host_path = self._resolve_user_home_host_path(session)
         if user_home_host_path is None and session is not None and session.is_persistent and session.user_id:
             user_home_host_path = self._session_manager.local_user_home(session.user_id)
         if user_home_host_path is not None and session is not None and session.user_id:
