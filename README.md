@@ -119,9 +119,8 @@ docker run --rm \
 
 ## 沙盒镜像
 
-当 `SANDBOX_ENABLED=true` 时，`DockerSandboxProvider` 会按
-`SANDBOX_IMAGE` 直接使用完整镜像名（含 tag）。`sandbox_type` 仅用于容器池分组，
-不再参与镜像名拼接。默认示例：
+`DockerSandboxProvider` 会按 `SANDBOX_IMAGE` 直接使用完整镜像名（含 tag）。
+`sandbox_type` 仅用于容器池分组，不再参与镜像名拼接。默认示例：
 
 - `registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:latest`
 
@@ -218,7 +217,6 @@ git config core.hooksPath .githooks
 | `BLADE_AUTH_*` | blade-auth-client / Casdoor 统一登录配置 |
 | `WORKSPACE_PATH` | Session 工作区目录 |
 | `SKILLS_PATH` | 额外技能目录 |
-| `SANDBOX_ENABLED` | 是否启用 Docker 沙盒 |
 | `SANDBOX_IMAGE` | 完整沙盒镜像名（含 tag） |
 | `FRONTEND_DIST_DIR` | 前端构建产物目录 |
 | `FRONTEND_CONFIG_DIR` | 前端配置持久化目录 |

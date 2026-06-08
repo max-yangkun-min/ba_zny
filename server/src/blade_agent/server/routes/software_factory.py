@@ -66,15 +66,8 @@ class SoftwareFactorySoftwareResponse(BaseModel):
 
 def _software_factory_issue_setup() -> tuple[str, str]:
     engine = get_engine()
-    solution_registry = getattr(
-        engine,
-        "solution_registry",
-        getattr(engine, "_solution_registry", None),
-    )
-    if solution_registry is None:
-        raise HTTPException(500, "Solution registry is not available")
     matches: list[tuple[str, str]] = []
-    for solution in solution_registry.list_all():
+    for solution in engine.solution_registry.list_all():
         software_factory_data = (solution.data or {}).get("software_factory")
         if not isinstance(software_factory_data, dict):
             continue
@@ -90,15 +83,8 @@ def _software_factory_issue_setup() -> tuple[str, str]:
 
 def _software_factory_module_blueprints() -> list[SoftwareFactoryModuleBlueprintResponse]:
     engine = get_engine()
-    solution_registry = getattr(
-        engine,
-        "solution_registry",
-        getattr(engine, "_solution_registry", None),
-    )
-    if solution_registry is None:
-        raise HTTPException(500, "Solution registry is not available")
     matches: list[list[SoftwareFactoryModuleBlueprintResponse]] = []
-    for solution in solution_registry.list_all():
+    for solution in engine.solution_registry.list_all():
         software_factory_data = (solution.data or {}).get("software_factory")
         if not isinstance(software_factory_data, dict):
             continue

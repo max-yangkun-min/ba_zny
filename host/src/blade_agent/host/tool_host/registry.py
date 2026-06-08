@@ -186,12 +186,6 @@ class ToolRegistry:
     def list_runtime_names(self, *, include_providers: set[str] | None = None) -> list[str]:
         return [tool.name for tool in self.list_tools(include_providers=include_providers)]
 
-    def list_tool_names(self, *, include_providers: set[str] | None = None) -> list[str]:
-        return self.list_runtime_names(include_providers=include_providers)
-
-    def tool_names(self) -> list[str]:
-        return self.list_runtime_names()
-
     def get_tool_spec(self, runtime_name: str) -> ToolSpec | None:
         entry = self._runtime_tools.get(runtime_name)
         if entry is None:
@@ -390,19 +384,10 @@ class MutableLoopToolRegistry(SupportsDynamicToolLoading):
         return self._base.provider_names()
 
     def list_runtime_names(self, *, include_providers: set[str] | None = None) -> list[str]:
-        try:
-            names = self._base.list_runtime_names(include_providers=include_providers)
-        except TypeError:
-            names = self._base.list_runtime_names()
+        names = self._base.list_runtime_names(include_providers=include_providers)
         if include_providers is not None:
             return names
         return [*names, *self._dynamic_tools]
-
-    def list_tool_names(self, *, include_providers: set[str] | None = None) -> list[str]:
-        return self.list_runtime_names(include_providers=include_providers)
-
-    def tool_names(self) -> list[str]:
-        return self.list_runtime_names()
 
     def get_tool_spec(self, runtime_name: str) -> ToolSpec | None:
         entry = self._dynamic_tools.get(runtime_name)
@@ -419,10 +404,7 @@ class MutableLoopToolRegistry(SupportsDynamicToolLoading):
         return None
 
     def list_tools(self, *, include_providers: set[str] | None = None) -> list[ToolSpec]:
-        try:
-            tools = self._base.list_tools(include_providers=include_providers)
-        except TypeError:
-            tools = self._base.list_tools()
+        tools = self._base.list_tools(include_providers=include_providers)
         if include_providers is not None:
             return tools
         tools.extend(
@@ -437,10 +419,7 @@ class MutableLoopToolRegistry(SupportsDynamicToolLoading):
         return tools
 
     def to_llm_schema(self, *, include_providers: set[str] | None = None) -> list[dict[str, Any]]:
-        try:
-            schema = self._base.to_llm_schema(include_providers=include_providers)
-        except TypeError:
-            schema = self._base.to_llm_schema()
+        schema = self._base.to_llm_schema(include_providers=include_providers)
         if include_providers is not None:
             return schema
         schema.extend(
@@ -482,17 +461,9 @@ class MutableLoopToolRegistry(SupportsDynamicToolLoading):
         include_tools: set[str] | None = None,
         exclude_tools: set[str] | None = None,
     ) -> MutableLoopToolRegistry:
-        try:
-            subset = self._base.subset(
-                include_providers=include_providers,
-                include_tools=include_tools,
-                exclude_tools=exclude_tools,
-            )
-        except TypeError:
-            if include_tools is not None:
-                raise
-            subset = self._base.subset(
-                include_providers=include_providers,
-                exclude_tools=exclude_tools,
-            )
+        subset = self._base.subset(
+            include_providers=include_providers,
+            include_tools=include_tools,
+            exclude_tools=exclude_tools,
+        )
         return MutableLoopToolRegistry(subset)

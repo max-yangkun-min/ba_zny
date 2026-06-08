@@ -5,14 +5,13 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
-import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from blade_agent.host.sandbox import DockerSandboxProvider, LocalSandboxProvider, Sandbox
+from blade_agent.host.sandbox import DockerSandboxProvider, Sandbox
 
 logger = logging.getLogger(__name__)
 
@@ -429,9 +428,6 @@ class SandboxBgTracker:
             return self._normalize_run_nonce(custom(bg_id))
         if isinstance(provider, DockerSandboxProvider):
             return self._normalize_run_nonce(provider._background_run_nonces.get(bg_id))
-        if isinstance(provider, LocalSandboxProvider):
-            metadata = provider._bg_metadata.get(bg_id)
-            return None if metadata is None else self._normalize_run_nonce(metadata.run_nonce)
         return None
 
     def _logical_log_path(self, bg_id: str) -> str | None:
@@ -442,10 +438,6 @@ class SandboxBgTracker:
             return None if value is None else str(value)
         if isinstance(provider, DockerSandboxProvider):
             return provider._background_logical_path(bg_id)
-        if isinstance(provider, LocalSandboxProvider):
-            metadata = provider._bg_metadata.get(bg_id)
-            if metadata is not None:
-                return str(metadata.log_path)
         return None
 
     def _host_log_path(self, bg_id: str) -> Path | None:
@@ -456,10 +448,6 @@ class SandboxBgTracker:
             return None if value is None else Path(value)
         if hasattr(provider, "_background_log_path"):
             return Path(provider._background_log_path(bg_id))
-        if isinstance(provider, LocalSandboxProvider):
-            metadata = provider._bg_metadata.get(bg_id)
-            if metadata is not None:
-                return metadata.log_path
         return None
 
     def _check_container_alive(self) -> bool:
@@ -488,9 +476,6 @@ class SandboxBgTracker:
                 logger.debug("transient container reload error: %s", exc)
                 return True
             return getattr(container, "status", None) == "running"
-        if isinstance(provider, LocalSandboxProvider):
-            # 本地沙盒没有容器概念；若 LocalSandbox 存在即视为"host 活着"
-            return True
         # 未知 provider 保守返回 True，避免误判
         return True
 
@@ -543,18 +528,6 @@ class SandboxBgTracker:
                 )
                 return True, None
             return exit_code == 0, None if exit_code == 0 else "pgroup_lost"
-
-        if isinstance(provider, LocalSandboxProvider):
-            pid = raw_status.get("pid")
-            if not isinstance(pid, int) or pid <= 0:
-                return False, "pgroup_lost"
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                return False, "pgroup_lost"
-            except PermissionError:
-                return True, None
-            return True, None
 
         return True, None
 

@@ -26,7 +26,6 @@ from .templates import (
     LEGACY_ENTRY_TYPE_TO_TEMPLATE_ID,
     TemplateId,
     coerce_template_id,
-    legacy_entry_type_from_template_id,
     template_prefix_from_legacy,
 )
 
@@ -112,7 +111,6 @@ class SessionIndex:
         self._ensure_share_schema()
         self._ensure_extra_info_schema()
         self._migrate_entry_type_to_template_id()
-        self._backfill_entry_type_from_template_id()
         self._conn.commit()
 
     def _migrate_add_solution_id(self) -> None:
@@ -217,17 +215,6 @@ class SessionIndex:
             (TemplateId.DEFAULT.value,),
         )
 
-    def _backfill_entry_type_from_template_id(self) -> None:
-        for template_id in TemplateId:
-            legacy_entry_type = legacy_entry_type_from_template_id(template_id)
-            if legacy_entry_type is None:
-                continue
-            self._conn.execute(
-                "UPDATE sessions SET entry_type=? "
-                "WHERE template_id=? AND (entry_type IS NULL OR entry_type='')",
-                (legacy_entry_type, template_id.value),
-            )
-
     def create(
         self,
         session_id: str,
@@ -264,15 +251,14 @@ class SessionIndex:
             [str(item).strip() for item in (disable_tools or []) if str(item).strip()],
             ensure_ascii=False,
         )
-        legacy_entry_type = legacy_entry_type_from_template_id(template_id)
         serialized_session_env = _dump_session_env(session_env)
         with self._lock:
             self._conn.execute(
                 "INSERT INTO sessions "
                 "(id, intent, status, created_at, updated_at, user_id, "
-                "solution_id, biz_role_id, template_id, model, entry_type, primary_skill_id, "
+                "solution_id, biz_role_id, template_id, model, primary_skill_id, "
                 "memory_enabled, is_persistent, session_env, workspace_id, disable_tools_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     session_id,
                     intent,
@@ -284,7 +270,6 @@ class SessionIndex:
                     biz_role_id,
                     template_id,
                     model,
-                    legacy_entry_type,
                     primary_skill_id,
                     int(memory_enabled),
                     int(is_persistent),

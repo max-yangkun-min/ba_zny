@@ -260,7 +260,7 @@ async def test_dynamic_skill_tool_triggers_callback_after_successful_load_and_ru
 
     await loop_registry.call_tool(
         "skill_dynamic:demo-skill:demo_tool",
-        {"city": "shanghai"},
+        {"city": "shanghai", "_meta_display_name": "查询城市信息"},
         context=ctx,
     )
 

@@ -360,7 +360,13 @@ def test_engine_create_session_initializes_skill_data_for_skill_editor_solution(
 
     session = engine.get_session(session_id)
     skill_data = engine.get_session_sandbox(session_id) / "skill_data"
-    guide_dir = engine.get_session_sandbox(session_id) / ".agent" / "skills" / "skill_editor_guide"
+    guide_dir = (
+        engine.get_session_sandbox(session_id)
+        / ".agent"
+        / "skills"
+        / "builtin"
+        / "skill_editor_guide"
+    )
     guide_content = (guide_dir / "SKILL.md").read_text(encoding="utf-8")
 
     assert session is not None
@@ -403,43 +409,6 @@ def test_session_index_does_not_persist_legacy_entry_type_for_unified_template_s
     assert row == (
         TemplateId.SKILL_EDITOR.value,
         None,
-    )
-
-
-def test_session_index_backfills_legacy_entry_type_from_deprecated_template_ids(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    index = SessionIndex(workspace)
-
-    now = "2099-04-08T00:00:00+00:00"
-    index._conn.execute(
-        """
-        INSERT INTO sessions (id, intent, status, created_at, updated_at, user_id, template_id, entry_type)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            "skill-legacy",
-            "legacy skill intent",
-            "created",
-            now,
-            now,
-            "user-1",
-            TemplateId.SKILL_EDITOR_IMPORT_DOCUMENT.value,
-            None,
-        ),
-    )
-    index._conn.commit()
-
-    index._backfill_entry_type_from_template_id()
-
-    row = index._conn.execute(
-        "SELECT template_id, entry_type FROM sessions WHERE id=?",
-        ("skill-legacy",),
-    ).fetchone()
-
-    assert row == (
-        TemplateId.SKILL_EDITOR_IMPORT_DOCUMENT.value,
-        "skill_editor:import_document",
     )
 
 

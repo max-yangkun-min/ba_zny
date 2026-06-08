@@ -359,13 +359,7 @@ def _normalize_solution_and_role_ids(
     if clean_solution_id is None:
         return None, clean_biz_role_id
 
-    solution_registry = getattr(
-        engine,
-        "solution_registry",
-        getattr(engine, "_solution_registry", None),
-    )
-    if solution_registry is None:
-        return clean_solution_id, clean_biz_role_id
+    solution_registry = engine.solution_registry
 
     if clean_solution_id in solution_registry:
         return clean_solution_id, clean_biz_role_id

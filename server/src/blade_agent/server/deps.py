@@ -169,9 +169,7 @@ def init_deps(
 
 
 def _software_factory_module_blueprints(engine: Engine) -> tuple[ModuleBlueprint, ...]:
-    registry = getattr(engine, "solution_registry", getattr(engine, "_solution_registry", None))
-    if registry is None:
-        raise RuntimeError("Solution registry is not available")
+    registry = engine.solution_registry
     matches: list[tuple[ModuleBlueprint, ...]] = []
     for solution in registry.list_all():
         software_factory_data = (solution.data or {}).get("software_factory")

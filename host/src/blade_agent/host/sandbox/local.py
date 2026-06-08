@@ -617,6 +617,26 @@ class LocalSandboxProvider:
     def _tracker_background_logical_path(self, bg_id: str) -> str:
         return str(self._background_log_path(bg_id))
 
+    def _tracker_check_container_alive(self) -> bool:
+        return True
+
+    def _tracker_check_background_liveness(
+        self,
+        bg_id: str,
+        raw_status: dict[str, Any],
+    ) -> tuple[bool, str | None]:
+        del bg_id
+        pid = raw_status.get("pid")
+        if not isinstance(pid, int) or pid <= 0:
+            return False, "pgroup_lost"
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False, "pgroup_lost"
+        except PermissionError:
+            return True, None
+        return True, None
+
     def _read_background_status_sync(self, bg_id: str) -> dict[str, Any] | None:
         metadata = self._bg_metadata.get(bg_id)
         task_id = self._bg_task_ids.get(bg_id)

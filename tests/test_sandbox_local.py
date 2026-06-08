@@ -394,49 +394,6 @@ async def test_grep_missing_path_raises(tmp_path: Path):
         await sandbox.grep("alpha", "missing")
 
 
-@pytest.mark.asyncio
-async def test_glob_matches_simple_pattern(tmp_path: Path):
-    sandbox = _sandbox(tmp_path)
-    (tmp_path / "a.txt").write_text("a", encoding="utf-8")
-    (tmp_path / "b.txt").write_text("b", encoding="utf-8")
-    (tmp_path / "c.py").write_text("c", encoding="utf-8")
-
-    result = await sandbox.glob("*.txt")
-
-    assert result == ["a.txt", "b.txt"]
-
-
-@pytest.mark.asyncio
-async def test_glob_returns_empty_list_when_no_match(tmp_path: Path):
-    sandbox = _sandbox(tmp_path)
-    (tmp_path / "a.py").write_text("a", encoding="utf-8")
-
-    result = await sandbox.glob("*.txt")
-
-    assert result == []
-
-
-@pytest.mark.asyncio
-async def test_glob_matches_nested_recursive_pattern(tmp_path: Path):
-    sandbox = _sandbox(tmp_path)
-    nested = tmp_path / "pkg" / "sub"
-    nested.mkdir(parents=True)
-    (tmp_path / "root.py").write_text("root", encoding="utf-8")
-    (nested / "nested.py").write_text("nested", encoding="utf-8")
-
-    result = await sandbox.glob("**/*.py")
-
-    assert sorted(_posix_path(p) for p in result) == ["pkg/sub/nested.py", "root.py"]
-
-
-@pytest.mark.asyncio
-async def test_glob_missing_base_path_raises(tmp_path: Path):
-    sandbox = _sandbox(tmp_path)
-
-    with pytest.raises(FileNotFoundError):
-        await sandbox.glob("*.txt", "missing")
-
-
 def test_resolve_relative_path(tmp_path: Path):
     sandbox = _sandbox(tmp_path)
 

@@ -33,17 +33,10 @@ def _solution_to_manifest_subset(solution: Solution, roles: list[Any] | None = N
 @router.get("")
 def list_solutions(auth: AuthenticatedUser = Depends(get_current_auth)) -> dict[str, list[dict[str, Any]]]:
     engine = get_engine()
-    solution_registry = getattr(
-        engine,
-        "solution_registry",
-        getattr(engine, "_solution_registry", None),
-    )
-    if solution_registry is None:
-        raise HTTPException(500, "Solution registry is not available")
     return {
         "items": [
             _solution_to_manifest_subset(solution, _available_roles_for_user(auth.user_id, solution))
-            for solution in solution_registry.list_all()
+            for solution in engine.solution_registry.list_all()
         ]
     }
 
@@ -82,15 +75,8 @@ def get_solution_file(solution_id: str, file_path: str) -> PlainTextResponse:
 
 def _get_solution(solution_id: str) -> Solution:
     engine = get_engine()
-    solution_registry = getattr(
-        engine,
-        "solution_registry",
-        getattr(engine, "_solution_registry", None),
-    )
-    if solution_registry is None:
-        raise HTTPException(500, "Solution registry is not available")
     try:
-        return solution_registry.get(solution_id)
+        return engine.solution_registry.get(solution_id)
     except SolutionNotFound as exc:
         raise HTTPException(404, str(exc)) from exc
 

@@ -249,9 +249,8 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
         workspace_id = normalize_workspace_id(body.workspace_id)
         if workspace_id is not None and body.is_persistent:
             raise HTTPException(422, "workspace_id and is_persistent are mutually exclusive")
-        solution_registry = getattr(engine, "solution_registry", None)
-        if solution_id and solution_registry is not None:
-            solution = solution_registry.get(solution_id)
+        if solution_id:
+            solution = engine.solution_registry.get(solution_id)
             roles = list(getattr(solution, "roles", ()))
             whitelist = get_user_db().get_biz_role_whitelist(user_id, solution_id)
             available_roles = (
@@ -364,8 +363,7 @@ def get_session(session_id: str, user_id: str = Depends(get_current_user_id)):
         session_id,
     )
     if detail["viewer_role"] == "owner":
-        read_session_setup = getattr(engine.session_manager, "read_session_setup_snapshot", None)
-        detail["session_setup"] = read_session_setup(session_id) if read_session_setup else None
+        detail["session_setup"] = engine.session_manager.read_session_setup_snapshot(session_id)
     else:
         detail["session_setup"] = None
     return detail

@@ -97,11 +97,8 @@ def _normalize_preview_urls(items: list[PreviewUrl]) -> list[dict[str, str]]:
 
 def _sync_builtin_solutions() -> None:
     engine = get_engine()
-    registry = getattr(engine, "solution_registry", getattr(engine, "_solution_registry", None))
-    if registry is None:
-        return
     payload: list[dict[str, Any]] = []
-    for solution in registry.list_all():
+    for solution in engine.solution_registry.list_all():
         payload.append(
             {
                 "solution_id": solution.id,
@@ -159,13 +156,10 @@ def _sync_builtin_prod_agents_for_user(user_id: str) -> int:
     _sync_builtin_solutions()
     store = get_agent_biz_role_store()
     engine = get_engine()
-    registry = getattr(engine, "solution_registry", getattr(engine, "_solution_registry", None))
-    if registry is None:
-        return 0
     existing = store.list_for_user(user_id)
     existing_keys = {(item.solution_id, item.biz_role_id) for item in existing}
     created = 0
-    for solution in registry.list_all():
+    for solution in engine.solution_registry.list_all():
         roles = solution.roles or ()
         if roles:
             role_specs = [(role.id, role.name, role.setup_dir) for role in roles]
@@ -267,11 +261,8 @@ def list_prod_agents(
 def list_solution_catalog() -> dict[str, list[dict[str, Any]]]:
     _sync_builtin_solutions()
     engine = get_engine()
-    registry = getattr(engine, "solution_registry", getattr(engine, "_solution_registry", None))
-    if registry is None:
-        return {"items": []}
     items: list[dict[str, Any]] = []
-    for solution in registry.list_all():
+    for solution in engine.solution_registry.list_all():
         items.append(
             {
                 "id": solution.id,

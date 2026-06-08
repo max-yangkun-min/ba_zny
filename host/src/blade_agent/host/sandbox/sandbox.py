@@ -577,16 +577,6 @@ class Sandbox:
             resolved=resolved,
         )
 
-    async def glob(self, pattern: str, path: str = ".") -> list[str]:
-        resolved = self.resolve_path(path)
-
-        def _glob() -> list[str]:
-            if not resolved.exists():
-                raise FileNotFoundError(f"路径不存在: {resolved}")
-            return sorted(self._display_path(match) for match in resolved.glob(pattern))
-
-        return await asyncio.to_thread(_glob)
-
     # ------------------------------------------------------------------
     # Capability 委托方法
     # ------------------------------------------------------------------

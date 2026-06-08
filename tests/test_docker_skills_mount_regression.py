@@ -10,7 +10,6 @@ from blade_agent.host.sandbox.docker import (
     DockerSandboxProvider,
     SKILLS_MOUNT_PATH,
     SandboxConfig,
-    WORKSPACE_MOUNT_PATH,
 )
 from blade_agent.host.sandbox.docker_bg import BACKGROUND_MOUNT_PATH, SUPERVISOR_CONTAINER_PATH
 
@@ -71,7 +70,7 @@ async def test_create_container_mounts_workspace_rw_and_skills_root_ro(
     session_root = workspace.resolve().parent
     call = fake_client.containers.run_calls[0]
     assert call["volumes"] == {
-        str(workspace.resolve()): {"bind": WORKSPACE_MOUNT_PATH, "mode": "rw"},
+        str(workspace.resolve()): {"bind": provider.CONTAINER_SESSION_DIR, "mode": "rw"},
         str(skills_root.resolve()): {"bind": SKILLS_MOUNT_PATH, "mode": "ro"},
         str(session_root / ".blade" / "supervisor" / "supervisor.sh"): {
             "bind": SUPERVISOR_CONTAINER_PATH,

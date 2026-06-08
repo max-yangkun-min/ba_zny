@@ -122,12 +122,9 @@ def _session_solution_subset(engine, session: SessionInfo, user_id: str) -> dict
     solution_id = getattr(session, "solution_id", None)
     if not solution_id:
         return None
-    solution_registry = getattr(engine, "solution_registry", getattr(engine, "_solution_registry", None))
-    if solution_registry is None:
-        raise HTTPException(500, "Solution registry is not available")
     try:
         return _solution_to_manifest_subset(
-            solution_registry.get(solution_id),
+            engine.solution_registry.get(solution_id),
             user_id,
             getattr(session, "biz_role_id", None),
         )

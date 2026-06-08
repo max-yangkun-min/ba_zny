@@ -134,15 +134,8 @@ def _validate_biz_role_owner(*, user_id: str, scope: str, owner: str | None) -> 
     solution_id = match.group("solution_id")
     biz_role_id = match.group("biz_role_id")
     engine = get_engine()
-    solution_registry = getattr(
-        engine,
-        "solution_registry",
-        getattr(engine, "_solution_registry", None),
-    )
-    if solution_registry is None:
-        raise HTTPException(500, "Solution registry is not available")
     try:
-        solution = solution_registry.get(solution_id)
+        solution = engine.solution_registry.get(solution_id)
     except (KeyError, SolutionNotFound) as exc:
         raise HTTPException(422, f"unknown solution_id: {solution_id}") from exc
 

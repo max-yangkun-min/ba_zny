@@ -506,57 +506,18 @@ class ProdSolutionStore:
         return {"ok": not errors, "errors": errors}
 
     def list_versions(self, solution_id: str) -> list[dict[str, Any]]:
-        self.get_prod_solution(solution_id)
-        with self._connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT version, created_at, created_by, change_message, change_type, rollback_from_version, is_published
-                FROM prod_solution_dag
-                WHERE prod_solution_id = ?
-                ORDER BY version DESC
-                """,
-                (solution_id,),
-            ).fetchall()
-        return [
-            {
-                "version": int(row[0]),
-                "created_at": str(row[1]),
-                "created_by": str(row[2]),
-                "message": str(row[3]) if row[3] is not None else None,
-                "change_type": str(row[4]),
-                "rollback_from_version": int(row[5]) if row[5] is not None else None,
-                "is_published": bool(row[6]),
-            }
-            for row in rows
-        ]
+        return self._list_document_versions(solution_id, table="prod_solution_dag")
 
     def delete_dag_version(self, solution_id: str, version: int) -> None:
-        solution = self.get_prod_solution(solution_id)
-        if int(solution["current_dag_version"]) == version:
-            raise ValueError("不能删除当前版本")
-        with self._connection() as conn:
-            cursor = conn.execute(
-                "DELETE FROM prod_solution_dag WHERE prod_solution_id = ? AND version = ?",
-                (solution_id, version),
-            )
-            if cursor.rowcount == 0:
-                raise KeyError(f"{solution_id}:{version}")
-            conn.commit()
+        self._delete_document_version(
+            solution_id,
+            version,
+            table="prod_solution_dag",
+            current_key="current_dag_version",
+        )
 
     def get_dag_version(self, solution_id: str, version: int) -> dict[str, Any]:
-        self.get_prod_solution(solution_id)
-        with self._connection() as conn:
-            row = conn.execute(
-                """
-                SELECT version, nodes_json, edges_json, viewport_json, created_at, created_by,
-                       change_message, change_type, rollback_from_version, is_published
-                FROM prod_solution_dag
-                WHERE prod_solution_id = ? AND version = ?
-                """,
-                (solution_id, version),
-            ).fetchone()
-        if row is None:
-            raise KeyError(f"{solution_id}:{version}")
+        row = self._get_document_version_row(solution_id, version, table="prod_solution_dag")
         return {
             "solution_id": solution_id,
             "version": int(row[0]),
@@ -578,53 +539,14 @@ class ProdSolutionStore:
         message: str | None,
         user_id: str,
     ) -> dict[str, Any]:
-        now = datetime.now(timezone.utc).isoformat()
-        with self._connection() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            source = conn.execute(
-                """
-                SELECT nodes_json, edges_json, viewport_json
-                FROM prod_solution_dag
-                WHERE prod_solution_id = ? AND version = ?
-                """,
-                (solution_id, from_version),
-            ).fetchone()
-            if source is None:
-                conn.commit()
-                raise KeyError(f"{solution_id}:{from_version}")
-            row = conn.execute(
-                "SELECT current_dag_version FROM prod_solution WHERE id = ?",
-                (solution_id,),
-            ).fetchone()
-            if row is None:
-                conn.commit()
-                raise KeyError(solution_id)
-            current_version = int(row[0])
-            next_version = current_version + 1
-            conn.execute(
-                """
-                INSERT INTO prod_solution_dag (
-                    prod_solution_id, version, nodes_json, edges_json, viewport_json,
-                    change_message, change_type, rollback_from_version, is_published, created_by, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'rollback', ?, 0, ?, ?)
-                """,
-                (
-                    solution_id,
-                    next_version,
-                    str(source[0]),
-                    str(source[1]),
-                    str(source[2]),
-                    message or f"回滚自版本 {from_version}",
-                    from_version,
-                    user_id,
-                    now,
-                ),
-            )
-            conn.execute(
-                "UPDATE prod_solution SET current_dag_version = ?, updated_at = ? WHERE id = ?",
-                (next_version, now, solution_id),
-            )
-            conn.commit()
+        next_version = self._rollback_document_version(
+            solution_id,
+            from_version=from_version,
+            message=message or f"回滚自版本 {from_version}",
+            user_id=user_id,
+            table="prod_solution_dag",
+            current_column="current_dag_version",
+        )
         return self.get_dag_version(solution_id, next_version)
 
     def get_current_architecture(self, solution_id: str) -> dict[str, Any]:
@@ -795,44 +717,14 @@ class ProdSolutionStore:
         return {"ok": not errors, "errors": errors}
 
     def list_architecture_versions(self, solution_id: str) -> list[dict[str, Any]]:
-        self.get_prod_solution(solution_id)
-        with self._connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT version, created_at, created_by, change_message, change_type, rollback_from_version, is_published
-                FROM prod_solution_architecture
-                WHERE prod_solution_id = ?
-                ORDER BY version DESC
-                """,
-                (solution_id,),
-            ).fetchall()
-        return [
-            {
-                "version": int(row[0]),
-                "created_at": str(row[1]),
-                "created_by": str(row[2]),
-                "message": str(row[3]) if row[3] is not None else None,
-                "change_type": str(row[4]),
-                "rollback_from_version": int(row[5]) if row[5] is not None else None,
-                "is_published": bool(row[6]),
-            }
-            for row in rows
-        ]
+        return self._list_document_versions(solution_id, table="prod_solution_architecture")
 
     def get_architecture_version(self, solution_id: str, version: int) -> dict[str, Any]:
-        self.get_prod_solution(solution_id)
-        with self._connection() as conn:
-            row = conn.execute(
-                """
-                SELECT version, nodes_json, edges_json, viewport_json, created_at, created_by,
-                       change_message, change_type, rollback_from_version, is_published
-                FROM prod_solution_architecture
-                WHERE prod_solution_id = ? AND version = ?
-                """,
-                (solution_id, version),
-            ).fetchone()
-        if row is None:
-            raise KeyError(f"{solution_id}:{version}")
+        row = self._get_document_version_row(
+            solution_id,
+            version,
+            table="prod_solution_architecture",
+        )
         nodes = self._normalize_architecture_nodes(
             json.loads(str(row[1])),
             json.loads(str(row[2])) if row[2] else [],
@@ -851,17 +743,12 @@ class ProdSolutionStore:
         }
 
     def delete_architecture_version(self, solution_id: str, version: int) -> None:
-        solution = self.get_prod_solution(solution_id)
-        if int(solution["current_architecture_version"]) == version:
-            raise ValueError("不能删除当前版本")
-        with self._connection() as conn:
-            cursor = conn.execute(
-                "DELETE FROM prod_solution_architecture WHERE prod_solution_id = ? AND version = ?",
-                (solution_id, version),
-            )
-            if cursor.rowcount == 0:
-                raise KeyError(f"{solution_id}:{version}")
-            conn.commit()
+        self._delete_document_version(
+            solution_id,
+            version,
+            table="prod_solution_architecture",
+            current_key="current_architecture_version",
+        )
 
     def rollback_architecture(
         self,
@@ -871,13 +758,100 @@ class ProdSolutionStore:
         message: str | None,
         user_id: str,
     ) -> dict[str, Any]:
+        next_version = self._rollback_document_version(
+            solution_id,
+            from_version=from_version,
+            message=message or f"回滚架构自版本 {from_version}",
+            user_id=user_id,
+            table="prod_solution_architecture",
+            current_column="current_architecture_version",
+        )
+        return self.get_architecture_version(solution_id, next_version)
+
+    def _list_document_versions(self, solution_id: str, *, table: str) -> list[dict[str, Any]]:
+        self.get_prod_solution(solution_id)
+        with self._connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT version, created_at, created_by, change_message, change_type, rollback_from_version, is_published
+                FROM {table}
+                WHERE prod_solution_id = ?
+                ORDER BY version DESC
+                """,
+                (solution_id,),
+            ).fetchall()
+        return [
+            {
+                "version": int(row[0]),
+                "created_at": str(row[1]),
+                "created_by": str(row[2]),
+                "message": str(row[3]) if row[3] is not None else None,
+                "change_type": str(row[4]),
+                "rollback_from_version": int(row[5]) if row[5] is not None else None,
+                "is_published": bool(row[6]),
+            }
+            for row in rows
+        ]
+
+    def _get_document_version_row(
+        self,
+        solution_id: str,
+        version: int,
+        *,
+        table: str,
+    ) -> Sequence[Any]:
+        self.get_prod_solution(solution_id)
+        with self._connection() as conn:
+            row = conn.execute(
+                f"""
+                SELECT version, nodes_json, edges_json, viewport_json, created_at, created_by,
+                       change_message, change_type, rollback_from_version, is_published
+                FROM {table}
+                WHERE prod_solution_id = ? AND version = ?
+                """,
+                (solution_id, version),
+            ).fetchone()
+        if row is None:
+            raise KeyError(f"{solution_id}:{version}")
+        return row
+
+    def _delete_document_version(
+        self,
+        solution_id: str,
+        version: int,
+        *,
+        table: str,
+        current_key: str,
+    ) -> None:
+        solution = self.get_prod_solution(solution_id)
+        if int(solution[current_key]) == version:
+            raise ValueError("不能删除当前版本")
+        with self._connection() as conn:
+            cursor = conn.execute(
+                f"DELETE FROM {table} WHERE prod_solution_id = ? AND version = ?",
+                (solution_id, version),
+            )
+            if cursor.rowcount == 0:
+                raise KeyError(f"{solution_id}:{version}")
+            conn.commit()
+
+    def _rollback_document_version(
+        self,
+        solution_id: str,
+        *,
+        from_version: int,
+        message: str,
+        user_id: str,
+        table: str,
+        current_column: str,
+    ) -> int:
         now = datetime.now(timezone.utc).isoformat()
         with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             source = conn.execute(
-                """
+                f"""
                 SELECT nodes_json, edges_json, viewport_json
-                FROM prod_solution_architecture
+                FROM {table}
                 WHERE prod_solution_id = ? AND version = ?
                 """,
                 (solution_id, from_version),
@@ -886,7 +860,7 @@ class ProdSolutionStore:
                 conn.commit()
                 raise KeyError(f"{solution_id}:{from_version}")
             row = conn.execute(
-                "SELECT current_architecture_version FROM prod_solution WHERE id = ?",
+                f"SELECT {current_column} FROM prod_solution WHERE id = ?",
                 (solution_id,),
             ).fetchone()
             if row is None:
@@ -894,8 +868,8 @@ class ProdSolutionStore:
                 raise KeyError(solution_id)
             next_version = int(row[0]) + 1
             conn.execute(
-                """
-                INSERT INTO prod_solution_architecture (
+                f"""
+                INSERT INTO {table} (
                     prod_solution_id, version, nodes_json, edges_json, viewport_json,
                     change_message, change_type, rollback_from_version, is_published, created_by, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, 'rollback', ?, 0, ?, ?)
@@ -906,18 +880,18 @@ class ProdSolutionStore:
                     str(source[0]),
                     str(source[1]),
                     str(source[2]),
-                    message or f"回滚架构自版本 {from_version}",
+                    message,
                     from_version,
                     user_id,
                     now,
                 ),
             )
             conn.execute(
-                "UPDATE prod_solution SET current_architecture_version = ?, updated_at = ? WHERE id = ?",
+                f"UPDATE prod_solution SET {current_column} = ?, updated_at = ? WHERE id = ?",
                 (next_version, now, solution_id),
             )
             conn.commit()
-        return self.get_architecture_version(solution_id, next_version)
+        return next_version
 
     @staticmethod
     def _normalize_architecture_nodes(
