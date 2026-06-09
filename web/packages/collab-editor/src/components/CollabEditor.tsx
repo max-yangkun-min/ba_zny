@@ -2,7 +2,7 @@ import Placeholder from "@tiptap/extension-placeholder"
 import { EditorContent, type Editor, useEditor } from "@tiptap/react"
 import StarterKit from "@tiptap/starter-kit"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Streamdown } from "streamdown"
+import { Streamdown, defaultRehypePlugins } from "streamdown"
 import { Markdown } from "tiptap-markdown"
 import { EditorToolbar } from "./EditorToolbar"
 import type { CollabEditorMode, CollabEditorProps } from "../types"
@@ -14,6 +14,13 @@ const VIEWER_CONTENT_CLASS_NAME =
   "min-h-[320px] w-full px-4 py-4 text-sm leading-7 text-[hsl(var(--foreground))] [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p]:my-3 [&_h1]:mt-6 [&_h1]:text-3xl [&_h1]:font-semibold [&_h2]:mt-6 [&_h2]:text-2xl [&_h2]:font-semibold [&_h3]:mt-5 [&_h3]:text-xl [&_h3]:font-semibold [&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_blockquote]:my-4 [&_blockquote]:border-l-2 [&_blockquote]:border-[hsl(var(--border))] [&_blockquote]:pl-4 [&_blockquote]:text-[hsl(var(--muted-foreground))] [&_hr]:my-5 [&_hr]:border-[hsl(var(--border))] [&_pre]:my-4 [&_pre]:overflow-x-auto [&_pre]:rounded-xl [&_pre]:border [&_pre]:border-[hsl(var(--border))] [&_pre]:bg-[hsl(var(--muted))] [&_pre]:p-4 [&_pre]:font-mono [&_pre]:text-xs [&_code]:rounded [&_code]:bg-[hsl(var(--muted)/0.6)] [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.9em] [&_pre_code]:bg-transparent [&_pre_code]:p-0"
 
 const EDITOR_CONTENT_CLASS_NAME = `${VIEWER_CONTENT_CLASS_NAME} outline-none [&_.is-editor-empty:first-child::before]:pointer-events-none [&_.is-editor-empty:first-child::before]:float-left [&_.is-editor-empty:first-child::before]:h-0 [&_.is-editor-empty:first-child::before]:text-[hsl(var(--muted-foreground))] [&_.is-editor-empty:first-child::before]:content-[attr(data-placeholder)]`
+
+type HastNode = {
+  type?: string
+  tagName?: string
+  properties?: Record<string, unknown>
+  children?: HastNode[]
+}
 
 function isMarkdownFile(filePath: string) {
   return /\.(md|markdown)$/i.test(filePath)
@@ -55,6 +62,36 @@ function getModeLabel(mode: CollabEditorMode) {
   }
 }
 
+function visitImageNodes(node: HastNode, visitor: (node: HastNode) => void) {
+  if (node.type === "element" && node.tagName === "img") {
+    visitor(node)
+  }
+  for (const child of node.children ?? []) {
+    visitImageNodes(child, visitor)
+  }
+}
+
+function createPreviewAssetRehypePlugin(
+  filePath: string,
+  resolvePreviewAssetUrl: (assetUrl: string, filePath: string) => string,
+) {
+  return () => (tree: HastNode) => {
+    visitImageNodes(tree, (node) => {
+      const src = node.properties?.src
+      if (typeof src !== "string") {
+        return
+      }
+      const resolved = resolvePreviewAssetUrl(src, filePath)
+      if (resolved !== src) {
+        node.properties = {
+          ...node.properties,
+          src: resolved,
+        }
+      }
+    })
+  }
+}
+
 function FrontmatterBlock({ frontmatter }: { frontmatter: string }) {
   return (
     <div className="border-b border-[hsl(var(--border))] px-4 py-4">
@@ -84,6 +121,17 @@ function PreviewPane({
 }: PreviewPaneProps) {
   const hasContent = content.length > 0
   const { frontmatter, body } = useMemo(() => splitFrontmatter(content), [content])
+  const rehypePlugins = useMemo(() => {
+    if (!resolvePreviewAssetUrl) {
+      return undefined
+    }
+    return [
+      defaultRehypePlugins.raw,
+      defaultRehypePlugins.sanitize,
+      createPreviewAssetRehypePlugin(filePath, resolvePreviewAssetUrl),
+      defaultRehypePlugins.harden,
+    ]
+  }, [filePath, resolvePreviewAssetUrl])
 
   return (
     <div className="min-h-0 flex-1 overflow-auto bg-[hsl(var(--background))]">
@@ -94,6 +142,7 @@ function PreviewPane({
             {body.length > 0 ? (
               <div className={VIEWER_CONTENT_CLASS_NAME}>
                 <Streamdown
+                  rehypePlugins={rehypePlugins}
                   urlTransform={(url, key) => {
                     if (key !== "src") {
                       return url

@@ -1005,7 +1005,7 @@ export function ChatInput({
   const draftAppends = useUiBridgeStore((state) =>
     activeSessionId ? state.draftAppends[activeSessionId] : undefined,
   )
-  const { resolvedModel } = useResolvedModel(activeSessionModel)
+  const { resolvedModel, hasAvailableModel, isLoading: isModelLoading } = useResolvedModel(activeSessionModel)
   useEffect(() => {
     setSelectedModel(resolvedModel)
   }, [resolvedModel])
@@ -1522,6 +1522,13 @@ export function ChatInput({
     if (isStreaming || connectionStatus !== "connected") {
       return
     }
+    if (isModelLoading) {
+      return
+    }
+    if (!hasAvailableModel) {
+      toast.error("没有可用模型，请检查模型服务配置")
+      return
+    }
     if (submittingRef.current) {
       return
     }
@@ -1683,6 +1690,8 @@ export function ChatInput({
   const hasValidAttachments = composerAttachments.some((attachment) => attachment.status !== "failed")
   const isSendDisabled =
     connectionStatus !== "connected" ||
+    isModelLoading ||
+    !hasAvailableModel ||
     hasUploadingFiles ||
     (!input.trim() && !hasValidAttachments && !hasRenderedAttachments && !hasPendingContexts)
 
@@ -1691,6 +1700,11 @@ export function ChatInput({
       <div className={`bg-[hsl(var(--background))] px-5 py-3 ${className ?? ""}`}>
         <div className={`mx-auto ${maxWidthClassName} ${innerClassName ?? ""}`}>
           {activeSessionId ? <BackgroundTasksPill sessionId={activeSessionId} /> : null}
+          {!isModelLoading && !hasAvailableModel ? (
+            <div className="mb-2 rounded-lg border border-[hsl(var(--destructive))]/30 bg-[hsl(var(--destructive))]/8 px-3 py-2 text-xs text-[hsl(var(--destructive))]">
+              没有可用模型，请检查模型服务配置
+            </div>
+          ) : null}
           <div
             className="relative"
             onDragOver={(event) => {
@@ -2079,6 +2093,13 @@ export function ChatInput({
                     onClick={handleSubmit}
                     disabled={isSendDisabled || isRecording}
                     aria-label="发送消息"
+                    title={
+                      isModelLoading
+                        ? "正在加载模型配置"
+                        : !hasAvailableModel
+                          ? "没有可用模型，请检查模型服务配置"
+                          : "发送消息"
+                    }
                     className="flex h-7 w-7 items-center justify-center rounded-lg bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-80 disabled:opacity-25"
                   >
                     <Send size={13} />

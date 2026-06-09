@@ -416,4 +416,80 @@ describe("chat store agent loop status", () => {
       "最终回答",
     ])
   })
+
+  it("does not render ask user answer markers as duplicate user messages", () => {
+    const answer = "关于需要确认的问题，用户的回答如下：\n- 订单编号是什么？ -> A-001"
+    const turns: TurnProjection[] = [
+      {
+        id: "answer-marker",
+        sequence: 1,
+        turn_id: "answer-marker",
+        loop_id: "root",
+        role: "user",
+        status: "completed",
+        blocks: [
+          {
+            type: "ask_user_answer",
+            content: {
+              tool_call_id: "ask-1",
+              selections: { "0": [0] },
+              custom: {},
+              answer,
+            },
+            tool_call_id: "ask-1",
+          },
+        ],
+        tool_calls: [],
+      },
+      {
+        id: "user-message",
+        sequence: 2,
+        turn_id: "user-message",
+        loop_id: "root",
+        role: "user",
+        status: "completed",
+        blocks: [{ type: "text", content: answer }],
+        tool_calls: [],
+      },
+    ]
+
+    useChatStore.getState().setTurns("session-1", turns)
+
+    expect(useChatStore.getState().messages["session-1"].map((message) => message.content)).toEqual([
+      answer,
+    ])
+  })
+
+  it("renders standalone ask user answer markers from child fork history", () => {
+    const answer = "MCP 服务器数据"
+    const turns: TurnProjection[] = [
+      {
+        id: "child-answer-marker",
+        sequence: 1,
+        turn_id: "child-answer-marker",
+        loop_id: "child-agent",
+        role: "user",
+        status: "completed",
+        blocks: [
+          {
+            type: "ask_user_answer",
+            content: {
+              tool_call_id: "ask-child",
+              selections: {},
+              custom: {},
+              answer,
+            },
+            tool_call_id: "ask-child",
+          },
+        ],
+        tool_calls: [],
+      },
+    ]
+
+    useChatStore.getState().setTurns("session-1", turns)
+
+    expect(useChatStore.getState().messages["session-1"].map((message) => message.content)).toEqual([
+      answer,
+    ])
+  })
 })

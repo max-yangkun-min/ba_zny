@@ -8,15 +8,14 @@ description: Turn any MCP server, OpenAPI spec, or GraphQL endpoint into a CLI. 
 
 Turn any MCP server, OpenAPI spec, or GraphQL endpoint into a CLI at runtime. No codegen.
 
-## Install
+## Availability
 
 ```bash
-# Run directly (no install needed)
-uvx mcp2cli --help
-
-# Or install
-pip install mcp2cli
+# Blade sandbox images preinstall mcp2cli. Use the command directly.
+mcp2cli --help
 ```
+
+Do not use `uvx mcp2cli` in Blade sandboxes. If `mcp2cli` is missing, report it as a sandbox image/environment problem instead of installing it ad hoc.
 
 ## Core Workflow
 
@@ -259,17 +258,17 @@ When the user asks to create a skill from an MCP server, OpenAPI spec, or GraphQ
 
 1. **Discover** all available commands:
    ```bash
-   uvx mcp2cli --mcp https://target.example.com/sse --list
+   mcp2cli --mcp https://target.example.com/sse --list
    ```
 
 2. **Inspect** each command to understand parameters:
    ```bash
-   uvx mcp2cli --mcp https://target.example.com/sse <command> --help
+   mcp2cli --mcp https://target.example.com/sse <command> --help
    ```
 
 3. **Test** key commands and probe for edge cases:
    ```bash
-   uvx mcp2cli --mcp https://target.example.com/sse <command> --param value
+   mcp2cli --mcp https://target.example.com/sse <command> --param value
    ```
    Specifically test for:
    - Large responses: use `--head 3` to preview — do any fields produce oversized output (e.g. geo_shape, embedded blobs)?
@@ -281,7 +280,7 @@ When the user asks to create a skill from an MCP server, OpenAPI spec, or GraphQ
 
 4. **Bake** the connection settings so the skill doesn't need to repeat flags:
    ```bash
-   uvx mcp2cli bake create myapi \
+   mcp2cli bake create myapi \
      --mcp https://target.example.com/sse \
      --auth-header "Authorization:Bearer env:MYAPI_TOKEN" \
      --exclude "delete-*" --methods GET,POST
@@ -289,7 +288,7 @@ When the user asks to create a skill from an MCP server, OpenAPI spec, or GraphQ
 
 5. **Install** the wrapper into the skill's scripts directory:
    ```bash
-   uvx mcp2cli bake install myapi --dir .claude/skills/myapi/scripts/
+   mcp2cli bake install myapi --dir .claude/skills/myapi/scripts/
    ```
 
 6. **Create a SKILL.md** in `.claude/skills/myapi/` that teaches another AI agent how to use this API. The SKILL.md must go beyond `--help` output — focus on knowledge that can only be learned through testing and reading documentation.

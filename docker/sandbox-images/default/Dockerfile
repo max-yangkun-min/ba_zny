@@ -152,7 +152,11 @@ RUN set -e; \
     step_end="$(date +%s)"; \
     echo "sandbox build step done: apt cleanup $(date -Is) elapsed=$((step_end - step_start))s"
 
-RUN mkdir -p "/root/智能助手工作空间" /opt/blade/skills /opt/blade/sandbox-meta
+RUN mkdir -p "/root/智能助手工作空间" /opt/blade/skills /opt/blade/sandbox-meta /etc/matplotlib
+
+# Matplotlib 默认不按 glyph 自动切到 CJK 字体；即使镜像已安装中文字体，
+# 不配置时中文标题/标签仍会落到 DejaVu Sans 并显示方框。
+COPY docker/sandbox-images/default/matplotlibrc /etc/matplotlib/matplotlibrc
 
 # AGENTS.md：沙盒环境描述，host 启动时注入 system prompt。
 # 烘焙到 /opt/blade/sandbox-meta（不被挂载遮蔽）；host 直接从这里读。
@@ -167,7 +171,8 @@ COPY docker/sandbox-images/default/apt-packages.txt \
      docker/sandbox-images/default/requirements-ai.txt \
      /opt/blade/sandbox-meta/
 
-ENV HOME=/root
+ENV HOME=/root \
+    MPLCONFIGDIR=/etc/matplotlib
 
 # GitHub 访问代理：国内网络直连 github.com 常超时，统一改写到 ghfast.top 镜像。
 # 固化到镜像后，沙盒内 git clone、pip install git+https、go get 等都自动走代理。

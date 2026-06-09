@@ -113,6 +113,13 @@ function buildMessageContent(turn: TurnProjection): MessageContent {
     .join("")
 }
 
+function askUserAnswerContent(turn: TurnProjection): string | null {
+  const answerBlock = turn.blocks.find((block) => block.type === "ask_user_answer")
+  if (!answerBlock || !isRecord(answerBlock.content)) return null
+  const answer = answerBlock.content.answer
+  return typeof answer === "string" && answer.trim().length > 0 ? answer : null
+}
+
 function buildReasoning(turn: TurnProjection): string | undefined {
   const thinking = turn.blocks
     .filter((block) => block.type === "thinking")
@@ -120,13 +127,6 @@ function buildReasoning(turn: TurnProjection): string | undefined {
     .filter(Boolean)
   if (thinking.length === 0) return undefined
   return thinking.join("\n\n")
-}
-
-function buildAskUserAnswerContent(turn: TurnProjection): MessageContent | null {
-  const answerBlock = turn.blocks.find((block) => block.type === "ask_user_answer")
-  if (!answerBlock || !isRecord(answerBlock.content)) return null
-  const answer = answerBlock.content.answer
-  return typeof answer === "string" && answer.trim().length > 0 ? answer : null
 }
 
 function isModeChangeContent(value: unknown): value is { from: string; to: string } {
@@ -208,14 +208,12 @@ function projectionToMessage(turn: TurnProjection): ChatMessage | null {
     }
   }
 
-  if (turn.blocks.some((block) => block.type === "ask_user_answer")) {
-    const answerContent = buildAskUserAnswerContent(turn)
-    if (answerContent === null) return null
+  const askAnswer = askUserAnswerContent(turn)
+  if (askAnswer !== null) {
     return {
       role: "user",
-      content: answerContent,
+      content: askAnswer,
       blocks: turn.blocks,
-      kind: "ask_user_answer",
       loop_name: turn.loop_id,
       entry_id: turn.turn_id,
       status: turn.status,
@@ -326,6 +324,11 @@ function materialize(turns: TurnProjection[]) {
   const messages = turns
     .map(projectionToMessage)
     .filter((message): message is ChatMessage => message !== null)
+    .filter((message, index, allMessages) => {
+      if (!message.blocks?.some((block) => block.type === "ask_user_answer")) return true
+      const next = allMessages[index + 1]
+      return !(next?.role === "user" && next.content === message.content)
+    })
   const activeCompaction = [...turns]
     .reverse()
     .find(

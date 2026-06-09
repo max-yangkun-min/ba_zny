@@ -215,7 +215,7 @@ export function HomeInput({
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
   const { isLoading: isModelLoading } = useModelConfig()
   const { setPreferredModel } = usePreferredModel()
-  const { resolvedModel: selectedModel } = useResolvedModel()
+  const { resolvedModel: selectedModel, hasAvailableModel } = useResolvedModel()
   const persistentDefault = useConfigStore((state) => state.persistentDefault)
   const setPersistentDefault = useConfigStore((state) => state.setPersistentDefault)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -518,6 +518,10 @@ export function HomeInput({
     if (!text && attachments.length === 0) {
       return
     }
+    if (!hasAvailableModel) {
+      toast.error("没有可用模型，请检查模型服务配置")
+      return
+    }
 
     setIsSubmitting(true)
     setUploadProgress(attachments.length > 0 ? 0 : null)
@@ -555,6 +559,11 @@ export function HomeInput({
               : "border-[hsl(var(--border))]"
           }`}
         >
+        {!isModelLoading && !hasAvailableModel ? (
+          <div className="rounded-lg border border-[hsl(var(--destructive))]/30 bg-[hsl(var(--destructive))]/8 px-3 py-2 text-xs text-[hsl(var(--destructive))]">
+            没有可用模型，请检查模型服务配置
+          </div>
+        ) : null}
         {attachments.length > 0 && (
           <div className="flex flex-col gap-2 border-b border-[hsl(var(--border))] pb-3">
             <div className="flex flex-wrap gap-2">
@@ -814,6 +823,7 @@ export function HomeInput({
                 isModelLoading ||
                 isRecording
               }
+              title={!isModelLoading && !hasAvailableModel ? "没有可用模型，请检查模型服务配置" : "发送"}
               className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[#A855F7] text-[hsl(var(--background))] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <ArrowUp size={18} aria-hidden="true" />

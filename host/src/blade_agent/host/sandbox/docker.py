@@ -37,6 +37,12 @@ from ._docker_persistent import (
 )
 from ._docker_agent_home import install_agent_home
 from ._docker_deps import DockerDepsMixin
+from ._docker_mount_validation import (
+    CONTAINER_HOME,
+    SKILLS_MOUNT_PATH,
+    is_mount_start_error,
+    persistent_container_mount_mismatch,
+)
 from ._docker_reaper import reap_orphans as _reap_orphans
 from .docker_bg import (
     BACKGROUND_MOUNT_PATH,
@@ -89,8 +95,6 @@ __all__ = [
     "upgrade_user_computer",
 ]
 
-SKILLS_MOUNT_PATH = "/opt/blade/skills"
-CONTAINER_HOME = "/root"
 # 沙盒环境描述烘焙在不被遮蔽的 /opt/blade（见 Dockerfile）。
 # 不能放 /root/.blade —— 持久化 user-home 卷会整体遮蔽 /root，文档读不到。
 BAKED_AGENTS_MD_PATH = "/opt/blade/sandbox-meta/AGENTS.md"
@@ -617,9 +621,33 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin, DockerExecMi
             client = self._get_client()
             try:
                 container = await _to_thread(client.containers.get, name)
+                if persistent_container_mount_mismatch(self, container, sandbox_type, SandboxCreateError):
+                    old_id = container.id or container.short_id or name
+                    if container.status == "running":
+                        raise SandboxCreateError(
+                            "持久沙盒容器正在运行，但挂载属于其他会话或旧工作区，"
+                            f"拒绝强制移除正在使用的容器: {old_id}"
+                        )
+                    logger.warning(
+                        "持久沙盒容器 %s 的挂载已过期，移除后重建 (user=%s, type=%s)",
+                        old_id, self._user_id, sandbox_type,
+                    )
+                    await self._remove_stale_persistent_container(container, sandbox_type, old_id)
+                    container = await self._create_persistent_container_with_retry(sandbox_type, name)
                 if container.status != "running":
-                    await _to_thread(container.start)
-                    await _to_thread(container.reload)
+                    try:
+                        await _to_thread(container.start)
+                        await _to_thread(container.reload)
+                    except docker.errors.APIError as exc:
+                        if not is_mount_start_error(exc):
+                            raise
+                        old_id = container.id or container.short_id or name
+                        logger.warning(
+                            "持久沙盒容器 %s 启动时挂载失败，移除后重建 (user=%s, type=%s): %s",
+                            old_id, self._user_id, sandbox_type, exc,
+                        )
+                        await self._remove_stale_persistent_container(container, sandbox_type, old_id)
+                        container = await self._create_persistent_container_with_retry(sandbox_type, name)
             except docker.errors.NotFound:
                 container = await self._create_persistent_container_with_retry(sandbox_type, name)
 
@@ -645,6 +673,28 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin, DockerExecMi
                 image=self._image,
             )
             return container
+
+    def _clear_persistent_container_state(self, sandbox_type: str, container_id: str) -> None:
+        self._containers.pop(sandbox_type, None)
+        self._container_ids.pop(sandbox_type, None)
+        self._image_digests.pop(sandbox_type, None)
+        for key in list(_persistent_deps_installed):
+            if key[0] == container_id:
+                _persistent_deps_installed.remove(key)
+
+    async def _remove_stale_persistent_container(
+        self,
+        container: docker.models.containers.Container,
+        sandbox_type: str,
+        container_id: str,
+    ) -> None:
+        import docker.errors
+
+        try:
+            await _to_thread(container.remove, force=True)
+        except docker.errors.NotFound:
+            logger.debug("持久沙盒容器 %s 已不存在，继续重建", container_id)
+        self._clear_persistent_container_state(sandbox_type, container_id)
 
     async def _create_persistent_container_with_retry(
         self,
@@ -885,7 +935,7 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin, DockerExecMi
     def _build_container_name(self, sandbox_type: str) -> str:
         if self._is_persistent:
             assert self._user_id is not None
-            return _build_persistent_container_name(self._user_id, sandbox_type)
+            return _build_persistent_container_name(self._user_id, sandbox_type, self._session_id)
         return _build_container_name(self._session_id, sandbox_type)
 
     def _resource_limits(self) -> tuple[str, int, str]:

@@ -9,6 +9,9 @@ import pytest
 
 import blade_agent.host.sandbox.docker as docker_module
 import blade_agent.host.sandbox.docker_runtime as docker_runtime_module
+from blade_agent.host.sandbox._docker_mount_validation import expected_persistent_mount_sources
+from blade_agent.host.sandbox._docker_persistent import resolve_newest_local_sandbox_image
+from blade_agent.host.sandbox._docker_persistent import read_persistent_container_version
 from blade_agent.host.sandbox.docker import DockerSandboxProvider, SandboxConfig
 from blade_agent.host.sandbox.docker_bg import BACKGROUND_MOUNT_PATH, SUPERVISOR_CONTAINER_PATH
 from blade_agent.host.sandbox.docker_runtime import CurrentContainerMount
@@ -19,8 +22,10 @@ def _container_workspace(session_id: str) -> str:
 
 
 class _FakeImage:
-    attrs = {"RepoDigests": []}
-    id = "img-1"
+    def __init__(self, tags: list[str] | None = None) -> None:
+        self.attrs = {"RepoDigests": []}
+        self.id = "img-1"
+        self.tags = tags or []
 
 
 class _FakeContainer:
@@ -31,11 +36,24 @@ class _FakeContainer:
     put_archive_calls: list[tuple[str, bytes]]
 
     def __init__(self) -> None:
+        self.name = "fake-container"
+        self.labels: dict[str, str] = {}
         self.put_archive_calls = []
         self.fail_put_archive = False
+        self.attrs = {"Mounts": []}
+        self.removed = False
+        self.started = False
 
     def reload(self) -> None:
         return None
+
+    def start(self) -> None:
+        self.started = True
+        self.status = "running"
+
+    def remove(self, force: bool = False) -> None:
+        del force
+        self.removed = True
 
     def put_archive(self, path: str, data: bytes) -> bool:
         if self.fail_put_archive:
@@ -88,10 +106,39 @@ class _FakeContainers:
     def get(self, name: str) -> _FakeContainer:
         return self.by_name[name]
 
+    def list(self, all: bool = False, filters: dict | None = None) -> list[_FakeContainer]:
+        del all
+        containers = [*self.created, *self.by_name.values()]
+        filters = filters or {}
+        labels = filters.get("label") or []
+        if isinstance(labels, str):
+            labels = [labels]
+        volume = filters.get("volume")
+
+        result: list[_FakeContainer] = []
+        for container in containers:
+            matched_labels = True
+            for label in labels:
+                if "=" not in label:
+                    continue
+                key, value = label.split("=", 1)
+                if container.labels.get(key) != value:
+                    matched_labels = False
+                    break
+            if not matched_labels:
+                continue
+            if volume is not None:
+                mounts = getattr(container, "attrs", {}).get("Mounts", [])
+                if not any(mount.get("Name") == volume or mount.get("Source") == volume for mount in mounts):
+                    continue
+            result.append(container)
+        return result
+
 
 class _FakeClient:
     def __init__(self) -> None:
         self.containers = _FakeContainers()
+        self.images = SimpleNamespace(list=lambda name=None: [])
         self.api = SimpleNamespace()
 
 
@@ -117,9 +164,113 @@ def _expected_temp_root_mount(workspace_source: Path) -> dict[str, dict[str, str
     }
 
 
+def _persistent_mounts_for_provider(provider: DockerSandboxProvider) -> list[dict[str, str]]:
+    sources = expected_persistent_mount_sources(provider, "default", docker_module.SandboxCreateError)
+    return [
+        {"Source": source, "Destination": destination}
+        for destination, source in sources.items()
+    ]
+
+
 def _linux_elf_header_for_current_arch() -> bytes:
     machine = 183 if docker_module.platform.machine().lower() in {"aarch64", "arm64"} else 62
     return b"\x7fELF\x02\x01\x01" + (b"\x00" * 11) + machine.to_bytes(2, "little")
+
+
+def test_resolve_newest_local_sandbox_image_keeps_latest_tag() -> None:
+    image = _FakeImage([
+        "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v0.0.8",
+    ])
+    client = SimpleNamespace(images=SimpleNamespace(list=lambda name=None: [image]))
+
+    result = resolve_newest_local_sandbox_image(
+        client,
+        "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:latest",
+    )
+
+    assert result is None
+
+
+def test_resolve_newest_local_sandbox_image_upgrades_semver_tag() -> None:
+    image = _FakeImage([
+        "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v0.0.8",
+        "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v0.0.9",
+    ])
+    client = SimpleNamespace(images=SimpleNamespace(list=lambda name=None: [image]))
+
+    result = resolve_newest_local_sandbox_image(
+        client,
+        "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v0.0.8",
+    )
+
+    assert result == ("registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v0.0.9", (0, 0, 9))
+
+
+def test_persistent_container_name_is_session_scoped(tmp_path: Path) -> None:
+    first = DockerSandboxProvider(
+        root=tmp_path / "session-a" / "workspace",
+        image="blade-sandbox:default",
+        session_id="session-a",
+        config=SandboxConfig(image="blade-sandbox:default"),
+        is_persistent=True,
+        user_id="user-1",
+    )
+    second = DockerSandboxProvider(
+        root=tmp_path / "session-b" / "workspace",
+        image="blade-sandbox:default",
+        session_id="session-b",
+        config=SandboxConfig(image="blade-sandbox:default"),
+        is_persistent=True,
+        user_id="user-1",
+    )
+
+    assert first._build_container_name("default") == "blade-user-user-1-default-session-a"
+    assert second._build_container_name("default") == "blade-user-user-1-default-session-b"
+
+
+def test_read_persistent_container_version_finds_session_scoped_container() -> None:
+    client = _FakeClient()
+    container = _FakeContainer()
+    container.name = "blade-user-user-1-default-session-a"
+    container.labels = {
+        "blade.user_id": "user-1",
+        "blade.persistent": "true",
+        "blade.sandbox_type": "default",
+    }
+    container.attrs = {
+        "Config": {
+            "Image": "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:latest",
+        },
+        "Mounts": [{"Name": "blade-home-user-1"}],
+    }
+    client.containers.created.append(container)
+
+    version = read_persistent_container_version("user-1", client)
+
+    assert version == "latest"
+
+
+def test_read_persistent_container_version_returns_oldest_session_scoped_version() -> None:
+    client = _FakeClient()
+    for session_id, tag in [("session-a", "v0.0.8"), ("session-b", "v0.0.9")]:
+        container = _FakeContainer()
+        container.name = f"blade-user-user-1-default-{session_id}"
+        container.labels = {
+            "blade.user_id": "user-1",
+            "blade.persistent": "true",
+            "blade.sandbox_type": "default",
+        }
+        container.attrs = {
+            "Config": {
+                "Image": f"registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:{tag}",
+            },
+            "Mounts": [{"Name": "blade-home-user-1"}],
+        }
+        client.containers.created.append(container)
+
+    version = read_persistent_container_version("user-1", client)
+
+    assert version == "v0.0.8"
 
 
 @pytest.mark.asyncio
@@ -628,6 +779,7 @@ async def test_ensure_persistent_container_installs_blade_cli_on_reused_containe
     monkeypatch.setattr(provider, "_resolve_blade_cli_binary", lambda: blade_binary)
     fake_client = _FakeClient()
     container = _FakeContainer()
+    container.attrs["Mounts"] = _persistent_mounts_for_provider(provider)
     fake_client.containers.by_name[provider._build_container_name("default")] = container
     provider._docker_client = fake_client
 
@@ -665,6 +817,7 @@ async def test_ensure_persistent_container_retries_blade_cli_install_after_failu
     monkeypatch.setattr(provider, "_resolve_blade_cli_binary", lambda: blade_binary)
     fake_client = _FakeClient()
     container = _FakeContainer()
+    container.attrs["Mounts"] = _persistent_mounts_for_provider(provider)
     container.fail_put_archive = True
     fake_client.containers.by_name[provider._build_container_name("default")] = container
     provider._docker_client = fake_client
@@ -684,6 +837,93 @@ async def test_ensure_persistent_container_retries_blade_cli_install_after_failu
     assert reused is container
     assert len(container.put_archive_calls) == 1
     assert b"echo retry" in container.put_archive_calls[0][1]
+
+
+@pytest.mark.asyncio
+async def test_ensure_persistent_container_recreates_stale_worktree_mounts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_workspace = tmp_path / "workspace" / "session-new" / "workspace"
+    user_workspace.mkdir(parents=True)
+    blade_binary = tmp_path / "blade"
+    blade_binary.write_bytes(b"#!/bin/sh\necho fresh\n")
+
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-new",
+        config=SandboxConfig(image="blade-sandbox:default"),
+        is_persistent=True,
+        user_id="user-1",
+    )
+    monkeypatch.setattr(provider, "_resolve_blade_cli_binary", lambda: blade_binary)
+    fake_client = _FakeClient()
+    stale_container = _FakeContainer()
+    stale_container.status = "exited"
+    stale_container.attrs["Mounts"] = [
+        {
+            "Source": str(tmp_path / "old-worktree" / ".blade" / "supervisor" / "supervisor.sh"),
+            "Destination": SUPERVISOR_CONTAINER_PATH,
+        },
+        {
+            "Source": str(tmp_path / "old-worktree" / "workspace"),
+            "Destination": provider.CONTAINER_SESSION_DIR,
+        },
+    ]
+    fake_client.containers.by_name[provider._build_container_name("default")] = stale_container
+    provider._docker_client = fake_client
+
+    async def _noop_heartbeat(_container: _FakeContainer) -> None:
+        return None
+
+    monkeypatch.setattr(provider, "_persist_heartbeat", _noop_heartbeat)
+
+    recreated = await provider._ensure_persistent_container("default")
+
+    assert stale_container.removed is True
+    assert recreated is fake_client.containers.created[0]
+    assert len(fake_client.containers.created) == 1
+    assert recreated.put_archive_calls
+    assert b"echo fresh" in recreated.put_archive_calls[-1][1]
+
+
+@pytest.mark.asyncio
+async def test_ensure_persistent_container_does_not_remove_running_mismatched_container(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_workspace = tmp_path / "workspace" / "session-new" / "workspace"
+    user_workspace.mkdir(parents=True)
+
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-new",
+        config=SandboxConfig(image="blade-sandbox:default"),
+        is_persistent=True,
+        user_id="user-1",
+    )
+    monkeypatch.setattr(provider, "_resolve_blade_cli_binary", lambda: None)
+    fake_client = _FakeClient()
+    running_container = _FakeContainer()
+    running_container.status = "running"
+    running_container.attrs["Mounts"] = [
+        {
+            "Source": str(tmp_path / "other-session" / ".blade" / "supervisor" / "supervisor.sh"),
+            "Destination": SUPERVISOR_CONTAINER_PATH,
+        },
+        {
+            "Source": str(tmp_path / "other-session" / "workspace"),
+            "Destination": provider.CONTAINER_SESSION_DIR,
+        },
+    ]
+    fake_client.containers.by_name[provider._build_container_name("default")] = running_container
+    provider._docker_client = fake_client
+
+    with pytest.raises(docker_module.SandboxCreateError, match="拒绝强制移除正在使用的容器"):
+        await provider._ensure_persistent_container("default")
+
+    assert running_container.removed is False
+    assert fake_client.containers.created == []
 
 
 def test_resolve_container_user_is_root() -> None:

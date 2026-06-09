@@ -9,6 +9,7 @@ from typing import Any
 
 LABEL_PERSISTENT = "blade.persistent"
 LABEL_USER_ID = "blade.user_id"
+LABEL_TYPE = "blade.sandbox_type"
 
 _CONTAINER_NAME_SAFE = re.compile(r"[^a-zA-Z0-9_.-]+")
 _SEMVER_TAG = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
@@ -24,10 +25,13 @@ def _sanitize_container_name_part(value: str, fallback: str) -> str:
     return sanitized
 
 
-def _build_persistent_container_name(user_id: str, sandbox_type: str) -> str:
+def _build_persistent_container_name(user_id: str, sandbox_type: str, session_id: str | None = None) -> str:
     sanitized_user = _sanitize_container_name_part(user_id, "anon")
     sanitized_type = _sanitize_container_name_part(sandbox_type, "default")
-    return f"blade-user-{sanitized_user}-{sanitized_type}"[:253]
+    if session_id is None:
+        return f"blade-user-{sanitized_user}-{sanitized_type}"[:253]
+    sanitized_session = _sanitize_container_name_part(session_id, "session")
+    return f"blade-user-{sanitized_user}-{sanitized_type}-{sanitized_session}"[:253]
 
 
 def _build_user_home_volume_name(user_id: str) -> str:
@@ -64,6 +68,18 @@ def _container_name(container: Any) -> str:
     return str(getattr(container, "name", "") or getattr(container, "id", "") or getattr(container, "short_id", ""))
 
 
+def _container_labels(container: Any) -> dict[str, str]:
+    labels = getattr(container, "labels", None)
+    if isinstance(labels, dict):
+        return {str(key): str(value) for key, value in labels.items()}
+    attrs = getattr(container, "attrs", None) or {}
+    config = attrs.get("Config", {})
+    attr_labels = config.get("Labels", {})
+    if isinstance(attr_labels, dict):
+        return {str(key): str(value) for key, value in attr_labels.items()}
+    return {}
+
+
 def _strip_image_tag(image: str) -> str:
     slash_index = image.rfind("/")
     colon_index = image.rfind(":")
@@ -98,6 +114,10 @@ def resolve_newest_local_sandbox_image(
     client: Any,
     configured_image: str,
 ) -> tuple[str, tuple[int, int, int]] | None:
+    configured_version = _parse_semver_tag(_image_tag(configured_image))
+    if configured_version is None:
+        return None
+
     repo = _strip_image_tag(configured_image)
     candidates: list[tuple[tuple[int, int, int], str, str]] = []
     images = client.images.list(name=repo)
@@ -112,6 +132,8 @@ def resolve_newest_local_sandbox_image(
     if not candidates:
         return None
     version, full_ref, _tag = max(candidates, key=lambda item: item[0])
+    if version <= configured_version:
+        return None
     return full_ref, version
 
 
@@ -135,11 +157,68 @@ async def _locate_persistent_containers(user_id: str, client: Any) -> tuple[list
     return list(targets.values()), None
 
 
+def _locate_persistent_containers_sync(user_id: str, client: Any) -> list[Any]:
+    volume_name = _build_user_home_volume_name(user_id)
+    label_filters = {
+        "label": [
+            f"{LABEL_USER_ID}={user_id}",
+            f"{LABEL_PERSISTENT}=true",
+        ],
+    }
+    by_label = client.containers.list(all=True, filters=label_filters)
+    by_volume = client.containers.list(all=True, filters={"volume": volume_name})
+
+    targets: dict[str, Any] = {}
+    for container in [*by_label, *by_volume]:
+        targets[_container_name(container)] = container
+    return list(targets.values())
+
+
+def _select_oldest_container_image_tag(containers: list[Any]) -> str | None:
+    semver_tags: list[tuple[tuple[int, int, int], str]] = []
+    fallback_tags: list[str] = []
+    for container in containers:
+        attrs = getattr(container, "attrs", None) or {}
+        tag = _image_tag(attrs.get("Config", {}).get("Image"))
+        if tag is None:
+            continue
+        version = _parse_semver_tag(tag)
+        if version is None:
+            fallback_tags.append(tag)
+        else:
+            semver_tags.append((version, tag))
+    if semver_tags:
+        return min(semver_tags, key=lambda item: item[0])[1]
+    return fallback_tags[0] if fallback_tags else None
+
+
 def read_persistent_container_version(user_id: str, client: Any, sandbox_type: str = "default") -> str | None:
     name = _build_persistent_container_name(user_id, sandbox_type)
-    container = client.containers.get(name)
-    attrs = getattr(container, "attrs", None) or {}
-    return _image_tag(attrs.get("Config", {}).get("Image"))
+    containers: list[Any] = []
+    get_error: Exception | None = None
+    try:
+        containers.append(client.containers.get(name))
+    except Exception as exc:
+        get_error = exc
+
+    try:
+        for container in _locate_persistent_containers_sync(user_id, client):
+            if _container_labels(container).get(LABEL_TYPE, sandbox_type) == sandbox_type:
+                containers.append(container)
+    except Exception:
+        if not containers:
+            if get_error is not None:
+                raise get_error
+            raise
+
+    targets: dict[str, Any] = {}
+    for container in containers:
+        targets[_container_name(container)] = container
+    if not targets:
+        if get_error is not None:
+            raise get_error
+        return None
+    return _select_oldest_container_image_tag(list(targets.values()))
 
 
 async def reset_user_computer(user_id: str, client: Any) -> ResetResult:
