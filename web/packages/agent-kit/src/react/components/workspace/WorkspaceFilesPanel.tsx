@@ -52,6 +52,8 @@ export function WorkspaceFilesPanel({
 }: WorkspaceFilesPanelProps) {
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set())
   const [isUploading, setIsUploading] = useState(false)
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null)
+  const [uploadFileCount, setUploadFileCount] = useState(0)
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("files")
   const [isSyncing, setIsSyncing] = useState(false)
   const queryClient = useQueryClient()
@@ -146,9 +148,17 @@ export function WorkspaceFilesPanel({
     }
 
     setIsUploading(true)
+    setUploadProgress(0)
+    setUploadFileCount(files.length)
     try {
       const targetDir = uploadTargetDir()
-      const result = await uploadFiles(sessionId, targetDir, files)
+      const result = await uploadFiles(sessionId, targetDir, files, {
+        onProgress: (progress) => {
+          if (typeof progress.percent === "number") {
+            setUploadProgress(progress.percent)
+          }
+        },
+      })
       await queryClient.invalidateQueries({
         queryKey: ["file-tree", sessionId],
         refetchType: "all",
@@ -174,6 +184,8 @@ export function WorkspaceFilesPanel({
       alert("上传文件失败")
     } finally {
       setIsUploading(false)
+      setUploadProgress(null)
+      setUploadFileCount(0)
       event.target.value = ""
     }
   }
@@ -266,6 +278,24 @@ export function WorkspaceFilesPanel({
           </button>
         </div> : null}
       </div>
+      {isUploading ? (
+        <div className="mb-2 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/30 px-2 py-1.5">
+          <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-[hsl(var(--muted-foreground))]">
+            <span className="truncate">
+              正在上传{uploadFileCount > 1 ? ` ${uploadFileCount} 个文件` : "文件"}
+            </span>
+            <span className="font-mono tabular-nums">
+              {uploadProgress !== null ? `${Math.round(uploadProgress * 100)}%` : "上传中"}
+            </span>
+          </div>
+          <div className="h-1 overflow-hidden rounded-full bg-[hsl(var(--muted))]">
+            <div
+              className="h-full rounded-full bg-[hsl(var(--primary))] transition-[width]"
+              style={{ width: `${Math.round((uploadProgress ?? 0) * 100)}%` }}
+            />
+          </div>
+        </div>
+      ) : null}
       {activeTab === "resources" && inlineResources.length > 0 ? (
         <div className={cn("min-h-0 overflow-auto", treeContainerClassName)}>
           <div className="flex flex-col gap-1.5">

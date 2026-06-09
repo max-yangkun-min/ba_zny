@@ -2,7 +2,7 @@ import type { BackgroundTask } from "../../react/schemas/background"
 import type { TurnProjection } from "../../react/schemas/projection"
 import type { SessionDetail, SessionInfo, TemplateId } from "../../react/schemas/session"
 import type { Task } from "../../react/schemas/task"
-import type { BladeClient } from "../blade-client"
+import type { BladeClient, UploadProgress } from "../blade-client"
 
 export interface CreateSessionRequest {
   intent?: string
@@ -108,6 +108,10 @@ export interface FileEntry {
 }
 
 export type UploadFileEntry = File | { file: File; name: string }
+
+export interface UploadFilesOptions {
+  onProgress?: (progress: UploadProgress) => void
+}
 
 export interface ImportPreviewSkill {
   name: string
@@ -352,6 +356,7 @@ export class SessionsResource {
     sessionId: string,
     dirPath: string,
     files: FileList | File[] | UploadFileEntry[],
+    options: UploadFilesOptions = {},
   ): Promise<{ uploaded: string[]; failed: string[] }> {
     const formData = new FormData()
     const entries = Array.from(files).map((f) =>
@@ -367,7 +372,7 @@ export class SessionsResource {
       "POST",
       `/api/sessions/${sessionId}/upload/${encodeURIComponent(dirPath)}`,
       formData,
-      { expectOk: false },
+      { expectOk: false, onUploadProgress: options.onProgress },
     )
     return response.json()
   }

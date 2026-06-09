@@ -85,6 +85,7 @@ export function HomePage() {
     isAppDevMode: boolean,
     selectedScenario: QuickScenario | null,
     model: string | null,
+    onUploadProgress?: (progress: number) => void,
   ) => {
     const rawIntent = text.trim() || "新会话"
     const intent = Array.from(rawIntent).slice(0, 20).join("")
@@ -143,6 +144,13 @@ export function HomePage() {
           sessionId,
           ".",
           attachments.map((attachment) => attachment.file),
+          {
+            onProgress: (progress) => {
+              if (typeof progress.percent === "number") {
+                onUploadProgress?.(progress.percent)
+              }
+            },
+          },
         )
         const failedCounts = new Map<string, number>()
         for (const failedName of result.failed) {

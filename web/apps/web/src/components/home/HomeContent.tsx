@@ -14,6 +14,7 @@ interface HomeContentProps {
     isAppDevMode: boolean,
     selectedScenario: QuickScenario | null,
     model: string | null,
+    onUploadProgress?: (progress: number) => void,
   ) => Promise<void> | void
 }
 

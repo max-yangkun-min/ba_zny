@@ -165,6 +165,7 @@ export type FileComposerAttachment = {
   file?: File
   uploadedPath?: string
   textContent?: string | null
+  uploadProgress?: number | null
 }
 
 type ComposerAttachment = FileComposerAttachment
@@ -328,26 +329,44 @@ function ComposerFilePill({
   const isFile = attachment.kind === "file"
   const isFailed = isFile && attachment.status === "failed"
   const isUploading = isFile && attachment.status === "uploading"
+  const uploadPercent =
+    isUploading && typeof attachment.uploadProgress === "number"
+      ? Math.max(0, Math.min(100, Math.round(attachment.uploadProgress * 100)))
+      : null
 
   return (
     <div
-      className={`flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] ${
+      className={`relative flex shrink-0 items-center gap-1.5 overflow-hidden rounded-full border px-2.5 py-1 text-[11px] ${
         isFailed
           ? "border-red-500/30 bg-red-500/5 text-red-400"
           : "border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--foreground))]"
       }`}
     >
+      {uploadPercent !== null ? (
+        <span
+          className="absolute inset-y-0 left-0 bg-[hsl(var(--primary))]/10 transition-[width]"
+          style={{ width: `${uploadPercent}%` }}
+        />
+      ) : null}
       {isUploading ? (
-        <Loader2 size={12} className="shrink-0 animate-spin text-[hsl(var(--muted-foreground))]" />
+        <Loader2
+          size={12}
+          className="relative z-10 shrink-0 animate-spin text-[hsl(var(--muted-foreground))]"
+        />
       ) : (
-        <Icon size={12} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+        <Icon size={12} className="relative z-10 shrink-0 text-[hsl(var(--muted-foreground))]" />
       )}
-      <span className="max-w-32 truncate">{attachment.name}</span>
+      <span className="relative z-10 max-w-32 truncate">{attachment.name}</span>
+      {uploadPercent !== null ? (
+        <span className="relative z-10 font-mono text-[10px] tabular-nums text-[hsl(var(--muted-foreground))]">
+          {uploadPercent}%
+        </span>
+      ) : null}
       <button
         type="button"
         onClick={() => onRemove(attachment.id)}
         aria-label={`移除 ${attachment.name}`}
-        className="ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:text-rose-400"
+        className="relative z-10 ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:text-rose-400"
       >
         <X size={10} />
       </button>
@@ -1545,7 +1564,7 @@ export function ChatInput({
             setComposerAttachments((prev) =>
               prev.map((a) =>
                 a.kind === "file" && a.status === "pending"
-                  ? { ...a, status: "uploading" as const }
+                  ? { ...a, status: "uploading" as const, uploadProgress: 0 }
                   : a,
               ),
             )
@@ -1554,6 +1573,20 @@ export function ChatInput({
                 uploadSessionId,
                 ".",
                 pendingFiles.map((a) => ({ file: a.file!, name: a.name })),
+                {
+                  onProgress: (progress) => {
+                    if (typeof progress.percent !== "number") return
+                    setComposerAttachments((prev) =>
+                      prev.map((a) =>
+                        pendingFiles.some((pending) => pending.id === a.id) &&
+                        a.kind === "file" &&
+                        a.status === "uploading"
+                          ? { ...a, uploadProgress: progress.percent }
+                          : a,
+                      ),
+                    )
+                  },
+                },
               )
               // Map pending file id → server result synchronously,
               // so buildSubmitPayload sees the correct server-deduped names.
@@ -1571,9 +1604,15 @@ export function ChatInput({
               updatedAttachments = composerAttachments.map((a) => {
                 if (!uploadResultById.has(a.id)) return a
                 const uploadedPath = uploadResultById.get(a.id)
-                if (!uploadedPath) return { ...a, status: "failed" as const }
+                if (!uploadedPath) return { ...a, status: "failed" as const, uploadProgress: null }
                 const actualName = uploadedPath.split("/").pop() || a.name
-                return { ...a, name: actualName, status: "uploaded" as const, uploadedPath }
+                return {
+                  ...a,
+                  name: actualName,
+                  status: "uploaded" as const,
+                  uploadedPath,
+                  uploadProgress: null,
+                }
               })
               setComposerAttachments(updatedAttachments)
               if (result.uploaded.length > 0) {

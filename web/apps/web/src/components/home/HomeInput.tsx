@@ -59,6 +59,7 @@ interface HomeInputProps {
     isAppDevMode: boolean,
     selectedScenario: QuickScenario | null,
     model: string | null,
+    onUploadProgress?: (progress: number) => void,
   ) => Promise<void> | void
   value?: string
   onValueChange?: (text: string) => void
@@ -211,6 +212,7 @@ export function HomeInput({
   const [oversizedFiles, setOversizedFiles] = useState<OversizedFileInfo[]>([])
   const [isPlanningMode, setIsPlanningMode] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null)
   const { isLoading: isModelLoading } = useModelConfig()
   const { setPreferredModel } = usePreferredModel()
   const { resolvedModel: selectedModel } = useResolvedModel()
@@ -518,6 +520,7 @@ export function HomeInput({
     }
 
     setIsSubmitting(true)
+    setUploadProgress(attachments.length > 0 ? 0 : null)
     try {
       await onSend(
         text,
@@ -526,6 +529,7 @@ export function HomeInput({
         isAppDevMode,
         selectedScenario,
         selectedModel || null,
+        (progress) => setUploadProgress(progress),
       )
       if (text) {
         inputHistory.addEntry(text)
@@ -537,6 +541,7 @@ export function HomeInput({
       return
     } finally {
       setIsSubmitting(false)
+      setUploadProgress(null)
     }
   }
 
@@ -551,28 +556,45 @@ export function HomeInput({
           }`}
         >
         {attachments.length > 0 && (
-          <div className="flex flex-wrap gap-2 border-b border-[hsl(var(--border))] pb-3">
-            {attachments.map((attachment) => (
-              <div
-                key={attachment.id}
-                className="flex max-w-full items-center gap-2 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--accent))] px-3 py-1.5 text-xs text-[hsl(var(--foreground))]"
-              >
-                <span className="truncate">{attachment.name}</span>
-                <span className="shrink-0 text-[hsl(var(--muted-foreground))]">{formatFileSize(attachment.size)}</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setAttachments((current) =>
-                      current.filter((item) => item.id !== attachment.id),
-                    )
-                  }
-                  className="flex h-4 w-4 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-                  aria-label={`移除 ${attachment.name}`}
+          <div className="flex flex-col gap-2 border-b border-[hsl(var(--border))] pb-3">
+            <div className="flex flex-wrap gap-2">
+              {attachments.map((attachment) => (
+                <div
+                  key={attachment.id}
+                  className="flex max-w-full items-center gap-2 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--accent))] px-3 py-1.5 text-xs text-[hsl(var(--foreground))]"
                 >
-                  <X size={12} aria-hidden="true" />
-                </button>
-              </div>
-            ))}
+                  <span className="truncate">{attachment.name}</span>
+                  <span className="shrink-0 text-[hsl(var(--muted-foreground))]">{formatFileSize(attachment.size)}</span>
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() =>
+                      setAttachments((current) =>
+                        current.filter((item) => item.id !== attachment.id),
+                      )
+                    }
+                    className="flex h-4 w-4 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+                    aria-label={`移除 ${attachment.name}`}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+            </div>
+            {uploadProgress !== null ? (
+              <output aria-live="polite" className="rounded-md bg-[hsl(var(--muted))]/40 px-2 py-1.5">
+                <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-[hsl(var(--muted-foreground))]">
+                  <span>正在上传附件</span>
+                  <span className="font-mono tabular-nums">{Math.round(uploadProgress * 100)}%</span>
+                </div>
+                <div className="h-1 overflow-hidden rounded-full bg-[hsl(var(--muted))]">
+                  <div
+                    className="h-full rounded-full bg-[hsl(var(--primary))] transition-[width]"
+                    style={{ width: `${Math.round(uploadProgress * 100)}%` }}
+                  />
+                </div>
+              </output>
+            ) : null}
           </div>
         )}
 

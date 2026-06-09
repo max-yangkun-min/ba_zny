@@ -161,8 +161,11 @@ export class BladeClient {
     method: HttpMethod,
     path: string,
     form: FormData,
-    options: { expectOk?: boolean } = {},
+    options: { expectOk?: boolean; onUploadProgress?: (progress: UploadProgress) => void } = {},
   ): Promise<Response> {
+    if (options.onUploadProgress && !this.options.fetchImpl && typeof XMLHttpRequest !== "undefined") {
+      return this.formDataWithUploadProgress(method, path, form, options)
+    }
     return this.fetch(method, path, { body: form, expectOk: options.expectOk })
   }
 
@@ -306,6 +309,69 @@ export class BladeClient {
           : this.options.token
     return token ? token : null
   }
+
+  private formDataWithUploadProgress(
+    method: HttpMethod,
+    path: string,
+    form: FormData,
+    options: { expectOk?: boolean; onUploadProgress?: (progress: UploadProgress) => void },
+    isRetry = false,
+  ): Promise<Response> {
+    const url = this.buildUrl(path)
+    const headers = this.buildHeaders(url)
+
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest()
+      xhr.open(method, url.toString(), true)
+      xhr.withCredentials = true
+
+      headers.forEach((value, key) => {
+        xhr.setRequestHeader(key, value)
+      })
+
+      xhr.upload.onprogress = (event) => {
+        options.onUploadProgress?.({
+          loaded: event.loaded,
+          total: event.lengthComputable ? event.total : undefined,
+          percent: event.lengthComputable && event.total > 0 ? event.loaded / event.total : undefined,
+        })
+      }
+
+      xhr.onerror = () => reject(new TypeError("Network request failed"))
+      xhr.ontimeout = () => reject(new TypeError("Network request timed out"))
+      xhr.onabort = () => reject(new DOMException("Request aborted", "AbortError"))
+      xhr.onload = async () => {
+        if (xhr.status === 401 && !isRetry && this.shouldRefreshFor401(url)) {
+          const refreshed = await this.tryRefresh()
+          if (refreshed) {
+            resolve(this.formDataWithUploadProgress(method, path, form, options, true))
+            return
+          }
+        }
+
+        const response = new Response(xhr.responseText, {
+          status: xhr.status,
+          statusText: xhr.statusText,
+          headers: parseXhrHeaders(xhr.getAllResponseHeaders()),
+        })
+        if (options.expectOk !== false && !response.ok) {
+          const detail = await extractErrorDetail(response.clone())
+          reject(new BladeApiError(response, detail))
+          return
+        }
+        options.onUploadProgress?.({ loaded: 1, total: 1, percent: 1 })
+        resolve(response)
+      }
+
+      xhr.send(form)
+    })
+  }
+}
+
+export interface UploadProgress {
+  loaded: number
+  total?: number
+  percent?: number
 }
 
 function normalizeBaseUrl(baseUrl: string): string {
@@ -325,4 +391,14 @@ function readJsonResponse<T>(response: Response): Promise<T> {
     return Promise.resolve(undefined as T)
   }
   return response.json() as Promise<T>
+}
+
+function parseXhrHeaders(rawHeaders: string): Headers {
+  const headers = new Headers()
+  for (const line of rawHeaders.trim().split(/[\r\n]+/)) {
+    const separatorIndex = line.indexOf(":")
+    if (separatorIndex <= 0) continue
+    headers.append(line.slice(0, separatorIndex).trim(), line.slice(separatorIndex + 1).trim())
+  }
+  return headers
 }
