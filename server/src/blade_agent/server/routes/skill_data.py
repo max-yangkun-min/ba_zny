@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -448,6 +449,29 @@ class SkillPublishRequest(BaseModel):
     version: str
 
 
+_PUBLISHED_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _parse_published_skill_id(value: str | None) -> tuple[str, str] | None:
+    """把 .skill_id 解析成已发布的 ``(org, slug)``——仅当它是严格的 bh canonical
+    id 时（恰好 ``org/slug`` 两段、ascii 安全字符、slug 不带 ``skill--`` 前缀）。
+
+    .skill_id 可能是脏数据（历史写过中文展示名、``skill--x``、多段路径等，见
+    resolve_skill_id/init 流程），那种不能拿去当 slug 调 versions（bh 会 400 且无法
+    恢复成首发）。解析失败返回 None → 调用方按"未发布"走 create 重新生成拼音 slug。
+    """
+    if not value or value.count("/") != 1:
+        return None
+    org, slug = value.split("/", 1)
+    if not org or not slug:
+        return None
+    if not _PUBLISHED_SLUG_RE.match(org) or not _PUBLISHED_SLUG_RE.match(slug):
+        return None
+    if slug.startswith("skill--"):
+        return None
+    return org, slug
+
+
 def _validate_publishable_skill_metadata(metadata: dict[str, Any], content: str) -> None:
     skill_name = str(metadata.get("_parsed_name") or "").strip()
     description = str(metadata.get("description") or "").strip()
@@ -473,7 +497,11 @@ async def skill_publish(
 
     import httpx
 
-    from blade_agent.host.skills import parse_skill_markdown
+    from blade_agent.host.skills import (
+        SKILL_ID_FILENAME,
+        parse_skill_markdown,
+        read_skill_id,
+    )
 
     registry_url = normalized_registry_url()
     if not registry_enabled(registry_url):
@@ -491,8 +519,8 @@ async def skill_publish(
         raise HTTPException(400, "SKILL.md not found in skill_data")
 
     metadata = parse_skill_markdown(skill_md)
-    skill_name = metadata.get("_parsed_name")
-    if not skill_name:
+    display_name = metadata.get("_parsed_name")
+    if not display_name:
         raise HTTPException(400, "Cannot extract skill name from SKILL.md")
     content = skill_md.read_text(encoding="utf-8")
     _validate_publishable_skill_metadata(metadata, content)
@@ -513,42 +541,79 @@ async def skill_publish(
             zf.write(file_path, str(rel))
     buf.seek(0)
 
-    upload_url = (
-        f"{registry_url}/api/skills"
-        f"/{body.org}/{skill_name}/versions/{body.version}"
-    )
-    release_url = (
-        f"{registry_url}/api/skills"
-        f"/{body.org}/{skill_name}/release"
-    )
+    # bh(Gitea 架构)把"建 skill repo"和"上传新版本"拆成两个接口：
+    #   - 首次发布：POST /api/skills（Form display_name/version/org + file）——bh 据
+    #     display_name 生成拼音 slug 建 repo 并上传该版本；返回 id=org/slug。
+    #   - 再次发布：POST /api/skills/{org}/{slug}/versions（Form version + file）——
+    #     往已有 repo 加版本（repo 必须已存在，否则 404）。
+    # 用 .skill_id 记录的 canonical id 区分首发/再发；首发成功后回写 .skill_id。
+    published = _parse_published_skill_id(read_skill_id(skill_data))
+    # 发布对话每次都让用户选 org。若该技能已发布到某 org，而这次选了不同的 org，
+    # 不能拿存的旧 org 静默再发（会忽略用户选择、发错地方）——明确拒绝，让用户知情。
+    if published is not None and published[0] != body.org:
+        raise HTTPException(
+            409,
+            f"该技能已发布到组织「{published[0]}」，不能改发到「{body.org}」。"
+            "如需更换组织，请重新创建技能后再发布。",
+        )
     request_headers = _build_registry_auth_headers(auth_user)
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(60)) as client:
-            resp = await client.post(
-                upload_url,
-                headers=request_headers,
-                files={"file": (f"{skill_name}.zip", buf, "application/zip")},
-                data={"changelog": ""},
-                params={"overwrite": "true"},
-            )
-            resp.raise_for_status()
-            upload_result = resp.json()
+            if published is not None:
+                # 再次发布：往已有 repo 加版本。
+                pub_org, pub_slug = published
+                published_id = f"{pub_org}/{pub_slug}"
+                resp = await client.post(
+                    f"{registry_url}/api/skills/{pub_org}/{pub_slug}/versions",
+                    headers=request_headers,
+                    files={"file": (f"{pub_slug}.zip", buf, "application/zip")},
+                    data={"version": body.version},
+                )
+                if resp.status_code == 409:
+                    # 该版本已上传过（多半上次 release 没成功）——跳过上传，直接走下面
+                    # 的 release 把它转正，保证同版本重试可恢复。
+                    upload_result = {
+                        "id": published_id,
+                        "version": body.version,
+                        "message": "version already uploaded; re-releasing",
+                    }
+                else:
+                    resp.raise_for_status()
+                    upload_result = resp.json()
+            else:
+                # 首次发布：bh 据 display_name 生成拼音 slug 建 repo 并上传该版本。
+                resp = await client.post(
+                    f"{registry_url}/api/skills",
+                    headers=request_headers,
+                    files={"file": ("skill.zip", buf, "application/zip")},
+                    data={
+                        "display_name": display_name,
+                        "version": body.version,
+                        "org": body.org,
+                    },
+                )
+                resp.raise_for_status()
+                upload_result = resp.json()
+                # bh 的 UploadResponse.id = "org/slug"（拿 bh 生成的拼音 slug）。
+                published_id = str(upload_result.get("id") or "")
+                if published_id.count("/") != 1:
+                    raise HTTPException(502, "registry 未返回有效 skill_id")
+                # 回写 canonical id，下次发布走"加版本"分支。
+                try:
+                    (skill_data / SKILL_ID_FILENAME).write_text(published_id, encoding="utf-8")
+                except OSError as exc:
+                    log.warning("回写 .skill_id 失败 %s: %s", published_id, exc)
 
-            # Mark this version as the official release. blade-hub's upload
-            # endpoint only updates `latest`; it never touches `release`,
-            # so without this call the skill stays in a "uploaded but never
-            # promoted" state — published to disk, but invisible as the
-            # current release to downstream consumers (`resolve_active_version`
-            # picks release > latest, but both readers and the "正式版" badge
-            # rely on release being set). Matches user intent for clicking
-            # 发布 = release this version.
+            # 标记为正式发布（release > latest）。bh 的上传接口只更新 latest，不碰
+            # release；不调这步技能会停在"已上传未发布"，下游/"正式版"徽标看不到。
             release_resp = await client.put(
-                release_url,
+                f"{registry_url}/api/skills/{published_id}/release",
                 headers={**(request_headers or {}), "Content-Type": "application/json"},
                 json={"version": body.version},
             )
             release_resp.raise_for_status()
-            release_result = release_resp.json()
+            # bh release 返回 204 无 body，不要 .json()。
+            release_result = {"status": release_resp.status_code}
     except httpx.HTTPStatusError as exc:
         if auth_user.auth_type != "casdoor" and exc.response.status_code in {401, 403}:
             raise HTTPException(
@@ -557,12 +622,14 @@ async def skill_publish(
             ) from exc
         detail = exc.response.text or "Upload failed"
         raise HTTPException(exc.response.status_code, detail) from exc
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(502, f"Failed to upload skill: {exc}") from exc
 
     return {
         "success": True,
-        "skill_id": f"{body.org}/{skill_name}",
+        "skill_id": published_id,
         "version": body.version,
         "upload_result": upload_result,
         "release_result": release_result,
