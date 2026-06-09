@@ -33,6 +33,7 @@ export function ChatView({
   const {
     messages,
     isStreaming,
+    isStopping,
     send,
     stop,
   } = useChat(sessionId)
@@ -88,6 +89,7 @@ export function ChatView({
           }
           onStop={stop}
           isStreaming={isStreaming}
+          isStopping={isStopping}
           mode={mode}
           onToggleMode={toggleMode}
           renderAttachments={renderAttachments}

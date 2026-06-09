@@ -143,7 +143,7 @@ export function CompactionCard({
         {canCancel ? (
           <button
             type="button"
-            onClick={() => getSocket().stop(sessionId)}
+            onClick={() => void getSocket().stop(sessionId)}
             className="shrink-0 rounded-md border border-current/15 px-2 py-0.5 text-[11px] transition-opacity hover:opacity-80"
           >
             取消整理

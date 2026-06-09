@@ -103,6 +103,12 @@ class ChatCompactAck(_AllowExtraModel):
     code: str | int | None = None
 
 
+class ChatStopAck(_AllowExtraModel):
+    status: str
+    message: str | None = None
+    code: str | int | None = None
+
+
 class AsrReady(_AllowExtraModel):
     request_id: str
     provider: str
@@ -176,6 +182,7 @@ SERVER_TO_CLIENT: dict[str, type[BaseModel] | None] = {
 
 
 ACK_EVENTS: dict[str, type[BaseModel] | None] = {
+    "chat:stop": ChatStopAck,
     "chat:compact": ChatCompactAck,
     "gis.event.analysis.request": None,
 }
@@ -187,6 +194,7 @@ __all__ = [
     "SERVER_TO_CLIENT",
     "ChatCompact",
     "ChatCompactAck",
+    "ChatStopAck",
     "ChatEnd",
     "ChatSend",
     "ChatStart",

@@ -393,6 +393,20 @@ export namespace VibeLogsEndPayloadSchema {
 }
 export type VibeLogsEndPayload = VibeLogsEndPayloadSchema.VibeLogsEndPayload
 
+export namespace ChatStopAckSchema {
+  export type Status = string
+  export type Message = (string | null)
+  export type Code = (string | number | null)
+
+  export interface ChatStopAck {
+  status: Status
+  message?: Message
+  code?: Code
+  [k: string]: unknown
+  }
+}
+export type ChatStopAck = ChatStopAckSchema.ChatStopAck
+
 export namespace ChatCompactAckSchema {
   export type Status = string
   export type Message = (string | null)
@@ -409,7 +423,7 @@ export type ChatCompactAck = ChatCompactAckSchema.ChatCompactAck
 
 export interface ClientToServerEvents {
   "chat:send": (payload: ChatSendPayload) => void
-  "chat:stop": (payload: ChatStopPayload) => void
+  "chat:stop": (payload: ChatStopPayload, ack: (response: ChatStopAck) => void) => void
   "chat:compact": (payload: ChatCompactPayload, ack: (response: ChatCompactAck) => void) => void
   "session:subscribe": (payload: SessionSubscribePayload) => void
   "session:unsubscribe": (payload: SessionUnsubscribePayload) => void

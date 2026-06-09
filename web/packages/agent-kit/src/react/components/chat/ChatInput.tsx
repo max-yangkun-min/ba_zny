@@ -96,8 +96,9 @@ import {
 
 interface Props {
   onSend: (message: MessageContent, targetSessionId?: string, model?: string | null) => void
-  onStop: () => void
+  onStop: () => void | Promise<void>
   isStreaming: boolean
+  isStopping?: boolean
   mode?: SessionMode
   onToggleMode?: () => void
   renderAttachments?: () => ReactNode
@@ -888,6 +889,7 @@ export function ChatInput({
   onSend,
   onStop,
   isStreaming,
+  isStopping = false,
   mode = "executing",
   onToggleMode,
   renderAttachments,
@@ -2060,11 +2062,16 @@ export function ChatInput({
                 {isStreaming ? (
                   <button
                     type="button"
-                    onClick={onStop}
-                    aria-label="停止生成"
-                    className="flex h-7 w-7 items-center justify-center rounded-lg bg-[hsl(var(--destructive))] text-[hsl(var(--destructive-foreground))] transition-opacity hover:opacity-80"
+                    onClick={() => void onStop()}
+                    disabled={isStopping}
+                    aria-label={isStopping ? "正在停止" : "停止生成"}
+                    className="flex h-7 w-7 items-center justify-center rounded-lg bg-[hsl(var(--destructive))] text-[hsl(var(--destructive-foreground))] transition-opacity hover:opacity-80 disabled:cursor-wait disabled:opacity-70"
                   >
-                    <Square size={13} />
+                    {isStopping ? (
+                      <Loader2 size={13} className="animate-spin" />
+                    ) : (
+                      <Square size={13} />
+                    )}
                   </button>
                 ) : (
                   <button

@@ -1179,20 +1179,36 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         }
 
     @sio.on("chat:stop")  # type: ignore[misc]
-    async def chat_stop(sid: str, data: dict) -> None:
+    async def chat_stop(sid: str, data: dict) -> dict[str, Any] | None:
         payload = await _validate_socket_payload(sio, sid, ChatStop, data)
         if payload is None:
-            return
+            return {"status": "error", "message": "Invalid stop request"}
         session_id = payload.session_id
         if not isinstance(session_id, str) or not await _require_session_owner(sid, session_id):
             await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
-            return
+            return {"status": "error", "message": "Access denied for session"}
         bg = get_background_sessions()
         task = bg.get(session_id)
-        if task and not task.done():
-            engine = get_engine()
-            engine.stop(session_id)
-            task.cancel()
+        if task is None:
+            return {"status": "idle"}
+        if task.done():
+            return {"status": "done"}
+        engine = get_engine()
+        engine.stop(session_id)
+        task.cancel()
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=30)
+        except asyncio.CancelledError:
+            return {"status": "interrupted"}
+        except TimeoutError:
+            return {
+                "status": "stopping",
+                "message": "Stop request accepted but cleanup is still running",
+            }
+        except Exception as exc:
+            log.exception("chat stop cleanup failed for session %s", session_id)
+            return {"status": "error", "message": str(exc)}
+        return {"status": "done"}
 
     @sio.on("chat:compact")  # type: ignore[misc]
     async def chat_compact(sid: str, data: dict[str, Any]) -> dict[str, Any] | Any:

@@ -931,12 +931,13 @@ async def test_server_socket_stop_emits_interrupted_turn(tmp_path: Path) -> None
             await sio.emit("session:subscribe", {"session_id": session_id})
             await sio.emit("chat:send", {"session_id": session_id, "message": "please stop"})
             await collector.wait_for("turn:start")
-            await sio.emit("chat:stop", {"session_id": session_id})
+            stop_ack = await sio.call("chat:stop", {"session_id": session_id}, timeout=10)
             interrupted = await collector.wait_for(
                 "turn:end",
                 predicate=lambda payload: payload.get("status") == "interrupted",
                 timeout=10,
             )
+            assert stop_ack["status"] == "interrupted"
             assert interrupted["status"] == "interrupted"
             assert interrupted["turn_id"]
         finally:
@@ -979,12 +980,13 @@ async def test_server_socket_stop_cancels_outer_task_before_engine_chat(
             outer_task = get_background_sessions()[session_id]
             assert not outer_task.done()
 
-            await sio.emit("chat:stop", {"session_id": session_id})
+            stop_ack = await sio.call("chat:stop", {"session_id": session_id}, timeout=10)
             chat_end = await collector.wait_for(
                 "chat:end",
                 predicate=lambda payload: payload.get("session_id") == session_id,
             )
 
+            assert stop_ack["status"] == "interrupted"
             assert chat_end["status"] == "interrupted"
             with contextlib.suppress(asyncio.CancelledError):
                 await outer_task
@@ -1024,12 +1026,13 @@ async def test_server_socket_stop_during_engine_chat_setup_emits_interrupted_cha
             await sio.emit("chat:send", {"session_id": session_id, "message": "say hello"})
             await asyncio.wait_for(chat_called.wait(), timeout=5)
 
-            await sio.emit("chat:stop", {"session_id": session_id})
+            stop_ack = await sio.call("chat:stop", {"session_id": session_id}, timeout=10)
             chat_end = await collector.wait_for(
                 "chat:end",
                 predicate=lambda payload: payload.get("session_id") == session_id,
             )
 
+            assert stop_ack["status"] == "interrupted"
             assert chat_end["status"] == "interrupted"
             assert engine.session_manager.index.get(session_id).status == SessionStatus.INTERRUPTED
         finally:

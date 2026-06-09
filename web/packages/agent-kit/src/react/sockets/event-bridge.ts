@@ -1000,7 +1000,19 @@ export class AgentSocket {
   }
 
   stop(sessionId: string) {
-    this.socket.emit("chat:stop", { session_id: sessionId })
+    return new Promise<Record<string, unknown>>((resolve, reject) => {
+      this.socket.timeout(35_000).emit(
+        "chat:stop",
+        { session_id: sessionId },
+        (err: Error | null, response: Record<string, unknown> | undefined) => {
+          if (err) {
+            reject(err)
+            return
+          }
+          resolve(response ?? {})
+        },
+      )
+    })
   }
 
   compact(sessionId: string) {

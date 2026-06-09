@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { BladeClient } from "../src/client"
+import { AgentSocket } from "../src/react/sockets/event-bridge"
 
 describe("BladeClient", () => {
   afterEach(() => {
@@ -456,14 +457,32 @@ describe("BladeClient", () => {
     expect(socket.emits.filter(([event]) => event === "chat:stop")).toHaveLength(1)
     vi.useRealTimers()
   })
+
+  it("waits for chat stop ack", async () => {
+    const client = new BladeClient({ baseUrl: "http://x" })
+    const socket = new FakeSocket()
+    vi.spyOn(client, "socket").mockReturnValue(socket as never)
+    socket.onEmit("chat:stop", (ack) => {
+      ack?.(null, { status: "interrupted" })
+    })
+
+    const agentSocket = new AgentSocket(client)
+
+    await expect(agentSocket.stop("session-1")).resolves.toEqual({ status: "interrupted" })
+    expect(socket.emits).toContainEqual(["chat:stop", { session_id: "session-1" }])
+  })
 })
 
 class FakeSocket {
   connected = true
   active = true
+  io = { on: vi.fn() }
   emits: Array<[string, unknown]> = []
   private listeners = new Map<string, Set<(payload?: unknown) => void>>()
-  private emitHandlers = new Map<string, () => void>()
+  private emitHandlers = new Map<
+    string,
+    (ack?: (err: Error | null, response?: Record<string, unknown>) => void) => void
+  >()
 
   connect() {
     this.connected = true
@@ -482,13 +501,24 @@ class FakeSocket {
     return this
   }
 
-  emit(event: string, payload: unknown) {
+  emit(
+    event: string,
+    payload: unknown,
+    ack?: (err: Error | null, response?: Record<string, unknown>) => void,
+  ) {
     this.emits.push([event, payload])
-    this.emitHandlers.get(event)?.()
+    this.emitHandlers.get(event)?.(ack)
     return this
   }
 
-  onEmit(event: string, handler: () => void) {
+  timeout() {
+    return this
+  }
+
+  onEmit(
+    event: string,
+    handler: (ack?: (err: Error | null, response?: Record<string, unknown>) => void) => void,
+  ) {
     this.emitHandlers.set(event, handler)
   }
 

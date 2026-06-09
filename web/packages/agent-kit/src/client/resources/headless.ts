@@ -53,7 +53,7 @@ export class HeadlessResource {
         socket.off("system:error", onSystemError)
         if (sendStop && !stopSent) {
           stopSent = true
-          socket.emit("chat:stop", { session_id })
+          socket.emit("chat:stop", { session_id }, () => undefined)
         }
         socket.emit("session:unsubscribe", { session_id })
       }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { getSocket } from "../api/socket"
 import type { ChatMessage, MessageContent } from "../schemas/message"
 import { useAnswerCallbackStore } from "../stores/answer-callback-store"
@@ -12,6 +12,8 @@ export function useChat(sessionId: string) {
   const isStreaming = useChatStore((s) => s.isStreaming[sessionId] ?? false)
   const mode = useSessionStore((s) => s.modes[sessionId] ?? "executing")
   const setAnswerCallback = useAnswerCallbackStore((s) => s.setAnswerCallback)
+  const [isStopping, setIsStopping] = useState(false)
+  const previousSessionIdRef = useRef(sessionId)
 
   const send = useCallback(
     (
@@ -27,9 +29,28 @@ export function useChat(sessionId: string) {
     [sessionId],
   )
 
-  const stop = useCallback(() => {
-    getSocket().stop(sessionId)
-  }, [sessionId])
+  const stop = useCallback(async () => {
+    if (isStopping) return
+    setIsStopping(true)
+    try {
+      await getSocket().stop(sessionId)
+    } catch (error) {
+      console.error("[chat] stop request failed", error)
+    } finally {
+      setIsStopping(false)
+    }
+  }, [isStopping, sessionId])
+
+  useEffect(() => {
+    if (previousSessionIdRef.current !== sessionId) {
+      previousSessionIdRef.current = sessionId
+      setIsStopping(false)
+      return
+    }
+    if (!isStreaming) {
+      setIsStopping(false)
+    }
+  }, [isStreaming, sessionId])
 
   const answer = useCallback(
     (msg: string, toolCallId: string, answerData: { selections: Record<number, number[]>; custom: Record<number, string> }) => {
@@ -43,7 +64,7 @@ export function useChat(sessionId: string) {
     return () => setAnswerCallback(sessionId, undefined)
   }, [answer, sessionId, setAnswerCallback])
 
-  return { messages, isStreaming, send, stop }
+  return { messages, isStreaming, isStopping, send, stop }
 }
 
 export function buildPendingAskUserAnswer(
