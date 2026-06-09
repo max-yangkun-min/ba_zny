@@ -16,6 +16,15 @@ from blade_agent.host.llm.client import (
 )
 from blade_agent.host.llm.compat import OpenAICompat, resolve_compat
 
+TOOL_IMAGE_OBSERVATION_REMINDER = (
+    "<system-reminder>\n"
+    "<tool-observation>\n"
+    "以下图片来自上一条工具调用结果，不是用户的新请求。\n"
+    "请把它当作当前任务的观察材料，继续完成当前任务，不要重新开始。\n"
+    "</tool-observation>\n"
+    "</system-reminder>"
+)
+
 
 class FakeDump:
     def __init__(self, **kwargs: Any) -> None:
@@ -430,11 +439,41 @@ def test_prepare_messages_user_message_mode_keeps_tool_results_contiguous() -> N
     assert prepared[1]["content"] == "tool-1 done"
     assert prepared[2]["tool_call_id"] == "call-2"
     assert prepared[2]["content"] == "tool-2 done"
-    assert prepared[3]["content"][0] == {"type": "text", "text": "以上工具返回了图片:"}
+    assert prepared[3]["content"][0] == {
+        "type": "text",
+        "text": TOOL_IMAGE_OBSERVATION_REMINDER,
+    }
     assert [part["image_url"]["url"] for part in prepared[3]["content"][1:]] == [
         "data:image/png;base64,AAA",
         "data:image/png;base64,BBB",
     ]
+
+
+def test_prepare_messages_user_message_mode_marks_trailing_tool_image_as_observation() -> None:
+    compat = OpenAICompat(
+        supports_image_input=True,
+        tool_result_image_mode="user_message",
+    )
+    messages = [
+        {"role": "assistant", "content": "成功了！让我验证成片效果："},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "call-verify"}]},
+        {
+            "role": "tool",
+            "tool_call_id": "call-verify",
+            "content": [
+                {"type": "text", "text": "已读取图片: verify_001.jpg"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+            ],
+        },
+    ]
+
+    prepared = _prepare_messages_for_request(messages, compat)
+
+    assert [msg["role"] for msg in prepared] == ["assistant", "assistant", "tool", "user"]
+    assert prepared[-1]["content"][0] == {
+        "type": "text",
+        "text": TOOL_IMAGE_OBSERVATION_REMINDER,
+    }
 
 
 def test_prepare_messages_strips_internal_tool_metadata() -> None:

@@ -222,7 +222,17 @@ def _prepare_messages_for_request(
         result.append({
             "role": "user",
             "content": [
-                {"type": "text", "text": "以上工具返回了图片:"},
+                {
+                    "type": "text",
+                    "text": (
+                        "<system-reminder>\n"
+                        "<tool-observation>\n"
+                        "以下图片来自上一条工具调用结果，不是用户的新请求。\n"
+                        "请把它当作当前任务的观察材料，继续完成当前任务，不要重新开始。\n"
+                        "</tool-observation>\n"
+                        "</system-reminder>"
+                    ),
+                },
                 *pending_tool_images,
             ],
         })
