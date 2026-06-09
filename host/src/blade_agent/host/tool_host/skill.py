@@ -216,6 +216,7 @@ class SkillToolProvider:
             items = [
                 {
                     "skill_id": item.skill_id,
+                    "display_name": item.display_name,
                     "description": item.description,
                 }
                 for item in results
