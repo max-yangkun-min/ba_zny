@@ -386,32 +386,20 @@ function AssistantMessages({
     isRenderableAssistantMessage(message, isStreaming && index === messages.length - 1)
       ? (() => {
           const isStreamingLastMessage = isStreaming && index === messages.length - 1
-          const hasText = !!getMessageText(message)
           const reasoning = message.reasoning
           const hasReasoning = !!reasoning
-          const hasAttachments =
-            getImageParts(message.content).length > 0 || getFileParts(message.content).length > 0
           const toolCalls = message.tool_calls ?? []
           const hasToolCalls = toolCalls.length > 0
-          const firstToolCallId = toolCalls[0]?.id
           const toolRenderItems = groupDetailedToolCalls(toolCalls)
-          const toolReasoning =
-            hasReasoning && !hasText && !hasAttachments && hasToolCalls && !isStreamingLastMessage
-              ? reasoning
-              : undefined
-          const contentReasoning =
-            hasReasoning && !isStreamingLastMessage && (hasText || hasAttachments || !hasToolCalls)
-              ? reasoning
-              : undefined
 
           return (
             <div
               key={message.entry_id ?? `${message.timestamp ?? "assistant"}-${index}`}
               className="flex flex-col gap-3"
             >
-              {hasReasoning && isStreamingLastMessage && (
+              {hasReasoning && (
                 <Reasoning isStreaming={isStreamingLastMessage}>
-                  <ReasoningTrigger />
+                  <ReasoningTrigger wordCount={reasoning.length} />
                   <ReasoningContent>{reasoning}</ReasoningContent>
                 </Reasoning>
               )}
@@ -419,7 +407,7 @@ function AssistantMessages({
                 message={message}
                 isStreaming={isStreamingLastMessage}
                 sessionId={sessionId}
-                reasoning={contentReasoning}
+                reasoning={undefined}
                 className={customization?.classNames?.assistantText}
               />
 
@@ -432,9 +420,7 @@ function AssistantMessages({
                           key={item.key}
                           toolCalls={item.toolCalls}
                           kind={item.kind}
-                          reasoning={
-                            item.toolCalls[0]?.id === firstToolCallId ? toolReasoning : undefined
-                          }
+                          reasoning={undefined}
                           sessionId={sessionId}
                           sessionStatus={sessionStatus}
                           askAnswers={askAnswers}
@@ -452,7 +438,7 @@ function AssistantMessages({
                         key={toolCall.id}
                         toolCall={toolCall}
                         sessionId={sessionId}
-                        reasoning={toolCall.id === firstToolCallId ? toolReasoning : undefined}
+                        reasoning={undefined}
                       />
                     ) : (
                       customization?.components?.ToolCall ? (
@@ -466,7 +452,7 @@ function AssistantMessages({
                           sessionStatus={sessionStatus}
                           level={level}
                           turnBlocks={message.blocks}
-                          reasoning={toolCall.id === firstToolCallId ? toolReasoning : undefined}
+                          reasoning={undefined}
                           customization={customization}
                         />
                       ) : (
@@ -480,7 +466,7 @@ function AssistantMessages({
                         sessionStatus={sessionStatus}
                         level={level}
                         turnBlocks={message.blocks}
-                        reasoning={toolCall.id === firstToolCallId ? toolReasoning : undefined}
+                        reasoning={undefined}
                         customization={customization}
                       />
                       )

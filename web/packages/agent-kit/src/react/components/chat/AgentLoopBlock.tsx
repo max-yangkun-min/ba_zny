@@ -398,15 +398,12 @@ function ExpandedChildAssistantMessage({
           .trim()
   const toolCalls = message.tool_calls ?? []
   const hasToolCalls = toolCalls.length > 0
-  const firstToolCallId = toolCalls[0]?.id
-  const toolReasoning = !isStreaming && !text && hasToolCalls ? message.reasoning : undefined
-  const standaloneReasoning = !isStreaming && !text && !hasToolCalls ? message.reasoning : undefined
 
   return (
     <div className="flex flex-col gap-2">
-      {message.reasoning && isStreaming && (
+      {message.reasoning && (
         <Reasoning isStreaming={isStreaming}>
-          <ReasoningTrigger />
+          <ReasoningTrigger wordCount={message.reasoning.length} />
           <ReasoningContent>{message.reasoning}</ReasoningContent>
         </Reasoning>
       )}
@@ -415,26 +412,21 @@ function ExpandedChildAssistantMessage({
           text={text}
           isStreaming={isStreaming}
           sessionId={sessionId}
-          reasoning={!isStreaming ? message.reasoning : undefined}
+          reasoning={undefined}
         />
       ) : null}
       {!text && isStreaming && (
         <span className="pl-8 text-[12px] text-[hsl(var(--muted-foreground))]">正在生成...</span>
       )}
-      {standaloneReasoning ? (
-        <div className="pl-8">
-          <ThinkingBadge reasoning={standaloneReasoning} variant="block" />
-        </div>
-      ) : null}
       {hasToolCalls && (
         <div className="flex flex-col gap-2">
-          {toolCalls.map((toolCall, index) =>
+          {toolCalls.map((toolCall) =>
             formatToolName(toolCall.name) === "Agent" ? (
               <AgentLoopBlock
                 key={toolCall.id}
                 toolCall={toolCall}
                 sessionId={sessionId}
-                reasoning={toolCall.id === firstToolCallId ? toolReasoning : undefined}
+                reasoning={undefined}
               />
             ) : (
               <ToolCallBlock
@@ -443,7 +435,7 @@ function ExpandedChildAssistantMessage({
                 sessionId={sessionId}
                 level={2}
                 turnBlocks={message.blocks}
-                reasoning={index === 0 ? toolReasoning : undefined}
+                reasoning={undefined}
               />
             ),
           )}
