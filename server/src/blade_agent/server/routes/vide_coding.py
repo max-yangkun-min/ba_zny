@@ -79,6 +79,12 @@ def create_vibe_coding_session(
     body: CreateVibeCodingSessionRequest,
     user_id: str = Depends(get_current_user_id),
 ):
+    from blade_agent.services.license_client import LicenseCheckFailed, get_license_client
+    try:
+        get_license_client().require_valid_license()
+    except LicenseCheckFailed as exc:
+        raise HTTPException(403, f"证书校验失败: {exc}") from exc
+
     templates_dir = svc.resolve_templates_dir()
     try:
         source_path = svc.template_source_path(templates_dir, body.coding_template)

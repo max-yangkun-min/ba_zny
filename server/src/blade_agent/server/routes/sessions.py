@@ -237,6 +237,12 @@ def list_sessions(
 
 @router.post("")
 def create_session(body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)):
+    from blade_agent.services.license_client import LicenseCheckFailed, get_license_client
+    try:
+        get_license_client().require_valid_license()
+    except LicenseCheckFailed as exc:
+        raise HTTPException(403, f"证书校验失败: {exc}") from exc
+
     engine = get_engine()
     try:
         validate_allowed_model(body.model)
