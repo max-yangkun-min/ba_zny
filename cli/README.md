@@ -15,8 +15,7 @@ Blade Agent 的命令行工具，agent-friendly 设计。
 ```bash
 cd cli
 make build              # 当前平台，输出 dist/blade
-make build-linux-amd64  # Linux amd64，输出 dist/blade
-make build-linux-arm64  # Linux arm64，输出 dist/blade
+make build-all          # 本机架构的 Linux 沙盒二进制，输出 dist/blade
 ```
 
 依赖：Go 1.22+。无 CGO。
