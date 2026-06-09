@@ -253,25 +253,9 @@ def resolve_builtin_skills_dir() -> Path | None:
     return None
 
 
-def sync_builtin_skills(user_workspace: Path) -> None:
-    """Sync builtin skills into session's .agent/skills/ directory."""
-    builtin_dir = resolve_builtin_skills_dir()
-    if builtin_dir is None:
-        return
-
-    target_dir = user_workspace / ".agent" / "skills"
-    target_dir.mkdir(parents=True, exist_ok=True)
-    for entry in builtin_dir.iterdir():
-        if entry.is_dir() and not entry.name.startswith(".") and entry.name != "_common":
-            dest = target_dir / entry.name
-            if dest.exists():
-                shutil.rmtree(dest)
-            shutil.copytree(entry, dest)
-
-
 def sync_session_skills(user_workspace: Path, registry: Any) -> list[str]:
     """Copy registered skill sources into the session skill directory."""
-    target_dir = user_workspace / ".agent" / "skills"
+    target_dir = user_workspace / ".agents" / "skills"
     target_dir.mkdir(parents=True, exist_ok=True)
 
     written: list[str] = []

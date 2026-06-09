@@ -31,34 +31,34 @@
 ### 列举 Topic
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/rocketmq/list_topics.py --config config.json
+python ~/.agents/skills/资源调度入口/scripts/rocketmq/list_topics.py --config config.json
 ```
 
 ### Topic 状态
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/rocketmq/topic_status.py --config config.json --topic my-topic
+python ~/.agents/skills/资源调度入口/scripts/rocketmq/topic_status.py --config config.json --topic my-topic
 ```
 
 ### 消费组消费进度
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/rocketmq/consumer_progress.py --config config.json
-python .agent/skills/builtin/资源调度入口/scripts/rocketmq/consumer_progress.py --config config.json --group my-group
+python ~/.agents/skills/资源调度入口/scripts/rocketmq/consumer_progress.py --config config.json
+python ~/.agents/skills/资源调度入口/scripts/rocketmq/consumer_progress.py --config config.json --group my-group
 ```
 
 ### 按偏移量查询消息
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/rocketmq/query_message.py --config config.json --topic my-topic
-python .agent/skills/builtin/资源调度入口/scripts/rocketmq/query_message.py --config config.json --topic my-topic --partition 0 --offset 100
+python ~/.agents/skills/资源调度入口/scripts/rocketmq/query_message.py --config config.json --topic my-topic
+python ~/.agents/skills/资源调度入口/scripts/rocketmq/query_message.py --config config.json --topic my-topic --partition 0 --offset 100
 ```
 
 ## 脚本列表
 
 | 脚本 | 说明 | 主要参数 |
 |------|------|----------|
-| `.agent/skills/builtin/资源调度入口/scripts/rocketmq/list_topics.py` | 列举所有 Topic | `--config` |
-| `.agent/skills/builtin/资源调度入口/scripts/rocketmq/topic_status.py` | 查看 Topic 状态 | `--config`, `--topic` |
-| `.agent/skills/builtin/资源调度入口/scripts/rocketmq/consumer_progress.py` | 查看消费组消费进度 | `--config`, `--group` |
-| `.agent/skills/builtin/资源调度入口/scripts/rocketmq/query_message.py` | 按偏移量查询消息 | `--config`, `--topic`, `--partition`, `--offset` |
+| `~/.agents/skills/资源调度入口/scripts/rocketmq/list_topics.py` | 列举所有 Topic | `--config` |
+| `~/.agents/skills/资源调度入口/scripts/rocketmq/topic_status.py` | 查看 Topic 状态 | `--config`, `--topic` |
+| `~/.agents/skills/资源调度入口/scripts/rocketmq/consumer_progress.py` | 查看消费组消费进度 | `--config`, `--group` |
+| `~/.agents/skills/资源调度入口/scripts/rocketmq/query_message.py` | 按偏移量查询消息 | `--config`, `--topic`, `--partition`, `--offset` |

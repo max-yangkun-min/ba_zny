@@ -140,7 +140,7 @@ def test_sync_skill_data_to_test_session_writes_test_agents_md(tmp_path: Path) -
     )
 
     assert skill_id == "发票核对"
-    assert (test_sandbox / ".agent" / "skills" / "发票核对" / "SKILL.md").is_file()
-    agents_md = (test_sandbox / ".blade" / "AGENTS.md").read_text(encoding="utf-8")
+    assert (test_sandbox / ".agents" / "skills" / "发票核对" / "SKILL.md").is_file()
+    agents_md = (test_sandbox / ".agents" / "AGENTS.md").read_text(encoding="utf-8")
     assert "当前会话用于测试技能 `发票核对`" in agents_md
     assert 'GetSkillContent(skill_id="发票核对")' in agents_md

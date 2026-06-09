@@ -29,37 +29,37 @@
 ### 列举文件夹
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/imap/list_folders.py --config config.json
+python ~/.agents/skills/资源调度入口/scripts/imap/list_folders.py --config config.json
 ```
 
 ### 列举邮件
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/imap/list_emails.py --config config.json
-python .agent/skills/builtin/资源调度入口/scripts/imap/list_emails.py --config config.json --folder INBOX --limit 50
-python .agent/skills/builtin/资源调度入口/scripts/imap/list_emails.py --config config.json --since "01-Apr-2026" --from-addr "boss@example.com"
-python .agent/skills/builtin/资源调度入口/scripts/imap/list_emails.py --config config.json --subject "报告"
+python ~/.agents/skills/资源调度入口/scripts/imap/list_emails.py --config config.json
+python ~/.agents/skills/资源调度入口/scripts/imap/list_emails.py --config config.json --folder INBOX --limit 50
+python ~/.agents/skills/资源调度入口/scripts/imap/list_emails.py --config config.json --since "01-Apr-2026" --from-addr "boss@example.com"
+python ~/.agents/skills/资源调度入口/scripts/imap/list_emails.py --config config.json --subject "报告"
 ```
 
 ### 读取邮件
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/imap/read_email.py --config config.json --uid 12345
-python .agent/skills/builtin/资源调度入口/scripts/imap/read_email.py --config config.json --folder INBOX --uid 12345
+python ~/.agents/skills/资源调度入口/scripts/imap/read_email.py --config config.json --uid 12345
+python ~/.agents/skills/资源调度入口/scripts/imap/read_email.py --config config.json --folder INBOX --uid 12345
 ```
 
 ### 下载附件
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/imap/download_attachment.py --config config.json --uid 12345
-python .agent/skills/builtin/资源调度入口/scripts/imap/download_attachment.py --config config.json --uid 12345 --output-dir /tmp/attachments
+python ~/.agents/skills/资源调度入口/scripts/imap/download_attachment.py --config config.json --uid 12345
+python ~/.agents/skills/资源调度入口/scripts/imap/download_attachment.py --config config.json --uid 12345 --output-dir /tmp/attachments
 ```
 
 ## 脚本列表
 
 | 脚本 | 说明 | 主要参数 |
 |------|------|----------|
-| `.agent/skills/builtin/资源调度入口/scripts/imap/list_folders.py` | 列举邮箱文件夹 | `--config` |
-| `.agent/skills/builtin/资源调度入口/scripts/imap/list_emails.py` | 列举邮件（支持搜索） | `--config`, `--folder`, `--limit`, `--since`, `--from-addr`, `--subject` |
-| `.agent/skills/builtin/资源调度入口/scripts/imap/read_email.py` | 读取邮件内容 | `--config`, `--folder`, `--uid` |
-| `.agent/skills/builtin/资源调度入口/scripts/imap/download_attachment.py` | 下载邮件附件 | `--config`, `--folder`, `--uid`, `--output-dir` |
+| `~/.agents/skills/资源调度入口/scripts/imap/list_folders.py` | 列举邮箱文件夹 | `--config` |
+| `~/.agents/skills/资源调度入口/scripts/imap/list_emails.py` | 列举邮件（支持搜索） | `--config`, `--folder`, `--limit`, `--since`, `--from-addr`, `--subject` |
+| `~/.agents/skills/资源调度入口/scripts/imap/read_email.py` | 读取邮件内容 | `--config`, `--folder`, `--uid` |
+| `~/.agents/skills/资源调度入口/scripts/imap/download_attachment.py` | 下载邮件附件 | `--config`, `--folder`, `--uid`, `--output-dir` |

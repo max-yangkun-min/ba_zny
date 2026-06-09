@@ -10,7 +10,6 @@ from typing import Any
 
 from ._engine_helpers import (
     short_session_id,
-    sync_builtin_skills,
     sync_session_skills,
     write_session_skill_sources_manifest,
 )
@@ -103,12 +102,12 @@ class EngineSessionCreateMixin:
         # 持久 session 容器挂的是 user 级共享 workspace，初始化文件必须写到同一路径，
         # 否则容器内 session 工作目录看不到 skills / solution snapshot。
         user_workspace = self._session_manager.sandbox_workspace_for_session(session_id)
-        skill_manifest_dir = user_workspace / ".agent" / "skills"
+        skill_manifest_dir = user_workspace / ".agents" / "skills"
         history = self._session_manager.history_store(session_id)
         try:
             synced_from_sources: list[str] = []
             if solution is None:
-                sync_builtin_skills(user_workspace)
+                # 内置 skill 不再复制到会话级；改由建容器时铺设到全局 ~/.agents/skills。
                 synced_from_sources = sync_session_skills(user_workspace, self._skill_registry)
             write_session_skill_sources_manifest(skill_manifest_dir, synced_from_sources)
             if pre_init_hook is not None:

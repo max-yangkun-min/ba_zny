@@ -126,14 +126,47 @@ class SessionExecutionRuntime(ExecutionRuntime):
         return self.runtime_for_session(session_id).background_manager
 
     async def sandbox_agents_md_for_session(self, session_id: str) -> str | None:
-        runtime = self._runtimes.get(session_id)
-        if runtime is None:
-            return None
+        # 用 runtime_for_session 惰性创建（而非只读缓存的 get），否则新会话/后端重启
+        # 后的第一轮 prompt（最重要的一轮）会因 runtime 尚未创建而拿不到 AGENTS.md。
+        # read_baked_agents_md 读取时本就会 ensure 容器，失败也只返回 None。
+        runtime = self.runtime_for_session(session_id)
         provider = runtime.sandbox.provider
         cached = provider.cached_agents_md()
         if cached is not None:
             return cached
         return await provider.read_baked_agents_md()
+
+    async def sandbox_skills_for_session(self, session_id: str) -> list:
+        """列举沙盒全局 ~/.agents/skills 下的 skill（内置 + npx -g 装的）。
+
+        供 prompt 注入 <available_skills>，让全局新装 skill 自动可发现。
+
+        用 runtime_for_session 惰性创建 runtime（而非只读缓存的 get），否则
+        后端重启后第一轮 prompt 构建时 runtime 尚未创建，全局 skill 会漏掉。
+        容器读取失败时 list_global_skills 内部已降级返回空。
+        """
+        runtime = self.runtime_for_session(session_id)
+        return await self._read_global_skills(runtime)
+
+    async def peek_sandbox_skills(self, session_id: str) -> list:
+        """非创建版：仅当 runtime/容器已存在时读全局 skill，否则返回空。
+
+        供 UI 轮询的 skill-stats/skills 端点用，避免为了计数而拉起容器。
+        """
+        runtime = self._runtimes.get(session_id)
+        if runtime is None:
+            return []
+        return await self._read_global_skills(runtime)
+
+    @staticmethod
+    async def _read_global_skills(runtime) -> list:
+        from ..skills.container_skill_source import list_global_skills
+
+        async def _exec(cmd: str) -> tuple[int, str]:
+            res = await runtime.run_command(cmd, timeout=20)
+            return res.exit_code, res.output
+
+        return await list_global_skills(_exec)
 
     def drop_session(self, session_id: str) -> None:
         runtime = self._runtimes.pop(session_id, None)

@@ -19,7 +19,7 @@ def sync_solution_skills(
     skill_registry: Any,
     biz_role_id: str | None = None,
 ) -> None:
-    target_root = workspace_root / ".agent" / "skills"
+    target_root = workspace_root / ".agents" / "skills"
     target_root.mkdir(parents=True, exist_ok=True)
 
     seen: set[str] = set()

@@ -147,15 +147,16 @@ class SessionManager:
         return self.session_root(session_id) / ".blade"
 
     def skill_root(self, session_id: str) -> Path:
-        return self.agent_meta_dir(session_id) / "skills"
+        # skill 源目录用社区标准 .agents/skills（与内部元目录 .agent/ 平级）。
+        return self.user_workspace(session_id) / ".agents" / "skills"
 
     def sandbox_skill_root(self, session_id: str) -> Path:
-        """容器内 session 工作目录 .agent/skills 对应的 host 路径。
+        """容器内 session 工作目录 .agents/skills 对应的 host 路径。
 
-        持久 session 时返回 user 级共享 workspace 的 .agent/skills（与
+        持久 session 时返回 user 级共享 workspace 的 .agents/skills（与
         sandbox_workspace_for_session 一致）；临时 session 时与 skill_root 相同。
         """
-        return self.sandbox_workspace_for_session(session_id) / ".agent" / "skills"
+        return self.sandbox_workspace_for_session(session_id) / ".agents" / "skills"
 
     def artifacts_dir(self, session_id: str) -> Path:
         return self.agent_meta_dir(session_id) / "artifacts"

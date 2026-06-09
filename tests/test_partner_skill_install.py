@@ -157,7 +157,7 @@ def test_install_partner_skill_writes_files_and_overwrites_idempotently(tmp_path
         ),
     )
 
-    skill_dir = session_workspace / ".agent" / "skills" / make_skill_disk_path("partner", "demo")
+    skill_dir = session_workspace / ".agents" / "skills" / make_skill_disk_path("partner", "demo")
     assert first.overwritten is False
     assert first.file_count == 2
     assert first.skill_dir == str(skill_dir.resolve())
@@ -199,7 +199,7 @@ def test_install_partner_skill_preserves_existing_on_mid_write_failure(tmp_path:
         ),
     )
 
-    skill_dir = session_workspace / ".agent" / "skills" / make_skill_disk_path("partner", "demo")
+    skill_dir = session_workspace / ".agents" / "skills" / make_skill_disk_path("partner", "demo")
     assert (skill_dir / "keep.txt").read_text(encoding="utf-8") == "original\n"
 
     # 下一次 install 内部冲突（先写 a，再想写 a/b.txt）
@@ -224,7 +224,7 @@ def test_install_partner_skill_preserves_existing_on_mid_write_failure(tmp_path:
     assert (skill_dir / "keep.txt").read_text(encoding="utf-8") == "original\n"
     # 临时 staging 目录也不应残留
     staging_candidates = list(
-        (session_workspace / ".agent" / "skills" / "partner").glob(".demo.incoming*")
+        (session_workspace / ".agents" / "skills" / "partner").glob(".demo.incoming*")
     )
     assert staging_candidates == []
 
@@ -299,13 +299,13 @@ def test_install_skill_api_writes_files_and_persists_tool_bridge(tmp_path: Path)
     assert response.json() == {
         "name": "partner/demo",
         "skill_dir": str(
-            (sandbox / ".agent" / "skills" / make_skill_disk_path("partner", "demo")).resolve()
+            (sandbox / ".agents" / "skills" / make_skill_disk_path("partner", "demo")).resolve()
         ),
         "file_count": 2,
         "overwritten": False,
     }
     assert (
-        sandbox / ".agent" / "skills" / make_skill_disk_path("partner", "demo") / "tools.py"
+        sandbox / ".agents" / "skills" / make_skill_disk_path("partner", "demo") / "tools.py"
     ).read_text(encoding="utf-8") == "def main():\n    return 'ok'\n"
 
     session_skills = engine.skill_registry.get_session_skills(sandbox)

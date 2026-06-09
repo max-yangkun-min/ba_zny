@@ -34,34 +34,34 @@
 ### 列举 Topic
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/kafka/list_topics.py --config config.json
+python ~/.agents/skills/资源调度入口/scripts/kafka/list_topics.py --config config.json
 ```
 
 ### Topic 详情
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/kafka/describe_topic.py --config config.json --topic my-topic
+python ~/.agents/skills/资源调度入口/scripts/kafka/describe_topic.py --config config.json --topic my-topic
 ```
 
 ### 消费消息
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/kafka/consume_messages.py --config config.json --topic my-topic
-python .agent/skills/builtin/资源调度入口/scripts/kafka/consume_messages.py --config config.json --topic my-topic --count 20 --from-beginning
+python ~/.agents/skills/资源调度入口/scripts/kafka/consume_messages.py --config config.json --topic my-topic
+python ~/.agents/skills/资源调度入口/scripts/kafka/consume_messages.py --config config.json --topic my-topic --count 20 --from-beginning
 ```
 
 ### 消费组信息
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/kafka/consumer_group_info.py --config config.json
-python .agent/skills/builtin/资源调度入口/scripts/kafka/consumer_group_info.py --config config.json --group my-group
+python ~/.agents/skills/资源调度入口/scripts/kafka/consumer_group_info.py --config config.json
+python ~/.agents/skills/资源调度入口/scripts/kafka/consumer_group_info.py --config config.json --group my-group
 ```
 
 ## 脚本列表
 
 | 脚本 | 说明 | 主要参数 |
 |------|------|----------|
-| `.agent/skills/builtin/资源调度入口/scripts/kafka/list_topics.py` | 列举所有 Topic | `--config` |
-| `.agent/skills/builtin/资源调度入口/scripts/kafka/describe_topic.py` | 查看 Topic 分区详情 | `--config`, `--topic` |
-| `.agent/skills/builtin/资源调度入口/scripts/kafka/consume_messages.py` | 消费预览消息 | `--config`, `--topic`, `--count`, `--from-beginning` |
-| `.agent/skills/builtin/资源调度入口/scripts/kafka/consumer_group_info.py` | 查看消费组偏移量 | `--config`, `--group` |
+| `~/.agents/skills/资源调度入口/scripts/kafka/list_topics.py` | 列举所有 Topic | `--config` |
+| `~/.agents/skills/资源调度入口/scripts/kafka/describe_topic.py` | 查看 Topic 分区详情 | `--config`, `--topic` |
+| `~/.agents/skills/资源调度入口/scripts/kafka/consume_messages.py` | 消费预览消息 | `--config`, `--topic`, `--count`, `--from-beginning` |
+| `~/.agents/skills/资源调度入口/scripts/kafka/consumer_group_info.py` | 查看消费组偏移量 | `--config`, `--group` |

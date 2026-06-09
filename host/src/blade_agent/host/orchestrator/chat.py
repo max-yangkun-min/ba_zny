@@ -143,6 +143,7 @@ class ChatOrchestrator:
         compaction_enabled: bool = False,
         env_resolver: EnvResolver | None = None,
         sandbox_agents_md_resolver: Callable[[str], Awaitable[str | None]] | None = None,
+        sandbox_skills_resolver: Callable[[str], Awaitable[list]] | None = None,
         session_access_host_resolver: Callable[[str], Any | None] | None = None,
     ) -> None:
         self._llm = llm
@@ -170,6 +171,7 @@ class ChatOrchestrator:
         self._compaction_enabled = compaction_enabled
         self._env_resolver = env_resolver
         self._sandbox_agents_md_resolver = sandbox_agents_md_resolver
+        self._sandbox_skills_resolver = sandbox_skills_resolver
         self._session_access_host_resolver = session_access_host_resolver
         self._running_tasks: dict[str, asyncio.Task[ChatResult]] = {}
         self._compaction_tasks: dict[str, CompactionTaskState] = {}
@@ -421,6 +423,11 @@ class ChatOrchestrator:
             if self._sandbox_agents_md_resolver is not None
             else None
         )
+        sandbox_skills = (
+            await self._sandbox_skills_resolver(session_info.id)
+            if self._sandbox_skills_resolver is not None
+            else []
+        )
         prompt, injection_result = self._build_prompt(
             message=request.message,
             template=template,
@@ -436,6 +443,7 @@ class ChatOrchestrator:
             registry_token=request.registry_token,
             skill_tools_enabled=solution.skill_tools_enabled if solution is not None else True,
             sandbox_agents_md=sandbox_agents_md,
+            sandbox_skills=sandbox_skills,
             headless=request.headless,
             output_schema=request.output_schema,
         )
@@ -939,6 +947,7 @@ class ChatOrchestrator:
         registry_token: str | None = None,
         skill_tools_enabled: bool = True,
         sandbox_agents_md: str | None = None,
+        sandbox_skills: list | None = None,
         headless: bool = False,
         output_schema: dict[str, Any] | None = None,
     ) -> tuple[PromptBuildResult, InjectionResult | None]:
@@ -963,6 +972,13 @@ class ChatOrchestrator:
             if self._skill_registry is not None and skill_tools_enabled
             else []
         )
+        # 并入沙盒全局 skill（内置 + npx -g 装的），按 skill_id 去重（会话级优先），
+        # 让全局新装的 skill 自动出现在 <available_skills>。
+        if sandbox_skills and skill_tools_enabled:
+            seen_ids = {m.skill_id for m in session_skills}
+            session_skills = list(session_skills) + [
+                m for m in sandbox_skills if m.skill_id not in seen_ids
+            ]
         auto_search_results = (
             self._skill_registry.auto_search(
                 message, session_dir=session_dir, registry_token=registry_token,

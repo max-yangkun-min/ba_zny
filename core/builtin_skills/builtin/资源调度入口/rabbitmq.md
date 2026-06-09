@@ -32,33 +32,33 @@
 ### 列举队列
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/rabbitmq/list_queues.py --config config.json
+python ~/.agents/skills/资源调度入口/scripts/rabbitmq/list_queues.py --config config.json
 ```
 
 ### 列举 Exchange
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/rabbitmq/list_exchanges.py --config config.json
+python ~/.agents/skills/资源调度入口/scripts/rabbitmq/list_exchanges.py --config config.json
 ```
 
 ### 队列详情
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/rabbitmq/queue_detail.py --config config.json --queue my-queue
+python ~/.agents/skills/资源调度入口/scripts/rabbitmq/queue_detail.py --config config.json --queue my-queue
 ```
 
 ### 预览消息
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/rabbitmq/peek_messages.py --config config.json --queue my-queue
-python .agent/skills/builtin/资源调度入口/scripts/rabbitmq/peek_messages.py --config config.json --queue my-queue --count 10
+python ~/.agents/skills/资源调度入口/scripts/rabbitmq/peek_messages.py --config config.json --queue my-queue
+python ~/.agents/skills/资源调度入口/scripts/rabbitmq/peek_messages.py --config config.json --queue my-queue --count 10
 ```
 
 ## 脚本列表
 
 | 脚本 | 说明 | 主要参数 |
 |------|------|----------|
-| `.agent/skills/builtin/资源调度入口/scripts/rabbitmq/list_queues.py` | 列举所有队列（含消息数、消费者数） | `--config` |
-| `.agent/skills/builtin/资源调度入口/scripts/rabbitmq/list_exchanges.py` | 列举所有 Exchange（含类型） | `--config` |
-| `.agent/skills/builtin/资源调度入口/scripts/rabbitmq/queue_detail.py` | 查看队列详细信息 | `--config`, `--queue` |
-| `.agent/skills/builtin/资源调度入口/scripts/rabbitmq/peek_messages.py` | 预览队列消息（不消费） | `--config`, `--queue`, `--count` |
+| `~/.agents/skills/资源调度入口/scripts/rabbitmq/list_queues.py` | 列举所有队列（含消息数、消费者数） | `--config` |
+| `~/.agents/skills/资源调度入口/scripts/rabbitmq/list_exchanges.py` | 列举所有 Exchange（含类型） | `--config` |
+| `~/.agents/skills/资源调度入口/scripts/rabbitmq/queue_detail.py` | 查看队列详细信息 | `--config`, `--queue` |
+| `~/.agents/skills/资源调度入口/scripts/rabbitmq/peek_messages.py` | 预览队列消息（不消费） | `--config`, `--queue`, `--count` |

@@ -231,6 +231,10 @@ class SkillMeta:
     dir_name: str = ""
     description: str = ""
     md_path: str = ""
+    # "host"：md_path 是宿主文件路径（会话 / registry 下载 / 内置源，默认）。
+    # "container"：md_path 是容器内路径（沙盒全局 ~/.agents/skills），需经 Docker
+    # API 读取，宿主文件系统不可见。
+    source_kind: str = "host"
     local: bool = True
     sandbox_type: str = "default"
     agent: str = ""
@@ -711,7 +715,7 @@ class SkillRegistry:
         root = Path(session_skills_root)
         if root.name == "skills":
             return root
-        candidate = root / ".agent" / "skills"
+        candidate = root / ".agents" / "skills"
         if candidate.exists():
             return candidate
         return root

@@ -591,14 +591,14 @@ async def test_real_full_chain_run_skill_tool_installs_requirements_txt(tmp_path
     skills_root.mkdir()
 
     package_name = f"reqpkg_{uuid.uuid4().hex[:8]}"
-    session_skill_dir = workspace / ".agent" / "skills" / "reqskill"
+    session_skill_dir = workspace / ".agents" / "skills" / "reqskill"
     _write_requirements_skill(
         session_skill_dir,
         package_name,
         "installed-from-requirements",
     )
     (session_skill_dir / "requirements.txt").write_text(
-        f"/root/智能助手工作空间/{session_id}/.agent/skills/reqskill/vendorpkg\n",
+        f"/root/智能助手工作空间/{session_id}/.agents/skills/reqskill/vendorpkg\n",
         encoding="utf-8",
     )
 

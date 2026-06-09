@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
-import shutil
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -794,41 +793,8 @@ async def test_engine_background_completion_does_not_trigger_chat_when_running(
         engine.chat_orchestrator.running_tasks.pop(session_id, None)
 
 
-def test_engine_create_session_syncs_builtin_skills(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    builtin_dir = tmp_path / "builtin_skills"
-    builtin_skill_dir = builtin_dir / make_skill_disk_path("builtin", "demo")
-    builtin_skill_dir.mkdir(parents=True)
-    (builtin_skill_dir / "SKILL.md").write_text(
-        "---\nname: demo\ndescription: 示例技能\n---\nbody\n",
-        encoding="utf-8",
-    )
-    (builtin_dir / ".hidden-skill").mkdir()
-    (builtin_dir / "README.md").write_text("ignored\n", encoding="utf-8")
-
-    monkeypatch.setattr(
-        "blade_agent.host._engine_helpers.resolve_builtin_skills_dir",
-        lambda: builtin_dir,
-    )
-
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-    )
-
-    session_id = engine.create_session("intent")
-    session_skills_dir = engine.session_manager.user_workspace(session_id) / ".agent" / "skills"
-
-    assert (session_skills_dir / make_skill_disk_path("builtin", "demo") / "SKILL.md").is_file()
-    assert not (session_skills_dir / ".hidden-skill").exists()
-    assert not (session_skills_dir / "README.md").exists()
-
-
-def test_engine_skill_stats_and_session_skills_use_skill_id(
+@pytest.mark.asyncio
+async def test_engine_skill_stats_and_session_skills_use_skill_id(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -862,21 +828,21 @@ def test_engine_skill_stats_and_session_skills_use_skill_id(
     session_id = engine.create_session("intent")
     session_skill_path = (
         engine.session_manager.user_workspace(session_id)
-        / ".agent"
+        / ".agents"
         / "skills"
         / make_skill_disk_path("builtin", "skill-registry")
         / "SKILL.md"
     )
     local_skill_path = local_dir / make_skill_disk_path("builtin", "skill-registry") / "SKILL.md"
 
-    assert engine.get_skill_stats(session_id) == {
+    assert await engine.get_skill_stats(session_id) == {
         "loaded_skill_count": 1,
         "loaded_skill_names": ["builtin/skill-registry"],
         "remote_configured": False,
         "remote_connected": False,
         "installed_skill_count": 0,
     }
-    assert engine.list_session_skills(session_id) == [
+    assert await engine.list_session_skills(session_id) == [
         {
             "skill_id": "builtin/skill-registry",
             "display_name": "Skill Registry 探索指南",
@@ -926,50 +892,3 @@ def test_resolve_builtin_skills_dir_from_git_root(
     assert helpers_module.resolve_builtin_skills_dir() == builtin_dir
 
 
-@pytest.mark.asyncio
-async def test_engine_chat_does_not_resync_builtin_skills_for_existing_session(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    builtin_dir = tmp_path / "builtin_skills"
-    builtin_skill_dir = builtin_dir / make_skill_disk_path("builtin", "demo")
-    builtin_skill_dir.mkdir(parents=True)
-    builtin_skill_file = builtin_skill_dir / "SKILL.md"
-    builtin_skill_file.write_text(
-        "---\nname: demo\ndescription: 初版技能\n---\nbody\n",
-        encoding="utf-8",
-    )
-
-    monkeypatch.setattr(
-        "blade_agent.host._engine_helpers.resolve_builtin_skills_dir",
-        lambda: builtin_dir,
-    )
-
-    orchestrator = _RecordingChatOrchestrator()
-    engine = Engine(
-        tmp_path / "skills",
-        tmp_path / "workspace",
-        EngineConfig(model="engine-model"),
-        llm_client=_StubLLM(),
-        chat_orchestrator=orchestrator,
-    )
-    session_id = engine.create_session("intent")
-    session_skill_file = (
-        engine.session_manager.user_workspace(session_id)
-        / ".agent"
-        / "skills"
-        / make_skill_disk_path("builtin", "demo")
-        / "SKILL.md"
-    )
-    assert "初版技能" in session_skill_file.read_text(encoding="utf-8")
-
-    builtin_skill_file.write_text(
-        "---\nname: demo\ndescription: 新版技能\n---\nbody\n",
-        encoding="utf-8",
-    )
-    shutil.rmtree(session_skill_file.parent)
-
-    await engine.chat(session_id, "hello")
-
-    assert not session_skill_file.exists()
-    assert orchestrator.calls[0][0].session_id == session_id

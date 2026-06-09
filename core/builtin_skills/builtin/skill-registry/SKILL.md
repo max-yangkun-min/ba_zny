@@ -1,4 +1,5 @@
 ---
+blade_builtin: true
 name: Skill Registry 探索指南
 description: 当智能体任务自己无法完成用户给的任务时，阅读本技能，引导智能体探索技能库，发现和理解可用技能
 ---

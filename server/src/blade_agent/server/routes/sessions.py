@@ -654,20 +654,20 @@ def list_background_tasks(
 
 
 @router.get("/{session_id}/skill-stats")
-def get_skill_stats(
+async def get_skill_stats(
     session_id: str,
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
     engine = get_engine()
     _get_owned_session(engine, session_id, auth.user_id)
-    return engine.get_skill_stats(session_id, registry_token=_registry_token(auth))
+    return await engine.get_skill_stats(session_id, registry_token=_registry_token(auth))
 
 
 @router.get("/{session_id}/skills")
-def list_session_skills(session_id: str, user_id: str = Depends(get_current_user_id)):
+async def list_session_skills(session_id: str, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
-    return engine.list_session_skills(session_id)
+    return await engine.list_session_skills(session_id)
 
 
 @router.get("/{session_id}/background-tasks/{task_id}")

@@ -26,34 +26,34 @@
 ### 列举文件
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/local/list_files.py --config config.json
-python .agent/skills/builtin/资源调度入口/scripts/local/list_files.py --config config.json --path /data/shared/logs --pattern "*.csv" --recursive
+python ~/.agents/skills/资源调度入口/scripts/local/list_files.py --config config.json
+python ~/.agents/skills/资源调度入口/scripts/local/list_files.py --config config.json --path /data/shared/logs --pattern "*.csv" --recursive
 ```
 
 ### 查看文件信息
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/local/file_info.py --config config.json --path /data/shared/report.csv
+python ~/.agents/skills/资源调度入口/scripts/local/file_info.py --config config.json --path /data/shared/report.csv
 ```
 
 ### 读取文件内容
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/local/read_file.py --config config.json --path /data/shared/report.csv --lines 100
-python .agent/skills/builtin/资源调度入口/scripts/local/read_file.py --config config.json --path /data/shared/report.csv --offset 50 --lines 20
+python ~/.agents/skills/资源调度入口/scripts/local/read_file.py --config config.json --path /data/shared/report.csv --lines 100
+python ~/.agents/skills/资源调度入口/scripts/local/read_file.py --config config.json --path /data/shared/report.csv --offset 50 --lines 20
 ```
 
 ### 搜索文件内容
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/local/search_content.py --config config.json --pattern "error|warn" --path /data/shared/logs --glob "*.log"
+python ~/.agents/skills/资源调度入口/scripts/local/search_content.py --config config.json --pattern "error|warn" --path /data/shared/logs --glob "*.log"
 ```
 
 ## 脚本列表
 
 | 脚本 | 说明 | 主要参数 |
 |------|------|----------|
-| `.agent/skills/builtin/资源调度入口/scripts/local/list_files.py` | 列举目录中的文件 | `--config`, `--path`, `--pattern`, `--recursive` |
-| `.agent/skills/builtin/资源调度入口/scripts/local/file_info.py` | 查看文件详细信息 | `--config`, `--path` |
-| `.agent/skills/builtin/资源调度入口/scripts/local/read_file.py` | 读取和预览文件内容 | `--config`, `--path`, `--lines`, `--offset` |
-| `.agent/skills/builtin/资源调度入口/scripts/local/search_content.py` | 在文件中搜索内容 | `--config`, `--pattern`, `--path`, `--glob` |
+| `~/.agents/skills/资源调度入口/scripts/local/list_files.py` | 列举目录中的文件 | `--config`, `--path`, `--pattern`, `--recursive` |
+| `~/.agents/skills/资源调度入口/scripts/local/file_info.py` | 查看文件详细信息 | `--config`, `--path` |
+| `~/.agents/skills/资源调度入口/scripts/local/read_file.py` | 读取和预览文件内容 | `--config`, `--path`, `--lines`, `--offset` |
+| `~/.agents/skills/资源调度入口/scripts/local/search_content.py` | 在文件中搜索内容 | `--config`, `--pattern`, `--path`, `--glob` |

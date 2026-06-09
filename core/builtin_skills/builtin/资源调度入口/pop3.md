@@ -30,26 +30,26 @@
 ### 邮箱统计
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/pop3/stat.py --config config.json
+python ~/.agents/skills/资源调度入口/scripts/pop3/stat.py --config config.json
 ```
 
 ### 列举邮件
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/pop3/list_emails.py --config config.json
-python .agent/skills/builtin/资源调度入口/scripts/pop3/list_emails.py --config config.json --limit 50
+python ~/.agents/skills/资源调度入口/scripts/pop3/list_emails.py --config config.json
+python ~/.agents/skills/资源调度入口/scripts/pop3/list_emails.py --config config.json --limit 50
 ```
 
 ### 读取邮件
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/pop3/read_email.py --config config.json --index 1
+python ~/.agents/skills/资源调度入口/scripts/pop3/read_email.py --config config.json --index 1
 ```
 
 ## 脚本列表
 
 | 脚本 | 说明 | 主要参数 |
 |------|------|----------|
-| `.agent/skills/builtin/资源调度入口/scripts/pop3/stat.py` | 查看邮箱统计信息 | `--config` |
-| `.agent/skills/builtin/资源调度入口/scripts/pop3/list_emails.py` | 列举最近邮件 | `--config`, `--limit` |
-| `.agent/skills/builtin/资源调度入口/scripts/pop3/read_email.py` | 读取指定邮件内容 | `--config`, `--index` |
+| `~/.agents/skills/资源调度入口/scripts/pop3/stat.py` | 查看邮箱统计信息 | `--config` |
+| `~/.agents/skills/资源调度入口/scripts/pop3/list_emails.py` | 列举最近邮件 | `--config`, `--limit` |
+| `~/.agents/skills/资源调度入口/scripts/pop3/read_email.py` | 读取指定邮件内容 | `--config`, `--index` |

@@ -53,7 +53,7 @@ def set_bound_skill(engine: Engine, session_id: str, skill_id: str) -> bool:
     previous_intent = info.intent
     # 持久 session 的 skills snapshot 写到 user 级共享路径，否则容器看不到。
     user_workspace = session_manager.sandbox_workspace_for_session(session_id)
-    skills_dir = user_workspace / ".agent" / "skills"
+    skills_dir = user_workspace / ".agents" / "skills"
     skills_dir.mkdir(parents=True, exist_ok=True)
     meta = engine._skill_registry.resolve_skill(skill_id, skills_dir)
     if meta is None:

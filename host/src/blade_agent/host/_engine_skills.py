@@ -89,7 +89,17 @@ class EngineSkillMixin:
             "content": content,
         }
 
-    def get_skill_stats(
+    async def _peek_global_skills(self, session_id: str) -> list:
+        """读沙盒全局 ~/.agents/skills（非创建，仅容器已存在时）。失败返回空。"""
+        resolver = getattr(self._execution_runtime, "peek_sandbox_skills", None)
+        if resolver is None:
+            return []
+        try:
+            return await resolver(session_id)
+        except Exception:
+            return []
+
+    async def get_skill_stats(
         self,
         session_id: str,
         *,
@@ -98,12 +108,19 @@ class EngineSkillMixin:
         session_skills = self._skill_registry.get_session_skills(
             self._session_manager.sandbox_skill_root(session_id)
         )
+        # 并入全局 skill（内置 + npx -g 装的），与智能体 <available_skills> 一致；
+        # 按 skill_id 去重，会话级优先。
+        seen = {s.skill_id for s in session_skills}
+        global_skills = [
+            g for g in await self._peek_global_skills(session_id) if g.skill_id not in seen
+        ]
+        loaded = list(session_skills) + global_skills
         remote_connected, installed_skill_count = self._skill_registry.count_installed_skills(
             registry_token
         )
         return {
-            "loaded_skill_count": len(session_skills),
-            "loaded_skill_names": [skill.skill_id for skill in session_skills],
+            "loaded_skill_count": len(loaded),
+            "loaded_skill_names": [skill.skill_id for skill in loaded],
             "remote_configured": self._skill_registry.remote_configured,
             "remote_connected": remote_connected,
             "installed_skill_count": installed_skill_count,
@@ -119,12 +136,29 @@ class EngineSkillMixin:
             "installed_skill_count": installed_skill_count,
         }
 
-    def list_session_skills(self, session_id: str) -> list[dict[str, Any]]:
+    async def list_session_skills(self, session_id: str) -> list[dict[str, Any]]:
         session_dir = self._session_manager.sandbox_skill_root(session_id)
-        return [
-            self._skill_summary(meta)
-            for meta in self._skill_registry.get_session_skills(session_dir)
-        ]
+        session_skills = self._skill_registry.get_session_skills(session_dir)
+        summaries = [self._skill_summary(meta) for meta in session_skills]
+        seen = {s.skill_id for s in session_skills}
+        for meta in await self._peek_global_skills(session_id):
+            if meta.skill_id in seen:
+                continue
+            summaries.append(self._container_skill_summary(meta))
+        return summaries
+
+    @staticmethod
+    def _container_skill_summary(meta: SkillMeta) -> dict[str, Any]:
+        """全局容器 skill 的 summary：md_path 是容器路径，不读宿主文件。"""
+        return {
+            "skill_id": meta.skill_id,
+            "display_name": meta.display_name or meta._parsed_name or "",
+            "dir_name": meta.dir_name,
+            "description": meta.description,
+            "path": meta.md_path,
+            "references": [],
+            "local": meta.local,
+        }
 
     def reset_skill_test(
         self,

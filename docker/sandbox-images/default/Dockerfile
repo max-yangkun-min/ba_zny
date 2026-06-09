@@ -152,10 +152,12 @@ RUN set -e; \
     step_end="$(date +%s)"; \
     echo "sandbox build step done: apt cleanup $(date -Is) elapsed=$((step_end - step_start))s"
 
-RUN mkdir -p "/root/智能助手工作空间" /opt/blade/skills /root/.blade /opt/blade/sandbox-meta
+RUN mkdir -p "/root/智能助手工作空间" /opt/blade/skills /opt/blade/sandbox-meta
 
-# AGENTS.md：智能体启动时由 host 自动注入到 system prompt（host 读 ~/.blade/AGENTS.md）
-COPY docker/sandbox-images/default/AGENTS.md.tmpl /root/.blade/AGENTS.md
+# AGENTS.md：沙盒环境描述，host 启动时注入 system prompt。
+# 烘焙到 /opt/blade/sandbox-meta（不被挂载遮蔽）；host 直接从这里读。
+# 不能放 /root/.blade —— 持久化 user-home 卷会把整个 /root 挂载遮蔽掉，文档会丢。
+COPY docker/sandbox-images/default/AGENTS.md.tmpl /opt/blade/sandbox-meta/AGENTS.md
 # 完整包清单：智能体需要确认某个包是否存在/查精确版本时读这里
 COPY docker/sandbox-images/default/apt-packages.txt \
      docker/sandbox-images/default/requirements-sci.txt \

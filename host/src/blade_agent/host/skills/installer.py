@@ -117,7 +117,7 @@ def upload_session_skill(
     normalized_files = _validate_files(req.files)
     org_name, skill_name = req.name.split("/", 1)
 
-    skills_root = session_workspace / ".agent" / "skills"
+    skills_root = session_workspace / ".agents" / "skills"
     skills_root.mkdir(parents=True, exist_ok=True)
     target = (skills_root / org_name / skill_name).resolve()
     # 临时目录放在同一父目录下以保证 rename 是同盘原子操作

@@ -229,10 +229,11 @@ async def test_full_chain_run_skill_tool_docker(tmp_path: Path) -> None:
     assert payload["skill_id"] == "math/calc"
     assert payload["tool_name"] == "add"
 
-    # Verify Docker path was used
-    assert len(provider.execute_calls) == 1
-    assert "python3" in provider.execute_calls[0]["command"]
-    assert provider.execute_calls[0]["sandbox_type"] == "default"
+    # Verify Docker path was used。解析 registry skill 前会先探测容器全局 skill
+    # （会话 → 容器 → registry 的优先级），故按 python3 取真正的 skill 执行调用。
+    skill_calls = [c for c in provider.execute_calls if "python3" in c["command"]]
+    assert len(skill_calls) == 1
+    assert skill_calls[0]["sandbox_type"] == "default"
 
 
 @pytest.mark.asyncio
@@ -257,7 +258,8 @@ async def test_full_chain_run_skill_tool_custom_sandbox_type(tmp_path: Path) -> 
         context=_context(tmp_path),
     )
 
-    assert provider.execute_calls[0]["sandbox_type"] == "data-science"
+    skill_calls = [c for c in provider.execute_calls if "python3" in c["command"]]
+    assert skill_calls[0]["sandbox_type"] == "data-science"
 
 
 @pytest.mark.asyncio
@@ -653,7 +655,7 @@ async def test_local_mode_injects_workspace_cwd_and_skill_state_dir(tmp_path: Pa
     sessions_root = tmp_path / "sessions"
     session_id = "session-local"
     user_workspace = sessions_root / session_id / "workspace"
-    skill_root = user_workspace / ".agent" / "skills"
+    skill_root = user_workspace / ".agents" / "skills"
     skill_dir = _write_skill(skill_root, make_skill_disk_path("local", "state"))
     (skill_dir / "SKILL.md").write_text(
         "---\nname: local/state\ndescription: 测试技能\n---\nbody\n",
@@ -714,7 +716,7 @@ async def test_docker_mode_injects_container_skill_state_dir(tmp_path: Path) -> 
     sessions_root = tmp_path / "sessions"
     session_id = "session-docker"
     user_workspace = sessions_root / session_id / "workspace"
-    skill_root = user_workspace / ".agent" / "skills"
+    skill_root = user_workspace / ".agents" / "skills"
     skill_dir = _write_skill(skill_root, make_skill_disk_path("docker", "state"))
     (skill_dir / "SKILL.md").write_text(
         "---\nname: docker/state\ndescription: 测试技能\n---\nbody\n",
@@ -758,7 +760,7 @@ async def test_docker_mode_injects_container_skill_state_dir(tmp_path: Path) -> 
 
     assert result.is_error is False
     payload = json.loads(result.output)
-    expected_state_dir = "/root/智能助手工作空间/test-session/.agent/skills/docker/state"
+    expected_state_dir = "/root/智能助手工作空间/test-session/.agents/skills/docker/state"
     assert payload["result"] == {
         "session_dir": "/root/智能助手工作空间/test-session",
         "skill_state_dir": expected_state_dir,

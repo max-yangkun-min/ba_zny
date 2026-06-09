@@ -77,7 +77,7 @@ def test_build_skills_prompt_uses_sandbox_paths_for_session_skills(tmp_path: Pat
     session_skill = SkillMeta(
         skill_id="session-skill",
         description="会话内技能",
-        md_path=str(workspace / ".agent" / "skills" / "demo" / "SKILL.md"),
+        md_path=str(workspace / ".agents" / "skills" / "demo" / "SKILL.md"),
     )
     global_skill = SkillMeta(
         skill_id="global-skill",
@@ -90,7 +90,7 @@ def test_build_skills_prompt_uses_sandbox_paths_for_session_skills(tmp_path: Pat
         user_workspace=workspace,
     )
 
-    assert f'path="{DISPLAY_ROOT}/.agent/skills/demo/SKILL.md"' in prompt
+    assert f'path="{DISPLAY_ROOT}/.agents/skills/demo/SKILL.md"' in prompt
     assert str(workspace) not in prompt
     assert str(global_skill.md_path) not in prompt
     assert '<skill id="global-skill">全局技能</skill>' in prompt
@@ -189,7 +189,7 @@ async def test_read_document_metadata_uses_sandbox_path_when_enabled(
 @pytest.mark.asyncio
 async def test_run_skill_tool_scrubs_host_paths_from_nested_error_payload(tmp_path: Path) -> None:
     workspace = _workspace(tmp_path)
-    skill_root = workspace / ".agent" / "skills"
+    skill_root = workspace / ".agents" / "skills"
     skill_dir = skill_root / "demo"
     skill_dir.mkdir(parents=True)
     meta = SkillMeta(
@@ -202,7 +202,7 @@ async def test_run_skill_tool_scrubs_host_paths_from_nested_error_payload(tmp_pa
         sandbox=SimpleNamespace(supports_deps_install=lambda: True),
         container_skill_location=lambda _skill_dir: (
             "session",
-            f"{DISPLAY_ROOT}/.agent/skills/demo",
+            f"{DISPLAY_ROOT}/.agents/skills/demo",
         ),
     )
     provider = SkillToolProvider(
@@ -220,7 +220,7 @@ async def test_run_skill_tool_scrubs_host_paths_from_nested_error_payload(tmp_pa
         async def call_tool(self, *args, **kwargs) -> ToolResult:
             return ToolResult(
                 output=json.dumps(
-                    {"error": f"tool failed at {(workspace / '.agent' / 'skills' / 'demo' / 'tools.py')}"},
+                    {"error": f"tool failed at {(workspace / '.agents' / 'skills' / 'demo' / 'tools.py')}"},
                     ensure_ascii=False,
                 ),
                 is_error=True,
@@ -243,7 +243,7 @@ async def test_run_skill_tool_scrubs_host_paths_from_nested_error_payload(tmp_pa
     payload = json.loads(result.output)
     assert result.is_error is True
     assert payload["result"]["error"] == (
-        f"tool failed at {DISPLAY_ROOT}/.agent/skills/demo/tools.py"
+        f"tool failed at {DISPLAY_ROOT}/.agents/skills/demo/tools.py"
     )
     assert str(workspace) not in result.output
 

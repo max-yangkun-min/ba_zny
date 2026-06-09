@@ -57,7 +57,7 @@ async def test_get_skill_content_not_found_lists_available_skills_and_search_hin
     tmp_path: Path,
 ) -> None:
     builtin_dir = tmp_path / "skills"
-    session_dir = tmp_path / ".agent" / "skills"
+    session_dir = tmp_path / ".agents" / "skills"
     _write_skill(builtin_dir, "builtin-demo", "builtin-demo")
     _write_skill(session_dir, make_skill_disk_path("session", "demo"), "session/demo")
     registry = SkillRegistry(builtin_dir, registry_url="")
@@ -248,7 +248,7 @@ async def test_load_skill_tools_does_not_require_list_skill_tools_first(tmp_path
 @pytest.mark.asyncio
 async def test_load_skill_tools_rejects_ambiguous_compact_skill_name(tmp_path: Path) -> None:
     skills_dir = tmp_path / "skills"
-    session_dir = tmp_path / ".agent" / "skills"
+    session_dir = tmp_path / ".agents" / "skills"
     _write_skill(session_dir, "PPT创作", "PPT创作")
     _write_skill(session_dir, "PPT 创作", "PPT 创作")
     registry = SkillRegistry(skills_dir, registry_url="")

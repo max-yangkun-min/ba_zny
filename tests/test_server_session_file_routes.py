@@ -202,7 +202,7 @@ def test_file_routes_resolve_blade_os_user_home_before_sandbox_path(
     assert engine.session_manager.sandbox_workspace_for_session(session_id) == (
         user_home / "智能助手工作空间" / session_id
     )
-    assert (user_home / "智能助手工作空间" / session_id / ".agent" / "skills").is_dir()
+    assert (user_home / "智能助手工作空间" / session_id / ".agents" / "skills").is_dir()
 
 
 def test_ls_allows_shared_viewer_access(tmp_path: Path) -> None:

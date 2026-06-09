@@ -140,7 +140,7 @@ def test_load_manifest_discovery_prunes_hidden_directories(tmp_path: Path) -> No
         "name: 报销助手\nstart: python app.py\nport: 3000\n",
         encoding="utf-8",
     )
-    hidden_skill = tmp_path / ".agent" / "skills" / "demo"
+    hidden_skill = tmp_path / ".agents" / "skills" / "demo"
     hidden_skill.mkdir(parents=True)
     (hidden_skill / "blade-app.yaml").write_text(
         "name: 隐藏技能\nstart: python app.py\nport: 3000\n",

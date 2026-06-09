@@ -427,7 +427,7 @@ def add_skill_resource(
     - For HTTP resources: fetches OpenAPI spec from skill_registry and saves
       a companion ``.openapi.json`` file
     - If the resource has an ``official_skill_id``, downloads the associated
-      skill to ``.agent/skills/``
+      skill to ``.agents/skills/``
     - Regenerates ``resource/README.md``
     """
     skill_data_path = Path(skill_data_path)
@@ -598,10 +598,10 @@ def _download_associated_skill(
     *,
     registry_token: str | None = None,
 ) -> bool:
-    """Download the official skill to .agent/skills/ if not already present."""
+    """Download the official skill to .agents/skills/ if not already present."""
     from .registry import canonical_to_disk
 
-    skills_dir = sandbox_path / ".agent" / "skills"
+    skills_dir = sandbox_path / ".agents" / "skills"
     disk_name = canonical_to_disk(official_skill_id)
     target_dir = skills_dir / disk_name
 
@@ -646,7 +646,7 @@ def delete_skill_resource(
     - Removes companion ``.openapi.json`` if present
     - If the resource had an ``official_skill_id``, checks whether any remaining
       resource still references the same skill; if not, removes the skill from
-      ``.agent/skills/``
+      ``.agents/skills/``
     - Regenerates ``resource/README.md``
     """
     skill_data_path = Path(skill_data_path)
@@ -736,7 +736,7 @@ def _maybe_remove_skill(
     resource_dir: Path,
     sandbox_path: Path,
 ) -> None:
-    """Remove the skill from .agent/skills/ if no remaining resource references it."""
+    """Remove the skill from .agents/skills/ if no remaining resource references it."""
     for cf in resource_dir.glob("*.json"):
         if cf.name.endswith(".openapi.json"):
             continue
@@ -750,7 +750,7 @@ def _maybe_remove_skill(
     from .registry import canonical_to_disk
 
     disk_name = canonical_to_disk(official_skill_id)
-    skill_dir = sandbox_path / ".agent" / "skills" / disk_name
+    skill_dir = sandbox_path / ".agents" / "skills" / disk_name
     if skill_dir.exists():
         try:
             shutil.rmtree(skill_dir)

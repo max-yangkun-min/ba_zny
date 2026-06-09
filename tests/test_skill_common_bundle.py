@@ -39,7 +39,7 @@ def test_local_source_resolve_copies_org_common_once(
     monkeypatch,
 ) -> None:
     source_root = tmp_path / "source"
-    skill_root = tmp_path / "session" / ".agent" / "skills"
+    skill_root = tmp_path / "session" / ".agents" / "skills"
     _write_common(source_root, "orgA", "utils.py", "VALUE = 'shared'\n")
     _write_skill(source_root, "orgA", "skill_a", "技能 A")
     _write_skill(source_root, "orgA", "skill_b", "技能 B")
@@ -73,7 +73,7 @@ def test_local_source_resolve_copies_org_common_once(
 
 def test_multiple_org_common_directories_do_not_overlap(tmp_path: Path) -> None:
     source_root = tmp_path / "source"
-    skill_root = tmp_path / "session" / ".agent" / "skills"
+    skill_root = tmp_path / "session" / ".agents" / "skills"
     _write_common(source_root, "orgA", "marker.py", 'VALUE = "A"\n')
     _write_common(source_root, "orgB", "marker.py", 'VALUE = "B"\n')
     _write_skill(source_root, "orgA", "skill_a")

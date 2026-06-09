@@ -387,7 +387,7 @@ def _extract_skills_from_zip(zf: zipfile.ZipFile, prefix: str) -> list[dict[str,
         rel = _zip_rel(name, prefix)
         if not rel.endswith("SKILL.md"):
             continue
-        if "workspace/.agent/skills/" not in rel:
+        if "workspace/.agents/skills/" not in rel:
             continue
         if rel in seen_paths:
             continue
@@ -407,9 +407,9 @@ def _extract_skills_from_zip(zf: zipfile.ZipFile, prefix: str) -> list[dict[str,
             elif fm_line.startswith("description:"):
                 skill_desc = fm_line[12:].strip()
         if skill_name:
-            idx = rel.find("workspace/.agent/skills/")
+            idx = rel.find("workspace/.agents/skills/")
             skill_path = (
-                rel[idx + len("workspace/.agent/skills/"):].rsplit("/SKILL.md", 1)[0]
+                rel[idx + len("workspace/.agents/skills/"):].rsplit("/SKILL.md", 1)[0]
                 if idx >= 0
                 else ""
             )

@@ -1,4 +1,5 @@
 ---
+blade_builtin: true
 name: blade-cli
 description: >
   Blade CLI 用法手册：在沙盒里通过 `blade` 命令操作记忆（memory）、历史会话（session）和后台任务（bg）。

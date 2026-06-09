@@ -52,7 +52,7 @@ def test_server_file_routes_allow_relative_paths_and_absolute_session_workspace_
 ) -> None:
     client = _make_client(tmp_path)
     session_id, user_workspace = _create_session()
-    guide_path = user_workspace / ".agent" / "skills" / "demo" / "SKILL.md"
+    guide_path = user_workspace / ".agents" / "skills" / "demo" / "SKILL.md"
     guide_path.parent.mkdir(parents=True)
     guide_path.write_text("# demo\n", encoding="utf-8")
     (user_workspace / "docs").mkdir()
@@ -79,7 +79,7 @@ def test_server_file_routes_allow_relative_paths_and_absolute_session_workspace_
     assert list_workspace_via_absolute_root.json() == list_workspace.json()
 
     list_agent = client.get(
-        f"/api/sessions/{session_id}/ls/.agent",
+        f"/api/sessions/{session_id}/ls/.agents",
         headers=_auth(),
     )
     assert list_agent.status_code == 200
@@ -88,20 +88,20 @@ def test_server_file_routes_allow_relative_paths_and_absolute_session_workspace_
         for entry in list_agent.json()
     }
     assert agent_entries["skills"] == {
-        "path": ".agent/skills",
+        "path": ".agents/skills",
         "is_dir": True,
         "tags": [],
     }
 
     read_skill = client.get(
-        f"/api/sessions/{session_id}/files/.agent/skills/demo/SKILL.md",
+        f"/api/sessions/{session_id}/files/.agents/skills/demo/SKILL.md",
         headers=_auth(),
     )
     assert read_skill.status_code == 200
     assert read_skill.text == "# demo\n"
 
     read_skill_via_absolute_root = client.get(
-        f"/api/sessions/{session_id}/files/{encoded_workspace_root}/.agent/skills/demo/SKILL.md",
+        f"/api/sessions/{session_id}/files/{encoded_workspace_root}/.agents/skills/demo/SKILL.md",
         headers=_auth(),
     )
     assert read_skill_via_absolute_root.status_code == 200

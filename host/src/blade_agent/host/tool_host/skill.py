@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shlex
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -16,6 +17,7 @@ from blade_agent.core.runtime.types import (ToolCallContext, ToolResult,
 
 from ..memory import MemoryInjectionCoordinator, MemoryStore
 from ..skills import SkillMeta, SkillRegistry, canonical_to_disk
+from ..skills.container_skill_source import list_global_skills
 from ..skills.loader import find_tools_py
 from ._dynamic_skill_tool import (
     _LoadedSkillToolProvider,
@@ -233,7 +235,7 @@ class SkillToolProvider:
             if not skill_id:
                 return _json_error("skill_id 参数必填")
             try:
-                meta, content, downloaded = self._get_skill_content(
+                meta, content, downloaded = await self._get_skill_content(
                     skill_id,
                     session_skill_root,
                     context,
@@ -284,7 +286,7 @@ class SkillToolProvider:
             if not skill_id:
                 return _json_error("skill_id 参数必填")
             try:
-                meta = self._resolve_skill(skill_id, session_skill_root, context)
+                meta = await self._resolve_skill_async(skill_id, session_skill_root, context)
             except AmbiguousSkillNameError as exc:
                 return self._skill_ambiguous_error(exc)
             if meta is None:
@@ -332,7 +334,7 @@ class SkillToolProvider:
                     tool_names = [str(item).strip() for item in raw_tool_names]
 
             try:
-                meta = self._resolve_skill(skill_id, session_skill_root, context)
+                meta = await self._resolve_skill_async(skill_id, session_skill_root, context)
             except AmbiguousSkillNameError as exc:
                 return self._skill_ambiguous_error(exc)
             if meta is None:
@@ -424,7 +426,7 @@ class SkillToolProvider:
             if not isinstance(tool_args, dict):
                 return _json_error("args 必须是对象")
             try:
-                meta = self._resolve_skill(skill_id, session_skill_root, context)
+                meta = await self._resolve_skill_async(skill_id, session_skill_root, context)
             except AmbiguousSkillNameError as exc:
                 return self._skill_ambiguous_error(exc)
             if meta is None:
@@ -517,21 +519,55 @@ class SkillToolProvider:
             registry_token=registry_token,
         )
 
-    def _get_skill_content(
+    async def _resolve_skill_async(
+        self,
+        skill_name: str,
+        session_skill_root: Path,
+        context: ToolCallContext,
+    ) -> SkillMeta | None:
+        """优先级：**会话级 → 容器全局 → registry（缓存/下载）**。容器全局（含用户
+        ``npx -g`` 装的）优先于 registry 解析/下载，避免被同名 registry skill 静默
+        shadow。惰性：会话命中就不查容器（少一次容器 exec）。"""
+        session = self._match_in(
+            skill_name, self._skill_registry.get_session_skills(session_skill_root),
+        )
+        if session is not None:
+            return session
+        container = await self._list_container_skills(context.session_id)
+        if container:
+            match = self._match_in(skill_name, container)
+            if match is not None:
+                return match
+        return self._resolve_skill(skill_name, session_skill_root, context)
+
+    async def _get_skill_content(
         self,
         skill_name: str,
         session_skill_root: Path,
         context: ToolCallContext,
     ) -> tuple[SkillMeta | None, str | None, bool]:
-        local_skill = self._resolve_local_skill(skill_name, session_skill_root, context)
-        if local_skill is not None:
-            return local_skill, Path(local_skill.md_path).read_text(encoding="utf-8"), False
+        # 优先级同 _resolve_skill_async：会话 → 容器全局 → registry（缓存→下载）。
+        session = self._match_in(
+            skill_name, self._skill_registry.get_session_skills(session_skill_root),
+        )
+        if session is not None:
+            return session, await self._read_skill_md(context.session_id, session), False
+        container = await self._list_container_skills(context.session_id)
+        if container:
+            match = self._match_in(skill_name, container)
+            if match is not None:
+                return match, await self._read_skill_md(context.session_id, match), False
         if self._session_only(context):
             return None, None, False
+        # registry 缓存（已落本地，不算新下载）
+        cached = self._resolve_local_skill(skill_name, session_skill_root, context)
+        if cached is not None:
+            return cached, await self._read_skill_md(context.session_id, cached), False
+        # registry 远程下载到会话
         meta = self._resolve_skill(skill_name, session_skill_root, context)
         if meta is None:
             return None, None, False
-        return meta, Path(meta.md_path).read_text(encoding="utf-8"), True
+        return meta, await self._read_skill_md(context.session_id, meta), True
 
     @staticmethod
     def _tool_summary_payload(item: ToolSpec) -> dict[str, Any]:
@@ -584,39 +620,46 @@ class SkillToolProvider:
             # Commit hit_count only once, for the final chosen result
             coordinator.commit_hit_count(result)
 
+    def _match_in(
+        self, skill_name: str, metas: list[SkillMeta],
+    ) -> SkillMeta | None:
+        """在给定 meta 列表里按别名/紧凑名匹配；唯一命中返回，多个抛 Ambiguous。"""
+        for meta in metas:
+            if skill_name in meta.aliases():
+                return meta
+        matches = self._compact_skill_matches(metas, _compact_skill_name(skill_name))
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise AmbiguousSkillNameError(
+                skill_name, [m.skill_id for m in matches if m.skill_id],
+            )
+        return None
+
     def _resolve_local_skill(
         self,
         skill_name: str,
         session_skill_root: Path,
         context: ToolCallContext,
     ) -> SkillMeta | None:
-        for meta in self._skill_registry.get_session_skills(session_skill_root):
-            if skill_name in meta.aliases():
-                return meta
-        compact_name = _compact_skill_name(skill_name)
-        session_matches = self._compact_skill_matches(
-            self._skill_registry.get_session_skills(session_skill_root),
-            compact_name,
+        """会话级 + registry（缓存）解析；容器全局由更高层 _match_in 在 registry 前处理。"""
+        session = self._match_in(
+            skill_name, self._skill_registry.get_session_skills(session_skill_root),
         )
-        if len(session_matches) == 1:
-            return session_matches[0]
-        if len(session_matches) > 1:
-            raise AmbiguousSkillNameError(
-                skill_name, [meta.skill_id for meta in session_matches if meta.skill_id],
-            )
+        if session is not None:
+            return session
         if self._session_only(context):
             return None
         if self._skill_registry.has(skill_name):
             return self._skill_registry.get(skill_name)
-        registry_matches = self._compact_skill_matches(
-            self._skill_registry.all_unique(),
-            compact_name,
+        matches = self._compact_skill_matches(
+            self._skill_registry.all_unique(), _compact_skill_name(skill_name),
         )
-        if len(registry_matches) == 1:
-            return registry_matches[0]
-        if len(registry_matches) > 1:
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
             raise AmbiguousSkillNameError(
-                skill_name, [meta.skill_id for meta in registry_matches if meta.skill_id],
+                skill_name, [m.skill_id for m in matches if m.skill_id],
             )
         return None
 
@@ -739,7 +782,7 @@ class SkillToolProvider:
         )
         current = Path(context.cwd).resolve()
         for candidate in (current, *current.parents):
-            if (candidate / ".agent").exists():
+            if (candidate / ".agent").exists() or (candidate / ".agents").exists():
                 return candidate
         return current
 
@@ -755,12 +798,41 @@ class SkillToolProvider:
     ) -> Path:
         if self._session_skill_root_resolver is not None:
             return self._session_skill_root_resolver(context.session_id)
-        return session_workspace / ".agent" / "skills"
+        return session_workspace / ".agents" / "skills"
 
     def _resolve_runtime(self, session_id: str) -> "LocalExecutionRuntime | None":
         if self._runtime_resolver is None:
             return None
         return self._runtime_resolver(session_id)
+
+    def _container_exec_fn(self, session_id: str):
+        """返回在该会话沙盒里执行命令的回调，无 runtime 时返回 None。"""
+        rt = self._resolve_runtime(session_id)
+        if rt is None:
+            return None
+
+        async def _exec(cmd: str) -> tuple[int, str]:
+            res = await rt.run_command(cmd, timeout=20)
+            return res.exit_code, res.output
+
+        return _exec
+
+    async def _list_container_skills(self, session_id: str) -> list[SkillMeta]:
+        """列举沙盒全局 ~/.agents/skills 下的 skill（内置 + npx 装的）。"""
+        exec_fn = self._container_exec_fn(session_id)
+        if exec_fn is None:
+            return []
+        return await list_global_skills(exec_fn)
+
+    async def _read_skill_md(self, session_id: str, meta: SkillMeta) -> str:
+        """读 SKILL.md：host skill 直读文件，container skill 经 Docker API 读。"""
+        if getattr(meta, "source_kind", "host") == "container":
+            exec_fn = self._container_exec_fn(session_id)
+            if exec_fn is not None:
+                _, out = await exec_fn(f"cat {shlex.quote(meta.md_path)}")
+                return out
+            return ""
+        return Path(meta.md_path).read_text(encoding="utf-8")
 
     async def _list_skill_tools(
         self,

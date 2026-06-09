@@ -291,8 +291,8 @@ def demo_tool(city: str) -> dict:
 
 @pytest.mark.asyncio
 async def test_skill_tool_provider_resolves_session_skill_from_subdir(tmp_path: Path) -> None:
-    session_skill_dir = tmp_path / ".agent" / "skills" / "session-demo"
-    _write_skill(tmp_path / ".agent" / "skills", "session-demo", "session-demo")
+    session_skill_dir = tmp_path / ".agents" / "skills" / "session-demo"
+    _write_skill(tmp_path / ".agents" / "skills", "session-demo", "session-demo")
     runner = FakeSkillRunner()
     provider = SkillToolProvider(SkillRegistry(tmp_path / "skills", registry_url=""), runner)
 

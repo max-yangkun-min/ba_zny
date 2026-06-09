@@ -1,4 +1,5 @@
 ---
+blade_builtin: true
 name: 资源调度入口
 description: 用户提到"操作 / 查询 / 使用"已配置的数据源、工具、知识库、智能体时，先用本 skill 通过 blade resource CLI 查清楚资源信息，再按映射表读取本目录下对应的子文档执行
 summary: 已配置资源的统一入口 —— 找资源 → 拿配置 → 读对应子文档操作

@@ -256,7 +256,7 @@ async def test_session_skill_resolved_via_runtime_not_cwd(tmp_path: Path) -> Non
     session_root = tmp_path / "session"
     session_root.mkdir()
     # Create session skill
-    _write_skill(session_root / ".agent" / "skills", "demo", "demo")
+    _write_skill(session_root / ".agents" / "skills", "demo", "demo")
 
     runner = FakeSkillRunner()
     rt = LocalExecutionRuntime(session_root)
@@ -279,7 +279,7 @@ async def test_session_skill_resolved_via_runtime_not_cwd(tmp_path: Path) -> Non
 
     assert result.is_error is False
     # Skill was found via runtime_resolver, not by walking cwd
-    assert runner.calls[0][0] == session_root / ".agent" / "skills" / "demo"
+    assert runner.calls[0][0] == session_root / ".agents" / "skills" / "demo"
     assert runner.activations == ["s1"]
     assert runner.calls[0][3] is not None
     assert runner.calls[0][3]["session_dir"] == str(session_root)
@@ -296,8 +296,8 @@ async def test_different_sessions_same_skill_name_no_cross_contamination(
     session_b.mkdir(parents=True)
 
     # Both sessions have a skill named "demo" with different tools.py content
-    _write_skill(session_a / ".agent" / "skills", "demo", "demo")
-    _write_skill(session_b / ".agent" / "skills", "demo", "demo")
+    _write_skill(session_a / ".agents" / "skills", "demo", "demo")
+    _write_skill(session_b / ".agents" / "skills", "demo", "demo")
 
     runner = FakeSkillRunner()
     rt_a = LocalExecutionRuntime(session_a)
@@ -324,8 +324,8 @@ async def test_different_sessions_same_skill_name_no_cross_contamination(
     )
 
     # Each call should route to the correct session's skill directory
-    assert runner.calls[0][0] == session_a / ".agent" / "skills" / "demo"
-    assert runner.calls[1][0] == session_b / ".agent" / "skills" / "demo"
+    assert runner.calls[0][0] == session_a / ".agents" / "skills" / "demo"
+    assert runner.calls[1][0] == session_b / ".agents" / "skills" / "demo"
 
 
 @pytest.mark.asyncio
@@ -336,7 +336,7 @@ async def test_session_skill_overrides_builtin(tmp_path: Path) -> None:
 
     session_root = tmp_path / "session"
     session_root.mkdir()
-    _write_skill(session_root / ".agent" / "skills", make_skill_disk_path("demo", "skill"), "demo/skill")
+    _write_skill(session_root / ".agents" / "skills", make_skill_disk_path("demo", "skill"), "demo/skill")
 
     runner = FakeSkillRunner()
     registry = SkillRegistry(builtin_skills, registry_url="")
@@ -356,7 +356,7 @@ async def test_session_skill_overrides_builtin(tmp_path: Path) -> None:
 
     assert result.is_error is False
     # Should use the SESSION skill, not the builtin
-    assert runner.calls[0][0] == session_root / ".agent" / "skills" / make_skill_disk_path("demo", "skill")
+    assert runner.calls[0][0] == session_root / ".agents" / "skills" / make_skill_disk_path("demo", "skill")
 
 
 # ---------------------------------------------------------------------------

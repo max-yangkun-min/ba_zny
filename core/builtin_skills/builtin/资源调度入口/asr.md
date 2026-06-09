@@ -46,7 +46,7 @@ curl -s -X POST "$BASE_URL/v1/audio/transcriptions" \
 ### 2. 通过 Python 脚本（推荐）
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/asr/transcribe.py --config config.json --audio /path/to/audio.wav
+python ~/.agents/skills/资源调度入口/scripts/asr/transcribe.py --config config.json --audio /path/to/audio.wav
 ```
 
 脚本会读 config（base_url + model_name + 可选 api_key/language），上传音频，输出 JSON：

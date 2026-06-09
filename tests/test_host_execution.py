@@ -482,16 +482,16 @@ async def test_run_skill_tool_docker_container_tool_path_package_entry(tmp_path:
 
 @pytest.mark.asyncio
 async def test_run_skill_tool_docker_container_tool_path_session(tmp_path: Path) -> None:
-    """Verify session skill gets /root/智能助手工作空间/<session>/.agent/skills/<org>/<skill>/tools.py path."""
+    """Verify session skill gets /root/智能助手工作空间/<session>/.agents/skills/<org>/<skill>/tools.py path."""
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
 
-    # Create a session skill under workspace/.agent/skills/
-    session_skill_dir = tmp_path / ".agent" / "skills" / make_skill_disk_path("user", "skill")
+    # Create a session skill under workspace/.agents/skills/
+    session_skill_dir = tmp_path / ".agents" / "skills" / make_skill_disk_path("user", "skill")
     session_skill_dir.mkdir(parents=True)
 
     container_path = runtime._container_tool_path(session_skill_dir)
-    assert container_path == "/root/智能助手工作空间/test-session/.agent/skills/user/skill/tools.py"
+    assert container_path == "/root/智能助手工作空间/test-session/.agents/skills/user/skill/tools.py"
 
 
 @pytest.mark.asyncio

@@ -30,7 +30,7 @@ def test_skill_registry_search_prefers_session_then_builtin(tmp_path: Path) -> N
     session_dir = tmp_path / "session"
     _write_skill_doc(builtin_dir, make_skill_disk_path("builtin", "ops"), "builtin/ops", "内置运维技能")
     _write_skill_doc(
-        session_dir / ".agent" / "skills",
+        session_dir / ".agents" / "skills",
         make_skill_disk_path("session", "ops"),
         "session/ops",
         "会话运维技能",
@@ -47,7 +47,7 @@ def test_skill_registry_resolve_skill_checks_session_then_builtin_then_remote(
     monkeypatch,
 ) -> None:
     builtin_dir = tmp_path / "builtin"
-    dest_dir = tmp_path / "session" / ".agent" / "skills"
+    dest_dir = tmp_path / "session" / ".agents" / "skills"
     _write_skill_doc(builtin_dir, make_skill_disk_path("builtin", "ops"), "builtin/ops", "内置技能")
     registry = SkillRegistry(builtin_dir, registry_url="https://skills.example")
 
@@ -96,7 +96,7 @@ def test_skill_registry_auto_search_and_session_skill_listing(tmp_path: Path) ->
         "用于修复代码问题",
     )
     _write_skill_doc(
-        session_dir / ".agent" / "skills",
+        session_dir / ".agents" / "skills",
         make_skill_disk_path("session", "skill-b"),
         "session/skill-b",
         "用于会话调试",
@@ -312,7 +312,7 @@ def test_get_session_skills_prefers_skill_id_file(tmp_path: Path) -> None:
     builtin_dir = tmp_path / "builtin"
     builtin_dir.mkdir(parents=True, exist_ok=True)
     session_dir = tmp_path / "session"
-    skill_dir = session_dir / ".agent" / "skills" / make_skill_disk_path("legacy", "demo")
+    skill_dir = session_dir / ".agents" / "skills" / make_skill_disk_path("legacy", "demo")
     skill_dir.mkdir(parents=True, exist_ok=True)
     (skill_dir / "SKILL.md").write_text(
         "---\nname: 友好展示名\ndescription: 会话技能\n---\nbody\n",

@@ -158,7 +158,7 @@ def _explicit_mcp_skill_ids(
 ) -> frozenset[str]:
     """本会话显式相关的 skill id（主技能 / 绑定 / 历史推断），用于裁剪会话目录快照。
 
-    ``Engine.create_session`` 会把技能源中的技能**批量同步**到 ``.agent/skills``；
+    ``Engine.create_session`` 会把技能源中的技能**批量同步**到 ``.agents/skills``；
     若不加过滤，会把磁盘上所有快照都当成 MCP 候选，从而抵消按会话收紧 MCP 的目的。
     """
     out: set[str] = set()
@@ -217,7 +217,7 @@ def collect_session_skill_metas_for_mcp(
 ) -> tuple[list[SkillMeta], list[SkillMeta]]:
     """与 ``ensure_mcp_providers_for_session_skills`` 相同的候选 skill 队列（同步、无网络）。
 
-    会话目录 ``.agent/skills`` 中的快照**仅在与显式 skill 集合相交时**并入队列（见
+    会话目录 ``.agents/skills`` 中的快照**仅在与显式 skill 集合相交时**并入队列（见
     ``_explicit_mcp_skill_ids``），避免「未绑定任何技能的新会话」因全量同步而暴露全部 MCP。
     """
     scenario_ids = _scenario_skill_ids(session_workspace)
@@ -325,7 +325,7 @@ async def ensure_mcp_providers_for_session_skills(
     在此循环上直接 ``await`` MCP 的 ``get_tools``，避免嵌套 ``asyncio.run`` / 额外线程导致连接失败。
 
     触发条件（去重）：``primary_skill_id``、``bound_skill_id``、``extra_skill_ids``（历史推断）、
-    以及 ``session_workspace`` 下 ``.agent/skills`` 已同步的技能副本。
+    以及 ``session_workspace`` 下 ``.agents/skills`` 已同步的技能副本。
     已注册的 ``provider`` 会跳过；仅 ``SKILL.md`` 含有效 ``mcp`` 块的 Skill 会发起连接。
     """
     if not mcp_enabled_from_environ():

@@ -1,4 +1,5 @@
 ---
+blade_builtin: true
 name: builtin/系统冒烟测试-未连接技能商店
 description: >-
   仅当用户明确说“使用系统冒烟测试-未连接技能商店技能”或用同等明确的话点名本技能时使用。

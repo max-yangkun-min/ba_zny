@@ -49,9 +49,10 @@ class SkillDeleteResourceRequest(BaseModel):
 
 
 def _write_skill_test_agents_md(test_sandbox: Path, *, skill_id: str) -> None:
-    blade_dir = test_sandbox / ".blade"
-    blade_dir.mkdir(parents=True, exist_ok=True)
-    (blade_dir / "AGENTS.md").write_text(
+    # 写到 .agents/AGENTS.md，与 PromptBuilder 的 workspace fallback 读取路径一致。
+    agents_dir = test_sandbox / ".agents"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    (agents_dir / "AGENTS.md").write_text(
         (
             "# SKILL 测试会话\n\n"
             f"- 当前会话用于测试技能 `{skill_id}`。\n"
@@ -88,7 +89,7 @@ def _sync_skill_data_to_test_session(
         content, fallback_name="skill_data"
     )
     skill_id = resolve_skill_id(source_skill, skill_name) or skill_name
-    test_skill_dest = test_sandbox / ".agent" / "skills" / canonical_to_disk(skill_id)
+    test_skill_dest = test_sandbox / ".agents" / "skills" / canonical_to_disk(skill_id)
 
     if test_skill_dest.exists():
         shutil.rmtree(test_skill_dest)

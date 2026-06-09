@@ -255,6 +255,9 @@ class Engine(
             sandbox_agents_md_resolver=getattr(
                 self._execution_runtime, "sandbox_agents_md_for_session", None
             ),
+            sandbox_skills_resolver=getattr(
+                self._execution_runtime, "sandbox_skills_for_session", None
+            ),
             session_access_host_resolver=self._resolve_session_access_host,
         )
         self.chat = _ChatService(self)
@@ -327,7 +330,7 @@ class Engine(
     def _sync_template_skills(self, user_workspace: Path, skill_ids: tuple[str, ...]) -> None:
         if not skill_ids:
             return
-        skills_dir = user_workspace / ".agent" / "skills"
+        skills_dir = user_workspace / ".agents" / "skills"
         skills_dir.mkdir(parents=True, exist_ok=True)
         for skill_id in skill_ids:
             meta = self._skill_registry.resolve_skill(skill_id, skills_dir)

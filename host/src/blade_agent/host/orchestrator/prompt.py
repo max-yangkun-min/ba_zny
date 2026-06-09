@@ -460,7 +460,7 @@ class PromptBuilder:
                 f'<agents-md source="sandbox">\n{sandbox_content}\n</agents-md>'
             )
         else:
-            candidates: list[tuple[str, Path]] = [("home", Path.home() / ".blade" / "AGENTS.md")]
+            candidates: list[tuple[str, Path]] = [("home", Path.home() / ".agents" / "AGENTS.md")]
             for source, path in candidates:
                 try:
                     if not path.is_file():
@@ -479,7 +479,7 @@ class PromptBuilder:
                 )
         candidates = []
         if user_workspace is not None:
-            candidates.append(("workspace", Path(user_workspace) / ".blade" / "AGENTS.md"))
+            candidates.append(("workspace", Path(user_workspace) / ".agents" / "AGENTS.md"))
         for source, path in candidates:
             try:
                 if not path.is_file():

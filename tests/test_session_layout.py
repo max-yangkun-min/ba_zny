@@ -34,7 +34,7 @@ def test_session_manager_creates_modern_layout_and_history_under_blade(tmp_path:
     assert manager.user_workspace("session-1") == manager.session_root("session-1") / "workspace"
     assert manager.agent_meta_dir("session-1") == manager.user_workspace("session-1") / ".agent"
     assert manager.blade_meta_dir("session-1") == manager.session_root("session-1") / ".blade"
-    assert manager.skill_root("session-1") == manager.agent_meta_dir("session-1") / "skills"
+    assert manager.skill_root("session-1") == manager.user_workspace("session-1") / ".agents" / "skills"
     assert manager.artifacts_dir("session-1") == manager.agent_meta_dir("session-1") / "artifacts"
     assert manager.bg_logs_dir("session-1") == manager.agent_meta_dir("session-1") / "bg_logs"
     assert manager.bg_tasks_dir("session-1") == manager.agent_meta_dir("session-1") / "bg_tasks"
@@ -62,7 +62,7 @@ def test_engine_create_session_initializes_template_files_inside_user_workspace(
 
     assert (user_workspace / "skill_data" / "SKILL.md").is_file()
     assert (
-        user_workspace / ".agent" / "skills" / "builtin" / "skill_editor_guide" / "SKILL.md"
+        user_workspace / ".agents" / "skills" / "builtin" / "skill_editor_guide" / "SKILL.md"
     ).is_file()
     assert not (session_root / "skill_data").exists()
     assert not (session_root / ".agent").exists()
@@ -112,6 +112,7 @@ def test_session_manager_missing_top_level_dir_is_legacy(
     assert missing_dir.is_dir()
     if missing_dir_getter == "user_workspace":
         manager.skill_root("session-1").rmdir()
+        manager.skill_root("session-1").parent.rmdir()  # 移除 .agents/ 顶层目录
         manager.artifacts_dir("session-1").rmdir()
         manager.bg_logs_dir("session-1").rmdir()
         manager.bg_tasks_dir("session-1").rmdir()

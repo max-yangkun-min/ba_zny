@@ -35,6 +35,7 @@ from ._docker_persistent import (
     reset_user_computer,
     upgrade_user_computer,
 )
+from ._docker_agent_home import install_agent_home
 from ._docker_deps import DockerDepsMixin
 from ._docker_reaper import reap_orphans as _reap_orphans
 from .docker_bg import (
@@ -90,7 +91,9 @@ __all__ = [
 
 SKILLS_MOUNT_PATH = "/opt/blade/skills"
 CONTAINER_HOME = "/root"
-BAKED_AGENTS_MD_PATH = "/root/.blade/AGENTS.md"
+# 沙盒环境描述烘焙在不被遮蔽的 /opt/blade（见 Dockerfile）。
+# 不能放 /root/.blade —— 持久化 user-home 卷会整体遮蔽 /root，文档读不到。
+BAKED_AGENTS_MD_PATH = "/opt/blade/sandbox-meta/AGENTS.md"
 LABEL_SESSION = "blade.session_id"
 LABEL_TYPE = "blade.sandbox_type"
 LABEL_LAST_ACTIVE = "blade.last_active"
@@ -350,6 +353,12 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin, DockerExecMi
             try:
                 content = await self._cat_container_file(BAKED_AGENTS_MD_PATH)
             except FileNotFoundError:
+                # 镜像必定烘焙了这份文档；读不到说明沙盒镜像与后端版本不一致，
+                # 明确报错而非静默注入空（否则智能体会丢失"已预装能力"上下文）。
+                logger.error(
+                    "沙盒环境描述缺失: %s 不存在，沙盒镜像可能与后端版本不一致",
+                    BAKED_AGENTS_MD_PATH,
+                )
                 self._agents_md_missing = True
                 return None
             except Exception:
@@ -616,6 +625,9 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin, DockerExecMi
                 container = await self._create_persistent_container_with_retry(sandbox_type, name)
 
             await self._install_blade_cli_binary(container)
+            # 复用已存在的持久容器时也要刷新全局 agent home，否则旧容器或
+            # 内置 skill 更新后 ~/.agents/skills 会过期/缺失（幂等，安全重跑）。
+            await install_agent_home(container)
             container_id: str = container.id or container.short_id or ""
             self._containers[sandbox_type] = container
             self._container_ids[sandbox_type] = container_id
@@ -841,6 +853,7 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin, DockerExecMi
         # 缓存镜像 digest，用于依赖安装缓存失效
         self._cache_image_digest(sandbox_type, container)
         await self._install_blade_cli_binary(container)
+        await install_agent_home(container)
 
         logger.info(
             "容器已创建: id=%s, session=%s, type=%s, image=%s",

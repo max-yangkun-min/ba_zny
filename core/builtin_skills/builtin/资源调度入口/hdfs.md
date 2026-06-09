@@ -29,33 +29,33 @@
 ### 列举文件
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/hdfs/list_files.py --config config.json
-python .agent/skills/builtin/资源调度入口/scripts/hdfs/list_files.py --config config.json --path /user/hadoop/logs
+python ~/.agents/skills/资源调度入口/scripts/hdfs/list_files.py --config config.json
+python ~/.agents/skills/资源调度入口/scripts/hdfs/list_files.py --config config.json --path /user/hadoop/logs
 ```
 
 ### 查看文件状态
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/hdfs/file_status.py --config config.json --path /user/hadoop/data/report.csv
+python ~/.agents/skills/资源调度入口/scripts/hdfs/file_status.py --config config.json --path /user/hadoop/data/report.csv
 ```
 
 ### 预览文件内容
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/hdfs/read_file.py --config config.json --path /user/hadoop/data/report.csv --lines 100
+python ~/.agents/skills/资源调度入口/scripts/hdfs/read_file.py --config config.json --path /user/hadoop/data/report.csv --lines 100
 ```
 
 ### 下载文件
 
 ```bash
-python .agent/skills/builtin/资源调度入口/scripts/hdfs/download_file.py --config config.json --path /user/hadoop/data/report.csv --output ./report.csv
+python ~/.agents/skills/资源调度入口/scripts/hdfs/download_file.py --config config.json --path /user/hadoop/data/report.csv --output ./report.csv
 ```
 
 ## 脚本列表
 
 | 脚本 | 说明 | 主要参数 |
 |------|------|----------|
-| `.agent/skills/builtin/资源调度入口/scripts/hdfs/list_files.py` | 列举 HDFS 目录中的文件 | `--config`, `--path` |
-| `.agent/skills/builtin/资源调度入口/scripts/hdfs/file_status.py` | 查看文件/目录状态信息 | `--config`, `--path` |
-| `.agent/skills/builtin/资源调度入口/scripts/hdfs/read_file.py` | 预览文件内容 | `--config`, `--path`, `--lines` |
-| `.agent/skills/builtin/资源调度入口/scripts/hdfs/download_file.py` | 下载文件到本地 | `--config`, `--path`, `--output` |
+| `~/.agents/skills/资源调度入口/scripts/hdfs/list_files.py` | 列举 HDFS 目录中的文件 | `--config`, `--path` |
+| `~/.agents/skills/资源调度入口/scripts/hdfs/file_status.py` | 查看文件/目录状态信息 | `--config`, `--path` |
+| `~/.agents/skills/资源调度入口/scripts/hdfs/read_file.py` | 预览文件内容 | `--config`, `--path`, `--lines` |
+| `~/.agents/skills/资源调度入口/scripts/hdfs/download_file.py` | 下载文件到本地 | `--config`, `--path`, `--output` |

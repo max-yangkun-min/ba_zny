@@ -258,7 +258,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
         host_skill_state_dir = Path(
             str(
                 injections.get("skill_state_dir")
-                or (session_dir / ".agent" / "skills" / skill_dir.name)
+                or (session_dir / ".agents" / "skills" / skill_dir.name)
             )
         ).resolve()
         host_skill_state_dir.mkdir(parents=True, exist_ok=True)
@@ -312,14 +312,22 @@ class LocalExecutionRuntime(ExecutionRuntime):
         """返回 (source_root, 容器内 skill 目录)。"""
         from ..sandbox.docker import SKILLS_MOUNT_PATH
 
+        # 全局 skill：md_path 本就是容器路径 /root/.agents/skills/<name>，
+        # 直接作为容器内目录返回（宿主不可见，不参与 resolve/relative_to）。
+        skill_dir_posix = skill_dir.as_posix()
+        if skill_dir_posix == "/root/.agents/skills" or skill_dir_posix.startswith(
+            "/root/.agents/skills/"
+        ):
+            return "container", skill_dir_posix
+
         skill_dir_resolved = skill_dir.resolve()
         workspace_root = self.workspace_root.resolve()
 
-        # session skill: workspace/.agent/skills/<name>/
-        agent_skills = workspace_root / ".agent" / "skills"
+        # session skill: workspace/.agents/skills/<name>/
+        agent_skills = workspace_root / ".agents" / "skills"
         try:
             rel = skill_dir_resolved.relative_to(agent_skills)
-            return "session", f"{self._sandbox.container_session_dir}/.agent/skills/{rel}"
+            return "session", f"{self._sandbox.container_session_dir}/.agents/skills/{rel}"
         except ValueError:
             pass
 

@@ -29,7 +29,7 @@ def ensure_primary_skill_ready(
     但还没进入 template-specific init 之前。失败（skill 不存在）会让外层
     rollback 清理半创建的 session 目录。
     """
-    skills_dir = user_workspace / ".agent" / "skills"
+    skills_dir = user_workspace / ".agents" / "skills"
     skills_dir.mkdir(parents=True, exist_ok=True)
     meta = skill_registry.resolve_skill(primary_skill_id, skills_dir)
     if meta is None:
