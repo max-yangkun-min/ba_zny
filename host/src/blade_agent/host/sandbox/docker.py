@@ -226,7 +226,6 @@ class SandboxConfig:
     pids_limit: int = 512
     #: 每条 PIPE 原始捕获字节上限（与 SANDBOX_MAX_PIPE_CAPTURE_BYTES 对齐）。
     max_pipe_capture_bytes: int = DEFAULT_MAX_PIPE_CAPTURE_BYTES
-    blade_cli_binary_path: str = ""
     env_passthrough_prefixes: list[str] = field(default_factory=lambda: [
         "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
         "http_proxy", "https_proxy", "no_proxy",
@@ -880,13 +879,6 @@ class DockerSandboxProvider(DockerBackgroundMixin, DockerDepsMixin, DockerExecMi
         logger.info("已安装最新 Blade CLI 到沙盒: source=%s", source)
 
     def _resolve_blade_cli_binary(self) -> Path | None:
-        configured = self._config.blade_cli_binary_path.strip()
-        if configured:
-            path = Path(configured).expanduser()
-            if path.is_file():
-                return path.resolve()
-            logger.warning("BLADE_CLI_BINARY_PATH 指向的文件不存在，跳过注入: %s", path)
-            return None
         default_path = _default_blade_cli_binary_path(build_if_missing=True)
         return default_path if default_path is not None and default_path.is_file() else None
 

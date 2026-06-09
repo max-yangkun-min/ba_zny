@@ -527,7 +527,7 @@ async def test_create_container_keeps_single_workspace_volume_when_skills_dir_ex
 
 
 @pytest.mark.asyncio
-async def test_create_container_installs_configured_blade_cli_binary(
+async def test_create_container_installs_blade_cli_binary(
     tmp_path: Path, monkeypatch
 ) -> None:
     user_workspace = tmp_path / "workspace" / "session-cli" / "workspace"
@@ -539,11 +539,9 @@ async def test_create_container_installs_configured_blade_cli_binary(
         root=user_workspace,
         image="blade-sandbox:default",
         session_id="session-cli",
-        config=SandboxConfig(
-            image="blade-sandbox:default",
-            blade_cli_binary_path=str(blade_binary),
-        ),
+        config=SandboxConfig(image="blade-sandbox:default"),
     )
+    monkeypatch.setattr(provider, "_resolve_blade_cli_binary", lambda: blade_binary)
     fake_client = _FakeClient()
     provider._docker_client = fake_client
     monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
@@ -623,13 +621,11 @@ async def test_ensure_persistent_container_installs_blade_cli_on_reused_containe
         root=user_workspace,
         image="blade-sandbox:default",
         session_id="session-persist",
-        config=SandboxConfig(
-            image="blade-sandbox:default",
-            blade_cli_binary_path=str(blade_binary),
-        ),
+        config=SandboxConfig(image="blade-sandbox:default"),
         is_persistent=True,
         user_id="user-1",
     )
+    monkeypatch.setattr(provider, "_resolve_blade_cli_binary", lambda: blade_binary)
     fake_client = _FakeClient()
     container = _FakeContainer()
     fake_client.containers.by_name[provider._build_container_name("default")] = container
@@ -662,13 +658,11 @@ async def test_ensure_persistent_container_retries_blade_cli_install_after_failu
         root=user_workspace,
         image="blade-sandbox:default",
         session_id="session-retry",
-        config=SandboxConfig(
-            image="blade-sandbox:default",
-            blade_cli_binary_path=str(blade_binary),
-        ),
+        config=SandboxConfig(image="blade-sandbox:default"),
         is_persistent=True,
         user_id="user-1",
     )
+    monkeypatch.setattr(provider, "_resolve_blade_cli_binary", lambda: blade_binary)
     fake_client = _FakeClient()
     container = _FakeContainer()
     container.fail_put_archive = True

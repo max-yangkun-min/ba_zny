@@ -287,10 +287,6 @@ class EngineConfig(BaseSettings):
             "sandbox_max_pipe_capture_bytes",
         ),
     )
-    blade_cli_binary_path: str = Field(
-        default="",
-        validation_alias=AliasChoices("BLADE_CLI_BINARY_PATH", "blade_cli_binary_path"),
-    )
     memory_config_path: str = Field(
         default="",
         validation_alias=AliasChoices("BLADE_MEMORY_CONFIG", "memory_config_path"),

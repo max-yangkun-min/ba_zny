@@ -230,7 +230,6 @@ def build_sandbox_config(host_config: Any) -> SandboxConfig:
         persistent_cpu_shares=getattr(host_config, "sandbox_persistent_cpu_shares", 1024),
         persistent_storage_size=getattr(host_config, "sandbox_persistent_storage_size", "8G"),
         pids_limit=getattr(host_config, "sandbox_pids_limit", 512),
-        blade_cli_binary_path=getattr(host_config, "blade_cli_binary_path", ""),
     )
 
 
