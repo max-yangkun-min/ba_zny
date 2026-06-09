@@ -548,6 +548,14 @@ async def skill_publish(
     #     往已有 repo 加版本（repo 必须已存在，否则 404）。
     # 用 .skill_id 记录的 canonical id 区分首发/再发；首发成功后回写 .skill_id。
     published = _parse_published_skill_id(read_skill_id(skill_data))
+    # 发布对话每次都让用户选 org。若该技能已发布到某 org，而这次选了不同的 org，
+    # 不能拿存的旧 org 静默再发（会忽略用户选择、发错地方）——明确拒绝，让用户知情。
+    if published is not None and published[0] != body.org:
+        raise HTTPException(
+            409,
+            f"该技能已发布到组织「{published[0]}」，不能改发到「{body.org}」。"
+            "如需更换组织，请重新创建技能后再发布。",
+        )
     request_headers = _build_registry_auth_headers(auth_user)
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(60)) as client:
