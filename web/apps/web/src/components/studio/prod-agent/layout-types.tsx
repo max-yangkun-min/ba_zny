@@ -1,10 +1,12 @@
 import chatRouteBridgeSource from "../../layout/ChatRouteBridge.tsx?raw"
 import skillCreatorPanelSource from "../../layout/SkillCreatorPanel.tsx?raw"
+import chatOnlyLayoutSource from "../../../layouts/ChatOnlyLayout.tsx?raw"
+import chatPreviewLayoutSource from "../../../layouts/ChatPreviewLayout.tsx?raw"
 import defaultLayoutSource from "../../../layouts/DefaultLayout.tsx?raw"
 import skillEditorLayoutSource from "../../../layouts/SkillEditorLayout.tsx?raw"
 import skillCreatorWorkspaceSource from "../../../pages/SkillCreatorPage.tsx?raw"
 
-export type StudioLayoutTypeId = "default" | "skill-editor"
+export type StudioLayoutTypeId = "default" | "skill-editor" | "chat-preview" | "chat-only"
 
 export type StudioLayoutTypeDefinition = {
   id: string
@@ -63,6 +65,34 @@ export const STUDIO_LAYOUT_TYPES: StudioLayoutTypeDefinition[] = [
       },
     ],
   },
+  {
+    id: "chat-preview",
+    name: "对话 + 预览",
+    summary: "面向带固定业务页面的协作场景，左侧对话，右侧展示 preview 配置的页面。",
+    routeBehavior: "SolutionShell -> ChatPreviewLayout",
+    content: ["左侧业务对话", "右侧固定预览页面", "刷新和新标签页打开"],
+    sourceSections: [
+      {
+        label: "布局入口",
+        file: "web/apps/web/src/layouts/ChatPreviewLayout.tsx",
+        code: chatPreviewLayoutSource,
+      },
+    ],
+  },
+  {
+    id: "chat-only",
+    name: "纯对话",
+    summary: "面向无需辅助面板的轻量协作场景，只保留中间对话区域。",
+    routeBehavior: "SolutionShell -> ChatOnlyLayout",
+    content: ["业务对话", "消息输入与工具执行流"],
+    sourceSections: [
+      {
+        label: "布局入口",
+        file: "web/apps/web/src/layouts/ChatOnlyLayout.tsx",
+        code: chatOnlyLayoutSource,
+      },
+    ],
+  },
 ]
 
 export function getStudioLayoutType(id: string): StudioLayoutTypeDefinition {
@@ -71,5 +101,8 @@ export function getStudioLayoutType(id: string): StudioLayoutTypeDefinition {
 
 export function getSupportedStudioLayoutType(id: string | null | undefined): StudioLayoutTypeId {
   const normalized = (id ?? "").trim()
-  return normalized === "skill-editor" ? "skill-editor" : "default"
+  if (normalized === "skill-editor") return "skill-editor"
+  if (normalized === "chat-preview") return "chat-preview"
+  if (normalized === "chat-only") return "chat-only"
+  return "default"
 }

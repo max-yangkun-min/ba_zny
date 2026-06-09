@@ -3,6 +3,8 @@ import { LayoutType, sessionsApi, useSessionStore } from "@blade-hq/agent-kit/re
 import { useQuery } from "@tanstack/react-query"
 import { useEffect } from "react"
 import { Redirect, useRoute } from "wouter"
+import { ChatOnlyLayout } from "./ChatOnlyLayout"
+import { ChatPreviewLayout } from "./ChatPreviewLayout"
 import { DefaultLayout } from "./DefaultLayout"
 import { SkillEditorLayout } from "./SkillEditorLayout"
 import { BladeCoaLayout } from "./blade-coa-layout/BladeCoaLayout"
@@ -46,6 +48,12 @@ export function SolutionShell() {
   }
   if (layoutType === LayoutType.BladeCoa && session.solution) {
     return <BladeCoaLayout sessionId={sessionId} solution={session.solution} />
+  }
+  if (layoutType === LayoutType.ChatPreview && session.solution) {
+    return <ChatPreviewLayout session={session} sessionId={sessionId} solution={session.solution} />
+  }
+  if (layoutType === LayoutType.ChatOnly) {
+    return <ChatOnlyLayout session={session} sessionId={sessionId} />
   }
   if (layoutType === LayoutType.Default) {
     return <DefaultLayout sessionId={sessionId} />

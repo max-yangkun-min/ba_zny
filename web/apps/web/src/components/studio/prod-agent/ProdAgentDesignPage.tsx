@@ -1,8 +1,10 @@
 import { cn } from "@/lib/utils"
-import { sessionsApi } from "@blade-hq/agent-kit/react"
+import { sessionsApi, type SessionInfo } from "@blade-hq/agent-kit/react"
 import { useQuery } from "@tanstack/react-query"
 import { ChevronDown, Code2, Eye, Info, Plus } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
+import { ChatOnlyLayout } from "../../../layouts/ChatOnlyLayout"
+import { ChatPreviewLayout } from "../../../layouts/ChatPreviewLayout"
 import { DefaultLayout } from "../../../layouts/DefaultLayout"
 import { SkillEditorLayout } from "../../../layouts/SkillEditorLayout"
 import {
@@ -49,7 +51,7 @@ export function ProdAgentDesignPage() {
     [layoutTypes, selectedLayoutType],
   )
   const selectedSource = selected.sourceSections[sourceIndex] ?? selected.sourceSections[0]
-  const hasRealRenderer = selected.id === "default" || selected.id === "skill-editor"
+  const hasRealRenderer = LAYOUTS_WITH_REAL_RENDERER.has(selected.id)
 
   const sessionsQuery = useQuery({
     queryKey: ["prod-agent-design", "sessions"],
@@ -346,6 +348,11 @@ function PreviewTab({
 }) {
   const frameRef = useRef<HTMLDivElement | null>(null)
   const [scale, setScale] = useState(1)
+  const sessionQuery = useQuery({
+    enabled: hasRealRenderer && Boolean(previewSessionId),
+    queryKey: ["prod-agent-design", "session", previewSessionId],
+    queryFn: () => sessionsApi.getSession(previewSessionId),
+  })
 
   useEffect(() => {
     const frame = frameRef.current
@@ -405,11 +412,11 @@ function PreviewTab({
                 transform: `scale(${scale})`,
               }}
             >
-              {selected.id === "skill-editor" ? (
-                <SkillEditorLayout sessionId={previewSessionId} initialMessage={null} />
-              ) : (
-                <DefaultLayout sessionId={previewSessionId} />
-              )}
+              <PreviewRenderer
+                layoutType={selected.id}
+                session={sessionQuery.data ?? null}
+                sessionId={previewSessionId}
+              />
             </div>
           </div>
         ) : (
@@ -421,6 +428,50 @@ function PreviewTab({
         </div>
       </div>
     </section>
+  )
+}
+
+const LAYOUTS_WITH_REAL_RENDERER = new Set(["default", "skill-editor", "chat-preview", "chat-only"])
+
+function PreviewRenderer({
+  layoutType,
+  session,
+  sessionId,
+}: {
+  layoutType: string
+  session: SessionInfo | null
+  sessionId: string
+}) {
+  if (layoutType === "skill-editor") {
+    return <SkillEditorLayout sessionId={sessionId} initialMessage={null} />
+  }
+  if (layoutType === "chat-only") {
+    if (!session) return <PreviewLoading />
+    return <ChatOnlyLayout session={session} sessionId={sessionId} />
+  }
+  if (layoutType === "chat-preview") {
+    if (!session) return <PreviewLoading />
+    if (!session.solution) {
+      return <PreviewUnavailable label="当前会话缺少 Solution 配置" />
+    }
+    return <ChatPreviewLayout session={session} sessionId={sessionId} solution={session.solution} />
+  }
+  return <DefaultLayout sessionId={sessionId} />
+}
+
+function PreviewLoading() {
+  return (
+    <div className="flex h-full items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
+      加载预览会话中...
+    </div>
+  )
+}
+
+function PreviewUnavailable({ label }: { label: string }) {
+  return (
+    <div className="flex h-full items-center justify-center px-6 text-center text-sm text-[hsl(var(--muted-foreground))]">
+      {label}
+    </div>
   )
 }
 

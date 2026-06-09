@@ -11,7 +11,13 @@ import yaml
 
 from .model import BizRoleManifest, SolutionManifest
 
-ALLOWED_LAYOUT_TYPES = frozenset({"default", "skill-editor", "blade-coa"})
+ALLOWED_LAYOUT_TYPES = frozenset({
+    "default",
+    "skill-editor",
+    "blade-coa",
+    "chat-preview",
+    "chat-only",
+})
 ALLOWED_INITIAL_MODES = frozenset({"planning", "executing"})
 
 
@@ -75,6 +81,7 @@ def _parse_manifest(raw: Mapping[str, Any], manifest_path: Path) -> SolutionMani
     if manifest_version >= 3 and not roles:
         raise SolutionLoadError(f"{manifest_path} field roles is required for manifest_version 3")
     data = _optional_mapping(raw.get("data"), "data", manifest_path)
+    preview = _optional_preview(raw.get("preview"), manifest_path)
     return SolutionManifest(
         id=str(raw["id"]).strip(),
         name=str(raw["name"]).strip(),
@@ -84,6 +91,7 @@ def _parse_manifest(raw: Mapping[str, Any], manifest_path: Path) -> SolutionMani
         description=_optional_str(raw.get("description"), "description", manifest_path) or "",
         initial_mode=initial_mode,
         initial_message=_optional_str(raw.get("initial_message"), "initial_message", manifest_path),
+        preview=preview,
         imported_skills=imported_skills,
         skill_tools_enabled=skill_tools_enabled,
         roles=roles,
@@ -203,6 +211,7 @@ def _parse_role_manifest(raw: Mapping[str, Any], manifest_path: Path) -> BizRole
         layout_type=layout_type,
         initial_mode=initial_mode,
         initial_message=_optional_str(raw.get("initial_message"), "initial_message", manifest_path),
+        preview=_optional_preview(raw.get("preview"), manifest_path),
         local_skills=_string_tuple(raw.get("local_skills"), "local_skills", manifest_path),
         imported_skills=_string_tuple(raw.get("imported_skills"), "imported_skills", manifest_path),
         private_skills_enabled=False,
@@ -241,6 +250,21 @@ def _optional_mapping(value: object, field: str, manifest_path: Path) -> dict[st
     if not isinstance(value, Mapping):
         raise SolutionLoadError(f"{manifest_path} field {field} must be a mapping")
     return dict(value)
+
+
+def _optional_preview(value: object, manifest_path: Path) -> dict[str, str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise SolutionLoadError(f"{manifest_path} field preview must be a mapping")
+    url = _optional_str(value.get("url"), "preview.url", manifest_path)
+    if url is None:
+        raise SolutionLoadError(f"{manifest_path} field preview.url is required")
+    preview: dict[str, str] = {"url": os.path.expandvars(url)}
+    title = _optional_str(value.get("title"), "preview.title", manifest_path)
+    if title is not None:
+        preview["title"] = os.path.expandvars(title)
+    return preview
 
 
 def _optional_bool(value: object, field: str, manifest_path: Path, *, default: bool) -> bool:

@@ -195,6 +195,7 @@ class EngineSessionCreateMixin:
                 "layout_type": solution.effective_layout_type(role.id),
                 "initial_mode": solution.effective_initial_mode(role.id),
                 "initial_message": solution.effective_initial_message(role.id),
+                "preview": solution.effective_preview(role.id),
                 "prompt_source": (
                     prompt_path.read_text(encoding="utf-8") if prompt_path.is_file() else ""
                 ),
