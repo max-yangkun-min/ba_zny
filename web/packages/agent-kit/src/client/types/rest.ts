@@ -4305,8 +4305,6 @@ export interface components {
         SkillPublishRequest: {
             /** Org */
             org: string;
-            /** Version */
-            version: string;
         };
         /** SoftwareFactoryModuleBlueprintResponse */
         SoftwareFactoryModuleBlueprintResponse: {

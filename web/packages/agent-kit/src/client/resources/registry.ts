@@ -116,11 +116,10 @@ export class RegistryResource {
   publishSkill(
     sessionId: string,
     org: string,
-    version: string,
-  ): Promise<{ success: boolean; skill_id: string; version: string }> {
+  ): Promise<{ success: boolean; skill_id: string }> {
+    // main-only：发布只传 org，内容同步到 main，不再有版本号。
     return this.client.json("POST", `/api/sessions/${encodeURIComponent(sessionId)}/skill-publish`, {
       org,
-      version,
     })
   }
 }
