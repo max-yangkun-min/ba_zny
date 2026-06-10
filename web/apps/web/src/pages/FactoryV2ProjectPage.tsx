@@ -1,18 +1,26 @@
-import { useQuery } from "@tanstack/react-query"
+import { CenterPanel } from "@/components/layout/CenterPanel"
+import { sessionsApi, useSessionStore } from "@blade-hq/agent-kit/react"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ArrowLeft,
+  ArrowUpRight,
+  Check,
   Code2,
   GitBranch,
   LayoutGrid,
+  Loader2,
   MessageSquare,
+  Pencil,
   Plus,
   Server,
-  Send,
+  X,
 } from "lucide-react"
-import { useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { useLocation, useRoute } from "wouter"
 
-// ── Types ──────────────────────────────────────────────────────────────────
+// ── Types & API ────────────────────────────────────────────────────────────
+
+const API = "/api/factory-v2"
 
 interface FactoryV2Project {
   id: number
@@ -23,13 +31,79 @@ interface FactoryV2Project {
   updated_at: string
 }
 
-const FACTORY_V2_API_BASE = "/api/factory-v2"
+interface FactoryV2Session {
+  id: number
+  project_id: number
+  session_id: string
+  session_type: string
+  label: string
+  solution_id: string
+  biz_role_id: string
+  created_at: string
+}
 
 async function fetchProject(id: string): Promise<FactoryV2Project> {
-  const resp = await fetch(`${FACTORY_V2_API_BASE}/projects/${id}`)
+  const resp = await fetch(`${API}/projects/${id}`)
   if (!resp.ok) throw new Error("Failed to load project")
   return resp.json()
 }
+
+async function fetchProjectSessions(projectId: string): Promise<FactoryV2Session[]> {
+  const resp = await fetch(`${API}/projects/${projectId}/sessions`)
+  if (!resp.ok) return []
+  return resp.json()
+}
+
+async function registerSession(
+  projectId: string,
+  payload: { session_id: string; session_type: string; label: string; solution_id: string; biz_role_id: string },
+): Promise<FactoryV2Session> {
+  const resp = await fetch(`${API}/projects/${projectId}/sessions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  if (!resp.ok) throw new Error("Failed to register session")
+  return resp.json()
+}
+
+// ── Session type config ────────────────────────────────────────────────────
+
+interface SessionTypeConfig {
+  key: string
+  label: string
+  solution_id: string
+  biz_role_id: string
+  intent: string
+}
+
+const SESSION_TYPES: SessionTypeConfig[] = [
+  {
+    key: "requirements",
+    label: "需求讨论",
+    solution_id: "software_factory",
+    biz_role_id: "sf_prd",
+    intent: "需求讨论",
+  },
+  {
+    key: "ui_design",
+    label: "UI 设计",
+    solution_id: "software_factory",
+    biz_role_id: "sf_ui_design",
+    intent: "UI 设计",
+  },
+  {
+    key: "coding",
+    label: "代码开发",
+    solution_id: "vibe-coding-v2",
+    biz_role_id: "",
+    intent: "代码开发",
+  },
+]
+
+const SESSION_TYPE_LABELS: Record<string, string> = Object.fromEntries(
+  SESSION_TYPES.map((t) => [t.key, t.label]),
+)
 
 // ── Tab definitions ────────────────────────────────────────────────────────
 
@@ -60,45 +134,36 @@ export function FactoryV2ProjectPage() {
   const project = projectQuery.data
 
   return (
-    <div className="flex min-h-screen flex-col bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
+    <div className="flex h-screen flex-col overflow-hidden bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
       {/* Context bar */}
-      <div className="flex items-center justify-between gap-4 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-5 py-3.5">
-        <div className="flex min-w-0 items-center gap-3">
+      <div className="flex items-center justify-between gap-4 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-5 py-1.5">
+        <div className="flex min-w-0 items-center gap-2.5">
           <button
             type="button"
-            className="shrink-0 rounded-lg border border-[hsl(var(--border))] p-1.5 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+            className="shrink-0 rounded-md border border-[hsl(var(--border))] p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
             onClick={() => navigate("/factory-v2")}
             title="返回项目列表"
           >
-            <ArrowLeft size={16} />
+            <ArrowLeft size={14} />
           </button>
-          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[hsl(var(--primary))] text-sm font-extrabold text-[hsl(var(--primary-foreground))]">
+          <span className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-[hsl(var(--primary))] text-xs font-extrabold text-[hsl(var(--primary-foreground))]">
             {project ? project.name.charAt(0).toUpperCase() : "?"}
           </span>
           <div className="min-w-0">
-            <h2 className="truncate text-lg font-extrabold">
+            <h2 className="truncate text-sm font-bold">
               {project?.name ?? "加载中..."}
             </h2>
-            {project?.description ? (
-              <p className="truncate text-xs text-[hsl(var(--muted-foreground))]">{project.description}</p>
-            ) : null}
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-1.5">
           <span className="rounded-full border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 px-2 py-0.5 text-xs font-semibold text-[hsl(var(--primary))]">
             本地目录
           </span>
-          <span className="rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-            Gitea 已关联
-          </span>
-          <span className="rounded-full border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 px-2 py-0.5 text-xs font-semibold text-[hsl(var(--primary))]">
-            角色：软件开发智能体
-          </span>
         </div>
       </div>
 
       {/* Tab nav */}
-      <nav className="flex items-center gap-2 overflow-x-auto border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-5 py-2.5">
+      <nav className="flex items-center gap-1.5 overflow-x-auto border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-5 py-1.5">
         {TABS.map((tab) => {
           const Icon = tab.icon
           const isActive = activeTab === tab.key
@@ -106,7 +171,7 @@ export function FactoryV2ProjectPage() {
             <button
               key={tab.key}
               type="button"
-              className={`flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 text-sm font-bold transition-all ${
+              className={`flex min-h-[30px] items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-bold transition-all ${
                 isActive
                   ? "border-[hsl(var(--primary))]/30 bg-[hsl(var(--background))] text-[hsl(var(--primary))] shadow-sm"
                   : "border-transparent bg-transparent text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
@@ -121,8 +186,8 @@ export function FactoryV2ProjectPage() {
       </nav>
 
       {/* Tab content */}
-      <div className="min-h-0 flex-1 bg-[hsl(var(--muted))]/50 p-4">
-        {activeTab === "chat" ? <ChatPanel /> : null}
+      <div className="min-h-0 flex-1 overflow-hidden bg-[hsl(var(--muted))]/50 p-3">
+        {activeTab === "chat" ? <ChatPanel projectId={projectId} /> : null}
         {activeTab === "board" ? <BoardPanel /> : null}
         {activeTab === "code" ? <CodePanel /> : null}
         {activeTab === "git" ? <GitPanel /> : null}
@@ -134,100 +199,265 @@ export function FactoryV2ProjectPage() {
 
 // ── Chat Panel ─────────────────────────────────────────────────────────────
 
-function ChatPanel() {
-  const [activeConversation, setActiveConversation] = useState(0)
-  const conversations = [
-    { title: "对话 1", desc: "需求拆解与数据模型" },
-    { title: "对话 2", desc: "页面结构与权限" },
-    { title: "对话 3", desc: "发布前检查" },
-  ]
+function ChatPanel({ projectId }: { projectId: string }) {
+  const queryClient = useQueryClient()
+  const registerCreatedSession = useSessionStore((s) => s.registerCreatedSession)
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
+  const [showTypeMenu, setShowTypeMenu] = useState(false)
+  const [creatingType, setCreatingType] = useState<string | null>(null)
+
+  const sessionsQuery = useQuery({
+    queryKey: ["factory-v2", "sessions", projectId],
+    queryFn: () => fetchProjectSessions(projectId),
+    enabled: !!projectId,
+  })
+
+  const sessions = sessionsQuery.data ?? []
+  const activeSession = sessions.find((s) => s.session_id === activeSessionId) ?? sessions[0] ?? null
+  // Read session intents from session store (auto-generated titles)
+  const allStoreSessions = useSessionStore((s) => s.sessions)
+  const getSessionTitle = useCallback(
+    (factorySession: FactoryV2Session) => {
+      const storeSession = allStoreSessions.find((s) => s.id === factorySession.session_id)
+      const intent = storeSession?.intent
+      const typeLabel = SESSION_TYPE_LABELS[factorySession.session_type] ?? factorySession.session_type
+      // intent 等于创建时的默认值（和 typeLabel 相同）时视为未自动生成，用 fallback
+      if (intent && intent !== typeLabel) return intent
+      return factorySession.label || typeLabel
+    },
+    [allStoreSessions],
+  )
+
+  const createSession = useCallback(
+    async (typeConfig: SessionTypeConfig) => {
+      setCreatingType(typeConfig.key)
+      setShowTypeMenu(false)
+      try {
+        const { session_id: sessionId } = await sessionsApi.createSessionWithRequest({
+          intent: typeConfig.intent,
+          solution_id: typeConfig.solution_id,
+          biz_role_id: typeConfig.biz_role_id || null,
+        })
+        const now = new Date().toISOString()
+        registerCreatedSession({
+          id: sessionId,
+          intent: typeConfig.intent,
+          status: "created",
+          created_at: now,
+          updated_at: now,
+          solution_id: typeConfig.solution_id,
+          biz_role_id: typeConfig.biz_role_id || null,
+        })
+        await registerSession(projectId, {
+          session_id: sessionId,
+          session_type: typeConfig.key,
+          label: typeConfig.label,
+          solution_id: typeConfig.solution_id,
+          biz_role_id: typeConfig.biz_role_id,
+        })
+        void queryClient.invalidateQueries({ queryKey: ["factory-v2", "sessions", projectId] })
+        setActiveSessionId(sessionId)
+      } finally {
+        setCreatingType(null)
+      }
+    },
+    [projectId, queryClient, registerCreatedSession],
+  )
+
+  const openSession = useCallback(
+    (session: FactoryV2Session) => {
+      const url = `/sol/${session.solution_id}/sess/${session.session_id}`
+      window.open(url, "_blank", "noopener,noreferrer")
+    },
+    [],
+  )
 
   return (
-    <div className="grid min-h-[max(560px,calc(100vh-180px))] grid-cols-[240px_1fr] gap-3.5">
-      {/* Conversation list */}
+    <div className="grid h-full grid-cols-[260px_1fr] gap-3">
+      {/* Session list */}
       <aside className="overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/50">
-        <div className="flex items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3.5 py-3">
+        <div className="relative flex items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3.5 py-3">
           <h3 className="text-[13px] font-extrabold">项目对话</h3>
           <button
             type="button"
             className="grid h-7 w-7 place-items-center rounded-lg border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 text-sm font-extrabold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/20"
             title="新建对话"
+            onClick={() => setShowTypeMenu((v) => !v)}
           >
-            <Plus size={14} />
+            {creatingType ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
           </button>
+          {/* Type menu */}
+          {showTypeMenu ? (
+            <div className="absolute right-2 top-full z-10 mt-1 w-44 overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-lg">
+              {SESSION_TYPES.map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm hover:bg-[hsl(var(--muted))]"
+                  onClick={() => void createSession(t)}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
-        {conversations.map((conv, i) => (
-          <button
-            key={conv.title}
-            type="button"
-            className={`w-full border-b border-[hsl(var(--border))] px-3.5 py-3 text-left ${
-              activeConversation === i
-                ? "bg-[hsl(var(--primary))]/10"
-                : "bg-transparent hover:bg-[hsl(var(--muted))]"
-            }`}
-            onClick={() => setActiveConversation(i)}
-          >
-            <strong className="block text-[13px] font-bold">{conv.title}</strong>
-            <span className="text-xs text-[hsl(var(--muted-foreground))]">{conv.desc}</span>
-          </button>
-        ))}
+
+        {sessionsQuery.isLoading ? (
+          <p className="px-3.5 py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">加载中...</p>
+        ) : sessions.length === 0 ? (
+          <p className="px-3.5 py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">
+            还没有对话，点击 + 创建
+          </p>
+        ) : (
+          sessions.map((session) => {
+            const isActive = session.session_id === (activeSession?.session_id ?? null)
+            const typeLabel = SESSION_TYPE_LABELS[session.session_type] ?? session.session_type
+            const title = getSessionTitle(session)
+            return (
+              <button
+                key={session.session_id}
+                type="button"
+                className={`w-full border-b border-[hsl(var(--border))] px-3.5 py-3 text-left ${
+                  isActive ? "bg-[hsl(var(--primary))]/10" : "bg-transparent hover:bg-[hsl(var(--muted))]"
+                }`}
+                onClick={() => setActiveSessionId(session.session_id)}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <strong className="block truncate text-[13px] font-bold">
+                    {title}
+                  </strong>
+                  <span className="shrink-0 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
+                    {typeLabel}
+                  </span>
+                </div>
+                <span className="mt-0.5 block text-xs text-[hsl(var(--muted-foreground))]">
+                  {new Date(session.created_at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                </span>
+              </button>
+            )
+          })
+        )}
       </aside>
 
-      {/* Chat thread */}
-      <div className="grid min-w-0 grid-rows-[auto_1fr_auto] overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
-        <div className="flex items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3.5 py-3">
-          <strong className="text-sm">
-            软件开发智能体 / {conversations[activeConversation]?.title}
-          </strong>
-          <span className="rounded-full border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 px-2.5 py-1 text-xs font-semibold text-[hsl(var(--primary))]">
-            软件开发智能体
-          </span>
+      {/* Session preview */}
+      {activeSession ? (
+        <SessionPreview session={activeSession} title={getSessionTitle(activeSession)} onOpenFull={() => openSession(activeSession)} />
+      ) : (
+        <div className="grid min-w-0 place-items-center overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-8 text-sm text-[hsl(var(--muted-foreground))]">
+          选择或创建一个对话
         </div>
+      )}
+    </div>
+  )
+}
 
-        <div className="grid gap-3.5 p-4 [align-content:start]">
-          <div className="max-w-[78%] justify-self-end rounded-lg border border-[hsl(var(--primary))]/20 bg-[hsl(var(--primary))]/10 px-3.5 py-3 text-sm">
-            帮我把客户列表改成支持合同状态筛选，并把逾期项目标红。
-          </div>
-          <div className="max-w-[78%] rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3.5 py-3 text-sm text-[hsl(var(--muted-foreground))]">
-            已读取当前项目目录、路由、数据模型和最近提交。建议先补充合同状态枚举，再调整列表查询和表格渲染。
-          </div>
-          <div className="grid max-w-full grid-cols-4 gap-2">
-            {[
-              { title: "需求确认", desc: "筛选项、状态映射、逾期规则" },
-              { title: "任务拆解", desc: "同步到项目看板" },
-              { title: "代码修改", desc: "OpenCode 子智能体执行" },
-              { title: "验证上线", desc: "预览、测试、发布" },
-            ].map((step) => (
-              <div
-                key={step.title}
-                className="min-w-0 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-2.5"
-              >
-                <strong className="block text-[13px]">{step.title}</strong>
-                <span className="text-xs text-[hsl(var(--muted-foreground))]">{step.desc}</span>
-              </div>
-            ))}
-          </div>
-          <div className="max-w-[78%] rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3.5 py-3 text-sm text-[hsl(var(--muted-foreground))]">
-            我已经生成 3 个任务，并准备修改{" "}
-            <code className="rounded bg-[hsl(var(--muted))] px-1 py-0.5 text-xs">src/pages/customers.tsx</code>{" "}
-            与 <code className="rounded bg-[hsl(var(--muted))] px-1 py-0.5 text-xs">src/lib/contracts.ts</code>。
-          </div>
-        </div>
+// ── Session Preview (reuses CenterPanel / WorkspaceFilesPanel / AccessUrlPanel) ──
 
-        <div className="flex gap-2.5 border-t border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3">
-          <input
-            className="min-w-0 flex-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
-            placeholder="输入消息..."
-            defaultValue="继续处理，并在完成后给我一个可发布的提交说明"
-          />
-          <button
-            type="button"
-            className="flex items-center gap-1.5 rounded-lg bg-[hsl(var(--primary))] px-3.5 py-2.5 text-sm font-extrabold text-[hsl(var(--primary-foreground))] hover:opacity-90"
-          >
-            <Send size={14} />
-            发送
-          </button>
-        </div>
+function SessionPreview({
+  session,
+  title,
+  onOpenFull,
+}: {
+  session: FactoryV2Session
+  title: string
+  onOpenFull: () => void
+}) {
+  const setActiveSession = useSessionStore((s) => s.setActiveSession)
+  const patchSession = useSessionStore((s) => s.patchSession)
+  const activeSessionId = useSessionStore((s) => s.activeSessionId)
+  const sessionId = session.session_id
+
+  const [editing, setEditing] = useState(false)
+  const [editValue, setEditValue] = useState("")
+
+  useEffect(() => {
+    if (activeSessionId !== sessionId) {
+      setActiveSession(sessionId)
+    }
+  }, [sessionId, activeSessionId, setActiveSession])
+
+  const ready = activeSessionId === sessionId
+
+  const startEdit = useCallback(() => {
+    setEditValue(title)
+    setEditing(true)
+  }, [title])
+
+  const saveEdit = useCallback(async () => {
+    const trimmed = editValue.trim()
+    if (trimmed && trimmed !== title) {
+      await sessionsApi.updateSession(sessionId, { intent: trimmed })
+      patchSession(sessionId, { intent: trimmed })
+    }
+    setEditing(false)
+  }, [editValue, title, sessionId, patchSession])
+
+  return (
+    <div className="flex min-w-0 flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+      {/* Header */}
+      <div className="flex items-center justify-between gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5">
+        {editing ? (
+          <div className="flex min-w-0 flex-1 items-center gap-1">
+            <input
+              className="min-w-0 flex-1 rounded border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-0.5 text-xs outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
+              value={editValue}
+              onChange={(e) => setEditValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void saveEdit()
+                if (e.key === "Escape") setEditing(false)
+              }}
+              // biome-ignore lint/a11y/noAutofocus: inline edit needs focus
+              autoFocus
+            />
+            <button
+              type="button"
+              className="grid h-6 w-6 place-items-center rounded text-emerald-600 hover:bg-[hsl(var(--muted))]"
+              onClick={() => void saveEdit()}
+            >
+              <Check size={13} />
+            </button>
+            <button
+              type="button"
+              className="grid h-6 w-6 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+              onClick={() => setEditing(false)}
+            >
+              <X size={13} />
+            </button>
+          </div>
+        ) : (
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate text-xs font-bold">{title}</span>
+            <button
+              type="button"
+              className="grid h-5 w-5 shrink-0 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+              onClick={startEdit}
+              title="编辑标题"
+            >
+              <Pencil size={11} />
+            </button>
+          </div>
+        )}
+        <button
+          type="button"
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+          onClick={onOpenFull}
+          title="在新窗口打开"
+          aria-label="在新窗口打开"
+        >
+          <ArrowUpRight size={14} />
+        </button>
+      </div>
+
+      {/* Chat — override max-w-3xl in MessageList to use full width */}
+      <div className="min-h-0 flex-1 overflow-hidden [&_.mx-auto.max-w-3xl]:max-w-6xl">
+        {!ready ? (
+          <div className="flex h-full items-center justify-center text-xs text-[hsl(var(--muted-foreground))]">
+            加载中...
+          </div>
+        ) : (
+          <CenterPanel />
+        )}
       </div>
     </div>
   )
