@@ -2070,6 +2070,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/prod_agents/{record_id}/workspace-references": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Agent Workspace References */
+        get: operations["get_agent_workspace_references_api_prod_agents__record_id__workspace_references_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/prod_agents/{provider_key}": {
         parameters: {
             query?: never;
@@ -2173,6 +2190,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/prod_users/token-refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Refresh Prod User Token */
+        post: operations["refresh_prod_user_token_api_prod_users_token_refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/prod_workspaces": {
         parameters: {
             query?: never;
@@ -2205,7 +2239,8 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /** Update User Workspace */
+        patch: operations["update_user_workspace_api_prod_workspaces__workspace_id__patch"];
         trace?: never;
     };
     "/api/prod_workspaces/{workspace_id}/agents": {
@@ -2218,8 +2253,26 @@ export interface paths {
         /** List Workspace Agents */
         get: operations["list_workspace_agents_api_prod_workspaces__workspace_id__agents_get"];
         put?: never;
-        post?: never;
+        /** Connect Workspace Agent */
+        post: operations["connect_workspace_agent_api_prod_workspaces__workspace_id__agents_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/prod_workspaces/{workspace_id}/agents/{agent_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Archive Workspace Agent */
+        delete: operations["archive_workspace_agent_api_prod_workspaces__workspace_id__agents__agent_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2235,8 +2288,26 @@ export interface paths {
         /** List Workspace Members */
         get: operations["list_workspace_members_api_prod_workspaces__workspace_id__members_get"];
         put?: never;
-        post?: never;
+        /** Add Workspace Member */
+        post: operations["add_workspace_member_api_prod_workspaces__workspace_id__members_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/prod_workspaces/{workspace_id}/members/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Workspace Member */
+        delete: operations["delete_workspace_member_api_prod_workspaces__workspace_id__members__user_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -4376,6 +4447,13 @@ export interface components {
          * @enum {string}
          */
         TemplateId: "default" | "skill_editor" | "skill_editor_import_deliverables" | "skill_editor_import_document" | "skill_editor_extract_history" | "skill_editor_create_scratch" | "vibe_coding" | "ship_attack";
+        /** TokenRefreshRequest */
+        TokenRefreshRequest: {
+            /** User */
+            user: {
+                [key: string]: unknown;
+            };
+        };
         /** TokenStatusRequest */
         TokenStatusRequest: {
             /** Users */
@@ -4551,6 +4629,11 @@ export interface components {
             /** Context */
             ctx?: Record<string, never>;
         };
+        /** WorkspaceAgentConnectRequest */
+        WorkspaceAgentConnectRequest: {
+            /** Agent Id */
+            agent_id: string;
+        };
         /** WorkspaceAssistantSessionUpsertRequest */
         WorkspaceAssistantSessionUpsertRequest: {
             /** Biz Role Id */
@@ -4564,6 +4647,10 @@ export interface components {
             name: string;
             /** Description */
             description?: string | null;
+            /** Member User Ids */
+            member_user_ids?: string[];
+            /** Agent Ids */
+            agent_ids?: string[];
         };
         /** WorkspaceIssueCreateRequest */
         WorkspaceIssueCreateRequest: {
@@ -4583,6 +4670,23 @@ export interface components {
             assignee_id?: string | null;
             /** Project */
             project?: string | null;
+        };
+        /** WorkspaceMemberAddRequest */
+        WorkspaceMemberAddRequest: {
+            /** User Id */
+            user_id: string;
+            /**
+             * Role
+             * @default member
+             */
+            role: string;
+        };
+        /** WorkspaceUpdateRequest */
+        WorkspaceUpdateRequest: {
+            /** Name */
+            name?: string | null;
+            /** Description */
+            description?: string | null;
         };
         /** _EnvGroup */
         _EnvGroup: {
@@ -9391,6 +9495,41 @@ export interface operations {
             };
         };
     };
+    get_agent_workspace_references_api_prod_agents__record_id__workspace_references_get: {
+        parameters: {
+            query?: {
+                refresh?: boolean;
+            };
+            header?: never;
+            path: {
+                record_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_prod_agent_api_prod_agents__provider_key__get: {
         parameters: {
             query?: never;
@@ -9607,6 +9746,39 @@ export interface operations {
             };
         };
     };
+    refresh_prod_user_token_api_prod_users_token_refresh_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TokenRefreshRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_user_workspaces_api_prod_workspaces_get: {
         parameters: {
             query?: never;
@@ -9691,6 +9863,41 @@ export interface operations {
             };
         };
     };
+    update_user_workspace_api_prod_workspaces__workspace_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_workspace_agents_api_prod_workspaces__workspace_id__agents_get: {
         parameters: {
             query?: never;
@@ -9722,12 +9929,146 @@ export interface operations {
             };
         };
     };
+    connect_workspace_agent_api_prod_workspaces__workspace_id__agents_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceAgentConnectRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    archive_workspace_agent_api_prod_workspaces__workspace_id__agents__agent_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_workspace_members_api_prod_workspaces__workspace_id__members_get: {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_workspace_member_api_prod_workspaces__workspace_id__members_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceMemberAddRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_workspace_member_api_prod_workspaces__workspace_id__members__user_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                user_id: string;
             };
             cookie?: never;
         };
