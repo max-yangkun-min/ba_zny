@@ -8,7 +8,6 @@ import pytest
 from blade_agent.services.license_client import (
     LicenseCheckFailed,
     LicenseClient,
-    LicenseValidateResult,
 )
 
 
