@@ -39,6 +39,7 @@ def sync_solution_skills(
         _copy_skill_dir(local_root / local_id, target_root / dest_id, target_root, dest_id)
         seen.add(dest_id)
 
+    solution_imported: set[str] = set()
     for imported_id in solution.imported_skills:
         _copy_imported_skill(
             skill_registry=skill_registry,
@@ -46,8 +47,12 @@ def sync_solution_skills(
             target_root=target_root,
             seen=seen,
         )
+        solution_imported.add(canonical_to_disk(imported_id))
 
     for imported_id in role.imported_skills:
+        dir_name = canonical_to_disk(imported_id)
+        if dir_name in solution_imported:
+            continue
         _copy_imported_skill(
             skill_registry=skill_registry,
             imported_id=imported_id,

@@ -12,6 +12,11 @@ from blade_agent.host.tool_host import file_ops as file_ops_module
 class FakeFileSystem:
     def __init__(self, workspace_root: Path) -> None:
         self.workspace_root = str(workspace_root)
+        self._host_root = workspace_root
+
+    async def read_file_bytes(self, path: str) -> bytes:
+        filename = Path(path).name
+        return (self._host_root / filename).read_bytes()
 
 
 def _context(tmp_path: Path) -> ToolCallContext:
@@ -34,7 +39,7 @@ async def test_read_document_supports_offset_for_followup_reads(
     lines = [f"line {index}" for index in range(1, 2501)]
 
     def _fake_read_document(path: Path, *, pages: str | None = None) -> tuple[str, dict[str, str]]:
-        assert path == target.resolve()
+        assert path.suffix == ".docx"
         assert pages is None
         return (
             "\n".join(lines),

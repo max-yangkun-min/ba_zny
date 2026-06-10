@@ -39,6 +39,7 @@ class FakeContainer:
         self.short_id = f"{name[:12]}-short"
         self.status = status
         self.labels: dict[str, str] = {}
+        self.attrs: dict[str, object] = {"Mounts": []}
         self.image = SimpleNamespace(attrs={"RepoDigests": ["image@sha256:test"]}, id="image-id")
         self.client = SimpleNamespace(api=Mock())
         self.remove = Mock()
@@ -46,6 +47,8 @@ class FakeContainer:
         self.stop = Mock(side_effect=self._stop)
         self.reload = Mock()
         self.update = Mock(side_effect=self._update)
+        self.put_archive = Mock(return_value=True)
+        self.exec_run = Mock(return_value=(0, b""))
 
     def _start(self) -> None:
         self.status = "running"
@@ -122,9 +125,9 @@ def test_persistent_create_uses_stable_name_labels_volume_and_limits(
 
     container = asyncio.run(p._ensure_container("default"))
 
-    assert container.name == "blade-user-user-1-default"
+    assert container.name == "blade-user-user-1-default-session-1"
     run_kwargs = client.containers.run_calls[0]
-    assert run_kwargs["name"] == "blade-user-user-1-default"
+    assert run_kwargs["name"] == "blade-user-user-1-default-session-1"
     assert run_kwargs["mem_limit"] == "1g"
     assert run_kwargs["cpu_shares"] == 1024
     assert run_kwargs["pids_limit"] == 512
@@ -138,8 +141,12 @@ def test_persistent_create_uses_stable_name_labels_volume_and_limits(
 
 def test_persistent_reuses_stopped_container(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     patch_docker_errors(monkeypatch)
+    monkeypatch.setattr(
+        "blade_agent.host.sandbox.docker.persistent_container_mount_mismatch",
+        lambda *a, **kw: False,
+    )
     client = FakeDockerClient()
-    existing = FakeContainer(status="exited")
+    existing = FakeContainer(name="blade-user-user-1-default-session-1", status="exited")
     existing.labels = {LABEL_PERSISTENT: "true"}
     client.containers.by_name[existing.name] = existing
 
@@ -171,7 +178,7 @@ def test_persistent_conflict_retries_get(
 ) -> None:
     patch_docker_errors(monkeypatch)
     client = FakeDockerClient()
-    existing = FakeContainer()
+    existing = FakeContainer(name="blade-user-user-1-default-session-1")
 
     def run_conflict(**kwargs: object) -> FakeContainer:
         client.containers.by_name[existing.name] = existing
@@ -315,6 +322,10 @@ def test_persistent_deps_memo_is_shared_by_user_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     patch_docker_errors(monkeypatch)
+    monkeypatch.setattr(
+        "blade_agent.host.sandbox.docker.persistent_container_mount_mismatch",
+        lambda *a, **kw: False,
+    )
     client = FakeDockerClient()
     first = provider(tmp_path / "first", client)
     second = provider(tmp_path / "second", client)

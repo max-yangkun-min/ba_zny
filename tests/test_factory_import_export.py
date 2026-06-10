@@ -29,10 +29,21 @@ class _StoreStub:
         del args, kwargs
 
 
+class _SolutionRegistryStub:
+    """Minimal stub that reports all solution_ids as valid."""
+
+    def __contains__(self, item: str) -> bool:
+        return True
+
+    def list_all(self) -> list:
+        return []
+
+
 class _EngineStub:
     def __init__(self, root: Path) -> None:
         self._root = root
         self.calls: list[dict[str, object]] = []
+        self.solution_registry = _SolutionRegistryStub()
 
     def create_session(self, intent: str, **kwargs):
         self.calls.append({"intent": intent, **kwargs})

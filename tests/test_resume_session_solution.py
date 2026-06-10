@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from blade_agent.host.sessions import SessionStatus
 from blade_agent.host.solutions import SolutionNotFound
 from blade_agent.server import deps
-from blade_agent.server.routes import sessions
+from blade_agent.server.routes import sessions, sessions_helpers
 
 
 class _FakeSessionManager:
@@ -54,7 +54,7 @@ class _FakeSolutionRegistry:
 class _FakeEngine:
     def __init__(self, session, *, missing_solution: bool = False) -> None:
         self._session = session
-        self._solution_registry = _FakeSolutionRegistry(missing=missing_solution)
+        self.solution_registry = _FakeSolutionRegistry(missing=missing_solution)
         self.session_manager = _FakeSessionManager()
 
     def get_session(self, session_id: str):
@@ -89,11 +89,10 @@ def _client(engine: _FakeEngine, monkeypatch, user_id: str = "user-1", whitelist
     app.dependency_overrides[deps.get_current_user_id] = lambda: user_id
     monkeypatch.setattr(sessions, "get_engine", lambda: engine)
     role_whitelist = whitelist or (lambda uid, solution_id: None)
-    monkeypatch.setattr(
-        sessions,
-        "get_user_db",
-        lambda: SimpleNamespace(get_biz_role_whitelist=role_whitelist),
-    )
+    def fake_user_db():
+        return SimpleNamespace(get_biz_role_whitelist=role_whitelist)
+    monkeypatch.setattr(sessions, "get_user_db", fake_user_db)
+    monkeypatch.setattr(sessions_helpers, "get_user_db", fake_user_db)
     return TestClient(app)
 
 

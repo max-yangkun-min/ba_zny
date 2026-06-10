@@ -103,9 +103,9 @@ async def test_create_session_rollback_works_under_event_loop(tmp_path: Path) ->
     """create_session rollback should not raise RuntimeError under a running event loop."""
     engine = _make_engine(tmp_path)
 
-    # Patch sync_builtin_skills to fail — simulates initialization error
+    # Patch sync_session_skills to fail — simulates initialization error
     with patch(
-        "blade_agent.host._engine_session_create.sync_builtin_skills",
+        "blade_agent.host._engine_session_create.sync_session_skills",
         side_effect=RuntimeError("init failed"),
     ):
         with pytest.raises(RuntimeError, match="init failed"):

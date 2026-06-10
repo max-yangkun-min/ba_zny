@@ -219,6 +219,12 @@ class _RecordingSessionManager:
     def user_workspace(self, session_id: str) -> Path:
         return self.session_dir(session_id)
 
+    def sandbox_workspace_for_session(self, session_id: str) -> Path:
+        return self.session_dir(session_id)
+
+    def read_session_setup_snapshot(self, session_id: str) -> dict[str, Any] | None:
+        return None
+
     def get_session_config(self, session_id: str) -> SessionConfig:
         assert session_id == "session-1"
         return SessionConfig(model="session-model", enable_thinking=True)
@@ -227,10 +233,10 @@ class _RecordingSessionManager:
 class _ToolRegistry:
     call_tool = object()
 
-    def to_llm_schema(self) -> list[dict[str, Any]]:
+    def to_llm_schema(self, *, include_providers=None) -> list[dict[str, Any]]:
         return []
 
-    def list_tools(self) -> list[Any]:
+    def list_tools(self, *, include_providers=None) -> list[Any]:
         return []
 
     def list_runtime_names(self) -> list[str]:
@@ -396,18 +402,17 @@ async def test_exit_auto_compaction_cancel_keeps_chat_result_and_skips_compactio
         compactor_factory=lambda session_id, **_kwargs: compactor,
     )
 
-    chat_task = asyncio.create_task(
-        orchestrator.chat(ChatRequest(session_id="session-1", message="hello", branch_tip="branch-root"))
+    # Exit auto compaction is now fire-and-forget (detached asyncio.Task),
+    # so the chat task completes before compaction starts.
+    result = await orchestrator.chat(
+        ChatRequest(session_id="session-1", message="hello", branch_tip="branch-root")
     )
+    # Chat completes normally; compaction runs in the background
+    assert result.status == "completed"
+    # Wait for the detached compaction task to start
     await compactor.started.wait()
-    assert orchestrator.stop("session-1") is True
-
-    with pytest.raises(asyncio.CancelledError):
-        await chat_task
-
-    assert session_manager.index.status_updates[-1] == SessionStatus.INTERRUPTED
-    assert session_manager.history_store("session-1").entries(branch_tip="entry-2")[-1]["message"]["content"] == "assistant-output"
-    assert all(entry.get("kind") != "compaction" for entry, _ in session_manager.history_store("session-1").append_calls)
+    # The main chat task is already done, so stop() has nothing to cancel
+    assert orchestrator.stop("session-1") is False
 
 
 @pytest.mark.asyncio

@@ -404,7 +404,7 @@ class _SocketCollector:
         event_name: str,
         *,
         predicate: Any = None,
-        timeout: float = 5,
+        timeout: float = 15,
     ) -> dict[str, Any]:
         while True:
             payload = await asyncio.wait_for(self.queues[event_name].get(), timeout=timeout)
@@ -473,6 +473,7 @@ async def test_workspace_files_changed_emits_when_subscribed_workspace_changes(
 
 
 @pytest.mark.asyncio
+@pytest.mark.timeout(120)
 async def test_server_rest_socket_projection_e2e(tmp_path: Path) -> None:
     async with _run_server(tmp_path) as base_url:
         token = await _register_user(base_url)

@@ -41,6 +41,11 @@ class _FakeSpan:
         self.spans.append(span)
         return span
 
+    def start_observation(self, **kwargs: Any) -> _FakeSpan | _FakeGeneration:
+        if kwargs.get("as_type") == "generation":
+            return self.start_generation(**kwargs)
+        return self.start_span(**kwargs)
+
     def start_generation(self, **kwargs: Any) -> _FakeGeneration:
         generation = _FakeGeneration()
         generation.kwargs = kwargs  # type: ignore[attr-defined]
@@ -76,6 +81,9 @@ class _FakeLangfuseClient:
         span = _FakeRootSpan(**kwargs)
         self.start_span_calls.append(span)
         return span
+
+    def start_observation(self, **kwargs: Any) -> _FakeRootSpan:
+        return self.start_span(**kwargs)
 
     def flush(self) -> None:
         self.flush_calls += 1
@@ -216,6 +224,7 @@ def test_langfuse_tracing_provider_records_lifecycle(monkeypatch: Any) -> None:
         "name": "chat",
         "input": {"session_id": "session-1", "chat_run_id": "chat-1"},
         "metadata": {"mode": "executing"},
+        "as_type": "span",
     }
     assert root_span.trace_updates == [
         {
@@ -232,6 +241,7 @@ def test_langfuse_tracing_provider_records_lifecycle(monkeypatch: Any) -> None:
     assert turn_span.kwargs == {  # type: ignore[attr-defined]
         "name": "turn:root",
         "metadata": {"loop_name": "root", "turn_index": 1},
+        "as_type": "span",
     }
     assert turn_span.generations[0].kwargs == {  # type: ignore[attr-defined]
         "name": "llm:root",
@@ -241,6 +251,7 @@ def test_langfuse_tracing_provider_records_lifecycle(monkeypatch: Any) -> None:
             "tools": [],
         },
         "metadata": {"loop_name": "root", "gen_index": 1},
+        "as_type": "generation",
     }
     assert turn_span.generations[0].update_calls == [
         {
@@ -254,6 +265,7 @@ def test_langfuse_tracing_provider_records_lifecycle(monkeypatch: Any) -> None:
         "name": "tool:Search",
         "input": {"q": "hello"},
         "metadata": {"loop_name": "root", "tool_name": "Search"},
+        "as_type": "span",
     }
     assert turn_span.spans[0].update_calls == [
         {

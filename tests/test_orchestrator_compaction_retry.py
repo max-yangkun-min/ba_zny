@@ -173,6 +173,12 @@ class _RecordingSessionManager:
     def user_workspace(self, session_id: str) -> Path:
         return self.session_dir(session_id)
 
+    def sandbox_workspace_for_session(self, session_id: str) -> Path:
+        return self.session_dir(session_id)
+
+    def read_session_setup_snapshot(self, session_id: str) -> dict[str, Any] | None:
+        return None
+
     def get_session_config(self, session_id: str) -> SessionConfig:
         assert session_id == "session-1"
         return SessionConfig(model="session-model", enable_thinking=True)
@@ -181,10 +187,10 @@ class _RecordingSessionManager:
 class _ToolRegistry:
     call_tool = object()
 
-    def to_llm_schema(self) -> list[dict[str, Any]]:
+    def to_llm_schema(self, *, include_providers=None) -> list[dict[str, Any]]:
         return []
 
-    def list_tools(self) -> list[Any]:
+    def list_tools(self, *, include_providers=None) -> list[Any]:
         return []
 
     def list_runtime_names(self) -> list[str]:

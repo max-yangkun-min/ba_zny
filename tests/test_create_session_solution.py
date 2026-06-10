@@ -3,14 +3,24 @@ from __future__ import annotations
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+
 from blade_agent.host.solutions import SolutionNotFound
 from blade_agent.server import deps
 from blade_agent.server.routes import sessions
 
 
+class _FakeSolutionRegistry:
+    def get(self, solution_id: str):
+        raise SolutionNotFound(f"solution {solution_id!r} not found")
+
+    def list_all(self):
+        return []
+
+
 class _FakeEngine:
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
+        self.solution_registry = _FakeSolutionRegistry()
 
     def create_session(
         self,
@@ -22,6 +32,7 @@ class _FakeEngine:
         template_id=None,
         primary_skill_id=None,
         memory_enabled=None,
+        **_kwargs,
     ):
         self.calls.append(
             {

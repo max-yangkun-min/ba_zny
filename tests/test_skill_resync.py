@@ -139,8 +139,9 @@ def test_resync_session_skills_preserves_builtin_skills(
 
     result = engine.resync_session_skills(session_id)
 
-    assert result == {"copied": 1, "removed": 1, "preserved": 1}
-    assert (skill_root / make_skill_disk_path("builtin", "ops") / "SKILL.md").is_file()
+    # builtin skills are now deployed to global agent home, not session skill root,
+    # so preserved=0 (no builtin in session dir to preserve)
+    assert result == {"copied": 1, "removed": 1, "preserved": 0}
     assert (skill_root / make_skill_disk_path("finance", "close") / "SKILL.md").is_file()
 
 

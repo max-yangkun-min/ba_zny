@@ -28,10 +28,10 @@ class _RecordingPromptBuilder:
 
 
 class _ToolRegistryStub:
-    def list_tools(self) -> list[Any]:
+    def list_tools(self, *, include_providers=None) -> list[Any]:
         return []
 
-    def to_llm_schema(self) -> list[Any]:
+    def to_llm_schema(self, *, include_providers=None) -> list[Any]:
         return []
 
     async def call_tool(self, *args: Any, **kwargs: Any) -> Any:  # pragma: no cover

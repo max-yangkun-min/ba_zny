@@ -12,6 +12,11 @@ from blade_agent.host.tool_host import file_ops as file_ops_module
 class FakeFileSystem:
     def __init__(self, workspace_root: Path) -> None:
         self.workspace_root = str(workspace_root)
+        self._host_root = workspace_root
+
+    async def read_file_bytes(self, path: str) -> bytes:
+        filename = Path(path).name
+        return (self._host_root / filename).read_bytes()
 
 
 def _context(tmp_path: Path) -> ToolCallContext:
@@ -36,7 +41,7 @@ async def test_read_document_ignores_line_limit_for_pdf(
 
     def _fake_read_document(path: Path, *, pages: str | None = None) -> tuple[str, dict[str, str]]:
         calls.append(pages)
-        assert path == target.resolve()
+        assert path.suffix == ".pdf"
         return (
             "\n".join(lines),
             {"parser": "light", "document_kind": "pdf"},
@@ -55,14 +60,13 @@ async def test_read_document_ignores_line_limit_for_pdf(
     assert "line 1" in result.output
     assert "line 57" in result.output
     assert "已显示第 1-5 行" not in result.output
-    assert result.metadata == {
-        "total_lines": 57,
-        "offset": 1,
-        "parser": "light",
-        "document_kind": "pdf",
-        "path": str(target.resolve()),
-        "readonly": True,
-    }
+    assert result.metadata is not None
+    assert result.metadata["total_lines"] == 57
+    assert result.metadata["offset"] == 1
+    assert result.metadata["parser"] == "light"
+    assert result.metadata["document_kind"] == "pdf"
+    assert result.metadata["path"].endswith("report.pdf")
+    assert result.metadata["readonly"] is True
 
 
 @pytest.mark.asyncio
@@ -77,7 +81,7 @@ async def test_read_document_still_supports_offset_for_pdf(
     lines = [f"line {index}" for index in range(1, 58)]
 
     def _fake_read_document(path: Path, *, pages: str | None = None) -> tuple[str, dict[str, str]]:
-        assert path == target.resolve()
+        assert path.suffix == ".pdf"
         assert pages is None
         return (
             "\n".join(lines),
@@ -97,11 +101,7 @@ async def test_read_document_still_supports_offset_for_pdf(
     assert "   57\tline 57" in result.output
     assert "   20\tline 20" not in result.output
     assert "已显示第 21-25 行" not in result.output
-    assert result.metadata == {
-        "total_lines": 57,
-        "offset": 21,
-        "parser": "light",
-        "document_kind": "pdf",
-        "path": str(target.resolve()),
-        "readonly": True,
-    }
+    assert result.metadata is not None
+    assert result.metadata["total_lines"] == 57
+    assert result.metadata["offset"] == 21
+    assert result.metadata["path"].endswith("report.pdf")

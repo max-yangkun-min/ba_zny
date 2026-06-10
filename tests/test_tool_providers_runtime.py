@@ -100,10 +100,9 @@ async def test_skill_tool_provider_lists_and_runs_skill_tools(tmp_path: Path) ->
         "description": load_skill_spec.description,
         "parameters": load_skill_spec.parameters,
     }
-    assert json.loads(search_result.output)["results"][0] == {
-        "skill_id": "demo",
-        "description": "演示技能",
-    }
+    first_result = json.loads(search_result.output)["results"][0]
+    assert first_result["skill_id"] == "demo"
+    assert first_result["description"] == "演示技能"
     assert json.loads(content_result.output)["skill_id"] == "demo"
     list_payload = json.loads(list_result.output)
     assert list_payload["tools"][0]["display_name"] == "演示工具"

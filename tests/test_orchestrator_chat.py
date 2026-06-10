@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from blade_agent.core.events import Event
-from blade_agent.core.runtime.types import AgentLoopResult, LLMRequestConfig, ToolResult, ToolSpec
+from blade_agent.core.runtime.types import AgentLoopResult, ToolResult, ToolSpec
 from blade_agent.core.tracing import TracingLLMClient
 from blade_agent.host.orchestrator import (
     ChatOrchestrator,
@@ -181,7 +181,7 @@ class _ScopedRegistry:
     def __init__(self) -> None:
         self.call_tool = object()
 
-    def to_llm_schema(self) -> list[dict[str, Any]]:
+    def to_llm_schema(self, *, include_providers=None) -> list[dict[str, Any]]:
         return [
             {
                 "type": "function",
@@ -193,7 +193,7 @@ class _ScopedRegistry:
             }
         ]
 
-    def list_tools(self) -> list[ToolSpec]:
+    def list_tools(self, *, include_providers=None) -> list[ToolSpec]:
         return [
             ToolSpec(
                 name="builtin:AskUserQuestion",
@@ -245,10 +245,10 @@ class _RecordingToolRegistry:
         self.scoped = _ScopedRegistry()
         self.call_tool = self.scoped.call_tool
 
-    def to_llm_schema(self) -> list[dict[str, Any]]:
+    def to_llm_schema(self, *, include_providers=None) -> list[dict[str, Any]]:
         return self.scoped.to_llm_schema()
 
-    def list_tools(self) -> list[ToolSpec]:
+    def list_tools(self, *, include_providers=None) -> list[ToolSpec]:
         return self.scoped.list_tools()
 
     def list_runtime_names(self) -> list[str]:
@@ -422,7 +422,7 @@ class _RecordingMemoryStore:
     def list_for_injection(self, *, user_id: str | None = None, skill_name: str | None = None, limit: int = 20) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         del skill_name, limit
         assert user_id == "user-1"
-        return [], [{"id": 9, "type": "feedback", "content": "memory"}]
+        return [], [{"id": 9, "type": "feedback", "content": "memory", "record_type": "memory", "scope": "user"}]
 
     def increment_hit_count(self, ids: list[int]) -> None:
         self.increment_calls.append(ids)
@@ -435,7 +435,7 @@ class _StubLLM:
 class _DynamicProvider:
     name = "skill_dynamic:demo"
 
-    def list_tools(self) -> list[ToolSpec]:
+    def list_tools(self, *, include_providers=None) -> list[ToolSpec]:
         return []
 
     async def call_tool(
@@ -564,10 +564,8 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
         {"role": "assistant", "content": "existing-history"},
         {"role": "user", "content": "inject-1\n\ninject-2\n\nhello"},
     ]
-    assert captured["llm_config"] == LLMRequestConfig(
-        model="override-model",
-        enable_thinking=False,
-    )
+    assert captured["llm_config"].model == "override-model"
+    assert captured["llm_config"].enable_thinking is False
     assert captured["context"].mode == "executing"
     assert captured["pause_on_tools"] == {"builtin:AskUserQuestion"}
     assert captured["max_turns"] == 7
@@ -873,7 +871,9 @@ async def test_chat_orchestrator_injects_tracing_headers_and_callbacks(
     assert captured["llm_config"].extra_headers["X-Trace-Session-Id"] == "session-1"
     assert captured["llm_config"].extra_headers["X-Trace-Chat-Run-Id"]
     assert captured["llm_config"].extra_headers["X-Trace-Loop-Name"] == "root"
-    assert captured["context"].trace_context == captured["llm_config"].extra_headers
+    # trace_context contains only trace headers; extra_headers also includes eval headers
+    for key in captured["context"].trace_context:
+        assert captured["context"].trace_context[key] == captured["llm_config"].extra_headers[key]
     assert tracing_provider.chat_starts == [
         {
             "session_id": "session-1",
@@ -1068,7 +1068,9 @@ async def test_chat_orchestrator_passes_plan_progress_tracker_in_executing_mode(
     assert tracker.profile.model == "fast-model"
     assert tracker.session_id == "session-1"
     assert callable(tracker.llm_factory)
-    assert tracker.trace_context is None
+    # trace_context is always populated with trace headers now
+    assert tracker.trace_context is not None
+    assert "X-Trace-Session-Id" in tracker.trace_context
 
 
 @pytest.mark.asyncio
@@ -1279,16 +1281,15 @@ async def test_chat_orchestrator_emits_pause_tool_name_on_chat_end(
     assert inject_event.payload["memory_refs"] == [
         {"id": 9, "content_preview": "memory", "skill_name": None},
     ]
-    assert handler.events[-1].payload == {
-        "status": "paused",
-        "duration_ms": handler.events[-1].payload["duration_ms"],
-        "pause_tool": "AskUserQuestion",
-        "pause_tool_data": {
-            "name": "AskUserQuestion",
-            "arguments": {"questions": [{"question": "继续吗？"}]},
-            "tool_call_id": "call-1",
-        },
+    payload = handler.events[-1].payload
+    assert payload["status"] == "paused"
+    assert payload["pause_tool"] == "AskUserQuestion"
+    assert payload["pause_tool_data"] == {
+        "name": "AskUserQuestion",
+        "arguments": {"questions": [{"question": "继续吗？"}]},
+        "tool_call_id": "call-1",
     }
+    assert payload["finish_reason"] == "paused"
 
 
 @pytest.mark.asyncio

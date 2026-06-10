@@ -15,6 +15,7 @@ from blade_agent.host.skills import SkillRegistry
 from blade_agent.host.tool_host import BashToolProvider, FileToolProvider
 from blade_agent.host.tool_host import SkillToolProvider
 from tests._helpers import make_skill_disk_path
+from tests._helpers.fake_sandbox import FakeSandboxRuntimeProvider
 
 
 # ---------------------------------------------------------------------------
@@ -161,6 +162,7 @@ async def test_activate_session_routes_by_session_id(tmp_path: Path) -> None:
     runtime = SessionExecutionRuntime(
         workspace,
         session_dir_resolver=lambda sid: workspace / sid,
+        sandbox_provider_factory=lambda d, sid: FakeSandboxRuntimeProvider(d),
     )
 
     # Write file via session context — even though path is relative
@@ -184,6 +186,7 @@ async def test_activate_session_overrides_path_routing(tmp_path: Path) -> None:
     runtime = SessionExecutionRuntime(
         workspace,
         session_dir_resolver=lambda sid: workspace / sid,
+        sandbox_provider_factory=lambda d, sid: FakeSandboxRuntimeProvider(d),
     )
 
     # Even though path points to session-a, activation routes to session-b
@@ -202,6 +205,7 @@ async def test_activate_session_context_resets_after_exit(tmp_path: Path) -> Non
     runtime = SessionExecutionRuntime(
         workspace,
         session_dir_resolver=lambda sid: workspace / sid,
+        sandbox_provider_factory=lambda d, sid: FakeSandboxRuntimeProvider(d),
     )
 
     with runtime.activate_session("session-a"):
@@ -259,7 +263,7 @@ async def test_session_skill_resolved_via_runtime_not_cwd(tmp_path: Path) -> Non
     _write_skill(session_root / ".agents" / "skills", "demo", "demo")
 
     runner = FakeSkillRunner()
-    rt = LocalExecutionRuntime(session_root)
+    rt = LocalExecutionRuntime(session_root, provider=FakeSandboxRuntimeProvider(session_root))
 
     provider = SkillToolProvider(
         SkillRegistry(tmp_path / "builtin-skills", registry_url=""),
@@ -300,8 +304,8 @@ async def test_different_sessions_same_skill_name_no_cross_contamination(
     _write_skill(session_b / ".agents" / "skills", "demo", "demo")
 
     runner = FakeSkillRunner()
-    rt_a = LocalExecutionRuntime(session_a)
-    rt_b = LocalExecutionRuntime(session_b)
+    rt_a = LocalExecutionRuntime(session_a, provider=FakeSandboxRuntimeProvider(session_a))
+    rt_b = LocalExecutionRuntime(session_b, provider=FakeSandboxRuntimeProvider(session_b))
 
     def resolver(sid: str):
         return rt_a if sid == "a" else rt_b
@@ -340,7 +344,7 @@ async def test_session_skill_overrides_builtin(tmp_path: Path) -> None:
 
     runner = FakeSkillRunner()
     registry = SkillRegistry(builtin_skills, registry_url="")
-    rt = LocalExecutionRuntime(session_root)
+    rt = LocalExecutionRuntime(session_root, provider=FakeSandboxRuntimeProvider(session_root))
 
     provider = SkillToolProvider(
         registry,
@@ -567,6 +571,7 @@ def test_runtime_for_session_uses_per_session_lock(tmp_path: Path) -> None:
     runtime = SessionExecutionRuntime(
         workspace,
         session_dir_resolver=lambda sid: workspace / sid,
+        sandbox_provider_factory=lambda d, sid: FakeSandboxRuntimeProvider(d),
     )
 
     # Verify per-session lock infrastructure exists
@@ -594,6 +599,7 @@ def test_runtime_for_session_concurrent_same_session_no_duplicate(
     runtime = SessionExecutionRuntime(
         workspace,
         session_dir_resolver=lambda sid: workspace / sid,
+        sandbox_provider_factory=lambda d, sid: FakeSandboxRuntimeProvider(d),
     )
 
     results: list[LocalExecutionRuntime] = []

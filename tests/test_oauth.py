@@ -80,14 +80,13 @@ def test_me_accepts_cookie_fallback(client, auth_harness) -> None:
     response = client.get("/api/auth/me")
 
     assert response.status_code == 200
-    assert response.json() == {
-        "id": "casdoor-user-1",
-        "username": "casdoor-user",
-        "display_name": "casdoor-user",
-        "avatar_url": "https://example.com/casdoor.png",
-        "token": token,
-        "auth_type": "casdoor",
-    }
+    data = response.json()
+    assert data["id"] == "casdoor-user-1"
+    assert data["username"] == "casdoor-user"
+    assert data["display_name"] == "casdoor-user"
+    assert data["avatar_url"] == "https://example.com/casdoor.png"
+    assert data["token"] == token
+    assert data["auth_type"] == "casdoor"
 
 
 def test_bearer_token_precedes_cookie_fallback(client, auth_harness) -> None:

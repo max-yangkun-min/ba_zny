@@ -13,6 +13,11 @@ from blade_agent.host.tool_host.file_ops import FileToolProvider
 class _FakeFileSystem:
     def __init__(self, workspace_root: Path) -> None:
         self.workspace_root = str(workspace_root)
+        self._host_root = workspace_root
+
+    async def read_file_bytes(self, path: str) -> bytes:
+        filename = Path(path).name
+        return (self._host_root / filename).read_bytes()
 
 
 def _context(tmp_path: Path) -> ToolCallContext:

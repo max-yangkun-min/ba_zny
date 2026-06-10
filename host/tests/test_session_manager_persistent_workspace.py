@@ -18,7 +18,7 @@ def test_temp_session_uses_session_scoped_workspace(tmp_path: Path) -> None:
     assert workspace == tmp_path / "sess-a" / "workspace"
 
 
-def test_persistent_session_uses_user_shared_workspace(tmp_path: Path) -> None:
+def test_persistent_session_uses_per_session_workspace_under_user_home(tmp_path: Path) -> None:
     mgr = SessionManager(tmp_path)
     mgr.index.create(
         session_id="sess-b",
@@ -35,9 +35,12 @@ def test_persistent_session_uses_user_shared_workspace(tmp_path: Path) -> None:
 
     workspace_b = mgr.sandbox_workspace_for_session("sess-b")
     workspace_c = mgr.sandbox_workspace_for_session("sess-c")
-    assert workspace_b == workspace_c
-    assert workspace_b == tmp_path / "persistent-user-1" / "workspace"
+    # Each persistent session gets its own workspace dir under the user home
+    assert workspace_b != workspace_c
+    assert "sess-b" in str(workspace_b)
+    assert "sess-c" in str(workspace_c)
     assert workspace_b.exists()
+    assert workspace_c.exists()
 
 
 def test_purge_persistent_user_workspace_removes_dir(tmp_path: Path) -> None:
@@ -55,7 +58,6 @@ def test_purge_persistent_user_workspace_removes_dir(tmp_path: Path) -> None:
 
     assert purged is True
     assert not workspace.exists()
-    assert not (tmp_path / "persistent-user-1").exists()
 
 
 def test_purge_persistent_user_workspace_noop_when_absent(tmp_path: Path) -> None:

@@ -60,8 +60,8 @@ def test_agents_md_absent_emits_no_tag(tmp_path: Path, monkeypatch: pytest.Monke
 
 def test_agents_md_home_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     home = tmp_path / "home"
-    (home / ".blade").mkdir(parents=True)
-    (home / ".blade" / "AGENTS.md").write_text("HOME_AGENTS_BODY", encoding="utf-8")
+    (home / ".agents").mkdir(parents=True)
+    (home / ".agents" / "AGENTS.md").write_text("HOME_AGENTS_BODY", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
 
     workspace = tmp_path / "ws"
@@ -77,8 +77,8 @@ def test_agents_md_sandbox_skips_home_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = tmp_path / "home"
-    (home / ".blade").mkdir(parents=True)
-    (home / ".blade" / "AGENTS.md").write_text("HOME_AGENTS_BODY", encoding="utf-8")
+    (home / ".agents").mkdir(parents=True)
+    (home / ".agents" / "AGENTS.md").write_text("HOME_AGENTS_BODY", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
 
     prompt = _build(sandbox_agents_md="SANDBOX_AGENTS_BODY")
@@ -92,8 +92,8 @@ def test_agents_md_none_falls_back_to_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = tmp_path / "home"
-    (home / ".blade").mkdir(parents=True)
-    (home / ".blade" / "AGENTS.md").write_text("HOME_AGENTS_BODY", encoding="utf-8")
+    (home / ".agents").mkdir(parents=True)
+    (home / ".agents" / "AGENTS.md").write_text("HOME_AGENTS_BODY", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
 
     prompt = _build(sandbox_agents_md=None)
@@ -106,8 +106,8 @@ def test_agents_md_workspace_is_appended_with_sandbox(
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
     workspace = tmp_path / "ws"
-    (workspace / ".blade").mkdir(parents=True)
-    (workspace / ".blade" / "AGENTS.md").write_text("WS_BODY", encoding="utf-8")
+    (workspace / ".agents").mkdir(parents=True)
+    (workspace / ".agents" / "AGENTS.md").write_text("WS_BODY", encoding="utf-8")
 
     prompt = _build(user_workspace=workspace, sandbox_agents_md="SANDBOX_BODY")
     sandbox_pos = prompt.find("SANDBOX_BODY")
@@ -120,8 +120,8 @@ def test_agents_md_workspace_is_appended_with_sandbox(
 def test_agents_md_workspace_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
     workspace = tmp_path / "ws"
-    (workspace / ".blade").mkdir(parents=True)
-    (workspace / ".blade" / "AGENTS.md").write_text("WS_BODY", encoding="utf-8")
+    (workspace / ".agents").mkdir(parents=True)
+    (workspace / ".agents" / "AGENTS.md").write_text("WS_BODY", encoding="utf-8")
 
     prompt = _build(user_workspace=workspace)
     assert '<agents-md source="workspace">' in prompt
@@ -133,13 +133,13 @@ def test_agents_md_both_present_home_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = tmp_path / "home"
-    (home / ".blade").mkdir(parents=True)
-    (home / ".blade" / "AGENTS.md").write_text("HOME_BODY", encoding="utf-8")
+    (home / ".agents").mkdir(parents=True)
+    (home / ".agents" / "AGENTS.md").write_text("HOME_BODY", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
 
     workspace = tmp_path / "ws"
-    (workspace / ".blade").mkdir(parents=True)
-    (workspace / ".blade" / "AGENTS.md").write_text("WS_BODY", encoding="utf-8")
+    (workspace / ".agents").mkdir(parents=True)
+    (workspace / ".agents" / "AGENTS.md").write_text("WS_BODY", encoding="utf-8")
 
     prompt = _build(user_workspace=workspace)
     home_pos = prompt.find("HOME_BODY")
@@ -151,8 +151,8 @@ def test_agents_md_empty_file_is_skipped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = tmp_path / "home"
-    (home / ".blade").mkdir(parents=True)
-    (home / ".blade" / "AGENTS.md").write_text("   \n\n", encoding="utf-8")
+    (home / ".agents").mkdir(parents=True)
+    (home / ".agents" / "AGENTS.md").write_text("   \n\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
 
     prompt = _build(user_workspace=None)
@@ -163,8 +163,8 @@ def test_agents_md_invalid_utf8_does_not_raise(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     home = tmp_path / "home"
-    (home / ".blade").mkdir(parents=True)
-    (home / ".blade" / "AGENTS.md").write_bytes(b"\xff\xfe\xfdnot utf-8")
+    (home / ".agents").mkdir(parents=True)
+    (home / ".agents" / "AGENTS.md").write_bytes(b"\xff\xfe\xfdnot utf-8")
     monkeypatch.setenv("HOME", str(home))
 
     with caplog.at_level("WARNING"):
@@ -180,8 +180,8 @@ def test_runtime_context_appears_after_agents_md(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = tmp_path / "home"
-    (home / ".blade").mkdir(parents=True)
-    (home / ".blade" / "AGENTS.md").write_text("HOME_MARKER", encoding="utf-8")
+    (home / ".agents").mkdir(parents=True)
+    (home / ".agents" / "AGENTS.md").write_text("HOME_MARKER", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
 
     prompt = _build(network_online=True, user_workspace=None)

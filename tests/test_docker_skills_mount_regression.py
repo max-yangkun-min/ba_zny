@@ -28,6 +28,9 @@ class _FakeContainer:
     def reload(self) -> None:
         return None
 
+    def put_archive(self, path: str, data: bytes) -> bool:
+        return True
+
 
 class _FakeContainers:
     def __init__(self) -> None:

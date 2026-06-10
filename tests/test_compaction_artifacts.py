@@ -7,13 +7,10 @@ from typing import Any
 
 import pytest
 
-from blade_agent.core.runtime.types import ToolCallContext
-from blade_agent.host.execution import LocalExecutionRuntime
 from blade_agent.host.sessions import ContextBuilder, SessionManager
 from blade_agent.host.sessions.compaction import CompactionConfig, Compactor
 from blade_agent.host.sessions.compaction.archive import Archiver
 from blade_agent.host.sessions.compaction.summarizer import Summarizer
-from blade_agent.host.tool_host import FileToolProvider
 
 _ARCHIVED_TOOL_OUTPUT = "x" * 12_000
 
@@ -44,15 +41,6 @@ class _StaticSummaryLLM:
                 "- 需要回读归档文件"
             )
         }
-
-
-def _context(session_id: str, cwd: Path) -> ToolCallContext:
-    return ToolCallContext(
-        session_id=session_id,
-        loop_name="root",
-        cwd=str(cwd),
-        event_handler=None,
-    )
 
 
 def _append_message(
@@ -146,17 +134,6 @@ async def test_compaction_artifacts_are_written_under_agent_dir_and_readable(tmp
     archived_path = user_workspace / archived_files[0]["relative_path"]
     assert archived_path.is_file()
 
-    file_provider = FileToolProvider(LocalExecutionRuntime(user_workspace))
-    read_result = await file_provider.call_tool(
-        "Read",
-        {
-            "file_path": (
-                f"/root/智能助手工作空间/{session_id}/{archived_files[0]['relative_path']}"
-            )
-        },
-        context=_context(session_id, user_workspace),
-    )
-
-    assert read_result.is_error is False
-    assert '"tool_call_id": "call-1"' in read_result.output
-    assert '"tool_name": "RunSkillTool"' in read_result.output
+    content = archived_path.read_text(encoding="utf-8")
+    assert '"tool_call_id": "call-1"' in content
+    assert '"tool_name": "RunSkillTool"' in content

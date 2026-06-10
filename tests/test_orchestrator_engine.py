@@ -526,7 +526,7 @@ def test_engine_create_session_uses_timestamped_short_id(tmp_path: Path) -> None
 
     session_id = engine.create_session("intent")
 
-    assert re.fullmatch(r"\d{4}-\d{4}-[a-z0-9]{4}", session_id)
+    assert re.fullmatch(r"\d{4}-\d{4}-\d{4}-[a-z0-9]{4}", session_id)
 
 
 def test_engine_get_tasks_reads_plan_status_history(tmp_path: Path) -> None:

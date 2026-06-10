@@ -90,7 +90,7 @@ def test_rename_step_dirs_renames_only_from_step_onward(tmp_path: Path) -> None:
     # Also include a non-step dir to confirm it's left alone
     (workspace / "other").mkdir()
 
-    session_manager = SimpleNamespace(user_workspace=lambda sid: workspace)
+    session_manager = SimpleNamespace(sandbox_workspace_for_session=lambda sid: workspace)
     service = _make_service(session_manager)
     service._rename_step_dirs_deprecated("s1", from_step=3)
 
@@ -110,7 +110,7 @@ def test_rename_step_dirs_renames_only_from_step_onward(tmp_path: Path) -> None:
 
 def test_rename_step_dirs_handles_missing_workspace(tmp_path: Path) -> None:
     missing = tmp_path / "does-not-exist"
-    session_manager = SimpleNamespace(user_workspace=lambda sid: missing)
+    session_manager = SimpleNamespace(sandbox_workspace_for_session=lambda sid: missing)
     service = _make_service(session_manager)
     # Must be a silent no-op, not raise
     service._rename_step_dirs_deprecated("s1", from_step=1)
@@ -122,7 +122,7 @@ def test_rename_step_dirs_no_clobber_on_repeated_rerun(tmp_path: Path) -> None:
     workspace.mkdir()
     (workspace / "step3_demo").mkdir()
 
-    session_manager = SimpleNamespace(user_workspace=lambda sid: workspace)
+    session_manager = SimpleNamespace(sandbox_workspace_for_session=lambda sid: workspace)
     service = _make_service(session_manager)
     service._rename_step_dirs_deprecated("s1", from_step=3)
 
@@ -159,7 +159,7 @@ def test_plan_apply_and_rollback_restores_history_and_dirs(tmp_path: Path) -> No
     store = FakeStore()
     session_manager = SimpleNamespace(
         history_store=lambda sid: store,
-        user_workspace=lambda sid: workspace,
+        sandbox_workspace_for_session=lambda sid: workspace,
     )
     service = _make_service(session_manager)
 

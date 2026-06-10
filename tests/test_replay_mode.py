@@ -34,7 +34,7 @@ class _WorkspaceChangingProvider:
     def __init__(self) -> None:
         self.modes: list[str] = []
 
-    def list_tools(self) -> list[ToolSpec]:
+    def list_tools(self, *, include_providers=None) -> list[ToolSpec]:
         return [
             ToolSpec(
                 name="Write",
@@ -61,7 +61,7 @@ class _ReplayLoadProvider:
     def __init__(self, dynamic_provider: _WorkspaceChangingProvider) -> None:
         self._dynamic_provider = dynamic_provider
 
-    def list_tools(self) -> list[ToolSpec]:
+    def list_tools(self, *, include_providers=None) -> list[ToolSpec]:
         return [
             ToolSpec(
                 name="LoadSkillTools",

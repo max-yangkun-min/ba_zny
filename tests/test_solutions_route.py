@@ -52,7 +52,7 @@ class _FakeSolutionRegistry:
 
 class _FakeEngine:
     def __init__(self, source_dir=None) -> None:
-        self._solution_registry = _FakeSolutionRegistry(source_dir)
+        self.solution_registry = _FakeSolutionRegistry(source_dir)
 
 
 def test_list_solutions_returns_manifest_subsets(monkeypatch) -> None:
@@ -117,7 +117,7 @@ def test_list_solutions_filters_roles_by_current_user(monkeypatch) -> None:
     monkeypatch.setattr(
         solutions,
         "get_engine",
-        lambda: SimpleNamespace(_solution_registry=SimpleNamespace(list_all=lambda: [solution])),
+        lambda: SimpleNamespace(solution_registry=SimpleNamespace(list_all=lambda: [solution])),
     )
     monkeypatch.setattr(
         solutions,
@@ -155,12 +155,12 @@ def test_get_solution_file_reads_current_solution_file(
 
     class Registry(_FakeSolutionRegistry):
         def get(self, solution_id):
-            return _FakeEngine(tmp_path)._solution_registry.get(solution_id)
+            return _FakeEngine(tmp_path).solution_registry.get(solution_id)
 
     monkeypatch.setattr(
         solutions,
         "get_engine",
-        lambda: SimpleNamespace(_solution_registry=Registry(tmp_path)),
+        lambda: SimpleNamespace(solution_registry=Registry(tmp_path)),
     )
 
     with TestClient(app) as client:

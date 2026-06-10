@@ -124,8 +124,10 @@ class _LegacyChatEngine:
         event_handler=None,
         model_override: str | None = None,
         registry_token: str | None = None,
+        headless: bool = False,
+        output_schema: dict | None = None,
     ) -> None:
-        del message, askuser_answer, event_handler, model_override, registry_token
+        del message, askuser_answer, event_handler, model_override, registry_token, headless, output_schema
         raise LegacySessionLayoutError(session_id)
 
     def take_pending_session_title(self, session_id: str) -> None:

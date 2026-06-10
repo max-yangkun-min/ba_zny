@@ -92,7 +92,7 @@ def _provider(name: str):
         def __init__(self) -> None:
             self.name = name
 
-        def list_tools(self) -> list[ToolSpec]:
+        def list_tools(self, *, include_providers=None) -> list[ToolSpec]:
             return [
                 ToolSpec(
                     name=f"{name.title()}Tool",

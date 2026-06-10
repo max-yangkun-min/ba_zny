@@ -54,10 +54,10 @@ class _ToolRegistry:
         del kwargs
         return self
 
-    def to_llm_schema(self) -> list[dict[str, Any]]:
+    def to_llm_schema(self, *, include_providers=None) -> list[dict[str, Any]]:
         return []
 
-    def list_tools(self) -> list[Any]:
+    def list_tools(self, *, include_providers=None) -> list[Any]:
         return []
 
     def list_runtime_names(self) -> list[str]:

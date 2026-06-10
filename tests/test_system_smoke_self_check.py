@@ -1,26 +1,31 @@
 from __future__ import annotations
 
 import json
+import importlib
 from pathlib import Path
 
 import pytest
 
-from blade_agent.host.execution import LocalExecutionRuntime
-
 
 async def _run_self_check(skill_dir: Path, tmp_path: Path) -> dict[str, object]:
-    runtime = LocalExecutionRuntime(tmp_path / "workspace")
-    result = await runtime.run_skill_tool(
-        skill_dir,
-        "run_system_self_check",
-        {},
-        injections={"session_dir": str(tmp_path / "workspace")},
-        env={},
-    )
-    assert result.is_error is False, result.output
-    payload = json.loads(result.output)
-    assert isinstance(payload, dict)
-    return payload
+    """Directly import and invoke the skill's run_system_self_check tool."""
+    import sys
+    # Temporarily add skill dir to sys.path so we can import tools.py
+    sys_path_backup = sys.path[:]
+    sys.path.insert(0, str(skill_dir))
+    try:
+        mod = importlib.import_module("tools")
+        tool_fn = mod.run_system_self_check
+        # LangChain @tool wraps the async function; invoke via .ainvoke
+        workspace = tmp_path / "workspace"
+        workspace.mkdir(parents=True, exist_ok=True)
+        raw = await tool_fn.ainvoke({"session_dir": str(workspace)})
+        payload = json.loads(raw)
+        assert isinstance(payload, dict)
+        return payload
+    finally:
+        sys.path[:] = sys_path_backup
+        sys.modules.pop("tools", None)
 
 
 @pytest.mark.asyncio

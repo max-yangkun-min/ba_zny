@@ -32,13 +32,15 @@ async def test_chat_orchestrator_uses_default_max_turns_for_default_mode_value(
     monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
 
     session_manager = _RecordingSessionManager(tmp_path)
-    session_manager.mode_manager.spec = ModeSpec(
+    default_spec = ModeSpec(
         id=ModeId.EXECUTING,
         title="执行模式",
         tool_filter=ToolFilter(),
         pause_on_tools=frozenset({"builtin:AskUserQuestion"}),
-        max_turns=100,
+        max_turns=300,
     )
+    session_manager.mode_manager.spec = default_spec
+    session_manager.mode_manager.specs[ModeId.EXECUTING] = default_spec
     orchestrator = ChatOrchestrator(
         llm=_StubLLM(),
         session_manager=session_manager,

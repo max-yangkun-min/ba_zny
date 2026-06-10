@@ -82,8 +82,8 @@ def test_local_oauth_config_targets_shared_local_casdoor() -> None:
 
     assert config.oauth.client_id == "313e69d7a7f2d1bf5506"
     assert config.oauth.client_secret == "4aea83f45fec62a27269f01ccaf338b9"
-    assert config.oauth.internal_endpoint == "http://127.0.0.1:9000"
-    assert config.oauth.public_endpoint == "http://localhost:9000"
+    assert config.oauth.internal_endpoint == "http://127.0.0.1:19000"
+    assert config.oauth.public_endpoint == "http://localhost:19000"
     assert config.cookie.name == "blade_token"
 
 

@@ -299,12 +299,12 @@ def test_engine_passes_configured_search_base_url(
             captured["api_key"] = api_key
             captured["base_url"] = base_url
 
-        def list_tools(self) -> list[Any]:
+        def list_tools(self, *, include_providers=None) -> list[Any]:
             return []
 
     monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "brave-key")
     monkeypatch.setenv("BRAVE_SEARCH_BASE_URL", "https://search-proxy.example.com")
-    monkeypatch.setattr("blade_agent.host.engine.SearchToolProvider", _FakeSearchToolProvider)
+    monkeypatch.setattr("blade_agent.host._engine_runtime.SearchToolProvider", _FakeSearchToolProvider)
 
     Engine(
         tmp_path / "skills",

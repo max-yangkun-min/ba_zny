@@ -59,7 +59,7 @@ def test_sync_solution_skills_copies_private_and_imported_skills(tmp_path: Path)
         skill_registry=registry,
     )
 
-    target_root = workspace / ".agent" / "skills"
+    target_root = workspace / ".agents" / "skills"
     assert target_root.joinpath("private", "SKILL.md").read_text(encoding="utf-8") == "# Private\n"
     assert target_root.joinpath("org", "imported", "SKILL.md").read_text(encoding="utf-8") == "# Imported\n"
 

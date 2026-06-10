@@ -12,7 +12,7 @@ class FakeRegistry:
     def list_runtime_names(self) -> list[str]:
         return ["skill:SearchSkills", "template:ExtraTool", "builtin:Read"]
 
-    def list_tools(self) -> list[ToolSpec]:
+    def list_tools(self, *, include_providers=None) -> list[ToolSpec]:
         return []
 
     def subset(self, *, exclude_tools: set[str] | None = None) -> "FakeRegistry":

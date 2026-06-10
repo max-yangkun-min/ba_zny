@@ -96,7 +96,7 @@ class _FakeToolProvider:
     def name(self) -> str:
         return "fake"
 
-    def list_tools(self) -> list[ToolSpec]:
+    def list_tools(self, *, include_providers=None) -> list[ToolSpec]:
         return [
             ToolSpec(
                 name="fake:tool",

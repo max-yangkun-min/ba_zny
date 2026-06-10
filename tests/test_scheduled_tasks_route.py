@@ -164,25 +164,35 @@ def test_calendar_range_and_occurrence_limits(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     _create_task(client, cron="0 9 * * *")
 
+    # Use future dates so occurrences are after the task's created_at
+    from datetime import datetime, timedelta, timezone as tz
+    now = datetime.now(tz.utc)
+    future_start = (now + timedelta(days=1)).strftime("%Y-%m-%dT00:00:00Z")
+    future_end = (now + timedelta(days=3)).strftime("%Y-%m-%dT23:59:59Z")
+
     ok = client.get(
         "/api/scheduled-tasks/calendar",
         headers=_casdoor_auth("u1"),
-        params={"from": "2026-05-01T00:00:00Z", "to": "2026-05-03T23:59:59Z"},
+        params={"from": future_start, "to": future_end},
     )
     assert ok.status_code == 200
     assert len(ok.json()[0]["occurrences"]) == 3
 
+    wide_start = (now - timedelta(days=120)).strftime("%Y-%m-%dT00:00:00Z")
+    wide_end = now.strftime("%Y-%m-%dT00:00:00Z")
     too_wide = client.get(
         "/api/scheduled-tasks/calendar",
         headers=_casdoor_auth("u1"),
-        params={"from": "2026-01-01T00:00:00Z", "to": "2026-05-01T00:00:00Z"},
+        params={"from": wide_start, "to": wide_end},
     )
     assert too_wide.status_code == 422
 
     _create_task(client, cron="* * * * *")
+    one_day_start = future_start
+    one_day_end = (now + timedelta(days=2)).strftime("%Y-%m-%dT00:00:00Z")
     too_many = client.get(
         "/api/scheduled-tasks/calendar",
         headers=_casdoor_auth("u1"),
-        params={"from": "2026-05-01T00:00:00Z", "to": "2026-05-02T00:00:00Z"},
+        params={"from": one_day_start, "to": one_day_end},
     )
     assert too_many.status_code == 422

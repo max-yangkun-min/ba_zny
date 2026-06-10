@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sqlite3
 import sys
 
 from blade_agent.host.asyncio_windows import configure_windows_subprocess_asyncio
@@ -225,13 +224,10 @@ def configure_test_memory_engine(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def user_db() -> UserDB:
-    conn = sqlite3.connect(":memory:", check_same_thread=False)
-    db = UserDB(Path("/tmp/test-oauth.db"), conn=conn)
-    try:
-        yield db
-    finally:
-        conn.close()
+def user_db(tmp_path) -> UserDB:
+    db_path = tmp_path / "test-oauth.db"
+    db = UserDB(db_path)
+    yield db
 
 
 @pytest.fixture

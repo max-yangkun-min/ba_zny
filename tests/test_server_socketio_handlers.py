@@ -1040,14 +1040,18 @@ async def test_core_socket_handlers_emit_system_error_for_invalid_payload(
 
     result = await sio.handlers["/"][event_name]("sid-invalid", {})
 
-    assert result is None
-    assert emitted == [
-        (
-            "system:error",
-            {"code": "invalid_payload", "message": "Field required"},
-            "sid-invalid",
-        )
-    ]
+    if event_name == "chat:stop":
+        # chat:stop returns an ack dict instead of emitting system:error
+        assert result == {"status": "error", "message": "Invalid stop request"}
+    else:
+        assert result is None
+        assert emitted == [
+            (
+                "system:error",
+                {"code": "invalid_payload", "message": "Field required"},
+                "sid-invalid",
+            )
+        ]
 
 
 @pytest.mark.asyncio

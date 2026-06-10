@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from ._index_serialization import row_to_info as _row_to_info
 from .history import MESSAGE_BEARING_KINDS, _extract_text
 from .index import SessionIndex, SessionInfo, _escape_like_prefix
 
@@ -154,7 +155,7 @@ def _title_match_query(
         sql_params.extend((limit, offset))
     with index._lock:  # type: ignore[attr-defined]
         rows = index._conn.execute(query, sql_params).fetchall()  # type: ignore[attr-defined]
-    return [index._row_to_info(row) for row in rows]  # type: ignore[attr-defined]
+    return [_row_to_info(row, legacy_checker=index._legacy_checker) for row in rows]  # type: ignore[attr-defined]
 
 
 def _title_match_count(
@@ -207,7 +208,7 @@ def _content_scan_candidates(
     sql_params = list(params) + [cap + 1]
     with index._lock:  # type: ignore[attr-defined]
         rows = index._conn.execute(query, sql_params).fetchall()  # type: ignore[attr-defined]
-    return [index._row_to_info(row) for row in rows]  # type: ignore[attr-defined]
+    return [_row_to_info(row, legacy_checker=index._legacy_checker) for row in rows]  # type: ignore[attr-defined]
 
 
 def _session_history_path(workspace: Path, session_id: str) -> Path:

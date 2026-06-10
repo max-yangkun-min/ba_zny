@@ -362,7 +362,7 @@ def test_engine_create_session_initializes_skill_data_for_skill_editor_solution(
     skill_data = engine.get_session_sandbox(session_id) / "skill_data"
     guide_dir = (
         engine.get_session_sandbox(session_id)
-        / ".agent"
+        / ".agents"
         / "skills"
         / "builtin"
         / "skill_editor_guide"

@@ -16,7 +16,7 @@ class RecordingProvider:
     specs: list[ToolSpec]
     calls: list[tuple[str, dict[str, Any]]] | None = None
 
-    def list_tools(self) -> list[ToolSpec]:
+    def list_tools(self, *, include_providers=None) -> list[ToolSpec]:
         return list(self.specs)
 
     async def call_tool(
