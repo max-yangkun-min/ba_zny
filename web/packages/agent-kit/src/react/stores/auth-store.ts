@@ -117,10 +117,24 @@ export const useAuthStore = create<AuthState>()(
       error: null,
 
       logout: () => {
-        void authApi.logout().catch(() => {})
-        set({ token: null, socketAuthToken: null, user: null, error: null })
         agentSocket?.disconnect()
         useSessionStore.getState().reset()
+        // 先调后端清本地 session + 拿 OAuth logout URL，再跳转清 SSO cookie
+        // 不提前 set token=null，避免 LoginPage 渲染后自动跳 OAuth 和 logout 跳转竞争
+        void authApi
+          .logout()
+          .then(({ logout_url }) => {
+            set({ token: null, socketAuthToken: null, user: null, error: null })
+            if (logout_url) {
+              const redirect = encodeURIComponent(window.location.origin)
+              const sep = logout_url.includes("?") ? "&" : "?"
+              window.location.href = `${logout_url}${sep}redirect=${redirect}`
+            }
+          })
+          .catch(() => {
+            // 即使后端调用失败也要清本地状态
+            set({ token: null, socketAuthToken: null, user: null, error: null })
+          })
       },
 
       checkAuth: async () => {

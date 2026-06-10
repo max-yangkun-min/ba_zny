@@ -94,6 +94,22 @@ export function LoginPage() {
           return
         }
         setProviders(result.providers)
+
+        // 只有一个 provider 时自动跳转（SSO 免登：OAuth 服务器有 session 则直接回跳）
+        if (result.providers.length === 1) {
+          const provider = result.providers[0]
+          const resolvedBackendUrl =
+            requestBackendUrl.replace(/\/$/, "") ||
+            getBaseUrl().trim().replace(/\/$/, "") ||
+            window.location.origin
+          const authorizeUrl = new URL(provider.authorize_url, resolvedBackendUrl || window.location.origin)
+          const next = getRequestedNextTarget(resolvedBackendUrl)
+          if (next) {
+            authorizeUrl.searchParams.set("next", next)
+          }
+          window.location.href = authorizeUrl.toString()
+          return
+        }
       })
       .catch((fetchError: Error) => {
         if (cancelled || useConfigStore.getState().backendUrl.trim() !== requestBackendUrl) {
