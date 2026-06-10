@@ -1,22 +1,36 @@
 import { CenterPanel } from "@/components/layout/CenterPanel"
+import { FactoryV2Header } from "@/components/layout/FactoryV2Header"
 import { sessionsApi, useSessionStore } from "@blade-hq/agent-kit/react"
+import { getVibeCodingDeployStatus, listVibeCodingDeployVersions } from "@blade-hq/agent-kit/api/vibe-coding"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
+import Editor, { loader } from "@monaco-editor/react"
 import {
   ArrowLeft,
   ArrowUpRight,
   Check,
+  ChevronRight,
   Code2,
   GitBranch,
+  RefreshCw,
   LayoutGrid,
   Loader2,
   MessageSquare,
   Pencil,
   Plus,
+  Rocket,
+  Save,
   Server,
   X,
 } from "lucide-react"
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useLocation, useRoute } from "wouter"
+import * as monaco from "monaco-editor"
+import "monaco-editor/min/vs/editor/editor.main.css"
+import {
+  FileTree,
+  FileTreeFile,
+  FileTreeFolder,
+} from "@/components/ai-elements/file-tree"
 
 // ── Types & API ────────────────────────────────────────────────────────────
 
@@ -26,6 +40,8 @@ interface FactoryV2Project {
   id: number
   name: string
   description: string
+  dir_path: string
+  gitea_repo: string
   status: "running" | "pending" | "stopped"
   created_at: string
   updated_at: string
@@ -40,6 +56,43 @@ interface FactoryV2Session {
   solution_id: string
   biz_role_id: string
   created_at: string
+}
+
+const VIBE_CODING_SOLUTION_ID = "vibe-coding-v2"
+
+interface FactoryV2DirEntry {
+  name: string
+  path: string
+  is_dir: boolean
+}
+
+interface FactoryV2FileContent {
+  path: string
+  name: string
+  content: string
+}
+
+interface FactoryV2TreeNode {
+  name: string
+  path: string
+  is_dir: boolean
+  children?: FactoryV2TreeNode[]
+}
+
+interface FactoryV2GitChange {
+  path: string
+  index_status: string
+  worktree_status: string
+  status: "modified" | "staged" | "untracked"
+}
+
+interface FactoryV2GitStatus {
+  is_git: boolean
+  has_project_repo: boolean
+  project_repo: string
+  branch: string
+  remote_url: string
+  changes: FactoryV2GitChange[]
 }
 
 async function fetchProject(id: string): Promise<FactoryV2Project> {
@@ -66,6 +119,86 @@ async function registerSession(
   if (!resp.ok) throw new Error("Failed to register session")
   return resp.json()
 }
+
+async function fetchDirEntries(dirPath: string): Promise<FactoryV2DirEntry[]> {
+  const resp = await fetch(`/api/factory-v2/ls/${encodeURIComponent(dirPath)}`)
+  if (!resp.ok) throw new Error("Failed to load directory")
+  return resp.json()
+}
+
+async function fetchDirectoryTree(dirPath: string, name: string): Promise<FactoryV2TreeNode> {
+  const entries = await fetchDirEntries(dirPath)
+  const children = await Promise.all(
+    entries.map(async (entry) =>
+      entry.is_dir
+        ? fetchDirectoryTree(entry.path, entry.name)
+        : {
+            name: entry.name,
+            path: entry.path,
+            is_dir: false,
+          },
+    ),
+  )
+  return {
+    name,
+    path: dirPath,
+    is_dir: true,
+    children,
+  }
+}
+
+async function fetchProjectFile(projectId: string, filePath: string): Promise<FactoryV2FileContent> {
+  const resp = await fetch(`/api/factory-v2/projects/${projectId}/files/${encodeURIComponent(filePath)}`)
+  if (!resp.ok) throw new Error("Failed to load file")
+  return resp.json()
+}
+
+async function saveProjectFile(projectId: string, filePath: string, content: string): Promise<void> {
+  const resp = await fetch(`/api/factory-v2/projects/${projectId}/files/${encodeURIComponent(filePath)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ content }),
+  })
+  if (!resp.ok) throw new Error("Failed to save file")
+}
+
+async function fetchGitStatus(projectId: string): Promise<FactoryV2GitStatus> {
+  const resp = await fetch(`${API}/projects/${projectId}/git/status`)
+  if (!resp.ok) throw new Error(await resp.text())
+  return resp.json()
+}
+
+async function initProjectGit(projectId: string): Promise<void> {
+  const resp = await fetch(`${API}/projects/${projectId}/git/init`, { method: "POST" })
+  if (!resp.ok) throw new Error(await resp.text())
+}
+
+async function stageProjectChanges(projectId: string): Promise<void> {
+  const resp = await fetch(`${API}/projects/${projectId}/git/stage`, { method: "POST" })
+  if (!resp.ok) throw new Error(await resp.text())
+}
+
+async function stageProjectChange(projectId: string, path: string): Promise<void> {
+  const resp = await fetch(`${API}/projects/${projectId}/git/stage-file`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path }),
+  })
+  if (!resp.ok) throw new Error(await resp.text())
+}
+
+async function commitAndPushProject(projectId: string, message: string): Promise<void> {
+  const resp = await fetch(`${API}/projects/${projectId}/git/commit-push`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message }),
+  })
+  if (!resp.ok) throw new Error(await resp.text())
+}
+
+loader.config({ monaco })
+
+const SAVE_KEY = monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS
 
 // ── Session type config ────────────────────────────────────────────────────
 
@@ -107,7 +240,9 @@ const SESSION_TYPE_LABELS: Record<string, string> = Object.fromEntries(
 
 // ── Tab definitions ────────────────────────────────────────────────────────
 
-type TabKey = "chat" | "board" | "code" | "git" | "service"
+type TabKey = "chat" | "board" | "code" | "git" | "service" | "publish"
+
+const TAB_KEYS = new Set<string>(["chat", "board", "code", "git", "service", "publish"])
 
 const TABS: { key: TabKey; label: string; icon: typeof MessageSquare }[] = [
   { key: "chat", label: "对话", icon: MessageSquare },
@@ -115,15 +250,18 @@ const TABS: { key: TabKey; label: string; icon: typeof MessageSquare }[] = [
   { key: "code", label: "代码", icon: Code2 },
   { key: "git", label: "Git", icon: GitBranch },
   { key: "service", label: "服务", icon: Server },
+  { key: "publish", label: "发布", icon: Rocket },
 ]
 
 // ── Main component ─────────────────────────────────────────────────────────
 
 export function FactoryV2ProjectPage() {
-  const [, params] = useRoute("/factory-v2/:projectId")
+  const [, paramsWithTab] = useRoute("/factory-v2/:projectId/:tab")
+  const [, paramsBase] = useRoute("/factory-v2/:projectId")
   const [, navigate] = useLocation()
-  const projectId = params?.projectId ?? ""
-  const [activeTab, setActiveTab] = useState<TabKey>("chat")
+  const projectId = paramsWithTab?.projectId ?? paramsBase?.projectId ?? ""
+  const rawTab = paramsWithTab?.tab ?? ""
+  const activeTab: TabKey = TAB_KEYS.has(rawTab) ? (rawTab as TabKey) : "chat"
 
   const projectQuery = useQuery({
     queryKey: ["factory-v2", "project", projectId],
@@ -135,6 +273,8 @@ export function FactoryV2ProjectPage() {
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
+      <FactoryV2Header />
+
       {/* Context bar */}
       <div className="flex items-center justify-between gap-4 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-5 py-1.5">
         <div className="flex min-w-0 items-center gap-2.5">
@@ -176,7 +316,7 @@ export function FactoryV2ProjectPage() {
                   ? "border-[hsl(var(--primary))]/30 bg-[hsl(var(--background))] text-[hsl(var(--primary))] shadow-sm"
                   : "border-transparent bg-transparent text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
               }`}
-              onClick={() => setActiveTab(tab.key)}
+              onClick={() => navigate(`/factory-v2/${projectId}/${tab.key}`, { replace: true })}
             >
               <Icon size={15} />
               {tab.label}
@@ -186,12 +326,13 @@ export function FactoryV2ProjectPage() {
       </nav>
 
       {/* Tab content */}
-      <div className="min-h-0 flex-1 overflow-hidden bg-[hsl(var(--muted))]/50 p-3">
+      <div className={`min-h-0 flex-1 overflow-hidden bg-[hsl(var(--muted))]/50 ${activeTab === "code" ? "p-0" : "p-3"}`}>
         {activeTab === "chat" ? <ChatPanel projectId={projectId} /> : null}
         {activeTab === "board" ? <BoardPanel /> : null}
-        {activeTab === "code" ? <CodePanel /> : null}
-        {activeTab === "git" ? <GitPanel /> : null}
-        {activeTab === "service" ? <ServicePanel /> : null}
+        {activeTab === "code" ? <CodePanel project={project ?? null} /> : null}
+        {activeTab === "git" ? <GitPanel project={project ?? null} /> : null}
+        {activeTab === "service" ? <ServicePanel projectId={projectId} /> : null}
+        {activeTab === "publish" ? <PublishPanel projectId={projectId} /> : null}
       </div>
     </div>
   )
@@ -233,11 +374,18 @@ function ChatPanel({ projectId }: { projectId: string }) {
       setCreatingType(typeConfig.key)
       setShowTypeMenu(false)
       try {
-        const { session_id: sessionId } = await sessionsApi.createSessionWithRequest({
-          intent: typeConfig.intent,
-          solution_id: typeConfig.solution_id,
-          biz_role_id: typeConfig.biz_role_id || null,
+        const resp = await fetch("/api/sessions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            intent: typeConfig.intent,
+            solution_id: typeConfig.solution_id,
+            biz_role_id: typeConfig.biz_role_id || null,
+            is_persistent: true,
+          }),
         })
+        if (!resp.ok) throw new Error("创建会话失败")
+        const { session_id: sessionId } = (await resp.json()) as { session_id: string }
         const now = new Date().toISOString()
         registerCreatedSession({
           id: sessionId,
@@ -247,6 +395,7 @@ function ChatPanel({ projectId }: { projectId: string }) {
           updated_at: now,
           solution_id: typeConfig.solution_id,
           biz_role_id: typeConfig.biz_role_id || null,
+          is_persistent: true,
         })
         await registerSession(projectId, {
           session_id: sessionId,
@@ -270,6 +419,19 @@ function ChatPanel({ projectId }: { projectId: string }) {
       window.open(url, "_blank", "noopener,noreferrer")
     },
     [],
+  )
+
+  const removeSession = useCallback(
+    async (session: FactoryV2Session) => {
+      try {
+        await fetch(`${API}/projects/${projectId}/sessions/${session.session_id}`, { method: "DELETE" })
+        void queryClient.invalidateQueries({ queryKey: ["factory-v2", "sessions", projectId] })
+        if (activeSessionId === session.session_id) {
+          setActiveSessionId(null)
+        }
+      } catch { /* ignore */ }
+    },
+    [projectId, queryClient, activeSessionId],
   )
 
   return (
@@ -315,26 +477,38 @@ function ChatPanel({ projectId }: { projectId: string }) {
             const typeLabel = SESSION_TYPE_LABELS[session.session_type] ?? session.session_type
             const title = getSessionTitle(session)
             return (
-              <button
+              <div
                 key={session.session_id}
-                type="button"
-                className={`w-full border-b border-[hsl(var(--border))] px-3.5 py-3 text-left ${
+                className={`group flex items-start border-b border-[hsl(var(--border))] ${
                   isActive ? "bg-[hsl(var(--primary))]/10" : "bg-transparent hover:bg-[hsl(var(--muted))]"
                 }`}
-                onClick={() => setActiveSessionId(session.session_id)}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <strong className="block truncate text-[13px] font-bold">
-                    {title}
-                  </strong>
-                  <span className="shrink-0 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
-                    {typeLabel}
+                <button
+                  type="button"
+                  className="min-w-0 flex-1 px-3.5 py-3 text-left"
+                  onClick={() => setActiveSessionId(session.session_id)}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <strong className="block truncate text-[13px] font-bold">
+                      {title}
+                    </strong>
+                    <span className="shrink-0 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
+                      {typeLabel}
+                    </span>
+                  </div>
+                  <span className="mt-0.5 block text-xs text-[hsl(var(--muted-foreground))]">
+                    {new Date(session.created_at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}
                   </span>
-                </div>
-                <span className="mt-0.5 block text-xs text-[hsl(var(--muted-foreground))]">
-                  {new Date(session.created_at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}
-                </span>
-              </button>
+                </button>
+                <button
+                  type="button"
+                  className="mr-2 mt-3 grid h-5 w-5 shrink-0 place-items-center rounded opacity-0 transition-opacity hover:bg-[hsl(var(--muted))] group-hover:opacity-100"
+                  title="从项目中移除"
+                  onClick={() => void removeSession(session)}
+                >
+                  <X size={12} className="text-[hsl(var(--muted-foreground))]" />
+                </button>
+              </div>
             )
           })
         )}
@@ -542,286 +716,1386 @@ function BoardPanel() {
 
 // ── Code Panel ─────────────────────────────────────────────────────────────
 
-const FILE_TREE = [
-  { name: "src/", active: false },
-  { name: "src/pages/customers.tsx", active: true },
-  { name: "src/lib/contracts.ts", active: false },
-  { name: "src/components/filter-bar.tsx", active: false },
-  { name: "supabase/migrations/", active: false },
-  { name: "package.json", active: false },
-  { name: "README.md", active: false },
-]
+interface OpenFileTab {
+  path: string
+  name: string
+  content: string
+  originalContent: string
+  language: string
+  isLoading: boolean
+  error: string | null
+}
 
-function CodePanel() {
+function getFileLanguage(name: string) {
+  const lower = name.toLowerCase()
+  if (lower.endsWith(".ts") || lower.endsWith(".tsx")) return "typescript"
+  if (lower.endsWith(".js") || lower.endsWith(".jsx")) return "javascript"
+  if (lower.endsWith(".json")) return "json"
+  if (lower.endsWith(".md")) return "markdown"
+  if (lower.endsWith(".css")) return "css"
+  if (lower.endsWith(".html") || lower.endsWith(".htm")) return "html"
+  if (lower.endsWith(".yml") || lower.endsWith(".yaml")) return "yaml"
+  if (lower.endsWith(".py")) return "python"
+  if (lower.endsWith(".go")) return "go"
+  if (lower.endsWith(".sh")) return "shell"
+  if (lower.endsWith(".sql")) return "sql"
+  return "plaintext"
+}
+
+function collectTreeLookup(node: FactoryV2TreeNode, map: Map<string, FactoryV2TreeNode>) {
+  map.set(node.path, node)
+  for (const child of node.children ?? []) {
+    collectTreeLookup(child, map)
+  }
+  return map
+}
+
+function CodePanel({ project }: { project: FactoryV2Project | null }) {
+  const projectId = String(project?.id ?? "")
+  const rootPath = project?.dir_path?.trim() || "/root"
+  const rootName = rootPath.split("/").filter(Boolean).at(-1) || "项目"
+  const [selectedTreePath, setSelectedTreePath] = useState<string | null>(null)
+  const [openTabs, setOpenTabs] = useState<OpenFileTab[]>([])
+  const [activeFilePath, setActiveFilePath] = useState<string | null>(null)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const saveHandlerRef = useRef<(() => Promise<void>) | null>(null)
+
+  useEffect(() => {
+    setSelectedTreePath(null)
+    setOpenTabs([])
+    setActiveFilePath(null)
+    setSaveError(null)
+  }, [rootPath])
+
+  const treeQuery = useQuery({
+    queryKey: ["factory-v2", "tree", projectId, rootPath],
+    queryFn: () => fetchDirectoryTree(rootPath, rootName),
+    enabled: !!projectId,
+  })
+
+  const treeLookup = useMemo(() => {
+    const map = new Map<string, FactoryV2TreeNode>()
+    if (treeQuery.data) {
+      collectTreeLookup(treeQuery.data, map)
+    }
+    return map
+  }, [treeQuery.data])
+
+  const activeTab = useMemo(
+    () => openTabs.find((tab) => tab.path === activeFilePath) ?? null,
+    [activeFilePath, openTabs],
+  )
+
+  const openFile = useCallback(
+    async (path: string, name?: string) => {
+      const node = treeLookup.get(path)
+      if (node?.is_dir) {
+        setSelectedTreePath(path)
+        return
+      }
+
+      setSelectedTreePath(path)
+      setActiveFilePath(path)
+      setSaveError(null)
+
+      const existing = openTabs.find((tab) => tab.path === path)
+      if (existing) return
+
+      const fileName = name ?? node?.name ?? path.split("/").filter(Boolean).at(-1) ?? path
+      setOpenTabs((current) => {
+        if (current.some((tab) => tab.path === path)) return current
+        return [
+          ...current,
+          {
+            path,
+            name: fileName,
+            content: "",
+            originalContent: "",
+            language: getFileLanguage(fileName),
+            isLoading: true,
+            error: null,
+          },
+        ]
+      })
+
+      try {
+        const file = await fetchProjectFile(projectId, path)
+        setOpenTabs((current) =>
+          current.map((tab) =>
+            tab.path === path
+              ? {
+                  ...tab,
+                  name: file.name,
+                  content: file.content,
+                  originalContent: file.content,
+                  language: getFileLanguage(file.name),
+                  isLoading: false,
+                  error: null,
+                }
+              : tab,
+          ),
+        )
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "无法打开文件"
+        setOpenTabs((current) =>
+          current.map((tab) =>
+            tab.path === path
+              ? {
+                  ...tab,
+                  isLoading: false,
+                  error: message,
+                }
+              : tab,
+          ),
+        )
+      }
+    },
+    [openTabs, projectId, treeLookup],
+  )
+
+  const handleSave = useCallback(async () => {
+    if (!projectId || !activeTab || activeTab.isLoading) return
+    setSaveError(null)
+    try {
+      await saveProjectFile(projectId, activeTab.path, activeTab.content)
+      setOpenTabs((current) =>
+        current.map((tab) =>
+          tab.path === activeTab.path
+            ? {
+                ...tab,
+                originalContent: tab.content,
+                error: null,
+              }
+            : tab,
+        ),
+      )
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : "保存失败")
+    }
+  }, [activeTab, projectId])
+
+  useEffect(() => {
+    saveHandlerRef.current = handleSave
+  }, [handleSave])
+
+  const closeTab = useCallback(
+    (path: string) => {
+      setOpenTabs((current) => current.filter((tab) => tab.path !== path))
+      setActiveFilePath((current) => {
+        if (current !== path) return current
+        const remaining = openTabs.filter((tab) => tab.path !== path)
+        return remaining.at(-1)?.path ?? null
+      })
+    },
+    [openTabs],
+  )
+
+  const handleEditorChange = useCallback(
+    (value: string | undefined) => {
+      if (!activeTab) return
+      const nextContent = value ?? ""
+      setOpenTabs((current) =>
+        current.map((tab) =>
+          tab.path === activeTab.path
+            ? {
+                ...tab,
+                content: nextContent,
+              }
+            : tab,
+        ),
+      )
+    },
+    [activeTab],
+  )
+
+  const treeSelectedPath = selectedTreePath ?? activeFilePath ?? rootPath
+
   return (
-    <div className="grid min-h-[max(560px,calc(100vh-180px))] grid-cols-[220px_1fr_260px] gap-3">
-      {/* File tree */}
-      <aside className="overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
-        <h3 className="border-b border-[hsl(var(--border))] px-3.5 py-3 text-[13px] font-extrabold">
-          文件
-        </h3>
-        <div className="grid gap-1.5 bg-[hsl(var(--muted))]/50 p-2.5">
-          {FILE_TREE.map((f) => (
-            <div
-              key={f.name}
-              className={`truncate rounded-md px-2 py-1.5 font-mono text-xs ${
-                f.active
-                  ? "bg-[hsl(var(--primary))]/10 font-bold text-[hsl(var(--primary))]"
-                  : "text-[hsl(var(--foreground))]"
-              }`}
-            >
-              {f.name}
-            </div>
-          ))}
+    <div className="grid h-full min-h-0 grid-cols-[320px_1fr] gap-0">
+      <section className="flex min-h-0 flex-col">
+        <div className="px-1.5 pb-1 pt-0.5">
+          <h3 className="truncate text-[11px] font-semibold uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
+            Explorer
+          </h3>
+          <p className="truncate text-[12px] font-semibold text-[hsl(var(--foreground))]">{rootPath}</p>
         </div>
-      </aside>
 
-      {/* Editor */}
-      <div className="overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
-        <div className="flex items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3.5 py-3 font-mono text-xs text-[hsl(var(--muted-foreground))]">
-          <span>customers.tsx</span>
-          <span>OpenCode applying patch</span>
+        <div className="min-h-0 flex-1">
+          {treeQuery.isLoading ? (
+            <div className="flex min-h-[420px] items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
+              加载目录中...
+            </div>
+          ) : treeQuery.isError || !treeQuery.data ? (
+            <div className="flex min-h-[420px] items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
+              无法加载目录
+            </div>
+          ) : (
+            <FileTree
+              className="factory-v2-filetree h-full !rounded-none !border-0 !bg-transparent p-0 font-sans text-[12px] leading-5 [&>div]:p-1 [&_.size-4.text-primary]:hidden [&_.ml-4]:ml-2 [&_.border-l]:border-l-[hsl(var(--border))] [&_.rounded.px-2.py-1]:!px-1.5 [&_.rounded.px-2.py-1]:!py-0.5 [&_.border-none.bg-transparent.px-2.py-1]:!px-1.5 [&_.border-none.bg-transparent.px-2.py-1]:!py-0.5"
+              defaultExpanded={new Set([treeQuery.data.path])}
+              selectedPath={treeSelectedPath ?? undefined}
+              onSelect={(path) => {
+                const node = treeLookup.get(path)
+                setSelectedTreePath(path)
+                if (node?.is_dir) return
+                void openFile(path, node?.name)
+              }}
+            >
+              <FactoryV2TreeNodeView node={treeQuery.data} />
+            </FileTree>
+          )}
         </div>
-        <pre className="min-h-[512px] overflow-auto bg-[#101827] p-4 font-mono text-[13px] leading-[1.7] text-blue-100">
-          <code>
-            <span className="text-blue-300">const</span> contractStates = [{"\n"}
-            {"  "}<span className="text-green-300">"全部"</span>,{"\n"}
-            {"  "}<span className="text-green-300">"履约中"</span>,{"\n"}
-            {"  "}<span className="text-green-300">"即将到期"</span>,{"\n"}
-            {"  "}<span className="text-green-300">"已逾期"</span>{"\n"}
-            ];{"\n\n"}
-            <span className="text-blue-300">function</span>{" "}
-            <span className="text-yellow-300">CustomerList</span>() {"{"}{"\n"}
-            {"  "}<span className="text-blue-300">const</span> [state, setState] = useQueryState(
-            <span className="text-green-300">"contract_state"</span>);{"\n\n"}
-            {"  "}<span className="text-blue-300">return</span> ({"\n"}
-            {"    "}&lt;DataTable{"\n"}
-            {"      "}rows={"{"}customers{"}"}{"\n"}
-            {"      "}filters={"{"}contractStates{"}"}{"\n"}
-            {"      "}highlight={"{"}{String("(row) => row.contractRisk === ")}<span className="text-green-300">"overdue"</span>{"}"}{"\n"}
-            {"    "}/&gt;{"\n"}
-            {"  "});{"\n"}
-            {"}"}
-          </code>
-        </pre>
+      </section>
+
+      <section className="flex min-h-0 flex-col border-l border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[-2px_0_8px_rgba(0,0,0,0.08)]">
+        {openTabs.length > 0 ? (
+          <div className="flex items-end justify-between gap-2 overflow-x-auto border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]/35 px-2">
+            <div className="flex items-end gap-1">
+              {openTabs.map((tab) => {
+                const isActive = tab.path === activeFilePath
+                const isDirty = tab.content !== tab.originalContent
+                return (
+                  <div
+                    key={tab.path}
+                    className={`flex min-w-0 items-center border-x border-t text-xs transition-colors ${
+                      isActive
+                        ? "border-[hsl(var(--border))] bg-[hsl(var(--background))] text-[hsl(var(--foreground))]"
+                        : "border-transparent bg-[hsl(var(--muted))]/20 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--background))] hover:text-[hsl(var(--foreground))]"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      className="flex min-w-0 items-center gap-2 px-3 py-1 text-left"
+                      onClick={() => {
+                        setActiveFilePath(tab.path)
+                        setSelectedTreePath(tab.path)
+                      }}
+                    >
+                      <span className="min-w-0 truncate">{tab.name}</span>
+                      {isDirty ? <span className="shrink-0 h-2 w-2 rounded-full bg-[hsl(var(--foreground))]/70" /> : null}
+                    </button>
+                    <button
+                      type="button"
+                      className="mr-1 grid h-4 w-4 shrink-0 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        closeTab(tab.path)
+                      }}
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+            <button
+              type="button"
+              className="mb-0.5 mr-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-md border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-40"
+              disabled={!activeTab || activeTab.isLoading || activeTab.content === activeTab.originalContent}
+              onClick={() => void handleSave()}
+              title="保存"
+              aria-label="保存"
+            >
+              <Save size={14} />
+            </button>
+          </div>
+        ) : null}
+
+        <div className="border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]/25 px-2.5 py-0.5">
+          <div className="truncate text-[10px] leading-none text-[hsl(var(--muted-foreground))]">
+            {activeTab?.path ? `❯ ${activeTab.path}` : "❯ 选择一个文件开始编辑"}
+          </div>
+        </div>
+
+        {saveError ? (
+          <div className="border-b border-[hsl(var(--border))] bg-red-500/10 px-3.5 py-2 text-xs text-red-600">
+            {saveError}
+          </div>
+        ) : null}
+
+        <div className="min-h-[520px] flex-1 bg-white">
+          {!activeTab ? (
+            <div className="flex h-full items-center justify-center p-8 text-sm text-[hsl(var(--muted-foreground))]">
+              选择一个文本文件开始编辑
+            </div>
+          ) : activeTab.isLoading ? (
+            <div className="flex h-full items-center justify-center p-8 text-sm text-[hsl(var(--muted-foreground))]">
+              加载文件中...
+            </div>
+          ) : activeTab.error ? (
+            <div className="flex h-full items-center justify-center p-8 text-sm text-[hsl(var(--muted-foreground))]">
+              {activeTab.error}
+            </div>
+          ) : (
+            <Editor
+              key={activeTab.path}
+              height="100%"
+              language={activeTab.language}
+              theme="vs"
+              value={activeTab.content}
+              onChange={handleEditorChange}
+              onMount={(editor) => {
+                editor.addAction({
+                  id: "factory-v2-save",
+                  label: "保存",
+                  keybindings: [SAVE_KEY],
+                  run: () => {
+                    void saveHandlerRef.current?.()
+                  },
+                })
+              }}
+              options={{
+                minimap: { enabled: false },
+                fontSize: 13,
+                lineNumbers: "on",
+                scrollBeyondLastLine: false,
+                automaticLayout: true,
+                wordWrap: "on",
+                tabSize: 2,
+                padding: { top: 12, bottom: 12 },
+                renderWhitespace: "selection",
+                bracketPairColorization: { enabled: true },
+              }}
+            />
+          )}
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function FactoryV2TreeNodeView({ node }: { node: FactoryV2TreeNode }) {
+  if (!node.is_dir) {
+    return <FileTreeFile path={node.path} name={node.name} />
+  }
+
+  return (
+    <FileTreeFolder path={node.path} name={node.name}>
+      {node.children?.map((child) => (
+        <FactoryV2TreeNodeView key={child.path} node={child} />
+      ))}
+    </FileTreeFolder>
+  )
+}
+
+// ── Git Panel ──────────────────────────────────────────────────────────────
+
+function formatGitError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error)
+  try {
+    const parsed = JSON.parse(message) as { detail?: string }
+    return parsed.detail || message
+  } catch {
+    return message
+  }
+}
+
+function gitChangeLabel(change: FactoryV2GitChange) {
+  if (change.status === "staged") return { label: "Added", className: "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" }
+  if (change.status === "untracked") return { label: "New", className: "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400" }
+  return { label: "Modified", className: "border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))]" }
+}
+
+function GitPanel({ project }: { project: FactoryV2Project | null }) {
+  const queryClient = useQueryClient()
+  const projectId = project?.id ? String(project.id) : ""
+  const [message, setMessage] = useState("chore: 更新项目文件")
+  const [actionError, setActionError] = useState("")
+  const [actionStatus, setActionStatus] = useState("")
+  const [runningAction, setRunningAction] = useState<"init" | "stage" | "push" | null>(null)
+  const [stagingPath, setStagingPath] = useState<string | null>(null)
+
+  const gitQuery = useQuery({
+    queryKey: ["factory-v2", "git-status", projectId],
+    queryFn: () => fetchGitStatus(projectId),
+    enabled: !!projectId,
+  })
+
+  const gitStatus = gitQuery.data ?? null
+  const changes = gitStatus?.changes ?? []
+  const stagedCount = changes.filter((change) => change.index_status !== " " && change.index_status !== "?").length
+  const canCommit = Boolean(gitStatus?.is_git && gitStatus.has_project_repo && stagedCount > 0 && message.trim())
+
+  const refreshGit = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ["factory-v2", "git-status", projectId] })
+  }, [projectId, queryClient])
+
+  const runAction = useCallback(
+    async (action: "init" | "stage" | "push") => {
+      setRunningAction(action)
+      setActionError("")
+      setActionStatus("")
+      try {
+        if (action === "init") {
+          const ok = window.confirm("当前项目没有被 Git 管理，是否需要初始化？")
+          if (!ok) return
+          await initProjectGit(projectId)
+          setActionStatus("已初始化 Git")
+        } else if (action === "stage") {
+          await stageProjectChanges(projectId)
+          setActionStatus("已添加变更")
+        } else {
+          await commitAndPushProject(projectId, message.trim())
+          setActionStatus("已提交并推送")
+        }
+        refreshGit()
+      } catch (error) {
+        setActionError(formatGitError(error))
+      } finally {
+        setRunningAction(null)
+      }
+    },
+    [message, projectId, refreshGit],
+  )
+
+  const stageOneChange = useCallback(
+    async (path: string) => {
+      setStagingPath(path)
+      setActionError("")
+      setActionStatus("")
+      try {
+        await stageProjectChange(projectId, path)
+        setActionStatus(`已添加 ${path}`)
+        refreshGit()
+      } catch (error) {
+        setActionError(formatGitError(error))
+      } finally {
+        setStagingPath(null)
+      }
+    },
+    [projectId, refreshGit],
+  )
+
+  if (!project) {
+    return (
+      <div className="grid h-full place-items-center rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-sm text-[hsl(var(--muted-foreground))]">
+        项目加载中...
+      </div>
+    )
+  }
+
+  return (
+    <div className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)_320px] gap-3">
+      <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+        <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-3.5 py-2.5">
+          <h3 className="text-[13px] font-extrabold">变更集</h3>
+          <button
+            type="button"
+            className="grid h-7 w-7 place-items-center rounded-md text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+            title="刷新"
+            onClick={refreshGit}
+          >
+            <RefreshCw size={13} className={gitQuery.isFetching ? "animate-spin" : ""} />
+          </button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[hsl(var(--muted))]/50 p-3.5">
+          {gitQuery.isLoading ? (
+            <div className="flex items-center gap-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-3 text-sm text-[hsl(var(--muted-foreground))]">
+              <Loader2 size={14} className="animate-spin" />
+              加载中...
+            </div>
+          ) : !gitStatus?.is_git ? (
+            <div className="grid gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-5">
+              <strong className="text-sm">当前项目没有被 Git 管理</strong>
+              <p className="text-sm text-[hsl(var(--muted-foreground))]">
+                初始化后可以查看变更并添加到提交中。
+              </p>
+              <button
+                type="button"
+                className="w-fit rounded-md bg-[hsl(var(--primary))] px-3 py-2 text-sm font-bold text-[hsl(var(--primary-foreground))] disabled:opacity-60"
+                disabled={runningAction === "init"}
+                onClick={() => void runAction("init")}
+              >
+                {runningAction === "init" ? "初始化中..." : "初始化 Git"}
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-3">
+                <div className="min-w-0">
+                  <strong className="block truncate font-mono text-[13px]">{gitStatus.branch}</strong>
+                  <span className="block truncate text-xs text-[hsl(var(--muted-foreground))]">
+                    {gitStatus.project_repo || "未绑定项目仓库"}
+                  </span>
+                </div>
+                <span className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-semibold ${
+                  gitStatus.has_project_repo
+                    ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                    : "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                }`}
+                >
+                  {gitStatus.has_project_repo ? "仓库已绑定" : "未绑定仓库"}
+                </span>
+              </div>
+
+              {changes.length === 0 ? (
+                <p className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-8 text-center text-sm text-[hsl(var(--muted-foreground))]">
+                  没有未提交的变更
+                </p>
+              ) : (
+                <div className="grid gap-2">
+                  {changes.map((change) => {
+                    const label = gitChangeLabel(change)
+                    const canStage = change.status === "modified" || change.status === "untracked"
+                    return (
+                      <div
+                        key={`${change.index_status}${change.worktree_status}:${change.path}`}
+                        className="grid grid-cols-[88px_1fr_42px_24px] items-center gap-2.5 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2.5 font-mono text-xs"
+                      >
+                        <span className={`rounded-full border px-2 py-0.5 text-center font-sans text-xs font-semibold ${label.className}`}>
+                          {label.label}
+                        </span>
+                        <span className="truncate">{change.path}</span>
+                        <span className="text-right text-[hsl(var(--muted-foreground))]">
+                          {change.index_status}{change.worktree_status}
+                        </span>
+                        {canStage ? (
+                          <button
+                            type="button"
+                            className="grid h-6 w-6 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+                            title="添加到已暂存"
+                            disabled={stagingPath === change.path || runningAction !== null}
+                            onClick={() => void stageOneChange(change.path)}
+                          >
+                            {stagingPath === change.path ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
+                          </button>
+                        ) : (
+                          <span />
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </>
+          )}
+        </div>
       </div>
 
-      {/* Preview */}
-      <aside className="overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+      <aside className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
         <h3 className="border-b border-[hsl(var(--border))] px-3.5 py-3 text-[13px] font-extrabold">
-          预览
+          提交
         </h3>
-        <div className="grid gap-3 bg-[hsl(var(--muted))]/50 p-3.5 [align-content:start]">
-          <div className="overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
-            <div className="flex items-center gap-1.5 border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-2 py-2">
-              <span className="h-2 w-2 rounded-full bg-[hsl(var(--muted-foreground))]/40" />
-              <span className="h-2 w-2 rounded-full bg-[hsl(var(--muted-foreground))]/40" />
-              <span className="h-2 w-2 rounded-full bg-[hsl(var(--muted-foreground))]/40" />
-              <span className="ml-1 flex-1 truncate rounded bg-[hsl(var(--background))] px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))]">
-                localhost:4173/customers
-              </span>
-            </div>
-            <div className="grid gap-2.5 p-3.5">
-              <div className="h-7 rounded-md bg-[hsl(var(--foreground))]" />
-              <div className="grid grid-cols-2 gap-2">
-                <div className="min-h-[62px] rounded-md border border-[hsl(var(--primary))]/20 bg-[hsl(var(--primary))]/10" />
-                <div className="min-h-[62px] rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/50" />
-                <div className="min-h-[62px] rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/50" />
-                <div className="min-h-[62px] rounded-md border border-[hsl(var(--primary))]/20 bg-[hsl(var(--primary))]/10" />
-              </div>
-            </div>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[hsl(var(--muted))]/50 p-3.5">
+          <div className="grid gap-3 [align-content:start]">
+          <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-3">
+            <span className="block text-xs font-bold text-[hsl(var(--muted-foreground))]">当前目录</span>
+            <span className="mt-1 block truncate font-mono text-xs">{project.dir_path}</span>
           </div>
-          <span className="rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-center text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-            热更新已生效
-          </span>
-          <span className="rounded-full border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 px-2.5 py-1 text-center text-xs font-semibold text-[hsl(var(--primary))]">
-            LSP 无错误
-          </span>
+
+          <button
+            type="button"
+            className="rounded-lg border border-[hsl(var(--primary))]/30 bg-[hsl(var(--card))] px-3.5 py-2.5 text-sm font-extrabold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/10 disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={!gitStatus?.is_git || changes.length === 0 || runningAction !== null}
+            onClick={() => void runAction("stage")}
+          >
+            {runningAction === "stage" ? "添加中..." : "添加全部变更"}
+          </button>
+
+          <label className="grid gap-1.5 text-sm">
+            <span className="font-bold">提交说明</span>
+            <textarea
+              className="min-h-24 resize-none rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-sm outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
+              value={message}
+              onChange={(event) => setMessage(event.target.value)}
+            />
+          </label>
+
+          {!gitStatus?.has_project_repo ? (
+            <p className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
+              项目没有绑定仓库，不能提交和推送。
+            </p>
+          ) : stagedCount === 0 ? (
+            <p className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
+              请先添加变更，再提交并推送。
+            </p>
+          ) : null}
+
+          {actionError ? (
+            <p className="rounded-lg border border-red-500/25 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-400">
+              {actionError}
+            </p>
+          ) : null}
+          {actionStatus ? (
+            <p className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-400">
+              {actionStatus}
+            </p>
+          ) : null}
+
+          <button
+            type="button"
+            className="rounded-lg bg-[hsl(var(--primary))] px-3.5 py-2.5 text-sm font-extrabold text-[hsl(var(--primary-foreground))] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={!canCommit || runningAction !== null}
+            onClick={() => void runAction("push")}
+          >
+            {runningAction === "push" ? "提交中..." : "提交并推送"}
+          </button>
+          </div>
         </div>
       </aside>
     </div>
   )
 }
 
-// ── Git Panel ──────────────────────────────────────────────────────────────
+// ── Publish Panel ──────────────────────────────────────────────────────────
 
-function GitPanel() {
+interface VibeDeployVersion {
+  version: string
+  release_path: string
+  note: string | null
+  created_at: string
+}
+
+interface PublishSessionEntry {
+  sessionId: string
+  sessionTitle: string
+  typeLabel: string
+  solutionId: string
+  deployRunning: boolean
+  deployVersion: string | null
+  deployPort: number | null
+  versions: VibeDeployVersion[]
+  fetchError: string | null
+}
+
+function formatPublishTime(value: string) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return "—"
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(date)
+}
+
+function resolveFactorySessionTitle(session: FactoryV2Session, storeSessions: { id: string; intent?: string | null }[]) {
+  const typeLabel = SESSION_TYPE_LABELS[session.session_type] ?? session.session_type
+  const storeSession = storeSessions.find((s) => s.id === session.session_id)
+  const intent = storeSession?.intent
+  if (intent && intent !== typeLabel) return intent
+  return session.label || typeLabel
+}
+
+function PublishPanel({ projectId }: { projectId: string }) {
+  const allStoreSessions = useSessionStore((s) => s.sessions)
+  const [selectedPublishSessionId, setSelectedPublishSessionId] = useState<string | null>(null)
+  const sessionsQuery = useQuery({
+    queryKey: ["factory-v2", "sessions", projectId],
+    queryFn: () => fetchProjectSessions(projectId),
+    enabled: !!projectId,
+  })
+  const projectSessions = sessionsQuery.data ?? []
+
+  const publishableSessions = useMemo(
+    () => projectSessions.filter((session) => session.solution_id === VIBE_CODING_SOLUTION_ID),
+    [projectSessions],
+  )
+
+  const publishQuery = useQuery({
+    queryKey: ["factory-v2", "publish", projectId, publishableSessions.map((session) => session.session_id).join(",")],
+    queryFn: async () => {
+      const results = await Promise.all(
+        publishableSessions.map(async (session) => {
+          const typeLabel = SESSION_TYPE_LABELS[session.session_type] ?? session.session_type
+          const title = resolveFactorySessionTitle(session, allStoreSessions)
+          try {
+            const [deployStatus, versions] = await Promise.all([
+              getVibeCodingDeployStatus(session.session_id),
+              listVibeCodingDeployVersions(session.session_id),
+            ])
+            return {
+              sessionId: session.session_id,
+              sessionTitle: title,
+              typeLabel,
+              solutionId: session.solution_id,
+              deployRunning: deployStatus.deploy_running,
+              deployVersion: deployStatus.deploy_version,
+              deployPort: deployStatus.deploy_port,
+              versions,
+              fetchError: null,
+            } satisfies PublishSessionEntry
+          } catch (error) {
+            return {
+              sessionId: session.session_id,
+              sessionTitle: title,
+              typeLabel,
+              solutionId: session.solution_id,
+              deployRunning: false,
+              deployVersion: null,
+              deployPort: null,
+              versions: [],
+              fetchError: error instanceof Error ? error.message : "获取发布状态失败",
+            } satisfies PublishSessionEntry
+          }
+        }),
+      )
+      return results
+    },
+    enabled: publishableSessions.length > 0,
+    refetchInterval: 15000,
+  })
+
+  const publishEntries = publishQuery.data ?? []
+  const activeSession = useMemo(
+    () =>
+      selectedPublishSessionId
+        ? publishEntries.find((entry) => entry.sessionId === selectedPublishSessionId) ?? publishEntries[0] ?? null
+        : publishEntries[0] ?? null,
+    [publishEntries, selectedPublishSessionId],
+  )
+  const hasPublishableSession = publishableSessions.length > 0
+
   return (
-    <div className="grid min-h-[max(560px,calc(100vh-180px))] grid-cols-[1fr_300px] gap-3">
-      {/* Changes */}
+    <div className="grid h-full grid-cols-[280px_1fr] gap-3">
+      {/* Left */}
       <div className="overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
-        <h3 className="border-b border-[hsl(var(--border))] px-3.5 py-3 text-[13px] font-extrabold">
-          变更集
-        </h3>
-        <div className="grid gap-3 bg-[hsl(var(--muted))]/50 p-3.5 [align-content:start]">
-          <div className="flex items-center justify-between rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-3">
-            <strong className="font-mono text-[13px]">
-              feature/customer-contract-filter
-            </strong>
-            <span className="rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-              Gitea remote ready
-            </span>
-          </div>
-
-          <div className="grid gap-2">
-            {[
-              { badge: "M", badgeClass: "border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))]", file: "src/pages/customers.tsx", stat: "+42 -8" },
-              { badge: "M", badgeClass: "border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))]", file: "src/lib/contracts.ts", stat: "+21 -2" },
-              { badge: "A", badgeClass: "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400", file: "src/components/contract-filter.tsx", stat: "+88" },
-            ].map((change) => (
-              <div
-                key={change.file}
-                className="grid grid-cols-[42px_1fr_60px] items-center gap-2.5 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2.5 font-mono text-xs"
-              >
-                <span className={`rounded-full border px-2 py-0.5 text-center text-xs font-semibold ${change.badgeClass}`}>
-                  {change.badge}
-                </span>
-                <span className="truncate">{change.file}</span>
-                <span className="text-right text-[hsl(var(--muted-foreground))]">{change.stat}</span>
+        <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-3.5 py-2.5">
+          <h3 className="text-[13px] font-extrabold">发布服务</h3>
+          <button
+            type="button"
+            className="grid h-6 w-6 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+            title="刷新"
+            onClick={() => void publishQuery.refetch()}
+          >
+            <RefreshCw size={12} className={publishQuery.isFetching ? "animate-spin" : ""} />
+          </button>
+        </div>
+        <div className="overflow-y-auto p-3">
+          {sessionsQuery.isLoading ? (
+            <div className="flex items-center gap-2 py-4 text-xs text-[hsl(var(--muted-foreground))]">
+              <Loader2 size={14} className="animate-spin" />
+              加载中...
+            </div>
+          ) : hasPublishableSession ? (
+            publishEntries.length === 0 ? (
+              <p className="py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">
+                当前没有可发布的服务状态。请先在开发会话中发布服务。
+              </p>
+            ) : (
+              <div className="grid gap-2">
+                {publishEntries.map((entry) => {
+                  return (
+                    <button
+                      key={entry.sessionId}
+                      type="button"
+                      className={`flex flex-col rounded-lg border px-2.5 py-2.5 text-left ${
+                        activeSession?.sessionId === entry.sessionId
+                          ? "border-[hsl(var(--primary))]/35 bg-[hsl(var(--primary))]/5"
+                          : "border-[hsl(var(--border))] bg-[hsl(var(--card))] hover:border-[hsl(var(--primary))]/20"
+                      }`}
+                      onClick={() => setSelectedPublishSessionId(entry.sessionId)}
+                    >
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <span className="truncate text-xs font-bold">{entry.sessionTitle}</span>
+                        <span className="shrink-0 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
+                          {entry.typeLabel}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 text-[11px] text-[hsl(var(--muted-foreground))]">
+                        <span
+                          className={`h-2 w-2 rounded-full ${entry.deployRunning ? "bg-emerald-500" : "bg-[hsl(var(--muted-foreground))]/50"}`}
+                        />
+                        <span>
+                          {entry.fetchError
+                            ? "状态异常"
+                            : entry.deployRunning
+                              ? "发布运行中"
+                              : "未运行"}
+                        </span>
+                      </div>
+                      <span className="mt-1 text-[10px] text-[hsl(var(--muted-foreground))]">
+                        {entry.deployPort ? `端口 :${entry.deployPort}` : "尚未发布端口"}
+                      </span>
+                      <span className="text-[10px] text-[hsl(var(--muted-foreground))]">
+                        {entry.fetchError ? entry.fetchError : entry.deployVersion ? `版本 ${entry.deployVersion}` : "暂无发布版本"}
+                      </span>
+                    </button>
+                  )
+                })}
               </div>
-            ))}
-          </div>
-
-          <pre className="min-h-[240px] overflow-auto rounded-lg bg-[#101827] p-3.5 font-mono text-xs leading-[1.65] text-blue-100">
-            <code>
-              <span className="text-red-300">- const rows = await loadCustomers()</span>{"\n"}
-              <span className="text-green-300">+ const rows = await loadCustomers({"{"} contractState {"}"})</span>{"\n\n"}
-              <span className="text-green-300">+ if (contractRisk === "overdue") {"{"}</span>{"\n"}
-              <span className="text-green-300">+   rowClassName = "risk-overdue"</span>{"\n"}
-              <span className="text-green-300">+ {"}"}</span>
-            </code>
-          </pre>
+            )
+          ) : (
+            <div className="grid gap-2">
+              <p className="text-center text-xs text-[hsl(var(--muted-foreground))]">
+                没有可发布的服务。
+                <br />
+                请到开发会话中发布服务后再返回这里查看。
+              </p>
+              {projectSessions[0] ? (
+                <button
+                  type="button"
+                  className="rounded-md border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 px-3 py-2 text-xs font-medium text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/15"
+                  onClick={() => {
+                    const session = projectSessions[0]
+                    const url = `/sol/${session.solution_id}/sess/${session.session_id}`
+                    window.open(url, "_blank", "noopener,noreferrer")
+                  }}
+                >
+                  打开开发会话
+                </button>
+              ) : null}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Commit */}
-      <aside className="overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
-        <h3 className="border-b border-[hsl(var(--border))] px-3.5 py-3 text-[13px] font-extrabold">
-          提交
-        </h3>
-        <div className="grid gap-3 bg-[hsl(var(--muted))]/50 p-3.5 [align-content:start]">
-          <div className="flex items-center justify-between rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-3">
-            <span className="text-sm">测试</span>
-            <span className="rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-              passed
-            </span>
-          </div>
-          <div className="flex items-center justify-between rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-3">
-            <span className="text-sm">提交说明</span>
-            <span className="rounded-full border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 px-2.5 py-1 text-xs font-semibold text-[hsl(var(--primary))]">
-              已生成
-            </span>
-          </div>
-          <p className="text-[13px] text-[hsl(var(--muted-foreground))]">
-            feat: 增加客户合同状态筛选与逾期标记
-          </p>
-          <button
-            type="button"
-            className="rounded-lg bg-[hsl(var(--primary))] px-3.5 py-2.5 text-sm font-extrabold text-[hsl(var(--primary-foreground))] hover:opacity-90"
-          >
-            提交并推送
-          </button>
-          <button
-            type="button"
-            className="rounded-lg border border-[hsl(var(--primary))]/30 bg-[hsl(var(--card))] px-3.5 py-2.5 text-sm font-extrabold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/10"
-          >
-            只保存本地提交
-          </button>
+      {/* Right */}
+      <PublishDetailPanel activeSession={activeSession} />
+    </div>
+  )
+}
+
+function PublishDetailPanel({
+  activeSession,
+}: {
+  activeSession: PublishSessionEntry | null
+}) {
+  const openChatUrl = activeSession
+    ? `/sol/${activeSession.solutionId}/sess/${activeSession.sessionId}`
+    : null
+
+  const hostPort = activeSession?.deployPort
+  const serviceUrl = hostPort ? accessUrl(hostPort) : null
+  const probe = usePortProbe(serviceUrl ?? "")
+
+  if (!activeSession) {
+    return (
+      <div className="grid place-items-center rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6 text-sm text-[hsl(var(--muted-foreground))]">
+        选择左侧发布服务查看状态
+      </div>
+    )
+  }
+
+  const portOpen = serviceUrl ? probe.data?.portOpen : false
+  const statusCode = probe.data?.statusCode ?? null
+  const hasVersions = activeSession.versions.length > 0
+  const latestVersion = activeSession.deployVersion ?? activeSession.versions[0]?.version ?? "未发布"
+
+  return (
+    <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+      <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-3 py-2">
+        <div className="min-w-0">
+          <p className="truncate text-xs font-semibold text-[hsl(var(--foreground))]">{activeSession.sessionTitle}</p>
+          <p className="text-[10px] text-[hsl(var(--muted-foreground))]">发布会话服务详情</p>
         </div>
-      </aside>
+        <button
+          type="button"
+          className="grid h-7 w-7 place-items-center rounded-md text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+          title="打开开发会话"
+          onClick={() => {
+            if (openChatUrl) window.open(openChatUrl, "_blank", "noopener,noreferrer")
+          }}
+        >
+          <MessageSquare size={13} />
+        </button>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-hidden p-4">
+        <div className="grid gap-3">
+          <div className="grid gap-1.5 rounded-lg border border-[hsl(var(--border))] p-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-[hsl(var(--muted-foreground))]">发布状态</span>
+              <span
+                className={`h-2 w-2 rounded-full ${activeSession.deployRunning ? "bg-emerald-500" : "bg-[hsl(var(--muted-foreground))]/50"}`}
+              />
+              <span className="text-xs">
+                {activeSession.fetchError ? "状态异常" : activeSession.deployRunning ? "运行中" : "未运行"}
+              </span>
+              {!activeSession.fetchError ? (
+                <span className="ml-auto text-xs text-[hsl(var(--muted-foreground))]">
+                  版本：{latestVersion}
+                </span>
+              ) : null}
+            </div>
+            <div className="text-xs text-[hsl(var(--muted-foreground))]">
+              {activeSession.fetchError
+                ? activeSession.fetchError
+                : activeSession.deployPort
+                  ? `当前端口：${activeSession.deployPort}`
+                  : "暂未分配发布端口"}
+            </div>
+            <div className="text-xs text-[hsl(var(--muted-foreground))]">
+              访问状态：
+              {serviceUrl ? (
+                <>
+                  <span className={`ml-1 ${portOpen ? "text-emerald-600" : "text-[hsl(var(--muted-foreground))]"}`}>
+                    {portOpen ? (statusCode ? `可达（${statusCode}）` : "可达") : "不可达"}
+                  </span>
+                  <a
+                    href={serviceUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="ml-2 inline-flex items-center gap-1 text-[hsl(var(--primary))] hover:underline"
+                    title="新窗口打开发布服务"
+                  >
+                    <ArrowUpRight size={12} />
+                    打开服务
+                  </a>
+                </>
+              ) : (
+                <span className="ml-1">尚未发布</span>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[hsl(var(--border))] p-3">
+            <div className="mb-2 text-xs font-bold text-[hsl(var(--muted-foreground))]">发布版本</div>
+            {hasVersions ? (
+              <div className="grid gap-2">
+                {activeSession.versions.map((version) => {
+                  return (
+                    <div
+                      key={version.version}
+                      className="rounded-md border border-[hsl(var(--border))] px-3 py-2 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold">版本 {version.version}</span>
+                        <span className="text-[hsl(var(--muted-foreground))]">{formatPublishTime(version.created_at)}</span>
+                      </div>
+                      {version.note ? <div className="mt-1 text-[hsl(var(--muted-foreground))]">{version.note}</div> : null}
+                    </div>
+                  )
+                })}
+              </div>
+            ) : (
+              <div className="text-xs text-[hsl(var(--muted-foreground))]">
+                当前会话还没有发布版本，请在开发会话中发布服务。
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
     </div>
   )
 }
 
 // ── Service Panel ──────────────────────────────────────────────────────────
 
-const SERVICES = [
-  {
-    name: "frontend",
-    status: "running" as const,
-    lines: [
-      { label: "端口", value: "4173" },
-      { label: "命令", value: "pnpm dev --host 0.0.0.0" },
-    ],
-  },
-  {
-    name: "supabase-lite",
-    status: "running" as const,
-    lines: [
-      { label: "端口", value: "54321" },
-      { label: "模块", value: "Postgres / Auth / Storage" },
-    ],
-  },
-  {
-    name: "blade-agent",
-    status: "running" as const,
-    lines: [
-      { label: "端点", value: "/v1/agent/run" },
-      { label: "Skill", value: "kanban, coding, deploy" },
-    ],
-  },
-]
+interface ServiceEntry {
+  sessionId: string
+  sessionTitle: string
+  typeLabel: string
+  containerPort: number
+  hostPort: number
+  taskId: string | null
+}
 
-function ServicePanel() {
+function accessUrl(hostPort: number): string {
+  const hostname = window.location.hostname || "localhost"
+  return `http://${hostname}:${hostPort}`
+}
+
+const PROBE_INTERVAL = 12_000
+const PROBE_TIMEOUT = 3_000
+
+interface ProbeResult {
+  portOpen: boolean
+  statusCode: number | null
+}
+
+async function probePort(url: string): Promise<ProbeResult> {
+  if (!url) {
+    return { portOpen: false, statusCode: null }
+  }
+  const target = `${url.replace(/\/$/, "")}/`
+  // Try cors GET first for status code
+  try {
+    const ctrl = new AbortController()
+    const timer = window.setTimeout(() => ctrl.abort(), PROBE_TIMEOUT)
+    const resp = await fetch(target, { method: "GET", mode: "cors", cache: "no-store", credentials: "omit", signal: ctrl.signal })
+    window.clearTimeout(timer)
+    return { portOpen: true, statusCode: resp.status }
+  } catch { /* fall through */ }
+  // Fallback: no-cors (can detect open but no status)
+  try {
+    const ctrl = new AbortController()
+    const timer = window.setTimeout(() => ctrl.abort(), PROBE_TIMEOUT)
+    await fetch(target, { method: "GET", mode: "no-cors", cache: "no-store", credentials: "omit", signal: ctrl.signal })
+    window.clearTimeout(timer)
+    return { portOpen: true, statusCode: null }
+  } catch {
+    return { portOpen: false, statusCode: null }
+  }
+}
+
+function usePortProbe(url: string) {
+  return useQuery({
+    queryKey: ["port-probe", url],
+    queryFn: () => probePort(url),
+    refetchInterval: PROBE_INTERVAL,
+    retry: false,
+  })
+}
+
+function ServicePanel({ projectId }: { projectId: string }) {
+  const allStoreSessions = useSessionStore((s) => s.sessions)
+  const [selectedService, setSelectedService] = useState<ServiceEntry | null>(null)
+
+  const sessionsQuery = useQuery({
+    queryKey: ["factory-v2", "sessions", projectId],
+    queryFn: () => fetchProjectSessions(projectId),
+    enabled: !!projectId,
+  })
+  const factorySessions = sessionsQuery.data ?? []
+  const sessionIds = factorySessions.map((s) => s.session_id)
+
+  // Fetch session details (ports) + background tasks for all sessions
+  const servicesQuery = useQuery({
+    queryKey: ["factory-v2", "all-services", projectId, sessionIds.join(",")],
+    queryFn: async () => {
+      const results = await Promise.all(
+        factorySessions.map(async (fs) => {
+          try {
+            const [detail, tasks] = await Promise.all([
+              sessionsApi.getSession(fs.session_id),
+              sessionsApi.listBackgroundTasks(fs.session_id),
+            ])
+            return { factorySession: fs, detail, tasks }
+          } catch {
+            return null
+          }
+        }),
+      )
+      return results.filter(Boolean) as Array<{
+        factorySession: FactoryV2Session
+        detail: Awaited<ReturnType<typeof sessionsApi.getSession>>
+        tasks: Awaited<ReturnType<typeof sessionsApi.listBackgroundTasks>>
+      }>
+    },
+    enabled: sessionIds.length > 0,
+    refetchInterval: 15_000,
+  })
+
+  // Build flat service list
+  const services: ServiceEntry[] = (servicesQuery.data ?? []).flatMap(({ factorySession: fs, detail, tasks }) => {
+    const ports = detail.ports ?? []
+    if (ports.length === 0) return []
+    const storeSession = allStoreSessions.find((s) => s.id === fs.session_id)
+    const typeLabel = SESSION_TYPE_LABELS[fs.session_type] ?? fs.session_type
+    const title = storeSession?.intent && storeSession.intent !== typeLabel
+      ? storeSession.intent
+      : fs.label || typeLabel || "对话"
+    const runningTasks = tasks.filter((t) => t.status === "running" || t.status === "done" || t.status === "succeeded")
+    return ports.map((port) => {
+      const matchedTask = runningTasks.find((t) => t.command?.includes(String(port.container_port)))
+      return {
+        sessionId: fs.session_id,
+        sessionTitle: title,
+        typeLabel,
+        containerPort: port.container_port,
+        hostPort: port.host_port,
+        taskId: matchedTask?.id ?? null,
+      }
+    })
+  })
+
+  // Auto-select first service
+  const active = selectedService
+    ? services.find((s) => s.sessionId === selectedService.sessionId && s.hostPort === selectedService.hostPort) ?? services[0] ?? null
+    : services[0] ?? null
+
+  // Group by session
+  const sessionGroups = useMemo(() => {
+    const map = new Map<string, { sessionId: string; title: string; typeLabel: string; solutionId: string; services: ServiceEntry[] }>()
+    for (const svc of services) {
+      let group = map.get(svc.sessionId)
+      if (!group) {
+        const fs = factorySessions.find((f) => f.session_id === svc.sessionId)
+        group = { sessionId: svc.sessionId, title: svc.sessionTitle, typeLabel: svc.typeLabel, solutionId: fs?.solution_id ?? "", services: [] }
+        map.set(svc.sessionId, group)
+      }
+      group.services.push(svc)
+    }
+    return [...map.values()]
+  }, [services, factorySessions])
+
   return (
-    <div className="grid min-h-[max(560px,calc(100vh-180px))] grid-cols-2 gap-3">
-      {/* Services */}
+    <div className="grid h-full grid-cols-[280px_1fr] gap-3">
+      {/* Left: service cards grouped by session */}
       <div className="overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
-        <h3 className="border-b border-[hsl(var(--border))] px-3.5 py-3 text-[13px] font-extrabold">
-          服务
-        </h3>
-        <div className="grid gap-3 bg-[hsl(var(--muted))]/50 p-3.5 [align-content:start]">
-          {SERVICES.map((svc) => (
-            <article key={svc.name} className="grid gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <strong className="text-sm">{svc.name}</strong>
-                <span className="rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                  {svc.status}
-                </span>
-              </div>
-              {svc.lines.map((line) => (
-                <div
-                  key={line.label}
-                  className="grid grid-cols-[86px_1fr] gap-2 text-[13px]"
-                >
-                  <span className="text-[hsl(var(--muted-foreground))]">{line.label}</span>
-                  <span className="truncate font-mono">{line.value}</span>
-                </div>
+        <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-3.5 py-2.5">
+          <h3 className="text-[13px] font-extrabold">服务</h3>
+          <button
+            type="button"
+            className="grid h-6 w-6 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+            title="刷新"
+            onClick={() => void servicesQuery.refetch()}
+          >
+            <RefreshCw size={12} className={servicesQuery.isFetching ? "animate-spin" : ""} />
+          </button>
+        </div>
+        <div className="overflow-y-auto p-3">
+          {servicesQuery.isLoading ? (
+            <div className="flex items-center gap-2 py-4 text-xs text-[hsl(var(--muted-foreground))]">
+              <Loader2 size={14} className="animate-spin" />
+              加载中...
+            </div>
+          ) : services.length === 0 ? (
+            <p className="py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">
+              暂无服务。在代码开发对话中启动应用后会出现在这里。
+            </p>
+          ) : (
+            <div className="grid gap-4">
+              {sessionGroups.map((group) => (
+                <ServiceSessionGroup
+                  key={group.sessionId}
+                  group={group}
+                  active={active}
+                  onSelect={setSelectedService}
+                  onGoToChat={() => {
+                    const url = `/sol/${group.solutionId}/sess/${group.sessionId}`
+                    window.open(url, "_blank", "noopener,noreferrer")
+                  }}
+                />
               ))}
-            </article>
-          ))}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Logs */}
-      <div className="overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
-        <h3 className="border-b border-[hsl(var(--border))] px-3.5 py-3 text-[13px] font-extrabold">
-          日志
-        </h3>
-        <div className="grid gap-3 bg-[hsl(var(--muted))]/50 p-3.5 [align-content:start]">
-          <pre className="min-h-[220px] overflow-auto rounded-lg bg-[#101827] p-3.5 font-mono text-xs leading-[1.65] text-blue-100">
-            <code>
-              [15:42:11] vite ready in 418 ms{"\n"}
-              [15:42:17] route /customers hot updated{"\n"}
-              [15:42:20] supabase query customers contract_state=expired{"\n"}
-              [15:42:24] blade-agent task completed: update customer list{"\n"}
-              [15:42:28] preview healthcheck 200 OK
-            </code>
-          </pre>
-          <button
-            type="button"
-            className="rounded-lg bg-[hsl(var(--primary))] px-3.5 py-2.5 text-sm font-extrabold text-[hsl(var(--primary-foreground))] hover:opacity-90"
-          >
-            打开预览
-          </button>
-          <button
-            type="button"
-            className="rounded-lg border border-[hsl(var(--primary))]/30 bg-[hsl(var(--card))] px-3.5 py-2.5 text-sm font-extrabold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/10"
-          >
-            重启服务
-          </button>
-        </div>
+      {/* Right: preview / logs */}
+      <ServiceDetailPanel active={active} />
+    </div>
+  )
+}
+
+// ── Service: session group (left sidebar) ──────────────────────────────────
+
+function ServiceSessionGroup({
+  group,
+  active,
+  onSelect,
+  onGoToChat,
+}: {
+  group: { sessionId: string; title: string; typeLabel: string; solutionId: string; services: ServiceEntry[] }
+  active: ServiceEntry | null
+  onSelect: (svc: ServiceEntry) => void
+  onGoToChat: () => void
+}) {
+  const [showClosed, setShowClosed] = useState(false)
+
+  // Probe each port in this group
+  const probes = new Map<number, ReturnType<typeof usePortProbe>>()
+  for (const svc of group.services) {
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- stable per-group list
+    probes.set(svc.hostPort, usePortProbe(accessUrl(svc.hostPort)))
+  }
+
+  const openPorts: ServiceEntry[] = []
+  const closedPorts: ServiceEntry[] = []
+  for (const svc of group.services) {
+    if (probes.get(svc.hostPort)?.data?.portOpen) openPorts.push(svc)
+    else closedPorts.push(svc)
+  }
+
+  return (
+    <div>
+      <div className="mb-1.5 flex items-center gap-1.5">
+        <span className="truncate text-xs font-bold">{group.title}</span>
+        <span className="shrink-0 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
+          {group.typeLabel}
+        </span>
+        <button
+          type="button"
+          className="ml-auto grid h-5 w-5 shrink-0 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+          title="打开对话"
+          onClick={onGoToChat}
+        >
+          <MessageSquare size={11} />
+        </button>
+      </div>
+      <div className="grid gap-1.5">
+        {openPorts.map((svc) => (
+          <ServicePortRow
+            key={svc.hostPort}
+            svc={svc}
+            probe={probes.get(svc.hostPort)!}
+            isActive={active?.sessionId === svc.sessionId && active?.hostPort === svc.hostPort}
+            onSelect={onSelect}
+          />
+        ))}
+        {closedPorts.length > 0 ? (
+          <>
+            <button
+              type="button"
+              className="flex items-center gap-1 px-1 py-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+              onClick={() => setShowClosed((v) => !v)}
+            >
+              <ChevronRight size={11} className={`transition-transform ${showClosed ? "rotate-90" : ""}`} />
+              未开启 ({closedPorts.length})
+            </button>
+            {showClosed
+              ? closedPorts.map((svc) => (
+                  <ServicePortRow
+                    key={svc.hostPort}
+                    svc={svc}
+                    probe={probes.get(svc.hostPort)!}
+                    isActive={active?.sessionId === svc.sessionId && active?.hostPort === svc.hostPort}
+                    onSelect={onSelect}
+                  />
+                ))
+              : null}
+          </>
+        ) : null}
       </div>
     </div>
+  )
+}
+
+function ServicePortRow({
+  svc,
+  probe,
+  isActive,
+  onSelect,
+}: {
+  svc: ServiceEntry
+  probe: ReturnType<typeof usePortProbe>
+  isActive: boolean
+  onSelect: (svc: ServiceEntry) => void
+}) {
+  const url = accessUrl(svc.hostPort)
+  const portOpen = probe.data?.portOpen ?? false
+  const statusCode = probe.data?.statusCode ?? null
+
+  return (
+    <div
+      className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left ${
+        isActive
+          ? "border-[hsl(var(--primary))]/35 bg-[hsl(var(--primary))]/5"
+          : "border-[hsl(var(--border))] bg-[hsl(var(--card))] hover:border-[hsl(var(--primary))]/20"
+      }`}
+    >
+      <button
+        type="button"
+        className="flex min-w-0 flex-1 items-center gap-2"
+        onClick={() => onSelect(svc)}
+      >
+        {/* Status dot */}
+        {probe.isLoading ? (
+          <Loader2 size={10} className="shrink-0 animate-spin text-[hsl(var(--muted-foreground))]" />
+        ) : portOpen ? (
+          <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+        ) : (
+          <span className="h-2 w-2 shrink-0 rounded-full bg-[hsl(var(--muted-foreground))]/40" />
+        )}
+        <span className="truncate font-mono text-xs">:{svc.containerPort} → :{svc.hostPort}</span>
+        {/* Status badge */}
+        {!probe.isLoading && portOpen ? (
+          <span className="shrink-0 text-[10px] text-emerald-600 dark:text-emerald-400">
+            {statusCode === 200 ? "200" : statusCode ? String(statusCode) : "开启"}
+          </span>
+        ) : null}
+      </button>
+      <a
+        href={url}
+        target="_blank"
+        rel="noreferrer"
+        className="grid h-6 w-6 shrink-0 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+        title="新窗口打开"
+      >
+        <ArrowUpRight size={13} />
+      </a>
+    </div>
+  )
+}
+
+// ── Service: detail panel (right side) ─────────────────────────────────────
+
+function ServiceDetailPanel({ active }: { active: ServiceEntry | null }) {
+  const [tab, setTab] = useState<"preview" | "log">("preview")
+  const hasLog = active?.taskId != null
+
+  // Reset to preview when switching service
+  useEffect(() => {
+    setTab("preview")
+  }, [active?.sessionId, active?.hostPort])
+
+  if (!active) {
+    return (
+      <div className="grid place-items-center overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-xs text-[hsl(var(--muted-foreground))]">
+        选择左侧服务查看预览
+      </div>
+    )
+  }
+
+  const url = accessUrl(active.hostPort)
+
+  return (
+    <div className="flex flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+      {/* Header: tab bar */}
+      <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-3">
+        <div className="flex">
+          <button
+            type="button"
+            onClick={() => setTab("preview")}
+            className={`relative px-3 py-2 text-xs font-medium transition-colors ${
+              tab === "preview" ? "text-[hsl(var(--foreground))]" : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+            }`}
+          >
+            预览
+            {tab === "preview" ? <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[hsl(var(--primary))]" /> : null}
+          </button>
+          {hasLog ? (
+            <button
+              type="button"
+              onClick={() => setTab("log")}
+              className={`relative px-3 py-2 text-xs font-medium transition-colors ${
+                tab === "log" ? "text-[hsl(var(--foreground))]" : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+              }`}
+            >
+              日志
+              {tab === "log" ? <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[hsl(var(--primary))]" /> : null}
+            </button>
+          ) : null}
+        </div>
+        <a
+          href={url}
+          target="_blank"
+          rel="noreferrer"
+          className="grid h-7 w-7 place-items-center rounded-md text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+          title="新窗口打开"
+        >
+          <ArrowUpRight size={14} />
+        </a>
+      </div>
+
+      {/* Content */}
+      <div className="min-h-0 flex-1">
+        {tab === "preview" ? (
+          <iframe
+            key={url}
+            src={url}
+            title="服务预览"
+            className="h-full w-full border-none"
+            sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+          />
+        ) : hasLog ? (
+          <ServiceLog sessionId={active.sessionId} taskId={active.taskId!} />
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+function ServiceLog({ sessionId, taskId }: { sessionId: string; taskId: string }) {
+  const logQuery = useQuery({
+    queryKey: ["factory-v2", "service-log", sessionId, taskId],
+    queryFn: () => sessionsApi.getBackgroundTask(sessionId, taskId, 200),
+    refetchInterval: 5_000,
+  })
+
+  const lines = logQuery.data?.output_preview ?? logQuery.data?.output?.split("\n") ?? []
+
+  return (
+    <pre className="h-full overflow-auto bg-[#101827] p-3.5 font-mono text-xs leading-[1.65] text-blue-100">
+      <code>
+        {logQuery.isLoading
+          ? "加载日志中..."
+          : lines.length > 0
+            ? lines.join("\n")
+            : "(暂无输出)"}
+      </code>
+    </pre>
   )
 }
