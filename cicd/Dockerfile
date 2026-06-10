@@ -172,7 +172,9 @@ ENV PATH="/app/.venv/bin:$PATH" \
     WORKSPACE_PATH=/app/workspace \
     SKILLS_PATH=/app/agent_env/skills \
     THIRD_PARTY_VENV=/app/third-party/.venv \
-    OAUTH_CONFIG_YAML_DEFAULT_PATH=/app/oauth_config.yaml
+    OAUTH_CONFIG_YAML_DEFAULT_PATH=/app/oauth_config.yaml \
+    BLADE_OAUTH_URL="" \
+    BLADE_AGENT_LICENSE_SERVICE_TOKEN=""
 
 WORKDIR /app
 
