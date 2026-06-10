@@ -295,6 +295,57 @@ def test_home_file_paths_keep_root_prefix_when_listing_nested_dirs(tmp_path: Pat
     assert response.json()[0]["path"] == "/root/Documents/home-note.txt"
 
 
+def test_factory_v2_root_path_prefers_x_prefixed_host_directory(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    user_home = get_engine().session_manager.local_user_home("u1")
+    app_root = user_home / "xweather-app"
+    src_dir = app_root / "src"
+    src_dir.mkdir(parents=True)
+    (src_dir / "app.ts").write_text("export const app = 1", encoding="utf-8")
+
+    create_response = client.post(
+        "/api/factory-v2/projects",
+        headers=_auth(),
+        json={
+            "name": "Weather",
+            "description": "",
+            "dir_path": "/root/weather-app",
+            "create_mode": "local",
+            "gitea_repo": "",
+        },
+    )
+
+    assert create_response.status_code == 200
+    project_id = create_response.json()["id"]
+    assert create_response.json()["dir_path"] == "/root/weather-app"
+
+    ls_response = client.get(
+        "/api/factory-v2/ls/%2Froot%2Fweather-app%2Fsrc",
+        headers=_auth(),
+    )
+
+    assert ls_response.status_code == 200
+    assert ls_response.json() == [
+        {
+            "name": "app.ts",
+            "path": "/root/weather-app/src/app.ts",
+            "is_dir": False,
+        }
+    ]
+
+    file_response = client.get(
+        f"/api/factory-v2/projects/{project_id}/files/%2Froot%2Fweather-app%2Fsrc%2Fapp.ts",
+        headers=_auth(),
+    )
+
+    assert file_response.status_code == 200
+    assert file_response.json() == {
+        "path": "/root/weather-app/src/app.ts",
+        "name": "app.ts",
+        "content": "export const app = 1",
+    }
+
+
 def test_ls_rejects_private_viewer_access(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     session_id, sandbox = _create_session(user_id="owner-a")

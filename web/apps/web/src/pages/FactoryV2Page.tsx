@@ -1,3 +1,4 @@
+import { FactoryV2Header } from "@/components/layout/FactoryV2Header"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Check, ChevronRight, Folder, FolderOpen, Loader2, Pencil, Trash2, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -91,10 +92,10 @@ async function validateRepo(repoUrl: string): Promise<ValidateRepoResult> {
 // ── Shared constants ───────────────────────────────────────────────────────
 
 const PROJECT_COLORS = [
-  "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]",
-  "bg-emerald-600 text-white dark:bg-emerald-500",
-  "bg-amber-500 text-white dark:bg-amber-400 dark:text-black",
-  "bg-violet-600 text-white dark:bg-violet-500",
+  "bg-[hsl(var(--primary))] text-white",
+  "bg-emerald-600 text-white",
+  "bg-amber-500 text-white",
+  "bg-violet-600 text-white",
 ]
 
 const STATUS_MAP: Record<string, { label: string; className: string }> = {
@@ -407,17 +408,6 @@ function CreateLocalDialog({
   return (
     <DialogShell title="从本地目录新建" onClose={onClose}>
       <div className="grid gap-4">
-        <div>
-          <span className={labelClass}>选择已有目录</span>
-          <DirPicker currentPath="/root" onSelect={handleDirSelect} />
-          {selectedDir ? (
-            <p className="mt-1.5 flex items-center gap-1.5 text-xs text-[hsl(var(--primary))]">
-              <FolderOpen size={13} />
-              {selectedDir}
-            </p>
-          ) : null}
-        </div>
-
         <label className="block">
           <span className={labelClass}>项目名称</span>
           <input
@@ -438,6 +428,17 @@ function CreateLocalDialog({
             placeholder="工作描述，如：修复 XX 系统的问题"
           />
         </label>
+
+        <div>
+          <span className={labelClass}>选择已有目录</span>
+          <DirPicker currentPath="/root" onSelect={handleDirSelect} />
+          {selectedDir ? (
+            <p className="mt-1.5 flex items-center gap-1.5 text-xs text-[hsl(var(--primary))]">
+              <FolderOpen size={13} />
+              {selectedDir}
+            </p>
+          ) : null}
+        </div>
       </div>
 
       {error ? <p className="mt-3 text-xs text-[hsl(var(--destructive))]">{error}</p> : null}
@@ -742,20 +743,7 @@ export function FactoryV2Page() {
 
   return (
     <div className="min-h-screen bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
-      {/* Top bar */}
-      <header className="flex h-16 items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-6">
-        <div className="flex items-center gap-3">
-          <img src="/images/logo.png" alt="Blade AI" className="h-8 w-8 rounded-lg object-contain" />
-          <div className="flex items-baseline gap-2">
-            <span className="text-base font-extrabold">Blade Factory</span>
-            <span className="text-xs text-[hsl(var(--muted-foreground))]">应用工厂 v2</span>
-          </div>
-        </div>
-        <div className="flex items-center gap-2.5 text-xs text-[hsl(var(--muted-foreground))]">
-          <span className="h-2 w-2 rounded-full bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.12)]" />
-          <span>本地运行时 online</span>
-        </div>
-      </header>
+      <FactoryV2Header />
 
       {/* Main content */}
       <div className="mx-auto max-w-[1120px] space-y-4 px-6 py-7">
@@ -777,52 +765,52 @@ export function FactoryV2Page() {
               3 种入口
             </span>
           </div>
-          <div className="grid grid-cols-1 gap-3 p-5 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-3">
             <button
               type="button"
-              className="flex min-h-[132px] flex-col rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 text-left transition hover:-translate-y-px hover:border-[hsl(var(--primary))]/60 hover:shadow-lg"
+              className="flex flex-col rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 text-left transition hover:-translate-y-px hover:border-[hsl(var(--primary))]/60 hover:shadow-lg"
               onClick={() => setCreateMode("blank")}
             >
-              <div className="mb-3.5 flex items-center justify-between gap-2.5">
-                <span className="grid h-8 w-8 place-items-center rounded-lg bg-[hsl(var(--primary))] text-sm font-extrabold text-[hsl(var(--primary-foreground))]">+</span>
-                <span className="rounded-full border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 px-2 py-0.5 text-xs font-semibold text-[hsl(var(--primary))]">新目录</span>
+              <div className="mb-4 flex w-full items-center justify-between">
+                <span className="grid h-10 w-10 place-items-center rounded-full bg-[hsl(var(--primary))] text-sm font-extrabold text-white">+</span>
+                <span className="rounded-full border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 px-2.5 py-1 text-xs font-semibold text-[hsl(var(--primary))]">新目录</span>
               </div>
-              <p className="text-base font-extrabold">完全新建</p>
-              <p className="mt-1 text-[13px] text-[hsl(var(--muted-foreground))]">创建本地目录、初始化模板、生成首个对话。</p>
-              <div className="mt-auto flex flex-wrap gap-1.5 pt-4">
-                <span className="rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">Golden Path</span>
+              <p className="text-lg font-extrabold">完全新建</p>
+              <p className="mt-1.5 text-[13px] leading-relaxed text-[hsl(var(--muted-foreground))]">创建本地目录、初始化模板、生成首个对话。</p>
+              <div className="mt-auto flex flex-wrap gap-1.5 pt-5">
+                <span className="rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">Golden Path</span>
               </div>
             </button>
 
             <button
               type="button"
-              className="flex min-h-[132px] flex-col rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 text-left transition hover:-translate-y-px hover:border-[hsl(var(--primary))]/60 hover:shadow-lg"
+              className="flex flex-col rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 text-left transition hover:-translate-y-px hover:border-[hsl(var(--primary))]/60 hover:shadow-lg"
               onClick={() => setCreateMode("local")}
             >
-              <div className="mb-3.5 flex items-center justify-between gap-2.5">
-                <span className="grid h-8 w-8 place-items-center rounded-lg bg-amber-500 text-sm font-extrabold text-white dark:bg-amber-400 dark:text-black">D</span>
-                <span className="rounded-full border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-xs font-semibold text-amber-700 dark:text-amber-400">选择目录</span>
+              <div className="mb-4 flex w-full items-center justify-between">
+                <span className="grid h-10 w-10 place-items-center rounded-full bg-amber-500 text-sm font-extrabold text-white">D</span>
+                <span className="rounded-full border border-amber-500/25 bg-amber-500/10 px-2.5 py-1 text-xs font-semibold text-amber-700 dark:text-amber-400">选择目录</span>
               </div>
-              <p className="text-base font-extrabold">从本地目录新建</p>
-              <p className="mt-1 text-[13px] text-[hsl(var(--muted-foreground))]">扫描已有代码结构，补齐项目索引和会话上下文。</p>
-              <div className="mt-auto flex flex-wrap gap-1.5 pt-4">
-                <span className="rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-2 py-0.5 text-xs font-semibold text-[hsl(var(--muted-foreground))]">保留现有代码</span>
+              <p className="text-lg font-extrabold">从本地目录新建</p>
+              <p className="mt-1.5 text-[13px] leading-relaxed text-[hsl(var(--muted-foreground))]">扫描已有代码结构，补齐项目索引和会话上下文。</p>
+              <div className="mt-auto flex flex-wrap gap-1.5 pt-5">
+                <span className="rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-2.5 py-1 text-xs font-semibold text-[hsl(var(--muted-foreground))]">保留现有代码</span>
               </div>
             </button>
 
             <button
               type="button"
-              className="flex min-h-[132px] flex-col rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 text-left transition hover:-translate-y-px hover:border-[hsl(var(--primary))]/60 hover:shadow-lg"
+              className="flex flex-col rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 text-left transition hover:-translate-y-px hover:border-[hsl(var(--primary))]/60 hover:shadow-lg"
               onClick={() => setCreateMode("gitea")}
             >
-              <div className="mb-3.5 flex items-center justify-between gap-2.5">
-                <span className="grid h-8 w-8 place-items-center rounded-lg bg-violet-600 text-sm font-extrabold text-white dark:bg-violet-500">G</span>
-                <span className="rounded-full border border-violet-500/25 bg-violet-500/10 px-2 py-0.5 text-xs font-semibold text-violet-700 dark:text-violet-400">P2</span>
+              <div className="mb-4 flex w-full items-center justify-between">
+                <span className="grid h-10 w-10 place-items-center rounded-full bg-violet-600 text-sm font-extrabold text-white">G</span>
+                <span className="rounded-full border border-violet-500/25 bg-violet-500/10 px-2.5 py-1 text-xs font-semibold text-violet-700 dark:text-violet-400">P2</span>
               </div>
-              <p className="text-base font-extrabold">从 Gitea repo 新建</p>
-              <p className="mt-1 text-[13px] text-[hsl(var(--muted-foreground))]">克隆远端仓库到本地目录，自动关联 repo。</p>
-              <div className="mt-auto flex flex-wrap gap-1.5 pt-4">
-                <span className="rounded-full border border-violet-500/25 bg-violet-500/10 px-2 py-0.5 text-xs font-semibold text-violet-700 dark:text-violet-400">clone</span>
+              <p className="text-lg font-extrabold">从 Gitea repo 新建</p>
+              <p className="mt-1.5 text-[13px] leading-relaxed text-[hsl(var(--muted-foreground))]">克隆远端仓库到本地目录，自动关联 repo。</p>
+              <div className="mt-auto flex flex-wrap gap-1.5 pt-5">
+                <span className="rounded-full border border-violet-500/25 bg-violet-500/10 px-2.5 py-1 text-xs font-semibold text-violet-700 dark:text-violet-400">clone</span>
               </div>
             </button>
           </div>
@@ -849,7 +837,7 @@ export function FactoryV2Page() {
               <p className="text-sm text-[hsl(var(--muted-foreground))]">还没有项目，先创建一个。</p>
             ) : null}
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               {projects.map((project, idx) => {
                 const color = PROJECT_COLORS[idx % PROJECT_COLORS.length]
                 const status = STATUS_MAP[project.status] ?? STATUS_MAP.stopped
@@ -858,15 +846,15 @@ export function FactoryV2Page() {
                   <button
                     key={project.id}
                     type="button"
-                    className="group flex min-h-[158px] flex-col rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 text-left transition hover:-translate-y-px hover:border-[hsl(var(--primary))]/60 hover:shadow-lg"
+                    className="group flex flex-col rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 text-left transition hover:-translate-y-px hover:border-[hsl(var(--primary))]/60 hover:shadow-lg"
                     onClick={() => navigate(`/factory-v2/${project.id}`)}
                   >
-                    <div className="mb-3.5 flex items-center justify-between gap-2.5">
-                      <span className={`grid h-8 w-8 place-items-center rounded-lg text-sm font-extrabold ${color}`}>
+                    <div className="mb-4 flex w-full items-center justify-between">
+                      <span className={`grid h-10 w-10 place-items-center rounded-full text-sm font-extrabold ${color}`}>
                         {initial}
                       </span>
                       <div className="flex items-center gap-1.5">
-                        <span className={`rounded-full border px-2 py-0.5 text-xs font-semibold ${status.className}`}>
+                        <span className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${status.className}`}>
                           {status.label}
                         </span>
                         <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
@@ -895,12 +883,12 @@ export function FactoryV2Page() {
                         </div>
                       </div>
                     </div>
-                    <p className="text-[17px] font-extrabold">{project.name}</p>
+                    <p className="text-lg font-extrabold">{project.name}</p>
                     {project.description ? (
-                      <p className="mt-1 line-clamp-2 text-[13px] text-[hsl(var(--muted-foreground))]">{project.description}</p>
+                      <p className="mt-1.5 line-clamp-2 text-[13px] leading-relaxed text-[hsl(var(--muted-foreground))]">{project.description}</p>
                     ) : null}
-                    <div className="mt-auto flex flex-wrap gap-1.5 pt-4">
-                      <span className="rounded-full border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 px-2 py-0.5 text-xs font-semibold text-[hsl(var(--primary))]">
+                    <div className="mt-auto flex flex-wrap gap-2 pt-5">
+                      <span className="rounded-full border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 px-2.5 py-1 text-xs font-semibold text-[hsl(var(--primary))]">
                         本地目录
                       </span>
                     </div>
