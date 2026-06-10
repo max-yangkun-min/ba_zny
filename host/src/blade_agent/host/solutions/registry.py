@@ -104,6 +104,7 @@ class SolutionRegistry:
             initial_message=manifest.initial_message or (
                 default_role.initial_message if default_role is not None else None
             ),
+            preview=manifest.preview or (default_role.preview if default_role is not None else None),
             imported_skills=manifest.imported_skills,
             skill_tools_enabled=manifest.skill_tools_enabled,
             roles=roles,
@@ -159,6 +160,7 @@ def _load_roles(
                 layout_type=role_manifest.layout_type,
                 initial_mode=role_manifest.initial_mode,
                 initial_message=role_manifest.initial_message,
+                preview=role_manifest.preview,
                 local_skills=role_manifest.local_skills,
                 imported_skills=role_manifest.imported_skills,
                 private_skills_enabled=role_manifest.private_skills_enabled,

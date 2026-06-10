@@ -6,6 +6,7 @@ import logging
 import os
 import shutil
 import stat
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -89,33 +90,63 @@ def _solution_to_manifest_subset(
     all_roles = list(getattr(solution, "roles", ()))
     selected_role = next((role for role in all_roles if role.id == selected_biz_role_id), None)
     selected_initial_message = getattr(selected_role, "initial_message", None)
+    selected_preview = getattr(selected_role, "preview", None)
     roles = all_roles
-    whitelist = get_user_db().get_biz_role_whitelist(user_id, solution.id)
+    whitelist = _get_biz_role_whitelist(user_id, solution.id)
     if whitelist is not None:
         allowed = set(whitelist)
         roles = [role for role in roles if role.id in allowed]
-    return {
+    result = {
         "id": solution.id,
         "name": solution.name,
         "version": solution.version,
         "description": solution.description,
         "layout_type": getattr(selected_role, "layout_type", None) or solution.layout_type or "default",
-        "initial_message": selected_initial_message if selected_initial_message is not None else solution.initial_message,
+        "initial_message": (
+            selected_initial_message if selected_initial_message is not None else solution.initial_message
+        ),
         "data": getattr(solution, "data", None),
-        "roles": [
-            {
-                "id": role.id,
-                "name": role.name,
-                "description": role.description,
-                "version": getattr(role, "version", ""),
-                "layout_type": getattr(role, "layout_type", None) or solution.layout_type or "default",
-                "initial_message": getattr(role, "initial_message", None)
-                if getattr(role, "initial_message", None) is not None
-                else solution.initial_message,
-            }
-            for role in roles
-        ],
+        "roles": [_role_to_manifest_subset(solution, role) for role in roles],
     }
+    preview = selected_preview if selected_preview is not None else getattr(solution, "preview", None)
+    if preview is not None:
+        result["preview"] = preview
+    return result
+
+
+def _role_to_manifest_subset(solution: Solution, role: Any) -> dict[str, Any]:
+    result = {
+        "id": role.id,
+        "name": role.name,
+        "description": role.description,
+        "version": getattr(role, "version", ""),
+        "layout_type": getattr(role, "layout_type", None) or solution.layout_type or "default",
+        "initial_message": (
+            getattr(role, "initial_message", None)
+            if getattr(role, "initial_message", None) is not None
+            else solution.initial_message
+        ),
+    }
+    preview = (
+        getattr(role, "preview", None)
+        if getattr(role, "preview", None) is not None
+        else getattr(solution, "preview", None)
+    )
+    if preview is not None:
+        result["preview"] = preview
+    return result
+
+
+def _get_biz_role_whitelist(user_id: str, solution_id: str) -> list[str] | None:
+    try:
+        user_db = get_user_db()
+    except AssertionError:
+        sessions_module = sys.modules.get("blade_agent.server.routes.sessions")
+        route_get_user_db = getattr(sessions_module, "get_user_db", None)
+        if route_get_user_db is None or route_get_user_db is get_user_db:
+            return None
+        user_db = route_get_user_db()
+    return user_db.get_biz_role_whitelist(user_id, solution_id)
 
 
 def _session_solution_subset(engine, session: SessionInfo, user_id: str) -> dict[str, str | None] | None:

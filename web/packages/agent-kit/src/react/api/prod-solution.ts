@@ -162,6 +162,7 @@ export interface ProdUserTokenStatus {
   ok: boolean
   changed: boolean
   message: string
+  token_prefix?: string
 }
 
 export interface UserWorkspace {
@@ -175,6 +176,8 @@ export interface UserWorkspace {
 export interface CreateUserWorkspaceRequest {
   name: string
   description?: string
+  member_user_ids?: string[]
+  agent_ids?: string[]
 }
 
 export interface WorkspaceIssueCreateRequest {
@@ -317,9 +320,16 @@ export async function checkProdUserTokenStatus(users: ProdUser[]): Promise<ProdU
   return Array.isArray(payload.items) ? payload.items : []
 }
 
+export async function refreshProdUserToken(user: ProdUser): Promise<ProdUserTokenStatus> {
+  return apiFetch<ProdUserTokenStatus>("/api/prod_users/token-refresh", {
+    method: "POST",
+    body: JSON.stringify({ user }),
+  })
+}
+
 export async function listUserWorkspaces(): Promise<UserWorkspace[]> {
   const payload = await apiFetch<{ items?: UserWorkspace[] }>("/api/prod_workspaces")
-  return Array.isArray(payload.items) ? payload.items : []
+  return Array.isArray(payload.items) ? [...payload.items].reverse() : []
 }
 
 export async function createUserWorkspace(
@@ -337,6 +347,19 @@ export async function getUserWorkspace(workspaceId: string): Promise<Record<stri
   )
 }
 
+export async function updateUserWorkspace(
+  workspaceId: string,
+  request: { name?: string; description?: string },
+): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(request),
+    },
+  )
+}
+
 export async function listWorkspaceAgents(workspaceId: string): Promise<Array<Record<string, unknown>>> {
   const payload = await apiFetch<{ items?: Array<Record<string, unknown>> }>(
     `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/agents`,
@@ -344,11 +367,61 @@ export async function listWorkspaceAgents(workspaceId: string): Promise<Array<Re
   return Array.isArray(payload.items) ? payload.items : []
 }
 
+export async function connectWorkspaceAgent(
+  workspaceId: string,
+  request: { agent_id: string },
+): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/agents`,
+    {
+      method: "POST",
+      body: JSON.stringify(request),
+    },
+  )
+}
+
+export async function removeWorkspaceAgent(
+  workspaceId: string,
+  agentId: string,
+): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}`,
+    {
+      method: "DELETE",
+    },
+  )
+}
+
 export async function listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMember[]> {
   const payload = await apiFetch<{ items?: WorkspaceMember[] }>(
     `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/members`,
   )
   return Array.isArray(payload.items) ? payload.items : []
+}
+
+export async function addWorkspaceMember(
+  workspaceId: string,
+  request: { user_id: string; role?: "owner" | "admin" | "member" },
+): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/members`,
+    {
+      method: "POST",
+      body: JSON.stringify(request),
+    },
+  )
+}
+
+export async function removeWorkspaceMember(
+  workspaceId: string,
+  userId: string,
+): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(
+    `/api/prod_workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}`,
+    {
+      method: "DELETE",
+    },
+  )
 }
 
 export async function getWorkspaceAssistantSession(
@@ -736,6 +809,22 @@ export async function listProdAgents(): Promise<ProdAgentRecord[]> {
 
 export async function getProdAgent(providerKey: string): Promise<ProdAgentRecord> {
   return apiFetch<ProdAgentRecord>(`/api/prod_agents/${encodeURIComponent(providerKey)}`)
+}
+
+export interface ProdAgentWorkspaceReference {
+  id: string
+  name: string
+  slug?: string | null
+}
+
+export async function getProdAgentWorkspaceReferences(
+  recordId: string,
+  options: { refresh?: boolean } = {},
+): Promise<{ items: ProdAgentWorkspaceReference[]; count: number; cached?: boolean }> {
+  const search = options.refresh ? "?refresh=true" : ""
+  return apiFetch<{ items: ProdAgentWorkspaceReference[]; count: number; cached?: boolean }>(
+    `/api/prod_agents/${encodeURIComponent(recordId)}/workspace-references${search}`,
+  )
 }
 
 export async function listProdAgentCatalogSolutions(): Promise<ProdAgentCatalogSolution[]> {

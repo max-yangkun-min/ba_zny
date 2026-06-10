@@ -18,16 +18,20 @@ router = APIRouter(prefix="/api/solutions", tags=["solutions"])
 
 def _solution_to_manifest_subset(solution: Solution, roles: list[Any] | None = None) -> dict[str, Any]:
     visible_roles = roles if roles is not None else list(getattr(solution, "roles", ()))
-    return {
+    result = {
         "id": solution.id,
         "name": solution.name,
         "version": solution.version,
         "description": solution.description,
         "layout_type": solution.layout_type,
         "initial_message": solution.initial_message,
-        "data": solution.data,
+        "data": getattr(solution, "data", None),
         "roles": [_role_to_dict(solution, role) for role in visible_roles],
     }
+    preview = getattr(solution, "preview", None)
+    if preview is not None:
+        result["preview"] = preview
+    return result
 
 
 @router.get("")
@@ -82,7 +86,7 @@ def _get_solution(solution_id: str) -> Solution:
 
 
 def _role_to_dict(solution: Solution, role: Any) -> dict[str, Any]:
-    return {
+    result = {
         "id": role.id,
         "name": role.name,
         "description": getattr(role, "description", ""),
@@ -90,6 +94,10 @@ def _role_to_dict(solution: Solution, role: Any) -> dict[str, Any]:
         "layout_type": _effective_role_layout_type(solution, role),
         "initial_message": _effective_role_initial_message(solution, role),
     }
+    preview = _effective_role_preview(solution, role)
+    if preview is not None:
+        result["preview"] = preview
+    return result
 
 
 def _effective_role_layout_type(solution: Solution, role: Any) -> str:
@@ -103,6 +111,13 @@ def _effective_role_initial_message(solution: Solution, role: Any) -> str | None
         return solution.effective_initial_message(role.id)
     role_message = getattr(role, "initial_message", None)
     return role_message if role_message is not None else getattr(solution, "initial_message", None)
+
+
+def _effective_role_preview(solution: Solution, role: Any) -> dict[str, str] | None:
+    if hasattr(solution, "effective_preview"):
+        return solution.effective_preview(role.id)
+    role_preview = getattr(role, "preview", None)
+    return role_preview if role_preview is not None else getattr(solution, "preview", None)
 
 
 def _available_roles_for_user(user_id: str, solution: Solution) -> list[Any]:

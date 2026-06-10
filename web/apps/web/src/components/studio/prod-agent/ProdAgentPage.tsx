@@ -23,6 +23,7 @@ import {
   Palette,
   Plane,
   Play,
+  RefreshCw,
   Shield,
   ShieldCheck,
   Sparkles,
@@ -49,6 +50,7 @@ const DEFAULT_AGENT_TEMPLATE = `你是智能体
 
 type SkillInputMode = "external" | "raw"
 type CustomIconOption = { value: string; label: string; icon: LucideIcon }
+type AgentDetailTab = "info" | "definition" | "run"
 
 const CUSTOM_ICON_OPTIONS: CustomIconOption[] = [
   { value: "sparkles", label: "通用", icon: Sparkles },
@@ -72,10 +74,6 @@ const CUSTOM_ICON_OPTIONS: CustomIconOption[] = [
   { value: "hammer", label: "工程", icon: Hammer },
   { value: "wrench", label: "运维", icon: Wrench },
 ]
-
-function prettyJson(value: unknown): string {
-  return JSON.stringify(value, null, 2)
-}
 
 function normalizeSkillList(items: string[]): string[] {
   const normalized: string[] = []
@@ -134,8 +132,8 @@ export function ProdAgentPage() {
   const [previewRows, setPreviewRows] = useState<Array<{ name: string; url: string }>>([{ name: "", url: "" }])
   const [showCreateDialog, setShowCreateDialog] = useState(false)
   const [editingRecordId, setEditingRecordId] = useState<string | null>(null)
-  const [showInstancePopover, setShowInstancePopover] = useState(false)
   const [activePanel, setActivePanel] = useState<"agent" | "user" | "work" | "skill" | "design">("agent")
+  const [activeDetailTab, setActiveDetailTab] = useState<AgentDetailTab>("info")
   const [showSolutionOptions, setShowSolutionOptions] = useState(false)
   const basicSectionRef = useRef<HTMLDivElement | null>(null)
   const templateSectionRef = useRef<HTMLDivElement | null>(null)
@@ -208,8 +206,25 @@ export function ProdAgentPage() {
     () => agentDetailQuery.data ?? bladeaiAgents.find((item) => item.id === routeAgentId) ?? null,
     [agentDetailQuery.data, bladeaiAgents, routeAgentId],
   )
-  const isGeneralAssistant = (item: ProdAgentRecord | null) =>
-    item?.id === "bladeai-general-assistant" || (item as { is_general_assistant?: boolean } | null)?.is_general_assistant === true
+  const detailTabs = useMemo<Array<[AgentDetailTab, string]>>(
+    () =>
+      isGeneralAssistant(selectedAgent)
+        ? [
+            ["info", "信息"],
+            ["run", "运行"],
+          ]
+        : [
+            ["info", "信息"],
+            ["definition", "定义"],
+            ["run", "运行"],
+          ],
+    [selectedAgent],
+  )
+  useEffect(() => {
+    if (selectedAgent && isGeneralAssistant(selectedAgent) && activeDetailTab === "definition") {
+      setActiveDetailTab("info")
+    }
+  }, [activeDetailTab, selectedAgent])
   useEffect(() => {
     if (routeAgentId === "skills") {
       setActivePanel("skill")
@@ -230,7 +245,57 @@ export function ProdAgentPage() {
     setActivePanel("agent")
   }, [routeAgentId])
 
+  const workspaceReferenceQuery = useQuery({
+    enabled: Boolean(selectedAgent),
+    queryKey: ["prod-agents", "workspace-references", selectedAgent?.id],
+    queryFn: () =>
+      selectedAgent
+        ? prodSolutionApi.getProdAgentWorkspaceReferences(selectedAgent.id)
+        : Promise.resolve({ items: [], count: 0 }),
+  })
+  const refreshWorkspaceReferenceMutation = useMutation({
+    mutationFn: () =>
+      selectedAgent
+        ? prodSolutionApi.getProdAgentWorkspaceReferences(selectedAgent.id, { refresh: true })
+        : Promise.resolve({ items: [], count: 0 }),
+    onSuccess: (payload) => {
+      if (!selectedAgent) return
+      queryClient.setQueryData(["prod-agents", "workspace-references", selectedAgent.id], payload)
+    },
+  })
+
   const isEditMode = editingRecordId !== null
+
+  function openEditDialog(record: ProdAgentRecord) {
+    setName(record.name)
+    setIcon(record.icon || "")
+    setSolutionId(record.solution_id)
+    setBizRoleId(record.biz_role_id)
+    setRuntimeProvider(record.runtime_provider || "bladeai")
+    setInitialMode(record.initial_mode || "executing")
+    setLayoutType(getSupportedStudioLayoutType(record.layout_type))
+    setAgentTemplate(record.agent_template || DEFAULT_AGENT_TEMPLATE)
+    setInitScript(record.init_script || "")
+    setPreviewRows(
+      record.preview_urls.length > 0
+        ? record.preview_urls.map((item) => ({ name: item.name, url: item.url }))
+        : [{ name: "", url: "" }],
+    )
+    if (record.skills_data_raw && Object.keys(record.skills_data_raw).length > 0) {
+      setSkillInputMode("raw")
+      setRawSkillRows(
+        Object.entries(record.skills_data_raw).map(([k, v]) => ({ name: k, content: v })),
+      )
+      setEditingRawSkillIndex(null)
+    } else {
+      setSkillInputMode("external")
+      setSelectedSkills(record.skills ?? [])
+      setRawSkillRows([{ name: "", content: "" }])
+      setEditingRawSkillIndex(null)
+    }
+    setEditingRecordId(record.id)
+    setShowCreateDialog(true)
+  }
 
   function handleSolutionChange(next: string) {
     setSolutionId(next)
@@ -361,12 +426,6 @@ export function ProdAgentPage() {
       setLocation("/studio/prod_agents")
     },
   })
-  const instantiateMutation = useMutation({
-    mutationFn: (recordId: string) => prodSolutionApi.instantiateProdAgent(recordId),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["prod-agents", "list"] })
-    },
-  })
   const startSessionMutation = useMutation({
     mutationFn: (recordId: string) => prodSolutionApi.startProdAgentSession(recordId),
     onSuccess: (result) => {
@@ -486,153 +545,146 @@ export function ProdAgentPage() {
               ) : bladeaiAgents.length === 0 ? (
                 <div className="text-xs text-[hsl(var(--muted-foreground))]">暂无 bladeai 运行时智能体</div>
               ) : (
-                <div className="max-h-full overflow-y-auto space-y-2 pr-1">
+                <div className="max-h-full overflow-y-auto space-y-1.5 pr-1">
                   {bladeaiAgents.map((item) => (
                     <div
                       key={item.id}
-                      className={`group w-full rounded border px-2 py-2 text-xs ${
+                      className={`group w-full rounded border px-2 py-1 text-xs ${
                         routeAgentId === item.id ? "border-[hsl(var(--primary))]" : ""
                       }`}
                     >
                       <button
                         type="button"
-                        className="w-full text-left hover:bg-[hsl(var(--muted)/0.2)]"
+                        className="w-full rounded-sm text-left hover:bg-[hsl(var(--muted)/0.2)]"
                         onClick={() => {
-                          if (isGeneralAssistant(item)) return
+                          setActiveDetailTab("info")
                           setLocation(`/studio/prod_agents/${item.id}`)
                         }}
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <div className="font-medium">{item.name}</div>
-                          {item.instantiated ? (
-                            <span className="whitespace-nowrap rounded bg-emerald-100 px-1 py-0 text-[10px] text-emerald-700">
-                              在线
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              className="whitespace-nowrap rounded border border-[hsl(var(--border))] px-1.5 py-0 text-[10px]"
-                              disabled={instantiateMutation.isPending}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                instantiateMutation.mutate(item.id)
-                              }}
-                            >
-                              {instantiateMutation.isPending ? "连接中..." : "连接"}
-                            </button>
-                          )}
+                          <div className="truncate font-medium leading-5">{item.name}</div>
                         </div>
-                        <div className="truncate text-[hsl(var(--muted-foreground))]">{item.id}</div>
+                        <div className="truncate text-[11px] leading-4 text-[hsl(var(--muted-foreground))]">{item.id}</div>
                       </button>
-                      <div className="mt-2 flex items-center justify-end" />
-                      <div className="mt-1 flex items-center justify-between opacity-0 transition-opacity group-hover:opacity-100">
-                        {isGeneralAssistant(item) ? <span className="h-6 w-6" /> : (
-                          <button
-                            type="button"
-                            className="inline-flex h-6 w-6 items-center justify-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
-                            onClick={() => startSessionMutation.mutate(item.id)}
-                            title="开始"
-                            disabled={startSessionMutation.isPending}
-                          >
-                            <Play className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                        {isGeneralAssistant(item) ? <span className="h-6 w-6" /> : (
-                          <button
-                            type="button"
-                            className="inline-flex h-6 w-6 items-center justify-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
-                            disabled={deleteMutation.isPending}
-                            onClick={() => {
-                              if (!window.confirm(`确认删除智能体“${item.name}”？将同时归档实例。`)) return
-                              deleteMutation.mutate(item.id)
-                            }}
-                            aria-label="删除"
-                            title="删除"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                      </div>
-                      {!item.instantiated && item.instantiate_error ? (
-                        <div className="mt-1 text-[10px] text-amber-700">{item.instantiate_error}</div>
-                      ) : null}
                     </div>
                   ))}
                 </div>
               )}
             </div>
-            {selectedAgent && !isGeneralAssistant(selectedAgent) ? (
+            {selectedAgent ? (
             <div className="min-h-0 border-l border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4">
-              <div className="mb-2 flex items-center justify-between">
+              <div className="mb-3 flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <div className="text-sm font-medium">智能体详情</div>
-                  <div className="relative">
-                    <button
-                      type="button"
-                      className={`rounded px-1.5 py-0.5 text-[10px] ${
-                        selectedAgent.instantiated
-                          ? "bg-emerald-100 text-emerald-700"
-                          : "bg-amber-100 text-amber-700"
-                      }`}
-                      onClick={() => setShowInstancePopover((prev) => !prev)}
-                    >
-                      {selectedAgent.instantiated ? "在线" : "未连接"}
-                    </button>
-                    {showInstancePopover ? (
-                      <div className="absolute left-0 top-6 z-20 w-[360px] rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2 text-xs shadow-lg">
-                        <pre className="max-h-56 overflow-auto whitespace-pre-wrap">
-                          {prettyJson({
-                            instantiated: selectedAgent.instantiated,
-                            instantiated_agent_id: selectedAgent.instantiated_agent_id,
-                            instantiated_at: selectedAgent.instantiated_at,
-                            instantiate_error: selectedAgent.instantiate_error,
-                            instance: selectedAgent.instantiated_agent ?? null,
-                          })}
-                        </pre>
-                      </div>
-                    ) : null}
-                  </div>
                 </div>
-                <div className="flex items-center gap-2">
+              </div>
+              <div className="mb-3 inline-flex items-center rounded border border-[hsl(var(--border))] p-0.5 text-xs">
+                {detailTabs.map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={`rounded px-2 py-1 ${
+                      activeDetailTab === value
+                        ? "bg-[hsl(var(--muted))] text-[hsl(var(--foreground))]"
+                        : "text-[hsl(var(--muted-foreground))]"
+                    }`}
+                    onClick={() => setActiveDetailTab(value as AgentDetailTab)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {activeDetailTab === "info" ? (
+                <div className="max-h-full space-y-3 overflow-auto rounded bg-[hsl(var(--muted)/0.2)] p-3">
+                  <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                    <div>
+                      <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">名称</div>
+                      <div className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm">
+                        {selectedAgent.name}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="mb-1 text-xs text-[hsl(var(--muted-foreground))]">
+                        {isGeneralAssistant(selectedAgent) ? "类型" : "参与工作"}
+                      </div>
+                      <div className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm">
+                        {isGeneralAssistant(selectedAgent) ? "内置通用助手" : "业务智能体"}
+                      </div>
+                    </div>
+                  </div>
+                  <div>
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <div className="text-xs text-[hsl(var(--muted-foreground))]">参与工作</div>
+                      <button
+                        type="button"
+                        className="inline-flex h-7 items-center gap-1 rounded border border-[hsl(var(--border))] px-2 text-xs text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-60"
+                        disabled={refreshWorkspaceReferenceMutation.isPending}
+                        onClick={() => refreshWorkspaceReferenceMutation.mutate()}
+                        title="刷新参与工作"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${refreshWorkspaceReferenceMutation.isPending ? "animate-spin" : ""}`} />
+                        刷新
+                      </button>
+                    </div>
+                    <div className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2">
+                      {workspaceReferenceQuery.isLoading ? (
+                        <div className="text-xs text-[hsl(var(--muted-foreground))]">检查工作区使用情况中...</div>
+                      ) : workspaceReferenceQuery.isError || refreshWorkspaceReferenceMutation.isError ? (
+                        <div className="text-xs text-red-500">参与工作检查失败</div>
+                      ) : (workspaceReferenceQuery.data?.items ?? []).length ? (
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {(workspaceReferenceQuery.data?.items ?? []).map((workspace) => (
+                            <div
+                              key={workspace.id}
+                              className="min-w-0 rounded border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2 py-1.5"
+                            >
+                              <div className="truncate text-xs font-medium">{workspace.name}</div>
+                              {workspace.slug ? (
+                                <div className="truncate text-[11px] text-[hsl(var(--muted-foreground))]">
+                                  {workspace.slug}
+                                </div>
+                              ) : null}
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="text-xs text-[hsl(var(--muted-foreground))]">暂无参与工作</div>
+                      )}
+                    </div>
+                  </div>
+                  {isGeneralAssistant(selectedAgent) ? (
+                    <div className="text-xs text-[hsl(var(--muted-foreground))]">
+                      内置通用助手可直接运行，也可以在工作区中作为默认助手添加。
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+              {activeDetailTab === "definition" && !isGeneralAssistant(selectedAgent) ? (
+                <>
+                  <div className="mb-2 flex items-center justify-end gap-2">
                     <button
                       type="button"
                       className="rounded-md border border-[hsl(var(--border))] px-2 py-1 text-xs"
                       onClick={() => {
                         if (!selectedAgent) return
-                        setName(selectedAgent.name)
-                        setIcon(selectedAgent.icon || "")
-                        setSolutionId(selectedAgent.solution_id)
-                        setBizRoleId(selectedAgent.biz_role_id)
-                        setRuntimeProvider(selectedAgent.runtime_provider || "bladeai")
-                        setInitialMode(selectedAgent.initial_mode || "executing")
-                        setLayoutType(getSupportedStudioLayoutType(selectedAgent.layout_type))
-                        setAgentTemplate(selectedAgent.agent_template || DEFAULT_AGENT_TEMPLATE)
-                        setInitScript(selectedAgent.init_script || "")
-                        setPreviewRows(
-                          selectedAgent.preview_urls.length > 0
-                            ? selectedAgent.preview_urls.map((item) => ({ name: item.name, url: item.url }))
-                            : [{ name: "", url: "" }],
-                        )
-                        if (selectedAgent.skills_data_raw && Object.keys(selectedAgent.skills_data_raw).length > 0) {
-                          setSkillInputMode("raw")
-                          setRawSkillRows(
-                            Object.entries(selectedAgent.skills_data_raw).map(([k, v]) => ({ name: k, content: v })),
-                          )
-                          setEditingRawSkillIndex(null)
-                        } else {
-                          setSkillInputMode("external")
-                          setSelectedSkills(selectedAgent.skills ?? [])
-                          setRawSkillRows([{ name: "", content: "" }])
-                          setEditingRawSkillIndex(null)
-                        }
-                        setEditingRecordId(selectedAgent.id)
-                        setShowCreateDialog(true)
+                        openEditDialog(selectedAgent)
                       }}
-                  >
-                    编辑
-                  </button>
-                </div>
-              </div>
+                    >
+                      编辑
+                    </button>
+                    <button
+                      type="button"
+                      className="inline-flex items-center gap-1 rounded-md border border-[hsl(var(--border))] px-2 py-1 text-xs text-[hsl(var(--destructive))]"
+                      disabled={deleteMutation.isPending}
+                      onClick={() => {
+                        if (!window.confirm(`确认删除智能体“${selectedAgent.name}”？将同时归档实例。`)) return
+                        deleteMutation.mutate(selectedAgent.id)
+                      }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      删除
+                    </button>
+                  </div>
               <div className="max-h-full space-y-3 overflow-auto rounded bg-[hsl(var(--muted)/0.2)] p-3">
                   <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
                     <div>
@@ -662,7 +714,11 @@ export function ProdAgentPage() {
                   </div>
                   <div>
                     <div className="mb-1 text-sm font-medium">智能体模板</div>
-                    <textarea className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm font-mono" rows={6} value={selectedAgent.agent_template} readOnly />
+                    <div className="max-h-[38vh] overflow-auto rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 font-mono text-xs leading-5">
+                      <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                        {selectedAgent.agent_template || "暂无模板"}
+                      </div>
+                    </div>
                   </div>
                   <div>
                     <div className="mb-2 flex items-center justify-between">
@@ -676,7 +732,7 @@ export function ProdAgentPage() {
                         {Object.entries(selectedAgent.skills_data_raw).map(([key, value]) => (
                           <div key={key} className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2">
                             <div className="text-xs font-medium">{key}</div>
-                            <div className="mt-1 whitespace-pre-wrap text-xs text-[hsl(var(--muted-foreground))]">{value}</div>
+                            <div className="mt-1 whitespace-pre-wrap break-words text-xs text-[hsl(var(--muted-foreground))] [overflow-wrap:anywhere]">{value}</div>
                           </div>
                         ))}
                       </div>
@@ -692,7 +748,11 @@ export function ProdAgentPage() {
                   </div>
                   <div>
                     <div className="mb-1 text-sm font-medium">初始化脚本</div>
-                    <textarea className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm font-mono" rows={4} value={selectedAgent.init_script} readOnly />
+                    <div className="max-h-[24vh] overflow-auto rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 font-mono text-xs leading-5">
+                      <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                        {selectedAgent.init_script || "暂无初始化脚本"}
+                      </div>
+                    </div>
                   </div>
                   <div>
                     <div className="mb-1 text-sm font-medium">预览地址</div>
@@ -706,6 +766,27 @@ export function ProdAgentPage() {
                     </div>
                   </div>
                 </div>
+                </>
+              ) : null}
+              {activeDetailTab === "run" ? (
+                <div className="max-h-full overflow-auto rounded bg-[hsl(var(--muted)/0.2)] p-3">
+                  <div className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-4">
+                    <div className="mb-3 text-sm font-medium">{selectedAgent.name}</div>
+                    <button
+                      type="button"
+                      className="inline-flex items-center gap-2 rounded-md bg-[hsl(var(--primary))] px-3 py-2 text-sm text-[hsl(var(--primary-foreground))] disabled:opacity-50"
+                      onClick={() => startSessionMutation.mutate(selectedAgent.id)}
+                      disabled={startSessionMutation.isPending}
+                    >
+                      <Play className="h-4 w-4" />
+                      {startSessionMutation.isPending ? "启动中..." : "运行"}
+                    </button>
+                    {startSessionMutation.isError ? (
+                      <div className="mt-3 text-xs text-red-500">{startSessionMutation.error.message}</div>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
             </div>
             ) : (
               <div className="min-h-0 border-l border-[hsl(var(--border))] bg-[hsl(var(--card))]" />
@@ -1155,5 +1236,12 @@ export function ProdAgentPage() {
         </div>
       ) : null}
     </div>
+  )
+}
+
+function isGeneralAssistant(item: ProdAgentRecord | null): boolean {
+  return (
+    item?.id === "bladeai-general-assistant" ||
+    (item as { is_general_assistant?: boolean } | null)?.is_general_assistant === true
   )
 }

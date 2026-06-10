@@ -41,6 +41,44 @@ def test_solution_manifest_can_disable_skill_tools(tmp_path: Path) -> None:
     assert manifest.skill_tools_enabled is False
 
 
+def test_solution_manifest_loads_preview(tmp_path: Path) -> None:
+    solution_dir = tmp_path / "demo"
+    _write_manifest(
+        solution_dir,
+        "\n".join(
+            [
+                "preview:",
+                "  url: https://example.com/app",
+                "  title: 业务看板",
+            ]
+        ),
+    )
+
+    manifest = load_manifest(solution_dir)
+
+    assert manifest.preview == {"url": "https://example.com/app", "title": "业务看板"}
+
+
+def test_solution_manifest_allows_chat_only_layout(tmp_path: Path) -> None:
+    solution_dir = tmp_path / "demo"
+    solution_dir.mkdir(parents=True)
+    (solution_dir / "solution.yaml").write_text(
+        "\n".join(
+            [
+                "id: demo",
+                "name: 演示方案",
+                "version: 0.1.0",
+                "layout_type: chat-only",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    manifest = load_manifest(solution_dir)
+
+    assert manifest.layout_type == "chat-only"
+
+
 def test_solution_manifest_rejects_non_boolean_skill_tools_enabled(tmp_path: Path) -> None:
     solution_dir = tmp_path / "demo"
     _write_manifest(solution_dir, "skill_tools_enabled: disabled")
@@ -89,6 +127,9 @@ def test_solution_registry_loads_v3_role_yaml_and_local_skills(tmp_path: Path) -
                 "layout_type: skill-editor",
                 "initial_mode: planning",
                 "initial_message: 请开始写作。",
+                "preview:",
+                "  url: /writer-preview",
+                "  title: 写作预览",
                 "local_skills:",
                 "  - draft",
                 "imported_skills: []",
@@ -106,8 +147,10 @@ def test_solution_registry_loads_v3_role_yaml_and_local_skills(tmp_path: Path) -
     assert role.layout_type == "skill-editor"
     assert role.initial_mode == "planning"
     assert role.initial_message == "请开始写作。"
+    assert role.preview == {"url": "/writer-preview", "title": "写作预览"}
     assert role.local_skills == ("draft",)
     assert solution.effective_layout_type("writer") == "skill-editor"
+    assert solution.effective_preview("writer") == {"url": "/writer-preview", "title": "写作预览"}
 
 
 def test_solution_registry_rejects_v3_role_private_skills(tmp_path: Path) -> None:

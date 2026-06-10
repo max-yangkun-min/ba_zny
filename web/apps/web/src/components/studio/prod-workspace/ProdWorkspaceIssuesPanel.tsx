@@ -42,7 +42,7 @@ import {
   X,
 } from "lucide-react"
 import type { ReactNode } from "react"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 
 const BOARD_STATUSES: IssueStatus[] = [
   "backlog",
@@ -165,6 +165,7 @@ export function ProdWorkspaceIssuesPanel({
   const [displayOpen, setDisplayOpen] = useState(false)
   const [filterPanel, setFilterPanel] = useState<"status" | "priority" | null>("priority")
   const [openPriorityIssueId, setOpenPriorityIssueId] = useState<string | null>(null)
+  const toolbarMenuRef = useRef<HTMLDivElement | null>(null)
   const membersQuery = useQuery({
     queryKey: ["prod-workspace-members", workspaceId],
     enabled: !!workspaceId,
@@ -230,6 +231,21 @@ export function ProdWorkspaceIssuesPanel({
   }, [allIssues, assigneeScope, priority, query, sortBy, sortDirection, statusFilters])
 
   const issueCounts = useMemo(() => countIssues(allIssues), [allIssues])
+  useEffect(() => {
+    if (!filtersOpen && !displayOpen) return
+    const closeToolbarMenusOnOutsidePointer = (event: PointerEvent) => {
+      const target = event.target
+      if (!(target instanceof Node)) return
+      if (!toolbarMenuRef.current?.contains(target)) {
+        setFiltersOpen(false)
+        setDisplayOpen(false)
+      }
+    }
+    document.addEventListener("pointerdown", closeToolbarMenusOnOutsidePointer)
+    return () => {
+      document.removeEventListener("pointerdown", closeToolbarMenusOnOutsidePointer)
+    }
+  }, [displayOpen, filtersOpen])
   const visibleStatuses = statusFilters.length > 0 ? BOARD_STATUSES.filter((status) => statusFilters.includes(status)) : BOARD_STATUSES
 
   const issuesByStatus = useMemo(() => {
@@ -297,7 +313,7 @@ export function ProdWorkspaceIssuesPanel({
           </button>
         </div>
         <div className="relative flex h-11 shrink-0 items-center justify-between gap-3 px-3">
-          <div className="flex items-center gap-1">
+          <div ref={toolbarMenuRef} className="flex items-center gap-1">
             <button
               type="button"
               className={scopeButtonClass(assigneeScope === "all")}
@@ -346,7 +362,11 @@ export function ProdWorkspaceIssuesPanel({
             <button
               type="button"
               className={iconButtonClass(viewMode === "board")}
-              onClick={() => setViewMode(viewMode === "board" ? "list" : "board")}
+              onClick={() => {
+                setFiltersOpen(false)
+                setDisplayOpen(false)
+                setViewMode(viewMode === "board" ? "list" : "board")
+              }}
               title={viewMode === "board" ? "看板" : "列表"}
             >
               {viewMode === "board" ? <Columns3 className="h-3.5 w-3.5" /> : <List className="h-3.5 w-3.5" />}
@@ -606,6 +626,22 @@ function DisplayMenu({
   ]
   const sortLabel = sortOptions.find((option) => option.value === sortBy)?.label ?? "手动排序"
   const [sortMenuOpen, setSortMenuOpen] = useState(false)
+  const sortMenuRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!sortMenuOpen) return
+    const closeSortMenuOnOutsidePointer = (event: PointerEvent) => {
+      const target = event.target
+      if (!(target instanceof Node)) return
+      if (!sortMenuRef.current?.contains(target)) {
+        setSortMenuOpen(false)
+      }
+    }
+    document.addEventListener("pointerdown", closeSortMenuOnOutsidePointer)
+    return () => {
+      document.removeEventListener("pointerdown", closeSortMenuOnOutsidePointer)
+    }
+  }, [sortMenuOpen])
 
   return (
     <div className="absolute right-4 top-11 z-30 w-64 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-0 shadow-xl">
@@ -621,7 +657,7 @@ function DisplayMenu({
       <div className="border-b border-[hsl(var(--border))] px-3 py-2.5">
         <div className="text-xs font-medium text-[hsl(var(--muted-foreground))]">排序</div>
         <div className="flex items-center gap-1.5">
-          <div className="relative mt-2 min-w-0 flex-1">
+          <div ref={sortMenuRef} className="relative mt-2 min-w-0 flex-1">
             <button
               type="button"
               className="flex h-8 w-full items-center justify-between rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 text-left text-xs"
@@ -706,8 +742,24 @@ function PriorityPickerBadge({
   onOpenChange: (open: boolean) => void
   onSelect: (priority: IssuePriority) => void
 }) {
+  const pickerRef = useRef<HTMLSpanElement | null>(null)
+  useEffect(() => {
+    if (!open) return
+    const closePickerOnOutsidePointer = (event: PointerEvent) => {
+      const target = event.target
+      if (!(target instanceof Node)) return
+      if (!pickerRef.current?.contains(target)) {
+        onOpenChange(false)
+      }
+    }
+    document.addEventListener("pointerdown", closePickerOnOutsidePointer)
+    return () => {
+      document.removeEventListener("pointerdown", closePickerOnOutsidePointer)
+    }
+  }, [onOpenChange, open])
+
   return (
-    <span className="relative inline-flex">
+    <span ref={pickerRef} className="relative inline-flex">
       <button
         type="button"
         className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11.3px] font-medium leading-[15px] ${PRIORITY_CLASS[priority]}`}

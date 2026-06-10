@@ -20,6 +20,10 @@ class TokenStatusRequest(BaseModel):
     users: list[dict[str, Any]]
 
 
+class TokenRefreshRequest(BaseModel):
+    user: dict[str, Any]
+
+
 def _normalize_email(value: str | None) -> str:
     return (value or "").strip().lower()
 
@@ -96,7 +100,6 @@ def check_prod_user_token_status(
     items: list[dict[str, Any]] = []
     for user in body.users:
         email = str(user.get("email") or "").strip().lower()
-        name = str(user.get("name") or "").strip()
         sub = str(user.get("sub") or "").strip()
         if not email:
             items.append(
@@ -110,18 +113,17 @@ def check_prod_user_token_status(
             )
             continue
         try:
-            _, changed = platform_service.ensure_user_token_with_validation(
+            ok, message, token_prefix = platform_service.check_cached_user_token(
                 email=email,
-                name=name or email,
-                validate_interval_seconds=1800,
             )
             items.append(
                 {
                     "sub": sub,
                     "email": email,
-                    "ok": True,
-                    "changed": bool(changed),
-                    "message": "updated" if changed else "ok",
+                    "ok": bool(ok),
+                    "changed": False,
+                    "message": message,
+                    "token_prefix": token_prefix,
                 }
             )
         except Exception as exc:
@@ -135,3 +137,45 @@ def check_prod_user_token_status(
                 }
             )
     return {"items": items}
+
+
+@router.post("/token-refresh")
+def refresh_prod_user_token(
+    body: TokenRefreshRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    _ = auth
+    user = body.user
+    email = str(user.get("email") or "").strip().lower()
+    name = str(user.get("name") or "").strip()
+    sub = str(user.get("sub") or "").strip()
+    if not email:
+        return {
+            "sub": sub,
+            "email": email,
+            "ok": False,
+            "changed": False,
+            "message": "missing email",
+        }
+    try:
+        record = get_agent_platform_service().repair_user_token(
+            user_id=sub or None,
+            email=email,
+            name=name or email,
+        )
+        return {
+            "sub": sub,
+            "email": email,
+            "ok": True,
+            "changed": True,
+            "message": "created",
+            "token_prefix": record.token[:12],
+        }
+    except Exception as exc:
+        return {
+            "sub": sub,
+            "email": email,
+            "ok": False,
+            "changed": False,
+            "message": str(exc),
+        }

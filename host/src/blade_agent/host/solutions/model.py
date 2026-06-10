@@ -19,6 +19,7 @@ class BizRole:
     layout_type: str | None = None
     initial_mode: str | None = None
     initial_message: str | None = None
+    preview: dict[str, str] | None = None
     local_skills: tuple[str, ...] = ()
     imported_skills: tuple[str, ...] = ()
     private_skills_enabled: bool = True
@@ -34,6 +35,7 @@ class BizRoleManifest:
     layout_type: str | None = None
     initial_mode: str | None = None
     initial_message: str | None = None
+    preview: dict[str, str] | None = None
     local_skills: tuple[str, ...] = ()
     imported_skills: tuple[str, ...] = ()
     private_skills_enabled: bool = True
@@ -50,6 +52,7 @@ class Solution:
     description: str = ""
     initial_mode: str | None = None
     initial_message: str | None = None
+    preview: dict[str, str] | None = None
     imported_skills: tuple[str, ...] = ()
     skill_tools_enabled: bool = True
     roles: tuple[BizRole, ...] = ()
@@ -66,6 +69,7 @@ class Solution:
                 layout_type=self.layout_type,
                 initial_mode=self.initial_mode,
                 initial_message=self.initial_message,
+                preview=self.preview,
                 local_skills=(),
                 imported_skills=self.imported_skills,
                 compiled_template=self.compiled_template,
@@ -87,6 +91,10 @@ class Solution:
         role = self.role(biz_role_id)
         return role.initial_message if role.initial_message is not None else self.initial_message
 
+    def effective_preview(self, biz_role_id: str | None) -> dict[str, str] | None:
+        role = self.role(biz_role_id)
+        return role.preview if role.preview is not None else self.preview
+
 
 @dataclass(frozen=True, slots=True)
 class SolutionManifest:
@@ -98,6 +106,7 @@ class SolutionManifest:
     description: str = ""
     initial_mode: str | None = None
     initial_message: str | None = None
+    preview: dict[str, str] | None = None
     imported_skills: tuple[str, ...] = ()
     skill_tools_enabled: bool = True
     roles: tuple[BizRoleManifest, ...] = ()

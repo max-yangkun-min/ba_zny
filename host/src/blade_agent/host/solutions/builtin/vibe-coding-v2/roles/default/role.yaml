@@ -4,5 +4,9 @@ version: 0.1.0
 description: 帮助用户开发、启动和调试 Web 应用
 layout_type: default
 initial_mode: executing
-local_skills: []
+local_skills:
+  - sandbox_dev_guide
+  - template_guide
+  - deploy_guide
+  - git_guide
 imported_skills: []

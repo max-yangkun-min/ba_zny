@@ -6,7 +6,9 @@ import asyncio
 import contextlib
 from dataclasses import asdict
 import json
+import os
 import shlex
+import time
 from pathlib import Path
 from typing import Any, cast
 
@@ -27,6 +29,9 @@ from blade_agent.host.solutions import SolutionNotFound
 
 router = APIRouter(prefix="/api/prod_agents", tags=["prod-agents"])
 GENERAL_BLADEAI_AGENT_ID = "bladeai-general-assistant"
+_WORKSPACE_REFERENCES_TTL_SECONDS = 300
+_WORKSPACE_REFERENCES_CACHE_MAX = 128
+_WORKSPACE_REFERENCES_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
 class PreviewUrl(BaseModel):
@@ -278,6 +283,64 @@ def list_solution_catalog() -> dict[str, list[dict[str, Any]]]:
     return {"items": items}
 
 
+@router.get("/{record_id}/workspace-references")
+def get_agent_workspace_references(
+    record_id: str,
+    refresh: bool = False,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+) -> dict[str, Any]:
+    cache_key = f"{auth.user_id}:{record_id}"
+    if not refresh:
+        cached = _workspace_ref_cache_get(cache_key)
+        if cached is not None:
+            return cached
+
+    if record_id == GENERAL_BLADEAI_AGENT_ID:
+        record = {
+            "id": GENERAL_BLADEAI_AGENT_ID,
+            "solution_id": "",
+            "biz_role_id": "",
+        }
+    else:
+        try:
+            stored = get_agent_biz_role_store().get(record_id, user_id=auth.user_id)
+        except KeyError as exc:
+            raise HTTPException(404, f"prod agent not found: {record_id}") from exc
+        record = asdict(stored)
+
+    platform_service = get_agent_platform_service()
+    system_token = _system_token()
+    workspace_payload = platform_service.run_command_json(
+        ["workspace", "list", "--output", "json"],
+        user_token=system_token,
+    )
+    workspaces = _as_items(workspace_payload)
+    refs: list[dict[str, Any]] = []
+    for workspace in workspaces:
+        workspace_id = _workspace_id(workspace)
+        if not workspace_id:
+            continue
+        try:
+            agents_payload = platform_service.run_command_json(
+                ["agent", "list", "--workspace-id", workspace_id, "--output", "json"],
+                user_token=system_token,
+            )
+        except HTTPException:
+            continue
+        agents = _as_items(agents_payload)
+        if _is_agent_record_in_workspace(record, agents):
+            refs.append(
+                {
+                    "id": workspace_id,
+                    "name": _workspace_label(workspace),
+                    "slug": workspace.get("slug"),
+                }
+            )
+    payload = {"items": refs, "count": len(refs), "cached": False}
+    _workspace_ref_cache_set(cache_key, payload)
+    return payload
+
+
 def _as_items(payload: Any) -> list[dict[str, Any]]:
     if isinstance(payload, list):
         return [item for item in payload if isinstance(item, dict)]
@@ -286,6 +349,57 @@ def _as_items(payload: Any) -> list[dict[str, Any]]:
         if isinstance(items, list):
             return [item for item in items if isinstance(item, dict)]
     return []
+
+
+def _system_token() -> str:
+    token = os.environ.get("MULTICA_SYSTEM_TOKEN", "").strip()
+    if not token:
+        raise HTTPException(500, "MULTICA_SYSTEM_TOKEN is required")
+    return token
+
+
+def _workspace_ref_cache_get(cache_key: str) -> dict[str, Any] | None:
+    cached = _WORKSPACE_REFERENCES_CACHE.get(cache_key)
+    if cached is None:
+        return None
+    cached_at, payload = cached
+    if time.monotonic() - cached_at > _WORKSPACE_REFERENCES_TTL_SECONDS:
+        _WORKSPACE_REFERENCES_CACHE.pop(cache_key, None)
+        return None
+    return payload
+
+
+def _workspace_ref_cache_set(cache_key: str, payload: dict[str, Any]) -> None:
+    if len(_WORKSPACE_REFERENCES_CACHE) >= _WORKSPACE_REFERENCES_CACHE_MAX:
+        oldest_key = min(_WORKSPACE_REFERENCES_CACHE, key=lambda key: _WORKSPACE_REFERENCES_CACHE[key][0])
+        _WORKSPACE_REFERENCES_CACHE.pop(oldest_key, None)
+    _WORKSPACE_REFERENCES_CACHE[cache_key] = (time.monotonic(), payload)
+
+
+def _workspace_label(workspace: dict[str, Any]) -> str:
+    return str(workspace.get("name") or workspace.get("slug") or workspace.get("id") or "").strip() or "未命名工作区"
+
+
+def _workspace_id(workspace: dict[str, Any]) -> str:
+    return str(workspace.get("id") or workspace.get("workspace_id") or workspace.get("slug") or "").strip()
+
+
+def _is_general_agent_instance(agent: dict[str, Any]) -> bool:
+    return str(agent.get("name") or "").strip() == "bladeai" and not _extract_custom_env(agent)
+
+
+def _is_agent_record_in_workspace(record: dict[str, Any], workspace_agents: list[dict[str, Any]]) -> bool:
+    if str(record.get("id") or "") == GENERAL_BLADEAI_AGENT_ID:
+        return any(_is_general_agent_instance(agent) for agent in workspace_agents)
+    solution_id = str(record.get("solution_id") or "").strip()
+    biz_role_id = str(record.get("biz_role_id") or "").strip()
+    if not solution_id or not biz_role_id:
+        return False
+    for agent in workspace_agents:
+        env = _extract_custom_env(agent)
+        if env.get("BLADEAI_SOLUTION_ID") == solution_id and env.get("BLADEAI_BIZ_ROLE_ID") == biz_role_id:
+            return True
+    return False
 
 
 def _match_provider(runtime: dict[str, Any], provider_key: str) -> bool:
