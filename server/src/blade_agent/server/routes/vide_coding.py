@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from blade_agent.host.sessions import TemplateId
 from blade_agent.server.deps import get_current_user_id, get_engine, get_vibe_coding_store
+from blade_agent.server.deps_license import require_license
 from blade_agent.services import vibe_coding as svc
 
 logger = logging.getLogger(__name__)
@@ -78,13 +79,8 @@ class DeploySessionRequest(BaseModel):
 def create_vibe_coding_session(
     body: CreateVibeCodingSessionRequest,
     user_id: str = Depends(get_current_user_id),
+    _lc: None = Depends(require_license),
 ):
-    from blade_agent.services.license_client import LicenseCheckFailed, get_license_client
-    try:
-        get_license_client().require_valid_license()
-    except LicenseCheckFailed as exc:
-        raise HTTPException(403, f"证书校验失败: {exc}") from exc
-
     templates_dir = svc.resolve_templates_dir()
     try:
         source_path = svc.template_source_path(templates_dir, body.coding_template)
@@ -196,13 +192,9 @@ def import_session(
     name: str = Form(""),
     coding_template: str = Form("basic-app"),
     user_id: str = Depends(get_current_user_id),
+    _lc: None = Depends(require_license),
 ):
     """从导出的 zip 创建新 session，重新分配端口。"""
-    from blade_agent.services.license_client import LicenseCheckFailed, get_license_client
-    try:
-        get_license_client().require_valid_license()
-    except LicenseCheckFailed as exc:
-        raise HTTPException(403, f"证书校验失败: {exc}") from exc
     content = file.file.read()
     try:
         zf = zipfile.ZipFile(io.BytesIO(content))

@@ -27,6 +27,7 @@ from blade_agent.server.deps import (
     get_engine, get_registry_pat_for_user, get_runtime_env_store,
     get_sandbox_port_pool, get_software_factory_store, get_user_db,
 )
+from blade_agent.server.deps_license import require_license
 from blade_agent.server.env_validation import coerce_runtime_env
 from blade_agent.server.model_options import validate_allowed_model
 from blade_agent.server.routes._session_file_helpers import (
@@ -236,13 +237,7 @@ def list_sessions(
 
 
 @router.post("")
-def create_session(body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)):
-    from blade_agent.services.license_client import LicenseCheckFailed, get_license_client
-    try:
-        get_license_client().require_valid_license()
-    except LicenseCheckFailed as exc:
-        raise HTTPException(403, f"证书校验失败: {exc}") from exc
-
+def create_session(body: CreateSessionRequest, user_id: str = Depends(get_current_user_id), _lc: None = Depends(require_license)):
     engine = get_engine()
     try:
         validate_allowed_model(body.model)
@@ -1121,14 +1116,9 @@ def import_session(
     name: str = Form(""),
     solution_id: str | None = Form(None),
     user_id: str = Depends(get_current_user_id),
+    _lc: None = Depends(require_license),
 ):
     """从导出的 zip 创建新 session。"""
-    from blade_agent.services.license_client import LicenseCheckFailed, get_license_client
-    try:
-        get_license_client().require_valid_license()
-    except LicenseCheckFailed as exc:
-        raise HTTPException(403, f"证书校验失败: {exc}") from exc
-
     engine = get_engine()
     return import_session_archive(engine, file, name, user_id, solution_id=solution_id)
 

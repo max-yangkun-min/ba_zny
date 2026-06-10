@@ -18,6 +18,7 @@ from blade_agent.server.deps import (
     get_engine,
     get_registry_pat_for_user,
 )
+from blade_agent.server.deps_license import require_license
 
 from .sessions import _get_owned_session, _session_to_dict
 
@@ -273,6 +274,7 @@ def create_skill_test_session(
     session_id: str,
     body: dict,
     user_id: str = Depends(get_current_user_id),
+    _lc: None = Depends(require_license),
 ) -> dict:
     del body
 
