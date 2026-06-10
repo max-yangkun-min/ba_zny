@@ -1,6 +1,13 @@
 import { CenterPanel } from "@/components/layout/CenterPanel"
 import { FactoryV2Header } from "@/components/layout/FactoryV2Header"
-import { sessionsApi, useSessionStore, useUiBridgeStore } from "@blade-hq/agent-kit/react"
+import {
+  sessionsApi,
+  useChatStore,
+  useSessionStore,
+  useUiBridgeStore,
+  type MessageContentPart,
+  type MessageContent,
+} from "@blade-hq/agent-kit/react"
 import { getVibeCodingDeployStatus, listVibeCodingDeployVersions } from "@blade-hq/agent-kit/api/vibe-coding"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import Editor, { loader } from "@monaco-editor/react"
@@ -358,15 +365,38 @@ function buildProjectContext(project: FactoryV2ProjectBrief | null) {
     content: [
       `项目名称：${name}`,
       `项目描述：${description}`,
-      `项目路径：${dirPath}`,
-      ...(repo ? [`对应仓库：${repo}`] : []),
+      `项目路径：${dirPath}。你需要先切换到${dirPath}并将它作为工作区开启工作`,
+      ...(repo ? [`项目对应仓库：${repo}。你需要工作区路径下.git。如果里面没有对应仓库。git clone仓库到项目路径中`] : []),
     ].join("\n"),
   }
 }
 
+function prependProjectContextToMessage(content: MessageContent, project: FactoryV2ProjectBrief | null) {
+  const projectContext = buildProjectContext(project).content.trim()
+  if (!projectContext) {
+    return content
+  }
+
+  const prefixPart: MessageContentPart = { type: "text", text: projectContext }
+
+  if (typeof content === "string") {
+    const text = content.trim()
+    return text.length > 0 ? `${projectContext}\n\n${text}` : projectContext
+  }
+
+  if (content.length === 0) {
+    return [prefixPart]
+  }
+
+  return [
+    prefixPart,
+    ...content,
+  ]
+}
+
 function stashBridgePayload(
   sessionId: string,
-  payload: { context?: { label: string; content: string }; draftAppend?: string | null },
+  payload: { draftAppend?: string | null },
 ) {
   if (typeof window === "undefined") return
   localStorage.setItem(`${PROJECT_BRIDGE_KEY_PREFIX}:${sessionId}`, JSON.stringify(payload))
@@ -378,7 +408,6 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [showTypeMenu, setShowTypeMenu] = useState(false)
   const [creatingType, setCreatingType] = useState<string | null>(null)
-  const addPendingContext = useUiBridgeStore((s) => s.addPendingContext)
   const addDraftAppend = useUiBridgeStore((s) => s.addDraftAppend)
   const setActiveSession = useSessionStore((s) => s.setActiveSession)
 
@@ -440,10 +469,8 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
           biz_role_id: typeConfig.biz_role_id,
         })
 
-        const context = buildProjectContext(project)
-        addPendingContext(sessionId, context)
-        const payload: { context: { label: string; content: string }; draftAppend?: string | null } = {
-          context,
+        const payload: { draftAppend?: string | null } = {
+          draftAppend: undefined,
         }
 
         if (typeConfig.key === "coding" && !sessions.some((session) => session.session_type === "coding")) {
@@ -476,7 +503,6 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
     },
     [
       addDraftAppend,
-      addPendingContext,
       project,
       projectId,
       queryClient,
@@ -589,7 +615,12 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
 
       {/* Session preview */}
       {activeSession ? (
-        <SessionPreview session={activeSession} title={getSessionTitle(activeSession)} onOpenFull={() => openSession(activeSession)} />
+        <SessionPreview
+          session={activeSession}
+          title={getSessionTitle(activeSession)}
+          onOpenFull={() => openSession(activeSession)}
+          project={project}
+        />
       ) : (
         <div className="grid min-w-0 place-items-center overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-8 text-sm text-[hsl(var(--muted-foreground))]">
           选择或创建一个对话
@@ -605,10 +636,12 @@ function SessionPreview({
   session,
   title,
   onOpenFull,
+  project,
 }: {
   session: FactoryV2Session
   title: string
   onOpenFull: () => void
+  project: FactoryV2Project | null
 }) {
   const setActiveSession = useSessionStore((s) => s.setActiveSession)
   const patchSession = useSessionStore((s) => s.patchSession)
@@ -617,6 +650,8 @@ function SessionPreview({
 
   const [editing, setEditing] = useState(false)
   const [editValue, setEditValue] = useState("")
+  const existingMessages = useChatStore((state) => state.messages[sessionId])
+  const isFirstSend = (existingMessages?.length ?? 0) === 0
 
   useEffect(() => {
     if (activeSessionId !== sessionId) {
@@ -639,6 +674,17 @@ function SessionPreview({
     }
     setEditing(false)
   }, [editValue, title, sessionId, patchSession])
+
+  const onBeforeSend = useCallback(
+    (content: MessageContent) => {
+      if (!isFirstSend) {
+        return content
+      }
+
+      return prependProjectContextToMessage(content, project)
+    },
+    [isFirstSend, project],
+  )
 
   return (
     <div className="flex min-w-0 flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
@@ -703,7 +749,7 @@ function SessionPreview({
             加载中...
           </div>
         ) : (
-          <CenterPanel />
+          <CenterPanel onBeforeSend={onBeforeSend} />
         )}
       </div>
     </div>

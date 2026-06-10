@@ -165,14 +165,9 @@ async def _run_git(
 
 
 async def _is_git_worktree(project_root: Path) -> bool:
-    code, stdout, _ = await _run_git(
-        project_root,
-        "rev-parse",
-        "--is-inside-work-tree",
-        check=False,
-        timeout=5,
-    )
-    return code == 0 and stdout == "true"
+    """Check whether the project root itself contains a `.git` entry."""
+    git_path = project_root / ".git"
+    return git_path.exists()
 
 
 def _parse_porcelain_status(output: str) -> list[dict[str, str]]:

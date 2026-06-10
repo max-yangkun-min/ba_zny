@@ -469,40 +469,6 @@ function CreateLocalDialog({
 
 // ── Collapsible clone location ──────────────────────────────────────────────
 
-function CloneLocationPicker({
-  parentDir,
-  onParentDirChange,
-  fullPath,
-}: {
-  parentDir: string
-  onParentDirChange: (path: string) => void
-  fullPath: string
-}) {
-  const [open, setOpen] = useState(false)
-  return (
-    <div>
-      <button
-        type="button"
-        className="flex w-full items-center justify-between rounded-lg border border-[hsl(var(--border))] px-3 py-2 text-sm hover:bg-[hsl(var(--muted))]/50"
-        onClick={() => setOpen((v) => !v)}
-      >
-        <span className="text-[hsl(var(--muted-foreground))]">
-          克隆到: <span className="font-medium text-[hsl(var(--foreground))]">{fullPath}</span>
-        </span>
-        <ChevronRight
-          size={14}
-          className={`text-[hsl(var(--muted-foreground))] transition-transform ${open ? "rotate-90" : ""}`}
-        />
-      </button>
-      {open ? (
-        <div className="mt-2">
-          <DirPicker currentPath={parentDir} onSelect={onParentDirChange} />
-        </div>
-      ) : null}
-    </div>
-  )
-}
-
 // ── Create dialog: gitea ───────────────────────────────────────────────────
 
 function looksLikeRepoUrl(url: string): boolean {
@@ -521,6 +487,8 @@ function CreateGiteaDialog({
   const [name, setName] = useState("")
   const [description, setDescription] = useState("")
   const [parentDir, setParentDir] = useState("/root")
+  const [folderName, setFolderName] = useState("")
+  const [folderEdited, setFolderEdited] = useState(false)
   const [error, setError] = useState("")
   const [repoStatus, setRepoStatus] = useState<"idle" | "checking" | "ok" | "error">("idle")
   const [repoError, setRepoError] = useState("")
@@ -560,13 +528,16 @@ function CreateGiteaDialog({
     return () => clearTimeout(timer)
   }, [repoUrl, lastCheckedUrl, name])
 
-  const repoName = useMemo(() => {
+  const autoFolder = useMemo(() => {
     const trimmed = repoUrl.trim()
     const m = trimmed.match(/[/:]([^/]+?)(?:\.git)?$/)
     return m?.[1] ?? ""
   }, [repoUrl])
 
-  const fullPath = `${parentDir}/${repoName || "repo"}`
+  const effectiveFolder = folderEdited ? folderName : autoFolder
+  const fullPath = `${parentDir}/${effectiveFolder || "repo"}`
+
+  const conflict = useDirConflict(parentDir, effectiveFolder)
 
   const urlChanged = repoUrl.trim() !== lastCheckedUrl
   const showStatus = !urlChanged ? repoStatus : repoStatus === "checking" ? "checking" : "idle"
@@ -577,7 +548,12 @@ function CreateGiteaDialog({
     onError: (e: Error) => setError(e.message),
   })
 
-  const canSubmit = name.trim().length > 0 && showStatus === "ok" && !createMutation.isPending
+  const canSubmit =
+    name.trim().length > 0 &&
+    effectiveFolder.length > 0 &&
+    !conflict &&
+    showStatus === "ok" &&
+    !createMutation.isPending
 
   return (
     <DialogShell title="从 Gitea repo 新建" onClose={onClose}>
@@ -631,11 +607,24 @@ function CreateGiteaDialog({
           ) : null}
         </div>
 
-        <CloneLocationPicker
-          parentDir={parentDir}
-          onParentDirChange={setParentDir}
-          fullPath={fullPath}
-        />
+        <div>
+          <span className={labelClass}>克隆到位置</span>
+          <DirPicker
+            currentPath={parentDir}
+            onSelect={setParentDir}
+            folderSuffix={effectiveFolder}
+            onFolderSuffixChange={(v) => {
+              setFolderEdited(true)
+              setFolderName(v)
+            }}
+            onBrowseChange={setParentDir}
+          />
+          {conflict ? (
+            <p className="mt-1.5 text-xs text-[hsl(var(--destructive))]">
+              目录 {effectiveFolder} 已存在，请修改文件夹名称
+            </p>
+          ) : null}
+        </div>
       </div>
 
       {error ? <p className="mt-3 text-xs text-[hsl(var(--destructive))]">{error}</p> : null}
