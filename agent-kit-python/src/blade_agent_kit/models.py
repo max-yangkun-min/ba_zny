@@ -100,6 +100,27 @@ class DirEntry:
 
 
 @dataclass(frozen=True)
+class UploadResult:
+    uploaded: list[str]
+    failed: list[str]
+    raw: dict[str, Any]
+
+    @classmethod
+    def from_payload(cls, data: dict[str, Any]) -> UploadResult:
+        uploaded = data.get("uploaded", [])
+        failed = data.get("failed", [])
+        return cls(
+            uploaded=[item for item in uploaded if isinstance(item, str)]
+            if isinstance(uploaded, list)
+            else [],
+            failed=[item for item in failed if isinstance(item, str)]
+            if isinstance(failed, list)
+            else [],
+            raw=_copy_raw(data),
+        )
+
+
+@dataclass(frozen=True)
 class Checkpoints:
     items: list[dict[str, Any]]
     leaf_id: str | None

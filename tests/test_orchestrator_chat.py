@@ -181,7 +181,12 @@ class _ScopedRegistry:
     def __init__(self) -> None:
         self.call_tool = object()
 
-    def to_llm_schema(self, *, include_providers=None) -> list[dict[str, Any]]:
+    def to_llm_schema(
+        self,
+        *,
+        include_providers: set[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        del include_providers
         return [
             {
                 "type": "function",
@@ -193,7 +198,12 @@ class _ScopedRegistry:
             }
         ]
 
-    def list_tools(self, *, include_providers=None) -> list[ToolSpec]:
+    def list_tools(
+        self,
+        *,
+        include_providers: set[str] | None = None,
+    ) -> list[ToolSpec]:
+        del include_providers
         return [
             ToolSpec(
                 name="builtin:AskUserQuestion",
@@ -245,14 +255,26 @@ class _RecordingToolRegistry:
         self.scoped = _ScopedRegistry()
         self.call_tool = self.scoped.call_tool
 
-    def to_llm_schema(self, *, include_providers=None) -> list[dict[str, Any]]:
-        return self.scoped.to_llm_schema()
+    def to_llm_schema(
+        self,
+        *,
+        include_providers: set[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        return self.scoped.to_llm_schema(include_providers=include_providers)
 
-    def list_tools(self, *, include_providers=None) -> list[ToolSpec]:
-        return self.scoped.list_tools()
+    def list_tools(
+        self,
+        *,
+        include_providers: set[str] | None = None,
+    ) -> list[ToolSpec]:
+        return self.scoped.list_tools(include_providers=include_providers)
 
-    def list_runtime_names(self) -> list[str]:
-        return [tool.name for tool in self.list_tools()]
+    def list_runtime_names(
+        self,
+        *,
+        include_providers: set[str] | None = None,
+    ) -> list[str]:
+        return [tool.name for tool in self.list_tools(include_providers=include_providers)]
 
     def resolve_from_llm(self, name: str) -> str | None:
         return self.scoped.resolve_from_llm(name)
