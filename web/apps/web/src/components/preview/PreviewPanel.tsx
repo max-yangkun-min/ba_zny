@@ -117,7 +117,13 @@ function PreviewContent({
           />
         )
       case "html":
-        return <HtmlPreview content={target.content} />
+        return (
+          <HtmlPreview
+            content={target.content}
+            filePath={target.key}
+            title={target.title}
+          />
+        )
       case "resource-html":
         return <ResourceHtmlPreview target={target} />
       case "resource-uri":

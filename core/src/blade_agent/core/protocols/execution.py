@@ -142,6 +142,16 @@ EnvResolver = Callable[[str, str | None], dict[str, str]]
 
 @runtime_checkable
 class BackgroundTaskManager(Protocol):
+    async def run(
+        self,
+        command: str,
+        *,
+        cwd: str | None = None,
+        description: str | None = None,
+        timeout: float | None = None,
+        env: dict[str, str] | None = None,
+    ) -> str: ...
+
     def drain_completed(self) -> list[dict[str, object]]: ...
 
     def get_status(self, task_id: str) -> dict[str, object] | None: ...

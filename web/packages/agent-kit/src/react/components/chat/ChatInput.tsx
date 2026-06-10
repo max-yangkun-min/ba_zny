@@ -278,18 +278,31 @@ function isImageAttachment(
   return attachment.kind === "file" && attachment.mimeType.startsWith("image/")
 }
 
-function buildSubmitPayload(
+export function buildSubmitPayload(
   text: string,
   attachments: ComposerAttachment[],
-  pendingContexts: { label: string; content: string }[],
+  pendingContexts: { label: string; content: string; imageUrl?: string }[],
   onBeforeSend?: (content: MessageContent) => MessageContent,
 ) {
   const validAttachments = attachments.filter((attachment) => attachment.status !== "failed")
   const payload = buildMessageContent(text, validAttachments)
-  const contextParts: MessageContentPart[] = pendingContexts.map((context) => ({
-    type: "text" as const,
-    text: `[上下文: ${context.label}]\n${context.content}`,
-  }))
+  const contextParts: MessageContentPart[] = pendingContexts.flatMap((context) => {
+    const parts: MessageContentPart[] = [
+      {
+        type: "text",
+        text: `[上下文: ${context.label}]\n${context.content}`,
+      },
+    ]
+
+    if (context.imageUrl) {
+      parts.push({
+        type: "image_url",
+        image_url: { url: context.imageUrl },
+      })
+    }
+
+    return parts
+  })
 
   const mergedPayload =
     contextParts.length === 0
@@ -651,11 +664,13 @@ function ComposerContextPill({
   id,
   label,
   content,
+  imageUrl,
   onRemove,
 }: {
   id: string
   label: string
   content: string
+  imageUrl?: string
   onRemove: (id: string) => void
 }) {
   const [showDetail, setShowDetail] = useState(false)
@@ -664,6 +679,16 @@ function ComposerContextPill({
   return (
     <>
       <div className="flex shrink-0 items-center gap-1.5 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--accent))] px-2.5 py-1 text-[11px] text-[hsl(var(--foreground))]">
+        {imageUrl ? (
+          <button
+            type="button"
+            onClick={() => setShowDetail(true)}
+            className="h-6 w-6 overflow-hidden rounded-md border border-[hsl(var(--border))] bg-white"
+            title="查看选中区域截图"
+          >
+            <img src={imageUrl} alt="选中区域截图" className="h-full w-full object-cover" />
+          </button>
+        ) : null}
         <button
           type="button"
           onClick={() => setShowDetail(true)}
@@ -701,7 +726,14 @@ function ComposerContextPill({
             onKeyDown={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-6 py-3">
-              <h4 className="text-xs font-semibold text-[hsl(var(--foreground))]">{label}</h4>
+              <div className="min-w-0">
+                <h4 className="truncate text-xs font-semibold text-[hsl(var(--foreground))]">{label}</h4>
+                {imageUrl ? (
+                  <p className="mt-0.5 text-[11px] text-[hsl(var(--muted-foreground))]">
+                    已附加选中区域截图，非多模态模型会自动忽略图片。
+                  </p>
+                ) : null}
+              </div>
               <button
                 type="button"
                 onClick={() => setShowDetail(false)}
@@ -711,6 +743,11 @@ function ComposerContextPill({
               </button>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+              {imageUrl ? (
+                <div className="mb-4 rounded-xl border border-[hsl(var(--border))] bg-white p-2">
+                  <img src={imageUrl} alt="选中区域截图" className="max-h-72 max-w-full rounded-lg object-contain" />
+                </div>
+              ) : null}
               <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-[1.6] text-[hsl(var(--foreground)/0.85)]">
                 {content}
               </pre>
@@ -1811,6 +1848,7 @@ export function ChatInput({
                     id={context.id}
                     label={context.label}
                     content={context.content}
+                    imageUrl={context.imageUrl}
                     onRemove={(contextId) => {
                       if (!activeSessionId) {
                         return

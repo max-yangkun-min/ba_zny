@@ -34,6 +34,24 @@ class EngineBackgroundMixin:
             for task in manager.list_tasks()
         ]
 
+    async def start_background_task(
+        self,
+        session_id: str,
+        command: str,
+        *,
+        cwd: str | None = None,
+        description: str | None = None,
+        debug: bool = False,
+    ) -> dict[str, Any] | None:
+        manager = self._get_bg_manager(session_id)
+        if manager is None:
+            return None
+        task_id = await manager.run(command, cwd=cwd, description=description)
+        status = manager.get_status(task_id)
+        if status is None:
+            return {"id": task_id, "command": command, "description": description or ""}
+        return self._public_background_task(session_id, dict(status), debug=debug)
+
     def get_background_task_output(
         self,
         session_id: str,

@@ -207,16 +207,29 @@ def _session_to_dict(
 
 
 def _sandbox_ports_for_session(session_id: str) -> list[dict[str, int]]:
+    sources: list[Any] = []
     try:
-        bindings = get_sandbox_port_pool().list_by_session(session_id)
+        sources.extend(get_sandbox_port_pool().list_by_session(session_id))
     except AssertionError:
-        return []
+        pass
+    try:
+        sources.extend(get_engine().session_manager.read_sandbox_ports(session_id))
+    except Exception:
+        pass
+
+    ports: dict[int, int] = {}
+    for binding in sources:
+        if isinstance(binding, dict):
+            host_port = binding.get("host_port")
+            container_port = binding.get("container_port")
+        else:
+            host_port = getattr(binding, "host_port", None)
+            container_port = getattr(binding, "container_port", None)
+        if host_port is not None and container_port is not None:
+            ports[int(container_port)] = int(host_port)
     return [
-        {
-            "container_port": binding.container_port,
-            "host_port": binding.host_port,
-        }
-        for binding in bindings
+        {"container_port": container_port, "host_port": host_port}
+        for container_port, host_port in sorted(ports.items())
     ]
 
 

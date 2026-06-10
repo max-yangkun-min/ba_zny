@@ -25,6 +25,7 @@ export interface PendingContextSignal {
   id: string
   label: string
   content: string
+  imageUrl?: string
 }
 
 export interface DraftAppendSignal {
@@ -73,6 +74,7 @@ export const useUiBridgeStore = create<UiBridgeState>()((set, get) => ({
             id: buildSignalId(),
             label: context.label,
             content: context.content,
+            imageUrl: context.imageUrl,
           },
         ],
       },

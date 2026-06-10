@@ -1,12 +1,147 @@
-import { Code, Eye, ExternalLink } from "lucide-react"
-import { useState } from "react"
+import {
+  buildHtmlElementSelectionContext,
+  useSessionStore,
+  useUiBridgeStore,
+} from "@blade-hq/agent-kit/react"
+import { Code, Crosshair, Eye, ExternalLink, X } from "lucide-react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { toast } from "sonner"
+import { injectHtmlSelectionBridge } from "./html-selection-script"
 
 interface Props {
   content: string
+  filePath?: string
+  title?: string
 }
 
-export function HtmlPreview({ content }: Props) {
+function buildRequestId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID()
+  }
+  return `html-select-${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+function getFileKey(filePath: string | undefined, title: string | undefined) {
+  return filePath?.trim() || title?.trim() || "未命名 HTML"
+}
+
+function isHtmlSelectionMessage(value: unknown): value is {
+  __bladeHtmlPreview: true
+  type: string
+  requestId?: string
+  fileKey?: string
+  payload?: unknown
+} {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value as { __bladeHtmlPreview?: unknown }).__bladeHtmlPreview === true &&
+    typeof (value as { type?: unknown }).type === "string"
+  )
+}
+
+export function HtmlPreview({ content, filePath, title }: Props) {
   const [showSource, setShowSource] = useState(false)
+  const [selecting, setSelecting] = useState(false)
+  const [iframeReady, setIframeReady] = useState(false)
+  const iframeRef = useRef<HTMLIFrameElement | null>(null)
+  const requestIdRef = useRef<string | null>(null)
+  const activeSessionId = useSessionStore((state) => state.activeSessionId)
+  const addPendingContext = useUiBridgeStore((state) => state.addPendingContext)
+  const fileKey = getFileKey(filePath, title)
+  const previewHtml = useMemo(
+    () => injectHtmlSelectionBridge(content, { fileKey }),
+    [content, fileKey],
+  )
+
+  const postToIframe = useCallback(
+    (type: "html-select-start" | "html-select-cancel", requestId: string) => {
+      iframeRef.current?.contentWindow?.postMessage(
+        {
+          __bladeHtmlPreview: true,
+          type,
+          requestId,
+          fileKey,
+        },
+        "*",
+      )
+    },
+    [fileKey],
+  )
+
+  const cancelSelection = useCallback(() => {
+    const requestId = requestIdRef.current ?? buildRequestId()
+    postToIframe("html-select-cancel", requestId)
+    requestIdRef.current = null
+    setSelecting(false)
+  }, [postToIframe])
+
+  const startSelection = useCallback(() => {
+    if (!activeSessionId) {
+      toast.error("当前没有可发送的会话")
+      return
+    }
+    const requestId = buildRequestId()
+    requestIdRef.current = requestId
+    setSelecting(true)
+    postToIframe("html-select-start", requestId)
+  }, [activeSessionId, postToIframe])
+
+  useEffect(() => {
+    const listener = (event: MessageEvent) => {
+      if (event.source !== iframeRef.current?.contentWindow) return
+      if (!isHtmlSelectionMessage(event.data)) return
+      if (event.data.fileKey !== fileKey) return
+      if (event.data.type === "html-select-ready") {
+        setIframeReady(true)
+        return
+      }
+      if (event.data.type === "html-select-cancelled") {
+        if (event.data.requestId === requestIdRef.current) {
+          requestIdRef.current = null
+          setSelecting(false)
+        }
+        return
+      }
+      if (event.data.type !== "html-element-selected") return
+      if (event.data.requestId !== requestIdRef.current) return
+      if (!activeSessionId) return
+      const result = buildHtmlElementSelectionContext({
+        filePath: fileKey,
+        fileName: title,
+        title,
+        html: content,
+        selection: event.data.payload as never,
+      })
+      addPendingContext(activeSessionId, {
+        label: result.label,
+        content: result.content,
+        imageUrl: result.imageUrl,
+      })
+      requestIdRef.current = null
+      setSelecting(false)
+      if (result.context.screenshot?.included) {
+        toast.success("HTML 内容和截图已加入上下文，可以输入修改意见")
+      } else if (result.context.screenshot?.included === false) {
+        toast.warning("HTML 内容已加入上下文，截图未生成，将使用文本定位")
+      } else {
+        toast.success("HTML 内容已加入上下文，可以输入修改意见")
+      }
+    }
+    window.addEventListener("message", listener)
+    return () => window.removeEventListener("message", listener)
+  }, [activeSessionId, addPendingContext, content, fileKey, title])
+
+  useEffect(() => {
+    cancelSelection()
+    setIframeReady(false)
+  }, [cancelSelection])
+
+  useEffect(() => {
+    if (showSource && selecting) {
+      cancelSelection()
+    }
+  }, [cancelSelection, selecting, showSource])
 
   const openInNewWindow = () => {
     const blob = new Blob([content], { type: "text/html" })
@@ -43,6 +178,39 @@ export function HtmlPreview({ content }: Props) {
           <Code size={12} />
           源码
         </button>
+        {!showSource ? (
+          selecting ? (
+            <button
+              type="button"
+              onClick={cancelSelection}
+              className="flex items-center gap-1 rounded bg-blue-500 px-2 py-1 text-[11px] text-white transition-colors hover:bg-blue-600"
+              style={{ color: "#fff" }}
+            >
+              <X size={12} />
+              取消选择
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={startSelection}
+              disabled={!iframeReady || !activeSessionId}
+              title={
+                !activeSessionId
+                  ? "当前没有可发送的会话"
+                  : iframeReady
+                    ? "点击后在预览中选择要调整的内容"
+                    : "预览加载完成后可选择界面内容"
+              }
+              className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Crosshair size={12} />
+              选择界面内容
+            </button>
+          )
+        ) : null}
+        {selecting ? (
+          <span className="text-[11px] text-blue-500">点击预览中的内容，按 Esc 取消</span>
+        ) : null}
         <div className="flex-1" />
         <button
           type="button"
@@ -60,10 +228,17 @@ export function HtmlPreview({ content }: Props) {
           </pre>
         ) : (
           <iframe
-            srcDoc={content}
+            ref={iframeRef}
+            srcDoc={previewHtml}
             title="HTML 预览"
             className="h-full w-full border-0"
             sandbox="allow-scripts allow-forms"
+            onLoad={() => {
+              setIframeReady(true)
+              if (selecting && requestIdRef.current) {
+                postToIframe("html-select-start", requestIdRef.current)
+              }
+            }}
           />
         )}
       </div>

@@ -40,6 +40,7 @@ export const deleteSession = (...args: Parameters<SessionsResource["deleteSessio
 export const listBackgroundTasks = (...args: Parameters<SessionsResource["listBackgroundTasks"]>) => r().listBackgroundTasks(...args)
 export const getBackgroundTask = (...args: Parameters<SessionsResource["getBackgroundTask"]>) => r().getBackgroundTask(...args)
 export const stopBackgroundTask = (...args: Parameters<SessionsResource["stopBackgroundTask"]>) => r().stopBackgroundTask(...args)
+export const probeSessionUrl = (...args: Parameters<SessionsResource["probeSessionUrl"]>) => r().probeSessionUrl(...args)
 export const listDir = (...args: Parameters<SessionsResource["listDir"]>) => r().listDir(...args)
 export const uploadFiles = (...args: Parameters<SessionsResource["uploadFiles"]>) => r().uploadFiles(...args)
 export const deleteFile = (...args: Parameters<SessionsResource["deleteFile"]>) => r().deleteFile(...args)

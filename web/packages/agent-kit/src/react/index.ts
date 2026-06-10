@@ -121,6 +121,15 @@ export {
   buildSessionBinaryPreviewTarget,
   resolveSessionFilePreviewTarget,
 } from "./lib/session-file-preview"
+export { locateHtmlElementSource } from "./lib/html-source-locator"
+export type { HtmlSourceLocation, HtmlSourceLocatorElement } from "./lib/html-source-locator"
+export { buildHtmlElementSelectionContext } from "./lib/html-element-selection"
+export type {
+  BuildHtmlElementSelectionInput,
+  HtmlElementSelectionContext,
+  HtmlElementSelectionRaw,
+  PendingHtmlElementContext,
+} from "./lib/html-element-selection"
 export {
   buildMessageContent,
   getTextContent,
@@ -186,6 +195,7 @@ export type {
   PrimarySkillStageSpec,
   PrimarySkillStepSpec,
   SessionDetail,
+  SessionPortMapping,
   SkillEditorTemplateId,
   TemplateId,
 } from "./schemas/session"

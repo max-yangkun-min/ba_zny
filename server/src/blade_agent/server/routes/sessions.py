@@ -7,9 +7,11 @@ import logging
 import mimetypes
 import shutil
 import tempfile
+import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
@@ -187,6 +189,118 @@ class SharingRequest(BaseModel):
 
 class SessionMemoryRequest(BaseModel):
     memory_enabled: bool
+
+
+_VIBE_CODING_V2_ID = "vibe-coding-v2"
+_VIBE_CODING_V2_RUNNING_TASK_STATUSES = {"queued", "starting", "running"}
+_VIBE_CODING_V2_FRONTEND_PORT = 5000
+_VIBE_CODING_V2_BACKEND_PORT = 5001
+
+
+def _require_vibe_coding_v2_session(engine: Any, session_id: str, user_id: str) -> Any:
+    session = _get_owned_session(engine, session_id, user_id)
+    if getattr(session, "solution_id", None) != _VIBE_CODING_V2_ID:
+        raise HTTPException(404, "Not a Vibe Coding V2 session")
+    return session
+
+
+def _find_vibe_coding_v2_project(workspace: Path, requested_path: str | None = None) -> Path:
+    workspace = workspace.resolve()
+    if requested_path:
+        raw = Path(requested_path)
+        if raw.is_absolute():
+            raise HTTPException(400, "项目目录必须是工作区内的相对路径")
+        candidate = (workspace / raw).resolve()
+        try:
+            candidate.relative_to(workspace)
+        except ValueError as exc:
+            raise HTTPException(400, "项目目录必须位于工作区内") from exc
+        candidates = [candidate]
+    else:
+        candidates = [workspace]
+        candidates.extend(
+            sorted(
+                (
+                    child.resolve()
+                    for child in workspace.iterdir()
+                    if child.is_dir() and not child.name.startswith(".")
+                ),
+                key=lambda item: item.name,
+            )
+        )
+
+    for candidate in candidates:
+        frontend_package = candidate / "frontend" / "package.json"
+        backend_app = candidate / "backend" / "app.py"
+        if frontend_package.is_file() and backend_app.is_file():
+            return candidate
+    raise HTTPException(400, "未找到可启动的应用项目，请先让智能体创建 React + FastAPI 项目")
+
+
+def _task_status_is_running(task: dict[str, Any]) -> bool:
+    return str(task.get("status") or "") in _VIBE_CODING_V2_RUNNING_TASK_STATUSES
+
+
+def _is_vibe_coding_v2_task(task: dict[str, Any], port: int) -> bool:
+    description = str(task.get("description") or "")
+    command = str(task.get("command") or "")
+    return f"应用调试服务:{port}" in description or f"--port {port}" in command
+
+
+def _session_host_ports(session_id: str) -> set[int]:
+    ports: set[int] = set()
+    for host_port in _session_host_port_map(session_id).values():
+        ports.add(host_port)
+    return ports
+
+
+def _session_host_port_map(session_id: str) -> dict[int, int]:
+    ports: dict[int, int] = {}
+    sources: list[Any] = []
+    try:
+        sources.extend(get_sandbox_port_pool().list_by_session(session_id))
+    except AssertionError:
+        pass
+    try:
+        sources.extend(get_engine().session_manager.read_sandbox_ports(session_id))
+    except Exception:
+        pass
+    for binding in sources:
+        if isinstance(binding, dict):
+            host_port = binding.get("host_port")
+            container_port = binding.get("container_port")
+        else:
+            host_port = getattr(binding, "host_port", None)
+            container_port = getattr(binding, "container_port", None)
+        if host_port is not None and container_port is not None:
+            ports[int(container_port)] = int(host_port)
+    return ports
+
+
+def _probe_local_host_port(host_port: int, path: str = "/") -> bool:
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{host_port}{path}", method="HEAD")
+        with urllib.request.urlopen(req, timeout=2) as resp:
+            return resp.status < 500
+    except Exception:
+        try:
+            req = urllib.request.Request(f"http://127.0.0.1:{host_port}{path}", method="GET")
+            with urllib.request.urlopen(req, timeout=2) as resp:
+                return resp.status < 500
+        except Exception:
+            return False
+
+
+def _vibe_coding_v2_debug_ports_reachable(session_id: str) -> bool:
+    host_ports = _session_host_port_map(session_id)
+    frontend_host_port = host_ports.get(_VIBE_CODING_V2_FRONTEND_PORT)
+    backend_host_port = host_ports.get(_VIBE_CODING_V2_BACKEND_PORT)
+    if frontend_host_port is None or backend_host_port is None:
+        return False
+    return _probe_local_host_port(frontend_host_port) and _probe_local_host_port(
+        backend_host_port,
+        "/health",
+    )
 
 
 @router.get("")
@@ -710,6 +824,31 @@ async def stop_background_task(
     if not task:
         raise HTTPException(404, "Task not found")
     return task
+
+
+
+@router.get("/{session_id}/probe-url")
+def probe_session_url(session_id: str, url: str, user_id: str = Depends(get_current_user_id)):
+    """Probe one of this session's mapped preview URLs from the server side."""
+    engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or parsed.port is None:
+        raise HTTPException(400, "无效的访问地址")
+    if parsed.port not in _session_host_ports(session_id):
+        raise HTTPException(403, "只能检测当前会话的访问地址")
+
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    target = f"{parsed.scheme}://127.0.0.1:{parsed.port}{path}"
+    try:
+        req = urllib.request.Request(target, method="HEAD")
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            reachable = resp.status < 500
+    except Exception:
+        reachable = False
+    return {"reachable": reachable}
 
 
 @router.get("/{session_id}/ls/{dir_path:path}")

@@ -31,6 +31,13 @@ DEPLOY_COMPOSE_FILE = "docker-compose.yaml"
 DEBUG_SERVICE_PREFIX = "debug"
 DEPLOY_SERVICE_PREFIX = "deploy"
 _VERSION_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+_TEMPLATE_COPY_IGNORES = {
+    ".git",
+    ".venv",
+    "__pycache__",
+    "dist",
+    "node_modules",
+}
 
 CODING_TEMPLATE_CONFIGS: dict[str, dict[str, str]] = {
     "basic-app": {
@@ -150,9 +157,15 @@ def template_source_path(templates_dir: Path, code_template: str) -> Path:
 def copy_template_into_workspace(source_path: Path, workspace_dir: Path) -> None:
     if source_path.is_dir():
         for entry in source_path.iterdir():
+            if entry.name in _TEMPLATE_COPY_IGNORES:
+                continue
             target = workspace_dir / entry.name
             if entry.is_dir():
-                shutil.copytree(entry, target)
+                shutil.copytree(
+                    entry,
+                    target,
+                    ignore=shutil.ignore_patterns(*_TEMPLATE_COPY_IGNORES, "*.pyc"),
+                )
             else:
                 shutil.copy2(entry, target)
         return

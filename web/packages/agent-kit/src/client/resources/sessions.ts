@@ -348,6 +348,14 @@ export class SessionsResource {
     return this.client.json("POST", `/api/sessions/${sessionId}/background-tasks/${taskId}/stop`)
   }
 
+
+  probeSessionUrl(sessionId: string, url: string): Promise<{ reachable: boolean }> {
+    return this.client.json(
+      "GET",
+      `/api/sessions/${sessionId}/probe-url?url=${encodeURIComponent(url)}`,
+    )
+  }
+
   listDir(sessionId: string, dirPath: string): Promise<FileEntry[]> {
     return this.client.json("GET", `/api/sessions/${sessionId}/ls/${encodeURIComponent(dirPath)}`)
   }

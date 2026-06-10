@@ -31,6 +31,8 @@ from .sandbox_bg import SandboxBgTracker
 
 logger = logging.getLogger(__name__)
 
+_ACTIVE_BACKGROUND_STATUSES = {"queued", "starting", "running"}
+
 
 class LocalExecutionRuntime(ExecutionRuntime):
     """Combine command execution, filesystem access, and skill running.
@@ -427,8 +429,27 @@ class LocalExecutionRuntime(ExecutionRuntime):
         while True:
             self._bg_counter += 1
             task_id = f"BG{self._bg_counter:02d}"
-            if self._sandbox_background_manager.get_status(task_id) is None:
+            if self._background_id_available(task_id):
                 return task_id
+
+    def _background_id_available(self, task_id: str) -> bool:
+        tracked_status = self._sandbox_background_manager.get_status(task_id)
+        if tracked_status is not None:
+            return False
+
+        # Runtime objects are recreated after server restarts, but Docker/local
+        # background status files can survive in the session workspace. Avoid
+        # reusing an on-disk active id that the in-memory tracker has not
+        # registered yet, otherwise sandbox start rejects the duplicate id and
+        # the debug-service endpoint surfaces a transient 500.
+        provider = self._sandbox.provider
+        read_status = getattr(provider, "_tracker_read_background_status", None)
+        if not callable(read_status):
+            return True
+        status = read_status(task_id)
+        if status is None:
+            return True
+        return str(status.get("status")) not in _ACTIVE_BACKGROUND_STATUSES
 
 
 class _RuntimeBackgroundManager:

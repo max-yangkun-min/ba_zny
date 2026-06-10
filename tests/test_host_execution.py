@@ -262,6 +262,29 @@ async def test_local_execution_runtime_auto_id_skips_explicit_background_id(
         await runtime.stop_all_backgrounds()
 
 
+@pytest.mark.asyncio
+async def test_local_execution_runtime_auto_id_skips_untracked_active_status(
+    tmp_path: Path,
+) -> None:
+    provider = fake_runtime_provider(tmp_path)
+
+    def read_background_status(bg_id: str) -> dict[str, object] | None:
+        if bg_id == "BG01":
+            return {"status": "running"}
+        return None
+
+    setattr(provider, "_tracker_read_background_status", read_background_status)
+    runtime = LocalExecutionRuntime(tmp_path, provider=provider)
+
+    task_id = await runtime.run_background(f'"{sys.executable}" -c "import time; time.sleep(10)"')
+
+    try:
+        assert task_id == "BG02"
+        assert runtime._background_manager.get_status("BG02") is not None
+    finally:
+        await runtime.stop_all_backgrounds()
+
+
 def test_session_execution_runtime_concurrent_same_session_single_runtime(
     tmp_path: Path,
 ) -> None:

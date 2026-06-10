@@ -1,16 +1,23 @@
 from __future__ import annotations
 
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 
+from blade_agent.server.routes import sessions as sessions_routes
+from blade_agent.server.routes import sessions_helpers
 from blade_agent.server.routes.sessions import (
     _get_readable_session,
+    _probe_local_host_port,
     _resolve_import_target,
+    _session_host_port_map,
     _session_to_dict,
 )
+from blade_agent.server.routes.sessions_helpers import _sandbox_ports_for_session
 
 
 class _FakeEngine:
@@ -119,6 +126,57 @@ def test_session_to_dict_bound_skill_id_visible_to_shared_viewer() -> None:
 
     assert payload["viewer_role"] == "viewer"
     assert payload["bound_skill_id"] == "demo/skill"
+
+
+
+def test_session_ports_fall_back_to_persisted_sandbox_ports(monkeypatch: pytest.MonkeyPatch) -> None:
+    class EmptyPortPool:
+        def list_by_session(self, _session_id: str) -> list[object]:
+            return []
+
+    engine = SimpleNamespace(
+        session_manager=SimpleNamespace(
+            read_sandbox_ports=lambda _session_id: [
+                {"container_port": 5000, "host_port": 30020},
+                {"container_port": 5001, "host_port": 30021},
+            ],
+        ),
+    )
+    monkeypatch.setattr(sessions_helpers, "get_sandbox_port_pool", lambda: EmptyPortPool())
+    monkeypatch.setattr(sessions_helpers, "get_engine", lambda: engine)
+    monkeypatch.setattr(sessions_routes, "get_sandbox_port_pool", lambda: EmptyPortPool())
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+
+    assert _sandbox_ports_for_session("session-1") == [
+        {"container_port": 5000, "host_port": 30020},
+        {"container_port": 5001, "host_port": 30021},
+    ]
+    assert _session_host_port_map("session-1") == {5000: 30020, 5001: 30021}
+
+
+def test_probe_local_host_port_falls_back_to_get_when_head_is_not_supported() -> None:
+    class GetOnlyHandler(BaseHTTPRequestHandler):
+        def do_HEAD(self) -> None:
+            self.send_response(405)
+            self.end_headers()
+
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *_args: object) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), GetOnlyHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        assert _probe_local_host_port(server.server_port)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
 
 
 def test_session_to_dict_v1_primary_and_v2_bound_coexist() -> None:
