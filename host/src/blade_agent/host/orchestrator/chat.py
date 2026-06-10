@@ -486,7 +486,10 @@ class ChatOrchestrator:
         # trace headers 始终注入：PayloadLoggingLLMClient（无论是否启用 tracing
         # provider）都靠 X-Trace-Session-Id 提取 session_id 来落盘 debug log。
         # 装饰器链内部会把 trace header 在 outbound 时 strip 掉，不会泄漏到 LLM provider。
-        tracing_headers = build_trace_headers(request.session_id, chat_run_id, "root")
+        tracing_headers = build_trace_headers(
+            request.session_id, chat_run_id, "root",
+            source="sdk" if request.headless else "ui",
+        )
         existing_headers = dict(llm_config.extra_headers or {})
         existing_headers.update(tracing_headers)
         llm_config = llm_config.with_extra_headers(existing_headers)

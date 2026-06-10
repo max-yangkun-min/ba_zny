@@ -600,6 +600,7 @@ export function ProdWorkspacePage({
         onGoWork={() => setLocation("/studio/prod_workspaces")}
         onGoSkill={() => setLocation("/studio/prod_agents/skills")}
         onGoDesign={() => setLocation("/studio/prod_agents/design")}
+        onGoLLM={() => setLocation("/studio/llm-observation")}
       />
       <main className="flex-1 overflow-hidden">
         <div className="h-full overflow-auto">

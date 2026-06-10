@@ -682,8 +682,10 @@ def test_engine_config_does_not_inject_helicone_headers_into_profiles() -> None:
     profile = config.create_profile()
     fast_profile = config.fast_profile()
 
-    assert profile.extra_headers == {}
-    assert fast_profile.extra_headers == {}
+    assert "Helicone-Auth" not in profile.extra_headers
+    assert "Helicone-Auth" not in fast_profile.extra_headers
+    assert "X-Title" in profile.extra_headers
+    assert "X-Title" in fast_profile.extra_headers
 
 
 def test_engine_config_reads_agent_max_turns(monkeypatch: pytest.MonkeyPatch) -> None:

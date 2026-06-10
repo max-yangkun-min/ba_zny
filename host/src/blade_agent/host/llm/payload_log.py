@@ -11,7 +11,7 @@ from typing import Any
 
 from blade_agent.core.protocols.llm import LLMClient
 from blade_agent.core.runtime.types import LLMRequestConfig
-from blade_agent.core.tracing import extract_trace_context, strip_trace_headers
+from blade_agent.core.tracing import TRACE_SOURCE_HEADER, extract_trace_context, strip_trace_headers
 
 from ..sessions.payload_log_store import (
     PayloadLogStore,
@@ -20,6 +20,20 @@ from ..sessions.payload_log_store import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _extract_cached_tokens(usage: dict[str, Any] | None) -> int | None:
+    if not isinstance(usage, dict):
+        return None
+    try:
+        details = usage.get("prompt_tokens_details")
+        if isinstance(details, dict):
+            val = details.get("cached_tokens")
+            if isinstance(val, int):
+                return val
+    except Exception:
+        logger.debug("failed to extract cached_tokens from usage", exc_info=True)
+    return None
 
 
 class PayloadLoggingLLMClient:
@@ -53,6 +67,7 @@ class PayloadLoggingLLMClient:
     ) -> dict[str, Any]:
         headers = config.extra_headers if config is not None else None
         session_id, chat_run_id, _ = extract_trace_context(headers)
+        source = str(headers.get(TRACE_SOURCE_HEADER, "ui")) if headers else "ui"
         inner_config = config
         stripped_headers = strip_trace_headers(headers)
         if config is None:
@@ -76,6 +91,7 @@ class PayloadLoggingLLMClient:
                     "tools": tools or [],
                 },
                 started_at=datetime.now(timezone.utc).isoformat(),
+                source=source,
             )
             try:
                 await self._store.enqueue(record)
@@ -103,10 +119,12 @@ class PayloadLoggingLLMClient:
             raise
 
         if should_log:
+            usage_dict = response.get("_usage") if isinstance(response.get("_usage"), dict) else None
             summary = PayloadResponseSummary(
                 finish_reason=response.get("_finish_reason"),
-                usage=response.get("_usage") if isinstance(response.get("_usage"), dict) else None,
+                usage=usage_dict,
                 content_len=len(str(response.get("content") or "")),
+                cached_tokens=_extract_cached_tokens(usage_dict),
             )
             await self._record_response(
                 session_id,

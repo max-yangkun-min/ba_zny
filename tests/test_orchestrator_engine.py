@@ -440,6 +440,7 @@ async def test_engine_queues_and_finalizes_title_and_memory(
         "X-Trace-Chat-Run-Id",
         "X-Trace-Loop-Name",
         "X-Trace-Session-Id",
+        "X-Trace-Source",
     }
     assert pending_title["trace_context"]["X-Trace-Loop-Name"] == "root"
     assert pending_title["trace_context"]["X-Trace-Session-Id"] == session_id

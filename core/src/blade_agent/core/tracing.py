@@ -14,13 +14,21 @@ _TRACE_HEADER_PREFIX = "X-Trace-"
 TRACE_SESSION_ID_HEADER = "X-Trace-Session-Id"
 TRACE_CHAT_RUN_ID_HEADER = "X-Trace-Chat-Run-Id"
 TRACE_LOOP_NAME_HEADER = "X-Trace-Loop-Name"
+TRACE_SOURCE_HEADER = "X-Trace-Source"
 
 
-def build_trace_headers(session_id: str, chat_run_id: str, loop_name: str) -> dict[str, str]:
+def build_trace_headers(
+    session_id: str,
+    chat_run_id: str,
+    loop_name: str,
+    *,
+    source: str = "ui",
+) -> dict[str, str]:
     return {
         TRACE_SESSION_ID_HEADER: session_id,
         TRACE_CHAT_RUN_ID_HEADER: chat_run_id,
         TRACE_LOOP_NAME_HEADER: loop_name,
+        TRACE_SOURCE_HEADER: source,
     }
 
 

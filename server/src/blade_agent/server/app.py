@@ -63,6 +63,7 @@ from .routes import (
     sessions,
     share,
     skill_data,
+    stats,
     skills,
     solutions,
     swagger,
@@ -535,6 +536,7 @@ def create_app(
     app.include_router(skills.session_skills_router)
     app.include_router(memories.router)
     app.include_router(payload_logs.router)
+    app.include_router(stats.router)
     app.include_router(published_apps.router)
     app.include_router(prod_solution.router)
     app.include_router(prod_agents.router)

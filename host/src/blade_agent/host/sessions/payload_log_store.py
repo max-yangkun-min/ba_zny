@@ -27,6 +27,7 @@ class PayloadRecord:
     model: str
     request_body: dict[str, Any]
     started_at: str
+    source: str = "ui"
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +35,7 @@ class PayloadResponseSummary:
     finish_reason: str | None = None
     usage: dict[str, Any] | None = None
     content_len: int = 0
+    cached_tokens: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -313,8 +315,8 @@ class PayloadLogStore:
             conn.execute(
                 """
                 INSERT INTO llm_payloads
-                (id, session_id, chat_run_id, seq, model, request_body_json, started_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                (id, session_id, chat_run_id, seq, model, request_body_json, started_at, source)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record.id,
@@ -324,6 +326,7 @@ class PayloadLogStore:
                     record.model,
                     json.dumps(record.request_body, ensure_ascii=False),
                     record.started_at,
+                    record.source,
                 ),
             )
             conn.commit()
@@ -347,14 +350,24 @@ class PayloadLogStore:
                 ensure_ascii=False,
             )
         )
+        prompt_tokens: int | None = None
+        completion_tokens: int | None = None
+        cached_tokens: int | None = None
+        if summary and summary.usage:
+            usage = summary.usage
+            prompt_tokens = usage.get("prompt_tokens") if isinstance(usage.get("prompt_tokens"), int) else None
+            completion_tokens = usage.get("completion_tokens") if isinstance(usage.get("completion_tokens"), int) else None
+            cached_tokens = summary.cached_tokens
         with self._connect() as conn:
             conn.execute(
                 """
                 UPDATE llm_payloads
-                SET response_summary_json=?, finished_at=?, duration_ms=?, error=?
+                SET response_summary_json=?, finished_at=?, duration_ms=?, error=?,
+                    prompt_tokens=?, completion_tokens=?, cached_tokens=?
                 WHERE id=?
                 """,
-                (summary_json, _now_iso(), duration_ms, error, record_id),
+                (summary_json, _now_iso(), duration_ms, error,
+                 prompt_tokens, completion_tokens, cached_tokens, record_id),
             )
             conn.commit()
 
@@ -379,10 +392,15 @@ class PayloadLogStore:
                     started_at TEXT NOT NULL,
                     finished_at TEXT,
                     duration_ms INTEGER,
-                    error TEXT
+                    error TEXT,
+                    source TEXT DEFAULT 'ui',
+                    prompt_tokens INTEGER,
+                    completion_tokens INTEGER,
+                    cached_tokens INTEGER
                 )
                 """
             )
+            self._migrate_add_stats_columns(conn)
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_payloads_session "
                 "ON llm_payloads(session_id, seq)"
@@ -413,6 +431,89 @@ class PayloadLogStore:
                 "ON payload_annotations(session_id)"
             )
             conn.commit()
+
+    def _migrate_add_stats_columns(self, conn: sqlite3.Connection) -> None:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(llm_payloads)").fetchall()}
+        for col, col_def in [
+            ("source", "TEXT DEFAULT 'ui'"),
+            ("prompt_tokens", "INTEGER"),
+            ("completion_tokens", "INTEGER"),
+            ("cached_tokens", "INTEGER"),
+        ]:
+            if col not in columns:
+                conn.execute(f"ALTER TABLE llm_payloads ADD COLUMN {col} {col_def}")
+        conn.commit()
+
+    def query_cache_stats(
+        self,
+        start: str,
+        end: str,
+        interval: str = "1h",
+        source: str = "all",
+    ) -> dict[str, Any]:
+        interval_seconds = {"5m": 300, "1h": 3600, "1d": 86400}.get(interval, 3600)
+        source_clause = ""
+        params: list[Any] = [start, end]
+        if source in ("ui", "sdk"):
+            source_clause = "AND source = ?"
+            params.append(source)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT
+                    CAST((strftime('%s', finished_at) - strftime('%s', ?)) / ? AS INTEGER) AS bucket,
+                    COUNT(*) AS total_requests,
+                    COALESCE(SUM(prompt_tokens), 0) AS total_prompt_tokens,
+                    COALESCE(SUM(completion_tokens), 0) AS total_completion_tokens,
+                    COALESCE(SUM(cached_tokens), 0) AS total_cached_tokens,
+                    SUM(CASE WHEN cached_tokens IS NOT NULL THEN 1 ELSE 0 END) AS requests_with_cache,
+                    COALESCE(SUM(CASE WHEN cached_tokens IS NOT NULL THEN prompt_tokens ELSE 0 END), 0) AS prompt_tokens_with_cache
+                FROM llm_payloads
+                WHERE finished_at >= ? AND finished_at < ?
+                    AND error IS NULL
+                    {source_clause}
+                GROUP BY bucket
+                ORDER BY bucket
+                """,
+                [start, interval_seconds, *params],
+            ).fetchall()
+
+        from datetime import datetime, timedelta, timezone
+        base_time = datetime.fromisoformat(start).replace(tzinfo=timezone.utc)
+        timeseries = []
+        total_requests = 0
+        total_prompt = 0
+        total_completion = 0
+        total_cached = 0
+        total_prompt_with_cache = 0
+        for row in rows:
+            bucket_idx, req_count, pt, ct, cached, with_cache, pt_with_cache = row
+            bucket_time = base_time + timedelta(seconds=bucket_idx * interval_seconds)
+            cache_rate = (cached / pt_with_cache * 100) if pt_with_cache and with_cache else None
+            timeseries.append({
+                "time": bucket_time.isoformat(),
+                "total_requests": req_count,
+                "total_prompt_tokens": pt,
+                "total_completion_tokens": ct,
+                "total_cached_tokens": cached,
+                "cache_hit_rate": round(cache_rate, 1) if cache_rate is not None else None,
+            })
+            total_requests += req_count
+            total_prompt += pt
+            total_completion += ct
+            total_cached += cached
+            total_prompt_with_cache += pt_with_cache
+        overall_rate = (total_cached / total_prompt_with_cache * 100) if total_prompt_with_cache else None
+        return {
+            "timeseries": timeseries,
+            "summary": {
+                "total_requests": total_requests,
+                "total_prompt_tokens": total_prompt,
+                "total_completion_tokens": total_completion,
+                "total_cached_tokens": total_cached,
+                "cache_hit_rate": round(overall_rate, 1) if overall_rate is not None else None,
+            },
+        }
 
     def _ensure_annotation_nullable(self, conn: sqlite3.Connection) -> None:
         columns = conn.execute("PRAGMA table_info(payload_annotations)").fetchall()

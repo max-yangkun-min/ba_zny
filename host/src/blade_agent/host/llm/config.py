@@ -362,11 +362,13 @@ class EngineConfig(BaseSettings):
                 self.model,
                 self.base_url,
             )
+        from .app_identity import build_app_identity_headers
+
         return LLMProfile(
             model=self.model,
             api_base=self.base_url,
             api_key=self.api_key,
-            extra_headers={},
+            extra_headers=build_app_identity_headers(),
             drop_params=self.drop_params,
             provider_order=provider_list,
             enable_thinking=self.enable_thinking,

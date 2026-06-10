@@ -512,6 +512,7 @@ export function ProdAgentPage() {
           setActivePanel("design")
           setLocation("/studio/prod_agents/design")
         }}
+        onGoLLM={() => setLocation("/studio/llm-observation")}
       />
       <section className="flex-1 overflow-hidden shadow-xl">
         {activePanel === "skill" ? (

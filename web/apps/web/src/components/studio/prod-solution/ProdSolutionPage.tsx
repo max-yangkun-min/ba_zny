@@ -214,6 +214,7 @@ export function ProdSolutionPage() {
         onGoWork={() => guardedSetLocation("/studio/prod_workspaces")}
         onGoSkill={() => guardedSetLocation("/studio/prod_agents/skills")}
         onGoDesign={() => guardedSetLocation("/studio/prod_agents/design")}
+        onGoLLM={() => guardedSetLocation("/studio/llm-observation")}
       />
 
       <main className="flex-1 overflow-hidden">
