@@ -53,6 +53,7 @@ include:
 - 默认会把整个工作区（含已安装好的依赖）打包进发布容器，依赖无需重装；若只想发布部分文件，可在清单里加 `include` 收窄
 
 ### 3. 执行发布
+必须到项目目录（`$PROJECT_NAME/`）,包含blade-app.yaml的位置里执行
 
 ```bash
 blade deploy

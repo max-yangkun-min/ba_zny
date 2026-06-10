@@ -8,7 +8,7 @@ import {
   type MessageContentPart,
   type MessageContent,
 } from "@blade-hq/agent-kit/react"
-import { getVibeCodingDeployStatus, listVibeCodingDeployVersions } from "@blade-hq/agent-kit/api/vibe-coding"
+import { publishedAppsApi, type PublishedApp } from "@blade-hq/agent-kit/react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import Editor, { loader } from "@monaco-editor/react"
 import {
@@ -66,7 +66,6 @@ interface FactoryV2Session {
   created_at: string
 }
 
-const VIBE_CODING_SOLUTION_ID = "vibe-coding-v2"
 
 interface FactoryV2DirEntry {
   name: string
@@ -78,13 +77,6 @@ interface FactoryV2FileContent {
   path: string
   name: string
   content: string
-}
-
-interface FactoryV2TreeNode {
-  name: string
-  path: string
-  is_dir: boolean
-  children?: FactoryV2TreeNode[]
 }
 
 interface FactoryV2GitChange {
@@ -134,25 +126,11 @@ async function fetchDirEntries(dirPath: string): Promise<FactoryV2DirEntry[]> {
   return resp.json()
 }
 
-async function fetchDirectoryTree(dirPath: string, name: string): Promise<FactoryV2TreeNode> {
-  const entries = await fetchDirEntries(dirPath)
-  const children = await Promise.all(
-    entries.map(async (entry) =>
-      entry.is_dir
-        ? fetchDirectoryTree(entry.path, entry.name)
-        : {
-            name: entry.name,
-            path: entry.path,
-            is_dir: false,
-          },
-    ),
-  )
-  return {
-    name,
-    path: dirPath,
-    is_dir: true,
-    children,
-  }
+function sortDirEntries(entries: FactoryV2DirEntry[]) {
+  return [...entries].sort((a, b) => {
+    if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1
+    return a.name.localeCompare(b.name, "zh-CN")
+  })
 }
 
 async function fetchProjectFile(projectId: string, filePath: string): Promise<FactoryV2FileContent> {
@@ -365,7 +343,7 @@ function buildProjectContext(project: FactoryV2ProjectBrief | null) {
     content: [
       `项目名称：${name}`,
       `项目描述：${description}`,
-      `项目路径：${dirPath}。你需要先切换到${dirPath}并将它作为工作区开启工作`,
+      `项目所有路径：${dirPath}。 你需要先切换到${dirPath}并将它作为工作空间开启工作`,
       ...(repo ? [`项目对应仓库：${repo}。你需要工作区路径下.git。如果里面没有对应仓库。git clone仓库到项目路径中`] : []),
     ].join("\n"),
   }
@@ -861,44 +839,48 @@ function getFileLanguage(name: string) {
   return "plaintext"
 }
 
-function collectTreeLookup(node: FactoryV2TreeNode, map: Map<string, FactoryV2TreeNode>) {
-  map.set(node.path, node)
-  for (const child of node.children ?? []) {
-    collectTreeLookup(child, map)
-  }
-  return map
-}
-
 function CodePanel({ project }: { project: FactoryV2Project | null }) {
   const projectId = String(project?.id ?? "")
   const rootPath = project?.dir_path?.trim() || "/root"
-  const rootName = rootPath.split("/").filter(Boolean).at(-1) || "项目"
   const [selectedTreePath, setSelectedTreePath] = useState<string | null>(null)
   const [openTabs, setOpenTabs] = useState<OpenFileTab[]>([])
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
   const saveHandlerRef = useRef<(() => Promise<void>) | null>(null)
+  const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set())
+  const [pathKinds, setPathKinds] = useState<Map<string, "dir" | "file">>(new Map())
 
   useEffect(() => {
     setSelectedTreePath(null)
     setOpenTabs([])
     setActiveFilePath(null)
     setSaveError(null)
+    setExpandedPaths(new Set([rootPath]))
+    setPathKinds(new Map([[rootPath, "dir"]]))
   }, [rootPath])
 
   const treeQuery = useQuery({
-    queryKey: ["factory-v2", "tree", projectId, rootPath],
-    queryFn: () => fetchDirectoryTree(rootPath, rootName),
+    queryKey: ["factory-v2", "dir-entries", projectId, rootPath],
+    queryFn: () => fetchDirEntries(rootPath),
     enabled: !!projectId,
+    select: sortDirEntries,
   })
 
-  const treeLookup = useMemo(() => {
-    const map = new Map<string, FactoryV2TreeNode>()
-    if (treeQuery.data) {
-      collectTreeLookup(treeQuery.data, map)
-    }
-    return map
-  }, [treeQuery.data])
+  const handleEntriesLoaded = useCallback((entries: FactoryV2DirEntry[]) => {
+    if (!entries.length) return
+    setPathKinds((prev) => {
+      const next = new Map(prev)
+      for (const entry of entries) {
+        next.set(entry.path, entry.is_dir ? "dir" : "file")
+      }
+      return next
+    })
+  }, [])
+
+  useEffect(() => {
+    if (!treeQuery.data) return
+    handleEntriesLoaded(treeQuery.data)
+  }, [handleEntriesLoaded, treeQuery.data])
 
   const activeTab = useMemo(
     () => openTabs.find((tab) => tab.path === activeFilePath) ?? null,
@@ -907,12 +889,6 @@ function CodePanel({ project }: { project: FactoryV2Project | null }) {
 
   const openFile = useCallback(
     async (path: string, name?: string) => {
-      const node = treeLookup.get(path)
-      if (node?.is_dir) {
-        setSelectedTreePath(path)
-        return
-      }
-
       setSelectedTreePath(path)
       setActiveFilePath(path)
       setSaveError(null)
@@ -920,7 +896,7 @@ function CodePanel({ project }: { project: FactoryV2Project | null }) {
       const existing = openTabs.find((tab) => tab.path === path)
       if (existing) return
 
-      const fileName = name ?? node?.name ?? path.split("/").filter(Boolean).at(-1) ?? path
+      const fileName = name ?? path.split("/").filter(Boolean).at(-1) ?? path
       setOpenTabs((current) => {
         if (current.some((tab) => tab.path === path)) return current
         return [
@@ -969,7 +945,7 @@ function CodePanel({ project }: { project: FactoryV2Project | null }) {
         )
       }
     },
-    [openTabs, projectId, treeLookup],
+    [openTabs, projectId],
   )
 
   const handleSave = useCallback(async () => {
@@ -1051,16 +1027,29 @@ function CodePanel({ project }: { project: FactoryV2Project | null }) {
           ) : (
             <FileTree
               className="factory-v2-filetree h-full !rounded-none !border-0 !bg-transparent p-0 font-sans text-[12px] leading-5 [&>div]:p-1 [&_.size-4.text-primary]:hidden [&_.ml-4]:ml-2 [&_.border-l]:border-l-[hsl(var(--border))] [&_.rounded.px-2.py-1]:!px-1.5 [&_.rounded.px-2.py-1]:!py-0.5 [&_.border-none.bg-transparent.px-2.py-1]:!px-1.5 [&_.border-none.bg-transparent.px-2.py-1]:!py-0.5"
-              defaultExpanded={new Set([treeQuery.data.path])}
+              expanded={expandedPaths}
+              onExpandedChange={setExpandedPaths}
               selectedPath={treeSelectedPath ?? undefined}
               onSelect={(path) => {
-                const node = treeLookup.get(path)
                 setSelectedTreePath(path)
-                if (node?.is_dir) return
-                void openFile(path, node?.name)
+                if (pathKinds.get(path) === "dir") return
+                void openFile(path)
               }}
             >
-              <FactoryV2TreeNodeView node={treeQuery.data} />
+              {treeQuery.data.map((entry) =>
+                entry.is_dir ? (
+                  <FactoryV2TreeNodeView
+                    key={entry.path}
+                    projectId={projectId}
+                    path={entry.path}
+                    name={entry.name}
+                    expandedPaths={expandedPaths}
+                    onEntriesLoaded={handleEntriesLoaded}
+                  />
+                ) : (
+                  <FileTreeFile key={entry.path} path={entry.path} name={entry.name} />
+                ),
+              )}
             </FileTree>
           )}
         </div>
@@ -1183,16 +1172,54 @@ function CodePanel({ project }: { project: FactoryV2Project | null }) {
   )
 }
 
-function FactoryV2TreeNodeView({ node }: { node: FactoryV2TreeNode }) {
-  if (!node.is_dir) {
-    return <FileTreeFile path={node.path} name={node.name} />
-  }
+function FactoryV2TreeNodeView({
+  projectId,
+  path,
+  name,
+  expandedPaths,
+  onEntriesLoaded,
+}: {
+  projectId: string
+  path: string
+  name: string
+  expandedPaths: Set<string>
+  onEntriesLoaded: (entries: FactoryV2DirEntry[]) => void
+}) {
+  const isExpanded = expandedPaths.has(path)
+  const query = useQuery({
+    queryKey: ["factory-v2", "dir-entries", projectId, path],
+    queryFn: () => fetchDirEntries(path),
+    enabled: isExpanded && Boolean(projectId),
+    staleTime: 30_000,
+    select: sortDirEntries,
+  })
+
+  useEffect(() => {
+    if (query.data) {
+      onEntriesLoaded(query.data)
+    }
+  }, [query.data, onEntriesLoaded])
 
   return (
-    <FileTreeFolder path={node.path} name={node.name}>
-      {node.children?.map((child) => (
-        <FactoryV2TreeNodeView key={child.path} node={child} />
-      ))}
+    <FileTreeFolder path={path} name={name}>
+      {isExpanded ? (
+        query.isLoading ? (
+          <div className="px-2 py-1 text-xs text-[hsl(var(--muted-foreground))]">加载中...</div>
+        ) : query.data?.map((entry) =>
+          entry.is_dir ? (
+            <FactoryV2TreeNodeView
+              key={entry.path}
+              projectId={projectId}
+              path={entry.path}
+              name={entry.name}
+              expandedPaths={expandedPaths}
+              onEntriesLoaded={onEntriesLoaded}
+            />
+          ) : (
+            <FileTreeFile key={entry.path} path={entry.path} name={entry.name} />
+          ),
+        )
+      ) : null}
     </FileTreeFolder>
   )
 }
@@ -1458,112 +1485,66 @@ function GitPanel({ project }: { project: FactoryV2Project | null }) {
 
 // ── Publish Panel ──────────────────────────────────────────────────────────
 
-interface VibeDeployVersion {
-  version: string
-  release_path: string
-  note: string | null
-  created_at: string
+const PUBLISH_STATUS_LABELS: Record<string, string> = {
+  running: "运行中",
+  restarting: "重启中",
+  exited: "已停止",
 }
 
-interface PublishSessionEntry {
-  sessionId: string
-  sessionTitle: string
-  typeLabel: string
-  solutionId: string
-  deployRunning: boolean
-  deployVersion: string | null
-  deployPort: number | null
-  versions: VibeDeployVersion[]
-  fetchError: string | null
+const PUBLISH_STATUS_DOT: Record<string, string> = {
+  running: "bg-emerald-500",
+  restarting: "bg-amber-400 animate-pulse",
+  exited: "bg-[hsl(var(--muted-foreground))]/50",
 }
 
-function formatPublishTime(value: string) {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return "—"
+function resolvePublishedAppUrl(url: string): string {
+  if (typeof window === "undefined") return url
+  return url.replace("{HOST}", window.location.hostname)
+}
+
+function formatPublishTime(value: number) {
+  if (!Number.isFinite(value) || value <= 0) return "—"
+  const millis = value > 10_000_000_000 ? value : value * 1000
   return new Intl.DateTimeFormat("zh-CN", {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
-  }).format(date)
-}
-
-function resolveFactorySessionTitle(session: FactoryV2Session, storeSessions: { id: string; intent?: string | null }[]) {
-  const typeLabel = SESSION_TYPE_LABELS[session.session_type] ?? session.session_type
-  const storeSession = storeSessions.find((s) => s.id === session.session_id)
-  const intent = storeSession?.intent
-  if (intent && intent !== typeLabel) return intent
-  return session.label || typeLabel
+  }).format(new Date(millis))
 }
 
 function PublishPanel({ projectId }: { projectId: string }) {
-  const allStoreSessions = useSessionStore((s) => s.sessions)
-  const [selectedPublishSessionId, setSelectedPublishSessionId] = useState<string | null>(null)
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null)
+
   const sessionsQuery = useQuery({
     queryKey: ["factory-v2", "sessions", projectId],
     queryFn: () => fetchProjectSessions(projectId),
     enabled: !!projectId,
   })
   const projectSessions = sessionsQuery.data ?? []
-
-  const publishableSessions = useMemo(
-    () => projectSessions.filter((session) => session.solution_id === VIBE_CODING_SOLUTION_ID),
+  const projectSessionIds = useMemo(
+    () => new Set(projectSessions.map((s) => s.session_id)),
     [projectSessions],
   )
 
-  const publishQuery = useQuery({
-    queryKey: ["factory-v2", "publish", projectId, publishableSessions.map((session) => session.session_id).join(",")],
+  const appsQuery = useQuery({
+    queryKey: ["factory-v2", "published-apps", projectId],
     queryFn: async () => {
-      const results = await Promise.all(
-        publishableSessions.map(async (session) => {
-          const typeLabel = SESSION_TYPE_LABELS[session.session_type] ?? session.session_type
-          const title = resolveFactorySessionTitle(session, allStoreSessions)
-          try {
-            const [deployStatus, versions] = await Promise.all([
-              getVibeCodingDeployStatus(session.session_id),
-              listVibeCodingDeployVersions(session.session_id),
-            ])
-            return {
-              sessionId: session.session_id,
-              sessionTitle: title,
-              typeLabel,
-              solutionId: session.solution_id,
-              deployRunning: deployStatus.deploy_running,
-              deployVersion: deployStatus.deploy_version,
-              deployPort: deployStatus.deploy_port,
-              versions,
-              fetchError: null,
-            } satisfies PublishSessionEntry
-          } catch (error) {
-            return {
-              sessionId: session.session_id,
-              sessionTitle: title,
-              typeLabel,
-              solutionId: session.solution_id,
-              deployRunning: false,
-              deployVersion: null,
-              deployPort: null,
-              versions: [],
-              fetchError: error instanceof Error ? error.message : "获取发布状态失败",
-            } satisfies PublishSessionEntry
-          }
-        }),
-      )
-      return results
+      const allApps = await publishedAppsApi.listPublishedApps()
+      return allApps.filter((app) => projectSessionIds.has(app.session_id))
     },
-    enabled: publishableSessions.length > 0,
-    refetchInterval: 15000,
+    enabled: projectSessionIds.size > 0,
+    refetchInterval: 15_000,
   })
 
-  const publishEntries = publishQuery.data ?? []
-  const activeSession = useMemo(
+  const apps = appsQuery.data ?? []
+  const activeApp = useMemo(
     () =>
-      selectedPublishSessionId
-        ? publishEntries.find((entry) => entry.sessionId === selectedPublishSessionId) ?? publishEntries[0] ?? null
-        : publishEntries[0] ?? null,
-    [publishEntries, selectedPublishSessionId],
+      selectedSessionId
+        ? apps.find((a) => a.session_id === selectedSessionId) ?? apps[0] ?? null
+        : apps[0] ?? null,
+    [apps, selectedSessionId],
   )
-  const hasPublishableSession = publishableSessions.length > 0
 
   return (
     <div className="grid h-full grid-cols-[280px_1fr] gap-3">
@@ -1575,214 +1556,138 @@ function PublishPanel({ projectId }: { projectId: string }) {
             type="button"
             className="grid h-6 w-6 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
             title="刷新"
-            onClick={() => void publishQuery.refetch()}
+            onClick={() => void appsQuery.refetch()}
           >
-            <RefreshCw size={12} className={publishQuery.isFetching ? "animate-spin" : ""} />
+            <RefreshCw size={12} className={appsQuery.isFetching ? "animate-spin" : ""} />
           </button>
         </div>
         <div className="overflow-y-auto p-3">
-          {sessionsQuery.isLoading ? (
+          {sessionsQuery.isLoading || appsQuery.isLoading ? (
             <div className="flex items-center gap-2 py-4 text-xs text-[hsl(var(--muted-foreground))]">
               <Loader2 size={14} className="animate-spin" />
               加载中...
             </div>
-          ) : hasPublishableSession ? (
-            publishEntries.length === 0 ? (
-              <p className="py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">
-                当前没有可发布的服务状态。请先在开发会话中发布服务。
-              </p>
-            ) : (
-              <div className="grid gap-2">
-                {publishEntries.map((entry) => {
-                  return (
-                    <button
-                      key={entry.sessionId}
-                      type="button"
-                      className={`flex flex-col rounded-lg border px-2.5 py-2.5 text-left ${
-                        activeSession?.sessionId === entry.sessionId
-                          ? "border-[hsl(var(--primary))]/35 bg-[hsl(var(--primary))]/5"
-                          : "border-[hsl(var(--border))] bg-[hsl(var(--card))] hover:border-[hsl(var(--primary))]/20"
-                      }`}
-                      onClick={() => setSelectedPublishSessionId(entry.sessionId)}
-                    >
-                      <div className="mb-1 flex items-center justify-between gap-2">
-                        <span className="truncate text-xs font-bold">{entry.sessionTitle}</span>
-                        <span className="shrink-0 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
-                          {entry.typeLabel}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2 text-[11px] text-[hsl(var(--muted-foreground))]">
-                        <span
-                          className={`h-2 w-2 rounded-full ${entry.deployRunning ? "bg-emerald-500" : "bg-[hsl(var(--muted-foreground))]/50"}`}
-                        />
-                        <span>
-                          {entry.fetchError
-                            ? "状态异常"
-                            : entry.deployRunning
-                              ? "发布运行中"
-                              : "未运行"}
-                        </span>
-                      </div>
-                      <span className="mt-1 text-[10px] text-[hsl(var(--muted-foreground))]">
-                        {entry.deployPort ? `端口 :${entry.deployPort}` : "尚未发布端口"}
-                      </span>
-                      <span className="text-[10px] text-[hsl(var(--muted-foreground))]">
-                        {entry.fetchError ? entry.fetchError : entry.deployVersion ? `版本 ${entry.deployVersion}` : "暂无发布版本"}
-                      </span>
-                    </button>
-                  )
-                })}
-              </div>
-            )
+          ) : apps.length === 0 ? (
+            <p className="py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">
+              当前项目没有已发布的服务。请先在开发会话中发布应用。
+            </p>
           ) : (
             <div className="grid gap-2">
-              <p className="text-center text-xs text-[hsl(var(--muted-foreground))]">
-                没有可发布的服务。
-                <br />
-                请到开发会话中发布服务后再返回这里查看。
-              </p>
-              {projectSessions[0] ? (
-                <button
-                  type="button"
-                  className="rounded-md border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 px-3 py-2 text-xs font-medium text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/15"
-                  onClick={() => {
-                    const session = projectSessions[0]
-                    const url = `/sol/${session.solution_id}/sess/${session.session_id}`
-                    window.open(url, "_blank", "noopener,noreferrer")
-                  }}
-                >
-                  打开开发会话
-                </button>
-              ) : null}
+              {apps.map((app) => {
+                const isActive = activeApp?.session_id === app.session_id
+                const dotClass = PUBLISH_STATUS_DOT[app.status] ?? PUBLISH_STATUS_DOT.exited
+                const statusLabel = PUBLISH_STATUS_LABELS[app.status] ?? app.status
+                return (
+                  <button
+                    key={app.session_id}
+                    type="button"
+                    className={`flex flex-col rounded-lg border px-2.5 py-2.5 text-left ${
+                      isActive
+                        ? "border-[hsl(var(--primary))]/35 bg-[hsl(var(--primary))]/5"
+                        : "border-[hsl(var(--border))] bg-[hsl(var(--card))] hover:border-[hsl(var(--primary))]/20"
+                    }`}
+                    onClick={() => setSelectedSessionId(app.session_id)}
+                  >
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <span className="truncate text-xs font-bold">{app.name}</span>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span className={`h-2 w-2 rounded-full ${dotClass}`} />
+                        <span className="text-[10px] text-[hsl(var(--muted-foreground))]">{statusLabel}</span>
+                      </div>
+                    </div>
+                    <span className="text-[10px] text-[hsl(var(--muted-foreground))]">
+                      端口 :{app.app_port} → :{app.host_port}
+                    </span>
+                    <span className="text-[10px] text-[hsl(var(--muted-foreground))]">
+                      {formatPublishTime(app.created_at)}
+                    </span>
+                  </button>
+                )
+              })}
             </div>
           )}
         </div>
       </div>
 
       {/* Right */}
-      <PublishDetailPanel activeSession={activeSession} />
+      <PublishDetailPanel app={activeApp} />
     </div>
   )
 }
 
-function PublishDetailPanel({
-  activeSession,
-}: {
-  activeSession: PublishSessionEntry | null
-}) {
-  const openChatUrl = activeSession
-    ? `/sol/${activeSession.solutionId}/sess/${activeSession.sessionId}`
-    : null
-
-  const hostPort = activeSession?.deployPort
-  const serviceUrl = hostPort ? accessUrl(hostPort) : null
+function PublishDetailPanel({ app }: { app: PublishedApp | null }) {
+  const serviceUrl = app ? resolvePublishedAppUrl(app.url) : null
   const probe = usePortProbe(serviceUrl ?? "")
 
-  if (!activeSession) {
+  if (!app) {
     return (
       <div className="grid place-items-center rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6 text-sm text-[hsl(var(--muted-foreground))]">
-        选择左侧发布服务查看状态
+        选择左侧发布服务查看详情
       </div>
     )
   }
 
   const portOpen = serviceUrl ? probe.data?.portOpen : false
   const statusCode = probe.data?.statusCode ?? null
-  const hasVersions = activeSession.versions.length > 0
-  const latestVersion = activeSession.deployVersion ?? activeSession.versions[0]?.version ?? "未发布"
+  const dotClass = PUBLISH_STATUS_DOT[app.status] ?? PUBLISH_STATUS_DOT.exited
+  const statusLabel = PUBLISH_STATUS_LABELS[app.status] ?? app.status
 
   return (
     <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
       <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-3 py-2">
         <div className="min-w-0">
-          <p className="truncate text-xs font-semibold text-[hsl(var(--foreground))]">{activeSession.sessionTitle}</p>
-          <p className="text-[10px] text-[hsl(var(--muted-foreground))]">发布会话服务详情</p>
+          <p className="truncate text-xs font-semibold text-[hsl(var(--foreground))]">{app.name}</p>
+          <p className="text-[10px] text-[hsl(var(--muted-foreground))]">发布服务详情</p>
         </div>
-        <button
-          type="button"
-          className="grid h-7 w-7 place-items-center rounded-md text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-          title="打开开发会话"
-          onClick={() => {
-            if (openChatUrl) window.open(openChatUrl, "_blank", "noopener,noreferrer")
-          }}
-        >
-          <MessageSquare size={13} />
-        </button>
+        {serviceUrl ? (
+          <a
+            href={serviceUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="grid h-7 w-7 place-items-center rounded-md text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+            title="新窗口打开"
+          >
+            <ArrowUpRight size={14} />
+          </a>
+        ) : null}
       </div>
 
       <div className="min-h-0 flex-1 overflow-hidden p-4">
         <div className="grid gap-3">
           <div className="grid gap-1.5 rounded-lg border border-[hsl(var(--border))] p-3">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-bold text-[hsl(var(--muted-foreground))]">发布状态</span>
-              <span
-                className={`h-2 w-2 rounded-full ${activeSession.deployRunning ? "bg-emerald-500" : "bg-[hsl(var(--muted-foreground))]/50"}`}
-              />
-              <span className="text-xs">
-                {activeSession.fetchError ? "状态异常" : activeSession.deployRunning ? "运行中" : "未运行"}
-              </span>
-              {!activeSession.fetchError ? (
-                <span className="ml-auto text-xs text-[hsl(var(--muted-foreground))]">
-                  版本：{latestVersion}
-                </span>
-              ) : null}
+              <span className="text-xs font-bold text-[hsl(var(--muted-foreground))]">运行状态</span>
+              <span className={`h-2 w-2 rounded-full ${dotClass}`} />
+              <span className="text-xs">{statusLabel}</span>
             </div>
             <div className="text-xs text-[hsl(var(--muted-foreground))]">
-              {activeSession.fetchError
-                ? activeSession.fetchError
-                : activeSession.deployPort
-                  ? `当前端口：${activeSession.deployPort}`
-                  : "暂未分配发布端口"}
+              端口：{app.app_port} → {app.host_port}
             </div>
             <div className="text-xs text-[hsl(var(--muted-foreground))]">
               访问状态：
               {serviceUrl ? (
-                <>
-                  <span className={`ml-1 ${portOpen ? "text-emerald-600" : "text-[hsl(var(--muted-foreground))]"}`}>
-                    {portOpen ? (statusCode ? `可达（${statusCode}）` : "可达") : "不可达"}
-                  </span>
-                  <a
-                    href={serviceUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="ml-2 inline-flex items-center gap-1 text-[hsl(var(--primary))] hover:underline"
-                    title="新窗口打开发布服务"
-                  >
-                    <ArrowUpRight size={12} />
-                    打开服务
-                  </a>
-                </>
+                <span className={`ml-1 ${portOpen ? "text-emerald-600" : "text-[hsl(var(--muted-foreground))]"}`}>
+                  {portOpen ? (statusCode ? `可达（${statusCode}）` : "可达") : "不可达"}
+                </span>
               ) : (
                 <span className="ml-1">尚未发布</span>
               )}
             </div>
+            <div className="text-xs text-[hsl(var(--muted-foreground))]">
+              发布时间：{formatPublishTime(app.created_at)}
+            </div>
           </div>
 
-          <div className="rounded-lg border border-[hsl(var(--border))] p-3">
-            <div className="mb-2 text-xs font-bold text-[hsl(var(--muted-foreground))]">发布版本</div>
-            {hasVersions ? (
-              <div className="grid gap-2">
-                {activeSession.versions.map((version) => {
-                  return (
-                    <div
-                      key={version.version}
-                      className="rounded-md border border-[hsl(var(--border))] px-3 py-2 text-xs"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold">版本 {version.version}</span>
-                        <span className="text-[hsl(var(--muted-foreground))]">{formatPublishTime(version.created_at)}</span>
-                      </div>
-                      {version.note ? <div className="mt-1 text-[hsl(var(--muted-foreground))]">{version.note}</div> : null}
-                    </div>
-                  )
-                })}
-              </div>
-            ) : (
-              <div className="text-xs text-[hsl(var(--muted-foreground))]">
-                当前会话还没有发布版本，请在开发会话中发布服务。
-              </div>
-            )}
-          </div>
+          {serviceUrl && portOpen ? (
+            <div className="min-h-[400px] overflow-hidden rounded-lg border border-[hsl(var(--border))]">
+              <iframe
+                src={serviceUrl}
+                title="发布服务预览"
+                className="h-full w-full border-none"
+                sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+              />
+            </div>
+          ) : null}
         </div>
       </div>
     </div>
