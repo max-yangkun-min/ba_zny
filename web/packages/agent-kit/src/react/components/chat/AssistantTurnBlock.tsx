@@ -1,5 +1,5 @@
 import { AlertCircle, BookOpen, Check, ChevronRight } from "lucide-react"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { getSocket } from "../../api/socket"
 import { getFileParts, getImageParts } from "../../lib/chat"
 import { isUiMeta } from "../../lib/ui-meta"
@@ -41,6 +41,9 @@ interface Props {
 }
 
 export type TurnDisplayMode = "compact" | "detail"
+
+const EMPTY_MESSAGES: ChatMessage[] = []
+const EMPTY_AGENT_LOOPS: Record<string, { toolCallId: string }> = {}
 
 // 决定 turn 折叠状态的默认值：流式结束/历史加载时，有需关注的工具调用（错误、被取消、待回答）默认展开为详细模式
 export function defaultTurnDisplayMode({
@@ -234,7 +237,7 @@ function collectTurnMessages({
   return merged
 }
 
-export function AssistantTurnBlock({
+function AssistantTurnBlockBase({
   sessionId,
   messages: rawMessages,
   isStreaming = false,
@@ -247,6 +250,10 @@ export function AssistantTurnBlock({
 }: Props) {
   const messages = Array.isArray(rawMessages) ? rawMessages : []
   const allToolCalls = useMemo(() => messages.flatMap((m) => m.tool_calls ?? []), [messages])
+  const hasAgentToolCall = useMemo(
+    () => allToolCalls.some((toolCall) => formatToolName(toolCall.name) === "Agent"),
+    [allToolCalls],
+  )
   const hasActionableToolCall = useMemo(
     () =>
       allToolCalls.some(
@@ -268,11 +275,18 @@ export function AssistantTurnBlock({
     wasStreamingRef.current = isStreaming
   }, [forceExpanded, hasActionableToolCall, isStreaming])
 
-  const sessionMessages = useChatStore((state) => state.messages[sessionId] ?? [])
-  const agentLoops = useChatStore((state) => state.agentLoops[sessionId] ?? {})
+  const sessionMessages = useChatStore((state) =>
+    hasAgentToolCall ? state.messages[sessionId] ?? EMPTY_MESSAGES : EMPTY_MESSAGES,
+  )
+  const agentLoops = useChatStore((state) =>
+    hasAgentToolCall ? state.agentLoops[sessionId] ?? EMPTY_AGENT_LOOPS : EMPTY_AGENT_LOOPS,
+  )
   const turnMessages = useMemo(
-    () => collectTurnMessages({ rootMessages: messages, sessionMessages, agentLoops }),
-    [agentLoops, messages, sessionMessages],
+    () =>
+      hasAgentToolCall
+        ? collectTurnMessages({ rootMessages: messages, sessionMessages, agentLoops })
+        : messages,
+    [agentLoops, hasAgentToolCall, messages, sessionMessages],
   )
   const resourceBlocks = useMemo(() => getInlineResourceBlocks(turnMessages), [turnMessages])
   const finalMessage = useMemo(() => getLastTextMessage(turnMessages), [turnMessages])
@@ -360,6 +374,24 @@ export function AssistantTurnBlock({
     </div>
   )
 }
+
+function areAssistantTurnBlockPropsEqual(prev: Props, next: Props) {
+  return (
+    prev.turnKey === next.turnKey &&
+    prev.sessionId === next.sessionId &&
+    prev.messages === next.messages &&
+    prev.isStreaming === next.isStreaming &&
+    prev.isLastTurn === next.isLastTurn &&
+    prev.askAnswers === next.askAnswers &&
+    prev.onAnswer === next.onAnswer &&
+    prev.sessionStatus === next.sessionStatus &&
+    prev.level === next.level &&
+    prev.forceExpanded === next.forceExpanded &&
+    prev.customization === next.customization
+  )
+}
+
+export const AssistantTurnBlock = memo(AssistantTurnBlockBase, areAssistantTurnBlockPropsEqual)
 
 function AssistantMessages({
   messages,

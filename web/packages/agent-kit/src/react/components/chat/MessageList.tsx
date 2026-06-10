@@ -85,13 +85,14 @@ function getMessageMeasureSignature(message: ChatMessage) {
   const contentSize =
     typeof message.content === "string"
       ? message.content.length
-      : message.content.reduce((size, part) => size + JSON.stringify(part).length, 0)
+      : message.content.length
 
   return [
     message.entry_id ?? message.timestamp ?? message.role,
     message.status ?? "",
     message.reasoning?.length ?? 0,
     message.tool_calls?.length ?? 0,
+    message.blocks?.length ?? 0,
     contentSize,
   ].join(":")
 }
@@ -100,36 +101,25 @@ function getMessagesMeasureSignature(messages: ChatMessage[]) {
   return messages.map((message) => getMessageMeasureSignature(message)).join("|")
 }
 
-function safeJson(value: unknown) {
-  try {
-    return JSON.stringify(value)
-  } catch {
-    return String(value)
-  }
-}
-
-function hashString(value: string) {
-  let hash = 0
-  for (let index = 0; index < value.length; index += 1) {
-    hash = (hash * 31 + value.charCodeAt(index)) | 0
-  }
-  return hash.toString(36)
-}
-
-function getMessageRenderSignature(message: ChatMessage) {
+function getMessageResetSignature(message: ChatMessage) {
+  const contentSize = typeof message.content === "string" ? message.content.length : message.content.length
+  const toolSignature =
+    message.tool_calls
+      ?.map((toolCall) => `${toolCall.id}:${toolCall.status}:${toolCall.result == null ? 0 : 1}`)
+      .join(",") ?? ""
   return [
     message.entry_id ?? message.timestamp ?? message.role,
     message.status ?? "",
-    hashString(safeJson(message.content)),
-    hashString(message.reasoning ?? ""),
-    hashString(safeJson(message.tool_calls ?? [])),
-    hashString(safeJson(message.blocks ?? [])),
-    hashString(safeJson(message.memory_refs ?? [])),
+    contentSize,
+    message.reasoning?.length ?? 0,
+    message.blocks?.length ?? 0,
+    message.memory_refs?.length ?? 0,
+    toolSignature,
   ].join(":")
 }
 
-function getMessagesRenderSignature(messages: ChatMessage[]) {
-  return messages.map((message) => getMessageRenderSignature(message)).join("|")
+function getMessagesResetSignature(messages: ChatMessage[]) {
+  return messages.map((message) => getMessageResetSignature(message)).join("|")
 }
 
 function findScrollContainer(start: HTMLElement | null) {
@@ -165,8 +155,23 @@ export function MessageList({
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId])
   const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
   const agentLoopNameSet = useMemo(() => new Set(Object.keys(agentLoops ?? {})), [agentLoops])
+  const assistantMessagesCacheRef = useRef(new Map<string, ChatMessage[]>())
 
   const renderBlocks = useMemo(() => {
+    const stableAssistantMessages = (key: string, buffer: ChatMessage[]) => {
+      const previous = assistantMessagesCacheRef.current.get(key)
+      if (
+        previous &&
+        previous.length === buffer.length &&
+        previous.every((message, index) => message === buffer[index])
+      ) {
+        return previous
+      }
+      const next = [...buffer]
+      assistantMessagesCacheRef.current.set(key, next)
+      return next
+    }
+
     const visible = messages.filter((message) => {
       const loopName = message.loop_name ?? "root"
       if (loopName !== "root") return false
@@ -187,14 +192,16 @@ export function MessageList({
       assistantTurnCount += 1
       const last = assistantBuffer[assistantBuffer.length - 1]
       const isStreaming = assistantBuffer.some((message) => message.status === "streaming")
+      const key = last.entry_id ?? `assistant-${blocks.length}`
+      const stableMessages = stableAssistantMessages(key, assistantBuffer)
 
       blocks.push({
         type: "assistant_turn",
-        messages: assistantBuffer,
-        key: last.entry_id ?? `assistant-${blocks.length}`,
+        messages: stableMessages,
+        key,
         anchorId: `chat-turn-${assistantTurnCount}`,
         isStreaming,
-        railTitle: lastUserPreview || getAssistantTurnPreview(assistantBuffer),
+        railTitle: lastUserPreview || getAssistantTurnPreview(stableMessages),
       })
       assistantBuffer = []
     }
@@ -238,6 +245,17 @@ export function MessageList({
     }
 
     flushAssistant()
+
+    const activeAssistantKeys = new Set(
+      blocks
+        .filter((block): block is AssistantTurnRenderBlock => block.type === "assistant_turn")
+        .map((block) => block.key),
+    )
+    for (const key of assistantMessagesCacheRef.current.keys()) {
+      if (!activeAssistantKeys.has(key)) {
+        assistantMessagesCacheRef.current.delete(key)
+      }
+    }
 
     return blocks
   }, [agentLoopNameSet, messages])
@@ -513,7 +531,7 @@ function MessageListContent({
                   <RenderErrorBoundary
                     label="助手消息"
                     details={block.key}
-                    resetKey={getMessagesRenderSignature(block.messages)}
+                    resetKey={getMessagesResetSignature(block.messages)}
                   >
                     {customization?.components?.AssistantTurn ? (
                       <customization.components.AssistantTurn

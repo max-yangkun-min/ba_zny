@@ -73,6 +73,8 @@ type BackgroundCompletedEvent = {
   session_id?: string
 }
 
+type SessionPatchEnvelope = PatchEnvelope & { session_id?: string }
+
 const OOM_MESSAGE = "沙盒内存使用超出限制，已自动重启。如果经常触发，可以联系管理员调整额度。"
 
 function extractSkillIdForAnalytics(message: MessageContent): string | undefined {
@@ -345,6 +347,9 @@ export class AgentSocket {
   private readonly pendingReplayMessages = new Map<string, MessageContent>()
   private readonly pendingReplayModes = new Map<string, string | undefined>()
   private readonly oomNotifiedKeys = new Set<string>()
+  private readonly pendingTurnPatches = new Map<string, Map<string, SessionPatchEnvelope>>()
+  private patchFlushHandle: number | ReturnType<typeof globalThis.setTimeout> | null = null
+  private patchFlushCancel: (() => void) | null = null
 
   constructor(private client: BladeClient) {
     this.socket = client.socket()
@@ -382,10 +387,80 @@ export class AgentSocket {
     return data?.session_id ?? this.subscribedSession
   }
 
+  private _queueTurnPatch(sessionId: string, patch: SessionPatchEnvelope) {
+    let sessionPatches = this.pendingTurnPatches.get(sessionId)
+    if (!sessionPatches) {
+      sessionPatches = new Map()
+      this.pendingTurnPatches.set(sessionId, sessionPatches)
+    }
+    const current = sessionPatches.get(patch.turn_id)
+    if (!current || patch.sequence >= current.sequence) {
+      sessionPatches.set(patch.turn_id, patch)
+    }
+    this._scheduleTurnPatchFlush()
+  }
+
+  private _scheduleTurnPatchFlush() {
+    if (this.patchFlushHandle != null) return
+
+    const flush = () => {
+      this.patchFlushHandle = null
+      this.patchFlushCancel = null
+      this._flushPendingTurnPatches()
+    }
+
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      const handle = window.requestAnimationFrame(flush)
+      this.patchFlushHandle = handle
+      this.patchFlushCancel = () => window.cancelAnimationFrame(handle)
+      return
+    }
+
+    const handle = globalThis.setTimeout(flush, 33)
+    this.patchFlushHandle = handle
+    this.patchFlushCancel = () => globalThis.clearTimeout(handle)
+  }
+
+  private _flushPendingTurnPatches(sessionId?: string) {
+    const sessions: Array<[string, Map<string, SessionPatchEnvelope>]> =
+      sessionId === undefined
+        ? [...this.pendingTurnPatches.entries()]
+        : this.pendingTurnPatches.has(sessionId)
+          ? [[sessionId, this.pendingTurnPatches.get(sessionId)!]]
+          : []
+
+    if (sessionId === undefined) {
+      this.pendingTurnPatches.clear()
+    } else {
+      this.pendingTurnPatches.delete(sessionId)
+    }
+
+    for (const [targetSessionId, patchesByTurn] of sessions) {
+      const patches = [...patchesByTurn.values()].sort((left, right) => left.sequence - right.sequence)
+      for (const patch of patches) {
+        useChatStore.getState().applyTurnPatch(targetSessionId, patch)
+        const turn = patch.data.turn
+        if (!turn) continue
+        const mode = extractModeFromBlocks(turn.blocks)
+        if (mode === "planning" || mode === "executing") {
+          useSessionStore.getState().setMode(targetSessionId, mode)
+        }
+        this._applyProjectionSideEffects(targetSessionId, turn)
+      }
+    }
+
+    if (this.pendingTurnPatches.size === 0 && this.patchFlushCancel) {
+      this.patchFlushCancel()
+      this.patchFlushHandle = null
+      this.patchFlushCancel = null
+    }
+  }
+
   private _bindStoreHandlers() {
     const s = this.socket
 
     const applyTurn = (sessionId: string, turn: TurnProjection) => {
+      this._flushPendingTurnPatches(sessionId)
       useChatStore.getState().upsertTurn(sessionId, turn)
       invalidateContextStats(sessionId)
       const mode = extractModeFromBlocks(turn.blocks)
@@ -404,17 +479,10 @@ export class AgentSocket {
     s.on("turn:patch", (data: PatchEnvelope & { session_id?: string }) => {
       const sessionId = this._resolveSessionId(data)
       if (!sessionId) return
-      useChatStore.getState().applyTurnPatch(sessionId, data)
       if (data.data.workspace_changed) {
         notifyWorkspaceFilesChanged(sessionId)
       }
-      const turn = data.data.turn
-      if (!turn) return
-      const mode = extractModeFromBlocks(turn.blocks)
-      if (mode === "planning" || mode === "executing") {
-        useSessionStore.getState().setMode(sessionId, mode)
-      }
-      this._applyProjectionSideEffects(sessionId, turn)
+      this._queueTurnPatch(sessionId, data)
     })
 
     s.on("turn:end", (data: TurnProjection & { session_id?: string }) => {
@@ -433,6 +501,7 @@ export class AgentSocket {
     s.on("chat:end", (data?: { status?: string; session_id?: string }) => {
       const sessionId = this._resolveSessionId(data)
       if (sessionId) {
+        this._flushPendingTurnPatches(sessionId)
         const status = data?.status ?? "completed"
         useSessionStore.getState().updateSessionStatus(
           sessionId,
@@ -489,6 +558,7 @@ export class AgentSocket {
     s.on("system:error", (data: { message: string; session_id?: string }) => {
       const sessionId = this._resolveSessionId(data)
       if (sessionId) {
+        this._flushPendingTurnPatches(sessionId)
         const message = isOomText(data.message) ? OOM_MESSAGE : data.message
         useSessionStore.getState().updateSessionStatus(sessionId, "failed")
         useChatStore.getState().markFailed(sessionId)

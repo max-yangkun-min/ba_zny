@@ -156,26 +156,38 @@ export function MarkdownContent({
         : children,
     [children, sessionId],
   )
+  const resolvedAllowedTags = useMemo(
+    () => ({
+      ...(allowedTags ?? {}),
+      ...HIDDEN_SYSTEM_REMINDER_TAGS,
+    }),
+    [allowedTags],
+  )
+  const resolvedComponents = useMemo(
+    () => ({
+      code: CardCodeBlock,
+      pre: CodeBlockPre,
+      ...(components ?? {}),
+      ...HIDDEN_SYSTEM_REMINDER_COMPONENTS,
+    }),
+    [components],
+  )
+  const resolvedPlugins = useMemo(
+    () => ({
+      ...STREAMDOWN_PLUGINS,
+      ...(plugins ?? {}),
+    }),
+    [plugins],
+  )
 
   return (
     <Streamdown
       {...props}
       linkSafety={LINK_SAFETY_CONFIG}
       mode={mode ?? "static"}
-      allowedTags={{
-        ...(allowedTags ?? {}),
-        ...HIDDEN_SYSTEM_REMINDER_TAGS,
-      }}
-      components={{
-        code: CardCodeBlock,
-        pre: CodeBlockPre,
-        ...(components ?? {}),
-        ...HIDDEN_SYSTEM_REMINDER_COMPONENTS,
-      }}
-      plugins={{
-        ...STREAMDOWN_PLUGINS,
-        ...(plugins ?? {}),
-      }}
+      allowedTags={resolvedAllowedTags}
+      components={resolvedComponents}
+      plugins={resolvedPlugins}
     >
       {resolvedChildren}
     </Streamdown>

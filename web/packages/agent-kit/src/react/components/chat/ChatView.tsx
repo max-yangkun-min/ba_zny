@@ -1,5 +1,5 @@
 import { Eye } from "lucide-react"
-import { useCallback, type ReactNode } from "react"
+import { useCallback, useMemo, type ReactNode } from "react"
 import { useChat } from "../../hooks/use-chat"
 import type { MessageContent } from "../../schemas/message"
 import { useSessionStore } from "../../stores/session-store"
@@ -56,7 +56,10 @@ export function ChatView({
     [send],
   )
 
-  const customization = { classNames, components, renderers }
+  const customization = useMemo(
+    () => ({ classNames, components, renderers }),
+    [classNames, components, renderers],
+  )
   const SkillStatus = components?.SkillStatusBar
 
   return (

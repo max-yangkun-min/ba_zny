@@ -264,8 +264,21 @@ function projectionToMessage(turn: TurnProjection): ChatMessage | null {
   }
 }
 
-function rebuildAgentLoops(turns: TurnProjection[]): Record<string, AgentLoopInfo> {
-  const messages = turns.map(projectionToMessage).filter(Boolean) as ChatMessage[]
+const messageProjectionCache = new WeakMap<TurnProjection, ChatMessage | null>()
+
+function cachedProjectionToMessage(turn: TurnProjection): ChatMessage | null {
+  if (messageProjectionCache.has(turn)) {
+    return messageProjectionCache.get(turn) ?? null
+  }
+  const message = projectionToMessage(turn)
+  messageProjectionCache.set(turn, message)
+  return message
+}
+
+function rebuildAgentLoops(
+  turns: TurnProjection[],
+  messages: ChatMessage[],
+): Record<string, AgentLoopInfo> {
   const childLoopNames = [...new Set(turns.map((turn) => turn.loop_id).filter((name) => name !== "root"))]
   if (childLoopNames.length === 0) return {}
 
@@ -321,9 +334,10 @@ function applyPlanningSideEffects(sessionId: string, turns: TurnProjection[]) {
 }
 
 function materialize(turns: TurnProjection[]) {
-  const messages = turns
-    .map(projectionToMessage)
+  const projectedMessages = turns
+    .map(cachedProjectionToMessage)
     .filter((message): message is ChatMessage => message !== null)
+  const messages = projectedMessages
     .filter((message, index, allMessages) => {
       if (!message.blocks?.some((block) => block.type === "ask_user_answer")) return true
       const next = allMessages[index + 1]
@@ -337,7 +351,7 @@ function materialize(turns: TurnProjection[]) {
     )
   return {
     messages,
-    agentLoops: rebuildAgentLoops(turns),
+    agentLoops: rebuildAgentLoops(turns, projectedMessages),
     activeCompaction: activeCompaction
       ? {
           turn_id: activeCompaction.turn_id,
@@ -361,9 +375,40 @@ function materialize(turns: TurnProjection[]) {
 
 const ERROR_ANCHOR_PREFIX = "error-anchor:"
 
+function orderTurns(turns: TurnProjection[]) {
+  for (let index = 1; index < turns.length; index += 1) {
+    if (turns[index - 1].sequence > turns[index].sequence) {
+      return [...turns].sort((left, right) => left.sequence - right.sequence)
+    }
+  }
+  return turns
+}
+
+function areAgentLoopsEqual(
+  left: Record<string, AgentLoopInfo> | undefined,
+  right: Record<string, AgentLoopInfo>,
+) {
+  if (!left) return Object.keys(right).length === 0
+  const leftEntries = Object.entries(left)
+  const rightKeys = Object.keys(right)
+  if (leftEntries.length !== rightKeys.length) return false
+  return leftEntries.every(([key, value]) => {
+    const next = right[key]
+    return (
+      next !== undefined &&
+      value.toolCallId === next.toolCallId &&
+      value.description === next.description &&
+      value.status === next.status
+    )
+  })
+}
+
 function updateSessionState(state: ChatState, sessionId: string, turns: TurnProjection[]) {
-  const orderedTurns = [...turns].sort((left, right) => left.sequence - right.sequence)
+  const orderedTurns = orderTurns(turns)
   const { messages, agentLoops, activeCompaction } = materialize(orderedTurns)
+  const stableAgentLoops = areAgentLoopsEqual(state.agentLoops[sessionId], agentLoops)
+    ? state.agentLoops[sessionId]
+    : agentLoops
   applyPlanningSideEffects(sessionId, orderedTurns)
   // addErrorMessage 注入的 role==="error" 不在 turns 里，默认会被 materialize 抹掉。
   // 给每条 error 打上 turn_id 锚点（见 addErrorMessage），只保留锚点命中当前最后一个 turn 的 error：
@@ -384,7 +429,7 @@ function updateSessionState(state: ChatState, sessionId: string, turns: TurnProj
   return {
     turns: { ...state.turns, [sessionId]: orderedTurns },
     messages: { ...state.messages, [sessionId]: mergedMessages },
-    agentLoops: { ...state.agentLoops, [sessionId]: agentLoops },
+    agentLoops: { ...state.agentLoops, [sessionId]: stableAgentLoops ?? agentLoops },
     activeCompactions: { ...state.activeCompactions, [sessionId]: activeCompaction },
   }
 }
