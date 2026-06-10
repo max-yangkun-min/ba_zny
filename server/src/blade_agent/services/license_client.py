@@ -56,12 +56,20 @@ class LicenseClient:
         try:
             resp = httpx.get(url, headers=headers, timeout=_TIMEOUT)
         except httpx.HTTPError as exc:
-            logger.warning("license validate failed: %s", exc)
+            logger.warning("license validate network error (fail-open): %s", exc)
             return LicenseValidateResult(state="unknown", validate=False, message=str(exc))
+
+        if resp.status_code in (401, 403):
+            logger.error("license validate auth failed (%d), check BLADE_AGENT_LICENSE_SERVICE_TOKEN", resp.status_code)
+            return LicenseValidateResult(state="invalid", validate=False, message=f"证书服务鉴权失败 (HTTP {resp.status_code})，请检查 BLADE_AGENT_LICENSE_SERVICE_TOKEN")
+
+        if resp.status_code >= 500:
+            logger.warning("license validate server error %d (fail-open)", resp.status_code)
+            return LicenseValidateResult(state="unknown", validate=False, message=f"HTTP {resp.status_code}")
 
         if resp.status_code >= 400:
             logger.warning("license validate returned %d", resp.status_code)
-            return LicenseValidateResult(state="unknown", validate=False, message=f"HTTP {resp.status_code}")
+            return LicenseValidateResult(state="invalid", validate=False, message=f"HTTP {resp.status_code}")
 
         data = resp.json()
         return LicenseValidateResult(

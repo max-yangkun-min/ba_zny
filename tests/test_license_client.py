@@ -74,6 +74,31 @@ class TestLicenseClient:
         client = LicenseClient("http://blade-oauth:19010", "bk-token")
         client.require_valid_license()
 
+    def test_validate_401_fails_closed(self, monkeypatch):
+        monkeypatch.setattr(httpx, "get", lambda url, **kw: httpx.Response(
+            401, request=httpx.Request("GET", url), json={"error": "missing_api_key"},
+        ))
+        client = LicenseClient("http://blade-oauth:19010", "bk-token")
+        result = client.validate()
+        assert result.state == "invalid"
+        assert not result.validate
+
+    def test_require_valid_license_blocks_on_401(self, monkeypatch):
+        monkeypatch.setattr(httpx, "get", lambda url, **kw: httpx.Response(
+            401, request=httpx.Request("GET", url), json={"error": "missing_api_key"},
+        ))
+        client = LicenseClient("http://blade-oauth:19010", "bk-token")
+        with pytest.raises(LicenseCheckFailed, match="鉴权失败"):
+            client.require_valid_license()
+
+    def test_validate_500_fails_open(self, monkeypatch):
+        monkeypatch.setattr(httpx, "get", lambda url, **kw: httpx.Response(
+            500, request=httpx.Request("GET", url),
+        ))
+        client = LicenseClient("http://blade-oauth:19010", "bk-token")
+        result = client.validate()
+        assert result.state == "unknown"
+
     def test_is_configured(self):
         assert LicenseClient("http://host", "").is_configured()
         assert not LicenseClient("", "").is_configured()
