@@ -1019,7 +1019,6 @@ function resolveDialogBadgeClass(colorClass: string): string {
 
 function PublishDialog({ sessionId, onClose }: { sessionId: string; onClose: () => void }) {
   const [org, setOrg] = useState("")
-  const [version, setVersion] = useState("")
   const [publishing, setPublishing] = useState(false)
   const [result, setResult] = useState<{ success: boolean; message: string } | null>(null)
 
@@ -1036,12 +1035,12 @@ function PublishDialog({ sessionId, onClose }: { sessionId: string; onClose: () 
   }))
 
   const handlePublish = async () => {
-    if (!org || !version) return
+    if (!org) return
     setPublishing(true)
     setResult(null)
     try {
-      const res = await publishSkill(sessionId, org, version)
-      setResult({ success: true, message: `发布成功: ${res.skill_id} v${res.version}` })
+      const res = await publishSkill(sessionId, org)
+      setResult({ success: true, message: `发布成功: ${res.skill_id}` })
     } catch (error) {
       setResult({
         success: false,
@@ -1092,19 +1091,6 @@ function PublishDialog({ sessionId, onClose }: { sessionId: string; onClose: () 
             </select>
           </div>
 
-          <div>
-            <label htmlFor="publish-version" className="block text-sm font-medium text-[hsl(var(--foreground))] mb-1.5">
-              版本号
-            </label>
-            <input
-              id="publish-version"
-              value={version}
-              onChange={(e) => setVersion(e.target.value)}
-              placeholder="例如 1.0.0"
-              className="w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none focus-visible:border-[hsl(var(--ring))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
-            />
-          </div>
-
           {result && (
             <div className={`rounded-md px-3 py-2 text-sm ${
               result.success
@@ -1128,7 +1114,7 @@ function PublishDialog({ sessionId, onClose }: { sessionId: string; onClose: () 
           <button
             type="button"
             onClick={handlePublish}
-            disabled={publishing || !org || !version}
+            disabled={publishing || !org}
             className="flex items-center gap-1.5 rounded-md bg-blue-500 px-3 py-1.5 text-sm text-white transition-colors hover:bg-blue-600 disabled:opacity-50"
           >
             <Upload size={14} />
