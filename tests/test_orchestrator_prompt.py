@@ -215,7 +215,7 @@ def test_build_cwd_info_uses_container_workspace() -> None:
     assert "每次 Bash 调用在独立 shell 中执行" in info
     assert "请通过 Bash 的 `cwd` 参数传入绝对路径" in info
     assert "Docker 沙盒" in info
-    assert "`$HOME` 是沙盒内用户文件根目录" in info
+    assert "`$HOME` 的绝对路径为 `/root`" in info
     assert "当前会话工作目录位于 `$HOME/智能助手工作空间/<session_id>`" in info
 
 
