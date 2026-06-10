@@ -341,7 +341,7 @@ export function FactoryV2ProjectPage() {
 
 // ── Chat Panel ─────────────────────────────────────────────────────────────
 
-type FactoryV2ProjectBrief = Pick<FactoryV2Project, "name" | "description">
+type FactoryV2ProjectBrief = Pick<FactoryV2Project, "name" | "description" | "dir_path" | "gitea_repo">
 
 function normalizeText(value?: string | null) {
   const text = (value ?? "").trim()
@@ -351,9 +351,16 @@ function normalizeText(value?: string | null) {
 function buildProjectContext(project: FactoryV2ProjectBrief | null) {
   const name = normalizeText(project?.name)
   const description = normalizeText(project?.description)
+  const dirPath = normalizeText(project?.dir_path)
+  const repo = (project?.gitea_repo ?? "").trim()
   return {
     label: "项目信息",
-    content: `项目名称：${name}\n项目描述：${description}`,
+    content: [
+      `项目名称：${name}`,
+      `项目描述：${description}`,
+      `项目路径：${dirPath}`,
+      ...(repo ? [`对应仓库：${repo}`] : []),
+    ].join("\n"),
   }
 }
 
@@ -373,6 +380,7 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
   const [creatingType, setCreatingType] = useState<string | null>(null)
   const addPendingContext = useUiBridgeStore((s) => s.addPendingContext)
   const addDraftAppend = useUiBridgeStore((s) => s.addDraftAppend)
+  const setActiveSession = useSessionStore((s) => s.setActiveSession)
 
   const sessionsQuery = useQuery({
     queryKey: ["factory-v2", "sessions", projectId],
@@ -432,23 +440,34 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
           biz_role_id: typeConfig.biz_role_id,
         })
 
-        const isFirstChat = sessions.length === 0
-        if (isFirstChat) {
-          const context = buildProjectContext(project)
-          addPendingContext(sessionId, context)
-          stashBridgePayload(sessionId, { context })
+        const context = buildProjectContext(project)
+        addPendingContext(sessionId, context)
+        const payload: { context: { label: string; content: string }; draftAppend?: string | null } = {
+          context,
         }
 
         if (typeConfig.key === "coding" && !sessions.some((session) => session.session_type === "coding")) {
           const draftAppend = `进行相关开发工作：${normalizeText(project?.name)}:${normalizeText(project?.description)}`
           addDraftAppend(sessionId, draftAppend)
-          const context = isFirstChat ? buildProjectContext(project) : undefined
-          stashBridgePayload(sessionId, {
-            context,
-            draftAppend,
-          })
+          payload.draftAppend = draftAppend
         }
 
+        queryClient.setQueryData<FactoryV2Session[]>(["factory-v2", "sessions", projectId], (prev) => {
+          const current = prev ?? []
+          const newItem: FactoryV2Session = {
+            id: 0,
+            project_id: Number(projectId),
+            session_id: sessionId,
+            session_type: typeConfig.key,
+            label: typeConfig.label,
+            solution_id: typeConfig.solution_id,
+            biz_role_id: typeConfig.biz_role_id,
+            created_at: now,
+          }
+          return [newItem, ...current.filter((session) => session.session_id !== sessionId)]
+        })
+        stashBridgePayload(sessionId, payload)
+        setActiveSession(sessionId)
         void queryClient.invalidateQueries({ queryKey: ["factory-v2", "sessions", projectId] })
         setActiveSessionId(sessionId)
       } finally {
@@ -462,6 +481,7 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
       projectId,
       queryClient,
       registerCreatedSession,
+      setActiveSession,
       sessions,
     ],
   )
