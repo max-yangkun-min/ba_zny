@@ -420,12 +420,14 @@ class Engine(
         template_id_prefix: str | None = None,
         limit: int | None = None,
         offset: int = 0,
+        solution_id: str | None = None,
     ) -> list[SessionInfo]:
         return self._session_manager.index.list(
             user_id=user_id,
             template_id_prefix=template_id_prefix,
             limit=limit,
             offset=offset,
+            solution_id=solution_id,
         )
 
     def count_sessions(
@@ -433,10 +435,12 @@ class Engine(
         *,
         user_id: str | None = None,
         template_id_prefix: str | None = None,
+        solution_id: str | None = None,
     ) -> int:
         return self._session_manager.index.count(
             user_id=user_id,
             template_id_prefix=template_id_prefix,
+            solution_id=solution_id,
         )
 
     def set_session_pinned(

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import json
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -11,12 +13,15 @@ import yaml
 
 from .model import BizRoleManifest, SolutionManifest
 
+logger = logging.getLogger(__name__)
+
 ALLOWED_LAYOUT_TYPES = frozenset({
     "default",
     "skill-editor",
     "blade-coa",
     "chat-preview",
     "chat-only",
+    "solution-app",
 })
 ALLOWED_INITIAL_MODES = frozenset({"planning", "executing"})
 
@@ -46,10 +51,31 @@ def load_manifest(solution_dir: Path) -> SolutionManifest:
     if "path" in raw:
         raise SolutionLoadError(f"{manifest_path} must not use path; role directories are convention-based")
 
-    return _parse_manifest(raw, manifest_path)
+    ui_config = _load_ui_config(solution_dir)
+    return _parse_manifest(raw, manifest_path, ui_config=ui_config)
 
 
-def _parse_manifest(raw: Mapping[str, Any], manifest_path: Path) -> SolutionManifest:
+def _load_ui_config(solution_dir: Path) -> dict[str, Any] | None:
+    ui_json_path = solution_dir / "ui.json"
+    if not ui_json_path.is_file():
+        return None
+    try:
+        data = json.loads(ui_json_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        raise SolutionLoadError(f"failed to parse {ui_json_path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise SolutionLoadError(f"{ui_json_path} must contain a JSON object")
+    if "branding" not in data:
+        raise SolutionLoadError(f"{ui_json_path} missing required field: branding")
+    return data
+
+
+def _parse_manifest(
+    raw: Mapping[str, Any],
+    manifest_path: Path,
+    *,
+    ui_config: dict[str, Any] | None = None,
+) -> SolutionManifest:
     required = ("id", "name", "version", "layout_type")
     missing = [key for key in required if not _non_empty_str(raw.get(key))]
     if missing:
@@ -61,6 +87,13 @@ def _parse_manifest(raw: Mapping[str, Any], manifest_path: Path) -> SolutionMani
         raise SolutionLoadError(
             f"{manifest_path} has unsupported layout_type={layout_type!r}; "
             f"expected one of {sorted(ALLOWED_LAYOUT_TYPES)}"
+        )
+
+    if ui_config is not None and layout_type != "solution-app":
+        logger.warning(
+            "%s has ui.json but layout_type=%r (expected 'solution-app')",
+            manifest_path,
+            layout_type,
         )
 
     initial_mode = _optional_str(raw.get("initial_mode"), "initial_mode", manifest_path)
@@ -96,6 +129,7 @@ def _parse_manifest(raw: Mapping[str, Any], manifest_path: Path) -> SolutionMani
         skill_tools_enabled=skill_tools_enabled,
         roles=roles,
         data=_expand_env(data) if data is not None else None,
+        ui_config=ui_config,
     )
 
 

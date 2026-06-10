@@ -109,6 +109,7 @@ class SolutionRegistry:
             skill_tools_enabled=manifest.skill_tools_enabled,
             roles=roles,
             data=manifest.data,
+            ui_config=manifest.ui_config,
             source_dir=solution_dir.resolve(),
             compiled_template=compiled_template,
         )

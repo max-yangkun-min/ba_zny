@@ -57,6 +57,7 @@ class Solution:
     skill_tools_enabled: bool = True
     roles: tuple[BizRole, ...] = ()
     data: dict[str, Any] | None = None
+    ui_config: dict[str, Any] | None = None
 
     def role(self, biz_role_id: str | None) -> BizRole:
         resolved_id = biz_role_id or "default"
@@ -111,3 +112,4 @@ class SolutionManifest:
     skill_tools_enabled: bool = True
     roles: tuple[BizRoleManifest, ...] = ()
     data: dict[str, Any] | None = None
+    ui_config: dict[str, Any] | None = None

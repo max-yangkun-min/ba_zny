@@ -4,6 +4,7 @@ export enum LayoutType {
   BladeCoa = "blade-coa",
   ChatPreview = "chat-preview",
   ChatOnly = "chat-only",
+  SolutionApp = "solution-app",
 }
 
 export interface Solution {
@@ -17,6 +18,73 @@ export interface Solution {
   preview?: { url: string; title?: string | null } | null
   roles?: BizRole[] | null
   data?: Record<string, unknown> | null
+  ui_config?: SolutionAppUiConfig | null
+}
+
+export interface SolutionAppUiConfig {
+  branding: {
+    name: string
+    subtitle?: string
+    icon_text: string
+    icon_gradient?: string
+  }
+  list: {
+    title: string
+    create_button: string
+    card?: {
+      subtitle?: string
+      stats?: Array<{
+        label: string
+        value: string
+        color?: string
+      }>
+    }
+  }
+  create: {
+    title: string
+    description?: string
+    submit_button: string
+    sections: Array<{
+      id: string
+      title: string
+      description?: string
+      fields: Array<SolutionAppField>
+    }>
+  }
+}
+
+export type SolutionAppField =
+  | {
+      id: string
+      kind: "textarea"
+      label: string
+      placeholder?: string
+    }
+  | {
+      id: string
+      kind: "file-upload"
+      accept?: string[]
+      categories?: Array<{
+        label: string
+        description: string
+        color: string
+      }>
+    }
+
+export interface SolutionAppState {
+  pipeline: Array<{
+    id: string
+    label: string
+    status: "done" | "active" | "pending" | "error"
+  }>
+  meta: Record<
+    string,
+    {
+      label: string
+      value: string
+      color?: string
+    }
+  >
 }
 
 export interface BizRole {

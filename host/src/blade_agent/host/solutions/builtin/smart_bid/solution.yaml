@@ -1,0 +1,10 @@
+id: smart_bid
+name: 智能标书
+manifest_version: 3
+version: 0.1.0
+description: 根据招标文件自动生成投标文件
+layout_type: solution-app
+initial_mode: executing
+skill_tools_enabled: true
+roles:
+  - default

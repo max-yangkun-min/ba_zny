@@ -29,6 +29,14 @@ const GisLandingRouteComponent = lazyNamed(() => import("./pages/GisPage"), "Gis
 const HomePage = lazyNamed(() => import("./pages/HomePage"), "HomePage")
 const LoginPage = lazyNamed(() => import("./pages/LoginPage"), "LoginPage")
 const SolutionShell = lazyNamed(() => import("./layouts/SolutionShell"), "SolutionShell")
+const SolutionAppListRoute = lazyNamed(
+  () => import("./layouts/solution-app/SolutionAppLayout"),
+  "SolutionAppListRoute",
+)
+const SolutionAppCreateRoute = lazyNamed(
+  () => import("./layouts/solution-app/SolutionAppLayout"),
+  "SolutionAppCreateRoute",
+)
 const SkillsPage = lazyNamed(
   () => import("./components/studio/skills/SkillsPage"),
   "SkillsPage",
@@ -196,7 +204,9 @@ function MainApp() {
         component={SolutionReplayRoute}
       />
       <Route path="/sess/:sourceSessionId/replay/new" component={DefaultReplayRoute} />
+      <Route path="/sol/:solutionId/new" component={SolutionAppCreateRoute} />
       <Route path="/sol/:solutionId/sess/:sessionId" component={SolutionShell} />
+      <Route path="/sol/:solutionId" component={SolutionAppListRoute} />
       <Route path="/chat/:sessionId" component={ChatSessionRoute} />
       <Route path="/chat" component={HomePage} />
       <Route>

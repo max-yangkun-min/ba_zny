@@ -5455,6 +5455,7 @@ export interface operations {
         parameters: {
             query?: {
                 template_id_prefix?: string | null;
+                solution_id?: string | null;
                 q?: string | null;
                 limit?: number;
                 offset?: number;

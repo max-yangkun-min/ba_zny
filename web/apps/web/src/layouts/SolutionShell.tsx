@@ -8,6 +8,7 @@ import { ChatPreviewLayout } from "./ChatPreviewLayout"
 import { DefaultLayout } from "./DefaultLayout"
 import { SkillEditorLayout } from "./SkillEditorLayout"
 import { BladeCoaLayout } from "./blade-coa-layout/BladeCoaLayout"
+import { SolutionAppWorkspace } from "./solution-app/SolutionAppWorkspace"
 
 type SolutionRouteParams = {
   solutionId?: string
@@ -54,6 +55,9 @@ export function SolutionShell() {
   }
   if (layoutType === LayoutType.ChatOnly) {
     return <ChatOnlyLayout session={session} sessionId={sessionId} />
+  }
+  if (layoutType === LayoutType.SolutionApp && session.solution) {
+    return <SolutionAppWorkspace sessionId={sessionId} session={session} solution={session.solution} />
   }
   if (layoutType === LayoutType.Default) {
     return <DefaultLayout sessionId={sessionId} />

@@ -1,0 +1,10 @@
+id: default
+name: 智能标书助手
+version: 0.1.0
+description: 自动解读招标文件、拆分模板、识别资质、生成投标文件
+layout_type: solution-app
+initial_mode: executing
+initial_message: 你好！我是智能标书助手。我会根据你上传的招标文件和公司资质材料，自动拆分投标模板、识别资质信息并生成投标文件。现在开始处理你的材料。
+local_skills:
+  - bid_generate
+imported_skills: []

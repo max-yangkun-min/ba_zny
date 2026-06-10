@@ -1,0 +1,169 @@
+import type { SessionInfo, Solution, SolutionAppUiConfig, MessageContent, MessageContentPart } from "@blade-hq/agent-kit/react"
+import { getSocket, useSessionStore, useUiStore } from "@blade-hq/agent-kit/react"
+import { useEffect, useMemo, useRef } from "react"
+import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
+import { FileTree } from "../../components/workspace/FileTree"
+import { CenterPanel } from "../../components/layout/CenterPanel"
+import { PreviewPanel } from "../../components/preview/PreviewPanel"
+import { openFileInPreview } from "../../components/preview/open-file"
+import { SolutionAppHeader } from "./SolutionAppHeader"
+import { PipelineBar } from "./PipelineBar"
+import { MetaPanel } from "./MetaPanel"
+import { useSolutionAppState } from "./hooks"
+
+type Props = {
+  sessionId: string
+  session: SessionInfo
+  solution: Solution
+}
+
+export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
+  const activeSessionId = useSessionStore((state) => state.activeSessionId)
+  const setActiveSession = useSessionStore((state) => state.setActiveSession)
+  const upsertSession = useSessionStore((state) => state.upsertSession)
+  const fetchSessions = useSessionStore((state) => state.fetchSessions)
+  const pushArtifact = useUiStore((s) => s.pushArtifact)
+  const artifacts = useUiStore((s) => s.artifacts)
+  const activeArtifactIndex = useUiStore((s) => s.activeArtifactIndex)
+
+  const appState = useSolutionAppState(sessionId)
+
+  const uiConfig = useMemo<SolutionAppUiConfig>(() => {
+    const raw = solution.ui_config
+    if (raw?.branding) return raw as SolutionAppUiConfig
+    return {
+      branding: { name: solution.name || "Solution App", icon_text: (solution.name || "S")[0] },
+      list: { title: "项目列表", create_button: "新建项目" },
+      create: { title: "创建项目", submit_button: "创建", sections: [] },
+    }
+  }, [solution.ui_config, solution.name])
+
+  const shouldAutoSendRef = useRef<boolean | null>(null)
+  if (shouldAutoSendRef.current === null) {
+    shouldAutoSendRef.current = useSessionStore.getState().isFreshSession(sessionId)
+  }
+
+  useEffect(() => {
+    upsertSession(session)
+    if (activeSessionId !== sessionId) {
+      setActiveSession(sessionId)
+    }
+  }, [activeSessionId, session, sessionId, setActiveSession, upsertSession])
+
+  useEffect(() => {
+    void fetchSessions().catch(() => {})
+  }, [fetchSessions])
+
+  const autoSentRef = useRef(false)
+  useEffect(() => {
+    if (autoSentRef.current || activeSessionId !== sessionId) return
+    if (!shouldAutoSendRef.current) return
+    autoSentRef.current = true
+
+    const parts: string[] = []
+    if (session.intent) parts.push(session.intent)
+    if (solution.initial_message && solution.initial_message !== session.intent) {
+      parts.push(solution.initial_message)
+    }
+    const initialMessage = parts.join("\n\n") || null
+    if (!initialMessage) return
+
+    useSessionStore.getState().setMode(sessionId, "executing")
+
+    const storageKey = `pending_files:${sessionId}`
+    const raw = sessionStorage.getItem(storageKey)
+    sessionStorage.removeItem(storageKey)
+
+    let message: MessageContent = initialMessage
+    if (raw) {
+      try {
+        const fileNames = JSON.parse(raw) as string[]
+        if (fileNames.length > 0) {
+          const parts: MessageContentPart[] = [
+            { type: "text" as const, text: initialMessage },
+            ...fileNames.map((name) => ({
+              type: "text" as const,
+              text: `[附件: ${name}] 已上传到工作区路径: ./${name}`,
+            })),
+          ]
+          message = parts
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    getSocket().send(sessionId, message, "executing")
+  }, [activeSessionId, sessionId, session.intent, solution.initial_message])
+
+  if (activeSessionId !== sessionId) {
+    return (
+      <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">
+        <p>加载工作环境中...</p>
+      </div>
+    )
+  }
+
+  const solutionId = solution.id
+  const status = session.status === "running" ? "running" : "idle"
+  const hasPipelineOrMeta = (appState?.pipeline?.length ?? 0) > 0 || Object.keys(appState?.meta ?? {}).length > 0
+
+  return (
+    <div className="flex h-screen flex-col bg-background">
+      <SolutionAppHeader
+        uiConfig={uiConfig}
+        title={session.intent || uiConfig.branding.name}
+        backTo={`/sol/${solutionId}`}
+        status={status as "running" | "idle"}
+      />
+      <PanelGroup direction="horizontal" className="min-h-0 flex-1">
+        {/* Left: File Tree */}
+        <Panel defaultSize={15} minSize={10} maxSize={30}>
+          <div className="flex h-full flex-col overflow-y-auto bg-background">
+            <div className="border-b border-border/50 p-3">
+              <h3 className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+                <svg aria-hidden="true" className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={2}
+                    d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"
+                  />
+                </svg>
+                项目文件
+              </h3>
+            </div>
+            <FileTree
+              sessionId={sessionId}
+              onOpenFile={async (path, name) => {
+                await openFileInPreview(sessionId, path, name, pushArtifact)
+              }}
+            />
+          </div>
+        </Panel>
+        <PanelResizeHandle className="w-px bg-border transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
+
+        {/* Center: Pipeline + Meta + Preview */}
+        <Panel defaultSize={55} minSize={30}>
+          <div className="flex h-full flex-col overflow-hidden">
+            {hasPipelineOrMeta && (
+              <div className="flex shrink-0 items-center border-b border-border bg-background px-6 py-3">
+                <PipelineBar steps={appState?.pipeline} className="w-1/2 pr-6" />
+                <MetaPanel entries={appState?.meta} className="w-1/2 border-l border-border pl-6" />
+              </div>
+            )}
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <PreviewPanel artifacts={artifacts} activeIndex={activeArtifactIndex} />
+            </div>
+          </div>
+        </Panel>
+        <PanelResizeHandle className="w-px bg-border transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
+
+        {/* Right: Chat */}
+        <Panel defaultSize={30} minSize={20} maxSize={50}>
+          <CenterPanel />
+        </Panel>
+      </PanelGroup>
+    </div>
+  )
+}

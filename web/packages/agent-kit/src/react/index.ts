@@ -200,7 +200,7 @@ export type {
   TemplateId,
 } from "./schemas/session"
 export { LayoutType } from "./types/solution"
-export type { BizRole, Solution } from "./types/solution"
+export type { BizRole, Solution, SolutionAppUiConfig, SolutionAppField, SolutionAppState } from "./types/solution"
 export * from "./schemas/studio/resource-base"
 export * from "./schemas/studio/database"
 export * from "./schemas/studio/tool"

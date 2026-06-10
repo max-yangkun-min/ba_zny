@@ -273,6 +273,7 @@ class PromptBuilder:
             self._build_env_keys_hint(available_env_keys),
             self._build_headless_constraint(output_schema) if headless else None,
             self._build_date_reminder(today),
+            _build_solution_app_ui_protocol(solution),
         )
         user_message_injections = tuple(
             part
@@ -609,3 +610,53 @@ class PromptBuilder:
     @staticmethod
     def build_auto_search_prompt(skills: Sequence[SkillMeta]) -> str:
         return PromptBuilder._build_auto_search_reminder(skills)
+
+
+_SOLUTION_APP_UI_PROTOCOL = """\
+## `.ui/state.json` — 进度面板协议（必须遵守）
+
+你的工作界面上方有一个**进度面板**（pipeline）和**关键信息面板**（meta），它们的数据来源是你写入的 `.ui/state.json` 文件。\
+**你必须通过 write_file 工具维护这个文件，否则用户看不到任何进度。**
+
+### 何时写入
+
+1. **首次写入**：收到用户消息后、开始任何工作之前，**立刻**用 write_file 写入初始状态（全部 pending）
+2. **每一步开始时**：把当前步骤标为 `active`
+3. **每一步完成时**：把当前步骤标为 `done`
+4. **获得关键信息时**：立刻更新 `meta`（如解析出关键数据后马上写入）
+5. **出错时**：把出错步骤标为 `error`
+
+### 文件路径与写入方式
+
+用 write_file 写入路径 `.ui/state.json`（相对于 workspace 根目录）。
+
+### 文件结构
+
+```json
+{
+  "pipeline": [
+    { "id": "<step_id>", "label": "<显示名称>", "status": "<done|active|pending|error>" }
+  ],
+  "meta": {
+    "<key>": { "label": "<显示名称>", "value": "<显示值>", "color": "<可选: red|amber|green|blue>" }
+  }
+}
+```
+
+- `pipeline`：步骤数组，按执行顺序排列。`id` 和 `label` 由你的工作流程决定
+- `meta`：关键信息 KV 对，展示在进度条右侧。用于向用户高亮重要数据（如截止时间、完成进度等）
+- `status` 取值：`done`（绿色勾）、`active`（黄色脉冲动画）、`pending`（灰色）、`error`（红色叉）
+
+### 重要
+
+- **每次写入完整 JSON**，不要只写部分字段
+- 忘记写入会导致用户界面的进度面板一直空白
+- 这是你与用户界面之间的唯一通信渠道，比对话消息更直观"""
+
+
+def _build_solution_app_ui_protocol(solution: Solution | None) -> str | None:
+    if solution is None:
+        return None
+    if solution.layout_type != "solution-app":
+        return None
+    return _SOLUTION_APP_UI_PROTOCOL

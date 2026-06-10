@@ -77,6 +77,7 @@ interface ListSessionsPageParams {
   limit: number
   offset: number
   template_id_prefix?: string
+  solution_id?: string
   q?: string
 }
 
@@ -157,12 +158,14 @@ export class SessionsResource {
     limit,
     offset,
     template_id_prefix,
+    solution_id,
     q,
   }: ListSessionsPageParams): Promise<PaginatedSessionsResult> {
     const searchParams = new URLSearchParams()
     searchParams.set("limit", String(limit))
     searchParams.set("offset", String(offset))
     if (template_id_prefix) searchParams.set("template_id_prefix", template_id_prefix)
+    if (solution_id) searchParams.set("solution_id", solution_id)
     const trimmedQuery = q?.trim()
     if (trimmedQuery) searchParams.set("q", trimmedQuery)
     return this.client.json("GET", `/api/sessions?${searchParams.toString()}`)
@@ -184,6 +187,7 @@ export class SessionsResource {
     limit: number
     offset: number
     template_id_prefix?: string
+    solution_id?: string
     q?: string
   }): Promise<PaginatedSessionsResult> {
     return this.fetchSessionsPage(params)

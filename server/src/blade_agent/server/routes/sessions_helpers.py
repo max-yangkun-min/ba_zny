@@ -106,6 +106,7 @@ def _solution_to_manifest_subset(
             selected_initial_message if selected_initial_message is not None else solution.initial_message
         ),
         "data": getattr(solution, "data", None),
+        "ui_config": getattr(solution, "ui_config", None),
         "roles": [_role_to_manifest_subset(solution, role) for role in roles],
     }
     preview = selected_preview if selected_preview is not None else getattr(solution, "preview", None)

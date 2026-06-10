@@ -146,6 +146,9 @@ class FileWatcher:
             for root, dirs, files in dir_path.walk():
                 visible_dirs: list[str] = []
                 for dirname in dirs:
+                    if dirname == ".ui":
+                        visible_dirs.append(dirname)
+                        continue
                     if dirname.startswith(".") or dirname in HIDDEN_DIRS:
                         continue
                     visible_dirs.append(dirname)

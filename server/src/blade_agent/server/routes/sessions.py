@@ -306,6 +306,7 @@ def _vibe_coding_v2_debug_ports_reachable(session_id: str) -> bool:
 @router.get("")
 def list_sessions(
     template_id_prefix: str | None = None,
+    solution_id: str | None = Query(None),
     q: str | None = Query(None),
     limit: int = Query(20, ge=1),
     offset: int = Query(0, ge=0),
@@ -337,12 +338,14 @@ def list_sessions(
     total = engine.count_sessions(
         user_id=user_id,
         template_id_prefix=template_id_prefix or None,
+        solution_id=solution_id or None,
     )
     sessions = engine.list_sessions(
         user_id=user_id,
         template_id_prefix=template_id_prefix or None,
         limit=limit,
         offset=offset,
+        solution_id=solution_id or None,
     )
     return {
         "items": [_session_to_dict(session, user_id) for session in sessions],

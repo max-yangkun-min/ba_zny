@@ -114,6 +114,7 @@ def test_get_session_returns_solution_manifest_subset(monkeypatch) -> None:
         "layout_type": "skill-editor",
         "initial_message": "前端开场",
         "data": None,
+        "ui_config": None,
         "roles": [
             {
                 "id": "frontend",

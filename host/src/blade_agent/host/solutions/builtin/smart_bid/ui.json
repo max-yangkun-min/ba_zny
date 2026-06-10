@@ -1,0 +1,57 @@
+{
+  "branding": {
+    "name": "智能标书",
+    "subtitle": "Smart Bid Assistant",
+    "icon_text": "标",
+    "icon_gradient": "from-blue-500 to-indigo-600"
+  },
+  "list": {
+    "title": "标书项目",
+    "create_button": "新建标书项目",
+    "card": {
+      "subtitle": "$.meta.buyer",
+      "stats": [
+        { "label": "已填字段", "value": "$.meta.filled" },
+        { "label": "待确认", "value": "$.meta.pending", "color": "amber" },
+        { "label": "附件", "value": "$.meta.attachments" }
+      ]
+    }
+  },
+  "create": {
+    "title": "创建标书项目",
+    "description": "说明你要做什么，并上传相关材料",
+    "submit_button": "创建标书项目",
+    "sections": [
+      {
+        "id": "intent",
+        "title": "你要做什么？",
+        "description": "用一句话描述这次标书任务即可。",
+        "fields": [
+          {
+            "id": "description",
+            "kind": "textarea",
+            "label": "任务描述",
+            "placeholder": "例如：请根据我上传的招标文件和公司资质材料，自动拆分投标文件模板，生成一份可编辑的 Word 投标文件；无法确定的信息请整理成待确认清单。"
+          }
+        ]
+      },
+      {
+        "id": "upload",
+        "title": "上传项目材料",
+        "description": "可以一次上传多个文件。招标文件是必需材料，其他材料按实际情况提供。",
+        "fields": [
+          {
+            "id": "files",
+            "kind": "file-upload",
+            "accept": [".docx", ".doc", ".pdf", ".jpg", ".png", ".zip"],
+            "categories": [
+              { "label": "招标文件", "description": "招标公告、招标文件、采购文件、答疑文件", "color": "blue" },
+              { "label": "公司资质", "description": "营业执照、资质证书、安全生产许可证、开户信息、身份证件", "color": "amber" },
+              { "label": "参考文件", "description": "历史投标文件、已填写模板、公司常用介绍和人员资料", "color": "purple" }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

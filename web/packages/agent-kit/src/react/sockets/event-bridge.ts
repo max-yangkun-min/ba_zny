@@ -678,6 +678,8 @@ export class AgentSocket {
     })
 
     const handleArtifact = (sessionId: string, data: ArtifactEvent) => {
+      if (_isHiddenPath(data.file_path)) return
+
       const type = resolveArtifactType(data.content_type)
       const filePath = `/api/sessions/${sessionId}/files/${encodeURIComponent(data.file_path)}`
       const fileUrl = this.client.buildAuthedUrl(filePath)
@@ -1146,4 +1148,8 @@ export function bridgeSocketEvents(client: BladeClient, _stores?: unknown) {
   const nextSocket = new AgentSocket(client)
   setAgentSocket(nextSocket)
   return nextSocket
+}
+
+function _isHiddenPath(filePath: string): boolean {
+  return filePath.split("/").some((seg) => seg.startsWith("."))
 }

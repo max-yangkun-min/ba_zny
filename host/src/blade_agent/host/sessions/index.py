@@ -470,12 +470,16 @@ class SessionIndex:
     def _build_filters(
         user_id: str | None = None,
         template_id_prefix: str | None = None,
+        solution_id: str | None = None,
     ) -> tuple[str, list[str]]:
         conditions: list[str] = []
         params: list[str] = []
         if user_id is not None:
             conditions.append("user_id=?")
             params.append(user_id)
+        if solution_id is not None:
+            conditions.append("solution_id=?")
+            params.append(solution_id)
         normalized_prefix = template_prefix_from_legacy(template_id_prefix)
         if normalized_prefix is not None:
             escaped_prefix = f"{_escape_like_prefix(normalized_prefix)}%"
@@ -502,10 +506,12 @@ class SessionIndex:
         template_id_prefix: str | None = None,
         limit: int | None = None,
         offset: int = 0,
+        solution_id: str | None = None,
     ) -> list[SessionInfo]:
         where_clause, filter_params = self._build_filters(
             user_id,
             template_id_prefix,
+            solution_id=solution_id,
         )
         query = f"SELECT {self._SELECT_COLUMNS} FROM sessions{where_clause}"
         params: list[str | int] = list(filter_params)
@@ -521,10 +527,12 @@ class SessionIndex:
         self,
         user_id: str | None = None,
         template_id_prefix: str | None = None,
+        solution_id: str | None = None,
     ) -> int:
         where_clause, params = self._build_filters(
             user_id,
             template_id_prefix,
+            solution_id=solution_id,
         )
         query = f"SELECT COUNT(*) FROM sessions{where_clause}"
         with self._lock:
@@ -535,10 +543,12 @@ class SessionIndex:
         self,
         user_id: str | None = None,
         template_id_prefix: str | None = None,
+        solution_id: str | None = None,
     ) -> list[SessionInfo]:
         return self.list(
             user_id=user_id,
             template_id_prefix=template_id_prefix,
+            solution_id=solution_id,
         )
 
     def list_resumable(self) -> list[SessionInfo]:
