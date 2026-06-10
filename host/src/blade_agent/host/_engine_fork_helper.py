@@ -17,13 +17,12 @@ from blade_agent.core.tracing import build_trace_headers, extract_trace_context
 from .fork_pause import ChildPauseState, build_child_pause_entry
 from .memory import MemoryInjectionCoordinator, MemoryStore
 from .orchestrator.port_context import build_sandbox_port_mappings
-from .orchestrator.prompt import DEFAULT_BASE_PROMPT
+from .orchestrator.prompt import DEFAULT_CHILD_AGENT_BASE_PROMPT
 from .paths import to_display_cwd
 from .sessions import TEMPLATES, TemplateId
 from .sessions.templates import DEFAULT_TEMPLATE
 from .solutions import resolve_for_db
 from ._engine_helpers import (
-    _CHILD_AGENT_ASKUSER_INSTRUCTION,
     _apply_session_setup_snapshot,
     _build_virtual_solution_from_session_setup_snapshot,
     _find_session_skill,
@@ -32,6 +31,86 @@ from ._engine_helpers import (
 )
 
 logger = logging.getLogger(__name__)
+
+_FILTERED_TOOLS = frozenset({"plan", "confirm_plan", "ExitPlanMode"})
+_ARGS_PREVIEW_MAX = 200
+
+
+def _build_parent_history_summary(history: list[dict[str, Any]]) -> str:
+    """Build a compact summary of the parent agent's tool call history.
+
+    Instead of passing the full parent history (which wastes child tokens),
+    we summarize each tool call as: tool_name(args_preview) → result_preview.
+    Read/Write tools only show file paths, not content.
+    """
+    call_map: dict[str, tuple[str, str]] = {}
+    for msg in history:
+        if msg.get("role") != "assistant":
+            continue
+        for tc in msg.get("tool_calls") or []:
+            fn = tc.get("function") or {}
+            call_map[tc["id"]] = (fn.get("name", "?"), fn.get("arguments", "{}"))
+
+    lines: list[str] = []
+    seq = 0
+    for msg in history:
+        if msg.get("role") != "tool":
+            continue
+        tc_id = msg.get("tool_call_id", "")
+        if tc_id not in call_map:
+            continue
+        tool_name, args_str = call_map[tc_id]
+        if tool_name in _FILTERED_TOOLS:
+            continue
+        seq += 1
+        result_raw = msg.get("content", "")
+
+        args_preview = args_str[:_ARGS_PREVIEW_MAX]
+        if len(args_str) > _ARGS_PREVIEW_MAX:
+            args_preview += "..."
+
+        if tool_name in ("Read", "builtin:Read"):
+            try:
+                import json as _json
+                a = _json.loads(args_str)
+                file_path = a.get("file_path") or a.get("path", "?")
+            except Exception:
+                file_path = "?"
+            lines.append(f"{seq}. `Read` 读取了文件 `{file_path}`")
+        elif tool_name in ("Write", "builtin:Write", "Edit", "builtin:Edit"):
+            try:
+                import json as _json
+                a = _json.loads(args_str)
+                file_path = a.get("file_path") or a.get("path", "?")
+            except Exception:
+                file_path = "?"
+            verb = "写入" if "Write" in tool_name else "编辑"
+            lines.append(f"{seq}. `{tool_name}` {verb}了文件 `{file_path}`")
+        elif tool_name in ("Agent", "fork:Agent"):
+            try:
+                import json as _json
+                a = _json.loads(args_str)
+                desc = a.get("description", "")
+                skill = a.get("skill_id", "")
+            except Exception:
+                desc, skill = "", ""
+            label = f"技能 [{skill}]" if skill else f"任务「{desc}」"
+            result_preview = result_raw[:300] + "..." if len(result_raw) > 300 else result_raw
+            lines.append(f"{seq}. `Agent` 派生子智能体执行{label}")
+            lines.append(f"   结果摘要：{result_preview}")
+        else:
+            result_preview = result_raw[:200] + "..." if len(result_raw) > 200 else result_raw
+            lines.append(f"{seq}. `{tool_name}({args_preview})`")
+            lines.append(f"   → {result_preview}")
+
+    if not lines:
+        return ""
+    return (
+        "# 父智能体操作历史\n\n"
+        "以下是父智能体在派生你之前已完成的操作摘要。"
+        "如需查看详细内容，可用 `Read` 工具读取相关文件。\n\n"
+        + "\n".join(lines)
+    )
 
 
 async def spawn_fork_agent(
@@ -64,7 +143,8 @@ async def spawn_fork_agent(
     # 持久 session 在容器里的 cwd 必须与运行期 root resolver 保持一致，
     # 否则 sandbox runtime 会拒绝 cwd outside root。
     user_workspace = session_manager.sandbox_workspace_for_session(session_id)
-    llm_history = session_manager.context_builder(session_id).build_llm_context()
+    parent_llm_history = session_manager.context_builder(session_id).build_llm_context()
+    parent_history_summary = _build_parent_history_summary(parent_llm_history)
 
     resolved = resolve_for_db(
         solution_id=getattr(session_info, "solution_id", None),
@@ -144,7 +224,7 @@ async def spawn_fork_agent(
         session_id=session_id,
         user_id=getattr(session_info, "user_id", None),
         mode=session_manager.mode_manager.get_spec(request.context.mode),
-        base_prompt=DEFAULT_BASE_PROMPT,
+        base_prompt=DEFAULT_CHILD_AGENT_BASE_PROMPT,
         tools=request.tool_registry.list_tools(),
         memory=memories_text,
         cwd=to_display_cwd(user_workspace, home_alias=True),
@@ -154,12 +234,12 @@ async def spawn_fork_agent(
     system_prompt = prompt.system_prompt
     if skill_layer:
         system_prompt = "\n\n".join(part for part in (system_prompt, skill_layer) if part)
-    user_prompt = request.prompt
-    prompt_prefix_parts = [item for item in prompt.user_message_injections if item]
-    prompt_prefix_parts.append(_CHILD_AGENT_ASKUSER_INSTRUCTION)
-    prefix = "\n\n".join(item for item in prompt_prefix_parts if item)
-    if prefix:
-        user_prompt = f"{prefix}\n\n{request.prompt}"
+
+    user_prompt_parts: list[str] = []
+    if parent_history_summary:
+        user_prompt_parts.append(parent_history_summary)
+    user_prompt_parts.append(f"# 你的任务\n\n{request.prompt}")
+    user_prompt = "\n\n---\n\n".join(user_prompt_parts)
 
     handler = request.context.event_handler or event_handler
     ok = True
@@ -204,7 +284,7 @@ async def spawn_fork_agent(
             llm=llm,
             llm_config=llm_config,
             system_prompt=system_prompt,
-            history=[*llm_history, {"role": "user", "content": user_prompt}],
+            history=[{"role": "user", "content": user_prompt}],
             get_tool_specs=request.tool_registry.to_llm_schema,
             call_tool=request.tool_registry.call_tool,
             resolve_tool_name=request.tool_registry.resolve_from_llm,
@@ -280,7 +360,7 @@ async def spawn_fork_agent(
                             else None
                         ),
                         initial_user_prompt=request.prompt,
-                        parent_llm_history_snapshot=[dict(message) for message in llm_history],
+                        parent_llm_history_snapshot=[dict(message) for message in parent_llm_history],
                         pause_tool=child_pause_tool,
                         runtime_tool_names=frozenset(request.tool_registry.list_runtime_names()),
                         dynamic_tool_entries=dynamic_entries,

@@ -23,6 +23,8 @@ from blade_agent.host.sandbox import LocalSandboxProvider, Sandbox
 from blade_agent.host.sandbox import local as sandbox_local
 from tests._helpers.fake_sandbox import fake_runtime_provider
 
+pytestmark = pytest.mark.process
+
 
 def _md5(content: str) -> str:
     return hashlib.md5(content.encode("utf-8")).hexdigest()

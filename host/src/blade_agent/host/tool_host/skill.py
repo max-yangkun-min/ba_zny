@@ -263,7 +263,7 @@ class SkillToolProvider:
                 "content": content,
             }
             skill_dir = Path(meta.md_path).parent
-            if find_tools_py([skill_dir.parent], skill_dir.name) is not None:
+            if await self._skill_has_tools(context.session_id, meta, skill_dir):
                 payload["has_tools"] = True
                 payload["tools_hint"] = (
                     f"本技能包含工具，推荐先调用 "
@@ -814,7 +814,8 @@ class SkillToolProvider:
 
         async def _exec(cmd: str) -> tuple[int, str]:
             res = await rt.run_command(cmd, timeout=20)
-            return res.exit_code, res.output
+            exit_code = 0 if res.exit_code is None else res.exit_code
+            return exit_code, res.output
 
         return _exec
 
@@ -834,6 +835,17 @@ class SkillToolProvider:
                 return out
             return ""
         return Path(meta.md_path).read_text(encoding="utf-8")
+
+    async def _skill_has_tools(self, session_id: str, meta: SkillMeta, skill_dir: Path) -> bool:
+        if getattr(meta, "source_kind", "host") == "container":
+            exec_fn = self._container_exec_fn(session_id)
+            if exec_fn is None:
+                return False
+            tools_py = shlex.quote(str(skill_dir / "tools.py"))
+            package_tools = shlex.quote(str(skill_dir / "tools" / "__init__.py"))
+            exit_code, _ = await exec_fn(f"test -f {tools_py} -o -f {package_tools}")
+            return exit_code == 0
+        return find_tools_py([skill_dir.parent], skill_dir.name) is not None
 
     async def _list_skill_tools(
         self,

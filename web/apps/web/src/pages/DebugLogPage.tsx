@@ -47,6 +47,7 @@ function DebugLogView({ sessionId }: { sessionId: string }) {
     queryFn: ({ signal }) => debugLogApi.listAnnotations(sessionId, { signal }),
   })
   const [openPayloadIds, setOpenPayloadIds] = useState<Set<string>>(() => new Set())
+  const [pendingAnnotation, setPendingAnnotation] = useState<{ payloadId: string; selection: SelectionDraft } | null>(null)
   const exportMutation = useMutation({
     mutationFn: () => debugLogApi.exportPayloads(sessionId),
     onSuccess: (blob) => {
@@ -115,6 +116,13 @@ function DebugLogView({ sessionId }: { sessionId: string }) {
                       return next
                     })
                   }}
+                  onSelection={(sel) => {
+                    if (sel) {
+                      setPendingAnnotation({ payloadId: payload.id, selection: sel })
+                    } else {
+                      setPendingAnnotation(null)
+                    }
+                  }}
                 />
               ))
             ) : (
@@ -127,6 +135,8 @@ function DebugLogView({ sessionId }: { sessionId: string }) {
           annotations={annotations}
           loading={annotationsQuery.isLoading}
           onFocus={focusAnnotation}
+          pendingAnnotation={pendingAnnotation}
+          onAnnotationClose={() => setPendingAnnotation(null)}
         />
       </div>
     </div>
@@ -138,11 +148,13 @@ function PayloadCard({
   payload,
   open,
   onOpenChange,
+  onSelection,
 }: {
   sessionId: string
   payload: PayloadSummary
   open: boolean
   onOpenChange: (open: boolean) => void
+  onSelection: (selection: SelectionDraft | null) => void
 }) {
   const detailQuery = useQuery({
     queryKey: ["payload-log", sessionId, payload.id],
@@ -182,8 +194,14 @@ function PayloadCard({
             <PanelState label="加载 payload 中..." />
           ) : detailQuery.data ? (
             <PayloadRenderer
-              sessionId={sessionId}
               payload={detailQuery.data}
+              onSelection={(sel) => {
+                if (sel) {
+                  onSelection({ ...sel, payloadId: payload.id })
+                } else {
+                  onSelection(null)
+                }
+              }}
             />
           ) : (
             <PanelState label="payload 加载失败" />
@@ -195,36 +213,49 @@ function PayloadCard({
 }
 
 function PayloadRenderer({
-  sessionId,
   payload,
+  onSelection,
 }: {
-  sessionId: string
   payload: PayloadDetail
+  onSelection: (selection: SelectionDraft | null) => void
 }) {
-  const [selection, setSelection] = useState<SelectionDraft | null>(null)
   const messages = payload.request_body.messages ?? []
   const tools = payload.request_body.tools ?? []
 
+  function downloadRequestBody() {
+    const blob = new Blob([JSON.stringify(payload.request_body, null, 2)], { type: "application/json" })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement("a")
+    a.href = url
+    a.download = `payload-${payload.seq}-request.json`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  }
+
   return (
     <div className="relative flex flex-col gap-3">
-      <PayloadMeta payload={payload} messages={messages} tools={tools} />
+      <div className="flex items-center justify-between">
+        <PayloadMeta payload={payload} messages={messages} tools={tools} />
+        <button
+          type="button"
+          onClick={downloadRequestBody}
+          className="ml-3 flex shrink-0 items-center gap-1 rounded-md border border-[hsl(var(--border))] px-2 py-1 text-[11px] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]"
+        >
+          <Download size={12} />
+          导出 JSON
+        </button>
+      </div>
       {messages.map((message, index) => (
         <MessageBlock
           key={`${payload.id}-${index}`}
           payloadId={payload.id}
           message={message}
-          onSelection={setSelection}
+          onSelection={onSelection}
         />
       ))}
       {tools.length ? <ToolsBlock tools={tools} /> : null}
-      {selection ? (
-        <AnnotationEditor
-          sessionId={sessionId}
-          payloadId={payload.id}
-          selection={selection}
-          onClose={() => setSelection(null)}
-        />
-      ) : null}
     </div>
   )
 }
@@ -240,7 +271,7 @@ function PayloadMeta({
 }) {
   const response = payload.response_summary ?? {}
   return (
-    <div className="grid grid-cols-2 gap-2 rounded-md bg-[hsl(var(--muted))]/35 p-2 text-[11px] text-[hsl(var(--muted-foreground))]">
+    <div className="min-w-0 flex-1 grid grid-cols-2 gap-2 rounded-md bg-[hsl(var(--muted))]/35 p-2 text-[11px] text-[hsl(var(--muted-foreground))]">
       <Meta label="model" value={payload.model} />
       <Meta label="time" value={formatDate(payload.started_at)} />
       <Meta label="messages" value={String(messages.length)} />
@@ -350,17 +381,18 @@ function AnnotationEditor({
   })
 
   return (
-    <div
-      className="fixed z-50 w-72 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-2 shadow-xl"
-      style={{ left: Math.max(12, selection.x - 144), top: Math.max(12, selection.y - 8) }}
-    >
+    <div className="mb-4 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3">
       <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-[hsl(var(--foreground))]">
         <Plus size={13} />
-        标注
+        新建标注
+      </div>
+      <div className="mb-2 max-h-24 overflow-y-auto rounded-md bg-[hsl(var(--muted))]/50 px-2 py-1.5 text-[11px] leading-5 text-[hsl(var(--muted-foreground))]">
+        {truncatePlain(selection.anchorText, 200)}
       </div>
       <textarea
         value={comment}
         onChange={(event) => setComment(event.target.value)}
+        placeholder="输入标注内容..."
         className="min-h-20 w-full resize-y rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2 py-1.5 text-xs text-[hsl(var(--foreground))] outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
       />
       <div className="mt-2 flex justify-end gap-2">
@@ -390,14 +422,26 @@ function AnnotationSidebar({
   annotations,
   loading,
   onFocus,
+  pendingAnnotation,
+  onAnnotationClose,
 }: {
   sessionId: string
   annotations: AnnotationItem[]
   loading: boolean
   onFocus: (item: AnnotationItem) => void
+  pendingAnnotation: { payloadId: string; selection: SelectionDraft } | null
+  onAnnotationClose: () => void
 }) {
   return (
     <aside className="min-h-0 overflow-y-auto border-l border-[hsl(var(--border))] bg-[hsl(var(--muted))]/20 px-4 py-6">
+      {pendingAnnotation ? (
+        <AnnotationEditor
+          sessionId={sessionId}
+          payloadId={pendingAnnotation.payloadId}
+          selection={pendingAnnotation.selection}
+          onClose={onAnnotationClose}
+        />
+      ) : null}
       <div className="mb-3 text-sm font-medium text-[hsl(var(--foreground))]">全部标注</div>
       {loading ? (
         <PanelState label="加载标注中..." />

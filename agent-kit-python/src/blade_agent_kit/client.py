@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import mimetypes
 import os
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any, cast
 from urllib.parse import quote
 
@@ -11,7 +14,7 @@ from ._rest import RestClient
 from ._socket import EventSubscription, SocketClient
 from .events import Event
 from .headless import HeadlessRunner
-from .models import Checkpoints, DirEntry, Session, SessionHistory, SessionPage
+from .models import Checkpoints, DirEntry, Session, SessionHistory, SessionPage, UploadResult
 from .payloads import ChatSendPayload, CreateSessionPayload
 
 
@@ -138,6 +141,27 @@ class BladeAgentClient:
         if not isinstance(payload, list):
             raise TypeError(f"unexpected list dir response: {type(payload).__name__}")
         return [DirEntry.from_payload(item) for item in payload if isinstance(item, dict)]
+
+    async def upload_file(
+        self,
+        session_id: str,
+        file_path: str | os.PathLike[str],
+        *,
+        dir_path: str = ".",
+        remote_path: str | None = None,
+    ) -> UploadResult:
+        source = Path(file_path)
+        content_type = mimetypes.guess_type(source.name)[0] or "application/octet-stream"
+        data = {"paths": json.dumps([remote_path])} if remote_path is not None else {}
+        with source.open("rb") as fp:
+            payload = await self._rest.post_multipart(
+                f"/api/sessions/{session_id}/upload/{_encode_ls_path(dir_path)}",
+                data=data,
+                files=[("files", (source.name, fp, content_type))],
+            )
+        if not isinstance(payload, dict):
+            raise TypeError(f"unexpected upload response: {type(payload).__name__}")
+        return UploadResult.from_payload(payload)
 
     async def get_checkpoints(self, session_id: str) -> Checkpoints:
         payload = await self._rest.get_json(f"/api/sessions/{session_id}/checkpoints")

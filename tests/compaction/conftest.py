@@ -208,7 +208,9 @@ def fake_compactor(isolated_session_dir: Path):
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    if config.option.markexpr == "compaction_online":
+    if config.option.markexpr == "compaction_online" or config.getoption(
+        "run_e2e", default=False
+    ):
         return
     skip_online = pytest.mark.skip(reason="需要显式使用 -m compaction_online 运行")
     for item in items:

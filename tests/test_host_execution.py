@@ -117,6 +117,7 @@ async def test_session_execution_runtime_isolates_workspace_per_session(tmp_path
 
 
 @pytest.mark.asyncio
+@pytest.mark.process
 async def test_session_execution_runtime_drop_session_stops_background_tasks(
     tmp_path: Path,
 ) -> None:
@@ -148,6 +149,7 @@ async def test_session_execution_runtime_drop_session_stops_background_tasks(
 
 
 @pytest.mark.asyncio
+@pytest.mark.process
 async def test_session_execution_runtime_uses_session_local_background_ids(
     tmp_path: Path,
 ) -> None:
@@ -188,6 +190,7 @@ async def test_session_execution_runtime_uses_session_local_background_ids(
 
 
 @pytest.mark.asyncio
+@pytest.mark.process
 async def test_session_execution_runtime_scopes_background_lookup_to_active_session(
     tmp_path: Path,
 ) -> None:
@@ -236,6 +239,7 @@ async def test_session_execution_runtime_scopes_background_lookup_to_active_sess
 
 
 @pytest.mark.asyncio
+@pytest.mark.process
 async def test_local_execution_runtime_auto_id_skips_explicit_background_id(
     tmp_path: Path,
 ) -> None:

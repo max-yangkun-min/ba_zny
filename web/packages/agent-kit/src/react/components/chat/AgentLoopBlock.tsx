@@ -56,6 +56,20 @@ function safeParseDescription(argsStr: string): string {
   }
 }
 
+function safeParsePrompt(argsStr: string): string {
+  try {
+    const prompt = JSON.parse(argsStr)?.prompt ?? ""
+    const marker = "# 你的任务"
+    const idx = prompt.indexOf(marker)
+    if (idx >= 0) {
+      return prompt.slice(idx + marker.length).trim()
+    }
+    return prompt
+  } catch {
+    return ""
+  }
+}
+
 function stripFileExtension(fileName: string): string {
   return fileName.replace(/\.[^.]+$/, "")
 }
@@ -328,6 +342,21 @@ export function AgentLoopBlock({ toolCall, sessionId, reasoning }: Props) {
       )}
       {expanded && (
         <div className="border-t border-[hsl(var(--border))] py-2">
+            {(() => {
+              const taskPrompt = safeParsePrompt(toolCall.arguments)
+              return taskPrompt ? (
+                <details className="mx-3 mb-2 rounded-md bg-[hsl(var(--muted))]/40">
+                  <summary className="cursor-pointer px-3 py-1.5 text-[11px] font-medium text-[hsl(var(--muted-foreground))]">
+                    任务
+                  </summary>
+                  <div className="px-3 pb-2">
+                    <pre className="whitespace-pre-wrap text-[11px] leading-relaxed text-[hsl(var(--foreground))]">
+                      {taskPrompt}
+                    </pre>
+                  </div>
+                </details>
+              ) : null
+            })()}
             {childMessages.length > 0 ? (
               <div className="flex flex-col gap-3 px-3">
                 {childMessages.map((message, index) =>

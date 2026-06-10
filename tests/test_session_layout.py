@@ -53,6 +53,7 @@ def test_session_manager_creates_modern_layout_and_history_under_blade(tmp_path:
     assert manager.is_legacy_layout("session-1") is False
 
 
+@pytest.mark.docker
 def test_engine_create_session_initializes_template_files_inside_user_workspace(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
 

@@ -41,6 +41,11 @@ class RestClient:
         response.raise_for_status()
         return response.json()
 
+    async def post_multipart(self, path: str, *, data: dict[str, Any], files: Any) -> Any:
+        response = await (await self.open()).post(path, data=data, files=files)
+        response.raise_for_status()
+        return response.json()
+
     async def put_json(self, path: str, *, json: dict[str, Any]) -> Any:
         response = await (await self.open()).put(path, json=json)
         response.raise_for_status()

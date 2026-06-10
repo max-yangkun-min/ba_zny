@@ -50,6 +50,7 @@ async def _wait_for_engine_task_status(
 
 
 @pytest.mark.asyncio
+@pytest.mark.process
 async def test_run_simple_command(bg_manager: BackgroundManager):
     """Run a simple command and get output."""
     tid = await bg_manager.run("echo hello world")
@@ -66,6 +67,7 @@ async def test_run_simple_command(bg_manager: BackgroundManager):
 
 
 @pytest.mark.asyncio
+@pytest.mark.process
 async def test_run_failing_command(bg_manager: BackgroundManager):
     """Failed commands are marked as failed."""
     tid = await bg_manager.run("exit 1")
@@ -77,6 +79,7 @@ async def test_run_failing_command(bg_manager: BackgroundManager):
 
 
 @pytest.mark.asyncio
+@pytest.mark.process
 async def test_partial_output(bg_manager: BackgroundManager):
     """Can read output while task is still running."""
     tid = await bg_manager.run("for i in 1 2 3; do echo line-$i; sleep 0.2; done")
@@ -98,6 +101,7 @@ async def test_partial_output(bg_manager: BackgroundManager):
 
 
 @pytest.mark.asyncio
+@pytest.mark.process
 async def test_drain_completed(bg_manager: BackgroundManager):
     """Drain returns completed tasks and clears the queue."""
     tid = await bg_manager.run("echo done")
@@ -113,6 +117,7 @@ async def test_drain_completed(bg_manager: BackgroundManager):
 
 
 @pytest.mark.asyncio
+@pytest.mark.process
 async def test_drain_skips_read_tasks(bg_manager: BackgroundManager):
     """Drain skips tasks whose output was already read via get_output."""
     tid = await bg_manager.run("echo already-read")
@@ -128,6 +133,7 @@ async def test_drain_skips_read_tasks(bg_manager: BackgroundManager):
 
 
 @pytest.mark.asyncio
+@pytest.mark.process
 async def test_wait_for_completion_returns_when_running_task_finishes(
     bg_manager: BackgroundManager,
 ):
@@ -145,6 +151,7 @@ async def test_wait_for_completion_returns_when_running_task_finishes(
 
 
 @pytest.mark.asyncio
+@pytest.mark.process
 async def test_wait_for_completion_does_not_block_on_other_running_tasks(
     bg_manager: BackgroundManager,
 ):
@@ -170,6 +177,7 @@ async def test_wait_for_completion_does_not_block_on_other_running_tasks(
 
 
 @pytest.mark.asyncio
+@pytest.mark.process
 async def test_stop_task(bg_manager: BackgroundManager):
     """Can stop a running task."""
     tid = await bg_manager.run("sleep 10")
@@ -184,6 +192,7 @@ async def test_stop_task(bg_manager: BackgroundManager):
 
 
 @pytest.mark.asyncio
+@pytest.mark.process
 async def test_stop_task_freezes_elapsed_time(bg_manager: BackgroundManager):
     """Stopped task elapsed time does not keep increasing."""
     tid = await bg_manager.run("sleep 10")
@@ -200,6 +209,7 @@ async def test_stop_task_freezes_elapsed_time(bg_manager: BackgroundManager):
 
 
 @pytest.mark.asyncio
+@pytest.mark.process
 async def test_stop_all_freezes_elapsed_time(bg_manager: BackgroundManager):
     """Session cleanup freezes elapsed time for stopped tasks."""
     tid = await bg_manager.run("sleep 10")
@@ -216,6 +226,7 @@ async def test_stop_all_freezes_elapsed_time(bg_manager: BackgroundManager):
 
 
 @pytest.mark.asyncio
+@pytest.mark.process
 async def test_list_tasks(bg_manager: BackgroundManager):
     """List all tasks."""
     await bg_manager.run("echo a")
@@ -227,6 +238,7 @@ async def test_list_tasks(bg_manager: BackgroundManager):
 
 
 @pytest.mark.asyncio
+@pytest.mark.process
 async def test_custom_task_id(bg_manager: BackgroundManager):
     """Can provide custom task IDs."""
     tid = await bg_manager.run("echo test", task_id="my-server")
@@ -237,6 +249,7 @@ async def test_custom_task_id(bg_manager: BackgroundManager):
 
 
 @pytest.mark.asyncio
+@pytest.mark.process
 async def test_tail_output(bg_manager: BackgroundManager):
     """Tail parameter limits output lines."""
     tid = await bg_manager.run("for i in $(seq 1 10); do echo line-$i; done")
@@ -250,6 +263,7 @@ async def test_tail_output(bg_manager: BackgroundManager):
 
 
 @pytest.mark.asyncio
+@pytest.mark.docker
 async def test_delete_session_keeps_background_manager_accessible(
     tmp_path: Path,
 ):
@@ -303,6 +317,7 @@ async def test_engine_background_managers_are_scoped_per_session(tmp_path: Path)
 
 
 @pytest.mark.asyncio
+@pytest.mark.docker
 async def test_engine_background_tasks_use_task_ids(tmp_path: Path) -> None:
     skills_path = tmp_path / "skills"
     skills_path.mkdir()
@@ -335,6 +350,7 @@ async def test_engine_background_tasks_use_task_ids(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.docker
 async def test_engine_background_task_debug_includes_internal_fields(tmp_path: Path) -> None:
     skills_path = tmp_path / "skills"
     skills_path.mkdir()

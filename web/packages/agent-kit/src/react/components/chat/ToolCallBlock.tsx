@@ -254,6 +254,12 @@ export function ToolCallBlock({
           ) : (
             <>
               <div className="mb-1 text-[10px] uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
+                工具
+              </div>
+              <div className="mb-3 font-mono text-[11px] text-[hsl(var(--foreground))]">
+                {normalizedName}
+              </div>
+              <div className="mb-1 text-[10px] uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
                 参数
               </div>
               <pre className="overflow-x-auto whitespace-pre-wrap rounded-md bg-[hsl(var(--muted))] p-2 font-mono text-[11px] text-[hsl(var(--foreground))]">

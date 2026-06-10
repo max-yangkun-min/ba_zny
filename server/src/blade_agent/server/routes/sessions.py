@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import mimetypes
 import shutil
 import tempfile
@@ -81,6 +82,7 @@ from blade_agent.server.routes.sessions_helpers import (
 from blade_agent.services.sandbox_port_pool import SandboxPortPoolExhausted
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
+log = logging.getLogger(__name__)
 
 _resolve_import_target = _session_import_target
 
@@ -747,6 +749,45 @@ def list_dir(session_id: str, dir_path: str, user_id: str = Depends(get_current_
     return entries
 
 
+async def _write_upload_to_target(
+    upload: UploadFile,
+    target_file: Path,
+    *,
+    max_size: int = MAX_UPLOAD_FILE_SIZE,
+) -> bool:
+    """Write an UploadFile through a temp file.
+
+    Returns True when the upload exceeded max_size. The temp file is closed
+    before replace(), which is required on Windows.
+    """
+    tmp_file = target_file.with_suffix(target_file.suffix + ".tmp")
+    size = 0
+    too_large = False
+    try:
+        with tmp_file.open("wb") as fp:
+            while True:
+                chunk = await upload.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > max_size:
+                    too_large = True
+                    break
+                fp.write(chunk)
+
+        if too_large:
+            _safe_unlink_file(tmp_file)
+            while await upload.read(1024 * 1024):
+                pass
+            return True
+
+        tmp_file.replace(target_file)
+        return False
+    except Exception:
+        _safe_unlink_file(tmp_file)
+        raise
+
+
 @router.post("/{session_id}/upload/{dir_path:path}")
 async def upload_files(
     session_id: str,
@@ -858,32 +899,22 @@ async def upload_files(
             failed.append(target_name)
             await upload.close()
             continue
-        size = 0
-        too_large = False
         try:
-            with tmp_file.open("wb") as fp:
-                while True:
-                    chunk = await upload.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    size += len(chunk)
-                    if size > MAX_UPLOAD_FILE_SIZE:
-                        too_large = True
-                        break
-                    fp.write(chunk)
-
-                if too_large:
-                    has_oversized_file = True
-                    _safe_unlink_file(tmp_file)
-                    failed.append(target_name)
-                    while await upload.read(1024 * 1024):
-                        pass
-                else:
-                    tmp_file.replace(target_file)
-                    set_file_tags(target_file, [USER_UPLOAD_FILE_TAG])
-                    uploaded.append(target_name_for_response)
-                    synced_targets.append(target_file)
+            too_large = await _write_upload_to_target(upload, target_file)
+            if too_large:
+                has_oversized_file = True
+                failed.append(target_name)
+            else:
+                set_file_tags(target_file, [USER_UPLOAD_FILE_TAG])
+                uploaded.append(target_name_for_response)
+                synced_targets.append(target_file)
         except Exception:
+            log.warning(
+                "failed to upload file %s to session %s",
+                target_name,
+                session_id,
+                exc_info=True,
+            )
             _safe_unlink_file(tmp_file)
             failed.append(target_name)
         finally:

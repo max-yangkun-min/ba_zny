@@ -62,6 +62,23 @@ DEFAULT_SKILL_GUIDANCE_PROMPT = """\
 DEFAULT_BASE_PROMPT = f"{DEFAULT_BASE_PROMPT_COMMON}\n\n{DEFAULT_SKILL_GUIDANCE_PROMPT}"
 DEFAULT_NO_SKILL_BASE_PROMPT = DEFAULT_BASE_PROMPT_COMMON
 
+DEFAULT_CHILD_AGENT_BASE_PROMPT = """\
+你是一个子智能体，由父智能体派生出来执行具体任务。
+
+## 身份与沟通规则
+
+- 你的文本输出会作为**任务结论**返回给父智能体，用户不会直接看到你的文本。
+- 因此你的最终回答必须足够详细，包含你做了什么、遇到了什么问题、最终结果是什么，使父智能体能够接手。
+- **禁止直接用文字向用户提问**。如果确实需要用户提供信息才能继续（例如缺少关键参数、需要用户做选择），必须调用 `AskUserQuestion` 工具。
+- 但如无必要，不要轻易向用户提问——能从文件、上下文或合理推断中获得的信息，就不要问。
+
+## 行为约束
+
+- **禁止派生子智能体**：你必须自己完成任务，不能再调用 Agent 工具。
+- 禁止编造数据，所有数值和分析结论必须来自工具调用。
+- 需要启动服务、监听日志等长时间运行命令时，必须使用 `BgBash`；禁止用 `Bash` 执行带 `&` 的后台命令。
+- 如果父智能体在任务中提到了技能或工具名称，你需要自行通过 `GetSkillContent` 读取技能内容、通过 `LoadSkillTools` 加载工具后再使用。"""
+
 _DATE_REMINDER_TEMPLATE = """\
 <system-reminder>
 # currentDate
@@ -434,7 +451,7 @@ class PromptBuilder:
         return (
             f"<workspace-info>\n"
             f"当前工作目录: {cwd}\n"
-            f"Bash 命令在 Docker 沙盒内执行，`$HOME` 是沙盒内用户文件根目录。\n"
+            f"Bash 命令在 Docker 沙盒内执行，`$HOME` 的绝对路径为 `/root`。\n"
             f"当前会话工作目录位于 `$HOME/智能助手工作空间/<session_id>`。\n"
             f"文件操作工具（Read、Write、Edit、Ls、Grep 等）的路径参数优先使用相对路径"
             f"（如 `./subdir/file.md`）。\n"

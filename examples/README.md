@@ -14,7 +14,7 @@
 | 类型 | 文件 / 目录 | 说明 |
 |------|-------------|------|
 | 前端 SDK | `blade-hq-agent-kit-0.2.0.tgz` | **唯一 NPM 对接包** |
-| 后端 SDK | 仓库根目录 `dist/*.whl`（在 `agent-kit-python/` 下执行 `uv build` 生成） | Python REST 客户端 |
+| 后端 SDK | 仓库根目录 `dist/*.whl`（在 `agent-kit-python/` 下执行 `uv build` 生成） | Python async SDK，支持 REST、Socket.IO 流式、headless 与文件上传 |
 | 示例 | 本 `examples/` 目录 | `react-sdk-example/`、`python/`、`embed/` |
 | 契约（可选） | `docs/specs/260508-agentkit/design.md` | REST / Socket 路径与事件表 |
 
@@ -113,15 +113,15 @@ pnpm --dir web run examples:dev
               └────────────────────────┘
 
 ┌──────────────────── 你的 Python 服务（可选）──────────────┐
-│  blade_agent_kit.BladeAgentClient → REST 编排、批处理       │
-│  实时旁路监听可参考 examples/python/09_socket_subscribe.py  │
+│  blade_agent_kit.BladeAgentClient → REST、Socket.IO、headless│
+│  可用于批处理、一次性执行、工作区文件上传与实时事件消费     │
 └────────────────────────────────────────────────────────────┘
 ```
 
 | 通道 | 用途 | v1 SDK |
 |------|------|--------|
 | REST | 会话 CRUD、历史、工作区文件、检查点等 | 前端 `@blade-hq/agent-kit/client` / 后端 `BladeAgentClient` |
-| Socket.IO | 流式对话、任务/文件变更推送 | 前端 `@blade-hq/agent-kit/react` |
+| Socket.IO | 流式对话、headless 一次性执行、任务/文件变更推送 | 前端 `@blade-hq/agent-kit/react` / 后端 `BladeAgentClient.chat()`、`BladeAgentClient.headless.run()` |
 | iframe | 不引 npm，整页嵌入 | [`embed/host-demo.html`](embed/host-demo.html) |
 
 ### 2.2 前置条件
@@ -257,7 +257,7 @@ const session = await client.sessions.getSession(sessionId)
 
 ### 2.4 后端对接（Python）
 
-v1 官方包 **`blade-agent-kit`**（import 名 `blade_agent_kit`）提供 REST；**不含** Socket 客户端（实时流由前端负责）。脚本示例见 [`python/scripts/`](python/scripts/)（`01`–`09` 连续编号）。
+v1 官方包 **`blade-agent-kit`**（import 名 `blade_agent_kit`）是 async-only SDK，提供 REST、Socket.IO 流式对话、headless 一次性执行、工作区文件上传等能力。脚本示例见 [`python/scripts/`](python/scripts/)（`01`–`09` 连续编号）。
 
 #### 安装 SDK
 
@@ -311,19 +311,41 @@ uv run python python/scripts/04_session_get.py
 #### 客户端用法
 
 ```python
-from blade_agent_kit import BladeAgentClient
+import asyncio
 
-client = BladeAgentClient(
-    "http://127.0.0.1:8020",
-    token="Bearer 对应的 JWT",
-)
+from blade_agent_kit import BladeAgentClient, ChatEnd
 
-client.health()
-sessions = client.list_sessions()
-created = client.create_session(intent="业务系统发起的会话")
-session_id = created["session_id"]
-client.get_history(session_id)
-client.list_dir(session_id, ".")
+
+async def main() -> None:
+    async with BladeAgentClient(
+        "http://127.0.0.1:8020",
+        token="sk-blade-...",
+    ) as client:
+        await client.health()
+        sessions = await client.list_sessions()
+        created = await client.create_session(intent="业务系统发起的会话")
+        await client.upload_file(created.id, "/path/to/report.md")
+        result = None
+        async for event in client.chat(
+            created.id,
+            "读取刚上传的 report.md，输出标题和 metadata 信息",
+            headless=True,
+            output_schema={
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "metadata_keys": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["title", "metadata_keys"],
+            },
+        ):
+            if isinstance(event, ChatEnd):
+                result = event.result
+                break
+        print(result)
+
+
+asyncio.run(main())
 ```
 
 环境变量约定见 [`python/.env.example`](python/.env.example)：`BLADE_AGENT_URL`、`BLADE_AGENT_TOKEN`、`SESSION_ID`。
@@ -341,11 +363,11 @@ client.list_dir(session_id, ".")
 | `06_session_history.py` | 历史树 |
 | `07_workspace_list_dir.py` | 工作区目录 |
 | `08_checkpoints.py` | 检查点 |
-| `09_socket_subscribe.py` | Socket 旁路订阅（**契约示例**，见下） |
+| `09_socket_subscribe.py` | Socket 旁路订阅 |
 
 #### 关于 Python 与 Socket
 
-`09_socket_subscribe.py` 使用 `python-socketio` 按服务端契约订阅 `turn:patch`、`workspace:files_changed` 等，**不属于 `blade-agent-kit` 官方 API**。若贵司后端要旁路消费实时事件，可参考该脚本；主路径仍建议 **浏览器 + `@blade-hq/agent-kit`** 负责对话流。
+`blade-agent-kit` 已内置 Socket.IO 客户端能力：`client.chat()` 可消费流式事件，`client.subscribe()` 可旁路订阅会话事件，`client.headless.run()` 封装了一次性执行并返回最终结果。若贵司后端只需要普通交互流，使用 `client.chat()`；若要把 Blade Agent 当成“智能 API”调用，优先使用 `client.headless.run()`。
 
 ---
 

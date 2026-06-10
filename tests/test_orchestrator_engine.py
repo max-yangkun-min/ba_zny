@@ -194,9 +194,11 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
             get_spec=lambda mode: SimpleNamespace(id=mode, title="执行模式", prompt="", tool_filter=None)
         ),
     )
-    prompt_builder = SimpleNamespace(
-        build_prompt=lambda **kwargs: PromptBuildResult(system_prompt="system prompt", user_message_injections=())
-    )
+    prompt_build_kwargs: dict[str, Any] = {}
+    def _capture_build_prompt(**kwargs):
+        prompt_build_kwargs.update(kwargs)
+        return PromptBuildResult(system_prompt="system prompt", user_message_injections=())
+    prompt_builder = SimpleNamespace(build_prompt=_capture_build_prompt)
     tool_registry = SimpleNamespace(
         to_llm_schema=lambda: [],
         call_tool=object(),
@@ -233,10 +235,10 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
     assert captured["pause_on_tools"] == {"builtin:AskUserQuestion"}
     assert captured["on_entry"] is not None
     assert captured["history"][-1]["role"] == "user"
-    assert "你是一个子智能体" in captured["history"][-1]["content"]
-    assert "用户不会直接看到" in captured["history"][-1]["content"]
-    assert "必须调用 AskUserQuestion 工具" in captured["history"][-1]["content"]
-    assert captured["history"][-1]["content"].endswith("处理日志")
+    assert "# 你的任务" in captured["history"][-1]["content"]
+    assert "处理日志" in captured["history"][-1]["content"]
+    assert "你是一个子智能体" in prompt_build_kwargs["base_prompt"]
+    assert "禁止派生子智能体" in prompt_build_kwargs["base_prompt"]
     assert result.output == "child summary"
     assert result.metadata == {"finish_reason": "max_turns"}
     assert child_entries == []

@@ -38,13 +38,15 @@ dev = [
 
 [tool.pytest.ini_options]
 pythonpath = ["core/src", "host/src", "server/src", "agent-kit-python/src"]
-norecursedirs = ["workspace"]
+testpaths = ["tests", "host/tests", "server/tests", "agent-kit-python/tests"]
+norecursedirs = ["workspace", ".claude", "pet-tabletop-mini", "web", "cli"]
 markers = [
     "asyncio: async tests",
     "compaction_online: online compaction fidelity and roundtrip tests",
     "docker: tests requiring a local Docker daemon and sandbox images",
     "requires_docker: tests requiring a local Docker daemon and sandbox images",
     "e2e: real network end-to-end tests",
+    "process: tests requiring host subprocess, signal, or background-process semantics",
     "skill_list_gate: opt-out of the conftest bypass for RunSkillTool list-first gate",
 ]
 

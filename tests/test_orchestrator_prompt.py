@@ -100,7 +100,7 @@ def test_prompt_builder_renders_sandbox_port_access_url() -> None:
     assert "5000=http://localhost:30000" in result.system_prompt
 
 
-def test_vibe_coding_v2_prompt_renders_template_ports_and_blade_ui() -> None:
+def test_vibe_coding_v2_prompt_renders_skill_guidance_and_ports() -> None:
     builder = PromptBuilder()
     solution = SolutionRegistry.scan_builtin().get("vibe-coding-v2")
 
@@ -122,18 +122,13 @@ def test_vibe_coding_v2_prompt_renders_template_ports_and_blade_ui() -> None:
     )
 
     prompt = result.system_prompt
-    assert "| `react-fastapi` | React + FastAPI 前后端 Web 应用，适合带界面的业务应用 |" in prompt
-    assert 'mkdir -p "$PROJECT_NAME"' in prompt
-    assert 'cp -R .code_templates/react-fastapi/. "$PROJECT_NAME/"' in prompt
-    assert "必须先阅读项目目录内的 `开发规范.md`" in prompt
+    assert "做任何事之前，先用 GetSkillContent 阅读对应技能" in prompt
+    assert '`GetSkillContent("template_guide")`' in prompt
+    assert '`GetSkillContent("git_guide")`' in prompt
+    assert '`GetSkillContent("sandbox_dev_guide")`' in prompt
+    assert '`GetSkillContent("deploy_guide")`' in prompt
     assert "| 5000 | http://app.local:30000 |" in prompt
     assert "| 5001 | http://app.local:30001 |" in prompt
-    assert 'blade ui --url "<用户访问地址>"' in prompt
-    assert "blade ui --html ./report.html --title 报告" in prompt
-    assert "http://localhost:5001" in prompt
-    assert "start: cd backend && python -m uvicorn app:app --host 0.0.0.0 --port 5001" in prompt
-    assert "include:" in prompt
-    assert "清单字段里没有 `copy_dir`" in prompt
 
 
 def test_prompt_builder_tool_guidance_uses_llm_visible_tool_names() -> None:
@@ -215,7 +210,7 @@ def test_build_cwd_info_uses_container_workspace() -> None:
     assert "每次 Bash 调用在独立 shell 中执行" in info
     assert "请通过 Bash 的 `cwd` 参数传入绝对路径" in info
     assert "Docker 沙盒" in info
-    assert "`$HOME` 是沙盒内用户文件根目录" in info
+    assert "`$HOME` 的绝对路径为 `/root`" in info
     assert "当前会话工作目录位于 `$HOME/智能助手工作空间/<session_id>`" in info
 
 
