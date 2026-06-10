@@ -148,6 +148,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
       }
     }
 
+    consumeBridgePayload(`factory-v2-project-session-init:${sessionId}`)
     consumeBridgePayload(`extract_skill:${sessionId}`)
     consumeBridgePayload(`generate_app:${sessionId}`)
   }, [activeSessionId, isReady, sessionId])

@@ -1,6 +1,6 @@
 import { CenterPanel } from "@/components/layout/CenterPanel"
 import { FactoryV2Header } from "@/components/layout/FactoryV2Header"
-import { sessionsApi, useSessionStore } from "@blade-hq/agent-kit/react"
+import { sessionsApi, useSessionStore, useUiBridgeStore } from "@blade-hq/agent-kit/react"
 import { getVibeCodingDeployStatus, listVibeCodingDeployVersions } from "@blade-hq/agent-kit/api/vibe-coding"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import Editor, { loader } from "@monaco-editor/react"
@@ -35,6 +35,7 @@ import {
 // ── Types & API ────────────────────────────────────────────────────────────
 
 const API = "/api/factory-v2"
+const PROJECT_BRIDGE_KEY_PREFIX = "factory-v2-project-session-init"
 
 interface FactoryV2Project {
   id: number
@@ -327,7 +328,7 @@ export function FactoryV2ProjectPage() {
 
       {/* Tab content */}
       <div className={`min-h-0 flex-1 overflow-hidden bg-[hsl(var(--muted))]/50 ${activeTab === "code" ? "p-0" : "p-3"}`}>
-        {activeTab === "chat" ? <ChatPanel projectId={projectId} /> : null}
+        {activeTab === "chat" ? <ChatPanel projectId={projectId} project={project ?? null} /> : null}
         {activeTab === "board" ? <BoardPanel /> : null}
         {activeTab === "code" ? <CodePanel project={project ?? null} /> : null}
         {activeTab === "git" ? <GitPanel project={project ?? null} /> : null}
@@ -340,12 +341,38 @@ export function FactoryV2ProjectPage() {
 
 // ── Chat Panel ─────────────────────────────────────────────────────────────
 
-function ChatPanel({ projectId }: { projectId: string }) {
+type FactoryV2ProjectBrief = Pick<FactoryV2Project, "name" | "description">
+
+function normalizeText(value?: string | null) {
+  const text = (value ?? "").trim()
+  return text.length > 0 ? text : "未填写"
+}
+
+function buildProjectContext(project: FactoryV2ProjectBrief | null) {
+  const name = normalizeText(project?.name)
+  const description = normalizeText(project?.description)
+  return {
+    label: "项目信息",
+    content: `项目名称：${name}\n项目描述：${description}`,
+  }
+}
+
+function stashBridgePayload(
+  sessionId: string,
+  payload: { context?: { label: string; content: string }; draftAppend?: string | null },
+) {
+  if (typeof window === "undefined") return
+  localStorage.setItem(`${PROJECT_BRIDGE_KEY_PREFIX}:${sessionId}`, JSON.stringify(payload))
+}
+
+function ChatPanel({ projectId, project }: { projectId: string; project: FactoryV2Project | null }) {
   const queryClient = useQueryClient()
   const registerCreatedSession = useSessionStore((s) => s.registerCreatedSession)
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [showTypeMenu, setShowTypeMenu] = useState(false)
   const [creatingType, setCreatingType] = useState<string | null>(null)
+  const addPendingContext = useUiBridgeStore((s) => s.addPendingContext)
+  const addDraftAppend = useUiBridgeStore((s) => s.addDraftAppend)
 
   const sessionsQuery = useQuery({
     queryKey: ["factory-v2", "sessions", projectId],
@@ -404,13 +431,39 @@ function ChatPanel({ projectId }: { projectId: string }) {
           solution_id: typeConfig.solution_id,
           biz_role_id: typeConfig.biz_role_id,
         })
+
+        const isFirstChat = sessions.length === 0
+        if (isFirstChat) {
+          const context = buildProjectContext(project)
+          addPendingContext(sessionId, context)
+          stashBridgePayload(sessionId, { context })
+        }
+
+        if (typeConfig.key === "coding" && !sessions.some((session) => session.session_type === "coding")) {
+          const draftAppend = `进行相关开发工作：${normalizeText(project?.name)}:${normalizeText(project?.description)}`
+          addDraftAppend(sessionId, draftAppend)
+          const context = isFirstChat ? buildProjectContext(project) : undefined
+          stashBridgePayload(sessionId, {
+            context,
+            draftAppend,
+          })
+        }
+
         void queryClient.invalidateQueries({ queryKey: ["factory-v2", "sessions", projectId] })
         setActiveSessionId(sessionId)
       } finally {
         setCreatingType(null)
       }
     },
-    [projectId, queryClient, registerCreatedSession],
+    [
+      addDraftAppend,
+      addPendingContext,
+      project,
+      projectId,
+      queryClient,
+      registerCreatedSession,
+      sessions,
+    ],
   )
 
   const openSession = useCallback(
