@@ -93,6 +93,11 @@ const SoftwareFactoryBoardPage = lazyNamed(
   "SoftwareFactoryBoardPage",
 )
 const isSharePath = location.pathname.startsWith("/share/")
+const FactoryV2Page = lazyNamed(() => import("./pages/FactoryV2Page"), "FactoryV2Page")
+const FactoryV2ProjectPage = lazyNamed(
+  () => import("./pages/FactoryV2ProjectPage"),
+  "FactoryV2ProjectPage",
+)
 const HistoryPage = lazyNamed(() => import("./pages/HistoryPage"), "HistoryPage")
 
 export function App() {
@@ -195,6 +200,8 @@ function MainApp() {
       <Route path="/factory/:softwareId/topic/:topicKey" component={SoftwareFactoryDetailPage} />
       <Route path="/factory/:softwareId" component={SoftwareFactoryBoardPage} />
       <Route path="/factory" component={SoftwareFactoryPage} />
+      <Route path="/factory-v2/:projectId" component={FactoryV2ProjectPage} />
+      <Route path="/factory-v2" component={FactoryV2Page} />
       <Route path="/history">
         <Redirect to="/chat" />
       </Route>
