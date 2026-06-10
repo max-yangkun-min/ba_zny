@@ -92,10 +92,10 @@ async function validateRepo(repoUrl: string): Promise<ValidateRepoResult> {
 // ── Shared constants ───────────────────────────────────────────────────────
 
 const PROJECT_COLORS = [
-  "bg-[hsl(var(--primary))] text-white",
-  "bg-emerald-600 text-white",
-  "bg-amber-500 text-white",
-  "bg-violet-600 text-white",
+  "bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))] dark:bg-[hsl(var(--primary))] dark:text-white",
+  "bg-emerald-500/10 text-emerald-600 dark:bg-emerald-600 dark:text-white",
+  "bg-amber-500/10 text-amber-600 dark:bg-amber-500 dark:text-white",
+  "bg-violet-500/10 text-violet-600 dark:bg-violet-600 dark:text-white",
 ]
 
 const STATUS_MAP: Record<string, { label: string; className: string }> = {
@@ -772,7 +772,7 @@ export function FactoryV2Page() {
               onClick={() => setCreateMode("blank")}
             >
               <div className="mb-4 flex w-full items-center justify-between">
-                <span className="grid h-10 w-10 place-items-center rounded-full bg-[hsl(var(--primary))] text-sm font-extrabold text-white">+</span>
+                <span className="grid h-10 w-10 place-items-center rounded-full bg-[hsl(var(--primary))]/10 text-sm font-extrabold text-[hsl(var(--primary))] dark:bg-[hsl(var(--primary))] dark:text-white">+</span>
                 <span className="rounded-full border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 px-2.5 py-1 text-xs font-semibold text-[hsl(var(--primary))]">新目录</span>
               </div>
               <p className="text-lg font-extrabold">完全新建</p>
@@ -788,7 +788,7 @@ export function FactoryV2Page() {
               onClick={() => setCreateMode("local")}
             >
               <div className="mb-4 flex w-full items-center justify-between">
-                <span className="grid h-10 w-10 place-items-center rounded-full bg-amber-500 text-sm font-extrabold text-white">D</span>
+                <span className="grid h-10 w-10 place-items-center rounded-full bg-amber-500/10 text-sm font-extrabold text-amber-600 dark:bg-amber-500 dark:text-white">D</span>
                 <span className="rounded-full border border-amber-500/25 bg-amber-500/10 px-2.5 py-1 text-xs font-semibold text-amber-700 dark:text-amber-400">选择目录</span>
               </div>
               <p className="text-lg font-extrabold">从本地目录新建</p>
@@ -804,7 +804,7 @@ export function FactoryV2Page() {
               onClick={() => setCreateMode("gitea")}
             >
               <div className="mb-4 flex w-full items-center justify-between">
-                <span className="grid h-10 w-10 place-items-center rounded-full bg-violet-600 text-sm font-extrabold text-white">G</span>
+                <span className="grid h-10 w-10 place-items-center rounded-full bg-violet-500/10 text-sm font-extrabold text-violet-600 dark:bg-violet-600 dark:text-white">G</span>
                 <span className="rounded-full border border-violet-500/25 bg-violet-500/10 px-2.5 py-1 text-xs font-semibold text-violet-700 dark:text-violet-400">P2</span>
               </div>
               <p className="text-lg font-extrabold">从 Gitea repo 新建</p>
