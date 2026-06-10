@@ -351,6 +351,7 @@ def test_session_index_persists_shared_flag(tmp_path: Path) -> None:
     assert unshared.shared is False
 
 
+@pytest.mark.docker
 def test_engine_create_session_initializes_skill_data_for_skill_editor_solution(
     tmp_path: Path,
 ):

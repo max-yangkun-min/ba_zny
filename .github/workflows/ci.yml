@@ -27,6 +27,8 @@ jobs:
         with:
           filters: |
             python:
+              - 'agent-kit-python/**'
+              - 'conftest.py'
               - 'configs/**'
               - 'core/**'
               - 'host/**'
@@ -58,7 +60,7 @@ jobs:
           uv sync --frozen --group dev
 
       - name: Ruff lint
-        run: uv run --no-sync ruff check core/src/ host/src/ server/src/ tests/
+        run: uv run --no-sync ruff check conftest.py core/src/ host/src/ server/src/ tests/
 
       - name: Check PyArmor encryption
         run: |
@@ -72,6 +74,24 @@ jobs:
 
       - name: Pyright type check
         run: uv run --no-sync pyright core/src/ server/src/
+
+  test-python:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install dependencies
+        run: |
+          rm -rf .venv
+          uv sync --frozen --group dev
+
+      - name: Pytest fast gate
+        run: uv run --no-sync pytest -q --timeout=30 --durations=20
 
   validate-web:
     needs: changes
@@ -144,6 +164,7 @@ jobs:
     needs:
       - changes
       - validate-python
+      - test-python
       - validate-web
     if: always()
     runs-on: ubuntu-latest
@@ -153,11 +174,12 @@ jobs:
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           PYTHON_RESULT: ${{ needs.validate-python.result }}
+          PYTHON_TEST_RESULT: ${{ needs.test-python.result }}
           WEB_RESULT: ${{ needs.validate-web.result }}
         run: |
           set -euo pipefail
 
-          for result in "${CHANGES_RESULT}" "${PYTHON_RESULT}" "${WEB_RESULT}"; do
+          for result in "${CHANGES_RESULT}" "${PYTHON_RESULT}" "${PYTHON_TEST_RESULT}" "${WEB_RESULT}"; do
             if [ "${result}" = "failure" ] || [ "${result}" = "cancelled" ]; then
               echo "CI gate failed because one dependency ended with ${result}."
               exit 1

@@ -2,10 +2,6 @@ from __future__ import annotations
 
 from urllib.parse import parse_qs, urlsplit
 
-import pytest
-
-pytestmark = pytest.mark.e2e
-
 
 def test_casdoor_login_flow_round_trip(client, auth_harness) -> None:
     token = auth_harness.issue_token(

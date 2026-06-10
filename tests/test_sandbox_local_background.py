@@ -12,6 +12,8 @@ import pytest
 
 from blade_agent.host.sandbox import LocalSandboxProvider, Sandbox
 
+pytestmark = pytest.mark.process
+
 
 def _python_command(code: str) -> str:
     if os.name == "nt":

@@ -33,10 +33,12 @@ class _FakeRuntime:
 
         if "for s in" in command:  # 列举命令
             R.output = _LIST_OUTPUT
-        elif command.startswith("cat ") and "blade-cli" in command:
+        elif command.startswith("cat ") and "blade-cli/SKILL.md" in command:
             R.output = _BLADE_MD
-        elif command.startswith("cat ") and "mcp2cli" in command:
+        elif command.startswith("cat ") and "mcp2cli/SKILL.md" in command:
             R.output = _MCP_MD
+        elif command.startswith("test -f "):
+            R.exit_code = 1
         return R()
 
 
@@ -76,3 +78,4 @@ async def test_get_skill_content_resolves_container_skill(tmp_path):
     payload = json.loads(res.output)
     assert payload["skill_id"] == "blade-cli"
     assert "# Blade CLI" in payload["content"]
+    assert payload["has_tools"] is False

@@ -21,6 +21,8 @@ from blade_agent.server.deps import get_background_sessions, get_engine
 from blade_agent.host.sessions import SessionStatus
 from auth_test_utils import get_current_auth_harness
 
+pytestmark = pytest.mark.e2e
+
 
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:

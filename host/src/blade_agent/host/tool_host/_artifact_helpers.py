@@ -32,7 +32,7 @@ def resize_image(
 
     scale = _IMAGE_MAX_DIMENSION / max(w, h)
     new_w, new_h = round(w * scale), round(h * scale)
-    img = img.resize((new_w, new_h), Image.LANCZOS)
+    img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
 
     buf = io.BytesIO()
     if img.mode in ("RGBA", "LA", "PA"):
@@ -48,6 +48,9 @@ def resize_image(
 
 
 def infer_content_type(file_path: Path) -> str:
+    if file_path.suffix.lower() == ".pptm":
+        return "application/vnd.ms-powerpoint.presentation.macroenabled.12"
+
     mime_type, _ = mimetypes.guess_type(str(file_path))
     if mime_type:
         return mime_type

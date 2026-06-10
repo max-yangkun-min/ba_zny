@@ -1,0 +1,90 @@
+from __future__ import annotations
+
+import re
+
+import pytest
+
+_DOCKER_MARKERS = frozenset({"docker", "requires_docker"})
+_E2E_MARKERS = frozenset({"e2e", "compaction_online"})
+_PROCESS_MARKERS = frozenset({"process"})
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--run-docker",
+        action="store_true",
+        default=False,
+        help="运行需要 Docker daemon 或沙盒镜像的测试",
+    )
+    parser.addoption(
+        "--run-e2e",
+        action="store_true",
+        default=False,
+        help="运行真实端口、真实网络或在线 LLM 的端到端测试",
+    )
+    parser.addoption(
+        "--run-process",
+        action="store_true",
+        default=False,
+        help="运行依赖宿主 subprocess、信号或后台进程语义的测试",
+    )
+
+
+def _marker_expr_opts_in(markexpr: str, marker_names: frozenset[str]) -> bool:
+    """Treat positive marker occurrences as explicit opt-in commands."""
+    if not markexpr:
+        return False
+    tokens = re.findall(r"\(|\)|\b[\w_:-]+\b", markexpr)
+
+    def scan(index: int, negated: bool = False) -> tuple[bool, int]:
+        pending_not = False
+        while index < len(tokens):
+            token = tokens[index]
+            if token == ")":
+                return False, index + 1
+            if token == "not":
+                pending_not = not pending_not
+                index += 1
+                continue
+            if token == "(":
+                found, index = scan(index + 1, negated ^ pending_not)
+                if found:
+                    return True, index
+                pending_not = False
+                continue
+            if token in marker_names and not (negated ^ pending_not):
+                return True, index + 1
+            pending_not = False
+            index += 1
+        return False, index
+
+    found, _ = scan(0)
+    return found
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    markexpr = str(getattr(config.option, "markexpr", "") or "")
+    run_docker = bool(config.getoption("run_docker", default=False)) or _marker_expr_opts_in(
+        markexpr, _DOCKER_MARKERS
+    )
+    run_e2e = bool(config.getoption("run_e2e", default=False)) or _marker_expr_opts_in(
+        markexpr, _E2E_MARKERS
+    )
+    run_process = bool(config.getoption("run_process", default=False)) or _marker_expr_opts_in(
+        markexpr, _PROCESS_MARKERS
+    )
+    skip_docker = pytest.mark.skip(reason="需要 --run-docker 才会运行 Docker / sandbox 测试")
+    skip_e2e = pytest.mark.skip(reason="需要 --run-e2e 才会运行 e2e / online 测试")
+    skip_process = pytest.mark.skip(reason="需要 --run-process 才会运行宿主进程语义测试")
+
+    for item in items:
+        if not run_docker and (
+            "docker" in item.keywords or "requires_docker" in item.keywords
+        ):
+            item.add_marker(skip_docker)
+        if not run_e2e and (
+            "e2e" in item.keywords or "compaction_online" in item.keywords
+        ):
+            item.add_marker(skip_e2e)
+        if not run_process and "process" in item.keywords:
+            item.add_marker(skip_process)
