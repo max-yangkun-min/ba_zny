@@ -1,9 +1,0 @@
-id: route
-name: UUV 航路规划
-version: 0.2.0
-description: 根据任务态势规划 UUV 航路，调用求解平台验证能耗可行性
-initial_mode: executing
-local_skills:
-  - uuv_route_energy_guide
-  - uuv_tactical_guide
-imported_skills: []
