@@ -2969,6 +2969,77 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/factory-v2/projects/{project_id}/board-tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Board Tasks */
+        get: operations["list_board_tasks_api_factory_v2_projects__project_id__board_tasks_get"];
+        put?: never;
+        /** Create Board Task */
+        post: operations["create_board_task_api_factory_v2_projects__project_id__board_tasks_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/factory-v2/projects/{project_id}/board-tasks/{task_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Board Task */
+        patch: operations["update_board_task_api_factory_v2_projects__project_id__board_tasks__task_id__patch"];
+        trace?: never;
+    };
+    "/api/factory-v2/projects/{project_id}/agent-configs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Agent Configs */
+        get: operations["list_agent_configs_api_factory_v2_projects__project_id__agent_configs_get"];
+        put?: never;
+        /** Create Agent Config */
+        post: operations["create_agent_config_api_factory_v2_projects__project_id__agent_configs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/factory-v2/projects/{project_id}/agent-configs/{config_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Agent Config */
+        delete: operations["delete_agent_config_api_factory_v2_projects__project_id__agent_configs__config_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Agent Config */
+        patch: operations["update_agent_config_api_factory_v2_projects__project_id__agent_configs__config_id__patch"];
+        trace?: never;
+    };
     "/api/factory-v2/projects/{project_id}/published-apps": {
         parameters: {
             query?: never;
@@ -3066,6 +3137,26 @@ export interface paths {
         put?: never;
         /** Stage Project File */
         post: operations["stage_project_file_api_factory_v2_projects__project_id__git_stage_file_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/factory-v2/projects/{project_id}/git/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Project Git Diff
+         * @description Return diff for a single file. For untracked files, return the full content.
+         */
+        get: operations["get_project_git_diff_api_factory_v2_projects__project_id__git_diff_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3869,6 +3960,64 @@ export interface components {
              * @default
              */
             instructions: string;
+        };
+        /** CreateAgentConfigRequest */
+        CreateAgentConfigRequest: {
+            /** Alias */
+            alias: string;
+            /**
+             * Agent Key
+             * @default
+             */
+            agent_key: string;
+            /**
+             * Solution Id
+             * @default
+             */
+            solution_id: string;
+            /**
+             * Biz Role Id
+             * @default
+             */
+            biz_role_id: string;
+            /**
+             * Sort Order
+             * @default 0
+             */
+            sort_order: number;
+        };
+        /** CreateBoardTaskRequest */
+        CreateBoardTaskRequest: {
+            /** Title */
+            title: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Status
+             * @default unassigned
+             */
+            status: string;
+            /**
+             * Assignee Type
+             * @default user
+             */
+            assignee_type: string;
+            /**
+             * Assignee Name
+             * @default
+             */
+            assignee_name: string;
+            /** Agent Config Id */
+            agent_config_id?: number | null;
+            /** Session Id */
+            session_id?: string | null;
+            /** Solution Id */
+            solution_id?: string | null;
+            /** Biz Role Id */
+            biz_role_id?: string | null;
         };
         /** CreateProdAgentRequest */
         CreateProdAgentRequest: {
@@ -4869,6 +5018,60 @@ export interface components {
              * @default
              */
             runtime_provider: string;
+        };
+        /** UpdateAgentConfigRequest */
+        UpdateAgentConfigRequest: {
+            /** Alias */
+            alias?: string | null;
+            /** Agent Key */
+            agent_key?: string | null;
+            /** Solution Id */
+            solution_id?: string | null;
+            /** Biz Role Id */
+            biz_role_id?: string | null;
+            /** Sort Order */
+            sort_order?: number | null;
+        };
+        /** UpdateBoardTaskRequest */
+        UpdateBoardTaskRequest: {
+            /** Title */
+            title?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Status */
+            status?: string | null;
+            /** Assignee Type */
+            assignee_type?: string | null;
+            /** Assignee Name */
+            assignee_name?: string | null;
+            /** Agent Config Id */
+            agent_config_id?: number | null;
+            /**
+             * Clear Agent Config Id
+             * @default false
+             */
+            clear_agent_config_id: boolean;
+            /** Session Id */
+            session_id?: string | null;
+            /**
+             * Clear Session Id
+             * @default false
+             */
+            clear_session_id: boolean;
+            /** Solution Id */
+            solution_id?: string | null;
+            /**
+             * Clear Solution Id
+             * @default false
+             */
+            clear_solution_id: boolean;
+            /** Biz Role Id */
+            biz_role_id?: string | null;
+            /**
+             * Clear Biz Role Id
+             * @default false
+             */
+            clear_biz_role_id: boolean;
         };
         /** UpdateModuleStatusRequest */
         UpdateModuleStatusRequest: {
@@ -12060,6 +12263,242 @@ export interface operations {
             };
         };
     };
+    list_board_tasks_api_factory_v2_projects__project_id__board_tasks_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_board_task_api_factory_v2_projects__project_id__board_tasks_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateBoardTaskRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_board_task_api_factory_v2_projects__project_id__board_tasks__task_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+                task_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateBoardTaskRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_agent_configs_api_factory_v2_projects__project_id__agent_configs_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_agent_config_api_factory_v2_projects__project_id__agent_configs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateAgentConfigRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_agent_config_api_factory_v2_projects__project_id__agent_configs__config_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+                config_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_agent_config_api_factory_v2_projects__project_id__agent_configs__config_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+                config_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAgentConfigRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_project_published_apps_api_factory_v2_projects__project_id__published_apps_get: {
         parameters: {
             query?: never;
@@ -12266,6 +12705,39 @@ export interface operations {
                 "application/json": components["schemas"]["StageGitFileRequest"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_project_git_diff_api_factory_v2_projects__project_id__git_diff_get: {
+        parameters: {
+            query: {
+                path: string;
+            };
+            header?: never;
+            path: {
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
