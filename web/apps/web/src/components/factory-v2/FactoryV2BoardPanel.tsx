@@ -1,7 +1,7 @@
 import { getSocket, sessionsApi, useSessionStore } from "@blade-hq/agent-kit/react"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ArrowUpRight, Bot, ChevronDown, ChevronRight, Loader2, Plus, X } from "lucide-react"
+import { ArrowUpRight, Bot, ChevronDown, Loader2, Plus, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 const API = "/api/factory-v2"
@@ -550,7 +550,6 @@ export function FactoryV2BoardPanel({
     selectedAgentId,
     descriptionInput,
     selectedHuman,
-    statusInput,
     titleInput,
     updateTaskMutation,
   ])
