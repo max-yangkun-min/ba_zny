@@ -649,6 +649,7 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
       queryClient,
       registerCreatedSession,
       setActiveSession,
+      setActiveSessionId,
       sessions,
     ],
   )
@@ -673,7 +674,7 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
         }
       } catch { /* ignore */ }
     },
-    [projectId, queryClient, activeSessionId],
+    [projectId, queryClient, activeSessionId, setActiveSessionId],
   )
 
   return (

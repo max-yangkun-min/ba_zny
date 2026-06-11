@@ -633,6 +633,7 @@ export function FactoryV2BoardPanel({
     selectedAgentId,
     descriptionInput,
     selectedHuman,
+    statusInput,
     titleInput,
     updateTaskMutation,
   ])
