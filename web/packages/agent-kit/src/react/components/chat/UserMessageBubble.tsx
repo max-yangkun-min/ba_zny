@@ -1,5 +1,6 @@
-import { useState } from "react"
-import { getAuthedUrl } from "../../api/client"
+import { useQueries } from "@tanstack/react-query"
+import { useEffect, useRef, useState } from "react"
+import { apiFetchResponse, getAuthedUrl } from "../../api/client"
 import { extractTextAttachments, getFileParts, getImageParts, getTextContent } from "../../lib/chat"
 import { dispatchPreview, isImageFilename } from "../../lib/preview-dispatch"
 import { parseWhatIfPrompt } from "../../lib/whatif-prompt"
@@ -84,39 +85,52 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
       </div>
     )
   }
-  // uploadedPath 缺失兜底：历史消息里有些用户上传的附件没有回写 path
-  // （早期上传链路 bug），但文件实际上已经落到 session workspace 根目录，
-  // 用文件名当路径即可。图片判定靠文件名扩展名，比扫 uploadedPath 更稳。
-  const imageTextAttachments = activeSessionId
-    ? textAttachments
-        .flatMap((attachment) => {
-          if (!isImageTextAttachment(attachment.name, attachment.uploadedPath)) {
-            return []
-          }
-          const pathForUrl = attachment.uploadedPath ?? attachment.name
-          return [
-            {
-              ...attachment,
-              url: buildSessionFileUrl(activeSessionId, pathForUrl),
-            },
-          ]
-        })
+  const imageTextAttachmentMeta = activeSessionId
+    ? textAttachments.flatMap((attachment) => {
+        if (!isImageTextAttachment(attachment.name, attachment.uploadedPath)) return []
+        return [{ ...attachment, filePath: attachment.uploadedPath ?? attachment.name }]
+      })
     : []
   const nonImageTextAttachments = textAttachments.filter(
     (attachment) => !isImageTextAttachment(attachment.name, attachment.uploadedPath),
   )
 
-  // R6：把两批图片合并成 lightbox 能直接消费的列表，点击任一图片在原位置
-  // 打开 lightbox 并定位到对应 index。组合顺序必须和下面渲染的 DOM 一致，
-  // 否则 index 会错位。
+  const imageAttachmentQueries = useQueries({
+    queries: imageTextAttachmentMeta.map((att) => ({
+      queryKey: ["session-image", activeSessionId, att.filePath] as const,
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
+        const apiPath = `/api/sessions/${encodeURIComponent(activeSessionId!)}/files/${encodeURIComponent(att.filePath)}`
+        const res = await apiFetchResponse(apiPath, { signal })
+        const blob = await res.blob()
+        return URL.createObjectURL(blob)
+      },
+      enabled: !!activeSessionId,
+    })),
+  })
+
+  const blobUrlMapRef = useRef(new Map<string, string>())
+  for (let i = 0; i < imageAttachmentQueries.length; i++) {
+    const url = imageAttachmentQueries[i].data
+    const key = imageTextAttachmentMeta[i]?.filePath ?? String(i)
+    const prev = blobUrlMapRef.current.get(key)
+    if (prev && url && prev !== url) URL.revokeObjectURL(prev)
+    if (url) blobUrlMapRef.current.set(key, url)
+  }
+  useEffect(() => {
+    const urls = blobUrlMapRef.current
+    return () => {
+      for (const u of urls.values()) URL.revokeObjectURL(u)
+    }
+  }, [])
+
   const lightboxImages = [
     ...imageParts.map((part) => ({
       src: part.image_url.url,
       alt: "用户上传的图片",
     })),
-    ...imageTextAttachments.map((attachment) => ({
-      src: attachment.url,
-      alt: attachment.name || "用户上传的图片",
+    ...imageAttachmentQueries.map((q, i) => ({
+      src: q.data ?? "",
+      alt: imageTextAttachmentMeta[i]?.name || "用户上传的图片",
     })),
   ]
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
@@ -161,7 +175,7 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
   return (
     <div className={cn("flex justify-end", className)}>
       <div className="group flex max-w-[72%] flex-col items-end gap-3">
-        {(imageParts.length > 0 || imageTextAttachments.length > 0) && (
+        {(imageParts.length > 0 || imageTextAttachmentMeta.length > 0) && (
           <div className="grid gap-2">
             {imageParts.map((part, idx) => (
               <button
@@ -178,21 +192,31 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
                 />
               </button>
             ))}
-            {imageTextAttachments.map((attachment, idx) => (
-              <button
-                type="button"
-                key={`${attachment.uploadedPath}:${attachment.name}`}
-                onClick={() => setLightboxIndex(imageParts.length + idx)}
-                className="cursor-zoom-in"
-                title="查看大图"
-              >
-                <img
-                  src={attachment.url}
-                  alt={attachment.name || "用户上传的图片"}
-                  className="max-h-64 rounded-xl border border-[hsl(var(--user-msg-border))] object-cover"
-                />
-              </button>
-            ))}
+            {imageTextAttachmentMeta.map((att, idx) => {
+              const blobUrl = imageAttachmentQueries[idx]?.data
+              return blobUrl ? (
+                <button
+                  type="button"
+                  key={`${att.uploadedPath}:${att.name}`}
+                  onClick={() => setLightboxIndex(imageParts.length + idx)}
+                  className="cursor-zoom-in"
+                  title="查看大图"
+                >
+                  <img
+                    src={blobUrl}
+                    alt={att.name || "用户上传的图片"}
+                    className="max-h-64 rounded-xl border border-[hsl(var(--user-msg-border))] object-cover"
+                  />
+                </button>
+              ) : imageAttachmentQueries[idx]?.isError ? null : (
+                <div
+                  key={`${att.uploadedPath}:${att.name}`}
+                  className="flex h-20 items-center justify-center rounded-xl border border-[hsl(var(--user-msg-border))] bg-[hsl(var(--muted)/0.3)] text-xs text-[hsl(var(--muted-foreground))]"
+                >
+                  加载中...
+                </div>
+              )
+            })}
           </div>
         )}
         {lightboxImages.length > 0 && (
