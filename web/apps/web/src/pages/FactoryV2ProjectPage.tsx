@@ -8,7 +8,7 @@ import {
   type MessageContentPart,
   type MessageContent,
 } from "@blade-hq/agent-kit/react"
-import { type PublishedApp } from "@blade-hq/agent-kit/react"
+import type { PublishedApp } from "@blade-hq/agent-kit/react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import Editor, { loader } from "@monaco-editor/react"
 import {
@@ -1528,7 +1528,7 @@ function PublishPanel({ projectId }: { projectId: string }) {
     queryFn: () => fetchProjectSessions(projectId),
     enabled: !!projectId,
   })
-  const projectSessions = sessionsQuery.data ?? []
+  const _projectSessions = sessionsQuery.data ?? []
   const appsQuery = useQuery({
     queryKey: ["factory-v2", "published-apps", projectId],
     queryFn: () => fetchProjectPublishedApps(projectId),
