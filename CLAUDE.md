@@ -108,6 +108,7 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 
 - Python namespace packages: `core/src/blade_agent/core/`, `host/src/blade_agent/host/`, `server/src/blade_agent/server/` -- `blade_agent/` 下无 `__init__.py`
 - `.env` 从项目根目录加载 (config.py 向上遍历至 `.git` 所在目录)
+- `configs/` 目录未纳入 git（仅 `configs/oauth_config.yaml` 被 gitignore，但整个目录从未 track）；在 git worktree 中需手动 symlink：`ln -s <主仓库>/configs <worktree>/configs`
 - `skill_source_paths` 是统一的多技能源模型；运行环境通过 `.env` 的 `BLADE_SKILL_PATHS` 注入多个技能源目录（多个路径以 `os.pathsep` 分隔）；新 Session 会自动快照到 `skill_root`；运行期用 resync 刷新
 - Hatchling 作为 Python build backend
 - Web 端: Biome (line width 100, double quotes, no semicolons), Vite dev server 代理后端

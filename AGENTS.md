@@ -103,6 +103,7 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 
 - Python namespace packages: `core/src/blade_agent/core/`, `host/src/blade_agent/host/`, `server/src/blade_agent/server/` -- `blade_agent/` 下无 `__init__.py`
 - `.env` 从项目根目录加载 (config.py 向上遍历至 `.git` 所在目录)
+- `configs/` 目录未纳入 git（仅 `configs/oauth_config.yaml` 被 gitignore，但整个目录从未 track）；在 git worktree 中需手动 symlink：`ln -s <主仓库>/configs <worktree>/configs`
 - Hatchling 作为 Python build backend
 - `SessionTemplate` ID 和 `ModeSpec` ID 使用 `StrEnum`
 - **`SessionTemplate` 已废弃**：仅保留现有 `vibe_coding` / `ship_attack` 两个条目用于兼容历史会话；禁止再向 `SessionTemplate` 注册表新增条目；所有新顶层包必须以 Solution 形态实现（详见 `host/src/blade_agent/host/solutions/` 与 `docs/specs/260506-solution-architecture/`）。

@@ -3,7 +3,7 @@ import { sessionsApi, useAuthStore } from "@blade-hq/agent-kit/react"
 import { useQuery } from "@tanstack/react-query"
 import type { ComponentType } from "react"
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react"
-import { Redirect, Route, Switch, useRoute, useSearch } from "wouter"
+import { Redirect, Route, Switch, useParams, useSearch } from "wouter"
 
 const params = new URLSearchParams(location.search)
 const isEmbed = params.get("mode") === "embed"
@@ -147,8 +147,7 @@ export function App() {
 }
 
 function ShareRoute() {
-  const [matched, params] = useRoute("/share/:token")
-  const token = matched ? params?.token : null
+  const { token } = useParams<{ token: string }>()
 
   if (!token) {
     return <Redirect to="/chat" />
@@ -229,16 +228,9 @@ function MainApp() {
   )
 }
 
-type ProdWorkspaceIssueRouteParams = {
-  workspaceSlug?: string
-  issueId?: string
-}
-
 function ProdWorkspaceIssueRoute() {
-  const [matched, params] = useRoute<ProdWorkspaceIssueRouteParams>(
-    "/studio/prod_workspaces/:workspaceSlug/issue/:issueId",
-  )
-  if (!matched || !params?.workspaceSlug || !params?.issueId) {
+  const params = useParams<{ workspaceSlug: string; issueId: string }>()
+  if (!params.workspaceSlug || !params.issueId) {
     return <Redirect to="/studio/prod_workspaces" />
   }
   return (
@@ -250,8 +242,7 @@ function ProdWorkspaceIssueRoute() {
 }
 
 function ChatSessionRoute() {
-  const [matched, params] = useRoute("/chat/:sessionId")
-  const sessionId = matched ? params?.sessionId : null
+  const { sessionId } = useParams<{ sessionId: string }>()
 
   if (!sessionId) {
     return <Redirect to="/chat" />
@@ -261,8 +252,7 @@ function ChatSessionRoute() {
 }
 
 function GisSessionRoute() {
-  const [matched, params] = useRoute("/gis/:sessionId")
-  const sessionId = matched ? params?.sessionId : null
+  const { sessionId } = useParams<{ sessionId: string }>()
 
   if (!sessionId) {
     return <Redirect to="/chat" />
@@ -271,19 +261,10 @@ function GisSessionRoute() {
   return <GisSessionRouteComponent />
 }
 
-type ReplayRouteParams = {
-  solutionId?: string
-  sourceSessionId?: string
-}
-
 type ReplaySpeed = 1 | 2 | 5
 
 function SolutionReplayRoute() {
-  const [matched, params] = useRoute<ReplayRouteParams>(
-    "/sol/:solutionId/sess/:sourceSessionId/replay/new",
-  )
-  const sourceSessionId = matched ? params?.sourceSessionId : null
-  const solutionId = matched ? params?.solutionId : null
+  const { solutionId, sourceSessionId } = useParams<{ solutionId: string; sourceSessionId: string }>()
 
   if (!sourceSessionId || !solutionId) {
     return <Redirect to="/chat" />
@@ -293,8 +274,7 @@ function SolutionReplayRoute() {
 }
 
 function DefaultReplayRoute() {
-  const [matched, params] = useRoute<ReplayRouteParams>("/sess/:sourceSessionId/replay/new")
-  const sourceSessionId = matched ? params?.sourceSessionId : null
+  const { sourceSessionId } = useParams<{ sourceSessionId: string }>()
 
   if (!sourceSessionId) {
     return <Redirect to="/chat" />

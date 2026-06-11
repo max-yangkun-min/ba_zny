@@ -2,7 +2,7 @@ import type { SolutionAppUiConfig } from "@blade-hq/agent-kit/react"
 import { solutionsApi } from "@blade-hq/agent-kit/react"
 import { useQuery } from "@tanstack/react-query"
 import { useMemo } from "react"
-import { Redirect, useRoute } from "wouter"
+import { Redirect, useParams } from "wouter"
 import { SolutionAppList } from "./SolutionAppList"
 import { SolutionAppCreate } from "./SolutionAppCreate"
 
@@ -41,8 +41,7 @@ const FALLBACK_UI_CONFIG: SolutionAppUiConfig = {
 }
 
 export function SolutionAppListRoute() {
-  const [matched, params] = useRoute<{ solutionId: string }>("/sol/:solutionId")
-  const solutionId = matched ? params?.solutionId : null
+  const { solutionId } = useParams<{ solutionId: string }>()
 
   if (!solutionId) return <Redirect to="/chat" />
 
@@ -50,8 +49,7 @@ export function SolutionAppListRoute() {
 }
 
 export function SolutionAppCreateRoute() {
-  const [matched, params] = useRoute<{ solutionId: string }>("/sol/:solutionId/new")
-  const solutionId = matched ? params?.solutionId : null
+  const { solutionId } = useParams<{ solutionId: string }>()
 
   if (!solutionId) return <Redirect to="/chat" />
 

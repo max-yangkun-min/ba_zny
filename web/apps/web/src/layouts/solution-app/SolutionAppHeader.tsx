@@ -21,7 +21,12 @@ export function SolutionAppHeader({
   return (
     <header className="flex h-14 shrink-0 items-center justify-between border-b border-border bg-background px-6">
       <div className="flex items-center gap-4">
-        <div className="flex items-center gap-2.5">
+        <button
+          type="button"
+          className="flex items-center gap-2.5 rounded-lg transition hover:opacity-80"
+          onClick={() => backTo && navigate(backTo)}
+          disabled={!backTo}
+        >
           <div
             className={cn(
               "flex h-8 w-8 items-center justify-center rounded-lg text-xs font-bold text-white shadow-lg",
@@ -30,11 +35,11 @@ export function SolutionAppHeader({
           >
             {branding.icon_text}
           </div>
-          <div>
+          <div className="text-left">
             <div className="text-sm font-semibold tracking-wide text-foreground">{branding.name}</div>
             {branding.subtitle && <div className="text-[10px] text-muted-foreground">{branding.subtitle}</div>}
           </div>
-        </div>
+        </button>
         <div className="mx-1 h-7 w-px bg-border" />
         {backTo && (
           <button type="button" onClick={() => navigate(backTo)} className="text-muted-foreground transition hover:text-foreground">

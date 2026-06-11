@@ -2,7 +2,7 @@ import * as Sentry from "@sentry/react"
 import { LayoutType, sessionsApi, useSessionStore } from "@blade-hq/agent-kit/react"
 import { useQuery } from "@tanstack/react-query"
 import { useEffect } from "react"
-import { Redirect, useRoute } from "wouter"
+import { Redirect, useParams } from "wouter"
 import { ChatOnlyLayout } from "./ChatOnlyLayout"
 import { ChatPreviewLayout } from "./ChatPreviewLayout"
 import { DefaultLayout } from "./DefaultLayout"
@@ -10,15 +10,10 @@ import { SkillEditorLayout } from "./SkillEditorLayout"
 import { BladeCoaLayout } from "./blade-coa-layout/BladeCoaLayout"
 import { SolutionAppWorkspace } from "./solution-app/SolutionAppWorkspace"
 
-type SolutionRouteParams = {
-  solutionId?: string
-  sessionId?: string
-}
-
 export function SolutionShell() {
-  const [matched, params] = useRoute<SolutionRouteParams>("/sol/:solutionId/sess/:sessionId")
-  const sessionId = matched ? params?.sessionId : null
-  const routeSolutionId = matched ? params?.solutionId : null
+  const params = useParams<{ solutionId: string; sessionId: string }>()
+  const sessionId = params.sessionId ?? null
+  const routeSolutionId = params.solutionId ?? null
   const { data: session, isError, isLoading } = useQuery({
     queryKey: ["session", sessionId, "solution-shell"],
     queryFn: () => sessionsApi.getSession(sessionId ?? ""),
