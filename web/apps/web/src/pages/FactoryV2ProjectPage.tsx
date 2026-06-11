@@ -1879,7 +1879,7 @@ function ServicePanel({ projectId }: { projectId: string }) {
       </div>
 
       {/* Right: preview / logs */}
-      <ServiceDetailPanel active={active} />
+      <ServiceDetailPanel key={active ? `${active.sessionId}:${active.hostPort}` : "__none"} active={active} />
     </div>
   )
 }
@@ -2030,10 +2030,7 @@ function ServiceDetailPanel({ active }: { active: ServiceEntry | null }) {
   const [tab, setTab] = useState<"preview" | "log">("preview")
   const hasLog = active?.taskId != null
 
-  // Reset to preview when switching service
-  useEffect(() => {
-    setTab("preview")
-  }, [active?.sessionId, active?.hostPort])
+
 
   if (!active) {
     return (

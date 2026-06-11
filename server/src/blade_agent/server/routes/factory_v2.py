@@ -161,6 +161,7 @@ async def _run_git(
     stderr = stderr_bytes.decode(errors="replace").strip()
     if check and proc.returncode != 0:
         raise HTTPException(400, stderr or stdout or f"Git 命令失败: {proc.returncode}")
+    assert proc.returncode is not None  # always set after communicate()
     return proc.returncode, stdout, stderr
 
 
