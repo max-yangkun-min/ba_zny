@@ -1902,7 +1902,6 @@ function ServiceSessionGroup({
   // Probe each port in this group
   const probes = new Map<number, ReturnType<typeof usePortProbe>>()
   for (const svc of group.services) {
-    // eslint-disable-next-line react-hooks/rules-of-hooks -- stable per-group list
     probes.set(svc.hostPort, usePortProbe(accessUrl(svc.hostPort)))
   }
 
