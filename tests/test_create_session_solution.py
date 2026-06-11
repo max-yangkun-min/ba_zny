@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from blade_agent.host.solutions import SolutionNotFound
 from blade_agent.server import deps
+from blade_agent.server import deps_license
 from blade_agent.server.routes import sessions
 
 
@@ -98,6 +99,21 @@ def test_create_session_passes_model(monkeypatch) -> None:
 
     assert response.status_code == 200
     assert engine.calls[0]["model"] == "qwen3"
+
+
+def test_create_session_does_not_call_license_gate(monkeypatch) -> None:
+    class FailingLicenseClient:
+        def require_valid_license(self) -> None:
+            raise AssertionError("session creation must not call license validation")
+
+    engine = _FakeEngine()
+    monkeypatch.setattr(deps_license, "get_license_client", lambda: FailingLicenseClient())
+
+    with _client(engine, monkeypatch) as client:
+        response = client.post("/api/sessions", json={"intent": "demo"})
+
+    assert response.status_code == 200
+    assert response.json() == {"session_id": "session-1"}
 
 
 def test_create_session_rejects_model_outside_allowlist(monkeypatch) -> None:
