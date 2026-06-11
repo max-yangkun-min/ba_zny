@@ -49,6 +49,10 @@ const VibeCodingPreviewPanel = lazyNamed(
   () => import("./VibeCodingPreviewPanel"),
   "VibeCodingPreviewPanel",
 )
+const AccessUrlPanel = lazyNamed(
+  () => import("../studio/vibe-coding-v2/AccessUrlPanel"),
+  "AccessUrlPanel",
+)
 
 function TabBar({
   tabs,
@@ -352,8 +356,11 @@ export function RightPanel() {
       result.push(["vibe-service", "服务管理"])
       result.push(["vibe-preview", "测试预览"])
     }
+    if (isVibeCodingV2) {
+      result.push(["vibe-access", "访问地址"])
+    }
     return result
-  }, [hasPlan, hasSkillTest, isVibeCoding])
+  }, [hasPlan, hasSkillTest, isVibeCoding, isVibeCodingV2])
 
   // Fall back to "preview" if current tab is no longer valid
   const effectiveTab = useMemo(() => {
@@ -424,6 +431,10 @@ export function RightPanel() {
               sessionId={activeSessionId}
               variant={isVibeCodingV2 ? "v2" : "legacy"}
             />
+          </Suspense>
+        ) : effectiveTab === "vibe-access" && activeSessionId ? (
+          <Suspense fallback={<PanelLoading label="加载访问地址中..." />}>
+            <AccessUrlPanel sessionId={activeSessionId} />
           </Suspense>
         ) : activeSessionId ? (
           <PlanPanel sessionId={activeSessionId} />

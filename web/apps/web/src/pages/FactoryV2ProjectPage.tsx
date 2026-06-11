@@ -8,7 +8,7 @@ import {
   type MessageContentPart,
   type MessageContent,
 } from "@blade-hq/agent-kit/react"
-import { publishedAppsApi, type PublishedApp } from "@blade-hq/agent-kit/react"
+import type { PublishedApp } from "@blade-hq/agent-kit/react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import Editor, { loader } from "@monaco-editor/react"
 import {
@@ -105,6 +105,13 @@ async function fetchProjectSessions(projectId: string): Promise<FactoryV2Session
   const resp = await fetch(`${API}/projects/${projectId}/sessions`)
   if (!resp.ok) return []
   return resp.json()
+}
+
+async function fetchProjectPublishedApps(projectId: string): Promise<PublishedApp[]> {
+  const resp = await fetch(`${API}/projects/${projectId}/published-apps`)
+  if (!resp.ok) return []
+  const data: { items: PublishedApp[] } = await resp.json()
+  return data.items
 }
 
 async function registerSession(
@@ -1521,19 +1528,11 @@ function PublishPanel({ projectId }: { projectId: string }) {
     queryFn: () => fetchProjectSessions(projectId),
     enabled: !!projectId,
   })
-  const projectSessions = sessionsQuery.data ?? []
-  const projectSessionIds = useMemo(
-    () => new Set(projectSessions.map((s) => s.session_id)),
-    [projectSessions],
-  )
-
+  const _projectSessions = sessionsQuery.data ?? []
   const appsQuery = useQuery({
     queryKey: ["factory-v2", "published-apps", projectId],
-    queryFn: async () => {
-      const allApps = await publishedAppsApi.listPublishedApps()
-      return allApps.filter((app) => projectSessionIds.has(app.session_id))
-    },
-    enabled: projectSessionIds.size > 0,
+    queryFn: () => fetchProjectPublishedApps(projectId),
+    enabled: !!projectId,
     refetchInterval: 15_000,
   })
 

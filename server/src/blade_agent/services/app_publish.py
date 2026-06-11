@@ -385,9 +385,16 @@ class PublishService:
                 os_registered = not delete_result.ok
             return {"ok": True, "os_app_id": os_app_id or "", "os_registered": os_registered}
 
-    async def list_apps(self, *, user_id: str) -> list[dict[str, Any]]:
+    async def list_apps(
+        self,
+        *,
+        user_id: str,
+        session_ids: set[str] | None = None,
+    ) -> list[dict[str, Any]]:
         self.trigger_reconcile()
         records = await self._deploy_manager.list_deploys(user_id=user_id)
+        if session_ids is not None:
+            records = [r for r in records if r.session_id in session_ids]
         return [self._record_to_dict(record) for record in records]
 
     async def get_app(self, *, session_id: str, user_id: str) -> dict[str, Any]:
