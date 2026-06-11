@@ -16,12 +16,34 @@
 # 构建期镜像源参数：默认走清华公共源,gpu23 self-hosted runner 上由
 # workflow 覆盖为宿主 LAN 内的 Nexus 代理。与 cicd/Dockerfile.release 保持一致。
 ARG PYTHON_IMAGE=python:3.12-slim
+ARG DOTNET_SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:8.0
+
+# ---- minimax-docx builder（独立 stage，缓存友好）-------------------------
+# 层 1: SDK 镜像本身（极少变）
+# 层 2: NuGet restore（仅 csproj 变时才失效）
+# 层 3: dotnet publish（源码变时才失效）
+# 主镜像只 COPY 最终二进制，不带 SDK。
+FROM ${DOTNET_SDK_IMAGE} AS minimax-docx-builder
+ARG TARGETARCH
+
+COPY docker/sandbox-images/default/minimax-docx-src/MiniMaxAIDocx.Cli/MiniMaxAIDocx.Cli.csproj /src/MiniMaxAIDocx.Cli/
+COPY docker/sandbox-images/default/minimax-docx-src/MiniMaxAIDocx.Core/MiniMaxAIDocx.Core.csproj /src/MiniMaxAIDocx.Core/
+RUN dotnet restore /src/MiniMaxAIDocx.Cli/MiniMaxAIDocx.Cli.csproj
+
+COPY docker/sandbox-images/default/minimax-docx-src/ /src/
+RUN DOTNET_RID="linux-$([ "$TARGETARCH" = "amd64" ] && echo x64 || echo $TARGETARCH)" && \
+    dotnet publish /src/MiniMaxAIDocx.Cli/MiniMaxAIDocx.Cli.csproj \
+    -c Release -r "$DOTNET_RID" --self-contained true \
+    -p:PublishSingleFile=true -p:PublishTrimmed=false \
+    -o /out
+
+# ---- 主镜像 ---------------------------------------------------------------
+FROM ${PYTHON_IMAGE}
+
 ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
 ARG APT_HTTP_PROXY=
 ARG UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 ARG PYTHON_INDEX_TRUSTED_HOST=
-
-FROM ${PYTHON_IMAGE}
 
 ARG APT_MIRROR
 ARG APT_HTTP_PROXY
@@ -177,6 +199,10 @@ ENV HOME=/root \
 # GitHub 访问代理：国内网络直连 github.com 常超时，统一改写到 ghfast.top 镜像。
 # 固化到镜像后，沙盒内 git clone、pip install git+https、go get 等都自动走代理。
 RUN git config --global url."https://ghfast.top/https://github.com/".insteadOf "https://github.com/"
+
+# ---- minimax-docx CLI（从 builder stage 拷贝发布产物）---------------------
+COPY --from=minimax-docx-builder /out/ /usr/local/lib/minimax-docx/
+RUN ln -s /usr/local/lib/minimax-docx/MiniMaxAIDocx.Cli /usr/local/bin/minimax-docx
 
 WORKDIR /root
 
