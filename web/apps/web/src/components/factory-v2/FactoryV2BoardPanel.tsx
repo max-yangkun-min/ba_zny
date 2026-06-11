@@ -233,7 +233,7 @@ function AssigneeAvatar({ name, type }: { name: string; type: AssigneeType }) {
 
 function getSessionUrl(task: FactoryV2BoardTask) {
   if (!task.session_id) return null
-  return task.solution_id ? `/sol/${task.solution_id}/sess/${task.session_id}` : `/sess/${task.session_id}`
+  return task.solution_id ? `/sol/${task.solution_id}/sess/${task.session_id}` : `/chat/${task.session_id}`
 }
 
 interface TaskDialogState {
@@ -311,7 +311,14 @@ export function FactoryV2BoardPanel({
     () =>
       PROGRESS_COLUMNS.map((column) => ({
         ...column,
-        items: tasks.filter((item) => item.status === column.key),
+        items: tasks
+          .filter((item) => item.status === column.key)
+          .slice()
+          .sort((a, b) => {
+            const timeDiff = new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
+            if (timeDiff !== 0) return timeDiff
+            return b.id - a.id
+          }),
       })),
     [tasks],
   )
@@ -423,21 +430,21 @@ export function FactoryV2BoardPanel({
       }
 
       const agentConfig = agentConfigById[task.agent_config_id]
-      if (!agentConfig || !agentConfig.solution_id) {
+      if (!agentConfig) {
         throw new Error("当前任务未配置可用智能体")
       }
 
       setStartingTaskId(task.id)
       try {
         const created = await sessionsApi.createSessionWithRequest({
-          intent: task.title,
-          solution_id: agentConfig.solution_id,
+          intent: "",
+          solution_id: agentConfig.solution_id || undefined,
           biz_role_id: agentConfig.biz_role_id || null,
         })
         const now = new Date().toISOString()
         registerCreatedSession({
           id: created.session_id,
-          intent: task.title,
+          intent: "",
           status: "created",
           created_at: now,
           updated_at: now,
@@ -449,12 +456,12 @@ export function FactoryV2BoardPanel({
           session_id: created.session_id,
           session_type: agentConfig.agent_key,
           label: task.title,
-          solution_id: agentConfig.solution_id,
-          biz_role_id: agentConfig.biz_role_id,
+          solution_id: agentConfig.solution_id || "",
+          biz_role_id: agentConfig.biz_role_id || "",
         })
         const updated = await updateBoardTask(projectId, task.id, {
           session_id: created.session_id,
-          solution_id: agentConfig.solution_id,
+          solution_id: agentConfig.solution_id || null,
           biz_role_id: agentConfig.biz_role_id || null,
           status: "in_progress",
         })
@@ -502,10 +509,12 @@ export function FactoryV2BoardPanel({
             : (agentConfigs.find((item) => item.id === selectedAgentId)?.alias ?? ""),
         agent_config_id: assigneeType === "agent" && typeof selectedAgentId === "number" ? selectedAgentId : null,
       })
-      if (assigneeType === "agent") {
-        await ensureTaskSession(createdTask)
-      }
       setDialogState(null)
+      if (assigneeType === "agent") {
+        void ensureTaskSession(createdTask).catch((error) => {
+          window.alert(error instanceof Error ? error.message : "启动任务失败")
+        })
+      }
       return
     }
 
@@ -526,10 +535,12 @@ export function FactoryV2BoardPanel({
         clear_agent_config_id: assigneeType === "user",
       },
     })
-    if (assigneeType === "agent") {
-      await ensureTaskSession(updatedTask)
-    }
     setDialogState(null)
+    if (assigneeType === "agent") {
+      void ensureTaskSession(updatedTask).catch((error) => {
+        window.alert(error instanceof Error ? error.message : "启动任务失败")
+      })
+    }
   }, [
     agentConfigs,
     assigneeType,
@@ -550,12 +561,12 @@ export function FactoryV2BoardPanel({
 
   return (
     <>
-      <div className="min-h-[max(560px,calc(100vh-180px))] overflow-x-auto">
-        <div className="grid min-w-[1200px] grid-cols-5 gap-3">
+      <div className="h-[calc(100vh-180px)] overflow-x-auto overflow-y-hidden">
+        <div className="grid h-full min-w-[1200px] grid-cols-5 gap-3">
           {boardColumns.map((column) => (
             <section
               key={column.key}
-              className={`min-h-[max(560px,calc(100vh-180px))] min-w-0 rounded-lg border border-[hsl(var(--border))] p-3 ${PROGRESS_COLUMN_BG_CLASS[column.key]}`}
+              className={`flex h-full min-w-0 flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] p-3 ${PROGRESS_COLUMN_BG_CLASS[column.key]}`}
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -573,7 +584,7 @@ export function FactoryV2BoardPanel({
                   <Plus size={14} />
                 </button>
               </div>
-              <div className="mt-3 grid gap-2.5">
+              <div className="mt-3 grid min-h-0 flex-1 auto-rows-max gap-2.5 overflow-y-auto pr-1">
                 {column.items.map((item) => (
                   <button
                     key={item.id}
@@ -608,7 +619,7 @@ export function FactoryV2BoardPanel({
                           }}
                         >
                           <ArrowUpRight size={12} />
-                          <span>去对话</span>
+                          <span>进入会话</span>
                         </button>
                       ) : startingTaskId === item.id ? (
                         <span className="inline-flex items-center gap-1 text-[11px] text-[hsl(var(--muted-foreground))]">
