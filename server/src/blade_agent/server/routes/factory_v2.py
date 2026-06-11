@@ -238,8 +238,6 @@ async def list_dir(
     entries = []
     try:
         for child in sorted(resolved.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
-            if child.name.startswith("."):
-                continue
             entries.append(
                 {
                     "name": child.name,
