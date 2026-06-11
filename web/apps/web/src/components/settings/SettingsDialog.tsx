@@ -566,6 +566,20 @@ function GeneralPanel(props: GeneralPanelProps) {
             升级
           </button>
         </div>
+
+        <div className="space-y-2 border-t border-[hsl(var(--border))] pt-4">
+          <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">
+            高级
+          </div>
+          <a
+            href="/settings/llm-obs"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-block text-sm text-[hsl(var(--primary))] hover:underline"
+          >
+            LLM 观测面板
+          </a>
+        </div>
       </div>
 
       <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-3">

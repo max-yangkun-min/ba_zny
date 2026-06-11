@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query"
 import { Activity, Database, Percent, RefreshCw } from "lucide-react"
 import { useMemo, useState } from "react"
-import { useLocation } from "wouter"
 import {
   CartesianGrid,
   Legend,
@@ -15,8 +14,6 @@ import {
 
 import type { CacheStatsResponse } from "@/lib/stats-api"
 import { fetchCacheStats } from "@/lib/stats-api"
-import { StudioSharedSidebar } from "../StudioSharedSidebar"
-
 type Interval = "5m" | "1h" | "1d"
 type Source = "ui" | "sdk" | "all"
 
@@ -68,7 +65,6 @@ function StatCard({
 }
 
 export function LLMObservationPage() {
-  const [, setLocation] = useLocation()
   const [interval, setInterval_] = useState<Interval>("1h")
   const [source, setSource] = useState<Source>("all")
   const [range, setRange] = useState("24h")
@@ -107,17 +103,7 @@ export function LLMObservationPage() {
   const summary = data?.summary
 
   return (
-    <div className="studio flex h-screen bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
-      <StudioSharedSidebar
-        activeKey="llm"
-        onGoSolution={() => setLocation("/studio/prod_solution")}
-        onGoAgent={() => setLocation("/studio/prod_agents")}
-        onGoUser={() => setLocation("/studio/prod_users")}
-        onGoWork={() => setLocation("/studio/prod_workspaces")}
-        onGoSkill={() => setLocation("/studio/prod_agents/skills")}
-        onGoDesign={() => setLocation("/studio/prod_agents/design")}
-        onGoLLM={() => setLocation("/studio/llm-observation")}
-      />
+    <div className="flex h-screen bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
       <main className="flex flex-1 flex-col overflow-hidden">
       <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-6 py-4">
         <h1 className="text-lg font-semibold">LLM 观测</h1>

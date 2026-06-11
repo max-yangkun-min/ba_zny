@@ -8,16 +8,14 @@ export function StudioSharedSidebar({
   onGoWork,
   onGoSkill,
   onGoDesign,
-  onGoLLM,
 }: {
-  activeKey: "solution" | "agent" | "user" | "work" | "skill" | "design" | "llm"
+  activeKey: "solution" | "agent" | "user" | "work" | "skill" | "design"
   onGoSolution: () => void
   onGoAgent: () => void
   onGoUser?: () => void
   onGoWork?: () => void
   onGoSkill?: () => void
   onGoDesign?: () => void
-  onGoLLM?: () => void
 }) {
   return (
     <aside className="flex w-36 shrink-0 flex-col border-r border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.35)]">
@@ -95,19 +93,6 @@ export function StudioSharedSidebar({
             type="button"
           >
             设计
-          </button>
-        ) : null}
-        {onGoLLM ? (
-          <button
-            className={`w-full px-3 py-2 text-left text-sm font-medium transition ${
-              activeKey === "llm"
-                ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))] shadow-sm"
-                : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--card)/0.4)]"
-            }`}
-            onClick={onGoLLM}
-            type="button"
-          >
-            LLM 观测
           </button>
         ) : null}
       </div>

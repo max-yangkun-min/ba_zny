@@ -183,7 +183,13 @@ function MainApp() {
       <Route path="/studio/prod_solution/:prodSolutionId" component={ProdSolutionPage} />
       <Route path="/studio/prod_solution" component={ProdSolutionPage} />
       <Route path="/studio/vibe-coding" component={VibeCodingPage} />
-      <Route path="/studio/llm-observation" component={LLMObservationPage} />
+      <Route path="/settings/llm-obs" component={LLMObservationPage} />
+      <Route path="/studio">
+        <Redirect to="/studio/prod_workspaces" />
+      </Route>
+      <Route path="/studio/*">
+        <Redirect to="/studio/prod_workspaces" />
+      </Route>
       <Route path="/ship-attack" component={ShipAttackPage} />
       <Route path="/skill_test" component={SkillTestPage} />
       <Route path="/env" component={EnvPage} />
@@ -222,9 +228,7 @@ function MainApp() {
       <Route path="/sol/:solutionId" component={SolutionAppListRoute} />
       <Route path="/chat/:sessionId" component={ChatSessionRoute} />
       <Route path="/chat" component={HomePage} />
-      <Route>
-        <Redirect to="/chat" />
-      </Route>
+      <Route component={NotFoundPage} />
     </Switch>
   )
 }
@@ -343,6 +347,23 @@ function getReplaySpeedFromSearch(searchString: string): ReplaySpeed {
     return Number(speed) as ReplaySpeed
   }
   return 1
+}
+
+function NotFoundPage() {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-[hsl(var(--background))] px-6 text-[hsl(var(--foreground))]">
+      <div className="text-center">
+        <p className="text-4xl font-bold">404</p>
+        <p className="mt-2 text-sm text-[hsl(var(--muted-foreground))]">页面不存在</p>
+        <a
+          href="/chat"
+          className="mt-4 inline-block rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+        >
+          返回首页
+        </a>
+      </div>
+    </div>
+  )
 }
 
 function AppLoading() {
