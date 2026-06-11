@@ -11,6 +11,7 @@ export interface CreateSessionRequest {
   biz_role_id?: string | null
   primary_skill_id?: string | null
   workspace_id?: string | null
+  is_persistent?: boolean | null
   model?: string | null
   software_factory_id?: number | null
   memory_enabled?: boolean | null
@@ -145,6 +146,7 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     memory_enabled: request.memory_enabled ?? null,
     primary_skill_id: request.primary_skill_id ?? null,
     workspace_id: request.workspace_id ?? null,
+    is_persistent: request.is_persistent ?? null,
     software_factory_id: request.software_factory_id ?? null,
     env: request.env,
     disable_tools: request.disable_tools ?? null,

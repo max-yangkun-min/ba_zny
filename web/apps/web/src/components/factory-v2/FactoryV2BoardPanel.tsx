@@ -531,6 +531,7 @@ export function FactoryV2BoardPanel({
           intent: task.title,
           solution_id: agentConfig.solution_id || undefined,
           biz_role_id: agentConfig.biz_role_id || null,
+          is_persistent: true,
         })
         const now = new Date().toISOString()
         registerCreatedSession({
