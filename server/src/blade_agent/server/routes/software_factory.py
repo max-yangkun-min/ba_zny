@@ -16,7 +16,6 @@ from blade_agent.server.deps import (
     get_user_db,
 )
 from blade_agent.server.deps import get_engine
-from blade_agent.server.deps_license import require_license
 from blade_agent.server.routes._factory_import_export import (
     build_factory_export_response,
     import_factory_archive,
@@ -327,7 +326,6 @@ def export_factory_project(
 def import_factory_project(
     file: UploadFile = File(...),
     user_id: str = Depends(get_current_user_id),
-    _lc: None = Depends(require_license),
 ):
     """从导出的 zip 创建新 factory 项目。"""
     store = get_software_factory_store()
@@ -419,7 +417,6 @@ async def upload_software_factory_documents(
 def ensure_software_factory_issue_session(
     software_id: int,
     user_id: str = Depends(get_current_user_id),
-    _lc: None = Depends(require_license),
 ):
     store = get_software_factory_store()
     engine = get_engine()
@@ -481,7 +478,6 @@ def bind_software_factory_topic_module_session(
     module_key: str,
     body: BindSoftwareFactoryTopicModuleSessionRequest,
     user_id: str = Depends(get_current_user_id),
-    _lc: None = Depends(require_license),
 ):
     store = get_software_factory_store()
     engine = get_engine()

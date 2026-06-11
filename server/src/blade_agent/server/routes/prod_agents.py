@@ -23,7 +23,6 @@ from blade_agent.server.deps import (
     get_current_user_id,
     get_engine,
 )
-from blade_agent.server.deps_license import require_license
 from blade_agent.host.sessions import TemplateId
 from blade_agent.host.skills.registry import canonical_to_disk
 from blade_agent.host.solutions import SolutionNotFound
@@ -931,7 +930,6 @@ def delete_prod_agent(
 def start_prod_agent_session(
     record_id: str,
     user_id: str = Depends(get_current_user_id),
-    _lc: None = Depends(require_license),
 ) -> dict[str, Any]:
     if record_id == GENERAL_BLADEAI_AGENT_ID:
         raise HTTPException(422, "bladeai通用助手不支持从此处发起会话")
