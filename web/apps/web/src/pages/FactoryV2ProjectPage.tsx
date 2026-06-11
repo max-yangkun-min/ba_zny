@@ -1,5 +1,6 @@
 import { CenterPanel } from "@/components/layout/CenterPanel"
 import { FactoryV2Header } from "@/components/layout/FactoryV2Header"
+import { FactoryV2BoardPanel } from "@/components/factory-v2/FactoryV2BoardPanel"
 import {
   sessionsApi,
   useChatStore,
@@ -11,6 +12,7 @@ import {
 import type { PublishedApp } from "@blade-hq/agent-kit/react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import Editor, { loader } from "@monaco-editor/react"
+import { AgentConfigModal } from "@/components/factory-v2/AgentConfigModal"
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -27,6 +29,7 @@ import {
   Rocket,
   Save,
   Server,
+  Settings,
   X,
 } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -64,6 +67,22 @@ interface FactoryV2Session {
   solution_id: string
   biz_role_id: string
   created_at: string
+}
+
+interface FactoryV2BoardTask {
+  id: number
+  project_id: number
+  title: string
+  description: string
+  status: string
+  assignee_type: "user" | "agent"
+  assignee_name: string
+  agent_config_id: number | null
+  session_id: string | null
+  solution_id: string | null
+  biz_role_id: string | null
+  created_at: string
+  updated_at: string
 }
 
 
@@ -104,6 +123,42 @@ async function fetchProject(id: string): Promise<FactoryV2Project> {
 async function fetchProjectSessions(projectId: string): Promise<FactoryV2Session[]> {
   const resp = await fetch(`${API}/projects/${projectId}/sessions`)
   if (!resp.ok) return []
+  return resp.json()
+}
+
+async function fetchBoardTasks(projectId: string): Promise<FactoryV2BoardTask[]> {
+  const resp = await fetch(`${API}/projects/${projectId}/board-tasks`)
+  if (!resp.ok) return []
+  return resp.json()
+}
+
+async function createBoardTask(
+  projectId: string,
+  payload: {
+    title: string
+    description: string
+    status: string
+    assignee_type: "user" | "agent"
+    assignee_name: string
+    agent_config_id?: number | null
+  },
+): Promise<FactoryV2BoardTask> {
+  const resp = await fetch(`${API}/projects/${projectId}/board-tasks`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  if (!resp.ok) throw new Error("Failed to create board task")
+  return resp.json()
+}
+
+async function updateBoardTask(projectId: string, taskId: number, payload: Record<string, unknown>): Promise<FactoryV2BoardTask> {
+  const resp = await fetch(`${API}/projects/${projectId}/board-tasks/${taskId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  if (!resp.ok) throw new Error("Failed to update board task")
   return resp.json()
 }
 
@@ -189,47 +244,35 @@ async function commitAndPushProject(projectId: string, message: string): Promise
   if (!resp.ok) throw new Error(await resp.text())
 }
 
+async function fetchGitFileDiff(projectId: string, path: string): Promise<{ type: "new" | "diff"; content: string }> {
+  const resp = await fetch(`${API}/projects/${projectId}/git/diff?path=${encodeURIComponent(path)}`)
+  if (!resp.ok) throw new Error(await resp.text())
+  return resp.json()
+}
+
 loader.config({ monaco })
 
 const SAVE_KEY = monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS
 
-// ── Session type config ────────────────────────────────────────────────────
+// ── Agent config (from DB) ─────────────────────────────────────────────────
 
-interface SessionTypeConfig {
-  key: string
-  label: string
+interface FactoryV2AgentConfig {
+  id: number
+  project_id: number
+  agent_key: string
+  alias: string
   solution_id: string
   biz_role_id: string
-  intent: string
+  sort_order: number
+  created_at: string
+  updated_at: string
 }
 
-const SESSION_TYPES: SessionTypeConfig[] = [
-  {
-    key: "requirements",
-    label: "需求讨论",
-    solution_id: "software_factory",
-    biz_role_id: "sf_prd",
-    intent: "需求讨论",
-  },
-  {
-    key: "ui_design",
-    label: "UI 设计",
-    solution_id: "software_factory",
-    biz_role_id: "sf_ui_design",
-    intent: "UI 设计",
-  },
-  {
-    key: "coding",
-    label: "代码开发",
-    solution_id: "vibe-coding-v2",
-    biz_role_id: "",
-    intent: "代码开发",
-  },
-]
-
-const SESSION_TYPE_LABELS: Record<string, string> = Object.fromEntries(
-  SESSION_TYPES.map((t) => [t.key, t.label]),
-)
+async function fetchAgentConfigs(projectId: string): Promise<FactoryV2AgentConfig[]> {
+  const resp = await fetch(`${API}/projects/${projectId}/agent-configs`)
+  if (!resp.ok) return []
+  return resp.json()
+}
 
 // ── Tab definitions ────────────────────────────────────────────────────────
 
@@ -264,6 +307,15 @@ export function FactoryV2ProjectPage() {
 
   const project = projectQuery.data
 
+  const headerGitQuery = useQuery({
+    queryKey: ["factory-v2", "git-status", projectId],
+    queryFn: () => fetchGitStatus(projectId),
+    enabled: !!projectId,
+    staleTime: 30_000,
+  })
+  const headerGit = headerGitQuery.data
+  const [showAgentSettings, setShowAgentSettings] = useState(false)
+
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
       <FactoryV2Header />
@@ -289,9 +341,27 @@ export function FactoryV2ProjectPage() {
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-1.5">
-          <span className="rounded-full border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 px-2 py-0.5 text-xs font-semibold text-[hsl(var(--primary))]">
-            本地目录
-          </span>
+          {project?.dir_path ? (
+            <span className="truncate rounded-full border border-blue-500/25 bg-blue-500/10 px-2 py-0.5 font-mono text-xs font-semibold text-blue-600 dark:text-blue-400" title={project.dir_path}>
+              {project.dir_path}
+            </span>
+          ) : null}
+          {headerGit?.has_project_repo ? (
+            <span
+              className="rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400"
+              title={headerGit.project_repo}
+            >
+              Gitea 已关联
+            </span>
+          ) : null}
+          <button
+            type="button"
+            className="shrink-0 rounded-md border border-[hsl(var(--border))] p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+            onClick={() => setShowAgentSettings(true)}
+            title="智能体配置"
+          >
+            <Settings size={14} />
+          </button>
         </div>
       </div>
 
@@ -321,12 +391,16 @@ export function FactoryV2ProjectPage() {
       {/* Tab content */}
       <div className={`min-h-0 flex-1 overflow-hidden bg-[hsl(var(--muted))]/50 ${activeTab === "code" ? "p-0" : "p-3"}`}>
         {activeTab === "chat" ? <ChatPanel projectId={projectId} project={project ?? null} /> : null}
-        {activeTab === "board" ? <BoardPanel /> : null}
+        {activeTab === "board" ? <FactoryV2BoardPanel projectId={projectId} project={project ?? null} /> : null}
         {activeTab === "code" ? <CodePanel project={project ?? null} /> : null}
         {activeTab === "git" ? <GitPanel project={project ?? null} /> : null}
         {activeTab === "service" ? <ServicePanel projectId={projectId} /> : null}
         {activeTab === "publish" ? <PublishPanel projectId={projectId} /> : null}
       </div>
+
+      {showAgentSettings ? (
+        <AgentConfigModal projectId={projectId} onClose={() => setShowAgentSettings(false)} />
+      ) : null}
     </div>
   )
 }
@@ -337,7 +411,7 @@ type FactoryV2ProjectBrief = Pick<FactoryV2Project, "name" | "description" | "di
 
 function normalizeText(value?: string | null) {
   const text = (value ?? "").trim()
-  return text.length > 0 ? text : "未填写"
+  return text.length > 0 ? text : ""
 }
 
 function buildProjectContext(project: FactoryV2ProjectBrief | null) {
@@ -387,6 +461,15 @@ function stashBridgePayload(
   localStorage.setItem(`${PROJECT_BRIDGE_KEY_PREFIX}:${sessionId}`, JSON.stringify(payload))
 }
 
+function getMessageContentText(content: MessageContent): string {
+  if (typeof content === "string") return content.trim()
+  return content
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .join("\n")
+    .trim()
+}
+
 function ChatPanel({ projectId, project }: { projectId: string; project: FactoryV2Project | null }) {
   const queryClient = useQueryClient()
   const registerCreatedSession = useSessionStore((s) => s.registerCreatedSession)
@@ -396,13 +479,40 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
   const addDraftAppend = useUiBridgeStore((s) => s.addDraftAppend)
   const setActiveSession = useSessionStore((s) => s.setActiveSession)
 
+  const agentConfigsQuery = useQuery({
+    queryKey: ["factory-v2", "agent-configs", projectId],
+    queryFn: () => fetchAgentConfigs(projectId),
+    enabled: !!projectId,
+  })
+  const agentConfigs = agentConfigsQuery.data ?? []
+
+  const agentLabelMap = useMemo(
+    () => Object.fromEntries(agentConfigs.map((c) => [c.agent_key, c.alias])),
+    [agentConfigs],
+  )
+
   const sessionsQuery = useQuery({
     queryKey: ["factory-v2", "sessions", projectId],
     queryFn: () => fetchProjectSessions(projectId),
     enabled: !!projectId,
   })
+  const boardTasksQuery = useQuery({
+    queryKey: ["factory-v2", "board-tasks", projectId],
+    queryFn: () => fetchBoardTasks(projectId),
+    enabled: !!projectId,
+  })
 
   const sessions = sessionsQuery.data ?? []
+  const boardTasks = boardTasksQuery.data ?? []
+  const taskBySessionId = useMemo(
+    () =>
+      Object.fromEntries(
+        boardTasks
+          .filter((item): item is FactoryV2BoardTask & { session_id: string } => Boolean(item.session_id))
+          .map((item) => [item.session_id, item]),
+      ),
+    [boardTasks],
+  )
   const activeSession = sessions.find((s) => s.session_id === activeSessionId) ?? sessions[0] ?? null
   // Read session intents from session store (auto-generated titles)
   const allStoreSessions = useSessionStore((s) => s.sessions)
@@ -410,26 +520,37 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
     (factorySession: FactoryV2Session) => {
       const storeSession = allStoreSessions.find((s) => s.id === factorySession.session_id)
       const intent = storeSession?.intent
-      const typeLabel = SESSION_TYPE_LABELS[factorySession.session_type] ?? factorySession.session_type
-      // intent 等于创建时的默认值（和 typeLabel 相同）时视为未自动生成，用 fallback
+      const typeLabel = agentLabelMap[factorySession.session_type] ?? factorySession.session_type
       if (intent && intent !== typeLabel) return intent
       return factorySession.label || typeLabel
     },
-    [allStoreSessions],
+    [allStoreSessions, agentLabelMap],
   )
 
   const createSession = useCallback(
-    async (typeConfig: SessionTypeConfig) => {
-      setCreatingType(typeConfig.key)
+    async (agentConfig: FactoryV2AgentConfig) => {
+      setCreatingType(agentConfig.agent_key)
       setShowTypeMenu(false)
       try {
+        const createdTask = await createBoardTask(projectId, {
+          title: `给${agentConfig.alias}智能体的任务`,
+          description: "",
+          status: "in_progress",
+          assignee_type: "agent",
+          assignee_name: agentConfig.alias,
+          agent_config_id: agentConfig.id,
+        })
+        await updateBoardTask(projectId, createdTask.id, {
+          title: `给${agentConfig.alias}智能体的任务 ${createdTask.id}`,
+        })
+
         const resp = await fetch("/api/sessions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            intent: typeConfig.intent,
-            solution_id: typeConfig.solution_id,
-            biz_role_id: typeConfig.biz_role_id || null,
+            intent: "",
+            solution_id: agentConfig.solution_id || null,
+            biz_role_id: agentConfig.biz_role_id || null,
             is_persistent: true,
           }),
         })
@@ -438,27 +559,33 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
         const now = new Date().toISOString()
         registerCreatedSession({
           id: sessionId,
-          intent: typeConfig.intent,
+          intent: "",
           status: "created",
           created_at: now,
           updated_at: now,
-          solution_id: typeConfig.solution_id,
-          biz_role_id: typeConfig.biz_role_id || null,
+          solution_id: agentConfig.solution_id || null,
+          biz_role_id: agentConfig.biz_role_id || null,
           is_persistent: true,
         })
         await registerSession(projectId, {
           session_id: sessionId,
-          session_type: typeConfig.key,
-          label: typeConfig.label,
-          solution_id: typeConfig.solution_id,
-          biz_role_id: typeConfig.biz_role_id,
+          session_type: agentConfig.agent_key,
+          label: agentConfig.alias,
+          solution_id: agentConfig.solution_id,
+          biz_role_id: agentConfig.biz_role_id,
+        })
+        await updateBoardTask(projectId, createdTask.id, {
+          session_id: sessionId,
+          solution_id: agentConfig.solution_id || null,
+          biz_role_id: agentConfig.biz_role_id || null,
+          status: "in_progress",
         })
 
         const payload: { draftAppend?: string | null } = {
           draftAppend: undefined,
         }
 
-        if (typeConfig.key === "coding" && !sessions.some((session) => session.session_type === "coding")) {
+        if (agentConfig.agent_key === "coding" && !sessions.some((session) => session.session_type === "coding")) {
           const draftAppend = `进行相关开发工作：${normalizeText(project?.name)}:${normalizeText(project?.description)}`
           addDraftAppend(sessionId, draftAppend)
           payload.draftAppend = draftAppend
@@ -470,16 +597,17 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
             id: 0,
             project_id: Number(projectId),
             session_id: sessionId,
-            session_type: typeConfig.key,
-            label: typeConfig.label,
-            solution_id: typeConfig.solution_id,
-            biz_role_id: typeConfig.biz_role_id,
+            session_type: agentConfig.agent_key,
+            label: agentConfig.alias,
+            solution_id: agentConfig.solution_id,
+            biz_role_id: agentConfig.biz_role_id,
             created_at: now,
           }
           return [newItem, ...current.filter((session) => session.session_id !== sessionId)]
         })
         stashBridgePayload(sessionId, payload)
         setActiveSession(sessionId)
+        void queryClient.invalidateQueries({ queryKey: ["factory-v2", "board-tasks", projectId] })
         void queryClient.invalidateQueries({ queryKey: ["factory-v2", "sessions", projectId] })
         setActiveSessionId(sessionId)
       } finally {
@@ -499,7 +627,9 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
 
   const openSession = useCallback(
     (session: FactoryV2Session) => {
-      const url = `/sol/${session.solution_id}/sess/${session.session_id}`
+      const url = session.solution_id
+        ? `/sol/${session.solution_id}/sess/${session.session_id}`
+        : `/sess/${session.session_id}`
       window.open(url, "_blank", "noopener,noreferrer")
     },
     [],
@@ -534,17 +664,20 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
           </button>
           {/* Type menu */}
           {showTypeMenu ? (
-            <div className="absolute right-2 top-full z-10 mt-1 w-44 overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-lg">
-              {SESSION_TYPES.map((t) => (
+            <div className="absolute right-2 top-full z-10 mt-1 w-48 overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-lg">
+              {agentConfigs.map((c) => (
                 <button
-                  key={t.key}
+                  key={c.id}
                   type="button"
                   className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm hover:bg-[hsl(var(--muted))]"
-                  onClick={() => void createSession(t)}
+                  onClick={() => void createSession(c)}
                 >
-                  {t.label}
+                  {c.alias || c.agent_key}
                 </button>
               ))}
+              {agentConfigs.length === 0 ? (
+                <p className="px-3 py-2.5 text-xs text-[hsl(var(--muted-foreground))]">暂无智能体，请先配置</p>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -558,7 +691,7 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
         ) : (
           sessions.map((session) => {
             const isActive = session.session_id === (activeSession?.session_id ?? null)
-            const typeLabel = SESSION_TYPE_LABELS[session.session_type] ?? session.session_type
+            const typeLabel = agentLabelMap[session.session_type] ?? session.session_type
             const title = getSessionTitle(session)
             return (
               <div
@@ -605,6 +738,15 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
           title={getSessionTitle(activeSession)}
           onOpenFull={() => openSession(activeSession)}
           project={project}
+          task={taskBySessionId[activeSession.session_id] ?? null}
+          onTaskTitleChange={async (taskId, nextTitle) => {
+            await updateBoardTask(projectId, taskId, { title: nextTitle })
+            void queryClient.invalidateQueries({ queryKey: ["factory-v2", "board-tasks", projectId] })
+          }}
+          onTaskDescriptionChange={async (taskId, nextDescription) => {
+            await updateBoardTask(projectId, taskId, { description: nextDescription })
+            void queryClient.invalidateQueries({ queryKey: ["factory-v2", "board-tasks", projectId] })
+          }}
         />
       ) : (
         <div className="grid min-w-0 place-items-center overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-8 text-sm text-[hsl(var(--muted-foreground))]">
@@ -622,11 +764,17 @@ function SessionPreview({
   title,
   onOpenFull,
   project,
+  task,
+  onTaskTitleChange,
+  onTaskDescriptionChange,
 }: {
   session: FactoryV2Session
   title: string
   onOpenFull: () => void
   project: FactoryV2Project | null
+  task: FactoryV2BoardTask | null
+  onTaskTitleChange: (taskId: number, nextTitle: string) => Promise<void>
+  onTaskDescriptionChange: (taskId: number, nextDescription: string) => Promise<void>
 }) {
   const setActiveSession = useSessionStore((s) => s.setActiveSession)
   const patchSession = useSessionStore((s) => s.patchSession)
@@ -637,6 +785,7 @@ function SessionPreview({
   const [editValue, setEditValue] = useState("")
   const existingMessages = useChatStore((state) => state.messages[sessionId])
   const isFirstSend = (existingMessages?.length ?? 0) === 0
+  const syncedDescriptionRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (activeSessionId !== sessionId) {
@@ -656,9 +805,12 @@ function SessionPreview({
     if (trimmed && trimmed !== title) {
       await sessionsApi.updateSession(sessionId, { intent: trimmed })
       patchSession(sessionId, { intent: trimmed })
+      if (task) {
+        await onTaskTitleChange(task.id, trimmed)
+      }
     }
     setEditing(false)
-  }, [editValue, title, sessionId, patchSession])
+  }, [editValue, title, sessionId, patchSession, task, onTaskTitleChange])
 
   const onBeforeSend = useCallback(
     (content: MessageContent) => {
@@ -670,6 +822,16 @@ function SessionPreview({
     },
     [isFirstSend, project],
   )
+
+  useEffect(() => {
+    if (!task || normalizeText(task.description) || !existingMessages?.length) return
+    const firstUserMessage = existingMessages.find((message) => message.role === "user")
+    if (!firstUserMessage) return
+    const description = getMessageContentText(firstUserMessage.content)
+    if (!description || syncedDescriptionRef.current === description) return
+    syncedDescriptionRef.current = description
+    void onTaskDescriptionChange(task.id, description)
+  }, [existingMessages, onTaskDescriptionChange, task])
 
   return (
     <div className="flex min-w-0 flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
@@ -737,83 +899,6 @@ function SessionPreview({
           <CenterPanel onBeforeSend={onBeforeSend} />
         )}
       </div>
-    </div>
-  )
-}
-
-// ── Board Panel ────────────────────────────────────────────────────────────
-
-const BOARD_COLUMNS = [
-  {
-    title: "待处理",
-    chipClass: "",
-    tasks: [
-      { title: "合同状态枚举", desc: "补齐 active、expired、draft、archived。", tag: "架构师", tagClass: "border-violet-500/25 bg-violet-500/10 text-violet-700 dark:text-violet-400", avatar: "架", avatarClass: "bg-violet-600 text-white" },
-      { title: "筛选器交互", desc: "在客户列表顶部加入状态筛选。", tag: "前端", tagClass: "border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))]", avatar: "前", avatarClass: "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]" },
-    ],
-  },
-  {
-    title: "进行中",
-    chipClass: "border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))]",
-    tasks: [
-      { title: "列表查询改造", desc: "状态筛选同步 URL query 与 API 参数。", tag: "后端", tagClass: "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400", avatar: "后", avatarClass: "bg-emerald-600 text-white" },
-      { title: "逾期项目标记", desc: "按 dueDate 和合同状态计算风险态。", tag: "前端", tagClass: "border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))]", avatar: "前", avatarClass: "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]" },
-    ],
-  },
-  {
-    title: "待验证",
-    chipClass: "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400",
-    tasks: [
-      { title: "回归测试", desc: "客户列表、合同详情、权限视图。", tag: "测试", tagClass: "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400", avatar: "测", avatarClass: "bg-amber-500 text-white" },
-    ],
-  },
-  {
-    title: "完成",
-    chipClass: "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
-    tasks: [
-      { title: "项目索引", desc: "已完成本地目录与 repo 关联。", tag: "系统", tagClass: "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400", avatar: "OK", avatarClass: "bg-emerald-600 text-white" },
-    ],
-  },
-]
-
-function BoardPanel() {
-  return (
-    <div className="grid min-h-[max(560px,calc(100vh-180px))] grid-cols-4 gap-3">
-      {BOARD_COLUMNS.map((col) => (
-        <div key={col.title} className="overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/50">
-          <div className="flex items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3.5 py-3">
-            <strong className="text-[13px]">{col.title}</strong>
-            <span
-              className={`rounded-full border px-2 py-0.5 text-xs font-semibold ${col.chipClass || "border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--muted-foreground))]"}`}
-            >
-              {col.tasks.length}
-            </span>
-          </div>
-          <div className="grid gap-2.5 p-2.5">
-            {col.tasks.map((task) => (
-              <article
-                key={task.title}
-                className="grid gap-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3"
-              >
-                <strong className="text-[13px]">{task.title}</strong>
-                <p className="text-xs text-[hsl(var(--muted-foreground))]">{task.desc}</p>
-                <div className="flex items-center justify-between gap-2">
-                  <span
-                    className={`rounded-full border px-2 py-0.5 text-xs font-semibold ${task.tagClass}`}
-                  >
-                    {task.tag}
-                  </span>
-                  <span
-                    className={`grid h-6 w-6 place-items-center rounded-full text-[11px] font-extrabold ${task.avatarClass}`}
-                  >
-                    {task.avatar}
-                  </span>
-                </div>
-              </article>
-            ))}
-          </div>
-        </div>
-      ))}
     </div>
   )
 }
@@ -1249,6 +1334,54 @@ function gitChangeLabel(change: FactoryV2GitChange) {
   return { label: "Modified", className: "border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))]" }
 }
 
+function DiffView({ type, content }: { type: "new" | "diff"; content: string }) {
+  if (type === "new") {
+    return (
+      <pre className="h-full overflow-auto font-mono text-xs leading-5">
+        {content.split("\n").map((line, i) => (
+          <div key={i} className="flex">
+            <span className="inline-block w-10 shrink-0 select-none pr-2 text-right text-emerald-600/60">{i + 1}</span>
+            <span className="flex-1 whitespace-pre bg-emerald-500/10 px-2 text-emerald-800 dark:text-emerald-300">{line}</span>
+          </div>
+        ))}
+      </pre>
+    )
+  }
+
+  const lines = content.split("\n")
+  return (
+    <pre className="h-full overflow-auto font-mono text-xs leading-5">
+      {lines.map((line, i) => {
+        let bg = ""
+        let fg = "text-[hsl(var(--foreground))]"
+        let numColor = "text-[hsl(var(--muted-foreground))]/50"
+        if (line.startsWith("+++") || line.startsWith("---")) {
+          bg = "bg-[hsl(var(--muted))]/70"
+          fg = "text-[hsl(var(--foreground))] font-semibold"
+        } else if (line.startsWith("@@")) {
+          bg = "bg-blue-500/10"
+          fg = "text-blue-700 dark:text-blue-400"
+          numColor = "text-blue-500/50"
+        } else if (line.startsWith("+")) {
+          bg = "bg-emerald-500/15"
+          fg = "text-emerald-800 dark:text-emerald-300"
+          numColor = "text-emerald-600/60"
+        } else if (line.startsWith("-")) {
+          bg = "bg-red-500/15"
+          fg = "text-red-800 dark:text-red-300"
+          numColor = "text-red-600/60"
+        }
+        return (
+          <div key={i} className={`flex ${bg}`}>
+            <span className={`inline-block w-10 shrink-0 select-none pr-2 text-right ${numColor}`}>{i + 1}</span>
+            <span className={`flex-1 whitespace-pre px-2 ${fg}`}>{line}</span>
+          </div>
+        )
+      })}
+    </pre>
+  )
+}
+
 function GitPanel({ project }: { project: FactoryV2Project | null }) {
   const queryClient = useQueryClient()
   const projectId = project?.id ? String(project.id) : ""
@@ -1257,6 +1390,13 @@ function GitPanel({ project }: { project: FactoryV2Project | null }) {
   const [actionStatus, setActionStatus] = useState("")
   const [runningAction, setRunningAction] = useState<"init" | "stage" | "push" | null>(null)
   const [stagingPath, setStagingPath] = useState<string | null>(null)
+  const [selectedDiffPath, setSelectedDiffPath] = useState<string | null>(null)
+
+  const diffQuery = useQuery({
+    queryKey: ["factory-v2", "git-diff", projectId, selectedDiffPath],
+    queryFn: () => fetchGitFileDiff(projectId, selectedDiffPath!),
+    enabled: !!projectId && !!selectedDiffPath,
+  })
 
   const gitQuery = useQuery({
     queryKey: ["factory-v2", "git-status", projectId],
@@ -1341,14 +1481,14 @@ function GitPanel({ project }: { project: FactoryV2Project | null }) {
             <RefreshCw size={13} className={gitQuery.isFetching ? "animate-spin" : ""} />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[hsl(var(--muted))]/50 p-3.5">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {gitQuery.isLoading ? (
-            <div className="flex items-center gap-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-3 text-sm text-[hsl(var(--muted-foreground))]">
+            <div className="flex items-center gap-2 p-3.5 text-sm text-[hsl(var(--muted-foreground))]">
               <Loader2 size={14} className="animate-spin" />
               加载中...
             </div>
           ) : !gitStatus?.is_git ? (
-            <div className="grid gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-5">
+            <div className="grid gap-3 p-4">
               <strong className="text-sm">当前项目没有被 Git 管理</strong>
               <p className="text-sm text-[hsl(var(--muted-foreground))]">
                 初始化后可以查看变更并添加到提交中。
@@ -1364,62 +1504,99 @@ function GitPanel({ project }: { project: FactoryV2Project | null }) {
             </div>
           ) : (
             <>
-              <div className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-3">
-                <div className="min-w-0">
-                  <strong className="block truncate font-mono text-[13px]">{gitStatus.branch}</strong>
-                  <span className="block truncate text-xs text-[hsl(var(--muted-foreground))]">
-                    {gitStatus.project_repo || "未绑定项目仓库"}
+              {/* File list */}
+              <div className={`shrink-0 overflow-y-auto overscroll-contain bg-[hsl(var(--muted))]/50 p-3.5 ${selectedDiffPath ? "max-h-[40%]" : "min-h-0 flex-1"}`}>
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-3">
+                  <div className="min-w-0">
+                    <strong className="block truncate font-mono text-[13px]">{gitStatus.branch}</strong>
+                    <span className="block truncate text-xs text-[hsl(var(--muted-foreground))]">
+                      {gitStatus.project_repo || "未绑定项目仓库"}
+                    </span>
+                  </div>
+                  <span className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-semibold ${
+                    gitStatus.has_project_repo
+                      ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                      : "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                  }`}
+                  >
+                    {gitStatus.has_project_repo ? "仓库已绑定" : "未绑定仓库"}
                   </span>
                 </div>
-                <span className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-semibold ${
-                  gitStatus.has_project_repo
-                    ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                    : "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400"
-                }`}
-                >
-                  {gitStatus.has_project_repo ? "仓库已绑定" : "未绑定仓库"}
-                </span>
+
+                {changes.length === 0 ? (
+                  <p className="mt-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-8 text-center text-sm text-[hsl(var(--muted-foreground))]">
+                    没有未提交的变更
+                  </p>
+                ) : (
+                  <div className="mt-2 grid gap-2">
+                    {changes.map((change) => {
+                      const label = gitChangeLabel(change)
+                      const canStage = change.status === "modified" || change.status === "untracked"
+                      const isSelected = selectedDiffPath === change.path
+                      return (
+                        <div
+                          key={`${change.index_status}${change.worktree_status}:${change.path}`}
+                          className={`grid cursor-pointer grid-cols-[88px_1fr_42px_24px] items-center gap-2.5 rounded-lg border px-3 py-2.5 font-mono text-xs transition-colors ${
+                            isSelected
+                              ? "border-[hsl(var(--primary))]/40 bg-[hsl(var(--primary))]/5"
+                              : "border-[hsl(var(--border))] bg-[hsl(var(--card))] hover:bg-[hsl(var(--muted))]"
+                          }`}
+                          onClick={() => setSelectedDiffPath(isSelected ? null : change.path)}
+                          onKeyDown={(e) => { if (e.key === "Enter") setSelectedDiffPath(isSelected ? null : change.path) }}
+                        >
+                          <span className={`rounded-full border px-2 py-0.5 text-center font-sans text-xs font-semibold ${label.className}`}>
+                            {label.label}
+                          </span>
+                          <span className="truncate">{change.path}</span>
+                          <span className="text-right text-[hsl(var(--muted-foreground))]">
+                            {change.index_status}{change.worktree_status}
+                          </span>
+                          {canStage ? (
+                            <button
+                              type="button"
+                              className="grid h-6 w-6 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+                              title="添加到已暂存"
+                              disabled={stagingPath === change.path || runningAction !== null}
+                              onClick={(e) => { e.stopPropagation(); void stageOneChange(change.path) }}
+                            >
+                              {stagingPath === change.path ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
+                            </button>
+                          ) : (
+                            <span />
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
               </div>
 
-              {changes.length === 0 ? (
-                <p className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-8 text-center text-sm text-[hsl(var(--muted-foreground))]">
-                  没有未提交的变更
-                </p>
-              ) : (
-                <div className="grid gap-2">
-                  {changes.map((change) => {
-                    const label = gitChangeLabel(change)
-                    const canStage = change.status === "modified" || change.status === "untracked"
-                    return (
-                      <div
-                        key={`${change.index_status}${change.worktree_status}:${change.path}`}
-                        className="grid grid-cols-[88px_1fr_42px_24px] items-center gap-2.5 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2.5 font-mono text-xs"
-                      >
-                        <span className={`rounded-full border px-2 py-0.5 text-center font-sans text-xs font-semibold ${label.className}`}>
-                          {label.label}
-                        </span>
-                        <span className="truncate">{change.path}</span>
-                        <span className="text-right text-[hsl(var(--muted-foreground))]">
-                          {change.index_status}{change.worktree_status}
-                        </span>
-                        {canStage ? (
-                          <button
-                            type="button"
-                            className="grid h-6 w-6 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
-                            title="添加到已暂存"
-                            disabled={stagingPath === change.path || runningAction !== null}
-                            onClick={() => void stageOneChange(change.path)}
-                          >
-                            {stagingPath === change.path ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
-                          </button>
-                        ) : (
-                          <span />
-                        )}
+              {/* Diff preview */}
+              {selectedDiffPath ? (
+                <div className="min-h-0 flex-1 border-t border-[hsl(var(--border))]">
+                  <div className="flex items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]/50 px-3.5 py-2">
+                    <span className="truncate font-mono text-xs font-semibold">{selectedDiffPath}</span>
+                    <button
+                      type="button"
+                      className="grid h-5 w-5 shrink-0 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                      onClick={() => setSelectedDiffPath(null)}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                  <div className="min-h-0 flex-1 overflow-auto" style={{ height: "calc(100% - 33px)" }}>
+                    {diffQuery.isLoading ? (
+                      <div className="flex items-center gap-2 p-3.5 text-xs text-[hsl(var(--muted-foreground))]">
+                        <Loader2 size={12} className="animate-spin" /> 加载中...
                       </div>
-                    )
-                  })}
+                    ) : diffQuery.isError ? (
+                      <p className="p-3.5 text-xs text-red-500">加载失败</p>
+                    ) : (
+                      <DiffView type={diffQuery.data?.type ?? "diff"} content={diffQuery.data?.content ?? ""} />
+                    )}
+                  </div>
                 </div>
-              )}
+              ) : null}
             </>
           )}
         </div>
@@ -1755,6 +1932,16 @@ function ServicePanel({ projectId }: { projectId: string }) {
   const allStoreSessions = useSessionStore((s) => s.sessions)
   const [selectedService, setSelectedService] = useState<ServiceEntry | null>(null)
 
+  const agentConfigsQuery = useQuery({
+    queryKey: ["factory-v2", "agent-configs", projectId],
+    queryFn: () => fetchAgentConfigs(projectId),
+    enabled: !!projectId,
+  })
+  const serviceLabelMap = useMemo(
+    () => Object.fromEntries((agentConfigsQuery.data ?? []).map((c) => [c.agent_key, c.alias])),
+    [agentConfigsQuery.data],
+  )
+
   const sessionsQuery = useQuery({
     queryKey: ["factory-v2", "sessions", projectId],
     queryFn: () => fetchProjectSessions(projectId),
@@ -1795,7 +1982,7 @@ function ServicePanel({ projectId }: { projectId: string }) {
     const ports = detail.ports ?? []
     if (ports.length === 0) return []
     const storeSession = allStoreSessions.find((s) => s.id === fs.session_id)
-    const typeLabel = SESSION_TYPE_LABELS[fs.session_type] ?? fs.session_type
+    const typeLabel = serviceLabelMap[fs.session_type] ?? fs.session_type
     const title = storeSession?.intent && storeSession.intent !== typeLabel
       ? storeSession.intent
       : fs.label || typeLabel || "对话"

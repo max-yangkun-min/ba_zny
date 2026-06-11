@@ -29,3 +29,33 @@ class FactoryV2Session:
     solution_id: str
     biz_role_id: str
     created_at: str
+
+
+@dataclass
+class FactoryV2AgentConfig:
+    id: int
+    project_id: int
+    agent_key: str
+    alias: str
+    solution_id: str
+    biz_role_id: str
+    sort_order: int
+    created_at: str
+    updated_at: str
+
+
+@dataclass
+class FactoryV2Task:
+    id: int
+    project_id: int
+    title: str
+    description: str
+    status: str
+    assignee_type: str
+    assignee_name: str
+    agent_config_id: int | None
+    session_id: str | None
+    solution_id: str | None
+    biz_role_id: str | None
+    created_at: str
+    updated_at: str

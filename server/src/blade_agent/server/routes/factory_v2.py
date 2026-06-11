@@ -8,6 +8,7 @@ import logging
 import os
 import re
 from dataclasses import asdict
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -238,8 +239,6 @@ async def list_dir(
     entries = []
     try:
         for child in sorted(resolved.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
-            if child.name.startswith("."):
-                continue
             entries.append(
                 {
                     "name": child.name,
@@ -504,6 +503,211 @@ async def remove_project_session(
     return {"ok": True}
 
 
+# ── board tasks ────────────────────────────────────────────────────────────
+
+
+class CreateBoardTaskRequest(BaseModel):
+    title: str
+    description: str = ""
+    status: str = "unassigned"
+    assignee_type: str = "user"
+    assignee_name: str = ""
+    agent_config_id: int | None = None
+    session_id: str | None = None
+    solution_id: str | None = None
+    biz_role_id: str | None = None
+
+
+class UpdateBoardTaskRequest(BaseModel):
+    title: str | None = None
+    description: str | None = None
+    status: str | None = None
+    assignee_type: str | None = None
+    assignee_name: str | None = None
+    agent_config_id: int | None = None
+    clear_agent_config_id: bool = False
+    session_id: str | None = None
+    clear_session_id: bool = False
+    solution_id: str | None = None
+    clear_solution_id: bool = False
+    biz_role_id: str | None = None
+    clear_biz_role_id: bool = False
+
+
+@router.get("/projects/{project_id}/board-tasks")
+async def list_board_tasks(project_id: int, user_id: str = Depends(get_current_user_id)):
+    _get_project_or_404(project_id, user_id)
+    store = get_factory_v2_store()
+    return [asdict(task) for task in store.list_tasks(project_id)]
+
+
+@router.post("/projects/{project_id}/board-tasks")
+async def create_board_task(
+    project_id: int,
+    req: CreateBoardTaskRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    _get_project_or_404(project_id, user_id)
+    title = req.title.strip()
+    if not title:
+        raise HTTPException(400, "任务标题不能为空")
+    if req.assignee_type not in {"user", "agent"}:
+        raise HTTPException(400, "assignee_type 仅支持 user 或 agent")
+    status = "unassigned" if req.assignee_type == "user" else req.status
+    store = get_factory_v2_store()
+    task = store.create_task(
+        project_id,
+        title=title,
+        description=req.description.strip(),
+        status=status,
+        assignee_type=req.assignee_type,
+        assignee_name=req.assignee_name.strip(),
+        agent_config_id=req.agent_config_id,
+        session_id=req.session_id,
+        solution_id=req.solution_id,
+        biz_role_id=req.biz_role_id,
+    )
+    return asdict(task)
+
+
+@router.patch("/projects/{project_id}/board-tasks/{task_id}")
+async def update_board_task(
+    project_id: int,
+    task_id: int,
+    req: UpdateBoardTaskRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    _get_project_or_404(project_id, user_id)
+    store = get_factory_v2_store()
+    payload = req.model_dump(exclude_unset=True)
+    assignee_type = payload.get("assignee_type")
+    status = payload.get("status")
+    if assignee_type is not None and assignee_type not in {"user", "agent"}:
+        raise HTTPException(400, "assignee_type 仅支持 user 或 agent")
+    if assignee_type == "user":
+        status = "unassigned"
+
+    updates: dict[str, object] = {}
+    if "title" in payload:
+        updates["title"] = (req.title or "").strip()
+    if "description" in payload:
+        updates["description"] = (req.description or "").strip()
+    if "status" in payload or assignee_type == "user":
+        updates["status"] = status
+    if "assignee_type" in payload:
+        updates["assignee_type"] = assignee_type
+    if "assignee_name" in payload:
+        updates["assignee_name"] = (req.assignee_name or "").strip()
+    if req.clear_agent_config_id:
+        updates["agent_config_id"] = None
+    elif "agent_config_id" in payload:
+        updates["agent_config_id"] = req.agent_config_id
+    if req.clear_session_id:
+        updates["session_id"] = None
+    elif "session_id" in payload:
+        updates["session_id"] = req.session_id
+    if req.clear_solution_id:
+        updates["solution_id"] = None
+    elif "solution_id" in payload:
+        updates["solution_id"] = req.solution_id
+    if req.clear_biz_role_id:
+        updates["biz_role_id"] = None
+    elif "biz_role_id" in payload:
+        updates["biz_role_id"] = req.biz_role_id
+
+    task = store.update_task(task_id, project_id, **updates)
+    if not task:
+        raise HTTPException(404, "任务不存在")
+    return asdict(task)
+
+
+# ── agent configs ──────────────────────────────────────────────────────────
+
+
+class CreateAgentConfigRequest(BaseModel):
+    alias: str
+    agent_key: str = ""
+    solution_id: str = ""
+    biz_role_id: str = ""
+    sort_order: int = 0
+
+
+class UpdateAgentConfigRequest(BaseModel):
+    alias: str | None = None
+    agent_key: str | None = None
+    solution_id: str | None = None
+    biz_role_id: str | None = None
+    sort_order: int | None = None
+
+
+@router.get("/projects/{project_id}/agent-configs")
+async def list_agent_configs(project_id: int, user_id: str = Depends(get_current_user_id)):
+    _get_project_or_404(project_id, user_id)
+    store = get_factory_v2_store()
+    return [asdict(c) for c in store.list_agent_configs(project_id)]
+
+
+@router.post("/projects/{project_id}/agent-configs")
+async def create_agent_config(
+    project_id: int,
+    req: CreateAgentConfigRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    _get_project_or_404(project_id, user_id)
+    store = get_factory_v2_store()
+    agent_key = req.agent_key.strip() if req.agent_key else f"agent_{int(datetime.now(timezone.utc).timestamp() * 1000)}"
+    try:
+        config = store.add_agent_config(
+            project_id=project_id,
+            agent_key=agent_key,
+            alias=req.alias,
+            solution_id=req.solution_id,
+            biz_role_id=req.biz_role_id,
+            sort_order=req.sort_order,
+        )
+    except Exception as exc:
+        if "UNIQUE constraint" in str(exc):
+            raise HTTPException(409, f"agent_key '{req.agent_key}' 已存在") from exc
+        raise
+    return asdict(config)
+
+
+@router.patch("/projects/{project_id}/agent-configs/{config_id}")
+async def update_agent_config(
+    project_id: int,
+    config_id: int,
+    req: UpdateAgentConfigRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    _get_project_or_404(project_id, user_id)
+    store = get_factory_v2_store()
+    config = store.update_agent_config(
+        config_id,
+        project_id,
+        alias=req.alias,
+        agent_key=req.agent_key,
+        solution_id=req.solution_id,
+        biz_role_id=req.biz_role_id,
+        sort_order=req.sort_order,
+    )
+    if not config:
+        raise HTTPException(404, "智能体配置不存在")
+    return asdict(config)
+
+
+@router.delete("/projects/{project_id}/agent-configs/{config_id}")
+async def delete_agent_config(
+    project_id: int,
+    config_id: int,
+    user_id: str = Depends(get_current_user_id),
+):
+    _get_project_or_404(project_id, user_id)
+    store = get_factory_v2_store()
+    if not store.delete_agent_config(config_id, project_id):
+        raise HTTPException(404, "智能体配置不存在")
+    return {"ok": True}
+
+
 @router.get("/projects/{project_id}/published-apps")
 async def list_project_published_apps(
     project_id: int,
@@ -571,12 +775,12 @@ async def get_project_git_status(
     if not project_root.exists() or not project_root.is_dir():
         raise HTTPException(404, "项目目录不存在")
 
-    has_project_repo = bool(getattr(project, "gitea_repo", "").strip())
+    db_repo = getattr(project, "gitea_repo", "").strip()
     if not await _is_git_worktree(project_root):
         return {
             "is_git": False,
-            "has_project_repo": has_project_repo,
-            "project_repo": getattr(project, "gitea_repo", ""),
+            "has_project_repo": bool(db_repo),
+            "project_repo": db_repo,
             "branch": "",
             "remote_url": "",
             "changes": [],
@@ -585,11 +789,13 @@ async def get_project_git_status(
     _, branch, _ = await _run_git(project_root, "branch", "--show-current", check=False, timeout=5)
     _, remote_url, _ = await _run_git(project_root, "remote", "get-url", "origin", check=False, timeout=5)
     _, status_output, _ = await _run_git(project_root, "status", "--porcelain=v1", timeout=10)
+    remote_url = remote_url.strip()
+    has_project_repo = bool(db_repo) or bool(remote_url)
 
     return {
         "is_git": True,
         "has_project_repo": has_project_repo,
-        "project_repo": getattr(project, "gitea_repo", ""),
+        "project_repo": db_repo or remote_url,
         "branch": branch or "HEAD",
         "remote_url": remote_url,
         "changes": _parse_porcelain_status(status_output),
@@ -638,6 +844,45 @@ async def stage_project_file(
     return {"ok": True}
 
 
+@router.get("/projects/{project_id}/git/diff")
+async def get_project_git_diff(
+    project_id: int,
+    path: str = Query(...),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Return diff for a single file. For untracked files, return the full content."""
+    _, _, project_root = _resolve_project_root(project_id, user_id)
+    if not await _is_git_worktree(project_root):
+        raise HTTPException(400, "当前项目没有被 Git 管理")
+
+    # Check if the file is untracked
+    _, status_output, _ = await _run_git(
+        project_root, "status", "--porcelain=v1", "--", path, check=False, timeout=5,
+    )
+    is_untracked = status_output.strip().startswith("??")
+
+    if is_untracked:
+        file_path = project_root / path
+        if not file_path.is_file():
+            raise HTTPException(404, "文件不存在")
+        try:
+            content = file_path.read_text(errors="replace")[:200_000]
+        except Exception:
+            content = "(无法读取文件内容)"
+        return {"type": "new", "content": content}
+
+    # For tracked files, get diff (staged + unstaged)
+    _, diff_output, _ = await _run_git(
+        project_root, "diff", "HEAD", "--", path, check=False, timeout=10,
+    )
+    if not diff_output:
+        # Maybe only staged changes
+        _, diff_output, _ = await _run_git(
+            project_root, "diff", "--cached", "--", path, check=False, timeout=10,
+        )
+    return {"type": "diff", "content": diff_output or "(没有差异)"}
+
+
 @router.post("/projects/{project_id}/git/commit-push")
 async def commit_and_push_project(
     project_id: int,
@@ -646,11 +891,14 @@ async def commit_and_push_project(
     user_db: UserDB = Depends(get_user_db),
 ):
     project, _, project_root = _resolve_project_root(project_id, user_id)
-    repo_url = getattr(project, "gitea_repo", "").strip()
-    if not repo_url:
-        raise HTTPException(400, "项目没有绑定仓库，不能提交和推送")
     if not await _is_git_worktree(project_root):
         raise HTTPException(400, "当前项目没有被 Git 管理")
+    repo_url = getattr(project, "gitea_repo", "").strip()
+    if not repo_url:
+        _, remote_url, _ = await _run_git(project_root, "remote", "get-url", "origin", check=False, timeout=5)
+        repo_url = remote_url.strip()
+    if not repo_url:
+        raise HTTPException(400, "项目没有绑定仓库，不能提交和推送")
     message = req.message.strip()
     if not message:
         raise HTTPException(422, "提交说明不能为空")
