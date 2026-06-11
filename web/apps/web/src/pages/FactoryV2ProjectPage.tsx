@@ -162,6 +162,21 @@ async function updateBoardTask(projectId: string, taskId: number, payload: Recor
   return resp.json()
 }
 
+async function markTaskSessionForAutoTitle(sessionId: string, taskId: number): Promise<void> {
+  const resp = await fetch(`/api/sessions/${sessionId}/upset_extra_info`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      extra: {
+        source: "factory_v2_task",
+        task_id: String(taskId),
+        auto_title_after_user_messages: 1,
+      },
+    }),
+  })
+  if (!resp.ok) throw new Error("Failed to mark task session")
+}
+
 async function fetchProjectPublishedApps(projectId: string): Promise<PublishedApp[]> {
   const resp = await fetch(`${API}/projects/${projectId}/published-apps`)
   if (!resp.ok) return []
@@ -543,6 +558,7 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
         await updateBoardTask(projectId, createdTask.id, {
           title: `给${agentConfig.alias}智能体的任务 ${createdTask.id}`,
         })
+        const placeholderTitle = `给${agentConfig.alias}智能体的任务 ${createdTask.id}`
 
         const resp = await fetch("/api/sessions", {
           method: "POST",
@@ -556,6 +572,7 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
         })
         if (!resp.ok) throw new Error("创建会话失败")
         const { session_id: sessionId } = (await resp.json()) as { session_id: string }
+        await markTaskSessionForAutoTitle(sessionId, createdTask.id)
         const now = new Date().toISOString()
         registerCreatedSession({
           id: sessionId,
@@ -570,7 +587,7 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
         await registerSession(projectId, {
           session_id: sessionId,
           session_type: agentConfig.agent_key,
-          label: agentConfig.alias,
+          label: placeholderTitle,
           solution_id: agentConfig.solution_id,
           biz_role_id: agentConfig.biz_role_id,
         })
@@ -598,7 +615,7 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
             project_id: Number(projectId),
             session_id: sessionId,
             session_type: agentConfig.agent_key,
-            label: agentConfig.alias,
+            label: placeholderTitle,
             solution_id: agentConfig.solution_id,
             biz_role_id: agentConfig.biz_role_id,
             created_at: now,

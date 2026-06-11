@@ -134,11 +134,19 @@ class ForkResumeMixin:
             )
             interaction_start = len(pre_history_entries)
             user_msgs_before = count_user_message_entries(pre_history_entries)
-            intent_empty = not (session.intent if session is not None else "").strip()
+            session_title = (session.intent if session is not None else "").strip()
+            extra_info = self._session_manager.index.get_extra_info(session_id)
+            extra = extra_info.extra if extra_info is not None and isinstance(extra_info.extra, dict) else {}
+            auto_title_threshold_value = extra.get("auto_title_after_user_messages")
+            auto_title_threshold = (
+                int(auto_title_threshold_value)
+                if isinstance(auto_title_threshold_value, int) and auto_title_threshold_value > 0
+                else AUTO_TITLE_AFTER_USER_MESSAGES
+            )
             should_generate_title = (
                 message is not None
-                and intent_empty
-                and user_msgs_before + 1 == AUTO_TITLE_AFTER_USER_MESSAGES
+                and not session_title
+                and user_msgs_before + 1 == auto_title_threshold
             )
             result = await self._chat_orchestrator.chat(
                 ChatRequest(

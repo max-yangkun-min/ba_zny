@@ -71,6 +71,14 @@ const PROGRESS_COLUMNS: Array<{ key: ProgressLaneKey; title: string }> = [
   { key: "done", title: "完成" },
 ]
 
+function buildSyncedTaskTitle(rawLabel: string, intent: string): string {
+  const placeholderMatch = rawLabel.match(/^给.+智能体的任务\s*(\d+)$/)
+  if (placeholderMatch) {
+    return `${placeholderMatch[1]}.${intent}`
+  }
+  return `${rawLabel} / ${intent}`
+}
+
 const PROGRESS_COLUMN_BG_CLASS: Record<ProgressLaneKey, string> = {
   unassigned: "bg-[hsl(var(--card))]",
   not_started: "bg-[hsl(var(--card))]",
@@ -354,7 +362,7 @@ export function FactoryV2BoardPanel({
         const rawLabel = normalizeText(factorySession?.label)
         const intent = normalizeText(storeSession?.intent)
         if (!rawLabel || !intent || rawLabel === intent) return null
-        const combinedTitle = `${rawLabel} / ${intent}`
+        const combinedTitle = buildSyncedTaskTitle(rawLabel, intent)
         if (task.title === combinedTitle) return null
         if (syncingTaskIdsRef.current.has(task.id)) return null
         return { taskId: task.id, combinedTitle }
@@ -437,14 +445,14 @@ export function FactoryV2BoardPanel({
       setStartingTaskId(task.id)
       try {
         const created = await sessionsApi.createSessionWithRequest({
-          intent: "",
+          intent: task.title,
           solution_id: agentConfig.solution_id || undefined,
           biz_role_id: agentConfig.biz_role_id || null,
         })
         const now = new Date().toISOString()
         registerCreatedSession({
           id: created.session_id,
-          intent: "",
+          intent: task.title,
           status: "created",
           created_at: now,
           updated_at: now,
