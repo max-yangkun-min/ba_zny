@@ -79,6 +79,17 @@ function buildSyncedTaskTitle(rawLabel: string, intent: string): string {
   return `${rawLabel} / ${intent}`
 }
 
+function extractTurnText(blocks: Array<{ type: string; content: unknown }>): string {
+  return blocks
+    .filter((block) => block.type === "text")
+    .map((block) => {
+      if (typeof block.content === "string") return block.content
+      return ""
+    })
+    .join("\n")
+    .trim()
+}
+
 const PROGRESS_COLUMN_BG_CLASS: Record<ProgressLaneKey, string> = {
   unassigned: "bg-[hsl(var(--card))]",
   not_started: "bg-[hsl(var(--card))]",
@@ -272,6 +283,7 @@ export function FactoryV2BoardPanel({
   const [actionError, setActionError] = useState("")
   const [startingTaskId, setStartingTaskId] = useState<number | null>(null)
   const syncingTaskIdsRef = useRef<Set<number>>(new Set())
+  const syncingReviewTaskIdsRef = useRef<Set<number>>(new Set())
 
   const tasksQuery = useQuery({
     queryKey: ["factory-v2", "board-tasks", projectId],
@@ -292,10 +304,32 @@ export function FactoryV2BoardPanel({
   const tasks = tasksQuery.data ?? []
   const agentConfigs = agentConfigsQuery.data ?? []
   const projectSessions = projectSessionsQuery.data ?? []
+  const taskSessionIds = useMemo(
+    () => [...new Set(tasks.map((task) => task.session_id).filter((sessionId): sessionId is string => !!sessionId))],
+    [tasks],
+  )
   const agentConfigById = useMemo(
     () => Object.fromEntries(agentConfigs.map((item) => [item.id, item])),
     [agentConfigs],
   )
+  const taskReportsQuery = useQuery({
+    queryKey: ["factory-v2", "board-task-reports", projectId, taskSessionIds.join(",")],
+    queryFn: async () => {
+      const rows = await Promise.all(
+        taskSessionIds.map(async (sessionId) => {
+          const turns = await sessionsApi.getSessionTurns(sessionId)
+          const lastAssistantTurn = [...turns]
+            .reverse()
+            .find((turn) => turn.role === "assistant" && turn.status === "completed")
+          return [sessionId, lastAssistantTurn ? extractTurnText(lastAssistantTurn.blocks) : ""] as const
+        }),
+      )
+      return Object.fromEntries(rows)
+    },
+    enabled: !!projectId && taskSessionIds.length > 0,
+    refetchInterval: 5000,
+  })
+  const taskReports = taskReportsQuery.data ?? {}
   const assigneeOptions = useMemo<AssigneeOption[]>(
     () => [
       ...HUMAN_ASSIGNEES.map((name) => ({ id: `user:${name}`, name, type: "user" as const })),
@@ -393,6 +427,42 @@ export function FactoryV2BoardPanel({
       cancelled = true
     }
   }, [allStoreSessions, projectId, projectSessions, queryClient, tasks])
+
+  useEffect(() => {
+    const candidates = tasks
+      .filter((task) => task.session_id && task.status !== "in_review" && task.status !== "done")
+      .map((task) => {
+        const storeSession = allStoreSessions.find((item) => item.id === task.session_id)
+        if (!storeSession || storeSession.status !== "completed") return null
+        if (syncingReviewTaskIdsRef.current.has(task.id)) return null
+        return task.id
+      })
+      .filter((taskId): taskId is number => taskId !== null)
+
+    if (candidates.length === 0) return
+
+    let cancelled = false
+    const run = async () => {
+      for (const taskId of candidates) {
+        syncingReviewTaskIdsRef.current.add(taskId)
+        try {
+          await updateBoardTask(projectId, taskId, { status: "in_review" })
+        } catch {
+          // ignore background sync failure
+        } finally {
+          syncingReviewTaskIdsRef.current.delete(taskId)
+        }
+      }
+      if (!cancelled) {
+        void queryClient.invalidateQueries({ queryKey: ["factory-v2", "board-tasks", projectId] })
+      }
+    }
+
+    void run()
+    return () => {
+      cancelled = true
+    }
+  }, [allStoreSessions, projectId, queryClient, tasks])
 
   const resetDialogForm = useCallback(() => {
     setTitleInput("")
@@ -611,6 +681,14 @@ export function FactoryV2BoardPanel({
                         {item.assignee_name || "未分配"}
                       </span>
                     </div>
+                    {item.session_id && taskReports[item.session_id] ? (
+                      <div className="mt-2 rounded-md border border-emerald-200/80 bg-emerald-50/80 p-2">
+                        <div className="text-[10px] font-semibold text-emerald-700">智能体汇报</div>
+                        <div className="mt-1 line-clamp-4 whitespace-pre-wrap text-[11px] leading-5 text-emerald-950/85">
+                          {taskReports[item.session_id]}
+                        </div>
+                      </div>
+                    ) : null}
                     <div className="mt-2 flex items-center justify-between gap-2">
                       <span className="truncate text-[10px] text-[hsl(var(--muted-foreground)/0.7)]">
                         {item.session_id || (item.assignee_type === "agent" ? "智能体任务准备中" : "待人工处理")}
