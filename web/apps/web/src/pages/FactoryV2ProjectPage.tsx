@@ -209,21 +209,21 @@ const SESSION_TYPES: SessionTypeConfig[] = [
     label: "需求讨论",
     solution_id: "software_factory",
     biz_role_id: "sf_prd",
-    intent: "需求讨论",
+    intent: "",
   },
   {
     key: "ui_design",
     label: "UI 设计",
     solution_id: "software_factory",
     biz_role_id: "sf_ui_design",
-    intent: "UI 设计",
+    intent: "",
   },
   {
     key: "coding",
     label: "代码开发",
     solution_id: "vibe-coding-v2",
     biz_role_id: "",
-    intent: "代码开发",
+    intent: "",
   },
 ]
 
@@ -337,7 +337,7 @@ type FactoryV2ProjectBrief = Pick<FactoryV2Project, "name" | "description" | "di
 
 function normalizeText(value?: string | null) {
   const text = (value ?? "").trim()
-  return text.length > 0 ? text : "未填写"
+  return text.length > 0 ? text : ""
 }
 
 function buildProjectContext(project: FactoryV2ProjectBrief | null) {
@@ -778,7 +778,13 @@ const BOARD_COLUMNS = [
 
 function BoardPanel() {
   return (
-    <div className="grid min-h-[max(560px,calc(100vh-180px))] grid-cols-4 gap-3">
+    <div className="relative grid min-h-[max(560px,calc(100vh-180px))] grid-cols-4 gap-3">
+      <div className="absolute inset-0 z-50 flex items-center justify-center rounded-lg bg-black/50 backdrop-blur-sm">
+        <div className="rounded-xl border bg-[hsl(var(--card))] px-8 py-6 text-center shadow-lg">
+          <p className="text-lg font-semibold text-[hsl(var(--foreground))]">建设中</p>
+          <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">该功能正在开发中，敬请期待</p>
+        </div>
+      </div>
       {BOARD_COLUMNS.map((col) => (
         <div key={col.title} className="overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/50">
           <div className="flex items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3.5 py-3">
