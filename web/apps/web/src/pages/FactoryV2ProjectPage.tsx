@@ -1,5 +1,6 @@
 import { CenterPanel } from "@/components/layout/CenterPanel"
 import { FactoryV2Header } from "@/components/layout/FactoryV2Header"
+import { FactoryV2BoardPanel } from "@/components/factory-v2/FactoryV2BoardPanel"
 import {
   sessionsApi,
   useChatStore,
@@ -11,6 +12,7 @@ import {
 import type { PublishedApp } from "@blade-hq/agent-kit/react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import Editor, { loader } from "@monaco-editor/react"
+import { AgentConfigModal } from "@/components/factory-v2/AgentConfigModal"
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -27,6 +29,7 @@ import {
   Rocket,
   Save,
   Server,
+  Settings,
   X,
 } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -199,43 +202,25 @@ loader.config({ monaco })
 
 const SAVE_KEY = monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS
 
-// ── Session type config ────────────────────────────────────────────────────
+// ── Agent config (from DB) ─────────────────────────────────────────────────
 
-interface SessionTypeConfig {
-  key: string
-  label: string
+interface FactoryV2AgentConfig {
+  id: number
+  project_id: number
+  agent_key: string
+  alias: string
   solution_id: string
   biz_role_id: string
-  intent: string
+  sort_order: number
+  created_at: string
+  updated_at: string
 }
 
-const SESSION_TYPES: SessionTypeConfig[] = [
-  {
-    key: "requirements",
-    label: "需求讨论",
-    solution_id: "software_factory",
-    biz_role_id: "sf_prd",
-    intent: "",
-  },
-  {
-    key: "ui_design",
-    label: "UI 设计",
-    solution_id: "software_factory",
-    biz_role_id: "sf_ui_design",
-    intent: "",
-  },
-  {
-    key: "coding",
-    label: "代码开发",
-    solution_id: "vibe-coding-v2",
-    biz_role_id: "",
-    intent: "",
-  },
-]
-
-const SESSION_TYPE_LABELS: Record<string, string> = Object.fromEntries(
-  SESSION_TYPES.map((t) => [t.key, t.label]),
-)
+async function fetchAgentConfigs(projectId: string): Promise<FactoryV2AgentConfig[]> {
+  const resp = await fetch(`${API}/projects/${projectId}/agent-configs`)
+  if (!resp.ok) return []
+  return resp.json()
+}
 
 // ── Tab definitions ────────────────────────────────────────────────────────
 
@@ -277,6 +262,7 @@ export function FactoryV2ProjectPage() {
     staleTime: 30_000,
   })
   const headerGit = headerGitQuery.data
+  const [showAgentSettings, setShowAgentSettings] = useState(false)
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
@@ -316,6 +302,14 @@ export function FactoryV2ProjectPage() {
               Gitea 已关联
             </span>
           ) : null}
+          <button
+            type="button"
+            className="shrink-0 rounded-md border border-[hsl(var(--border))] p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+            onClick={() => setShowAgentSettings(true)}
+            title="智能体配置"
+          >
+            <Settings size={14} />
+          </button>
         </div>
       </div>
 
@@ -345,12 +339,16 @@ export function FactoryV2ProjectPage() {
       {/* Tab content */}
       <div className={`min-h-0 flex-1 overflow-hidden bg-[hsl(var(--muted))]/50 ${activeTab === "code" ? "p-0" : "p-3"}`}>
         {activeTab === "chat" ? <ChatPanel projectId={projectId} project={project ?? null} /> : null}
-        {activeTab === "board" ? <BoardPanel /> : null}
+        {activeTab === "board" ? <FactoryV2BoardPanel projectId={projectId} project={project ?? null} /> : null}
         {activeTab === "code" ? <CodePanel project={project ?? null} /> : null}
         {activeTab === "git" ? <GitPanel project={project ?? null} /> : null}
         {activeTab === "service" ? <ServicePanel projectId={projectId} /> : null}
         {activeTab === "publish" ? <PublishPanel projectId={projectId} /> : null}
       </div>
+
+      {showAgentSettings ? (
+        <AgentConfigModal projectId={projectId} onClose={() => setShowAgentSettings(false)} />
+      ) : null}
     </div>
   )
 }
@@ -420,6 +418,18 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
   const addDraftAppend = useUiBridgeStore((s) => s.addDraftAppend)
   const setActiveSession = useSessionStore((s) => s.setActiveSession)
 
+  const agentConfigsQuery = useQuery({
+    queryKey: ["factory-v2", "agent-configs", projectId],
+    queryFn: () => fetchAgentConfigs(projectId),
+    enabled: !!projectId,
+  })
+  const agentConfigs = agentConfigsQuery.data ?? []
+
+  const agentLabelMap = useMemo(
+    () => Object.fromEntries(agentConfigs.map((c) => [c.agent_key, c.alias])),
+    [agentConfigs],
+  )
+
   const sessionsQuery = useQuery({
     queryKey: ["factory-v2", "sessions", projectId],
     queryFn: () => fetchProjectSessions(projectId),
@@ -434,26 +444,25 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
     (factorySession: FactoryV2Session) => {
       const storeSession = allStoreSessions.find((s) => s.id === factorySession.session_id)
       const intent = storeSession?.intent
-      const typeLabel = SESSION_TYPE_LABELS[factorySession.session_type] ?? factorySession.session_type
-      // intent 等于创建时的默认值（和 typeLabel 相同）时视为未自动生成，用 fallback
+      const typeLabel = agentLabelMap[factorySession.session_type] ?? factorySession.session_type
       if (intent && intent !== typeLabel) return intent
       return factorySession.label || typeLabel
     },
-    [allStoreSessions],
+    [allStoreSessions, agentLabelMap],
   )
 
   const createSession = useCallback(
-    async (typeConfig: SessionTypeConfig) => {
-      setCreatingType(typeConfig.key)
+    async (agentConfig: FactoryV2AgentConfig) => {
+      setCreatingType(agentConfig.agent_key)
       setShowTypeMenu(false)
       try {
         const resp = await fetch("/api/sessions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            intent: typeConfig.intent,
-            solution_id: typeConfig.solution_id,
-            biz_role_id: typeConfig.biz_role_id || null,
+            intent: "",
+            solution_id: agentConfig.solution_id || null,
+            biz_role_id: agentConfig.biz_role_id || null,
             is_persistent: true,
           }),
         })
@@ -462,27 +471,27 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
         const now = new Date().toISOString()
         registerCreatedSession({
           id: sessionId,
-          intent: typeConfig.intent,
+          intent: "",
           status: "created",
           created_at: now,
           updated_at: now,
-          solution_id: typeConfig.solution_id,
-          biz_role_id: typeConfig.biz_role_id || null,
+          solution_id: agentConfig.solution_id || null,
+          biz_role_id: agentConfig.biz_role_id || null,
           is_persistent: true,
         })
         await registerSession(projectId, {
           session_id: sessionId,
-          session_type: typeConfig.key,
-          label: typeConfig.label,
-          solution_id: typeConfig.solution_id,
-          biz_role_id: typeConfig.biz_role_id,
+          session_type: agentConfig.agent_key,
+          label: agentConfig.alias,
+          solution_id: agentConfig.solution_id,
+          biz_role_id: agentConfig.biz_role_id,
         })
 
         const payload: { draftAppend?: string | null } = {
           draftAppend: undefined,
         }
 
-        if (typeConfig.key === "coding" && !sessions.some((session) => session.session_type === "coding")) {
+        if (agentConfig.agent_key === "coding" && !sessions.some((session) => session.session_type === "coding")) {
           const draftAppend = `进行相关开发工作：${normalizeText(project?.name)}:${normalizeText(project?.description)}`
           addDraftAppend(sessionId, draftAppend)
           payload.draftAppend = draftAppend
@@ -494,10 +503,10 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
             id: 0,
             project_id: Number(projectId),
             session_id: sessionId,
-            session_type: typeConfig.key,
-            label: typeConfig.label,
-            solution_id: typeConfig.solution_id,
-            biz_role_id: typeConfig.biz_role_id,
+            session_type: agentConfig.agent_key,
+            label: agentConfig.alias,
+            solution_id: agentConfig.solution_id,
+            biz_role_id: agentConfig.biz_role_id,
             created_at: now,
           }
           return [newItem, ...current.filter((session) => session.session_id !== sessionId)]
@@ -523,7 +532,9 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
 
   const openSession = useCallback(
     (session: FactoryV2Session) => {
-      const url = `/sol/${session.solution_id}/sess/${session.session_id}`
+      const url = session.solution_id
+        ? `/sol/${session.solution_id}/sess/${session.session_id}`
+        : `/sess/${session.session_id}`
       window.open(url, "_blank", "noopener,noreferrer")
     },
     [],
@@ -558,17 +569,20 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
           </button>
           {/* Type menu */}
           {showTypeMenu ? (
-            <div className="absolute right-2 top-full z-10 mt-1 w-44 overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-lg">
-              {SESSION_TYPES.map((t) => (
+            <div className="absolute right-2 top-full z-10 mt-1 w-48 overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-lg">
+              {agentConfigs.map((c) => (
                 <button
-                  key={t.key}
+                  key={c.id}
                   type="button"
                   className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm hover:bg-[hsl(var(--muted))]"
-                  onClick={() => void createSession(t)}
+                  onClick={() => void createSession(c)}
                 >
-                  {t.label}
+                  {c.alias || c.agent_key}
                 </button>
               ))}
+              {agentConfigs.length === 0 ? (
+                <p className="px-3 py-2.5 text-xs text-[hsl(var(--muted-foreground))]">暂无智能体，请先配置</p>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -582,7 +596,7 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
         ) : (
           sessions.map((session) => {
             const isActive = session.session_id === (activeSession?.session_id ?? null)
-            const typeLabel = SESSION_TYPE_LABELS[session.session_type] ?? session.session_type
+            const typeLabel = agentLabelMap[session.session_type] ?? session.session_type
             const title = getSessionTitle(session)
             return (
               <div
@@ -761,89 +775,6 @@ function SessionPreview({
           <CenterPanel onBeforeSend={onBeforeSend} />
         )}
       </div>
-    </div>
-  )
-}
-
-// ── Board Panel ────────────────────────────────────────────────────────────
-
-const BOARD_COLUMNS = [
-  {
-    title: "待处理",
-    chipClass: "",
-    tasks: [
-      { title: "合同状态枚举", desc: "补齐 active、expired、draft、archived。", tag: "架构师", tagClass: "border-violet-500/25 bg-violet-500/10 text-violet-700 dark:text-violet-400", avatar: "架", avatarClass: "bg-violet-600 text-white" },
-      { title: "筛选器交互", desc: "在客户列表顶部加入状态筛选。", tag: "前端", tagClass: "border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))]", avatar: "前", avatarClass: "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]" },
-    ],
-  },
-  {
-    title: "进行中",
-    chipClass: "border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))]",
-    tasks: [
-      { title: "列表查询改造", desc: "状态筛选同步 URL query 与 API 参数。", tag: "后端", tagClass: "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400", avatar: "后", avatarClass: "bg-emerald-600 text-white" },
-      { title: "逾期项目标记", desc: "按 dueDate 和合同状态计算风险态。", tag: "前端", tagClass: "border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))]", avatar: "前", avatarClass: "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]" },
-    ],
-  },
-  {
-    title: "待验证",
-    chipClass: "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400",
-    tasks: [
-      { title: "回归测试", desc: "客户列表、合同详情、权限视图。", tag: "测试", tagClass: "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400", avatar: "测", avatarClass: "bg-amber-500 text-white" },
-    ],
-  },
-  {
-    title: "完成",
-    chipClass: "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
-    tasks: [
-      { title: "项目索引", desc: "已完成本地目录与 repo 关联。", tag: "系统", tagClass: "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400", avatar: "OK", avatarClass: "bg-emerald-600 text-white" },
-    ],
-  },
-]
-
-function BoardPanel() {
-  return (
-    <div className="relative grid min-h-[max(560px,calc(100vh-180px))] grid-cols-4 gap-3">
-      <div className="absolute inset-0 z-50 flex items-center justify-center rounded-lg bg-black/50 backdrop-blur-sm">
-        <div className="rounded-xl border bg-[hsl(var(--card))] px-8 py-6 text-center shadow-lg">
-          <p className="text-lg font-semibold text-[hsl(var(--foreground))]">建设中</p>
-          <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">该功能正在开发中，敬请期待</p>
-        </div>
-      </div>
-      {BOARD_COLUMNS.map((col) => (
-        <div key={col.title} className="overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/50">
-          <div className="flex items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3.5 py-3">
-            <strong className="text-[13px]">{col.title}</strong>
-            <span
-              className={`rounded-full border px-2 py-0.5 text-xs font-semibold ${col.chipClass || "border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--muted-foreground))]"}`}
-            >
-              {col.tasks.length}
-            </span>
-          </div>
-          <div className="grid gap-2.5 p-2.5">
-            {col.tasks.map((task) => (
-              <article
-                key={task.title}
-                className="grid gap-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3"
-              >
-                <strong className="text-[13px]">{task.title}</strong>
-                <p className="text-xs text-[hsl(var(--muted-foreground))]">{task.desc}</p>
-                <div className="flex items-center justify-between gap-2">
-                  <span
-                    className={`rounded-full border px-2 py-0.5 text-xs font-semibold ${task.tagClass}`}
-                  >
-                    {task.tag}
-                  </span>
-                  <span
-                    className={`grid h-6 w-6 place-items-center rounded-full text-[11px] font-extrabold ${task.avatarClass}`}
-                  >
-                    {task.avatar}
-                  </span>
-                </div>
-              </article>
-            ))}
-          </div>
-        </div>
-      ))}
     </div>
   )
 }
@@ -1877,6 +1808,16 @@ function ServicePanel({ projectId }: { projectId: string }) {
   const allStoreSessions = useSessionStore((s) => s.sessions)
   const [selectedService, setSelectedService] = useState<ServiceEntry | null>(null)
 
+  const agentConfigsQuery = useQuery({
+    queryKey: ["factory-v2", "agent-configs", projectId],
+    queryFn: () => fetchAgentConfigs(projectId),
+    enabled: !!projectId,
+  })
+  const serviceLabelMap = useMemo(
+    () => Object.fromEntries((agentConfigsQuery.data ?? []).map((c) => [c.agent_key, c.alias])),
+    [agentConfigsQuery.data],
+  )
+
   const sessionsQuery = useQuery({
     queryKey: ["factory-v2", "sessions", projectId],
     queryFn: () => fetchProjectSessions(projectId),
@@ -1917,7 +1858,7 @@ function ServicePanel({ projectId }: { projectId: string }) {
     const ports = detail.ports ?? []
     if (ports.length === 0) return []
     const storeSession = allStoreSessions.find((s) => s.id === fs.session_id)
-    const typeLabel = SESSION_TYPE_LABELS[fs.session_type] ?? fs.session_type
+    const typeLabel = serviceLabelMap[fs.session_type] ?? fs.session_type
     const title = storeSession?.intent && storeSession.intent !== typeLabel
       ? storeSession.intent
       : fs.label || typeLabel || "对话"
