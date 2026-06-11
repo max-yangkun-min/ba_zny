@@ -382,6 +382,7 @@ def create_app(
         published_app_reconcile_task = asyncio.create_task(
             _run_published_app_reconciler(PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS)
         )
+        await engine._network_monitor.start()
         scheduler = get_scheduler()
         scheduler_task = asyncio.create_task(scheduler.run())
         payload_cleanup_task = asyncio.create_task(
@@ -424,6 +425,7 @@ def create_app(
                 await flush_task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
+            engine._network_monitor.stop()
             # 关停前最后 flush 一次，避免丢失最近 5 秒内的 last_used 更新
             try:
                 from .api_key_middleware import flush_buffer_once

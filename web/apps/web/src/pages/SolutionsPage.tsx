@@ -1,4 +1,5 @@
 import {
+  LayoutType,
   sessionsApi,
   solutionsApi,
   type BizRole,
@@ -159,6 +160,10 @@ export function SolutionsPage() {
                     active={solution.id === selectedSolution.id}
                     sessionCount={sessions.filter((session) => session.solution_id === solution.id).length}
                     onSelect={() => {
+                      if (solution.layout_type === LayoutType.SolutionApp) {
+                        navigate(`/sol/${solution.id}`)
+                        return
+                      }
                       setSelectedSolutionId(solution.id)
                       setRoleMenu(null)
                     }}

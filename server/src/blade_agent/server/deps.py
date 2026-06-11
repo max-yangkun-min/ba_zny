@@ -163,9 +163,12 @@ def init_deps(
         deploy_manager=DeployManager(
             image=config.sandbox_image,
             config=build_sandbox_config(config),
+            network_env_getter=lambda: engine._network_monitor.current,
         ),
         blade_os_client=BladeOsClient(),
     )
+    from blade_agent.services.vibe_coding import set_network_env_getter
+    set_network_env_getter(lambda: engine._network_monitor.current)
     init_auth(user_db)
     engine.set_env_resolver(_make_env_resolver(user_db, runtime_env_store, engine))
     engine.set_session_access_host_resolver(session_access_host_store.get)

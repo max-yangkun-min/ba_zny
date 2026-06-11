@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from blade_agent.core.runtime.types import ToolSpec
+from blade_agent.host.network_env import NetworkEnv
 from blade_agent.host.orchestrator import PromptBuilder
 from blade_agent.host.sessions import MODES, ModeId
 from blade_agent.host.sessions.templates import SessionTemplate, TemplateId
@@ -63,7 +64,7 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
         ),
         PromptBuilder.build_skills_prompt([skill]),
         "memory",
-        PromptBuilder.build_runtime_context(network_online=False),
+        PromptBuilder.build_runtime_context(network_env=NetworkEnv.OFFLINE),
         PromptBuilder.build_date_reminder(date(2026, 4, 8)),
     ]
     assert result.system_prompt == "\n\n".join(expected_system_parts)

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from blade_agent.host.network_env import NetworkEnv
 from blade_agent.host.sandbox._docker_persistent import (
     LABEL_USER_ID,
     _sanitize_container_name_part,
@@ -142,6 +143,7 @@ class DeployManager:
         startup_probe_delay_sec: float = 1.5,
         port_ready_timeout_sec: float = 30.0,
         port_ready_interval_sec: float = 1.0,
+        network_env_getter: Callable[[], NetworkEnv] | None = None,
     ) -> None:
         self._image = image
         self._config = config or SandboxConfig(image=image)
@@ -154,6 +156,7 @@ class DeployManager:
         self._startup_probe_delay_sec = startup_probe_delay_sec
         self._port_ready_timeout_sec = port_ready_timeout_sec
         self._port_ready_interval_sec = port_ready_interval_sec
+        self._network_env_getter = network_env_getter
         self._lock = asyncio.Lock()
 
     def _get_client(self) -> Any:
@@ -327,6 +330,7 @@ class DeployManager:
                 env_passthrough_prefixes=self._config.env_passthrough_prefixes,
             ),
             workspace_path=container_workspace_path(session_id),
+            network_env=self._network_env_getter() if self._network_env_getter else None,
         )
         labels = {
             LABEL_DEPLOY: "true",

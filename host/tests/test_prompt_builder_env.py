@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from blade_agent.host.network_env import NetworkEnv
 from blade_agent.host.orchestrator.prompt import PromptBuilder
 from blade_agent.host.sessions.modes import ModeId, ModeSpec
 
@@ -16,11 +17,11 @@ _MODE = ModeSpec(id=ModeId.EXECUTING, title="执行", prompt="mode prompt")
 
 def _build(
     *,
-    network_online: bool = False,
+    network_env: NetworkEnv = NetworkEnv.OFFLINE,
     user_workspace: Path | None = None,
     sandbox_agents_md: str | None = None,
 ) -> str:
-    builder = PromptBuilder(network_online=network_online)
+    builder = PromptBuilder(network_env_getter=lambda: network_env)
     return builder.build_prompt(
         mode=_MODE,
         base_prompt="base prompt",
@@ -38,12 +39,17 @@ def test_runtime_context_offline_by_default() -> None:
     prompt = _build()
     assert "<runtime-context>" in prompt
     assert "当前网络状态：离线" in prompt
-    assert "当前网络状态：联网" not in prompt
 
 
-def test_runtime_context_online_when_flag_set() -> None:
-    prompt = _build(network_online=True)
-    assert "当前网络状态：联网" in prompt
+def test_runtime_context_china() -> None:
+    prompt = _build(network_env=NetworkEnv.CHINA)
+    assert "国内网络" in prompt
+    assert "当前网络状态：离线" not in prompt
+
+
+def test_runtime_context_international() -> None:
+    prompt = _build(network_env=NetworkEnv.INTERNATIONAL)
+    assert "国际网络" in prompt
     assert "当前网络状态：离线" not in prompt
 
 
@@ -184,5 +190,5 @@ def test_runtime_context_appears_after_agents_md(
     (home / ".agents" / "AGENTS.md").write_text("HOME_MARKER", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
 
-    prompt = _build(network_online=True, user_workspace=None)
+    prompt = _build(network_env=NetworkEnv.INTERNATIONAL, user_workspace=None)
     assert prompt.find("HOME_MARKER") < prompt.find("<runtime-context>")

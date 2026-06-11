@@ -8,10 +8,12 @@ from datetime import date
 from itertools import islice
 from html import escape
 from pathlib import Path, PurePosixPath
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Sequence
 
 from blade_agent.core.runtime.types import ToolSpec
 from blade_agent.host.paths import to_display_cwd
+from blade_agent.host.network_env import NetworkEnv
 from blade_agent.host.sessions.modes import ModeSpec
 from blade_agent.host.sessions.templates import SessionTemplate
 from blade_agent.host.solutions import PortMapping, Solution, SolutionRenderContext, render
@@ -191,8 +193,12 @@ class PromptBuildResult:
 class PromptBuilder:
     """Build prompts from a fixed template + mode composition."""
 
-    def __init__(self, *, network_online: bool = False) -> None:
-        self._network_online = bool(network_online)
+    def __init__(
+        self,
+        *,
+        network_env_getter: Callable[[], NetworkEnv] | None = None,
+    ) -> None:
+        self._network_env_getter = network_env_getter or (lambda: NetworkEnv.OFFLINE)
 
     def build_prompt(
         self,
@@ -269,7 +275,7 @@ class PromptBuilder:
                 user_workspace=user_workspace,
                 sandbox_agents_md=sandbox_agents_md,
             ),
-            self._build_runtime_context(network_online=self._network_online),
+            self._build_runtime_context(network_env=self._network_env_getter()),
             self._build_env_keys_hint(available_env_keys),
             self._build_headless_constraint(output_schema) if headless else None,
             self._build_date_reminder(today),
@@ -528,12 +534,20 @@ class PromptBuilder:
         )
 
     @staticmethod
-    def _build_runtime_context(*, network_online: bool) -> str:
-        if network_online:
+    def _build_runtime_context(*, network_env: NetworkEnv) -> str:
+        if network_env == NetworkEnv.INTERNATIONAL:
             return (
                 "<runtime-context>\n"
-                "当前网络状态：联网\n"
-                "如果工具列表里有 WebSearch / WebFetch 等联网工具，可直接使用它们检索互联网信息。\n"
+                "当前网络状态：联网（国际网络）\n"
+                "可访问全球互联网。如果工具列表里有 WebSearch / WebFetch 等联网工具，可直接使用。\n"
+                "</runtime-context>"
+            )
+        if network_env == NetworkEnv.CHINA:
+            return (
+                "<runtime-context>\n"
+                "当前网络状态：联网（国内网络）\n"
+                "可访问国内互联网，但无法访问 Google、GitHub 等境外服务。\n"
+                "如果工具列表里有 WebSearch / WebFetch 等联网工具，可以使用，但只能访问国内可达的网站。\n"
                 "</runtime-context>"
             )
         return (
@@ -544,8 +558,8 @@ class PromptBuilder:
         )
 
     @staticmethod
-    def build_runtime_context(*, network_online: bool) -> str:
-        return PromptBuilder._build_runtime_context(network_online=network_online)
+    def build_runtime_context(*, network_env: NetworkEnv) -> str:
+        return PromptBuilder._build_runtime_context(network_env=network_env)
 
     @staticmethod
     def _build_workspace_tree_reminder(tree_text: str | None) -> str:

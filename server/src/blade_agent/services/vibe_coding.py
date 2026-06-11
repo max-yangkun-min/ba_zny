@@ -9,6 +9,7 @@ import time
 import zipfile
 from functools import cache
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any, Literal
 from urllib.parse import urlparse
 
@@ -17,10 +18,19 @@ from docker.errors import DockerException, ImageNotFound
 from docker.models.containers import Container as _Container
 
 from blade_agent.host.container_paths import container_workspace_path
+from blade_agent.host.network_env import NetworkEnv, resolve_registry
 from blade_agent.host.vibe_coding import VibeCodingConfig, VibeCodingSettings
 from blade_agent.host.vibe_coding.store import VibeCodingConfigStore
 
 logger = logging.getLogger(__name__)
+
+_network_env_getter: Callable[[], NetworkEnv] | None = None
+
+
+def set_network_env_getter(getter: Callable[[], NetworkEnv]) -> None:
+    global _network_env_getter  # noqa: PLW0603
+    _network_env_getter = getter
+
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -178,17 +188,25 @@ def copy_template_into_workspace(source_path: Path, workspace_dir: Path) -> None
 # ---------------------------------------------------------------------------
 
 
-def build_sandbox_environment_block() -> str:
+def build_sandbox_environment_block(
+    network_env: NetworkEnv | None = None,
+) -> str:
     """Build the docker-compose ``environment:`` block for package registry mirrors."""
     s = settings()
+    pip_url = s.sandbox_pip_index_url
+    npm_url = s.sandbox_npm_config_registry
+    if network_env is not None:
+        pip_url, npm_url = resolve_registry(
+            configured_pip=pip_url, configured_npm=npm_url, network_env=network_env,
+        )
     env_vars: list[str] = []
-    if s.sandbox_pip_index_url:
-        env_vars.append(f"      - PIP_INDEX_URL={s.sandbox_pip_index_url}")
-        host = urlparse(s.sandbox_pip_index_url).hostname
+    if pip_url:
+        env_vars.append(f"      - PIP_INDEX_URL={pip_url}")
+        host = urlparse(pip_url).hostname
         if host:
             env_vars.append(f"      - PIP_TRUSTED_HOST={host}")
-    if s.sandbox_npm_config_registry:
-        env_vars.append(f"      - NPM_CONFIG_REGISTRY={s.sandbox_npm_config_registry}")
+    if npm_url:
+        env_vars.append(f"      - NPM_CONFIG_REGISTRY={npm_url}")
     if not env_vars:
         return ""
     return "    environment:\n" + "\n".join(env_vars) + "\n"
@@ -213,7 +231,7 @@ def generate_debug_compose_content(
         workspace_dir=workspace_dir,
         sandbox_image=tmpl_cfg["image"],
         debug_command=tmpl_cfg["debug_command"].format(workspace_dir=workspace_dir),
-        environment=build_sandbox_environment_block(),
+        environment=build_sandbox_environment_block(_network_env_getter() if _network_env_getter else None),
     )
 
 
@@ -414,7 +432,7 @@ def write_deploy_compose_file(
         deploy_command=tmpl_cfg["deploy_command"].format(workspace_dir=workspace_dir),
         volume_mount=deploy_workspace_mount(session_dir, session_id, version),
         workspace_dir=workspace_dir,
-        environment=build_sandbox_environment_block(),
+        environment=build_sandbox_environment_block(_network_env_getter() if _network_env_getter else None),
     )
     compose_path = release_dir_path / DEPLOY_COMPOSE_FILE
     compose_path.write_text(compose_content, encoding="utf-8")

@@ -22,6 +22,7 @@ from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
 from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.core.tracing import build_trace_headers, extract_trace_context
 
+from .network_env import NetworkEnv, resolve_registry
 from .fork_pause import ChildPauseState
 from .projections import ProjectionBuilder
 from .memory import (
@@ -61,11 +62,6 @@ _SESSION_TITLE_SYSTEM_PROMPT_MULTI = (
 # 在第 N 条用户消息写入后的该轮对话结束时，若 intent 仍为空，则触发一次自动标题（仅一次）
 AUTO_TITLE_AFTER_USER_MESSAGES = 3
 
-
-def parse_network_online_env() -> bool:
-    """Parse BLADE_NETWORK_ONLINE; default False (offline)."""
-    raw = os.environ.get("BLADE_NETWORK_ONLINE", "").strip().lower()
-    return raw in {"true", "1", "yes"}
 
 
 def count_user_message_entries(entries: list[dict[str, Any]]) -> int:
@@ -217,11 +213,23 @@ _CHILD_AGENT_ASKUSER_INSTRUCTION = (
 )
 
 
-def build_sandbox_config(host_config: Any) -> SandboxConfig:
+def build_sandbox_config(
+    host_config: Any,
+    *,
+    network_env: NetworkEnv | None = None,
+) -> SandboxConfig:
+    configured_pip = getattr(host_config, "sandbox_pip_index_url", "")
+    configured_npm = getattr(host_config, "sandbox_npm_config_registry", "")
+    if network_env is not None:
+        configured_pip, configured_npm = resolve_registry(
+            configured_pip=configured_pip,
+            configured_npm=configured_npm,
+            network_env=network_env,
+        )
     return SandboxConfig(
         image=host_config.sandbox_image,
-        pip_index_url=getattr(host_config, "sandbox_pip_index_url", ""),
-        npm_config_registry=getattr(host_config, "sandbox_npm_config_registry", ""),
+        pip_index_url=configured_pip,
+        npm_config_registry=configured_npm,
         max_pipe_capture_bytes=host_config.sandbox_max_pipe_capture_bytes,
         temp_mem_limit=getattr(host_config, "sandbox_temp_mem_limit", "768m"),
         temp_cpu_shares=getattr(host_config, "sandbox_temp_cpu_shares", 512),

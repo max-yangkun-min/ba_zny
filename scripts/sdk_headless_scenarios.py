@@ -631,7 +631,7 @@ async def _main_async(args: argparse.Namespace) -> int:
         raise SystemExit("BLADE_AGENT_TOKEN is required, or pass --token")
 
     runtime_env = _parse_runtime_env(args.runtime_env)
-    weather_env = {"BLADE_NETWORK_ONLINE": "true", **runtime_env}
+    weather_env = {**runtime_env}
 
     results: list[ScenarioResult] = []
     async with BladeAgentClient(base_url, token=token) as client:
@@ -763,7 +763,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--runtime-env",
         action="append",
         default=[],
-        help="runtime env override in KEY=VALUE form. Weather always adds BLADE_NETWORK_ONLINE=true.",
+        help="runtime env override in KEY=VALUE form.",
     )
     return parser
 

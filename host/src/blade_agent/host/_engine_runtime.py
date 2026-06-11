@@ -168,7 +168,7 @@ class EngineRuntimeMixin:
             image=self._config.sandbox_image,
             event_handler=self._event_handler,
             session_id=session_id,
-            config=build_sandbox_config(self._config),
+            config=build_sandbox_config(self._config, network_env=self._network_monitor.current),
             user_id=session.user_id if session is not None else None,
             is_persistent=session.is_persistent if session is not None else False,
             port_bindings=sandbox_ports,

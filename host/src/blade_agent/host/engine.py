@@ -26,9 +26,9 @@ from ._engine_helpers import (
     EngineHelperMixin,
     build_sandbox_config,
     maybe_generate_session_title,
-    parse_network_online_env,
     prepare_sandbox_skill_mount,
 )
+from .network_env import NetworkEnvMonitor
 from ._engine_memory import EngineMemoryMixin
 from ._engine_replay import EngineReplayMixin
 from ._engine_runtime import EngineRuntimeMixin
@@ -221,8 +221,9 @@ class Engine(
         self._memory_review_sleep = asyncio.sleep
         self._session_event_handlers: dict[str, EventHandler] = {}
         self._background_wakeup_tasks: dict[str, asyncio.Task[None]] = {}
+        self._network_monitor = NetworkEnvMonitor()
         self._prompt_builder = prompt_builder or PromptBuilder(
-            network_online=parse_network_online_env(),
+            network_env_getter=lambda: self._network_monitor.current,
         )
         self._chat_orchestrator = chat_orchestrator or ChatOrchestrator(
             llm=self._llm,
@@ -705,7 +706,7 @@ class Engine(
         *,
         on_reap: Callable[[str], int | None | Awaitable[int | None]] | None = None,
     ) -> None:
-        cfg = build_sandbox_config(self._config)
+        cfg = build_sandbox_config(self._config, network_env=self._network_monitor.current)
         try:
             await DockerSandboxProvider.reap_orphans(
                 timeout_sec=cfg.session_cleanup_timeout_sec,
@@ -742,7 +743,7 @@ class Engine(
         import docker
         import docker.errors
 
-        cfg = build_sandbox_config(self._config)
+        cfg = build_sandbox_config(self._config, network_env=self._network_monitor.current)
         client = docker.from_env()
         target = resolve_newest_local_sandbox_image(client, cfg.image)
         if target is None:
@@ -761,7 +762,7 @@ class Engine(
         return await upgrade_docker_user_computer(user_id, client, target_version)
 
     async def get_computer_upgrade_status(self, user_id: str) -> dict[str, Any]:
-        cfg = build_sandbox_config(self._config)
+        cfg = build_sandbox_config(self._config, network_env=self._network_monitor.current)
         import docker
         import docker.errors
 
