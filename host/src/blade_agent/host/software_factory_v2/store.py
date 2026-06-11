@@ -71,15 +71,6 @@ _DEFAULT_AGENTS = [
     ("coding", "代码开发智能体", "vibe-coding-v2", "", 3),
 ]
 
-_DEFAULT_TASKS = [
-    ("合同状态枚举", "unassigned", "user", "架构师"),
-    ("筛选器交互", "not_started", "agent", "需求分析智能体"),
-    ("列表查询改造", "in_progress", "user", "后端"),
-    ("逾期项目标记", "in_progress", "user", "前端"),
-    ("回归测试", "in_review", "user", "测试"),
-    ("项目索引", "done", "agent", "代码开发智能体"),
-]
-
 _UNSET = object()
 
 
@@ -370,44 +361,13 @@ class FactoryV2Store:
 
     # ── Board Tasks ────────────────────────────────────────────────────────
 
-    def seed_default_tasks(self, project_id: int, conn: sqlite3.Connection) -> list[FactoryV2Task]:
-        now = _now_iso()
-        configs = self.list_agent_configs(project_id)
-        agent_config_by_alias = {item.alias: item for item in configs}
-        created: list[FactoryV2Task] = []
-        for title, status, assignee_type, assignee_name in _DEFAULT_TASKS:
-            config = agent_config_by_alias.get(assignee_name) if assignee_type == "agent" else None
-            cur = conn.execute(
-                """
-                INSERT INTO software_factory_v2_task
-                    (project_id, title, status, assignee_type, assignee_name, agent_config_id, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    project_id,
-                    title,
-                    status,
-                    assignee_type,
-                    assignee_name,
-                    config.id if config else None,
-                    now,
-                    now,
-                ),
-            )
-            row = conn.execute("SELECT * FROM software_factory_v2_task WHERE id = ?", (cur.lastrowid,)).fetchone()
-            if row:
-                created.append(_row_to_task(row))
-        return created
-
     def list_tasks(self, project_id: int) -> list[FactoryV2Task]:
         with self._lock, self._connection() as conn:
             rows = conn.execute(
                 "SELECT * FROM software_factory_v2_task WHERE project_id = ? ORDER BY created_at ASC, id ASC",
                 (project_id,),
             ).fetchall()
-            if rows:
-                return [_row_to_task(r) for r in rows]
-            return self.seed_default_tasks(project_id, conn)
+            return [_row_to_task(r) for r in rows]
 
     def create_task(
         self,

@@ -69,6 +69,22 @@ interface FactoryV2Session {
   created_at: string
 }
 
+interface FactoryV2BoardTask {
+  id: number
+  project_id: number
+  title: string
+  description: string
+  status: string
+  assignee_type: "user" | "agent"
+  assignee_name: string
+  agent_config_id: number | null
+  session_id: string | null
+  solution_id: string | null
+  biz_role_id: string | null
+  created_at: string
+  updated_at: string
+}
+
 
 interface FactoryV2DirEntry {
   name: string
@@ -107,6 +123,42 @@ async function fetchProject(id: string): Promise<FactoryV2Project> {
 async function fetchProjectSessions(projectId: string): Promise<FactoryV2Session[]> {
   const resp = await fetch(`${API}/projects/${projectId}/sessions`)
   if (!resp.ok) return []
+  return resp.json()
+}
+
+async function fetchBoardTasks(projectId: string): Promise<FactoryV2BoardTask[]> {
+  const resp = await fetch(`${API}/projects/${projectId}/board-tasks`)
+  if (!resp.ok) return []
+  return resp.json()
+}
+
+async function createBoardTask(
+  projectId: string,
+  payload: {
+    title: string
+    description: string
+    status: string
+    assignee_type: "user" | "agent"
+    assignee_name: string
+    agent_config_id?: number | null
+  },
+): Promise<FactoryV2BoardTask> {
+  const resp = await fetch(`${API}/projects/${projectId}/board-tasks`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  if (!resp.ok) throw new Error("Failed to create board task")
+  return resp.json()
+}
+
+async function updateBoardTask(projectId: string, taskId: number, payload: Record<string, unknown>): Promise<FactoryV2BoardTask> {
+  const resp = await fetch(`${API}/projects/${projectId}/board-tasks/${taskId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  if (!resp.ok) throw new Error("Failed to update board task")
   return resp.json()
 }
 
@@ -409,6 +461,15 @@ function stashBridgePayload(
   localStorage.setItem(`${PROJECT_BRIDGE_KEY_PREFIX}:${sessionId}`, JSON.stringify(payload))
 }
 
+function getMessageContentText(content: MessageContent): string {
+  if (typeof content === "string") return content.trim()
+  return content
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .join("\n")
+    .trim()
+}
+
 function ChatPanel({ projectId, project }: { projectId: string; project: FactoryV2Project | null }) {
   const queryClient = useQueryClient()
   const registerCreatedSession = useSessionStore((s) => s.registerCreatedSession)
@@ -435,8 +496,23 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
     queryFn: () => fetchProjectSessions(projectId),
     enabled: !!projectId,
   })
+  const boardTasksQuery = useQuery({
+    queryKey: ["factory-v2", "board-tasks", projectId],
+    queryFn: () => fetchBoardTasks(projectId),
+    enabled: !!projectId,
+  })
 
   const sessions = sessionsQuery.data ?? []
+  const boardTasks = boardTasksQuery.data ?? []
+  const taskBySessionId = useMemo(
+    () =>
+      Object.fromEntries(
+        boardTasks
+          .filter((item): item is FactoryV2BoardTask & { session_id: string } => Boolean(item.session_id))
+          .map((item) => [item.session_id, item]),
+      ),
+    [boardTasks],
+  )
   const activeSession = sessions.find((s) => s.session_id === activeSessionId) ?? sessions[0] ?? null
   // Read session intents from session store (auto-generated titles)
   const allStoreSessions = useSessionStore((s) => s.sessions)
@@ -456,6 +532,18 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
       setCreatingType(agentConfig.agent_key)
       setShowTypeMenu(false)
       try {
+        const createdTask = await createBoardTask(projectId, {
+          title: `给${agentConfig.alias}智能体的任务`,
+          description: "",
+          status: "in_progress",
+          assignee_type: "agent",
+          assignee_name: agentConfig.alias,
+          agent_config_id: agentConfig.id,
+        })
+        await updateBoardTask(projectId, createdTask.id, {
+          title: `给${agentConfig.alias}智能体的任务 ${createdTask.id}`,
+        })
+
         const resp = await fetch("/api/sessions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -486,6 +574,12 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
           solution_id: agentConfig.solution_id,
           biz_role_id: agentConfig.biz_role_id,
         })
+        await updateBoardTask(projectId, createdTask.id, {
+          session_id: sessionId,
+          solution_id: agentConfig.solution_id || null,
+          biz_role_id: agentConfig.biz_role_id || null,
+          status: "in_progress",
+        })
 
         const payload: { draftAppend?: string | null } = {
           draftAppend: undefined,
@@ -513,6 +607,7 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
         })
         stashBridgePayload(sessionId, payload)
         setActiveSession(sessionId)
+        void queryClient.invalidateQueries({ queryKey: ["factory-v2", "board-tasks", projectId] })
         void queryClient.invalidateQueries({ queryKey: ["factory-v2", "sessions", projectId] })
         setActiveSessionId(sessionId)
       } finally {
@@ -643,6 +738,15 @@ function ChatPanel({ projectId, project }: { projectId: string; project: Factory
           title={getSessionTitle(activeSession)}
           onOpenFull={() => openSession(activeSession)}
           project={project}
+          task={taskBySessionId[activeSession.session_id] ?? null}
+          onTaskTitleChange={async (taskId, nextTitle) => {
+            await updateBoardTask(projectId, taskId, { title: nextTitle })
+            void queryClient.invalidateQueries({ queryKey: ["factory-v2", "board-tasks", projectId] })
+          }}
+          onTaskDescriptionChange={async (taskId, nextDescription) => {
+            await updateBoardTask(projectId, taskId, { description: nextDescription })
+            void queryClient.invalidateQueries({ queryKey: ["factory-v2", "board-tasks", projectId] })
+          }}
         />
       ) : (
         <div className="grid min-w-0 place-items-center overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-8 text-sm text-[hsl(var(--muted-foreground))]">
@@ -660,11 +764,17 @@ function SessionPreview({
   title,
   onOpenFull,
   project,
+  task,
+  onTaskTitleChange,
+  onTaskDescriptionChange,
 }: {
   session: FactoryV2Session
   title: string
   onOpenFull: () => void
   project: FactoryV2Project | null
+  task: FactoryV2BoardTask | null
+  onTaskTitleChange: (taskId: number, nextTitle: string) => Promise<void>
+  onTaskDescriptionChange: (taskId: number, nextDescription: string) => Promise<void>
 }) {
   const setActiveSession = useSessionStore((s) => s.setActiveSession)
   const patchSession = useSessionStore((s) => s.patchSession)
@@ -675,6 +785,7 @@ function SessionPreview({
   const [editValue, setEditValue] = useState("")
   const existingMessages = useChatStore((state) => state.messages[sessionId])
   const isFirstSend = (existingMessages?.length ?? 0) === 0
+  const syncedDescriptionRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (activeSessionId !== sessionId) {
@@ -694,9 +805,12 @@ function SessionPreview({
     if (trimmed && trimmed !== title) {
       await sessionsApi.updateSession(sessionId, { intent: trimmed })
       patchSession(sessionId, { intent: trimmed })
+      if (task) {
+        await onTaskTitleChange(task.id, trimmed)
+      }
     }
     setEditing(false)
-  }, [editValue, title, sessionId, patchSession])
+  }, [editValue, title, sessionId, patchSession, task, onTaskTitleChange])
 
   const onBeforeSend = useCallback(
     (content: MessageContent) => {
@@ -708,6 +822,16 @@ function SessionPreview({
     },
     [isFirstSend, project],
   )
+
+  useEffect(() => {
+    if (!task || normalizeText(task.description) || !existingMessages?.length) return
+    const firstUserMessage = existingMessages.find((message) => message.role === "user")
+    if (!firstUserMessage) return
+    const description = getMessageContentText(firstUserMessage.content)
+    if (!description || syncedDescriptionRef.current === description) return
+    syncedDescriptionRef.current = description
+    void onTaskDescriptionChange(task.id, description)
+  }, [existingMessages, onTaskDescriptionChange, task])
 
   return (
     <div className="flex min-w-0 flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">

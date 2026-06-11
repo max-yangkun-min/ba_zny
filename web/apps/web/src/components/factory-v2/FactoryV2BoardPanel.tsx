@@ -2,7 +2,7 @@ import { getSocket, sessionsApi, useSessionStore } from "@blade-hq/agent-kit/rea
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowUpRight, Bot, ChevronDown, ChevronRight, Loader2, Plus, X } from "lucide-react"
-import { useCallback, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 const API = "/api/factory-v2"
 
@@ -27,6 +27,17 @@ interface FactoryV2AgentConfig {
   sort_order: number
   created_at: string
   updated_at: string
+}
+
+interface FactoryV2ProjectSession {
+  id: number
+  project_id: number
+  session_id: string
+  session_type: string
+  label: string
+  solution_id: string
+  biz_role_id: string
+  created_at: string
 }
 
 interface FactoryV2BoardTask {
@@ -91,6 +102,12 @@ const ASSIGNEE_COLOR_MAP: Record<string, [string, string]> = {
 
 async function fetchAgentConfigs(projectId: string): Promise<FactoryV2AgentConfig[]> {
   const resp = await fetch(`${API}/projects/${projectId}/agent-configs`)
+  if (!resp.ok) return []
+  return resp.json()
+}
+
+async function fetchProjectSessions(projectId: string): Promise<FactoryV2ProjectSession[]> {
+  const resp = await fetch(`${API}/projects/${projectId}/sessions`)
   if (!resp.ok) return []
   return resp.json()
 }
@@ -234,6 +251,7 @@ export function FactoryV2BoardPanel({
 }) {
   const queryClient = useQueryClient()
   const registerCreatedSession = useSessionStore((s) => s.registerCreatedSession)
+  const allStoreSessions = useSessionStore((s) => s.sessions)
   const [dialogState, setDialogState] = useState<TaskDialogState | null>(null)
   const [titleInput, setTitleInput] = useState("")
   const [descriptionInput, setDescriptionInput] = useState("")
@@ -245,6 +263,7 @@ export function FactoryV2BoardPanel({
   const [statusMenuOpen, setStatusMenuOpen] = useState(false)
   const [actionError, setActionError] = useState("")
   const [startingTaskId, setStartingTaskId] = useState<number | null>(null)
+  const syncingTaskIdsRef = useRef<Set<number>>(new Set())
 
   const tasksQuery = useQuery({
     queryKey: ["factory-v2", "board-tasks", projectId],
@@ -256,9 +275,15 @@ export function FactoryV2BoardPanel({
     queryFn: () => fetchAgentConfigs(projectId),
     enabled: !!projectId,
   })
+  const projectSessionsQuery = useQuery({
+    queryKey: ["factory-v2", "sessions", projectId],
+    queryFn: () => fetchProjectSessions(projectId),
+    enabled: !!projectId,
+  })
 
   const tasks = tasksQuery.data ?? []
   const agentConfigs = agentConfigsQuery.data ?? []
+  const projectSessions = projectSessionsQuery.data ?? []
   const agentConfigById = useMemo(
     () => Object.fromEntries(agentConfigs.map((item) => [item.id, item])),
     [agentConfigs],
@@ -312,6 +337,47 @@ export function FactoryV2BoardPanel({
       void queryClient.invalidateQueries({ queryKey: ["factory-v2", "board-tasks", projectId] })
     },
   })
+
+  useEffect(() => {
+    const candidates = tasks
+      .map((task) => {
+        if (!task.session_id) return null
+        const factorySession = projectSessions.find((item) => item.session_id === task.session_id)
+        const storeSession = allStoreSessions.find((item) => item.id === task.session_id)
+        const rawLabel = normalizeText(factorySession?.label)
+        const intent = normalizeText(storeSession?.intent)
+        if (!rawLabel || !intent || rawLabel === intent) return null
+        const combinedTitle = `${rawLabel} / ${intent}`
+        if (task.title === combinedTitle) return null
+        if (syncingTaskIdsRef.current.has(task.id)) return null
+        return { taskId: task.id, combinedTitle }
+      })
+      .filter((item): item is { taskId: number; combinedTitle: string } => item !== null)
+
+    if (candidates.length === 0) return
+
+    let cancelled = false
+    const run = async () => {
+      for (const item of candidates) {
+        syncingTaskIdsRef.current.add(item.taskId)
+        try {
+          await updateBoardTask(projectId, item.taskId, { title: item.combinedTitle })
+        } catch {
+          // ignore background sync failure
+        } finally {
+          syncingTaskIdsRef.current.delete(item.taskId)
+        }
+      }
+      if (!cancelled) {
+        void queryClient.invalidateQueries({ queryKey: ["factory-v2", "board-tasks", projectId] })
+      }
+    }
+
+    void run()
+    return () => {
+      cancelled = true
+    }
+  }, [allStoreSessions, projectId, projectSessions, queryClient, tasks])
 
   const resetDialogForm = useCallback(() => {
     setTitleInput("")
@@ -531,13 +597,7 @@ export function FactoryV2BoardPanel({
                       <span className="truncate text-[10px] text-[hsl(var(--muted-foreground)/0.7)]">
                         {item.session_id || (item.assignee_type === "agent" ? "智能体任务准备中" : "待人工处理")}
                       </span>
-                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded border border-[hsl(var(--border))] px-1.5 py-0.5 text-[11px] text-[hsl(var(--foreground)/0.72)] transition-all duration-150 group-hover:-translate-y-px group-hover:bg-[hsl(var(--background))] group-hover:shadow-xs">
-                        <span>{item.assignee_type === "agent" && !item.session_id ? "启动" : "进入"}</span>
-                        {startingTaskId === item.id ? <Loader2 size={12} className="animate-spin" /> : <ChevronRight size={12} />}
-                      </span>
-                    </div>
-                    {item.session_id ? (
-                      <div className="mt-2 flex justify-end">
+                      {item.session_id ? (
                         <button
                           type="button"
                           className="inline-flex items-center gap-1 rounded border border-[hsl(var(--border))] px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
@@ -550,8 +610,15 @@ export function FactoryV2BoardPanel({
                           <ArrowUpRight size={12} />
                           <span>去对话</span>
                         </button>
-                      </div>
-                    ) : null}
+                      ) : startingTaskId === item.id ? (
+                        <span className="inline-flex items-center gap-1 text-[11px] text-[hsl(var(--muted-foreground))]">
+                          <Loader2 size={12} className="animate-spin" />
+                          <span>启动中</span>
+                        </span>
+                      ) : (
+                        <span />
+                      )}
+                    </div>
                   </button>
                 ))}
                 {column.items.length === 0 ? (
