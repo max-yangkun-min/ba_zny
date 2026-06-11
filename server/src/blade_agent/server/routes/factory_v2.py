@@ -17,7 +17,7 @@ from pydantic import BaseModel
 from blade_agent.host._engine_runtime import _resolve_user_home_host_path
 from blade_agent.server.auth import UserDB
 
-from ..deps import get_current_user_id, get_engine, get_factory_v2_store, get_user_db
+from ..deps import get_current_user_id, get_engine, get_factory_v2_store, get_publish_service, get_user_db
 
 logger = logging.getLogger(__name__)
 
@@ -502,6 +502,22 @@ async def remove_project_session(
     if not store.remove_session(project_id, session_id):
         raise HTTPException(404, "会话不存在")
     return {"ok": True}
+
+
+@router.get("/projects/{project_id}/published-apps")
+async def list_project_published_apps(
+    project_id: int,
+    user_id: str = Depends(get_current_user_id),
+):
+    _get_project_or_404(project_id, user_id)
+    store = get_factory_v2_store()
+    sessions = store.list_sessions(project_id)
+    session_ids = {s.session_id for s in sessions}
+    if not session_ids:
+        return {"items": []}
+    service = get_publish_service()
+    items = await service.list_apps(user_id=user_id, session_ids=session_ids)
+    return {"items": items}
 
 
 @router.get("/projects/{project_id}/files/{file_path:path}")
