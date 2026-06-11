@@ -219,10 +219,16 @@ function buildProjectContext(project: FactoryV2ProjectBoardProject | null) {
     .join("\n")
 }
 
-function buildTaskPrompt(project: FactoryV2ProjectBoardProject | null, taskTitle: string) {
+function buildTaskPrompt(
+  project: FactoryV2ProjectBoardProject | null,
+  taskTitle: string,
+  taskDescription?: string | null,
+) {
+  const description = normalizeText(taskDescription)
   return [
     buildProjectContext(project),
     `任务标题：${taskTitle}`,
+    ...(description ? [`任务描述：${description}`] : []),
     "执行要求：不要问任何问题先完成任务，疑问保留到完成任务之后。",
   ]
     .filter(Boolean)
@@ -557,7 +563,10 @@ export function FactoryV2BoardPanel({
           biz_role_id: agentConfig.biz_role_id || null,
           status: "in_progress",
         })
-        getSocket().send(created.session_id, buildTaskPrompt(project, task.title))
+        getSocket().send(
+          created.session_id,
+          buildTaskPrompt(project, task.title, task.description),
+        )
         void queryClient.invalidateQueries({ queryKey: ["factory-v2", "board-tasks", projectId] })
         void queryClient.invalidateQueries({ queryKey: ["factory-v2", "sessions", projectId] })
         return updated
