@@ -85,6 +85,7 @@ jobs:
       - name: Build web dist
         working-directory: web
         env:
+          NODE_OPTIONS: --max-old-space-size=6144
           VITE_APP_VERSION: ${{ needs.prepare.outputs.release_tag }}
         run: |
           pnpm install --frozen-lockfile
