@@ -88,7 +88,7 @@ export const FileTree = ({
         role="tree"
         {...props}
       >
-        <div className="p-2">{children}</div>
+        <div className="p-1.5">{children}</div>
       </div>
     </FileTreeContext.Provider>
   );
@@ -170,7 +170,7 @@ export const FileTreeFolder = ({
         >
           <div
             className={cn(
-              "flex w-full items-center gap-1 rounded px-2 py-1 text-left transition-colors hover:bg-muted/50",
+              "flex w-full items-center gap-0.5 rounded px-1.5 py-0.5 text-left transition-colors hover:bg-muted/50",
               isSelected && "bg-muted"
             )}
           >
@@ -203,7 +203,7 @@ export const FileTreeFolder = ({
             </button>
           </div>
           <CollapsibleContent>
-            <div className="ml-4 border-l pl-2">{children}</div>
+            <div className="ml-2 border-l pl-1.5">{children}</div>
           </CollapsibleContent>
         </div>
       </Collapsible>
@@ -258,7 +258,7 @@ export const FileTreeFile = ({
       <button
         type="button"
         className={cn(
-          "flex w-full cursor-pointer items-center gap-1 rounded border-none bg-transparent px-2 py-1 text-left text-inherit transition-colors hover:bg-muted/50",
+          "flex w-full cursor-pointer items-center gap-0.5 rounded border-none bg-transparent px-1.5 py-0.5 text-left text-inherit transition-colors hover:bg-muted/50",
           isSelected && "bg-muted",
           className
         )}
@@ -271,7 +271,7 @@ export const FileTreeFile = ({
             {/* Spacer for alignment */}
             <span className="size-4 shrink-0" />
             <FileTreeIcon>
-              {icon ?? <FileIcon className="size-4 text-muted-foreground" />}
+              {icon ?? <FileIcon className="size-3.5 text-muted-foreground" />}
             </FileTreeIcon>
             <FileTreeName>{name}</FileTreeName>
           </>

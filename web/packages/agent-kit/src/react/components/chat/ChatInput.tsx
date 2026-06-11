@@ -65,6 +65,7 @@ import type { MessageContent, MessageContentPart } from "../../schemas/message"
 import { skillDisplayName } from "../../schemas/skill"
 import { useConnectionStore } from "../../stores/connection-store"
 import type { SessionMode } from "../../stores/session-store"
+import { useChatStore } from "../../stores/chat-store"
 import { useSessionStore } from "../../stores/session-store"
 import { useUiBridgeStore } from "../../stores/ui-bridge-store"
 import {
@@ -1039,9 +1040,13 @@ export function ChatInput({
   const pendingContexts = useUiBridgeStore((state) =>
     activeSessionId ? state.pendingContexts[activeSessionId] : undefined,
   )
+  const existingMessages = useChatStore((state) =>
+    activeSessionId ? state.messages[activeSessionId] : undefined,
+  )
   const draftAppends = useUiBridgeStore((state) =>
     activeSessionId ? state.draftAppends[activeSessionId] : undefined,
   )
+  const isFirstSend = (existingMessages?.length ?? 0) === 0
   const { resolvedModel, hasAvailableModel, isLoading: isModelLoading } = useResolvedModel(activeSessionModel)
   useEffect(() => {
     setSelectedModel(resolvedModel)
@@ -1678,17 +1683,22 @@ export function ChatInput({
         }
       }
 
+      const hasMessageText = Boolean(text.trim())
       const activePendingContexts = pendingContexts ?? []
+      const shouldInjectPendingContext = isFirstSend && !hasMessageText
+      const pendingContextsForPayload = shouldInjectPendingContext ? activePendingContexts : []
       const nextPayload = buildSubmitPayload(
         text,
         updatedAttachments,
-        activePendingContexts,
+        pendingContextsForPayload,
         onBeforeSend,
       )
       if (isMessageContentEmpty(nextPayload)) {
         return
       }
-      if (activeSessionId && activePendingContexts.length > 0) {
+      if (activeSessionId && shouldInjectPendingContext && activePendingContexts.length > 0) {
+        consumePendingContexts(activeSessionId)
+      } else if (activeSessionId && isFirstSend && activePendingContexts.length > 0) {
         consumePendingContexts(activeSessionId)
       }
       onSend(nextPayload, uploadTargetSessionId, selectedModel || null)

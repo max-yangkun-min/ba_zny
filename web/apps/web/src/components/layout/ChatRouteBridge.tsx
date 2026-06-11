@@ -125,7 +125,8 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
       return
     }
 
-    const consumeBridgePayload = (storageKey: string) => {
+    const consumeBridgePayload = (storageKey: string, options?: { acceptContext?: boolean }) => {
+      const acceptContext = options?.acceptContext ?? true
       const raw = localStorage.getItem(storageKey)
       if (!raw) {
         return
@@ -137,7 +138,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
           draftAppend?: string | null
         }
         const bridgeStore = useUiBridgeStore.getState()
-        if (data.context) {
+        if (acceptContext && data.context) {
           bridgeStore.addPendingContext(sessionId, data.context)
         }
         if (data.draftAppend) {
@@ -148,6 +149,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
       }
     }
 
+    consumeBridgePayload(`factory-v2-project-session-init:${sessionId}`, { acceptContext: false })
     consumeBridgePayload(`extract_skill:${sessionId}`)
     consumeBridgePayload(`generate_app:${sessionId}`)
   }, [activeSessionId, isReady, sessionId])

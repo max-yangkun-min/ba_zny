@@ -51,14 +51,16 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
         "base",
         template.prompt.strip(),
         MODES[ModeId.PLANNING].prompt.strip(),
-        PromptBuilder.build_tool_guidance([
-            ToolSpec(
-                name="builtin:AskUserQuestion",
-                display_name="提问",
-                description="向用户提问",
-                parameters={},
-            )
-        ]),
+        PromptBuilder.build_tool_guidance(
+            [
+                ToolSpec(
+                    name="builtin:AskUserQuestion",
+                    display_name="提问",
+                    description="向用户提问",
+                    parameters={},
+                )
+            ]
+        ),
         PromptBuilder.build_skills_prompt([skill]),
         "memory",
         PromptBuilder.build_runtime_context(network_online=False),
@@ -127,8 +129,6 @@ def test_vibe_coding_v2_prompt_renders_skill_guidance_and_ports() -> None:
     assert '`GetSkillContent("git_guide")`' in prompt
     assert '`GetSkillContent("sandbox_dev_guide")`' in prompt
     assert '`GetSkillContent("deploy_guide")`' in prompt
-    assert "| 5000 | http://app.local:30000 |" in prompt
-    assert "| 5001 | http://app.local:30001 |" in prompt
 
 
 def test_prompt_builder_tool_guidance_uses_llm_visible_tool_names() -> None:

@@ -21,6 +21,7 @@ from blade_agent.host.sandbox.docker_utils import rewrite_loopback_proxy
 from blade_agent.host.skills.source_paths import SkillSourceConfig
 from blade_agent.host.quick_scenarios import QuickScenarioStore
 from blade_agent.host.software_factory import ModuleBlueprint, SoftwareFactoryStore
+from blade_agent.host.software_factory_v2 import FactoryV2Store
 from blade_agent.host.vibe_coding import VibeCodingConfigStore
 from blade_agent.services.app_publish import PublishService
 from blade_agent.services.blade_os_client import BladeOsClient
@@ -46,6 +47,7 @@ _user_db: UserDB | None = None
 _vibe_coding_store: VibeCodingConfigStore | None = None
 _quick_scenario_store: QuickScenarioStore | None = None
 _software_factory_store: SoftwareFactoryStore | None = None
+_factory_v2_store: FactoryV2Store | None = None
 _api_key_store: ApiKeyStore | None = None
 _api_key_last_used_buffer: LastUsedBuffer | None = None
 _scheduled_task_store: ScheduledTaskStore | None = None
@@ -117,7 +119,7 @@ def init_deps(
     *,
     memory_client: Mem0Client | None = None,
 ) -> None:
-    global _engine, _user_db, _vibe_coding_store, _quick_scenario_store, _software_factory_store
+    global _engine, _user_db, _vibe_coding_store, _quick_scenario_store, _software_factory_store, _factory_v2_store
     global _runtime_env_store, _session_access_host_store
     global _prod_solution_store
     global _api_key_store, _api_key_last_used_buffer, _scheduled_task_store, _scheduler
@@ -146,6 +148,7 @@ def init_deps(
         workspace / ".sessions.db",
         module_blueprints=_software_factory_module_blueprints(engine),
     )
+    _factory_v2_store = FactoryV2Store(workspace / ".sessions.db")
     _prod_solution_store = ProdSolutionStore(workspace / ".sessions.db")
     _agent_biz_role_store = AgentBizRoleStore(workspace / ".sessions.db")
     _agent_platform_service = AgentPlatformService(workspace / ".sessions.db")
@@ -235,6 +238,11 @@ def get_quick_scenario_store() -> QuickScenarioStore:
 def get_software_factory_store() -> SoftwareFactoryStore:
     assert _software_factory_store is not None, "SoftwareFactoryStore not initialized"
     return _software_factory_store
+
+
+def get_factory_v2_store() -> FactoryV2Store:
+    assert _factory_v2_store is not None, "FactoryV2Store not initialized"
+    return _factory_v2_store
 
 
 def get_prod_solution_store() -> ProdSolutionStore:
