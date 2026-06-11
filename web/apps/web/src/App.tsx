@@ -200,6 +200,7 @@ function MainApp() {
       <Route path="/factory/:softwareId/topic/:topicKey" component={SoftwareFactoryDetailPage} />
       <Route path="/factory/:softwareId" component={SoftwareFactoryBoardPage} />
       <Route path="/factory" component={SoftwareFactoryPage} />
+      <Route path="/factory-v2/:projectId/chat/:sessionId" component={FactoryV2ProjectPage} />
       <Route path="/factory-v2/:projectId/:tab" component={FactoryV2ProjectPage} />
       <Route path="/factory-v2/:projectId" component={FactoryV2ProjectPage} />
       <Route path="/factory-v2" component={FactoryV2Page} />
