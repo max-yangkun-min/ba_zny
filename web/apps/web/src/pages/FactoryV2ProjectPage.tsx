@@ -189,6 +189,12 @@ async function commitAndPushProject(projectId: string, message: string): Promise
   if (!resp.ok) throw new Error(await resp.text())
 }
 
+async function fetchGitFileDiff(projectId: string, path: string): Promise<{ type: "new" | "diff"; content: string }> {
+  const resp = await fetch(`${API}/projects/${projectId}/git/diff?path=${encodeURIComponent(path)}`)
+  if (!resp.ok) throw new Error(await resp.text())
+  return resp.json()
+}
+
 loader.config({ monaco })
 
 const SAVE_KEY = monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS
@@ -264,6 +270,14 @@ export function FactoryV2ProjectPage() {
 
   const project = projectQuery.data
 
+  const headerGitQuery = useQuery({
+    queryKey: ["factory-v2", "git-status", projectId],
+    queryFn: () => fetchGitStatus(projectId),
+    enabled: !!projectId,
+    staleTime: 30_000,
+  })
+  const headerGit = headerGitQuery.data
+
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
       <FactoryV2Header />
@@ -289,9 +303,19 @@ export function FactoryV2ProjectPage() {
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-1.5">
-          <span className="rounded-full border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 px-2 py-0.5 text-xs font-semibold text-[hsl(var(--primary))]">
-            本地目录
-          </span>
+          {project?.dir_path ? (
+            <span className="truncate rounded-full border border-blue-500/25 bg-blue-500/10 px-2 py-0.5 font-mono text-xs font-semibold text-blue-600 dark:text-blue-400" title={project.dir_path}>
+              {project.dir_path}
+            </span>
+          ) : null}
+          {headerGit?.has_project_repo ? (
+            <span
+              className="rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400"
+              title={headerGit.project_repo}
+            >
+              Gitea 已关联
+            </span>
+          ) : null}
         </div>
       </div>
 
@@ -1255,6 +1279,54 @@ function gitChangeLabel(change: FactoryV2GitChange) {
   return { label: "Modified", className: "border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))]" }
 }
 
+function DiffView({ type, content }: { type: "new" | "diff"; content: string }) {
+  if (type === "new") {
+    return (
+      <pre className="h-full overflow-auto font-mono text-xs leading-5">
+        {content.split("\n").map((line, i) => (
+          <div key={i} className="flex">
+            <span className="inline-block w-10 shrink-0 select-none pr-2 text-right text-emerald-600/60">{i + 1}</span>
+            <span className="flex-1 whitespace-pre bg-emerald-500/10 px-2 text-emerald-800 dark:text-emerald-300">{line}</span>
+          </div>
+        ))}
+      </pre>
+    )
+  }
+
+  const lines = content.split("\n")
+  return (
+    <pre className="h-full overflow-auto font-mono text-xs leading-5">
+      {lines.map((line, i) => {
+        let bg = ""
+        let fg = "text-[hsl(var(--foreground))]"
+        let numColor = "text-[hsl(var(--muted-foreground))]/50"
+        if (line.startsWith("+++") || line.startsWith("---")) {
+          bg = "bg-[hsl(var(--muted))]/70"
+          fg = "text-[hsl(var(--foreground))] font-semibold"
+        } else if (line.startsWith("@@")) {
+          bg = "bg-blue-500/10"
+          fg = "text-blue-700 dark:text-blue-400"
+          numColor = "text-blue-500/50"
+        } else if (line.startsWith("+")) {
+          bg = "bg-emerald-500/15"
+          fg = "text-emerald-800 dark:text-emerald-300"
+          numColor = "text-emerald-600/60"
+        } else if (line.startsWith("-")) {
+          bg = "bg-red-500/15"
+          fg = "text-red-800 dark:text-red-300"
+          numColor = "text-red-600/60"
+        }
+        return (
+          <div key={i} className={`flex ${bg}`}>
+            <span className={`inline-block w-10 shrink-0 select-none pr-2 text-right ${numColor}`}>{i + 1}</span>
+            <span className={`flex-1 whitespace-pre px-2 ${fg}`}>{line}</span>
+          </div>
+        )
+      })}
+    </pre>
+  )
+}
+
 function GitPanel({ project }: { project: FactoryV2Project | null }) {
   const queryClient = useQueryClient()
   const projectId = project?.id ? String(project.id) : ""
@@ -1263,6 +1335,13 @@ function GitPanel({ project }: { project: FactoryV2Project | null }) {
   const [actionStatus, setActionStatus] = useState("")
   const [runningAction, setRunningAction] = useState<"init" | "stage" | "push" | null>(null)
   const [stagingPath, setStagingPath] = useState<string | null>(null)
+  const [selectedDiffPath, setSelectedDiffPath] = useState<string | null>(null)
+
+  const diffQuery = useQuery({
+    queryKey: ["factory-v2", "git-diff", projectId, selectedDiffPath],
+    queryFn: () => fetchGitFileDiff(projectId, selectedDiffPath!),
+    enabled: !!projectId && !!selectedDiffPath,
+  })
 
   const gitQuery = useQuery({
     queryKey: ["factory-v2", "git-status", projectId],
@@ -1347,14 +1426,14 @@ function GitPanel({ project }: { project: FactoryV2Project | null }) {
             <RefreshCw size={13} className={gitQuery.isFetching ? "animate-spin" : ""} />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[hsl(var(--muted))]/50 p-3.5">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {gitQuery.isLoading ? (
-            <div className="flex items-center gap-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-3 text-sm text-[hsl(var(--muted-foreground))]">
+            <div className="flex items-center gap-2 p-3.5 text-sm text-[hsl(var(--muted-foreground))]">
               <Loader2 size={14} className="animate-spin" />
               加载中...
             </div>
           ) : !gitStatus?.is_git ? (
-            <div className="grid gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-5">
+            <div className="grid gap-3 p-4">
               <strong className="text-sm">当前项目没有被 Git 管理</strong>
               <p className="text-sm text-[hsl(var(--muted-foreground))]">
                 初始化后可以查看变更并添加到提交中。
@@ -1370,62 +1449,99 @@ function GitPanel({ project }: { project: FactoryV2Project | null }) {
             </div>
           ) : (
             <>
-              <div className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-3">
-                <div className="min-w-0">
-                  <strong className="block truncate font-mono text-[13px]">{gitStatus.branch}</strong>
-                  <span className="block truncate text-xs text-[hsl(var(--muted-foreground))]">
-                    {gitStatus.project_repo || "未绑定项目仓库"}
+              {/* File list */}
+              <div className={`shrink-0 overflow-y-auto overscroll-contain bg-[hsl(var(--muted))]/50 p-3.5 ${selectedDiffPath ? "max-h-[40%]" : "min-h-0 flex-1"}`}>
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-3">
+                  <div className="min-w-0">
+                    <strong className="block truncate font-mono text-[13px]">{gitStatus.branch}</strong>
+                    <span className="block truncate text-xs text-[hsl(var(--muted-foreground))]">
+                      {gitStatus.project_repo || "未绑定项目仓库"}
+                    </span>
+                  </div>
+                  <span className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-semibold ${
+                    gitStatus.has_project_repo
+                      ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                      : "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                  }`}
+                  >
+                    {gitStatus.has_project_repo ? "仓库已绑定" : "未绑定仓库"}
                   </span>
                 </div>
-                <span className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-semibold ${
-                  gitStatus.has_project_repo
-                    ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                    : "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400"
-                }`}
-                >
-                  {gitStatus.has_project_repo ? "仓库已绑定" : "未绑定仓库"}
-                </span>
+
+                {changes.length === 0 ? (
+                  <p className="mt-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-8 text-center text-sm text-[hsl(var(--muted-foreground))]">
+                    没有未提交的变更
+                  </p>
+                ) : (
+                  <div className="mt-2 grid gap-2">
+                    {changes.map((change) => {
+                      const label = gitChangeLabel(change)
+                      const canStage = change.status === "modified" || change.status === "untracked"
+                      const isSelected = selectedDiffPath === change.path
+                      return (
+                        <div
+                          key={`${change.index_status}${change.worktree_status}:${change.path}`}
+                          className={`grid cursor-pointer grid-cols-[88px_1fr_42px_24px] items-center gap-2.5 rounded-lg border px-3 py-2.5 font-mono text-xs transition-colors ${
+                            isSelected
+                              ? "border-[hsl(var(--primary))]/40 bg-[hsl(var(--primary))]/5"
+                              : "border-[hsl(var(--border))] bg-[hsl(var(--card))] hover:bg-[hsl(var(--muted))]"
+                          }`}
+                          onClick={() => setSelectedDiffPath(isSelected ? null : change.path)}
+                          onKeyDown={(e) => { if (e.key === "Enter") setSelectedDiffPath(isSelected ? null : change.path) }}
+                        >
+                          <span className={`rounded-full border px-2 py-0.5 text-center font-sans text-xs font-semibold ${label.className}`}>
+                            {label.label}
+                          </span>
+                          <span className="truncate">{change.path}</span>
+                          <span className="text-right text-[hsl(var(--muted-foreground))]">
+                            {change.index_status}{change.worktree_status}
+                          </span>
+                          {canStage ? (
+                            <button
+                              type="button"
+                              className="grid h-6 w-6 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+                              title="添加到已暂存"
+                              disabled={stagingPath === change.path || runningAction !== null}
+                              onClick={(e) => { e.stopPropagation(); void stageOneChange(change.path) }}
+                            >
+                              {stagingPath === change.path ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
+                            </button>
+                          ) : (
+                            <span />
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
               </div>
 
-              {changes.length === 0 ? (
-                <p className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-8 text-center text-sm text-[hsl(var(--muted-foreground))]">
-                  没有未提交的变更
-                </p>
-              ) : (
-                <div className="grid gap-2">
-                  {changes.map((change) => {
-                    const label = gitChangeLabel(change)
-                    const canStage = change.status === "modified" || change.status === "untracked"
-                    return (
-                      <div
-                        key={`${change.index_status}${change.worktree_status}:${change.path}`}
-                        className="grid grid-cols-[88px_1fr_42px_24px] items-center gap-2.5 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2.5 font-mono text-xs"
-                      >
-                        <span className={`rounded-full border px-2 py-0.5 text-center font-sans text-xs font-semibold ${label.className}`}>
-                          {label.label}
-                        </span>
-                        <span className="truncate">{change.path}</span>
-                        <span className="text-right text-[hsl(var(--muted-foreground))]">
-                          {change.index_status}{change.worktree_status}
-                        </span>
-                        {canStage ? (
-                          <button
-                            type="button"
-                            className="grid h-6 w-6 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
-                            title="添加到已暂存"
-                            disabled={stagingPath === change.path || runningAction !== null}
-                            onClick={() => void stageOneChange(change.path)}
-                          >
-                            {stagingPath === change.path ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
-                          </button>
-                        ) : (
-                          <span />
-                        )}
+              {/* Diff preview */}
+              {selectedDiffPath ? (
+                <div className="min-h-0 flex-1 border-t border-[hsl(var(--border))]">
+                  <div className="flex items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))]/50 px-3.5 py-2">
+                    <span className="truncate font-mono text-xs font-semibold">{selectedDiffPath}</span>
+                    <button
+                      type="button"
+                      className="grid h-5 w-5 shrink-0 place-items-center rounded text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                      onClick={() => setSelectedDiffPath(null)}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                  <div className="min-h-0 flex-1 overflow-auto" style={{ height: "calc(100% - 33px)" }}>
+                    {diffQuery.isLoading ? (
+                      <div className="flex items-center gap-2 p-3.5 text-xs text-[hsl(var(--muted-foreground))]">
+                        <Loader2 size={12} className="animate-spin" /> 加载中...
                       </div>
-                    )
-                  })}
+                    ) : diffQuery.isError ? (
+                      <p className="p-3.5 text-xs text-red-500">加载失败</p>
+                    ) : (
+                      <DiffView type={diffQuery.data?.type ?? "diff"} content={diffQuery.data?.content ?? ""} />
+                    )}
+                  </div>
                 </div>
-              )}
+              ) : null}
             </>
           )}
         </div>

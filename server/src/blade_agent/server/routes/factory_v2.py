@@ -571,12 +571,12 @@ async def get_project_git_status(
     if not project_root.exists() or not project_root.is_dir():
         raise HTTPException(404, "项目目录不存在")
 
-    has_project_repo = bool(getattr(project, "gitea_repo", "").strip())
+    db_repo = getattr(project, "gitea_repo", "").strip()
     if not await _is_git_worktree(project_root):
         return {
             "is_git": False,
-            "has_project_repo": has_project_repo,
-            "project_repo": getattr(project, "gitea_repo", ""),
+            "has_project_repo": bool(db_repo),
+            "project_repo": db_repo,
             "branch": "",
             "remote_url": "",
             "changes": [],
@@ -585,11 +585,13 @@ async def get_project_git_status(
     _, branch, _ = await _run_git(project_root, "branch", "--show-current", check=False, timeout=5)
     _, remote_url, _ = await _run_git(project_root, "remote", "get-url", "origin", check=False, timeout=5)
     _, status_output, _ = await _run_git(project_root, "status", "--porcelain=v1", timeout=10)
+    remote_url = remote_url.strip()
+    has_project_repo = bool(db_repo) or bool(remote_url)
 
     return {
         "is_git": True,
         "has_project_repo": has_project_repo,
-        "project_repo": getattr(project, "gitea_repo", ""),
+        "project_repo": db_repo or remote_url,
         "branch": branch or "HEAD",
         "remote_url": remote_url,
         "changes": _parse_porcelain_status(status_output),
@@ -638,6 +640,45 @@ async def stage_project_file(
     return {"ok": True}
 
 
+@router.get("/projects/{project_id}/git/diff")
+async def get_project_git_diff(
+    project_id: int,
+    path: str = Query(...),
+    user_id: str = Depends(get_current_user_id),
+):
+    """Return diff for a single file. For untracked files, return the full content."""
+    _, _, project_root = _resolve_project_root(project_id, user_id)
+    if not await _is_git_worktree(project_root):
+        raise HTTPException(400, "当前项目没有被 Git 管理")
+
+    # Check if the file is untracked
+    _, status_output, _ = await _run_git(
+        project_root, "status", "--porcelain=v1", "--", path, check=False, timeout=5,
+    )
+    is_untracked = status_output.strip().startswith("??")
+
+    if is_untracked:
+        file_path = project_root / path
+        if not file_path.is_file():
+            raise HTTPException(404, "文件不存在")
+        try:
+            content = file_path.read_text(errors="replace")[:200_000]
+        except Exception:
+            content = "(无法读取文件内容)"
+        return {"type": "new", "content": content}
+
+    # For tracked files, get diff (staged + unstaged)
+    _, diff_output, _ = await _run_git(
+        project_root, "diff", "HEAD", "--", path, check=False, timeout=10,
+    )
+    if not diff_output:
+        # Maybe only staged changes
+        _, diff_output, _ = await _run_git(
+            project_root, "diff", "--cached", "--", path, check=False, timeout=10,
+        )
+    return {"type": "diff", "content": diff_output or "(没有差异)"}
+
+
 @router.post("/projects/{project_id}/git/commit-push")
 async def commit_and_push_project(
     project_id: int,
@@ -646,11 +687,14 @@ async def commit_and_push_project(
     user_db: UserDB = Depends(get_user_db),
 ):
     project, _, project_root = _resolve_project_root(project_id, user_id)
-    repo_url = getattr(project, "gitea_repo", "").strip()
-    if not repo_url:
-        raise HTTPException(400, "项目没有绑定仓库，不能提交和推送")
     if not await _is_git_worktree(project_root):
         raise HTTPException(400, "当前项目没有被 Git 管理")
+    repo_url = getattr(project, "gitea_repo", "").strip()
+    if not repo_url:
+        _, remote_url, _ = await _run_git(project_root, "remote", "get-url", "origin", check=False, timeout=5)
+        repo_url = remote_url.strip()
+    if not repo_url:
+        raise HTTPException(400, "项目没有绑定仓库，不能提交和推送")
     message = req.message.strip()
     if not message:
         raise HTTPException(422, "提交说明不能为空")
