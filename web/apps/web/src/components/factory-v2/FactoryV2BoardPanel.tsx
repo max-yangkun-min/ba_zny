@@ -71,6 +71,34 @@ const PROGRESS_COLUMNS: Array<{ key: ProgressLaneKey; title: string }> = [
   { key: "done", title: "完成" },
 ]
 
+function buildSyncedTaskTitle(rawLabel: string, intent: string): string {
+  const placeholderMatch = rawLabel.match(/^给.+智能体的任务\s*(\d+)$/)
+  if (placeholderMatch) {
+    return `${placeholderMatch[1]}.${intent}`
+  }
+  return `${rawLabel} / ${intent}`
+}
+
+function extractTurnText(blocks: Array<{ type: string; content: unknown }>): string {
+  return blocks
+    .filter((block) => block.type === "text")
+    .map((block) => {
+      if (typeof block.content === "string") return block.content
+      return ""
+    })
+    .join("\n")
+    .trim()
+}
+
+function canAutoStartAgentTask(task: Pick<FactoryV2BoardTask, "assignee_type" | "session_id" | "agent_config_id" | "status">) {
+  return (
+    task.assignee_type === "agent" &&
+    !task.session_id &&
+    !!task.agent_config_id &&
+    (task.status === "unassigned" || task.status === "not_started")
+  )
+}
+
 const PROGRESS_COLUMN_BG_CLASS: Record<ProgressLaneKey, string> = {
   unassigned: "bg-[hsl(var(--card))]",
   not_started: "bg-[hsl(var(--card))]",
@@ -264,6 +292,7 @@ export function FactoryV2BoardPanel({
   const [actionError, setActionError] = useState("")
   const [startingTaskId, setStartingTaskId] = useState<number | null>(null)
   const syncingTaskIdsRef = useRef<Set<number>>(new Set())
+  const syncingReviewTaskIdsRef = useRef<Set<number>>(new Set())
 
   const tasksQuery = useQuery({
     queryKey: ["factory-v2", "board-tasks", projectId],
@@ -284,10 +313,32 @@ export function FactoryV2BoardPanel({
   const tasks = tasksQuery.data ?? []
   const agentConfigs = agentConfigsQuery.data ?? []
   const projectSessions = projectSessionsQuery.data ?? []
+  const taskSessionIds = useMemo(
+    () => [...new Set(tasks.map((task) => task.session_id).filter((sessionId): sessionId is string => !!sessionId))],
+    [tasks],
+  )
   const agentConfigById = useMemo(
     () => Object.fromEntries(agentConfigs.map((item) => [item.id, item])),
     [agentConfigs],
   )
+  const taskReportsQuery = useQuery({
+    queryKey: ["factory-v2", "board-task-reports", projectId, taskSessionIds.join(",")],
+    queryFn: async () => {
+      const rows = await Promise.all(
+        taskSessionIds.map(async (sessionId) => {
+          const turns = await sessionsApi.getSessionTurns(sessionId)
+          const lastAssistantTurn = [...turns]
+            .reverse()
+            .find((turn) => turn.role === "assistant" && turn.status === "completed")
+          return [sessionId, lastAssistantTurn ? extractTurnText(lastAssistantTurn.blocks) : ""] as const
+        }),
+      )
+      return Object.fromEntries(rows)
+    },
+    enabled: !!projectId && taskSessionIds.length > 0,
+    refetchInterval: 5000,
+  })
+  const taskReports = taskReportsQuery.data ?? {}
   const assigneeOptions = useMemo<AssigneeOption[]>(
     () => [
       ...HUMAN_ASSIGNEES.map((name) => ({ id: `user:${name}`, name, type: "user" as const })),
@@ -354,7 +405,7 @@ export function FactoryV2BoardPanel({
         const rawLabel = normalizeText(factorySession?.label)
         const intent = normalizeText(storeSession?.intent)
         if (!rawLabel || !intent || rawLabel === intent) return null
-        const combinedTitle = `${rawLabel} / ${intent}`
+        const combinedTitle = buildSyncedTaskTitle(rawLabel, intent)
         if (task.title === combinedTitle) return null
         if (syncingTaskIdsRef.current.has(task.id)) return null
         return { taskId: task.id, combinedTitle }
@@ -385,6 +436,42 @@ export function FactoryV2BoardPanel({
       cancelled = true
     }
   }, [allStoreSessions, projectId, projectSessions, queryClient, tasks])
+
+  useEffect(() => {
+    const candidates = tasks
+      .filter((task) => task.session_id && task.status !== "in_review" && task.status !== "done")
+      .map((task) => {
+        const storeSession = allStoreSessions.find((item) => item.id === task.session_id)
+        if (!storeSession || storeSession.status !== "completed") return null
+        if (syncingReviewTaskIdsRef.current.has(task.id)) return null
+        return task.id
+      })
+      .filter((taskId): taskId is number => taskId !== null)
+
+    if (candidates.length === 0) return
+
+    let cancelled = false
+    const run = async () => {
+      for (const taskId of candidates) {
+        syncingReviewTaskIdsRef.current.add(taskId)
+        try {
+          await updateBoardTask(projectId, taskId, { status: "in_review" })
+        } catch {
+          // ignore background sync failure
+        } finally {
+          syncingReviewTaskIdsRef.current.delete(taskId)
+        }
+      }
+      if (!cancelled) {
+        void queryClient.invalidateQueries({ queryKey: ["factory-v2", "board-tasks", projectId] })
+      }
+    }
+
+    void run()
+    return () => {
+      cancelled = true
+    }
+  }, [allStoreSessions, projectId, queryClient, tasks])
 
   const resetDialogForm = useCallback(() => {
     setTitleInput("")
@@ -425,11 +512,15 @@ export function FactoryV2BoardPanel({
 
   const ensureTaskSession = useCallback(
     async (task: FactoryV2BoardTask) => {
-      if (task.assignee_type !== "agent" || task.session_id || !task.agent_config_id || task.status === "done") {
+      if (!canAutoStartAgentTask(task)) {
         return task
       }
 
-      const agentConfig = agentConfigById[task.agent_config_id]
+      const agentConfigId = task.agent_config_id
+      if (agentConfigId == null) {
+        return task
+      }
+      const agentConfig = agentConfigById[agentConfigId]
       if (!agentConfig) {
         throw new Error("当前任务未配置可用智能体")
       }
@@ -437,14 +528,15 @@ export function FactoryV2BoardPanel({
       setStartingTaskId(task.id)
       try {
         const created = await sessionsApi.createSessionWithRequest({
-          intent: "",
+          intent: task.title,
           solution_id: agentConfig.solution_id || undefined,
           biz_role_id: agentConfig.biz_role_id || null,
+          is_persistent: true,
         })
         const now = new Date().toISOString()
         registerCreatedSession({
           id: created.session_id,
-          intent: "",
+          intent: task.title,
           status: "created",
           created_at: now,
           updated_at: now,
@@ -476,18 +568,9 @@ export function FactoryV2BoardPanel({
     [agentConfigById, project, projectId, queryClient, registerCreatedSession],
   )
 
-  const handleCardClick = useCallback(
-    async (task: FactoryV2BoardTask) => {
-      try {
-        const nextTask = await ensureTaskSession(task)
-        hydrateEditForm(nextTask)
-      } catch (error) {
-        setActionError(error instanceof Error ? error.message : "启动任务失败")
-        hydrateEditForm(task)
-      }
-    },
-    [ensureTaskSession, hydrateEditForm],
-  )
+  const handleCardClick = useCallback((task: FactoryV2BoardTask) => {
+    hydrateEditForm(task)
+  }, [hydrateEditForm])
 
   const handleSubmit = useCallback(async () => {
     const trimmedTitle = titleInput.trim()
@@ -501,7 +584,7 @@ export function FactoryV2BoardPanel({
       const createdTask = await createTaskMutation.mutateAsync({
         title: trimmedTitle,
         description: descriptionInput.trim(),
-        status: assigneeType === "user" ? "unassigned" : "in_progress",
+        status: assigneeType === "user" ? "unassigned" : statusInput,
         assignee_type: assigneeType,
         assignee_name:
           assigneeType === "user"
@@ -510,7 +593,7 @@ export function FactoryV2BoardPanel({
         agent_config_id: assigneeType === "agent" && typeof selectedAgentId === "number" ? selectedAgentId : null,
       })
       setDialogState(null)
-      if (assigneeType === "agent") {
+      if (canAutoStartAgentTask(createdTask)) {
         void ensureTaskSession(createdTask).catch((error) => {
           window.alert(error instanceof Error ? error.message : "启动任务失败")
         })
@@ -525,7 +608,7 @@ export function FactoryV2BoardPanel({
       payload: {
         title: trimmedTitle,
         description: descriptionInput.trim(),
-        status: assigneeType === "user" ? "unassigned" : "in_progress",
+        status: assigneeType === "user" ? "unassigned" : statusInput,
         assignee_type: assigneeType,
         assignee_name:
           assigneeType === "user"
@@ -536,7 +619,7 @@ export function FactoryV2BoardPanel({
       },
     })
     setDialogState(null)
-    if (assigneeType === "agent") {
+    if (canAutoStartAgentTask(updatedTask)) {
       void ensureTaskSession(updatedTask).catch((error) => {
         window.alert(error instanceof Error ? error.message : "启动任务失败")
       })
@@ -556,7 +639,10 @@ export function FactoryV2BoardPanel({
 
   const activeTask = dialogState?.task
   const activeTaskSessionUrl = activeTask ? getSessionUrl(activeTask) : null
+  const activeTaskReport = activeTask?.session_id ? taskReports[activeTask.session_id] ?? "" : ""
   const isSubmitting = createTaskMutation.isPending || updateTaskMutation.isPending
+  const canMarkDone = dialogState?.mode === "edit" && activeTask?.status === "in_review"
+  const availableStatusOptions = PROGRESS_COLUMNS.filter((item) => item.key !== "done" || canMarkDone)
 
   return (
     <>
@@ -644,7 +730,7 @@ export function FactoryV2BoardPanel({
 
       {dialogState ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4">
-          <div className="w-full max-w-5xl overflow-hidden rounded-[18px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[0_24px_80px_rgba(0,0,0,0.18)]">
+          <div className="flex h-[min(820px,calc(100vh-48px))] w-full max-w-5xl flex-col overflow-hidden rounded-[18px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-[0_24px_80px_rgba(0,0,0,0.18)]">
             <div className="flex items-center justify-between px-8 pb-3 pt-7">
               <div className="flex items-center gap-3 text-xs">
                 <span className="text-[hsl(var(--muted-foreground))]">
@@ -666,7 +752,7 @@ export function FactoryV2BoardPanel({
               </div>
             </div>
 
-            <div className="min-h-[460px] px-8 pb-5">
+            <div className="min-h-0 flex-1 overflow-y-auto px-8 pb-5">
               <input
                 value={titleInput}
                 onChange={(event) => setTitleInput(event.target.value)}
@@ -679,6 +765,14 @@ export function FactoryV2BoardPanel({
                 placeholder="添加描述..."
                 className="mt-3 min-h-[220px] w-full resize-none border-0 bg-transparent px-0 py-0 text-[14px] text-[hsl(var(--muted-foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground))]"
               />
+              {activeTaskReport ? (
+                <div className="mt-6 rounded-xl border border-emerald-200/80 bg-emerald-50/80 p-4">
+                  <div className="text-[12px] font-semibold text-emerald-700">智能体汇报</div>
+                  <div className="mt-2 max-h-56 overflow-y-auto whitespace-pre-wrap text-[13px] leading-6 text-emerald-950/85">
+                    {activeTaskReport}
+                  </div>
+                </div>
+              ) : null}
             </div>
 
             <div className="flex flex-wrap items-center gap-3 border-t border-[hsl(var(--border))] px-6 py-3.5">
@@ -695,7 +789,7 @@ export function FactoryV2BoardPanel({
                   </button>
                 </PopoverTrigger>
                 <PopoverContent align="start" className="w-52 p-1">
-                  {PROGRESS_COLUMNS.map((item) => (
+                  {availableStatusOptions.map((item) => (
                     <button
                       key={item.key}
                       type="button"
