@@ -164,7 +164,9 @@ FROM ${DOCKER_CLI_IMAGE} AS docker-cli
 FROM ${PYTHON_IMAGE} AS runtime
 
 ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
-ENV PATH="/app/.venv/bin:$PATH" \
+ARG BLADE_AGENT_VERSION=""
+ENV BLADE_AGENT_VERSION=${BLADE_AGENT_VERSION} \
+    PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     BLADE_AGENT_HOST=0.0.0.0 \
     BLADE_AGENT_PORT=8020 \

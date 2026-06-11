@@ -200,6 +200,7 @@ jobs:
           cache-to: type=registry,ref=${{ needs.prepare.outputs.ghcr_image }}:buildcache-${{ matrix.arch }},mode=min
           build-args: |
             ENCRYPT=true
+            BLADE_AGENT_VERSION=${{ needs.prepare.outputs.release_tag }}
             APT_MIRROR=${{ matrix.apt_mirror }}
             UV_INDEX_URL=${{ matrix.uv_index_url }}
             PYTHON_FILES_BASE_URL=${{ matrix.python_files_base_url }}

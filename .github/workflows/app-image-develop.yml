@@ -150,6 +150,7 @@ jobs:
           docker buildx build \
             --platform '${{ needs.prepare.outputs.platforms }}' \
             --build-arg ENCRYPT=false \
+            --build-arg BLADE_AGENT_VERSION='${{ needs.prepare.outputs.main_tag }}' \
             --build-arg VITE_APP_VERSION='${{ needs.prepare.outputs.main_tag }}' \
             --build-arg APT_MIRROR="${apt_mirror}" \
             --build-arg UV_INDEX_URL="${uv_index_url}" \
