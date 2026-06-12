@@ -1,5 +1,5 @@
 import { mermaid } from "@streamdown/mermaid"
-import { Check, Copy, Download } from "lucide-react"
+import { Check, Copy, Download, X } from "lucide-react"
 import {
   type ComponentProps,
   type ComponentPropsWithRef,
@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react"
+import { createPortal } from "react-dom"
 import { type ExtraProps, Streamdown } from "streamdown"
 import { getAuthedUrl } from "../../api/client"
 import { cn, copyToClipboard } from "../../lib/utils"
@@ -24,14 +25,156 @@ const LINK_SAFETY_CONFIG: NonNullable<StreamdownProps["linkSafety"]> = {
 const STREAMDOWN_PLUGINS = { mermaid } satisfies NonNullable<StreamdownProps["plugins"]>
 
 const SYSTEM_REMINDER_TAG = "system-reminder"
+const TOOL_CALL_TAG = "blade-malformed-tool-call"
 const HIDDEN_SYSTEM_REMINDER_TAGS: NonNullable<StreamdownProps["allowedTags"]> = {
   [SYSTEM_REMINDER_TAG]: [],
 }
 const HIDDEN_SYSTEM_REMINDER_COMPONENTS = {
   [SYSTEM_REMINDER_TAG]: () => null,
 } as NonNullable<StreamdownProps["components"]>
+const TOOL_CALL_BLOCK_RE = /<tool_call>\s*[\s\S]*?\s*<\/tool_call>/gi
+const malformedToolCallContent = new Map<string, string>()
 
 type PreProps = ComponentPropsWithRef<"pre"> & ExtraProps
+
+type ToolCallProps = ComponentPropsWithRef<"span"> &
+  ExtraProps & {
+    "data-key"?: string
+    "data-raw"?: string
+    dataKey?: string
+    dataRaw?: string
+  }
+
+function InlineToolCallBlock({
+  children,
+  node,
+  "data-key": dataKeyAttribute,
+  "data-raw": dataRawAttribute,
+  dataKey,
+  dataRaw,
+  ...props
+}: ToolCallProps) {
+  const rawText =
+    resolveCollapsedContent({
+      dataKeyAttribute,
+      dataRawAttribute,
+      dataKey,
+      dataRaw,
+      node,
+      children,
+    }) || extractText(children).trim()
+  const [open, setOpen] = useState(false)
+
+  return (
+    <span
+      {...props}
+      className="not-prose relative inline-flex align-baseline"
+    >
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="inline-flex items-center rounded-full bg-[hsl(var(--muted))]/40 px-2 py-0.5 text-[10px] leading-none text-[hsl(var(--muted-foreground))]/70 transition-colors hover:bg-[hsl(var(--muted))]/60 hover:text-[hsl(var(--muted-foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+        aria-label="查看折叠的内容"
+        aria-expanded={open}
+      >
+        折叠的内容
+      </button>
+      {open
+        ? createPortal(
+            <div
+              className="fixed inset-0 z-[70] flex items-center justify-center bg-black/10 p-6"
+              role="presentation"
+              tabIndex={-1}
+              onClick={(event) => {
+                if (event.target === event.currentTarget) {
+                  setOpen(false)
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  setOpen(false)
+                }
+              }}
+            >
+              <div
+                className="m-0 flex max-h-[min(520px,calc(100vh-48px))] w-[min(760px,calc(100vw-48px))] flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] text-left text-[13px] leading-6 text-[hsl(var(--popover-foreground))] shadow-xl"
+                aria-label="折叠的内容"
+              >
+                <div className="flex items-center justify-between gap-3 border-b border-[hsl(var(--border))] px-4 py-2">
+                  <span className="text-xs font-medium text-[hsl(var(--muted-foreground))]">
+                    折叠的内容
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setOpen(false)}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none"
+                    aria-label="关闭折叠的内容"
+                  >
+                    <X size={14} aria-hidden="true" />
+                  </button>
+                </div>
+                <pre className="m-0 overflow-auto px-4 py-3 font-mono text-[12px] leading-5 whitespace-pre-wrap text-[hsl(var(--popover-foreground))]">
+                  {rawText || children}
+                </pre>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
+    </span>
+  )
+}
+
+function extractText(value: unknown): string {
+  if (typeof value === "string" || typeof value === "number") return String(value)
+  if (Array.isArray(value)) return value.map(extractText).join("")
+  if (value && typeof value === "object" && "props" in value) {
+    const props = (value as { props?: { children?: unknown } }).props
+    return extractText(props?.children)
+  }
+  return ""
+}
+
+export function resolveCollapsedContent({
+  dataKeyAttribute,
+  dataRawAttribute,
+  dataKey,
+  dataRaw,
+  node,
+  children,
+}: {
+  dataKeyAttribute?: string
+  dataRawAttribute?: string
+  dataKey?: string
+  dataRaw?: string
+  node?: ExtraProps["node"]
+  children?: unknown
+}): string {
+  const nodeProperties =
+    node && typeof node === "object" && "properties" in node
+      ? (node.properties as Record<string, unknown>)
+      : undefined
+  const key =
+    dataKeyAttribute ??
+    dataKey ??
+    stringValue(nodeProperties?.["data-key"]) ??
+    stringValue(nodeProperties?.dataKey) ??
+    extractText(children).trim()
+  const cached = key ? malformedToolCallContent.get(key) : undefined
+  if (cached) return cached
+
+  const raw =
+    dataRawAttribute ??
+    dataRaw ??
+    stringValue(nodeProperties?.["data-raw"]) ??
+    stringValue(nodeProperties?.dataRaw) ??
+    ""
+  return decodeCollapsedContent(raw) || extractText(children).trim()
+}
+
+function stringValue(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined
+}
 
 function CodeBlockPre({ children, node: _node, ...props }: PreProps) {
   const preRef = useRef<HTMLPreElement>(null)
@@ -135,6 +278,34 @@ function resolveSessionImageMarkdown(children: string, sessionId: string): strin
   )
 }
 
+export function collapseInlineToolCalls(children: string): string {
+  return children.replace(
+    TOOL_CALL_BLOCK_RE,
+    (match) => {
+      const key = malformedToolCallKey(match)
+      malformedToolCallContent.set(key, match)
+      return `<${TOOL_CALL_TAG} data-key="${key}">${key}</${TOOL_CALL_TAG}>`
+    },
+  )
+}
+
+function malformedToolCallKey(value: string): string {
+  let hash = 0
+  for (let index = 0; index < value.length; index += 1) {
+    hash = (hash * 31 + value.charCodeAt(index)) | 0
+  }
+  return `malformed-tool-call-${Math.abs(hash).toString(36)}-${value.length.toString(36)}`
+}
+
+function decodeCollapsedContent(value: string | undefined): string {
+  if (!value) return ""
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
 type MarkdownContentProps = StreamdownProps & {
   /** 当提供时，markdown 中相对路径的 <img> src 会解析为 session 工作区文件 URL */
   sessionId?: string
@@ -150,16 +321,18 @@ export function MarkdownContent({
   ...props
 }: MarkdownContentProps) {
   const resolvedChildren = useMemo(
-    () =>
-      sessionId && typeof children === "string"
-        ? resolveSessionImageMarkdown(children, sessionId)
-        : children,
+    () => {
+      if (typeof children !== "string") return children
+      const withResolvedImages = sessionId ? resolveSessionImageMarkdown(children, sessionId) : children
+      return collapseInlineToolCalls(withResolvedImages)
+    },
     [children, sessionId],
   )
   const resolvedAllowedTags = useMemo(
     () => ({
       ...(allowedTags ?? {}),
       ...HIDDEN_SYSTEM_REMINDER_TAGS,
+      [TOOL_CALL_TAG]: ["data-key", "data-raw"],
     }),
     [allowedTags],
   )
@@ -169,6 +342,7 @@ export function MarkdownContent({
       pre: CodeBlockPre,
       ...(components ?? {}),
       ...HIDDEN_SYSTEM_REMINDER_COMPONENTS,
+      [TOOL_CALL_TAG]: InlineToolCallBlock,
     }),
     [components],
   )
