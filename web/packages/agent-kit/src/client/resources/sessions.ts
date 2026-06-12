@@ -146,7 +146,7 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     memory_enabled: request.memory_enabled ?? null,
     primary_skill_id: request.primary_skill_id ?? null,
     workspace_id: request.workspace_id ?? null,
-    is_persistent: request.is_persistent ?? null,
+    is_persistent: request.is_persistent ?? false,
     software_factory_id: request.software_factory_id ?? null,
     env: request.env,
     disable_tools: request.disable_tools ?? null,

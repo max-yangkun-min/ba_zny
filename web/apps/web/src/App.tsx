@@ -228,6 +228,9 @@ function MainApp() {
       <Route path="/sol/:solutionId" component={SolutionAppListRoute} />
       <Route path="/chat/:sessionId" component={ChatSessionRoute} />
       <Route path="/chat" component={HomePage} />
+      <Route path="/">
+        <Redirect to="/chat" />
+      </Route>
       <Route component={NotFoundPage} />
     </Switch>
   )

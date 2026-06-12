@@ -1,11 +1,11 @@
 import { cn } from "@/lib/utils"
+import { useConfigStore } from "@/stores/config-store"
 import { BizRoleSelectDialog } from "./BizRoleSelectDialog"
 import {
   type BizRole,
   type SessionInfo,
   sessionsApi,
   solutionsApi,
-  useChatStore,
   useSession,
   useSessionStore,
 } from "@blade-hq/agent-kit/react"
@@ -57,13 +57,11 @@ export function SessionDropdown({
   solutionId,
   menuPlacement = "bottom",
 }: SessionDropdownProps) {
-  const { sessions, activeSessionId, loading, createSession, deleteSession } = useSession()
+  const { sessions, activeSessionId, loading, deleteSession } = useSession()
+  const persistentDefault = useConfigStore((state) => state.persistentDefault)
   const queryClient = useQueryClient()
   const patchSession = useSessionStore((state) => state.patchSession)
   const pinSession = useSessionStore((state) => state.pinSession)
-  const activeMessages = useChatStore((state) =>
-    activeSessionId ? state.messages[activeSessionId] : undefined,
-  )
   const containerRef = useRef<HTMLDivElement | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
@@ -78,12 +76,6 @@ export function SessionDropdown({
   const [titleDraft, setTitleDraft] = useState("")
   const [titleSaving, setTitleSaving] = useState(false)
   const activeSession = sessions.find((session) => session.id === activeSessionId) ?? null
-  const isCurrentSessionEmpty =
-    activeSession != null &&
-    activeSession.status === "created" &&
-    activeSession.intent.trim().length === 0 &&
-    activeMessages !== undefined &&
-    activeMessages.length === 0
   const currentSessionScope = solutionId?.trim() || getSessionListScope(activeSession)
   const currentSolutionId = solutionId?.trim() || activeSession?.solution_id?.trim() || null
   const sessionImport = useSessionImport({ solutionId: currentSolutionId })
@@ -212,7 +204,20 @@ export function SessionDropdown({
     close()
     try {
       if (!currentSolutionId) {
-        const sessionId = await createSession()
+        const { session_id: sessionId } = await sessionsApi.createSessionWithRequest({
+          is_persistent: persistentDefault,
+        })
+        const now = new Date().toISOString()
+        useSessionStore.getState().registerCreatedSession({
+          id: sessionId,
+          intent: "",
+          status: "created",
+          created_at: now,
+          updated_at: now,
+          is_persistent: persistentDefault,
+        })
+        useSessionStore.getState().setActiveSession(sessionId)
+        await queryClient.invalidateQueries({ queryKey: ["sessions"] })
         navigate(`/chat/${sessionId}`)
         return
       }
@@ -349,12 +354,13 @@ export function SessionDropdown({
       <button
         type="button"
         onClick={() => void handleCreateSession()}
-        disabled={creating || isCurrentSessionEmpty}
+        disabled={creating}
         className={cn(
           "flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-dashed border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--primary))] disabled:cursor-not-allowed disabled:opacity-60",
           compact && "h-8 w-8 rounded-md",
         )}
-        aria-label="新建会话"
+        aria-label="新建对话"
+        title="新建对话"
       >
         {creating ? (
           <Loader2 size={compact ? 13 : 15} className="animate-spin" />
@@ -454,11 +460,11 @@ export function SessionDropdown({
               <button
                 type="button"
                 onClick={() => void handleCreateSession()}
-                disabled={creating || isCurrentSessionEmpty}
+                disabled={creating}
                 className="flex flex-[3] items-center gap-2 rounded-xl border border-dashed border-[hsl(var(--border))] px-3 py-2 text-sm text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--primary))] disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {creating ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
-                <span>新建会话</span>
+                <span>新建对话</span>
               </button>
               <button
                 type="button"
