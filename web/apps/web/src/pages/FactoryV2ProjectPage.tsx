@@ -16,6 +16,7 @@ import { AgentConfigModal } from "@/components/factory-v2/AgentConfigModal"
 import {
   ArrowLeft,
   ArrowUpRight,
+  Bot,
   Check,
   ChevronRight,
   Code2,
@@ -295,8 +296,8 @@ type TabKey = "chat" | "board" | "code" | "git" | "service" | "publish"
 
 const TAB_KEYS = new Set<string>(["chat", "board", "code", "git", "service", "publish"])
 
-const TABS: { key: TabKey; label: string; icon: typeof MessageSquare }[] = [
-  { key: "chat", label: "对话", icon: MessageSquare },
+const TABS: { key: TabKey; label: string; icon: typeof Bot }[] = [
+  { key: "chat", label: "对话", icon: Bot },
   { key: "board", label: "看板", icon: LayoutGrid },
   { key: "code", label: "代码", icon: Code2 },
   { key: "git", label: "Git", icon: GitBranch },
@@ -658,7 +659,7 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
     (session: FactoryV2Session) => {
       const url = session.solution_id
         ? `/sol/${session.solution_id}/sess/${session.session_id}`
-        : `/sess/${session.session_id}`
+        : `/chat/${session.session_id}`
       window.open(url, "_blank", "noopener,noreferrer")
     },
     [],
@@ -2127,7 +2128,9 @@ function ServicePanel({ projectId }: { projectId: string }) {
                   active={active}
                   onSelect={setSelectedService}
                   onGoToChat={() => {
-                    const url = `/sol/${group.solutionId}/sess/${group.sessionId}`
+                    const url = group.solutionId
+                      ? `/sol/${group.solutionId}/sess/${group.sessionId}`
+                      : `/chat/${group.sessionId}`
                     window.open(url, "_blank", "noopener,noreferrer")
                   }}
                 />
