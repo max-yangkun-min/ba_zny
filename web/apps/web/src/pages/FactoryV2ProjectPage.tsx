@@ -16,6 +16,7 @@ import { AgentConfigModal } from "@/components/factory-v2/AgentConfigModal"
 import {
   ArrowLeft,
   ArrowUpRight,
+  Bot,
   Check,
   ChevronRight,
   Code2,
@@ -295,8 +296,8 @@ type TabKey = "chat" | "board" | "code" | "git" | "service" | "publish"
 
 const TAB_KEYS = new Set<string>(["chat", "board", "code", "git", "service", "publish"])
 
-const TABS: { key: TabKey; label: string; icon: typeof MessageSquare }[] = [
-  { key: "chat", label: "对话", icon: MessageSquare },
+const TABS: { key: TabKey; label: string; icon: typeof Bot }[] = [
+  { key: "chat", label: "对话", icon: Bot },
   { key: "board", label: "看板", icon: LayoutGrid },
   { key: "code", label: "代码", icon: Code2 },
   { key: "git", label: "Git", icon: GitBranch },
@@ -658,7 +659,7 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
     (session: FactoryV2Session) => {
       const url = session.solution_id
         ? `/sol/${session.solution_id}/sess/${session.session_id}`
-        : `/sess/${session.session_id}`
+        : `/chat/${session.session_id}`
       window.open(url, "_blank", "noopener,noreferrer")
     },
     [],
@@ -1832,8 +1833,7 @@ function PublishDetailPanel({ app }: { app: PublishedApp | null }) {
     )
   }
 
-  const portOpen = serviceUrl ? probe.data?.portOpen : false
-  const statusCode = probe.data?.statusCode ?? null
+  const probeDisplay = getProbeDisplay(serviceUrl ? probe.data : undefined)
   const dotClass = PUBLISH_STATUS_DOT[app.status] ?? PUBLISH_STATUS_DOT.exited
   const statusLabel = PUBLISH_STATUS_LABELS[app.status] ?? app.status
 
@@ -1871,8 +1871,8 @@ function PublishDetailPanel({ app }: { app: PublishedApp | null }) {
             <div className="text-xs text-[hsl(var(--muted-foreground))]">
               访问状态：
               {serviceUrl ? (
-                <span className={`ml-1 ${portOpen ? "text-emerald-600" : "text-[hsl(var(--muted-foreground))]"}`}>
-                  {portOpen ? (statusCode ? `可达（${statusCode}）` : "可达") : "不可达"}
+                <span className={`ml-1 ${probeDisplay.textClass}`}>
+                  {probeDisplay.label}
                 </span>
               ) : (
                 <span className="ml-1">尚未发布</span>
@@ -1883,7 +1883,7 @@ function PublishDetailPanel({ app }: { app: PublishedApp | null }) {
             </div>
           </div>
 
-          {serviceUrl && portOpen ? (
+          {serviceUrl && probeDisplay.reachable ? (
             <div className="min-h-[400px] overflow-hidden rounded-lg border border-[hsl(var(--border))]">
               <iframe
                 src={serviceUrl}
@@ -1923,6 +1923,45 @@ interface ProbeResult {
   statusCode: number | null
 }
 
+function getProbeDisplay(probe: ProbeResult | undefined) {
+  const portOpen = probe?.portOpen ?? false
+  const statusCode = probe?.statusCode ?? null
+  if (!portOpen) {
+    return {
+      reachable: false,
+      dotClass: "bg-[hsl(var(--muted-foreground))]/40",
+      textClass: "text-[hsl(var(--muted-foreground))]",
+      label: "不可达",
+      shortLabel: "",
+    }
+  }
+  if (statusCode === 200) {
+    return {
+      reachable: true,
+      dotClass: "bg-emerald-500",
+      textClass: "text-emerald-600 dark:text-emerald-400",
+      label: "正常（200）",
+      shortLabel: "200",
+    }
+  }
+  if (statusCode != null) {
+    return {
+      reachable: true,
+      dotClass: "bg-amber-500",
+      textClass: "text-amber-600 dark:text-amber-400",
+      label: `异常（${statusCode}）`,
+      shortLabel: String(statusCode),
+    }
+  }
+  return {
+    reachable: true,
+    dotClass: "bg-sky-500",
+    textClass: "text-sky-600 dark:text-sky-400",
+    label: "端口开启",
+    shortLabel: "开启",
+  }
+}
+
 async function probePort(url: string): Promise<ProbeResult> {
   if (!url) {
     return { portOpen: false, statusCode: null }
@@ -1934,6 +1973,12 @@ async function probePort(url: string): Promise<ProbeResult> {
     const timer = window.setTimeout(() => ctrl.abort(), PROBE_TIMEOUT)
     const resp = await fetch(target, { method: "GET", mode: "cors", cache: "no-store", credentials: "omit", signal: ctrl.signal })
     window.clearTimeout(timer)
+    if (resp.status !== 200) {
+      const responseText = await resp.text().catch(() => "")
+      if (!responseText.trim()) {
+        return { portOpen: false, statusCode: resp.status }
+      }
+    }
     return { portOpen: true, statusCode: resp.status }
   } catch { /* fall through */ }
   // Fallback: no-cors (can detect open but no status)
@@ -2083,7 +2128,9 @@ function ServicePanel({ projectId }: { projectId: string }) {
                   active={active}
                   onSelect={setSelectedService}
                   onGoToChat={() => {
-                    const url = `/sol/${group.solutionId}/sess/${group.sessionId}`
+                    const url = group.solutionId
+                      ? `/sol/${group.solutionId}/sess/${group.sessionId}`
+                      : `/chat/${group.sessionId}`
                     window.open(url, "_blank", "noopener,noreferrer")
                   }}
                 />
@@ -2123,7 +2170,7 @@ function ServiceSessionGroup({
   const openPorts: ServiceEntry[] = []
   const closedPorts: ServiceEntry[] = []
   for (const svc of group.services) {
-    if (probes.get(svc.hostPort)?.data?.portOpen) openPorts.push(svc)
+    if (getProbeDisplay(probes.get(svc.hostPort)?.data).reachable) openPorts.push(svc)
     else closedPorts.push(svc)
   }
 
@@ -2193,8 +2240,7 @@ function ServicePortRow({
   onSelect: (svc: ServiceEntry) => void
 }) {
   const url = accessUrl(svc.hostPort)
-  const portOpen = probe.data?.portOpen ?? false
-  const statusCode = probe.data?.statusCode ?? null
+  const probeDisplay = getProbeDisplay(probe.data)
 
   return (
     <div
@@ -2212,16 +2258,14 @@ function ServicePortRow({
         {/* Status dot */}
         {probe.isLoading ? (
           <Loader2 size={10} className="shrink-0 animate-spin text-[hsl(var(--muted-foreground))]" />
-        ) : portOpen ? (
-          <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
         ) : (
-          <span className="h-2 w-2 shrink-0 rounded-full bg-[hsl(var(--muted-foreground))]/40" />
+          <span className={`h-2 w-2 shrink-0 rounded-full ${probeDisplay.dotClass}`} />
         )}
         <span className="truncate font-mono text-xs">:{svc.containerPort} → :{svc.hostPort}</span>
         {/* Status badge */}
-        {!probe.isLoading && portOpen ? (
-          <span className="shrink-0 text-[10px] text-emerald-600 dark:text-emerald-400">
-            {statusCode === 200 ? "200" : statusCode ? String(statusCode) : "开启"}
+        {!probe.isLoading && probeDisplay.shortLabel ? (
+          <span className={`shrink-0 text-[10px] ${probeDisplay.textClass}`}>
+            {probeDisplay.shortLabel}
           </span>
         ) : null}
       </button>

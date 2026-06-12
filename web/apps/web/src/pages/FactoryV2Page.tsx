@@ -735,20 +735,13 @@ export function FactoryV2Page() {
       <FactoryV2Header />
 
       {/* Main content */}
-      <div className="mx-auto max-w-[1120px] space-y-4 px-6 py-7">
-        {/* Page header */}
-        <div className="pb-1">
-          <p className="text-xs font-extrabold uppercase tracking-wide text-[hsl(var(--primary))]">Project Entry</p>
-          <h1 className="mt-1 text-3xl font-extrabold leading-tight">项目入口</h1>
-          <p className="mt-2 text-sm text-[hsl(var(--muted-foreground))]">选择已有项目，或创建后进入当前项目工作台。</p>
-        </div>
-
+      <div className="space-y-4 px-6 py-7">
         {/* Create entry shortcuts */}
         <div className="overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
-          <div className="flex items-end justify-between gap-4 px-5 pt-5">
-            <div>
+          <div className="flex items-center justify-between gap-4 px-5 pt-5">
+            <div className="flex items-baseline gap-2.5">
               <h2 className="text-lg font-extrabold">新建项目</h2>
-              <p className="mt-1 text-[13px] text-[hsl(var(--muted-foreground))]">创建工作空间后直接进入项目</p>
+              <p className="text-[13px] text-[hsl(var(--muted-foreground))]">创建工作空间后直接进入项目</p>
             </div>
             <span className="rounded-full border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 px-2.5 py-1 text-xs font-semibold text-[hsl(var(--primary))]">
               3 种入口
@@ -807,10 +800,10 @@ export function FactoryV2Page() {
 
         {/* Recent projects */}
         <div className="overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
-          <div className="flex items-end justify-between gap-4 px-5 pt-5">
-            <div>
+          <div className="flex items-center justify-between gap-4 px-5 pt-5">
+            <div className="flex items-baseline gap-2.5">
               <h2 className="text-lg font-extrabold">最近项目</h2>
-              <p className="mt-1 text-[13px] text-[hsl(var(--muted-foreground))]">进入后固定当前项目上下文</p>
+              <p className="text-[13px] text-[hsl(var(--muted-foreground))]">进入后固定当前项目上下文</p>
             </div>
             {projects.length > 0 ? (
               <span className="rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
@@ -826,7 +819,7 @@ export function FactoryV2Page() {
               <p className="text-sm text-[hsl(var(--muted-foreground))]">还没有项目，先创建一个。</p>
             ) : null}
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
               {projects.map((project, idx) => {
                 const color = PROJECT_COLORS[idx % PROJECT_COLORS.length]
                 const status = STATUS_MAP[project.status] ?? STATUS_MAP.stopped
