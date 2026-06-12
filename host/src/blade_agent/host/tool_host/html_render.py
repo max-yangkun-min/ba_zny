@@ -40,6 +40,10 @@ def make_html_render_tool_spec() -> ToolSpec:
         parameters={
             "type": "object",
             "properties": {
+                "description": {
+                    "type": "string",
+                    "description": "渲染意图的中文简短说明，5-10 个汉字。示例：展示销售报表、生成数据看板",
+                },
                 "html": {
                     "type": "string",
                     "description": "要渲染的 HTML 片段或完整文档，最大 200KB。",
@@ -62,7 +66,7 @@ def make_html_render_tool_spec() -> ToolSpec:
                     "description": "inline iframe 高度，范围 120-800。",
                 },
             },
-            "required": ["html"],
+            "required": ["description", "html"],
         },
     )
 

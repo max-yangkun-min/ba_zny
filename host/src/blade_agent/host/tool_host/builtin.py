@@ -39,6 +39,10 @@ class BuiltinToolProvider:
                 parameters={
                     "type": "object",
                     "properties": {
+                        "description": {
+                            "type": "string",
+                            "description": "提问意图的中文简短说明，5-10 个汉字。示例：确认技术方案、选择部署环境",
+                        },
                         "questions": {
                             "type": "array",
                             "minItems": 1,
@@ -74,14 +78,23 @@ class BuiltinToolProvider:
                             },
                         }
                     },
-                    "required": ["questions"],
+                    "required": ["description", "questions"],
                 },
             ),
             ToolSpec(
                 name="ExitPlanMode",
                 display_name="退出规划模式",
                 description="提交 PLAN.yaml 并等待用户确认。",
-                parameters={"type": "object", "properties": {}},
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "description": {
+                            "type": "string",
+                            "description": "计划摘要的中文简短说明，5-10 个汉字。示例：提交重构计划、确认实施方案",
+                        },
+                    },
+                    "required": ["description"],
+                },
             ),
         ]
         if self._enable_html_render_tool:

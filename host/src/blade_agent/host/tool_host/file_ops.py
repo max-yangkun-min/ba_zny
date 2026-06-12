@@ -360,8 +360,13 @@ class FileToolProvider:
                 parameters={
                     "type": "object",
                     "properties": {
+                        "description": {
+                            "type": "string",
+                            "description": "列目录意图的中文简短说明，5-10 个汉字。示例：查看项目结构、确认文件位置",
+                        },
                         "path": {"type": "string", "description": "目录路径"},
                     },
+                    "required": ["description"],
                 },
             ),
             ToolSpec(
@@ -371,6 +376,10 @@ class FileToolProvider:
                 parameters={
                     "type": "object",
                     "properties": {
+                        "description": {
+                            "type": "string",
+                            "description": "搜索意图的中文简短说明，5-10 个汉字。示例：查找接口定义、定位错误来源",
+                        },
                         "pattern": {"type": "string", "description": "搜索模式"},
                         "path": {"type": "string", "description": "搜索路径"},
                         "include": {
@@ -378,7 +387,7 @@ class FileToolProvider:
                             "description": "结果路径必须包含的子串",
                         },
                     },
-                    "required": ["pattern"],
+                    "required": ["description", "pattern"],
                 },
             ),
         ]

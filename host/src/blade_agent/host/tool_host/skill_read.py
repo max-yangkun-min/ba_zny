@@ -45,12 +45,16 @@ class SkillReadToolProvider:
                 parameters={
                     "type": "object",
                     "properties": {
+                        "description": {
+                            "type": "string",
+                            "description": "读取意图的中文简短说明，5-10 个汉字。示例：了解技能用法、查看工具清单",
+                        },
                         "skill": {
                             "type": "string",
                             "description": "技能 ID 或搜索关键词",
-                        }
+                        },
                     },
-                    "required": ["skill"],
+                    "required": ["description", "skill"],
                 },
             )
         ]

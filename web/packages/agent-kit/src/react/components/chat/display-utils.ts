@@ -165,7 +165,7 @@ export function formatToolName(name: string): string {
 
 /**
  * Returns a context-aware Chinese display label for a tool call.
- * Uses tool arguments to provide specific context (e.g., skill name, file path).
+ * All system tools now have a `description` argument — use it as primary label.
  */
 export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
   const normalized = formatToolName(toolCall.name)
@@ -177,49 +177,17 @@ export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
     return metaDisplayName
   }
 
-  switch (normalized) {
-    case "Bash": {
-      const description = getCommandDescription(args)
-      return description || "执行命令行操作"
-    }
-    case "BgBash": {
-      const description = getCommandDescription(args)
-      return description ? `后台执行：${description}` : "后台执行命令"
-    }
-    case "Read":
-    case "Write":
-    case "Edit": {
-      const description = getCommandDescription(args)
-      return description || baseLabel
-    }
-    case "Ls": {
-      const path = args && typeof args.path === "string" ? args.path : ""
-      return path ? `${baseLabel}「${path}」` : baseLabel
-    }
-    case "Glob": {
-      const pattern = args && typeof args.pattern === "string" ? args.pattern : ""
-      return pattern ? `${baseLabel}「${pattern}」` : baseLabel
-    }
-    case "Grep": {
-      const pattern = args && typeof args.pattern === "string" ? args.pattern : ""
-      return pattern ? `${baseLabel}「${pattern}」` : baseLabel
-    }
-    case "WebSearch":
-    case "WebFetch": {
-      const query = args && typeof args.query === "string" ? args.query : ""
-      return query ? `${baseLabel}「${query}」` : baseLabel
-    }
-    case "ReadSkill": {
-      const skillName = args && typeof args.skill === "string" ? args.skill : ""
-      return skillName ? `${baseLabel}「${skillName}」` : baseLabel
-    }
-    case "FinishTask": {
-      const title = args && typeof args.title === "string" ? args.title : ""
-      return title ? `${baseLabel}：${title}` : baseLabel
-    }
-    default:
-      return baseLabel
+  const description = getCommandDescription(args)
+
+  if (normalized === "BgBash") {
+    return description ? `后台执行：${description}` : "后台执行命令"
   }
+  if (normalized === "FinishTask") {
+    const title = args && typeof args.title === "string" ? args.title : ""
+    return title ? `${baseLabel}：${title}` : baseLabel
+  }
+
+  return description || baseLabel
 }
 
 export function getToolTone(status?: ToolCallInfo["status"]): ToolTone {

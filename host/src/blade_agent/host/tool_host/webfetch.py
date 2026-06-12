@@ -34,13 +34,17 @@ class JinaWebFetchProvider:
                 parameters={
                     "type": "object",
                     "properties": {
+                        "description": {
+                            "type": "string",
+                            "description": "读取意图的中文简短说明，5-10 个汉字。示例：查看接口文档、获取使用说明",
+                        },
                         "url": {"type": "string", "description": "要读取的网页 URL"},
                         "prompt": {
                             "type": "string",
                             "description": "可选的内容裁剪指令，建议 5 个词以内",
                         },
                     },
-                    "required": ["url"],
+                    "required": ["description", "url"],
                 },
             )
         ]

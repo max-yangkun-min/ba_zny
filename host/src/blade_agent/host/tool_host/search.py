@@ -73,6 +73,10 @@ class SearchToolProvider:
                 parameters={
                     "type": "object",
                     "properties": {
+                        "description": {
+                            "type": "string",
+                            "description": "搜索意图的中文简短说明，5-10 个汉字。示例：查找部署文档、了解最新版本",
+                        },
                         "query": {"type": "string", "description": "搜索关键词"},
                         "count": {
                             "type": "integer",
@@ -80,7 +84,7 @@ class SearchToolProvider:
                             "default": 5,
                         },
                     },
-                    "required": ["query"],
+                    "required": ["description", "query"],
                 },
             ),
         ]
