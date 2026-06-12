@@ -102,6 +102,28 @@ def test_patch_inline_xml_tool_calls_truncates_raw_log_text(caplog) -> None:
     assert "'argument_keys': ['file_path', 'content']" in caplog.text
 
 
+def test_patch_inline_xml_tool_calls_preserves_structured_edits_parameter() -> None:
+    message = {
+        "role": "assistant",
+        "content": """
+<tool_call>
+<function=Edit>
+<parameter=file_path>notes.txt</parameter>
+<parameter=edits>[{"old_text":"a","new_text":"b"}]</parameter>
+</function>
+</tool_call>
+""",
+    }
+
+    patched = apply_response_patches(message, model="qwen3.5")
+
+    arguments = json.loads(patched["tool_calls"][0]["function"]["arguments"])
+    assert arguments == {
+        "file_path": "notes.txt",
+        "edits": [{"old_text": "a", "new_text": "b"}],
+    }
+
+
 def test_patch_inline_xml_tool_calls_ignores_existing_openai_tool_calls() -> None:
     existing_tool_calls = [
         {

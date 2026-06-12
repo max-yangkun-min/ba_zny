@@ -24,6 +24,7 @@ from .types import ResponsePatchContext
 logger = logging.getLogger(__name__)
 
 _LOG_SOURCE_TEXT_LIMIT = 300
+_STRUCTURED_PARAMETER_NAMES = frozenset({"edits"})
 
 _TOOL_CALL_BLOCK_RE = re.compile(r"<tool_call>\s*([\s\S]*?)\s*</tool_call>", re.IGNORECASE)
 _FUNCTION_BLOCK_RE = re.compile(
@@ -117,8 +118,20 @@ def _parse_parameters(text: str) -> dict[str, Any] | None:
         value = match.group(2).strip()
         if not key:
             continue
-        arguments[key] = value
+        arguments[key] = _parse_parameter_value(key, value)
     return arguments if arguments else None
+
+
+def _parse_parameter_value(key: str, value: str) -> Any:
+    if key not in _STRUCTURED_PARAMETER_NAMES:
+        return value
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError:
+        return value
+    if isinstance(parsed, list | dict):
+        return parsed
+    return value
 
 
 def _truncate_log_text(text: str) -> str:
