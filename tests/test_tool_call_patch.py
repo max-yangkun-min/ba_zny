@@ -78,6 +78,30 @@ def test_patch_inline_xml_tool_calls_from_reasoning_for_qwen35_variant(caplog) -
     assert "'name': 'Bash'" in caplog.text
 
 
+def test_patch_inline_xml_tool_calls_truncates_raw_log_text(caplog) -> None:
+    hidden_tail = "SECRET_SHOULD_NOT_REACH_LOGS"
+    message = {
+        "role": "assistant",
+        "content": f"""
+<tool_call>
+<function=Write>
+<parameter=file_path>notes.txt</parameter>
+<parameter=content>{"x" * 500}{hidden_tail}</parameter>
+</function>
+</tool_call>
+""",
+    }
+
+    caplog.set_level(logging.WARNING)
+    patched = apply_response_patches(message, model="qwen3.5")
+
+    assert patched["tool_calls"][0]["function"]["name"] == "Write"
+    assert hidden_tail in patched["tool_calls"][0]["function"]["arguments"]
+    assert hidden_tail not in caplog.text
+    assert "[truncated " in caplog.text
+    assert "'argument_keys': ['file_path', 'content']" in caplog.text
+
+
 def test_patch_inline_xml_tool_calls_ignores_existing_openai_tool_calls() -> None:
     existing_tool_calls = [
         {

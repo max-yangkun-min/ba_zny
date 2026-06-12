@@ -23,6 +23,8 @@ from .types import ResponsePatchContext
 
 logger = logging.getLogger(__name__)
 
+_LOG_SOURCE_TEXT_LIMIT = 300
+
 _TOOL_CALL_BLOCK_RE = re.compile(r"<tool_call>\s*([\s\S]*?)\s*</tool_call>", re.IGNORECASE)
 _FUNCTION_BLOCK_RE = re.compile(
     r"<function=([A-Za-z_][\w:.-]*)>\s*([\s\S]*?)\s*</function>",
@@ -59,7 +61,7 @@ def patch_inline_xml_tool_calls(
         "Patched inline XML tool calls from %s for model %s. raw=%s tool_calls=%s",
         source,
         context.model,
-        source_text,
+        _truncate_log_text(source_text),
         _summarize_tool_calls(parsed),
     )
     patched = dict(message)
@@ -117,6 +119,13 @@ def _parse_parameters(text: str) -> dict[str, Any] | None:
             continue
         arguments[key] = value
     return arguments if arguments else None
+
+
+def _truncate_log_text(text: str) -> str:
+    if len(text) <= _LOG_SOURCE_TEXT_LIMIT:
+        return text
+    omitted = len(text) - _LOG_SOURCE_TEXT_LIMIT
+    return f"{text[:_LOG_SOURCE_TEXT_LIMIT]}... [truncated {omitted} chars]"
 
 
 def _summarize_tool_calls(tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
