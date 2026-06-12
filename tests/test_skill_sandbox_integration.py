@@ -1,8 +1,10 @@
 """Integration tests for skill tool sandbox execution path.
 
 Tests the full chain:
-SkillToolProvider → LangChainToolAdapter → LocalExecutionRuntime
+SkillKernel → LangChainToolAdapter → LocalExecutionRuntime
 
+技能调用已迁移到 Blade CLI（blade skill run → SkillUseService → SkillKernel），
+这里直接经 SkillKernel 内核方法验证沙盒执行链路。
 Fake providers simulate container execution by running the langchain_runner
 locally with path remapping.
 """
@@ -21,10 +23,10 @@ from typing import Any
 import pytest
 
 from blade_agent.core.protocols.execution import ExecuteResult
-from blade_agent.core.runtime.types import ToolCallContext
+from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 from blade_agent.host.execution import LocalExecutionRuntime
 from blade_agent.host.skills import SkillRegistry
-from blade_agent.host.tool_host import SkillToolProvider
+from blade_agent.host.tool_host import SkillKernel
 from tests._helpers import make_skill_disk_path
 from tests._helpers.fake_sandbox import fake_runtime_provider
 
@@ -76,6 +78,9 @@ class FakeDockerProvider:
         if original_tool_path.startswith("/opt/blade/skills/"):
             rel = original_tool_path.removeprefix("/opt/blade/skills/")
             request_data["tool_path"] = str(self._root / "skills" / rel)
+        elif original_tool_path.startswith("/root/.agents/skills/"):
+            rel = original_tool_path.removeprefix("/root/.agents/skills/")
+            request_data["tool_path"] = str(self._root / "global-skills" / rel)
         elif original_tool_path.startswith(f"{self.CONTAINER_SESSION_DIR}/"):
             rel = original_tool_path.removeprefix(f"{self.CONTAINER_SESSION_DIR}/")
             request_data["tool_path"] = str(self._root / rel)
@@ -129,29 +134,6 @@ class FakeDockerProvider:
         })
 
 
-class MissingResultDockerProvider(FakeDockerProvider):
-    async def execute_command(
-        self,
-        command: str,
-        *,
-        cwd: str,
-        timeout: float,
-        env: Mapping[str, str] | None = None,
-        sandbox_type: str = "default",
-    ) -> ExecuteResult:
-        del timeout
-        self.execute_calls.append({
-            "command": command,
-            "cwd": cwd,
-            "sandbox_type": sandbox_type,
-            "env": dict(env or {}),
-        })
-        return ExecuteResult(
-            output="PermissionError: [Errno 13] Permission denied while writing result file",
-            exit_code=1,
-        )
-
-
 def _write_skill(
     skills_dir: Path,
     dir_name: str | Path,
@@ -198,9 +180,31 @@ def _session_context(session_id: str, cwd: Path) -> ToolCallContext:
     )
 
 
+async def _run_skill_tool(
+    kernel: SkillKernel,
+    skill_id: str,
+    tool_name: str,
+    args: dict[str, Any],
+    context: ToolCallContext,
+) -> ToolResult:
+    """模拟 blade skill run 的内核路径：解析 skill → 调用 _invoke_skill_tool。"""
+    session_workspace = kernel._session_workspace(context)
+    session_skill_root = kernel._session_skill_root(context, session_workspace)
+    meta = await kernel._resolve_skill_async(skill_id, session_skill_root, context)
+    assert meta is not None, f"skill not found: {skill_id}"
+    return await kernel._invoke_skill_tool(
+        meta=meta,
+        skill_dir=Path(meta.md_path).parent,
+        requested_skill_id=skill_id,
+        tool_local_name=tool_name,
+        tool_args=args,
+        context=context,
+    )
+
+
 @pytest.mark.asyncio
 async def test_full_chain_run_skill_tool_docker(tmp_path: Path) -> None:
-    """Full chain: SkillToolProvider → adapter → LocalExecutionRuntime (Docker)."""
+    """Full chain: SkillKernel → adapter → LocalExecutionRuntime (Docker)."""
     skills_dir = tmp_path / "skills"
     _write_skill(skills_dir, make_skill_disk_path("math", "calc"))
 
@@ -208,19 +212,14 @@ async def test_full_chain_run_skill_tool_docker(tmp_path: Path) -> None:
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
     registry = SkillRegistry(skills_dir, registry_url="")
 
-    def runtime_resolver(session_id: str) -> LocalExecutionRuntime:
-        return runtime
-
-    skill_provider = SkillToolProvider(
+    kernel = SkillKernel(
         registry,
         runtime,
-        runtime_resolver=runtime_resolver,
+        runtime_resolver=lambda _: runtime,
     )
 
-    result = await skill_provider.call_tool(
-        "RunSkillTool",
-        {"skill_id": "math/calc", "tool_name": "add", "args": {"a": 7, "b": 3}},
-        context=_context(tmp_path),
+    result = await _run_skill_tool(
+        kernel, "math/calc", "add", {"a": 7, "b": 3}, _context(tmp_path),
     )
 
     payload = json.loads(result.output)
@@ -237,6 +236,30 @@ async def test_full_chain_run_skill_tool_docker(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_full_chain_run_container_global_skill_tool(tmp_path: Path) -> None:
+    """Container-global skills only exist inside /root/.agents/skills and must run in Docker."""
+    global_skill_dir = _write_skill(tmp_path / "global-skills", "global_calc")
+    container_skill_dir = Path("/root/.agents/skills/global_calc")
+
+    provider = FakeDockerProvider(tmp_path)
+    runtime = LocalExecutionRuntime(tmp_path, provider=provider)
+
+    result = await runtime.run_skill_tool(
+        container_skill_dir,
+        "add",
+        {"a": 4, "b": 6},
+        injections={
+            "session_dir": str(tmp_path),
+            "skill_state_dir": str(tmp_path / ".agents" / "skills" / "global_calc"),
+        },
+    )
+
+    assert result.is_error is False
+    assert json.loads(result.output) == 10
+    assert global_skill_dir.exists()
+
+
+@pytest.mark.asyncio
 async def test_full_chain_run_skill_tool_custom_sandbox_type(tmp_path: Path) -> None:
     """Verify sandbox_type flows from SkillMeta through the full chain."""
     skills_dir = tmp_path / "skills"
@@ -246,16 +269,14 @@ async def test_full_chain_run_skill_tool_custom_sandbox_type(tmp_path: Path) -> 
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
     registry = SkillRegistry(skills_dir, registry_url="")
 
-    skill_provider = SkillToolProvider(
+    kernel = SkillKernel(
         registry,
         runtime,
         runtime_resolver=lambda _: runtime,
     )
 
-    await skill_provider.call_tool(
-        "RunSkillTool",
-        {"skill_id": "ds/tool", "tool_name": "add", "args": {"a": 1, "b": 2}},
-        context=_context(tmp_path),
+    await _run_skill_tool(
+        kernel, "ds/tool", "add", {"a": 1, "b": 2}, _context(tmp_path),
     )
 
     skill_calls = [c for c in provider.execute_calls if "python3" in c["command"]]
@@ -272,16 +293,14 @@ async def test_full_chain_deps_install_before_run(tmp_path: Path) -> None:
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
     registry = SkillRegistry(skills_dir, registry_url="")
 
-    skill_provider = SkillToolProvider(
+    kernel = SkillKernel(
         registry,
         runtime,
         runtime_resolver=lambda _: runtime,
     )
 
-    result = await skill_provider.call_tool(
-        "RunSkillTool",
-        {"skill_id": "deps/tool", "tool_name": "add", "args": {"a": 5, "b": 5}},
-        context=_context(tmp_path),
+    result = await _run_skill_tool(
+        kernel, "deps/tool", "add", {"a": 5, "b": 5}, _context(tmp_path),
     )
 
     assert result.is_error is False
@@ -301,16 +320,14 @@ async def test_deps_cache_key_changes_when_requirements_edited(tmp_path: Path) -
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
     registry = SkillRegistry(skills_dir, registry_url="")
-    skill_provider = SkillToolProvider(
+    kernel = SkillKernel(
         registry, runtime,
         runtime_resolver=lambda _: runtime,
     )
 
     # First run
-    await skill_provider.call_tool(
-        "RunSkillTool",
-        {"skill_id": "deps/editable", "tool_name": "add", "args": {"a": 1, "b": 1}},
-        context=_context(tmp_path),
+    await _run_skill_tool(
+        kernel, "deps/editable", "add", {"a": 1, "b": 1}, _context(tmp_path),
     )
     assert len(provider.install_calls) == 1
     key_before = provider.install_calls[0]["cache_key"]
@@ -320,10 +337,8 @@ async def test_deps_cache_key_changes_when_requirements_edited(tmp_path: Path) -
     req_path.write_text("requests>=2.0\nnumpy\n", encoding="utf-8")
 
     # Second run — cache_key should differ, triggering reinstall
-    await skill_provider.call_tool(
-        "RunSkillTool",
-        {"skill_id": "deps/editable", "tool_name": "add", "args": {"a": 1, "b": 1}},
-        context=_context(tmp_path),
+    await _run_skill_tool(
+        kernel, "deps/editable", "add", {"a": 1, "b": 1}, _context(tmp_path),
     )
     assert len(provider.install_calls) == 2
     key_after = provider.install_calls[1]["cache_key"]
@@ -349,115 +364,20 @@ async def test_full_chain_deps_install_failure_returns_structured_error(tmp_path
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
     registry = SkillRegistry(skills_dir, registry_url="")
 
-    skill_provider = SkillToolProvider(
+    kernel = SkillKernel(
         registry,
         runtime,
         runtime_resolver=lambda _: runtime,
     )
 
-    result = await skill_provider.call_tool(
-        "RunSkillTool",
-        {"skill_id": "deps/broken", "tool_name": "add", "args": {"a": 1, "b": 1}},
-        context=_context(tmp_path),
+    result = await _run_skill_tool(
+        kernel, "deps/broken", "add", {"a": 1, "b": 1}, _context(tmp_path),
     )
 
     assert result.is_error is True
     error = json.loads(result.output)
     assert "依赖安装失败" in error["error"]
     assert "pip install failed" in error["error"]
-
-
-@pytest.mark.asyncio
-async def test_full_chain_list_skill_tools_docker(tmp_path: Path) -> None:
-    """ListSkillTools should work through Docker describe action."""
-    skills_dir = tmp_path / "skills"
-    _write_skill(skills_dir, make_skill_disk_path("list", "demo"))
-
-    provider = FakeDockerProvider(tmp_path)
-    runtime = LocalExecutionRuntime(tmp_path, provider=provider)
-    registry = SkillRegistry(skills_dir, registry_url="")
-
-    skill_provider = SkillToolProvider(
-        registry,
-        runtime,
-        runtime_resolver=lambda _: runtime,
-    )
-
-    result = await skill_provider.call_tool(
-        "ListSkillTools",
-        {"skill_id": "list/demo"},
-        context=_context(tmp_path),
-    )
-
-    assert result.is_error is False
-    payload = json.loads(result.output)
-    assert payload["skill_id"] == "list/demo"
-    tools = payload["tools"]
-    assert len(tools) >= 1
-    assert tools[0]["name"] == "add"
-
-
-@pytest.mark.asyncio
-async def test_list_skill_tools_docker_failure_returns_structured_error(tmp_path: Path) -> None:
-    """Docker describe failure should return a structured error instead of host fallback."""
-    skills_dir = tmp_path / "skills"
-    _write_skill(skills_dir, make_skill_disk_path("list", "broken"), with_requirements=True)
-
-    provider = FakeDockerProvider(tmp_path)
-
-    async def failing_install(**kwargs: Any) -> None:
-        raise RuntimeError("pip install failed: list path")
-
-    provider.install_requirements = failing_install  # type: ignore[assignment]
-
-    runtime = LocalExecutionRuntime(tmp_path, provider=provider)
-    registry = SkillRegistry(skills_dir, registry_url="")
-
-    skill_provider = SkillToolProvider(
-        registry,
-        runtime,
-        runtime_resolver=lambda _: runtime,
-    )
-
-    result = await skill_provider.call_tool(
-        "ListSkillTools",
-        {"skill_id": "list/broken"},
-        context=_context(tmp_path),
-    )
-
-    assert result.is_error is True
-    error = json.loads(result.output)
-    assert "技能工具读取失败" in error["error"]
-    assert "依赖安装失败" in error["error"]
-    assert "pip install failed" in error["error"]
-
-
-@pytest.mark.asyncio
-async def test_list_skill_tools_docker_missing_result_surfaces_exec_output(tmp_path: Path) -> None:
-    skills_dir = tmp_path / "skills"
-    _write_skill(skills_dir, make_skill_disk_path("list", "missing-result"))
-
-    provider = MissingResultDockerProvider(tmp_path)
-    runtime = LocalExecutionRuntime(tmp_path, provider=provider)
-    registry = SkillRegistry(skills_dir, registry_url="")
-
-    skill_provider = SkillToolProvider(
-        registry,
-        runtime,
-        runtime_resolver=lambda _: runtime,
-    )
-
-    result = await skill_provider.call_tool(
-        "ListSkillTools",
-        {"skill_id": "list/missing-result"},
-        context=_context(tmp_path),
-    )
-
-    assert result.is_error is True
-    error = json.loads(result.output)
-    assert "技能工具读取失败" in error["error"]
-    assert "沙盒未生成工具定义结果" in error["error"]
-    assert "PermissionError" in error["error"]
 
 
 @pytest.mark.asyncio
@@ -470,7 +390,7 @@ async def test_full_chain_session_dir_injection(tmp_path: Path) -> None:
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
     registry = SkillRegistry(skills_dir, registry_url="")
 
-    skill_provider = SkillToolProvider(
+    kernel = SkillKernel(
         registry,
         runtime,
         runtime_resolver=lambda _: runtime,
@@ -480,16 +400,13 @@ async def test_full_chain_session_dir_injection(tmp_path: Path) -> None:
     subdir = tmp_path / "subdir"
     subdir.mkdir()
 
-    await skill_provider.call_tool(
-        "RunSkillTool",
-        {"skill_id": "inject/test", "tool_name": "add", "args": {"a": 1, "b": 1}},
-        context=_context(subdir),
+    await _run_skill_tool(
+        kernel, "inject/test", "add", {"a": 1, "b": 1}, _context(subdir),
     )
 
-    # Check the request JSON that was sent to the runner
-    # The runner was already invoked and files cleaned up, but we can verify
-    # via the execute_command call that used container_session_dir
-    assert provider.execute_calls[0]["cwd"] == provider.CONTAINER_SESSION_DIR
+    # 真正的 skill 执行调用必须使用 container_session_dir 作为 cwd
+    skill_calls = [c for c in provider.execute_calls if "python3" in c["command"]]
+    assert skill_calls[0]["cwd"] == provider.CONTAINER_SESSION_DIR
 
 
 # ---------------------------------------------------------------------------
@@ -507,7 +424,7 @@ async def test_skill_lookup_independent_of_cwd_docker(tmp_path: Path) -> None:
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
     registry = SkillRegistry(skills_dir, registry_url="")
 
-    skill_provider = SkillToolProvider(
+    kernel = SkillKernel(
         registry,
         runtime,
         runtime_resolver=lambda _: runtime,
@@ -517,10 +434,8 @@ async def test_skill_lookup_independent_of_cwd_docker(tmp_path: Path) -> None:
     unrelated = tmp_path / "somewhere" / "else"
     unrelated.mkdir(parents=True)
 
-    result = await skill_provider.call_tool(
-        "RunSkillTool",
-        {"skill_id": "cwd/test", "tool_name": "add", "args": {"a": 3, "b": 4}},
-        context=_context(unrelated),
+    result = await _run_skill_tool(
+        kernel, "cwd/test", "add", {"a": 3, "b": 4}, _context(unrelated),
     )
 
     assert result.is_error is False
@@ -536,16 +451,14 @@ async def test_skill_lookup_independent_of_cwd_local(tmp_path: Path) -> None:
 
     runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
     registry = SkillRegistry(skills_dir, registry_url="")
-    skill_provider = SkillToolProvider(registry, runtime)
+    kernel = SkillKernel(registry, runtime)
 
     # cwd 为无关目录
     unrelated = tmp_path / "random" / "path"
     unrelated.mkdir(parents=True)
 
-    result = await skill_provider.call_tool(
-        "RunSkillTool",
-        {"skill_id": "cwd_local", "tool_name": "add", "args": {"a": 10, "b": 20}},
-        context=_context(unrelated),
+    result = await _run_skill_tool(
+        kernel, "cwd_local", "add", {"a": 10, "b": 20}, _context(unrelated),
     )
 
     assert result.is_error is False
@@ -561,12 +474,10 @@ async def test_fake_sandbox_run_skill_tool(tmp_path: Path) -> None:
     runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
     registry = SkillRegistry(skills_dir, registry_url="")
 
-    skill_provider = SkillToolProvider(registry, runtime)
+    kernel = SkillKernel(registry, runtime)
 
-    result = await skill_provider.call_tool(
-        "RunSkillTool",
-        {"skill_id": "local_calc", "tool_name": "add", "args": {"a": 100, "b": 200}},
-        context=_context(tmp_path),
+    result = await _run_skill_tool(
+        kernel, "local_calc", "add", {"a": 100, "b": 200}, _context(tmp_path),
     )
 
     assert result.is_error is False
@@ -593,16 +504,14 @@ async def test_local_mode_skill_env_injection(tmp_path: Path) -> None:
 
     runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
     registry = SkillRegistry(skills_dir, registry_url="")
-    skill_provider = SkillToolProvider(
+    kernel = SkillKernel(
         registry,
         runtime,
         env_resolver=lambda session_id, skill_id: {"API_KEY": "skill-secret"},
     )
 
-    result = await skill_provider.call_tool(
-        "RunSkillTool",
-        {"skill_id": "env_reader", "tool_name": "read_env", "args": {}},
-        context=_context(tmp_path),
+    result = await _run_skill_tool(
+        kernel, "env_reader", "read_env", {}, _context(tmp_path),
     )
 
     assert result.is_error is False
@@ -632,16 +541,14 @@ async def test_local_mode_session_dir_is_workspace_root(tmp_path: Path) -> None:
 
     runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
     registry = SkillRegistry(skills_dir, registry_url="")
-    skill_provider = SkillToolProvider(registry, runtime)
+    kernel = SkillKernel(registry, runtime)
 
     # cwd 设为子目录，验证不会泄漏
     subdir = tmp_path / "deep" / "subdir"
     subdir.mkdir(parents=True)
 
-    result = await skill_provider.call_tool(
-        "RunSkillTool",
-        {"skill_id": "dir_test", "tool_name": "get_session_dir", "args": {}},
-        context=_context(subdir),
+    result = await _run_skill_tool(
+        kernel, "dir_test", "get_session_dir", {}, _context(subdir),
     )
 
     assert result.is_error is False
@@ -683,7 +590,7 @@ async def test_local_mode_injects_workspace_cwd_and_skill_state_dir(tmp_path: Pa
 
     runtime = LocalExecutionRuntime(user_workspace, provider=fake_runtime_provider(user_workspace))
     registry = SkillRegistry(tmp_path / "builtin", registry_url="")
-    skill_provider = SkillToolProvider(
+    kernel = SkillKernel(
         registry,
         runtime,
         session_workspace_resolver=lambda _: user_workspace,
@@ -693,10 +600,9 @@ async def test_local_mode_injects_workspace_cwd_and_skill_state_dir(tmp_path: Pa
     nested_cwd = user_workspace / "nested" / "cwd"
     nested_cwd.mkdir(parents=True, exist_ok=True)
 
-    result = await skill_provider.call_tool(
-        "RunSkillTool",
-        {"skill_id": "local/state", "tool_name": "inspect_env", "args": {}},
-        context=_session_context(session_id, nested_cwd),
+    result = await _run_skill_tool(
+        kernel, "local/state", "inspect_env", {},
+        _session_context(session_id, nested_cwd),
     )
 
     assert result.is_error is False
@@ -744,7 +650,7 @@ async def test_docker_mode_injects_container_skill_state_dir(tmp_path: Path) -> 
     provider = FakeDockerProvider(user_workspace)
     runtime = LocalExecutionRuntime(user_workspace, provider=provider)
     registry = SkillRegistry(tmp_path / "builtin", registry_url="")
-    skill_provider = SkillToolProvider(
+    kernel = SkillKernel(
         registry,
         runtime,
         runtime_resolver=lambda _: runtime,
@@ -752,10 +658,9 @@ async def test_docker_mode_injects_container_skill_state_dir(tmp_path: Path) -> 
         session_skill_root_resolver=lambda _: skill_root,
     )
 
-    result = await skill_provider.call_tool(
-        "RunSkillTool",
-        {"skill_id": "docker/state", "tool_name": "inspect_env", "args": {}},
-        context=_session_context(session_id, user_workspace / "subdir"),
+    result = await _run_skill_tool(
+        kernel, "docker/state", "inspect_env", {},
+        _session_context(session_id, user_workspace / "subdir"),
     )
 
     assert result.is_error is False
@@ -767,7 +672,8 @@ async def test_docker_mode_injects_container_skill_state_dir(tmp_path: Path) -> 
         "session_dir_env": "/root/智能助手工作空间/test-session",
         "skill_state_dir_env": expected_state_dir,
     }
-    assert provider.execute_calls[0]["env"] == {
+    skill_calls = [c for c in provider.execute_calls if "python3" in c["command"]]
+    assert skill_calls[0]["env"] == {
         "SESSION_DIR": "/root/智能助手工作空间/test-session",
         "SKILL_STATE_DIR": expected_state_dir,
     }
@@ -780,12 +686,10 @@ async def test_fake_sandbox_with_requirements_runs_skill(tmp_path: Path) -> None
 
     runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
     registry = SkillRegistry(skills_dir, registry_url="")
-    skill_provider = SkillToolProvider(registry, runtime)
+    kernel = SkillKernel(registry, runtime)
 
-    result = await skill_provider.call_tool(
-        "RunSkillTool",
-        {"skill_id": "deps_local", "tool_name": "add", "args": {"a": 1, "b": 1}},
-        context=_context(tmp_path),
+    result = await _run_skill_tool(
+        kernel, "deps_local", "add", {"a": 1, "b": 1}, _context(tmp_path),
     )
 
     assert result.is_error is False

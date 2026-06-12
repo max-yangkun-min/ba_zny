@@ -12,8 +12,8 @@ import pytest
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 from blade_agent.host.execution import LocalExecutionRuntime, SessionExecutionRuntime
 from blade_agent.host.skills import SkillRegistry
+from blade_agent.host.skills.use_service import SkillUseService
 from blade_agent.host.tool_host import BashToolProvider, FileToolProvider
-from blade_agent.host.tool_host import SkillToolProvider
 from tests._helpers import make_skill_disk_path
 from tests._helpers.fake_sandbox import FakeSandboxRuntimeProvider
 
@@ -265,26 +265,17 @@ async def test_session_skill_resolved_via_runtime_not_cwd(tmp_path: Path) -> Non
     runner = FakeSkillRunner()
     rt = LocalExecutionRuntime(session_root, provider=FakeSandboxRuntimeProvider(session_root))
 
-    provider = SkillToolProvider(
+    service = SkillUseService(
         SkillRegistry(tmp_path / "builtin-skills", registry_url=""),
         runner,
         runtime_resolver=lambda sid: rt,
     )
 
-    # cwd is NOT the session root — a random unrelated directory
-    unrelated_dir = tmp_path / "other"
-    unrelated_dir.mkdir()
+    payload = await service.run_skill_tool("s1", "demo", "demo_tool", {"x": "test"})
 
-    result = await provider.call_tool(
-        "RunSkillTool",
-        {"skill_id": "demo", "tool_name": "demo_tool", "args": {"x": "test"}},
-        context=_context(unrelated_dir, session_id="s1"),
-    )
-
-    assert result.is_error is False
+    assert payload["result"] == {"value": 42}
     # Skill was found via runtime_resolver, not by walking cwd
     assert runner.calls[0][0] == session_root / ".agents" / "skills" / "demo"
-    assert runner.activations == ["s1"]
     assert runner.calls[0][3] is not None
     assert runner.calls[0][3]["session_dir"] == str(session_root)
 
@@ -310,22 +301,14 @@ async def test_different_sessions_same_skill_name_no_cross_contamination(
     def resolver(sid: str):
         return rt_a if sid == "a" else rt_b
 
-    provider = SkillToolProvider(
+    service = SkillUseService(
         SkillRegistry(tmp_path / "builtin-skills", registry_url=""),
         runner,
         runtime_resolver=resolver,
     )
 
-    await provider.call_tool(
-        "RunSkillTool",
-        {"skill_id": "demo", "tool_name": "demo_tool", "args": {"x": "from-a"}},
-        context=_context(session_a, session_id="a"),
-    )
-    await provider.call_tool(
-        "RunSkillTool",
-        {"skill_id": "demo", "tool_name": "demo_tool", "args": {"x": "from-b"}},
-        context=_context(session_b, session_id="b"),
-    )
+    await service.run_skill_tool("a", "demo", "demo_tool", {"x": "from-a"})
+    await service.run_skill_tool("b", "demo", "demo_tool", {"x": "from-b"})
 
     # Each call should route to the correct session's skill directory
     assert runner.calls[0][0] == session_a / ".agents" / "skills" / "demo"
@@ -346,19 +329,17 @@ async def test_session_skill_overrides_builtin(tmp_path: Path) -> None:
     registry = SkillRegistry(builtin_skills, registry_url="")
     rt = LocalExecutionRuntime(session_root, provider=FakeSandboxRuntimeProvider(session_root))
 
-    provider = SkillToolProvider(
+    service = SkillUseService(
         registry,
         runner,
         runtime_resolver=lambda sid: rt,
     )
 
-    result = await provider.call_tool(
-        "RunSkillTool",
-        {"skill_id": "demo/skill", "tool_name": "demo_skill_tool", "args": {"x": "test"}},
-        context=_context(session_root, session_id="s1"),
+    payload = await service.run_skill_tool(
+        "s1", "demo/skill", "demo_skill_tool", {"x": "test"}
     )
 
-    assert result.is_error is False
+    assert payload["result"] == {"value": 42}
     # Should use the SESSION skill, not the builtin
     assert runner.calls[0][0] == session_root / ".agents" / "skills" / make_skill_disk_path("demo", "skill")
 

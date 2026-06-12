@@ -40,7 +40,6 @@ _EXTRACTION_SYSTEM_PROMPT = """\
 - 每条 content 控制在 50 词以内，用中文描述
 - 最多提取 5 条
 """
-_MULTI_SKILL = "__MULTI__"
 
 
 class MemoryStore:
@@ -740,38 +739,6 @@ def has_explicit_memory_request(messages: list[dict[str, Any]]) -> bool:
         if isinstance(content, str) and _MEMORY_REQUEST_KEYWORDS.search(content):
             return True
     return False
-
-
-def detect_skill_from_messages(messages: list[dict[str, Any]]) -> str | None:
-    tool_keys: dict[str, list[str]] = {
-        "Agent": ["skill_id"],
-        "GetSkillContent": ["skill_name", "skill_id"],
-    }
-    skill_ids: set[str] = set()
-    for message in messages:
-        if message.get("role") != "assistant":
-            continue
-        for tool_call in message.get("tool_calls", []):
-            function = tool_call.get("function", {})
-            keys = tool_keys.get(function.get("name", ""))
-            if not keys:
-                continue
-            try:
-                arguments = json.loads(function.get("arguments", "{}"))
-            except (json.JSONDecodeError, TypeError):
-                continue
-            skill_id = ""
-            for key in keys:
-                skill_id = arguments.get(key, "")
-                if skill_id:
-                    break
-            if skill_id:
-                skill_ids.add(skill_id)
-    if len(skill_ids) == 1:
-        return skill_ids.pop()
-    if len(skill_ids) > 1:
-        return _MULTI_SKILL
-    return None
 
 
 def _serialize_messages(messages: list[dict[str, Any]]) -> str:

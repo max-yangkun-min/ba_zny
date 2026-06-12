@@ -71,6 +71,27 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
     assert result.user_message_injections == (PromptBuilder.build_auto_search_prompt([remote_skill]),)
 
 
+def test_build_skills_prompt_renders_container_skill_path() -> None:
+    """容器全局技能（如内置 blade-cli）的 md_path 已是沙盒内真实路径，
+    不在用户工作空间下，应原样作为 path 渲染，否则模型不知道去哪读它。"""
+    container_skill = SimpleNamespace(
+        skill_id="blade-cli",
+        description="Blade CLI 用法手册",
+        md_path="/root/.agents/skills/blade-cli/SKILL.md",
+        source_kind="container",
+    )
+
+    prompt = PromptBuilder.build_skills_prompt(
+        [container_skill],
+        user_workspace=Path("/host/ws/sess1"),
+    )
+
+    assert (
+        '<skill id="blade-cli" path="/root/.agents/skills/blade-cli/SKILL.md">'
+        in prompt
+    )
+
+
 def test_prompt_builder_renders_sandbox_port_access_url() -> None:
     builder = PromptBuilder()
     solution = Solution(
@@ -125,11 +146,11 @@ def test_vibe_coding_v2_prompt_renders_skill_guidance_and_ports() -> None:
     )
 
     prompt = result.system_prompt
-    assert "做任何事之前，先用 GetSkillContent 阅读对应技能" in prompt
-    assert '`GetSkillContent("template_guide")`' in prompt
-    assert '`GetSkillContent("git_guide")`' in prompt
-    assert '`GetSkillContent("sandbox_dev_guide")`' in prompt
-    assert '`GetSkillContent("deploy_guide")`' in prompt
+    assert "做任何事之前，先用 `blade skill use` 阅读对应技能" in prompt
+    assert "`blade skill use template_guide`" in prompt
+    assert "`blade skill use git_guide`" in prompt
+    assert "`blade skill use sandbox_dev_guide`" in prompt
+    assert "`blade skill use deploy_guide`" in prompt
 
 
 def test_prompt_builder_tool_guidance_uses_llm_visible_tool_names() -> None:
@@ -196,8 +217,7 @@ def test_planning_mode_constraint_references_read_file() -> None:
     constraint = MODES[ModeId.PLANNING].prompt
 
     assert "Read" in constraint
-    assert "SearchSkills" in constraint
-    assert "GetSkillContent" in constraint
+    assert "ReadSkill" in constraint
     assert "AskUserQuestion" in constraint
     assert "ExitPlanMode" in constraint
 

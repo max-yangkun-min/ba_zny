@@ -212,27 +212,9 @@ class _ScopedRegistry:
                 parameters={},
             ),
             ToolSpec(
-                name="skill:SearchSkills",
-                display_name="搜索技能",
-                description="search",
-                parameters={},
-            ),
-            ToolSpec(
-                name="skill:GetSkillContent",
+                name="skill:ReadSkill",
                 display_name="读取技能",
-                description="get skill",
-                parameters={},
-            ),
-            ToolSpec(
-                name="skill:LoadSkillTools",
-                display_name="加载技能工具",
-                description="load skill tools",
-                parameters={},
-            ),
-            ToolSpec(
-                name="skill:RunSkillTool",
-                display_name="运行技能工具",
-                description="run skill tool",
+                description="read skill",
                 parameters={},
             ),
         ]
@@ -307,17 +289,17 @@ class _RecordingPromptBuilder:
         )
 
 
-def test_build_mode_tool_registry_accepts_legacy_expose_skill_search_kwarg() -> None:
+def test_build_mode_tool_registry_excludes_skill_tools_when_disabled() -> None:
     registry = _RecordingToolRegistry()
 
     _build_mode_tool_registry(
         registry,
         ToolFilter(),
-        expose_skill_search=False,
+        skill_tools_enabled=False,
     )
 
     assert registry.subset_calls == [
-        (None, {"skill:SearchSkills"}),
+        (None, {"skill:ReadSkill"}),
     ]
 
 
@@ -954,18 +936,11 @@ async def test_chat_orchestrator_can_disable_solution_skill_tools(
 
     build_call = prompt_builder.build_calls[0]
     assert build_call["skills"] == []
-    assert "SearchSkills" not in build_call["base_prompt"]
-    assert "GetSkillContent" not in build_call["base_prompt"]
-    assert "LoadSkillTools" not in build_call["base_prompt"]
+    assert "ReadSkill" not in build_call["base_prompt"]
     assert tool_registry.subset_calls == [
         (
             None,
-            {
-                "skill:GetSkillContent",
-                "skill:LoadSkillTools",
-                "skill:RunSkillTool",
-                "skill:SearchSkills",
-            },
+            {"skill:ReadSkill"},
         )
     ]
 

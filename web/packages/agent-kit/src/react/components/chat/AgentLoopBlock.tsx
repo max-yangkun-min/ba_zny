@@ -34,13 +34,7 @@ const EMPTY_AGENT_LOOPS: Record<
   }
 > = {}
 
-const COLLAPSED_SUMMARY_HIDDEN_TOOLS = new Set([
-  "SearchSkills",
-  "GetSkillContent",
-  "ListSkillTools",
-  "LoadSkillTools",
-  "Read",
-])
+const COLLAPSED_SUMMARY_HIDDEN_TOOLS = new Set(["ReadSkill", "Read"])
 
 type CompletedToolLabel = {
   key: string

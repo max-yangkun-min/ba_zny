@@ -47,7 +47,6 @@ markers = [
     "requires_docker: tests requiring a local Docker daemon and sandbox images",
     "e2e: real network end-to-end tests",
     "process: tests requiring host subprocess, signal, or background-process semantics",
-    "skill_list_gate: opt-out of the conftest bypass for RunSkillTool list-first gate",
 ]
 
 [tool.ruff]

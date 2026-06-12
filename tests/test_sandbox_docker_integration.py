@@ -18,12 +18,12 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from blade_agent.core.runtime.types import ToolCallContext
+from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 from blade_agent.host.engine import Engine
 from blade_agent.host.execution import LocalExecutionRuntime
 from blade_agent.host.llm import EngineConfig
 from blade_agent.host.skills import SkillRegistry
-from blade_agent.host.tool_host import SkillToolProvider
+from blade_agent.host.tool_host import SkillKernel
 from blade_agent.host.sandbox import DockerSandboxProvider
 from blade_agent.server.app import create_app
 
@@ -213,6 +213,28 @@ def _context(session_id: str, cwd: Path) -> ToolCallContext:
         loop_name="root",
         cwd=str(cwd),
         event_handler=None,
+    )
+
+
+async def _run_skill_tool(
+    kernel: SkillKernel,
+    skill_id: str,
+    tool_name: str,
+    args: dict,
+    context: ToolCallContext,
+) -> ToolResult:
+    """模拟 blade skill run 的内核路径：解析 skill → 调用 _invoke_skill_tool。"""
+    session_workspace = kernel._session_workspace(context)
+    session_skill_root = kernel._session_skill_root(context, session_workspace)
+    meta = await kernel._resolve_skill_async(skill_id, session_skill_root, context)
+    assert meta is not None, f"skill not found: {skill_id}"
+    return await kernel._invoke_skill_tool(
+        meta=meta,
+        skill_dir=Path(meta.md_path).parent,
+        requested_skill_id=skill_id,
+        tool_local_name=tool_name,
+        tool_args=args,
+        context=context,
     )
 
 
@@ -549,17 +571,16 @@ async def test_real_full_chain_run_skill_tool_uses_python_data_container(tmp_pat
     )
     runtime = LocalExecutionRuntime(workspace, provider=provider)
     registry = SkillRegistry(skills_root, registry_url="")
-    skill_provider = SkillToolProvider(
+    kernel = SkillKernel(
         registry,
         runtime,
         runtime_resolver=lambda _: runtime,
     )
 
     try:
-        result = await skill_provider.call_tool(
-            "RunSkillTool",
-            {"skill_id": "numskill", "tool_name": "probe", "args": {}},
-            context=_context(session_id, workspace),
+        result = await _run_skill_tool(
+            kernel, "numskill", "probe", {},
+            _context(session_id, workspace),
         )
 
         assert result.is_error is False
@@ -609,7 +630,7 @@ async def test_real_full_chain_run_skill_tool_installs_requirements_txt(tmp_path
     )
     runtime = LocalExecutionRuntime(workspace, provider=provider)
     registry = SkillRegistry(skills_root, registry_url="")
-    skill_provider = SkillToolProvider(
+    kernel = SkillKernel(
         registry,
         runtime,
         runtime_resolver=lambda _: runtime,
@@ -625,10 +646,9 @@ async def test_real_full_chain_run_skill_tool_installs_requirements_txt(tmp_path
         if backend_check.exit_code != 0:  # pragma: no cover - image dependent
             pytest.skip("default sandbox image is missing setuptools.build_meta")
 
-        result = await skill_provider.call_tool(
-            "RunSkillTool",
-            {"skill_id": "reqskill", "tool_name": "get_value", "args": {}},
-            context=_context(session_id, workspace),
+        result = await _run_skill_tool(
+            kernel, "reqskill", "get_value", {},
+            _context(session_id, workspace),
         )
 
         assert result.is_error is False
@@ -678,17 +698,16 @@ async def test_real_session_dir_injected_as_container_workspace(tmp_path: Path) 
     )
     runtime = LocalExecutionRuntime(workspace, provider=provider)
     registry = SkillRegistry(skills_root, registry_url="")
-    skill_provider = SkillToolProvider(
+    kernel = SkillKernel(
         registry,
         runtime,
         runtime_resolver=lambda _: runtime,
     )
 
     try:
-        result = await skill_provider.call_tool(
-            "RunSkillTool",
-            {"skill_id": "injskill", "tool_name": "get_session_dir", "args": {}},
-            context=_context(session_id, workspace),
+        result = await _run_skill_tool(
+            kernel, "injskill", "get_session_dir", {},
+            _context(session_id, workspace),
         )
 
         assert result.is_error is False

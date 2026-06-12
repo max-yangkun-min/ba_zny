@@ -68,6 +68,7 @@ from .sandbox.docker import (
 from .sessions import ModeId, PayloadLogStore, SessionInfo, SessionManager, SessionStatus
 from .solutions import SolutionRegistry
 from .skills import SkillRegistry
+from .skills.use_service import SkillUseService
 from .tool_host import (
     ToolRegistry,
 )
@@ -215,6 +216,23 @@ class Engine(
         self._session_access_host_resolver: Callable[[str], Any | None] | None = None
         if tool_registry is None:
             self._register_builtin_providers(self._execution_runtime)
+        self._skill_use_service: SkillUseService | None = None
+        if isinstance(self._execution_runtime, ExecutionRuntime):
+            self._skill_use_service = SkillUseService(
+                self._skill_registry,
+                self._execution_runtime,
+                runtime_resolver=getattr(self._execution_runtime, "runtime_for_session", None),
+                session_workspace_resolver=self._session_manager.sandbox_workspace_for_session,
+                session_skill_root_resolver=self._session_manager.sandbox_skill_root,
+                memory_store=self._memory_store,
+                user_id_resolver=self._resolve_session_user_id,
+                memory_enabled_resolver=self._is_session_memory_enabled,
+                registry_token_resolver=self._resolve_session_registry_token,
+                session_only_resolver=self._is_solution_session,
+                on_first_skill_use=self._maybe_bind_first_skill,
+                env_resolver=self._resolve_tool_env,
+                event_handler_resolver=self._event_handler_for_session,
+            )
         self._pending_session_titles: dict[str, dict[str, Any]] = {}
         self._pending_memory_extractions: dict[str, dict[str, Any]] = {}
         self._memory_review_tasks: dict[str, asyncio.Task[None]] = {}
@@ -294,6 +312,10 @@ class Engine(
     @property
     def solution_registry(self) -> SolutionRegistry:
         return self._solution_registry
+
+    @property
+    def skill_use_service(self) -> SkillUseService | None:
+        return self._skill_use_service
 
     @property
     def model(self) -> str:

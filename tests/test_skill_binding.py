@@ -1,10 +1,13 @@
-"""ship-attack v2 首次 skill 调用自动绑定的测试。
+"""ship-attack v2 首次 skill 使用自动绑定的测试。
 
-- SkillToolProvider：`GetSkillContent` / `ListSkillTools` / `RunSkillTool` 首次
-  调用时触发 `on_first_skill_use` 回调；`SearchSkills` 不触发（无 skill_id）。
-- ForkToolProvider：`Agent` 调用携带非空 skill_id 时触发回调；未传 skill_id 时不触发。
-- 端到端：通过 Engine 装配后，首次调 skill 工具后 SessionInfo 的 bound_skill_id
-  被写入；已绑定 session 再次调用不覆盖。
+技能调用已迁移到 Blade CLI（`blade skill use/run` → SkillUseService → SkillKernel），
+绑定触发点：
+- `SkillUseService.use_skill` 成功后触发 `on_first_skill_use` 回调；
+- `SkillUseService.run_skill_tool` 成功后触发回调（参数校验失败不触发）；
+- `search` 不触发（只是探测，没有选定 skill）。
+- ForkToolProvider：Agent 调用不触发绑定（v2 设计，见 fork.py 注释）。
+- 端到端：通过 Engine 装配后，首次经 SkillUseService 使用 skill 后 SessionInfo
+  的 bound_skill_id 被写入；已绑定 session 再次调用不覆盖。
 """
 
 from __future__ import annotations
@@ -18,12 +21,17 @@ import pytest
 
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 from blade_agent.host.skills import SkillRegistry
-from blade_agent.host.tool_host import MutableLoopToolRegistry, SkillToolProvider, ToolRegistry
+from blade_agent.host.skills.use_service import SkillArgumentError, SkillUseService
 from blade_agent.host.tool_host.fork import ForkRequest, ForkToolProvider
 from tests._helpers import make_skill_disk_path
 
 
 class _FakeSkillRunner:
+    def __init__(self, output: ToolResult | None = None) -> None:
+        self.output = output or ToolResult(
+            output=json.dumps({"ok": True}, ensure_ascii=False)
+        )
+
     async def run_skill_tool(
         self,
         skill_dir: Path,
@@ -33,7 +41,8 @@ class _FakeSkillRunner:
         injections: dict[str, Any] | None = None,
         env: dict | None = None,
     ) -> ToolResult:
-        return ToolResult(output=json.dumps({"ok": True}, ensure_ascii=False))
+        del skill_dir, tool_name, arguments, injections, env
+        return self.output
 
 
 def _ctx(
@@ -76,98 +85,75 @@ def _write_skill(skills_dir: Path, dir_name: str, skill_name: str) -> None:
         + "\n",
         encoding="utf-8",
     )
+    (skill_dir / "tools.py").write_text(
+        "from langchain_core.tools import tool\n\n"
+        "@tool(\"demo_tool\")\n"
+        "def demo_tool(city: str) -> dict:\n"
+        "    \"\"\"Return a city payload.\"\"\"\n"
+        "    return {\"city\": city}\n",
+        encoding="utf-8",
+    )
+
+
+def _service(
+    tmp_path: Path,
+    registry: SkillRegistry,
+    runner: _FakeSkillRunner | None = None,
+    *,
+    on_first_skill_use=None,
+) -> SkillUseService:
+    return SkillUseService(
+        registry,
+        runner or _FakeSkillRunner(),
+        session_workspace_resolver=lambda _sid: tmp_path,
+        session_skill_root_resolver=lambda _sid: tmp_path / ".agents" / "skills",
+        on_first_skill_use=on_first_skill_use,
+    )
 
 
 # ---------------------------------------------------------------------------
-# SkillToolProvider 回调触发
+# SkillUseService 回调触发
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_skill_provider_triggers_callback_on_get_skill_content(
-    tmp_path: Path,
-) -> None:
+async def test_use_skill_triggers_callback(tmp_path: Path) -> None:
     skills_dir = tmp_path / "skills"
     _write_skill(skills_dir, "demo-skill", "demo-skill")
     registry = SkillRegistry(skills_dir, registry_url="")
 
     calls: list[tuple[str, str]] = []
-
-    def _on_first(session_id: str, skill_id: str) -> None:
-        calls.append((session_id, skill_id))
-
-    provider = SkillToolProvider(
+    service = _service(
+        tmp_path,
         registry,
-        _FakeSkillRunner(),
-        on_first_skill_use=_on_first,
+        on_first_skill_use=lambda s, k: calls.append((s, k)),
     )
 
-    await provider.call_tool(
-        "GetSkillContent",
-        {"skill_id": "demo-skill"},
-        context=_ctx(tmp_path, session_id="session-A"),
-    )
+    await service.use_skill("session-A", "demo-skill")
 
     assert calls == [("session-A", "demo-skill")]
 
 
 @pytest.mark.asyncio
-async def test_skill_provider_does_not_trigger_callback_on_search_skills(
-    tmp_path: Path,
-) -> None:
+async def test_search_does_not_trigger_callback(tmp_path: Path) -> None:
     skills_dir = tmp_path / "skills"
     _write_skill(skills_dir, "demo-skill", "demo-skill")
     registry = SkillRegistry(skills_dir, registry_url="")
 
     calls: list[tuple[str, str]] = []
-
-    provider = SkillToolProvider(
+    service = _service(
+        tmp_path,
         registry,
-        _FakeSkillRunner(),
         on_first_skill_use=lambda s, k: calls.append((s, k)),
     )
 
-    await provider.call_tool(
-        "SearchSkills",
-        {"query": "demo"},
-        context=_ctx(tmp_path),
-    )
+    service.search("s1", "demo")
 
     assert calls == []
 
 
 @pytest.mark.asyncio
-async def test_skill_provider_does_not_trigger_callback_on_list_skill_tools(
-    tmp_path: Path,
-) -> None:
-    """ListSkillTools 只是枚举工具名，不算"真正触发 skill"；回调必须不触发，
-    否则 LLM 仅仅在多个候选 skill 之间探测时就会过早锁定 session。
-    """
-    skills_dir = tmp_path / "skills"
-    _write_skill(skills_dir, "demo-skill", "demo-skill")
-    registry = SkillRegistry(skills_dir, registry_url="")
-
-    calls: list[tuple[str, str]] = []
-
-    provider = SkillToolProvider(
-        registry,
-        _FakeSkillRunner(),
-        on_first_skill_use=lambda s, k: calls.append((s, k)),
-    )
-
-    await provider.call_tool(
-        "ListSkillTools",
-        {"skill_id": "demo-skill"},
-        context=_ctx(tmp_path),
-    )
-
-    assert calls == []
-
-
-@pytest.mark.asyncio
-async def test_skill_provider_callback_failure_does_not_block_tool(
-    tmp_path: Path,
-) -> None:
+async def test_callback_failure_does_not_block_use_skill(tmp_path: Path) -> None:
     skills_dir = tmp_path / "skills"
     _write_skill(skills_dir, "demo-skill", "demo-skill")
     registry = SkillRegistry(skills_dir, registry_url="")
@@ -175,26 +161,36 @@ async def test_skill_provider_callback_failure_does_not_block_tool(
     def _raising(_session_id: str, _skill_id: str) -> None:
         raise RuntimeError("boom")
 
-    provider = SkillToolProvider(
-        registry,
-        _FakeSkillRunner(),
-        on_first_skill_use=_raising,
-    )
+    service = _service(tmp_path, registry, on_first_skill_use=_raising)
 
-    # 回调抛异常，但工具本身应该继续执行并返回正常结果（非 is_error）
-    result = await provider.call_tool(
-        "GetSkillContent",
-        {"skill_id": "demo-skill"},
-        context=_ctx(tmp_path),
-    )
-    assert not result.is_error
+    # 回调抛异常，但 use_skill 本身应该继续执行并返回正常结果
+    payload = await service.use_skill("s1", "demo-skill")
+    assert payload["skill_id"] == "demo-skill"
 
 
 @pytest.mark.asyncio
-async def test_skill_provider_does_not_trigger_on_run_skill_tool_before_validation(
+async def test_run_skill_tool_triggers_callback_on_success(tmp_path: Path) -> None:
+    skills_dir = tmp_path / "skills"
+    _write_skill(skills_dir, "demo-skill", "demo-skill")
+    registry = SkillRegistry(skills_dir, registry_url="")
+
+    calls: list[tuple[str, str]] = []
+    service = _service(
+        tmp_path,
+        registry,
+        on_first_skill_use=lambda s, k: calls.append((s, k)),
+    )
+
+    await service.run_skill_tool("s1", "demo-skill", "demo_tool", {"city": "上海"})
+
+    assert calls == [("s1", "demo-skill")]
+
+
+@pytest.mark.asyncio
+async def test_run_skill_tool_argument_error_does_not_trigger_callback(
     tmp_path: Path,
 ) -> None:
-    """RunSkillTool 参数校验失败（例如 tool_name 缺失）不得触发绑定——
+    """tool_name 缺失等参数错误不得触发绑定——
     坏调用不能把 session 锁死到一个尚未真正跑起来的 skill。
     """
     skills_dir = tmp_path / "skills"
@@ -202,133 +198,45 @@ async def test_skill_provider_does_not_trigger_on_run_skill_tool_before_validati
     registry = SkillRegistry(skills_dir, registry_url="")
 
     calls: list[tuple[str, str]] = []
-
-    provider = SkillToolProvider(
+    service = _service(
+        tmp_path,
         registry,
-        _FakeSkillRunner(),
         on_first_skill_use=lambda s, k: calls.append((s, k)),
     )
 
-    # skill_id 有 + tool_name 缺失：参数校验应拦截，回调不触发
-    result = await provider.call_tool(
-        "RunSkillTool",
-        {"skill_id": "demo-skill"},  # 缺 tool_name
-        context=_ctx(tmp_path),
-    )
-    assert result.is_error is True
+    with pytest.raises(SkillArgumentError):
+        await service.run_skill_tool("s1", "demo-skill", "", {})
+
     assert calls == []
 
 
 @pytest.mark.asyncio
-async def test_dynamic_skill_tool_triggers_callback_after_successful_load_and_run(
+async def test_run_skill_tool_validation_error_does_not_trigger_callback(
     tmp_path: Path,
 ) -> None:
     skills_dir = tmp_path / "skills"
     _write_skill(skills_dir, "demo-skill", "demo-skill")
-    (skills_dir / "demo-skill" / "tools.py").write_text(
-        "from langchain_core.tools import tool\n\n"
-        "@tool(\"demo_tool\")\n"
-        "def demo_tool(city: str) -> dict:\n"
-        "    \"\"\"Return a city payload.\"\"\"\n"
-        "    return {\"city\": city}\n",
-        encoding="utf-8",
-    )
     registry = SkillRegistry(skills_dir, registry_url="")
+    runner = _FakeSkillRunner(
+        ToolResult(
+            output=json.dumps(
+                {"error": "validation error: Field required"}, ensure_ascii=False
+            ),
+            is_error=True,
+        )
+    )
 
     calls: list[tuple[str, str]] = []
-    provider = SkillToolProvider(
+    service = _service(
+        tmp_path,
         registry,
-        _FakeSkillRunner(),
+        runner,
         on_first_skill_use=lambda s, k: calls.append((s, k)),
     )
-    loop_registry = MutableLoopToolRegistry(ToolRegistry())
-    ctx = ToolCallContext(
-        session_id="s1",
-        loop_name="root",
-        cwd=str(tmp_path),
-        event_handler=None,
-        mode="executing",
-        tool_registry=loop_registry,
-    )
 
-    load_result = await provider.call_tool(
-        "LoadSkillTools",
-        {"skill_id": "demo-skill", "tool_names": ["demo_tool"]},
-        context=ctx,
-    )
-    assert load_result.is_error is False
+    with pytest.raises(SkillArgumentError):
+        await service.run_skill_tool("s1", "demo-skill", "demo_tool", {})
 
-    await loop_registry.call_tool(
-        "skill_dynamic:demo-skill:demo_tool",
-        {"city": "shanghai", "_meta_display_name": "查询城市信息"},
-        context=ctx,
-    )
-
-    assert calls == [("s1", "demo-skill")]
-
-
-@pytest.mark.asyncio
-async def test_dynamic_skill_tool_validation_error_does_not_trigger_callback(
-    tmp_path: Path,
-) -> None:
-    skills_dir = tmp_path / "skills"
-    _write_skill(skills_dir, "demo-skill", "demo-skill")
-    (skills_dir / "demo-skill" / "tools.py").write_text(
-        "from langchain_core.tools import tool\n\n"
-        "@tool(\"demo_tool\")\n"
-        "def demo_tool(city: str) -> dict:\n"
-        "    \"\"\"Return a city payload.\"\"\"\n"
-        "    return {\"city\": city}\n",
-        encoding="utf-8",
-    )
-    registry = SkillRegistry(skills_dir, registry_url="")
-
-    class _ValidationErrorRunner:
-        async def run_skill_tool(
-            self,
-            skill_dir: Path,
-            tool_name: str,
-            arguments: dict[str, Any],
-            *,
-            injections: dict[str, Any] | None = None,
-            env: dict | None = None,
-        ) -> ToolResult:
-            del skill_dir, tool_name, arguments, injections, env
-            return ToolResult(
-                output=json.dumps({"error": "validation error: Field required"}, ensure_ascii=False),
-                is_error=True,
-            )
-
-    calls: list[tuple[str, str]] = []
-    provider = SkillToolProvider(
-        registry,
-        _ValidationErrorRunner(),
-        on_first_skill_use=lambda s, k: calls.append((s, k)),
-    )
-    loop_registry = MutableLoopToolRegistry(ToolRegistry())
-    ctx = ToolCallContext(
-        session_id="s1",
-        loop_name="root",
-        cwd=str(tmp_path),
-        event_handler=None,
-        mode="executing",
-        tool_registry=loop_registry,
-    )
-
-    load_result = await provider.call_tool(
-        "LoadSkillTools",
-        {"skill_id": "demo-skill", "tool_names": ["demo_tool"]},
-        context=ctx,
-    )
-    assert load_result.is_error is False
-
-    result = await loop_registry.call_tool(
-        "skill_dynamic:demo-skill:demo_tool",
-        {},
-        context=ctx,
-    )
-
-    assert result.is_error is True
     assert calls == []
 
 
@@ -343,7 +251,7 @@ async def test_fork_provider_does_not_trigger_binding_on_agent_call(
 ) -> None:
     """v2 决定：Agent(skill_id=...) 是父 session 派生子 agent 的入口，
     skill_id 只是对子任务的"推荐"，不代表父 session 要绑定到该 skill；
-    真正的"使用 skill"由子 agent 自己的 GetSkillContent / RunSkillTool 触发。
+    真正的"使用 skill"由子 agent 自己经 Blade CLI 使用 skill 触发。
     这里验证 ForkToolProvider 不再暴露 on_first_skill_use 参数。
     """
     # 构造 ForkToolProvider 不接受 on_first_skill_use（TypeError 证明接口已清理）
@@ -371,7 +279,7 @@ async def test_fork_provider_does_not_trigger_binding_on_agent_call(
 
 
 # ---------------------------------------------------------------------------
-# 端到端：Engine 装配 + 调用 skill 工具自动绑定 session
+# 端到端：Engine 装配 + 经 SkillUseService 使用 skill 自动绑定 session
 # ---------------------------------------------------------------------------
 
 
@@ -432,29 +340,18 @@ def _create_ship_attack_session(engine, *, user_id: str = "u1") -> str:
     )
 
 
+def _engine_skill_service(engine) -> SkillUseService:
+    service = engine.skill_use_service
+    assert service is not None
+    return service
+
+
 @pytest.mark.asyncio
-async def test_engine_binds_skill_on_first_get_skill_content_call(
-    tmp_path: Path,
-) -> None:
+async def test_engine_binds_skill_on_first_use_skill(tmp_path: Path) -> None:
     engine = _build_engine(tmp_path)
     session_id = _create_ship_attack_session(engine)
 
-    # 取出 Engine 装配的 SkillToolProvider
-    skill_provider = engine._tool_registry._providers["skill"]
-    assert isinstance(skill_provider, SkillToolProvider)
-
-    ctx = ToolCallContext(
-        session_id=session_id,
-        loop_name="root",
-        cwd=str(tmp_path),
-        event_handler=None,
-        mode="executing",
-    )
-    await skill_provider.call_tool(
-        "GetSkillContent",
-        {"skill_id": "demo/skill"},
-        context=ctx,
-    )
+    await _engine_skill_service(engine).use_skill(session_id, "demo/skill")
 
     info = engine.get_session(session_id)
     assert info.bound_skill_id == "demo/skill"
@@ -465,28 +362,16 @@ async def test_engine_binds_skill_on_first_get_skill_content_call(
 async def test_engine_emits_session_updated_on_first_binding(
     tmp_path: Path,
 ) -> None:
-    """首次触发 skill 绑定成功后，应通过 context.event_handler emit 一个
+    """首次触发 skill 绑定成功后，应通过会话的 event_handler emit 一个
     session:updated 事件，payload 含 bound_skill_id + intent——前端 socket
     handler 据此原地 patch sessions 缓存，避免改名要刷新才能看到。"""
     engine = _build_engine(tmp_path)
     session_id = _create_ship_attack_session(engine)
 
-    skill_provider = engine._tool_registry._providers["skill"]
-    assert isinstance(skill_provider, SkillToolProvider)
-
     handler = _RecordingEventHandler()
-    ctx = ToolCallContext(
-        session_id=session_id,
-        loop_name="root",
-        cwd=str(tmp_path),
-        event_handler=handler,
-        mode="executing",
-    )
-    await skill_provider.call_tool(
-        "GetSkillContent",
-        {"skill_id": "demo/skill"},
-        context=ctx,
-    )
+    engine._session_event_handlers[session_id] = handler
+
+    await _engine_skill_service(engine).use_skill(session_id, "demo/skill")
 
     session_updated = [e for e in handler.events if e[0] == "session:updated"]
     assert len(session_updated) == 1, (
@@ -501,67 +386,36 @@ async def test_engine_emits_session_updated_on_first_binding(
 async def test_engine_does_not_emit_session_updated_on_non_binding_call(
     tmp_path: Path,
 ) -> None:
-    """非首次触发（session 已绑定）时不应再 emit session:updated，避免冗余。
-    SearchSkills 等探测性工具也不触发。"""
+    """非首次触发（session 已绑定）时不应再 emit session:updated，避免冗余。"""
     engine = _build_engine(tmp_path)
     session_id = _create_ship_attack_session(engine)
 
-    skill_provider = engine._tool_registry._providers["skill"]
     handler = _RecordingEventHandler()
-    ctx = ToolCallContext(
-        session_id=session_id,
-        loop_name="root",
-        cwd=str(tmp_path),
-        event_handler=handler,
-        mode="executing",
-    )
+    engine._session_event_handlers[session_id] = handler
+    service = _engine_skill_service(engine)
+
     # 第一次绑定：会 emit 一次
-    await skill_provider.call_tool(
-        "GetSkillContent",
-        {"skill_id": "demo/skill"},
-        context=ctx,
-    )
+    await service.use_skill(session_id, "demo/skill")
     first_count = sum(1 for e in handler.events if e[0] == "session:updated")
     assert first_count == 1
 
     # 第二次调相同或不同 skill：已绑定分支，不再 emit
-    await skill_provider.call_tool(
-        "GetSkillContent",
-        {"skill_id": "demo/skill"},
-        context=ctx,
-    )
+    await service.use_skill(session_id, "demo/skill")
     total_count = sum(1 for e in handler.events if e[0] == "session:updated")
     assert total_count == 1, "session:updated 只应在首次成功绑定时 emit 一次"
 
 
 @pytest.mark.asyncio
-async def test_engine_second_skill_call_does_not_overwrite_binding(
+async def test_engine_second_skill_use_does_not_overwrite_binding(
     tmp_path: Path,
 ) -> None:
     engine = _build_engine(tmp_path)
     session_id = _create_ship_attack_session(engine)
+    service = _engine_skill_service(engine)
 
-    skill_provider = engine._tool_registry._providers["skill"]
-    assert isinstance(skill_provider, SkillToolProvider)
-
-    ctx = ToolCallContext(
-        session_id=session_id,
-        loop_name="root",
-        cwd=str(tmp_path),
-        event_handler=None,
-        mode="executing",
-    )
-    await skill_provider.call_tool(
-        "GetSkillContent",
-        {"skill_id": "demo/skill"},
-        context=ctx,
-    )
+    await service.use_skill(session_id, "demo/skill")
     # 再次调用使用另一个 skill_id
-    await skill_provider.call_tool(
-        "GetSkillContent",
-        {"skill_id": "other/skill"},
-        context=ctx,
-    )
+    await service.use_skill(session_id, "other/skill")
 
     info = engine.get_session(session_id)
     # 绑定一次性，第二次不会覆盖
@@ -574,21 +428,7 @@ async def test_engine_search_skills_does_not_bind(tmp_path: Path) -> None:
     engine = _build_engine(tmp_path)
     session_id = _create_ship_attack_session(engine)
 
-    skill_provider = engine._tool_registry._providers["skill"]
-    assert isinstance(skill_provider, SkillToolProvider)
-
-    ctx = ToolCallContext(
-        session_id=session_id,
-        loop_name="root",
-        cwd=str(tmp_path),
-        event_handler=None,
-        mode="executing",
-    )
-    await skill_provider.call_tool(
-        "SearchSkills",
-        {"query": "demo"},
-        context=ctx,
-    )
+    _engine_skill_service(engine).search(session_id, "demo")
 
     info = engine.get_session(session_id)
     assert info.bound_skill_id is None
@@ -598,7 +438,7 @@ async def test_engine_search_skills_does_not_bind(tmp_path: Path) -> None:
 async def test_engine_does_not_bind_for_non_ship_attack_template(
     tmp_path: Path,
 ) -> None:
-    """作用域守卫：非 ship-attack 模板的 session 不应因工具调用被绑定。
+    """作用域守卫：非 ship-attack 模板的 session 不应因使用 skill 被绑定。
     这是 PR2 评审指出的问题——防止 bound_skill_id / intent 被其他模板污染。
     """
     from blade_agent.host.sessions import TemplateId
@@ -610,54 +450,9 @@ async def test_engine_does_not_bind_for_non_ship_attack_template(
         template_id=TemplateId.DEFAULT,  # 不是 SHIP_ATTACK
     )
 
-    skill_provider = engine._tool_registry._providers["skill"]
-    assert isinstance(skill_provider, SkillToolProvider)
-
-    ctx = ToolCallContext(
-        session_id=session_id,
-        loop_name="root",
-        cwd=str(tmp_path),
-        event_handler=None,
-        mode="executing",
-    )
-    await skill_provider.call_tool(
-        "GetSkillContent",
-        {"skill_id": "demo/skill"},
-        context=ctx,
-    )
+    await _engine_skill_service(engine).use_skill(session_id, "demo/skill")
 
     info = engine.get_session(session_id)
     # 关键断言：DEFAULT 模板下不绑定、intent 不被覆盖
-    assert info.bound_skill_id is None
-    assert info.intent == "placeholder"
-
-
-@pytest.mark.asyncio
-async def test_engine_list_skill_tools_does_not_bind_even_on_ship_attack(
-    tmp_path: Path,
-) -> None:
-    """ListSkillTools 即使在 ship-attack session 上也不应触发绑定——
-    它只是枚举工具，不代表 LLM 已选定 skill。
-    """
-    engine = _build_engine(tmp_path)
-    session_id = _create_ship_attack_session(engine)
-
-    skill_provider = engine._tool_registry._providers["skill"]
-    assert isinstance(skill_provider, SkillToolProvider)
-
-    ctx = ToolCallContext(
-        session_id=session_id,
-        loop_name="root",
-        cwd=str(tmp_path),
-        event_handler=None,
-        mode="executing",
-    )
-    await skill_provider.call_tool(
-        "ListSkillTools",
-        {"skill_id": "demo/skill"},
-        context=ctx,
-    )
-
-    info = engine.get_session(session_id)
     assert info.bound_skill_id is None
     assert info.intent == "placeholder"

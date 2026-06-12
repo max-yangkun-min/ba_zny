@@ -1616,6 +1616,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/skills:search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Search Session Skills */
+        post: operations["search_session_skills_api_sessions__session_id__skills_search_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/skills:use": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Use Session Skill */
+        post: operations["use_session_skill_api_sessions__session_id__skills_use_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/skills:run-tool": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run Session Skill Tool */
+        post: operations["run_session_skill_tool_api_sessions__session_id__skills_run_tool_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/skills/install": {
         parameters: {
             query?: never;
@@ -4677,6 +4728,27 @@ export interface components {
             /** Content */
             content: string;
         };
+        /** SessionSkillRunToolRequest */
+        SessionSkillRunToolRequest: {
+            /** Skill */
+            skill: string;
+            /** Tool */
+            tool: string;
+            /** Args */
+            args?: {
+                [key: string]: unknown;
+            };
+        };
+        /** SessionSkillSearchRequest */
+        SessionSkillSearchRequest: {
+            /** Q */
+            q: string;
+            /**
+             * Limit
+             * @default 10
+             */
+            limit: number;
+        };
         /** SessionSkillUploadRequest */
         SessionSkillUploadRequest: {
             /** Name */
@@ -4694,6 +4766,11 @@ export interface components {
             file_count: number;
             /** Overwritten */
             overwritten: boolean;
+        };
+        /** SessionSkillUseRequest */
+        SessionSkillUseRequest: {
+            /** Skill */
+            skill: string;
         };
         /** SetEnvBucketRequest */
         SetEnvBucketRequest: {
@@ -8688,6 +8765,111 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionSkillUploadResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    search_session_skills_api_sessions__session_id__skills_search_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionSkillSearchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    use_session_skill_api_sessions__session_id__skills_use_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionSkillUseRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_session_skill_tool_api_sessions__session_id__skills_run_tool_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionSkillRunToolRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

@@ -34,6 +34,14 @@ logger = logging.getLogger(__name__)
 _ACTIVE_BACKGROUND_STATUSES = {"queued", "starting", "running"}
 
 
+def _path_exists(path: Path) -> bool:
+    """宿主上探测容器内路径（如 /root/.agents/skills）可能因权限抛 OSError，按不存在处理。"""
+    try:
+        return path.exists()
+    except OSError:
+        return False
+
+
 class LocalExecutionRuntime(ExecutionRuntime):
     """Combine command execution, filesystem access, and skill running.
 
@@ -201,23 +209,28 @@ class LocalExecutionRuntime(ExecutionRuntime):
         injections: dict[str, Any] | None = None,
         env: Mapping[str, str] | None = None,
     ) -> ToolResult:
-        tool_path = self._host_tool_path(skill_dir)
-        if not tool_path.exists():
-            display_tool_path = str(tool_path)
-            scrubbed_tool_path = scrub_host_path(
-                display_tool_path,
-                str(self.workspace_root),
-            )
-            display_tool_path = (
-                tool_path.name if scrubbed_tool_path == display_tool_path else scrubbed_tool_path
-            )
-            return ToolResult(
-                output=json.dumps(
-                    {"error": f"Tool file not found: {display_tool_path}"},
-                    ensure_ascii=False,
-                ),
-                is_error=True,
-            )
+        # 容器全局技能（/root/.agents/skills）只存在于容器内，宿主上探测
+        # 该路径在 Linux 上还可能因 /root 无权限抛 PermissionError，整体跳过预检
+        if not self._is_container_global_skill_dir(skill_dir):
+            tool_path = self._host_tool_path(skill_dir)
+            if not tool_path.exists():
+                display_tool_path = str(tool_path)
+                scrubbed_tool_path = scrub_host_path(
+                    display_tool_path,
+                    str(self.workspace_root),
+                )
+                display_tool_path = (
+                    tool_path.name
+                    if scrubbed_tool_path == display_tool_path
+                    else scrubbed_tool_path
+                )
+                return ToolResult(
+                    output=json.dumps(
+                        {"error": f"Tool file not found: {display_tool_path}"},
+                        ensure_ascii=False,
+                    ),
+                    is_error=True,
+                )
 
         injections = dict(injections or {})
         sandbox_type = injections.pop("_sandbox_type", "default")
@@ -228,6 +241,13 @@ class LocalExecutionRuntime(ExecutionRuntime):
             injections=injections,
             sandbox_type=sandbox_type,
             user_env=user_env,
+        )
+
+    @staticmethod
+    def _is_container_global_skill_dir(skill_dir: Path) -> bool:
+        skill_dir_posix = skill_dir.as_posix()
+        return skill_dir_posix == "/root/.agents/skills" or skill_dir_posix.startswith(
+            "/root/.agents/skills/"
         )
 
     async def _run_skill_in_docker(
@@ -347,9 +367,9 @@ class LocalExecutionRuntime(ExecutionRuntime):
     def container_tool_path(self, skill_dir: Path) -> str:
         """根据 skill 来源返回容器可见的工具入口路径。"""
         _, container_skill_dir = self.container_skill_location(skill_dir)
-        if (skill_dir / "tools.py").exists():
+        if _path_exists(skill_dir / "tools.py"):
             return f"{container_skill_dir}/tools.py"
-        if (skill_dir / "tools" / "__init__.py").exists():
+        if _path_exists(skill_dir / "tools" / "__init__.py"):
             return f"{container_skill_dir}/tools/__init__.py"
         return f"{container_skill_dir}/tools.py"
 
@@ -358,9 +378,9 @@ class LocalExecutionRuntime(ExecutionRuntime):
         return self.container_tool_path(skill_dir)
 
     def _host_tool_path(self, skill_dir: Path) -> Path:
-        if (skill_dir / "tools.py").exists():
+        if _path_exists(skill_dir / "tools.py"):
             return skill_dir / "tools.py"
-        if (skill_dir / "tools" / "__init__.py").exists():
+        if _path_exists(skill_dir / "tools" / "__init__.py"):
             return skill_dir / "tools" / "__init__.py"
         return skill_dir / "tools.py"
 

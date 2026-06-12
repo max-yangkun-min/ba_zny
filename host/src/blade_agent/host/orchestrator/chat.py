@@ -32,7 +32,6 @@ from ..memory import (
     MemoryInjectionCoordinator,
     MemoryService,
     MemoryStore,
-    detect_latest_skill_for_injection,
 )
 from ..paths import to_display_cwd
 from ..sessions import (
@@ -50,11 +49,7 @@ from ..sessions.templates import DEFAULT_TEMPLATE
 from ..skills import SkillRegistry
 from ..solutions import Solution, SolutionRegistry, resolve_for_db
 from ..tool_approval import AutoApproveToolApproval
-from ..tool_host import (
-    ToolRegistry,
-    ensure_mcp_providers_for_session_skills,
-)
-from ..tool_host.mcp import discover_mcp_provider_names_for_session_skills, narrow_mode_registry_to_session_mcp
+from ..tool_host import ToolRegistry
 from .chat_compaction import (
     CompactionTaskState,
     cancel_compaction_task,
@@ -72,7 +67,6 @@ from .chat_history import (
 )
 from .chat_hooks import (
     CompressLlmRequestHook,
-    McpInjectionLlmRequestHook,
     compact_history_before_turn,
     latest_branch_tip,
 )
@@ -339,25 +333,6 @@ class ChatOrchestrator:
         )
         llm_history = context_builder.build_llm_context(branch_tip=current_branch_tip)
 
-        skill_hint_for_mcp = detect_latest_skill_for_injection(llm_history)
-        allowed_mcp_providers: frozenset[str] = frozenset()
-        if self._skill_registry is not None:
-            allowed_mcp_providers = discover_mcp_provider_names_for_session_skills(
-                skill_registry=self._skill_registry,
-                primary_skill_id=getattr(session_info, "primary_skill_id", None),
-                bound_skill_id=getattr(session_info, "bound_skill_id", None),
-                extra_skill_ids=(skill_hint_for_mcp,) if skill_hint_for_mcp else (),
-                session_workspace=user_workspace,
-            )
-            await ensure_mcp_providers_for_session_skills(
-                skill_registry=self._skill_registry,
-                tool_registry=self._tool_registry,
-                primary_skill_id=getattr(session_info, "primary_skill_id", None),
-                bound_skill_id=getattr(session_info, "bound_skill_id", None),
-                extra_skill_ids=(skill_hint_for_mcp,) if skill_hint_for_mcp else (),
-                session_workspace=user_workspace,
-            )
-
         effective_tool_filter = mode.tool_filter
         if request.headless:
             effective_tool_filter = build_headless_tool_filter(mode.tool_filter)
@@ -367,11 +342,6 @@ class ChatOrchestrator:
             effective_tool_filter,
             skill_tools_enabled=solution.skill_tools_enabled if solution is not None else True,
             disable_tools=getattr(session_info, "disable_tools", ()),
-        )
-        mode_registry = narrow_mode_registry_to_session_mcp(
-            mode_registry,
-            global_registry=self._tool_registry,
-            allowed_mcp_providers=allowed_mcp_providers,
         )
         if request.headless:
             inject_submit_result_tool(mode_registry, request.output_schema)
@@ -413,11 +383,9 @@ class ChatOrchestrator:
                 current_branch_tip = compacted_tip
                 llm_history = context_builder.build_llm_context(branch_tip=current_branch_tip)
 
-        # Detect current skill from history for memory injection
+        # 技能记忆经 blade skill use 的 workspace_memory 返回，不再扫描历史归因
         current_skill: str | None = None
         memory_enabled = bool(getattr(session_info, "memory_enabled", True))
-        if memory_enabled and self._memory_store is not None:
-            current_skill = detect_latest_skill_for_injection(llm_history)
         sandbox_agents_md = (
             await self._sandbox_agents_md_resolver(session_info.id)
             if self._sandbox_agents_md_resolver is not None
@@ -640,15 +608,6 @@ class ChatOrchestrator:
                         context_builder=context_builder,
                         current_branch_tip_ref=current_branch_tip_ref,
                         current_turn_start_entry_id=current_turn_start_entry_id,
-                    )
-                )
-            if self._skill_registry is not None:
-                llm_request_hooks.append(
-                    McpInjectionLlmRequestHook(
-                        skill_registry=self._skill_registry,
-                        global_tool_registry=self._tool_registry,
-                        mode_registry=mode_registry,
-                        session_workspace=user_workspace,
                     )
                 )
             hook_runner = (

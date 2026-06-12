@@ -38,19 +38,8 @@ type CompactionCardState = CompactionInfo & {
   status: "streaming" | "completed" | "paused" | "failed" | "interrupted"
 }
 
-const ARCHIVED_TOOL_LABELS: Record<string, string> = {
-  GetSkillContent: "读取技能内容",
-  SearchSkills: "搜索技能",
-  ListSkillTools: "列出技能工具",
-  LoadSkillTools: "加载技能工具",
-}
-
 function getArchivedToolLabel(item: ArchivedToolCallInfo) {
-  const name = item.tool_name?.trim()
-  if (!name) {
-    return "工具调用"
-  }
-  return ARCHIVED_TOOL_LABELS[name] ?? name
+  return item.tool_name?.trim() || "工具调用"
 }
 
 function getArchivePath(item: ArchivedToolCallInfo, files: ArchivedFileInfo[]) {

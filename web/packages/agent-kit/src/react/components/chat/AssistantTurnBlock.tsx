@@ -107,7 +107,6 @@ function getInlineResourceBlocks(messages: ChatMessage[]) {
 type ToolRenderItem =
   | { key: string; kind: "single"; toolCall: ToolCallInfo }
   | { key: string; kind: "read_group"; toolCalls: ToolCallInfo[] }
-  | { key: string; kind: "load_skill_group"; toolCalls: ToolCallInfo[] }
 
 function groupDetailedToolCalls(toolCalls: ToolCallInfo[]): ToolRenderItem[] {
   const items: ToolRenderItem[] = []
@@ -116,7 +115,7 @@ function groupDetailedToolCalls(toolCalls: ToolCallInfo[]): ToolRenderItem[] {
   while (index < toolCalls.length) {
     const toolCall = toolCalls[index]
     const normalizedName = formatToolName(toolCall.name)
-    if (normalizedName !== "Read" && normalizedName !== "LoadSkillTools") {
+    if (normalizedName !== "Read") {
       items.push({ key: toolCall.id, kind: "single", toolCall })
       index += 1
       continue
@@ -124,18 +123,17 @@ function groupDetailedToolCalls(toolCalls: ToolCallInfo[]): ToolRenderItem[] {
 
     const group = [toolCall]
     index += 1
-    while (index < toolCalls.length && formatToolName(toolCalls[index].name) === normalizedName) {
+    while (index < toolCalls.length && formatToolName(toolCalls[index].name) === "Read") {
       group.push(toolCalls[index])
       index += 1
     }
 
-    const kind = normalizedName === "Read" ? "read_group" : "load_skill_group"
     items.push(
-      group.length === 1 && normalizedName === "Read"
+      group.length === 1
         ? { key: group[0].id, kind: "single", toolCall: group[0] }
         : {
-            key: `${kind}-${group.map((item) => item.id).join("-")}`,
-            kind,
+            key: `read_group-${group.map((item) => item.id).join("-")}`,
+            kind: "read_group",
             toolCalls: group,
           },
     )
@@ -157,25 +155,6 @@ function formatFileName(filePath: string) {
   return filePath.split("/").pop() ?? filePath
 }
 
-function parseToolArguments(value: string | null | undefined): Record<string, unknown> | null {
-  if (!value) return null
-  try {
-    const parsed = JSON.parse(value)
-    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : null
-  } catch {
-    return null
-  }
-}
-
-function getLoadedSkillName(toolCall: ToolCallInfo) {
-  const args = parseToolArguments(toolCall.arguments)
-  const skillId = typeof args?.skill_id === "string" ? args.skill_id.trim() : ""
-  if (skillId) return skillId
-  const skillName = typeof args?.skill_name === "string" ? args.skill_name.trim() : ""
-  return skillName || "未知技能"
-}
 
 function getAgentToolCallIds(messages: ChatMessage[]) {
   return new Set(
@@ -446,12 +425,11 @@ function AssistantMessages({
               {hasToolCalls && showToolDetails && (
                 <div className="flex flex-col gap-2">
                   {toolRenderItems.map((item) => {
-                    if (item.kind === "read_group" || item.kind === "load_skill_group") {
+                    if (item.kind === "read_group") {
                       return (
                         <CompactToolGroupBlock
                           key={item.key}
                           toolCalls={item.toolCalls}
-                          kind={item.kind}
                           reasoning={undefined}
                           sessionId={sessionId}
                           sessionStatus={sessionStatus}
@@ -553,7 +531,6 @@ function isRenderableAssistantMessage(message: ChatMessage, isStreaming: boolean
 
 function CompactToolGroupBlock({
   toolCalls,
-  kind,
   reasoning,
   sessionId,
   sessionStatus,
@@ -564,7 +541,6 @@ function CompactToolGroupBlock({
   customization,
 }: {
   toolCalls: ToolCallInfo[]
-  kind: "read_group" | "load_skill_group"
   reasoning?: string
   sessionId: string
   sessionStatus?: string
@@ -584,17 +560,11 @@ function CompactToolGroupBlock({
       total + (typeof toolCall.duration_ms === "number" && toolCall.duration_ms > 0 ? toolCall.duration_ms : 0),
     0,
   )
-  const fileNames = toolCalls.map((toolCall) => {
+  const tags = toolCalls.map((toolCall) => {
     const filePath = extractToolFilePath(toolCall)
     return filePath ? formatFileName(filePath) : "未知文件"
   })
-  const tags = kind === "read_group" ? fileNames : toolCalls.map(getLoadedSkillName)
-  const title =
-    kind === "read_group"
-      ? `读取 ${toolCalls.length} 个文件`
-      : toolCalls.length > 1
-        ? `加载 ${toolCalls.length} 个技能`
-        : "加载技能"
+  const title = `读取 ${toolCalls.length} 个文件`
 
   return (
     <div className={cn(indentClass, "text-xs")}>

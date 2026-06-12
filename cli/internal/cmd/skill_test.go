@@ -1,0 +1,248 @@
+package cmd
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestSkillSearchUsesSessionScopedEndpoint(t *testing.T) {
+	var method, path string
+	var body skillSearchRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method = r.Method
+		path = r.URL.Path
+		decodeJSON(t, r, &body)
+		writeJSON(t, w, skillSearchResp{
+			Results: []skillSummary{
+				{SkillID: "data-analysis", DisplayName: "数据分析", Description: "分析数据"},
+			},
+		})
+	}))
+	t.Cleanup(server.Close)
+
+	t.Setenv(envSessionID, "session-1")
+	out, err := runRootForTest(t, server.URL, "skill", "search", "数据", "--limit", "5")
+	if err != nil {
+		t.Fatalf("execute skill search: %v", err)
+	}
+	if method != http.MethodPost {
+		t.Fatalf("method = %s, want POST", method)
+	}
+	if path != "/api/sessions/session-1/skills:search" {
+		t.Fatalf("path = %s", path)
+	}
+	if body.Query != "数据" || body.Limit != 5 {
+		t.Fatalf("body = %+v", body)
+	}
+	if !strings.Contains(out, "data-analysis") {
+		t.Fatalf("output missing skill id: %s", out)
+	}
+}
+
+func TestSkillUseRendersToolsAndContent(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/sessions/session-1/skills:use" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		writeJSON(t, w, skillUseResp{
+			SkillID:     "data-analysis",
+			Description: "分析数据",
+			Content:     "# 数据分析\n步骤……",
+			Tools: []skillToolSummary{
+				{Name: "analyze", Description: "分析 CSV", Signature: "(file: str, top_n: int = 10)"},
+			},
+		})
+	}))
+	t.Cleanup(server.Close)
+
+	t.Setenv(envSessionID, "session-1")
+	out, err := runRootForTest(t, server.URL, "skill", "use", "data-analysis")
+	if err != nil {
+		t.Fatalf("execute skill use: %v", err)
+	}
+	for _, want := range []string{"data-analysis", "analyze(file: str, top_n: int = 10)", "# 数据分析"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q: %s", want, out)
+		}
+	}
+}
+
+func TestSkillUseRendersSchemaObjectSignature(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, skillUseResp{
+			SkillID: "data-analysis",
+			Content: "# 数据分析\n步骤……",
+			Tools: []skillToolSummary{
+				{
+					Name: "analyze",
+					Signature: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"file": map[string]any{"type": "string"},
+						},
+						"required": []any{"file"},
+					},
+				},
+			},
+		})
+	}))
+	t.Cleanup(server.Close)
+
+	t.Setenv(envSessionID, "session-1")
+	out, err := runRootForTest(t, server.URL, "skill", "use", "data-analysis")
+	if err != nil {
+		t.Fatalf("execute skill use: %v", err)
+	}
+	if !strings.Contains(out, "参数 schema") || !strings.Contains(out, `"file"`) {
+		t.Fatalf("output missing schema object: %s", out)
+	}
+}
+
+func TestSkillUseRendersCandidates(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, skillUseResp{
+			Candidates: []skillSummary{
+				{SkillID: "a/skill-one", Description: "其一"},
+				{SkillID: "b/skill-two", Description: "其二"},
+			},
+		})
+	}))
+	t.Cleanup(server.Close)
+
+	t.Setenv(envSessionID, "session-1")
+	out, err := runRootForTest(t, server.URL, "skill", "use", "skill")
+	if err != nil {
+		t.Fatalf("execute skill use: %v", err)
+	}
+	if !strings.Contains(out, "a/skill-one") || !strings.Contains(out, "b/skill-two") {
+		t.Fatalf("output missing candidates: %s", out)
+	}
+}
+
+func TestSkillRunSendsArgsAndRendersResult(t *testing.T) {
+	var body skillRunRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/sessions/session-1/skills:run-tool" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		decodeJSON(t, r, &body)
+		writeJSON(t, w, skillRunResp{
+			SkillID:  "data-analysis",
+			ToolName: "analyze",
+			Result:   json.RawMessage(`{"rows": 42}`),
+		})
+	}))
+	t.Cleanup(server.Close)
+
+	t.Setenv(envSessionID, "session-1")
+	out, err := runRootForTest(t, server.URL,
+		"skill", "run", "data-analysis", "analyze", "--args", `{"file": "a.csv"}`)
+	if err != nil {
+		t.Fatalf("execute skill run: %v", err)
+	}
+	if body.Skill != "data-analysis" || body.Tool != "analyze" {
+		t.Fatalf("body = %+v", body)
+	}
+	if body.Args["file"] != "a.csv" {
+		t.Fatalf("args = %+v", body.Args)
+	}
+	if !strings.Contains(out, `"rows": 42`) {
+		t.Fatalf("output = %s", out)
+	}
+}
+
+func TestSkillRunRendersResultFile(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, skillRunResp{
+			SkillID:    "data-analysis",
+			ToolName:   "analyze",
+			ResultFile: ".blade/skill_results/analyze-001.json",
+			Preview:    "{\"rows\": 42, ...",
+		})
+	}))
+	t.Cleanup(server.Close)
+
+	t.Setenv(envSessionID, "session-1")
+	out, err := runRootForTest(t, server.URL,
+		"skill", "run", "data-analysis", "analyze")
+	if err != nil {
+		t.Fatalf("execute skill run: %v", err)
+	}
+	if !strings.Contains(out, ".blade/skill_results/analyze-001.json") {
+		t.Fatalf("output missing result file: %s", out)
+	}
+}
+
+func TestSkillRunRendersCandidates(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, skillRunResp{
+			Candidates: []skillSummary{
+				{SkillID: "a/skill-one", Description: "其一"},
+				{SkillID: "b/skill-two", Description: "其二"},
+			},
+		})
+	}))
+	t.Cleanup(server.Close)
+
+	t.Setenv(envSessionID, "session-1")
+	out, err := runRootForTest(t, server.URL, "skill", "run", "skill", "analyze")
+	if err != nil {
+		t.Fatalf("execute skill run: %v", err)
+	}
+	if !strings.Contains(out, "a/skill-one") || !strings.Contains(out, "b/skill-two") {
+		t.Fatalf("output missing candidates: %s", out)
+	}
+	if strings.Contains(out, "无输出") {
+		t.Fatalf("candidate response rendered as empty output: %s", out)
+	}
+}
+
+func TestSkillRunRejectsInvalidArgsJSON(t *testing.T) {
+	t.Setenv(envSessionID, "session-1")
+	_, err := runRootForTest(t, "http://127.0.0.1:1",
+		"skill", "run", "data-analysis", "analyze", "--args", "{not-json")
+	if err == nil {
+		t.Fatal("expected error for invalid --args")
+	}
+	if ExitCodeFor(err) != 2 {
+		t.Fatalf("exit code = %d, want 2", ExitCodeFor(err))
+	}
+}
+
+func TestSkillRunRejectsNullArgsJSON(t *testing.T) {
+	t.Setenv(envSessionID, "session-1")
+	_, err := runRootForTest(t, "http://127.0.0.1:1",
+		"skill", "run", "data-analysis", "analyze", "--args", "null")
+	if err == nil {
+		t.Fatal("expected error for null --args")
+	}
+	if ExitCodeFor(err) != 2 {
+		t.Fatalf("exit code = %d, want 2", ExitCodeFor(err))
+	}
+}
+
+func TestSkillCommandsRequireSessionID(t *testing.T) {
+	t.Setenv(envSessionID, "")
+	_, err := runRootForTest(t, "http://127.0.0.1:1", "skill", "use", "data-analysis")
+	if err == nil {
+		t.Fatal("expected error without BLADE_SESSION_ID")
+	}
+	if ExitCodeFor(err) != 2 {
+		t.Fatalf("exit code = %d, want 2", ExitCodeFor(err))
+	}
+}
+
+func decodeJSON(t *testing.T, r *http.Request, out any) {
+	t.Helper()
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Fatalf("read request body: %v", err)
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		t.Fatalf("decode request body: %v", err)
+	}
+}

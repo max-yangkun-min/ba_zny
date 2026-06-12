@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
-import json
+from dataclasses import dataclass
 import logging
-from pathlib import Path
 from typing import Any
 
 from blade_agent.core.events import EventHandler
@@ -17,13 +15,6 @@ from blade_agent.core.hooks import (
 )
 
 from ..sessions.compaction import CompactionSkipped
-from ..skills import SkillRegistry
-from ..tool_host import (
-    MutableLoopToolRegistry,
-    ToolConflictError,
-    ToolRegistry,
-    ensure_mcp_providers_for_session_skills,
-)
 from .chat_compaction import _bind_event_handler
 
 logger = logging.getLogger(__name__)
@@ -85,80 +76,6 @@ class CompressLlmRequestHook:
                 *copy_messages(prepared_history),
             ],
         )
-
-
-_SKILL_LOAD_TOOL_KEYS: dict[str, list[str]] = {
-    "Agent": ["skill_id"],
-    "GetSkillContent": ["skill_name", "skill_id"],
-    "RunSkillTool": ["skill_id"],
-}
-
-
-def extract_skill_ids_from_messages(messages: list[dict[str, Any]]) -> frozenset[str]:
-    ids: set[str] = set()
-    for msg in messages:
-        if msg.get("role") != "assistant":
-            continue
-        for tc in msg.get("tool_calls", []):
-            fn = tc.get("function", {})
-            name = str(fn.get("name", ""))
-            base = name.split(":", 1)[-1].strip() if ":" in name else name
-            arg_keys = _SKILL_LOAD_TOOL_KEYS.get(base)
-            if not arg_keys:
-                continue
-            try:
-                args = json.loads(fn.get("arguments", "{}"))
-            except (json.JSONDecodeError, TypeError):
-                continue
-            for key in arg_keys:
-                sid = args.get(key, "")
-                if isinstance(sid, str) and sid.strip():
-                    ids.add(sid.strip())
-    return frozenset(ids)
-
-
-@dataclass(slots=True)
-class McpInjectionLlmRequestHook:
-    skill_registry: SkillRegistry
-    global_tool_registry: ToolRegistry
-    mode_registry: MutableLoopToolRegistry
-    session_workspace: Path | None
-    _seen_skill_ids: set[str] = field(default_factory=set)
-    _injected_providers: set[str] = field(default_factory=set)
-
-    async def prepare_llm_request(
-        self, request: LlmRequestHookInput
-    ) -> LlmRequestHookOutput | None:
-        new_ids = extract_skill_ids_from_messages(request.messages) - self._seen_skill_ids
-        if not new_ids:
-            return None
-        self._seen_skill_ids.update(new_ids)
-
-        await ensure_mcp_providers_for_session_skills(
-            skill_registry=self.skill_registry,
-            tool_registry=self.global_tool_registry,
-            primary_skill_id=None,
-            bound_skill_id=None,
-            extra_skill_ids=list(new_ids),
-            session_workspace=self.session_workspace,
-        )
-
-        for provider_name in self.global_tool_registry.mcp_provider_names():
-            if provider_name in self._injected_providers:
-                continue
-            entries = self.global_tool_registry.provider_as_dynamic_entries(provider_name)
-            if not entries:
-                continue
-            try:
-                self.mode_registry.load_dynamic_tools(entries)
-                logger.debug(
-                    "MCP 工具已注入 mode_registry provider=%s count=%d", provider_name, len(entries)
-                )
-            except ToolConflictError:
-                pass
-            self._injected_providers.add(provider_name)
-
-        return None
 
 
 def latest_branch_tip(history_store: Any, branch_tip: str | None) -> str | None:

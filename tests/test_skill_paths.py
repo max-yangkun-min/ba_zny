@@ -1,28 +1,17 @@
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 
 import pytest
 
-from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host.execution import LocalExecutionRuntime
 from blade_agent.host.sessions import SessionManager
 from blade_agent.host.skills import SkillRegistry, canonical_to_disk
 from blade_agent.host.skills.source_paths import resolve_skill_source_paths
-from blade_agent.host.tool_host import SkillToolProvider
+from blade_agent.host.skills.use_service import SkillAmbiguousError, SkillUseService
 from tests._helpers import make_skill_disk_path
 from tests._helpers.fake_sandbox import fake_runtime_provider
-
-
-def _context(session_id: str, cwd: Path) -> ToolCallContext:
-    return ToolCallContext(
-        session_id=session_id,
-        loop_name="root",
-        cwd=str(cwd),
-        event_handler=None,
-    )
 
 
 def _write_session_skill(skill_root: Path, skill_id: str, tools_py: str) -> Path:
@@ -36,8 +25,23 @@ def _write_session_skill(skill_root: Path, skill_id: str, tools_py: str) -> Path
     return skill_dir
 
 
+def _make_service(
+    builtin_root: Path,
+    manager: SessionManager,
+    user_workspace: Path,
+) -> SkillUseService:
+    registry = SkillRegistry(builtin_root, registry_url="")
+    runtime = LocalExecutionRuntime(user_workspace, provider=fake_runtime_provider(user_workspace))
+    return SkillUseService(
+        registry,
+        runtime,
+        session_workspace_resolver=manager.user_workspace,
+        session_skill_root_resolver=manager.skill_root,
+    )
+
+
 @pytest.mark.asyncio
-async def test_get_skill_content_and_read_use_session_manager_skill_root(tmp_path: Path) -> None:
+async def test_use_skill_reads_session_manager_skill_root(tmp_path: Path) -> None:
     sessions_root = tmp_path / "sessions"
     builtin_root = tmp_path / "builtin"
     builtin_root.mkdir(parents=True, exist_ok=True)
@@ -57,29 +61,14 @@ async def test_get_skill_content_and_read_use_session_manager_skill_root(tmp_pat
         '    return "ok"\n',
     )
 
-    registry = SkillRegistry(builtin_root, registry_url="")
-    runtime = LocalExecutionRuntime(user_workspace, provider=fake_runtime_provider(user_workspace))
-    skill_provider = SkillToolProvider(
-        registry,
-        runtime,
-        session_workspace_resolver=manager.user_workspace,
-        session_skill_root_resolver=manager.skill_root,
-    )
+    service = _make_service(builtin_root, manager, user_workspace)
 
-    outside_cwd = tmp_path / "outside"
-    outside_cwd.mkdir(parents=True, exist_ok=True)
+    payload = await service.use_skill(session_id, "custom/demo")
 
-    result = await skill_provider.call_tool(
-        "GetSkillContent",
-        {"skill_id": "custom/demo"},
-        context=_context(session_id, outside_cwd),
-    )
-
-    assert result.is_error is False
-    payload = json.loads(result.output)
     assert payload["skill_id"] == "custom/demo"
     assert "会话技能" in payload["description"]
     assert "name: custom/demo" in payload["content"]
+    assert [tool["name"] for tool in payload["tools"]] == ["noop"]
 
     assert skill_dir == skill_root / make_skill_disk_path("custom", "demo")
 
@@ -116,26 +105,10 @@ async def test_run_skill_tool_injects_session_local_skill_state_dir(tmp_path: Pa
         '    }\n',
     )
 
-    registry = SkillRegistry(builtin_root, registry_url="")
-    runtime = LocalExecutionRuntime(user_workspace, provider=fake_runtime_provider(user_workspace))
-    skill_provider = SkillToolProvider(
-        registry,
-        runtime,
-        session_workspace_resolver=manager.user_workspace,
-        session_skill_root_resolver=manager.skill_root,
-    )
+    service = _make_service(builtin_root, manager, user_workspace)
 
-    nested_cwd = user_workspace / "nested" / "cwd"
-    nested_cwd.mkdir(parents=True, exist_ok=True)
+    payload = await service.run_skill_tool(session_id, "custom/state", "inspect_state", {})
 
-    result = await skill_provider.call_tool(
-        "RunSkillTool",
-        {"skill_id": "custom/state", "tool_name": "inspect_state", "args": {}},
-        context=_context(session_id, nested_cwd),
-    )
-
-    assert result.is_error is False
-    payload = json.loads(result.output)
     expected_state_dir = str(skill_dir)
     assert payload["result"] == {
         "cwd": str(user_workspace),
@@ -147,7 +120,7 @@ async def test_run_skill_tool_injects_session_local_skill_state_dir(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-async def test_skill_tools_fallback_to_compact_skill_name(tmp_path: Path) -> None:
+async def test_skill_use_falls_back_to_compact_skill_name(tmp_path: Path) -> None:
     sessions_root = tmp_path / "sessions"
     builtin_root = tmp_path / "builtin"
     builtin_root.mkdir(parents=True, exist_ok=True)
@@ -167,48 +140,21 @@ async def test_skill_tools_fallback_to_compact_skill_name(tmp_path: Path) -> Non
         '    return f"{topic} 汇报"\n',
     )
 
-    registry = SkillRegistry(builtin_root, registry_url="")
-    runtime = LocalExecutionRuntime(user_workspace, provider=fake_runtime_provider(user_workspace))
-    skill_provider = SkillToolProvider(
-        registry,
-        runtime,
-        session_workspace_resolver=manager.user_workspace,
-        session_skill_root_resolver=manager.skill_root,
-    )
-    ctx = _context(session_id, user_workspace)
+    service = _make_service(builtin_root, manager, user_workspace)
 
-    content_result = await skill_provider.call_tool(
-        "GetSkillContent",
-        {"skill_id": "PPT 创作"},
-        context=ctx,
-    )
-    assert content_result.is_error is False
-    content_payload = json.loads(content_result.output)
-    assert content_payload["skill_id"] == "PPT创作"
+    use_payload = await service.use_skill(session_id, "PPT 创作")
+    assert use_payload["skill_id"] == "PPT创作"
+    assert [tool["name"] for tool in use_payload["tools"]] == ["make_title"]
 
-    list_result = await skill_provider.call_tool(
-        "ListSkillTools",
-        {"skill_id": "PPT 创作"},
-        context=ctx,
+    run_payload = await service.run_skill_tool(
+        session_id, "PPT 创作", "make_title", {"topic": "年度经营"}
     )
-    assert list_result.is_error is False
-    list_payload = json.loads(list_result.output)
-    assert list_payload["skill_id"] == "PPT创作"
-    assert [tool["name"] for tool in list_payload["tools"]] == ["make_title"]
-
-    run_result = await skill_provider.call_tool(
-        "RunSkillTool",
-        {"skill_id": "PPT 创作", "tool_name": "make_title", "args": {"topic": "年度经营"}},
-        context=ctx,
-    )
-    assert run_result.is_error is False
-    run_payload = json.loads(run_result.output)
     assert run_payload["skill_id"] == "PPT创作"
     assert run_payload["result"] == "年度经营 汇报"
 
 
 @pytest.mark.asyncio
-async def test_skill_tools_fallback_to_compact_alias_when_request_has_no_spaces(
+async def test_skill_use_falls_back_to_compact_alias_when_request_has_no_spaces(
     tmp_path: Path,
 ) -> None:
     sessions_root = tmp_path / "sessions"
@@ -222,23 +168,10 @@ async def test_skill_tools_fallback_to_compact_alias_when_request_has_no_spaces(
     skill_root = manager.skill_root(session_id)
     _write_session_skill(skill_root, "PPT 创作", "")
 
-    registry = SkillRegistry(builtin_root, registry_url="")
-    runtime = LocalExecutionRuntime(user_workspace, provider=fake_runtime_provider(user_workspace))
-    skill_provider = SkillToolProvider(
-        registry,
-        runtime,
-        session_workspace_resolver=manager.user_workspace,
-        session_skill_root_resolver=manager.skill_root,
-    )
+    service = _make_service(builtin_root, manager, user_workspace)
 
-    result = await skill_provider.call_tool(
-        "GetSkillContent",
-        {"skill_id": "PPT创作"},
-        context=_context(session_id, user_workspace),
-    )
+    payload = await service.use_skill(session_id, "PPT创作")
 
-    assert result.is_error is False
-    payload = json.loads(result.output)
     assert payload["skill_id"] == "PPT 创作"
 
 
@@ -258,23 +191,10 @@ async def test_skill_name_compact_fallback_prefers_session_before_registry_exact
     skill_root = manager.skill_root(session_id)
     _write_session_skill(skill_root, "PPT 创作", "")
 
-    registry = SkillRegistry(builtin_root, registry_url="")
-    runtime = LocalExecutionRuntime(user_workspace, provider=fake_runtime_provider(user_workspace))
-    skill_provider = SkillToolProvider(
-        registry,
-        runtime,
-        session_workspace_resolver=manager.user_workspace,
-        session_skill_root_resolver=manager.skill_root,
-    )
+    service = _make_service(builtin_root, manager, user_workspace)
 
-    result = await skill_provider.call_tool(
-        "GetSkillContent",
-        {"skill_id": "PPT创作"},
-        context=_context(session_id, user_workspace),
-    )
+    payload = await service.use_skill(session_id, "PPT创作")
 
-    assert result.is_error is False
-    payload = json.loads(result.output)
     assert payload["skill_id"] == "PPT 创作"
 
 
@@ -292,23 +212,10 @@ async def test_skill_name_compact_fallback_supports_default_org_shorthand(
     manager.create_session(session_id, "default org shorthand")
     user_workspace = manager.user_workspace(session_id)
 
-    registry = SkillRegistry(builtin_root, registry_url="")
-    runtime = LocalExecutionRuntime(user_workspace, provider=fake_runtime_provider(user_workspace))
-    skill_provider = SkillToolProvider(
-        registry,
-        runtime,
-        session_workspace_resolver=manager.user_workspace,
-        session_skill_root_resolver=manager.skill_root,
-    )
+    service = _make_service(builtin_root, manager, user_workspace)
 
-    result = await skill_provider.call_tool(
-        "GetSkillContent",
-        {"skill_id": "PPT 创作"},
-        context=_context(session_id, user_workspace),
-    )
+    payload = await service.use_skill(session_id, "PPT 创作")
 
-    assert result.is_error is False
-    payload = json.loads(result.output)
     assert payload["skill_id"] == "default/PPT创作"
 
 
@@ -326,25 +233,12 @@ async def test_skill_name_compact_fallback_rejects_ambiguous_matches(tmp_path: P
     _write_session_skill(skill_root, "PPT创作", "")
     _write_session_skill(skill_root, "PPT 创作", "")
 
-    registry = SkillRegistry(builtin_root, registry_url="")
-    runtime = LocalExecutionRuntime(user_workspace, provider=fake_runtime_provider(user_workspace))
-    skill_provider = SkillToolProvider(
-        registry,
-        runtime,
-        session_workspace_resolver=manager.user_workspace,
-        session_skill_root_resolver=manager.skill_root,
-    )
+    service = _make_service(builtin_root, manager, user_workspace)
 
-    result = await skill_provider.call_tool(
-        "GetSkillContent",
-        {"skill_id": "PPT  创作"},
-        context=_context(session_id, user_workspace),
-    )
+    with pytest.raises(SkillAmbiguousError) as exc:
+        await service.use_skill(session_id, "PPT  创作")
 
-    assert result.is_error is True
-    payload = json.loads(result.output)
-    assert payload["matching_skill_ids"] == ["PPT 创作", "PPT创作"]
-    assert "完整 skill_id" in payload["hint"]
+    assert {item["skill_id"] for item in exc.value.candidates} == {"PPT 创作", "PPT创作"}
 
 
 def test_resolve_skill_source_paths_uses_default_when_no_explicit_source(tmp_path: Path) -> None:

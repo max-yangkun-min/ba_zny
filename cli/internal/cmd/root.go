@@ -21,7 +21,7 @@ func NewRoot() *cobra.Command {
 		Short: "Blade Agent CLI",
 		Long: `Blade Agent 的命令行工具。
 
-v1 范围：记忆机制（memory search/list/get/write）。
+支持技能（skill）、记忆（memory）、历史会话（session）、后台任务（bg）和应用发布。
 所有命令默认输出语义化文本；--json 输出 JSON；--jq <expr> 在 CLI 内裁剪字段，
 裁剪发生在进入 agent context 之前，可大幅减少 token。
 
@@ -43,6 +43,7 @@ v1 范围：记忆机制（memory search/list/get/write）。
 	root.AddCommand(newDeployCmd())
 	root.AddCommand(newUndeployCmd())
 	root.AddCommand(newSessionCmd())
+	root.AddCommand(newSkillCmd())
 	root.AddCommand(newUiCmd())
 	root.AddCommand(newVersionCmd())
 	return root

@@ -3,7 +3,6 @@
 from .coordinator import (
     InjectionResult,
     MemoryInjectionCoordinator,
-    detect_latest_skill_for_injection,
 )
 from .config import (
     LexicalMemoryConfig,
@@ -43,17 +42,14 @@ from .service import (
     create_mem0_client,
 )
 from .store import (
-    _MULTI_SKILL,
     MemoryStore,
     dedupe_memories,
-    detect_skill_from_messages,
     extract_memories,
     format_for_injection,
     has_explicit_memory_request,
 )
 
 __all__ = [
-    "_MULTI_SKILL",
     "InjectionResult",
     "LexicalMemoryConfig",
     "LexicalMemoryService",
@@ -74,9 +70,7 @@ __all__ = [
     "VectorMemoryConfig",
     "dedupe_memories",
     "default_memory_config_path",
-    "detect_latest_skill_for_injection",
     "download_embedding_gemma_from_modelscope",
-    "detect_skill_from_messages",
     "extract_memories",
     "format_for_injection",
     "has_explicit_memory_request",

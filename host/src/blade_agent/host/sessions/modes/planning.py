@@ -17,13 +17,12 @@ PLANNING_MODE_PROMPT = """\
 ### 阶段 1: 理解需求
 - 分析用户意图，明确目标和约束
 - 使用 Read 了解工作区现有文件和上下文
-- 使用 SearchSkills 搜索候选技能
-- 使用 GetSkillContent 深入了解关键技能的能力和限制
+- 使用 ReadSkill 读取候选技能：传入技能 ID 或关键词，关键词命中多个候选时会返回 candidates 列表供进一步选择
 - 如果需求不清晰，用 AskUserQuestion 向用户提问
 
 ### 阶段 2: 制定计划
-- 先用 SearchSkills 搜索相关技能，识别可复用的技能
-- 基于搜索到的技能制定一个方案，优先使用已有技能拆解步骤
+- 先用 ReadSkill 调研相关技能，识别可复用的技能
+- 基于调研到的技能制定一个方案，优先使用已有技能拆解步骤
 - PLAN.yaml 必须使用 YAML，顶层字段如下：
   - title: 非空字符串
   - objective: 非空字符串
@@ -82,8 +81,7 @@ PLANNING_MODE = ModeSpec(
                 "file_ops:Write",
                 "file_ops:Ls",
                 "file_ops:Grep",
-                "skill:SearchSkills",
-                "skill:GetSkillContent",
+                "skill:ReadSkill",
             }
         )
     ),

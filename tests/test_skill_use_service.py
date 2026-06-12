@@ -1,0 +1,288 @@
+from __future__ import annotations
+
+import json
+import textwrap
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from blade_agent.core.runtime.types import ToolResult
+from blade_agent.host.skills import SkillRegistry
+from blade_agent.host.skills.tools_ast import summarize_tools_source
+from blade_agent.host.skills.use_service import SkillArgumentError, SkillUseService
+from tests._helpers import make_skill_disk_path
+
+
+class _FakeSkillRunner:
+    def __init__(self, output: ToolResult | None = None) -> None:
+        self.output = output or ToolResult(
+            output=json.dumps({"value": 3}, ensure_ascii=False)
+        )
+        self.calls: list[tuple[Path, str, dict[str, Any]]] = []
+
+    async def run_skill_tool(
+        self,
+        skill_dir: Path,
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        injections: dict[str, Any] | None = None,
+        env: dict | None = None,
+    ) -> ToolResult:
+        del injections, env
+        self.calls.append((skill_dir, tool_name, arguments))
+        return self.output
+
+
+def _write_skill(skills_dir: Path, dir_name: str | Path, skill_name: str) -> Path:
+    skill_dir = skills_dir / dir_name
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    (skill_dir / "SKILL.md").write_text(
+        textwrap.dedent(
+            f"""\
+            ---
+            name: {skill_name}
+            description: 演示技能
+            ---
+            body
+            """
+        ),
+        encoding="utf-8",
+    )
+    (skill_dir / "tools.py").write_text(
+        "from langchain_core.tools import tool\n\n"
+        "@tool(\"demo_tool\")\n"
+        "def demo_tool(city: str, limit: int = 3) -> dict:\n"
+        "    \"\"\"Return a city payload. Extra details.\"\"\"\n"
+        "    return {\"city\": city, \"limit\": limit}\n",
+        encoding="utf-8",
+    )
+    return skill_dir
+
+
+def _service(
+    tmp_path: Path,
+    registry: SkillRegistry,
+    runner: _FakeSkillRunner | None = None,
+    *,
+    on_first_skill_use=None,
+) -> SkillUseService:
+    return SkillUseService(
+        registry,
+        runner or _FakeSkillRunner(),
+        session_workspace_resolver=lambda _sid: tmp_path,
+        session_skill_root_resolver=lambda _sid: tmp_path / ".agents" / "skills",
+        on_first_skill_use=on_first_skill_use,
+    )
+
+
+def test_tools_ast_extracts_tool_name_doc_and_signature() -> None:
+    summaries = summarize_tools_source(
+        "from langchain_core.tools import tool\n\n"
+        "@tool(\"lookup\")\n"
+        "def find(city: str, limit: int = 5, verbose: bool = False):\n"
+        "    \"\"\"Find records. More docs.\"\"\"\n"
+        "    return []\n"
+    )
+
+    assert summaries[0].name == "lookup"
+    assert summaries[0].description == "Find records."
+    assert summaries[0].signature["required"] == ["city"]
+    assert summaries[0].signature["properties"]["limit"]["default"] == 5
+    assert summaries[0].signature["properties"]["verbose"]["type"] == "boolean"
+
+
+@pytest.mark.asyncio
+async def test_use_skill_by_id_returns_content_tree_memory_and_static_tools(
+    tmp_path: Path,
+) -> None:
+    skills_dir = tmp_path / "skills"
+    _write_skill(skills_dir, "demo", "demo")
+    registry = SkillRegistry(skills_dir, registry_url="")
+    calls: list[tuple[str, str]] = []
+
+    payload = await _service(
+        tmp_path,
+        registry,
+        on_first_skill_use=lambda sid, skill_id: calls.append((sid, skill_id)),
+    ).use_skill("s1", "demo")
+
+    assert payload["skill_id"] == "demo"
+    assert "body" in payload["content"]
+    assert payload["tools"][0]["name"] == "demo_tool"
+    assert payload["tools"][0]["signature"]["properties"]["city"]["type"] == "string"
+    assert calls == [("s1", "demo")]
+
+
+@pytest.mark.asyncio
+async def test_use_skill_query_unique_result_falls_through_to_skill_id(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    skills_dir = tmp_path / "skills"
+    _write_skill(skills_dir, "demo", "demo")
+    registry = SkillRegistry(skills_dir, registry_url="")
+    meta = registry.get("demo")
+    monkeypatch.setattr(registry, "search", lambda *_args, **_kwargs: [meta])
+
+    payload = await _service(tmp_path, registry).use_skill("s1", "demo query")
+
+    assert payload["skill_id"] == "demo"
+
+
+@pytest.mark.asyncio
+async def test_use_skill_ambiguous_returns_candidates(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    skills_dir = tmp_path / "skills"
+    _write_skill(skills_dir, "a", "demo skill")
+    _write_skill(skills_dir, "b", "demoskill")
+    registry = SkillRegistry(skills_dir, registry_url="")
+    metas = [registry.get("a"), registry.get("b")]
+    monkeypatch.setattr(registry, "search", lambda *_args, **_kwargs: metas)
+
+    with pytest.raises(Exception) as exc:
+        await _service(tmp_path, registry).use_skill("s1", "missing query")
+
+    assert getattr(exc.value, "candidates")[0]["skill_id"] in {"a", "b"}
+
+
+@pytest.mark.asyncio
+async def test_use_skill_not_found_lists_available(tmp_path: Path) -> None:
+    skills_dir = tmp_path / "skills"
+    _write_skill(skills_dir, "demo", "demo")
+    session_dir = tmp_path / ".agents" / "skills"
+    _write_skill(session_dir, make_skill_disk_path("session", "demo"), "session/demo")
+    registry = SkillRegistry(skills_dir, registry_url="")
+
+    with pytest.raises(Exception) as exc:
+        await _service(tmp_path, registry).use_skill("s1", "missing")
+
+    assert getattr(exc.value, "available_skills") == ["demo", "session/demo"]
+
+
+@pytest.mark.asyncio
+async def test_run_skill_tool_does_not_require_prior_use_or_list(tmp_path: Path) -> None:
+    skills_dir = tmp_path / "skills"
+    skill_dir = _write_skill(skills_dir, "demo", "demo")
+    registry = SkillRegistry(skills_dir, registry_url="")
+    runner = _FakeSkillRunner()
+
+    payload = await _service(tmp_path, registry, runner).run_skill_tool(
+        "s1",
+        "demo",
+        "demo_tool",
+        {"city": "上海"},
+    )
+
+    assert payload == {"skill_id": "demo", "tool_name": "demo_tool", "result": {"value": 3}}
+    assert runner.calls == [(skill_dir, "demo_tool", {"city": "上海"})]
+
+
+@pytest.mark.asyncio
+async def test_run_skill_tool_validation_error_includes_schema(tmp_path: Path) -> None:
+    skills_dir = tmp_path / "skills"
+    _write_skill(skills_dir, "demo", "demo")
+    registry = SkillRegistry(skills_dir, registry_url="")
+    runner = _FakeSkillRunner(
+        ToolResult(
+            output=json.dumps(
+                {"error": "1 validation error\nField required"},
+                ensure_ascii=False,
+            ),
+            is_error=True,
+        )
+    )
+
+    with pytest.raises(SkillArgumentError) as exc:
+        await _service(tmp_path, registry, runner).run_skill_tool(
+            "s1",
+            "demo",
+            "demo_tool",
+            {},
+        )
+
+    assert "Field required" in exc.value.message
+    assert exc.value.schema["properties"]["city"]["type"] == "string"
+
+
+@pytest.mark.asyncio
+async def test_run_skill_tool_large_result_is_written_to_workspace(tmp_path: Path) -> None:
+    skills_dir = tmp_path / "skills"
+    _write_skill(skills_dir, "demo", "demo")
+    registry = SkillRegistry(skills_dir, registry_url="")
+    runner = _FakeSkillRunner(
+        ToolResult(output=json.dumps({"text": "x" * 11_000}, ensure_ascii=False))
+    )
+
+    payload = await _service(tmp_path, registry, runner).run_skill_tool(
+        "s1",
+        "demo",
+        "demo_tool",
+        {},
+    )
+
+    assert "result_file" in payload
+    assert Path(payload["result_file"]).is_file()
+    assert payload["preview"].startswith("{")
+
+
+def test_tools_ast_hides_injected_args() -> None:
+    from blade_agent.host.skills.tools_ast import summarize_tools_source
+
+    source = '''
+from typing import Annotated
+from langchain_core.tools import InjectedToolArg, tool
+
+@tool
+def demo_tool(kind: str, session_dir: Annotated[str, InjectedToolArg]) -> str:
+    """生成产物。"""
+    return kind
+'''
+    summaries = summarize_tools_source(source)
+    assert len(summaries) == 1
+    schema = summaries[0].signature
+    assert "session_dir" not in schema["properties"]
+    assert schema["required"] == ["kind"]
+
+
+def test_tools_ast_follows_reexport_into_submodules(tmp_path: Path) -> None:
+    """tools.py 只做 re-export、真实 @tool 在子模块时，仍能提取出工具与 schema。"""
+    from blade_agent.host.skills.tools_ast import summarize_skill_tools
+
+    skill_dir = tmp_path / "skill"
+    scripts = skill_dir / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "__init__.py").write_text("", encoding="utf-8")
+    (scripts / "step1.py").write_text(
+        "from typing import Annotated\n"
+        "from langchain_core.tools import InjectedToolArg, tool\n\n"
+        "@tool\n"
+        "def acquire(session_dir: Annotated[str, InjectedToolArg]) -> dict:\n"
+        '    """步骤一：零参数获取态势。"""\n'
+        "    return {}\n",
+        encoding="utf-8",
+    )
+    (scripts / "step2.py").write_text(
+        "from langchain_core.tools import tool\n\n"
+        '@tool("assess")\n'
+        "def assess_fleet(weights: dict = None) -> dict:\n"
+        '    """步骤二：威胁评估。"""\n'
+        "    return {}\n",
+        encoding="utf-8",
+    )
+    (skill_dir / "tools.py").write_text(
+        "from scripts.step1 import acquire\n"
+        "from scripts.step2 import assess_fleet\n\n"
+        '__all__ = ["acquire", "assess_fleet"]\n',
+        encoding="utf-8",
+    )
+
+    summaries = summarize_skill_tools(skill_dir)
+
+    assert [s.name for s in summaries] == ["acquire", "assess"]
+    # 注入参数被过滤，零参数工具 properties 为空
+    assert summaries[0].signature["properties"] == {}
+    assert "weights" in summaries[1].signature["properties"]

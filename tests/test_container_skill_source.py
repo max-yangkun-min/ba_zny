@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
-import json
+from pathlib import Path
 
 import pytest
 
-from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host.skills import SkillRegistry
 from blade_agent.host.skills.container_skill_source import GLOBAL_SKILLS_DIR, list_global_skills
-from blade_agent.host.tool_host.skill import SkillToolProvider
+from blade_agent.host.skills.use_service import SkillUseService
 
 _BLADE_MD = "---\nname: blade-cli\ndescription: Blade CLI 用法\n---\n# Blade CLI\n正文"
 _MCP_MD = "---\nname: mcp2cli\ndescription: MCP 转 CLI\n---\n# mcp2cli\n正文"
+_BLADE_TOOLS = (
+    "from langchain_core.tools import tool\n\n"
+    "@tool(\"inspect\")\n"
+    "def inspect(path: str, limit: int = 20) -> dict:\n"
+    "    \"\"\"Inspect a path.\"\"\"\n"
+    "    return {}\n"
+)
 
 # 模拟 list_global_skills 那条 shell 命令的输出：<name>\n<md>\0 ...
 _LIST_OUTPUT = f"blade-cli\n{_BLADE_MD}\0mcp2cli\n{_MCP_MD}\0"
@@ -33,12 +39,13 @@ class _FakeRuntime:
 
         if "for s in" in command:  # 列举命令
             R.output = _LIST_OUTPUT
+        elif "BLADE_PYFILE" in command:  # _read_container_py_files 的 find 命令
+            if "blade-cli" in command:
+                R.output = f"\n===BLADE_PYFILE:tools.py===\n{_BLADE_TOOLS}"
         elif command.startswith("cat ") and "blade-cli/SKILL.md" in command:
             R.output = _BLADE_MD
         elif command.startswith("cat ") and "mcp2cli/SKILL.md" in command:
             R.output = _MCP_MD
-        elif command.startswith("test -f "):
-            R.exit_code = 1
         return R()
 
 
@@ -59,23 +66,41 @@ async def test_list_global_skills_parses_metas():
 
 
 @pytest.mark.asyncio
-async def test_get_skill_content_resolves_container_skill(tmp_path):
+async def test_use_skill_resolves_container_skill(tmp_path):
     rt = _FakeRuntime()
-    provider = SkillToolProvider(
+    service = SkillUseService(
         SkillRegistry((), registry_url=""),
         None,
         runtime_resolver=lambda _sid: rt,
         session_workspace_resolver=lambda _sid: tmp_path,
         session_skill_root_resolver=lambda _sid: tmp_path / ".agents" / "skills",
     )
-    ctx = ToolCallContext(
-        session_id="s1", cwd=str(tmp_path), loop_name="main",
-        event_handler=None, tool_registry=None,
-    )
     # blade-cli 只存在于容器全局，会话级目录为空
-    res = await provider.call_tool("GetSkillContent", {"skill_id": "blade-cli"}, context=ctx)
-    assert res.is_error is False
-    payload = json.loads(res.output)
+    payload = await service.use_skill("s1", "blade-cli")
     assert payload["skill_id"] == "blade-cli"
     assert "# Blade CLI" in payload["content"]
-    assert payload["has_tools"] is False
+    assert payload["tools"][0]["name"] == "inspect"
+
+
+@pytest.mark.asyncio
+async def test_container_skill_tool_schema_uses_static_tools_source(tmp_path):
+    rt = _FakeRuntime()
+    service = SkillUseService(
+        SkillRegistry((), registry_url=""),
+        None,
+        runtime_resolver=lambda _sid: rt,
+        session_workspace_resolver=lambda _sid: tmp_path,
+        session_skill_root_resolver=lambda _sid: tmp_path / ".agents" / "skills",
+    )
+
+    payload = await service.use_skill("s1", "blade-cli")
+    schema = await service._tool_schema(
+        "s1",
+        type("Meta", (), {"source_kind": "container"})(),
+        Path("/root/.agents/skills/blade-cli"),
+        "inspect",
+    )
+
+    assert payload["tools"][0]["name"] == "inspect"
+    assert schema["properties"]["path"]["type"] == "string"
+    assert schema["properties"]["limit"]["default"] == 20

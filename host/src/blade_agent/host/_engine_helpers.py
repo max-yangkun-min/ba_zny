@@ -26,8 +26,6 @@ from .network_env import NetworkEnv, resolve_registry
 from .fork_pause import ChildPauseState
 from .projections import ProjectionBuilder
 from .memory import (
-    _MULTI_SKILL,
-    detect_skill_from_messages,
     has_explicit_memory_request,
     is_low_value_session,
 )
@@ -707,13 +705,8 @@ class EngineHelperMixin:
         if is_low_value_session(all_messages):
             return
 
-        detected_skill = detect_skill_from_messages(interaction_messages_list)
-        if detected_skill is None:
-            detected_skill = detect_skill_from_messages(all_messages)
-            if detected_skill == _MULTI_SKILL:
-                detected_skill = None
-        if detected_skill == _MULTI_SKILL:
-            return
+        # 技能归因不再从消息扫描推断：写记忆时由智能体经 blade memory write --skill 自填
+        detected_skill = None
 
         self._pending_memory_extractions[session_id] = {
             "messages": all_messages,

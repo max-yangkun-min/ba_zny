@@ -39,8 +39,7 @@ def test_mode_manager_returns_planning_spec() -> None:
         "file_ops:Write",
         "file_ops:Ls",
         "file_ops:Grep",
-        "skill:SearchSkills",
-        "skill:GetSkillContent",
+        "skill:ReadSkill",
     }
     assert planning.pause_on_tools == {
         "builtin:AskUserQuestion",

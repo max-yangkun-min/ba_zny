@@ -10,7 +10,7 @@ class FakeRegistry:
         self.exclude_tools: set[str] | None = None
 
     def list_runtime_names(self) -> list[str]:
-        return ["skill:SearchSkills", "template:ExtraTool", "builtin:Read"]
+        return ["skill:ReadSkill", "template:ExtraTool", "builtin:Read"]
 
     def list_tools(self, *, include_providers=None) -> list[ToolSpec]:
         return []
@@ -20,15 +20,15 @@ class FakeRegistry:
         return self
 
 
-def test_solution_path_hides_search_skills() -> None:
+def test_solution_skill_tools_disabled_hides_skill_tools() -> None:
     registry = FakeRegistry()
 
     result = _build_mode_tool_registry(
         registry,  # type: ignore[arg-type]
         ToolFilter(),
-        expose_skill_search=False,
+        skill_tools_enabled=False,
     )
 
     assert result is not None
     assert registry.exclude_tools is not None
-    assert "skill:SearchSkills" in registry.exclude_tools
+    assert "skill:ReadSkill" in registry.exclude_tools

@@ -77,8 +77,8 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 - `execution/`: `LocalExecutionRuntime` 实现 CommandRunner + FileSystem + SkillRunner，含 SandboxProvider、BackgroundManager
 - `sessions/`: `JsonlHistoryStore`（实现 HistoryStore 协议）、`SessionIndex`（SQLite）、`ContextBuilder`（build_llm_context）; 历史存储 + 上下文构建 + `SessionTemplate` + `ModeSpec`
 - `llm/`: 无状态 `LLMClient` 实现，OpenAI 兼容层 (OpenRouter, MiniMax, Qwen, Kimi 等)
-- `skills/`: `SkillRegistry`（语义搜索，SiliconFlow embedding + ClawHub）
-- `tool_host/`: `ToolRegistry`（注册/命名空间/分发）、各 `ToolProvider`（Bash/File/Skill/Fork/Builtin/LangChain）
+- `skills/`: `SkillRegistry`（语义搜索，SiliconFlow embedding + ClawHub）、`SkillUseService`（blade skill CLI 的后端：search/use/run，AST 静态工具摘要、大结果落盘）
+- `tool_host/`: `ToolRegistry`（注册/命名空间/分发）、各 `ToolProvider`（Bash/File/Fork/Builtin/LangChain）、`SkillKernel`（技能解析/读取/执行内核，供 SkillUseService 复用）、`SkillReadToolProvider`（planning 模式专用只读 `ReadSkill`）
 - `orchestrator/`: `ChatOrchestrator`（聊天编排）、`PromptBuilder`（固定顺序提示词构建）; 聊天编排 + 固定顺序提示词构建
 - `projections/`: `ProjectionBuilder`（事件 → TurnProjection）、`TurnProjection` + `PatchEnvelope` 数据结构
 - `memory/`: `MemoryStore`
@@ -98,7 +98,7 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 **cli** (Go CLI, module `github.com/so2liu/blade-agent/cli`) -- 独立 Go module（不在 UV workspace 内），编译进沙盒镜像
 - **使用者是 Blade Agent 智能体本身，不是终端用户、也不是运维**：它是智能体在沙盒里调用后端能力（记忆、历史会话、应用发布）的工具，因此命令设计 agent-friendly（语义化输出、token 友好）。设计与文案不要从人类用户/运维视角出发
 - 入口 `cli/main.go`，cobra 命令在 `cli/internal/cmd/`，HTTP 客户端在 `cli/internal/client/`，输出/jq 裁剪在 `cli/internal/format/`
-- 命令组: `blade memory`（记忆搜索/列举/读取/写入）、`blade session`（历史会话列举/搜索/查看文件/复制文件）、`blade deploy` / `blade undeploy`（应用发布/下线）、`blade version`
+- 命令组: `blade skill`（技能搜索/读取/工具执行——**技能调用的唯一路径**，executing 模式没有任何 skill LLM 工具；`run` 首次执行含依赖安装需大 Bash timeout）、`blade memory`（记忆搜索/列举/读取/写入）、`blade session`（历史会话列举/搜索/查看文件/复制文件）、`blade deploy` / `blade undeploy`（应用发布/下线）、`blade version`
 - 纯 noun-verb 命令；默认输出语义化文本，`--json` + `--jq <expr>` 在 CLI 端裁剪字段，进入 agent context 前减少 token
 - 沙盒内运行时后端自动注入 `BLADE_API_URL` / `BLADE_API_TOKEN`，无需配置；本机调试用 `--api-url` / `--api-token` 或同名环境变量覆盖
 - 退出码区分输入错(2)/鉴权或配置错(4)/服务错(5)/网络错(6)
@@ -114,6 +114,7 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 - Web 端: Biome (line width 100, double quotes, no semicolons), Vite dev server 代理后端
 - `SessionTemplate` ID 和 `ModeSpec` ID 使用 `StrEnum`
 - **`SessionTemplate` 已废弃**：仅保留现有 `vibe_coding` / `ship_attack` 两个条目用于兼容历史会话；禁止再向 `SessionTemplate` 注册表新增条目；所有新顶层包必须以 Solution 形态实现（详见 `host/src/blade_agent/host/solutions/` 与 `docs/specs/260506-solution-architecture/`）。
+- **技能调用全 CLI 化**：智能体使用技能的唯一路径是沙盒内 `blade skill search/use/run`（CLI → REST `/api/sessions/{id}/skills:*` → `SkillUseService` → `SkillKernel`）。没有 SearchSkills/GetSkillContent 等 skill LLM 工具（唯一例外：planning 模式的只读 `skill:ReadSkill`，因 planning 白名单无 Bash）。MCP 走沙盒内 mcp2cli，host 不再向 loop 注入 MCP 工具；记忆的技能归属由智能体写入时用 `blade memory write --skill` 自填（详见 `docs/specs/260611-skill-cli/`）。
 - **React 前端禁止滥用 `useEffect` 和 `useRef`**：除非万不得已（DOM 测量、第三方库集成、定时器 cleanup 等），否则不要使用。优先使用成熟的包（如 TanStack Query 替代 fetch+useEffect、`use-stick-to-bottom` 替代自动滚动、`react-intersection-observer` 替代 IntersectionObserver），次优选择是参考 GitHub 高星项目的实现。派生状态用 `useMemo` 内联计算，数据获取用 `useQuery`，状态管理用 Zustand。需要在回调中读取最新 props/state 时，用 `useEffectEvent` 替代 `useRef` + 手动赋值的模式
 - **Zustand selector 禁止在组件中返回新对象/数组**：`useStore((s) => ({ a: s.a, b: s.b }))` 每次渲染创建新引用 → 无限重渲染。必须拆成多个原子 selector `useStore((s) => s.a)` + `useStore((s) => s.b)`，或使用 `useShallow` wrapper
 - `/plan-dev` 页面是 Plan UI 的独立开发调试页面，不要删除，方便未来迭代和 debug

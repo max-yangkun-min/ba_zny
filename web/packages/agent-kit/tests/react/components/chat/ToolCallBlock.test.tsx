@@ -25,18 +25,18 @@ describe("ToolCallBlock", () => {
     expect(html).toContain("等待你的回答")
   })
 
-  it("renders search skills display name for completed tool calls", () => {
+  it("renders read skill display name for completed tool calls", () => {
     const html = renderToStaticMarkup(
       <ToolCallBlock
         toolCall={{
-          id: "search-1",
-          name: "SearchSkills",
-          arguments: '{"query":"通用作战筹划"}',
+          id: "read-skill-1",
+          name: "ReadSkill",
+          arguments: '{"skill":"通用作战筹划"}',
           status: "done",
         }}
       />,
     )
 
-    expect(html).toContain("搜索技能「通用作战筹划」")
+    expect(html).toContain("读取技能「通用作战筹划」")
   })
 })

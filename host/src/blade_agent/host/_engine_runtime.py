@@ -22,7 +22,7 @@ from .tool_host import (
     ForkToolProvider,
     JinaWebFetchProvider,
     SearchToolProvider,
-    SkillToolProvider,
+    SkillReadToolProvider,
 )
 
 logger = logging.getLogger(__name__)
@@ -90,27 +90,10 @@ class EngineRuntimeMixin:
                 ),
             )
         if isinstance(runtime, SkillRunner):
-            sandbox_resolver = None
-            if hasattr(runtime, "runtime_for_session"):
-
-                def sandbox_resolver(sid: str, _rt: Any = runtime) -> Any:
-                    return _rt.runtime_for_session(sid)
-
+            # planning 模式专用的只读技能工具；executing 等模式由 ToolFilter 排除。
+            # SkillUseService 在 Engine.__init__ 稍后创建，这里延迟解析。
             self._tool_registry.register(
-                SkillToolProvider(
-                    self._skill_registry,
-                    runtime,
-                    runtime_resolver=sandbox_resolver,
-                    session_workspace_resolver=self._session_manager.sandbox_workspace_for_session,
-                    session_skill_root_resolver=self._session_manager.sandbox_skill_root,
-                    memory_store=self._memory_store,
-                    user_id_resolver=self._resolve_session_user_id,
-                    memory_enabled_resolver=self._is_session_memory_enabled,
-                    registry_token_resolver=self._resolve_session_registry_token,
-                    session_only_resolver=self._is_solution_session,
-                    on_first_skill_use=self._maybe_bind_first_skill,
-                    env_resolver=self._resolve_tool_env,
-                )
+                SkillReadToolProvider(lambda: self._skill_use_service)
             )
         self._tool_registry.register(
             ForkToolProvider(

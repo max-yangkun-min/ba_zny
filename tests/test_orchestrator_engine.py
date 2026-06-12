@@ -376,11 +376,6 @@ async def test_engine_queues_and_finalizes_title_and_memory(
 
     monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
     monkeypatch.setattr(helpers_module, "is_low_value_session", lambda all_msgs: False)
-    monkeypatch.setattr(
-        helpers_module,
-        "detect_skill_from_messages",
-        lambda messages: "skill/demo",
-    )
 
     async def fake_maybe_title(
         llm: Any,
@@ -454,7 +449,7 @@ async def test_engine_queues_and_finalizes_title_and_memory(
             {"role": "assistant", "content": "assistant-output"},
         ],
         "user_id": None,
-        "skill_name": "skill/demo",
+        "skill_name": None,
         "solution_id": None,
         "biz_role_id": None,
         "trace_context": pending_memory["trace_context"],
@@ -474,7 +469,7 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     assert manager_context.session_id == session_id
     assert manager_context.user_id is None
     assert manager_context.biz_role_owner is None
-    assert manager_context.skill_names == ("skill/demo",)
+    assert manager_context.skill_names == ()
     assert list(manager_context.messages) == pending_memory["messages"]
     assert engine._memory_store is not None
 

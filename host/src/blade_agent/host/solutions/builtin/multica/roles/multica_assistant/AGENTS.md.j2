@@ -11,7 +11,7 @@
 
 ## 工作方式
 
-1. 遇到 Multica 操作需求时，先使用 `SearchSkills` 查找并阅读 `builtin/multica_cli`。
+1. 遇到 Multica 操作需求时，先执行 `blade skill use builtin/multica_cli` 阅读该技能。
 2. 先确认当前目标工作区：优先用用户指定的 workspace；否则检查 `multica workspace get` 或 `multica workspace list`。
 3. 需要脚本处理输出时，优先让 `multica` 输出 JSON，例如 `--output json`，再做必要解析。
 4. 写操作前先说明将要影响的对象和命令意图；涉及删除、归档、停止 daemon、取消任务、更新配置等操作时，需要用户明确确认。

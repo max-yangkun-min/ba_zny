@@ -156,33 +156,6 @@ class ToolRegistry:
     def provider_names(self) -> list[str]:
         return list(self._providers)
 
-    def mcp_provider_names(self) -> frozenset[str]:
-        """标记为 MCP 源的 provider 命名空间（``McpToolProvider``），用于按会话收紧 LLM 可见工具。"""
-        names: set[str] = set()
-        for pname, prov in self._providers.items():
-            if getattr(type(prov), "_blade_agent_mcp_source", False):
-                names.add(pname)
-        return frozenset(names)
-
-    def provider_as_dynamic_entries(self, provider_name: str) -> list[DynamicToolEntry]:
-        """返回指定 provider 的工具列表，格式为 DynamicToolEntry，供注入 MutableLoopToolRegistry。
-
-        用于 MCP mid-turn 注入：在 agent loop 运行中途注册了新 MCP provider 后，
-        调用此方法获取其工具列表，再通过 MutableLoopToolRegistry.load_dynamic_tools()
-        注入到当前 turn 的工具集，使 LLM 在同一 turn 内即可调用新工具。
-        """
-        entries = self._provider_tools.get(provider_name, [])
-        return [
-            DynamicToolEntry(
-                runtime_name=e.runtime_name,
-                llm_name=e.llm_name,
-                local_name=e.local_name,
-                spec=e.spec,
-                provider=e.provider,
-            )
-            for e in entries
-        ]
-
     def list_runtime_names(self, *, include_providers: set[str] | None = None) -> list[str]:
         return [tool.name for tool in self.list_tools(include_providers=include_providers)]
 

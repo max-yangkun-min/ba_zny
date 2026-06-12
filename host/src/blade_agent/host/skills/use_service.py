@@ -1,0 +1,404 @@
+"""Session-scoped skill CLI backend service."""
+
+from __future__ import annotations
+
+import json
+import logging
+import shlex
+import uuid
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from blade_agent.core.events import EventHandler, emit
+from blade_agent.core.protocols.execution import EnvResolver, SkillRunner
+from blade_agent.core.runtime.types import ToolCallContext, ToolResult
+
+from ..memory import MemoryStore
+from ..tool_host.langchain import LangChainToolAdapter
+from ..tool_host._skill_sandbox_tools import scrub_sandbox_error
+from ..tool_host.skill import (
+    AmbiguousSkillNameError,
+    PathResolver,
+    RuntimeResolver,
+    SkillKernel,
+    _is_validation_error,
+)
+from . import SkillRegistry
+from .tools_ast import summarize_skill_tools, summarize_tools_entry
+
+logger = logging.getLogger(__name__)
+
+_RESULT_INLINE_LIMIT = 10 * 1024
+
+# 容器技能读取 .py 时的文件分隔标记，几乎不会和真实源码冲突。
+_PYFILE_MARKER = "===BLADE_PYFILE:"
+
+
+async def _read_container_py_files(
+    exec_fn: Callable[[str], Any], skill_dir: Path
+) -> dict[str, str]:
+    """一次 exec 把容器内技能目录下所有 .py 文件读回来。
+
+    返回 ``相对技能根的 POSIX 路径 -> 源码``，供 summarize_tools_entry 跟随
+    re-export。任何失败都返回空 dict（best-effort，不阻断 use）。
+    """
+    quoted = shlex.quote(str(skill_dir))
+    script = (
+        f"cd {quoted} 2>/dev/null && "
+        'find . -name "*.py" -type f -print0 2>/dev/null | '
+        'while IFS= read -r -d "" f; do '
+        f'printf "\\n{_PYFILE_MARKER}%s===\\n" "${{f#./}}"; '
+        'cat "$f"; done'
+    )
+    try:
+        exit_code, output = await exec_fn(script)
+    except Exception:
+        logger.debug("read container py files failed", exc_info=True)
+        return {}
+    if exit_code != 0 or not output:
+        return {}
+    files: dict[str, str] = {}
+    for chunk in output.split(_PYFILE_MARKER)[1:]:
+        header, sep, body = chunk.partition("===\n")
+        if not sep:
+            continue
+        rel = header.strip()
+        if rel:
+            files[rel] = body
+    return files
+
+
+class SkillUseError(Exception):
+    status_code = 400
+
+
+class SkillNotFoundError(SkillUseError):
+    status_code = 404
+
+    def __init__(self, skill: str, available_skills: list[str]) -> None:
+        self.skill = skill
+        self.available_skills = available_skills
+        super().__init__(skill)
+
+
+class SkillAmbiguousError(SkillUseError):
+    status_code = 200
+
+    def __init__(self, candidates: list[dict[str, str]]) -> None:
+        self.candidates = candidates
+        super().__init__("ambiguous skill")
+
+
+class SkillArgumentError(SkillUseError):
+    status_code = 422
+
+    def __init__(self, message: str, schema: dict[str, Any] | None = None) -> None:
+        self.message = message
+        self.schema = schema or {}
+        super().__init__(message)
+
+
+class SkillExecutionError(SkillUseError):
+    status_code = 500
+
+    def __init__(self, message: str) -> None:
+        self.message = message
+        super().__init__(message)
+
+
+class SkillUseService:
+    def __init__(
+        self,
+        skill_registry: SkillRegistry,
+        skill_runner: SkillRunner,
+        *,
+        runtime_resolver: RuntimeResolver | None = None,
+        session_workspace_resolver: PathResolver | None = None,
+        session_skill_root_resolver: PathResolver | None = None,
+        adapter_cls: type[LangChainToolAdapter] = LangChainToolAdapter,
+        memory_store: MemoryStore | None = None,
+        user_id_resolver: Callable[[str], str | None] | None = None,
+        memory_enabled_resolver: Callable[[str], bool] | None = None,
+        registry_token_resolver: Callable[[str], str | None] | None = None,
+        session_only_resolver: Callable[[str], bool] | None = None,
+        on_first_skill_use: Callable[[str, str], str | None] | None = None,
+        env_resolver: EnvResolver | None = None,
+        event_handler_resolver: Callable[[str], EventHandler | None] | None = None,
+    ) -> None:
+        self._kernel = SkillKernel(
+            skill_registry,
+            skill_runner,
+            runtime_resolver=runtime_resolver,
+            session_workspace_resolver=session_workspace_resolver,
+            session_skill_root_resolver=session_skill_root_resolver,
+            adapter_cls=adapter_cls,
+            memory_store=memory_store,
+            user_id_resolver=user_id_resolver,
+            memory_enabled_resolver=memory_enabled_resolver,
+            registry_token_resolver=registry_token_resolver,
+            session_only_resolver=session_only_resolver,
+            on_first_skill_use=on_first_skill_use,
+            env_resolver=env_resolver,
+        )
+        self._skill_registry = skill_registry
+        self._event_handler_resolver = event_handler_resolver
+
+    def search(self, session_id: str, query: str, *, limit: int = 10) -> dict[str, Any]:
+        q = query.strip()
+        if not q:
+            raise SkillArgumentError("q is required")
+        context = self._context(session_id)
+        session_workspace = self._kernel._session_workspace(context)
+        session_skill_root = self._kernel._session_skill_root(context, session_workspace)
+        registry_token = self._kernel._registry_token_resolver(session_id) if self._kernel._registry_token_resolver else None
+        results = self._skill_registry.search(
+            q,
+            top_k=limit,
+            session_dir=session_skill_root,
+            registry_token=registry_token,
+        )
+        return {
+            "results": [
+                {
+                    "skill_id": item.skill_id,
+                    "display_name": item.display_name,
+                    "description": item.description,
+                }
+                for item in results[:limit]
+            ]
+        }
+
+    async def use_skill(
+        self,
+        session_id: str,
+        skill: str,
+        *,
+        _search_fallback: bool = True,
+    ) -> dict[str, Any]:
+        requested = skill.strip()
+        if not requested:
+            raise SkillArgumentError("skill is required")
+        context = self._context(session_id)
+        session_workspace = self._kernel._session_workspace(context)
+        session_skill_root = self._kernel._session_skill_root(context, session_workspace)
+        try:
+            meta, content, downloaded = await self._kernel._get_skill_content(
+                requested,
+                session_skill_root,
+                context,
+            )
+        except AmbiguousSkillNameError as exc:
+            raise SkillAmbiguousError(self._candidates(exc.skill_ids)) from exc
+        if meta is None or content is None:
+            available = self._kernel._available_local_skill_ids(session_skill_root, context=context)
+            if not _search_fallback:
+                raise SkillNotFoundError(requested, available)
+            search_result = self.search(session_id, requested, limit=5)["results"]
+            # 搜索退化只允许一跳：solution 会话（session_only）里搜索可能命中
+            # 会话外的 registry 技能，该技能同样解析失败，无限制递归会死循环
+            if len(search_result) == 1 and search_result[0]["skill_id"] != requested:
+                return await self.use_skill(
+                    session_id,
+                    search_result[0]["skill_id"],
+                    _search_fallback=False,
+                )
+            if search_result:
+                raise SkillAmbiguousError(search_result)
+            raise SkillNotFoundError(requested, available)
+
+        self._kernel._notify_first_skill_use(context, meta.skill_id)
+        if downloaded:
+            emit(
+                context.event_handler,
+                "skills:changed",
+                context.session_id,
+                loop_name=context.loop_name,
+                skill_ids=[meta.skill_id],
+            )
+
+        skill_dir = Path(meta.md_path).parent
+        payload: dict[str, Any] = {
+            "skill_id": meta.skill_id,
+            "description": meta.description,
+            "content": content,
+            "tools": await self._tool_summaries(session_id, meta, skill_dir),
+        }
+        skill_tree = self._skill_registry.build_skill_tree(meta.skill_id)
+        if skill_tree:
+            payload["skill_tree"] = skill_tree
+        self._kernel._attach_skill_memories(
+            payload,
+            requested,
+            canonical_name=meta.skill_id,
+            session_id=session_id,
+        )
+        return payload
+
+    async def run_skill_tool(
+        self,
+        session_id: str,
+        skill: str,
+        tool_name: str,
+        args: dict[str, Any],
+    ) -> dict[str, Any]:
+        if not skill.strip():
+            raise SkillArgumentError("skill is required")
+        if not tool_name.strip():
+            raise SkillArgumentError("tool is required")
+        if not isinstance(args, dict):
+            raise SkillArgumentError("args must be an object")
+
+        context = self._context(session_id)
+        session_workspace = self._kernel._session_workspace(context)
+        session_skill_root = self._kernel._session_skill_root(context, session_workspace)
+        try:
+            meta = await self._kernel._resolve_skill_async(skill, session_skill_root, context)
+        except AmbiguousSkillNameError as exc:
+            raise SkillAmbiguousError(self._candidates(exc.skill_ids)) from exc
+        if meta is None:
+            available = self._kernel._available_local_skill_ids(session_skill_root, context=context)
+            raise SkillNotFoundError(skill, available)
+        skill_dir = Path(meta.md_path).parent
+        result = await self._kernel._invoke_skill_tool(
+            meta=meta,
+            skill_dir=skill_dir,
+            requested_skill_id=skill,
+            tool_local_name=tool_name,
+            tool_args=args,
+            context=context,
+        )
+        return await self._format_run_result(
+            result,
+            session_id=session_id,
+            skill_id=meta.skill_id or skill,
+            tool_name=tool_name,
+            session_workspace=session_workspace,
+            schema=await self._tool_schema(session_id, meta, skill_dir, tool_name),
+        )
+
+    def _context(self, session_id: str) -> ToolCallContext:
+        session_workspace = self._kernel._session_workspace_resolver(session_id) if self._kernel._session_workspace_resolver else Path(".")
+        event_handler: EventHandler | None = (
+            self._event_handler_resolver(session_id)
+            if self._event_handler_resolver is not None
+            else None
+        )
+        return ToolCallContext(
+            session_id=session_id,
+            loop_name="cli",
+            cwd=str(session_workspace),
+            event_handler=event_handler,
+            mode="executing",
+        )
+
+    async def _tool_summaries(
+        self,
+        session_id: str,
+        meta: Any,
+        skill_dir: Path,
+    ) -> list[dict[str, Any]]:
+        summaries = await self._static_tool_summaries(session_id, meta, skill_dir)
+        return [
+            {
+                "name": item.name,
+                "description": item.description,
+                "signature": item.signature,
+            }
+            for item in summaries
+        ]
+
+    async def _static_tool_summaries(self, session_id: str, meta: Any, skill_dir: Path):
+        if getattr(meta, "source_kind", "host") != "container":
+            return summarize_skill_tools(skill_dir)
+        exec_fn = self._kernel._container_exec_fn(session_id)
+        if exec_fn is None:
+            return []
+        # 容器技能在沙盒里，无法直接读文件系统。一次性把技能目录下所有 .py 抓回来
+        # 构造内存读取器，让 AST 摘要能跟随 tools.py 的 re-export 到子模块。
+        files = await _read_container_py_files(exec_fn, skill_dir)
+        if not files:
+            return []
+        return summarize_tools_entry(files.get)
+
+    def _candidates(self, skill_ids: list[str]) -> list[dict[str, str]]:
+        metas = [self._skill_registry.get(skill_id) for skill_id in skill_ids if self._skill_registry.has(skill_id)]
+        return [
+            {
+                "skill_id": meta.skill_id,
+                "display_name": meta.display_name,
+                "description": meta.description,
+            }
+            for meta in metas
+        ] or [{"skill_id": skill_id, "display_name": skill_id, "description": ""} for skill_id in skill_ids]
+
+    async def _tool_schema(
+        self,
+        session_id: str,
+        meta: Any,
+        skill_dir: Path,
+        tool_name: str,
+    ) -> dict[str, Any]:
+        if getattr(meta, "source_kind", "host") == "container":
+            for item in await self._static_tool_summaries(session_id, meta, skill_dir):
+                if item.name == tool_name:
+                    return item.signature
+            return {}
+        try:
+            for spec in self._kernel._adapter_for(skill_dir).list_tools():
+                if spec.name == tool_name:
+                    return spec.parameters
+        except Exception:
+            logger.debug("failed to load tool schema for %s", tool_name, exc_info=True)
+        return {}
+
+    async def _format_run_result(
+        self,
+        result: ToolResult,
+        *,
+        session_id: str,
+        skill_id: str,
+        tool_name: str,
+        session_workspace: Path,
+        schema: dict[str, Any],
+    ) -> dict[str, Any]:
+        parsed: Any
+        try:
+            parsed = json.loads(result.output)
+        except json.JSONDecodeError:
+            parsed = result.output
+
+        validation_payload = parsed
+        if isinstance(parsed, dict) and "result" in parsed:
+            validation_payload = parsed["result"]
+        if result.is_error and _is_validation_error(validation_payload):
+            message = (
+                validation_payload.get("error")
+                if isinstance(validation_payload, dict)
+                else str(validation_payload)
+            )
+            raise SkillArgumentError(str(message), schema=schema)
+        if result.is_error:
+            raise SkillExecutionError(str(parsed))
+
+        payload = {
+            "skill_id": skill_id,
+            "tool_name": tool_name,
+            "result": parsed.get("result") if isinstance(parsed, dict) and "result" in parsed else parsed,
+        }
+        encoded = json.dumps(payload["result"], ensure_ascii=False)
+        if len(encoded.encode("utf-8")) <= _RESULT_INLINE_LIMIT:
+            return payload
+
+        result_dir = session_workspace / ".blade" / "skill_results"
+        result_dir.mkdir(parents=True, exist_ok=True)
+        filename = f"{skill_id.replace('/', '__')}-{tool_name}-{uuid.uuid4().hex[:8]}.json"
+        result_path = result_dir / filename
+        result_path.write_text(encoded, encoding="utf-8")
+        rt = self._kernel._resolve_runtime(session_id)
+        return {
+            "skill_id": skill_id,
+            "tool_name": tool_name,
+            "result_file": scrub_sandbox_error(str(result_path), session_workspace, rt),
+            "preview": encoded[:_RESULT_INLINE_LIMIT],
+        }

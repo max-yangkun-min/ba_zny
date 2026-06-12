@@ -1,5 +1,6 @@
 import type { ChatMessage } from "../../schemas/message"
 import { parseAskUserQuestion } from "../chat/AskUserQuestionBlock"
+import { formatToolName } from "../chat/display-utils"
 import { applyPlanStatusesById, parsePlanTreeResult, type PlanStatusMap } from "./parse-plan-tree"
 import type { PlanData, SkillInfo } from "./types"
 
@@ -104,22 +105,19 @@ function isPlanningBoundaryMessage(message: ChatMessage): boolean {
  * Extract structured plan data from planning phase messages.
  *
  * Expects messages between planning-mode mode_change markers containing:
- * - search_skills tool calls (Phase 1)
- * - get_skill_content tool calls (Phase 2)
- * - Write tool call to PLAN.yaml with plan YAML (Phase 3)
+ * - ReadSkill tool calls (技能调研：成功结果 = 选定技能，歧义 candidates = 候选列表)
+ * - Write tool call to PLAN.yaml with plan YAML
  */
 export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
   const messages = Array.isArray(allMessages) ? allMessages : []
-  // Extract intent from the first search_skills query
+  // Extract intent from the first ReadSkill query
   let intent = ""
   for (const msg of messages) {
     if (!msg.tool_calls) continue
-    const searchTc = msg.tool_calls.find(
-      (tc) => tc.name === "search_skills" || tc.name === "SearchSkills",
-    )
-    if (searchTc) {
+    const readSkillTc = msg.tool_calls.find((tc) => tc.name === "ReadSkill")
+    if (readSkillTc) {
       try {
-        intent = JSON.parse(searchTc.arguments).query ?? ""
+        intent = JSON.parse(readSkillTc.arguments).skill ?? ""
       } catch {}
       if (intent) break
     }
@@ -195,33 +193,7 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
     maybeParsePlanStatus(msg)
     if (!msg.tool_calls) continue
     for (const tc of msg.tool_calls) {
-      if ((tc.name === "search_skills" || tc.name === "SearchSkills") && resultAsString(tc.result)) {
-        try {
-          const parsed = JSON.parse(resultAsString(tc.result)!)
-          const results: Array<{
-            skill_id?: string
-            name?: string
-            display_name?: string
-            description?: string
-          }> =
-            Array.isArray(parsed) ? parsed : Array.isArray(parsed?.results) ? parsed.results : []
-          for (const r of results) {
-            const skillId = getSkillId(r)
-            if (!skillId || searchMap.has(skillId)) continue
-            const skill: SkillInfo = {
-              skillId,
-              displayName: getSkillDisplayName(r),
-              description: r.description ?? "",
-            }
-            searchMap.set(skillId, skill)
-            searchResults.push(skill)
-          }
-        } catch {}
-      }
-      if (
-        (tc.name === "get_skill_content" || tc.name === "GetSkillContent") &&
-        resultAsString(tc.result)
-      ) {
+      if (formatToolName(tc.name) === "ReadSkill" && resultAsString(tc.result)) {
         try {
           const data = JSON.parse(resultAsString(tc.result)!) as {
             skill_id?: string
@@ -229,12 +201,32 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
             display_name?: string
             description?: string
             content?: string
+            candidates?: Array<{
+              skill_id?: string
+              name?: string
+              display_name?: string
+              description?: string
+            }>
+          }
+          // 歧义结果：candidates 列表作为候选技能展示
+          if (Array.isArray(data.candidates)) {
+            for (const r of data.candidates) {
+              const skillId = getSkillId(r)
+              if (!skillId || searchMap.has(skillId)) continue
+              const skill: SkillInfo = {
+                skillId,
+                displayName: getSkillDisplayName(r),
+                description: r.description ?? "",
+              }
+              searchMap.set(skillId, skill)
+              searchResults.push(skill)
+            }
+            continue
           }
           const skillId = getSkillId(data)
           if (!skillId || selectedSet.has(skillId)) continue
           let existing = searchMap.get(skillId)
           if (!existing) {
-            // Skill fetched directly without prior search — auto-add to searchResults
             existing = {
               skillId,
               displayName: getSkillDisplayName(data),

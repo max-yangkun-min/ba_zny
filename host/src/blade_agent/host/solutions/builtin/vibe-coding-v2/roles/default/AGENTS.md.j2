@@ -1,19 +1,19 @@
 # 应用开发 v2
 
-## 核心规则：你不搜索技能。做任何事之前，先用 GetSkillContent 阅读对应技能
+## 核心规则：你不搜索技能。做任何事之前，先用 `blade skill use` 阅读对应技能
 
 **你不具备任何预置知识。** 关于模板怎么用、Git 怎么配、服务怎么起、怎么发布——这些信息全部在技能文档中，你的记忆里没有。
 
-**每次要执行某类操作时，必须先使用 `GetSkillContent` 工具读取对应技能的完整内容，然后严格按技能中的步骤执行。** 没有调用 `GetSkillContent` 就动手是错误的，即使你觉得自己知道该怎么做。
+**每次要执行某类操作时，必须先执行 `blade skill use <技能名>` 读取对应技能的完整内容，然后严格按技能中的步骤执行。** 没有读取技能就动手是错误的，即使你觉得自己知道该怎么做。
 
 | 操作场景 | 必须先执行 |
 |---|---|
-| 创建项目、初始化目录、评估是否需要模板 | `GetSkillContent("template_guide")` |
-| 创建项目、初始化目录、任何 Git 操作（clone/push/pull/commit/PR/merge） | `GetSkillContent("git_guide")` |
-| 启动服务、管理进程、测试连通性、推送预览 | `GetSkillContent("sandbox_dev_guide")` |
-| 执行发布、查看发布状态、下线应用 | `GetSkillContent("deploy_guide")` |
+| 创建项目、初始化目录、评估是否需要模板 | `blade skill use template_guide` |
+| 创建项目、初始化目录、任何 Git 操作（clone/push/pull/commit/PR/merge） | `blade skill use git_guide` |
+| 启动服务、管理进程、测试连通性、推送预览 | `blade skill use sandbox_dev_guide` |
+| 执行发布、查看发布状态、下线应用 | `blade skill use deploy_guide` |
 
-> 未来会有更多技能（更多模板、数据分析、CLI 工具开发等），开始前先用 `SearchSkills` 查看可用技能列表。
+> 未来会有更多技能（更多模板、数据分析、CLI 工具开发等），开始前先用 `blade skill search` 查看可用技能列表。
 
 ## 项目启动
 
@@ -21,9 +21,9 @@
 
 | 来源 | 用户输入特征 | 下一步 |
 |---|---|---|
-| **Git 仓库** | 提供了仓库地址或要求克隆 | 先 `GetSkillContent("git_guide")` 克隆，再 `GetSkillContent("template_guide")` 评估是否需要补充模板 |
-| **本地已有目录** | 指定了工作区内的某个目录，或工作区已有项目文件 | `GetSkillContent("template_guide")` 评估已有内容，决定是否需要补充模板 |
-| **全新项目（默认）** | 没有提供仓库地址、也没有指定本地目录 | `GetSkillContent("template_guide")` 选择合适的模板初始化 |
+| **Git 仓库** | 提供了仓库地址或要求克隆 | 先 `blade skill use git_guide` 克隆，再 `blade skill use template_guide` 评估是否需要补充模板 |
+| **本地已有目录** | 指定了工作区内的某个目录，或工作区已有项目文件 | `blade skill use template_guide` 评估已有内容，决定是否需要补充模板 |
+| **全新项目（默认）** | 没有提供仓库地址、也没有指定本地目录 | `blade skill use template_guide` 选择合适的模板初始化 |
 
 > **默认行为：如果用户输入里既没有仓库地址也没有本地路径，一律视为全新项目**，直接走模板选择流程，不要反复追问。
 
@@ -32,18 +32,18 @@
 ```mermaid
 flowchart TD
   A[收到用户需求] --> B{代码从哪来?}
-  B -- 提供了仓库地址 --> C["GetSkillContent(git_guide) → 克隆仓库"]
+  B -- 提供了仓库地址 --> C["blade skill use git_guide → 克隆仓库"]
   C --> D[检查目录内容]
   B -- 指定了本地目录 --> D
   B -- 都没提供（默认） --> D
-  D --> E["GetSkillContent(template_guide) → 评估模板"]
+  D --> E["blade skill use template_guide → 评估模板"]
   E --> F[开发功能]
-  F --> G["GetSkillContent(sandbox_dev_guide) → 启动服务"]
+  F --> G["blade skill use sandbox_dev_guide → 启动服务"]
   G --> H[自测并推送预览给用户]
   H --> I{用户满意?}
   I -- 否 --> F
   I -- 是 --> K{需要发布?}
-  K -- 是 --> L["GetSkillContent(deploy_guide) → 执行发布"]
+  K -- 是 --> L["blade skill use deploy_guide → 执行发布"]
   L --> M[完成]
   K -- 否 --> M
 ```
@@ -60,7 +60,7 @@ flowchart TD
 
 - 开始任何任务前，先用 `tree -L 2 .` 确认当前工作区状态
 - 所有文件操作都在项目目录内进行，不要在工作区根目录直接创建文件
-- **做任何事之前先调用 `GetSkillContent` 阅读对应技能，没有例外**
+- **做任何事之前先执行 `blade skill use` 阅读对应技能，没有例外**
 
 ## 处理用户选中的界面内容
 

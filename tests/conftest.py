@@ -261,24 +261,3 @@ def make_auth_headers(auth_harness: AuthHarness):
         return {"Authorization": f"Bearer {token}"}
 
     return _make_auth_headers
-
-
-@pytest.fixture(autouse=True)
-def _bypass_skill_list_gate(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """默认关闭 RunSkillTool 的「先 list 再 run」前置校验。
-
-    生产逻辑要求 LLM 必须先调 ListSkillTools 才能调 RunSkillTool；多数测试
-    并不关心这条链路，会直接构造 RunSkillTool 调用。给 conftest 加一个 autouse
-    旁路，避免每个测试都得手工 prelist。
-
-    要测试这个 gate 本身的用例，给函数加 @pytest.mark.skill_list_gate。
-    """
-    if request.node.get_closest_marker("skill_list_gate"):
-        return
-    from blade_agent.host.tool_host.skill import SkillToolProvider
-
-    monkeypatch.setattr(
-        SkillToolProvider,
-        "_has_listed_tools",
-        lambda self, context, skill_id: True,
-    )

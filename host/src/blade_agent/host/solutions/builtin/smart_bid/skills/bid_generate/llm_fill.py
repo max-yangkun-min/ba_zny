@@ -284,7 +284,7 @@ def build_fill_plan_prompt(*, task_file: Path, output_file: Path) -> str:
 - 写完文件、回复完那一句后，**不要再调用任何工具、不要再输出任何文字**。你的任务到此结束。
 - 你**不是主智能体**，**看不到也不要执行** SKILL.md 的整体流程：预演、向用户确认、生成投标文件**统统不是你的事**。
 - **严禁**调用下列任何工具（即使你"觉得"下一步该做，也绝不要做，直接把控制权交回主智能体）：
-  AskUserQuestion、LoadSkillTools、ListSkillTools、fork:Agent、Agent、以及任何 prepare_*/collect_*/create_bid_docx/inspect_* 业务工具。
+  AskUserQuestion、blade skill run、fork:Agent、Agent、以及任何 prepare_*/collect_*/create_bid_docx/inspect_* 业务工具。
 - 本任务**只允许** Read、Write 两个工具。
 - 禁止向用户提问；不确定/找不到的字段就跳过该 slot，不要编造。
 
@@ -1013,7 +1013,7 @@ def make_fill_plan_task(
         "instruction": (
             "主智能体必须用 fork_batch.agent_arguments 调一次 fork:Agent，"
             "等子智能体写完 output_file 后调 create_bid_docx 应用 fill_plan。"
-            "不要 LoadSkillTools 让子智能体看到本工具集；它只需要 Read+Write。"
+            "不要让子智能体接触本技能的工具集；它只需要 Read+Write。"
             "**不要传 forbid_user_questions**：子智能体不提问由其提示词约束（提示词已明令禁止）；"
             "传该参数会导致父智能体 fork 后丢失 AskUserQuestion，无法再向用户确认。"
         ),

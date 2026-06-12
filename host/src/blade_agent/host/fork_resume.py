@@ -527,10 +527,7 @@ class ForkResumeMixin:
         if pause_state.runtime_tool_names:
             registry = MutableLoopToolRegistry(
                 self._tool_registry.subset(
-                    include_tools={
-                        name for name in pause_state.runtime_tool_names
-                        if not name.startswith("skill_dynamic:")
-                    },
+                    include_tools=set(pause_state.runtime_tool_names),
                 )
             )
             dynamic_entries = [

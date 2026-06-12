@@ -16,7 +16,7 @@ from blade_agent.core.protocols.execution import (
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 from blade_agent.host.orchestrator import PromptBuilder
 from blade_agent.host.skills import SkillMeta
-from blade_agent.host.tool_host import FileToolProvider, SkillToolProvider
+from blade_agent.host.tool_host import FileToolProvider, SkillKernel
 from blade_agent.host.tool_host import file_ops as file_ops_module
 from blade_agent.host.tool_host.file_ops import scrub_host_path
 from blade_agent.host.sandbox.sandbox import _build_grep_command
@@ -205,16 +205,13 @@ async def test_run_skill_tool_scrubs_host_paths_from_nested_error_payload(tmp_pa
             f"{DISPLAY_ROOT}/.agents/skills/demo",
         ),
     )
-    provider = SkillToolProvider(
+    kernel = SkillKernel(
         registry,
         SimpleNamespace(),
         runtime_resolver=lambda _session_id: runtime,
         session_workspace_resolver=lambda _session_id: workspace,
         session_skill_root_resolver=lambda _session_id: skill_root,
     )
-
-    async def _noop_install(*args, **kwargs) -> None:
-        return None
 
     class _Adapter:
         async def call_tool(self, *args, **kwargs) -> ToolResult:
@@ -226,17 +223,14 @@ async def test_run_skill_tool_scrubs_host_paths_from_nested_error_payload(tmp_pa
                 is_error=True,
             )
 
-    provider._install_skill_deps = _noop_install  # type: ignore[method-assign]
-    provider._adapter_for = lambda _skill_dir: _Adapter()  # type: ignore[method-assign]
+    kernel._adapter_for = lambda _skill_dir: _Adapter()  # type: ignore[method-assign]
 
-    result = await provider.call_tool(
-        "RunSkillTool",
-        {
-            "skill_id": "demo",
-            "tool_name": "boom",
-            "display_name": "执行演示",
-            "args": {},
-        },
+    result = await kernel._invoke_skill_tool(
+        meta=meta,
+        skill_dir=skill_dir,
+        requested_skill_id="demo",
+        tool_local_name="boom",
+        tool_args={},
         context=_context(workspace),
     )
 

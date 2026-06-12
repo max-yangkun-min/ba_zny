@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import shlex
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -29,7 +30,7 @@ _FILE_REF_PREFIX = "__FILE__:"
 class _LoopStats:
     description: str = ""
     turns: int = 0
-    run_skill_tools: int = 0
+    skill_tool_runs: int = 0
     ask_user: int = 0
     agent_id: str = ""
     status: str = ""
@@ -195,14 +196,13 @@ class AutotuneEventHandler(EventHandler):
             self._log.write("\n--- 子智能体详情 ---\n")
             for s in subagent_stats:
                 step = s.get("step", "?")
-                run_tools = s.get("RunSkillTool", 0)
+                skill_runs = s.get("skill_tool_runs", 0)
                 turns = s.get("assistant_turns", 0)
-                skills = s.get("skills_read", 0)
                 ask = s.get("ask_user", 0)
                 warn = " ⚠️ AskUser!" if ask else ""
                 self._log.write(
-                    f"  {step:8s} | RunSkillTool:{run_tools:3d}"
-                    f" | skills:{skills:2d} | turns:{turns:3d}{warn}\n"
+                    f"  {step:8s} | skill runs:{skill_runs:3d}"
+                    f" | turns:{turns:3d}{warn}\n"
                 )
         missing = result.get("missing_tools", [])
         self._log.write(f"\n缺失函数 ({len(missing)}):\n")
@@ -330,7 +330,7 @@ class AutotuneEventHandler(EventHandler):
             label,
             (
                 f"✅ 子智能体完成: {description} "
-                f"({stats.run_skill_tools} RunSkillTool, {stats.turns} turns, {duration_s}s)"
+                f"({stats.skill_tool_runs} skill runs, {stats.turns} turns, {duration_s}s)"
             ),
         )
 
@@ -384,9 +384,9 @@ class AutotuneEventHandler(EventHandler):
         content = self._stringify(payload.get("content"))
         skill_origin = payload.get("skill_origin")
         self._collect_coverage(function_name, content, skill_origin)
-        if function_name == "RunSkillTool" or isinstance(skill_origin, dict):
+        if isinstance(skill_origin, dict):
             stats = self._loop_stats.setdefault(loop_name, _LoopStats())
-            stats.run_skill_tools += 1
+            stats.skill_tool_runs += 1
         self._write_block(label, "📤 result: ", self._truncate_tool_result(content))
 
     def _flush_all_buffers(self) -> None:
@@ -420,17 +420,6 @@ class AutotuneEventHandler(EventHandler):
             tool_name = self._stringify(skill_origin.get("tool_name")) or function_name
             if tool_name:
                 self._called_tools.add(tool_name)
-        elif function_name == "RunSkillTool":
-            if self._is_failed_skill_tool_payload(data):
-                return  # Exclude failed calls
-            tool_name = self._stringify(data.get("tool_name") if isinstance(data, dict) else None)
-            if tool_name:
-                self._called_tools.add(tool_name)
-        elif function_name == "ListSkillTools" and isinstance(data, dict):
-            for tool in data.get("tools", []) or []:
-                name = self._stringify(tool.get("name"))
-                if name:
-                    self._available_tools.add(name)
 
     def _extract_session_coverage(self, history_dir: Path) -> dict[str, Any]:
         files = [history_dir / "session.jsonl"]
@@ -449,9 +438,6 @@ class AutotuneEventHandler(EventHandler):
             is_root = jsonl_file.name == "session.jsonl"
             call_map: dict[str, tuple[str, dict[str, Any]]] = {}
             file_called_tools: set[str] = set()
-            file_available_tools: set[str] = set()
-            file_skills_read: set[str] = set()
-            file_tools_listed: set[str] = set()
             assistant_turns = 0
             ask_user = 0
             step_name = ""
@@ -486,15 +472,7 @@ class AutotuneEventHandler(EventHandler):
                         parsed_args = self._parse_json(function.get("arguments"))
                         arguments = parsed_args if isinstance(parsed_args, dict) else {}
                         call_map[tool_call.get("id", "")] = (name, arguments)
-                        if name == "GetSkillContent":
-                            skill = self._stringify(arguments.get("skill_name"))
-                            if skill:
-                                file_skills_read.add(skill)
-                        elif name == "ListSkillTools":
-                            skill_id = self._stringify(arguments.get("skill_id"))
-                            if skill_id:
-                                file_tools_listed.add(skill_id)
-                        elif name == "AskUserQuestion":
+                        if name == "AskUserQuestion":
                             ask_user += 1
                     continue
 
@@ -514,22 +492,15 @@ class AutotuneEventHandler(EventHandler):
                     if tool_name:
                         called_tools.add(tool_name)
                         file_called_tools.add(tool_name)
-                elif function_name == "RunSkillTool":
-                    # Exclude failed calls from coverage
-                    if self._is_failed_skill_tool_payload(data):
+                    continue
+
+                if function_name in {"Bash", "BgBash"}:
+                    if self._is_failed_bash_payload(data):
                         continue
-                    tool_name = self._stringify(arguments.get("tool_name"))
-                    if not tool_name and isinstance(data, dict):
-                        tool_name = self._stringify(data.get("tool_name"))
+                    tool_name = self._skill_run_tool_from_bash(arguments)
                     if tool_name:
                         called_tools.add(tool_name)
                         file_called_tools.add(tool_name)
-                elif function_name == "ListSkillTools" and isinstance(data, dict):
-                    for tool in data.get("tools", []) or []:
-                        name = self._stringify(tool.get("name"))
-                        if name:
-                            available_tools.add(name)
-                            file_available_tools.add(name)
 
             if not is_root:
                 label = (
@@ -544,10 +515,7 @@ class AutotuneEventHandler(EventHandler):
                         "agent_id": agent_id,
                         "skill_name": skill_name,
                         "step": step_name,
-                        "RunSkillTool": len(file_called_tools),
-                        "available_tools": len(file_available_tools),
-                        "skills_read": len(file_skills_read),
-                        "tools_listed": len(file_tools_listed),
+                        "skill_tool_runs": len(file_called_tools),
                         "assistant_turns": assistant_turns,
                         "ask_user": ask_user,
                     }
@@ -568,6 +536,27 @@ class AutotuneEventHandler(EventHandler):
                 and "error" in data["result"]
             )
         )
+
+    @staticmethod
+    def _is_failed_bash_payload(data: Any) -> bool:
+        if not isinstance(data, dict):
+            return False
+        exit_code = data.get("exit_code")
+        return isinstance(exit_code, int) and exit_code != 0
+
+    @staticmethod
+    def _skill_run_tool_from_bash(arguments: dict[str, Any]) -> str:
+        command = arguments.get("command")
+        if not isinstance(command, str):
+            return ""
+        try:
+            parts = shlex.split(command)
+        except ValueError:
+            return ""
+        for index in range(0, len(parts) - 3):
+            if parts[index:index + 3] == ["blade", "skill", "run"]:
+                return parts[index + 4] if index + 4 < len(parts) else ""
+        return ""
 
     def _read_tool_content(self, history_dir: Path, content: Any) -> str:
         text = self._stringify(content)

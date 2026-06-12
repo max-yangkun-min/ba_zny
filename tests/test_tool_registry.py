@@ -82,12 +82,12 @@ def test_tool_registry_detects_runtime_and_llm_conflicts() -> None:
 def test_tool_registry_unregister_and_subset() -> None:
     registry = ToolRegistry()
     registry.register(RecordingProvider("bash", [_tool("Bash")]))
-    registry.register(RecordingProvider("skill", [_tool("SearchSkills")]))
+    registry.register(RecordingProvider("skill", [_tool("ReadSkill")]))
     registry.register(RecordingProvider("fork", [_tool("Agent")]))
 
     subset = registry.subset(include_providers={"bash", "skill"}, exclude_tools={"bash:Bash"})
 
-    assert subset.list_runtime_names() == ["skill:SearchSkills"]
+    assert subset.list_runtime_names() == ["skill:ReadSkill"]
 
     registry.unregister("skill")
     assert registry.list_runtime_names() == ["bash:Bash", "fork:Agent"]

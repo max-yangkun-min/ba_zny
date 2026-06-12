@@ -146,7 +146,6 @@ export function ToolCallBlock({
   }
 
   const filePath = extractToolFilePath(toolCall)
-  const loadedSkillName = normalizedName === "LoadSkillTools" ? extractLoadedSkillName(toolCall) : null
   const tone = getToolTone(toolCall.status)
   const displayName = getToolDisplayLabel(toolCall)
   const Renderer = customization?.renderers?.tool?.[normalizedName] ?? getRenderer(normalizedName)
@@ -211,14 +210,6 @@ export function ToolCallBlock({
             <FilePathLink filePath={filePath} sessionId={resolvedSessionId} />
           </span>
         )}
-        {loadedSkillName ? (
-          <span
-            className="min-w-0 max-w-[50%] shrink truncate text-[hsl(var(--foreground))]"
-            title={loadedSkillName}
-          >
-            {loadedSkillName}
-          </span>
-        ) : null}
         {reasoning ? <ThinkingBadge reasoning={reasoning} variant="block" /> : null}
         {typeof toolCall.duration_ms === "number" && toolCall.duration_ms > 0 && (
           <span className="shrink-0 font-mono text-[10px] text-[hsl(var(--muted-foreground))]">
@@ -290,41 +281,8 @@ export function ToolCallBlock({
   )
 }
 
-function extractLoadedSkillName(toolCall: ToolCallInfo): string | null {
-  const args = parseToolArguments(toolCall.arguments)
-  const skillId = typeof args?.skill_id === "string" ? args.skill_id.trim() : ""
-  if (skillId) return skillId
 
-  const result = parseToolResult(toolCall.result)
-  if (isRecord(result) && typeof result.skill_id === "string") {
-    const resultSkillId = result.skill_id.trim()
-    if (resultSkillId) return resultSkillId
-  }
-  return null
-}
 
-function parseToolArguments(value: string | null | undefined): Record<string, unknown> | null {
-  if (!value) return null
-  try {
-    const parsed = JSON.parse(value)
-    return isRecord(parsed) ? parsed : null
-  } catch {
-    return null
-  }
-}
-
-function parseToolResult(value: unknown): unknown {
-  if (typeof value !== "string") return value
-  try {
-    return JSON.parse(value)
-  } catch {
-    return value
-  }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
 
 function isInternalStatusPreview(uiMeta: { title?: string | null } | null): boolean {
   return uiMeta?.title?.trim() === "阶段进度"

@@ -11,7 +11,6 @@ def build_mode_tool_registry(
     tool_filter: ToolFilter,
     *,
     skill_tools_enabled: bool = True,
-    expose_skill_search: bool | None = None,
     disable_tools: tuple[str, ...] | list[str] | None = None,
 ) -> MutableLoopToolRegistry:
     include_names = tool_filter.include_names
@@ -22,8 +21,6 @@ def build_mode_tool_registry(
             for runtime_name in registry.list_runtime_names()
             if is_skill_tool_runtime(runtime_name)
         )
-    elif expose_skill_search is False:
-        exclude_names.add("skill:SearchSkills")
     for item in disable_tools or ():
         text = str(item).strip()
         if not text:
@@ -43,4 +40,4 @@ def build_mode_tool_registry(
 
 
 def is_skill_tool_runtime(runtime_name: str) -> bool:
-    return runtime_name.startswith("skill:") or runtime_name.startswith("skill_dynamic:")
+    return runtime_name.startswith("skill:")

@@ -1,17 +1,13 @@
 """Phase 0 regression tests for memory injection and extraction."""
 
-import json
 import sqlite3
 import threading
 
 import pytest
 
 from blade_agent.host.memory import (
-    _MULTI_SKILL,
     MemoryInjectionCoordinator,
     MemoryStore,
-    detect_latest_skill_for_injection,
-    detect_skill_from_messages,
 )
 
 
@@ -209,171 +205,6 @@ class TestForkInjection:
         # Skill first
         injected = result["injected"]
         assert injected[0]["skill_name"] == "发票报销"
-
-
-# ---------------------------------------------------------------------------
-# 5. Multi-skill extraction: does not write skill-level memory
-# ---------------------------------------------------------------------------
-
-
-class TestMultiSkillExtraction:
-    def test_multi_skill_detected(self):
-        messages = [
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"function": {"name": "Agent", "arguments": json.dumps({"skill_id": "A"})}},
-                ],
-            },
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"function": {"name": "Agent", "arguments": json.dumps({"skill_id": "B"})}},
-                ],
-            },
-        ]
-        assert detect_skill_from_messages(messages) == _MULTI_SKILL
-
-    def test_multi_skill_in_history_current_none_becomes_general(self):
-        """When history has multiple skills but current turn has none,
-        extraction should store as general memory (skill_name=None)."""
-        current_turn = [
-            {"role": "user", "content": "不对，应该用另一种方式"},
-            {"role": "assistant", "content": "好的"},
-            {"role": "user", "content": "这样不行"},
-            {"role": "assistant", "content": "换一种"},
-        ]
-        history = [
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"function": {"name": "Agent", "arguments": json.dumps({"skill_id": "A"})}},
-                ],
-            },
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"function": {"name": "Agent", "arguments": json.dumps({"skill_id": "B"})}},
-                ],
-            },
-        ]
-        # Current turn: no skill
-        assert detect_skill_from_messages(current_turn) is None
-        # Full history: multi skill
-        assert detect_skill_from_messages(history) == _MULTI_SKILL
-
-        # Engine logic: current=None → fallback to history → _MULTI_SKILL → set to None
-        detected = detect_skill_from_messages(current_turn)
-        if detected is None:
-            detected = detect_skill_from_messages(history)
-            if detected == _MULTI_SKILL:
-                detected = None
-        assert detected is None  # Should be stored as general memory
-
-
-# ---------------------------------------------------------------------------
-# 6. detect_latest_skill_for_injection
-# ---------------------------------------------------------------------------
-
-
-class TestDetectLatestSkillForInjection:
-    def test_single_skill(self):
-        messages = [
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"function": {"name": "Agent", "arguments": json.dumps({"skill_id": "A"})}},
-                ],
-            },
-        ]
-        assert detect_latest_skill_for_injection(messages) == "A"
-
-    def test_multiple_skills_returns_latest(self):
-        messages = [
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"function": {"name": "Agent", "arguments": json.dumps({"skill_id": "A"})}},
-                ],
-            },
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"function": {"name": "Agent", "arguments": json.dumps({"skill_id": "B"})}},
-                ],
-            },
-        ]
-        # Should return B (the latest), NOT _MULTI_SKILL
-        assert detect_latest_skill_for_injection(messages) == "B"
-
-    def test_no_skill(self):
-        messages = [
-            {"role": "user", "content": "hello"},
-            {"role": "assistant", "content": "hi"},
-        ]
-        assert detect_latest_skill_for_injection(messages) is None
-
-    def test_agent_without_skill_id(self):
-        messages = [
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"function": {"name": "Agent", "arguments": json.dumps({"prompt": "do stuff"})}},
-                ],
-            },
-        ]
-        assert detect_latest_skill_for_injection(messages) is None
-
-    def test_mixed_agent_and_get_skill_content(self):
-        messages = [
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"function": {"name": "GetSkillContent", "arguments": json.dumps({"skill_name": "A"})}},
-                ],
-            },
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"function": {"name": "Agent", "arguments": json.dumps({"skill_id": "B"})}},
-                ],
-            },
-        ]
-        assert detect_latest_skill_for_injection(messages) == "B"
-
-    def test_does_not_affect_detect_skill_from_messages(self):
-        """Ensure detect_latest_skill_for_injection does not change
-        the behavior of detect_skill_from_messages."""
-        messages = [
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"function": {"name": "Agent", "arguments": json.dumps({"skill_id": "A"})}},
-                ],
-            },
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"function": {"name": "Agent", "arguments": json.dumps({"skill_id": "B"})}},
-                ],
-            },
-        ]
-        # Conservative: returns _MULTI_SKILL
-        assert detect_skill_from_messages(messages) == _MULTI_SKILL
-        # Aggressive: returns latest
-        assert detect_latest_skill_for_injection(messages) == "B"
 
 
 # ---------------------------------------------------------------------------

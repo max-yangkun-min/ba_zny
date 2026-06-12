@@ -2,7 +2,9 @@
 blade_builtin: true
 name: blade-cli
 description: >
-  Blade CLI 用法手册：在沙盒里通过 `blade` 命令操作记忆（memory）、历史会话（session）和后台任务（bg）。
+  Blade CLI 用法手册：在沙盒里通过 `blade` 命令操作技能（skill）、记忆（memory）、历史会话（session）和后台任务（bg）。
+  当任务可能需要某个技能、用户 @ 提及技能、或要执行技能内的工具时，
+  使用 `blade skill search / use / run`。
   当用户要求记住偏好/事实/角色心得、想召回旧记忆、问"我有哪些记忆/笔记/经验"、说"记住这个"、
   "忘记那个"、"查一下之前怎么处理的"、"看看 memory"、或任何与 memory / 记忆 / 召回 /
   偏好持久化相关的请求时，先读本 skill 了解命令，然后直接在 bash 里调用 `blade memory ...`。
@@ -19,6 +21,11 @@ Blade Agent 的命令行工具，沙盒内可直接使用。环境变量 `BLADE_
 `BLADE_API_TOKEN` 与 `BLADE_SESSION_ID` 由后端在会话启动时自动注入，**无需手动登录**。
 
 ## 何时该用
+
+### blade skill
+- 任务可能需要某个技能（不确定有哪些 → `search`；已知技能名 → 直接 `use`）
+- 用户在消息中 @ 提及了技能（`/技能名`）→ 直接 `blade skill use <技能名>`
+- 技能内容声明了工具，需要执行 → `blade skill run`
 
 ### blade memory
 - 写入新记忆（用户偏好、事实、角色心得、skill 使用经验）
@@ -47,6 +54,10 @@ Blade Agent 的命令行工具，沙盒内可直接使用。环境变量 `BLADE_
 ## 命令一览
 
 ```
+blade skill search <query>   [--limit N]
+blade skill use <id-or-query>
+blade skill run <skill-id> <tool-name> [--args '<json>']
+
 blade memory search <query>  [--scope ...] [--owner ...] [--topic ...] [--limit N]
 blade memory list            [--scope ...] [--owner ...] [--topic ...] [--skill ...] [--limit N] [--offset N]
 blade memory get <id>
@@ -75,6 +86,36 @@ blade version
 - `--json` 输出 JSON
 - `--jq <expr>` 在 CLI 进程内对 JSON 结果应用 jq 表达式，**裁剪在进入对话上下文之前发生**
 - `--api-url` / `--api-token` 覆盖环境变量（一般不需要）
+
+---
+
+## blade skill
+
+技能的发现、读取、工具执行全部通过 CLI 完成。
+
+### 典型工作流
+
+```bash
+# 1. 不确定该用什么技能时，先搜索（支持多个关键词、空格分隔的模糊搜索，
+#    关键词写宽松些、多写几个相关词更容易命中，搜不到再放宽重试）
+blade skill search "数据分析 报表 图表"
+
+# 2. 读取技能：一步返回技能全文 + 工具清单（含参数签名）
+#    也可以直接传关键词，找不到精确 id 时会自动搜索
+blade skill use data-analysis
+
+# 3. 技能包含工具时，按 use 输出的签名执行
+blade skill run data-analysis analyze --args '{"file": "data.csv", "top_n": 5}'
+```
+
+### 注意事项
+
+- 用户 @ 提及技能（消息里出现 `/技能名`）时，跳过 search 直接 `blade skill use <技能名>`
+- **`blade skill run` 首次执行包含依赖安装，可能耗时数分钟**：执行 Bash 时把 timeout 设大（建议 ≥ 600 秒），不要用默认值
+- `use` 输出的工具参数签名来自静态解析，是 best-effort；若执行时报参数校验错误，按错误信息中返回的完整 schema 修正后重试
+- `run` 的大结果会落盘到工作区并返回文件路径，按需读取文件，不要假设结果全部内联
+- 技能正文里的 `[[子技能名]]` 引用表示该子技能也需要读取（`blade skill use <子技能名>`）
+- 对技能的使用心得用 `blade memory write --scope skill_comment --skill <技能名>` 记录；与某技能相关的记忆务必带上 `--skill`，系统不会自动推断归属
 
 ---
 

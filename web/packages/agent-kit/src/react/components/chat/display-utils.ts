@@ -11,15 +11,11 @@ const TOOL_NAME_ALIASES: Record<string, string> = {
   file_read: "Read",
   file_write: "Write",
   finish_task: "FinishTask",
-  get_skill_content: "GetSkillContent",
   glob: "Glob",
   grep: "Grep",
-  list_skill_tools: "ListSkillTools",
-  load_skill_tools: "LoadSkillTools",
   ls: "Ls",
   read: "Read",
-  run_skill_tool: "RunSkillTool",
-  search_skills: "SearchSkills",
+  read_skill: "ReadSkill",
   web_fetch: "WebFetch",
   web_search: "WebSearch",
   write: "Write",
@@ -39,11 +35,7 @@ const TOOL_DISPLAY_LABELS: Record<string, string> = {
   WebFetch: "整理网页内容",
   Agent: "派生子智能体",
   AskUserQuestion: "向用户提问",
-  SearchSkills: "搜索技能",
-  GetSkillContent: "读取技能",
-  ListSkillTools: "查看工具列表",
-  LoadSkillTools: "加载技能",
-  RunSkillTool: "执行技能工具",
+  ReadSkill: "读取技能",
   FinishTask: "任务完成",
   ExitPlanMode: "提交计划",
   ListSessions: "列出历史会话",
@@ -62,10 +54,7 @@ const TOOL_SUMMARY_TEMPLATES: Record<string, (n: number) => string> = {
   Grep: (n) => `搜索 ${n} 次文本`,
   WebSearch: (n) => `搜索 ${n} 次网页`,
   WebFetch: (n) => `整理 ${n} 次网页`,
-  SearchSkills: (n) => `搜索 ${n} 次技能`,
-  GetSkillContent: (n) => `读取 ${n} 个技能`,
-  ListSkillTools: (n) => `查看 ${n} 个工具列表`,
-  RunSkillTool: (n) => `执行 ${n} 个技能工具`,
+  ReadSkill: (n) => `读取 ${n} 个技能`,
   Agent: (n) => `调用 ${n} 个子智能体`,
 }
 
@@ -85,8 +74,6 @@ const PRIORITY_FILE_KEYS = [
   "filename",
 ]
 
-const FILE_PATH_PATTERN =
-  /(?:^|[\s"'`：:])([^\s"'`,;:)\]}，。；、]+?\.[a-z0-9]{1,8})(?=$|[\s"'`,.;:)\]}，。；、])/i
 
 export type ToolTone = "emerald" | "blue" | "amber" | "red"
 
@@ -96,7 +83,7 @@ export interface ToolSummaryTag {
   tone: "emerald" | "blue"
 }
 
-const INDIVIDUAL_SUMMARY_TOOL_NAMES = new Set(["RunSkillTool", "Bash", "BgBash"])
+const INDIVIDUAL_SUMMARY_TOOL_NAMES = new Set(["Bash", "BgBash"])
 
 function safeParseJson(value: string | null | undefined): unknown {
   if (!value) return null
@@ -114,29 +101,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function getStringArgValue(args: Record<string, unknown> | null, key: string): string {
   const value = args?.[key]
   return typeof value === "string" ? value.trim() : ""
-}
-
-/** Generic spec labels that should NOT be treated as per-call display names. */
-const GENERIC_DISPLAY_NAMES = new Set(Object.values(TOOL_DISPLAY_LABELS))
-
-function getRunSkillDisplayName(
-  toolCall: ToolCallInfo,
-  args: Record<string, unknown> | null,
-): string {
-  // Prefer per-call display name from arguments over the spec-level generic label.
-  const argDisplayName = getStringArgValue(args, "display_name")
-  if (argDisplayName) return argDisplayName
-
-  // Only use toolCall.display_name if it's not a generic spec label
-  const displayName = toolCall.display_name?.trim() ?? ""
-  if (displayName && (displayName === "写入文件" || !GENERIC_DISPLAY_NAMES.has(displayName))) {
-    return displayName
-  }
-
-  const argToolName = getStringArgValue(args, "tool_name")
-  if (argToolName) return argToolName
-
-  return ""
 }
 
 function getCommandDescription(args: Record<string, unknown> | null): string {
@@ -173,48 +137,7 @@ function findFileLikeValue(value: unknown, depth = 0, allowPlainString = false):
   return null
 }
 
-function extractFilePathFromText(text: string): string | null {
-  return text.match(FILE_PATH_PATTERN)?.[1] ?? null
-}
 
-function extractFilePathFromResult(result: unknown): string | null {
-  if (typeof result === "string") {
-    const parsed = safeParseJson(result)
-    if (parsed != null && parsed !== result) {
-      const found = extractFilePathFromResult(parsed)
-      if (found) return found
-    }
-    return extractFilePathFromText(result)
-  }
-  if (Array.isArray(result)) {
-    for (const item of result) {
-      const found = extractFilePathFromResult(item)
-      if (found) return found
-    }
-    return null
-  }
-  if (isPlainObject(result)) {
-    for (const key of PRIORITY_FILE_KEYS) {
-      const direct = findFileLikeValue(result[key], 0, true)
-      if (direct) return direct
-    }
-    for (const nested of Object.values(result)) {
-      const found = extractFilePathFromResult(nested)
-      if (found) return found
-    }
-  }
-  return null
-}
-
-function isWriteLikeRunSkillTool(label: string, args: Record<string, unknown> | null): boolean {
-  const normalizedLabel = label.trim()
-  if (normalizedLabel === "写入文件" || /write/i.test(normalizedLabel)) return true
-
-  const toolName = getStringArgValue(args, "tool_name")
-  if (/write/i.test(toolName)) return true
-
-  return false
-}
 
 function formatFileName(filePath: string): string {
   return filePath.split("/").pop() ?? filePath
@@ -255,17 +178,6 @@ export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
   }
 
   switch (normalized) {
-    case "RunSkillTool": {
-      const runSkillDisplayName = getRunSkillDisplayName(toolCall, args)
-      if (runSkillDisplayName) {
-        const filePath = extractToolFilePath(toolCall)
-        if (filePath && isWriteLikeRunSkillTool(runSkillDisplayName, args)) {
-          return `${runSkillDisplayName}「${formatFileName(filePath)}」`
-        }
-        return runSkillDisplayName
-      }
-      return "执行技能工具"
-    }
     case "Bash": {
       const description = getCommandDescription(args)
       return description || "执行命令行操作"
@@ -297,25 +209,10 @@ export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
       const query = args && typeof args.query === "string" ? args.query : ""
       return query ? `${baseLabel}「${query}」` : baseLabel
     }
-    case "GetSkillContent": {
-      const skillName =
-        args && typeof args.skill_id === "string"
-          ? args.skill_id
-          : args && typeof args.skill_name === "string"
-            ? args.skill_name
-            : ""
+    case "ReadSkill": {
+      const skillName = args && typeof args.skill === "string" ? args.skill : ""
       return skillName ? `${baseLabel}「${skillName}」` : baseLabel
     }
-    case "SearchSkills": {
-      const query = args && typeof args.query === "string" ? args.query : ""
-      return query ? `${baseLabel}「${query}」` : baseLabel
-    }
-    case "ListSkillTools": {
-      const skillId = args && typeof args.skill_id === "string" ? args.skill_id : ""
-      return skillId ? `${baseLabel}「${skillId}」` : baseLabel
-    }
-    case "LoadSkillTools":
-      return "加载技能"
     case "FinishTask": {
       const title = args && typeof args.title === "string" ? args.title : ""
       return title ? `${baseLabel}：${title}` : baseLabel
@@ -362,8 +259,6 @@ export function extractToolFilePath(toolCall: ToolCallInfo): string | null {
 
   if (formattedName === "Read" || formattedName === "Write" || formattedName === "Edit") {
     filePath = findFileLikeValue(argsValue)
-  } else if (formattedName === "RunSkillTool") {
-    filePath = findFileLikeValue(argsValue) ?? extractFilePathFromResult(toolCall.result)
   }
 
   if (!filePath || isInternalStatusFile(filePath)) return null
@@ -417,25 +312,6 @@ export function summarizeToolCalls(toolCalls: ToolCallInfo[]): ToolSummaryTag[] 
     if (normalized === "Agent" || normalized === "FinishTask") continue
 
     if (INDIVIDUAL_SUMMARY_TOOL_NAMES.has(normalized)) {
-      if (normalized === "RunSkillTool") {
-        const runSkillDisplayName = getRunSkillDisplayName(toolCall, args)
-        const filePath = extractToolFilePath(toolCall)
-        if (filePath && isWriteLikeRunSkillTool(runSkillDisplayName, args)) {
-          individualTags.push({
-            key: `${individualTags.length}-${toolCall.id}`,
-            label: `📄 ${formatFileName(filePath)}`,
-            tone: "blue",
-          })
-          continue
-        }
-        individualTags.push({
-          key: `${individualTags.length}-${toolCall.id}`,
-          label: runSkillDisplayName || "执行技能工具",
-          tone: "emerald",
-        })
-        continue
-      }
-
       if (normalized === "Bash") {
         individualTags.push({
           key: `${individualTags.length}-${toolCall.id}`,

@@ -41,15 +41,15 @@ flowchart TD
 ```
 
 1. 开场说明：告诉用户本次会检查技能商店搜索、技能内容读取、动态工具加载、工具调用、多轮用户交互、子智能体并行、子智能体暂停恢复、PPT 产物预览与下载、HTML 卡片、URL 预览和 HTML 卡片向 Blade Agent 发送消息。
-2. 调用 `SearchSkills` 搜索固定关键词 `PPT生成与编辑`。期望能找到演示文稿生成技能；如果结果只包含 `builtin/系统冒烟测试-已连接技能商店` 或 `builtin/系统冒烟测试-未连接技能商店`，视为未找到目标技能，停止并说明“技能商店搜索失败或 registry 未配置”。
-3. 对搜索结果里的 PPT 技能调用 `GetSkillContent`。期望能读取完整技能内容；如果读取失败，停止并说明“技能内容读取失败”。
-4. 如果技能内容提示包含工具，先调用 `ListSkillTools` 查看工具摘要，再调用 `LoadSkillTools` 加载 PPT 生成工具。必须遵守“先 list，再 load，再调用真实工具”的顺序。
+2. 执行 `blade skill search "PPT生成与编辑"`。期望能找到演示文稿生成技能；如果结果只包含 `builtin/系统冒烟测试-已连接技能商店` 或 `builtin/系统冒烟测试-未连接技能商店`，视为未找到目标技能，停止并说明“技能商店搜索失败或 registry 未配置”。
+3. 对搜索结果里的 PPT 技能执行 `blade skill use <skill_id>`。期望能读取完整技能内容；如果读取失败，停止并说明“技能内容读取失败”。
+4. 如果技能包含工具，按 `blade skill use` 输出的工具签名，用 `blade skill run <skill_id> <工具名> --args '<json>'` 执行（为 Bash 设置充足 timeout）。
 5. 第一轮用户交互：调用用户提问工具，固定问题为“系统自检准备开始生成测试 PPT，请确认继续。”，选项为“开始”和“取消”。用户选择“开始”后继续；选择“取消”则停止。
 6. 并行启动两个子智能体。明确告诉每个子智能体：它正在验证系统功能，不是在完成真实业务任务，所有内容都可以虚构。
 7. 子智能体 A 的固定任务：验证子智能体 AskUserQuestion 暂停恢复。它必须先调用用户提问工具，问题为“子智能体暂停恢复测试：请选择继续。”，选项为“继续生成”和“停止此分支”。在用户回答前不得继续。用户选择“继续生成”后，返回“季度经营回顾”四页 PPT 大纲。
 8. 子智能体 B 的固定任务：验证并行子智能体正常完成。它不向用户提问，直接返回“产品发布简报”四页 PPT 大纲。
 9. 主智能体汇总两个子智能体的大纲后，调用已加载的 PPT 工具生成两个文件：`smoke_quarterly_review.pptx` 和 `smoke_product_launch.pptx`。每个 PPT 固定四页：封面、结构页、内容页、总结页。
-10. PPT 生成完成后，调用 `ListSkillTools(skill_id="builtin/系统冒烟测试-已连接技能商店")`，再调用 `LoadSkillTools` 加载本技能的 HTML 卡片工具，并调用 `create_smoke_ui_card(kind="html_card")` 和 `create_smoke_ui_card(kind="url_card")`。必须遵守“先 list，再 load，再调用真实工具”的顺序。
+10. PPT 生成完成后，执行 `blade skill run builtin/系统冒烟测试-已连接技能商店 create_smoke_ui_card --args '{"kind": "html_card"}'`，再以 `{"kind": "url_card"}` 执行一次。
 11. HTML 卡片出现后，必须停止推进后续验证，明确要求用户按顺序点击卡片按钮，并逐项告知预期系统行为：
     - 先检查聊天中是否出现标题为“HTML bridge 冒烟卡片”的 inline 卡片；预期行为：卡片直接显示在工具结果位置，而不是只出现一段 JSON 或 HTML 源码。
     - 点击“填入输入框”；预期行为：Blade Agent 的输入框追加“来自 HTML 冒烟卡片的输入框追加测试。”，且这段文本留在输入框中等待后续发送。

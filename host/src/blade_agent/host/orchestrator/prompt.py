@@ -39,20 +39,21 @@ DEFAULT_SKILL_GUIDANCE_PROMPT = """\
 ## 工作流程
 
 1. 理解用户意图，识别用户提到或任务可能需要的技能
-2. 如果不确定该用哪个技能，先用 SearchSkills 搜索候选技能；如果已明确 skill_id，直接用 GetSkillContent 读取技能内容
-3. 阅读技能内容，理解其结构、子技能引用（[[子技能名]]）和是否包含工具
+2. 技能一律通过 Bash 调用 Blade CLI 使用：不确定该用哪个技能时先执行 `blade skill search "<关键词>"`（支持多个关键词、空格分隔的模糊搜索，关键词写宽松些、多写几个相关词更容易命中，搜不到再放宽重试，不必纠结精确名称）；已明确技能 ID（含用户 @ 提及的技能）时直接执行 `blade skill use <skill_id>`
+3. `blade skill use` 一步返回技能全文和工具清单（含参数签名）；阅读技能内容，理解其结构、子技能引用（[[子技能名]]）和包含的工具
 4. 如果技能包含多个步骤或子技能，为每个步骤调用 Agent 工具派生子智能体执行
 5. 每个子智能体完成后，继续处理下一个步骤，直到全部完成
 6. 全部完成后，汇总各步骤结果回复用户
 
 ## 技能执行原则
 
-- 当技能包含 [[子技能名]] 引用时，意味着该子技能需要被读取和执行
+- 当技能包含 [[子技能名]] 引用时，意味着该子技能需要被读取和执行（`blade skill use <子技能名>`）
 - 复杂技能（含多个子技能/工具）必须通过 Agent 工具派生子智能体，而非自己直接执行
 - 子智能体会独立运行并返回结果，你负责编排和汇总
 - **调用 Agent 时，prompt 中必须列出该步骤涉及的所有 [[子技能名]]**，以便子智能体知道要读取和执行哪些子技能
-- 如果技能提示其包含工具，先调用 ListSkillTools 查看工具摘要，再调用 LoadSkillTools 加载需要的工具；加载成功后，下一轮直接调用新出现的真实工具，不要再把参数包装进 RunSkillTool
-- RunSkillTool 仅作为兼容兜底路径；优先使用 LoadSkillTools 后的一等 function call，以便模型按真实参数 Schema 构造调用
+- 技能内的工具用 `blade skill run <skill_id> <tool> --args '<json>'` 执行；首次执行包含依赖安装，必须为 Bash 设置充足的 timeout（建议 ≥ 600 秒）
+- `blade skill use` 返回的参数签名是静态解析结果；若 `run` 报参数校验错误，按错误信息中的完整参数 Schema 修正后重试
+- 与某技能相关的记忆写入时务必带 `--skill <技能名>`（blade memory write），系统不会自动推断归属
 
 ## 子智能体使用原则（map-reduce 模式）
 
@@ -79,7 +80,7 @@ DEFAULT_CHILD_AGENT_BASE_PROMPT = """\
 - **禁止派生子智能体**：你必须自己完成任务，不能再调用 Agent 工具。
 - 禁止编造数据，所有数值和分析结论必须来自工具调用。
 - 需要启动服务、监听日志等长时间运行命令时，必须使用 `BgBash`；禁止用 `Bash` 执行带 `&` 的后台命令。
-- 如果父智能体在任务中提到了技能或工具名称，你需要自行通过 `GetSkillContent` 读取技能内容、通过 `LoadSkillTools` 加载工具后再使用。"""
+- 如果父智能体在任务中提到了技能或工具名称，你需要自行执行 `blade skill use <技能名>` 读取技能内容，并用 `blade skill run <skill_id> <tool> --args '<json>'` 执行技能内的工具（首次执行含依赖安装，给 Bash 设置充足 timeout）。"""
 
 _DATE_REMINDER_TEMPLATE = """\
 <system-reminder>
@@ -417,14 +418,18 @@ class PromptBuilder:
         workspace_root = user_workspace.resolve() if user_workspace is not None else None
         lines = [
             "<available_skills>",
-            "Use GetSkillContent(skill_id=<skill_id>) to load a skill's full content when the task matches its description.",
+            "Run `blade skill use <skill_id>` in Bash to load a skill's full content when the task matches its description.",
         ]
         for skill in skills:
             skill_id = escape(skill.skill_id, quote=True)
             description = escape(str(skill.description or ""), quote=False)
             path_attr = ""
             raw_md_path = str(skill.md_path or "").strip()
-            if raw_md_path:
+            if getattr(skill, "source_kind", "host") == "container" and raw_md_path:
+                # 容器全局技能（如内置 blade-cli）：md_path 本身就是沙盒内真实路径，
+                # 不在用户工作空间下，直接原样作为 path，否则模型不知道去哪读它。
+                path_attr = f' path="{escape(raw_md_path, quote=True)}"'
+            elif raw_md_path:
                 raw_path = Path(raw_md_path)
                 if workspace_root is not None and raw_path.is_absolute():
                     try:
@@ -605,15 +610,19 @@ class PromptBuilder:
         for skill in skills:
             skill_id = escape(skill.skill_id, quote=True)
             description = escape(str(skill.description or ""), quote=False)
-            lines.append(f'  <skill id="{skill_id}" source="remote">{description}</skill>')
+            lines.append(
+                f'  <skill id="{skill_id}" source="未下载" '
+                f'download="blade skill use {skill_id}">{description}</skill>'
+            )
         lines.extend(
             [
                 "</skills>",
                 "<instructions>",
-                "- remote 技能需要先调用 GetSkillContent 下载到本地后再使用",
+                '- source="未下载" 的技能需要先执行其 download 字段里的命令'
+                "（blade skill use <skill_id>）下载到本地后再使用",
                 "- 如果这些结果相关，请优先继续探索 skill registry，而不是立刻反问用户",
                 "- 如果结果不相关，可忽略此提醒",
-                "- 如果 SearchSkills 没有返回相关技能，说明用户可能没有安装，"
+                "- 如果 blade skill search 没有返回相关技能，说明用户可能没有安装，"
                 "请引导用户前往 Blade Hub 安装或添加所需技能后再重试",
                 "</instructions>",
                 "</system-reminder>",

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 
 from blade_agent.host import Engine
 from blade_agent.host.skills import (
@@ -12,6 +15,12 @@ from blade_agent.host.skills import (
     SessionSkillUploadRequest,
     SessionSkillUploadResult,
     upload_session_skill as write_session_skill,
+)
+from blade_agent.host.skills.use_service import (
+    SkillAmbiguousError,
+    SkillArgumentError,
+    SkillExecutionError,
+    SkillNotFoundError,
 )
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import (
@@ -28,6 +37,57 @@ session_skills_router = APIRouter(prefix="/api/sessions", tags=["skills"])
 
 def _registry_token(auth: AuthenticatedUser) -> str | None:
     return get_registry_pat_for_user(auth.user_id) or auth.token
+
+
+class SessionSkillSearchRequest(BaseModel):
+    q: str
+    limit: int = Field(default=10, ge=1, le=50)
+
+
+class SessionSkillUseRequest(BaseModel):
+    skill: str
+
+
+class SessionSkillRunToolRequest(BaseModel):
+    skill: str
+    tool: str
+    args: dict[str, Any] = Field(default_factory=dict)
+
+
+def _get_owned_session_for_skills(engine: Engine, session_id: str, user_id: str):
+    session = engine.get_session(session_id)
+    if session is None:
+        raise HTTPException(404, "Session not found")
+    if session.user_id != user_id:
+        raise HTTPException(403, "Access denied")
+    if session.solution_id:
+        solution = engine.solution_registry.get(session.solution_id)
+        if solution is not None and not solution.skill_tools_enabled:
+            raise HTTPException(403, "Skill tools are disabled for this session")
+    return session
+
+
+def _service_or_503(engine: Engine):
+    service = engine.skill_use_service
+    if service is None:
+        raise HTTPException(503, "Skill service is not available")
+    return service
+
+
+def _raise_skill_error(exc: Exception) -> None:
+    if isinstance(exc, SkillNotFoundError):
+        detail: dict[str, Any] = {"error": f"Skill '{exc.skill}' not found"}
+        if exc.available_skills:
+            detail["available_skills"] = exc.available_skills
+        raise HTTPException(404, detail) from exc
+    if isinstance(exc, SkillArgumentError):
+        detail = {"error": exc.message}
+        if exc.schema:
+            detail["schema"] = exc.schema
+        raise HTTPException(422, detail) from exc
+    if isinstance(exc, SkillExecutionError):
+        raise HTTPException(500, {"error": exc.message}) from exc
+    raise exc
 
 
 @router.get("")
@@ -123,6 +183,58 @@ def upload_session_skill(
     engine: Engine = Depends(get_engine),
 ):
     return _upload_session_skill(session_id, body, user_id, engine)
+
+
+@session_skills_router.post("/{session_id}/skills:search")
+def search_session_skills(
+    session_id: str,
+    body: SessionSkillSearchRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+    engine: Engine = Depends(get_engine),
+):
+    _get_owned_session_for_skills(engine, session_id, auth.user_id)
+    service = _service_or_503(engine)
+    with engine._scoped_registry_token(session_id, _registry_token(auth)):
+        try:
+            return service.search(session_id, body.q, limit=body.limit)
+        except Exception as exc:
+            _raise_skill_error(exc)
+
+
+@session_skills_router.post("/{session_id}/skills:use")
+async def use_session_skill(
+    session_id: str,
+    body: SessionSkillUseRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+    engine: Engine = Depends(get_engine),
+):
+    _get_owned_session_for_skills(engine, session_id, auth.user_id)
+    service = _service_or_503(engine)
+    with engine._scoped_registry_token(session_id, _registry_token(auth)):
+        try:
+            return await service.use_skill(session_id, body.skill)
+        except SkillAmbiguousError as exc:
+            return {"candidates": exc.candidates}
+        except Exception as exc:
+            _raise_skill_error(exc)
+
+
+@session_skills_router.post("/{session_id}/skills:run-tool")
+async def run_session_skill_tool(
+    session_id: str,
+    body: SessionSkillRunToolRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+    engine: Engine = Depends(get_engine),
+):
+    _get_owned_session_for_skills(engine, session_id, auth.user_id)
+    service = _service_or_503(engine)
+    with engine._scoped_registry_token(session_id, _registry_token(auth)):
+        try:
+            return await service.run_skill_tool(session_id, body.skill, body.tool, body.args)
+        except SkillAmbiguousError as exc:
+            return {"candidates": exc.candidates}
+        except Exception as exc:
+            _raise_skill_error(exc)
 
 
 @session_skills_router.post(

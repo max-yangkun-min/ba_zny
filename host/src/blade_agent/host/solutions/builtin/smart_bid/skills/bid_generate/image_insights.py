@@ -327,7 +327,7 @@ def build_child_prompt(
 - 写完文件、回复完那一句后，**不要再调用任何工具、不要再输出任何文字**。你的任务到此结束。
 - 你**不是主智能体**，**看不到也不要执行** SKILL.md 的整体流程：汇总、选识别模式、智能填写、生成投标文件**统统不是你的事**，也不要去读下一批或其他目录。
 - **严禁**调用下列任何工具（即使你"觉得"下一步该做，也绝不要做，直接把控制权交回主智能体）：
-  AskUserQuestion、LoadSkillTools、ListSkillTools、collect_image_insights、inspect_bid_fill_requirements、
+  AskUserQuestion、blade skill run、collect_image_insights、inspect_bid_fill_requirements、
   create_bid_docx、prepare_tender_workspace、prepare_document_reading、prepare_image_reading_batches、
   prepare_template_fill_plan、fork:Agent、Agent。
 - 本任务**只允许** Read（读 JSON 与图片）、Write（写 Markdown）两个工具。

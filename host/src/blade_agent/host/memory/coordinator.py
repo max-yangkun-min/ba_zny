@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any, TypedDict
 
@@ -48,7 +47,7 @@ class MemoryInjectionCoordinator:
             update_hit_count: If True (default), increment hit_count on all
                 injected memories. Set to False when the caller needs to
                 inspect results before deciding whether to commit the hit
-                (e.g. canonical-name fallback in GetSkillContent).
+                (e.g. canonical-name fallback in use_skill).
         """
         # list_for_injection handles two separate queries (skill vs general),
         # composite scoring, disabled filtering, and budget allocation.
@@ -220,57 +219,3 @@ def _dedupe_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         seen.add(row_id)
         unique.append(row)
     return unique
-
-
-# ---------------------------------------------------------------------------
-# Skill detection for injection (aggressive — returns latest skill)
-# ---------------------------------------------------------------------------
-
-# Reuse the same tool-name → argument-key mapping from store.py
-_SKILL_TOOL_KEYS: dict[str, list[str]] = {
-    "Agent": ["skill_id"],
-    "GetSkillContent": ["skill_name", "skill_id"],
-    "RunSkillTool": ["skill_id"],
-}
-
-
-def _llm_tool_base_name(name: str) -> str:
-    """去掉 ToolRegistry 暴露给模型时的命名空间前缀（如 ``skill:GetSkillContent``）。"""
-    n = str(name or "").strip()
-    if ":" in n:
-        return n.split(":", 1)[-1].strip()
-    return n
-
-
-def detect_latest_skill_for_injection(
-    messages: list[dict[str, Any]],
-) -> str | None:
-    """Return the last explicitly invoked skill, for injection use only.
-
-    Unlike ``detect_skill_from_messages`` (conservative, used for extraction),
-    this function always returns the *most recent* skill even when multiple
-    skills appear in the conversation. This allows the injection path to
-    prefer the current working context.
-
-    Returns:
-        The skill name string of the most recently invoked skill, or None.
-    """
-    latest: str | None = None
-    for msg in messages:
-        if msg.get("role") != "assistant":
-            continue
-        for tc in msg.get("tool_calls", []):
-            fn = tc.get("function", {})
-            keys = _SKILL_TOOL_KEYS.get(_llm_tool_base_name(str(fn.get("name", ""))))
-            if not keys:
-                continue
-            try:
-                args = json.loads(fn.get("arguments", "{}"))
-            except (json.JSONDecodeError, TypeError):
-                continue
-            for k in keys:
-                sid = args.get(k, "")
-                if sid:
-                    latest = sid
-                    break
-    return latest
