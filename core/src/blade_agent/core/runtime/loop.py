@@ -23,6 +23,7 @@ from .types import (
     ToolCallContext,
     ToolResult,
 )
+from .response_patches import apply_response_patches
 
 _BG_TASK_COMPLETION_WAIT_SECONDS = 5.0
 _MARKDOWN_CODE_BLOCK_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
@@ -608,7 +609,10 @@ async def agent_loop(
                         error=str(exc),
                     )
                 raise
-            assistant_message = _normalize_message(raw_response)
+            assistant_message = apply_response_patches(
+                _normalize_message(raw_response),
+                model=llm_config.model if llm_config is not None else None,
+            )
             if current_turn_id is not None:
                 assistant_message["_turn_id"] = current_turn_id
             emit(

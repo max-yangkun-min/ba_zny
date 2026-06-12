@@ -125,6 +125,54 @@ def test_build_max_turns_summary_cleans_markdown_content() -> None:
 
 
 @pytest.mark.asyncio
+async def test_agent_loop_executes_qwen35_inline_xml_tool_call() -> None:
+    recorder = _EventRecorder()
+    tool_caller = _ToolCaller(lambda _name, _arguments: ToolResult(output="written"))
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": """
+<tool_call>
+<function=Write>
+<parameter=description>创建文件</parameter>
+<parameter=file_path>frontend/package.json</parameter>
+<parameter=content>{"name":"demo"}</parameter>
+</function>
+</tool_call>
+""",
+            },
+            {"role": "assistant", "content": "完成"},
+        ]
+    )
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="qwen3.5"),
+        system_prompt="system",
+        history=[],
+        call_tool=tool_caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(recorder),
+        max_turns=2,
+        event_handler=recorder,
+    )
+
+    assert result.output == "完成"
+    assert len(tool_caller.calls) == 1
+    tool_name, arguments, _context_arg = tool_caller.calls[0]
+    assert tool_name == "Write"
+    assert arguments == {
+        "description": "创建文件",
+        "file_path": "frontend/package.json",
+        "content": '{"name":"demo"}',
+    }
+    response_events = [event for event in recorder.events if event.type == "llm:response:done"]
+    assert response_events[0].payload["content"] == ""
+    assert response_events[0].payload["tool_calls"][0]["function"]["name"] == "Write"
+
+
+@pytest.mark.asyncio
 async def test_agent_loop_runs_multiple_fork_agents_in_parallel() -> None:
     recorder = _EventRecorder()
     llm = _FakeLLM(
