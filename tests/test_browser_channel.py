@@ -1,0 +1,427 @@
+"""浏览器插件通道测试：BrowserChannelManager 单测 + WebSocket/REST 集成测试。"""
+
+from __future__ import annotations
+
+import asyncio
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from blade_agent.server import deps
+from blade_agent.server.app import create_app
+from blade_agent.server.browser import routes as browser_routes
+from blade_agent.server.browser.manager import (
+    BrowserChannelError,
+    BrowserChannelManager,
+)
+
+# ---------------------------------------------------------------------------
+# BrowserChannelManager 单测
+# ---------------------------------------------------------------------------
+
+
+def _collector():
+    sent: list[dict] = []
+
+    async def send(message: dict) -> None:
+        sent.append(message)
+
+    return sent, send
+
+
+@pytest.mark.asyncio
+async def test_command_roundtrip_resolves_future() -> None:
+    manager = BrowserChannelManager()
+    sent, send = _collector()
+    client = manager.register_client("u1", "ext-1", send)
+    await manager.bind(client, tab_id=5, session_id="sess-1")
+
+    task = asyncio.ensure_future(
+        manager.send_command(user_id="u1", session_id="sess-1", action="click", args={})
+    )
+    await asyncio.sleep(0)
+    assert sent[0]["type"] == "execute"
+    assert sent[0]["tab_id"] == 5
+    manager.resolve_result(client, sent[0]["id"], {"ok": True, "data": {"x": 1}, "error": None})
+    result = await task
+    assert result["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_open_routes_to_latest_client_and_binds() -> None:
+    manager = BrowserChannelManager()
+    sent_old, send_old = _collector()
+    sent_new, send_new = _collector()
+    manager.register_client("u1", "ext-old", send_old)
+    await asyncio.sleep(0.01)  # 保证 connected_at 有先后
+    new_client = manager.register_client("u1", "ext-new", send_new)
+
+    task = asyncio.ensure_future(
+        manager.send_command(
+            user_id="u1", session_id="sess-1", action="open", args={"url": "https://a.com"}
+        )
+    )
+    await asyncio.sleep(0)
+    assert not sent_old
+    assert sent_new[0]["action"] == "open"
+    manager.resolve_result(
+        new_client, sent_new[0]["id"], {"ok": True, "data": {"tab_id": 42}, "error": None}
+    )
+    await task
+    status = manager.status(user_id="u1", session_id="sess-1")
+    assert status["bound_tab"] == {
+        "tab_id": 42,
+        "client_id": "ext-new",
+        "url": "https://a.com",
+        "title": None,
+    }
+    # open 成功后通知插件刷新绑定状态
+    assert {"type": "bound", "tab_id": 42, "session_id": "sess-1"} in sent_new
+
+
+@pytest.mark.asyncio
+async def test_no_binding_raises_no_bound_tab() -> None:
+    manager = BrowserChannelManager()
+    _, send = _collector()
+    manager.register_client("u1", "ext-1", send)
+    with pytest.raises(BrowserChannelError) as exc:
+        await manager.send_command(user_id="u1", session_id="sess-1", action="click", args={})
+    assert exc.value.code == "no_bound_tab"
+
+
+@pytest.mark.asyncio
+async def test_offline_raises_extension_offline() -> None:
+    manager = BrowserChannelManager()
+    with pytest.raises(BrowserChannelError) as exc:
+        await manager.send_command(user_id="u1", session_id="sess-1", action="open", args={})
+    assert exc.value.code == "extension_offline"
+
+
+@pytest.mark.asyncio
+async def test_command_timeout() -> None:
+    manager = BrowserChannelManager()
+    _, send = _collector()
+    client = manager.register_client("u1", "ext-1", send)
+    await manager.bind(client, tab_id=5, session_id="sess-1")
+    with pytest.raises(BrowserChannelError) as exc:
+        await manager.send_command(
+            user_id="u1", session_id="sess-1", action="click", args={}, timeout=0.01
+        )
+    assert exc.value.code == "command_timeout"
+
+
+@pytest.mark.asyncio
+async def test_unbind_fails_inflight_with_stopped_by_user() -> None:
+    manager = BrowserChannelManager()
+    _, send = _collector()
+    client = manager.register_client("u1", "ext-1", send)
+    await manager.bind(client, tab_id=5, session_id="sess-1")
+    task = asyncio.ensure_future(
+        manager.send_command(user_id="u1", session_id="sess-1", action="click", args={})
+    )
+    await asyncio.sleep(0)
+    manager.unbind(client, tab_id=5)
+    with pytest.raises(BrowserChannelError) as exc:
+        await task
+    assert exc.value.code == "stopped_by_user"
+    assert manager.status(user_id="u1", session_id="sess-1")["bound_tab"] is None
+
+
+@pytest.mark.asyncio
+async def test_disconnect_fails_inflight_and_clears_bindings() -> None:
+    manager = BrowserChannelManager()
+    _, send = _collector()
+    client = manager.register_client("u1", "ext-1", send)
+    await manager.bind(client, tab_id=5, session_id="sess-1")
+    task = asyncio.ensure_future(
+        manager.send_command(user_id="u1", session_id="sess-1", action="click", args={})
+    )
+    await asyncio.sleep(0)
+    manager.unregister_client(client)
+    with pytest.raises(BrowserChannelError) as exc:
+        await task
+    assert exc.value.code == "extension_offline"
+    status = manager.status(user_id="u1", session_id="sess-1")
+    assert status["online"] is False
+    assert status["bound_tab"] is None
+
+
+@pytest.mark.asyncio
+async def test_late_result_from_other_connection_dropped() -> None:
+    manager = BrowserChannelManager()
+    _, send = _collector()
+    client = manager.register_client("u1", "ext-1", send)
+    other = manager.register_client("u1", "ext-2", send)
+    await manager.bind(client, tab_id=5, session_id="sess-1")
+    sent, _ = _collector()
+    task = asyncio.ensure_future(
+        manager.send_command(user_id="u1", session_id="sess-1", action="click", args={})
+    )
+    await asyncio.sleep(0)
+    command_id = next(iter(manager._pending))
+    # 来自其他连接的回包被丢弃，Future 不被 resolve
+    manager.resolve_result(other, command_id, {"ok": True, "data": {}, "error": None})
+    assert not task.done()
+    manager.resolve_result(client, command_id, {"ok": True, "data": {}, "error": None})
+    assert (await task)["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_bind_takeover_removes_old_session_binding() -> None:
+    manager = BrowserChannelManager()
+    _, send = _collector()
+    client = manager.register_client("u1", "ext-1", send)
+    await manager.bind(client, tab_id=5, session_id="sess-1")
+    await manager.bind(client, tab_id=5, session_id="sess-2")
+    assert manager.status(user_id="u1", session_id="sess-1")["bound_tab"] is None
+    assert manager.status(user_id="u1", session_id="sess-2")["bound_tab"]["tab_id"] == 5
+
+
+@pytest.mark.asyncio
+async def test_bind_takeover_cancels_inflight_and_notifies_old_client() -> None:
+    """接管绑定时：旧绑定的 in-flight 命令以 binding_changed 失败，
+    且 unbound 通知发到旧绑定所在的插件实例（而不是新实例）。"""
+    manager = BrowserChannelManager()
+    sent_old, send_old = _collector()
+    sent_new, send_new = _collector()
+    old_client = manager.register_client("u1", "ext-old", send_old)
+    new_client = manager.register_client("u1", "ext-new", send_new)
+    await manager.bind(old_client, tab_id=5, session_id="sess-1")
+
+    task = asyncio.ensure_future(
+        manager.send_command(user_id="u1", session_id="sess-1", action="click", args={})
+    )
+    await asyncio.sleep(0)
+    # 同一会话被另一个插件实例上的 tab 接管
+    await manager.bind(new_client, tab_id=9, session_id="sess-1")
+    with pytest.raises(BrowserChannelError) as exc:
+        await task
+    assert exc.value.code == "binding_changed"
+    assert {"type": "unbound", "tab_id": 5} in sent_old
+    assert {"type": "unbound", "tab_id": 5} not in sent_new
+    assert manager.status(user_id="u1", session_id="sess-1")["bound_tab"]["tab_id"] == 9
+
+
+@pytest.mark.asyncio
+async def test_bind_same_client_id_and_tab_id_does_not_cross_users() -> None:
+    """client_id 由插件自报：另一个用户用相同 client_id + tab_id 绑定时，
+    不得顶掉其他用户的绑定。"""
+    manager = BrowserChannelManager()
+    _, send = _collector()
+    u1_client = manager.register_client("u1", "ext-same", send)
+    u2_client = manager.register_client("u2", "ext-same", send)
+    await manager.bind(u1_client, tab_id=5, session_id="sess-u1")
+    await manager.bind(u2_client, tab_id=5, session_id="sess-u2")
+    assert manager.status(user_id="u1", session_id="sess-u1")["bound_tab"]["tab_id"] == 5
+    assert manager.status(user_id="u2", session_id="sess-u2")["bound_tab"]["tab_id"] == 5
+
+
+@pytest.mark.asyncio
+async def test_disconnect_with_same_client_id_does_not_cross_users() -> None:
+    """断线清理同样不得跨用户：u2 的同名 client_id 断线，
+    不影响 u1 的绑定与进行中命令。"""
+    manager = BrowserChannelManager()
+    _, send = _collector()
+    u1_client = manager.register_client("u1", "ext-same", send)
+    u2_client = manager.register_client("u2", "ext-same", send)
+    await manager.bind(u1_client, tab_id=5, session_id="sess-u1")
+    task = asyncio.ensure_future(
+        manager.send_command(user_id="u1", session_id="sess-u1", action="click", args={})
+    )
+    await asyncio.sleep(0)
+    manager.unregister_client(u2_client)
+    assert not task.done()
+    assert manager.status(user_id="u1", session_id="sess-u1")["bound_tab"]["tab_id"] == 5
+    command_id = next(iter(manager._pending))
+    manager.resolve_result(u1_client, command_id, {"ok": True, "data": {}, "error": None})
+    assert (await task)["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_tab_closed_fails_inflight() -> None:
+    manager = BrowserChannelManager()
+    _, send = _collector()
+    client = manager.register_client("u1", "ext-1", send)
+    await manager.bind(client, tab_id=5, session_id="sess-1")
+    task = asyncio.ensure_future(
+        manager.send_command(user_id="u1", session_id="sess-1", action="click", args={})
+    )
+    await asyncio.sleep(0)
+    manager.tab_closed(client, tab_id=5)
+    with pytest.raises(BrowserChannelError) as exc:
+        await task
+    assert exc.value.code == "tab_closed"
+
+
+# ---------------------------------------------------------------------------
+# WebSocket + REST 集成测试
+# ---------------------------------------------------------------------------
+
+
+class _FakeEngine:
+    """get_session 返回固定属主的会话。"""
+
+    def __init__(self, owners: dict[str, str]) -> None:
+        self._owners = owners
+
+    def get_session(self, session_id: str):
+        owner = self._owners.get(session_id)
+        if owner is None:
+            return None
+        return SimpleNamespace(id=session_id, user_id=owner, shared=False)
+
+
+@pytest.fixture()
+def harness(tmp_path: Path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    skills = tmp_path / "skills"
+    workspace.mkdir()
+    skills.mkdir()
+    app = create_app(workspace=workspace, skills_path=skills)
+    client = TestClient(app)
+
+    user = deps.get_user_db().ensure_casdoor_user("sub-browser", "browser-user")
+    _, plaintext = deps.get_api_key_store().create_with_plaintext(
+        user.id, "test", "sk-blade-browser-test-key"
+    )
+    engine = _FakeEngine({"sess-1": user.id, "sess-other": "someone-else"})
+    monkeypatch.setattr(browser_routes, "get_engine", lambda: engine)
+    return SimpleNamespace(client=client, user=user, key=plaintext)
+
+
+def _auth_ws(ws, key: str, client_id: str = "ext-1") -> dict:
+    ws.send_json({"type": "auth", "token": key, "client_id": client_id})
+    return ws.receive_json()
+
+
+def test_ws_rejects_invalid_token(harness) -> None:
+    with pytest.raises(Exception):
+        with harness.client.websocket_connect("/api/browser/ws") as ws:
+            ws.send_json({"type": "auth", "token": "sk-blade-wrong", "client_id": "x"})
+            ws.receive_json()
+
+
+def test_ws_rejects_non_auth_first_message(harness) -> None:
+    with pytest.raises(Exception):
+        with harness.client.websocket_connect("/api/browser/ws") as ws:
+            ws.send_json({"type": "register", "bindings": []})
+            ws.receive_json()
+
+
+def test_ws_auth_ok_and_status(harness) -> None:
+    with harness.client.websocket_connect("/api/browser/ws") as ws:
+        reply = _auth_ws(ws, harness.key)
+        assert reply["type"] == "auth_ok"
+        ws.send_json({"type": "bind", "tab_id": 7, "session_id": "sess-1"})
+        ws.send_json({"type": "ping"})
+        assert ws.receive_json() == {"type": "pong"}  # ping 回包，也保证 bind 已处理
+
+        resp = harness.client.get(
+            "/api/browser/status",
+            params={"session_id": "sess-1"},
+            headers={"Authorization": f"Bearer {harness.key}"},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["online"] is True
+        assert body["bound_tab"]["tab_id"] == 7
+
+
+def test_ws_bind_rejected_for_foreign_session(harness) -> None:
+    with harness.client.websocket_connect("/api/browser/ws") as ws:
+        _auth_ws(ws, harness.key)
+        ws.send_json({"type": "bind", "tab_id": 7, "session_id": "sess-other"})
+        ws.send_json({"type": "ping"})
+        ws.receive_json()
+
+        resp = harness.client.get(
+            "/api/browser/status",
+            params={"session_id": "sess-1"},
+            headers={"Authorization": f"Bearer {harness.key}"},
+        )
+        assert resp.json()["bound_tab"] is None
+
+
+@pytest.mark.asyncio
+async def test_command_full_roundtrip_rest_handler(monkeypatch) -> None:
+    """REST handler → manager → 模拟插件回包的全链路（单事件循环）。
+
+    注：TestClient 给 REST 请求与 WebSocket 各开独立事件循环，无法在测试中
+    跨两者完成同一条命令的等待/回包（生产环境 uvicorn 单循环无此问题），
+    因此这里直接调用 handler 函数。WS 消息分发已由上面的集成测试覆盖。
+    """
+    manager = BrowserChannelManager()
+
+    async def plugin_send(message: dict) -> None:
+        if message["type"] == "execute":
+            # 模拟插件异步执行后回包
+            async def reply() -> None:
+                manager.resolve_result(
+                    client,
+                    message["id"],
+                    {"ok": True, "data": {"pageContent": "root"}, "error": None},
+                )
+
+            asyncio.get_running_loop().call_soon(lambda: asyncio.ensure_future(reply()))
+
+    client = manager.register_client("u1", "ext-1", plugin_send)
+    await manager.bind(client, tab_id=7, session_id="sess-1")
+
+    engine = _FakeEngine({"sess-1": "u1"})
+    monkeypatch.setattr(browser_routes, "get_engine", lambda: engine)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(browser_manager=manager)))
+
+    body = await browser_routes.post_browser_command(
+        browser_routes.BrowserCommand(session_id="sess-1", action="read", args={}),
+        request,
+        user_id="u1",
+    )
+    assert body["ok"] is True
+    assert body["data"]["pageContent"] == "root"
+
+
+def test_command_offline_returns_503(harness) -> None:
+    resp = harness.client.post(
+        "/api/browser/command",
+        json={"session_id": "sess-1", "action": "read", "args": {}},
+        headers={"Authorization": f"Bearer {harness.key}"},
+    )
+    assert resp.status_code == 503
+    assert resp.json()["detail"]["code"] == "extension_offline"
+
+
+def test_command_rejects_foreign_session(harness) -> None:
+    resp = harness.client.post(
+        "/api/browser/command",
+        json={"session_id": "sess-other", "action": "read", "args": {}},
+        headers={"Authorization": f"Bearer {harness.key}"},
+    )
+    assert resp.status_code == 403
+
+
+def test_extension_zip_download(harness) -> None:
+    import io
+    import zipfile
+
+    resp = harness.client.get(
+        "/api/browser/extension.zip",
+        headers={"Authorization": f"Bearer {harness.key}"},
+    )
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(resp.content)) as archive:
+        names = archive.namelist()
+    assert "blade-browser-extension/manifest.json" in names
+    assert "blade-browser-extension/background.js" in names
+
+
+def test_command_rejects_unknown_action(harness) -> None:
+    resp = harness.client.post(
+        "/api/browser/command",
+        json={"session_id": "sess-1", "action": "hack", "args": {}},
+        headers={"Authorization": f"Bearer {harness.key}"},
+    )
+    assert resp.status_code == 422

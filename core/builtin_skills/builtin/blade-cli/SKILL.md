@@ -78,6 +78,8 @@ blade deploy                 # 发布/更新当前会话应用（读工作区 bl
 blade deploy status          # 查看当前会话应用的发布状态
 blade undeploy               # 下线当前会话应用
 
+blade browser ...           # 控制用户浏览器中绑定到当前会话的页面（详见 browser-control skill）
+
 blade version
 ```
 

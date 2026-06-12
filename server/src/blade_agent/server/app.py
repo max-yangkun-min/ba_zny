@@ -72,6 +72,8 @@ from .routes import (
     user_preferences,
     vide_coding,
 )
+from .browser import BrowserChannelManager
+from .browser import routes as browser_routes
 from .socketio_handlers import register_handlers
 
 logger = logging.getLogger(__name__)
@@ -554,6 +556,8 @@ def create_app(
     app.include_router(frontend_config.router)
     app.include_router(vide_coding.router)
     app.include_router(env.router)
+    app.include_router(browser_routes.router)
+    app.state.browser_manager = BrowserChannelManager()
 
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 

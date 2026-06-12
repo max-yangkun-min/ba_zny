@@ -23,7 +23,7 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from .api_keys import KEY_PREFIX, KEY_V2_PREFIX, ApiKeyStore
+from .api_keys import KEY_PREFIX, KEY_V2_PREFIX, ApiKeyRecord, ApiKeyStore
 from .auth import UserDB
 
 logger = logging.getLogger(__name__)
@@ -100,6 +100,39 @@ def _is_revoked_attempt(store: ApiKeyStore, plaintext: str) -> bool:
             (key_hash,),
         ).fetchone()
     return row is not None
+
+
+async def resolve_api_key_user(
+    token: str | None, *, store: ApiKeyStore, user_db: UserDB
+) -> tuple[object, "ApiKeyRecord"] | None:
+    """校验 ``sk-blade-*`` plaintext，返回 ``(user, record)``；无效/已撤销/不一致返回 None。
+
+    与 middleware 的 HTTP 路径语义一致（v2 走统一 auth layer verify/provision
+    + 用户一致性校验，legacy 查本地 users 表），供 WebSocket 等非 HTTP 入口复用。
+    """
+    if not token or not token.startswith(KEY_PREFIX):
+        return None
+    record = store.lookup_by_plaintext(token)
+    if record is None:
+        return None
+    if token.startswith(KEY_V2_PREFIX):
+        from .auth_setup import get_auth
+
+        try:
+            claims = await get_auth().verify(token)
+            user = await get_auth().provision(claims)
+        except Exception:
+            logger.info("v2 api key auth failed", exc_info=True)
+            return None
+        if getattr(user, "id", None) != record.user_id:
+            logger.warning("v2 api key user mismatch for key %s", record.id)
+            return None
+        return user, record
+    user = user_db.get_by_id(record.user_id)
+    if user is None:
+        logger.warning("api key %s references missing user %s", record.id, record.user_id)
+        return None
+    return user, record
 
 
 class ApiKeyAuthMiddleware(BaseHTTPMiddleware):

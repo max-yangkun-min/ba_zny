@@ -244,6 +244,7 @@ COPY --from=python-final-slim /app/host /app/host
 COPY --from=python-final-slim /app/server /app/server
 COPY --from=blade-cli-build /out/ /app/cli/dist/
 COPY web/apps/web/dist /app/web/apps/web/dist
+COPY browser-extension /app/browser-extension
 
 RUN mkdir -p /app/data/frontend_config /app/workspace /app/agent_env/skills
 

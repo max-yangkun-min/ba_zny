@@ -1,0 +1,268 @@
+"""浏览器通道的 WebSocket 端点（插件接入）与 REST 端点（blade CLI 调用）。
+
+WebSocket 鉴权状态机：accept 后 10 秒内必须收到首条 ``auth`` 消息并通过
+API key 校验，否则关闭连接；鉴权前不处理任何其他消息。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import logging
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from pydantic import BaseModel, Field
+
+from blade_agent.server.api_key_middleware import resolve_api_key_user
+from blade_agent.server.deps import (
+    get_api_key_last_used_buffer,
+    get_api_key_store,
+    get_current_user_id,
+    get_engine,
+    get_user_db,
+)
+from blade_agent.server.routes.sessions_helpers import _get_owned_session
+
+from .manager import BrowserChannelError, BrowserChannelManager, BrowserClient
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(tags=["browser"])
+
+AUTH_TIMEOUT_SECONDS = 10.0
+_WS_POLICY_VIOLATION = 1008
+
+ALLOWED_ACTIONS = frozenset(
+    {"open", "navigate", "screenshot", "read", "click", "type", "key", "scroll"}
+)
+
+_HTTP_STATUS_BY_CODE = {
+    "extension_offline": 503,
+    "no_bound_tab": 409,
+    "tab_owned_by_other": 403,
+    "command_timeout": 504,
+    "stopped_by_user": 409,
+    "tab_closed": 409,
+    "binding_changed": 409,
+}
+
+
+def _manager(websocket_or_request) -> BrowserChannelManager:
+    return websocket_or_request.app.state.browser_manager
+
+
+# ---------------------------------------------------------------------------
+# WebSocket：插件接入
+# ---------------------------------------------------------------------------
+
+
+@router.websocket("/api/browser/ws")
+async def browser_ws(websocket: WebSocket) -> None:
+    await websocket.accept()
+    try:
+        first = await asyncio.wait_for(websocket.receive_json(), AUTH_TIMEOUT_SECONDS)
+    except (asyncio.TimeoutError, WebSocketDisconnect, ValueError):
+        await websocket.close(code=_WS_POLICY_VIOLATION, reason="auth required")
+        return
+
+    if not isinstance(first, dict) or first.get("type") != "auth":
+        await websocket.close(code=_WS_POLICY_VIOLATION, reason="auth required")
+        return
+    token = first.get("token")
+    if not isinstance(token, str):
+        await websocket.close(code=_WS_POLICY_VIOLATION, reason="invalid api key")
+        return
+    resolved = await resolve_api_key_user(
+        token, store=get_api_key_store(), user_db=get_user_db()
+    )
+    if resolved is None:
+        await websocket.close(code=_WS_POLICY_VIOLATION, reason="invalid api key")
+        return
+    user, record = resolved
+    get_api_key_last_used_buffer().push(record.id, datetime.now(timezone.utc))
+
+    client_id = first.get("client_id")
+    if not isinstance(client_id, str) or not client_id:
+        await websocket.close(code=_WS_POLICY_VIOLATION, reason="client_id required")
+        return
+
+    user_id = str(getattr(user, "id", ""))
+    username = getattr(user, "username", None) or getattr(user, "name", None) or user_id
+    manager = _manager(websocket)
+    client = manager.register_client(user_id, client_id, websocket.send_json)
+    await websocket.send_json({"type": "auth_ok", "user": username})
+    logger.info("browser extension connected user=%s client=%s", username, client_id)
+
+    try:
+        while True:
+            message = await websocket.receive_json()
+            if isinstance(message, dict):
+                await _dispatch(manager, client, message)
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        logger.warning("browser ws loop error client=%s", client_id, exc_info=True)
+    finally:
+        manager.unregister_client(client)
+        logger.info("browser extension disconnected user=%s client=%s", username, client_id)
+
+
+async def _dispatch(
+    manager: BrowserChannelManager, client: BrowserClient, message: dict[str, Any]
+) -> None:
+    kind = message.get("type")
+    if kind == "ping":
+        await client.send({"type": "pong"})
+    elif kind == "pong":
+        pass
+    elif kind == "result":
+        command_id = message.get("id")
+        if isinstance(command_id, str):
+            manager.resolve_result(
+                client,
+                command_id,
+                {
+                    "ok": bool(message.get("ok")),
+                    "data": message.get("data") or {},
+                    "error": message.get("error"),
+                },
+            )
+    elif kind == "register":
+        bindings = message.get("bindings")
+        if isinstance(bindings, list):
+            await manager.restore_bindings(
+                client, [b for b in bindings if _binding_allowed(client, b)]
+            )
+    elif kind == "bind":
+        if _binding_allowed(client, message):
+            await manager.bind(
+                client,
+                tab_id=message["tab_id"],
+                session_id=message["session_id"],
+                url=message.get("url") if isinstance(message.get("url"), str) else None,
+                title=message.get("title") if isinstance(message.get("title"), str) else None,
+            )
+    elif kind == "unbind":
+        tab_id = message.get("tab_id")
+        if isinstance(tab_id, int):
+            manager.unbind(client, tab_id=tab_id)
+    elif kind == "tab_closed":
+        tab_id = message.get("tab_id")
+        if isinstance(tab_id, int):
+            manager.tab_closed(client, tab_id=tab_id)
+    else:
+        logger.info("ignore unknown browser message type=%r", kind)
+
+
+def _binding_allowed(client: BrowserClient, item: Any) -> bool:
+    """绑定目标会话必须存在且属于该插件连接的用户，防止跨用户清掉他人绑定。"""
+    if not isinstance(item, dict):
+        return False
+    session_id = item.get("session_id")
+    tab_id = item.get("tab_id")
+    if not isinstance(session_id, str) or not isinstance(tab_id, int):
+        return False
+    session = get_engine().get_session(session_id)
+    if session is None or getattr(session, "user_id", None) != client.user_id:
+        logger.warning(
+            "reject browser binding: session=%s not owned by user=%s",
+            session_id,
+            client.user_id,
+        )
+        return False
+    return True
+
+
+# ---------------------------------------------------------------------------
+# REST：blade CLI 调用
+# ---------------------------------------------------------------------------
+
+
+class BrowserCommand(BaseModel):
+    session_id: str
+    action: str
+    args: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.post("/api/browser/command")
+async def post_browser_command(
+    payload: BrowserCommand,
+    request: Request,
+    user_id: str = Depends(get_current_user_id),
+) -> dict[str, Any]:
+    if payload.action not in ALLOWED_ACTIONS:
+        raise HTTPException(422, f"未知操作: {payload.action}")
+    _get_owned_session(get_engine(), payload.session_id, user_id)
+    manager: BrowserChannelManager = request.app.state.browser_manager
+    try:
+        return await manager.send_command(
+            user_id=user_id,
+            session_id=payload.session_id,
+            action=payload.action,
+            args=payload.args,
+        )
+    except BrowserChannelError as exc:
+        raise HTTPException(
+            status_code=_HTTP_STATUS_BY_CODE.get(exc.code, 500),
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+
+
+@router.get("/api/browser/status")
+async def get_browser_status(
+    request: Request,
+    session_id: str = Query(...),
+    user_id: str = Depends(get_current_user_id),
+) -> dict[str, Any]:
+    _get_owned_session(get_engine(), session_id, user_id)
+    manager: BrowserChannelManager = request.app.state.browser_manager
+    return manager.status(user_id=user_id, session_id=session_id)
+
+
+# ---------------------------------------------------------------------------
+# 插件分发：设置页「高级」区域的下载入口
+# ---------------------------------------------------------------------------
+
+_EXTENSION_IMAGE_DIR = Path("/app/browser-extension")  # release 镜像内的固定路径
+
+
+def _extension_dir() -> Path | None:
+    if _EXTENSION_IMAGE_DIR.is_dir():
+        return _EXTENSION_IMAGE_DIR
+    # 本地开发：向上找仓库根目录
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / "browser-extension"
+        if candidate.is_dir() and (parent / ".git").exists():
+            return candidate
+    return None
+
+
+@router.get("/api/browser/extension.zip")
+async def download_extension(user_id: str = Depends(get_current_user_id)) -> Response:
+    source = _extension_dir()
+    if source is None:
+        raise HTTPException(404, "插件目录不存在，请检查部署")
+    # 目录很小，每次现场打包，不做缓存
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(source.rglob("*")):
+            if path.is_file():
+                archive.write(path, f"blade-browser-extension/{path.relative_to(source)}")
+    return Response(
+        content=buffer.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="blade-browser-extension.zip"'},
+    )

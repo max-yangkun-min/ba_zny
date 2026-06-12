@@ -5,14 +5,14 @@ import {
   useSessionStore,
 } from "@blade-hq/agent-kit/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { KeyRound, Loader2, MonitorX, Settings, Variable, X } from "lucide-react"
+import { KeyRound, Loader2, MonitorX, Settings, Variable, Wrench, X } from "lucide-react"
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
 
 import { ApiKeysPanel } from "./ApiKeysPanel"
 import { EnvBucketsPanel } from "./EnvBucketsPanel"
 
-export type SettingsTab = "general" | "api-keys" | "env-buckets"
+export type SettingsTab = "general" | "api-keys" | "env-buckets" | "advanced"
 
 interface SettingsDialogProps {
   open: boolean
@@ -158,6 +158,12 @@ export function SettingsDialog({
               active={tab === "env-buckets"}
               onClick={() => setTab("env-buckets")}
             />
+            <TabButton
+              icon={<Wrench size={13} />}
+              label="高级"
+              active={tab === "advanced"}
+              onClick={() => setTab("advanced")}
+            />
           </nav>
 
           <div className="flex flex-1 flex-col overflow-hidden">
@@ -191,6 +197,7 @@ export function SettingsDialog({
             )}
             {tab === "api-keys" && <ApiKeysPanel active={tab === "api-keys"} />}
             {tab === "env-buckets" && <EnvBucketsPanel active={tab === "env-buckets"} />}
+            {tab === "advanced" && <AdvancedPanel />}
           </div>
         </div>
       </div>
@@ -567,19 +574,6 @@ function GeneralPanel(props: GeneralPanelProps) {
           </button>
         </div>
 
-        <div className="space-y-2 border-t border-[hsl(var(--border))] pt-4">
-          <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">
-            高级
-          </div>
-          <a
-            href="/settings/llm-obs"
-            target="_blank"
-            rel="noreferrer"
-            className="inline-block text-sm text-[hsl(var(--primary))] hover:underline"
-          >
-            LLM 观测面板
-          </a>
-        </div>
       </div>
 
       <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-3">
@@ -623,4 +617,44 @@ function getComputerUpgradeDescription(
     case "no_container":
       return "尚未创建持久环境，无需升级。"
   }
+}
+
+function AdvancedPanel() {
+  return (
+    <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
+      <a
+        href="/settings/llm-obs"
+        target="_blank"
+        rel="noreferrer"
+        className="inline-block text-sm text-[hsl(var(--primary))] hover:underline"
+      >
+        LLM 观测面板
+      </a>
+      <div>
+        <a
+          href="/api/browser/extension.zip"
+          download
+          className="inline-block text-sm text-[hsl(var(--primary))] hover:underline"
+        >
+          下载浏览器插件
+        </a>
+        <ol className="mt-2 list-inside list-decimal space-y-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+          <li>点击上方链接下载 zip 文件，解压到任意文件夹</li>
+          <li>
+            打开 Chrome 浏览器，在地址栏输入{" "}
+            <code className="rounded bg-[hsl(var(--muted))] px-1 py-0.5 font-mono text-[11px]">
+              chrome://extensions
+            </code>{" "}
+            并回车
+          </li>
+          <li>打开页面右上角的「开发者模式」开关</li>
+          <li>点击左上角出现的「加载已解压的扩展程序」按钮，选择刚才解压的文件夹</li>
+          <li>
+            点击浏览器右上角的插件图标（拼图形状），找到 Blade Browser
+            Agent，填入本站地址和 API Key 即可连接
+          </li>
+        </ol>
+      </div>
+    </div>
+  )
 }

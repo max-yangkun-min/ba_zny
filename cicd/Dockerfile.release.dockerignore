@@ -16,6 +16,9 @@
 cli/dist/
 cli/dist/**
 
+!browser-extension/
+!browser-extension/**
+
 !cicd/
 !cicd/third-party/
 !cicd/third-party/pyproject.toml

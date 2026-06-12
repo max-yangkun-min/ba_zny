@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "Blade 浏览器助手",
+  "version": "0.1.0",
+  "description": "连接 Blade 智能体，让它帮你操作网页",
+
+  "permissions": [
+    "debugger",
+    "scripting",
+    "tabs",
+    "activeTab",
+    "storage",
+    "alarms",
+    "tabGroups"
+  ],
+
+  "host_permissions": ["<all_urls>"],
+
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Blade 浏览器助手"
+  },
+
+  "content_scripts": [
+    {
+      "js": ["accessibility-tree.js"],
+      "matches": ["<all_urls>"],
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "js": ["visual-indicator.js"],
+      "matches": ["<all_urls>"],
+      "run_at": "document_idle"
+    }
+  ],
+
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'self' http: https: ws: wss:;"
+  }
+}
