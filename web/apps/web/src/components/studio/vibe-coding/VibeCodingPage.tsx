@@ -1,4 +1,6 @@
 import {
+  buildMessageContent,
+  getSocket,
   publishedAppsApi,
   sessionsApi,
   type PublishedApp,
@@ -110,10 +112,13 @@ export function VibeCodingPage() {
           solution_id: VIBE_CODING_V2_SOLUTION_ID,
         },
         "executing",
+        { fresh: false },
       )
       useSessionStore.getState().setMode(result.session_id, "executing")
       setProjectRequirement("")
       await queryClient.invalidateQueries({ queryKey: ["vibe-coding-v2", "sessions"] })
+      const message = buildMessageContent(intent, [])
+      getSocket().send(result.session_id, message, "executing")
       navigate(`/sol/${VIBE_CODING_V2_SOLUTION_ID}/sess/${result.session_id}`)
     },
     onError: (error) => {

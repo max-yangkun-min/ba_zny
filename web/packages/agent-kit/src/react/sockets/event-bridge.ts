@@ -523,6 +523,7 @@ export class AgentSocket {
         }
         useChatStore.getState().setStreaming(sessionId, false)
         invalidateContextStats(sessionId)
+        void this._syncSessionTurnsFromHistory(sessionId)
         useRuntimeStore.getState().addEvent(sessionId, {
           type: "chat:end",
           title:
@@ -916,6 +917,16 @@ export class AgentSocket {
       status: "error",
       detail: OOM_MESSAGE,
     })
+  }
+
+  private async _syncSessionTurnsFromHistory(sessionId: string) {
+    try {
+      const turns = await this.client.sessions.getSessionTurns(sessionId)
+      if (turns.length === 0) return
+      useChatStore.getState().setTurns(sessionId, turns)
+    } catch {
+      // Best-effort history repair for missed early realtime events.
+    }
   }
 
   private _applySystemNotification(
