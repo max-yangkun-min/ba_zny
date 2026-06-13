@@ -348,6 +348,9 @@ export class AgentSocket {
   private readonly pendingReplayModes = new Map<string, string | undefined>()
   private readonly oomNotifiedKeys = new Set<string>()
   private readonly pendingTurnPatches = new Map<string, Map<string, SessionPatchEnvelope>>()
+  private readonly joinedSessions = new Set<string>()
+  private readonly requestedJoins = new Set<string>()
+  private readonly pendingJoins = new Map<string, Promise<void>>()
   private patchFlushHandle: number | ReturnType<typeof globalThis.setTimeout> | null = null
   private patchFlushCancel: (() => void) | null = null
 
@@ -520,6 +523,7 @@ export class AgentSocket {
         }
         useChatStore.getState().setStreaming(sessionId, false)
         invalidateContextStats(sessionId)
+        void this._syncSessionTurnsFromHistory(sessionId)
         useRuntimeStore.getState().addEvent(sessionId, {
           type: "chat:end",
           title:
@@ -775,6 +779,9 @@ export class AgentSocket {
     this.socket.on("connect", () => {
       useConnectionStore.getState().markConnected()
       console.log("[agent-socket] connected, id:", this.socket.id)
+      this.joinedSessions.clear()
+      this.requestedJoins.clear()
+      this.pendingJoins.clear()
       const sessionId = this.subscribedSession
       if (sessionId) {
         useSessionStore.getState().setActiveSession(sessionId)
@@ -782,7 +789,7 @@ export class AgentSocket {
         // 会迁移过来 —— 必须重新 emit session:subscribe，否则后端 room
         // 广播的 turn:patch / chat:end 我们收不到，UI 会卡在 "运行中 + 停
         // 止按钮"（因为没机会把 isStreaming 翻回 false）。
-        this.socket.emit("session:subscribe", { session_id: sessionId })
+        void this._ensureJoined(sessionId)
       }
     })
 
@@ -912,6 +919,16 @@ export class AgentSocket {
     })
   }
 
+  private async _syncSessionTurnsFromHistory(sessionId: string) {
+    try {
+      const turns = await this.client.sessions.getSessionTurns(sessionId)
+      if (turns.length === 0) return
+      useChatStore.getState().setTurns(sessionId, turns)
+    } catch {
+      // Best-effort history repair for missed early realtime events.
+    }
+  }
+
   private _applySystemNotification(
     sessionId: string,
     loopId: string,
@@ -977,7 +994,7 @@ export class AgentSocket {
       useUiStore.getState().clearArtifacts()
       useCardStateStore.getState().clearAllStates()
     }
-    this.socket.emit("session:subscribe", { session_id: sessionId })
+    void this._ensureJoined(sessionId)
   }
 
   unsubscribe() {
@@ -986,6 +1003,9 @@ export class AgentSocket {
       this.socket.emit("session:unsubscribe", { session_id: previousSessionId })
       useUiBridgeStore.getState().clearSession(previousSessionId)
       this.subscribedSession = null
+      this.requestedJoins.delete(previousSessionId)
+      this.joinedSessions.delete(previousSessionId)
+      this.pendingJoins.delete(previousSessionId)
     }
     this.previewArtifactsByToolCall.clear()
   }
@@ -1000,7 +1020,54 @@ export class AgentSocket {
    * 幂等：后端 session:subscribe handler 只做 enter_room，重复 emit 无副作用。
    */
   attachSession(sessionId: string) {
-    this.socket.emit("session:subscribe", { session_id: sessionId })
+    void this._ensureJoined(sessionId)
+  }
+
+  private _ensureJoined(sessionId: string): Promise<void> {
+    if (this.joinedSessions.has(sessionId)) {
+      return Promise.resolve()
+    }
+
+    this.requestedJoins.add(sessionId)
+    const pending = this.pendingJoins.get(sessionId)
+    if (pending) {
+      return pending
+    }
+
+    const join = new Promise<void>((resolve, reject) => {
+      this.socket.timeout(5_000).emit(
+        "session:subscribe",
+        { session_id: sessionId },
+        (err: Error | null, response?: { ok?: boolean; message?: string }) => {
+          if (err) {
+            reject(err)
+            return
+          }
+          if (response && response.ok === false) {
+            reject(new Error(response.message || "Session subscription failed"))
+            return
+          }
+          if (this.requestedJoins.has(sessionId)) {
+            this.joinedSessions.add(sessionId)
+          }
+          resolve()
+        },
+      )
+    }).finally(() => {
+      this.pendingJoins.delete(sessionId)
+    })
+
+    this.pendingJoins.set(sessionId, join)
+    return join
+  }
+
+  private _shouldWaitForJoinBeforeSend(sessionId: string): boolean {
+    return (
+      this.subscribedSession === sessionId ||
+      this.joinedSessions.has(sessionId) ||
+      this.pendingJoins.has(sessionId) ||
+      this.requestedJoins.has(sessionId)
+    )
   }
 
   send(
@@ -1049,7 +1116,7 @@ export class AgentSocket {
       this.pendingReplayMessages.set(sessionId, message)
       this.pendingReplayModes.set(sessionId, mode)
     }
-    this.socket.emit("chat:send", {
+    const payload = {
       session_id: sessionId,
       message,
       mode,
@@ -1057,7 +1124,23 @@ export class AgentSocket {
       model: extras?.model,
       whatif: extras?.whatif,
       replay_decision: extras?.replay_decision,
-    })
+    }
+    const sendPayload = () => {
+      this.socket.emit("chat:send", payload)
+    }
+    if (this._shouldWaitForJoinBeforeSend(sessionId)) {
+      void this._ensureJoined(sessionId)
+        .then(sendPayload)
+        .catch((error: Error) => {
+          useChatStore.getState().setStreaming(sessionId, false)
+          useSessionStore.getState().updateSessionStatus(sessionId, "failed")
+          useChatStore
+            .getState()
+            .addErrorMessage(sessionId, error.message || "会话订阅失败，消息未发送")
+        })
+    } else {
+      sendPayload()
+    }
     const skillId = extractSkillIdForAnalytics(message)
     trackEvent("message_sent", {
       session_id: sessionId,

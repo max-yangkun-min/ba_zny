@@ -25,7 +25,11 @@ interface SessionState extends ClientAwareState {
 
   fetchSessions: () => Promise<void>
   createSession: (intent?: string) => Promise<string>
-  registerCreatedSession: (session: SessionInfo, mode?: SessionMode) => void
+  registerCreatedSession: (
+    session: SessionInfo,
+    mode?: SessionMode,
+    options?: { fresh?: boolean },
+  ) => void
   upsertSession: (session: SessionInfo) => void
   isFreshSession: (sessionId: string) => boolean
   setActiveSession: (id: string) => void
@@ -176,13 +180,17 @@ function registerCreatedSessionState(
   ) => void,
   session: SessionInfo,
   mode: SessionMode = DEFAULT_SESSION_MODE,
+  options: { fresh?: boolean } = {},
 ) {
+  const fresh = options.fresh ?? true
   useChatStore.getState().setTurns(session.id, [])
   useTaskStore.getState().setTasks(session.id, [])
   set((state) => ({
     sessions: [session, ...state.sessions.filter((item) => item.id !== session.id)],
     modes: { ...state.modes, [session.id]: state.modes[session.id] ?? mode },
-    _freshSessions: new Set(state._freshSessions).add(session.id),
+    _freshSessions: fresh
+      ? new Set(state._freshSessions).add(session.id)
+      : new Set([...state._freshSessions].filter((id) => id !== session.id)),
   }))
 }
 
@@ -298,8 +306,8 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     return session_id
   },
 
-  registerCreatedSession: (session, mode = DEFAULT_SESSION_MODE) => {
-    registerCreatedSessionState(set, session, mode)
+  registerCreatedSession: (session, mode = DEFAULT_SESSION_MODE, options = {}) => {
+    registerCreatedSessionState(set, session, mode, options)
   },
 
   upsertSession: (session) => {
