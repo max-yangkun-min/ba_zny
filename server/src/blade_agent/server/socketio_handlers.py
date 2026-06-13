@@ -633,7 +633,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             get_session_access_host_store().set(session_id, access_host)
 
     @sio.on("session:subscribe")  # type: ignore[misc]
-    async def subscribe(sid: str, data: dict[str, Any]) -> None:
+    async def subscribe(sid: str, data: dict[str, Any]) -> dict[str, Any] | None:
         payload = await _validate_socket_payload(sio, sid, SessionSubscribe, data)
         if payload is None:
             return
@@ -657,6 +657,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         workspace_path = engine.get_session_sandbox(session_id)
         if isinstance(workspace_path, Path):
             await workspace_watchers.subscribe(sid, session_id, workspace_path)
+        return {"ok": True, "session_id": session_id, "room": room}
 
     @sio.on("session:unsubscribe")  # type: ignore[misc]
     async def unsubscribe(sid: str, data: dict[str, Any]) -> None:
