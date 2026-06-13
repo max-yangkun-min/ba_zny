@@ -1050,6 +1050,15 @@ export class AgentSocket {
     return join
   }
 
+  private _shouldWaitForJoinBeforeSend(sessionId: string): boolean {
+    return (
+      this.subscribedSession === sessionId ||
+      this.joinedSessions.has(sessionId) ||
+      this.pendingJoins.has(sessionId) ||
+      this.requestedJoins.has(sessionId)
+    )
+  }
+
   send(
     sessionId: string,
     message: MessageContent,
@@ -1105,17 +1114,22 @@ export class AgentSocket {
       whatif: extras?.whatif,
       replay_decision: extras?.replay_decision,
     }
-    void this._ensureJoined(sessionId)
-      .then(() => {
-        this.socket.emit("chat:send", payload)
-      })
-      .catch((error: Error) => {
-        useChatStore.getState().setStreaming(sessionId, false)
-        useSessionStore.getState().updateSessionStatus(sessionId, "failed")
-        useChatStore
-          .getState()
-          .addErrorMessage(sessionId, error.message || "会话订阅失败，消息未发送")
-      })
+    const sendPayload = () => {
+      this.socket.emit("chat:send", payload)
+    }
+    if (this._shouldWaitForJoinBeforeSend(sessionId)) {
+      void this._ensureJoined(sessionId)
+        .then(sendPayload)
+        .catch((error: Error) => {
+          useChatStore.getState().setStreaming(sessionId, false)
+          useSessionStore.getState().updateSessionStatus(sessionId, "failed")
+          useChatStore
+            .getState()
+            .addErrorMessage(sessionId, error.message || "会话订阅失败，消息未发送")
+        })
+    } else {
+      sendPayload()
+    }
     const skillId = extractSkillIdForAnalytics(message)
     trackEvent("message_sent", {
       session_id: sessionId,
