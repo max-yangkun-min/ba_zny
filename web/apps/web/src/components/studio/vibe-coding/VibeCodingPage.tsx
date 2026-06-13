@@ -24,6 +24,7 @@ import { toast } from "sonner"
 import { useLocation } from "wouter"
 
 const VIBE_CODING_V2_SOLUTION_ID = "vibe-coding-v2"
+const INITIAL_MESSAGE_SENT_KEY_PREFIX = "solution_initial_message_sent:"
 const DATE_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
   year: "numeric",
   month: "2-digit",
@@ -112,12 +113,12 @@ export function VibeCodingPage() {
           solution_id: VIBE_CODING_V2_SOLUTION_ID,
         },
         "executing",
-        { fresh: false },
       )
       useSessionStore.getState().setMode(result.session_id, "executing")
       setProjectRequirement("")
       await queryClient.invalidateQueries({ queryKey: ["vibe-coding-v2", "sessions"] })
       const message = buildMessageContent(intent, [])
+      sessionStorage.setItem(`${INITIAL_MESSAGE_SENT_KEY_PREFIX}${result.session_id}`, "true")
       getSocket().send(result.session_id, message, "executing")
       navigate(`/sol/${VIBE_CODING_V2_SOLUTION_ID}/sess/${result.session_id}`)
     },

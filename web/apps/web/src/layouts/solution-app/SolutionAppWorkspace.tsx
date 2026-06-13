@@ -17,6 +17,8 @@ type Props = {
   solution: Solution
 }
 
+const INITIAL_MESSAGE_SENT_KEY_PREFIX = "solution_initial_message_sent:"
+
 export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
@@ -40,7 +42,11 @@ export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
 
   const shouldAutoSendRef = useRef<boolean | null>(null)
   if (shouldAutoSendRef.current === null) {
-    shouldAutoSendRef.current = useSessionStore.getState().isFreshSession(sessionId)
+    const initialMessageSentKey = `${INITIAL_MESSAGE_SENT_KEY_PREFIX}${sessionId}`
+    const initialMessageSent = sessionStorage.getItem(initialMessageSentKey) === "true"
+    sessionStorage.removeItem(initialMessageSentKey)
+    shouldAutoSendRef.current =
+      useSessionStore.getState().isFreshSession(sessionId) && !initialMessageSent
   }
 
   useEffect(() => {
