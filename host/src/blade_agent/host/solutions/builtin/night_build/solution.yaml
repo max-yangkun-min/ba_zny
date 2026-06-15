@@ -1,0 +1,10 @@
+id: night_build
+name: Night Build 运维助手
+manifest_version: 3
+version: 0.1.0
+description: 夜间流水线运维诊断——打盘、装机、测试全流程的故障排查与操作辅助
+layout_type: default
+initial_mode: executing
+skill_tools_enabled: true
+roles:
+  - default
