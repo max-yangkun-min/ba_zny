@@ -13,6 +13,7 @@ from blade_agent.core.runtime.types import ToolCallContext
 
 from ._engine_helpers import (
     AUTO_TITLE_AFTER_USER_MESSAGES,
+    AUTO_TITLE_REFRESH_EVERY,
     build_loop_turn_id_factory,
     count_user_message_entries,
     extract_message_text,
@@ -143,11 +144,10 @@ class ForkResumeMixin:
                 if isinstance(auto_title_threshold_value, int) and auto_title_threshold_value > 0
                 else AUTO_TITLE_AFTER_USER_MESSAGES
             )
-            should_generate_title = (
-                message is not None
-                and not session_title
-                and user_msgs_before + 1 == auto_title_threshold
-            )
+            msg_count = user_msgs_before + 1
+            is_first_title = msg_count == auto_title_threshold and not session_title
+            is_title_refresh = msg_count > auto_title_threshold and (msg_count - auto_title_threshold) % AUTO_TITLE_REFRESH_EVERY == 0
+            should_generate_title = message is not None and (is_first_title or is_title_refresh)
             result = await self._chat_orchestrator.chat(
                 ChatRequest(
                     session_id=session_id,
@@ -168,6 +168,7 @@ class ForkResumeMixin:
                     message=message,
                     interaction_start=interaction_start,
                     should_generate_title=should_generate_title,
+                    is_title_refresh=is_title_refresh,
                     interaction_messages=result.interaction_messages,
                     trace_context=result.trace_context,
                 )

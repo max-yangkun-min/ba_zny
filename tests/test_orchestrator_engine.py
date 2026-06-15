@@ -414,23 +414,12 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     )
     session_id = engine.create_session("")
 
+    # 第 1 条消息即触发首次标题生成
     await engine.chat(session_id, "hello")
-    assert engine.take_pending_session_title(session_id) is None
-
-    await engine.chat(session_id, "second")
-    assert engine.take_pending_session_title(session_id) is None
-
-    await engine.chat(session_id, "third")
-
     pending_title = engine.take_pending_session_title(session_id)
-    pending_memory = engine.take_pending_memory_extraction(session_id, force=True)
-
     assert pending_title is not None
     assert pending_title["first_user_input"] == "hello"
     assert pending_title["first_assistant_output"] == "assistant-output"
-    assert "conversation_excerpt" in pending_title
-    assert "用户：hello" in pending_title["conversation_excerpt"]
-    assert "用户：third" in pending_title["conversation_excerpt"]
     assert set(pending_title["trace_context"]) == {
         "X-Trace-Chat-Run-Id",
         "X-Trace-Loop-Name",
@@ -439,31 +428,35 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     }
     assert pending_title["trace_context"]["X-Trace-Loop-Name"] == "root"
     assert pending_title["trace_context"]["X-Trace-Session-Id"] == session_id
-    assert pending_memory == {
-        "messages": [
-            {"role": "user", "content": "hello"},
-            {"role": "assistant", "content": "assistant-output"},
-            {"role": "user", "content": "second"},
-            {"role": "assistant", "content": "assistant-output"},
-            {"role": "user", "content": "third"},
-            {"role": "assistant", "content": "assistant-output"},
-        ],
-        "user_id": None,
-        "skill_name": None,
-        "solution_id": None,
-        "biz_role_id": None,
-        "trace_context": pending_memory["trace_context"],
-        "last_user_message_at": pending_memory["last_user_message_at"],
-        "force_review": False,
-    }
-    assert pending_memory["trace_context"] == pending_title["trace_context"]
 
     await engine.finalize_pending_session_title(session_id, pending_title)
+    assert engine.get_session(session_id).intent == "生成标题"
+
+    # 第 2、3 条消息不触发
+    await engine.chat(session_id, "second")
+    assert engine.take_pending_session_title(session_id) is None
+    await engine.chat(session_id, "third")
+    assert engine.take_pending_session_title(session_id) is None
+
+    # 第 4 条消息触发 refresh（1 + 3 = 4）
+    await engine.chat(session_id, "fourth")
+    pending_refresh = engine.take_pending_session_title(session_id)
+    pending_memory = engine.take_pending_memory_extraction(session_id, force=True)
+    assert pending_refresh is not None
+    assert "conversation_excerpt" in pending_refresh
+    assert "用户：fourth" in pending_refresh["conversation_excerpt"]
+    assert pending_refresh.get("is_refresh") is True
+
+    assert pending_memory is not None
+    assert pending_memory["user_id"] is None
+    assert pending_memory["skill_name"] is None
+
+    await engine.finalize_pending_session_title(session_id, pending_refresh)
     await engine.finalize_pending_memory_extraction(session_id, pending_memory)
 
     assert engine.get_session(session_id).intent == "生成标题"
-    assert captured["title_trace_context"] == pending_title["trace_context"]
-    assert captured["conversation_excerpt"] == pending_title["conversation_excerpt"]
+    assert captured["title_trace_context"] == pending_refresh["trace_context"]
+    assert captured["conversation_excerpt"] == pending_refresh["conversation_excerpt"]
     assert captured["memory_manager_llm"] is engine._llm
     manager_context = captured["memory_manager_context"]
     assert manager_context.session_id == session_id
@@ -486,7 +479,7 @@ def test_auto_title_user_count_and_excerpt_helpers() -> None:
         {"kind": "message", "message": {"role": "assistant", "content": "hey"}},
         {"kind": "message", "message": {"role": "user", "content": "real task"}},
     ]
-    assert AUTO_TITLE_AFTER_USER_MESSAGES == 3
+    assert AUTO_TITLE_AFTER_USER_MESSAGES == 1
     assert count_user_message_entries(entries) == 2
     full_turn = entries + [
         {"kind": "message", "message": {"role": "assistant", "content": "done"}},

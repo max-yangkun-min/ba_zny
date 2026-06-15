@@ -234,6 +234,7 @@ class Engine(
                 event_handler_resolver=self._event_handler_for_session,
             )
         self._pending_session_titles: dict[str, dict[str, Any]] = {}
+        self._last_auto_titles: dict[str, str] = {}
         self._pending_memory_extractions: dict[str, dict[str, Any]] = {}
         self._memory_review_tasks: dict[str, asyncio.Task[None]] = {}
         self._memory_review_sleep = asyncio.sleep
@@ -515,6 +516,7 @@ class Engine(
         self._chat_orchestrator.stop(session_id)
         self._plan_trackers.pop(session_id, None)
         self._pending_session_titles.pop(session_id, None)
+        self._last_auto_titles.pop(session_id, None)
         self._pending_memory_extractions.pop(session_id, None)
         review_task = self._memory_review_tasks.pop(session_id, None)
         if review_task is not None and not review_task.done():
@@ -845,9 +847,15 @@ class Engine(
             return None
 
         session = self.get_session(session_id)
-        if session is None or session.intent:
+        if session is None:
             return None
+        # refresh 时，对比当前 intent 和上次自动生成的标题——不一致说明用户手动改过，跳过
+        if pending.get("is_refresh"):
+            last_auto = self._last_auto_titles.get(session_id, "")
+            if session.intent and session.intent != last_auto:
+                return None
 
+        intent_before = session.intent or ""
         generated_title = await maybe_generate_session_title(
             self._llm,
             self._profile,
@@ -857,6 +865,11 @@ class Engine(
             trace_context=pending.get("trace_context"),
         )
         if generated_title:
+            # 生成期间用户可能通过 PATCH 改了标题，重读确认
+            fresh = self.get_session(session_id)
+            if fresh is not None and (fresh.intent or "") != intent_before:
+                return None
             self._session_manager.index.update_intent(session_id, generated_title)
+            self._last_auto_titles[session_id] = generated_title
             return generated_title
         return None

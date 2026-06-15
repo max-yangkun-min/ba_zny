@@ -57,8 +57,9 @@ _SESSION_TITLE_SYSTEM_PROMPT_MULTI = (
     "标题尽量控制在 25 个中文字符以内。"
 )
 
-# 在第 N 条用户消息写入后的该轮对话结束时，若 intent 仍为空，则触发一次自动标题（仅一次）
-AUTO_TITLE_AFTER_USER_MESSAGES = 3
+# 第 N 条用户消息后首次生成标题；之后每 REFRESH_EVERY 轮刷新一次
+AUTO_TITLE_AFTER_USER_MESSAGES = 1
+AUTO_TITLE_REFRESH_EVERY = 3
 
 
 
@@ -173,35 +174,44 @@ def build_auto_title_conversation_excerpt(
     *,
     max_rounds: int = 3,
     max_chars_per_turn: int = 450,
+    recent: bool = False,
 ) -> str:
-    """从 history entries 抽取前几轮 user/assistant 文本，供自动标题 LLM 使用。"""
+    """从 history entries 抽取 user/assistant 文本，供自动标题 LLM 使用。
+
+    recent=True 时取最近 max_rounds 轮（用于 refresh），否则取最前 max_rounds 轮。
+    """
     message_entries: list[dict[str, Any]] = [
         e
         for e in entries
         if e.get("kind") == "message" and isinstance(e.get("message"), dict)
     ]
-    parts: list[str] = []
+
+    pairs: list[tuple[str, str]] = []
     i = 0
-    rounds = 0
-    while i < len(message_entries) and rounds < max_rounds:
+    while i < len(message_entries):
         msg = message_entries[i]["message"]
         if msg.get("role") != "user":
             i += 1
             continue
         utext = extract_message_text(msg.get("content", ""))[:max_chars_per_turn]
-        parts.append(f"用户：{utext or '（空）'}")
+        atext = ""
         i += 1
         while i < len(message_entries):
             am = message_entries[i]["message"]
             if am.get("role") == "assistant":
                 atext = extract_message_text(am.get("content", ""))[:max_chars_per_turn]
-                parts.append(f"助手：{atext or '（空）'}")
                 i += 1
                 break
             if am.get("role") == "user":
                 break
             i += 1
-        rounds += 1
+        pairs.append((utext, atext))
+
+    selected = pairs[-max_rounds:] if recent else pairs[:max_rounds]
+    parts: list[str] = []
+    for utext, atext in selected:
+        parts.append(f"用户：{utext or '（空）'}")
+        parts.append(f"助手：{atext or '（空）'}")
     return "\n".join(parts)
 
 _CHILD_AGENT_ASKUSER_INSTRUCTION = (
@@ -649,6 +659,7 @@ class EngineHelperMixin:
         message: Any,
         interaction_start: int,
         should_generate_title: bool,
+        is_title_refresh: bool = False,
         interaction_messages: tuple[dict[str, Any], ...] | None = None,
         trace_context: dict[str, str] | None = None,
     ) -> None:
@@ -674,7 +685,7 @@ class EngineHelperMixin:
                 "",
             )
             all_entries = history.entries()
-            excerpt = build_auto_title_conversation_excerpt(all_entries)
+            excerpt = build_auto_title_conversation_excerpt(all_entries, recent=is_title_refresh)
             first_user_for_fallback = ""
             for entry in all_entries:
                 if entry.get("kind") != "message":
@@ -690,6 +701,7 @@ class EngineHelperMixin:
                 "first_assistant_output": first_assistant_output,
                 "conversation_excerpt": excerpt,
                 "trace_context": dict(trace_context or {}),
+                "is_refresh": is_title_refresh,
             }
 
         if self._memory_store is None:
