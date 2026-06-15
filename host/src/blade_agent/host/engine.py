@@ -242,6 +242,7 @@ class Engine(
         self._network_monitor = NetworkEnvMonitor()
         self._prompt_builder = prompt_builder or PromptBuilder(
             network_env_getter=lambda: self._network_monitor.current,
+            services_getter=lambda: self._network_monitor.services,
         )
         self._chat_orchestrator = chat_orchestrator or ChatOrchestrator(
             llm=self._llm,

@@ -1,10 +1,12 @@
-"""Auto-detect network environment by probing well-known endpoints."""
+"""Auto-detect network environment and surrounding services."""
 
 from __future__ import annotations
 
 import asyncio
 import enum
 import logging
+import os
+from dataclasses import dataclass
 from typing import Callable
 
 import httpx
@@ -19,6 +21,37 @@ class NetworkEnv(enum.StrEnum):
     CHINA = "china"
     INTERNATIONAL = "international"
     OFFLINE = "offline"
+
+
+@dataclass(frozen=True, slots=True)
+class ServiceInfo:
+    """A detected surrounding service."""
+
+    name: str
+    url: str
+    online: bool
+    description: str
+
+
+_SERVICE_DEFS: list[tuple[str, str, str, str]] = [
+    # (name, env_var, health_path, description)
+    ("Blade OS", "BLADE_OS_BASE_URL", "/api/health", "桌面系统，可通过 blade deploy 发布应用到上面"),
+    ("Blade Hub", "SKILL_REGISTRY_URL", "/api/skills/search?text=test&size=1", "技能注册中心，可搜索和下载远程技能"),
+    ("Mock Center", "MOCK_CENTER_URL", "/health", "演示数据中心，包含各类业务场景的示例数据，可用于引导用户体验系统功能。直接访问该服务的根路由即可获取数据使用指南"),
+]
+
+
+async def probe_services() -> list[ServiceInfo]:
+    """Probe surrounding services based on environment variables."""
+    results: list[ServiceInfo] = []
+    async with httpx.AsyncClient(timeout=PROBE_TIMEOUT) as client:
+        for name, env_var, health_path, description in _SERVICE_DEFS:
+            base_url = os.environ.get(env_var, "").strip().rstrip("/")
+            if not base_url:
+                continue
+            online = await _probe(client, f"{base_url}{health_path}")
+            results.append(ServiceInfo(name=name, url=base_url, online=online, description=description))
+    return results
 
 
 async def probe_network() -> NetworkEnv:
@@ -89,10 +122,11 @@ def resolve_registry(
 
 
 class NetworkEnvMonitor:
-    """Periodically probes and caches the network environment."""
+    """Periodically probes and caches the network environment and services."""
 
     def __init__(self, *, on_change: Callable[[NetworkEnv], None] | None = None) -> None:
         self._env = NetworkEnv.OFFLINE
+        self._services: list[ServiceInfo] = []
         self._on_change = on_change
         self._task: asyncio.Task[None] | None = None
 
@@ -100,8 +134,13 @@ class NetworkEnvMonitor:
     def current(self) -> NetworkEnv:
         return self._env
 
+    @property
+    def services(self) -> list[ServiceInfo]:
+        return self._services
+
     async def start(self) -> None:
         self._env = await probe_network()
+        self._services = await probe_services()
         self._task = asyncio.create_task(self._loop())
 
     def stop(self) -> None:
@@ -119,5 +158,6 @@ class NetworkEnvMonitor:
                     logger.info("network env changed: %s → %s", old.value, new_env.value)
                     if self._on_change:
                         self._on_change(new_env)
+                self._services = await probe_services()
             except Exception:
                 logger.warning("network probe failed, keeping %s", self._env.value)
