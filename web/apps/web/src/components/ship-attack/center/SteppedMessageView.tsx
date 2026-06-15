@@ -158,7 +158,7 @@ export function SteppedMessageView({
   }, [onScroll])
 
   return (
-    <StickToBottom className="relative min-h-0 flex-1 overflow-y-hidden" resize="smooth">
+    <StickToBottom className="relative min-h-0 flex-1 overflow-y-hidden" resize="instant">
       <StickToBottom.Content className="px-4 py-6">
         <div ref={contentRef} className="mx-auto flex max-w-3xl flex-col gap-8">
           {renderedSections.map((section, sIdx) => (

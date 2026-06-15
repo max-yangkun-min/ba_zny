@@ -387,7 +387,7 @@ export function MessageList({
           onSelectTurn={handleSelectTurn}
         />
       ) : null}
-      <StickToBottom className="h-full overflow-y-hidden" resize="smooth">
+      <StickToBottom className="h-full overflow-y-hidden" resize="instant">
         <StickToBottom.Content className="px-5 py-6">
           <MessageListContent
             askAnswers={askAnswers}
