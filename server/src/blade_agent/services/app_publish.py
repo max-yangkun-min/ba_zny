@@ -317,6 +317,7 @@ class PublishService:
         *,
         session_id: str,
         user_id: str,
+        username: str | None = None,
         working_dir: str | None = None,
     ) -> PublishResult:
         async with self._sync_lock:
@@ -363,6 +364,7 @@ class PublishService:
                 icon=record.icon,
                 external_url=self._url(record.host_port),
                 open_in=record.open_in,
+                username=username,
             )
             if install_result.ok:
                 return self._publish_result(record, registered=True, reason="")
@@ -374,14 +376,14 @@ class PublishService:
             )
             return self._publish_result(record, registered=False, reason=install_result.reason or "不可达")
 
-    async def unpublish(self, *, session_id: str, user_id: str) -> dict[str, bool | str]:
+    async def unpublish(self, *, session_id: str, user_id: str, username: str | None = None) -> dict[str, bool | str]:
         async with self._sync_lock:
             record = await self._require_owned_deploy(session_id, user_id)
             os_app_id = record.os_app_id
             await self._deploy_manager.undeploy(session_id)
             os_registered = False
             if os_app_id and self._blade_os_client.is_configured():
-                delete_result = await self._blade_os_client.delete(os_app_id)
+                delete_result = await self._blade_os_client.delete(os_app_id, username=username)
                 os_registered = not delete_result.ok
             return {"ok": True, "os_app_id": os_app_id or "", "os_registered": os_registered}
 

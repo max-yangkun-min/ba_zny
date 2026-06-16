@@ -6,6 +6,7 @@ import logging
 import os
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 
@@ -78,10 +79,11 @@ class BladeOsClient:
         icon: str,
         external_url: str,
         open_in: str,
+        username: str | None = None,
     ) -> BladeOsResult:
         if not self.is_configured():
             return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
-        payload = {
+        payload: dict[str, Any] = {
             "id": os_app_id,
             "title": title,
             "type": "external",
@@ -89,12 +91,17 @@ class BladeOsClient:
             "openIn": open_in,
             "icon": {"text": icon},
         }
+        if username:
+            payload["username"] = username
         return await self._request("POST", "/api/v1/apps/install", json=payload)
 
-    async def delete(self, os_app_id: str) -> BladeOsResult:
+    async def delete(self, os_app_id: str, *, username: str | None = None) -> BladeOsResult:
         if not self.is_configured():
             return BladeOsResult(ok=False, reason="未配置", state="unconfigured")
-        return await self._request("DELETE", f"/api/v1/apps/{os_app_id}")
+        path = f"/api/v1/apps/{os_app_id}"
+        if username:
+            path += f"?{urlencode({'username': username})}"
+        return await self._request("DELETE", path)
 
     async def list_blade_app_ids(self) -> set[str]:
         if not self.is_configured():

@@ -7,7 +7,8 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from blade_agent.server.deps import get_current_user_id, get_publish_service
+from blade_agent.server.auth import AuthenticatedUser
+from blade_agent.server.deps import get_current_auth, get_current_user_id, get_publish_service
 from blade_agent.services.app_publish import PublishError, PublishService
 
 router = APIRouter(prefix="/api/published-apps", tags=["published-apps"])
@@ -36,13 +37,14 @@ def _unexpected_error(action: str, exc: Exception) -> HTTPException:
 @router.post("")
 async def publish_app(
     body: PublishRequest,
-    user_id: str = Depends(get_current_user_id),
+    auth: AuthenticatedUser = Depends(get_current_auth),
     service: PublishService = Depends(get_publish_service),
 ):
     try:
         return await service.publish(
             session_id=body.session_id,
-            user_id=user_id,
+            user_id=auth.user_id,
+            username=auth.username,
             working_dir=body.working_dir,
         )
     except PublishError as exc:
@@ -79,11 +81,11 @@ async def get_app(
 @router.delete("/{session_id}")
 async def unpublish_app(
     session_id: str,
-    user_id: str = Depends(get_current_user_id),
+    auth: AuthenticatedUser = Depends(get_current_auth),
     service: PublishService = Depends(get_publish_service),
 ):
     try:
-        return await service.unpublish(session_id=session_id, user_id=user_id)
+        return await service.unpublish(session_id=session_id, user_id=auth.user_id, username=auth.username)
     except PublishError as exc:
         raise _http_error(exc) from exc
     except Exception as exc:

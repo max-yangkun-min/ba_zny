@@ -487,14 +487,14 @@ class _FakeBladeOsClient:
     def is_configured(self) -> bool:
         return self.configured
 
-    async def install(self, *, os_app_id: str, title: str, icon: str, external_url: str, open_in: str):
-        del title, icon, external_url, open_in
+    async def install(self, *, os_app_id: str, title: str, icon: str, external_url: str, open_in: str, username: str | None = None):
+        del title, icon, external_url, open_in, username
         self.installed.append(os_app_id)
         if self.install_ok:
             return BladeOsResult(ok=True)
         return BladeOsResult(ok=False, reason="鉴权失败", state="auth_failed")
 
-    async def delete(self, os_app_id: str):
+    async def delete(self, os_app_id: str, *, username: str | None = None):
         self.deleted.append(os_app_id)
         return BladeOsResult(ok=True)
 
