@@ -178,6 +178,12 @@ def get_skill_info(
         else {}
     )
 
+    # 是否「编辑已有 skill」会话（由 init-skill-from-registry 打标）——编辑器据此
+    # 切换开场提示词与指南分支，区别于「新建空白 skill」。
+    skill_info["editing_existing"] = (
+        sandbox / ".agent" / "EDITING_EXISTING_SKILL"
+    ).exists()
+
     skill_test_session_id_file = sandbox / ".agent" / "SKILL_TEST_SESSION_ID"
     if skill_test_session_id_file.exists():
         try:
@@ -388,6 +394,11 @@ description: "{skill_description}"
         (skill_data / "SKILL.md").write_text(skill_md_content, encoding="utf-8")
         (skill_data / SKILL_ID_FILENAME).write_text(skill_name, encoding="utf-8")
         (skill_data / "tools.py").write_text("__all__ = []\n", encoding="utf-8")
+        # 新建即清掉可能残留的「编辑已有」标记（同一 session 先 from-registry 再 creator
+        # 的重入场景），保证 editing_existing 始终反映当前 skill_data 的真实模式。
+        marker = sandbox / ".agent" / "EDITING_EXISTING_SKILL"
+        if marker.exists():
+            marker.unlink()
         return {"success": True}
     except Exception as exc:
         log.error("Failed to init skill creator: %s", exc)
@@ -431,6 +442,12 @@ def init_skill_from_registry(
         tmp_dir = sandbox / ".tmp_skills"
         if tmp_dir.exists():
             shutil.rmtree(tmp_dir)
+
+        # 标记本会话是「编辑已有 skill」（从市场拉取现成内容来改），供编辑器切换
+        # 开场提示词与指南分支。放 .agent/ 而非 skill_data/，避免被发布打包进 skill。
+        agent_dir = sandbox / ".agent"
+        agent_dir.mkdir(parents=True, exist_ok=True)
+        (agent_dir / "EDITING_EXISTING_SKILL").write_text("1", encoding="utf-8")
 
         return {
             "success": True,

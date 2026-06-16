@@ -151,11 +151,16 @@ export function SkillCreatorWorkspace({
   const embedMode = new URLSearchParams(window.location.search).get("embed") === "1"
 
   // Get skill info from session
-  const { data: skillInfo } = useQuery({
+  const { data: skillInfo, isLoading: skillInfoLoading } = useQuery({
     queryKey: ["sessions", sessionId, "skill-info"],
     queryFn: async () => {
       const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId!)}/skill-info`)
-      return response as { skill_id?: string; display_name?: string; description?: string } | null
+      return response as {
+        skill_id?: string
+        display_name?: string
+        description?: string
+        editing_existing?: boolean
+      } | null
     },
     enabled: !!sessionId,
   })
@@ -164,7 +169,19 @@ export function SkillCreatorWorkspace({
     queryFn: () => sessionsApi.getSession(sessionId!),
     enabled: !!sessionId && initialMessageOverride === undefined,
   })
-  const initialMessage = initialMessageOverride ?? sessionInfo?.solution?.initial_message ?? null
+  // 「编辑已有 skill」会话（从市场拉取现成内容来改）用编辑导向的开场白，避免那句
+  // 面向新建的「请开始引导我创建一个 skill。」误导 agent 从零重写。
+  // 编辑模式优先于上游传入的 override——SolutionShell 总会把 solution 的默认开场白
+  // （面向新建的「请开始引导我创建一个 skill。」）作为 initialMessageOverride 传进来，
+  // 所以编辑已有 skill 时必须用编辑版盖掉它。
+  const editingExisting = skillInfo?.editing_existing === true
+  const initialMessage =
+    initialMessageOverride === null
+      ? // 调用方显式传 null = 主动抑制开场白（如预览/嵌入场景），尊重它，不要被编辑模式盖掉。
+        null
+      : editingExisting
+        ? "我想修改这个已有的 skill。请先查看 skill_data/ 里的现有内容（先运行 `tree -L 3 .` 再读 SKILL.md），了解当前设计后，再问我想改哪里，不要从零重写。"
+        : (initialMessageOverride ?? sessionInfo?.solution?.initial_message ?? null)
 
   const skillName =
     skillDisplayName({
@@ -186,16 +203,31 @@ export function SkillCreatorWorkspace({
   // Track initialization per session to prevent StrictMode double-execution
   const initializedSessionRef = useRef<string | null>(null)
   const coEditSessionRef = useRef<string | null>(null)
+  // 快照「是否新会话」：setActiveSession 会异步清掉 fresh 标记，而本 effect 因等待
+  // skillInfo 会 re-run，若每次重读 isFreshSession，重跑时标记已被清就再也不发送开场白。
+  const autoStartRef = useRef<{ session: string; value: boolean } | null>(null)
 
   // Initialize session and trigger the first assistant reply on mount
   useEffect(() => {
     if (!sessionId || initializedSessionRef.current === sessionId) return
 
     const sessionStore = useSessionStore.getState()
-    const shouldAutoStart = sessionStore.isFreshSession(sessionId)
+    // 只在本 session 第一次进来时读 isFreshSession 并锁定，避免下面 setActiveSession
+    // 异步清掉 fresh 标记后、effect 因 skillInfo 到达而重跑时把发送资格丢掉。
+    if (autoStartRef.current?.session !== sessionId) {
+      autoStartRef.current = { session: sessionId, value: sessionStore.isFreshSession(sessionId) }
+    }
+    const shouldAutoStart = autoStartRef.current.value
     sessionStore.setMode(sessionId, "executing")
     sessionStore.setActiveSession(sessionId)
 
+    // 先等 skillInfo settle（成功或失败）再决定开场白——它决定是否用编辑版盖掉 override。
+    // 用 isLoading 而非 data===undefined：查询失败时 data 也是 undefined，但此时应降级
+    // 按「非编辑」继续（发默认开场白 + 执行下方 pending-files/extract），不能永久卡住。
+    if (shouldAutoStart && skillInfoLoading) {
+      return
+    }
+    // 非 override 情况下还要等 sessionInfo 拿 solution 的默认开场白。
     if (shouldAutoStart && initialMessageOverride === undefined && sessionInfo === undefined) {
       return
     }
@@ -250,7 +282,7 @@ export function SkillCreatorWorkspace({
         // ignore parse error
       }
     }
-  }, [initialMessage, initialMessageOverride, sessionId, sessionInfo])
+  }, [initialMessage, initialMessageOverride, sessionId, sessionInfo, skillInfo, skillInfoLoading])
 
   useEffect(() => {
     if (!sessionId) return
