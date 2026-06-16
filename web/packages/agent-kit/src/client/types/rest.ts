@@ -3881,6 +3881,11 @@ export interface components {
             created_at: string;
             /** Last Used At */
             last_used_at: string | null;
+            /**
+             * Readonly
+             * @default false
+             */
+            readonly: boolean;
         };
         /** ApiKeyRenameRequest */
         ApiKeyRenameRequest: {
