@@ -1,5 +1,5 @@
 # blade-sandbox:default
-# 统一沙盒镜像：Python 3.12 + Bash + Node.js + 全套办公/科学/影音/服务依赖
+# 统一沙盒镜像：Python 3.12 + Bash + Node.js + .NET SDK 8.0 + 全套办公/科学/影音/服务依赖
 # 用途：所有 sandbox.type 共用同一镜像,type 仅用于容器池分组
 #
 # 依赖清单按域拆成同目录的几个文本文件,便于增删评审,也容易做缓存命中：
@@ -22,7 +22,7 @@ ARG DOTNET_SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:8.0
 # 层 1: SDK 镜像本身（极少变）
 # 层 2: NuGet restore（仅 csproj 变时才失效）
 # 层 3: dotnet publish（源码变时才失效）
-# 主镜像只 COPY 最终二进制，不带 SDK。
+# 主镜像从本 stage 既 COPY 自包含 CLI 二进制，也 COPY 整套 .NET SDK（启用写 C# 路径）。
 FROM ${DOTNET_SDK_IMAGE} AS minimax-docx-builder
 ARG TARGETARCH
 
@@ -203,6 +203,34 @@ RUN git config --global url."https://ghfast.top/https://github.com/".insteadOf "
 # ---- minimax-docx CLI（从 builder stage 拷贝发布产物）---------------------
 COPY --from=minimax-docx-builder /out/ /usr/local/lib/minimax-docx/
 RUN ln -s /usr/local/lib/minimax-docx/MiniMaxAIDocx.Cli /usr/local/bin/minimax-docx
+
+# ---- .NET SDK 8.0 + 预热 NuGet 缓存 + minimax-docx 源码 --------------------
+# 启用 minimax-docx 技能的「写 C#」结构化路径（表格/分栏/图片/样式等 CLI 表达不了的）。
+# SDK 直接从 minimax-docx-builder（即 dotnet/sdk:8.0）整目录拷入；libicu 由基础镜像
+# 已自带（Debian 13 的 libicu76），无需额外 apt 安装。
+# NuGet 全局缓存与 dotnet home 放 /opt：持久化 user-home 卷会挂载遮蔽 /root，
+# 放 /root 下的缓存运行时会消失。
+COPY --from=minimax-docx-builder /usr/share/dotnet /usr/share/dotnet
+RUN ln -sf /usr/share/dotnet/dotnet /usr/local/bin/dotnet
+ENV DOTNET_ROOT=/usr/share/dotnet \
+    NUGET_PACKAGES=/opt/blade/nuget \
+    DOTNET_CLI_HOME=/opt/blade/dotnet-home \
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    DOTNET_NOLOGO=1 \
+    DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
+# 源码（供智能体写 C# 时 ProjectReference 复用 Core，并拷其中的 NuGet.Config）
+# + 华为云 NuGet 源 + 预还原 OpenXML 依赖到 /opt/blade/nuget（运行期离线即可编译）。
+COPY docker/sandbox-images/default/minimax-docx-src/ /opt/blade/minimax-docx-src/
+RUN printf '%s\n' \
+      '<?xml version="1.0" encoding="utf-8"?>' \
+      '<configuration>' \
+      '  <packageSources>' \
+      '    <clear />' \
+      '    <add key="huaweicloud" value="https://repo.huaweicloud.com/repository/nuget/v3/index.json" />' \
+      '  </packageSources>' \
+      '</configuration>' > /opt/blade/minimax-docx-src/NuGet.Config \
+ && dotnet build /opt/blade/minimax-docx-src/MiniMaxAIDocx.Cli/MiniMaxAIDocx.Cli.csproj -c Release \
+ && chmod -R a+rX /opt/blade/nuget /opt/blade/dotnet-home /opt/blade/minimax-docx-src
 
 WORKDIR /root
 
