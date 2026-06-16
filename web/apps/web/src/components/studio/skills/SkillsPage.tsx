@@ -204,8 +204,10 @@ export function SkillEditorLanding() {
       } catch (error) {
         console.error("Failed to import skill for editing:", error)
         // 拉取失败：清掉刚建的空会话，否则失败深链会不断刷出脏 session。
+        // 走 store 的 deleteSession（API 删除 + fetchSessions 刷新客户端态），而非裸
+        // sessionsApi.deleteSession——后者只删服务端，最近编辑列表/侧栏会残留幻影会话。
         if (createdSessionId) {
-          void sessionsApi.deleteSession(createdSessionId).catch(() => {})
+          void useSessionStore.getState().deleteSession(createdSessionId).catch(() => {})
         }
         stripSkillIdParam()
         const status = (error as { status?: number } | null)?.status
