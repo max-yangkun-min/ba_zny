@@ -1,4 +1,4 @@
-import { skillDisplayName, type SessionInfo, sessionsApi, useSessionStore } from "@blade-hq/agent-kit/react"
+import { apiFetch, skillDisplayName, type SessionInfo, sessionsApi, useSessionStore } from "@blade-hq/agent-kit/react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ArrowRight,
@@ -14,7 +14,7 @@ import {
   Trash2,
   X,
 } from "lucide-react"
-import { type ChangeEvent, type DragEvent, useMemo, useRef, useState } from "react"
+import { type ChangeEvent, type DragEvent, useEffect, useMemo, useRef, useState } from "react"
 import { useLocation } from "wouter"
 
 interface MaterialCard {
@@ -152,6 +152,74 @@ export function SkillEditorLanding() {
   const [query, setQuery] = useState("")
   const [showCreatePanel, setShowCreatePanel] = useState(false)
   const queryClient = useQueryClient()
+
+  // 深链导入：从技能市场（skill_registry）跳转过来时，URL 带 ?skill_id=org/name，
+  // 自动建编辑会话 → 从市场拉取该技能内容 → 进入编辑器。拉取携带用户身份，
+  // 无权的技能后端会返回 4xx，这里展示失败提示。
+  const [importingSkillId, setImportingSkillId] = useState<string | null>(null)
+  const [importError, setImportError] = useState<{ skillId: string; message: string } | null>(null)
+  // 一次性守卫：组件实例（含 StrictMode 双调用、失败弹窗内的 re-render）只导入一次，
+  // 防止重复建会话。
+  const didImportRef = useRef(false)
+
+  useEffect(() => {
+    if (didImportRef.current) return
+    const skillId = new URLSearchParams(window.location.search).get("skill_id")?.trim()
+    if (!skillId) return
+    didImportRef.current = true
+    setImportingSkillId(skillId)
+
+    // 失败后从 URL 去掉 skill_id，避免用户刷新/再回到本页时 remount 又触发一次导入、
+    // 再刷出一个脏会话。成功时已 setLocation 离开本页，URL 自然不再带该参数。
+    const stripSkillIdParam = () => {
+      const url = new URL(window.location.href)
+      url.searchParams.delete("skill_id")
+      window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`)
+    }
+
+    void (async () => {
+      let createdSessionId: string | null = null
+      try {
+        const { session_id: sessionId } = await sessionsApi.createSessionWithRequest({
+          intent: `编辑技能: ${skillId}`,
+          solution_id: "skill_editor",
+        })
+        createdSessionId = sessionId
+        const now = new Date().toISOString()
+        useSessionStore.getState().registerCreatedSession({
+          id: sessionId,
+          intent: `编辑技能: ${skillId}`,
+          status: "created",
+          created_at: now,
+          updated_at: now,
+          solution_id: "skill_editor",
+        })
+
+        await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/init-skill-from-registry`, {
+          method: "POST",
+          body: JSON.stringify({ skill_id: skillId }),
+        })
+
+        setLocation(`/sol/skill_editor/sess/${encodeURIComponent(sessionId)}`)
+      } catch (error) {
+        console.error("Failed to import skill for editing:", error)
+        // 拉取失败：清掉刚建的空会话，否则失败深链会不断刷出脏 session。
+        if (createdSessionId) {
+          void sessionsApi.deleteSession(createdSessionId).catch(() => {})
+        }
+        stripSkillIdParam()
+        const status = (error as { status?: number } | null)?.status
+        const message =
+          status === 401 || status === 403
+            ? "你没有该技能的编辑权限。"
+            : status === 404
+              ? "技能不存在，或已被删除。"
+              : "载入失败，请稍后重试。"
+        setImportError({ skillId, message })
+        setImportingSkillId(null)
+      }
+    })()
+  }, [setLocation])
 
   const { data: developingSkills, isLoading, isError } = useQuery({
     queryKey: ["skill-editor", "developing-skills"],
@@ -382,6 +450,34 @@ export function SkillEditorLanding() {
           />
         </section>
       </div>
+
+      {importingSkillId ? (
+        <div className="fixed inset-0 z-[60] flex flex-col items-center justify-center gap-4 bg-background/90 backdrop-blur-sm">
+          <Loader2 className="h-8 w-8 animate-spin text-primary" />
+          <div className="text-center">
+            <div className="text-base font-medium text-foreground">正在载入技能…</div>
+            <div className="mt-1 text-sm text-muted-foreground">{importingSkillId}</div>
+          </div>
+        </div>
+      ) : null}
+
+      {importError ? (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-6">
+          <section className="w-full max-w-md rounded-[16px] border border-border bg-card px-7 py-7 text-center shadow-2xl">
+            <h2 className="text-lg font-semibold text-foreground">载入技能失败</h2>
+            <p className="mt-2 text-sm text-muted-foreground">
+              无法载入「{importError.skillId}」。{importError.message}
+            </p>
+            <button
+              type="button"
+              onClick={() => setImportError(null)}
+              className="mt-6 inline-flex h-10 items-center justify-center rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground hover:opacity-90"
+            >
+              返回技能编辑器
+            </button>
+          </section>
+        </div>
+      ) : null}
 
       {showCreatePanel ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-6">
