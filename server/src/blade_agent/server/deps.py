@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
+import time
 import uuid
 from pathlib import Path
 
+import httpx
 from blade_auth_client import CasdoorClaims
 from fastapi import Request
 
@@ -309,6 +312,95 @@ def get_publish_service() -> PublishService:
     return _publish_service
 
 
+# ── Gitea PAT 经纪：向 bo 内部端点按 OAuth sub 取该用户的 Gitea PAT ──
+# bo 在登录时已积极建号+签 PAT，这里只是取回（bo 对已有凭证走快路径）。注入沙盒
+# （GIT_ACCESS_TOKEN）让 skill 能 git push/pull，并在 API Keys 面板展示。
+# 进程内 TTL 缓存：命中不打 bo；成功缓存久点、失败/未配缓存短点。
+# ⚠️ 热路径（compose_blade_cli_env ← resolve）是同步函数、跑在事件循环线程上，
+#   绝不能在其中同步 httpx.post（会冻结整个事件循环最长 timeout 秒，卡住所有并发
+#   请求）。故：缓存 miss 时只**调度后台刷新**（run_in_executor，离开事件循环），
+#   本次返回 stale/None，下次工具调用即命中新值。REST 列表路由是同步 def，FastAPI
+#   会把它放线程池跑，那里可直接 blocking=True 取最新值。
+# ponytail: 全局 dict 缓存，无上限、无跨进程失效；撤销后最多 stale 600s。
+#           真要即时失效/多副本一致再换共享缓存或失效广播。
+_GITEA_PAT_TTL_OK = 600.0
+_GITEA_PAT_TTL_MISS = 30.0
+_gitea_pat_cache: dict[str, tuple[float, str | None]] = {}
+_gitea_pat_inflight: set[str] = set()
+_gitea_pat_lock = threading.Lock()
+
+
+def _fetch_gitea_pat_from_bo(sub: str) -> str | None:
+    base = os.environ.get("BLADE_BO_INTERNAL_URL", "").strip()
+    secret = os.environ.get("BLADE_BO_INTERNAL_SECRET", "").strip()
+    if not base or not secret:
+        return None  # 未配 bo 经纪人 → 无 GIT_ACCESS_TOKEN，功能静默关闭
+    try:
+        resp = httpx.post(
+            base.rstrip("/") + "/api/v1/internal/gitea/pat",
+            headers={"X-Internal-Secret": secret},
+            json={"sub": sub},
+            timeout=3.0,
+        )
+        if resp.status_code == 200:
+            return resp.json().get("token") or None
+    except httpx.HTTPError as exc:
+        logger.warning("fetch gitea pat from bo failed: %s", exc)
+        return None
+    except ValueError:  # 200 但 body 非 JSON（坏网关/反代错误页）→ 降级，别炸热路径
+        logger.warning("bo gitea pat 200 with non-JSON body")
+        return None
+    # 403=被管理员禁用/账号非活跃，404=bo 不认识该 sub —— 都属"该用户当前无 PAT"，不告警
+    if resp.status_code not in (403, 404):
+        logger.warning("bo gitea pat returned %s: %s", resp.status_code, resp.text[:200])
+    return None
+
+
+def _refresh_gitea_pat(user_id: str) -> str | None:
+    """同步取 sub→打 bo→回填缓存。只在线程池/executor 里跑，勿在事件循环线程直调。"""
+    user_db = _user_db
+    sub = user_db.get_casdoor_subject_for_user(user_id) if user_db is not None else None
+    token = _fetch_gitea_pat_from_bo(sub) if sub else None
+    ttl = _GITEA_PAT_TTL_OK if token else _GITEA_PAT_TTL_MISS
+    _gitea_pat_cache[user_id] = (time.monotonic() + ttl, token)
+    return token
+
+
+def _schedule_gitea_pat_refresh(user_id: str) -> None:
+    with _gitea_pat_lock:
+        if user_id in _gitea_pat_inflight:
+            return  # 已有刷新在途，避免同一过期窗口内 thundering herd
+        _gitea_pat_inflight.add(user_id)
+
+    def _run() -> None:
+        try:
+            _refresh_gitea_pat(user_id)
+        finally:
+            with _gitea_pat_lock:
+                _gitea_pat_inflight.discard(user_id)
+
+    try:
+        asyncio.get_running_loop().run_in_executor(None, _run)
+    except RuntimeError:
+        _run()  # 无运行中的事件循环（测试/纯同步上下文）→ 直接同步刷新
+
+
+def get_gitea_pat(user_id: str, *, blocking: bool = False) -> str | None:
+    """取该用户经 bo 经纪人签发的 Gitea PAT；未配 bo 内部端点或被禁用时返回 None。
+
+    blocking=False（默认，事件循环热路径）：miss 时只调度后台刷新、返回 stale/None。
+    blocking=True（REST 同步路由，已在线程池）：miss 时同步刷新、返回最新值。
+    """
+    now = time.monotonic()
+    hit = _gitea_pat_cache.get(user_id)
+    if hit is not None and hit[0] > now:
+        return hit[1]
+    if blocking:
+        return _refresh_gitea_pat(user_id)
+    _schedule_gitea_pat_refresh(user_id)
+    return hit[1] if hit is not None else None
+
+
 def compose_blade_cli_env(user_id: str, *, session_id: str | None = None) -> dict[str, str]:
     """生成 Blade CLI 用的环境变量，写入 RuntimeEnvStore 后由沙盒透传。
 
@@ -336,6 +428,9 @@ def compose_blade_cli_env(user_id: str, *, session_id: str | None = None) -> dic
             env["BLADE_API_TOKEN"] = token
         else:
             logger.warning("blade cli env: no active v2 token for user %s", user_id)
+    git_pat = get_gitea_pat(user_id)
+    if git_pat:
+        env["GIT_ACCESS_TOKEN"] = git_pat
     if "host.docker.internal" in env.get("BLADE_API_URL", ""):
         no_proxy = _append_no_proxy(os.environ.get("NO_PROXY") or os.environ.get("no_proxy"))
         env["NO_PROXY"] = no_proxy

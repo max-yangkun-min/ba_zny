@@ -15,7 +15,7 @@ list/get/create 的响应体都包含 ``plaintext`` 字段（完整 key 原文�
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 from blade_auth_client import CasdoorClaims
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -42,6 +42,8 @@ class ApiKeyPublic(BaseModel):
     plaintext: str | None
     created_at: datetime
     last_used_at: datetime | None
+    # 只读行（如经 bo 经纪人下发的 GIT_ACCESS_TOKEN）：前端不给改名/撤销，只给复制。
+    readonly: bool = False
 
 
 class ApiKeyCreateRequest(BaseModel):
@@ -73,7 +75,27 @@ def list_api_keys(
     user_id: str = Depends(deps.get_current_user_id),
     store: ApiKeyStore = Depends(deps.get_api_key_store),
 ) -> list[ApiKeyPublic]:
-    return [_to_public(item) for item in store.list_active(user_id)]
+    items = [_to_public(item) for item in store.list_active(user_id)]
+    # GIT_ACCESS_TOKEN：经 bo 经纪人按 OAuth sub 取该用户的 Gitea PAT，作只读行展示。
+    # 与沙盒里注入的 GIT_ACCESS_TOKEN 同源（deps.compose_blade_cli_env）。未配 bo /
+    # 被禁用 → get_gitea_pat 返回 None，不展示。插到"系统自动创建"那条下方。
+    git_pat = deps.get_gitea_pat(user_id, blocking=True)
+    if git_pat:
+        anchor = next((i for i, k in enumerate(items) if k.name == "系统自动创建"), -1)
+        created = items[anchor].created_at if anchor >= 0 else datetime.now(timezone.utc)
+        items.insert(
+            anchor + 1,
+            ApiKeyPublic(
+                id="gitea-pat",
+                name="GIT_ACCESS_TOKEN",
+                masked=f"{git_pat[:6]}…{git_pat[-4:]}" if len(git_pat) > 12 else "…",
+                plaintext=git_pat,
+                created_at=created,
+                last_used_at=None,
+                readonly=True,
+            ),
+        )
+    return items
 
 
 @router.get("/{key_id}", response_model=ApiKeyPublic)
