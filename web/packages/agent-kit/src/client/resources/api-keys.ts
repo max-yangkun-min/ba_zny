@@ -11,6 +11,10 @@ export interface ApiKeyPublic {
    * 完整 key 原文。后端按 #761 设计存明文，支持反复获取；存量 hash-only 行为 null。
    */
   plaintext: string | null
+  /**
+   * 只读行（如经 bo 经纪人下发的 GIT_ACCESS_TOKEN）：UI 只给复制，不给改名/撤销。
+   */
+  readonly?: boolean
 }
 
 export interface ApiKeyCreateResponse {

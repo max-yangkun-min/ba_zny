@@ -135,7 +135,8 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
 
   const keys: ApiKeyPublic[] = listQuery.data ?? []
   const isCreating = createMutation.isPending
-  const isLastKey = keys.length <= 1
+  // 只读行（GIT_ACCESS_TOKEN）不算"用户的 key"，不参与"至少保留一个"判断
+  const isLastKey = keys.filter((k) => !k.readonly).length <= 1
 
   return (
     <div className="flex h-full flex-col">
@@ -420,34 +421,39 @@ export function ApiKeysPanel({ active }: ApiKeysPanelProps) {
                             >
                               {rowCopiedId === key.id ? <Check size={12} /> : <Copy size={12} />}
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingId(key.id)
-                                setEditingDraft(key.name)
-                              }}
-                              className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-                              aria-label={`重命名 ${key.name}`}
-                              title="重命名"
-                            >
-                              <Pencil size={12} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (canDelete) {
-                                  setConfirmDeleteId(key.id)
-                                } else {
-                                  toast.info("至少需要保留一个 API key")
-                                }
-                              }}
-                              disabled={!canDelete}
-                              className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-red-400 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[hsl(var(--muted-foreground))]"
-                              aria-label={`撤销 ${key.name}`}
-                              title={canDelete ? "撤销" : "至少需要保留一个 API key"}
-                            >
-                              <Trash2 size={12} />
-                            </button>
+                            {/* 只读行（GIT_ACCESS_TOKEN，由 bo 经纪人管理）不给改名/撤销 */}
+                            {!key.readonly && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingId(key.id)
+                                    setEditingDraft(key.name)
+                                  }}
+                                  className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+                                  aria-label={`重命名 ${key.name}`}
+                                  title="重命名"
+                                >
+                                  <Pencil size={12} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (canDelete) {
+                                      setConfirmDeleteId(key.id)
+                                    } else {
+                                      toast.info("至少需要保留一个 API key")
+                                    }
+                                  }}
+                                  disabled={!canDelete}
+                                  className="rounded-md p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-red-400 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[hsl(var(--muted-foreground))]"
+                                  aria-label={`撤销 ${key.name}`}
+                                  title={canDelete ? "撤销" : "至少需要保留一个 API key"}
+                                >
+                                  <Trash2 size={12} />
+                                </button>
+                              </>
+                            )}
                           </div>
                         </td>
                       </>
