@@ -380,6 +380,11 @@ def init_skill_creator(
     skill_description = body.get("description", "")
 
     try:
+        # 先清空 skill_data 再铺空模板：同一 session 先 from-registry 再 creator 的重入
+        # 场景下，旧 skill 的 resource/、scripts/ 等不会被覆盖、会残留；下面又清掉编辑标记
+        # 让 /skill-info 报 editing_existing=false，发布就会把这些旧文件一起打包进新 skill。
+        if skill_data.exists():
+            shutil.rmtree(skill_data)
         skill_data.mkdir(parents=True, exist_ok=True)
         (skill_data / "resource").mkdir(parents=True, exist_ok=True)
         (skill_data / "scripts").mkdir(parents=True, exist_ok=True)
