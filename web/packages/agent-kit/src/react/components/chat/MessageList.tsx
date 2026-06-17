@@ -7,7 +7,11 @@ import {
   useRef,
   useState,
 } from "react"
-import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom"
+import {
+  StickToBottom,
+  type StickToBottomContext,
+  useStickToBottomContext,
+} from "use-stick-to-bottom"
 import { contentPreview, isHiddenInternalMessage } from "../../lib/chat"
 import type { ChatMessage } from "../../schemas/message"
 import { useChatStore } from "../../stores/chat-store"
@@ -156,6 +160,7 @@ export function MessageList({
   const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
   const agentLoopNameSet = useMemo(() => new Set(Object.keys(agentLoops ?? {})), [agentLoops])
   const assistantMessagesCacheRef = useRef(new Map<string, ChatMessage[]>())
+  const stickContextRef = useRef<StickToBottomContext | null>(null)
 
   const renderBlocks = useMemo(() => {
     const stableAssistantMessages = (key: string, buffer: ChatMessage[]) => {
@@ -190,9 +195,9 @@ export function MessageList({
       if (assistantBuffer.length === 0) return
 
       assistantTurnCount += 1
-      const last = assistantBuffer[assistantBuffer.length - 1]
+      const first = assistantBuffer[0]
       const isStreaming = assistantBuffer.some((message) => message.status === "streaming")
-      const key = last.entry_id ?? `assistant-${blocks.length}`
+      const key = first.entry_id ?? `assistant-${assistantTurnCount}`
       const stableMessages = stableAssistantMessages(key, assistantBuffer)
 
       blocks.push({
@@ -350,7 +355,8 @@ export function MessageList({
   })
 
   useEffect(() => {
-    scrollContainerRef.current = findScrollContainer(containerRef.current)
+    scrollContainerRef.current =
+      stickContextRef.current?.scrollRef.current ?? findScrollContainer(containerRef.current)
     const sc = scrollContainerRef.current
     if (!sc) return
     sc.addEventListener("scroll", scheduleMeasure, { passive: true })
@@ -387,7 +393,12 @@ export function MessageList({
           onSelectTurn={handleSelectTurn}
         />
       ) : null}
-      <StickToBottom className="h-full overflow-y-hidden" resize="instant">
+      <StickToBottom
+        contextRef={stickContextRef}
+        className="h-full overflow-y-hidden"
+        initial="instant"
+        resize={stickyTurn ? { damping: 0.8, stiffness: 0.08, mass: 1 } : "instant"}
+      >
         <StickToBottom.Content className="px-5 py-6">
           <MessageListContent
             askAnswers={askAnswers}
