@@ -158,6 +158,7 @@ export function MessageList({
   const messages = Array.isArray(rawMessages) ? rawMessages : []
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId])
   const askAnswers = useChatStore((state) => state.askAnswers[sessionId])
+  const sessionIsStreaming = useChatStore((state) => !!state.isStreaming[sessionId])
   const agentLoopNameSet = useMemo(() => new Set(Object.keys(agentLoops ?? {})), [agentLoops])
   const assistantMessagesCacheRef = useRef(new Map<string, ChatMessage[]>())
   const stickContextRef = useRef<StickToBottomContext | null>(null)
@@ -251,6 +252,13 @@ export function MessageList({
 
     flushAssistant()
 
+    if (sessionIsStreaming) {
+      const last = blocks[blocks.length - 1]
+      if (last?.type === "assistant_turn") {
+        ;(last as AssistantTurnRenderBlock).isStreaming = true
+      }
+    }
+
     const activeAssistantKeys = new Set(
       blocks
         .filter((block): block is AssistantTurnRenderBlock => block.type === "assistant_turn")
@@ -263,7 +271,7 @@ export function MessageList({
     }
 
     return blocks
-  }, [agentLoopNameSet, messages])
+  }, [agentLoopNameSet, messages, sessionIsStreaming])
 
   const hasInterruptedTurn = useMemo(
     () =>
