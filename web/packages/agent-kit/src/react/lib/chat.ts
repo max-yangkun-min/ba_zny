@@ -137,7 +137,7 @@ export function extractTextAttachments(content: MessageContent): {
       })
     }
     return {
-      cleanText: working.replace(ATTACHMENT_TAG_RE, "").trim(),
+      cleanText: working.replace(ATTACHMENT_TAG_RE, ""),
       attachments,
       contexts,
     }
@@ -165,14 +165,14 @@ export function extractTextAttachments(content: MessageContent): {
       hasAttachment = true
     }
     if (hasAttachment) {
-      const remaining = part.text.replace(ATTACHMENT_TAG_RE, "").trim()
-      if (remaining) cleanParts.push(remaining)
+      const remaining = part.text.replace(ATTACHMENT_TAG_RE, "")
+      if (remaining.trim()) cleanParts.push(remaining)
     } else {
       cleanParts.push(part.text)
     }
   }
 
-  return { cleanText: cleanParts.join("\n").trim(), attachments, contexts }
+  return { cleanText: cleanParts.join("\n"), attachments, contexts }
 }
 
 export function getImageParts(content: MessageContent): ImageUrlContentPart[] {

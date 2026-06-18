@@ -32,6 +32,9 @@ interface UserMessageProps {
   className?: string
 }
 
+export const USER_MESSAGE_MARKDOWN_CLASS =
+  "prose prose-sm prose-invert max-w-none [&_li>p]:inline [&_li>p]:whitespace-pre-wrap [&_p]:mb-3 [&_p]:whitespace-pre-wrap [&_p:last-child]:mb-0"
+
 /**
  * 把内联图片判定统一到 preview-dispatch 的 IMAGE_EXTS（R6 / PR7 fix）：
  * 避免"规则 A 判定非图片 → 落到 pill → 规则 B 判定是图片 → handleTextAttachmentPreview
@@ -249,7 +252,7 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
         {trimmedClean && (
           <div className="rounded-2xl border border-[hsl(var(--user-msg-border))] bg-[hsl(var(--user-msg-bg))] px-4 py-2.5 text-sm leading-relaxed text-[hsl(var(--user-msg-fg))] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
             <MarkdownContent
-              className="prose prose-sm prose-invert max-w-none [&_li>p]:inline [&_p]:mb-3 [&_p:last-child]:mb-0"
+              className={USER_MESSAGE_MARKDOWN_CLASS}
               controls={{ code: true }}
             >
               {cleanText}
@@ -258,7 +261,7 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
         )}
         {trimmedClean && (
           <MessageActions
-            content={trimmedClean}
+            content={cleanText}
             className="opacity-0 transition-opacity group-hover:opacity-100"
           />
         )}
