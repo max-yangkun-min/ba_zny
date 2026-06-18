@@ -107,6 +107,19 @@ class SkillExecutionError(SkillUseError):
         super().__init__(message)
 
 
+class SkillNotInstalledError(SkillUseError):
+    """模型点名用一个未安装(未 star)的市场 skill：registry 回「未安装」占位，download
+    短路不落盘，抛此异常 → 各 dispatcher 的 ``except SkillUseError`` 统一转成提示，
+    引导去能力中心安装。继承 SkillUseError 让所有调用点(含 REST)自动处理。"""
+
+    status_code = 403
+
+    def __init__(self, skill: str) -> None:
+        self.skill = skill
+        self.message = f"技能 '{skill}' 尚未安装，无法使用。请前往「能力中心」安装后再使用。"
+        super().__init__(self.message)
+
+
 class SkillUseService:
     def __init__(
         self,

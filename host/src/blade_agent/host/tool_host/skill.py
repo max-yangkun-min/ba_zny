@@ -150,10 +150,14 @@ class SkillKernel:
             if self._registry_token_resolver
             else None
         )
+        # 模型点名拉一个本地/容器都没有的 skill → 走 registry 下载时要求「已安装」：
+        # 没装(未 star)就只拿到「未安装」提示，引导去能力中心装。系统加载(primary/
+        # solution/bound/编辑器)不走这条，不受影响。
         return self._skill_registry.resolve_skill(
             skill_name,
             session_skill_root,
             registry_token=registry_token,
+            installed_only=True,
         )
 
     async def _resolve_skill_async(

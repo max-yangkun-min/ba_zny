@@ -32,7 +32,11 @@ def download_skill_impl(
     extract_skill_zip: Any,
     directories_match: Any,
     registry_token: str | None = None,
+    installed_only: bool = False,
 ) -> Any | None:
+    # function-level import 避免 use_service ↔ registry 循环。
+    from .use_service import SkillNotInstalledError
+
     if not registry_enabled(registry._registry_url):
         return None
     target_dir = Path(dest_dir).resolve() if dest_dir is not None else registry._download_cache_path
@@ -49,6 +53,9 @@ def download_skill_impl(
                 encoded_path = quote(candidate, safe="/")
                 response = httpx.get(
                     f"{registry._registry_url}/api/skills/{encoded_path}/download",
+                    # 仅「模型点名拉市场 skill」这条传 installed_only=true：没装就回提示
+                    # zip。系统加载(primary/solution/bound/编辑器)走默认 false，不受影响。
+                    params={"installed_only": "true"} if installed_only else None,
                     headers=(
                         {"Authorization": f"Bearer {registry_token}"}
                         if registry_token
@@ -64,6 +71,10 @@ def download_skill_impl(
                 response = None
         if response is None:
             raise RuntimeError(f"Download failed for all candidates of '{skill_name}'")
+
+        # 未安装占位：解压/写盘前短路，不污染缓存、不触发绑定。
+        if response.headers.get("X-Skill-Installed") == "false":
+            raise SkillNotInstalledError(skill_name)
 
         org, skill_basename = skill_id_parts(resolved_skill_id)
         resolved_skill_id = f"{org}/{skill_basename}"
@@ -141,6 +152,8 @@ def download_skill_impl(
             stages=stages,
             parallel_modes=parallel_modes,
         )
+    except SkillNotInstalledError:
+        raise  # 未安装是预期信号，别被下面的兜底吞成 None
     except Exception as exc:
         logger.warning("Failed to download skill '%s': %s", skill_name, exc)
         return None

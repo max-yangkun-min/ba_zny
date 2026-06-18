@@ -124,10 +124,12 @@ async def test_use_skill_passes_registry_token_to_remote_resolve(
         dest_dir: Path,
         *,
         registry_token: str | None = None,
+        installed_only: bool = False,
     ):
         captured["skill_name"] = skill_name
         captured["dest_dir"] = dest_dir
         captured["registry_token"] = registry_token
+        captured["installed_only"] = installed_only
         return None
 
     monkeypatch.setattr(registry, "resolve_skill", fake_resolve_skill)

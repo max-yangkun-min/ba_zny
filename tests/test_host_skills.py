@@ -64,6 +64,7 @@ def test_skill_registry_resolve_skill_checks_session_then_builtin_then_remote(
     class FakeResponse:
         def __init__(self, *, content: bytes) -> None:
             self.content = content
+            self.headers: dict[str, str] = {}
 
         def raise_for_status(self) -> None:
             return None

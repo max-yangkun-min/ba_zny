@@ -108,6 +108,7 @@ def test_download_skill_extracts_new_zip_format_with_common(
 
     class FakeResponse:
         content = buffer.getvalue()
+        headers: dict[str, str] = {}
 
         def raise_for_status(self) -> None:
             return None
