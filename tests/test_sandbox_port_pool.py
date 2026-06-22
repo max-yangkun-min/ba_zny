@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from blade_agent.services.sandbox_port_pool import (
+    PortBinding,
     SandboxPortPool,
     SandboxPortPoolExhausted,
     _detect_unavailable_host_ports,
@@ -38,6 +39,10 @@ def _active_rows(db_path: Path) -> list[tuple[int, str, int]]:
         conn.close()
 
 
+def _allocate(pool: SandboxPortPool, session_id: str, *, count: int) -> list[PortBinding]:
+    return pool.allocate(session_id, count=count, unavailable_host_ports=set())
+
+
 def test_initializes_full_configured_pool(tmp_path: Path) -> None:
     db_path = tmp_path / "sessions.db"
 
@@ -54,7 +59,7 @@ def test_initializes_full_configured_pool(tmp_path: Path) -> None:
 def test_allocate_assigns_host_ports_and_fixed_container_ports(tmp_path: Path) -> None:
     pool = _pool(tmp_path)
 
-    bindings = pool.allocate("session-a", count=5)
+    bindings = _allocate(pool, "session-a", count=5)
 
     assert [(b.host_port, b.container_port) for b in bindings] == [
         (30000, 5000),
@@ -135,13 +140,13 @@ def test_port_probe_uses_all_interfaces(monkeypatch) -> None:
 def test_release_returns_ports_to_pool(tmp_path: Path) -> None:
     db_path = tmp_path / "sessions.db"
     pool = _pool(tmp_path)
-    pool.allocate("session-a", count=5)
+    _allocate(pool, "session-a", count=5)
 
     released = pool.release("session-a")
 
     assert released == 5
     assert _active_rows(db_path) == []
-    assert [(b.host_port, b.container_port) for b in pool.allocate("session-b", count=5)] == [
+    assert [(b.host_port, b.container_port) for b in _allocate(pool, "session-b", count=5)] == [
         (30000, 5000),
         (30001, 5001),
         (30002, 5002),
@@ -154,8 +159,8 @@ def test_repeated_allocate_for_same_session_is_idempotent(tmp_path: Path) -> Non
     db_path = tmp_path / "sessions.db"
     pool = _pool(tmp_path)
 
-    first = pool.allocate("session-a", count=5)
-    second = pool.allocate("session-a", count=5)
+    first = _allocate(pool, "session-a", count=5)
+    second = _allocate(pool, "session-a", count=5)
 
     assert second == first
     assert _active_rows(db_path) == [
@@ -169,17 +174,17 @@ def test_repeated_allocate_for_same_session_is_idempotent(tmp_path: Path) -> Non
 
 def test_allocate_raises_when_pool_is_exhausted(tmp_path: Path) -> None:
     pool = _pool(tmp_path, host_start=30000, host_end=30004)
-    pool.allocate("session-a", count=5)
+    _allocate(pool, "session-a", count=5)
 
     with pytest.raises(SandboxPortPoolExhausted):
-        pool.allocate("session-b", count=1)
+        _allocate(pool, "session-b", count=1)
 
 
 def test_reconcile_releases_stale_sessions(tmp_path: Path) -> None:
     db_path = tmp_path / "sessions.db"
     pool = _pool(tmp_path)
-    pool.allocate("alive", count=3)
-    pool.allocate("stale", count=2)
+    _allocate(pool, "alive", count=3)
+    _allocate(pool, "stale", count=2)
 
     released = pool.reconcile({"alive"})
 
