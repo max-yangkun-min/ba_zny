@@ -21,6 +21,7 @@ from blade_agent.host.skills.use_service import (
     SkillArgumentError,
     SkillExecutionError,
     SkillNotFoundError,
+    SkillUseError,
 )
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import (
@@ -87,6 +88,11 @@ def _raise_skill_error(exc: Exception) -> None:
         raise HTTPException(422, detail) from exc
     if isinstance(exc, SkillExecutionError):
         raise HTTPException(500, {"error": exc.message}) from exc
+    # 兜底其余 SkillUseError 子类（如 SkillNotInstalledError）：用各自 status_code +
+    # message，避免落到下面 raise exc 变成 500。
+    if isinstance(exc, SkillUseError):
+        message = getattr(exc, "message", None) or str(exc)
+        raise HTTPException(getattr(exc, "status_code", 400), {"error": message}) from exc
     raise exc
 
 
@@ -140,7 +146,12 @@ def get_skill(
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
     engine = get_engine()
-    skill = engine.get_skill(skill_id, registry_token=_registry_token(auth))
+    # 这个 REST 端点 agent 在沙箱里可 curl 到（有 BLADE_API_TOKEN）：用 installed_only
+    # 堵掉「模型绕过 tool、直接拉未安装 skill 真内容」。本地已装/会话 skill 不受影响
+    # （get_skill 命中本地直接返真内容，installed_only 只作用于远程拉取）。
+    skill = engine.get_skill(
+        skill_id, registry_token=_registry_token(auth), installed_only=True
+    )
     if not skill:
         raise HTTPException(404, "Skill not found")
     return skill

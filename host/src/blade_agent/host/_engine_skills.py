@@ -66,15 +66,18 @@ class EngineSkillMixin:
         skill_name: str,
         *,
         registry_token: str | None = None,
+        installed_only: bool = False,
     ) -> dict[str, Any] | None:
         if self._skill_registry.has(skill_name):
             meta = self._skill_registry.get(skill_name)
             content = self._skill_registry.get_content(skill_name)
             return self._skill_detail(meta, content)
 
+        # 本地没有 = 没装：远程拉取时 installed_only 决定拿真内容还是「未安装」提示。
         content = self._skill_registry.fetch_remote_content(
             skill_name,
             registry_token=registry_token,
+            installed_only=installed_only,
         )
         if content is None:
             return None

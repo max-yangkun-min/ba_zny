@@ -919,6 +919,7 @@ class SkillRegistry:
         remote_id: str,
         *,
         registry_token: str | None = None,
+        installed_only: bool = False,
     ) -> str | None:
         if not registry_enabled(self._registry_url):
             return None
@@ -927,6 +928,9 @@ class SkillRegistry:
                 encoded_path = quote(candidate, safe="/")
                 response = httpx.get(
                     f"{self._registry_url}/api/skills/{encoded_path}",
+                    # installed_only：仅 agent 可达的 REST get 端点传 true，没装回提示
+                    # 文本（get 只返文本、不落盘，无缓存/绑定副作用）。系统/默认 false。
+                    params={"installed_only": "true"} if installed_only else None,
                     headers=_registry_auth_headers(registry_token),
                     timeout=10,
                     verify=get_ssl_verify(),
@@ -944,6 +948,7 @@ class SkillRegistry:
         dest_dir: Path | None = None,
         *,
         registry_token: str | None = None,
+        installed_only: bool = False,
     ) -> SkillMeta | None:
         return download_skill_impl(
             self,
@@ -955,6 +960,7 @@ class SkillRegistry:
             extract_skill_zip=_extract_skill_zip,
             directories_match=_directories_match,
             registry_token=registry_token,
+            installed_only=installed_only,
         )
 
     def resolve_skill(
@@ -963,6 +969,7 @@ class SkillRegistry:
         dest_dir: Path,
         *,
         registry_token: str | None = None,
+        installed_only: bool = False,
     ) -> SkillMeta | None:
         source_meta = self.get(skill_name) if self.has(skill_name) else None
         resolved_name = source_meta.skill_id if source_meta is not None else skill_name
@@ -1025,4 +1032,6 @@ class SkillRegistry:
                     parallel_modes=meta.parallel_modes,
                 )
 
-        return self.download_skill(skill_name, dest_dir, registry_token=registry_token)
+        return self.download_skill(
+            skill_name, dest_dir, registry_token=registry_token, installed_only=installed_only
+        )
