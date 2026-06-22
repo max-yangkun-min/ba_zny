@@ -21,6 +21,11 @@ tornado
 websockets
 python-socketio
 
+# ---- 浏览器自动化 / 无头渲染 ----
+# 内置 skill「文档预览图」用 chromium 把 HTML 渲染成 PDF 再转图片；
+# chromium 二进制由 Dockerfile 末尾 `playwright install` 装到 /opt/blade/playwright。
+playwright
+
 # ---- 数据校验 / 序列化 ----
 pydantic
 pydantic-settings

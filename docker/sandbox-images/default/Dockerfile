@@ -174,6 +174,21 @@ RUN set -e; \
     step_end="$(date +%s)"; \
     echo "sandbox build step done: apt cleanup $(date -Is) elapsed=$((step_end - step_start))s"
 
+# ---- chromium（供内置 skill「文档预览图」把 HTML 渲染成 PDF 再转图片）----
+# 必须放在 apt 清理之后：`playwright install --with-deps chromium` 经 apt 装的运行库
+# 不被任何 apt 包依赖，若在 autoremove 之前安装会被一并清掉。
+# 浏览器装到 /opt/blade/playwright（与本机镜像既有约定一致）而非默认的 ~/.cache：
+# 持久化 user-home 卷会挂载遮蔽 /root，缓存放 /root 下运行期会消失。
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/blade/playwright
+RUN set -e; \
+    step_start="$(date +%s)"; \
+    echo "sandbox build step start: playwright chromium $(date -Is)"; \
+    playwright install --with-deps chromium && \
+    chmod -R a+rX /opt/blade/playwright && \
+    rm -rf /var/lib/apt/lists/*; \
+    step_end="$(date +%s)"; \
+    echo "sandbox build step done: playwright chromium $(date -Is) elapsed=$((step_end - step_start))s"
+
 RUN mkdir -p "/root/智能助手工作空间" /opt/blade/skills /opt/blade/sandbox-meta /etc/matplotlib
 
 # Matplotlib 默认不按 glyph 自动切到 CJK 字体；即使镜像已安装中文字体，
