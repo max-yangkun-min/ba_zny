@@ -918,16 +918,22 @@ class DockerSandboxProvider(
 
         try:
             client = docker.from_env()
+        except Exception as exc:
+            logger.warning("sandbox session 扫描失败: %s", exc)
+            return set()
+        try:
             containers = await _to_thread(
                 client.containers.list,
                 filters={"label": LABEL_SESSION},
                 all=True,
             )
+            return {
+                str(container.labels.get(LABEL_SESSION))
+                for container in containers
+                if container.labels.get(LABEL_SESSION)
+            }
         except Exception as exc:
             logger.warning("sandbox session 扫描失败: %s", exc)
             return set()
-        return {
-            str(container.labels.get(LABEL_SESSION))
-            for container in containers
-            if container.labels.get(LABEL_SESSION)
-        }
+        finally:
+            await _to_thread(client.close)

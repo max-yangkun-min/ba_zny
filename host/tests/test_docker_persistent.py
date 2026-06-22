@@ -87,6 +87,7 @@ class FakeDockerClient:
         self.containers = FakeContainers()
         self.volumes = SimpleNamespace(get=Mock(side_effect=NotFound))
         self.images = SimpleNamespace(list=Mock(return_value=[]))
+        self.close = Mock()
 
     def info(self) -> dict[str, object]:
         return {
@@ -239,6 +240,23 @@ def test_reap_stops_idle_persistent_and_removes_temp(monkeypatch: pytest.MonkeyP
     persistent.stop.assert_called_once_with(timeout=10)
     persistent.remove.assert_not_called()
     temp.remove.assert_called_once_with(force=True)
+    # 每次扫描后必须关闭 docker client，否则到 docker.sock 的连接池泄漏耗尽 fd。
+    client.close.assert_called_once()
+
+
+def test_reap_closes_client_even_when_list_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """容器列举失败时也要关闭 client，避免 fd 泄漏（Too many open files）。"""
+    patch_docker_errors(monkeypatch)
+    client = FakeDockerClient()
+    client.containers.list = Mock(side_effect=RuntimeError("boom"))
+
+    import docker
+
+    monkeypatch.setattr(docker, "from_env", lambda: client)
+
+    asyncio.run(DockerSandboxProvider.reap_orphans(timeout_sec=1800, grace_period_sec=300))
+
+    client.close.assert_called_once()
 
 
 def test_reap_keeps_persistent_when_heartbeat_recent(monkeypatch: pytest.MonkeyPatch) -> None:

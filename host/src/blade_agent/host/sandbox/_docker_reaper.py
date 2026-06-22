@@ -59,14 +59,43 @@ async def reap_orphans(
 
     try:
         client = docker.from_env()
-        containers = await asyncio.to_thread(
-            client.containers.list,
-            filters={"label": LABEL_SESSION},
-            all=True,
-        )
     except Exception as exc:
         logger.warning("orphan 扫描失败: %s", exc)
         return
+
+    # container 对象内部持有 client.api 连接，必须在整个扫描结束后再关闭 client，
+    # 否则底层到 docker.sock 的连接池泄漏，最终耗尽进程 fd（Too many open files）。
+    try:
+        try:
+            containers = await asyncio.to_thread(
+                client.containers.list,
+                filters={"label": LABEL_SESSION},
+                all=True,
+            )
+        except Exception as exc:
+            logger.warning("orphan 扫描失败: %s", exc)
+            return
+
+        await _reap_containers(
+            containers,
+            timeout_sec=timeout_sec,
+            grace_period_sec=grace_period_sec,
+            read_last_active_func=read_last_active_func,
+            on_reap=on_reap,
+        )
+    finally:
+        await asyncio.to_thread(client.close)
+
+
+async def _reap_containers(
+    containers,
+    *,
+    timeout_sec: int,
+    grace_period_sec: int,
+    read_last_active_func,
+    on_reap,
+) -> None:
+    import docker.errors
 
     now = time.time()
     reaped = 0

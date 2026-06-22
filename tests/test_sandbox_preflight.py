@@ -35,6 +35,9 @@ class _FakeDockerClient:
     def version(self) -> dict[str, str]:
         return {"Version": "25.0"}
 
+    def close(self) -> None:
+        return None
+
 
 def test_sandbox_preflight_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("docker.from_env", lambda: _FakeDockerClient())
