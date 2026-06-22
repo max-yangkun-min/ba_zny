@@ -8,9 +8,15 @@ from blade_agent_kit.models import (
     Session,
     SessionHistory,
     SessionPage,
+    SessionSkillUploadResult,
     UploadResult,
 )
-from blade_agent_kit.payloads import ChatSendPayload, CreateSessionPayload
+from blade_agent_kit.payloads import (
+    ChatSendPayload,
+    CreateSessionPayload,
+    SessionSkillFilePayload,
+    SessionSkillUploadPayload,
+)
 
 __all__ = [
     "BladeAgentClient",
@@ -28,6 +34,9 @@ __all__ = [
     "Session",
     "SessionHistory",
     "SessionPage",
+    "SessionSkillFilePayload",
+    "SessionSkillUploadPayload",
+    "SessionSkillUploadResult",
     "SystemError",
     "TurnEnd",
     "TurnPatch",

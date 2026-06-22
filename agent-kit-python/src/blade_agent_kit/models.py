@@ -121,6 +121,31 @@ class UploadResult:
 
 
 @dataclass(frozen=True)
+class SessionSkillFile:
+    path: str
+    content: str
+
+
+@dataclass(frozen=True)
+class SessionSkillUploadResult:
+    name: str
+    skill_dir: str
+    file_count: int
+    overwritten: bool
+    raw: dict[str, Any]
+
+    @classmethod
+    def from_payload(cls, data: dict[str, Any]) -> SessionSkillUploadResult:
+        return cls(
+            name=_str_field(data, "name"),
+            skill_dir=_str_field(data, "skill_dir"),
+            file_count=_int_field(data, "file_count", 0),
+            overwritten=bool(data.get("overwritten", False)),
+            raw=_copy_raw(data),
+        )
+
+
+@dataclass(frozen=True)
 class Checkpoints:
     items: list[dict[str, Any]]
     leaf_id: str | None
