@@ -311,6 +311,8 @@ def create_app(
     sio = socketio.AsyncServer(
         async_mode="asgi",
         cors_allowed_origins="*",
+        ping_interval=60,
+        ping_timeout=180,
     )
     register_handlers(sio)
 
