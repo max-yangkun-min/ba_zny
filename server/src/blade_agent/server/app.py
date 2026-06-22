@@ -557,6 +557,18 @@ def create_app(
     app.include_router(vide_coding.router)
     app.include_router(env.router)
     app.include_router(browser_routes.router)
+
+    async def api_not_found(full_path: str) -> JSONResponse:
+        del full_path
+        return JSONResponse(status_code=404, content={"detail": "Not Found"})
+
+    app.add_api_route(
+        "/api/{full_path:path}",
+        api_not_found,
+        methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        include_in_schema=False,
+    )
+
     app.state.browser_manager = BrowserChannelManager()
 
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
