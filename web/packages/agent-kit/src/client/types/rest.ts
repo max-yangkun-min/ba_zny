@@ -849,6 +849,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/ls/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Dir
+         * @description List files in a directory under a session's sandbox.
+         */
+        get: operations["list_dir_api_sessions__session_id__ls__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/ls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Dir
+         * @description List files in a directory under a session's sandbox.
+         */
+        get: operations["list_dir_api_sessions__session_id__ls_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/upload/{dir_path}": {
         parameters: {
             query?: never;
@@ -863,6 +903,46 @@ export interface paths {
          * @description Upload files to a directory under a session's sandbox.
          */
         post: operations["upload_files_api_sessions__session_id__upload__dir_path__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/upload/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Files
+         * @description Upload files to a directory under a session's sandbox.
+         */
+        post: operations["upload_files_api_sessions__session_id__upload__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Files
+         * @description Upload files to a directory under a session's sandbox.
+         */
+        post: operations["upload_files_api_sessions__session_id__upload_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3975,6 +4055,20 @@ export interface components {
         };
         /** Body_upload_files_api_sessions__session_id__upload__dir_path__post */
         Body_upload_files_api_sessions__session_id__upload__dir_path__post: {
+            /** Files */
+            files?: string[] | null;
+            /** Paths */
+            paths?: string | null;
+        };
+        /** Body_upload_files_api_sessions__session_id__upload__post */
+        Body_upload_files_api_sessions__session_id__upload__post: {
+            /** Files */
+            files?: string[] | null;
+            /** Paths */
+            paths?: string | null;
+        };
+        /** Body_upload_files_api_sessions__session_id__upload_post */
+        Body_upload_files_api_sessions__session_id__upload_post: {
             /** Files */
             files?: string[] | null;
             /** Paths */
@@ -7127,6 +7221,72 @@ export interface operations {
             };
         };
     };
+    list_dir_api_sessions__session_id__ls__get: {
+        parameters: {
+            query?: {
+                dir_path?: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_dir_api_sessions__session_id__ls_get: {
+        parameters: {
+            query?: {
+                dir_path?: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     upload_files_api_sessions__session_id__upload__dir_path__post: {
         parameters: {
             query?: never;
@@ -7140,6 +7300,80 @@ export interface operations {
         requestBody?: {
             content: {
                 "multipart/form-data": components["schemas"]["Body_upload_files_api_sessions__session_id__upload__dir_path__post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_files_api_sessions__session_id__upload__post: {
+        parameters: {
+            query?: {
+                dir_path?: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_files_api_sessions__session_id__upload__post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_files_api_sessions__session_id__upload_post: {
+        parameters: {
+            query?: {
+                dir_path?: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_files_api_sessions__session_id__upload_post"];
             };
         };
         responses: {

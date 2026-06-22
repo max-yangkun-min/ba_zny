@@ -39,3 +39,13 @@ class CreateSessionPayload(TypedDict, total=False):
     software_factory_id: int
     memory_enabled: bool
     env: dict[str, str]
+
+
+class SessionSkillFilePayload(TypedDict):
+    path: str
+    content: str
+
+
+class SessionSkillUploadPayload(TypedDict):
+    name: str
+    files: list[SessionSkillFilePayload]

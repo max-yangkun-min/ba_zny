@@ -42,6 +42,7 @@ class FakeOidcClient:
     def __init__(self) -> None:
         self.exchange_calls: list[dict[str, str]] = []
         self.refresh_calls: list[str] = []
+        self.revoke_calls: list[str] = []
         self.tokens_by_code: dict[str, str] = {}
         self.tokens_by_refresh: dict[str, str] = {}
 
@@ -60,6 +61,9 @@ class FakeOidcClient:
             refresh_token=refresh_token,
             expires_in=604800,
         )
+
+    async def revoke_token(self, token: str) -> None:
+        self.revoke_calls.append(token)
 
     async def refresh(self, refresh_token: str) -> TokenSet:
         self.refresh_calls.append(refresh_token)

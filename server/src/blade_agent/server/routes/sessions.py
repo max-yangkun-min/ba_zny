@@ -853,8 +853,14 @@ def probe_session_url(session_id: str, url: str, user_id: str = Depends(get_curr
     return {"reachable": reachable}
 
 
+@router.get("/{session_id}/ls")
+@router.get("/{session_id}/ls/")
 @router.get("/{session_id}/ls/{dir_path:path}")
-def list_dir(session_id: str, dir_path: str, user_id: str = Depends(get_current_user_id)):
+def list_dir(
+    session_id: str,
+    dir_path: str = ".",
+    user_id: str = Depends(get_current_user_id),
+):
     """List files in a directory under a session's sandbox."""
     ctx = _require_session_sandbox(session_id, user_id)
     resolved = _resolve_sandbox_path(ctx.sandbox, dir_path, user_home=ctx.user_home)
@@ -929,10 +935,12 @@ async def _write_upload_to_target(
         raise
 
 
+@router.post("/{session_id}/upload")
+@router.post("/{session_id}/upload/")
 @router.post("/{session_id}/upload/{dir_path:path}")
 async def upload_files(
     session_id: str,
-    dir_path: str,
+    dir_path: str = ".",
     files: list[UploadFile] | None = File(default=None),
     paths: str | None = Form(default=None),
     user_id: str = Depends(get_current_user_id_with_query_token),

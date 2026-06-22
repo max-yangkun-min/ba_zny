@@ -14,8 +14,16 @@ from ._rest import RestClient
 from ._socket import EventSubscription, SocketClient
 from .events import Event
 from .headless import HeadlessRunner
-from .models import Checkpoints, DirEntry, Session, SessionHistory, SessionPage, UploadResult
-from .payloads import ChatSendPayload, CreateSessionPayload
+from .models import (
+    Checkpoints,
+    DirEntry,
+    Session,
+    SessionHistory,
+    SessionPage,
+    SessionSkillUploadResult,
+    UploadResult,
+)
+from .payloads import ChatSendPayload, CreateSessionPayload, SessionSkillUploadPayload
 
 
 class BladeAgentClient:
@@ -162,6 +170,22 @@ class BladeAgentClient:
         if not isinstance(payload, dict):
             raise TypeError(f"unexpected upload response: {type(payload).__name__}")
         return UploadResult.from_payload(payload)
+
+    async def upload_session_skill(
+        self,
+        session_id: str,
+        *,
+        name: str,
+        files: list[dict[str, str]],
+    ) -> SessionSkillUploadResult:
+        body: SessionSkillUploadPayload = {"name": name, "files": files}
+        payload = await self._rest.post_json(
+            f"/api/sessions/{session_id}/skills:upload",
+            json=body,
+        )
+        if not isinstance(payload, dict):
+            raise TypeError(f"unexpected skill upload response: {type(payload).__name__}")
+        return SessionSkillUploadResult.from_payload(payload)
 
     async def get_checkpoints(self, session_id: str) -> Checkpoints:
         payload = await self._rest.get_json(f"/api/sessions/{session_id}/checkpoints")
