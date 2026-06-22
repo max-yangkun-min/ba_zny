@@ -7,6 +7,7 @@
 #（若你 ./deploy.sh reset 过而 init 里凭据未变，通常仍是下面这一对）。
 
 oauth:
+  provider: blade-oauth  # 对接自研 blade-oauth(bo)：决定 authorize/token/jwks 路径
   client_id: 313e69d7a7f2d1bf5506
   client_secret: 4aea83f45fec62a27269f01ccaf338b9
   internal_endpoint: http://127.0.0.1:19000

@@ -13,6 +13,7 @@
 # token endpoint 这些字段对任一 OIDC provider 都成立）。
 #
 oauth:
+  provider: blade-oauth  # 对接自研 blade-oauth(bo)：决定 authorize/token/jwks 路径
   # application 的 client_id / secret，从 provider 管理台取
   client_id: your-oauth-client-id
   client_secret: your-oauth-client-secret
