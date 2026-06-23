@@ -57,6 +57,8 @@ Blade Agent 的命令行工具，沙盒内可直接使用。环境变量 `BLADE_
 blade skill search <query>   [--limit N]
 blade skill use <id-or-query>
 blade skill run <skill-id> <tool-name> [--args '<json>']
+blade skill orgs
+blade skill publish --org <org-id>
 
 blade memory search <query>  [--scope ...] [--owner ...] [--topic ...] [--limit N]
 blade memory list            [--scope ...] [--owner ...] [--topic ...] [--skill ...] [--limit N] [--offset N]
@@ -108,12 +110,18 @@ blade skill use data-analysis
 
 # 3. 技能包含工具时，按 use 输出的签名执行
 blade skill run data-analysis analyze --args '{"file": "data.csv", "top_n": 5}'
+
+# 4. 在 Skill 开发会话中，先查看可发布组织，再将 skill_data/ 发布到 Skill Hub
+blade skill orgs
+blade skill publish --org blade
 ```
 
 ### 注意事项
 
 - 用户 @ 提及技能（消息里出现 `/技能名`）时，跳过 search 直接 `blade skill use <技能名>`
 - **`blade skill run` 首次执行包含依赖安装，可能耗时数分钟**：执行 Bash 时把 timeout 设大（建议 ≥ 600 秒），不要用默认值
+- `blade skill orgs` 返回可发布组织；`blade skill publish --org <org-id>` 里的 `<org-id>` 填返回列表中的 `id`，不是展示名
+- `blade skill publish` 只用于 Skill 开发会话，发布当前会话工作区的 `skill_data/`
 - `use` 输出的工具参数签名来自静态解析，是 best-effort；若执行时报参数校验错误，按错误信息中返回的完整 schema 修正后重试
 - `run` 的大结果会落盘到工作区并返回文件路径，按需读取文件，不要假设结果全部内联
 - 技能正文里的 `[[子技能名]]` 引用表示该子技能也需要读取（`blade skill use <子技能名>`）

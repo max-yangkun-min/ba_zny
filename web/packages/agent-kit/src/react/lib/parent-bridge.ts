@@ -39,6 +39,10 @@ export interface HostBridgeStateSnapshot {
   isStreaming: boolean
 }
 
+export type BladeBridgeHandler = (envelope: BladeBridgeEnvelope) => void
+
+const bridgeHandlers = new Set<BladeBridgeHandler>()
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
@@ -88,6 +92,23 @@ export function isInsideIframe() {
   return typeof window !== "undefined" && window.parent !== window
 }
 
+export function subscribeBladeBridge(handler: BladeBridgeHandler) {
+  bridgeHandlers.add(handler)
+  return () => {
+    bridgeHandlers.delete(handler)
+  }
+}
+
+export function dispatchBladeBridge(envelope: BladeBridgeEnvelope) {
+  for (const handler of bridgeHandlers) {
+    try {
+      handler(envelope)
+    } catch (error) {
+      console.debug("[parent-bridge] bridge handler failed", error)
+    }
+  }
+}
+
 export function postToParent(envelope: BladeBridgeEnvelope) {
   if (!isInsideIframe()) {
     return
@@ -95,7 +116,7 @@ export function postToParent(envelope: BladeBridgeEnvelope) {
 
   tapBridgeEvent({
     side: "agent",
-    direction: "agent-to-host",
+    direction: envelope.direction,
     action: envelope.action,
     payload: envelope.payload,
     meta: envelope.meta as Record<string, unknown> | undefined,

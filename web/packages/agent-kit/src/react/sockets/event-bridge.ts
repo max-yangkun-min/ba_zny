@@ -1,7 +1,7 @@
 import type { BladeClient } from "../../client"
 import { contentPreview, getTextContent } from "../lib/chat"
 import { trackEvent } from "../lib/analytics"
-import { postToParent } from "../lib/parent-bridge"
+import { dispatchBladeBridge, postToParent } from "../lib/parent-bridge"
 import { buildToolPreviewKey } from "../lib/tool-preview"
 import { isUiMeta } from "../lib/ui-meta"
 import type { MessageContent, ToolBridgeContent } from "../schemas/message"
@@ -337,6 +337,18 @@ function isGisTargetListPayload(value: unknown): value is { targets: unknown[] }
   return isRecord(value) && Array.isArray(value.targets)
 }
 
+function buildToolBridgeDeliveryKey(sessionId: string, turn: TurnProjection, block: ContentBlock) {
+  const content = isToolBridgeContent(block.content) ? block.content : null
+  const action = content?.action ?? ""
+  let payloadKey = ""
+  try {
+    payloadKey = JSON.stringify(content?.payload ?? null)
+  } catch {
+    payloadKey = String(content?.payload ?? "")
+  }
+  return [sessionId, block.tool_call_id ?? turn.id, action, payloadKey].join("\u0000")
+}
+
 export class AgentSocket {
   // The protocol socket is strongly typed in client/socket.ts; this bridge accepts
   // legacy event payloads while stores finish moving to generated payload shapes.
@@ -344,6 +356,7 @@ export class AgentSocket {
   private socket: any
   private subscribedSession: string | null = null
   private readonly previewArtifactsByToolCall = new Map<string, string>()
+  private readonly deliveredBridgeKeys = new Set<string>()
   private readonly pendingReplayMessages = new Map<string, MessageContent>()
   private readonly pendingReplayModes = new Map<string, string | undefined>()
   private readonly oomNotifiedKeys = new Set<string>()
@@ -849,7 +862,13 @@ export class AgentSocket {
           continue
         }
 
-        postToParent({
+        const deliveryKey = buildToolBridgeDeliveryKey(sessionId, turn, block)
+        if (this.deliveredBridgeKeys.has(deliveryKey)) {
+          continue
+        }
+        this.deliveredBridgeKeys.add(deliveryKey)
+
+        const envelope = {
           __bladeBridge: true,
           direction: "agent-to-host",
           action: block.content.action,
@@ -859,7 +878,9 @@ export class AgentSocket {
             ...(block.tool_call_id ? { toolCallId: block.tool_call_id } : {}),
             timestamp: Date.now(),
           },
-        })
+        } as const
+        dispatchBladeBridge(envelope)
+        postToParent(envelope)
         continue
       }
 
@@ -991,6 +1012,7 @@ export class AgentSocket {
     if (!isSameSession) {
       // Clear artifacts and card states from previous session
       this.previewArtifactsByToolCall.clear()
+      this.deliveredBridgeKeys.clear()
       useUiStore.getState().clearArtifacts()
       useCardStateStore.getState().clearAllStates()
     }
@@ -1008,6 +1030,7 @@ export class AgentSocket {
       this.pendingJoins.delete(previousSessionId)
     }
     this.previewArtifactsByToolCall.clear()
+    this.deliveredBridgeKeys.clear()
   }
 
   /**

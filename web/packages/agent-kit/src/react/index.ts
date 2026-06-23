@@ -149,12 +149,16 @@ export {
 } from "./lib/code-highlight"
 export {
   attachHostBridgeListener,
+  dispatchBladeBridge,
   isInsideIframe,
+  postToParent,
+  subscribeBladeBridge,
 } from "./lib/parent-bridge"
-export type { BladeBridgeEnvelope } from "./lib/parent-bridge"
+export type { BladeBridgeEnvelope, BladeBridgeHandler } from "./lib/parent-bridge"
 export { isUiMeta } from "./lib/ui-meta"
 export type { UiMeta } from "./lib/ui-meta"
 export { resourceBridgeDispatch } from "./lib/resource-bridge"
+export type { ResourceBridgeAction, ResourceBridgeDispatchParams } from "./lib/resource-bridge"
 export { MarkdownContent } from "./components/markdown/MarkdownContent"
 export { CardCodeBlock } from "./components/card/CardCodeBlock"
 export { ChatInput, ChatView, MessageList, SkillStatusBar } from "./components/chat"

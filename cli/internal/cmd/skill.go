@@ -15,8 +15,9 @@ import (
 
 // 技能工具首次执行包含依赖安装，可能耗时数分钟，超时按请求放宽。
 const (
-	skillUseTimeout = 60 * time.Second
-	skillRunTimeout = 10 * time.Minute
+	skillUseTimeout     = 60 * time.Second
+	skillRunTimeout     = 10 * time.Minute
+	skillPublishTimeout = 90 * time.Second
 )
 
 type skillSearchRequest struct {
@@ -70,14 +71,37 @@ type skillRunResp struct {
 	Candidates []skillSummary  `json:"candidates,omitempty"`
 }
 
+type skillPublishRequest struct {
+	Org string `json:"org"`
+}
+
+type skillPublishResp struct {
+	Success bool   `json:"success"`
+	SkillID string `json:"skill_id"`
+}
+
+type skillOrgOption struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"display_name"`
+	Kind        string `json:"kind"`
+	IsMine      bool   `json:"is_mine"`
+}
+
+type skillOrgListResp struct {
+	Orgs       []string         `json:"orgs"`
+	OrgOptions []skillOrgOption `json:"org_options,omitempty"`
+}
+
 func newSkillCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "skill",
-		Short: "技能：搜索、读取、执行技能内的工具",
+		Short: "技能：搜索、读取、执行、发布技能",
 	}
 	c.AddCommand(newSkillSearchCmd())
 	c.AddCommand(newSkillUseCmd())
 	c.AddCommand(newSkillRunCmd())
+	c.AddCommand(newSkillOrgsCmd())
+	c.AddCommand(newSkillPublishCmd())
 	return c
 }
 
@@ -187,6 +211,60 @@ func newSkillRunCmd() *cobra.Command {
 	return c
 }
 
+func newSkillPublishCmd() *cobra.Command {
+	var org string
+	c := &cobra.Command{
+		Use:   "publish --org <organization>",
+		Short: "发布当前会话 skill_data 到 Skill Hub",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			org = strings.TrimSpace(org)
+			if org == "" {
+				return client.NewInputError("--org 不能为空")
+			}
+			sessionID, err := currentSessionID()
+			if err != nil {
+				return err
+			}
+			cli, err := newClient()
+			if err != nil {
+				return err
+			}
+			var resp skillPublishResp
+			if err := cli.PostWithTimeout(
+				"/api/sessions/"+pathEscape(sessionID)+"/skill-publish",
+				skillPublishRequest{Org: org},
+				&resp,
+				skillPublishTimeout,
+			); err != nil {
+				return err
+			}
+			return format.Render(os.Stdout, currentFormatOptions(), resp, renderSkillPublish)
+		},
+	}
+	c.Flags().StringVar(&org, "org", "", "发布到的组织")
+	return c
+}
+
+func newSkillOrgsCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "orgs",
+		Short: "列出当前账号可发布 Skill 的组织 ID",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cli, err := newClient()
+			if err != nil {
+				return err
+			}
+			var resp skillOrgListResp
+			if err := cli.Get("/api/registry/skills/orgs", nil, &resp); err != nil {
+				return err
+			}
+			return format.Render(os.Stdout, currentFormatOptions(), resp, renderSkillOrgs)
+		},
+	}
+}
+
 func parseToolArgs(raw string) (map[string]any, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -293,6 +371,56 @@ func renderSkillRun(data any) string {
 		return b.String()
 	}
 	b.WriteString(formatRawResult(resp.Result))
+	return b.String()
+}
+
+func renderSkillPublish(data any) string {
+	resp, ok := data.(skillPublishResp)
+	if !ok {
+		return fmt.Sprintf("%v\n", data)
+	}
+	if !resp.Success {
+		return "发布未完成\n"
+	}
+	if resp.SkillID == "" {
+		return "发布成功\n"
+	}
+	return fmt.Sprintf("发布成功：%s\n", resp.SkillID)
+}
+
+func renderSkillOrgs(data any) string {
+	resp, ok := data.(skillOrgListResp)
+	if !ok {
+		return fmt.Sprintf("%v\n", data)
+	}
+	options := resp.OrgOptions
+	if len(options) == 0 {
+		for _, org := range resp.Orgs {
+			options = append(options, skillOrgOption{ID: org, DisplayName: org})
+		}
+	}
+	if len(options) == 0 {
+		return "当前账号没有可发布的组织\n"
+	}
+	var b strings.Builder
+	b.WriteString("可发布组织：\n")
+	for _, item := range options {
+		if item.ID == "" {
+			continue
+		}
+		fmt.Fprintf(&b, "- id: %s", item.ID)
+		if item.DisplayName != "" && item.DisplayName != item.ID {
+			fmt.Fprintf(&b, "（%s）", item.DisplayName)
+		}
+		if item.Kind != "" {
+			fmt.Fprintf(&b, " [%s]", item.Kind)
+		}
+		if item.IsMine {
+			b.WriteString(" mine")
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString("\n发布时使用：blade skill publish --org <id>\n")
 	return b.String()
 }
 
