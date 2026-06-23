@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from blade_agent.host.sqlite_utils import connect_sqlite
+
 logger = logging.getLogger(__name__)
 
 
@@ -553,10 +555,11 @@ class PayloadLogStore:
         conn.execute("DROP TABLE payload_annotations_old")
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self._db_path), timeout=10)
-        conn.execute("PRAGMA busy_timeout=5000")
-        conn.execute("PRAGMA foreign_keys=ON")
-        return conn
+        return connect_sqlite(
+            self._db_path,
+            check_same_thread=True,
+            pragmas=("PRAGMA busy_timeout=5000", "PRAGMA foreign_keys=ON"),
+        )
 
     @staticmethod
     def _payload_summary(row: tuple[Any, ...]) -> dict[str, Any]:

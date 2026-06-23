@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 
+from blade_agent.host.sqlite_utils import connect_sqlite
+
 from .mappers import shared_row_to_record, topic_module_row_to_record, topic_row_to_record
 from .models import (
     MODULE_BLUEPRINTS,
@@ -84,10 +86,10 @@ class SoftwareFactoryStore:
         sync_tree_from_share(session_share, share_dir)
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self._db_path), timeout=10, check_same_thread=False)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=5000")
-        return conn
+        return connect_sqlite(
+            self._db_path,
+            pragmas=("PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"),
+        )
 
     @contextmanager
     def _connection(self):

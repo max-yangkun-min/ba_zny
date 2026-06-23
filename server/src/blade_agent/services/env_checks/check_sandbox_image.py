@@ -19,7 +19,10 @@ async def run(cfg: EngineConfig) -> CheckResult:
         import docker.errors
 
         client = docker.from_env()
-        client.images.get(image)
+        try:
+            client.images.get(image)
+        finally:
+            client.close()
         return ("pass", f"镜像 {image} 存在", config, "")
     except ImportError:
         return ("fail", "docker SDK 未安装", config, "运行 pip install docker 安装 Docker SDK")

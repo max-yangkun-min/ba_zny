@@ -11,6 +11,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from blade_agent.host.sqlite_utils import connect_sqlite
+
 from . import _index_serialization
 from ._index_models import SessionExtraInfo, SessionInfo, SessionShareInfo, SessionStatus
 from ._index_serialization import (
@@ -55,13 +57,10 @@ class SessionIndex:
         self._lock = threading.Lock()
         self._legacy_checker = legacy_checker
         workspace.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(
-            str(self._db_path),
-            timeout=10,
-            check_same_thread=False,
+        self._conn = connect_sqlite(
+            self._db_path,
+            pragmas=("PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"),
         )
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA busy_timeout=5000")
         self._ensure_schema()
 
     def set_legacy_checker(

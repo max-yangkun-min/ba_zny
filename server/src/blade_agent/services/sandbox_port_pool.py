@@ -11,6 +11,8 @@ import socket
 import threading
 import time
 
+from blade_agent.host.sqlite_utils import connect_sqlite
+
 HOST_PORT_START = 30000
 HOST_PORT_END = 30499
 CONTAINER_PORT_START = 5000
@@ -55,10 +57,10 @@ class SandboxPortPool:
             self._ensure_schema(active_conn)
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self._db_path), timeout=10, check_same_thread=False)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=5000")
-        return conn
+        return connect_sqlite(
+            self._db_path,
+            pragmas=("PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"),
+        )
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:

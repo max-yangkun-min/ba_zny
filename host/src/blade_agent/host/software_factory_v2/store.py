@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
+from blade_agent.host.sqlite_utils import connect_sqlite
+
 from .models import FactoryV2AgentConfig, FactoryV2Project, FactoryV2Session, FactoryV2Task
 from .schema import ensure_v2_schema
 
@@ -102,9 +104,11 @@ class FactoryV2Store:
         if self._external_conn is not None:
             yield self._external_conn
             return
-        conn = sqlite3.connect(str(self._db_path), check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
+        conn = connect_sqlite(
+            self._db_path,
+            row_factory=sqlite3.Row,
+            pragmas=("PRAGMA journal_mode=WAL",),
+        )
         try:
             yield conn
             conn.commit()

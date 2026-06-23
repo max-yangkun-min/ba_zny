@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
 from blade_agent.host.engine import Engine
 from blade_agent.host.llm import EngineConfig
+from blade_agent.host.sandbox.docker import ResetResult, UpgradeResult
 
 
 class _StubLLM:
@@ -136,3 +138,61 @@ def test_engine_config_reads_sandbox_image_from_env(monkeypatch: pytest.MonkeyPa
     config = EngineConfig(model="test-model")
 
     assert config.sandbox_image == image
+
+
+@pytest.mark.asyncio
+async def test_get_computer_upgrade_status_closes_docker_client(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import docker.errors
+
+    engine = _make_engine(tmp_path)
+    client = SimpleNamespace(close=Mock())
+    monkeypatch.setattr("docker.from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host.engine.read_persistent_container_version",
+        Mock(side_effect=docker.errors.NotFound("missing")),
+    )
+
+    status = await engine.get_computer_upgrade_status("user-1")
+
+    assert status["reason"] == "no_container"
+    client.close.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_upgrade_user_computer_closes_docker_client(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _make_engine(tmp_path)
+    client = SimpleNamespace(close=Mock())
+    monkeypatch.setattr("docker.from_env", lambda: client)
+    monkeypatch.setattr(
+        "blade_agent.host.engine.resolve_newest_local_sandbox_image",
+        Mock(return_value=None),
+    )
+
+    result = await engine.upgrade_user_computer("user-1")
+
+    assert result == UpgradeResult(success=False, error_msg="无可升级的版本")
+    client.close.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_reset_user_computer_closes_docker_client(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _make_engine(tmp_path)
+    client = SimpleNamespace(close=Mock())
+    monkeypatch.setattr("docker.from_env", lambda: client)
+    reset = AsyncMock(return_value=ResetResult(success=False, error_msg="boom"))
+    monkeypatch.setattr("blade_agent.host.engine.reset_docker_user_computer", reset)
+
+    result = await engine.reset_user_computer("user-1")
+
+    assert result == ResetResult(success=False, error_msg="boom")
+    reset.assert_awaited_once_with("user-1", client)
+    client.close.assert_called_once()

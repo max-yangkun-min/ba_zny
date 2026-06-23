@@ -748,7 +748,11 @@ class Engine(
             self._session_manager.index.update_status(session.id, SessionStatus.INTERRUPTED)
         import docker
 
-        result = await reset_docker_user_computer(user_id, docker.from_env())
+        client = docker.from_env()
+        try:
+            result = await reset_docker_user_computer(user_id, client)
+        finally:
+            await asyncio.to_thread(client.close)
         if result.success:
             # Workspace 文件是 host bind mount，不在 named volume 里，必须单独清。
             # 否则下次持久 session 启动时，旧文件会重新 mount 进容器。
@@ -770,21 +774,24 @@ class Engine(
 
         cfg = build_sandbox_config(self._config, network_env=self._network_monitor.current)
         client = docker.from_env()
-        target = resolve_newest_local_sandbox_image(client, cfg.image)
-        if target is None:
-            return UpgradeResult(success=False, error_msg="无可升级的版本")
-        target_version = _sandbox_version_to_string(target[1])
         try:
-            current_semver = _parse_sandbox_version_tag(read_persistent_container_version(user_id, client))
-        except docker.errors.NotFound:
-            current_semver = None
-        if current_semver is not None and current_semver >= target[1]:
-            return UpgradeResult(success=False, error_msg="已是最新版本")
-        for session in self._session_manager.index.list_active_persistent(user_id):
-            self.stop(session.id)
-            await self._execution_runtime.drop_session_async(session.id)
-            self._session_manager.index.update_status(session.id, SessionStatus.INTERRUPTED)
-        return await upgrade_docker_user_computer(user_id, client, target_version)
+            target = resolve_newest_local_sandbox_image(client, cfg.image)
+            if target is None:
+                return UpgradeResult(success=False, error_msg="无可升级的版本")
+            target_version = _sandbox_version_to_string(target[1])
+            try:
+                current_semver = _parse_sandbox_version_tag(read_persistent_container_version(user_id, client))
+            except docker.errors.NotFound:
+                current_semver = None
+            if current_semver is not None and current_semver >= target[1]:
+                return UpgradeResult(success=False, error_msg="已是最新版本")
+            for session in self._session_manager.index.list_active_persistent(user_id):
+                self.stop(session.id)
+                await self._execution_runtime.drop_session_async(session.id)
+                self._session_manager.index.update_status(session.id, SessionStatus.INTERRUPTED)
+            return await upgrade_docker_user_computer(user_id, client, target_version)
+        finally:
+            await asyncio.to_thread(client.close)
 
     async def get_computer_upgrade_status(self, user_id: str) -> dict[str, Any]:
         cfg = build_sandbox_config(self._config, network_env=self._network_monitor.current)
@@ -793,44 +800,47 @@ class Engine(
 
         client = docker.from_env()
         try:
-            current_version = read_persistent_container_version(user_id, client)
-        except docker.errors.NotFound:
-            return {
-                "upgrade_available": False,
-                "reason": "no_container",
-                "current_version": None,
-                "target_version": None,
-            }
-        target = resolve_newest_local_sandbox_image(client, cfg.image)
-        if target is None:
-            return {
-                "upgrade_available": False,
-                "reason": "no_target",
-                "current_version": current_version,
-                "target_version": None,
-            }
-        target_version = _sandbox_version_to_string(target[1])
-        if current_version == "latest":
+            try:
+                current_version = read_persistent_container_version(user_id, client)
+            except docker.errors.NotFound:
+                return {
+                    "upgrade_available": False,
+                    "reason": "no_container",
+                    "current_version": None,
+                    "target_version": None,
+                }
+            target = resolve_newest_local_sandbox_image(client, cfg.image)
+            if target is None:
+                return {
+                    "upgrade_available": False,
+                    "reason": "no_target",
+                    "current_version": current_version,
+                    "target_version": None,
+                }
+            target_version = _sandbox_version_to_string(target[1])
+            if current_version == "latest":
+                return {
+                    "upgrade_available": True,
+                    "reason": "current_latest",
+                    "current_version": current_version,
+                    "target_version": target_version,
+                }
+            current_semver = _parse_sandbox_version_tag(current_version)
+            if current_semver is not None and current_semver >= target[1]:
+                return {
+                    "upgrade_available": False,
+                    "reason": "up_to_date",
+                    "current_version": current_version,
+                    "target_version": target_version,
+                }
             return {
                 "upgrade_available": True,
-                "reason": "current_latest",
+                "reason": "upgrade_available",
                 "current_version": current_version,
                 "target_version": target_version,
             }
-        current_semver = _parse_sandbox_version_tag(current_version)
-        if current_semver is not None and current_semver >= target[1]:
-            return {
-                "upgrade_available": False,
-                "reason": "up_to_date",
-                "current_version": current_version,
-                "target_version": target_version,
-            }
-        return {
-            "upgrade_available": True,
-            "reason": "upgrade_available",
-            "current_version": current_version,
-            "target_version": target_version,
-        }
+        finally:
+            await asyncio.to_thread(client.close)
 
     async def list_sandbox_session_ids(self) -> set[str]:
         return await DockerSandboxProvider.list_alive_session_ids()

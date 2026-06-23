@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from blade_agent.host.sqlite_utils import connect_sqlite
 from croniter import CroniterError, croniter
 
 DEFAULT_TIMEZONE = "Asia/Shanghai"
@@ -189,11 +190,15 @@ class ScheduledTaskStore:
 
     @contextmanager
     def _connection(self):
-        conn = sqlite3.connect(str(self._db_path), timeout=10, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=5000")
-        conn.execute("PRAGMA foreign_keys=ON")
+        conn = connect_sqlite(
+            self._db_path,
+            row_factory=sqlite3.Row,
+            pragmas=(
+                "PRAGMA journal_mode=WAL",
+                "PRAGMA busy_timeout=5000",
+                "PRAGMA foreign_keys=ON",
+            ),
+        )
         try:
             yield conn
         finally:

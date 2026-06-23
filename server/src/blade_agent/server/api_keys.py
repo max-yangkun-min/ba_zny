@@ -9,13 +9,14 @@
 from __future__ import annotations
 
 import hashlib
-import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+
+from blade_agent.host.sqlite_utils import connect_sqlite
 
 KEY_PREFIX = "sk-blade-"
 """所有合法 key 的固定前缀。Bearer 不以此前缀开头时 middleware 应当放行给 cookie 鉴权。"""
@@ -119,9 +120,10 @@ class ApiKeyStore:
 
     @contextmanager
     def _connection(self):
-        conn = sqlite3.connect(str(self._db_path), timeout=10, check_same_thread=False)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=5000")
+        conn = connect_sqlite(
+            self._db_path,
+            pragmas=("PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"),
+        )
         try:
             yield conn
         finally:

@@ -76,9 +76,6 @@ class FakeOidcClient:
             expires_in=604800,
         )
 
-    async def revoke_token(self, token: str) -> None:
-        self.revoke_calls.append(token)
-
 
 class FakeMem0Client:
     def __init__(self) -> None:

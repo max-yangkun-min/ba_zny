@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from blade_agent.host.sqlite_utils import connect_sqlite
+
 
 @dataclass(frozen=True)
 class DagDocument:
@@ -37,10 +39,10 @@ class ProdSolutionStore:
             self._ensure_schema(active_conn)
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self._db_path), timeout=10, check_same_thread=False)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=5000")
-        return conn
+        return connect_sqlite(
+            self._db_path,
+            pragmas=("PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"),
+        )
 
     @contextmanager
     def _connection(self):

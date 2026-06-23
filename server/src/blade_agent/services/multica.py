@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from blade_agent.host.sqlite_utils import connect_sqlite
 from fastapi import HTTPException
 
 
@@ -44,9 +45,10 @@ class AgentPlatformService:
 
     @contextmanager
     def _connection(self):
-        conn = sqlite3.connect(str(self._db_path), timeout=10, check_same_thread=False)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=5000")
+        conn = connect_sqlite(
+            self._db_path,
+            pragmas=("PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"),
+        )
         try:
             yield conn
         finally:
