@@ -1290,6 +1290,43 @@ async def test_chat_orchestrator_emits_pause_tool_name_on_chat_end(
 
 
 @pytest.mark.asyncio
+async def test_chat_orchestrator_emits_chat_run_id_on_failed_chat_end(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        del kwargs
+        raise RuntimeError("provider failed")
+
+    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
+
+    session_manager = _RecordingSessionManager(tmp_path)
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(),
+        session_manager=session_manager,
+        tool_registry=_RecordingToolRegistry(),
+        prompt_builder=_RecordingPromptBuilder(),
+        skill_registry=_RecordingSkillRegistry(),
+        memory_store=_RecordingMemoryStore(),
+    )
+    handler = _RecordingEventHandler()
+
+    with pytest.raises(RuntimeError, match="provider failed"):
+        await orchestrator.chat(
+            ChatRequest(
+                session_id="session-1",
+                message="hello",
+                headless=True,
+            ),
+            event_handler=handler,
+        )
+
+    chat_end = next(event for event in handler.events if event.type == "chat:end")
+    assert chat_end.payload["status"] == "failed"
+    assert chat_end.payload["chat_run_id"]
+
+
+@pytest.mark.asyncio
 async def test_chat_orchestrator_restores_dynamic_tools_after_root_pause(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

@@ -103,12 +103,14 @@ export namespace ChatEndPayloadSchema {
   export type SessionId = (string | null)
   export type Status = (string | null)
   export type FinishReason = (string | null)
+  export type ChatRunId = (string | null)
 
   export interface ChatEndPayload {
   session_id?: SessionId
   status?: Status
   result?: unknown
   finish_reason?: FinishReason
+  chat_run_id?: ChatRunId
   [k: string]: unknown
   }
 }

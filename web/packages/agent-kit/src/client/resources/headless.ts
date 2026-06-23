@@ -1,5 +1,5 @@
 import type { BladeClient } from "../blade-client"
-import type { ChatEndPayload, ChatSendPayload, SystemErrorPayload } from "../types/socket-events"
+import type { ChatEndPayload, ChatSendPayload, ChatStartPayload, SystemErrorPayload } from "../types/socket-events"
 
 export type JsonSchemaObject = Record<string, unknown>
 
@@ -7,6 +7,12 @@ export interface HeadlessRunOptions {
   schema?: JsonSchemaObject | null
   model?: string | null
   timeoutMs?: number
+}
+
+export interface HeadlessRunInSessionResult<T = unknown> {
+  session_id: string
+  chat_run_id: string | null
+  result: T | string
 }
 
 export class HeadlessError extends Error {
@@ -27,20 +33,62 @@ export class HeadlessResource {
   async run<T = unknown>(prompt: string, options: HeadlessRunOptions & { schema: JsonSchemaObject }): Promise<T>
   async run(prompt: string, options?: HeadlessRunOptions): Promise<string>
   async run<T = unknown>(prompt: string, options: HeadlessRunOptions = {}): Promise<T | string> {
-    const timeoutMs = options.timeoutMs ?? 300_000
     const { session_id } = await this.client.sessions.createSessionWithRequest({
       intent: prompt,
       model: options.model ?? null,
     })
-    const socket = this.client.socket()
-    await ensureSocketConnected(socket, timeoutMs)
+    return this.runTracked<T>(session_id, prompt, options, false) as Promise<T | string>
+  }
 
-    return new Promise<T | string>((resolve, reject) => {
+  async runInSession<T = unknown>(
+    sessionId: string,
+    prompt: string,
+    options: HeadlessRunOptions & { schema: JsonSchemaObject },
+  ): Promise<T>
+  async runInSession(sessionId: string, prompt: string, options?: HeadlessRunOptions): Promise<string>
+  async runInSession<T = unknown>(
+    sessionId: string,
+    prompt: string,
+    options: HeadlessRunOptions = {},
+  ): Promise<T | string> {
+    return this.runTracked<T>(sessionId, prompt, options, false) as Promise<T | string>
+  }
+
+  async runWithSession<T = unknown>(
+    prompt: string,
+    options: HeadlessRunOptions & { schema: JsonSchemaObject },
+  ): Promise<HeadlessRunInSessionResult<T>>
+  async runWithSession(prompt: string, options?: HeadlessRunOptions): Promise<HeadlessRunInSessionResult<string>>
+  async runWithSession<T = unknown>(
+    prompt: string,
+    options: HeadlessRunOptions = {},
+  ): Promise<HeadlessRunInSessionResult<T>> {
+    const { session_id } = await this.client.sessions.createSessionWithRequest({
+      intent: prompt,
+      model: options.model ?? null,
+    })
+    return this.runTracked<T>(session_id, prompt, options, true) as Promise<HeadlessRunInSessionResult<T>>
+  }
+
+  private async runTracked<T = unknown>(
+    sessionId: string,
+    prompt: string,
+    options: HeadlessRunOptions,
+    returnEnvelope: boolean,
+  ): Promise<T | string | HeadlessRunInSessionResult<T>> {
+    const timeoutMs = options.timeoutMs ?? 300_000
+    const session_id = sessionId
+    const socket = this.client.socket()
+    await ensureSocketConnected(socket, timeoutMs, { session_id })
+
+    return new Promise<T | string | HeadlessRunInSessionResult<T>>((resolve, reject) => {
       let settled = false
       let stopSent = false
+      let started = false
+      let chatRunId: string | null = null
       let systemErrorTimeout: ReturnType<typeof setTimeout> | null = null
       const timeout = setTimeout(() => {
-        fail(new HeadlessError(`headless run timed out after ${timeoutMs}ms`, { session_id }))
+        fail(new HeadlessError(`headless run timed out after ${timeoutMs}ms`, { session_id, chat_run_id: chatRunId }))
       }, timeoutMs)
 
       const cleanup = (sendStop: boolean) => {
@@ -49,6 +97,7 @@ export class HeadlessResource {
           clearTimeout(systemErrorTimeout)
           systemErrorTimeout = null
         }
+        socket.off("chat:start", onChatStart)
         socket.off("chat:end", onChatEnd)
         socket.off("system:error", onSystemError)
         if (sendStop && !stopSent) {
@@ -62,12 +111,22 @@ export class HeadlessResource {
         if (settled) return
         settled = true
         cleanup(false)
+        if (returnEnvelope) {
+          resolve({ session_id, chat_run_id: chatRunId, result: value })
+          return
+        }
         resolve(value)
       }
       const fail = (error: unknown) => {
         if (settled) return
         settled = true
         cleanup(true)
+        reject(error)
+      }
+      const failWithoutStop = (error: unknown) => {
+        if (settled) return
+        settled = true
+        cleanup(false)
         reject(error)
       }
       const rejectAfterChatEnd = (error: unknown) => {
@@ -77,22 +136,44 @@ export class HeadlessResource {
         reject(error)
       }
 
+      function onChatStart(payload: ChatStartPayload) {
+        if (payload.session_id && payload.session_id !== session_id) return
+        started = true
+      }
+
       function onSystemError(payload: SystemErrorPayload) {
         if (payload.session_id !== session_id) return
+        if (!started) {
+          failWithoutStop(new HeadlessError(payload.message || "headless run failed", {
+            session_id,
+            chat_run_id: chatRunId,
+            event: payload,
+          }))
+          return
+        }
         if (systemErrorTimeout) {
           clearTimeout(systemErrorTimeout)
         }
         systemErrorTimeout = setTimeout(() => {
           systemErrorTimeout = null
-          fail(new HeadlessError(payload.message || "headless run failed", payload))
+          fail(new HeadlessError(payload.message || "headless run failed", {
+            session_id,
+            chat_run_id: chatRunId,
+            event: payload,
+          }))
         }, SYSTEM_ERROR_CHAT_END_GRACE_MS)
       }
 
       function onChatEnd(payload: ChatEndPayload) {
         if (payload.session_id && payload.session_id !== session_id) return
+        chatRunId = typeof payload.chat_run_id === "string" ? payload.chat_run_id : chatRunId
         const result = payload.result
         if (payload.status === "failed") {
-          rejectAfterChatEnd(new HeadlessError(errorMessageFromResult(result) ?? "headless run failed", payload))
+          rejectAfterChatEnd(new HeadlessError(errorMessageFromResult(result) ?? "headless run failed", {
+            session_id,
+            chat_run_id: chatRunId,
+            event: payload,
+          }))
           return
         }
         try {
@@ -102,6 +183,7 @@ export class HeadlessResource {
         }
       }
 
+      socket.on("chat:start", onChatStart)
       socket.on("chat:end", onChatEnd)
       socket.on("system:error", onSystemError)
       socket.emit("session:subscribe", { session_id })
@@ -143,18 +225,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-function ensureSocketConnected(socket: ReturnType<BladeClient["socket"]>, timeoutMs: number): Promise<void> {
+function ensureSocketConnected(
+  socket: ReturnType<BladeClient["socket"]>,
+  timeoutMs: number,
+  detail: Record<string, unknown>,
+): Promise<void> {
   if (socket.connected) {
     return Promise.resolve()
   }
   return new Promise((resolve, reject) => {
     let settled = false
     const timeout = setTimeout(() => {
-      finish(() => reject(new HeadlessError(`socket connection timed out after ${timeoutMs}ms`)))
+      finish(() => reject(new HeadlessError(`socket connection timed out after ${timeoutMs}ms`, detail)))
     }, timeoutMs)
     const onConnect = () => finish(resolve)
     const onConnectError = (error: unknown) => {
-      finish(() => reject(new HeadlessError("socket connection failed", error)))
+      finish(() => reject(new HeadlessError("socket connection failed", { ...detail, event: error })))
     }
     const finish = (callback: () => void) => {
       if (settled) return

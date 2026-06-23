@@ -147,7 +147,7 @@ class PayloadLogStore:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT p.id, p.seq, p.model, p.request_body_json,
+                SELECT p.id, p.seq, p.chat_run_id, p.model, p.request_body_json,
                        p.response_summary_json, p.started_at, p.finished_at,
                        p.duration_ms, p.error, COUNT(a.id)
                 FROM llm_payloads p
@@ -560,20 +560,21 @@ class PayloadLogStore:
 
     @staticmethod
     def _payload_summary(row: tuple[Any, ...]) -> dict[str, Any]:
-        request_body = json.loads(str(row[3]))
-        response = json.loads(str(row[4])) if row[4] else {}
+        request_body = json.loads(str(row[4]))
+        response = json.loads(str(row[5])) if row[5] else {}
         return {
             "id": row[0],
             "seq": row[1],
-            "model": row[2],
-            "started_at": row[5],
-            "finished_at": row[6],
-            "duration_ms": row[7],
-            "error": row[8],
+            "chat_run_id": row[2],
+            "model": row[3],
+            "started_at": row[6],
+            "finished_at": row[7],
+            "duration_ms": row[8],
+            "error": row[9],
             "message_count": len(request_body.get("messages") or []),
             "tools_count": len(request_body.get("tools") or []),
             "finish_reason": response.get("finish_reason"),
-            "annotation_count": row[9],
+            "annotation_count": row[10],
         }
 
     @staticmethod

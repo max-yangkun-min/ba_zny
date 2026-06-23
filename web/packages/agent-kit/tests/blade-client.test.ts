@@ -385,6 +385,102 @@ describe("BladeClient", () => {
     await expect(client.headless.run("run")).resolves.toBe("done")
   })
 
+  it("runs headless requests in an existing session", async () => {
+    const fetchSpy = mockFetch(jsonResponse({ session_id: "should-not-be-used" }))
+    const client = new BladeClient({ baseUrl: "http://x" })
+    const socket = new FakeSocket()
+    vi.spyOn(client, "socket").mockReturnValue(socket as never)
+    socket.onEmit("chat:send", () => {
+      socket.dispatch("chat:end", {
+        session_id: "session-existing",
+        status: "completed",
+        chat_run_id: "run-1",
+        result: { result: "done", err_msg: "" },
+      })
+    })
+
+    await expect(client.headless.runInSession("session-existing", "run")).resolves.toBe("done")
+
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(socket.emits).toContainEqual(["session:subscribe", { session_id: "session-existing" }])
+    expect(socket.emits).toContainEqual([
+      "chat:send",
+      {
+        session_id: "session-existing",
+        message: "run",
+        headless: true,
+        output_schema: null,
+        model: null,
+      },
+    ])
+    expect(socket.emits).toContainEqual(["session:unsubscribe", { session_id: "session-existing" }])
+  })
+
+  it("runs headless requests and returns session metadata", async () => {
+    mockFetch(jsonResponse({ session_id: "session-1" }))
+    const client = new BladeClient({ baseUrl: "http://x" })
+    const socket = new FakeSocket()
+    vi.spyOn(client, "socket").mockReturnValue(socket as never)
+    socket.onEmit("chat:send", () => {
+      socket.dispatch("chat:end", {
+        session_id: "session-1",
+        status: "completed",
+        chat_run_id: "run-1",
+        result: { answer: "ok", err_msg: "" },
+      })
+    })
+
+    await expect(
+      client.headless.runWithSession<{ answer: string }>("run", {
+        schema: { type: "object", properties: { answer: { type: "string" } } },
+      }),
+    ).resolves.toEqual({
+      session_id: "session-1",
+      chat_run_id: "run-1",
+      result: { answer: "ok" },
+    })
+  })
+
+  it("keeps session metadata when runWithSession cannot connect", async () => {
+    mockFetch(jsonResponse({ session_id: "session-1" }))
+    const client = new BladeClient({ baseUrl: "http://x" })
+    const socket = new FakeSocket()
+    socket.connected = false
+    socket.connect = vi.fn(() => {
+      socket.dispatch("connect_error", new Error("boom"))
+    })
+    vi.spyOn(client, "socket").mockReturnValue(socket as never)
+
+    await expect(client.headless.runWithSession("run")).rejects.toMatchObject({
+      detail: expect.objectContaining({ session_id: "session-1" }),
+      message: "socket connection failed",
+    })
+  })
+
+  it("rejects pre-start same-session system errors without consuming another run's chat end", async () => {
+    const client = new BladeClient({ baseUrl: "http://x" })
+    const socket = new FakeSocket()
+    vi.spyOn(client, "socket").mockReturnValue(socket as never)
+    socket.onEmit("chat:send", () => {
+      socket.dispatch("system:error", {
+        session_id: "session-existing",
+        message: "Session already has an active chat",
+      })
+      socket.dispatch("chat:end", {
+        session_id: "session-existing",
+        status: "completed",
+        chat_run_id: "other-run",
+        result: { result: "wrong run", err_msg: "" },
+      })
+    })
+
+    await expect(client.headless.runInSession("session-existing", "run")).rejects.toMatchObject({
+      detail: expect.objectContaining({ session_id: "session-existing" }),
+      message: "Session already has an active chat",
+    })
+    expect(socket.emits.some(([event]) => event === "chat:stop")).toBe(false)
+  })
+
   it("rejects headless runs on err_msg", async () => {
     mockFetch(jsonResponse({ session_id: "session-1" }))
     const client = new BladeClient({ baseUrl: "http://x" })
@@ -410,11 +506,17 @@ describe("BladeClient", () => {
       socket.dispatch("chat:end", {
         session_id: "session-1",
         status: "failed",
+        chat_run_id: "run-1",
         result: { err_msg: "未通过 submit_result 交付最终结果" },
       })
     })
 
-    await expect(client.headless.run("run")).rejects.toThrow("未通过 submit_result 交付最终结果")
+    const rejection = expect(client.headless.run("run")).rejects.toMatchObject({
+      detail: expect.objectContaining({ session_id: "session-1", chat_run_id: "run-1" }),
+      message: "未通过 submit_result 交付最终结果",
+    })
+
+    await rejection
     expect(socket.emits.some(([event]) => event === "chat:stop")).toBe(false)
     expect(socket.emits).toContainEqual(["session:unsubscribe", { session_id: "session-1" }])
   })
@@ -426,6 +528,7 @@ describe("BladeClient", () => {
     const socket = new FakeSocket()
     vi.spyOn(client, "socket").mockReturnValue(socket as never)
     socket.onEmit("chat:send", () => {
+      socket.dispatch("chat:start", { session_id: "session-1" })
       socket.dispatch("system:error", { session_id: "session-1", message: "boom" })
     })
 
@@ -445,6 +548,7 @@ describe("BladeClient", () => {
     const socket = new FakeSocket()
     vi.spyOn(client, "socket").mockReturnValue(socket as never)
     socket.onEmit("chat:send", () => {
+      socket.dispatch("chat:start", { session_id: "session-1" })
       socket.dispatch("system:error", { session_id: "session-1", message: "empty output" })
       socket.dispatch("chat:end", {
         session_id: "session-1",

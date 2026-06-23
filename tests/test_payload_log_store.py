@@ -46,6 +46,19 @@ async def test_payload_store_preserves_fifo_per_session(tmp_path: Path) -> None:
         await store.aclose()
 
 
+def test_payload_summary_includes_chat_run_id(tmp_path: Path) -> None:
+    store = PayloadLogStore.for_workspace(tmp_path)
+    record = _record("s1", "hello")
+
+    store._apply("insert", record)  # noqa: SLF001
+
+    summaries = store.list_payloads("s1")
+    assert summaries[0]["chat_run_id"] == "run-1"
+    detail = store.get_payload("s1", record.id)
+    assert detail is not None
+    assert detail["chat_run_id"] == "run-1"
+
+
 @pytest.mark.asyncio
 async def test_payload_store_updates_response_and_purges_annotations(tmp_path: Path) -> None:
     store = PayloadLogStore.for_workspace(tmp_path)

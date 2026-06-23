@@ -733,6 +733,7 @@ class ChatOrchestrator:
                 request.session_id,
                 status="interrupted",
                 duration_ms=duration_ms,
+                chat_run_id=chat_run_id,
             )
             finish_chat_tracing(
                 provider=self._tracing_provider,
@@ -750,6 +751,7 @@ class ChatOrchestrator:
             failed_end_payload: dict[str, Any] = {
                 "status": "failed",
                 "duration_ms": duration_ms,
+                "chat_run_id": chat_run_id,
             }
             if request.headless:
                 failed_end_payload["result"] = build_headless_exception_result(
@@ -823,6 +825,7 @@ class ChatOrchestrator:
             "status": status,
             "duration_ms": duration_ms,
             "finish_reason": loop_result.finish_reason,
+            "chat_run_id": chat_run_id,
         }
         structured_result: dict[str, Any] | None = None
         if request.headless:

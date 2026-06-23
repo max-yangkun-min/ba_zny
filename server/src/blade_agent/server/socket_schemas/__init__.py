@@ -53,6 +53,7 @@ class ChatEnd(_AllowExtraModel):
     status: str | None = None
     result: Any | None = None
     finish_reason: str | None = None
+    chat_run_id: str | None = None
 
 
 class ChatStart(_AllowExtraModel):
