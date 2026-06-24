@@ -108,7 +108,9 @@ function VibeCodingV2PreviewPanel({ sessionId }: { sessionId: string }) {
     queryFn: ({ signal }) => sessionsApi.getSession(sessionId, { signal }),
     refetchInterval: 8000,
   })
-  const previewPort = session?.ports?.find((item) => item.container_port === 5000)
+  // 同号映射后端口动态分配，约定第一个（最小）端口为前端、用户访问入口。
+  // 后端已按端口升序返回，取第一个即可。
+  const previewPort = session?.ports?.[0]
   const baseUrl = previewPort ? `http://${window.location.hostname}:${previewPort.host_port}` : null
   const { data: probe, isLoading: isProbeLoading } = useQuery({
     queryKey: ["vibe-coding-v2-preview-probe", sessionId, baseUrl],

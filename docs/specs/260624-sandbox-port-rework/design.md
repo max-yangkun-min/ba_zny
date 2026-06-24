@@ -18,7 +18,7 @@ graph TD
         B1 -->|read| B4[提示词: 端口21345]
         B5[reaper] -.->|不再释放端口| B1
         B6[会话删除] -->|release| B1
-        B7[端口池耗尽] -->|LRU回收| B1
+        B7[启动对账 reconcile] -->|清理已删除会话残留| B1
     end
 ```
 
@@ -110,69 +110,19 @@ graph TD
 - 新方案：`reap_sandbox_orphans()` 不传 on_reap（或传 None）
 - 容器被回收时不再释放端口
 
-### 变更 7：端口释放与回收（R-02, R-03）
+### 变更 7：端口释放（R-02, R-03）
 
 **文件**: `server/src/blade_agent/server/routes/sessions.py`
 
 **改什么**:
 - 会话删除时：无条件释放端口（当前仅对非持久会话释放）
 
-**文件**: `server/src/blade_agent/services/sandbox_port_pool.py`
+> **已裁剪（本次不做）**：原计划的「端口池耗尽 → `reclaim_ports` 回收未置顶会话 → 重试分配」自动回收机制本次不落地。
+> 端口段 21000–25000 共 4000 个、每会话 3 个 ≈ 1333 并发会话，叠加 `reconcile`（启动对账清理已删除会话残留端口）与删除即释放，实际耗尽概率极低；真耗尽时 `allocate()` 抛 `SandboxPortPoolExhausted`，由 `409` 兜底即可。等真出现容量压力再补回收逻辑，避免提前引入未被触发的复杂度。
 
-**新增方法**: `reclaim_ports(needed: int, db_path: str) -> int`
-- 事务边界：在同一 SQLite 连接内完成候选查询和释放，避免跨连接锁问题
-- 直接查 `sessions` 表（同库）获取 `is_pinned` 和 `last_sequence`，不依赖 SessionIndex
-- SQL: `SELECT s.id FROM sessions s JOIN sandbox_port_pool p ON s.id = p.session_id WHERE s.is_pinned = 0 GROUP BY s.id ORDER BY s.last_sequence ASC`
-- 逐个释放直到可用端口 >= needed
-- 所有候选都置顶时：抛异常（端口真的不够了，不能回收置顶会话）
+### 变更 8：端口变化通知（R-08）—— 已裁剪（本次不做）
 
-**触发时机**: 在 `allocate()` 发现可用端口不足时调用 reclaim，然后重试分配
-
-### 变更 8：端口变化通知（R-08）
-
-**持久化变化记录**（解决 hook 实例不持久的问题）：
-
-在 `sandbox_port_pool` 表同库新增表或在现有表加列：
-```sql
--- 方案：在 sandbox_port_pool 表所在库新增通知表
-CREATE TABLE IF NOT EXISTS sandbox_port_change_notifications (
-    session_id TEXT NOT NULL,
-    old_ports TEXT NOT NULL,   -- JSON: [21345, 21346, 21347]
-    new_ports TEXT NOT NULL,   -- JSON: [21400, 21401, 21402]
-    created_at REAL NOT NULL,
-    consumed_at REAL,          -- NULL = 未消费
-    PRIMARY KEY (session_id, created_at)
-);
-```
-
-**写入时机**: 在 `reclaim_ports` + 重新 `allocate` 完成后，如果某会话的端口发生了变化，写入通知记录。
-
-**文件**: 新建 `host/src/blade_agent/host/orchestrator/port_change_hook.py`
-
-**实现**:
-```python
-class PortChangeNotificationHook:
-    """消费端口变化通知，注入一次性 system reminder。"""
-
-    def __init__(self, session_id: str, db_path: str):
-        self._session_id = session_id
-        self._db_path = db_path
-
-    async def prepare_llm_request(self, request: LlmRequestHookInput):
-        # 查询未消费的通知
-        notification = self._consume_notification()
-        if notification:
-            reminder = f"端口已变更：旧端口 {notification['old_ports']} → 新端口 {notification['new_ports']}"
-            messages = list(request.messages) + [system_reminder(reminder)]
-            return LlmRequestHookOutput(messages=messages, changed=True)
-        return None
-
-    def _consume_notification(self):
-        # 查询 consumed_at IS NULL 的记录，标记 consumed_at = now，返回内容
-        ...
-```
-
-**注册**: 在 `chat.py` 的 hook 注册位置（约 L601-614），独立于 CompressLlmRequestHook 注册（不依赖 compactor 是否启用）。
+> 端口变化通知（`sandbox_port_change_notifications` 表 + `PortChangeNotificationHook` 一次性 system reminder）是变更 7 自动回收机制的下游：只有端口在会话期间被回收重分配，才需要通知智能体「旧端口 → 新端口」。既然变更 7 的自动回收本次不做，端口在会话存活期间恒定不变，本变更一并裁剪。
 
 ### 变更 9：前端端口查询路由简化
 
@@ -203,9 +153,9 @@ class PortChangeNotificationHook:
 - 全类型会话分配：所有 solution_id 都分配 3 个端口
 - reaper 不释放端口：容器回收后端口仍在
 - 会话删除释放端口：delete_session 后端口回池
-- 池耗尽回收：跳过 pinned，按 last_sequence ASC 回收
-- 端口变化通知：变化后出现一次 reminder，不进历史，后续轮不重复
 - reconcile 新语义：只清理 sessions 表中不存在的会话端口
+
+> 变更 7/8 裁剪后，「池耗尽回收」「端口变化通知」两项测试一并移除。
 
 ## 数据流（新方案）
 
@@ -235,10 +185,8 @@ class PortChangeNotificationHook:
   → port_pool.release(sid)  释放端口 ✓
 
 端口池耗尽
-  → allocate 发现不足 → reclaim_ports(needed=3)
-  → 查 sessions 表：未置顶 + last_sequence ASC
-  → 逐个 release → 重试 allocate
-  → 如果新端口 != 该会话旧端口 → 写 port_change_notifications
+  → allocate 抛 SandboxPortPoolExhausted → 409 兜底
+  → （自动回收 reclaim_ports / 端口变化通知本次裁剪，见变更 7/8）
 
 启动对账
   → reconcile：查 sandbox_port_pool 中 session_id 不在 sessions 表的 → 释放

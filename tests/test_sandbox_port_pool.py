@@ -61,20 +61,6 @@ def _create_sessions_table(db_path: Path, session_ids: list[str]) -> None:
         conn.close()
 
 
-def _set_session_attrs(
-    db_path: Path, session_id: str, *, is_pinned: int = 0, last_sequence: int = 0
-) -> None:
-    conn = sqlite3.connect(str(db_path))
-    try:
-        conn.execute(
-            "UPDATE sessions SET is_pinned=?, last_sequence=? WHERE id=?",
-            (is_pinned, last_sequence, session_id),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-
 def _allocate(pool: SandboxPortPool, session_id: str, *, count: int) -> list[PortBinding]:
     return pool.allocate(session_id, count=count, unavailable_host_ports=set())
 
@@ -198,50 +184,6 @@ def test_reconcile_releases_deleted_sessions(tmp_path: Path) -> None:
         (21001, "alive", 21001),
         (21002, "alive", 21002),
     ]
-
-
-def test_reclaim_ports_by_last_sequence(tmp_path: Path) -> None:
-    """端口耗尽时按 last_sequence ASC 回收未置顶会话。"""
-    db_path = tmp_path / "sessions.db"
-    pool = _pool(tmp_path, host_start=21000, host_end=21008)
-    _create_sessions_table(db_path, ["light", "heavy", "pinned"])
-    _set_session_attrs(db_path, "light", last_sequence=2)
-    _set_session_attrs(db_path, "heavy", last_sequence=50)
-    _set_session_attrs(db_path, "pinned", is_pinned=1, last_sequence=1)
-
-    _allocate(pool, "light", count=3)
-    _allocate(pool, "heavy", count=3)
-    _allocate(pool, "pinned", count=3)
-
-    freed = pool.reclaim_ports(needed=3)
-
-    assert freed == 3
-    # light 被回收（last_sequence 最小），heavy 和 pinned 保留
-    remaining = _active_rows(db_path)
-    remaining_sessions = {r[1] for r in remaining}
-    assert "light" not in remaining_sessions
-    assert "heavy" in remaining_sessions
-    assert "pinned" in remaining_sessions
-
-
-def test_reclaim_skips_pinned_sessions(tmp_path: Path) -> None:
-    """即使 pinned 会话 last_sequence 最小，也不会被回收。"""
-    db_path = tmp_path / "sessions.db"
-    pool = _pool(tmp_path, host_start=21000, host_end=21005)
-    _create_sessions_table(db_path, ["pinned", "unpinned"])
-    _set_session_attrs(db_path, "pinned", is_pinned=1, last_sequence=1)
-    _set_session_attrs(db_path, "unpinned", last_sequence=100)
-
-    _allocate(pool, "pinned", count=3)
-    _allocate(pool, "unpinned", count=3)
-
-    freed = pool.reclaim_ports(needed=3)
-
-    assert freed == 3
-    remaining = _active_rows(db_path)
-    remaining_sessions = {r[1] for r in remaining}
-    assert "pinned" in remaining_sessions
-    assert "unpinned" not in remaining_sessions
 
 
 def test_port_probe_uses_all_interfaces(monkeypatch) -> None:

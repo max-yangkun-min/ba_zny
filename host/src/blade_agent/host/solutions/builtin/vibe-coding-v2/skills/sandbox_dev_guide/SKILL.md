@@ -24,11 +24,11 @@ flowchart TD
 
 ## 可用端口
 
-你跑在一个沙盒容器里。启动服务时必须绑定到「容器内端口」（host 必须用 `0.0.0.0`），用户则通过「用户访问地址」访问。
+你跑在一个沙盒容器里。对外开放的端口由运行时分配，列在 AGENTS.md 的端口表里——**表里的端口号就是用户访问地址里的端口号（同号）**。监听时 host 必须用 `0.0.0.0`。
 
-**约定：前端用 5000、后端用 5001。**
-
-容器内端口与用户访问地址的映射关系由运行时注入，详见 AGENTS.md 中的端口表。
+**约定：**
+- **前端**用端口表里的**第一个端口**——用户直接访问的就是它。下文命令里的 `<前端端口>` 一律替换成这个端口号。
+- **后端**用容器内 `5001`：它只供前端通过 vite proxy 转发，不对外暴露，因此固定用 5001 即可，不占用对外端口。
 
 ## 服务管理（tmux）
 
@@ -37,11 +37,11 @@ flowchart TD
 ### 启动服务
 
 ```bash
-# 后端（session 名: backend）
+# 后端（session 名: backend）：监听容器内 5001，仅供前端代理访问
 tmux new-session -d -s backend "cd $PROJECT_NAME/backend && pip install -r requirements.txt && python -m uvicorn app:app --port 5001 --host 0.0.0.0"
 
-# 前端（session 名: frontend）
-tmux new-session -d -s frontend "cd $PROJECT_NAME/frontend && npm install && npm run dev -- --port 5000 --host 0.0.0.0"
+# 前端（session 名: frontend）：监听 <前端端口>（= 端口表第一个端口 = 用户访问端口）
+tmux new-session -d -s frontend "cd $PROJECT_NAME/frontend && npm install && npm run dev -- --port <前端端口> --host 0.0.0.0"
 ```
 
 ### 查看状态
@@ -62,8 +62,7 @@ tmux new-session -d -s backend "cd $PROJECT_NAME/backend && python -m uvicorn ap
 ### 查看端口占用
 
 ```bash
-lsof -i :5000-5004
-ss -ltnp
+ss -ltnp        # 查看所有监听端口
 ```
 
 ## 前后端通信
@@ -77,13 +76,13 @@ ss -ltnp
 服务起好后，在容器内用 `localhost` + 容器内端口自测，确认进程真的在监听、接口能返回：
 
 ```bash
-curl -i "http://localhost:5000/"        # 前端
-curl -i "http://localhost:5001/api/..."  # 后端接口
+curl -i "http://localhost:<前端端口>/"   # 前端
+curl -i "http://localhost:5001/api/..."  # 后端接口（容器内）
 ```
 
 ## 把界面展示给用户
 
-应用跑起来、自测通过后，用 `blade ui` 把它显示到用户界面右侧的预览区。地址用端口表里的「用户访问地址」：
+应用跑起来、自测通过后，用 `blade ui` 把它显示到用户界面右侧的预览区。地址用端口表里前端端口那行的「访问地址」：
 
 ```bash
 # 把应用推到右侧预览

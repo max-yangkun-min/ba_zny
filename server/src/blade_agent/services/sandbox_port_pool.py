@@ -88,18 +88,6 @@ class SandboxPortPool:
             "CREATE INDEX IF NOT EXISTS idx_sandbox_port_session "
             "ON sandbox_port_pool(session_id)"
         )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS sandbox_port_change_notifications (
-                session_id TEXT NOT NULL,
-                old_ports TEXT NOT NULL,
-                new_ports TEXT NOT NULL,
-                created_at REAL NOT NULL,
-                consumed_at REAL,
-                PRIMARY KEY (session_id, created_at)
-            )
-            """
-        )
         rows = [
             (port,)
             for port in range(self._host_port_start, self._host_port_end + 1)
@@ -230,41 +218,6 @@ class SandboxPortPool:
             )
             conn.commit()
             return int(cursor.rowcount)
-
-    def reclaim_ports(self, needed: int) -> int:
-        """端口池不足时，回收未置顶且轮数最少的会话端口。"""
-        with self._connection() as conn:
-            candidates = conn.execute(
-                """
-                SELECT DISTINCT p.session_id, s.last_sequence
-                FROM sandbox_port_pool p
-                JOIN sessions s ON p.session_id = s.id
-                WHERE s.is_pinned = 0
-                  AND p.host_port BETWEEN ? AND ?
-                ORDER BY s.last_sequence ASC
-                """,
-                (self._host_port_start, self._host_port_end),
-            ).fetchall()
-
-            freed = 0
-            now = time.time()
-            for session_id, _ in candidates:
-                if freed >= needed:
-                    break
-                cursor = conn.execute(
-                    """
-                    UPDATE sandbox_port_pool
-                    SET session_id=NULL,
-                        container_port=NULL,
-                        allocated_at=NULL,
-                        released_at=?
-                    WHERE session_id=?
-                    """,
-                    (now, session_id),
-                )
-                freed += int(cursor.rowcount)
-            conn.commit()
-            return freed
 
     def _active_bindings(
         self,
