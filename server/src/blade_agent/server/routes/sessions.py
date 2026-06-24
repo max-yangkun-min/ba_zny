@@ -513,9 +513,14 @@ async def delete_session(session_id: str, user_id: str = Depends(get_current_use
         raise HTTPException(404, "Session not found")
     if session.user_id != user_id:
         raise HTTPException(403, "Access denied")
+    # 清理会话级临时环境变量，避免已删除会话的 runtime_env（可能含敏感值）长期驻留内存。
     get_runtime_env_store().clear(session_id)
+    is_persistent = bool(getattr(session, "is_persistent", False))
     deleted = await engine.delete_session_async(session_id)
-    if deleted:
+    # 持久会话的 docker 容器不随 delete_session_async 移除（仍在运行、宿主端口仍被占用）。
+    # 此时若立刻释放端口池行，后续会话可能分配到同一宿主端口，导致 docker 启动新沙盒时端口冲突。
+    # 因此保留端口池行，待容器被 reaper 回收 / reset 后，由 reconcile（按 sessions 表存在性）兜底释放。
+    if deleted and not is_persistent:
         get_sandbox_port_pool().release(session_id)
     return {"deleted": deleted}
 
