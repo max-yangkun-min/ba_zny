@@ -73,6 +73,10 @@ class BuiltinToolProvider:
                                             "required": ["label", "description"],
                                         },
                                     },
+                                    "multiSelect": {
+                                        "type": "boolean",
+                                        "description": "是否允许多选。默认 false（单选）；设为 true 时用户可勾选多个选项。",
+                                    },
                                 },
                                 "required": ["question", "options"],
                             },
