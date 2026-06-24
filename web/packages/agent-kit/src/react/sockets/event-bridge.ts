@@ -1061,7 +1061,7 @@ export class AgentSocket {
       this.socket.timeout(5_000).emit(
         "session:subscribe",
         { session_id: sessionId },
-        (err: Error | null, response?: { ok?: boolean; message?: string }) => {
+        (err: Error | null, response?: { ok?: boolean; message?: string; is_running?: boolean }) => {
           if (err) {
             reject(err)
             return
@@ -1072,6 +1072,13 @@ export class AgentSocket {
           }
           if (this.requestedJoins.has(sessionId)) {
             this.joinedSessions.add(sessionId)
+          }
+          if (response?.is_running) {
+            useSessionStore.getState().updateSessionStatus(sessionId, "running")
+            useChatStore.getState().setStreaming(sessionId, true)
+          } else if (useChatStore.getState().isStreaming[sessionId]) {
+            useChatStore.getState().setStreaming(sessionId, false)
+            void this._syncSessionTurnsFromHistory(sessionId)
           }
           resolve()
         },

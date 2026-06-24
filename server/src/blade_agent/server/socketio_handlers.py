@@ -657,7 +657,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         workspace_path = engine.get_session_sandbox(session_id)
         if isinstance(workspace_path, Path):
             await workspace_watchers.subscribe(sid, session_id, workspace_path)
-        return {"ok": True, "session_id": session_id, "room": room}
+        bg = get_background_sessions()
+        is_running = session_id in bg and not bg[session_id].done()
+        return {"ok": True, "session_id": session_id, "room": room, "is_running": is_running}
 
     @sio.on("session:unsubscribe")  # type: ignore[misc]
     async def unsubscribe(sid: str, data: dict[str, Any]) -> None:
