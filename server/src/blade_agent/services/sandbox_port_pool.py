@@ -13,10 +13,9 @@ import time
 
 from blade_agent.host.sqlite_utils import connect_sqlite
 
-HOST_PORT_START = 30000
-HOST_PORT_END = 30499
-CONTAINER_PORT_START = 5000
-DEFAULT_ALLOCATION_COUNT = 5
+HOST_PORT_START = 21000
+HOST_PORT_END = 25000
+DEFAULT_ALLOCATION_COUNT = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,7 +42,6 @@ class SandboxPortPool:
         conn: sqlite3.Connection | None = None,
         host_port_start: int = HOST_PORT_START,
         host_port_end: int = HOST_PORT_END,
-        container_port_start: int = CONTAINER_PORT_START,
     ) -> None:
         if host_port_end < host_port_start:
             raise ValueError("host_port_end must be greater than or equal to host_port_start")
@@ -52,7 +50,6 @@ class SandboxPortPool:
         self._lock = threading.Lock()
         self._host_port_start = host_port_start
         self._host_port_end = host_port_end
-        self._container_port_start = container_port_start
         with self._connection() as active_conn:
             self._ensure_schema(active_conn)
 
@@ -91,6 +88,18 @@ class SandboxPortPool:
             "CREATE INDEX IF NOT EXISTS idx_sandbox_port_session "
             "ON sandbox_port_pool(session_id)"
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sandbox_port_change_notifications (
+                session_id TEXT NOT NULL,
+                old_ports TEXT NOT NULL,
+                new_ports TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                consumed_at REAL,
+                PRIMARY KEY (session_id, created_at)
+            )
+            """
+        )
         rows = [
             (port,)
             for port in range(self._host_port_start, self._host_port_end + 1)
@@ -112,14 +121,6 @@ class SandboxPortPool:
             raise ValueError("session_id is required")
         if count < 1:
             raise ValueError("count must be greater than zero")
-        unavailable = (
-            unavailable_host_ports
-            if unavailable_host_ports is not None
-            else _detect_unavailable_host_ports(
-                self._host_port_start,
-                self._host_port_end,
-            )
-        )
 
         with self._connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -140,12 +141,18 @@ class SandboxPortPool:
                     SELECT host_port
                     FROM sandbox_port_pool
                     WHERE session_id IS NULL
+                      AND host_port BETWEEN ? AND ?
                     ORDER BY host_port
-                    """
+                    """,
+                    (self._host_port_start, self._host_port_end),
                 ).fetchall()
-                if int(row[0]) not in unavailable
             ]
-            ports = _first_contiguous_block(candidates, count)
+            unavailable = (
+                unavailable_host_ports
+                if unavailable_host_ports is not None
+                else set()
+            )
+            ports = _first_contiguous_block_with_probe(candidates, count, unavailable)
             if ports is None:
                 conn.rollback()
                 raise SandboxPortPoolExhausted(
@@ -154,17 +161,16 @@ class SandboxPortPool:
 
             now = time.time()
             bindings: list[PortBinding] = []
-            for index, host_port in enumerate(ports):
-                container_port = self._container_port_start + index
+            for host_port in ports:
                 conn.execute(
                     """
                     UPDATE sandbox_port_pool
                     SET session_id=?, container_port=?, allocated_at=?, released_at=NULL
                     WHERE host_port=? AND session_id IS NULL
                     """,
-                    (session_id, container_port, now, host_port),
+                    (session_id, host_port, now, host_port),
                 )
-                bindings.append(PortBinding(host_port, container_port))
+                bindings.append(PortBinding(host_port, host_port))
             conn.commit()
             return bindings
 
@@ -206,38 +212,59 @@ class SandboxPortPool:
             ).fetchall()
         return {str(row[0]) for row in rows if row[0]}
 
-    def reconcile(self, alive_session_ids: set[str]) -> int:
-        normalized = {session_id for session_id in alive_session_ids if session_id}
+    def reconcile(self) -> int:
+        """释放 sessions 表中已不存在的会话所占端口。"""
         with self._connection() as conn:
-            active_rows = conn.execute(
-                """
-                SELECT DISTINCT session_id
-                FROM sandbox_port_pool
-                WHERE session_id IS NOT NULL
-                """
-            ).fetchall()
-            stale_ids = [
-                str(row[0])
-                for row in active_rows
-                if str(row[0]) not in normalized
-            ]
-            if not stale_ids:
-                return 0
             now = time.time()
-            placeholders = ",".join("?" for _ in stale_ids)
             cursor = conn.execute(
-                f"""
+                """
                 UPDATE sandbox_port_pool
                 SET session_id=NULL,
                     container_port=NULL,
                     allocated_at=NULL,
                     released_at=?
-                WHERE session_id IN ({placeholders})
+                WHERE session_id IS NOT NULL
+                  AND session_id NOT IN (SELECT id FROM sessions)
                 """,
-                (now, *stale_ids),
+                (now,),
             )
             conn.commit()
             return int(cursor.rowcount)
+
+    def reclaim_ports(self, needed: int) -> int:
+        """端口池不足时，回收未置顶且轮数最少的会话端口。"""
+        with self._connection() as conn:
+            candidates = conn.execute(
+                """
+                SELECT DISTINCT p.session_id, s.last_sequence
+                FROM sandbox_port_pool p
+                JOIN sessions s ON p.session_id = s.id
+                WHERE s.is_pinned = 0
+                  AND p.host_port BETWEEN ? AND ?
+                ORDER BY s.last_sequence ASC
+                """,
+                (self._host_port_start, self._host_port_end),
+            ).fetchall()
+
+            freed = 0
+            now = time.time()
+            for session_id, _ in candidates:
+                if freed >= needed:
+                    break
+                cursor = conn.execute(
+                    """
+                    UPDATE sandbox_port_pool
+                    SET session_id=NULL,
+                        container_port=NULL,
+                        allocated_at=NULL,
+                        released_at=?
+                    WHERE session_id=?
+                    """,
+                    (now, session_id),
+                )
+                freed += int(cursor.rowcount)
+            conn.commit()
+            return freed
 
     def _active_bindings(
         self,
@@ -249,34 +276,36 @@ class SandboxPortPool:
             SELECT host_port, container_port
             FROM sandbox_port_pool
             WHERE session_id=?
-            ORDER BY container_port, host_port
+            ORDER BY host_port
             """,
             (session_id,),
         ).fetchall()
         return [PortBinding(int(row[0]), int(row[1])) for row in rows]
 
 
-def _detect_unavailable_host_ports(start: int, end: int) -> set[int]:
-    unavailable: set[int] = set()
+def _first_contiguous_block_with_probe(
+    candidates: list[int],
+    count: int,
+    known_unavailable: set[int],
+) -> list[int] | None:
+    """在候选端口中找到第一个连续块，对未知端口懒探测可用性。"""
+    if count < 1:
+        return None
     check_ipv6 = _ipv6_loopback_available()
-    for port in range(start, end + 1):
+    run: list[int] = []
+    previous: int | None = None
+    for port in candidates:
+        if port in known_unavailable:
+            run = []
+            previous = None
+            continue
         if not _can_bind_port(port, socket.AF_INET) or (
             check_ipv6 and not _can_bind_port(port, socket.AF_INET6)
         ):
-            unavailable.add(port)
-    return unavailable
-
-
-def _ipv6_loopback_available() -> bool:
-    return socket.has_ipv6 and _can_bind_port(0, socket.AF_INET6)
-
-
-def _first_contiguous_block(ports: list[int], count: int) -> list[int] | None:
-    if count < 1:
-        return None
-    run: list[int] = []
-    previous: int | None = None
-    for port in ports:
+            known_unavailable.add(port)
+            run = []
+            previous = None
+            continue
         if previous is None or port == previous + 1:
             run.append(port)
         else:
@@ -285,6 +314,10 @@ def _first_contiguous_block(ports: list[int], count: int) -> list[int] | None:
             return run
         previous = port
     return None
+
+
+def _ipv6_loopback_available() -> bool:
+    return socket.has_ipv6 and _can_bind_port(0, socket.AF_INET6)
 
 
 def _can_bind_port(port: int, family: socket.AddressFamily) -> bool:

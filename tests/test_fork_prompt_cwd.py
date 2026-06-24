@@ -184,10 +184,22 @@ async def test_spawn_fork_agent_renders_sandbox_port_access_urls(
     session_manager = SessionManager(tmp_path / "workspace", default_model="session-model")
     session_id = "session-1"
     session_manager.create_session(session_id, "intent")
-    session_manager.write_sandbox_ports(
-        session_id,
-        [{"container_port": 5000, "host_port": 30000}],
+    # 直接写 SQLite 模拟端口分配（同号映射）
+    import sqlite3 as _sqlite3
+
+    _db = _sqlite3.connect(str(tmp_path / "workspace" / ".sessions.db"))
+    _db.execute(
+        "CREATE TABLE IF NOT EXISTS sandbox_port_pool "
+        "(host_port INTEGER PRIMARY KEY, session_id TEXT, container_port INTEGER, "
+        "allocated_at REAL, released_at REAL)"
     )
+    _db.execute(
+        "INSERT INTO sandbox_port_pool (host_port, session_id, container_port, allocated_at) "
+        "VALUES (21000, ?, 21000, 0)",
+        (session_id,),
+    )
+    _db.commit()
+    _db.close()
     prompt_builder = _RecordingPromptBuilder()
     captured: dict[str, Any] = {}
 
@@ -227,6 +239,6 @@ async def test_spawn_fork_agent_renders_sandbox_port_access_urls(
 
     assert result.output == "done"
     ports = prompt_builder.calls[0]["sandbox_ports"]
-    assert ports[0].container_port == 5000
-    assert ports[0].host_port == 30000
-    assert ports[0].access_url == "https://session-1.example.com:30000"
+    assert ports[0].container_port == 21000
+    assert ports[0].host_port == 21000
+    assert ports[0].access_url == "https://session-1.example.com:21000"

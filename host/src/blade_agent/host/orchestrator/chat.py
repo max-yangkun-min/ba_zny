@@ -610,6 +610,16 @@ class ChatOrchestrator:
                         current_turn_start_entry_id=current_turn_start_entry_id,
                     )
                 )
+            from .port_change_hook import PortChangeNotificationHook
+
+            _workspace = getattr(self._session_manager, "workspace", None)
+            if _workspace is not None:
+                llm_request_hooks.append(
+                    PortChangeNotificationHook(
+                        session_id=request.session_id,
+                        db_path=_workspace / ".sessions.db",
+                    )
+                )
             hook_runner = (
                 HookRunner([], llm_request_hooks=llm_request_hooks)
                 if llm_request_hooks
