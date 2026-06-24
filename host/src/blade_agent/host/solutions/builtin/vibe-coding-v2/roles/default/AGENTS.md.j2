@@ -50,11 +50,13 @@ flowchart TD
 
 ## 可用端口
 
-| 容器内端口 | 用户访问地址 |
+| 端口 | 访问地址 |
 |---|---|
 {% for p in sandbox.ports -%}
-| {{ p.container_port }} | {{ p.access_url }} |
+| {{ p.port }} | {{ p.access_url }} |
 {% endfor %}
+
+启动服务时直接监听 `0.0.0.0:<端口号>`，端口号与用户访问地址中的端口一致。
 
 ## 基本原则
 

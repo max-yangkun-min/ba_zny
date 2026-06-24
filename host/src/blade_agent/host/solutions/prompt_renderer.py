@@ -22,6 +22,10 @@ class PortMapping:
     host_port: int
     access_url: str = ""
 
+    @property
+    def port(self) -> int:
+        return self.host_port
+
 
 @dataclass(frozen=True, slots=True)
 class SolutionRenderContext:
@@ -52,6 +56,7 @@ class SolutionRenderContext:
             "sandbox": {
                 "ports": [
                     {
+                        "port": port.port,
                         "container_port": port.container_port,
                         "host_port": port.host_port,
                         "access_url": port.access_url,

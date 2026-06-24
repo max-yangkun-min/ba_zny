@@ -9,7 +9,6 @@ import pytest
 from fastapi import HTTPException
 
 from blade_agent.server.routes import sessions as sessions_routes
-from blade_agent.server.routes import sessions_helpers
 from blade_agent.server.routes.sessions import (
     _get_readable_session,
     _probe_local_host_port,
@@ -17,7 +16,6 @@ from blade_agent.server.routes.sessions import (
     _session_host_port_map,
     _session_to_dict,
 )
-from blade_agent.server.routes.sessions_helpers import _sandbox_ports_for_session
 
 
 class _FakeEngine:
@@ -129,29 +127,19 @@ def test_session_to_dict_bound_skill_id_visible_to_shared_viewer() -> None:
 
 
 
-def test_session_ports_fall_back_to_persisted_sandbox_ports(monkeypatch: pytest.MonkeyPatch) -> None:
-    class EmptyPortPool:
-        def list_by_session(self, _session_id: str) -> list[object]:
-            return []
+def test_session_host_port_map_reads_from_port_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    from blade_agent.services.sandbox_port_pool import PortBinding
 
-    engine = SimpleNamespace(
-        session_manager=SimpleNamespace(
-            read_sandbox_ports=lambda _session_id: [
-                {"container_port": 5000, "host_port": 30020},
-                {"container_port": 5001, "host_port": 30021},
-            ],
-        ),
-    )
-    monkeypatch.setattr(sessions_helpers, "get_sandbox_port_pool", lambda: EmptyPortPool())
-    monkeypatch.setattr(sessions_helpers, "get_engine", lambda: engine)
-    monkeypatch.setattr(sessions_routes, "get_sandbox_port_pool", lambda: EmptyPortPool())
-    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+    class StubPortPool:
+        def list_by_session(self, _session_id: str) -> list[PortBinding]:
+            return [
+                PortBinding(host_port=21000, container_port=21000),
+                PortBinding(host_port=21001, container_port=21001),
+            ]
 
-    assert _sandbox_ports_for_session("session-1") == [
-        {"container_port": 5000, "host_port": 30020},
-        {"container_port": 5001, "host_port": 30021},
-    ]
-    assert _session_host_port_map("session-1") == {5000: 30020, 5001: 30021}
+    monkeypatch.setattr(sessions_routes, "get_sandbox_port_pool", lambda: StubPortPool())
+
+    assert _session_host_port_map("session-1") == {21000: 21000, 21001: 21001}
 
 
 def test_probe_local_host_port_falls_back_to_get_when_head_is_not_supported() -> None:

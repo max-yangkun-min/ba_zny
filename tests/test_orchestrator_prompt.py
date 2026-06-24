@@ -113,15 +113,15 @@ def test_prompt_builder_renders_sandbox_port_access_url() -> None:
         user_workspace=user_workspace,
         sandbox_ports=[
             {
-                "container_port": 5000,
-                "host_port": 30000,
-                "access_url": "http://localhost:30000",
+                "container_port": 21000,
+                "host_port": 21000,
+                "access_url": "http://localhost:21000",
             }
         ],
     )
 
     assert "$HOME/智能助手工作空间/session-1" in result.system_prompt
-    assert "5000=http://localhost:30000" in result.system_prompt
+    assert "21000" in result.system_prompt
 
 
 def test_vibe_coding_v2_prompt_renders_skill_guidance_and_ports() -> None:
@@ -133,14 +133,14 @@ def test_vibe_coding_v2_prompt_renders_skill_guidance_and_ports() -> None:
         mode=MODES[ModeId.EXECUTING],
         sandbox_ports=[
             {
-                "container_port": 5000,
-                "host_port": 30000,
-                "access_url": "http://app.local:30000",
+                "container_port": 21000,
+                "host_port": 21000,
+                "access_url": "http://app.local:21000",
             },
             {
-                "container_port": 5001,
-                "host_port": 30001,
-                "access_url": "http://app.local:30001",
+                "container_port": 21001,
+                "host_port": 21001,
+                "access_url": "http://app.local:21001",
             },
         ],
     )

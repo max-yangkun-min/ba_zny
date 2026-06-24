@@ -206,7 +206,7 @@ async def _run_sandbox_orphan_reaper(interval_seconds: float) -> None:
     while True:
         await asyncio.sleep(interval_seconds)
         try:
-            await get_engine().reap_sandbox_orphans(on_reap=get_sandbox_port_pool().release)
+            await get_engine().reap_sandbox_orphans()
         except Exception:
             logger.debug("periodic orphan reap failed (non-fatal)", exc_info=True)
 
@@ -338,18 +338,11 @@ def create_app(
 
         port_pool = get_sandbox_port_pool()
         try:
-            await engine.reap_sandbox_orphans(on_reap=port_pool.release)
+            await engine.reap_sandbox_orphans()
         except Exception:
             logger.debug("orphan reap at startup failed (non-fatal)", exc_info=True)
         try:
-            alive_session_ids = await engine.list_sandbox_session_ids()
-            # 把"已分配端口但容器尚未启动"的 session 也视为存活：
-            # 用户可能刚创建 session 还没发消息（无容器），重启不应误回收它的端口。
-            session_manager = engine.session_manager
-            for sid in port_pool.allocated_session_ids():
-                if session_manager.read_sandbox_ports(sid):
-                    alive_session_ids.add(sid)
-            released = port_pool.reconcile(alive_session_ids)
+            released = port_pool.reconcile()
             if released:
                 logger.info("sandbox port pool reconciled: released %d stale ports", released)
         except Exception:

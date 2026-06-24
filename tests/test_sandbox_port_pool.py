@@ -9,11 +9,10 @@ from blade_agent.services.sandbox_port_pool import (
     PortBinding,
     SandboxPortPool,
     SandboxPortPoolExhausted,
-    _detect_unavailable_host_ports,
 )
 
 
-def _pool(tmp_path: Path, *, host_start: int = 30000, host_end: int = 30009) -> SandboxPortPool:
+def _pool(tmp_path: Path, *, host_start: int = 21000, host_end: int = 21009) -> SandboxPortPool:
     return SandboxPortPool(
         tmp_path / "sessions.db",
         host_port_start=host_start,
@@ -39,6 +38,29 @@ def _active_rows(db_path: Path) -> list[tuple[int, str, int]]:
         conn.close()
 
 
+def _create_sessions_table(db_path: Path, session_ids: list[str]) -> None:
+    """在测试库中创建 sessions 表并插入指定会话。"""
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                is_pinned INTEGER NOT NULL DEFAULT 0,
+                last_sequence INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+        for sid in session_ids:
+            conn.execute(
+                "INSERT OR IGNORE INTO sessions (id) VALUES (?)",
+                (sid,),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def _allocate(pool: SandboxPortPool, session_id: str, *, count: int) -> list[PortBinding]:
     return pool.allocate(session_id, count=count, unavailable_host_ports=set())
 
@@ -46,7 +68,7 @@ def _allocate(pool: SandboxPortPool, session_id: str, *, count: int) -> list[Por
 def test_initializes_full_configured_pool(tmp_path: Path) -> None:
     db_path = tmp_path / "sessions.db"
 
-    _pool(tmp_path, host_start=30000, host_end=30004)
+    _pool(tmp_path, host_start=21000, host_end=21004)
 
     conn = sqlite3.connect(str(db_path))
     try:
@@ -56,53 +78,112 @@ def test_initializes_full_configured_pool(tmp_path: Path) -> None:
     assert count == (5,)
 
 
-def test_allocate_assigns_host_ports_and_fixed_container_ports(tmp_path: Path) -> None:
+def test_allocate_same_port_mapping(tmp_path: Path) -> None:
+    """同号映射：container_port == host_port。"""
     pool = _pool(tmp_path)
 
-    bindings = _allocate(pool, "session-a", count=5)
+    bindings = _allocate(pool, "session-a", count=3)
 
     assert [(b.host_port, b.container_port) for b in bindings] == [
-        (30000, 5000),
-        (30001, 5001),
-        (30002, 5002),
-        (30003, 5003),
-        (30004, 5004),
+        (21000, 21000),
+        (21001, 21001),
+        (21002, 21002),
     ]
 
 
 def test_allocate_skips_unavailable_host_ports(tmp_path: Path) -> None:
-    pool = _pool(tmp_path, host_end=30012)
+    pool = _pool(tmp_path, host_end=21012)
 
+    # 21000, 21001 不可用 → 跳过；21002-21004 连续可用
     bindings = pool.allocate(
         "session-a",
-        count=5,
-        unavailable_host_ports={30000, 30001, 30005},
+        count=3,
+        unavailable_host_ports={21000, 21001, 21005},
     )
 
     assert [(b.host_port, b.container_port) for b in bindings] == [
-        (30006, 5000),
-        (30007, 5001),
-        (30008, 5002),
-        (30009, 5003),
-        (30010, 5004),
+        (21002, 21002),
+        (21003, 21003),
+        (21004, 21004),
     ]
 
 
-def test_detect_unavailable_ports_ignores_ipv6_when_loopback_unavailable(monkeypatch) -> None:
-    calls: list[tuple[int, object]] = []
+def test_allocate_only_uses_ports_in_range(tmp_path: Path) -> None:
+    """确保 allocate 不会分配范围外的旧端口行。"""
+    db_path = tmp_path / "sessions.db"
+    pool = _pool(tmp_path, host_start=21000, host_end=21002)
 
-    def fake_can_bind_port(port: int, family: object) -> bool:
-        calls.append((port, family))
-        return family.name == "AF_INET"
+    # 手动插入范围外的旧端口行
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("INSERT OR IGNORE INTO sandbox_port_pool (host_port) VALUES (30000)")
+    conn.execute("INSERT OR IGNORE INTO sandbox_port_pool (host_port) VALUES (30001)")
+    conn.execute("INSERT OR IGNORE INTO sandbox_port_pool (host_port) VALUES (30002)")
+    conn.commit()
+    conn.close()
 
-    monkeypatch.setattr("blade_agent.services.sandbox_port_pool.socket.has_ipv6", True)
-    monkeypatch.setattr(
-        "blade_agent.services.sandbox_port_pool._can_bind_port",
-        fake_can_bind_port,
-    )
+    # 先占满范围内端口
+    _allocate(pool, "session-a", count=3)
 
-    assert _detect_unavailable_host_ports(30000, 30001) == set()
-    assert [port for port, _family in calls] == [0, 30000, 30001]
+    # 范围外端口不应被分配
+    with pytest.raises(SandboxPortPoolExhausted):
+        _allocate(pool, "session-b", count=1)
+
+
+def test_release_returns_ports_to_pool(tmp_path: Path) -> None:
+    db_path = tmp_path / "sessions.db"
+    pool = _pool(tmp_path)
+    _allocate(pool, "session-a", count=3)
+
+    released = pool.release("session-a")
+
+    assert released == 3
+    assert _active_rows(db_path) == []
+    assert [(b.host_port, b.container_port) for b in _allocate(pool, "session-b", count=3)] == [
+        (21000, 21000),
+        (21001, 21001),
+        (21002, 21002),
+    ]
+
+
+def test_repeated_allocate_for_same_session_is_idempotent(tmp_path: Path) -> None:
+    db_path = tmp_path / "sessions.db"
+    pool = _pool(tmp_path)
+
+    first = _allocate(pool, "session-a", count=3)
+    second = _allocate(pool, "session-a", count=3)
+
+    assert second == first
+    assert _active_rows(db_path) == [
+        (21000, "session-a", 21000),
+        (21001, "session-a", 21001),
+        (21002, "session-a", 21002),
+    ]
+
+
+def test_allocate_raises_when_pool_is_exhausted(tmp_path: Path) -> None:
+    pool = _pool(tmp_path, host_start=21000, host_end=21002)
+    _allocate(pool, "session-a", count=3)
+
+    with pytest.raises(SandboxPortPoolExhausted):
+        _allocate(pool, "session-b", count=1)
+
+
+def test_reconcile_releases_deleted_sessions(tmp_path: Path) -> None:
+    """reconcile 按 sessions 表存在性清理，不再按容器存活。"""
+    db_path = tmp_path / "sessions.db"
+    pool = _pool(tmp_path)
+    _create_sessions_table(db_path, ["alive"])
+    _allocate(pool, "alive", count=3)
+    _allocate(pool, "deleted", count=2)
+
+    released = pool.reconcile()
+
+    assert released == 2
+    assert _active_rows(db_path) == [
+        (21000, "alive", 21000),
+        (21001, "alive", 21001),
+        (21002, "alive", 21002),
+    ]
 
 
 def test_port_probe_uses_all_interfaces(monkeypatch) -> None:
@@ -132,65 +213,6 @@ def test_port_probe_uses_all_interfaces(monkeypatch) -> None:
 
     from blade_agent.services.sandbox_port_pool import _can_bind_port
 
-    assert _can_bind_port(30000, socket.AF_INET)
-    assert _can_bind_port(30000, socket.AF_INET6)
+    assert _can_bind_port(21000, socket.AF_INET)
+    assert _can_bind_port(21000, socket.AF_INET6)
     assert seen_hosts == ["0.0.0.0", "::"]
-
-
-def test_release_returns_ports_to_pool(tmp_path: Path) -> None:
-    db_path = tmp_path / "sessions.db"
-    pool = _pool(tmp_path)
-    _allocate(pool, "session-a", count=5)
-
-    released = pool.release("session-a")
-
-    assert released == 5
-    assert _active_rows(db_path) == []
-    assert [(b.host_port, b.container_port) for b in _allocate(pool, "session-b", count=5)] == [
-        (30000, 5000),
-        (30001, 5001),
-        (30002, 5002),
-        (30003, 5003),
-        (30004, 5004),
-    ]
-
-
-def test_repeated_allocate_for_same_session_is_idempotent(tmp_path: Path) -> None:
-    db_path = tmp_path / "sessions.db"
-    pool = _pool(tmp_path)
-
-    first = _allocate(pool, "session-a", count=5)
-    second = _allocate(pool, "session-a", count=5)
-
-    assert second == first
-    assert _active_rows(db_path) == [
-        (30000, "session-a", 5000),
-        (30001, "session-a", 5001),
-        (30002, "session-a", 5002),
-        (30003, "session-a", 5003),
-        (30004, "session-a", 5004),
-    ]
-
-
-def test_allocate_raises_when_pool_is_exhausted(tmp_path: Path) -> None:
-    pool = _pool(tmp_path, host_start=30000, host_end=30004)
-    _allocate(pool, "session-a", count=5)
-
-    with pytest.raises(SandboxPortPoolExhausted):
-        _allocate(pool, "session-b", count=1)
-
-
-def test_reconcile_releases_stale_sessions(tmp_path: Path) -> None:
-    db_path = tmp_path / "sessions.db"
-    pool = _pool(tmp_path)
-    _allocate(pool, "alive", count=3)
-    _allocate(pool, "stale", count=2)
-
-    released = pool.reconcile({"alive"})
-
-    assert released == 2
-    assert _active_rows(db_path) == [
-        (30000, "alive", 5000),
-        (30001, "alive", 5001),
-        (30002, "alive", 5002),
-    ]

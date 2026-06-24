@@ -255,24 +255,11 @@ def _session_host_ports(session_id: str) -> set[int]:
 
 def _session_host_port_map(session_id: str) -> dict[int, int]:
     ports: dict[int, int] = {}
-    sources: list[Any] = []
     try:
-        sources.extend(get_sandbox_port_pool().list_by_session(session_id))
+        for binding in get_sandbox_port_pool().list_by_session(session_id):
+            ports[binding.container_port] = binding.host_port
     except AssertionError:
         pass
-    try:
-        sources.extend(get_engine().session_manager.read_sandbox_ports(session_id))
-    except Exception:
-        pass
-    for binding in sources:
-        if isinstance(binding, dict):
-            host_port = binding.get("host_port")
-            container_port = binding.get("container_port")
-        else:
-            host_port = getattr(binding, "host_port", None)
-            container_port = getattr(binding, "container_port", None)
-        if host_port is not None and container_port is not None:
-            ports[int(container_port)] = int(host_port)
     return ports
 
 
@@ -414,26 +401,14 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
             create_kwargs["pre_workspace_hook"] = _pre_workspace_hook
         pre_init_hooks = []
         allocated_port_session_id: str | None = None
+        port_pool = get_sandbox_port_pool()
 
-        if solution_id == "vibe-coding-v2":
-            port_pool = get_sandbox_port_pool()
+        def _allocate_sandbox_ports(sid: str, workspace: Path) -> None:
+            nonlocal allocated_port_session_id
+            port_pool.allocate(sid)
+            allocated_port_session_id = sid
 
-            def _allocate_vibe_coding_ports(sid: str, workspace: Path) -> None:
-                nonlocal allocated_port_session_id
-                bindings = port_pool.allocate(sid, 5)
-                allocated_port_session_id = sid
-                engine.session_manager.write_sandbox_ports(
-                    sid,
-                    [
-                        {
-                            "container_port": binding.container_port,
-                            "host_port": binding.host_port,
-                        }
-                        for binding in bindings
-                    ],
-                )
-
-            pre_init_hooks.append(_allocate_vibe_coding_ports)
+        pre_init_hooks.append(_allocate_sandbox_ports)
 
         if body.software_factory_id is not None:
             sf_store = get_software_factory_store()
@@ -542,8 +517,9 @@ async def delete_session(session_id: str, user_id: str = Depends(get_current_use
     get_runtime_env_store().clear(session_id)
     is_persistent = bool(getattr(session, "is_persistent", False))
     deleted = await engine.delete_session_async(session_id)
-    # 持久会话的 docker 容器不会随 delete_session_async 被移除，仍占用宿主端口。
-    # 这种情况下保留 port pool 行，避免后续分配命中仍存活的容器引发端口冲突。
+    # 持久会话的 docker 容器不随 delete_session_async 移除（仍在运行、宿主端口仍被占用）。
+    # 此时若立刻释放端口池行，后续会话可能分配到同一宿主端口，导致 docker 启动新沙盒时端口冲突。
+    # 因此保留端口池行，待容器被 reaper 回收 / reset 后，由 reconcile（按 sessions 表存在性）兜底释放。
     if deleted and not is_persistent:
         get_sandbox_port_pool().release(session_id)
     return {"deleted": deleted}
