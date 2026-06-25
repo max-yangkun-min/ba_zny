@@ -2,13 +2,51 @@
 
 本目录用于存放合适的tokenizer。
 
-判定原则：目标模型 `tokenizer.json` 与本地 `data/*/tokenizer.json` 的 `SHA256` 完全一致才视为支持。
+判定原则：目标模型 `tokenizer.json` 与期望 `SHA256` 完全一致才视为支持。
+`tokenizer.json` 作为本地缓存使用，不纳入版本控制；缺失时由 `TokenizerClient` 下载并校验。
 
-本地 tokenizer SHA256：
+tokenizer SHA256：
+- `data/deepseek-v4/tokenizer.json`: `8f9f37ca37fdc4f5fd36d5cf4d3b0e8392edb4e894fd10cc0d70b4957c8633cf`
 - `data/glm4.5/tokenizer.json`: `9340665016419c825c4bdabbcc9acc43b7ca2c68ce142724afa829abb1be5efd`
 - `data/glm5/tokenizer.json`: `19e773648cb4e65de8660ea6365e10acca112d42a854923df93db4a6f333a82d`
 - `data/minimax-m2/tokenizer.json`: `757622126525aeeb131756849d93298070ff3f0319c455ec8c5bb0f6b1cebbe8`
 - `data/qwen3.5/tokenizer.json`: `5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42`
+
+## DeepSeek V4 系列
+
+**目录** `data/deepseek-v4`
+
+DeepSeek V4 不使用 Jinja chat template。`TokenizerClient` 会在该目录下加载官方
+`encoding/encoding_dsv4.py`，先按 DeepSeek V4 官方消息格式渲染 prompt，再用
+本地缓存的 `tokenizer.json` 计数。缺少 tokenizer 文件时，会从 ModelScope/HuggingFace
+下载并校验 SHA256。
+
+**支持模型列表**
+- `deepseek/deepseek-v4-pro`
+- 其他模型 ID 中包含 `deepseek-v4` 或 `deepseekv4` 的 DeepSeek V4 系列模型
+
+**计数入口**
+- `TokenizerClient.count_tokens_from_messages(...)`
+- compaction 的 `TokenizerMessageTokenCounter`
+
+**上下文窗口来源**
+
+模型真实上下文窗口按以下顺序解析：
+
+1. `.env` 中显式配置的 `CONTEXT_WINDOW`
+2. provider `/models` metadata 中的 `context_length` 或 `context_window`
+3. 无法解析时保持为 `0`
+
+如果设置了 `CONTEXT_WINDOW`，该值优先于自动发现结果。
+
+compaction 构建时会使用该窗口；如果仍然没有可用窗口，则回退到默认 `128000`。
+
+**reasoning 字段**
+
+项目仍会保存和回放模型返回的 `_reasoning` 文本，用于 DeepSeek/OpenRouter
+thinking 多轮工具调用历史；但不会保存 `_reasoning_details`，也不会在后续请求中发送
+`reasoning_details`。这样做是为了让本地 DeepSeek V4 token 计算口径与 provider 返回的
+prompt token 保持一致。
 
 ## glm4.5+系列
 **目录** `data/glm4.5`

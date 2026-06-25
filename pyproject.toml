@@ -54,5 +54,6 @@ src = ["core/src", "host/src", "server/src", "agent-kit-python/src"]
 
 [tool.ruff.lint.per-file-ignores]
 # Windows 上须在其余 import 之前先注入 asyncio 子进程策略，否则触发 E402。
+"host/src/blade_agent/host/tokenize/data/deepseek-v4/encoding/encoding_dsv4.py" = ["E722"]
 "server/src/blade_agent/server/app.py" = ["E402"]
 "tests/conftest.py" = ["E402"]

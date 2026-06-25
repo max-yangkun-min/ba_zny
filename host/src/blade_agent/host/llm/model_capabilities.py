@@ -21,12 +21,20 @@ class ExtractedModels:
     ids: list[str]
     non_text_ids: set[str] = field(default_factory=set)
     input_modalities_by_id: dict[str, list[str]] = field(default_factory=dict)
+    context_window_by_id: dict[str, int] = field(default_factory=dict)
+    tokenizer_family_by_id: dict[str, str] = field(default_factory=dict)
 
     def supports_image(self, model: str, *, supports_vision: bool = True) -> bool:
         if not supports_vision:
             return False
         modalities = self.input_modalities_by_id.get(model)
         return bool(modalities and "image" in modalities)
+
+    def context_window(self, model: str) -> int | None:
+        return self.context_window_by_id.get(model)
+
+    def tokenizer_family(self, model: str) -> str | None:
+        return self.tokenizer_family_by_id.get(model)
 
 
 @dataclass
@@ -84,6 +92,62 @@ def get_input_modalities(item: dict[str, Any]) -> list[str]:
     return ["text"]
 
 
+def get_context_window(item: dict[str, Any]) -> int | None:
+    candidates: list[int] = []
+    for value in (item.get("context_length"), item.get("context_window")):
+        parsed = _positive_int(value)
+        if parsed is not None:
+            candidates.append(parsed)
+
+    top_provider = item.get("top_provider")
+    if isinstance(top_provider, dict):
+        for value in (
+            top_provider.get("context_length"),
+            top_provider.get("context_window"),
+        ):
+            parsed = _positive_int(value)
+            if parsed is not None:
+                candidates.append(parsed)
+    return min(candidates) if candidates else None
+
+
+def get_tokenizer_family(item: dict[str, Any]) -> str | None:
+    architecture = item.get("architecture")
+    architecture = architecture if isinstance(architecture, dict) else {}
+    for value in (architecture.get("tokenizer"), item.get("tokenizer")):
+        family = normalize_tokenizer_family(value)
+        if family:
+            return family
+    return None
+
+
+def normalize_tokenizer_family(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    lowered = value.strip().lower()
+    if not lowered:
+        return None
+    if "deepseek" in lowered:
+        return "deepseek"
+    if "qwen" in lowered:
+        return "qwen3.5"
+    if "minimax" in lowered:
+        return "minimax-m2"
+    if "glm" in lowered:
+        return "glm5" if "5" in lowered else "glm4.5"
+    return lowered.replace(" ", "-").replace("_", "-")
+
+
+def _positive_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
+
+
 def extract_model_capabilities(payload: Any) -> ExtractedModels | None:
     if not isinstance(payload, dict):
         return None
@@ -95,6 +159,8 @@ def extract_model_capabilities(payload: Any) -> ExtractedModels | None:
     seen: set[str] = set()
     non_text_ids: set[str] = set()
     input_modalities_by_id: dict[str, list[str]] = {}
+    context_window_by_id: dict[str, int] = {}
+    tokenizer_family_by_id: dict[str, str] = {}
     for item in data:
         model_id: str | None = None
         if isinstance(item, dict):
@@ -104,6 +170,12 @@ def extract_model_capabilities(payload: Any) -> ExtractedModels | None:
             modalities = get_input_modalities(item)
             if model_id:
                 input_modalities_by_id[model_id] = modalities
+                context_window = get_context_window(item)
+                if context_window is not None:
+                    context_window_by_id[model_id] = context_window
+                tokenizer_family = get_tokenizer_family(item)
+                if tokenizer_family is not None:
+                    tokenizer_family_by_id[model_id] = tokenizer_family
             if model_id and "text" not in modalities:
                 non_text_ids.add(model_id)
                 continue
@@ -118,6 +190,8 @@ def extract_model_capabilities(payload: Any) -> ExtractedModels | None:
         ids=models,
         non_text_ids=non_text_ids,
         input_modalities_by_id=input_modalities_by_id,
+        context_window_by_id=context_window_by_id,
+        tokenizer_family_by_id=tokenizer_family_by_id,
     )
 
 

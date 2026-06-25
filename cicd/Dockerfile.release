@@ -58,7 +58,7 @@ RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache
     PYTHONPATH=/app/host/src .venv/bin/python - <<'PY'
 from blade_agent.host.tokenize.client import TokenizerClient, TokenizerClientConfig
 
-models = ("qwen3.5", "glm4.5", "glm5", "minimax-m2")
+models = ("qwen3.5", "glm4.5", "glm5", "minimax-m2", "deepseek-v4")
 for model in models:
     client = TokenizerClient(TokenizerClientConfig(model=model))
     print(f"tokenizer ready: model={model} resolved_dir={client.model_dir}")

@@ -75,21 +75,6 @@ def _extract_reasoning(delta: Any, compat: OpenAICompat) -> str | None:
     return None
 
 
-def _extract_reasoning_details(
-    delta: Any, compat: OpenAICompat
-) -> list[dict[str, Any]]:
-    for field in compat.reasoning_details_fields:
-        details = getattr(delta, field, None)
-        if isinstance(details, list):
-            return [item for item in details if isinstance(item, dict)]
-    extra = getattr(delta, "model_extra", None) or {}
-    for field in compat.reasoning_details_fields:
-        details = extra.get(field)
-        if isinstance(details, list):
-            return [item for item in details if isinstance(item, dict)]
-    return []
-
-
 _IMAGE_MAX_DIMENSION = 1280
 _IMAGE_PART_TYPES = frozenset({"image_url", "image"})
 _IMAGE_PART_INDICES_FIELD = "_image_part_indices"
@@ -244,9 +229,6 @@ def _prepare_messages_for_request(
         converted = dict(message)
         if message.get("role") == "assistant" and compat.requires_reasoning_replay:
             reasoning = message.get("_reasoning") or message.get("reasoning")
-            reasoning_details = message.get("_reasoning_details") or message.get(
-                "reasoning_details"
-            )
             if compat.replay_reasoning_mode == "keep":
                 if reasoning:
                     converted["reasoning"] = reasoning
@@ -260,8 +242,6 @@ def _prepare_messages_for_request(
                 ):
                     # 少数模型同一轮只出 tool_calls、流里未单独给推理段，仍须带空串以满足校验。
                     converted["reasoning_content"] = ""
-                if reasoning_details:
-                    converted["reasoning_details"] = reasoning_details
             elif compat.replay_reasoning_mode == "textify" and reasoning:
                 content = converted.get("content", "")
                 thinking_text = f"<thinking>\n{reasoning}\n</thinking>"
@@ -276,6 +256,7 @@ def _prepare_messages_for_request(
         converted.pop("_finish_reason", None)
         converted.pop("_reasoning", None)
         converted.pop("_reasoning_details", None)
+        converted.pop("reasoning_details", None)
         converted.pop("_blocks", None)
         converted.pop("_duration_ms", None)
         converted.pop("_skill_origin", None)
@@ -499,7 +480,6 @@ class OpenAICompatLLMClient(LLMClientProtocol):
 
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
-        reasoning_details_parts: list[dict[str, Any]] = []
         tool_calls_acc: dict[int, dict[str, str]] = {}
         usage: CompletionUsage | None = None
         finish_reason: str | None = None
@@ -537,10 +517,6 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                         reasoning_parts.append(reasoning_text)
                         if on_reasoning_delta:
                             on_reasoning_delta(reasoning_text)
-
-                    reasoning_details = _extract_reasoning_details(delta, compat)
-                    if reasoning_details:
-                        reasoning_details_parts.extend(reasoning_details)
 
                     if delta.content:
                         content_parts.append(delta.content)
@@ -628,17 +604,13 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         full_reasoning = "".join(reasoning_parts)
         if full_reasoning:
             result["_reasoning"] = full_reasoning
-        if reasoning_details_parts:
-            result["_reasoning_details"] = reasoning_details_parts
-        if full_reasoning or reasoning_details_parts or full_content or tool_calls_acc:
+        if full_reasoning or full_content or tool_calls_acc:
             blocks: list[dict[str, Any]] = []
-            if full_reasoning or reasoning_details_parts:
+            if full_reasoning:
                 block: dict[str, Any] = {
                     "type": "thinking",
                     "thinking": full_reasoning,
                 }
-                if reasoning_details_parts:
-                    block["details"] = reasoning_details_parts
                 blocks.append(block)
             if full_content:
                 blocks.append({"type": "text", "text": full_content})

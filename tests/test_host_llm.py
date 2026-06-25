@@ -251,8 +251,9 @@ def test_prepare_history_replays_reasoning_for_provider_override() -> None:
     )
 
     assert prepared[0]["reasoning"] == "hidden thought"
-    assert prepared[0]["reasoning_details"] == [{"type": "reasoning.text", "text": "hidden thought"}]
+    assert "reasoning_details" not in prepared[0]
     assert "_reasoning" not in prepared[0]
+    assert "_reasoning_details" not in prepared[0]
 
 
 def test_prepare_history_uses_runtime_text_only_override_to_strip_images() -> None:
@@ -578,6 +579,48 @@ async def test_complete_offloads_image_capability_lookup(
 
     assert create_calls[0]["model"] == "openai/gpt-5"
     assert to_thread_calls == [llm_client._profile_supports_image_input]
+
+
+@pytest.mark.asyncio
+async def test_complete_does_not_store_reasoning_details(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create_calls: list[dict[str, Any]] = []
+    client_headers: list[dict[str, Any]] = []
+    _install_fake_openai(
+        monkeypatch,
+        [
+            _fake_chunk(
+                content="done",
+                reasoning="think",
+                reasoning_details=[{"type": "reasoning.text", "text": "think"}],
+                finish_reason="stop",
+                usage=FakeUsage(total_tokens=3),
+            ),
+        ],
+        create_calls,
+        client_headers,
+    )
+    _install_fake_async_client(monkeypatch)
+    monkeypatch.setattr(
+        llm_client,
+        "_profile_supports_image_input_async",
+        _fake_supports_image_input_async,
+    )
+
+    client = OpenAICompatLLMClient(
+        LLMProfile(
+            model="deepseek/deepseek-v4-pro",
+            api_base="https://openrouter.ai/api/v1",
+            api_key="k",
+        )
+    )
+
+    result = await client.complete([{"role": "user", "content": "hi"}])
+
+    assert result["_reasoning"] == "think"
+    assert "_reasoning_details" not in result
+    assert result["_blocks"][0] == {"type": "thinking", "thinking": "think"}
 
 
 @pytest.mark.asyncio

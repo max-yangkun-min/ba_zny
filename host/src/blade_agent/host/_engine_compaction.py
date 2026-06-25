@@ -12,13 +12,20 @@ from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
 from .eval_headers import build_eval_headers
 from .llm import LLMProfile
 from .sessions import SessionManager
-from .sessions.compaction import CompactionConfig, Compactor
+from .sessions.compaction import (
+    CompactionConfig,
+    Compactor,
+    RoughMessageTokenCounter,
+    TokenizerMessageTokenCounter,
+)
 from .sessions.compaction.archive import Archiver
 from .sessions.compaction.summarizer import Summarizer
+from .tokenize.client import TokenizerClient, TokenizerClientConfig
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_COMPACTION_CONTEXT_WINDOW = 128_000
+_TOKENIZER_INIT_FAILURE_MODELS: set[str] = set()
 
 
 def cleanup_orphan_archive_tmp_dirs(sessions_root: Path) -> None:
@@ -43,17 +50,6 @@ def build_compactor_factory(
     compaction_ratio: float,
     event_handler: EventHandler | None,
 ) -> Any:
-    compaction_window = (
-        profile.context_window
-        if profile.context_window > 0
-        else _DEFAULT_COMPACTION_CONTEXT_WINDOW
-    )
-    config = CompactionConfig(
-        ratio=compaction_ratio,
-        context_window=compaction_window,
-        supports_vision=profile.supports_vision,
-    )
-
     def _build_compactor(
         session_id: str,
         *,
@@ -61,6 +57,63 @@ def build_compactor_factory(
         context_builder: Any | None = None,
     ) -> Compactor:
         resolved_history_store = history_store or session_manager.history_store(session_id)
+        session_config = session_manager.get_session_config(session_id)
+        model = session_config.model or profile.model
+        enable_thinking = (
+            session_config.enable_thinking
+            if session_config.enable_thinking is not None
+            else profile.enable_thinking
+        )
+        rough_counter = RoughMessageTokenCounter(
+            supports_vision=profile.supports_vision,
+            reason="exact token count unavailable",
+        )
+        compaction_window = _resolve_compaction_context_window(profile, model=model)
+        config = CompactionConfig(
+            ratio=compaction_ratio,
+            context_window=compaction_window,
+            supports_vision=profile.supports_vision,
+        )
+        tokenizer_failure_key = model.lower()
+        if (
+            TokenizerClient.supports_model(model)
+            and tokenizer_failure_key not in _TOKENIZER_INIT_FAILURE_MODELS
+        ):
+            try:
+                llm_config = LLMRequestConfig(
+                    model=model,
+                    enable_thinking=enable_thinking,
+                    context_window=compaction_window,
+                )
+                prepare_history = getattr(llm, "prepare_history", None)
+                token_counter = TokenizerMessageTokenCounter(
+                    tokenizer=TokenizerClient(
+                        TokenizerClientConfig(
+                            model=model,
+                            add_generation_prompt=True,
+                            enable_thinking=enable_thinking,
+                        )
+                    ),
+                    fallback=rough_counter,
+                    model=model,
+                    enable_thinking=enable_thinking,
+                    prepare_messages=(
+                        (lambda messages: prepare_history(messages, config=llm_config))
+                        if callable(prepare_history)
+                        else None
+                    ),
+                    count_tool_call_reasoning="deepseek" in model.lower(),
+                )
+            except Exception:
+                logger.warning(
+                    "精确 tokenizer 初始化失败，compaction 将使用粗略 token 估算: model=%s",
+                    model,
+                    exc_info=True,
+                )
+                _TOKENIZER_INIT_FAILURE_MODELS.add(tokenizer_failure_key)
+                token_counter = rough_counter
+        else:
+            token_counter = rough_counter
         return Compactor(
             history_store=resolved_history_store,
             context_builder=context_builder or session_manager.context_builder(session_id),
@@ -71,7 +124,7 @@ def build_compactor_factory(
             summarizer=Summarizer(
                 llm,
                 llm_config=LLMRequestConfig(
-                    model=profile.model,
+                    model=model,
                     enable_thinking=False,
                     context_window=compaction_window,
                     # 主 agent 触发的压缩；agent_id 默认 main、role=compaction
@@ -80,6 +133,36 @@ def build_compactor_factory(
             ),
             config=config,
             event_handler=event_handler,
+            token_counter=token_counter,
         )
 
     return _build_compactor
+
+
+def _resolve_compaction_context_window(profile: LLMProfile, *, model: str) -> int:
+    if profile.context_window > 0 and profile.context_window_source == "configured":
+        return profile.context_window
+
+    if model == profile.model and profile.context_window > 0:
+        return profile.context_window
+
+    try:
+        from .llm.model_capabilities import fetch_model_capabilities
+
+        models = fetch_model_capabilities(
+            base_url=profile.api_base,
+            api_key=profile.api_key,
+            timeout=3,
+        )
+    except Exception:
+        logger.debug("compaction context window discovery failed", exc_info=True)
+        models = None
+
+    if models is not None:
+        context_window = models.context_window(model)
+        if context_window is not None:
+            return context_window
+
+    if profile.context_window > 0:
+        return profile.context_window
+    return _DEFAULT_COMPACTION_CONTEXT_WINDOW

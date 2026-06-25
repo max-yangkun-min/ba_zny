@@ -1,0 +1,77 @@
+from __future__ import annotations
+
+from blade_agent.host.llm.config import EngineConfig
+from blade_agent.host.llm.model_capabilities import extract_model_capabilities
+
+
+def test_extract_model_metadata_from_models_payload() -> None:
+    models = extract_model_capabilities(
+        {
+            "data": [
+                {
+                    "id": "deepseek/deepseek-v4-pro",
+                    "context_length": 1_048_576,
+                    "architecture": {
+                        "tokenizer": "DeepSeek",
+                        "input_modalities": ["text"],
+                    },
+                    "top_provider": {"context_length": 1_000_000},
+                }
+            ]
+        }
+    )
+
+    assert models is not None
+    assert models.context_window("deepseek/deepseek-v4-pro") == 1_000_000
+    assert models.tokenizer_family("deepseek/deepseek-v4-pro") == "deepseek"
+    assert models.supports_image("deepseek/deepseek-v4-pro") is False
+
+
+def test_engine_config_uses_discovered_context_window(monkeypatch) -> None:
+    models = extract_model_capabilities(
+        {
+            "data": [
+                {
+                    "id": "deepseek/deepseek-v4-pro",
+                    "context_length": 1_048_576,
+                    "top_provider": {"context_length": 1_048_576},
+                }
+            ]
+        }
+    )
+    monkeypatch.setattr("blade_agent.host.llm.config.detect_backend", lambda *_args: "")
+    monkeypatch.setattr("blade_agent.host.llm.config.verify_tool_call", lambda *_args: True)
+    monkeypatch.setattr(
+        "blade_agent.host.llm.model_capabilities.fetch_model_capabilities",
+        lambda **_kwargs: models,
+    )
+
+    profile = EngineConfig(
+        model="deepseek/deepseek-v4-pro",
+        base_url="https://or.yangl.com.cn/api/v1",
+        context_window=0,
+    ).create_profile()
+
+    assert profile.context_window == 1_048_576
+    assert profile.context_window_source == "discovered"
+
+
+def test_engine_config_explicit_context_window_wins(monkeypatch) -> None:
+    def _raise(**_kwargs):
+        raise AssertionError("auto discovery should not run")
+
+    monkeypatch.setattr("blade_agent.host.llm.config.detect_backend", lambda *_args: "")
+    monkeypatch.setattr("blade_agent.host.llm.config.verify_tool_call", lambda *_args: True)
+    monkeypatch.setattr(
+        "blade_agent.host.llm.model_capabilities.fetch_model_capabilities",
+        _raise,
+    )
+
+    profile = EngineConfig(
+        model="deepseek/deepseek-v4-pro",
+        base_url="https://or.yangl.com.cn/api/v1",
+        context_window=128_000,
+    ).create_profile()
+
+    assert profile.context_window == 128_000
+    assert profile.context_window_source == "configured"

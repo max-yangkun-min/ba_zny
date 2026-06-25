@@ -13,7 +13,7 @@ from ..mode_helpers import is_planning_enter, is_planning_exit
 from .archive import ARCHIVE_THRESHOLD_BYTES, Archiver
 from .cut_point import find_cut_point
 from .summarizer import Summarizer
-from .token_budget import rough_estimate, should_compact
+from .token_budget import MessageTokenCounter, RoughMessageTokenCounter, should_compact
 from .types import ArchivedToolCall, CompactionConfig, CompactionResult, CompactionSkipped
 
 
@@ -27,6 +27,7 @@ class Compactor:
         summarizer: Summarizer,
         config: CompactionConfig,
         event_handler: Any = None,
+        token_counter: MessageTokenCounter | None = None,
     ) -> None:
         self._history_store = history_store
         self._context_builder = context_builder
@@ -34,6 +35,9 @@ class Compactor:
         self._summarizer = summarizer
         self._config = config
         self._event_handler = event_handler
+        self._token_counter = token_counter or RoughMessageTokenCounter(
+            supports_vision=config.supports_vision
+        )
         self._state_path = archiver.session_dir / "compaction_state.json"
 
     @property
@@ -48,7 +52,12 @@ class Compactor:
     ) -> bool:
         if history_entries and _planning_active(history_entries):
             return False
-        return should_compact(messages, self._config, history_entries=history_entries)
+        return should_compact(
+            messages,
+            self._config,
+            history_entries=history_entries,
+            token_counter=self._token_counter,
+        )
 
     async def run(
         self,
@@ -71,7 +80,7 @@ class Compactor:
             branch_tip=branch_tip,
         )
         messages = _messages_from_entries(context_entries)
-        tokens_before = rough_estimate(messages, supports_vision=self._config.supports_vision)
+        tokens_before = self._count_tokens(messages)
         compaction_id = uuid4().hex
         inline_result = None
         if tokens_before > self._config.trigger_threshold and (
@@ -79,10 +88,7 @@ class Compactor:
         ):
             inline_result = self._archiver.inline_archive_messages(messages, compaction_id)
         if inline_result is not None and inline_result.archived_tool_calls:
-            tokens_after = rough_estimate(
-                inline_result.rewritten_messages,
-                supports_vision=self._config.supports_vision,
-            )
+            tokens_after = self._count_tokens(inline_result.rewritten_messages)
             if tokens_after > self._config.trigger_threshold:
                 if inline_result.txn is not None and not inline_result.txn.committed:
                     self._archiver.rollback(inline_result.txn)
@@ -102,9 +108,9 @@ class Compactor:
             self._archiver.rollback(inline_result.txn)
 
         try:
-            cut = find_cut_point(messages, self._config)
+            cut = find_cut_point(messages, self._config, count_tokens=self._count_tokens)
         except CompactionSkipped:
-            tokens_before = rough_estimate(messages, supports_vision=self._config.supports_vision)
+            tokens_before = self._count_tokens(messages)
             if tokens_before <= self._config.trigger_threshold:
                 raise
             summary_range = _summary_range_for_cut(context_entries, keep_from_index=len(context_entries))
@@ -140,13 +146,7 @@ class Compactor:
                 cancel_event=cancel_event,
             )
             content = _wrap_summary(summary)
-            tokens_after = (
-                rough_estimate(
-                    [{"role": "user", "content": content}],
-                    supports_vision=self._config.supports_vision,
-                )
-                + cut.tokens_kept
-            )
+            tokens_after = self._count_tokens([{"role": "user", "content": content}]) + cut.tokens_kept
             entry = {
                 "kind": "compaction",
                 "loop_name": "root",
@@ -236,7 +236,7 @@ class Compactor:
         if not _has_large_regular_tool_result(messages):
             return None
 
-        tokens_before = rough_estimate(messages, supports_vision=self._config.supports_vision)
+        tokens_before = self._count_tokens(messages)
         if tokens_before <= self._config.trigger_threshold:
             return None
 
@@ -245,10 +245,7 @@ class Compactor:
         if not inline_result.archived_tool_calls:
             return None
 
-        tokens_after = rough_estimate(
-            inline_result.rewritten_messages,
-            supports_vision=self._config.supports_vision,
-        )
+        tokens_after = self._count_tokens(inline_result.rewritten_messages)
         return self._commit_inline_archive_result(
             session_id=session_id,
             branch_tip=branch_tip,
@@ -276,10 +273,7 @@ class Compactor:
         )
         txn = self._archiver.write([], [], compaction_id)
         try:
-            tokens_after = rough_estimate(
-                [{"role": "user", "content": placeholder}],
-                supports_vision=self._config.supports_vision,
-            )
+            tokens_after = self._count_tokens([{"role": "user", "content": placeholder}])
             new_branch_tip = self._history_store.append(
                 {
                     "kind": "compaction",
@@ -391,6 +385,9 @@ class Compactor:
             if inline_result.txn is not None and not inline_result.txn.committed:
                 self._archiver.rollback(inline_result.txn)
             raise
+
+    def _count_tokens(self, messages: list[dict[str, Any]]) -> int:
+        return self._token_counter.count_messages(messages).tokens
 
     def _append_tool_result_archive_entry(
         self,
