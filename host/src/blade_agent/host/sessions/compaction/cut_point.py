@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from .token_budget import rough_estimate
 from .types import CompactionConfig, CompactionSkipped
@@ -15,19 +15,27 @@ class CutPoint:
     tokens_before: int
 
 
-def find_cut_point(messages: list[dict[str, Any]], config: CompactionConfig) -> CutPoint:
+def find_cut_point(
+    messages: list[dict[str, Any]],
+    config: CompactionConfig,
+    *,
+    count_tokens: Callable[[list[dict[str, Any]]], int] | None = None,
+) -> CutPoint:
+    count = count_tokens or (
+        lambda items: rough_estimate(items, supports_vision=config.supports_vision)
+    )
     user_indices = [index for index, message in enumerate(messages) if message.get("role") == "user"]
     if len(user_indices) < 2:
         raise CompactionSkipped("history too short")
 
     turns = _turn_ranges(messages, user_indices)
-    total_before = rough_estimate(messages, supports_vision=config.supports_vision)
+    total_before = count(messages)
     kept_ranges: list[tuple[int, int]] = []
     tokens_kept = 0
 
     for start, end in reversed(turns):
         turn_messages = messages[start:end]
-        turn_tokens = rough_estimate(turn_messages, supports_vision=config.supports_vision)
+        turn_tokens = count(turn_messages)
         if not kept_ranges:
             kept_ranges.append((start, end))
             tokens_kept += turn_tokens
@@ -41,10 +49,7 @@ def find_cut_point(messages: list[dict[str, Any]], config: CompactionConfig) -> 
     if keep_from_index <= 0:
         raise CompactionSkipped("history too short")
 
-    tokens_to_summarize = rough_estimate(
-        messages[:keep_from_index],
-        supports_vision=config.supports_vision,
-    )
+    tokens_to_summarize = count(messages[:keep_from_index])
     return CutPoint(
         keep_from_index=keep_from_index,
         tokens_kept=tokens_kept,

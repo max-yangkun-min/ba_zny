@@ -11,7 +11,7 @@ import pytest
 from blade_agent.core.events import Event
 from blade_agent.core.protocols.history import CheckpointGranularity
 from blade_agent.core.runtime.types import LLMRequestConfig
-from blade_agent.host.sessions.compaction import CompactionConfig, Compactor
+from blade_agent.host.sessions.compaction import CompactionConfig, Compactor, MessageTokenCounter
 from blade_agent.host.sessions.compaction.archive import Archiver
 from blade_agent.host.sessions.compaction.summarizer import Summarizer
 
@@ -173,6 +173,7 @@ def fake_compactor(isolated_session_dir: Path):
         event_handler: CollectingEventHandler | None = None,
         history_store: InMemoryHistoryStore | None = None,
         context_builder: MessageContextBuilder | None = None,
+        token_counter: MessageTokenCounter | None = None,
     ) -> SimpleNamespace:
         store = history_store or InMemoryHistoryStore()
         for entry in history_entries or []:
@@ -192,6 +193,7 @@ def fake_compactor(isolated_session_dir: Path):
             summarizer=real_summarizer,
             config=config or CompactionConfig(ratio=0.75, context_window=80_000),
             event_handler=handler,
+            token_counter=token_counter,
         )
         return SimpleNamespace(
             compactor=compactor,

@@ -17,7 +17,7 @@ function getDisplayFileName(filePath: string, fileName?: string): string {
   return fileName?.trim() || filePath.split("/").pop() || filePath
 }
 
-function getSessionFilePath(sessionId: string, filePath: string): string {
+export function getSessionFilePath(sessionId: string, filePath: string): string {
   return `/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}`
 }
 

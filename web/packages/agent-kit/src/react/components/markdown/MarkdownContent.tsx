@@ -14,6 +14,7 @@ import { getAuthedUrl } from "../../api/client"
 import { cn, copyToClipboard } from "../../lib/utils"
 import { CardCodeBlock } from "../card/CardCodeBlock"
 import { ExternalLinkDialog } from "./ExternalLinkDialog"
+import { FileCardComponent } from "./FileCardComponent"
 
 type StreamdownProps = ComponentProps<typeof Streamdown>
 
@@ -26,6 +27,8 @@ const STREAMDOWN_PLUGINS = { mermaid } satisfies NonNullable<StreamdownProps["pl
 
 const SYSTEM_REMINDER_TAG = "system-reminder"
 const TOOL_CALL_TAG = "blade-malformed-tool-call"
+const FILE_CARD_TAG = "blade-file-card"
+const AGENT_WORKSPACE_DIR_NAME = "智能助手工作空间"
 const HIDDEN_SYSTEM_REMINDER_TAGS: NonNullable<StreamdownProps["allowedTags"]> = {
   [SYSTEM_REMINDER_TAG]: [],
 }
@@ -260,6 +263,7 @@ function decodeMarkdownPath(src: string): string {
 
 const MARKDOWN_IMAGE_PATTERN =
   /!\[((?:\\.|[^\]\\])*)\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g
+const MEDIA_LINE_RE = /^[ \t]*[`"']?MEDIA:[ \t]*(\S+?)[`"']?[ \t]*$/gm
 
 function resolveSessionImageMarkdown(children: string, sessionId: string): string {
   return children.replace(
@@ -276,6 +280,48 @@ function resolveSessionImageMarkdown(children: string, sessionId: string): strin
       return `![${alt}](<${resolved}>${title})`
     },
   )
+}
+
+function stripWorkspacePrefix(path: string, sessionId: string): string | null {
+  const sessionRoot = `/root/${AGENT_WORKSPACE_DIR_NAME}/${sessionId}`
+  if (path === sessionRoot || path === `${sessionRoot}/`) {
+    return null
+  }
+  let relPath: string
+  if (path.startsWith(`${sessionRoot}/`)) {
+    relPath = path.slice(sessionRoot.length + 1)
+  } else if (!path.startsWith("/")) {
+    relPath = path.replace(/^\.\//, "")
+  } else {
+    return null
+  }
+  if (!relPath || relPath.startsWith("../") || relPath.includes("/../")) {
+    return null
+  }
+  return relPath
+}
+
+function basename(path: string): string {
+  return path.split("/").filter(Boolean).pop() || path
+}
+
+function escapeAttribute(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+}
+
+export function collapseMediaTags(children: string, sessionId: string): string {
+  return children.replace(MEDIA_LINE_RE, (match, absPath: string) => {
+    const relPath = stripWorkspacePrefix(absPath, sessionId)
+    if (!relPath) {
+      return match
+    }
+    const name = basename(relPath)
+    return `<${FILE_CARD_TAG} data-rel-path="${encodeURIComponent(relPath)}" data-name="${escapeAttribute(name)}"></${FILE_CARD_TAG}>`
+  })
 }
 
 export function collapseInlineToolCalls(children: string): string {
@@ -324,7 +370,8 @@ export function MarkdownContent({
     () => {
       if (typeof children !== "string") return children
       const withResolvedImages = sessionId ? resolveSessionImageMarkdown(children, sessionId) : children
-      return collapseInlineToolCalls(withResolvedImages)
+      const withMediaCards = sessionId ? collapseMediaTags(withResolvedImages, sessionId) : withResolvedImages
+      return collapseInlineToolCalls(withMediaCards)
     },
     [children, sessionId],
   )
@@ -333,6 +380,7 @@ export function MarkdownContent({
       ...(allowedTags ?? {}),
       ...HIDDEN_SYSTEM_REMINDER_TAGS,
       [TOOL_CALL_TAG]: ["data-key", "data-raw"],
+      [FILE_CARD_TAG]: ["data-rel-path", "data-name"],
     }),
     [allowedTags],
   )
@@ -343,6 +391,7 @@ export function MarkdownContent({
       ...(components ?? {}),
       ...HIDDEN_SYSTEM_REMINDER_COMPONENTS,
       [TOOL_CALL_TAG]: InlineToolCallBlock,
+      [FILE_CARD_TAG]: FileCardComponent,
     }),
     [components],
   )

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from blade_agent.host.sessions.compaction import CompactionConfig
+from blade_agent.host.sessions.compaction import CompactionConfig, TokenCountResult
 from blade_agent.host.sessions.compaction.archive import Archiver
 from blade_agent.host.sessions.compaction.types import CompactionSkipped, SummarizerError
 
@@ -106,6 +106,16 @@ class AppendFailHistoryStore:
     @property
     def active_branch(self):
         return self._base_store.active_branch
+
+
+class FixedTokenCounter:
+    def __init__(self, tokens: int) -> None:
+        self.tokens = tokens
+        self.calls: list[list[dict]] = []
+
+    def count_messages(self, messages: list[dict]) -> TokenCountResult:
+        self.calls.append(messages)
+        return TokenCountResult(tokens=self.tokens, method="exact", model="fixed")
 
 
 @pytest.mark.asyncio
@@ -314,6 +324,50 @@ def test_compactor_should_run_uses_history_usage_baseline(fake_compactor) -> Non
 
     assert fixture.compactor.should_run(messages) is False
     assert fixture.compactor.should_run(messages, history_entries=history_entries) is True
+
+
+def test_compactor_should_run_uses_injected_token_counter(fake_compactor) -> None:
+    counter = FixedTokenCounter(tokens=9_000)
+    fixture = fake_compactor(
+        history_entries=[{"kind": "message", "message": {"role": "user", "content": "短消息"}}],
+        config=CompactionConfig(ratio=0.5, context_window=10_000),
+        token_counter=counter,
+    )
+    messages = fixture.context_builder.build_llm_context(
+        branch_tip=fixture.history_store.active_branch
+    )
+
+    assert fixture.compactor.should_run(messages) is True
+    assert counter.calls == [messages]
+
+
+def test_compactor_should_run_ignores_internal_reasoning_details(fake_compactor) -> None:
+    history_entries = [
+        {
+            "kind": "message",
+            "message": {
+                "role": "assistant",
+                "content": "done",
+                "_reasoning_details": [
+                    {
+                        "type": "reasoning.text",
+                        "text": "x" * 100_000,
+                        "format": "unknown",
+                        "index": 0,
+                    }
+                ],
+            },
+        }
+    ]
+    fixture = fake_compactor(
+        history_entries=history_entries,
+        config=CompactionConfig(ratio=0.5, context_window=1_000),
+    )
+    messages = fixture.context_builder.build_llm_context(
+        branch_tip=fixture.history_store.active_branch
+    )
+
+    assert fixture.compactor.should_run(messages) is False
 
 
 @pytest.mark.asyncio

@@ -193,6 +193,7 @@ class LLMProfile:
     enable_thinking: bool = True
     backend: str = ""
     context_window: int = 0
+    context_window_source: str = ""
     supports_vision: bool = True
     tool_result_image_mode: str = "user_message"
 
@@ -374,6 +375,12 @@ class EngineConfig(BaseSettings):
             )
         from .app_identity import build_app_identity_headers
 
+        context_window = self._resolve_context_window(
+            model=self.model,
+            base_url=self.base_url,
+            api_key=self.api_key,
+        )
+        context_window_source = self._resolve_context_window_source(context_window)
         return LLMProfile(
             model=self.model,
             api_base=self.base_url,
@@ -383,7 +390,8 @@ class EngineConfig(BaseSettings):
             provider_order=provider_list,
             enable_thinking=self.enable_thinking,
             backend=backend,
-            context_window=self.context_window,
+            context_window=context_window,
+            context_window_source=context_window_source,
             supports_vision=self.supports_vision,
             tool_result_image_mode=self.tool_result_image_mode,
         )
@@ -395,6 +403,12 @@ class EngineConfig(BaseSettings):
         base_profile = self.create_profile()
         fast_base = self.fast_base_url or self.base_url
         backend = base_profile.backend if fast_base == self.base_url else ""
+        context_window = self._resolve_context_window(
+            model=self.fast_model,
+            base_url=fast_base,
+            api_key=self.fast_api_key or self.api_key,
+        )
+        context_window_source = self._resolve_context_window_source(context_window)
         return LLMProfile(
             model=self.fast_model,
             api_base=fast_base,
@@ -404,7 +418,42 @@ class EngineConfig(BaseSettings):
             provider_order=list(base_profile.provider_order),
             enable_thinking=False,
             backend=backend,
-            context_window=self.context_window,
+            context_window=context_window,
+            context_window_source=context_window_source,
             supports_vision=self.supports_vision,
             tool_result_image_mode=self.tool_result_image_mode,
         )
+
+    def _resolve_context_window_source(self, resolved_context_window: int) -> str:
+        if self.context_window > 0:
+            return "configured"
+        if resolved_context_window > 0:
+            return "discovered"
+        return ""
+
+    def _resolve_context_window(
+        self,
+        *,
+        model: str,
+        base_url: str,
+        api_key: str,
+    ) -> int:
+        if self.context_window > 0:
+            return self.context_window
+        try:
+            from .model_capabilities import fetch_model_capabilities
+
+            models = fetch_model_capabilities(
+                base_url=base_url,
+                api_key=api_key,
+                timeout=3,
+            )
+        except Exception:
+            logger.debug("Model context window discovery failed", exc_info=True)
+            return 0
+        if models is None:
+            return 0
+        context_window = models.context_window(model)
+        if context_window is not None:
+            return context_window
+        return 0

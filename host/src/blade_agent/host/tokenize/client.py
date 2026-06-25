@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import hashlib
+import importlib.util
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Mapping, Sequence
 from http.client import HTTPException
 from urllib.error import HTTPError, URLError
@@ -28,12 +30,17 @@ class TokenizerClient:
 
     _DEFAULT_MODEL_DIR = "qwen3.5"
     _SUPPORTED_MODEL_DIRS = {
+        "deepseek-v4": "deepseek-v4",
         "glm4.5": "glm4.5",
         "glm5": "glm5",
         "minimax-m2": "minimax-m2",
         "qwen3.5": "qwen3.5",
     }
     _MODEL_ID_RULES: tuple[tuple[str, str], ...] = (
+        # DeepSeek V4 系列使用官方 encoding/encoding_dsv4.py
+        ("deepseek-v4", "deepseek-v4"),
+        ("deepseekv4", "deepseek-v4"),
+        ("deepseek/deepseek-v4", "deepseek-v4"),
         # Qwen 3.5/3.6 系列共用 qwen3.5 tokenizer
         ("qwen3.6", "qwen3.5"),
         ("qwen3.5", "qwen3.5"),
@@ -51,6 +58,10 @@ class TokenizerClient:
         ("minimax m2", "minimax-m2"),
     )
     _FALLBACK_TOKENIZER_URLS: dict[str, list[str]] = {
+        "deepseek-v4": [
+            "https://www.modelscope.cn/models/deepseek-ai/DeepSeek-V4-Pro/resolve/master/tokenizer.json",
+            "https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/resolve/main/tokenizer.json",
+        ],
         "glm4.5": [
             "https://www.modelscope.cn/models/ZhipuAI/GLM-4.7/resolve/master/tokenizer.json",
             "https://huggingface.co/zai-org/GLM-4.7/resolve/main/tokenizer.json",
@@ -69,6 +80,7 @@ class TokenizerClient:
         ],
     }
     _EXPECTED_TOKENIZER_SHA256 = {
+        "deepseek-v4": "8f9f37ca37fdc4f5fd36d5cf4d3b0e8392edb4e894fd10cc0d70b4957c8633cf",
         "glm4.5": "9340665016419c825c4bdabbcc9acc43b7ca2c68ce142724afa829abb1be5efd",
         "glm5": "19e773648cb4e65de8660ea6365e10acca112d42a854923df93db4a6f333a82d",
         "minimax-m2": "757622126525aeeb131756849d93298070ff3f0319c455ec8c5bb0f6b1cebbe8",
@@ -86,7 +98,8 @@ class TokenizerClient:
         base_dir = Path(__file__).resolve().parent / "data" / self.model_dir
         tokenizer_path = self._ensure_tokenizer_json(base_dir)
         self._tokenizer = Tokenizer.from_file(str(tokenizer_path))
-        self._template = self._load_chat_template(base_dir)
+        self._dsv4_encoding = self._load_dsv4_encoding(base_dir)
+        self._template = "" if self._dsv4_encoding is not None else self._load_chat_template(base_dir)
         # 使用 ImmutableSandboxedEnvironment 并设置 trim_blocks/lstrip_blocks=True，
         # 与 HuggingFace transformers 的 apply_chat_template 行为对齐，
         # 确保 Jinja block 标签周围的空白处理一致，避免 tools 渲染产生细微差异。
@@ -136,6 +149,20 @@ class TokenizerClient:
 
         return cls._DEFAULT_MODEL_DIR
 
+    @classmethod
+    def supports_model(cls, model: str | None) -> bool:
+        if not model:
+            return False
+
+        lowered = model.lower()
+        if lowered in cls._SUPPORTED_MODEL_DIRS:
+            return True
+
+        if any(pattern in lowered for pattern, _value in cls._MODEL_ID_RULES):
+            return True
+
+        return any(key in lowered for key in cls._SUPPORTED_MODEL_DIRS)
+
     @staticmethod
     def _load_chat_template(model_data_dir: Path) -> str:
         jinja_template_path = model_data_dir / "chat_template.jinja"
@@ -145,10 +172,26 @@ class TokenizerClient:
 
         raise FileNotFoundError(f"chat_template.jinja not found in {model_data_dir}")
 
+    @staticmethod
+    def _load_dsv4_encoding(model_data_dir: Path) -> ModuleType | None:
+        encoding_path = model_data_dir / "encoding" / "encoding_dsv4.py"
+        if not encoding_path.exists():
+            return None
+        spec = importlib.util.spec_from_file_location(
+            "blade_agent_deepseek_v4_encoding",
+            encoding_path,
+        )
+        if spec is None or spec.loader is None:
+            raise ImportError(f"failed to load DSV4 encoding from {encoding_path}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
     def _ensure_tokenizer_json(self, model_data_dir: Path) -> Path:
         tokenizer_path = model_data_dir / "tokenizer.json"
         expected_sha256 = self._EXPECTED_TOKENIZER_SHA256.get(self.model_dir)
         if tokenizer_path.exists():
+            self._validate_tokenizer_file(tokenizer_path, expected_sha256)
             return tokenizer_path
 
         model_data_dir.mkdir(parents=True, exist_ok=True)
@@ -162,6 +205,20 @@ class TokenizerClient:
 
         detail = "; ".join(download_errors) if download_errors else "no candidate URL"
         raise FileNotFoundError(f"tokenizer.json not found in {model_data_dir}, and auto-download failed: {detail}")
+
+    @staticmethod
+    def _validate_tokenizer_file(
+        tokenizer_path: Path,
+        expected_sha256: str | None,
+    ) -> None:
+        if not expected_sha256:
+            return
+        actual_sha256 = TokenizerClient._sha256_hex(tokenizer_path.read_bytes())
+        if actual_sha256 != expected_sha256:
+            raise ValueError(
+                f"tokenizer.json sha256 mismatch at {tokenizer_path}: "
+                f"expected {expected_sha256}, got {actual_sha256}"
+            )
 
     def _candidate_tokenizer_urls(self) -> list[str]:
         return self._FALLBACK_TOKENIZER_URLS.get(self.model_dir, [])
@@ -203,6 +260,14 @@ class TokenizerClient:
         if not messages:
             raise ValueError("messages must not be empty")
 
+        if self._dsv4_encoding is not None:
+            return self._build_dsv4_prompt_from_messages(
+                messages,
+                tools=tools,
+                add_generation_prompt=add_generation_prompt,
+                enable_thinking=enable_thinking,
+            )
+
         ctx: dict[str, Any] = {
             "messages": list(messages),
             "tools": list(tools) if tools else None,
@@ -227,6 +292,39 @@ class TokenizerClient:
         return template.render(
             **ctx,
             raise_exception=_raise_exception,
+        )
+
+    def _build_dsv4_prompt_from_messages(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        tools: Sequence[Mapping[str, Any]] | None = None,
+        add_generation_prompt: bool | None = None,
+        enable_thinking: bool | None = None,
+    ) -> str:
+        if self._dsv4_encoding is None:
+            raise RuntimeError("DSV4 encoding is not loaded")
+
+        encoded_messages = [dict(message) for message in messages]
+        if tools:
+            if encoded_messages and encoded_messages[0].get("role") == "system":
+                encoded_messages[0] = {**encoded_messages[0], "tools": list(tools)}
+            else:
+                encoded_messages.insert(0, {"role": "system", "content": "", "tools": list(tools)})
+
+        resolved_enable_thinking = (
+            self.config.enable_thinking if enable_thinking is None else enable_thinking
+        )
+        thinking_mode = "chat" if resolved_enable_thinking is False else "thinking"
+        resolved_add_generation_prompt = (
+            self.config.add_generation_prompt if add_generation_prompt is None else add_generation_prompt
+        )
+        return str(
+            self._dsv4_encoding.encode_messages(
+                encoded_messages,
+                thinking_mode=thinking_mode,
+                add_generation_prompt=resolved_add_generation_prompt,
+            )
         )
 
     def count_tokens_from_prompt(self, prompt: str) -> int:

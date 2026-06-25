@@ -5,7 +5,9 @@ import binascii
 import io
 import json
 import math
-from typing import Any
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Literal, Protocol
 
 from PIL import Image
 
@@ -14,17 +16,189 @@ from .types import CompactionConfig
 SAFETY_FACTOR = 1.3
 _QWEN_IMAGE_UNKNOWN_TOKENS = 258
 _IMAGE_PART_TYPES = frozenset({"image_url", "image"})
+_COUNT_INTERNAL_FIELDS = frozenset(
+    {
+        "_blocks",
+        "_display_content",
+        "_duration_ms",
+        "_finish_reason",
+        "_image_part_indices",
+        "_reasoning_details",
+        "_skill_origin",
+        "_usage",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class TokenCountResult:
+    tokens: int
+    method: Literal["exact", "rough"]
+    model: str | None = None
+    reason: str | None = None
+
+
+class MessageTokenCounter(Protocol):
+    def count_messages(self, messages: list[dict[str, Any]]) -> TokenCountResult:
+        """Count tokens for already LLM-visible messages."""
+        ...
+
+
+class RoughMessageTokenCounter:
+    def __init__(self, *, supports_vision: bool = True, reason: str | None = None) -> None:
+        self._supports_vision = supports_vision
+        self._reason = reason
+
+    def count_messages(self, messages: list[dict[str, Any]]) -> TokenCountResult:
+        return TokenCountResult(
+            tokens=rough_estimate(messages, supports_vision=self._supports_vision),
+            method="rough",
+            reason=self._reason,
+        )
+
+
+class TokenizerMessageTokenCounter:
+    def __init__(
+        self,
+        *,
+        tokenizer: Any,
+        fallback: MessageTokenCounter,
+        model: str | None = None,
+        enable_thinking: bool | None = None,
+        prepare_messages: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
+        count_tool_call_reasoning: bool = False,
+    ) -> None:
+        self._tokenizer = tokenizer
+        self._fallback = fallback
+        self._model = model
+        self._enable_thinking = enable_thinking
+        self._prepare_messages = prepare_messages
+        self._count_tool_call_reasoning = count_tool_call_reasoning
+
+    def count_messages(self, messages: list[dict[str, Any]]) -> TokenCountResult:
+        try:
+            prepared_messages = (
+                self._prepare_messages(messages)
+                if self._prepare_messages is not None
+                else messages
+            )
+            count_messages = sanitize_messages_for_token_count(prepared_messages)
+            text_count_messages, image_tokens = _strip_images_and_estimate_tokens(count_messages)
+            tokens = int(
+                self._tokenizer.count_tokens_from_messages(
+                    text_count_messages,
+                    add_generation_prompt=True,
+                    enable_thinking=self._enable_thinking,
+                )
+            )
+            tokens += image_tokens
+            if self._count_tool_call_reasoning:
+                tokens += _count_tool_call_reasoning_tokens(self._tokenizer, text_count_messages)
+        except Exception as exc:
+            fallback = self._fallback.count_messages(messages)
+            return TokenCountResult(
+                tokens=fallback.tokens,
+                method=fallback.method,
+                model=fallback.model,
+                reason=f"exact token count failed: {exc}",
+            )
+        return TokenCountResult(tokens=tokens, method="exact", model=self._model)
 
 
 def rough_estimate(messages: list[dict[str, Any]], *, supports_vision: bool = True) -> int:
     if not messages:
         return 0
-    text_messages, image_tokens = _strip_images_and_estimate_tokens(messages)
+    text_messages, image_tokens = _strip_images_and_estimate_tokens(
+        sanitize_messages_for_token_count(messages)
+    )
     serialized = json.dumps(text_messages, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     text_tokens = max(1, int(len(serialized) / 4 * SAFETY_FACTOR))
     if not supports_vision:
         return text_tokens
     return text_tokens + image_tokens
+
+
+def sanitize_messages_for_token_count(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return a count-only copy of messages without internal display/debug fields.
+
+    This function must not be used to prepare API payloads. It intentionally
+    leaves the runtime LLM request path untouched and only prevents internal
+    history fields from inflating compaction token estimates.
+    """
+    return [_sanitize_message_for_token_count(message) for message in messages]
+
+
+def _sanitize_message_for_token_count(message: dict[str, Any]) -> dict[str, Any]:
+    copied: dict[str, Any] = {}
+    for key, value in message.items():
+        if key in _COUNT_INTERNAL_FIELDS:
+            continue
+        if key.startswith("_"):
+            continue
+        if key == "content":
+            copied[key] = _sanitize_count_content(value)
+            continue
+        copied[key] = value
+    return copied
+
+
+def _sanitize_count_content(content: Any) -> Any:
+    if not isinstance(content, list):
+        return content
+    sanitized: list[Any] = []
+    for part in content:
+        if not isinstance(part, dict):
+            sanitized.append(part)
+            continue
+        sanitized.append(
+            {
+                key: value
+                for key, value in part.items()
+                if not (isinstance(key, str) and key.startswith("_"))
+            }
+        )
+    return sanitized
+
+
+def _count_tool_call_reasoning_tokens(
+    tokenizer: Any,
+    messages: list[dict[str, Any]],
+) -> int:
+    tokens = 0
+    last_user_index = _find_last_user_or_developer_index(messages)
+    for index, message in enumerate(messages):
+        if index >= last_user_index:
+            continue
+        text = _tool_call_reasoning_text(message)
+        if text:
+            tokens += int(tokenizer.count_tokens_from_prompt(text))
+    return tokens
+
+
+def _find_last_user_or_developer_index(messages: list[dict[str, Any]]) -> int:
+    for index in range(len(messages) - 1, -1, -1):
+        if messages[index].get("role") in {"user", "developer"}:
+            return index
+    return -1
+
+
+def _tool_call_reasoning_text(message: dict[str, Any]) -> str:
+    if message.get("role") != "assistant" or not message.get("tool_calls"):
+        return ""
+    for key in ("reasoning_content", "reasoning"):
+        value = message.get(key)
+        if isinstance(value, str) and value:
+            return value
+    details = message.get("reasoning_details")
+    if isinstance(details, list):
+        parts: list[str] = []
+        for item in details:
+            if isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+            elif isinstance(item, str):
+                parts.append(item)
+        return "".join(parts)
+    return ""
 
 
 def estimate_qwen_image_tokens(width: int, height: int) -> int:
@@ -58,23 +232,46 @@ def estimate_tokens(
     *,
     history_entries: list[dict[str, Any]] | None = None,
     supports_vision: bool = True,
+    token_counter: MessageTokenCounter | None = None,
 ) -> int:
+    return estimate_token_count(
+        llm_messages,
+        history_entries=history_entries,
+        supports_vision=supports_vision,
+        token_counter=token_counter,
+    ).tokens
+
+
+def estimate_token_count(
+    llm_messages: list[dict[str, Any]],
+    *,
+    history_entries: list[dict[str, Any]] | None = None,
+    supports_vision: bool = True,
+    token_counter: MessageTokenCounter | None = None,
+) -> TokenCountResult:
+    counter = token_counter or RoughMessageTokenCounter(supports_vision=supports_vision)
     if not llm_messages:
-        return 0
+        return counter.count_messages([])
     if not history_entries:
-        return rough_estimate(llm_messages, supports_vision=supports_vision)
+        return counter.count_messages(llm_messages)
 
     baseline = find_last_usage_baseline(history_entries)
     if baseline is None:
-        return rough_estimate(llm_messages, supports_vision=supports_vision)
+        return counter.count_messages(llm_messages)
 
     baseline_tokens, baseline_index = baseline
     if _history_rewrites_context_after(history_entries, baseline_index):
-        return rough_estimate(llm_messages, supports_vision=supports_vision)
+        return counter.count_messages(llm_messages)
     delta_messages = _delta_messages_after_baseline(llm_messages, history_entries, baseline_index)
     if delta_messages is None:
-        return rough_estimate(llm_messages, supports_vision=supports_vision)
-    return baseline_tokens + rough_estimate(delta_messages, supports_vision=supports_vision)
+        return counter.count_messages(llm_messages)
+    delta = counter.count_messages(delta_messages)
+    return TokenCountResult(
+        tokens=baseline_tokens + delta.tokens,
+        method=delta.method,
+        model=delta.model,
+        reason=delta.reason,
+    )
 
 
 def should_compact(
@@ -82,6 +279,7 @@ def should_compact(
     config: CompactionConfig,
     *,
     history_entries: list[dict[str, Any]] | None = None,
+    token_counter: MessageTokenCounter | None = None,
 ) -> bool:
     if not config.enabled:
         return False
@@ -90,6 +288,7 @@ def should_compact(
             llm_messages,
             history_entries=history_entries,
             supports_vision=config.supports_vision,
+            token_counter=token_counter,
         )
         > config.trigger_threshold
     )
