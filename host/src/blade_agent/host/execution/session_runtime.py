@@ -122,6 +122,10 @@ class SessionExecutionRuntime(ExecutionRuntime):
             self._runtimes[session_id] = runtime
             return runtime
 
+    def drop_cached_runtime(self, session_id: str) -> None:
+        with self._lock_for(session_id):
+            self._runtimes.pop(session_id, None)
+
     def background_manager_for_session(self, session_id: str):
         return self.runtime_for_session(session_id).background_manager
 

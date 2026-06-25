@@ -117,12 +117,19 @@ graph TD
 **改什么**:
 - 会话删除时释放端口，但**保留 `not is_persistent` 守卫**：持久会话的 docker 容器不随删除移除（仍在运行、宿主端口仍被占用），立刻释放端口池行会让后续会话分配到同一端口、导致 docker 端口冲突；持久会话的端口待容器被 reaper 回收 / reset 后，由启动对账 `reconcile`（按 sessions 表存在性）兜底释放。
 
-> **已裁剪（本次不做）**：原计划的「端口池耗尽 → `reclaim_ports` 回收未置顶会话 → 重试分配」自动回收机制本次不落地。
-> 端口段 21000–25000 共 4000 个、每会话 3 个 ≈ 1333 并发会话，叠加 `reconcile`（启动对账清理已删除会话残留端口）与删除即释放，实际耗尽概率极低；真耗尽时 `allocate()` 抛 `SandboxPortPoolExhausted`，由 `409` 兜底即可。等真出现容量压力再补回收逻辑，避免提前引入未被触发的复杂度。
+**智能回收（已补齐）**：`allocate()` 在端口池耗尽时自动调用 `_reclaim_within_txn()`，按 `last_sequence ASC` 回收未置顶（`is_pinned=0`）会话的端口，并在 `sandbox_port_change_notifications` 表中记录旧端口供通知。回收后重新查找连续块；仍找不到才抛 `SandboxPortPoolExhausted`。
 
-### 变更 8：端口变化通知（R-08）—— 已裁剪（本次不做）
+**会话端口被回收后的重分配**：`ChatOrchestrator._run_chat()` 在每次对话前检查端口是否存在，若缺失则通过注入的 `port_allocator` 回调重新分配。
 
-> 端口变化通知（`sandbox_port_change_notifications` 表 + `PortChangeNotificationHook` 一次性 system reminder）是变更 7 自动回收机制的下游：只有端口在会话期间被回收重分配，才需要通知智能体「旧端口 → 新端口」。既然变更 7 的自动回收本次不做，端口在会话存活期间恒定不变，本变更一并裁剪。
+### 变更 8：端口变化通知（R-08）
+
+**文件**: `host/src/blade_agent/host/orchestrator/chat_hooks.py`
+
+**改什么**:
+- 新增 `PortChangeNotificationHook`（实现 `LlmRequestHook`），在 LLM 请求前检查 `sandbox_port_change_notifications` 表
+- 若有通知，注入一次性 system reminder："端口号已变更：旧端口 → 新端口"，然后删除通知记录
+- 不持久化到历史、不在后续轮次重复
+- 在 `chat.py` 的 `_call_agent_loop` 中注册
 
 ### 变更 9：前端端口查询路由简化
 

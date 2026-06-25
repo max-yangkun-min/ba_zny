@@ -67,6 +67,7 @@ from .chat_history import (
 )
 from .chat_hooks import (
     CompressLlmRequestHook,
+    PortChangeNotificationHook,
     compact_history_before_turn,
     latest_branch_tip,
 )
@@ -167,11 +168,10 @@ class ChatOrchestrator:
         self._sandbox_agents_md_resolver = sandbox_agents_md_resolver
         self._sandbox_skills_resolver = sandbox_skills_resolver
         self._session_access_host_resolver = session_access_host_resolver
+        self._port_allocator: Callable[[str], Any] | None = None
         self._running_tasks: dict[str, asyncio.Task[ChatResult]] = {}
         self._compaction_tasks: dict[str, CompactionTaskState] = {}
         self._paused_root_dynamic_tools: dict[str, tuple[Any, ...]] = {}
-        # 工作区目录树 reminder 每个 session 只注入一次（首次发现 workspace 非空时）。
-        # 内存态：后端重启后同一 session 至多再注入一次，无害。
         self._workspace_tree_injected_sessions: set[str] = set()
 
     @property
@@ -183,6 +183,9 @@ class ChatOrchestrator:
 
     def set_session_access_host_resolver(self, resolver: Callable[[str], Any | None] | None) -> None:
         self._session_access_host_resolver = resolver
+
+    def set_port_allocator(self, allocator: Callable[[str], Any] | None) -> None:
+        self._port_allocator = allocator
 
     def emit_partner_skill_installed(
         self,
@@ -271,6 +274,12 @@ class ChatOrchestrator:
         session_info = self._session_manager.index.get(request.session_id)
         if session_info is None:
             raise ValueError(f"Session '{request.session_id}' not found")
+
+        if self._port_allocator and not self._session_manager.read_sandbox_ports(request.session_id):
+            try:
+                self._port_allocator(request.session_id)
+            except Exception:
+                logger.warning("port re-allocation failed for %s", request.session_id)
 
         handler = event_handler or self._event_handler
         history_store = self._session_manager.history_store(request.session_id)
@@ -610,6 +619,16 @@ class ChatOrchestrator:
                         current_turn_start_entry_id=current_turn_start_entry_id,
                     )
                 )
+            _workspace = getattr(self._session_manager, "_workspace", None)
+            if _workspace is not None:
+                _db = _workspace / ".sessions.db"
+                if _db.exists():
+                    llm_request_hooks.append(
+                        PortChangeNotificationHook(
+                            session_id=request.session_id,
+                            db_path=_db,
+                        )
+                    )
             hook_runner = (
                 HookRunner([], llm_request_hooks=llm_request_hooks)
                 if llm_request_hooks

@@ -38,8 +38,16 @@ def _active_rows(db_path: Path) -> list[tuple[int, str, int]]:
         conn.close()
 
 
-def _create_sessions_table(db_path: Path, session_ids: list[str]) -> None:
+def _create_sessions_table(
+    db_path: Path,
+    session_ids: list[str],
+    *,
+    pinned: set[str] | None = None,
+    sequences: dict[str, int] | None = None,
+) -> None:
     """在测试库中创建 sessions 表并插入指定会话。"""
+    pinned = pinned or set()
+    sequences = sequences or {}
     conn = sqlite3.connect(str(db_path))
     try:
         conn.execute(
@@ -53,8 +61,8 @@ def _create_sessions_table(db_path: Path, session_ids: list[str]) -> None:
         )
         for sid in session_ids:
             conn.execute(
-                "INSERT OR IGNORE INTO sessions (id) VALUES (?)",
-                (sid,),
+                "INSERT OR IGNORE INTO sessions (id, is_pinned, last_sequence) VALUES (?, ?, ?)",
+                (sid, 1 if sid in pinned else 0, sequences.get(sid, 0)),
             )
         conn.commit()
     finally:
@@ -184,6 +192,87 @@ def test_reconcile_releases_deleted_sessions(tmp_path: Path) -> None:
         (21001, "alive", 21001),
         (21002, "alive", 21002),
     ]
+
+
+def test_reclaim_releases_unpinned_by_sequence(tmp_path: Path) -> None:
+    """reclaim 按 last_sequence ASC 回收未置顶会话。"""
+    db_path = tmp_path / "sessions.db"
+    pool = _pool(tmp_path, host_start=21000, host_end=21008)
+    _create_sessions_table(
+        db_path,
+        ["s1", "s2", "s3"],
+        sequences={"s1": 10, "s2": 1, "s3": 5},
+    )
+    _allocate(pool, "s1", count=3)
+    _allocate(pool, "s2", count=3)
+    _allocate(pool, "s3", count=3)
+
+    reclaimed = pool.reclaim_ports(3)
+
+    assert len(reclaimed) == 1
+    assert reclaimed[0].session_id == "s2"
+    assert reclaimed[0].old_ports == [21003, 21004, 21005]
+    assert pool.list_by_session("s2") == []
+    assert len(pool.list_by_session("s1")) == 3
+
+
+def test_reclaim_skips_pinned_sessions(tmp_path: Path) -> None:
+    """reclaim 跳过已置顶会话。"""
+    db_path = tmp_path / "sessions.db"
+    pool = _pool(tmp_path, host_start=21000, host_end=21005)
+    _create_sessions_table(
+        db_path,
+        ["pinned", "unpinned"],
+        pinned={"pinned"},
+        sequences={"pinned": 0, "unpinned": 5},
+    )
+    _allocate(pool, "pinned", count=3)
+    _allocate(pool, "unpinned", count=3)
+
+    reclaimed = pool.reclaim_ports(3)
+
+    assert len(reclaimed) == 1
+    assert reclaimed[0].session_id == "unpinned"
+    assert len(pool.list_by_session("pinned")) == 3
+
+
+def test_allocate_auto_reclaims_on_exhaustion(tmp_path: Path) -> None:
+    """端口池耗尽时自动回收未置顶会话。"""
+    db_path = tmp_path / "sessions.db"
+    pool = _pool(tmp_path, host_start=21000, host_end=21005)
+    _create_sessions_table(
+        db_path,
+        ["s1", "s2"],
+        sequences={"s1": 1, "s2": 10},
+    )
+    _allocate(pool, "s1", count=3)
+    _allocate(pool, "s2", count=3)
+
+    bindings = _allocate(pool, "s3", count=3)
+
+    assert len(bindings) == 3
+    assert pool.list_by_session("s1") == []
+    assert len(pool.list_by_session("s2")) == 3
+
+
+def test_reclaim_creates_notification(tmp_path: Path) -> None:
+    """reclaim 后为被回收会话写入端口变更通知。"""
+    db_path = tmp_path / "sessions.db"
+    pool = _pool(tmp_path, host_start=21000, host_end=21005)
+    _create_sessions_table(db_path, ["s1", "s2"], sequences={"s1": 1, "s2": 10})
+    _allocate(pool, "s1", count=3)
+    _allocate(pool, "s2", count=3)
+
+    pool.reclaim_ports(3)
+    old_ports = pool.consume_port_change_notification("s1")
+
+    assert old_ports == [21000, 21001, 21002]
+    assert pool.consume_port_change_notification("s1") is None
+
+
+def test_consume_notification_nonexistent(tmp_path: Path) -> None:
+    pool = _pool(tmp_path)
+    assert pool.consume_port_change_notification("no-such") is None
 
 
 def test_port_probe_uses_all_interfaces(monkeypatch) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -30,6 +31,12 @@ class SandboxPortPoolError(Exception):
 
 class SandboxPortPoolExhausted(SandboxPortPoolError):
     """Not enough free ports remain in the pool."""
+
+
+@dataclass(frozen=True, slots=True)
+class PortReclaimed:
+    session_id: str
+    old_ports: list[int]
 
 
 class SandboxPortPool:
@@ -88,6 +95,15 @@ class SandboxPortPool:
             "CREATE INDEX IF NOT EXISTS idx_sandbox_port_session "
             "ON sandbox_port_pool(session_id)"
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sandbox_port_change_notifications (
+                session_id TEXT PRIMARY KEY,
+                old_ports TEXT NOT NULL,
+                created_at REAL NOT NULL
+            )
+            """
+        )
         rows = [
             (port,)
             for port in range(self._host_port_start, self._host_port_end + 1)
@@ -141,6 +157,22 @@ class SandboxPortPool:
                 else set()
             )
             ports = _first_contiguous_block_with_probe(candidates, count, unavailable)
+            if ports is None:
+                self._reclaim_within_txn(conn, count)
+                candidates = [
+                    int(row[0])
+                    for row in conn.execute(
+                        """
+                        SELECT host_port
+                        FROM sandbox_port_pool
+                        WHERE session_id IS NULL
+                          AND host_port BETWEEN ? AND ?
+                        ORDER BY host_port
+                        """,
+                        (self._host_port_start, self._host_port_end),
+                    ).fetchall()
+                ]
+                ports = _first_contiguous_block_with_probe(candidates, count, unavailable)
             if ports is None:
                 conn.rollback()
                 raise SandboxPortPoolExhausted(
@@ -218,6 +250,94 @@ class SandboxPortPool:
             )
             conn.commit()
             return int(cursor.rowcount)
+
+    def reclaim_ports(self, needed_count: int) -> list[PortReclaimed]:
+        """回收未置顶会话的端口，按 last_sequence ASC 排序。"""
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                reclaimed = self._reclaim_within_txn(conn, needed_count)
+            except Exception:
+                conn.rollback()
+                raise
+            conn.commit()
+            return reclaimed
+
+    def _reclaim_within_txn(
+        self,
+        conn: sqlite3.Connection,
+        needed_count: int,
+    ) -> list[PortReclaimed]:
+        try:
+            candidates = conn.execute(
+            """
+            SELECT DISTINCT sp.session_id
+            FROM sandbox_port_pool sp
+            JOIN sessions s ON sp.session_id = s.id
+            WHERE sp.session_id IS NOT NULL
+              AND s.is_pinned = 0
+            ORDER BY s.last_sequence ASC
+            """,
+        ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        reclaimed: list[PortReclaimed] = []
+        freed = 0
+        now = time.time()
+        for (sid,) in candidates:
+            if freed >= needed_count:
+                break
+            old_ports = [
+                int(r[0])
+                for r in conn.execute(
+                    "SELECT host_port FROM sandbox_port_pool "
+                    "WHERE session_id=? ORDER BY host_port",
+                    (sid,),
+                ).fetchall()
+            ]
+            if not old_ports:
+                continue
+            cursor = conn.execute(
+                """
+                UPDATE sandbox_port_pool
+                SET session_id=NULL, container_port=NULL,
+                    allocated_at=NULL, released_at=?
+                WHERE session_id=?
+                """,
+                (now, sid),
+            )
+            freed += cursor.rowcount
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO sandbox_port_change_notifications
+                (session_id, old_ports, created_at) VALUES (?, ?, ?)
+                """,
+                (sid, json.dumps(old_ports), now),
+            )
+            reclaimed.append(PortReclaimed(session_id=sid, old_ports=old_ports))
+        return reclaimed
+
+    def consume_port_change_notification(
+        self,
+        session_id: str,
+    ) -> list[int] | None:
+        """读取并删除端口变更通知，返回旧端口列表。"""
+        session_id = session_id.strip()
+        if not session_id:
+            return None
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT old_ports FROM sandbox_port_change_notifications WHERE session_id=?",
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute(
+                "DELETE FROM sandbox_port_change_notifications WHERE session_id=?",
+                (session_id,),
+            )
+            conn.commit()
+            return json.loads(row[0])
 
     def _active_bindings(
         self,

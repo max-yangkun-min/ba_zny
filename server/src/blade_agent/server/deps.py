@@ -175,6 +175,12 @@ def init_deps(
     init_auth(user_db)
     engine.set_env_resolver(_make_env_resolver(user_db, runtime_env_store, engine))
     engine.set_session_access_host_resolver(session_access_host_store.get)
+    def _allocate_and_refresh_runtime(sid: str) -> None:
+        get_sandbox_port_pool().allocate(sid)
+        drop = getattr(engine._execution_runtime, "drop_cached_runtime", None)
+        if callable(drop):
+            drop(sid)
+    engine.chat_orchestrator.set_port_allocator(_allocate_and_refresh_runtime)
 
 
 def _software_factory_module_blueprints(engine: Engine) -> tuple[ModuleBlueprint, ...]:

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+import sqlite3
+from dataclasses import dataclass, field
+from pathlib import Path
 import logging
 from typing import Any
 
@@ -95,6 +97,73 @@ def entries_since(
         if entry.get("id") == start_entry_id:
             return entries[index:]
     return []
+
+
+@dataclass(slots=True)
+class PortChangeNotificationHook:
+    """端口变更时向智能体注入一次性 system reminder。"""
+
+    session_id: str
+    db_path: Path
+    _consumed: bool = field(default=False, init=False)
+
+    async def prepare_llm_request(
+        self,
+        request: LlmRequestHookInput,
+    ) -> LlmRequestHookOutput | None:
+        if self._consumed:
+            return None
+        try:
+            old_ports, new_ports = self._check_notification()
+        except Exception:
+            logger.debug(
+                "port change notification check failed for %s",
+                self.session_id,
+                exc_info=True,
+            )
+            return None
+        if old_ports is None or not new_ports:
+            return None
+        self._consumed = True
+        reminder = {
+            "role": "user",
+            "content": (
+                f"[SYSTEM] 你的端口号已变更：旧端口 {old_ports} → 新端口 {new_ports}。"
+                "请使用新端口号，旧端口已失效。"
+            ),
+        }
+        return LlmRequestHookOutput(
+            messages=[*copy_messages(request.messages), reminder],
+        )
+
+    def _check_notification(self) -> tuple[list[int] | None, list[int]]:
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            row = conn.execute(
+                "SELECT old_ports FROM sandbox_port_change_notifications WHERE session_id=?",
+                (self.session_id,),
+            ).fetchone()
+            if row is None:
+                return None, []
+            import json
+            old_ports: list[int] = json.loads(row[0])
+            new_ports = [
+                int(r[0])
+                for r in conn.execute(
+                    "SELECT host_port FROM sandbox_port_pool "
+                    "WHERE session_id=? ORDER BY host_port",
+                    (self.session_id,),
+                ).fetchall()
+            ]
+            if new_ports:
+                conn.execute(
+                    "DELETE FROM sandbox_port_change_notifications WHERE session_id=?",
+                    (self.session_id,),
+                )
+                conn.commit()
+            return old_ports, new_ports
+        finally:
+            conn.close()
 
 
 async def compact_history_before_turn(
