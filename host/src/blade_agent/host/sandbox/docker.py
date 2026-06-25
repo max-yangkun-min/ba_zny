@@ -493,37 +493,45 @@ class DockerSandboxProvider(
         先逐个删除容器，删除成功后才从状态中移除。
         删除失败的容器保留在 _containers 中，由 reap_orphans 兜底。
         """
-        for sandbox_type in list(self._containers):
-            container = self._containers[sandbox_type]
-            try:
-                if self._is_persistent:
-                    # 持久容器不 stop / 不 rm —— 只是当前 provider 实例不再持有引用。
-                    # reap_orphans 根据心跳 idle > timeout 决定何时 stop；reset_user_computer 决定何时 rm。
-                    await self._persist_heartbeat(container)
+        try:
+            for sandbox_type in list(self._containers):
+                container = self._containers[sandbox_type]
+                try:
+                    if self._is_persistent:
+                        # 持久容器不 stop / 不 rm —— 只是当前 provider 实例不再持有引用。
+                        # reap_orphans 根据心跳 idle > timeout 决定何时 stop；reset_user_computer 决定何时 rm。
+                        await self._persist_heartbeat(container)
+                        del self._containers[sandbox_type]
+                        self._container_ids.pop(sandbox_type, None)
+                        self._container_locks.pop(sandbox_type, None)
+                        self._image_digests.pop(sandbox_type, None)
+                        continue
+                    await _to_thread(container.remove, force=True)
+                    logger.info(
+                        "已停止容器: id=%s, session=%s, type=%s",
+                        container.short_id, self._session_id, sandbox_type,
+                    )
+                    # 删除成功，清理该类型的状态
                     del self._containers[sandbox_type]
                     self._container_ids.pop(sandbox_type, None)
                     self._container_locks.pop(sandbox_type, None)
+                    self._deps_installed = {
+                        entry for entry in self._deps_installed
+                        if entry[2] != sandbox_type
+                    }
                     self._image_digests.pop(sandbox_type, None)
-                    continue
-                await _to_thread(container.remove, force=True)
-                logger.info(
-                    "已停止容器: id=%s, session=%s, type=%s",
-                    container.short_id, self._session_id, sandbox_type,
-                )
-                # 删除成功，清理该类型的状态
-                del self._containers[sandbox_type]
-                self._container_ids.pop(sandbox_type, None)
-                self._container_locks.pop(sandbox_type, None)
-                self._deps_installed = {
-                    entry for entry in self._deps_installed
-                    if entry[2] != sandbox_type
-                }
-                self._image_digests.pop(sandbox_type, None)
-            except Exception as exc:
-                logger.warning(
-                    "停止容器 %s 失败，保留跟踪以便 reap_orphans 兜底: %s",
-                    container.short_id, exc,
-                )
+                except Exception as exc:
+                    logger.warning(
+                        "停止容器 %s 失败，保留跟踪以便 reap_orphans 兜底: %s",
+                        container.short_id, exc,
+                    )
+        finally:
+            if self._docker_client is not None:
+                try:
+                    await _to_thread(self._docker_client.close)
+                except Exception:
+                    pass
+                self._docker_client = None
 
     # ------------------------------------------------------------------
     # 容器生命周期
