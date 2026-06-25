@@ -215,9 +215,13 @@ class PromptBuilder:
         *,
         network_env_getter: Callable[[], NetworkEnv] | None = None,
         services_getter: Callable[[], list[ServiceInfo]] | None = None,
+        agent_name: str = "Blade Agent",
+        agent_identity: str = "",
     ) -> None:
         self._network_env_getter = network_env_getter or (lambda: NetworkEnv.OFFLINE)
         self._services_getter = services_getter or (lambda: [])
+        self._agent_name = agent_name.strip() or "Blade Agent"
+        self._agent_identity = agent_identity.strip()
 
     def build_prompt(
         self,
@@ -279,6 +283,7 @@ class PromptBuilder:
         )
         system_prompt = self._join_parts(
             base_prompt,
+            self._build_agent_identity(),
             top_level_prompt,
             mode.prompt,
             self._build_tool_guidance(tools),
@@ -336,6 +341,17 @@ class PromptBuilder:
     @staticmethod
     def _join_parts(*parts: str | None) -> str:
         return "\n\n".join(part.strip() for part in parts if part and part.strip())
+
+    def _build_agent_identity(self) -> str:
+        lines = [
+            "<agent-identity>",
+            f"你的名字是 {escape(self._agent_name, quote=False)}。",
+            "当用户询问你是谁、你代表谁或应如何称呼你时，优先使用这个名字回答。",
+        ]
+        if self._agent_identity:
+            lines.append(escape(self._agent_identity, quote=False))
+        lines.append("</agent-identity>")
+        return "\n".join(lines)
 
     @staticmethod
     def _build_tool_guidance(tools: Sequence[ToolSpec | dict[str, Any]]) -> str:

@@ -244,6 +244,8 @@ class Engine(
         self._prompt_builder = prompt_builder or PromptBuilder(
             network_env_getter=lambda: self._network_monitor.current,
             services_getter=lambda: self._network_monitor.services,
+            agent_name=config.agent_name,
+            agent_identity=config.agent_identity,
         )
         self._chat_orchestrator = chat_orchestrator or ChatOrchestrator(
             llm=self._llm,
