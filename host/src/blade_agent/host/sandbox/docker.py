@@ -157,14 +157,37 @@ async def _call_reap_callback(
 
 def _default_blade_cli_binary_path(*, build_if_missing: bool = False) -> Path | None:
     for parent in Path(__file__).resolve().parents:
-        dist_dir = parent / "cli" / "dist"
+        cli_dir = parent / "cli"
+        dist_dir = cli_dir / "dist"
         candidate = dist_dir / "blade"
         if candidate.is_file() and _is_linux_elf_for_current_arch(candidate):
+            if build_if_missing and _blade_cli_binary_is_stale(candidate, cli_dir):
+                return _build_default_blade_cli_binary(cli_dir, candidate)
             return candidate
-        cli_dir = parent / "cli"
         if build_if_missing and (cli_dir / "go.mod").is_file():
             return _build_default_blade_cli_binary(cli_dir, candidate)
     return None
+
+
+def _blade_cli_binary_is_stale(binary_path: Path, cli_dir: Path) -> bool:
+    try:
+        binary_mtime = binary_path.stat().st_mtime
+    except OSError:
+        return True
+
+    source_paths = list(cli_dir.rglob("*.go"))
+    for metadata_name in ("go.mod", "go.sum"):
+        metadata_path = cli_dir / metadata_name
+        if metadata_path.is_file():
+            source_paths.append(metadata_path)
+
+    for source_path in source_paths:
+        try:
+            if source_path.stat().st_mtime > binary_mtime:
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _build_default_blade_cli_binary(cli_dir: Path, output_path: Path) -> Path | None:
@@ -275,13 +298,17 @@ class DockerSandboxProvider(
             temp_root = self._root / ".root"
             temp_root.mkdir(parents=True, exist_ok=True)
         self._user_home_host_path = user_home_host_path
-        self._session_root = self._root.parent
+        if is_persistent and user_home_host_path is not None:
+            self._session_root = user_home_host_path
+            self._bg_logs_root = (user_home_host_path / ".agent" / "bg_logs").resolve()
+        else:
+            self._session_root = self._root.parent
+            self._bg_logs_root = (
+                bg_logs_dir.resolve()
+                if bg_logs_dir is not None
+                else (self._root / ".agent" / "bg_tasks").resolve()
+            )
         self._skills_root = skills_root.resolve() if skills_root is not None else None
-        self._bg_logs_root = (
-            bg_logs_dir.resolve()
-            if bg_logs_dir is not None
-            else (self._root / ".agent" / "bg_tasks").resolve()
-        )
         self._bg_logs_root.mkdir(parents=True, exist_ok=True)
         self._image = image
         self.event_handler = event_handler
@@ -632,7 +659,7 @@ class DockerSandboxProvider(
         """Find a live container for this non-persistent session after backend restart.
 
         Non-persistent container names intentionally include a random suffix, so a
-        restarted backend cannot look them up by name.  Vibe Coding V2 sessions
+        restarted backend cannot look them up by name.  App development sessions
         reserve host ports for the whole session; if an old container is still
         alive, creating a new one would fail with "port is already allocated".
         Re-adopting the labelled container preserves the running workspace and

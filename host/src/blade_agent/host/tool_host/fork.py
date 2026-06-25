@@ -16,7 +16,6 @@ if TYPE_CHECKING:
 class ForkRequest:
     description: str
     prompt: str
-    skill_id: str | None
     context: ToolCallContext
     tool_registry: ToolRegistry | None
     plan_progress_tracker: Any | None = None
@@ -24,6 +23,7 @@ class ForkRequest:
     parent_tool_call_id: str | None = None
     include_providers: frozenset[str] | None = None
     exclude_tools: frozenset[str] = frozenset()
+    skill_id: str | None = None
 
 
 SpawnAgentFn = Callable[[ForkRequest], Awaitable[ToolResult] | ToolResult | str]
@@ -69,11 +69,10 @@ class ForkToolProvider:
                         },
                         "prompt": {
                             "type": "string",
-                            "description": "子智能体任务描述",
-                        },
-                        "skill_id": {
-                            "type": "string",
-                            "description": "推荐使用的技能 ID",
+                            "description": (
+                                "子智能体任务描述。"
+                                "如果希望子智能体使用某个技能，需要在任务描述中明确指出技能名称。"
+                            ),
                         },
                     },
                     "required": ["description", "prompt"],
@@ -94,14 +93,10 @@ class ForkToolProvider:
 
         description = str(arguments.get("description", "")).strip()
         prompt = str(arguments.get("prompt", "")).strip()
-        skill_id = arguments.get("skill_id")
         if not description:
             return ToolResult(output="description 参数必填", is_error=True)
         if not prompt:
             return ToolResult(output="prompt 参数必填", is_error=True)
-        # 注：ship-attack v2 的"首次触发 skill 自动绑定"**不**覆盖此处——
-        # Agent 派生的是子 agent，父 session 的绑定不应由子任务的 skill 推荐决定；
-        # 真正的"使用 skill"在子 agent 执行 blade skill use/run（经 SkillUseService）时才会触发。
         source_registry = context.tool_registry or self._tool_registry
         scope_include: frozenset[str] | None = None
         scope_exclude = frozenset()
@@ -113,7 +108,6 @@ class ForkToolProvider:
         request = ForkRequest(
             description=description,
             prompt=prompt,
-            skill_id=None if skill_id in (None, "") else str(skill_id),
             context=context,
             tool_registry=self._child_registry(context),
             plan_progress_tracker=(

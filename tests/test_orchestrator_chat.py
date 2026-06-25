@@ -315,7 +315,8 @@ def test_submit_result_spec_injects_err_msg_for_schema() -> None:
     assert spec.name == "submit_result"
     assert spec.parameters["properties"]["answer"] == {"type": "integer"}
     assert spec.parameters["properties"]["err_msg"]["type"] == "string"
-    assert spec.parameters["required"] == ["answer", "err_msg"]
+    assert spec.parameters["properties"]["description"]["type"] == "string"
+    assert spec.parameters["required"] == ["answer", "description", "err_msg"]
 
 
 def test_submit_result_spec_defaults_to_text_result() -> None:
@@ -323,7 +324,8 @@ def test_submit_result_spec_defaults_to_text_result() -> None:
 
     assert spec.parameters["properties"]["result"]["type"] == "string"
     assert spec.parameters["properties"]["err_msg"]["type"] == "string"
-    assert spec.parameters["required"] == ["result", "err_msg"]
+    assert spec.parameters["properties"]["description"]["type"] == "string"
+    assert spec.parameters["required"] == ["result", "description", "err_msg"]
 
 
 @pytest.mark.asyncio
@@ -338,7 +340,7 @@ async def test_submit_result_provider_validates_required_and_types() -> None:
 
     missing = await provider.call_tool(
         "submit_result",
-        {"err_msg": ""},
+        {"err_msg": "", "description": "测试"},
         context=SimpleNamespace(),
     )
     failed_submission = await provider.call_tool(
@@ -358,12 +360,12 @@ async def test_submit_result_provider_validates_required_and_types() -> None:
     )
     wrong_type = await provider.call_tool(
         "submit_result",
-        {"answer": "42", "err_msg": ""},
+        {"answer": "42", "err_msg": "", "description": "测试"},
         context=SimpleNamespace(),
     )
     ok = await provider.call_tool(
         "submit_result",
-        {"answer": 42, "err_msg": ""},
+        {"answer": 42, "err_msg": "", "description": "测试完成"},
         context=SimpleNamespace(),
     )
 
@@ -805,6 +807,7 @@ async def test_chat_orchestrator_headless_fallback_result_on_missing_submit(
 
     assert result.status == "failed"
     assert result.structured_result == {
+        "description": "提交缺失",
         "err_msg": "未通过 submit_result 交付最终结果",
         "result": "普通文本",
     }
@@ -841,7 +844,7 @@ async def test_chat_orchestrator_headless_exception_end_includes_result(
 
     assert handler.events[-1].type == "chat:end"
     assert handler.events[-1].payload["status"] == "failed"
-    assert handler.events[-1].payload["result"] == {"err_msg": "boom", "result": ""}
+    assert handler.events[-1].payload["result"] == {"description": "执行失败", "err_msg": "boom", "result": ""}
 
 
 @pytest.mark.asyncio

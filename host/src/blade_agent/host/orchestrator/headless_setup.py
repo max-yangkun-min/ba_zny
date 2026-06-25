@@ -109,7 +109,7 @@ def build_headless_end_result(
         return dict(getattr(loop_result, "terminal_payload", None) or {})
 
     err_msg = "未通过 submit_result 交付最终结果" if not empty_output else diagnostic or ""
-    result = {"err_msg": err_msg}
+    result = {"description": "提交缺失" if err_msg else "执行完成", "err_msg": err_msg}
     if output_schema is None:
         result["result"] = getattr(loop_result, "output", "") or ""
     return result
@@ -120,7 +120,7 @@ def build_headless_exception_result(
     error: Exception,
     output_schema: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    result = {"err_msg": str(error)}
+    result = {"description": "执行失败", "err_msg": str(error)}
     if output_schema is None:
         result["result"] = ""
     return result

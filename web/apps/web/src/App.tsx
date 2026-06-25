@@ -61,6 +61,10 @@ const VibeCodingPage = lazyNamed(
   () => import("./components/studio/vibe-coding/VibeCodingPage"),
   "VibeCodingPage",
 )
+const AppDevPage = lazyNamed(
+  () => import("./components/studio/app-dev/AppDevPage"),
+  "AppDevPage",
+)
 const LLMObservationPage = lazyNamed(
   () => import("./components/studio/llm-observation/LLMObservationPage"),
   "LLMObservationPage",
@@ -97,6 +101,11 @@ const FactoryV2Page = lazyNamed(() => import("./pages/FactoryV2Page"), "FactoryV
 const FactoryV2ProjectPage = lazyNamed(
   () => import("./pages/FactoryV2ProjectPage"),
   "FactoryV2ProjectPage",
+)
+const AgentBoardPage = lazyNamed(() => import("./pages/AgentBoardPage"), "AgentBoardPage")
+const AgentBoardProjectPage = lazyNamed(
+  () => import("./pages/AgentBoardProjectPage"),
+  "AgentBoardProjectPage",
 )
 const HistoryPage = lazyNamed(() => import("./pages/HistoryPage"), "HistoryPage")
 
@@ -183,6 +192,7 @@ function MainApp() {
       <Route path="/studio/prod_solution/:prodSolutionId" component={ProdSolutionPage} />
       <Route path="/studio/prod_solution" component={ProdSolutionPage} />
       <Route path="/studio/vibe-coding" component={VibeCodingPage} />
+      <Route path="/studio/app-dev" component={AppDevPage} />
       <Route path="/settings/llm-obs" component={LLMObservationPage} />
       <Route path="/studio">
         <Redirect to="/studio/prod_workspaces" />
@@ -209,6 +219,29 @@ function MainApp() {
       <Route path="/factory-v2/:projectId/:tab" component={FactoryV2ProjectPage} />
       <Route path="/factory-v2/:projectId" component={FactoryV2ProjectPage} />
       <Route path="/factory-v2" component={FactoryV2Page} />
+      <Route path="/projects/new" component={AppDevPage} />
+      <Route path="/projects" component={AppDevPage} />
+      <Route path="/p/:projectId/tasks/:taskId" component={AgentBoardProjectPage} />
+      <Route path="/p/:projectId/tasks" component={AgentBoardProjectPage} />
+      <Route path="/p/:projectId/chat/:sessionId" component={AgentBoardProjectPage} />
+      <Route path="/p/:projectId/chat" component={AgentBoardProjectPage} />
+      <Route path="/p/:projectId/git/pulls/:pullNumber/files" component={AgentBoardProjectPage} />
+      <Route path="/p/:projectId/git/pulls" component={AgentBoardProjectPage} />
+      <Route path="/p/:projectId/files" component={AgentBoardProjectPage} />
+      <Route path="/p/:projectId/service">
+        {(params) => <Redirect to={`/p/${params.projectId}/publish`} />}
+      </Route>
+      <Route path="/p/:projectId/services">
+        {(params) => <Redirect to={`/p/${params.projectId}/publish`} />}
+      </Route>
+      <Route path="/p/:projectId/publish" component={AgentBoardProjectPage} />
+      <Route path="/p/:projectId">
+        {(params) => <Redirect to={`/p/${params.projectId}/chat`} />}
+      </Route>
+      <Route path="/agent-board/:projectId/chat/:sessionId" component={AgentBoardProjectPage} />
+      <Route path="/agent-board/:projectId/:tab" component={AgentBoardProjectPage} />
+      <Route path="/agent-board/:projectId" component={AgentBoardProjectPage} />
+      <Route path="/agent-board" component={AgentBoardPage} />
       <Route path="/history">
         <Redirect to="/chat" />
       </Route>

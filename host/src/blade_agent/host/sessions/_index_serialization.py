@@ -121,6 +121,7 @@ def row_to_info(
         is_example,
         memory_enabled,
         is_persistent,
+        is_headless,
         session_env,
         workspace_id,
         disable_tools_json,
@@ -176,6 +177,7 @@ def row_to_info(
         is_example=bool(is_example) if is_example is not None else False,
         memory_enabled=bool(memory_enabled) if memory_enabled is not None else True,
         is_persistent=bool(is_persistent) if is_persistent is not None else False,
+        is_headless=bool(is_headless) if is_headless is not None else False,
         session_env=load_session_env(session_env),
         workspace_id=None if workspace_id is None else str(workspace_id),
         disable_tools=tuple(

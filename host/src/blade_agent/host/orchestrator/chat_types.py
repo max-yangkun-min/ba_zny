@@ -12,6 +12,7 @@ from blade_agent.core.protocols.tool_host import ToolApproval
 class ChatRequest:
     session_id: str
     message: Any | None
+    display_message: Any | None = None
     model_override: str | None = None
     thinking_override: bool | None = None
     branch_tip: str | None = None

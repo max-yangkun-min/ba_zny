@@ -1,7 +1,6 @@
 import { useSession } from "@blade-hq/agent-kit/react"
 import { FolderTree, Monitor } from "lucide-react"
 import { useState } from "react"
-import { useRoute } from "wouter"
 import { isReplaySession } from "../session/session-utils"
 import { SessionDetail, SessionDetailTrigger } from "../session/SessionDetail"
 import { SessionDropdown } from "../session/SessionDropdown"
@@ -19,8 +18,8 @@ type BrowseLocation =
   | { type: "home" }
 
 export function LeftPanel({ showSessionHeader = true, onShareFile, onSyncShare }: LeftPanelProps) {
+  void onSyncShare
   const { activeSession } = useSession()
-  const [isFactoryTopicSessionPage] = useRoute("/factory/:softwareId/topic/:topicKey/:sessionId")
   const [historyOpen, setHistoryOpen] = useState(false)
   const isViewer = activeSession?.viewer_role === "viewer"
   const isReplay = activeSession ? isReplaySession(activeSession) : false
@@ -86,20 +85,6 @@ export function LeftPanel({ showSessionHeader = true, onShareFile, onSyncShare }
         onShareFile={location.type === "workspace" ? onShareFile : undefined}
       />
 
-      {/* 产物共享区（仅工厂话题页面） */}
-      {isFactoryTopicSessionPage ? (
-        <WorkspaceFilesPanel
-          key={`${activeSession?.id ?? "workspace-empty"}-share`}
-          sessionId={sessionId}
-          className="max-h-56 border-t px-3 py-3"
-          treeContainerClassName="max-h-44 overflow-y-auto"
-          title="产物共享区"
-          rootPath=".share"
-          readOnly
-          allowDelete
-          onSync={onSyncShare}
-        />
-      ) : null}
 
       {showSessionHeader && historyOpen && activeSession && !isViewer && (
         <div className="border-t px-3 py-3">

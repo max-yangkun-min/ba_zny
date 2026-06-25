@@ -45,6 +45,7 @@ class SessionInfo:
     is_example: bool = False
     memory_enabled: bool = True
     is_persistent: bool = False
+    is_headless: bool = False
     session_env: dict[str, str] | None = None
     workspace_id: str | None = None
     disable_tools: tuple[str, ...] = ()

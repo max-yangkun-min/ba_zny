@@ -9,7 +9,8 @@ from apis import router as api_router
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.requests import Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 LOG_DIR = Path(__file__).resolve().parent / "logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -79,16 +80,23 @@ async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSON
     )
 
 
-# 根路径
-@app.get("/")
-async def root():
-    return {"message": "Welcome to FastAPI Backend"}
-
-
 # 健康检查
 @app.get("/health")
 async def health_check():
     return {"status": "healthy", "message": "Service is running"}
+
+
+_FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+if _FRONTEND_DIST.is_dir():
+    app.mount("/assets", StaticFiles(directory=_FRONTEND_DIST / "assets"), name="assets")
+
+    @app.get("/{full_path:path}")
+    async def serve_frontend(full_path: str):
+        return FileResponse(_FRONTEND_DIST / "index.html")
+else:
+    @app.get("/")
+    async def root():
+        return {"message": "Welcome to FastAPI Backend"}
 
 
 if __name__ == "__main__":

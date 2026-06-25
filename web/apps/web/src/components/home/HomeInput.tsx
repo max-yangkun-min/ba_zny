@@ -720,13 +720,13 @@ export function HomeInput({
             </details>
 
             {isAppDevMode && (
-              <div className="flex items-center gap-1 rounded-lg bg-[#06B6D4]/10 px-2.5 py-[5px] text-xs font-medium text-[#06B6D4]">
+              <div className="flex items-center gap-1 rounded-lg bg-cyan-500/12 px-2.5 py-[5px] text-xs font-medium text-cyan-700 dark:text-cyan-300">
                 <Code2 size={13} aria-hidden="true" />
                 <span>应用开发</span>
                 <button
                   type="button"
                   onClick={onClearAppDevMode}
-                  className="ml-0.5 rounded transition-colors hover:text-[#0891b2]"
+                  className="ml-0.5 rounded transition-colors hover:text-cyan-800 dark:hover:text-cyan-200"
                   aria-label="取消应用开发模式"
                 >
                   <X size={11} />
@@ -824,7 +824,7 @@ export function HomeInput({
                 isRecording
               }
               title={!isModelLoading && !hasAvailableModel ? "没有可用模型，请检查模型服务配置" : "发送"}
-              className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[#A855F7] text-[hsl(var(--background))] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <ArrowUp size={18} aria-hidden="true" />
             </button>

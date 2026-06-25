@@ -1,0 +1,74 @@
+"""Message builders for Agent Board routes."""
+
+from __future__ import annotations
+
+from blade_agent.host.agent_board.models import AgentBoardProject, AgentBoardTask
+
+
+def build_project_bootstrap_message(project: AgentBoardProject) -> str:
+    return (
+        "本项目刚刚创建，用户选择了以下文件夹。当前会话已使用 app-dev/default 角色启动，"
+        "本地 agent_board skill 已可用。\n\n"
+        f"- project_id: {project.id}\n"
+        f"- 项目名称: {project.name}\n"
+        f"- 项目描述: {project.description or '未填写'}\n"
+        f"- 用户选择的文件夹: {project.dir_path}\n"
+        f"- 当前 Gitea repo: {project.gitea_repo or '未配置'}\n\n"
+        "第一步必须直接执行 `blade skill use agent_board`；不要先执行 `blade skill search`、"
+        "不要查看 `blade kanban --help`，也不要 WebSearch。读取该 skill 后，按其中的"
+        "项目初始化说明执行。\n\n"
+        "项目仓库初始化必须使用一条命令完成："
+        f"`blade kanban project bootstrap --project-id {project.id}`。"
+        "该命令会创建或确认 Gitea 仓库、保护主分支并写回项目记录。"
+        "命令成功后，本初始化会话的任务就完成了。不要创建、编辑或读取项目文件，"
+        "不要实现应用代码，不要启动服务，也不要创建看板卡片；只用一句话报告项目已就绪"
+        "以及最终 Gitea repo。\n"
+    )
+
+
+def build_project_bootstrap_display_message(project: AgentBoardProject) -> str:
+    return (
+        "本项目刚刚创建，已进入应用开发工作台。\n\n"
+        f"- 项目 ID：{project.id}\n"
+        f"- 项目名称：{project.name}\n"
+        f"- 项目描述：{project.description or '未填写'}\n"
+        f"- 项目文件夹：{project.dir_path}\n"
+        f"- 代码仓库：{project.gitea_repo or '正在初始化'}\n\n"
+        "我会先完成项目仓库初始化：创建或确认代码仓库、保护主分支，并把结果写回项目记录。"
+        "完成后会报告项目已就绪以及最终代码仓库。"
+    )
+
+
+def _gitea_clone_url(gitea_repo: str) -> str:
+    repo = gitea_repo.strip()
+    if not repo:
+        return ""
+    if repo.startswith(("http://", "https://", "ssh://", "git@")):
+        return repo if repo.endswith(".git") else f"{repo}.git"
+    return f"${{GITEA_HOST:-$GITEA_URL}}/{repo.removesuffix('.git')}.git"
+
+
+def build_headless_message(
+    project: AgentBoardProject, task: AgentBoardTask, comment: str | None = None
+) -> str:
+    clone_url = _gitea_clone_url(project.gitea_repo)
+    base = (
+        f"请完成以下任务：\n\n"
+        f"- 项目 ID: {project.id}\n"
+        f"- 任务 ID: {task.id}\n"
+        f"- 任务标题: {task.title}\n"
+        f"- 任务描述: {task.description}\n"
+        f"- Gitea 仓库: {project.gitea_repo or '未配置'}\n"
+        f"- 克隆命令: {f'git clone {clone_url}' if clone_url else '如果任务需要代码仓库，请先确认项目仓库已配置'}\n"
+    )
+    if comment:
+        base += f"\n用户追加说明：\n{comment}\n"
+    return (
+        base
+        + "\n启动后第一步必须执行：`blade skill use agent_board`。\n"
+        + "读取该 skill 后，按后台 headless session 工作流程执行，并先运行："
+        + f"`blade kanban update {task.id} --project-id {project.id} --status in_progress`。\n"
+        + "如果这是代码任务，Gitea 连接信息通过环境变量 $GITEA_HOST 或 $GITEA_URL，以及 $GITEA_TOKEN 获取。\n"
+        + "完成后必须调用 submit_result：summary 字段填写结果摘要；如果创建了 PR，pr_url 字段填写完整 PR 链接；"
+        + "如果无法完成，不要伪造结果，在 err_msg 说明失败原因。\n"
+    )

@@ -9,6 +9,14 @@ import { useChatStore } from "../../stores/chat-store"
 import { useUiStore } from "../../stores/ui-store"
 import { FileTree } from "./FileTree"
 
+interface WorkspaceFileEntry {
+  name: string
+  path: string
+  is_dir: boolean
+  created_at: number
+  tags?: string[]
+}
+
 interface WorkspaceFilesPanelProps {
   sessionId: string | null
   enableEditor?: boolean
@@ -24,6 +32,8 @@ interface WorkspaceFilesPanelProps {
   topSlot?: ReactNode
   /** Custom file open handler; used when enableEditor is false if provided. */
   onOpenFile?: (path: string, name: string) => Promise<void>
+  listDir?: (sessionId: string, dirPath: string) => Promise<WorkspaceFileEntry[]>
+  queryKeyScope?: readonly unknown[]
 }
 
 type WorkspaceTab = "files" | "resources"
@@ -49,6 +59,8 @@ export function WorkspaceFilesPanel({
   allowDelete = false,
   topSlot,
   onOpenFile,
+  listDir,
+  queryKeyScope,
 }: WorkspaceFilesPanelProps) {
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set())
   const [isUploading, setIsUploading] = useState(false)
@@ -330,6 +342,8 @@ export function WorkspaceFilesPanel({
             onShareFile={onShareFile}
             allowDelete={allowDelete}
             onOpenFile={onOpenFile}
+            listDir={listDir}
+            queryKeyScope={queryKeyScope}
           />
         </div>
       )}

@@ -51,6 +51,7 @@ export const SessionInfo = type({
   "shared?": "boolean",
   "memory_enabled?": "boolean",
   "is_persistent?": "boolean",
+  "is_headless?": "boolean",
   "viewer_role?": "'owner' | 'viewer'",
   "template_id?": "string | null",
   "model?": "string | null",
@@ -77,6 +78,7 @@ export type SessionInfo = Omit<
   shared?: boolean
   memory_enabled?: boolean
   is_persistent?: boolean
+  is_headless?: boolean
   viewer_role?: "owner" | "viewer"
   template_id?: TemplateId | null
   model?: string | null

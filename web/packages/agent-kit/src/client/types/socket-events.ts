@@ -89,6 +89,26 @@ export namespace SessionUnsubscribePayloadSchema {
 }
 export type SessionUnsubscribePayload = SessionUnsubscribePayloadSchema.SessionUnsubscribePayload
 
+export namespace AgentBoardProjectSubscribePayloadSchema {
+  export type ProjectId = number
+
+  export interface AgentBoardProjectSubscribePayload {
+  project_id: ProjectId
+  [k: string]: unknown
+  }
+}
+export type AgentBoardProjectSubscribePayload = AgentBoardProjectSubscribePayloadSchema.AgentBoardProjectSubscribePayload
+
+export namespace AgentBoardProjectUnsubscribePayloadSchema {
+  export type ProjectId = number
+
+  export interface AgentBoardProjectUnsubscribePayload {
+  project_id: ProjectId
+  [k: string]: unknown
+  }
+}
+export type AgentBoardProjectUnsubscribePayload = AgentBoardProjectUnsubscribePayloadSchema.AgentBoardProjectUnsubscribePayload
+
 export namespace ChatStartPayloadSchema {
   export type SessionId = (string | null)
 
@@ -395,6 +415,22 @@ export namespace VibeLogsEndPayloadSchema {
 }
 export type VibeLogsEndPayload = VibeLogsEndPayloadSchema.VibeLogsEndPayload
 
+export namespace AgentBoardBoardTaskChangedPayloadSchema {
+  export type ProjectId = number
+  export type Action = ("created" | "updated" | "deleted")
+
+  export interface AgentBoardBoardTaskChangedPayload {
+  project_id: ProjectId
+  action: Action
+  task: Task
+  [k: string]: unknown
+  }
+  export interface Task {
+  [k: string]: unknown
+  }
+}
+export type AgentBoardBoardTaskChangedPayload = AgentBoardBoardTaskChangedPayloadSchema.AgentBoardBoardTaskChangedPayload
+
 export namespace ChatStopAckSchema {
   export type Status = string
   export type Message = (string | null)
@@ -429,6 +465,8 @@ export interface ClientToServerEvents {
   "chat:compact": (payload: ChatCompactPayload, ack: (response: ChatCompactAck) => void) => void
   "session:subscribe": (payload: SessionSubscribePayload) => void
   "session:unsubscribe": (payload: SessionUnsubscribePayload) => void
+  "agent-board:project:subscribe": (payload: AgentBoardProjectSubscribePayload) => void
+  "agent-board:project:unsubscribe": (payload: AgentBoardProjectUnsubscribePayload) => void
   "asr:start": (payload: unknown) => void
   "asr:audio": (payload: AsrAudioPayload) => void
   "asr:stop": (payload: unknown) => void
@@ -463,4 +501,5 @@ export interface ServerToClientEvents {
   "vibe:logs:line": (payload: VibeLogsLinePayload) => void
   "vibe:logs:end": (payload: VibeLogsEndPayload) => void
   "replay:input_mismatch": (payload: unknown) => void
+  "agent-board:board-task:changed": (payload: AgentBoardBoardTaskChangedPayload) => void
 }

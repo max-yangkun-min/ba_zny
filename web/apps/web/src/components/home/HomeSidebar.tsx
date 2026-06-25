@@ -140,7 +140,7 @@ export function HomeSidebar() {
     await deleteSessionAction(session.id)
     await queryClient.invalidateQueries({ queryKey: ["sessions", "home-sidebar"] })
     if (wasActive) {
-      navigate("/chat", { replace: true })
+      navigate("/chat")
     }
   }
 
@@ -160,17 +160,17 @@ export function HomeSidebar() {
       <section className="group/history flex min-h-0 flex-1 flex-col border-t border-sidebar-border pt-6">
         <nav className="mb-4 space-y-1 px-1">
           <Link
-            href="/studio/vibe-coding"
+            href="/projects"
             className={cn(
               "flex items-center gap-2 rounded-md px-2 py-2 font-medium transition-colors",
               SIDEBAR_PRIMARY_TEXT_CLASS,
-              location === "/studio/vibe-coding"
+              location === "/projects" || location === "/projects/new" || location === "/studio/app-dev"
                 ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
                 : "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
             )}
           >
             <Code2 size={14} aria-hidden="true" />
-            <span>软件工厂</span>
+            <span>应用开发</span>
             {onlineAppCount > 0 ? (
               <span className="ml-auto shrink-0 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium leading-snug text-emerald-600 ring-1 ring-emerald-500/20">
                 {onlineAppCount} 个在线

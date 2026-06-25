@@ -23,6 +23,8 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../ui/colla
 import "./file-icon-assets" // keep module referenced for future fallback use
 
 type FileEntry = Awaited<ReturnType<typeof sessionsApi.listDir>>[number]
+type ListDirFn = (sessionId: string, dirPath: string) => Promise<FileEntry[]>
+
 
 const ROOT_PATH = "."
 const TREE_ROW_CLASS =
@@ -38,6 +40,8 @@ interface FileTreeProps {
   onShareFile?: (path: string, name: string) => Promise<void>
   allowDelete?: boolean
   onOpenFile?: (path: string, name: string) => Promise<void>
+  listDir?: ListDirFn
+  queryKeyScope?: readonly unknown[]
 }
 
 export function FileTree({
@@ -50,6 +54,8 @@ export function FileTree({
   onShareFile,
   allowDelete = false,
   onOpenFile,
+  listDir = (sessionId, dirPath) => sessionsApi.listDir(sessionId, dirPath),
+  queryKeyScope,
 }: FileTreeProps) {
   const pushArtifact = useUiStore((state) => state.pushArtifact)
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set([rootPath]))
@@ -130,8 +136,8 @@ export function FileTree({
     isLoading: rootLoading,
     error: rootError,
   } = useQuery({
-    queryKey: ["file-tree", sessionId, rootPath],
-    queryFn: () => sessionsApi.listDir(sessionId!, rootPath),
+    queryKey: ["file-tree", ...(queryKeyScope ?? [sessionId]), rootPath],
+    queryFn: () => listDir(sessionId!, rootPath),
     enabled: !!sessionId,
     refetchInterval: isStreaming ? 60_000 : false,
   })
@@ -215,6 +221,8 @@ export function FileTree({
             readOnly={readOnly}
             onShareFile={onShareFile}
             allowDelete={allowDelete}
+            listDir={listDir}
+            queryKeyScope={queryKeyScope}
           />
         ) : (
           <FileNode
@@ -250,6 +258,8 @@ function FolderNode({
   readOnly,
   onShareFile,
   allowDelete,
+  listDir,
+  queryKeyScope,
 }: {
   entry: FileEntry
   expandedDirs: Set<string>
@@ -264,6 +274,8 @@ function FolderNode({
   readOnly: boolean
   onShareFile?: (path: string, name: string) => Promise<void>
   allowDelete: boolean
+  listDir: ListDirFn
+  queryKeyScope?: readonly unknown[]
 }) {
   const queryClient = useQueryClient()
   const isExpanded = expandedDirs.has(entry.path)
@@ -484,6 +496,8 @@ function FolderNode({
               readOnly={readOnly}
               onShareFile={onShareFile}
               allowDelete={allowDelete}
+              listDir={listDir}
+              queryKeyScope={queryKeyScope}
             />
           </div>
         </CollapsibleContent>
@@ -735,6 +749,8 @@ function LazyDirChildren({
   readOnly,
   onShareFile,
   allowDelete,
+  listDir,
+  queryKeyScope,
 }: {
   dirPath: string
   expandedDirs: Set<string>
@@ -749,14 +765,16 @@ function LazyDirChildren({
   readOnly: boolean
   onShareFile?: (path: string, name: string) => Promise<void>
   allowDelete: boolean
+  listDir: ListDirFn
+  queryKeyScope?: readonly unknown[]
 }) {
   const {
     data: entries,
     isLoading,
     error,
   } = useQuery({
-    queryKey: ["file-tree", sessionId, dirPath],
-    queryFn: () => sessionsApi.listDir(sessionId, dirPath),
+    queryKey: ["file-tree", ...(queryKeyScope ?? [sessionId]), dirPath],
+    queryFn: () => listDir(sessionId, dirPath),
     refetchInterval: isStreaming ? 60_000 : false,
   })
 
@@ -798,6 +816,8 @@ function LazyDirChildren({
             readOnly={readOnly}
             onShareFile={onShareFile}
             allowDelete={allowDelete}
+            listDir={listDir}
+            queryKeyScope={queryKeyScope}
           />
         ) : (
           <FileNode

@@ -98,11 +98,11 @@ export function HomePage() {
       if (isAppDevMode) {
         const result = await sessionsApi.createSessionWithRequest({
           intent,
-          solution_id: "vibe-coding-v2",
+          solution_id: "app-dev",
           model,
         })
         sessionId = result.session_id
-        sessionPath = `/sol/vibe-coding-v2/sess/${sessionId}`
+        sessionPath = `/sol/app-dev/sess/${sessionId}`
         const now = new Date().toISOString()
         registerCreatedSession(
           {
@@ -111,7 +111,7 @@ export function HomePage() {
             status: "created",
             created_at: now,
             updated_at: now,
-            solution_id: "vibe-coding-v2",
+            solution_id: "app-dev",
           },
           mode,
         )

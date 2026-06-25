@@ -9,6 +9,7 @@ import { DefaultLayout } from "./DefaultLayout"
 import { SkillEditorLayout } from "./SkillEditorLayout"
 import { BladeCoaLayout } from "./blade-coa-layout/BladeCoaLayout"
 import { SolutionAppWorkspace } from "./solution-app/SolutionAppWorkspace"
+import { fetchAppDevBoardProject } from "@/components/layout/AppDevBoardPanel"
 
 export function SolutionShell() {
   const params = useParams<{ solutionId: string; sessionId: string }>()
@@ -38,6 +39,10 @@ export function SolutionShell() {
     return <RouteLoading />
   }
 
+  if (routeSolutionId === "app-dev") {
+    return <AppDevProjectRedirect sessionId={sessionId} />
+  }
+
   const layoutType = session.solution?.layout_type ?? LayoutType.Default
   if (layoutType === LayoutType.SkillEditor) {
     return <SkillEditorLayout sessionId={sessionId} initialMessage={session.solution?.initial_message} />
@@ -65,6 +70,25 @@ export function SolutionShell() {
     sessionSolutionId: session.solution_id ?? null,
   })
   return <DefaultLayout sessionId={sessionId} />
+}
+
+function AppDevProjectRedirect({ sessionId }: { sessionId: string }) {
+  const projectQuery = useQuery({
+    queryKey: ["app-dev", "board-project", sessionId],
+    queryFn: () => fetchAppDevBoardProject(sessionId),
+    enabled: Boolean(sessionId),
+    staleTime: 60_000,
+  })
+
+  if (projectQuery.isLoading) {
+    return <RouteLoading />
+  }
+
+  if (projectQuery.isError || !projectQuery.data) {
+    return <Redirect to="/projects" />
+  }
+
+  return <Redirect to={`/p/${projectQuery.data.id}/chat/${sessionId}`} />
 }
 
 function RouteLoading() {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from typing import Any
 
 import socketio
 
@@ -61,6 +62,43 @@ _VIEWER_PROJECTION_EVENTS = frozenset(
 
 def shared_viewer_room(session_id: str) -> str:
     return f"{session_id}:shared"
+
+
+def create_socket_bridge(
+    sio: socketio.AsyncServer,
+    engine: Any,
+    session_id: str,
+) -> "SocketBridge":
+    """Create the standard Socket.IO projection bridge for a session run."""
+    def sequence_provider() -> int:
+        return engine.session_manager.next_sequence(session_id)
+
+    projection_builder = ProjectionBuilder(
+        engine.display_name_for_tool,
+        sequence_provider=sequence_provider,
+    )
+    viewer_projection_builder = ProjectionBuilder(
+        engine.display_name_for_tool,
+        sequence_provider=sequence_provider,
+    )
+    session_manager = getattr(engine, "session_manager", None)
+    history_store_factory = getattr(session_manager, "history_store", None)
+    if callable(history_store_factory):
+        history_store = history_store_factory(session_id)
+        projection_builder.bootstrap(history_store)  # type: ignore[arg-type]
+        viewer_projection_builder.bootstrap(history_store)  # type: ignore[arg-type]
+    session = engine.get_session(session_id)
+    return SocketBridge(
+        sio,
+        session_id,
+        projection_builder=projection_builder,
+        viewer_projection_builder=viewer_projection_builder,
+        is_session_shared=lambda sid: bool(
+            (shared_session := engine.get_session(sid)) and shared_session.shared
+        ),
+        solution_id=getattr(session, "solution_id", None),
+        template_id=getattr(session, "template_id", None),
+    )
 
 
 class SocketBridge(EventHandler):

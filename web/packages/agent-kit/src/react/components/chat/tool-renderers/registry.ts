@@ -5,6 +5,7 @@ import { BashRenderer } from "./BashRenderer"
 import { FileEditRenderer } from "./FileEditRenderer"
 import { FileReadRenderer } from "./FileReadRenderer"
 import { SearchRenderer } from "./SearchRenderer"
+import { SubmitResultRenderer } from "./SubmitResultRenderer"
 
 export interface ToolRendererProps {
   toolCall: ToolCallInfo
@@ -24,6 +25,7 @@ const RENDERERS = new Map<string, ToolRenderer>([
   ["WebFetch", SearchRenderer],
   ["WebSearch", SearchRenderer],
   ["Write", FileEditRenderer],
+  ["submit_result", SubmitResultRenderer],
 ])
 
 export function getRenderer(toolName: string): ToolRenderer | null {

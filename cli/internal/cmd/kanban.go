@@ -1,0 +1,399 @@
+package cmd
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/so2liu/blade-agent/cli/internal/client"
+	"github.com/so2liu/blade-agent/cli/internal/format"
+	"github.com/spf13/cobra"
+)
+
+type kanbanTask struct {
+	ID            int    `json:"id"`
+	ProjectID     int    `json:"project_id"`
+	Title         string `json:"title"`
+	Description   string `json:"description"`
+	Status        string `json:"status"`
+	AssigneeType  string `json:"assignee_type"`
+	AssigneeName  string `json:"assignee_name"`
+	AgentConfigID *int   `json:"agent_config_id,omitempty"`
+	SessionID     string `json:"session_id,omitempty"`
+	SolutionID    string `json:"solution_id,omitempty"`
+	BizRoleID     string `json:"biz_role_id,omitempty"`
+	CreatedAt     string `json:"created_at"`
+	UpdatedAt     string `json:"updated_at"`
+}
+
+type kanbanListResp struct {
+	Items []kanbanTask `json:"items"`
+	Total int          `json:"total"`
+}
+
+var kanbanTaskStatuses = map[string]struct{}{
+	"unassigned":  {},
+	"not_started": {},
+	"in_progress": {},
+	"in_review":   {},
+	"done":        {},
+	"archived":    {},
+}
+
+func newKanbanCmd() *cobra.Command {
+	c := &cobra.Command{
+		Use:   "kanban",
+		Short: "看板：列出、读取、创建、更新项目卡片",
+	}
+	c.AddCommand(newKanbanListCmd())
+	c.AddCommand(newKanbanGetCmd())
+	c.AddCommand(newKanbanCreateCmd())
+	c.AddCommand(newKanbanProjectCmd())
+	c.AddCommand(newKanbanUpdateCmd())
+	return c
+}
+
+func newKanbanListCmd() *cobra.Command {
+	var projectID string
+	c := &cobra.Command{
+		Use:   "list --project-id <id>",
+		Short: "列出项目所有看板卡片",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			projectID, err := requireProjectID(projectID)
+			if err != nil {
+				return err
+			}
+			cli, err := newClient()
+			if err != nil {
+				return err
+			}
+			var items []kanbanTask
+			if err := cli.Get(kanbanTasksPath(projectID), nil, &items); err != nil {
+				return err
+			}
+			resp := kanbanListResp{Items: items, Total: len(items)}
+			return format.Render(os.Stdout, currentFormatOptions(), resp, renderKanbanList)
+		},
+	}
+	addProjectIDFlag(c, &projectID)
+	return c
+}
+
+func newKanbanGetCmd() *cobra.Command {
+	var projectID string
+	c := &cobra.Command{
+		Use:   "get <task-id> --project-id <id>",
+		Short: "获取单个看板卡片详情",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			projectID, err := requireProjectID(projectID)
+			if err != nil {
+				return err
+			}
+			taskID, err := requireTaskID(args[0])
+			if err != nil {
+				return err
+			}
+			cli, err := newClient()
+			if err != nil {
+				return err
+			}
+			var task kanbanTask
+			if err := cli.Get(kanbanTaskPath(projectID, taskID), nil, &task); err != nil {
+				return err
+			}
+			return format.Render(os.Stdout, currentFormatOptions(), task, renderKanbanOne)
+		},
+	}
+	addProjectIDFlag(c, &projectID)
+	return c
+}
+
+func newKanbanCreateCmd() *cobra.Command {
+	var projectID, title, description, assigneeType, assigneeName, status string
+	var agent, human, solutionID, roleID string
+	c := &cobra.Command{
+		Use:   "create --project-id <id> --title <title>",
+		Short: "创建看板卡片",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			projectID, err := requireProjectID(projectID)
+			if err != nil {
+				return err
+			}
+			title = strings.TrimSpace(title)
+			if title == "" {
+				return client.NewInputError("--title 不能为空")
+			}
+			if cmd.Flags().Changed("agent") && cmd.Flags().Changed("human") {
+				return client.NewInputError("--agent 和 --human 不能同时使用")
+			}
+			assigneeType = strings.TrimSpace(assigneeType)
+			assigneeName = strings.TrimSpace(assigneeName)
+			if cmd.Flags().Changed("agent") {
+				agent = strings.TrimSpace(agent)
+				if agent == "" {
+					return client.NewInputError("--agent 不能为空")
+				}
+				assigneeType = "agent"
+				assigneeName = agent
+			}
+			if cmd.Flags().Changed("human") {
+				assigneeType = "user"
+				assigneeName = strings.TrimSpace(human)
+			}
+			if assigneeType != "user" && assigneeType != "agent" {
+				return client.NewInputError("--assignee-type 仅支持 user 或 agent")
+			}
+			status = strings.TrimSpace(status)
+			if err := validateKanbanStatus(status); err != nil {
+				return err
+			}
+			cli, err := newClient()
+			if err != nil {
+				return err
+			}
+			body := map[string]any{
+				"title":         title,
+				"description":   strings.TrimSpace(description),
+				"assignee_type": assigneeType,
+				"assignee_name": assigneeName,
+				"status":        status,
+			}
+			if assigneeType == "agent" {
+				if strings.TrimSpace(solutionID) != "" {
+					body["solution_id"] = strings.TrimSpace(solutionID)
+				}
+				role := strings.TrimSpace(roleID)
+				if role == "" && assigneeName != "" {
+					role = assigneeName
+				}
+				if role != "" {
+					body["biz_role_id"] = role
+				}
+			}
+			var task kanbanTask
+			if err := cli.Post(kanbanTasksPath(projectID), body, &task); err != nil {
+				return err
+			}
+			return format.Render(os.Stdout, currentFormatOptions(), task, renderKanbanOne)
+		},
+	}
+	addProjectIDFlag(c, &projectID)
+	c.Flags().StringVar(&title, "title", "", "卡片标题（必填）")
+	c.Flags().StringVar(&description, "description", "", "卡片描述")
+	c.Flags().StringVar(&assigneeType, "assignee-type", "user", "分配类型：user | agent")
+	c.Flags().StringVar(&assigneeName, "assignee-name", "", "分配对象名称")
+	c.Flags().StringVar(&agent, "agent", "", "分配给智能体角色，例如 default")
+	c.Flags().StringVar(&human, "human", "", "分配给人类成员")
+	c.Flags().StringVar(&solutionID, "solution-id", "", "智能体所属 Solution ID")
+	c.Flags().StringVar(&roleID, "role-id", "", "智能体 BizRole ID")
+	c.Flags().StringVar(&status, "status", "unassigned", "卡片状态")
+	return c
+}
+
+func newKanbanUpdateCmd() *cobra.Command {
+	var projectID, title, description, status, assigneeType, assigneeName, agent, human, solutionID, roleID string
+	c := &cobra.Command{
+		Use:   "update <task-id> --project-id <id> [flags]",
+		Short: "更新看板卡片",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			projectID, err := requireProjectID(projectID)
+			if err != nil {
+				return err
+			}
+			taskID, err := requireTaskID(args[0])
+			if err != nil {
+				return err
+			}
+			body := map[string]any{}
+			if cmd.Flags().Changed("title") {
+				body["title"] = strings.TrimSpace(title)
+			}
+			if cmd.Flags().Changed("description") {
+				body["description"] = strings.TrimSpace(description)
+			}
+			if cmd.Flags().Changed("status") {
+				status = strings.TrimSpace(status)
+				if err := validateKanbanStatus(status); err != nil {
+					return err
+				}
+				body["status"] = status
+			}
+			if cmd.Flags().Changed("agent") && cmd.Flags().Changed("human") {
+				return client.NewInputError("--agent 和 --human 不能同时使用")
+			}
+			if cmd.Flags().Changed("agent") {
+				agent = strings.TrimSpace(agent)
+				if agent == "" {
+					return client.NewInputError("--agent 不能为空")
+				}
+				body["assignee_type"] = "agent"
+				body["assignee_name"] = agent
+				if strings.TrimSpace(solutionID) != "" {
+					body["solution_id"] = strings.TrimSpace(solutionID)
+				}
+				role := strings.TrimSpace(roleID)
+				if role == "" {
+					role = agent
+				}
+				body["biz_role_id"] = role
+			}
+			if cmd.Flags().Changed("human") {
+				body["assignee_type"] = "user"
+				body["assignee_name"] = strings.TrimSpace(human)
+			}
+			if cmd.Flags().Changed("assignee-type") {
+				assigneeType = strings.TrimSpace(assigneeType)
+				if assigneeType != "user" && assigneeType != "agent" {
+					return client.NewInputError("--assignee-type 仅支持 user 或 agent")
+				}
+				body["assignee_type"] = assigneeType
+			}
+			if cmd.Flags().Changed("assignee-name") {
+				body["assignee_name"] = strings.TrimSpace(assigneeName)
+			}
+			if cmd.Flags().Changed("solution-id") {
+				body["solution_id"] = strings.TrimSpace(solutionID)
+			}
+			if cmd.Flags().Changed("role-id") {
+				body["biz_role_id"] = strings.TrimSpace(roleID)
+			}
+			if len(body) == 0 {
+				return client.NewInputError("至少指定一个要更新的字段")
+			}
+			cli, err := newClient()
+			if err != nil {
+				return err
+			}
+			var task kanbanTask
+			if err := cli.Patch(kanbanTaskPath(projectID, taskID), body, &task); err != nil {
+				return err
+			}
+			return format.Render(os.Stdout, currentFormatOptions(), task, renderKanbanOne)
+		},
+	}
+	addProjectIDFlag(c, &projectID)
+	c.Flags().StringVar(&title, "title", "", "卡片标题")
+	c.Flags().StringVar(&description, "description", "", "卡片描述")
+	c.Flags().StringVar(&status, "status", "", "卡片状态")
+	c.Flags().StringVar(&agent, "agent", "", "分配给智能体角色，例如 default")
+	c.Flags().StringVar(&human, "human", "", "分配给人类成员")
+	c.Flags().StringVar(&solutionID, "solution-id", "", "智能体所属 Solution ID")
+	c.Flags().StringVar(&roleID, "role-id", "", "智能体 BizRole ID")
+	c.Flags().StringVar(&assigneeType, "assignee-type", "", "分配类型：user | agent")
+	c.Flags().StringVar(&assigneeName, "assignee-name", "", "分配对象名称")
+	return c
+}
+
+func addProjectIDFlag(c *cobra.Command, target *string) {
+	c.Flags().StringVar(target, "project-id", "", "项目 ID（必填）")
+}
+
+func requireProjectID(projectID string) (string, error) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return "", client.NewInputError("--project-id 不能为空")
+	}
+	if _, err := strconv.Atoi(projectID); err != nil {
+		return "", client.NewInputError("--project-id 必须是整数")
+	}
+	return projectID, nil
+}
+
+func requireTaskID(taskID string) (string, error) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return "", client.NewInputError("task-id 不能为空")
+	}
+	if _, err := strconv.Atoi(taskID); err != nil {
+		return "", client.NewInputError("task-id 必须是整数")
+	}
+	return taskID, nil
+}
+
+func validateKanbanStatus(status string) error {
+	if status == "" {
+		return client.NewInputError("--status 不能为空")
+	}
+	if _, ok := kanbanTaskStatuses[status]; !ok {
+		return client.NewInputError("--status 仅支持 unassigned、not_started、in_progress、in_review、done、archived")
+	}
+	return nil
+}
+
+func kanbanTasksPath(projectID string) string {
+	return "/api/agent-board/projects/" + pathEscape(projectID) + "/board-tasks"
+}
+
+func kanbanTaskPath(projectID, taskID string) string {
+	return kanbanTasksPath(projectID) + "/" + pathEscape(taskID)
+}
+
+func renderKanbanList(data any) string {
+	resp, ok := data.(kanbanListResp)
+	if !ok {
+		return fmt.Sprintf("%v\n", data)
+	}
+	if len(resp.Items) == 0 {
+		return "看板卡片 (共 0 个)\n"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "看板卡片 (共 %d 个)\n\n", resp.Total)
+	for _, task := range resp.Items {
+		fmt.Fprintf(
+			&b,
+			"#%-4d %-24s 状态: %-12s 分配: %s\n",
+			task.ID,
+			oneLine(task.Title, 24),
+			task.Status,
+			formatKanbanAssignee(task),
+		)
+	}
+	return b.String()
+}
+
+func renderKanbanOne(data any) string {
+	task, ok := data.(kanbanTask)
+	if !ok {
+		return fmt.Sprintf("%v\n", data)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "看板卡片 #%d\n", task.ID)
+	format.PrependLabel(&b, "Project", strconv.Itoa(task.ProjectID))
+	format.PrependLabel(&b, "Title", task.Title)
+	format.PrependLabel(&b, "Status", task.Status)
+	format.PrependLabel(&b, "Assignee", formatKanbanAssignee(task))
+	format.PrependLabel(&b, "Session", task.SessionID)
+	format.PrependLabel(&b, "Solution", task.SolutionID)
+	format.PrependLabel(&b, "Role", task.BizRoleID)
+	format.PrependLabel(&b, "Created", task.CreatedAt)
+	format.PrependLabel(&b, "Updated", task.UpdatedAt)
+	if strings.TrimSpace(task.Description) != "" {
+		b.WriteString("--\n")
+		b.WriteString(task.Description)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+func formatKanbanAssignee(task kanbanTask) string {
+	assigneeType := strings.TrimSpace(task.AssigneeType)
+	assigneeName := strings.TrimSpace(task.AssigneeName)
+	if assigneeType == "" && assigneeName == "" {
+		return "-"
+	}
+	if assigneeName == "" {
+		if assigneeType == "" {
+			return "-"
+		}
+		return assigneeType
+	}
+	if assigneeType == "" {
+		return assigneeName
+	}
+	return assigneeType + "/" + assigneeName
+}

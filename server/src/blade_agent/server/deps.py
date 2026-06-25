@@ -8,6 +8,7 @@ import os
 import threading
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import httpx
 from fastapi import Request
@@ -24,6 +25,7 @@ from blade_agent.host.quick_scenarios import QuickScenarioStore
 from blade_agent.host.software_factory import ModuleBlueprint, SoftwareFactoryStore
 from blade_agent.host.software_factory_v2 import FactoryV2Store
 from blade_agent.host.vibe_coding import VibeCodingConfigStore
+from blade_agent.host.agent_board import AgentBoardStore
 from blade_agent.services.app_publish import PublishService
 from blade_agent.services.blade_os_client import BladeOsClient
 from blade_agent.services.multica import AgentPlatformService
@@ -39,6 +41,9 @@ from .prod_solution_store import ProdSolutionStore
 from .session_access import SessionAccessHostStore
 from .workspace_assistant_store import WorkspaceAssistantSessionStore
 
+if TYPE_CHECKING:
+    import socketio
+
 logger = logging.getLogger(__name__)
 
 _DEFAULT_LOOPBACK_API_URL = "http://127.0.0.1:8020"
@@ -49,6 +54,7 @@ _vibe_coding_store: VibeCodingConfigStore | None = None
 _quick_scenario_store: QuickScenarioStore | None = None
 _software_factory_store: SoftwareFactoryStore | None = None
 _factory_v2_store: FactoryV2Store | None = None
+_agent_board_store: AgentBoardStore | None = None
 _api_key_store: ApiKeyStore | None = None
 _api_key_last_used_buffer: LastUsedBuffer | None = None
 _scheduled_task_store: ScheduledTaskStore | None = None
@@ -62,6 +68,7 @@ _workspace_assistant_session_store: WorkspaceAssistantSessionStore | None = None
 _background_sessions: dict[str, asyncio.Task] = {}
 _runtime_env_store: "RuntimeEnvStore | None" = None
 _session_access_host_store: SessionAccessHostStore | None = None
+_socketio_server: "socketio.AsyncServer | None" = None
 
 
 class RuntimeEnvStore:
@@ -120,7 +127,7 @@ def init_deps(
     *,
     memory_client: Mem0Client | None = None,
 ) -> None:
-    global _engine, _user_db, _vibe_coding_store, _quick_scenario_store, _software_factory_store, _factory_v2_store
+    global _engine, _user_db, _vibe_coding_store, _quick_scenario_store, _software_factory_store, _factory_v2_store, _agent_board_store
     global _runtime_env_store, _session_access_host_store
     global _prod_solution_store
     global _api_key_store, _api_key_last_used_buffer, _scheduled_task_store, _scheduler
@@ -150,6 +157,7 @@ def init_deps(
         module_blueprints=_software_factory_module_blueprints(engine),
     )
     _factory_v2_store = FactoryV2Store(workspace / ".sessions.db")
+    _agent_board_store = AgentBoardStore(workspace / ".sessions.db")
     _prod_solution_store = ProdSolutionStore(workspace / ".sessions.db")
     _agent_biz_role_store = AgentBizRoleStore(workspace / ".sessions.db")
     _agent_platform_service = AgentPlatformService(workspace / ".sessions.db")
@@ -259,6 +267,11 @@ def get_factory_v2_store() -> FactoryV2Store:
     return _factory_v2_store
 
 
+def get_agent_board_store() -> AgentBoardStore:
+    assert _agent_board_store is not None, "AgentBoardStore not initialized"
+    return _agent_board_store
+
+
 def get_prod_solution_store() -> ProdSolutionStore:
     assert _prod_solution_store is not None, "ProdSolutionStore not initialized"
     return _prod_solution_store
@@ -298,6 +311,16 @@ def get_runtime_env_store() -> RuntimeEnvStore:
 def get_session_access_host_store() -> SessionAccessHostStore:
     assert _session_access_host_store is not None, "SessionAccessHostStore not initialized"
     return _session_access_host_store
+
+
+def set_socketio_server(sio: "socketio.AsyncServer") -> None:
+    global _socketio_server
+    _socketio_server = sio
+
+
+def get_socketio_server() -> "socketio.AsyncServer":
+    assert _socketio_server is not None, "Socket.IO server not initialized"
+    return _socketio_server
 
 
 def get_api_key_store() -> ApiKeyStore:

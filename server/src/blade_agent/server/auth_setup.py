@@ -26,11 +26,13 @@ from blade_auth_client.fastapi.deps import (
 )
 from fastapi import HTTPException, Request, status
 
+from .api_keys import ApiKeyQuotaExceeded, ApiKeyStore
 from .auth import AuthenticatedUser, User, UserDB
 
 logger = logging.getLogger(__name__)
 
 _OAUTH_CONFIG_YAML_DEFAULT = "configs/oauth_config.yaml"
+_MOCK_AUTO_API_KEY_NAME = "系统自动创建（Mock 模式）"
 
 _auth: BladeAuth[User] | None = None
 
@@ -42,13 +44,16 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
     （欢迎邮件、审计日志）要放在 ``if binding is None:`` 分支里。
     """
 
-    def __init__(self, user_db: UserDB) -> None:
+    def __init__(self, user_db: UserDB, *, is_mock_mode: bool = False) -> None:
         self._user_db = user_db
+        self._api_key_store = ApiKeyStore(user_db._db_path)
+        self._is_mock_mode = is_mock_mode
 
     async def provision_user(self, claims: CasdoorClaims) -> User:
         # 只做本地 users / oauth_accounts 表的幂等 upsert。
         # 不再自签 blade-agent 自己的 PAT —— 用户凭证统一由 blade-oauth 签发的
-        # sk-blade-v3- PAT 提供，blade-agent 共享密钥离线验签即可。
+        # sk-blade-v3- PAT 提供，blade-agent 共享密钥离线验签即可。唯一例外是
+        # mock 模式：本地开发没有 blade-oauth，需要一个本地 key 供 blade deploy 使用。
         username = (
             claims.preferred_username
             or claims.name
@@ -60,7 +65,31 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
             username,
             claims.picture,
         )
+        if self._is_mock_mode:
+            self._ensure_mock_api_key(result.user, claims)
         return result.user
+
+    def _ensure_mock_api_key(self, user: User, claims: CasdoorClaims) -> None:
+        if self._api_key_store.active_count(user.id) > 0:
+            return
+        try:
+            plaintext = get_auth().issue_personal_access_token(
+                claims,
+                name=_MOCK_AUTO_API_KEY_NAME,
+            )
+            self._api_key_store.create_with_plaintext(
+                user.id,
+                _MOCK_AUTO_API_KEY_NAME,
+                plaintext,
+            )
+        except ApiKeyQuotaExceeded:
+            return
+        except Exception:
+            logger.warning(
+                "failed to create mock mode api key for user %s",
+                user.id,
+                exc_info=True,
+            )
 
 
 def init_auth(user_db: UserDB) -> None:
@@ -78,7 +107,10 @@ def _build_auth(user_db: UserDB) -> BladeAuth[User]:
     config = load_auth_config()
     return BladeAuth(
         config,
-        provisioner=BladeAgentProvisioner(user_db),
+        provisioner=BladeAgentProvisioner(
+            user_db,
+            is_mock_mode=bool(getattr(config.oauth, "mock", False)),
+        ),
         me_serializer=_build_me_serializer(user_db),
     )
 

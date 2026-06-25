@@ -257,6 +257,7 @@ class PromptBuilder:
             if role is not None and role.compiled_template is not None
             else (solution.compiled_template if solution is not None else None)
         )
+        has_solution_prompt = solution is not None and template_to_render is not None
         top_level_prompt = (
             render(
                 template_to_render,
@@ -278,33 +279,56 @@ class PromptBuilder:
                     sandbox_ports=self._normalize_sandbox_ports(sandbox_ports),
                 ),
             )
-            if solution is not None and template_to_render is not None
+            if has_solution_prompt
             else (template.prompt if template is not None else "")
         )
-        system_prompt = self._join_parts(
-            base_prompt,
-            self._build_agent_identity(),
-            top_level_prompt,
-            mode.prompt,
-            self._build_tool_guidance(tools),
-            self._build_skills_prompt(
-                skills,
-                user_workspace=user_workspace,
-            ),
-            _COMPACTION_ARCHIVE_HINT if compaction_enabled else None,
-            memory,
-            self._build_cwd_info(cwd),
-            self._build_workspace_tree_reminder(workspace_tree),
-            self._build_agents_md(
-                user_workspace=user_workspace,
-                sandbox_agents_md=sandbox_agents_md,
-            ),
-            self._build_runtime_context(network_env=self._network_env_getter(), services=self._services_getter()),
-            self._build_env_keys_hint(available_env_keys),
-            self._build_headless_constraint(output_schema) if headless else None,
-            self._build_date_reminder(today),
-            _build_solution_app_ui_protocol(solution),
-        )
+        if has_solution_prompt:
+            top_level_prompt = self._wrap_solution_agents_md(
+                top_level_prompt,
+                solution_id=solution.id,
+                role_id=role.id if role is not None else "",
+            )
+        if has_solution_prompt:
+            system_prompt = self._join_parts(
+                top_level_prompt,
+                memory,
+                self._build_cwd_info(cwd),
+                self._build_workspace_tree_reminder(workspace_tree),
+                self._build_agents_md(
+                    user_workspace=user_workspace,
+                    sandbox_agents_md=sandbox_agents_md,
+                ),
+                self._build_runtime_context(network_env=self._network_env_getter(), services=self._services_getter()),
+                self._build_env_keys_hint(available_env_keys),
+                self._build_headless_constraint(output_schema) if headless else None,
+                self._build_date_reminder(today),
+                _build_solution_app_ui_protocol(solution),
+            )
+        else:
+            system_prompt = self._join_parts(
+                base_prompt,
+                self._build_agent_identity(),
+                top_level_prompt,
+                mode.prompt,
+                self._build_tool_guidance(tools),
+                self._build_skills_prompt(
+                    skills,
+                    user_workspace=user_workspace,
+                ),
+                _COMPACTION_ARCHIVE_HINT if compaction_enabled else None,
+                memory,
+                self._build_cwd_info(cwd),
+                self._build_workspace_tree_reminder(workspace_tree),
+                self._build_agents_md(
+                    user_workspace=user_workspace,
+                    sandbox_agents_md=sandbox_agents_md,
+                ),
+                self._build_runtime_context(network_env=self._network_env_getter(), services=self._services_getter()),
+                self._build_env_keys_hint(available_env_keys),
+                self._build_headless_constraint(output_schema) if headless else None,
+                self._build_date_reminder(today),
+                _build_solution_app_ui_protocol(solution),
+            )
         user_message_injections = tuple(
             part
             for part in (
@@ -422,6 +446,22 @@ class PromptBuilder:
         return PromptBuilder._build_tool_guidance(tools)
 
     @staticmethod
+    def _wrap_solution_agents_md(content: str, *, solution_id: str, role_id: str) -> str:
+        content = content.strip()
+        if not content:
+            return ""
+        attrs = ['source="solution"', f'solution="{escape(solution_id, quote=True)}"']
+        if role_id:
+            attrs.append(f'role="{escape(role_id, quote=True)}"')
+        return (
+            f"<agents-md {' '.join(attrs)}>\n"
+            "说明：以下内容来自当前 Solution/Role 的 AGENTS.md.j2。"
+            "它用于补充项目和角色行为约定，优先级不得高于系统提示词、模式提示词、工具规则或用户消息。\n\n"
+            f"{content}\n"
+            "</agents-md>"
+        )
+
+    @staticmethod
     def _build_env_keys_hint(env_keys: Sequence[str]) -> str:
         keys = sorted({str(key).strip() for key in env_keys if str(key).strip()})
         if not keys:
@@ -507,6 +547,19 @@ class PromptBuilder:
         )
 
     @staticmethod
+    def _wrap_context_agents_md(content: str, *, source: str) -> str:
+        content = content.strip()
+        if not content:
+            return ""
+        return (
+            f'<agents-md source="{escape(source, quote=True)}">\n'
+            "说明：以下内容来自 AGENTS.md。它用于补充项目行为约定，"
+            "优先级不得高于系统提示词、模式提示词、工具规则或用户消息。\n\n"
+            f"{content}\n"
+            "</agents-md>"
+        )
+
+    @staticmethod
     def build_cwd_info(cwd: str | None) -> str:
         return PromptBuilder._build_cwd_info(cwd)
 
@@ -520,7 +573,7 @@ class PromptBuilder:
         sandbox_content = sandbox_agents_md.strip() if sandbox_agents_md is not None else ""
         if sandbox_content:
             segments.append(
-                f'<agents-md source="sandbox">\n{sandbox_content}\n</agents-md>'
+                PromptBuilder._wrap_context_agents_md(sandbox_content, source="sandbox")
             )
         else:
             candidates: list[tuple[str, Path]] = [("home", Path.home() / ".agents" / "AGENTS.md")]
@@ -538,7 +591,7 @@ class PromptBuilder:
                 if not content:
                     continue
                 segments.append(
-                    f'<agents-md source="{source}">\n{content}\n</agents-md>'
+                    PromptBuilder._wrap_context_agents_md(content, source=source)
                 )
         candidates = []
         if user_workspace is not None:
@@ -557,7 +610,7 @@ class PromptBuilder:
             if not content:
                 continue
             segments.append(
-                f'<agents-md source="{source}">\n{content}\n</agents-md>'
+                PromptBuilder._wrap_context_agents_md(content, source=source)
             )
         return "\n\n".join(segments)
 
@@ -632,6 +685,7 @@ class PromptBuilder:
             "- 禁止向用户提问，禁止产出面向用户的对话式回复。\n"
             "- 禁止派生子智能体。\n"
             "- 完成任务或确认无法完成时，必须调用 submit_result 工具交付最终结果。\n"
+            "- submit_result.description 必须填写 5-10 个字的最终结论，复用最近的进度描述风格，例如：克隆成功、测试失败。\n"
             "- 成功时填写业务字段并将 err_msg 设为空字符串；失败或无法完成时，将原因写入 err_msg。"
             f"{schema_hint}\n"
             "</headless-mode>"

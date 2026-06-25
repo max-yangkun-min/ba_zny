@@ -27,9 +27,12 @@ uv sync
 # 禁止使用 reload：后端会写入 workspace/ 会话文件，reload 会监听到这些写入并重启，导致 WebSocket 断开和发送卡住
 uv run uvicorn blade_agent.server.app:create_app --factory --port 8020
 
-# 如需重启后端并清理 8020 端口，只能杀监听 8020 的进程
-# 禁止使用 `lsof -ti tcp:8020 | xargs kill`，它会匹配到通过 Vite 代理连接 8020 的前端 dev server，导致 pnpm dev 被误杀
-kill $(lsof -nP -tiTCP:8020 -sTCP:LISTEN)
+# 如需重启后端并清理 8020 端口：
+# 禁止使用 `lsof -ti tcp:8020 | xargs kill`（会杀前端 dev server）
+# 禁止使用 `kill $(lsof -nP -tiTCP:8020 -sTCP:LISTEN)`（会杀 OrbStack 端口转发进程，导致 Docker 引擎挂掉）
+# 正确做法：先查看再精确杀
+lsof -nP -iTCP:8020 -sTCP:LISTEN   # 先看清进程名和 PID
+kill <只杀 uvicorn/python 的 PID>   # 不要杀 com.orbstack 进程
 
 # Web 前端 (Vite, port 5927, 自动代理 /api 和 /socket.io 到 8020)
 cd web && pnpm install && pnpm dev

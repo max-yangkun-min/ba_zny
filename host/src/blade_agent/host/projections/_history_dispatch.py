@@ -24,6 +24,53 @@ from .types import ContentBlock, MemoryRef, TurnProjection
 
 logger = logging.getLogger(__name__)
 
+_BOOTSTRAP_INTERNAL_MARKERS = (
+    "第一步必须直接执行 `blade skill use agent_board`",
+    "项目仓库初始化必须使用一条命令完成：",
+)
+
+_BOOTSTRAP_ASSISTANT_MARKERS = (
+    "项目已就绪，Gitea 仓库为",
+    "项目已就绪，代码仓库为",
+)
+
+
+def _project_bootstrap_display_content(content: Any) -> Any:
+    if not isinstance(content, str):
+        return content
+    if not all(marker in content for marker in _BOOTSTRAP_INTERNAL_MARKERS):
+        return content
+
+    detail_lines: list[str] = []
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if line.startswith("项目 ID：") or line.startswith("项目名称：") or line.startswith("用户选择的文件夹："):
+            detail_lines.append(line)
+        elif line.startswith("当前 Gitea repo:") and "未配置" not in line:
+            detail_lines.append(line.replace("当前 Gitea repo:", "代码仓库：", 1).strip())
+
+    details = "\n".join(detail_lines)
+    details_suffix = f"\n\n{details}" if details else ""
+    return (
+        "项目已进入应用开发工作台。代码仓库会自动创建并完成初始化，之后你可以直接描述需求；"
+        "后台执行进度会在右侧「任务进度」中展示。"
+        f"{details_suffix}"
+    )
+
+
+def _project_bootstrap_assistant_display_content(content: Any) -> Any:
+    if not isinstance(content, str):
+        return content
+    if not any(marker in content for marker in _BOOTSTRAP_ASSISTANT_MARKERS):
+        return content
+    return content.replace("Gitea 仓库", "代码仓库")
+
+
+def _clean_project_bootstrap_assistant_projection(projection: TurnProjection) -> None:
+    for block in projection.blocks:
+        if block.type == "text":
+            block.content = _project_bootstrap_assistant_display_content(block.content)
+
 
 def bootstrap_builder_state(
     builder: Any,
@@ -292,7 +339,9 @@ def build_turns_from_history(
         if role == "user":
             last_assistant_by_loop.pop(loop_id, None)
             pending_memory_inject.pop(loop_id, None)
-            display_content = message.get("_display_content", message.get("content", ""))
+            display_content = _project_bootstrap_display_content(
+                message.get("_display_content", message.get("content", ""))
+            )
             projections.append(
                 TurnProjection(
                     id=entry_id,
@@ -323,6 +372,7 @@ def build_turns_from_history(
             message=message,
             sequence=builder._next_sequence(),
         )
+        _clean_project_bootstrap_assistant_projection(projection)
         if refs:
             projection.memory_refs = refs
         projections.append(projection)

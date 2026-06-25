@@ -43,6 +43,7 @@ class ForkResumeMixin:
         thinking_override: bool | None = None,
         branch_tip: str | None = None,
         event_handler: Any = None,
+        display_message: Any | None = None,
         askuser_answer: dict[str, Any] | None = None,
         registry_token: str | None = None,
         tool_approval_override: ToolApproval | None = None,
@@ -98,6 +99,7 @@ class ForkResumeMixin:
                     return await self._resume_child_fork(
                         session_id=session_id,
                         message=message,
+                        display_message=display_message,
                         askuser_answer=normalized_askuser_answer,
                         pause_state=pause_state,
                         model_override=model_override,
@@ -152,6 +154,7 @@ class ForkResumeMixin:
                 ChatRequest(
                     session_id=session_id,
                     message=message,
+                    display_message=display_message,
                     model_override=model_override,
                     thinking_override=thinking_override,
                     branch_tip=next_branch_tip,
@@ -179,6 +182,7 @@ class ForkResumeMixin:
         *,
         session_id: str,
         message: Any,
+        display_message: Any | None,
         askuser_answer: dict[str, Any],
         pause_state: ChildPauseState,
         model_override: str | None,

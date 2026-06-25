@@ -43,7 +43,7 @@ class SessionIndex:
         "id, intent, status, created_at, updated_at, plan_summary, user_id, "
         "solution_id, biz_role_id, template_id, model, shared, primary_skill_id, bound_skill_id, "
         "replay_state, is_pinned, pinned_at, is_example, memory_enabled, "
-        "is_persistent, session_env, workspace_id, disable_tools_json"
+        "is_persistent, is_headless, session_env, workspace_id, disable_tools_json"
     )
 
     def __init__(
@@ -104,6 +104,7 @@ class SessionIndex:
         self._ensure_column("is_example", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("memory_enabled", "INTEGER NOT NULL DEFAULT 1")
         self._ensure_column("is_persistent", "INTEGER DEFAULT 0")
+        self._ensure_column("is_headless", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("session_env", "TEXT")
         self._ensure_column("workspace_id", "TEXT")
         self._ensure_column("disable_tools_json", "TEXT NOT NULL DEFAULT '[]'")
@@ -226,6 +227,7 @@ class SessionIndex:
         primary_skill_id: str | None = None,
         memory_enabled: bool = True,
         is_persistent: bool = False,
+        is_headless: bool = False,
         session_env: dict[str, str] | None = None,
         workspace_id: str | None = None,
         disable_tools: tuple[str, ...] | list[str] | None = None,
@@ -256,8 +258,8 @@ class SessionIndex:
                 "INSERT INTO sessions "
                 "(id, intent, status, created_at, updated_at, user_id, "
                 "solution_id, biz_role_id, template_id, model, primary_skill_id, "
-                "memory_enabled, is_persistent, session_env, workspace_id, disable_tools_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "memory_enabled, is_persistent, is_headless, session_env, workspace_id, disable_tools_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     session_id,
                     intent,
@@ -272,6 +274,7 @@ class SessionIndex:
                     primary_skill_id,
                     int(memory_enabled),
                     int(is_persistent),
+                    int(is_headless),
                     serialized_session_env,
                     workspace_id,
                     disable_tools_json,
@@ -292,6 +295,7 @@ class SessionIndex:
             primary_skill_id=primary_skill_id,
             memory_enabled=memory_enabled,
             is_persistent=is_persistent,
+            is_headless=is_headless,
             session_env=dict(session_env or {}),
             workspace_id=workspace_id,
             disable_tools=tuple(
@@ -595,6 +599,14 @@ class SessionIndex:
             self._conn.execute(
                 "UPDATE sessions SET memory_enabled=?, updated_at=? WHERE id=?",
                 (int(enabled), _now().isoformat(), session_id),
+            )
+            self._conn.commit()
+
+    def mark_headless(self, session_id: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sessions SET is_headless=1 WHERE id=?",
+                (session_id,),
             )
             self._conn.commit()
 

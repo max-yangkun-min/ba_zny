@@ -23,6 +23,7 @@ from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.host.orchestrator.whatif_rerun import WhatIfRerunService
 from blade_agent.server.asr import AsrBridge, AsrCallbacks, build_asr_bridge
 from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr_provider
+from blade_agent.server.agent_board_socket import register_agent_board_socket_handlers
 from blade_agent.host import ContentBlock, ProjectionBuilder, TurnProjection
 from blade_agent.server.api_keys import KEY_PREFIX as API_KEY_PREFIX
 from blade_agent.server.api_keys import KEY_V3_PREFIX as API_KEY_V3_PREFIX
@@ -671,6 +672,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         await sio.leave_room(sid, session_id)
         await sio.leave_room(sid, shared_viewer_room(session_id))
         await workspace_watchers.unsubscribe(sid, session_id)
+
+    register_agent_board_socket_handlers(sio, _validate_socket_payload)
 
     @sio.on("chat:send")  # type: ignore[misc]
     async def chat_send(sid: str, data: dict[str, Any]) -> None:

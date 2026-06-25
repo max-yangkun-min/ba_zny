@@ -79,7 +79,6 @@ class DockerContainerCreateMixin:
         except ValueError as exc:
             raise SandboxCreateError(str(exc)) from exc
         volumes: dict[str, dict[str, str]] = {
-            workspace_str: {"bind": self.CONTAINER_SESSION_DIR, "mode": "rw"},
             str(self._supervisor_mount_source(
                 current_mounts=current_mounts,
                 running_in_container=running_in_container,
@@ -89,6 +88,8 @@ class DockerContainerCreateMixin:
                 running_in_container=running_in_container,
             )): {"bind": BACKGROUND_MOUNT_PATH, "mode": "rw"},
         }
+        if not (self._is_persistent and self._user_home_host_path is not None):
+            volumes[workspace_str] = {"bind": self.CONTAINER_SESSION_DIR, "mode": "rw"}
         if self._skills_root is not None:
             try:
                 skills_resolved = docker_module.safe_resolve_dir(self._skills_root, "skills_root")

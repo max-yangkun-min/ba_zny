@@ -146,6 +146,7 @@ class Engine(
             source_paths=self._skill_source_paths,
             download_cache_path=self._download_cache_path,
         )
+        self._solution_registry_generation = 0
         self._solution_registry = SolutionRegistry.scan_builtin(skill_registry=self._skill_registry)
         self._sandbox_skills_root = prepare_sandbox_skill_mount(
             self._workspace,
@@ -315,6 +316,14 @@ class Engine(
 
     @property
     def solution_registry(self) -> SolutionRegistry:
+        return self._solution_registry
+
+    def reload_solution_registry(self) -> SolutionRegistry:
+        self._solution_registry = SolutionRegistry.scan_builtin(skill_registry=self._skill_registry)
+        self._solution_registry_generation += 1
+        chat_orchestrator = getattr(self, "_chat_orchestrator", None)
+        if chat_orchestrator is not None:
+            chat_orchestrator._solution_registry = self._solution_registry
         return self._solution_registry
 
     @property

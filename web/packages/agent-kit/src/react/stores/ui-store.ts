@@ -70,6 +70,7 @@ export type ActiveRightTab =
   | "vibe-service"
   | "vibe-preview"
   | "vibe-access"
+  | "vibe-board"
 
 interface UpsertArtifactOptions {
   reveal?: boolean

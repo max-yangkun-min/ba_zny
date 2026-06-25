@@ -503,15 +503,20 @@ class ChatOrchestrator:
                 ),
             }
             annotate_image_part_indices(runtime_user_message)
-            interaction_messages = [{"role": "user", "content": request.message}]
+            display_content = (
+                request.display_message
+                if request.display_message is not None
+                else (
+                    runtime_message
+                    if not multimodal_policy.supports_image_input
+                    else request.message
+                )
+            )
+            interaction_messages = [{"role": "user", "content": display_content}]
         current_turn_start_entry_id: str | None = None
         if request.message is not None:
             stored_user_message = dict(runtime_user_message or {})
-            stored_user_message["_display_content"] = (
-                runtime_message
-                if not multimodal_policy.supports_image_input
-                else request.message
-            )
+            stored_user_message["_display_content"] = display_content
             current_turn_start_entry_id = history_store.append(
                 {
                     "kind": "message",

@@ -75,6 +75,11 @@ type BackgroundCompletedEvent = {
 
 type SessionPatchEnvelope = PatchEnvelope & { session_id?: string }
 
+type AgentBoardBoardTaskChangedEvent = {
+  // biome-ignore lint/suspicious/noExplicitAny: app code validates project-specific payloads.
+  [key: string]: any
+}
+
 const OOM_MESSAGE = "沙盒内存使用超出限制，已自动重启。如果经常触发，可以联系管理员调整额度。"
 
 function extractSkillIdForAnalytics(message: MessageContent): string | undefined {
@@ -1019,6 +1024,22 @@ export class AgentSocket {
       useCardStateStore.getState().clearAllStates()
     }
     void this._ensureJoined(sessionId)
+  }
+
+  subscribeAgentBoardProject(projectId: string | number) {
+    this._ensureConnected()
+    this.socket.emit("agent-board:project:subscribe", { project_id: Number(projectId) })
+  }
+
+  unsubscribeAgentBoardProject(projectId: string | number) {
+    this.socket.emit("agent-board:project:unsubscribe", { project_id: Number(projectId) })
+  }
+
+  onAgentBoardTaskChanged(handler: (data: AgentBoardBoardTaskChangedEvent) => void) {
+    this.socket.on("agent-board:board-task:changed", handler)
+    return () => {
+      this.socket.off("agent-board:board-task:changed", handler)
+    }
   }
 
   unsubscribe() {

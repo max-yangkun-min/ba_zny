@@ -32,6 +32,7 @@ class EngineSessionCreateMixin:
         primary_skill_id: str | None = None,
         memory_enabled: bool = True,
         is_persistent: bool = False,
+        is_headless: bool = False,
         session_env: dict[str, str] | None = None,
         workspace_id: str | None = None,
         disable_tools: tuple[str, ...] | list[str] | None = None,
@@ -50,10 +51,11 @@ class EngineSessionCreateMixin:
             template = None
             solution = None
         else:
+            solution_registry = self.reload_solution_registry()
             resolved_top_level = resolve_for_create(
                 solution_id=solution_id,
                 template_id=template_id_value,
-                solution_ids=self._solution_registry.ids(),
+                solution_ids=solution_registry.ids(),
             )
             if resolved_top_level.kind == "template":
                 template = (
@@ -63,9 +65,7 @@ class EngineSessionCreateMixin:
                 )
             else:
                 template = None
-            solution = (
-                self._solution_registry.get(resolved_top_level.id) if resolved_top_level.kind == "solution" else None
-            )
+            solution = solution_registry.get(resolved_top_level.id) if resolved_top_level.kind == "solution" else None
         resolved_biz_role_id: str | None = None
         if solution is not None:
             resolved_biz_role_id = self._resolve_solution_biz_role(solution, biz_role_id)
@@ -87,6 +87,7 @@ class EngineSessionCreateMixin:
             primary_skill_id=primary_skill_id,
             memory_enabled=memory_enabled,
             is_persistent=is_persistent,
+            is_headless=is_headless,
             session_env=session_env,
             workspace_id=workspace_id,
             disable_tools=disable_tools,

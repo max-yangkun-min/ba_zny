@@ -1,4 +1,5 @@
 import { apiFetchText, sessionsApi, useSessionStore, useUiBridgeStore, useUiStore } from "@blade-hq/agent-kit/react"
+import type { ReactNode } from "react"
 import { useEffect, useState } from "react"
 import { useLocation } from "wouter"
 import { AppShell } from "./AppShell"
@@ -6,9 +7,10 @@ import { AppShell } from "./AppShell"
 type ChatRouteBridgeProps = {
   sessionId: string
   redirectSolutionSessions?: boolean
+  renderShell?: () => ReactNode
 }
 
-export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: ChatRouteBridgeProps) {
+export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, renderShell }: ChatRouteBridgeProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const [isReady, setIsReady] = useState(false)
   const [, navigate] = useLocation()
@@ -31,7 +33,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
         if (!redirectSolutionSessions || !solutionId) {
           return false
         }
-        navigate(`/sol/${solutionId}/sess/${sessionId}`, { replace: true })
+        navigate(`/sol/${solutionId}/sess/${sessionId}`)
         return true
       }
 
@@ -65,7 +67,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
             }
           } catch {
             if (!cancelled) {
-              navigate("/chat", { replace: true })
+              navigate("/chat")
             }
             return
           }
@@ -74,7 +76,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
 
       if (!hasSession || cancelled) {
         if (!cancelled) {
-          navigate("/chat", { replace: true })
+          navigate("/chat")
         }
         return
       }
@@ -84,7 +86,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
         useSessionStore.getState().setActiveSession(sessionId)
       } catch {
         if (!cancelled) {
-          navigate("/chat", { replace: true })
+          navigate("/chat")
         }
         return
       }
@@ -149,6 +151,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
       }
     }
 
+    consumeBridgePayload(`agent-board-project-session-init:${sessionId}`, { acceptContext: false })
     consumeBridgePayload(`factory-v2-project-session-init:${sessionId}`, { acceptContext: false })
     consumeBridgePayload(`extract_skill:${sessionId}`)
     consumeBridgePayload(`generate_app:${sessionId}`)
@@ -200,7 +203,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true }: 
     )
   }
 
-  return <AppShell />
+  return renderShell ? renderShell() : <AppShell />
 }
 
 function parseScenarioPreviewItems(raw: string): Array<{ name: string; url: string }> {

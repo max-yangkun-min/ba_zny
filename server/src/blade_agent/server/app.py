@@ -36,6 +36,7 @@ from .deps import (
     get_publish_service,
     get_sandbox_port_pool,
     get_scheduler,
+    set_socketio_server,
     get_user_db,
     init_deps,
 )
@@ -59,6 +60,9 @@ from .routes import (
     self_test,
     software_factory,
     factory_v2,
+    agent_board,
+    agent_board_changes,
+    agent_board_git,
     scenarios,
     session_extra_info,
     sessions,
@@ -314,6 +318,7 @@ def create_app(
         ping_interval=60,
         ping_timeout=180,
     )
+    set_socketio_server(sio)
     register_handlers(sio)
 
     static_dir = Path(__file__).resolve().parent / "static"
@@ -545,6 +550,9 @@ def create_app(
     app.include_router(scenarios.router)
     app.include_router(software_factory.router)
     app.include_router(factory_v2.router)
+    app.include_router(agent_board.router)
+    app.include_router(agent_board_changes.router)
+    app.include_router(agent_board_git.router)
     app.include_router(registry.router)
     app.include_router(swagger.router)
     app.include_router(self_test.router)

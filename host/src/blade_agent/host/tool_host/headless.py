@@ -17,6 +17,11 @@ _ERR_MSG_SCHEMA = {
     "description": "成功时填写空字符串；无法完成或出错时填写原因。",
 }
 
+_DESCRIPTION_SCHEMA = {
+    "type": "string",
+    "description": "5-10 个字的最终结论，用于任务卡片展示，例如：克隆成功、测试失败。",
+}
+
 
 def build_submit_result_spec(output_schema: dict[str, Any] | None = None) -> ToolSpec:
     properties: dict[str, Any]
@@ -35,7 +40,10 @@ def build_submit_result_spec(output_schema: dict[str, Any] | None = None) -> Too
         }
         required = ["result"]
 
+    properties["description"] = _DESCRIPTION_SCHEMA
     properties["err_msg"] = _ERR_MSG_SCHEMA
+    if "description" not in required:
+        required.append("description")
     if "err_msg" not in required:
         required.append("err_msg")
 

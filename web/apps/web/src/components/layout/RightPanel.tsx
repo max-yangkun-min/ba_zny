@@ -14,19 +14,11 @@ import {
   FileText,
   PanelRightOpen,
   Upload,
-  Loader2,
   Trash2,
 } from "lucide-react"
-import type { ComponentType, ReactNode, FormEvent } from "react"
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react"
-import { toast } from "sonner"
-import { useQuery, useQueryClient } from "@tanstack/react-query"
-import {
-  type DeployBumpMode,
-  deployVibeCodingSession,
-  getVibeCodingSessionStatus,
-  listVibeCodingDeployVersions,
-} from "@blade-hq/agent-kit/api/vibe-coding"
+import type { ComponentType, ReactNode } from "react"
+import { Suspense, lazy, useCallback, useEffect, useMemo } from "react"
+import { useQuery } from "@tanstack/react-query"
 
 const EMPTY_MESSAGES: never[] = []
 
@@ -41,17 +33,17 @@ function lazyNamed<TName extends string>(
 const PlanVisualization = lazyNamed(() => import("@blade-hq/agent-kit/plan"), "PlanVisualization")
 const PreviewPanel = lazyNamed(() => import("../preview/PreviewPanel"), "PreviewPanel")
 const SkillTestPanel = lazyNamed(() => import("./SkillTestPanel"), "SkillTestPanel")
-const VibeCodingServicePanel = lazyNamed(
-  () => import("./VibeCodingServicePanel"),
-  "VibeCodingServicePanel",
-)
-const VibeCodingPreviewPanel = lazyNamed(
-  () => import("./VibeCodingPreviewPanel"),
-  "VibeCodingPreviewPanel",
+const AppDevPreviewPanel = lazyNamed(
+  () => import("./AppDevPreviewPanel"),
+  "AppDevPreviewPanel",
 )
 const AccessUrlPanel = lazyNamed(
-  () => import("../studio/vibe-coding-v2/AccessUrlPanel"),
+  () => import("../studio/app-dev/AccessUrlPanel"),
   "AccessUrlPanel",
+)
+const AppDevBoardPanel = lazyNamed(
+  () => import("./AppDevBoardPanel"),
+  "AppDevBoardPanel",
 )
 
 function TabBar({
@@ -91,169 +83,12 @@ function TabBar({
   )
 }
 
-type DeployVersion = [number, number, number]
-
-function parseDeployVersion(version: string | null | undefined): DeployVersion | null {
-  const match = /^v(\d+)\.(\d+)\.(\d+)$/.exec(version || "")
-  if (!match) return null
-  return [Number(match[1]), Number(match[2]), Number(match[3])]
-}
-
-function suggestNextDeployVersion(
-  version: string | null | undefined,
-  bump: DeployBumpMode,
-): string {
-  const parsed = parseDeployVersion(version)
-  const [major, minor, patch] = parsed ?? [0, 0, 0]
-  if (bump === "major") return `v${major + 1}.0.0`
-  if (bump === "minor") return `v${major}.${minor + 1}.0`
-  return `v${major}.${minor}.${patch + 1}`
-}
-
-function buildDeployVersionOptions(latestVersion: string | null | undefined): {
-  major: string
-  minor: string
-  patch: string
-} {
-  return {
-    major: suggestNextDeployVersion(latestVersion, "major"),
-    minor: suggestNextDeployVersion(latestVersion, "minor"),
-    patch: suggestNextDeployVersion(latestVersion, "patch"),
-  }
-}
-
-interface DeployModalProps {
-  versionOptions: {
-    major: string
-    minor: string
-    patch: string
-  }
-  bumpMode: DeployBumpMode
-  onBumpModeChange: (value: DeployBumpMode) => void
-  latestVersion: string
-  onClose: () => void
-  onSubmit: (note: string, bumpMode: DeployBumpMode) => Promise<void>
-  submitting: boolean
-}
-
-function DeployModal({
-  versionOptions,
-  bumpMode,
-  onBumpModeChange,
-  latestVersion,
-  onClose,
-  onSubmit,
-  submitting,
-}: DeployModalProps) {
-  const [note, setNote] = useState("")
-  const bumpOptions = useMemo(
-    () => [
-      { mode: "major" as const, label: "大版本", version: versionOptions.major },
-      { mode: "minor" as const, label: "小版本", version: versionOptions.minor },
-      { mode: "patch" as const, label: "补丁", version: versionOptions.patch },
-    ],
-    [versionOptions],
-  )
-
-  async function handleSubmit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault()
-    try {
-      await onSubmit(note.trim(), bumpMode)
-      onClose()
-    } catch {
-      // 由调用方统一报错提示
-    }
-  }
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-      <div className="w-full max-w-md rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-6 shadow-xl">
-        <h2 className="mb-4 text-base font-semibold text-[hsl(var(--foreground))]">发布 Vibe Coding 项目</h2>
-        <div className="mb-4 flex flex-col gap-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/40 px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
-          <p>
-            最新版本：
-            <span className="ml-1 font-mono text-[hsl(var(--foreground))]">{latestVersion}</span>
-          </p>
-          <p className="mt-1.5 text-[hsl(var(--foreground))]">发布形式:</p>
-          <div className="mt-1 flex overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/30 text-[11px]">
-            {bumpOptions.map((item, index) => (
-              <button
-                type="button"
-                key={item.mode}
-                onClick={() => onBumpModeChange(item.mode)}
-                className={`flex min-w-0 flex-1 flex-col items-start gap-1 px-2 py-2 transition-colors ${
-                  bumpMode === item.mode
-                    ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))]"
-                    : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--background))]/50"
-                } ${
-                  index === bumpOptions.length - 1
-                    ? ""
-                    : "border-r border-[hsl(var(--border))]"
-                }`}
-              >
-                <span className="font-medium text-[hsl(var(--foreground))]">{item.label}</span><span className="font-mono text-[hsl(var(--muted-foreground))]">
-                  {item.version}
-                </span>
-              </button>
-            ))}
-          </div>
-          <p className="mt-2">
-            <span>发布版本：</span>
-            <span className="ml-1 font-mono text-[hsl(var(--foreground))]">
-              {versionOptions[bumpMode]}
-            </span>
-          </p>
-        </div>
-        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="deploy-note" className="text-sm text-[hsl(var(--muted-foreground))]">
-              发布描述
-            </label>
-            <textarea
-              id="deploy-note"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              className="min-h-24 resize-y rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-3 py-2 text-sm text-[hsl(var(--foreground))] outline-none focus:ring-1 focus:ring-[hsl(var(--ring))]"
-              placeholder="本次发布说明"
-            />
-          </div>
-          <div className="flex justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg px-4 py-2 text-sm text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
-            >
-              取消
-            </button>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="flex items-center gap-1.5 rounded-lg bg-[hsl(var(--primary))] px-4 py-2 text-sm font-medium text-[hsl(var(--primary-foreground))] hover:opacity-90 disabled:opacity-60"
-            >
-              {submitting && <Loader2 size={14} className="animate-spin" />}
-              提交发布
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  )
-}
-
 export function RightPanel() {
-  const queryClient = useQueryClient()
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const templateId = useSessionStore(
-    (state) => state.sessions.find((s) => s.id === activeSessionId)?.template_id,
-  )
   const solutionId = useSessionStore(
     (state) => state.sessions.find((s) => s.id === activeSessionId)?.solution_id,
   )
-  const isVibeCoding = templateId === "vibe_coding"
-  const isVibeCodingV2 = solutionId === "vibe-coding-v2"
-  const [showDeployModal, setShowDeployModal] = useState(false)
-  const [deploying, setDeploying] = useState(false)
-  const [deployBumpMode, setDeployBumpMode] = useState<DeployBumpMode>("patch")
+  const isAppDev = solutionId === "app-dev"
 
   const tab = useUiStore((state) => state.activeRightTab)
   const setTab = useUiStore((state) => state.setActiveRightTab)
@@ -264,63 +99,16 @@ export function RightPanel() {
   const isStreaming = useChatStore(
     (state) => (activeSessionId ? state.isStreaming[activeSessionId] : false) ?? false,
   )
-  const { data: activeSessionStatus, refetch: refetchActiveSessionStatus } = useQuery({
-    queryKey: ["vibe-coding-session-status", activeSessionId],
-    queryFn: () => getVibeCodingSessionStatus(activeSessionId as string),
-    enabled: Boolean(isVibeCoding && activeSessionId),
-    refetchInterval: isVibeCoding ? 8_000 : false,
-  })
-  const {
-    data: deployVersions,
-    refetch: refetchDeployVersions,
-  } = useQuery({
-    queryKey: ["vibe-coding-deploy-versions", activeSessionId],
-    queryFn: () => listVibeCodingDeployVersions(activeSessionId as string),
-    enabled: Boolean(isVibeCoding && activeSessionId),
-    staleTime: 0,
-  })
   const { data: publishedApps } = useQuery({
     queryKey: ["published-apps"],
     queryFn: () => publishedAppsApi.listPublishedApps(),
-    enabled: Boolean(isVibeCodingV2 && activeSessionId),
-    refetchInterval: isVibeCodingV2 ? 8_000 : false,
+    enabled: Boolean(isAppDev && activeSessionId),
+    refetchInterval: isAppDev ? 8_000 : false,
   })
-  const isVibeCodingV2Published = useMemo(
+  const isAppDevPublished = useMemo(
     () => Boolean(publishedApps?.some((app) => app.session_id === activeSessionId)),
     [activeSessionId, publishedApps],
   )
-
-  const latestDeployVersion = useMemo(
-    () =>
-      deployVersions?.length ? deployVersions[0]!.version : activeSessionStatus?.max_version || activeSessionStatus?.deploy_version,
-    [deployVersions, activeSessionStatus?.max_version, activeSessionStatus?.deploy_version],
-  )
-  const versionOptions = useMemo(
-    () => buildDeployVersionOptions(latestDeployVersion),
-    [latestDeployVersion],
-  )
-
-  async function handleDeploy(note: string, bump: DeployBumpMode) {
-    if (!activeSessionId) return
-    setDeploying(true)
-    try {
-      const result = await deployVibeCodingSession(activeSessionId, note, bump)
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["vibe-coding-sessions"] }),
-        queryClient.invalidateQueries({
-          queryKey: ["vibe-coding-deploy-versions", activeSessionId],
-        }),
-        refetchActiveSessionStatus(),
-      ])
-      toast.success(`发布成功：${result.version}`)
-      setShowDeployModal(false)
-    } catch (err) {
-      toast.error((err as Error).message || "发布失败")
-      throw err
-    } finally {
-      setDeploying(false)
-    }
-  }
 
   // Check if there are planning messages to decide whether to show the "规划" tab
   const messages = useChatStore(
@@ -331,8 +119,7 @@ export function RightPanel() {
   const shouldHideEmptyPreview =
     !hasPlan &&
     !hasSkillTest &&
-    !isVibeCoding &&
-    !isVibeCodingV2 &&
+    !isAppDev &&
     artifacts.length === 0
   // Refetch skill file status when streaming completes
   useEffect(() => {
@@ -352,15 +139,12 @@ export function RightPanel() {
     if (hasPlan) result.push(["situation", "规划"])
     result.push(["preview", "预览"])
     if (hasSkillTest) result.push(["skill-test", "测试 SKILL"])
-    if (isVibeCoding) {
-      result.push(["vibe-service", "服务管理"])
-      result.push(["vibe-preview", "测试预览"])
-    }
-    if (isVibeCodingV2) {
+    if (isAppDev) {
       result.push(["vibe-access", "访问地址"])
+      result.push(["vibe-board", "看板"])
     }
     return result
-  }, [hasPlan, hasSkillTest, isVibeCoding, isVibeCodingV2])
+  }, [hasPlan, hasSkillTest, isAppDev])
 
   // Fall back to "preview" if current tab is no longer valid
   const effectiveTab = useMemo(() => {
@@ -369,39 +153,25 @@ export function RightPanel() {
     return "preview" as ActiveRightTab
   }, [tab, tabs])
 
-  const deployAction = isVibeCoding ? (
-    <button
-      type="button"
-      disabled={!activeSessionStatus}
-      onClick={async () => {
-        await refetchDeployVersions()
-        setDeployBumpMode("patch")
-        setShowDeployModal(true)
-      }}
-      className="my-1.5 flex items-center gap-1 rounded-lg bg-[hsl(var(--primary))]/10 px-3 py-1 text-xs text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/20 disabled:cursor-not-allowed disabled:opacity-50"
-    >
-      <Upload size={13} />
-      发布
-    </button>
-  ) : isVibeCodingV2 && activeSessionId ? (
+  const deployAction = isAppDev && activeSessionId ? (
     <button
       type="button"
       disabled={isStreaming}
       onClick={() => {
-        const text = isVibeCodingV2Published ? "下线此应用" : "发布此应用"
-        if (isVibeCodingV2Published && !window.confirm("确认下线此应用？")) {
+        const text = isAppDevPublished ? "下线此应用" : "发布此应用"
+        if (isAppDevPublished && !window.confirm("确认下线此应用？")) {
           return
         }
         getSocket().send(activeSessionId, buildMessageContent(text, []), "executing")
       }}
       className={`my-1.5 flex items-center gap-1 rounded-lg px-3 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-50 ${
-        isVibeCodingV2Published
+        isAppDevPublished
           ? "bg-[hsl(var(--destructive))]/10 text-[hsl(var(--destructive))] hover:bg-[hsl(var(--destructive))]/15"
           : "bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/20"
       }`}
     >
-      {isVibeCodingV2Published ? <Trash2 size={13} /> : <Upload size={13} />}
-      {isVibeCodingV2Published ? "下线" : "发布"}
+      {isAppDevPublished ? <Trash2 size={13} /> : <Upload size={13} />}
+      {isAppDevPublished ? "下线" : "发布"}
     </button>
   ) : null
 
@@ -411,8 +181,8 @@ export function RightPanel() {
       <div className="min-h-0 flex-1">
         {effectiveTab === "preview" ? (
           <Suspense fallback={<PanelLoading label="加载预览面板中..." />}>
-            {isVibeCodingV2 && activeSessionId ? (
-              <VibeCodingPreviewPanel sessionId={activeSessionId} variant="v2" />
+            {isAppDev && activeSessionId ? (
+              <AppDevPreviewPanel sessionId={activeSessionId} />
             ) : (
               <PreviewPanel artifacts={artifacts} activeIndex={activeIndex} />
             )}
@@ -421,20 +191,13 @@ export function RightPanel() {
           <Suspense fallback={<PanelLoading label="加载测试面板中..." />}>
             <SkillTestPanel />
           </Suspense>
-        ) : effectiveTab === "vibe-service" && activeSessionId ? (
-          <Suspense fallback={<PanelLoading label="加载服务管理中..." />}>
-            <VibeCodingServicePanel sessionId={activeSessionId} />
-          </Suspense>
-        ) : effectiveTab === "vibe-preview" && activeSessionId ? (
-          <Suspense fallback={<PanelLoading label="加载测试预览中..." />}>
-            <VibeCodingPreviewPanel
-              sessionId={activeSessionId}
-              variant={isVibeCodingV2 ? "v2" : "legacy"}
-            />
-          </Suspense>
         ) : effectiveTab === "vibe-access" && activeSessionId ? (
           <Suspense fallback={<PanelLoading label="加载访问地址中..." />}>
             <AccessUrlPanel sessionId={activeSessionId} />
+          </Suspense>
+        ) : effectiveTab === "vibe-board" && activeSessionId ? (
+          <Suspense fallback={<PanelLoading label="加载看板中..." />}>
+            <AppDevBoardPanel sessionId={activeSessionId} />
           </Suspense>
         ) : activeSessionId ? (
           <PlanPanel sessionId={activeSessionId} />
@@ -446,19 +209,6 @@ export function RightPanel() {
           />
         )}
       </div>
-      {showDeployModal && activeSessionStatus && (
-        <DeployModal
-          versionOptions={versionOptions}
-          bumpMode={deployBumpMode}
-          onBumpModeChange={setDeployBumpMode}
-          latestVersion={
-            latestDeployVersion || activeSessionStatus.deploy_version || "暂无版本"
-          }
-          onClose={() => setShowDeployModal(false)}
-          onSubmit={handleDeploy}
-          submitting={deploying}
-        />
-      )}
     </div>
   )
 }

@@ -48,6 +48,20 @@ class SessionUnsubscribe(BaseModel):
     session_id: str = Field(min_length=1)
 
 
+class AgentBoardProjectSubscribe(BaseModel):
+    project_id: int
+
+
+class AgentBoardProjectUnsubscribe(BaseModel):
+    project_id: int
+
+
+class AgentBoardBoardTaskChanged(_AllowExtraModel):
+    project_id: int
+    action: Literal["created", "updated", "deleted"]
+    task: dict[str, Any]
+
+
 class ChatEnd(_AllowExtraModel):
     session_id: str | None = None
     status: str | None = None
@@ -138,12 +152,21 @@ class VibeLogsEnd(_AllowExtraModel):
     session_id: str
 
 
+class FactoryProjectCreated(_AllowExtraModel):
+    project_name: str
+    gitea_repo: str = ""
+    source_session_id: str
+    client_request_id: str = ""
+
+
 CLIENT_TO_SERVER: dict[str, type[BaseModel] | None] = {
     "chat:send": ChatSend,
     "chat:stop": ChatStop,
     "chat:compact": ChatCompact,
     "session:subscribe": SessionSubscribe,
     "session:unsubscribe": SessionUnsubscribe,
+    "agent-board:project:subscribe": AgentBoardProjectSubscribe,
+    "agent-board:project:unsubscribe": AgentBoardProjectUnsubscribe,
     "asr:start": None,
     "asr:audio": None,
     "asr:stop": None,
@@ -179,6 +202,7 @@ SERVER_TO_CLIENT: dict[str, type[BaseModel] | None] = {
     "vibe:logs:line": VibeLogsLine,
     "vibe:logs:end": VibeLogsEnd,
     "replay:input_mismatch": None,
+    "agent-board:board-task:changed": AgentBoardBoardTaskChanged,
 }
 
 
@@ -215,4 +239,5 @@ __all__ = [
     "VibeLogsLine",
     "WhatIfPayload",
     "WorkspaceFilesChanged",
+    "FactoryProjectCreated",
 ]

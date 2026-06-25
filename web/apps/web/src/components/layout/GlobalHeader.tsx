@@ -216,7 +216,7 @@ function ExtractSkillDialog({
             type="button"
             onClick={handleConfirm}
             disabled={loading}
-            className="flex items-center gap-1.5 rounded-md bg-blue-500 px-3 py-1.5 text-sm text-white transition-colors hover:bg-blue-600 disabled:opacity-50"
+            className="flex items-center gap-1.5 rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-sm text-[hsl(var(--primary-foreground))] transition-colors hover:opacity-90 disabled:opacity-50"
           >
             <Star size={14} />
             {loading ? "提取中..." : "确认提取"}
@@ -242,7 +242,7 @@ function GenerateAppDialog({
     try {
       const { session_id: newSessionId } = await sessionsApi.createSessionWithRequest({
         intent: "应用生成",
-        solution_id: "vibe-coding-v2",
+        solution_id: "app-dev",
       })
 
       const turns = await sessionsApi.getSessionTurns(sessionId)
@@ -264,7 +264,7 @@ function GenerateAppDialog({
       )
 
       onClose()
-      window.open(`/sol/vibe-coding-v2/sess/${encodeURIComponent(newSessionId)}`, "_blank")
+      window.open(`/sol/app-dev/sess/${encodeURIComponent(newSessionId)}`, "_blank")
     } catch (error) {
       console.error("Failed to generate app from conversation:", error)
       toast.error("生成应用失败")
@@ -327,7 +327,7 @@ function GenerateAppDialog({
             type="button"
             onClick={handleConfirm}
             disabled={loading}
-            className="flex items-center gap-1.5 rounded-md bg-blue-500 px-3 py-1.5 text-sm text-white transition-colors hover:bg-blue-600 disabled:opacity-50"
+            className="flex items-center gap-1.5 rounded-md bg-[hsl(var(--primary))] px-3 py-1.5 text-sm text-[hsl(var(--primary-foreground))] transition-colors hover:opacity-90 disabled:opacity-50"
           >
             <Rocket size={14} />
             {loading ? "创建中..." : "确认创建"}
