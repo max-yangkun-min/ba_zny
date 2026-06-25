@@ -5,12 +5,14 @@
 #
 # Stop conditions (either one → exit 1 "review passed"):
 #   A. Codex left a 👍 reaction on the PR body
-#   B. All Codex review threads are resolved AND Codex is not currently reviewing
-#      (no 👀 reaction). Requires Codex to have commented at least once — an empty
-#      PR with no icon means Codex hasn't woken up yet; keep waiting.
+#   B. All Codex review threads are resolved AND all Codex issue comments are replied
+#      AND Codex is not currently reviewing (no 👀 reaction). Requires Codex to have
+#      commented at least once — an empty PR with no icon means Codex hasn't woken up
+#      yet; keep waiting.
 #
 # Exit codes:
-#   0 — Unresolved Codex review thread(s) exist (stdout: JSON array of comment IDs)
+#   0 — Unresolved Codex review thread(s) or unreplied Codex issue comment(s) exist
+#       (stdout: JSON array of comment IDs)
 #   1 — Review passed (condition A or B above)
 #   2 — Timeout (max wait exceeded)
 #   3 — CI check failure (stdout: JSON array of failed check names)
@@ -127,6 +129,31 @@ while (( poll_count < MAX_POLLS )); do
         exit 5
     fi
 
+    # --- Check 3b: Unreplied Codex issue comments ---
+    # Codex sometimes posts reviews as issue-level comments instead of review threads.
+    # Detect Codex issue comments that have no reply from us (the PR author).
+    unreplied_issue_comments=$(gh api "repos/${REPO}/issues/${PR}/comments" \
+        --jq "
+            [.[] | {id, login: .user.login}] as \$all
+            | (\$all | map(select(.login != \"${CODEX_BOT}[bot]\")) | map(.id)) as \$non_codex
+            | [
+                \$all[]
+                | select(.login == \"${CODEX_BOT}[bot]\")
+                | .id as \$cid
+                | select([\$non_codex[] | select(. > \$cid)] | length == 0)
+              ]
+            | map(.id)
+        " 2>&1) || {
+        echo "[babysit] WARNING: Failed to fetch issue comments: $unreplied_issue_comments" >&2
+        unreplied_issue_comments="[]"
+    }
+
+    if [ "$unreplied_issue_comments" != "[]" ] && [ -n "$unreplied_issue_comments" ]; then
+        echo "[babysit] Unreplied Codex issue comment(s) found."
+        echo "$unreplied_issue_comments"
+        exit 0
+    fi
+
     # --- Check 4: Codex reactions on PR body (👀 reviewing, 👍 approved) ---
     reactions=$(gh api "repos/${REPO}/issues/${PR}/reactions" \
         --jq "[.[] | select(.user.login == \"${CODEX_BOT}[bot]\") | .content]" 2>&1) || {
@@ -154,8 +181,18 @@ while (( poll_count < MAX_POLLS )); do
         exit 1
     fi
 
-    # --- Stop condition B: Codex has reviewed + all resolved + no 👀 ---
-    if [ "$has_codex_review" = "true" ]; then
+    # --- Check if Codex has left any issue comment (for stop condition B) ---
+    has_codex_issue_comment=$(gh api "repos/${REPO}/issues/${PR}/comments" \
+        --jq "[.[] | select(.user.login == \"${CODEX_BOT}[bot]\")] | length > 0" 2>&1) || {
+        has_codex_issue_comment="false"
+    }
+    codex_has_any_comment="false"
+    if [ "$has_codex_review" = "true" ] || [ "$has_codex_issue_comment" = "true" ]; then
+        codex_has_any_comment="true"
+    fi
+
+    # --- Stop condition B: Codex has reviewed + all resolved/replied + no 👀 ---
+    if [ "$codex_has_any_comment" = "true" ]; then
         if [ "$ci_pending" = true ]; then
             echo "[babysit] (${poll_count}/${MAX_POLLS}) All Codex threads resolved but CI pending, waiting..."
             sleep "$POLL_INTERVAL"
