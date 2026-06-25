@@ -1325,6 +1325,32 @@ def read_file(
     except (UnicodeDecodeError, ValueError):
         return FileResponse(resolved, media_type=mime or "application/octet-stream")
     return PlainTextResponse(content)
+
+
+@router.get("/{session_id}/serve/{file_path:path}")
+def serve_workspace_file(
+    session_id: str,
+    file_path: str,
+    user_id: str = Depends(get_current_user_id_with_query_token),
+):
+    """Serve a workspace file with its native MIME type for iframe preview.
+
+    Unlike ``read_file`` (which returns text/* as plain text), this endpoint
+    preserves the original content type so that HTML pages render correctly
+    inside an ``<iframe src=...>``.  Relative links between sibling files
+    resolve naturally because the URL path mirrors the workspace tree.
+    """
+    ctx = _require_session_sandbox(session_id, user_id)
+    resolved = _resolve_sandbox_path(ctx.sandbox, file_path, user_home=ctx.user_home)
+    if not resolved.exists() or resolved.is_dir():
+        raise HTTPException(404, "File not found")
+    mime, _ = mimetypes.guess_type(str(resolved))
+    if not mime:
+        ext = resolved.suffix.lower()
+        mime = MEDIA_MIME_BY_EXTENSION.get(ext, "application/octet-stream")
+    return FileResponse(resolved, media_type=mime)
+
+
 @router.put("/{session_id}/files/{file_path:path}")
 def write_file(
     session_id: str,

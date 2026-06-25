@@ -1,12 +1,13 @@
 import {
   buildHtmlElementSelectionContext,
+  getAuthedUrl,
   useSessionStore,
   useUiBridgeStore,
 } from "@blade-hq/agent-kit/react"
 import { Code, Crosshair, Eye, ExternalLink, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
-import { injectHtmlSelectionBridge } from "./html-selection-script"
+import { BRIDGE_SCRIPT_BODY, injectHtmlSelectionBridge } from "./html-selection-script"
 
 interface Props {
   content: string
@@ -40,6 +41,30 @@ function isHtmlSelectionMessage(value: unknown): value is {
   )
 }
 
+function buildServeUrl(sessionId: string, filePath: string): string {
+  const segments = filePath.split("/").map((s) => encodeURIComponent(s)).join("/")
+  return getAuthedUrl(`/api/sessions/${sessionId}/serve/${segments}`)
+}
+
+function injectBridgeViaContentWindow(
+  iframe: HTMLIFrameElement,
+  fileKey: string,
+): boolean {
+  try {
+    const doc = iframe.contentWindow?.document
+    if (!doc) return false
+    const metaScript = doc.createElement("script")
+    metaScript.textContent = `window.__bladeHtmlSelectionMeta=${JSON.stringify({ fileKey }).replace(/<\//g, "<\\/")};`
+    doc.documentElement.appendChild(metaScript)
+    const bridgeScript = doc.createElement("script")
+    bridgeScript.textContent = BRIDGE_SCRIPT_BODY
+    doc.documentElement.appendChild(bridgeScript)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function HtmlPreview({ content, filePath, title }: Props) {
   const [showSource, setShowSource] = useState(false)
   const [selecting, setSelecting] = useState(false)
@@ -49,9 +74,19 @@ export function HtmlPreview({ content, filePath, title }: Props) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const addPendingContext = useUiBridgeStore((state) => state.addPendingContext)
   const fileKey = getFileKey(filePath, title)
-  const previewHtml = useMemo(
-    () => injectHtmlSelectionBridge(content, { fileKey }),
-    [content, fileKey],
+
+  const contentRevision = useMemo(() => content.length, [content])
+
+  const serveUrl = useMemo(() => {
+    if (!activeSessionId || !filePath?.trim()) return null
+    const base = buildServeUrl(activeSessionId, filePath)
+    const sep = base.includes("?") ? "&" : "?"
+    return `${base}${sep}_r=${contentRevision}`
+  }, [activeSessionId, filePath, contentRevision])
+
+  const srcDocHtml = useMemo(
+    () => (serveUrl ? null : injectHtmlSelectionBridge(content, { fileKey })),
+    [serveUrl, content, fileKey],
   )
 
   const postToIframe = useCallback(
@@ -143,13 +178,30 @@ export function HtmlPreview({ content, filePath, title }: Props) {
     }
   }, [cancelSelection, selecting, showSource])
 
+  const handleIframeLoad = useCallback(() => {
+    if (serveUrl && iframeRef.current) {
+      injectBridgeViaContentWindow(iframeRef.current, fileKey)
+    }
+    setIframeReady(true)
+    if (selecting && requestIdRef.current) {
+      postToIframe("html-select-start", requestIdRef.current)
+    }
+  }, [fileKey, postToIframe, selecting, serveUrl])
+
   const openInNewWindow = () => {
+    if (serveUrl) {
+      window.open(serveUrl, "_blank", "noopener,noreferrer")
+      return
+    }
     const blob = new Blob([content], { type: "text/html" })
     const url = URL.createObjectURL(blob)
     window.open(url, "_blank", "noopener,noreferrer")
-    // Revoke after a short delay to allow the new tab to load
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
+
+  const iframeSandbox = serveUrl
+    ? "allow-scripts allow-forms allow-same-origin allow-popups"
+    : "allow-scripts allow-forms"
 
   return (
     <div className="flex h-full flex-col">
@@ -229,16 +281,12 @@ export function HtmlPreview({ content, filePath, title }: Props) {
         ) : (
           <iframe
             ref={iframeRef}
-            srcDoc={previewHtml}
+            src={serveUrl ?? undefined}
+            srcDoc={srcDocHtml ?? undefined}
             title="HTML 预览"
             className="h-full w-full border-0"
-            sandbox="allow-scripts allow-forms"
-            onLoad={() => {
-              setIframeReady(true)
-              if (selecting && requestIdRef.current) {
-                postToIframe("html-select-start", requestIdRef.current)
-              }
-            }}
+            sandbox={iframeSandbox}
+            onLoad={handleIframeLoad}
           />
         )}
       </div>

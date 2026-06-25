@@ -1108,6 +1108,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/serve/{file_path}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Serve Workspace File
+         * @description Serve a workspace file with its native MIME type for iframe preview.
+         *
+         *     Unlike ``read_file`` (which returns text/* as plain text), this endpoint
+         *     preserves the original content type so that HTML pages render correctly
+         *     inside an ``<iframe src=...>``.  Relative links between sibling files
+         *     resolve naturally because the URL path mirrors the workspace tree.
+         */
+        get: operations["serve_workspace_file_api_sessions__session_id__serve__file_path__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/upset_extra_info": {
         parameters: {
             query?: never;
@@ -7710,6 +7735,38 @@ export interface operations {
                 "multipart/form-data": components["schemas"]["Body_import_session_api_sessions_import_post"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    serve_workspace_file_api_sessions__session_id__serve__file_path__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                file_path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

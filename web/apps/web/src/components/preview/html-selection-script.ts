@@ -4,7 +4,7 @@ export interface HtmlSelectionBridgeMeta {
 
 const SCREENSHOT_DATA_URL_LIMIT = 900_000
 
-const SCRIPT_BODY = String.raw`
+export const BRIDGE_SCRIPT_BODY = String.raw`
 (function () {
   if (window.__bladeHtmlSelectionBridgeInstalled) return;
   window.__bladeHtmlSelectionBridgeInstalled = true;
@@ -364,7 +364,7 @@ function escapeScriptJson(value: unknown): string {
 }
 
 export function injectHtmlSelectionBridge(html: string, meta: HtmlSelectionBridgeMeta): string {
-  const script = `<script>window.__bladeHtmlSelectionMeta=${escapeScriptJson(meta)};${SCRIPT_BODY}<\/script>`
+  const script = `<script>window.__bladeHtmlSelectionMeta=${escapeScriptJson(meta)};${BRIDGE_SCRIPT_BODY}<\/script>`
   const bodyClose = /<\/body\s*>/i
   if (bodyClose.test(html)) {
     return html.replace(bodyClose, `${script}</body>`)
