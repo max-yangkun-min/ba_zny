@@ -50,6 +50,7 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
 
     expected_system_parts = [
         "base",
+        builder._build_agent_identity(),
         template.prompt.strip(),
         MODES[ModeId.PLANNING].prompt.strip(),
         PromptBuilder.build_tool_guidance(
