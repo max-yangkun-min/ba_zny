@@ -320,7 +320,7 @@ export function collapseMediaTags(children: string, sessionId: string): string {
       return match
     }
     const name = basename(relPath)
-    return `<${FILE_CARD_TAG} data-rel-path="${encodeURIComponent(relPath)}" data-name="${escapeAttribute(name)}"></${FILE_CARD_TAG}>`
+    return `<${FILE_CARD_TAG} data-rel-path="${encodeURIComponent(relPath)}" data-name="${escapeAttribute(name)}">${encodeURIComponent(relPath)}</${FILE_CARD_TAG}>`
   })
 }
 

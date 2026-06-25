@@ -25,7 +25,7 @@ from blade_agent.server.asr import AsrBridge, AsrCallbacks, build_asr_bridge
 from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr_provider
 from blade_agent.host import ContentBlock, ProjectionBuilder, TurnProjection
 from blade_agent.server.api_keys import KEY_PREFIX as API_KEY_PREFIX
-from blade_agent.server.api_keys import KEY_V2_PREFIX as API_KEY_V2_PREFIX
+from blade_agent.server.api_keys import KEY_V3_PREFIX as API_KEY_V3_PREFIX
 from blade_agent.server.auth_setup import extract_socket_token, get_auth
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room
 from blade_agent.server.deps import (
@@ -536,21 +536,20 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         token = extract_socket_token(environ, auth, blade_auth.config.cookie.name)
         if token is None:
             return False
-        # sk-blade-v2-* 是统一 auth layer PAT，可被下游 Skill Registry 识别；
+        # sk-blade-v3-* 是 blade-oauth 签发的 PAT，可被下游 Skill Registry 识别；
         # 旧 sk-blade-* 是 BA 本地 legacy key，只能在本服务内查表，不能透传。
-        if token.startswith(API_KEY_V2_PREFIX):
-            record = get_api_key_store().lookup_by_plaintext(token)
-            if record is None:
-                log.info("socketio connect rejected: v2 api key invalid or revoked")
-                return False
+        if token.startswith(API_KEY_V3_PREFIX):
+            # v3 PAT：共享密钥无状态验签 + 即时 provision。验签后查吊销表：
+            # 本地自助 key 被吊销则拒；blade-oauth 身份 PAT 不在库 → 放行。
             try:
                 claims = await blade_auth.verify(token)
                 auth_user = await blade_auth.provision(claims)
             except Exception:
-                log.info("socketio connect rejected: v2 api key auth failed", exc_info=True)
+                log.info("socketio connect rejected: v3 pat auth failed", exc_info=True)
                 return False
-            if getattr(auth_user, "id", None) != record.user_id:
-                log.warning("v2 api key %s user mismatch", record.id)
+            store = get_api_key_store()
+            if store.lookup_by_plaintext(token) is None and store.is_revoked_plaintext(token):
+                log.info("socketio connect rejected: v3 local key revoked")
                 return False
         elif token.startswith(API_KEY_PREFIX):
             record = get_api_key_store().lookup_by_plaintext(token)
@@ -574,6 +573,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         username = getattr(auth_user, "username", None) or getattr(auth_user, "name", None)
         if not isinstance(user_id, str) or not isinstance(username, str):
             return False
+        # 透传给下游 Skill Registry 的令牌必须 user-scoped：取本地 key 或即时签发用户级
+        # v3 PAT。不回落到连接原始 token——legacy 本地 key / service token 都不能代表用户。
         registry_token = get_registry_pat_for_user(user_id)
         access_host = extract_session_access_host(environ)
         await sio.save_session(

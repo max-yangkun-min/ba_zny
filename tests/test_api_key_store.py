@@ -7,9 +7,8 @@ import pytest
 
 from blade_agent.server.api_keys import (
     KEY_PREFIX,
-    KEY_V2_PREFIX,
+    KEY_V3_PREFIX,
     MAX_KEYS_PER_USER,
-    ApiKeyLastKeyError,
     ApiKeyRecord,
     ApiKeyNotFound,
     ApiKeyQuotaExceeded,
@@ -20,7 +19,7 @@ from blade_agent.server.auth import UserDB
 
 def _create(store: ApiKeyStore, user_id: str, name: str) -> tuple[ApiKeyRecord, str]:
     safe_name = name.strip() or "blank"
-    plaintext = f"{KEY_V2_PREFIX}{user_id}.{safe_name}.signed-payload"
+    plaintext = f"{KEY_V3_PREFIX}{user_id}.{safe_name}.signed-payload"
     return store.create_with_plaintext(user_id, name, plaintext)
 
 
@@ -40,7 +39,7 @@ def store(db_path: Path) -> ApiKeyStore:
 def test_create_with_plaintext_returns_record_with_correct_shape(store: ApiKeyStore) -> None:
     record, plaintext = _create(store, "u1", "  laptop  ")
 
-    assert plaintext.startswith(KEY_V2_PREFIX)
+    assert plaintext.startswith(KEY_V3_PREFIX)
     assert record.name == "laptop"
     assert record.user_id == "u1"
     assert record.key_prefix == plaintext[:12]
@@ -60,7 +59,7 @@ def test_lookup_by_plaintext_hits_active_key(store: ApiKeyStore) -> None:
 
 
 def test_create_with_plaintext_accepts_v2_pat(store: ApiKeyStore) -> None:
-    plaintext = KEY_V2_PREFIX + "signed.payload"
+    plaintext = KEY_V3_PREFIX + "signed.payload"
     record, returned = store.create_with_plaintext("u1", "v2", plaintext)
 
     assert returned == plaintext
@@ -85,13 +84,14 @@ def test_revoke_rejects_cross_user(store: ApiKeyStore) -> None:
     assert store.list_active("u1")[0].id == record.id
 
 
-def test_revoke_rejects_last_active_key(store: ApiKeyStore) -> None:
+def test_revoke_allows_last_active_key(store: ApiKeyStore) -> None:
+    # 新模型下空 key 状态合法，允许吊销最后一个本地 key。
     record, _ = _create(store, "u1", "only")
 
-    with pytest.raises(ApiKeyLastKeyError):
-        store.revoke("u1", record.id)
+    store.revoke("u1", record.id)
 
-    assert store.list_active("u1")[0].id == record.id
+    assert store.lookup_by_plaintext(record.plaintext or "") is None
+    assert store.list_active("u1") == []
 
 
 def test_revoke_legacy_active_keys_removes_v1_and_keeps_v2(store: ApiKeyStore) -> None:
@@ -116,11 +116,11 @@ def test_create_with_plaintext_can_atomically_replace_legacy_at_quota(
     record, plaintext = store.create_with_plaintext(
         "u1",
         "replacement",
-        f"{KEY_V2_PREFIX}replacement",
+        f"{KEY_V3_PREFIX}replacement",
         revoke_legacy=True,
     )
 
-    assert plaintext.startswith(KEY_V2_PREFIX)
+    assert plaintext.startswith(KEY_V3_PREFIX)
     active = store.list_active("u1")
     assert [item.id for item in active] == [record.id]
     assert all(store.get_by_id(key_id).revoked_at is not None for key_id in legacy_ids)
@@ -146,9 +146,9 @@ def test_rename_rejects_empty_and_overlong_names(store: ApiKeyStore) -> None:
 
 def test_create_rejects_invalid_names(store: ApiKeyStore) -> None:
     with pytest.raises(ValueError):
-        store.create_with_plaintext("u1", "   ", f"{KEY_V2_PREFIX}invalid-name")
+        store.create_with_plaintext("u1", "   ", f"{KEY_V3_PREFIX}invalid-name")
     with pytest.raises(ValueError):
-        store.create_with_plaintext("u1", "x" * 51, f"{KEY_V2_PREFIX}too-long")
+        store.create_with_plaintext("u1", "x" * 51, f"{KEY_V3_PREFIX}too-long")
 
 
 def test_create_enforces_quota_per_user(store: ApiKeyStore) -> None:

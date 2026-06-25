@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from auth_test_utils import get_current_auth_harness
 from blade_auth_client import CasdoorClaims
 from blade_agent.server import deps
-from blade_agent.server.api_keys import KEY_PREFIX, KEY_V2_PREFIX
+from blade_agent.server.api_keys import KEY_V3_PREFIX
 from blade_agent.server.app import create_app
 from blade_agent.server.api_key_middleware import flush_buffer_once
 from blade_agent.server.auth_setup import get_auth
@@ -70,8 +70,8 @@ def test_list_returns_keys_created_for_this_user(tmp_path: Path) -> None:
     resp = client.get("/api/user/api-keys/", headers=_casdoor_auth("u1"))
     assert resp.status_code == 200
     names = {item["name"] for item in resp.json()}
-    # provisioner 给新用户自动建一条「系统自动创建」，所以列表会比手动创建的多一条
-    assert {"a", "b"}.issubset(names)
+    # 不再自动创建默认 key，列表里只有手动建的 a/b
+    assert names == {"a", "b"}
     # 不应泄露 u2 的 key
     assert "u2-key" not in names
 
@@ -108,6 +108,8 @@ def test_rename_empty_name_returns_422(tmp_path: Path) -> None:
 
 def test_delete_removes_from_list(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
+    # 建两条：删一条时不会触发「最后一个不可删」规则
+    client.post("/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "keep"})
     created = client.post(
         "/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "to-delete"}
     ).json()
@@ -117,18 +119,22 @@ def test_delete_removes_from_list(tmp_path: Path) -> None:
     assert resp.status_code == 204
 
     listed = client.get("/api/user/api-keys/", headers=_casdoor_auth("u1")).json()
-    # provisioner 自动创建的那条仍在；只验证手动创建的已被删
     assert all(item["id"] != key_id for item in listed)
 
 
-def test_delete_rejects_last_api_key(tmp_path: Path) -> None:
+def test_delete_allows_last_api_key(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
+    # 新模型下空 key 状态合法（身份令牌由 blade-oauth v3 PAT 提供），
+    # 因此允许吊销最后一个本地 key（泄露的唯一 key 必须能撤销）。
+    created = client.post(
+        "/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "only"}
+    ).json()
     listed = client.get("/api/user/api-keys/", headers=_casdoor_auth("u1")).json()
     assert len(listed) == 1
 
-    resp = client.delete(f"/api/user/api-keys/{listed[0]['id']}", headers=_casdoor_auth("u1"))
-    assert resp.status_code == 409
-    assert "至少需要保留一个" in resp.json()["detail"]
+    resp = client.delete(f"/api/user/api-keys/{created['key']['id']}", headers=_casdoor_auth("u1"))
+    assert resp.status_code == 204
+    assert client.get("/api/user/api-keys/", headers=_casdoor_auth("u1")).json() == []
 
 
 def test_cross_user_rename_returns_404(tmp_path: Path) -> None:
@@ -155,8 +161,8 @@ def test_unauthenticated_caller_gets_401(tmp_path: Path) -> None:
 def test_quota_enforcement_returns_409(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     headers = _casdoor_auth("u1")
-    # provisioner 首次解析就会自动建 1 条，所以再手工造 19 条即填满 20 个上限
-    for i in range(19):
+    # 无自动建 key，手工造满 20 个上限
+    for i in range(20):
         assert client.post(
             "/api/user/api-keys/", headers=headers, json={"name": f"k{i}"}
         ).status_code == 201
@@ -171,7 +177,7 @@ def test_quota_enforcement_returns_409(tmp_path: Path) -> None:
 
 
 def _provision_user_and_key(client: TestClient, user_id: str) -> tuple[str, str]:
-    """先用 casdoor 登录建用户，再直接造一个 v2 key 返回 plaintext。"""
+    """先用 casdoor 登录建用户，再直接造一个 v3 key 返回 plaintext。"""
     # 触发 provisioner 把用户写入 users 表
     resp = client.get("/api/user/api-keys/", headers=_casdoor_auth(user_id))
     assert resp.status_code == 200
@@ -187,23 +193,11 @@ def _provision_user_and_key(client: TestClient, user_id: str) -> tuple[str, str]
     return record.id, plaintext
 
 
-def test_auto_created_api_key_uses_v2_pat(tmp_path: Path) -> None:
+def test_skill_store_stats_uses_user_scoped_v3_pat(tmp_path: Path, monkeypatch) -> None:
+    """下游 Skill Registry 调用使用 user-scoped 的 v3 PAT（get_registry_pat_for_user
+    即时签发），而非 cookie JWT 或 service token。"""
     client = _make_client(tmp_path)
-
-    resp = client.get("/api/user/api-keys/", headers=_casdoor_auth("u1"))
-    assert resp.status_code == 200
-
-    auto_key = next(item for item in resp.json() if item["name"] == "系统自动创建")
-    assert auto_key["plaintext"].startswith("sk-blade-v2-")
-
-
-def test_skill_store_stats_uses_user_v2_pat_not_cookie(tmp_path: Path, monkeypatch) -> None:
-    client = _make_client(tmp_path)
-    cookie_headers = _casdoor_auth("u1")
-
-    listed = client.get("/api/user/api-keys/", headers=cookie_headers)
-    assert listed.status_code == 200
-    auto_key = next(item for item in listed.json() if item["name"] == "系统自动创建")
+    cookie_headers = _casdoor_auth("u1")  # 触发 provisioner 建用户 + casdoor 绑定
 
     captured: dict[str, str | None] = {}
 
@@ -215,72 +209,20 @@ def test_skill_store_stats_uses_user_v2_pat_not_cookie(tmp_path: Path, monkeypat
 
     resp = client.get("/api/skill-store/stats", headers=cookie_headers)
     assert resp.status_code == 200
-    assert captured["token"] == auto_key["plaintext"]
-    assert captured["token"] != cookie_headers["Authorization"].removeprefix("Bearer ")
-
-
-def test_legacy_api_key_registry_request_migrates_to_v2_pat(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    client = _make_client(tmp_path)
-    assert client.get("/api/user/api-keys/", headers=_casdoor_auth("u1")).status_code == 200
-    store = deps.get_api_key_store()
-    with store._connection() as conn:
-        conn.execute(
-            "UPDATE user_api_keys SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
-            ("2026-05-25T00:00:00+00:00", "u1"),
-        )
-        conn.commit()
-    legacy_record, legacy_key = store.create_with_plaintext("u1", "legacy", f"{KEY_PREFIX}legacy-token")
-
-    captured: dict[str, str | None] = {}
-
-    def fake_stats(registry_token: str | None = None):
-        captured["token"] = registry_token
-        return {"remote_configured": True, "remote_connected": True, "installed_skill_count": 0}
-
-    monkeypatch.setattr(deps.get_engine(), "get_global_skill_stats", fake_stats)
-
-    resp = client.get("/api/skill-store/stats", headers=_bearer(legacy_key))
-    assert resp.status_code == 200
     assert captured["token"] is not None
-    assert captured["token"].startswith("sk-blade-v2-")
-    assert store.get_by_id(legacy_record.id).revoked_at is not None  # type: ignore[union-attr]
+    assert captured["token"].startswith(KEY_V3_PREFIX)
 
 
-def test_blade_cli_env_backfills_v2_pat_for_hash_only_legacy_key(tmp_path: Path) -> None:
+def test_blade_cli_env_mints_v3_pat_when_no_local_key(tmp_path: Path) -> None:
+    """v3/JWT 用户本地没有任何 key（不再自动建）；沙盒 CLI env 应即时签发一枚
+    临时 v3 PAT 注入 BLADE_API_TOKEN，保证沙盒内 blade CLI 能回调本服务。"""
     client = _make_client(tmp_path)
+    # 触发 provisioner 写入 users + casdoor 绑定
     assert client.get("/api/user/api-keys/", headers=_casdoor_auth("u1")).status_code == 200
-    store = deps.get_api_key_store()
-    with store._connection() as conn:
-        conn.execute(
-            "UPDATE user_api_keys SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
-            ("2026-05-25T00:00:00+00:00", "u1"),
-        )
-        conn.execute(
-            """
-            INSERT INTO user_api_keys
-              (id, user_id, name, key_hash, key_prefix, key_suffix, created_at,
-               last_used_at, revoked_at, plaintext)
-            VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)
-            """,
-            (
-                "legacy-hash-only",
-                "u1",
-                "legacy",
-                "hash-only",
-                KEY_PREFIX,
-                "only",
-                "2026-05-25T00:00:00+00:00",
-            ),
-        )
-        conn.commit()
 
     env = deps.compose_blade_cli_env("u1")
 
-    assert env["BLADE_API_TOKEN"].startswith(KEY_V2_PREFIX)
-    assert store.get_by_id("legacy-hash-only").revoked_at is not None  # type: ignore[union-attr]
+    assert env["BLADE_API_TOKEN"].startswith(KEY_V3_PREFIX)
 
 
 def test_blade_cli_env_bypasses_proxy_for_host_docker_internal(
@@ -306,31 +248,11 @@ def test_auto_registry_pat_uses_bound_casdoor_subject(tmp_path: Path) -> None:
     token = deps.get_registry_pat_for_user(user.id)
 
     assert token is not None
-    payload = token.removeprefix(KEY_V2_PREFIX).split(".")[1]
+    payload = token.removeprefix(KEY_V3_PREFIX).split(".")[1]
     padded = payload + "=" * (-len(payload) % 4)
     claims = json.loads(base64.urlsafe_b64decode(padded))
     assert claims["sub"] == "casdoor-sub"
     assert user.id != "casdoor-sub"
-
-
-def test_existing_legacy_api_key_is_replaced_with_v2_on_provision(tmp_path: Path) -> None:
-    client = _make_client(tmp_path)
-    assert client.get("/api/user/api-keys/", headers=_casdoor_auth("u1")).status_code == 200
-    store = deps.get_api_key_store()
-    with store._connection() as conn:
-        conn.execute(
-            "UPDATE user_api_keys SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
-            ("2026-05-25T00:00:00+00:00", "u1"),
-        )
-        conn.commit()
-    store.create_with_plaintext("u1", "legacy", f"{KEY_PREFIX}legacy-token")
-
-    resp = client.get("/api/user/api-keys/", headers=_casdoor_auth("u1"))
-    assert resp.status_code == 200
-    items = resp.json()
-    assert len(items) == 1
-    assert items[0]["name"] == "系统自动创建"
-    assert items[0]["plaintext"].startswith("sk-blade-v2-")
 
 
 def test_bearer_api_key_authenticates_user(tmp_path: Path) -> None:
@@ -357,6 +279,8 @@ def test_invalid_api_key_returns_401_with_invalid(tmp_path: Path) -> None:
 def test_revoked_api_key_returns_401_with_revoked(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     record_id, plaintext = _provision_user_and_key(client, "u1")
+    # 再建一条（语义清晰：被吊销的不是唯一一条）
+    client.post("/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "keep"})
     deps.get_api_key_store().revoke("u1", record_id)
 
     resp = client.get("/api/user/api-keys/", headers=_bearer(plaintext))
@@ -364,24 +288,27 @@ def test_revoked_api_key_returns_401_with_revoked(tmp_path: Path) -> None:
     assert resp.json()["detail"] == "api key revoked"
 
 
-def test_revoked_v2_api_key_returns_401_with_revoked(tmp_path: Path) -> None:
+def test_revoked_local_v3_key_returns_401_with_revoked(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     created = client.post(
         "/api/user/api-keys/",
         headers=_casdoor_auth("u1"),
-        json={"name": "v2"},
+        json={"name": "revoke-me"},
     ).json()
     plaintext = created["plaintext"]
-    assert plaintext.startswith("sk-blade-v2-")
+    assert plaintext.startswith("sk-blade-v3-")
+    # 再建一条（语义清晰）
+    client.post("/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "keep"})
 
     deps.get_api_key_store().revoke("u1", created["key"]["id"])
 
+    # 本地 v3 key 验签虽过，但吊销表命中 → 401（区别于无状态的 blade-oauth 身份 PAT）
     resp = client.get("/api/user/api-keys/", headers=_bearer(plaintext))
     assert resp.status_code == 401
     assert resp.json()["detail"] == "api key revoked"
 
 
-def test_legacy_api_key_can_create_usable_v2_key(tmp_path: Path) -> None:
+def test_local_v3_key_can_create_another_key(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     _, legacy_key = _provision_user_and_key(client, "u1")
 
@@ -392,7 +319,7 @@ def test_legacy_api_key_can_create_usable_v2_key(tmp_path: Path) -> None:
     )
     assert created.status_code == 201
     plaintext = created.json()["plaintext"]
-    assert plaintext.startswith("sk-blade-v2-")
+    assert plaintext.startswith("sk-blade-v3-")
 
     listed = client.get("/api/user/api-keys/", headers=_bearer(plaintext))
     assert listed.status_code == 200

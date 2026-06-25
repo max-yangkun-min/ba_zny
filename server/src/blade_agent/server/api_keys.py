@@ -21,8 +21,12 @@ from blade_agent.host.sqlite_utils import connect_sqlite
 KEY_PREFIX = "sk-blade-"
 """所有合法 key 的固定前缀。Bearer 不以此前缀开头时 middleware 应当放行给 cookie 鉴权。"""
 
-KEY_V2_PREFIX = "sk-blade-v2-"
-"""统一 auth layer 签发的 PAT 前缀。"""
+KEY_V3_PREFIX = "sk-blade-v3-"
+"""当前唯一的 PAT 前缀。HS256 + 共享 pat.signing_secret 离线验签。
+
+两类 v3 令牌共用此前缀、共用验证路径，靠「是否在本地表」区分：
+- blade-oauth 签发的身份 PAT：不在本地 ``user_api_keys`` 表 → 纯无状态、不可本地吊销；
+- 用户经 ``/api/user/api-keys`` 自助创建的 key：落本地表 → 可吊销（验签后再查吊销表）。"""
 
 MASK_PREFIX_LEN = 12
 """列表展示时保留的前缀字符数；包含 ``sk-blade-`` 共 12 字符。"""
@@ -44,10 +48,6 @@ class ApiKeyNotFound(ApiKeyError):
 
 class ApiKeyQuotaExceeded(ApiKeyError):
     """单用户活跃 key 数已达 :data:`MAX_KEYS_PER_USER`。"""
-
-
-class ApiKeyLastKeyError(ApiKeyError):
-    """不能撤销用户最后一个活跃 key。"""
 
 
 @dataclass(frozen=True)
@@ -161,7 +161,7 @@ class ApiKeyStore:
                     UPDATE user_api_keys SET revoked_at = ?
                     WHERE user_id = ? AND revoked_at IS NULL AND key_prefix != ?
                     """,
-                    (created_at.isoformat(), user_id, KEY_V2_PREFIX),
+                    (created_at.isoformat(), user_id, KEY_V3_PREFIX),
                 )
             active = conn.execute(
                 "SELECT COUNT(*) FROM user_api_keys WHERE user_id = ? AND revoked_at IS NULL",
@@ -207,7 +207,7 @@ class ApiKeyStore:
     def revoke_legacy_active_keys(self, user_id: str) -> int:
         """Revoke active legacy v1 keys for a user.
 
-        v2 PAT records always have ``key_prefix == KEY_V2_PREFIX`` because the
+        v2 PAT records always have ``key_prefix == KEY_V3_PREFIX`` because the
         prefix length is exactly 12. Legacy ``sk-blade-*`` records and old
         hash-only records use a different prefix, so this catches both.
         """
@@ -218,7 +218,7 @@ class ApiKeyStore:
                 UPDATE user_api_keys SET revoked_at = ?
                 WHERE user_id = ? AND revoked_at IS NULL AND key_prefix != ?
                 """,
-                (now, user_id, KEY_V2_PREFIX),
+                (now, user_id, KEY_V3_PREFIX),
             )
             conn.commit()
             return int(cursor.rowcount)
@@ -249,23 +249,10 @@ class ApiKeyStore:
         return _row_to_record(row)
 
     def revoke(self, user_id: str, key_id: str) -> None:
+        # 新模型下用户可合法地 0 个 key（身份令牌由 blade-oauth v3 PAT 提供），
+        # 故允许吊销最后一个本地 key——否则泄露的唯一 key 无法吊销。
         now = _now().isoformat()
         with self._lock, self._connection() as conn:
-            active = conn.execute(
-                "SELECT COUNT(*) FROM user_api_keys WHERE user_id = ? AND revoked_at IS NULL",
-                (user_id,),
-            ).fetchone()
-            if active is None or int(active[0]) <= 1:
-                exists = conn.execute(
-                    """
-                    SELECT 1 FROM user_api_keys
-                    WHERE id = ? AND user_id = ? AND revoked_at IS NULL
-                    """,
-                    (key_id, user_id),
-                ).fetchone()
-                if exists is None:
-                    raise ApiKeyNotFound(key_id)
-                raise ApiKeyLastKeyError(key_id)
             cursor = conn.execute(
                 """
                 UPDATE user_api_keys SET revoked_at = ?
@@ -276,6 +263,21 @@ class ApiKeyStore:
             conn.commit()
             if cursor.rowcount == 0:
                 raise ApiKeyNotFound(key_id)
+
+    def revoke_active_v2_keys(self) -> int:
+        """启动迁移：吊销所有残留的活跃 ``sk-blade-v2-`` key 行。
+
+        v2 已不再签发；遗留行若仍活跃，会被 middleware/socket 的 legacy 分支按 hash
+        放行（绕过验签与过期校验）。启动时一次性吊销，杜绝该旁路。
+        """
+        now = _now().isoformat()
+        with self._lock, self._connection() as conn:
+            cursor = conn.execute(
+                "UPDATE user_api_keys SET revoked_at = ? WHERE revoked_at IS NULL AND key_prefix = ?",
+                (now, "sk-blade-v2-"),
+            )
+            conn.commit()
+            return int(cursor.rowcount)
 
     def touch_last_used(self, updates: dict[str, datetime]) -> None:
         """批量更新 ``last_used_at``。由 middleware 的 flush 协程调用。
@@ -343,8 +345,22 @@ class ApiKeyStore:
             return None
         return str(row[0])
 
-    def first_active_v2_plaintext(self, user_id: str) -> str | None:
-        """Return the oldest active v2 PAT plaintext for a user."""
+    def is_revoked_plaintext(self, plaintext: str) -> bool:
+        """该 plaintext 是否对应一条**已吊销**的本地 key。
+
+        用于 v3 鉴权路径：验签通过后，若 token 是本地自助 key 且已吊销则拒；
+        blade-oauth 身份 PAT 从不入本地表，这里恒为 False（纯无状态、不可本地吊销）。
+        """
+        key_hash = _hash_key(plaintext)
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM user_api_keys WHERE key_hash = ? AND revoked_at IS NOT NULL",
+                (key_hash,),
+            ).fetchone()
+        return row is not None
+
+    def first_active_v3_plaintext(self, user_id: str) -> str | None:
+        """Return the oldest active v3 PAT plaintext for a user."""
         with self._connection() as conn:
             row = conn.execute(
                 """
@@ -356,12 +372,12 @@ class ApiKeyStore:
                 ORDER BY created_at ASC
                 LIMIT 1
                 """,
-                (user_id, KEY_V2_PREFIX),
+                (user_id, KEY_V3_PREFIX),
             ).fetchone()
         if row is None or row[0] is None:
             return None
         token = str(row[0])
-        return token if token.startswith(KEY_V2_PREFIX) else None
+        return token if token.startswith(KEY_V3_PREFIX) else None
 
     def lookup_by_plaintext(self, plaintext_key: str) -> ApiKeyRecord | None:
         """sha256 查表；未命中、不是本系统 key 或已撤销返回 None。"""

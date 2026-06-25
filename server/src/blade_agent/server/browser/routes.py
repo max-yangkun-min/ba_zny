@@ -92,7 +92,9 @@ async def browser_ws(websocket: WebSocket) -> None:
         await websocket.close(code=_WS_POLICY_VIOLATION, reason="invalid api key")
         return
     user, record = resolved
-    get_api_key_last_used_buffer().push(record.id, datetime.now(timezone.utc))
+    # v3 PAT 无状态验证，没有本地 record；仅本地 key 才记录 last_used。
+    if record is not None:
+        get_api_key_last_used_buffer().push(record.id, datetime.now(timezone.utc))
 
     client_id = first.get("client_id")
     if not isinstance(client_id, str) or not client_id:

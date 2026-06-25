@@ -23,7 +23,7 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from .api_keys import KEY_PREFIX, KEY_V2_PREFIX, ApiKeyRecord, ApiKeyStore
+from .api_keys import KEY_PREFIX, KEY_V3_PREFIX, ApiKeyRecord, ApiKeyStore
 from .auth import UserDB
 
 logger = logging.getLogger(__name__)
@@ -86,20 +86,8 @@ def _extract_bearer(header_value: str | None) -> str | None:
 
 
 def _is_revoked_attempt(store: ApiKeyStore, plaintext: str) -> bool:
-    """判断 401 应展示 ``revoked`` 还是 ``invalid``。
-
-    ``lookup_by_plaintext`` 已经过滤掉已撤销记录；要区分文案需再查一次全表。
-    用直连 SQL 而不是新增 store 方法，避免污染 store 的对外语义。
-    """
-    from hashlib import sha256
-
-    key_hash = sha256(plaintext.encode("utf-8")).hexdigest()
-    with store._connection() as conn:  # noqa: SLF001 — 同包内部访问
-        row = conn.execute(
-            "SELECT 1 FROM user_api_keys WHERE key_hash = ? AND revoked_at IS NOT NULL",
-            (key_hash,),
-        ).fetchone()
-    return row is not None
+    """该 plaintext 是否对应一条已吊销的本地 key（用于区分 401 文案 revoked/invalid）。"""
+    return store.is_revoked_plaintext(plaintext)
 
 
 async def resolve_api_key_user(
@@ -112,22 +100,24 @@ async def resolve_api_key_user(
     """
     if not token or not token.startswith(KEY_PREFIX):
         return None
-    record = store.lookup_by_plaintext(token)
-    if record is None:
-        return None
-    if token.startswith(KEY_V2_PREFIX):
+    if token.startswith(KEY_V3_PREFIX):
+        # v3 PAT：共享密钥无状态验签 + 即时 provision。验签后再查吊销表：
+        # 本地自助 key（落库）被吊销则拒；blade-oauth 身份 PAT 不在库 → 放行。
         from .auth_setup import get_auth
 
         try:
             claims = await get_auth().verify(token)
             user = await get_auth().provision(claims)
         except Exception:
-            logger.info("v2 api key auth failed", exc_info=True)
+            logger.info("v3 pat auth failed", exc_info=True)
             return None
-        if getattr(user, "id", None) != record.user_id:
-            logger.warning("v2 api key user mismatch for key %s", record.id)
-            return None
-        return user, record
+        record = store.lookup_by_plaintext(token)  # 活跃本地 key；外部 PAT 或已吊销 → None
+        if record is None and _is_revoked_attempt(store, token):
+            return None  # 本地 key 已吊销
+        return user, record  # type: ignore[return-value]
+    record = store.lookup_by_plaintext(token)
+    if record is None:
+        return None
     user = user_db.get_by_id(record.user_id)
     if user is None:
         logger.warning("api key %s references missing user %s", record.id, record.user_id)
@@ -163,41 +153,29 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
         if token is None or not token.startswith(KEY_PREFIX):
             return await call_next(request)
 
-        if token.startswith(KEY_V2_PREFIX):
-            record = self._store.lookup_by_plaintext(token)
-            if record is None:
-                if _is_revoked_attempt(self._store, token):
-                    return JSONResponse(
-                        status_code=401,
-                        content={"detail": "api key revoked"},
-                    )
-                return JSONResponse(
-                    status_code=401,
-                    content={"detail": "invalid api key"},
-                )
+        # v3 PAT：共享密钥离线验签 + 即时 provision。验签后再查吊销表：
+        # blade-oauth 身份 PAT 不在本地表 → 纯无状态放行；
+        # 用户自助创建的本地 key 落表，被吊销则拒、活跃则同时记 last_used。
+        if token.startswith(KEY_V3_PREFIX):
             try:
                 from .auth_setup import get_auth
 
                 claims = await get_auth().verify(token)
                 user = await get_auth().provision(claims)
             except Exception:
-                logger.info("v2 api key auth failed", exc_info=True)
-                return JSONResponse(
-                    status_code=401,
-                    content={"detail": "invalid api key"},
-                )
-            if getattr(user, "id", None) != record.user_id:
-                logger.warning("v2 api key user mismatch for key %s", record.id)
-                return JSONResponse(
-                    status_code=401,
-                    content={"detail": "invalid api key"},
-                )
+                logger.info("v3 pat auth failed", exc_info=True)
+                return JSONResponse(status_code=401, content={"detail": "invalid token"})
+            record = self._store.lookup_by_plaintext(token)
+            if record is None and _is_revoked_attempt(self._store, token):
+                return JSONResponse(status_code=401, content={"detail": "api key revoked"})
             request.state.api_key_user = user
             request.state.api_key_token = token
             request.state.api_key_claims = {"sub": claims.sub, "email": claims.email}
-            request.state.api_key_record = record
+            if record is not None:
+                request.state.api_key_record = record
             response = await call_next(request)
-            self._buffer.push(record.id, datetime.now(timezone.utc))
+            if record is not None:
+                self._buffer.push(record.id, datetime.now(timezone.utc))
             return response
 
         record = self._store.lookup_by_plaintext(token)

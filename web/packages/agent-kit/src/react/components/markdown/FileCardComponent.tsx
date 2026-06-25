@@ -73,12 +73,22 @@ function getFileIcon(name: string) {
   return File
 }
 
+function extractChildrenText(children: unknown): string {
+  if (typeof children === "string") return children
+  if (Array.isArray(children)) return children.map(extractChildrenText).join("")
+  if (children && typeof children === "object" && "props" in children) {
+    return extractChildrenText((children as { props?: { children?: unknown } }).props?.children)
+  }
+  return ""
+}
+
 export function FileCardComponent({
   node,
   "data-rel-path": dataRelPathAttribute,
   "data-name": dataNameAttribute,
   dataRelPath,
   dataName,
+  children,
   className,
   ...props
 }: FileCardProps) {
@@ -86,12 +96,13 @@ export function FileCardComponent({
     node && typeof node === "object" && "properties" in node
       ? (node.properties as Record<string, unknown>)
       : undefined
+  const childrenText = extractChildrenText(children)
   const relPath = decodeAttribute(
     dataRelPathAttribute ??
       dataRelPath ??
       stringValue(nodeProperties?.["data-rel-path"]) ??
       stringValue(nodeProperties?.dataRelPath),
-  )
+  ) || decodeAttribute(childrenText || undefined)
   const name =
     decodeAttribute(
       dataNameAttribute ??

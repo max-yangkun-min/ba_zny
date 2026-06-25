@@ -7,11 +7,9 @@ import logging
 import os
 import threading
 import time
-import uuid
 from pathlib import Path
 
 import httpx
-from blade_auth_client import CasdoorClaims
 from fastapi import Request
 
 from blade_agent.host import Engine, EngineConfig
@@ -32,7 +30,7 @@ from blade_agent.services.multica import AgentPlatformService
 from blade_agent.services.sandbox_port_pool import SandboxPortPool
 
 from .api_key_middleware import LastUsedBuffer
-from .api_keys import ApiKeyQuotaExceeded, ApiKeyStore
+from .api_keys import ApiKeyStore
 from .auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from .auth_setup import authenticate_request, init_auth
 from .scheduled_tasks import ScheduledTaskStore
@@ -157,6 +155,10 @@ def init_deps(
     _agent_platform_service = AgentPlatformService(workspace / ".sessions.db")
     _workspace_assistant_session_store = WorkspaceAssistantSessionStore(workspace / ".sessions.db")
     _api_key_store = ApiKeyStore(workspace / ".sessions.db")
+    # 启动迁移：吊销遗留的活跃 v2 key，避免它们被 legacy 分支按 hash 旁路放行。
+    _migrated_v2 = _api_key_store.revoke_active_v2_keys()
+    if _migrated_v2:
+        logger.info("revoked %d leftover active v2 api key(s) on startup", _migrated_v2)
     _api_key_last_used_buffer = LastUsedBuffer()
     _scheduled_task_store = ScheduledTaskStore(workspace / ".sessions.db")
     _scheduler = SchedulerService(store=_scheduled_task_store, engine=engine)
@@ -428,12 +430,13 @@ def compose_blade_cli_env(user_id: str, *, session_id: str | None = None) -> dic
         env["BLADE_API_URL"] = rewrite_loopback_proxy(base)
 
     store = _api_key_store
-    if store is not None:
-        token = store.first_active_v2_plaintext(user_id) or _issue_and_store_v2_pat(user_id)
-        if token:
-            env["BLADE_API_TOKEN"] = token
-        else:
-            logger.warning("blade cli env: no active v2 token for user %s", user_id)
+    # 沙盒内 blade CLI 回调本服务需要 token：优先用历史本地 key，否则即时签发一枚
+    # 临时 v3 PAT（代表会话用户、不落库）。v3/JWT 用户没有本地 key，靠后者兜底。
+    token = (store.first_active_v3_plaintext(user_id) if store is not None else None) or _mint_session_pat(user_id)
+    if token:
+        env["BLADE_API_TOKEN"] = token
+    else:
+        logger.warning("blade cli env: no token available for user %s", user_id)
     git_pat = get_gitea_pat(user_id)
     if git_pat:
         env["GIT_ACCESS_TOKEN"] = git_pat
@@ -454,45 +457,45 @@ def _append_no_proxy(current: str | None) -> str:
     return ",".join(entries)
 
 
-def get_registry_pat_for_user(user_id: str) -> str | None:
-    """Return the user's active v2 PAT for BA-to-Skill-Registry calls."""
-    store = _api_key_store
-    if store is None:
-        return None
-    token = store.first_active_v2_plaintext(user_id)
-    if token:
-        return token
-    return _issue_and_store_v2_pat(user_id)
+def _mint_session_pat(user_id: str) -> str | None:
+    """为下游**机器调用**（沙盒 blade CLI / Skill Registry）即时签发一枚 v3 PAT。
 
-
-def _issue_and_store_v2_pat(user_id: str) -> str | None:
-    store = _api_key_store
+    代表会话用户做内部调用；**不落库、不作为用户的默认令牌**（不产生 user_api_keys
+    行 churn），用完即弃。这与「BA 不再为用户自动建默认 PAT」并不冲突——用户身份
+    的默认令牌由 blade-oauth 管，这里只是会话内部的机器令牌。
+    """
     user_db = _user_db
-    if store is None or user_db is None:
+    if user_db is None:
         return None
     user = user_db.get_by_id(user_id)
     if user is None:
-        logger.warning("auto v2 api key skipped for unknown user %s", user_id)
         return None
     casdoor_sub = user_db.get_casdoor_subject_for_user(user_id)
     if not casdoor_sub:
-        logger.warning("auto v2 api key skipped: no casdoor binding for user %s", user_id)
         return None
-
     try:
+        from blade_auth_client import CasdoorClaims
+
         from .auth_setup import get_auth
 
-        token = get_auth().issue_personal_access_token(
+        return get_auth().issue_personal_access_token(
             CasdoorClaims(sub=casdoor_sub, preferred_username=user.username),
-            name=f"系统自动创建-{uuid.uuid4().hex}",
+            name="会话内部令牌",
         )
-        store.create_with_plaintext(user.id, "系统自动创建", token, revoke_legacy=True)
-        return token
-    except ApiKeyQuotaExceeded:
-        logger.warning("auto api key quota exceeded for user %s", user_id)
     except Exception:
-        logger.warning("auto v2 api key creation failed for user %s", user_id, exc_info=True)
-    return None
+        logger.warning("mint session pat failed for user %s", user_id, exc_info=True)
+        return None
+
+
+def get_registry_pat_for_user(user_id: str) -> str | None:
+    """Return a PAT for BA-to-Skill-Registry calls on behalf of the user.
+
+    调用方应优先用请求携带的 blade-oauth v3 PAT/JWT（``AuthenticatedUser.token``）；
+    本函数兜底：先取历史本地 key，否则即时签发一枚临时 v3 PAT（不落库）。
+    """
+    store = _api_key_store
+    stored = store.first_active_v3_plaintext(user_id) if store is not None else None
+    return stored or _mint_session_pat(user_id)
 
 
 def get_scheduled_task_store() -> ScheduledTaskStore:

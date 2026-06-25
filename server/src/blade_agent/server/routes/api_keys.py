@@ -25,7 +25,6 @@ from blade_agent.server import deps
 from blade_agent.server.auth_setup import get_auth
 from blade_agent.server.api_keys import (
     ApiKeyNotFound,
-    ApiKeyLastKeyError,
     ApiKeyQuotaExceeded,
     ApiKeyRecord,
     ApiKeyStore,
@@ -136,7 +135,7 @@ def create_api_key(
         if not casdoor_sub:
             raise HTTPException(
                 status_code=409,
-                detail="Casdoor account binding is required to issue a v2 API key",
+                detail="Casdoor account binding is required to issue an API key",
             )
         claims = CasdoorClaims(
             sub=casdoor_sub,
@@ -179,10 +178,5 @@ def delete_api_key(
 ) -> None:
     try:
         store.revoke(user_id, key_id)
-    except ApiKeyLastKeyError as exc:
-        raise HTTPException(
-            status_code=409,
-            detail="至少需要保留一个 API key",
-        ) from exc
     except ApiKeyNotFound as exc:
         raise HTTPException(status_code=404, detail="api key not found") from exc

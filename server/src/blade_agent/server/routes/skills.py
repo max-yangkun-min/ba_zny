@@ -37,6 +37,9 @@ session_skills_router = APIRouter(prefix="/api/sessions", tags=["skills"])
 
 
 def _registry_token(auth: AuthenticatedUser) -> str | None:
+    # 透传给 Skill Registry 的必须是 user-scoped 凭证。get_registry_pat_for_user 会返回
+    # 本地 key 或即时签发一枚用户级 v3 PAT；auth.token 仅兜底（legacy 本地 key 认证时
+    # auth.token 是 service JWT，不能代表用户，故不能优先用）。
     return get_registry_pat_for_user(auth.user_id) or auth.token
 
 
