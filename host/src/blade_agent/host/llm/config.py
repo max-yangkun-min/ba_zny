@@ -224,6 +224,16 @@ class EngineConfig(BaseSettings):
     model: str = Field(default="", validation_alias=AliasChoices("MODEL_ID", "model"))
     api_key: str = Field(default="", validation_alias=AliasChoices("API_KEY", "api_key"))
     base_url: str = Field(default="", validation_alias=AliasChoices("BASE_URL", "base_url"))
+    agent_name: str = Field(
+        default="Blade Agent",
+        description="智能体对外自称名称，会注入系统提示词。",
+        validation_alias=AliasChoices("AGENT_NAME", "agent_name"),
+    )
+    agent_identity: str = Field(
+        default="",
+        description="补充说明智能体是谁、服务谁、应如何介绍自己。",
+        validation_alias=AliasChoices("AGENT_IDENTITY", "agent_identity"),
+    )
     drop_params: bool = Field(
         default=False,
         validation_alias=AliasChoices("DROP_PARAMS", "drop_params"),
