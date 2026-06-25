@@ -4641,6 +4641,8 @@ export interface components {
         PublishRequest: {
             /** Session Id */
             session_id: string;
+            /** App Dir */
+            app_dir?: string | null;
             /** Working Dir */
             working_dir?: string | null;
         };

@@ -1,4 +1,9 @@
-import { getSocket, sessionsApi, useSessionStore } from "@blade-hq/agent-kit/react"
+import {
+  apiFetch,
+  getSocket,
+  sessionsApi,
+  useSessionStore,
+} from "@blade-hq/agent-kit/react"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowUpRight, Bot, ChevronDown, Loader2, Plus, X } from "lucide-react"
@@ -129,21 +134,27 @@ const ASSIGNEE_COLOR_MAP: Record<string, [string, string]> = {
 }
 
 async function fetchAgentConfigs(projectId: string): Promise<FactoryV2AgentConfig[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/agent-configs`)
-  if (!resp.ok) return []
-  return resp.json()
+  try {
+    return await apiFetch<FactoryV2AgentConfig[]>(`${API}/projects/${projectId}/agent-configs`)
+  } catch {
+    return []
+  }
 }
 
 async function fetchProjectSessions(projectId: string): Promise<FactoryV2ProjectSession[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/sessions`)
-  if (!resp.ok) return []
-  return resp.json()
+  try {
+    return await apiFetch<FactoryV2ProjectSession[]>(`${API}/projects/${projectId}/sessions`)
+  } catch {
+    return []
+  }
 }
 
 async function fetchBoardTasks(projectId: string): Promise<FactoryV2BoardTask[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/board-tasks`)
-  if (!resp.ok) return []
-  return resp.json()
+  try {
+    return await apiFetch<FactoryV2BoardTask[]>(`${API}/projects/${projectId}/board-tasks`)
+  } catch {
+    return []
+  }
 }
 
 async function createBoardTask(
@@ -157,13 +168,11 @@ async function createBoardTask(
     agent_config_id?: number | null
   },
 ): Promise<FactoryV2BoardTask> {
-  const resp = await fetch(`${API}/projects/${projectId}/board-tasks`, {
+  return apiFetch<FactoryV2BoardTask>(`${API}/projects/${projectId}/board-tasks`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   })
-  if (!resp.ok) throw new Error(await resp.text())
-  return resp.json()
 }
 
 async function updateBoardTask(
@@ -171,13 +180,11 @@ async function updateBoardTask(
   taskId: number,
   payload: Record<string, unknown>,
 ): Promise<FactoryV2BoardTask> {
-  const resp = await fetch(`${API}/projects/${projectId}/board-tasks/${taskId}`, {
+  return apiFetch<FactoryV2BoardTask>(`${API}/projects/${projectId}/board-tasks/${taskId}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   })
-  if (!resp.ok) throw new Error(await resp.text())
-  return resp.json()
 }
 
 async function registerProjectSession(
@@ -190,13 +197,11 @@ async function registerProjectSession(
     biz_role_id: string
   },
 ) {
-  const resp = await fetch(`${API}/projects/${projectId}/sessions`, {
+  return apiFetch<FactoryV2ProjectSession>(`${API}/projects/${projectId}/sessions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   })
-  if (!resp.ok) throw new Error("Failed to register session")
-  return resp.json()
 }
 
 function normalizeText(value?: string | null) {

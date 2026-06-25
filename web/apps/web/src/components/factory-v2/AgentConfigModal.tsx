@@ -1,4 +1,9 @@
-import { solutionsApi, type BizRole, type Solution } from "@blade-hq/agent-kit/react"
+import {
+  apiFetch,
+  solutionsApi,
+  type BizRole,
+  type Solution,
+} from "@blade-hq/agent-kit/react"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { Check, Pencil, Plus, Trash2, X } from "lucide-react"
 import { useCallback, useMemo, useState } from "react"
@@ -26,9 +31,7 @@ interface FormData {
 const EMPTY_FORM: FormData = { alias: "", solution_id: "", biz_role_id: "" }
 
 async function fetchAgentConfigs(projectId: string): Promise<AgentConfig[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/agent-configs`)
-  if (!resp.ok) throw new Error("Failed to load agent configs")
-  return resp.json()
+  return apiFetch<AgentConfig[]>(`${API}/projects/${projectId}/agent-configs`)
 }
 
 export function AgentConfigModal({
@@ -64,16 +67,11 @@ export function AgentConfigModal({
 
   const createMutation = useMutation({
     mutationFn: async (data: FormData) => {
-      const resp = await fetch(`${API}/projects/${projectId}/agent-configs`, {
+      return apiFetch<AgentConfig>(`${API}/projects/${projectId}/agent-configs`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
       })
-      if (!resp.ok) {
-        const text = await resp.text()
-        throw new Error(text)
-      }
-      return resp.json()
     },
     onSuccess: () => {
       invalidate()
@@ -86,13 +84,11 @@ export function AgentConfigModal({
 
   const updateMutation = useMutation({
     mutationFn: async ({ id, data }: { id: number; data: Partial<FormData> }) => {
-      const resp = await fetch(`${API}/projects/${projectId}/agent-configs/${id}`, {
+      return apiFetch<AgentConfig>(`${API}/projects/${projectId}/agent-configs/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
       })
-      if (!resp.ok) throw new Error(await resp.text())
-      return resp.json()
     },
     onSuccess: () => {
       invalidate()
@@ -105,10 +101,9 @@ export function AgentConfigModal({
 
   const deleteMutation = useMutation({
     mutationFn: async (id: number) => {
-      const resp = await fetch(`${API}/projects/${projectId}/agent-configs/${id}`, {
+      await apiFetch(`${API}/projects/${projectId}/agent-configs/${id}`, {
         method: "DELETE",
       })
-      if (!resp.ok) throw new Error(await resp.text())
     },
     onSuccess: invalidate,
   })

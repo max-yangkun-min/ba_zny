@@ -12,7 +12,7 @@ description: >
   使用 `blade session ...` 查找历史会话和文件。
   当需要查看、读取后台任务运行状态或日志时，使用 `blade bg ...`，不要直接读取 `.agent/bg_tasks` 内部文件。
   也覆盖 skill_comment（对某 skill 的使用心得）与 biz_role（业务角色记忆）的写入。
-  当用户在应用开发场景要把做好的应用上线/发布/部署/分享时，用 `blade deploy`（配合工作区根目录的 blade-app.yaml 清单）。
+  当用户在应用开发场景要把做好的应用上线/发布/部署/分享时，用 `blade deploy`（从当前目录向上查找 blade-app.yaml）。
 ---
 
 # Blade CLI
@@ -47,7 +47,7 @@ Blade Agent 的命令行工具，沙盒内可直接使用。环境变量 `BLADE_
 
 ### blade deploy
 - 应用开发完成、用户要把应用正式上线 / 长期访问 / 分享
-- 仅在「应用开发」类场景使用；发布前需在工作区根目录写好 `blade-app.yaml`
+- 仅在「应用开发」类场景使用；发布前在应用目录写好 `blade-app.yaml`，然后 cd 到该目录执行 `blade deploy`
 
 ---
 
@@ -76,7 +76,7 @@ blade bg status [task-id]   # 查看任务状态；只有一个任务时可省�
 blade bg logs [task-id]     [--tail N]  # 读取最近 N 行日志；只有一个任务时可省略任务 ID
 blade bg stop [task-id]     # 停止任务；只有一个任务时可省略任务 ID
 
-blade deploy                 # 发布/更新当前会话应用（读工作区 blade-app.yaml，自动识别会话）
+blade deploy                 # 发布/更新（从当前目录向上找 blade-app.yaml，自动识别会话）
 blade deploy status          # 查看当前会话应用的发布状态
 blade undeploy               # 下线当前会话应用
 
@@ -276,13 +276,22 @@ blade session find-file "*.pptx" --from 2025-05-01
 
 把当前会话开发的应用部署成独立、长期运行的线上实例（不受沙盒 30 分钟回收影响）。仅用于「应用开发」类场景。
 
-发布前在工作区根目录写清单 `blade-app.yaml`：
+发布前在应用目录写清单 `blade-app.yaml`（类似 `package.json`）。`blade deploy` 会从当前目录向上查找 `blade-app.yaml`，找到的目录就是要发布的目录。应用目录可以在 `/root` 下的任意位置，不必在会话工作区内。
+
+清单字段：
+
+- `name`：应用显示名（必填）。上线后作为图标名和标题展示
+- `start`：启动命令（必填）。在 `blade-app.yaml` 所在目录下执行，应用须监听 `0.0.0.0:<port>`
+- `port`：监听端口（必填）。应用在容器内监听的端口号
+- `icon`：图标 emoji（可选，默认 🧩）
+- `include`：文件白名单（可选，glob 列表）。只打包匹配的文件，不写则打包整个目录
+- `exclude`：文件黑名单（可选，glob 列表）。排除匹配的文件
 
 ```yaml
-name: 报销审批助手     # 必填，应用显示名（也是上线后的图标名）
-start: <启动命令>     # 必填，发布容器内启动应用的命令，应用须监听 0.0.0.0:<port>
-port: 3000           # 必填，应用在容器内监听的端口
-icon: "📋"           # 可选，一个 emoji 作图标
+name: 报销审批助手
+start: python app.py
+port: 8080
+icon: "📋"
 ```
 
 ---
@@ -318,10 +327,10 @@ blade deploy status   # 查看当前会话应用的发布状态
 blade undeploy        # 下线
 ```
 
-- 无需传任何参数，会自动识别当前会话。
+- 无需传任何参数，会自动从当前目录向上找 `blade-app.yaml` 并识别当前会话。
 - 再次 `blade deploy` 即更新线上版本：系统先确认新版本在声明端口就绪，再替换旧版本，更新过程不中断旧应用。
 - 发布容器只运行一条 `start` 命令：前端要先构建静态产物（不要用 dev server），前后端分离时建议前端构建后交后端统一托管（单进程、单端口）。
-- 默认打包整个工作区（含已装依赖，无需重装）；只发布部分文件可在清单加 `include`（glob 列表）。
+- 默认打包 `blade-app.yaml` 所在目录（含已装依赖，无需重装）；只发布部分文件可在清单加 `include`（glob 列表）。
 - 用户也可在「我发布的应用」页面查看 / 下线所有已发布应用。
 
 ---

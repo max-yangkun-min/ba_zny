@@ -1,4 +1,5 @@
 import { FactoryV2Header } from "@/components/layout/FactoryV2Header"
+import { apiFetch } from "@blade-hq/agent-kit/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Check, ChevronRight, Folder, FolderOpen, Loader2, Pencil, Trash2, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -27,9 +28,7 @@ interface DirEntry {
 }
 
 async function fetchProjects(): Promise<FactoryV2Project[]> {
-  const resp = await fetch(`${API}/projects`)
-  if (!resp.ok) throw new Error("Failed to load projects")
-  return resp.json()
+  return apiFetch<FactoryV2Project[]>(`${API}/projects`)
 }
 
 interface CreatePayload {
@@ -41,36 +40,31 @@ interface CreatePayload {
 }
 
 async function createProject(payload: CreatePayload): Promise<FactoryV2Project> {
-  const resp = await fetch(`${API}/projects`, {
+  return apiFetch<FactoryV2Project>(`${API}/projects`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   })
-  if (!resp.ok) {
-    const err = await resp.json().catch(() => ({ detail: "创建失败" }))
-    throw new Error(err.detail ?? "创建失败")
-  }
-  return resp.json()
 }
 
 async function updateProject(id: number, payload: { name: string; description: string }): Promise<void> {
-  const resp = await fetch(`${API}/projects/${id}`, {
+  await apiFetch(`${API}/projects/${id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   })
-  if (!resp.ok) throw new Error("Failed to update project")
 }
 
 async function deleteProject(id: number): Promise<void> {
-  const resp = await fetch(`${API}/projects/${id}`, { method: "DELETE" })
-  if (!resp.ok) throw new Error("Failed to delete project")
+  await apiFetch(`${API}/projects/${id}`, { method: "DELETE" })
 }
 
 async function listDir(dirPath: string): Promise<DirEntry[]> {
-  const resp = await fetch(`${API}/ls/${encodeURIComponent(dirPath)}`)
-  if (!resp.ok) return []
-  return resp.json()
+  try {
+    return await apiFetch<DirEntry[]>(`${API}/ls/${encodeURIComponent(dirPath)}`)
+  } catch {
+    return []
+  }
 }
 
 interface ValidateRepoResult {
@@ -80,13 +74,15 @@ interface ValidateRepoResult {
 }
 
 async function validateRepo(repoUrl: string): Promise<ValidateRepoResult> {
-  const resp = await fetch(`${API}/validate-repo`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ repo_url: repoUrl }),
-  })
-  if (!resp.ok) return { ok: false, error: "请求失败", repo_name: "" }
-  return resp.json()
+  try {
+    return await apiFetch<ValidateRepoResult>(`${API}/validate-repo`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ repo_url: repoUrl }),
+    })
+  } catch {
+    return { ok: false, error: "请求失败", repo_name: "" }
+  }
 }
 
 // ── Shared constants ───────────────────────────────────────────────────────

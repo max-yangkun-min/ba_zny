@@ -2,6 +2,7 @@ import { CenterPanel } from "@/components/layout/CenterPanel"
 import { FactoryV2Header } from "@/components/layout/FactoryV2Header"
 import { FactoryV2BoardPanel } from "@/components/factory-v2/FactoryV2BoardPanel"
 import {
+  apiFetch,
   sessionsApi,
   useChatStore,
   useSessionStore,
@@ -116,21 +117,23 @@ interface FactoryV2GitStatus {
 }
 
 async function fetchProject(id: string): Promise<FactoryV2Project> {
-  const resp = await fetch(`${API}/projects/${id}`)
-  if (!resp.ok) throw new Error("Failed to load project")
-  return resp.json()
+  return apiFetch<FactoryV2Project>(`${API}/projects/${id}`)
 }
 
 async function fetchProjectSessions(projectId: string): Promise<FactoryV2Session[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/sessions`)
-  if (!resp.ok) return []
-  return resp.json()
+  try {
+    return await apiFetch<FactoryV2Session[]>(`${API}/projects/${projectId}/sessions`)
+  } catch {
+    return []
+  }
 }
 
 async function fetchBoardTasks(projectId: string): Promise<FactoryV2BoardTask[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/board-tasks`)
-  if (!resp.ok) return []
-  return resp.json()
+  try {
+    return await apiFetch<FactoryV2BoardTask[]>(`${API}/projects/${projectId}/board-tasks`)
+  } catch {
+    return []
+  }
 }
 
 async function createBoardTask(
@@ -144,27 +147,27 @@ async function createBoardTask(
     agent_config_id?: number | null
   },
 ): Promise<FactoryV2BoardTask> {
-  const resp = await fetch(`${API}/projects/${projectId}/board-tasks`, {
+  return apiFetch<FactoryV2BoardTask>(`${API}/projects/${projectId}/board-tasks`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   })
-  if (!resp.ok) throw new Error("Failed to create board task")
-  return resp.json()
 }
 
-async function updateBoardTask(projectId: string, taskId: number, payload: Record<string, unknown>): Promise<FactoryV2BoardTask> {
-  const resp = await fetch(`${API}/projects/${projectId}/board-tasks/${taskId}`, {
+async function updateBoardTask(
+  projectId: string,
+  taskId: number,
+  payload: Record<string, unknown>,
+): Promise<FactoryV2BoardTask> {
+  return apiFetch<FactoryV2BoardTask>(`${API}/projects/${projectId}/board-tasks/${taskId}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   })
-  if (!resp.ok) throw new Error("Failed to update board task")
-  return resp.json()
 }
 
 async function markTaskSessionForAutoTitle(sessionId: string, taskId: number): Promise<void> {
-  const resp = await fetch(`/api/sessions/${sessionId}/upset_extra_info`, {
+  await apiFetch(`/api/sessions/${sessionId}/upset_extra_info`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -175,33 +178,38 @@ async function markTaskSessionForAutoTitle(sessionId: string, taskId: number): P
       },
     }),
   })
-  if (!resp.ok) throw new Error("Failed to mark task session")
 }
 
 async function fetchProjectPublishedApps(projectId: string): Promise<PublishedApp[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/published-apps`)
-  if (!resp.ok) return []
-  const data: { items: PublishedApp[] } = await resp.json()
-  return data.items
+  try {
+    const data = await apiFetch<{ items: PublishedApp[] }>(
+      `${API}/projects/${projectId}/published-apps`,
+    )
+    return data.items
+  } catch {
+    return []
+  }
 }
 
 async function registerSession(
   projectId: string,
-  payload: { session_id: string; session_type: string; label: string; solution_id: string; biz_role_id: string },
+  payload: {
+    session_id: string
+    session_type: string
+    label: string
+    solution_id: string
+    biz_role_id: string
+  },
 ): Promise<FactoryV2Session> {
-  const resp = await fetch(`${API}/projects/${projectId}/sessions`, {
+  return apiFetch<FactoryV2Session>(`${API}/projects/${projectId}/sessions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   })
-  if (!resp.ok) throw new Error("Failed to register session")
-  return resp.json()
 }
 
 async function fetchDirEntries(dirPath: string): Promise<FactoryV2DirEntry[]> {
-  const resp = await fetch(`/api/factory-v2/ls/${encodeURIComponent(dirPath)}`)
-  if (!resp.ok) throw new Error("Failed to load directory")
-  return resp.json()
+  return apiFetch<FactoryV2DirEntry[]>(`${API}/ls/${encodeURIComponent(dirPath)}`)
 }
 
 function sortDirEntries(entries: FactoryV2DirEntry[]) {
@@ -212,58 +220,54 @@ function sortDirEntries(entries: FactoryV2DirEntry[]) {
 }
 
 async function fetchProjectFile(projectId: string, filePath: string): Promise<FactoryV2FileContent> {
-  const resp = await fetch(`/api/factory-v2/projects/${projectId}/files/${encodeURIComponent(filePath)}`)
-  if (!resp.ok) throw new Error("Failed to load file")
-  return resp.json()
+  return apiFetch<FactoryV2FileContent>(
+    `${API}/projects/${projectId}/files/${encodeURIComponent(filePath)}`,
+  )
 }
 
 async function saveProjectFile(projectId: string, filePath: string, content: string): Promise<void> {
-  const resp = await fetch(`/api/factory-v2/projects/${projectId}/files/${encodeURIComponent(filePath)}`, {
+  await apiFetch(`${API}/projects/${projectId}/files/${encodeURIComponent(filePath)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ content }),
   })
-  if (!resp.ok) throw new Error("Failed to save file")
 }
 
 async function fetchGitStatus(projectId: string): Promise<FactoryV2GitStatus> {
-  const resp = await fetch(`${API}/projects/${projectId}/git/status`)
-  if (!resp.ok) throw new Error(await resp.text())
-  return resp.json()
+  return apiFetch<FactoryV2GitStatus>(`${API}/projects/${projectId}/git/status`)
 }
 
 async function initProjectGit(projectId: string): Promise<void> {
-  const resp = await fetch(`${API}/projects/${projectId}/git/init`, { method: "POST" })
-  if (!resp.ok) throw new Error(await resp.text())
+  await apiFetch(`${API}/projects/${projectId}/git/init`, { method: "POST" })
 }
 
 async function stageProjectChanges(projectId: string): Promise<void> {
-  const resp = await fetch(`${API}/projects/${projectId}/git/stage`, { method: "POST" })
-  if (!resp.ok) throw new Error(await resp.text())
+  await apiFetch(`${API}/projects/${projectId}/git/stage`, { method: "POST" })
 }
 
 async function stageProjectChange(projectId: string, path: string): Promise<void> {
-  const resp = await fetch(`${API}/projects/${projectId}/git/stage-file`, {
+  await apiFetch(`${API}/projects/${projectId}/git/stage-file`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ path }),
   })
-  if (!resp.ok) throw new Error(await resp.text())
 }
 
 async function commitAndPushProject(projectId: string, message: string): Promise<void> {
-  const resp = await fetch(`${API}/projects/${projectId}/git/commit-push`, {
+  await apiFetch(`${API}/projects/${projectId}/git/commit-push`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message }),
   })
-  if (!resp.ok) throw new Error(await resp.text())
 }
 
-async function fetchGitFileDiff(projectId: string, path: string): Promise<{ type: "new" | "diff"; content: string }> {
-  const resp = await fetch(`${API}/projects/${projectId}/git/diff?path=${encodeURIComponent(path)}`)
-  if (!resp.ok) throw new Error(await resp.text())
-  return resp.json()
+async function fetchGitFileDiff(
+  projectId: string,
+  path: string,
+): Promise<{ type: "new" | "diff"; content: string }> {
+  return apiFetch<{ type: "new" | "diff"; content: string }>(
+    `${API}/projects/${projectId}/git/diff?path=${encodeURIComponent(path)}`,
+  )
 }
 
 loader.config({ monaco })
@@ -285,9 +289,11 @@ interface FactoryV2AgentConfig {
 }
 
 async function fetchAgentConfigs(projectId: string): Promise<FactoryV2AgentConfig[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/agent-configs`)
-  if (!resp.ok) return []
-  return resp.json()
+  try {
+    return await apiFetch<FactoryV2AgentConfig[]>(`${API}/projects/${projectId}/agent-configs`)
+  } catch {
+    return []
+  }
 }
 
 // ── Tab definitions ────────────────────────────────────────────────────────
@@ -572,7 +578,7 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
         })
         const placeholderTitle = `给${agentConfig.alias}智能体的任务 ${createdTask.id}`
 
-        const resp = await fetch("/api/sessions", {
+        const { session_id: sessionId } = await apiFetch<{ session_id: string }>("/api/sessions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -582,8 +588,6 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
             is_persistent: true,
           }),
         })
-        if (!resp.ok) throw new Error("创建会话失败")
-        const { session_id: sessionId } = (await resp.json()) as { session_id: string }
         await markTaskSessionForAutoTitle(sessionId, createdTask.id)
         const now = new Date().toISOString()
         registerCreatedSession({
@@ -668,7 +672,9 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
   const removeSession = useCallback(
     async (session: FactoryV2Session) => {
       try {
-        await fetch(`${API}/projects/${projectId}/sessions/${session.session_id}`, { method: "DELETE" })
+        await apiFetch(`${API}/projects/${projectId}/sessions/${session.session_id}`, {
+          method: "DELETE",
+        })
         void queryClient.invalidateQueries({ queryKey: ["factory-v2", "sessions", projectId] })
         if (activeSessionId === session.session_id) {
           setActiveSessionId(null)

@@ -13,9 +13,11 @@ import (
 
 const envSessionID = "BLADE_SESSION_ID"
 
+const manifestFile = "blade-app.yaml"
+
 type publishRequest struct {
-	SessionID  string `json:"session_id"`
-	WorkingDir string `json:"working_dir,omitempty"`
+	SessionID string `json:"session_id"`
+	AppDir    string `json:"app_dir,omitempty"`
 }
 
 type publishResp struct {
@@ -52,7 +54,43 @@ func newDeployCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "deploy",
 		Short: "发布当前会话的应用",
-		Args:  cobra.NoArgs,
+		Long: `从当前目录向上查找 blade-app.yaml（类似 npm 查找 package.json），
+找到后将该目录作为应用根目录发布为独立线上实例。
+
+用法：
+  1. 在应用目录下创建 blade-app.yaml
+  2. cd 到该目录（或其子目录）
+  3. 执行 blade deploy
+
+blade-app.yaml 字段说明：
+
+  name:     应用显示名（必填）。上线后作为图标名和标题展示
+  start:    启动命令（必填）。在 blade-app.yaml 所在目录下执行，应用须监听 0.0.0.0:<port>
+  port:     监听端口（必填）。应用在容器内监听的端口号
+  icon:     图标 emoji（可选，默认 🧩）。展示在应用列表和桌面图标
+  include:  文件白名单（可选，glob 列表）。只打包匹配的文件，不写则打包整个目录
+  exclude:  文件黑名单（可选，glob 列表）。排除匹配的文件
+
+示例 - 纯 Python 应用：
+
+  name: 报销审批助手
+  start: python app.py
+  port: 8080
+  icon: "📋"
+
+示例 - 前后端分离（前端构建后交后端托管）：
+
+  name: 住宿登记系统
+  start: cd backend && python -m uvicorn app:app --host 0.0.0.0 --port 5001
+  port: 5001
+  icon: "🏨"
+  include:
+    - backend/**
+    - frontend/dist/**
+    - blade-app.yaml
+
+若当前目录及父目录中没有 blade-app.yaml，命令会报错并提示如何创建。`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			sessionID, err := currentSessionID()
 			if err != nil {
@@ -62,16 +100,13 @@ func newDeployCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			workingDir, err := currentWorkspaceRelativeDir()
+			appDir, err := findManifestRoot()
 			if err != nil {
 				return err
 			}
+			req := publishRequest{SessionID: sessionID, AppDir: appDir}
 			var resp publishResp
-			if err := cli.Post(
-				"/api/published-apps",
-				publishRequest{SessionID: sessionID, WorkingDir: workingDir},
-				&resp,
-			); err != nil {
+			if err := cli.Post("/api/published-apps", req, &resp); err != nil {
 				return err
 			}
 			return format.Render(os.Stdout, currentFormatOptions(), resp, renderDeployResult)
@@ -135,30 +170,6 @@ func currentSessionID() (string, error) {
 	return sessionID, nil
 }
 
-func currentWorkspaceRelativeDir() (string, error) {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return "", fmt.Errorf("读取当前工作目录失败: %w", err)
-	}
-	workspaceRoot := findWorkspaceRoot(cwd)
-	workspace, err := filepath.EvalSymlinks(workspaceRoot)
-	if err != nil {
-		return "", fmt.Errorf("读取当前工作目录失败: %w", err)
-	}
-	resolvedCwd, err := filepath.EvalSymlinks(cwd)
-	if err != nil {
-		return "", fmt.Errorf("读取当前工作目录失败: %w", err)
-	}
-	relative, err := filepath.Rel(workspace, resolvedCwd)
-	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(os.PathSeparator)) {
-		return "", nil
-	}
-	if relative == "." {
-		return "", nil
-	}
-	return filepath.ToSlash(relative), nil
-}
-
 func renderDeployResult(data any) string {
 	resp, ok := data.(publishResp)
 	if !ok {
@@ -195,4 +206,39 @@ func renderUndeployResult(data any) string {
 		return "应用已下线\n"
 	}
 	return "应用下线请求已提交\n"
+}
+
+func findManifestRoot() (string, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("读取当前工作目录失败: %w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		resolved = cwd
+	}
+	cap := filepath.Clean("/root")
+	current := resolved
+	for {
+		candidate := filepath.Join(current, manifestFile)
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return current, nil
+		}
+		if current == cap || current == "/" {
+			break
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			break
+		}
+		current = parent
+	}
+	return "", client.NewInputError(
+		"当前目录及父目录中未找到 %s（已搜索到 /root）。\n\n"+
+			"请在应用目录下创建 %s，示例：\n"+
+			"  name: 我的应用\n"+
+			"  start: python app.py\n"+
+			"  port: 8080",
+		manifestFile, manifestFile,
+	)
 }

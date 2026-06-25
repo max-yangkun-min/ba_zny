@@ -29,7 +29,27 @@ flowchart TD
 
 ### 1. 编写清单文件
 
-在项目目录（`$PROJECT_NAME/`）里创建 `blade-app.yaml`。发布系统会把 **清单文件所在目录** 作为发布快照根目录复制到发布容器里；如果清单在 `$PROJECT_NAME/blade-app.yaml`，发布容器内的工作目录就是该项目目录，能直接看到 `backend/`、`frontend/` 等子目录。
+在项目目录（`$PROJECT_NAME/`）里创建 `blade-app.yaml`。发布系统会把 **清单文件所在目录** 作为发布快照根目录复制到发布容器里。
+
+清单字段：
+
+- `name`：应用显示名（必填）。上线后作为图标名和标题展示
+- `start`：启动命令（必填）。在 `blade-app.yaml` 所在目录下执行，应用须监听 `0.0.0.0:<port>`
+- `port`：监听端口（必填）。应用在容器内监听的端口号
+- `icon`：图标 emoji（可选，默认 🧩）
+- `include`：文件白名单（可选，glob 列表）。只打包匹配的文件，不写则打包整个目录
+- `exclude`：文件黑名单（可选，glob 列表）。排除匹配的文件
+
+示例 - 纯 Python 应用：
+
+```yaml
+name: 报销审批助手
+start: python app.py
+port: 8080
+icon: "📋"
+```
+
+示例 - 前后端分离（前端构建后交后端托管）：
 
 ```yaml
 name: 住宿登记系统
@@ -47,19 +67,20 @@ include:
 - 应用必须监听 `0.0.0.0` 上的 `port`
 - 不要用前端 dev server — 前端要先构建产物（如 `npm run build`）再用生产方式提供服务
 - 发布容器只运行这一条 `start` 命令。若是前后端分离的应用，建议把前端构建成静态文件交给后端统一托管（单进程、单端口），`port` 填后端端口
-- `start` 的路径相对于发布容器工作目录，也就是 `blade-app.yaml` 所在目录；因此清单在 `$PROJECT_NAME/` 里时，应该写 `cd backend && ...`，不要再写 `cd $PROJECT_NAME/backend && ...`
-- 清单字段里没有 `copy_dir`。如果只想复制部分文件，使用 `include`（glob 列表）明确声明要进入发布容器的文件；路径同样相对于 `blade-app.yaml` 所在目录
-- `include` 要覆盖启动命令依赖的全部文件。典型前后端项目可包含 `backend/**`、`frontend/dist/**`、`blade-app.yaml`；如果后端还依赖配置、数据文件或 requirements，也要一并写入
-- 默认会把整个工作区（含已安装好的依赖）打包进发布容器，依赖无需重装；若只想发布部分文件，可在清单里加 `include` 收窄
+- `start` 在 `blade-app.yaml` 所在目录下执行；因此清单在 `$PROJECT_NAME/` 里时，应该写 `cd backend && ...`，不要写 `cd $PROJECT_NAME/backend && ...`
+- 如果只想复制部分文件，使用 `include`（glob 列表）声明要进入发布容器的文件；路径相对于 `blade-app.yaml` 所在目录
+- `include` 要覆盖启动命令依赖的全部文件。典型前后端项目可包含 `backend/**`、`frontend/dist/**`、`blade-app.yaml`
+- 默认会把 `blade-app.yaml` 所在目录（含已安装好的依赖）打包进发布容器，依赖无需重装；若只想发布部分文件，可在清单里加 `include` 收窄
 
 ### 3. 执行发布
-必须到项目目录（`$PROJECT_NAME/`）,包含blade-app.yaml的位置里执行
+
+cd 到项目目录（包含 `blade-app.yaml` 的目录或其子目录），然后执行：
 
 ```bash
 blade deploy
 ```
 
-无需任何参数，会自动识别当前会话。命令会输出应用的访问地址，请转告用户。
+`blade deploy` 会从当前目录向上查找 `blade-app.yaml`（类似 npm 查找 `package.json`），找到后自动发布该目录。无需任何参数。命令会输出应用的访问地址，请转告用户。
 
 ## 其他命令
 

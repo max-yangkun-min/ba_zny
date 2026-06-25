@@ -318,11 +318,17 @@ class PublishService:
         session_id: str,
         user_id: str,
         username: str | None = None,
+        app_dir: str | None = None,
         working_dir: str | None = None,
     ) -> PublishResult:
         async with self._sync_lock:
-            workspace = self._owned_workspace(session_id, user_id)
-            manifest, source = load_manifest_with_source(workspace, working_dir=working_dir)
+            self._require_owned_session(session_id, user_id)
+            if app_dir:
+                source_dir = self._resolve_app_dir(session_id, user_id, app_dir)
+                manifest, source = load_manifest_with_source(source_dir)
+            else:
+                workspace = self._engine.session_manager.sandbox_workspace_for_session(session_id)
+                manifest, source = load_manifest_with_source(workspace, working_dir=working_dir)
             release_root = self._engine.session_manager.workspace / ".v2_app_release"
             release_dir = snapshot_workspace(source, release_root, session_id, manifest)
             os_app_id = generate_os_app_id(session_id)
@@ -438,6 +444,32 @@ class PublishService:
     def _owned_workspace(self, session_id: str, user_id: str) -> Path:
         self._require_owned_session(session_id, user_id)
         return self._engine.session_manager.sandbox_workspace_for_session(session_id)
+
+    def _resolve_app_dir(self, session_id: str, user_id: str, app_dir: str) -> Path:
+        """Resolve a container-absolute app_dir (e.g. /root/my-app) to host path."""
+        if not app_dir.startswith("/root/"):
+            raise PublishError("app_dir 必须是 /root/ 下的绝对路径")
+        rel_path = Path(app_dir[len("/root/"):])
+        parts = list(rel_path.parts)
+        if not parts or any(p in ("..", "") for p in parts):
+            raise PublishError("app_dir 路径无效")
+        user_home = self._engine.session_manager.user_home_for_session(session_id)
+        if user_home is None:
+            root_dir = self._engine.session_manager.sandbox_workspace_for_session(session_id) / ".root"
+            if not root_dir.is_dir():
+                raise PublishError("无法解析 app_dir：未注册用户目录且沙盒 .root 不存在")
+            user_home = root_dir
+        first_dir = user_home / parts[0]
+        alias_dir = user_home / f"x{parts[0]}"
+        root = first_dir if first_dir.exists() or not alias_dir.exists() else alias_dir
+        resolved = root.joinpath(*parts[1:]).resolve() if len(parts) > 1 else root.resolve()
+        if not resolved.is_relative_to(user_home.resolve()):
+            raise PublishError("app_dir 路径越界")
+        if not resolved.is_dir():
+            raise PublishError(f"app_dir 目录不存在：{app_dir}")
+        if not (resolved / MANIFEST_FILE).is_file():
+            raise PublishError(f"app_dir 中未找到 {MANIFEST_FILE}：{app_dir}")
+        return resolved
 
     def _require_owned_session(self, session_id: str, user_id: str) -> None:
         session = self._engine.get_session(session_id)

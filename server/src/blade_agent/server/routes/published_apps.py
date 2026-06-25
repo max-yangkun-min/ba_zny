@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 
 class PublishRequest(BaseModel):
     session_id: str
+    app_dir: str | None = None
     working_dir: str | None = None
 
 
@@ -45,6 +46,7 @@ async def publish_app(
             session_id=body.session_id,
             user_id=auth.user_id,
             username=auth.username,
+            app_dir=body.app_dir,
             working_dir=body.working_dir,
         )
     except PublishError as exc:
