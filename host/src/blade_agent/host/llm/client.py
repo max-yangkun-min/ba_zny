@@ -260,6 +260,7 @@ def _prepare_messages_for_request(
         converted.pop("_blocks", None)
         converted.pop("_duration_ms", None)
         converted.pop("_skill_origin", None)
+        converted.pop("_error", None)
         converted.pop(_IMAGE_PART_INDICES_FIELD, None)
         if converted.get("content") is None:
             converted["content"] = ""

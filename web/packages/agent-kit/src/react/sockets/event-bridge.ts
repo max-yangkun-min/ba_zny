@@ -511,6 +511,7 @@ export class AgentSocket {
       const sessionId = this._resolveSessionId(data)
       if (!sessionId) return
       useSessionStore.getState().updateSessionStatus(sessionId, "running")
+      useSessionStore.getState().clearErrorMessage(sessionId)
       useChatStore.getState().setStreaming(sessionId, true)
     })
 
@@ -578,8 +579,8 @@ export class AgentSocket {
         this._flushPendingTurnPatches(sessionId)
         const message = isOomText(data.message) ? OOM_MESSAGE : data.message
         useSessionStore.getState().updateSessionStatus(sessionId, "failed")
+        useSessionStore.getState().setErrorMessage(sessionId, message)
         useChatStore.getState().markFailed(sessionId)
-        useChatStore.getState().addErrorMessage(sessionId, message)
         useChatStore.getState().setStreaming(sessionId, false)
         useRuntimeStore.getState().addEvent(sessionId, {
           type: "system:error",
@@ -679,10 +680,11 @@ export class AgentSocket {
     s.on("session:rewind", (data: { checkpoint_id: string }) => {
       if (!this.subscribedSession) return
       const sessionId = this.subscribedSession
-      // Clear mode so history reload can re-infer it
+      // Clear mode and error so history reload can re-infer them
       const { modes, ...rest } = useSessionStore.getState()
       const { [sessionId]: _, ...restModes } = modes
       useSessionStore.setState({ ...rest, modes: restModes })
+      useSessionStore.getState().clearErrorMessage(sessionId)
       // Re-load session state
       useSessionStore.getState().setActiveSession(sessionId)
       useRuntimeStore.getState().addEvent(sessionId, {

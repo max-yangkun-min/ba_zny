@@ -20,6 +20,7 @@ interface SessionState extends ClientAwareState {
   loading: boolean
   modes: Record<string, SessionMode>
   rewindDrafts: Record<string, string>
+  errorMessages: Record<string, string>
   /** Session IDs that were just created and haven't had their first history load yet */
   _freshSessions: Set<string>
 
@@ -44,6 +45,8 @@ interface SessionState extends ClientAwareState {
    */
   patchSession: (sessionId: string, patch: Partial<SessionInfo>) => void
   pinSession: (sessionId: string, pinned: boolean) => Promise<void>
+  setErrorMessage: (sessionId: string, message: string) => void
+  clearErrorMessage: (sessionId: string) => void
   setRewindDraft: (sessionId: string, text: string | null) => void
   setMode: (sessionId: string, mode: SessionMode) => void
   togglePlanningMode: (sessionId: string) => void
@@ -221,6 +224,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   loading: false,
   modes: {},
   rewindDrafts: {},
+  errorMessages: {},
   _freshSessions: new Set(),
 
   fetchSessions: async () => {
@@ -453,6 +457,19 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     invalidateHomeSidebarSessions()
   },
 
+  setErrorMessage: (sessionId, message) => {
+    set((state) => ({
+      errorMessages: { ...state.errorMessages, [sessionId]: message },
+    }))
+  },
+
+  clearErrorMessage: (sessionId) => {
+    set((state) => {
+      const { [sessionId]: _, ...rest } = state.errorMessages
+      return { errorMessages: rest }
+    })
+  },
+
   setRewindDraft: (sessionId, text) => {
     set((state) => {
       if (text == null) {
@@ -498,6 +515,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       loading: false,
       modes: {},
       rewindDrafts: {},
+      errorMessages: {},
       _freshSessions: new Set(),
     })
     invalidateHomeSidebarSessions()

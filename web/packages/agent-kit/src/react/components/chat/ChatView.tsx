@@ -1,3 +1,4 @@
+import { CircleAlert } from "lucide-react"
 import { Eye } from "lucide-react"
 import { useCallback, useMemo, type ReactNode } from "react"
 import { useChat } from "../../hooks/use-chat"
@@ -38,6 +39,7 @@ export function ChatView({
     stop,
   } = useChat(sessionId)
   const session = useSessionStore((s) => s.sessions.find((ss) => ss.id === sessionId))
+  const errorMessage = useSessionStore((s) => s.errorMessages[sessionId])
   const mode = useSessionStore((s) => s.modes[sessionId] ?? "executing")
   const toggleMode = useCallback(
     () => useSessionStore.getState().togglePlanningMode(sessionId),
@@ -71,6 +73,12 @@ export function ChatView({
         </div>
       )}
       {!isViewer && <ConnectionBanner />}
+      {errorMessage && (
+        <div className="flex items-start gap-2 border-b border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-800/30 dark:bg-red-950/30 dark:text-red-300">
+          <CircleAlert size={16} className="mt-0.5 shrink-0" />
+          <span>{errorMessage}</span>
+        </div>
+      )}
       <MessageList
         key={sessionId}
         sessionId={sessionId}
