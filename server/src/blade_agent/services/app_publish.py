@@ -55,8 +55,16 @@ _OS_APP_ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,63}$")
 _OS_APP_SAFE_RE = re.compile(r"[^a-z0-9-]+")
 
 
+def _normalize_volume_path(raw: str) -> str:
+    path = raw.removeprefix("./")
+    return path
+
+
 class PublishError(ValueError):
     """Business error that should be returned to users as a readable message."""
+
+
+SUPPORTED_MANIFEST_VERSIONS = {1}
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +76,8 @@ class AppManifest:
     open_in: str = "newTab"
     include: tuple[str, ...] = ()
     exclude: tuple[str, ...] = ()
+    version: int = 1
+    volumes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,6 +215,18 @@ def load_manifest_with_source(
     open_in = loaded.get("open_in", "newTab")
     if open_in not in {"newTab", "sameTab", "window"}:
         raise PublishError("清单字段 open_in 必须是 newTab、sameTab 或 window")
+    version_value = loaded.get("version", 1)
+    if not isinstance(version_value, int) or isinstance(version_value, bool):
+        raise PublishError("清单字段 version 必须是整数")
+    if version_value not in SUPPORTED_MANIFEST_VERSIONS:
+        raise PublishError(f"不支持的清单版本：{version_value}（支持：{sorted(SUPPORTED_MANIFEST_VERSIONS)}）")
+    volumes = _as_str_tuple(loaded, "volumes")
+    for vol in volumes:
+        if vol.startswith("/"):
+            raise PublishError(f"volumes 必须是相对路径：{vol}")
+        normalized = _normalize_volume_path(vol)
+        if not normalized or normalized == "." or ".." in normalized.split("/"):
+            raise PublishError(f"volumes 路径无效：{vol}")
     return AppManifest(
         name=name,
         start=start,
@@ -213,6 +235,8 @@ def load_manifest_with_source(
         open_in=open_in,
         include=_as_str_tuple(loaded, "include"),
         exclude=_as_str_tuple(loaded, "exclude"),
+        version=version_value,
+        volumes=volumes,
     ), path.parent
 
 
@@ -338,6 +362,7 @@ class PublishService:
                 port=manifest.port,
                 icon=manifest.icon,
                 open_in=manifest.open_in,
+                volumes=manifest.volumes,
             )
             configured = self._blade_os_client.is_configured()
             try:
@@ -408,6 +433,20 @@ class PublishService:
     async def get_app(self, *, session_id: str, user_id: str) -> dict[str, Any]:
         record = await self._require_owned_deploy(session_id, user_id)
         return self._record_to_dict(record)
+
+    async def get_logs(self, *, session_id: str, user_id: str, tail: int = 100) -> dict[str, Any]:
+        await self._require_owned_deploy(session_id, user_id)
+        tail = max(1, min(tail, 10000))
+        logs = await self._deploy_manager.get_logs(session_id, tail=tail)
+        if logs is None:
+            raise PublishError("应用尚未发布")
+        return {
+            "session_id": logs.session_id,
+            "name": logs.name,
+            "status": logs.status,
+            "tail": logs.tail,
+            "lines": logs.lines,
+        }
 
     async def reconcile(self) -> None:
         if not self._blade_os_client.is_configured():

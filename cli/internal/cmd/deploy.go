@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/so2liu/blade-agent/cli/internal/client"
@@ -44,6 +45,14 @@ type publishedAppResp struct {
 	OSRegistered bool    `json:"os_registered"`
 }
 
+type deployLogsResp struct {
+	SessionID string   `json:"session_id"`
+	Name      string   `json:"name"`
+	Status    string   `json:"status"`
+	Tail      int      `json:"tail"`
+	Lines     []string `json:"lines"`
+}
+
 type undeployResp struct {
 	OK           bool   `json:"ok"`
 	OSAppID      string `json:"os_app_id,omitempty"`
@@ -70,6 +79,8 @@ blade-app.yaml 字段说明：
   icon:     图标 emoji（可选，默认 🧩）。展示在应用列表和桌面图标
   include:  文件白名单（可选，glob 列表）。只打包匹配的文件，不写则打包整个目录
   exclude:  文件黑名单（可选，glob 列表）。排除匹配的文件
+  version:  清单版本（可选，默认 1）。控制 YAML 的解析版本
+  volumes:  持久化目录（可选，相对路径列表）。重新部署后数据仍保留，适用于 SQLite 等场景
 
 示例 - 纯 Python 应用：
 
@@ -77,6 +88,16 @@ blade-app.yaml 字段说明：
   start: python app.py
   port: 8080
   icon: "📋"
+
+示例 - 带持久化数据的应用：
+
+  name: 任务管理系统
+  start: python app.py
+  port: 8080
+  icon: "📝"
+  volumes:
+    - data
+    - uploads
 
 示例 - 前后端分离（前端构建后交后端托管）：
 
@@ -113,6 +134,7 @@ blade-app.yaml 字段说明：
 		},
 	}
 	c.AddCommand(newDeployStatusCmd())
+	c.AddCommand(newDeployLogsCmd())
 	return c
 }
 
@@ -137,6 +159,39 @@ func newDeployStatusCmd() *cobra.Command {
 			return format.Render(os.Stdout, currentFormatOptions(), resp, renderDeployStatus)
 		},
 	}
+}
+
+func newDeployLogsCmd() *cobra.Command {
+	var tail int
+	c := &cobra.Command{
+		Use:   "logs",
+		Short: "查看已发布应用的运行日志",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if tail < 0 {
+				return client.NewInputError("--tail 不能为负数")
+			}
+			sessionID, err := currentSessionID()
+			if err != nil {
+				return err
+			}
+			cli, err := newClient()
+			if err != nil {
+				return err
+			}
+			var resp deployLogsResp
+			query := map[string]string{"tail": strconv.Itoa(tail)}
+			if err := cli.Get("/api/published-apps/"+pathEscape(sessionID)+"/logs", query, &resp); err != nil {
+				return err
+			}
+			if resp.Lines == nil {
+				resp.Lines = []string{}
+			}
+			return format.Render(os.Stdout, currentFormatOptions(), resp, renderDeployLogs)
+		},
+	}
+	c.Flags().IntVar(&tail, "tail", 100, "返回最近 N 行日志")
+	return c
 }
 
 func newUndeployCmd() *cobra.Command {
@@ -194,6 +249,22 @@ func renderDeployStatus(data any) string {
 	fmt.Fprintf(&b, "应用名称：%s\n", resp.Name)
 	fmt.Fprintf(&b, "访问地址：%s\n", resp.URL)
 	fmt.Fprintf(&b, "运行状态：%s\n", resp.Status)
+	return b.String()
+}
+
+func renderDeployLogs(data any) string {
+	resp, ok := data.(deployLogsResp)
+	if !ok {
+		return fmt.Sprintf("%v\n", data)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "应用名称：%s\n", resp.Name)
+	fmt.Fprintf(&b, "运行状态：%s\n", resp.Status)
+	fmt.Fprintf(&b, "日志：最近 %d 行\n", resp.Tail)
+	for _, line := range resp.Lines {
+		b.WriteString(line)
+		b.WriteString("\n")
+	}
 	return b.String()
 }
 

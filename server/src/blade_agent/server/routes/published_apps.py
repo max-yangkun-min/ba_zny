@@ -80,6 +80,21 @@ async def get_app(
         raise _unexpected_error("获取应用发布状态", exc) from exc
 
 
+@router.get("/{session_id}/logs")
+async def get_app_logs(
+    session_id: str,
+    tail: int = 100,
+    user_id: str = Depends(get_current_user_id),
+    service: PublishService = Depends(get_publish_service),
+):
+    try:
+        return await service.get_logs(session_id=session_id, user_id=user_id, tail=tail)
+    except PublishError as exc:
+        raise _http_error(exc) from exc
+    except Exception as exc:
+        raise _unexpected_error("获取应用日志", exc) from exc
+
+
 @router.delete("/{session_id}")
 async def unpublish_app(
     session_id: str,

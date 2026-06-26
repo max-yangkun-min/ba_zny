@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import socket
 import time
 import uuid
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -66,6 +67,16 @@ class DeployAppSpec:
     port: int
     icon: str = ""
     open_in: str = "newTab"
+    volumes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class DeployLogs:
+    session_id: str
+    name: str
+    status: DeployStatus
+    tail: int
+    lines: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,6 +242,23 @@ class DeployManager:
             return None
         return self._record_from_container(max(containers, key=self._container_created_at))
 
+    async def get_logs(self, session_id: str, *, tail: int = 100) -> DeployLogs | None:
+        containers = await self._list_containers(session_id=session_id)
+        if not containers:
+            return None
+        container = max(containers, key=self._container_created_at)
+        labels = _container_labels(container)
+        raw = await asyncio.to_thread(container.logs, tail=tail, timestamps=False)
+        text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+        lines = text.splitlines()
+        return DeployLogs(
+            session_id=labels.get(LABEL_SESSION, ""),
+            name=labels.get(LABEL_APP_NAME, ""),
+            status=_status(container),
+            tail=tail,
+            lines=lines,
+        )
+
     async def read_os_app_id(self, session_id: str) -> str | None:
         record = await self.get_deploy(session_id)
         return record.os_app_id if record is not None else None
@@ -344,12 +372,20 @@ class DeployManager:
             LABEL_APP_CREATED_AT: str(time.time()),
             LABEL_APP_OS_APP_ID: os_app_id,
         }
+        mount_volumes: dict[str, dict[str, str]] = {
+            str(release_dir): {"bind": spec.working_dir, "mode": "rw"},
+        }
+        for vol_path in manifest.volumes:
+            normalized = vol_path.removeprefix("./")
+            vol_name = self._volume_name(session_id, normalized)
+            container_path = f"{spec.working_dir}/{normalized}"
+            mount_volumes[vol_name] = {"bind": container_path, "mode": "rw"}
         run_kwargs: dict[str, Any] = {
             "image": self._image,
             "detach": True,
             "name": self._container_name(session_id),
             "user": spec.user,
-            "volumes": {str(release_dir): {"bind": spec.working_dir, "mode": "rw"}},
+            "volumes": mount_volumes,
             "working_dir": spec.working_dir,
             "environment": spec.environment,
             "labels": labels,
@@ -471,3 +507,9 @@ class DeployManager:
     def _container_name(self, session_id: str) -> str:
         session_part = _sanitize_container_name_part(session_id, "session")
         return f"blade-deploy-{session_part}-{uuid.uuid4().hex[:6]}"[:253]
+
+    @staticmethod
+    def _volume_name(session_id: str, normalized_path: str) -> str:
+        path_hash = hashlib.sha1(normalized_path.encode()).hexdigest()[:8]
+        session_part = _sanitize_container_name_part(session_id, "session")
+        return f"blade-vol-{session_part}-{path_hash}"[:253]

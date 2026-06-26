@@ -78,6 +78,7 @@ blade bg stop [task-id]     # 停止任务；只有一个任务时可省略任�
 
 blade deploy                 # 发布/更新（从当前目录向上找 blade-app.yaml，自动识别会话）
 blade deploy status          # 查看当前会话应用的发布状态
+blade deploy logs [--tail N] # 查看运行日志（默认 100 行）
 blade undeploy               # 下线当前会话应用
 
 blade browser ...           # 控制用户浏览器中绑定到当前会话的页面（详见 browser-control skill）
@@ -286,12 +287,16 @@ blade session find-file "*.pptx" --from 2025-05-01
 - `icon`：图标 emoji（可选，默认 🧩）
 - `include`：文件白名单（可选，glob 列表）。只打包匹配的文件，不写则打包整个目录
 - `exclude`：文件黑名单（可选，glob 列表）。排除匹配的文件
+- `version`：清单版本（可选，默认 1）。控制 YAML 的解析版本
+- `volumes`：持久化目录（可选，相对路径列表）。重新部署后数据仍保留，适用于 SQLite 等场景
 
 ```yaml
 name: 报销审批助手
 start: python app.py
 port: 8080
 icon: "📋"
+volumes:
+  - data
 ```
 
 ---
@@ -322,9 +327,11 @@ blade bg stop BG01 --json
 然后：
 
 ```bash
-blade deploy          # 发布/更新，输出访问地址（转告用户）
-blade deploy status   # 查看当前会话应用的发布状态
-blade undeploy        # 下线
+blade deploy              # 发布/更新，输出访问地址（转告用户）
+blade deploy status       # 查看当前会话应用的发布状态
+blade deploy logs         # 查看运行日志（默认最近 100 行）
+blade deploy logs --tail 200  # 查看最近 200 行日志
+blade undeploy            # 下线
 ```
 
 - 无需传任何参数，会自动从当前目录向上找 `blade-app.yaml` 并识别当前会话。
