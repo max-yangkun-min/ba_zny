@@ -1512,7 +1512,10 @@ export function ChatInput({
     }
 
     applyDraftAppends()
-  }, [applyDraftAppends, draftAppends])
+    // editor 必须在依赖里：草稿可能在 ChatInput 挂载前入队（如 embed 自动建会话），
+    // 首帧 editor 仍为 null（immediatelyRender:false）会被 applyDraftAppends 提前 return，
+    // 需等 editor 就绪后重跑一次才能真正预填（已消费则重跑为 no-op）。
+  }, [applyDraftAppends, draftAppends, editor])
 
   const applySendRequests = useEffectEvent(() => {
     if (!activeSessionId) {

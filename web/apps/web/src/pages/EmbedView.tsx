@@ -1,15 +1,22 @@
-import { useSessionStore } from "@blade-hq/agent-kit/react"
+import { useSessionStore, useUiBridgeStore } from "@blade-hq/agent-kit/react"
 import { ChatView } from "@blade-hq/agent-kit/chat"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useResyncSessionSkills } from "../components/session/useResyncSessionSkills"
 
 /**
  * Minimal embed view: chat-only, no session management UI.
  * Usage: /?mode=embed&session_id=xxx&token=yyy
+ *   &intent=xxx — 嵌入方（如 BH 资源详情）预置开场白：自动建会话 + 预填输入框，
+ *   用户点发送即可，无需先点「开始会话」。
  */
 export function EmbedView({ sessionId: initialSessionId }: { sessionId: string | null }) {
   const [sessionId, setSessionId] = useState(initialSessionId)
   const { isResyncing, resync } = useResyncSessionSkills(sessionId)
+  const intent = new URLSearchParams(window.location.search).get("intent")?.trim() || null
+  const autostartedRef = useRef(false)
+  // autostart 进行中：隐藏手动「开始会话」按钮，否则用户在 createSession 返回前点它
+  // 会并发建出第二个脏会话（autostartedRef 只挡 effect 双跑，挡不住手动点击）。
+  const [autostarting, setAutostarting] = useState(!!intent && !initialSessionId)
 
   useEffect(() => {
     if (sessionId) {
@@ -17,8 +24,33 @@ export function EmbedView({ sessionId: initialSessionId }: { sessionId: string |
     }
   }, [sessionId])
 
+  // 带 intent 且无现成 session 时：自动建会话并把 intent 预填进输入框（只跑一次）。
+  useEffect(() => {
+    if (autostartedRef.current || sessionId || !intent) return
+    autostartedRef.current = true
+    void useSessionStore
+      .getState()
+      .createSession(intent)
+      .then((id) => {
+        useUiBridgeStore.getState().addDraftAppend(id, intent)
+        setSessionId(id)
+      })
+      .catch(() => {
+        // 建会话失败就回退到手动「开始会话」视图（intent 仍预填）。
+        autostartedRef.current = false
+        setAutostarting(false)
+      })
+  }, [sessionId, intent])
+
   if (!sessionId) {
-    return <CreateSessionView onCreated={setSessionId} />
+    if (autostarting) {
+      return (
+        <div className="flex h-screen items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
+          正在打开会话…
+        </div>
+      )
+    }
+    return <CreateSessionView onCreated={setSessionId} intent={intent} />
   }
 
   return (
@@ -37,7 +69,13 @@ export function EmbedView({ sessionId: initialSessionId }: { sessionId: string |
   )
 }
 
-function CreateSessionView({ onCreated }: { onCreated: (id: string) => void }) {
+function CreateSessionView({
+  onCreated,
+  intent,
+}: {
+  onCreated: (id: string) => void
+  intent?: string | null
+}) {
   const createSession = useSessionStore((s) => s.createSession)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -46,10 +84,11 @@ function CreateSessionView({ onCreated }: { onCreated: (id: string) => void }) {
     setLoading(true)
     setError(null)
     try {
-      const id = await createSession()
+      const id = await createSession(intent ?? undefined)
+      if (intent) useUiBridgeStore.getState().addDraftAppend(id, intent)
       onCreated(id)
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(error)
+      const message = err instanceof Error ? err.message : String(err)
       setError(`创建对话失败。${message}`)
       setLoading(false)
     }
