@@ -101,7 +101,7 @@ async def resolve_api_key_user(
     if not token or not token.startswith(KEY_PREFIX):
         return None
     if token.startswith(KEY_V3_PREFIX):
-        # v3 PAT：共享密钥无状态验签 + 即时 provision。验签后再查吊销表：
+        # v3 PAT：blade-oauth 中心化校验 + 即时 provision。验签后再查吊销表：
         # 本地自助 key（落库）被吊销则拒；blade-oauth 身份 PAT 不在库 → 放行。
         from .auth_setup import get_auth
 
@@ -153,7 +153,7 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
         if token is None or not token.startswith(KEY_PREFIX):
             return await call_next(request)
 
-        # v3 PAT：共享密钥离线验签 + 即时 provision。验签后再查吊销表：
+        # v3 PAT：blade-oauth 中心化校验 + 即时 provision。验签后再查吊销表：
         # blade-oauth 身份 PAT 不在本地表 → 纯无状态放行；
         # 用户自助创建的本地 key 落表，被吊销则拒、活跃则同时记 last_used。
         if token.startswith(KEY_V3_PREFIX):

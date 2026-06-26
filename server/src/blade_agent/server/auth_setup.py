@@ -52,8 +52,8 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
     async def provision_user(self, claims: CasdoorClaims) -> User:
         # 只做本地 users / oauth_accounts 表的幂等 upsert。
         # 不再自签 blade-agent 自己的 PAT —— 用户凭证统一由 blade-oauth 签发的
-        # sk-blade-v3- PAT 提供，blade-agent 共享密钥离线验签即可。唯一例外是
-        # mock 模式：本地开发没有 blade-oauth，需要一个本地 key 供 blade deploy 使用。
+        # sk-blade-v3- PAT 提供，blade-agent 通过 blade-oauth 中心化校验即可。
+        # 唯一例外是 mock 模式：本地开发没有 blade-oauth，需要一个本地 key 供 blade deploy 使用。
         username = (
             claims.preferred_username
             or claims.name

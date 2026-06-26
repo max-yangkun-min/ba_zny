@@ -47,6 +47,7 @@ markers = [
     "requires_docker: tests requiring a local Docker daemon and sandbox images",
     "e2e: real network end-to-end tests",
     "process: tests requiring host subprocess, signal, or background-process semantics",
+    "casdoor_real_flow: casdoor 登录重定向/回调流程测试，使用非 mock auth harness（mock:false）",
 ]
 
 [tool.ruff]

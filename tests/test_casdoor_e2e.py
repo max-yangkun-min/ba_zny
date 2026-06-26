@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
 
+
+@pytest.mark.casdoor_real_flow
 def test_casdoor_login_flow_round_trip(client, auth_harness) -> None:
     token = auth_harness.issue_token(
         sub="casdoor-user-1",

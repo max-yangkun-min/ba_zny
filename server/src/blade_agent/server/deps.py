@@ -432,7 +432,7 @@ def get_gitea_pat(user_id: str, *, blocking: bool = False) -> str | None:
     return hit[1] if hit is not None else None
 
 
-def compose_blade_cli_env(user_id: str, *, session_id: str | None = None) -> dict[str, str]:
+def compose_blade_cli_env(user_id: str, *, session_id: str | None = None, bearer_token: str | None = None) -> dict[str, str]:
     """生成 Blade CLI 用的环境变量，写入 RuntimeEnvStore 后由沙盒透传。
 
     URL 决策顺序：
@@ -453,9 +453,9 @@ def compose_blade_cli_env(user_id: str, *, session_id: str | None = None) -> dic
         env["BLADE_API_URL"] = rewrite_loopback_proxy(base)
 
     store = _api_key_store
-    # 沙盒内 blade CLI 回调本服务需要 token：优先用历史本地 key，否则即时签发一枚
-    # 临时 v3 PAT（代表会话用户、不落库）。v3/JWT 用户没有本地 key，靠后者兜底。
-    token = (store.first_active_v3_plaintext(user_id) if store is not None else None) or _mint_session_pat(user_id)
+    # 沙盒内 blade CLI 回调本服务需要 token：优先用历史本地 key；如果调用方传入
+    # 当前请求 bearer，则向 blade-oauth 现签一枚用户级 PAT。
+    token = (store.first_active_v3_plaintext(user_id) if store is not None else None) or _mint_session_pat(user_id, bearer_token=bearer_token)
     if token:
         env["BLADE_API_TOKEN"] = token
     else:
@@ -480,12 +480,40 @@ def _append_no_proxy(current: str | None) -> str:
     return ",".join(entries)
 
 
-def _mint_session_pat(user_id: str) -> str | None:
-    """为下游**机器调用**（沙盒 blade CLI / Skill Registry）即时签发一枚 v3 PAT。
+def _issue_blade_oauth_pat(*, bearer_token: str, name: str) -> tuple[str, dict[str, object]]:
+    """Ask blade-oauth to issue an opaque v3 PAT for the bearer user."""
+    from .auth_setup import get_auth
 
-    代表会话用户做内部调用；**不落库、不作为用户的默认令牌**（不产生 user_api_keys
-    行 churn），用完即弃。这与「BA 不再为用户自动建默认 PAT」并不冲突——用户身份
-    的默认令牌由 blade-oauth 管，这里只是会话内部的机器令牌。
+    if not bearer_token:
+        raise RuntimeError("blade-oauth bearer token is required to issue PAT")
+    endpoint = get_auth().config.oauth.internal_endpoint.rstrip("/")
+    try:
+        response = httpx.post(
+            f"{endpoint}/api/v1/pat/v3",
+            headers={"Authorization": f"Bearer {bearer_token}"},
+            json={"name": name},
+            timeout=5.0,
+        )
+    except httpx.HTTPError as exc:
+        raise RuntimeError("blade-oauth PAT issuing service unavailable") from exc
+    if response.status_code >= 500:
+        raise RuntimeError("blade-oauth PAT issuing service unavailable")
+    if response.status_code in {401, 403}:
+        raise RuntimeError("current token is not accepted by blade-oauth for PAT issuing")
+    if response.status_code >= 400:
+        raise RuntimeError(f"blade-oauth PAT issuing failed: HTTP {response.status_code}")
+    payload = response.json()
+    token = str(payload.get("token") or "")
+    if not token.startswith("sk-blade-v3-"):
+        raise RuntimeError("blade-oauth returned invalid PAT")
+    return token, payload
+
+
+def _mint_session_pat(user_id: str, *, bearer_token: str | None = None) -> str | None:
+    """为下游机器调用获取一枚用户 PAT。
+
+    真模式通过当前请求 bearer 调 blade-oauth 签发；没有 bearer 时只能复用已保存的
+    本地 key，或返回 None。mock 模式仍可用 SDK 内存 PAT 维持本地/CI 流程。
     """
     user_db = _user_db
     if user_db is None:
@@ -501,24 +529,35 @@ def _mint_session_pat(user_id: str) -> str | None:
 
         from .auth_setup import get_auth
 
-        return get_auth().issue_personal_access_token(
-            CasdoorClaims(sub=casdoor_sub, preferred_username=user.username),
-            name="会话内部令牌",
-        )
+        auth = get_auth()
+        if auth.config.oauth.mock:
+            return auth.issue_personal_access_token(
+                CasdoorClaims(sub=casdoor_sub, preferred_username=user.username),
+                name="会话内部令牌",
+            )
+        if bearer_token:
+            token, _ = _issue_blade_oauth_pat(
+                bearer_token=bearer_token,
+                name="会话内部令牌",
+            )
+            return token
+        logger.warning("mint session pat skipped for user %s: no blade-oauth bearer token", user_id)
+        return None
     except Exception:
         logger.warning("mint session pat failed for user %s", user_id, exc_info=True)
         return None
 
 
-def get_registry_pat_for_user(user_id: str) -> str | None:
+def get_registry_pat_for_user(user_id: str, *, bearer_token: str | None = None) -> str | None:
     """Return a PAT for BA-to-Skill-Registry calls on behalf of the user.
 
-    调用方应优先用请求携带的 blade-oauth v3 PAT/JWT（``AuthenticatedUser.token``）；
-    本函数兜底：先取历史本地 key，否则即时签发一枚临时 v3 PAT（不落库）。
+    调用方应传入请求携带的 blade-oauth v3 PAT/JWT（``AuthenticatedUser.token``）；
+    本函数先取历史本地 key，否则用 bearer 向 blade-oauth 签发；mock 模式可即时
+    签发内存 PAT。
     """
     store = _api_key_store
     stored = store.first_active_v3_plaintext(user_id) if store is not None else None
-    return stored or _mint_session_pat(user_id)
+    return stored or _mint_session_pat(user_id, bearer_token=bearer_token)
 
 
 def get_scheduled_task_store() -> ScheduledTaskStore:

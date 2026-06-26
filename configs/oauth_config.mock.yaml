@@ -76,6 +76,4 @@ cookie:
 
 jwks_cache_ttl_seconds: 300
 
-pat:
-  signing_secret: "change-me-shared-pat-secret"
 callback_base_url: null   # 一般不用，仅在 request 完全没 Host 时才兜底

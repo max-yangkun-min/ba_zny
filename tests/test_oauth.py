@@ -125,6 +125,7 @@ def test_auth_providers_returns_shared_router_shape(client) -> None:
     }
 
 
+@pytest.mark.casdoor_real_flow
 def test_login_redirects_to_casdoor(client, auth_harness) -> None:
     response = client.get(
         "/api/auth/login",
@@ -149,6 +150,7 @@ def test_login_rejects_untrusted_redirect(client) -> None:
     assert response.json() == {"detail": "next origin is not allowed"}
 
 
+@pytest.mark.casdoor_real_flow
 def test_callback_sets_cookie_and_redirects(client, auth_harness) -> None:
     access_token = auth_harness.issue_token(
         sub="casdoor-sub-9",
@@ -174,6 +176,7 @@ def test_callback_sets_cookie_and_redirects(client, auth_harness) -> None:
     assert me_response.json()["username"] == "casdoor-user"
 
 
+@pytest.mark.casdoor_real_flow
 def test_callback_uses_email_when_username_claims_are_missing(client, auth_harness) -> None:
     access_token = auth_harness.issue_token(
         sub="casdoor-email-user",
@@ -194,6 +197,7 @@ def test_callback_uses_email_when_username_claims_are_missing(client, auth_harne
     assert me_response.json()["username"] == "alice@example.com"
 
 
+@pytest.mark.casdoor_real_flow
 def test_callback_hides_internal_error_details(client) -> None:
     state = _authorize_callback_flow(client)
     callback_response = client.get(

@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import base64
-import json
+import asyncio
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -47,7 +46,9 @@ def _bearer(key: str) -> dict[str, str]:
 def test_post_returns_plaintext_and_masked_consistent(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
 
-    resp = client.post("/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "laptop"})
+    resp = client.post(
+        "/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "laptop"}
+    )
     assert resp.status_code == 201
     body = resp.json()
     assert body["plaintext"].startswith("sk-blade-")
@@ -60,12 +61,44 @@ def test_post_returns_plaintext_and_masked_consistent(tmp_path: Path) -> None:
     assert body["plaintext"].endswith(suffix)
 
 
+def test_post_api_key_uses_blade_oauth_issuer_in_real_mode(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    client = _make_client(tmp_path)
+    auth = get_auth()
+    monkeypatch.setattr(auth.config.oauth, "mock", False)
+    captured: dict[str, str] = {}
+
+    def fake_issue(*, bearer_token: str, name: str):
+        captured["bearer_token"] = bearer_token
+        captured["name"] = name
+        return f"{KEY_V3_PREFIX}{'a' * 32}", {"token": f"{KEY_V3_PREFIX}{'a' * 32}"}
+
+    monkeypatch.setattr(deps, "_issue_blade_oauth_pat", fake_issue)
+    headers = _casdoor_auth("real-user")
+
+    resp = client.post(
+        "/api/user/api-keys/", headers=headers, json={"name": "real-mode"}
+    )
+
+    assert resp.status_code == 201
+    body = resp.json()
+    assert body["plaintext"] == f"{KEY_V3_PREFIX}{'a' * 32}"
+    assert captured == {
+        "bearer_token": headers["Authorization"].removeprefix("Bearer "),
+        "name": "real-mode",
+    }
+
+
 def test_list_returns_keys_created_for_this_user(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
 
     client.post("/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "a"})
     client.post("/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "b"})
-    client.post("/api/user/api-keys/", headers=_casdoor_auth("u2"), json={"name": "u2-key"})
+    client.post(
+        "/api/user/api-keys/", headers=_casdoor_auth("u2"), json={"name": "u2-key"}
+    )
 
     resp = client.get("/api/user/api-keys/", headers=_casdoor_auth("u1"))
     assert resp.status_code == 200
@@ -84,7 +117,9 @@ def test_rename_persists_new_name(tmp_path: Path) -> None:
     key_id = created["key"]["id"]
 
     resp = client.patch(
-        f"/api/user/api-keys/{key_id}", headers=_casdoor_auth("u1"), json={"name": "new"}
+        f"/api/user/api-keys/{key_id}",
+        headers=_casdoor_auth("u1"),
+        json={"name": "new"},
     )
     assert resp.status_code == 200
     assert resp.json()["name"] == "new"
@@ -109,7 +144,9 @@ def test_rename_empty_name_returns_422(tmp_path: Path) -> None:
 def test_delete_removes_from_list(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     # 建两条：删一条时不会触发「最后一个不可删」规则
-    client.post("/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "keep"})
+    client.post(
+        "/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "keep"}
+    )
     created = client.post(
         "/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "to-delete"}
     ).json()
@@ -132,7 +169,9 @@ def test_delete_allows_last_api_key(tmp_path: Path) -> None:
     listed = client.get("/api/user/api-keys/", headers=_casdoor_auth("u1")).json()
     assert len(listed) == 1
 
-    resp = client.delete(f"/api/user/api-keys/{created['key']['id']}", headers=_casdoor_auth("u1"))
+    resp = client.delete(
+        f"/api/user/api-keys/{created['key']['id']}", headers=_casdoor_auth("u1")
+    )
     assert resp.status_code == 204
     assert client.get("/api/user/api-keys/", headers=_casdoor_auth("u1")).json() == []
 
@@ -163,10 +202,15 @@ def test_quota_enforcement_returns_409(tmp_path: Path) -> None:
     headers = _casdoor_auth("u1")
     # 无自动建 key，手工造满 20 个上限
     for i in range(20):
-        assert client.post(
-            "/api/user/api-keys/", headers=headers, json={"name": f"k{i}"}
-        ).status_code == 201
-    resp = client.post("/api/user/api-keys/", headers=headers, json={"name": "overflow"})
+        assert (
+            client.post(
+                "/api/user/api-keys/", headers=headers, json={"name": f"k{i}"}
+            ).status_code
+            == 201
+        )
+    resp = client.post(
+        "/api/user/api-keys/", headers=headers, json={"name": "overflow"}
+    )
     assert resp.status_code == 409
     assert "上限" in resp.json()["detail"]
 
@@ -203,7 +247,11 @@ def test_skill_store_stats_uses_user_scoped_v3_pat(tmp_path: Path, monkeypatch) 
 
     def fake_stats(registry_token: str | None = None):
         captured["token"] = registry_token
-        return {"remote_configured": True, "remote_connected": True, "installed_skill_count": 0}
+        return {
+            "remote_configured": True,
+            "remote_connected": True,
+            "installed_skill_count": 0,
+        }
 
     monkeypatch.setattr(deps.get_engine(), "get_global_skill_stats", fake_stats)
 
@@ -218,11 +266,40 @@ def test_blade_cli_env_mints_v3_pat_when_no_local_key(tmp_path: Path) -> None:
     临时 v3 PAT 注入 BLADE_API_TOKEN，保证沙盒内 blade CLI 能回调本服务。"""
     client = _make_client(tmp_path)
     # 触发 provisioner 写入 users + casdoor 绑定
-    assert client.get("/api/user/api-keys/", headers=_casdoor_auth("u1")).status_code == 200
+    assert (
+        client.get("/api/user/api-keys/", headers=_casdoor_auth("u1")).status_code
+        == 200
+    )
 
     env = deps.compose_blade_cli_env("u1")
 
     assert env["BLADE_API_TOKEN"].startswith(KEY_V3_PREFIX)
+
+
+def test_blade_cli_env_uses_blade_oauth_issuer_in_real_mode(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    client = _make_client(tmp_path)
+    assert (
+        client.get("/api/user/api-keys/", headers=_casdoor_auth("u-real")).status_code
+        == 200
+    )
+    auth = get_auth()
+    monkeypatch.setattr(auth.config.oauth, "mock", False)
+    captured: dict[str, str] = {}
+
+    def fake_issue(*, bearer_token: str, name: str):
+        captured["bearer_token"] = bearer_token
+        captured["name"] = name
+        return f"{KEY_V3_PREFIX}{'b' * 32}", {"token": f"{KEY_V3_PREFIX}{'b' * 32}"}
+
+    monkeypatch.setattr(deps, "_issue_blade_oauth_pat", fake_issue)
+
+    env = deps.compose_blade_cli_env("u-real", bearer_token="browser-access-token")
+
+    assert env["BLADE_API_TOKEN"] == f"{KEY_V3_PREFIX}{'b' * 32}"
+    assert captured == {"bearer_token": "browser-access-token", "name": "会话内部令牌"}
 
 
 def test_blade_cli_env_bypasses_proxy_for_host_docker_internal(
@@ -248,10 +325,8 @@ def test_auto_registry_pat_uses_bound_casdoor_subject(tmp_path: Path) -> None:
     token = deps.get_registry_pat_for_user(user.id)
 
     assert token is not None
-    payload = token.removeprefix(KEY_V3_PREFIX).split(".")[1]
-    padded = payload + "=" * (-len(payload) % 4)
-    claims = json.loads(base64.urlsafe_b64decode(padded))
-    assert claims["sub"] == "casdoor-sub"
+    claims = asyncio.run(get_auth().verify(token))
+    assert claims.sub == "casdoor-sub"
     assert user.id != "casdoor-sub"
 
 
@@ -280,7 +355,9 @@ def test_revoked_api_key_returns_401_with_revoked(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     record_id, plaintext = _provision_user_and_key(client, "u1")
     # 再建一条（语义清晰：被吊销的不是唯一一条）
-    client.post("/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "keep"})
+    client.post(
+        "/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "keep"}
+    )
     deps.get_api_key_store().revoke("u1", record_id)
 
     resp = client.get("/api/user/api-keys/", headers=_bearer(plaintext))
@@ -298,7 +375,9 @@ def test_revoked_local_v3_key_returns_401_with_revoked(tmp_path: Path) -> None:
     plaintext = created["plaintext"]
     assert plaintext.startswith("sk-blade-v3-")
     # 再建一条（语义清晰）
-    client.post("/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "keep"})
+    client.post(
+        "/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "keep"}
+    )
 
     deps.get_api_key_store().revoke("u1", created["key"]["id"])
 

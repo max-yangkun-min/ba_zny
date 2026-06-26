@@ -18,7 +18,7 @@ _TIMEOUT_SECONDS = 10
 
 
 def _registry_token(auth: AuthenticatedUser) -> str | None:
-    return auth.token or get_registry_pat_for_user(auth.user_id)
+    return get_registry_pat_for_user(auth.user_id, bearer_token=auth.token) or auth.token
 
 
 async def _proxy(target: str, *, registry_token: str | None = None) -> Any:

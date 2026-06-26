@@ -168,23 +168,32 @@ oauth:
   deploy_mode: box
   public_port: 19000
   fallback_endpoint: https://casdoor.example
+  mock: true
+  mock_users:
+    - sub: test-mock-user
+      preferred_username: test-mock-user
 
 cookie:
   name: blade_token
   secure: false
   same_site: lax
 
-pat:
-  signing_secret: test-pat-signing-secret-32-bytes
-
 jwks_cache_ttl_seconds: 300
 """
 
 
+# casdoor 登录重定向/回调流程测试用：非 mock 模式。SDK 0.4.13 起 mock 登录会
+# short-circuit 直接 mint（不跳 Casdoor），所以「测真 authorize→callback 重定向」
+# 必须走 mock:false，靠 build_auth 换入的 FakeVerifier / FakeOidcClient 离线兜底。
+_AUTH_YAML_CONTENT_REALMODE = _AUTH_YAML_CONTENT.replace("mock: true", "mock: false")
+
+
 @pytest.fixture
-def auth_yaml(tmp_path: Path) -> Path:
+def auth_yaml(tmp_path: Path, request: pytest.FixtureRequest) -> Path:
+    real_flow = request.node.get_closest_marker("casdoor_real_flow") is not None
+    content = _AUTH_YAML_CONTENT_REALMODE if real_flow else _AUTH_YAML_CONTENT
     path = tmp_path / "oauth_config.yaml"
-    path.write_text(_AUTH_YAML_CONTENT, encoding="utf-8")
+    path.write_text(content, encoding="utf-8")
     return path
 
 

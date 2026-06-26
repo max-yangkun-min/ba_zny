@@ -142,7 +142,13 @@ def create_api_key(
             preferred_username=user.username,
             picture=user.avatar_url,
         )
-        plaintext = auth.issue_personal_access_token(claims, name=body.name)
+        if auth.config.oauth.mock:
+            plaintext = auth.issue_personal_access_token(claims, name=body.name)
+        else:
+            plaintext, _ = deps._issue_blade_oauth_pat(  # noqa: SLF001 - same server package
+                bearer_token=current_auth.token or "",
+                name=body.name,
+            )
         record, plaintext = store.create_with_plaintext(user_id, body.name, plaintext)
     except ApiKeyQuotaExceeded as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

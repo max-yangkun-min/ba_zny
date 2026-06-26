@@ -62,7 +62,6 @@ _SCENARIO_INIT_STATE_PATH = Path(".agent") / "scenario" / "runtime_state.json"
 _INIT_SCRIPT_OUTPUT_LIMIT = 4000
 _SECRET_VALUE_RE = re.compile(r"\b(sk-[A-Za-z0-9_-]{8,}|pk-[A-Za-z0-9_-]{8,})\b")
 
-
 async def _validate_socket_payload(
     sio: socketio.AsyncServer,
     sid: str,
@@ -80,7 +79,6 @@ async def _validate_socket_payload(
             to=sid,
         )
         return None
-
 
 def _coerce_runtime_env(value: Any) -> dict[str, str] | None:
     """校验 chat:send 的 runtime_env，必须是扁平的 str->str 对象。非法返回 None。"""
@@ -540,7 +538,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         # sk-blade-v3-* 是 blade-oauth 签发的 PAT，可被下游 Skill Registry 识别；
         # 旧 sk-blade-* 是 BA 本地 legacy key，只能在本服务内查表，不能透传。
         if token.startswith(API_KEY_V3_PREFIX):
-            # v3 PAT：共享密钥无状态验签 + 即时 provision。验签后查吊销表：
+            # v3 PAT：blade-oauth 中心化校验 + 即时 provision。验签后查吊销表：
             # 本地自助 key 被吊销则拒；blade-oauth 身份 PAT 不在库 → 放行。
             try:
                 claims = await blade_auth.verify(token)
@@ -574,9 +572,11 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         username = getattr(auth_user, "username", None) or getattr(auth_user, "name", None)
         if not isinstance(user_id, str) or not isinstance(username, str):
             return False
-        # 透传给下游 Skill Registry 的令牌必须 user-scoped：取本地 key 或即时签发用户级
-        # v3 PAT。不回落到连接原始 token——legacy 本地 key / service token 都不能代表用户。
-        registry_token = get_registry_pat_for_user(user_id)
+        # 透传给下游 Skill Registry 的令牌必须 user-scoped：优先取本地 key；若当前
+        # 连接令牌可被 blade-oauth 接受，则用它现签一枚用户级 v3 PAT。
+        registry_token = get_registry_pat_for_user(user_id, bearer_token=token)
+        if registry_token is None and token.startswith(API_KEY_V3_PREFIX):
+            registry_token = token
         access_host = extract_session_access_host(environ)
         await sio.save_session(
             sid,

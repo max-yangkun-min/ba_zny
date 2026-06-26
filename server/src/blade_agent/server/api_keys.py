@@ -22,7 +22,7 @@ KEY_PREFIX = "sk-blade-"
 """所有合法 key 的固定前缀。Bearer 不以此前缀开头时 middleware 应当放行给 cookie 鉴权。"""
 
 KEY_V3_PREFIX = "sk-blade-v3-"
-"""当前唯一的 PAT 前缀。HS256 + 共享 pat.signing_secret 离线验签。
+"""当前唯一的 PAT 前缀。blade-oauth 中心化校验。
 
 两类 v3 令牌共用此前缀、共用验证路径，靠「是否在本地表」区分：
 - blade-oauth 签发的身份 PAT：不在本地 ``user_api_keys`` 表 → 纯无状态、不可本地吊销；

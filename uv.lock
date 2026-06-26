@@ -364,7 +364,7 @@ requires-dist = [
     { name = "authlib", specifier = ">=1.3.1" },
     { name = "blade-agent-core", editable = "core" },
     { name = "blade-agent-host", editable = "host" },
-    { name = "blade-auth-client", extras = ["fastapi", "socketio"], specifier = ">=0.4.12,<0.5" },
+    { name = "blade-auth-client", extras = ["fastapi", "socketio"], specifier = ">=0.4.13,<0.5" },
     { name = "croniter", specifier = ">=6.0.0" },
     { name = "docker", specifier = ">=7.0.0" },
     { name = "fastapi", specifier = ">=0.115.0" },
@@ -382,7 +382,7 @@ requires-dist = [
 
 [[package]]
 name = "blade-auth-client"
-version = "0.4.12"
+version = "0.4.13"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
@@ -392,9 +392,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "sqlalchemy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b0/c4/66d43a394d69be65b9c6262623945e3ac1a0c0c4cd7327c66c736c1629b1/blade_auth_client-0.4.12.tar.gz", hash = "sha256:9339410d7c58e4a30917ebf35956bec6fca75404614dc1e23bf983b07c872709", size = 138777, upload-time = "2026-06-25T02:43:01.957Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/71/f4/86b9061335e3d84da20a4d912012b71c41cddfc3a75b19468590823b0341/blade_auth_client-0.4.13.tar.gz", hash = "sha256:18b72561bddfb36f6b90edb71374999fa23d134a57a44389111d2c16bd2a0293", size = 139167, upload-time = "2026-06-25T10:04:11.379Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/37/65/2861cabf7f04e05895d9eb9ec7e8d99f3e07df540c66315bf543c092aca4/blade_auth_client-0.4.12-py3-none-any.whl", hash = "sha256:802304f4f493a9fbd2bb3dd4037b50e9e2e5aa0eceb01c7546e06e5a6625c25d", size = 52582, upload-time = "2026-06-25T02:43:00.501Z" },
+    { url = "https://files.pythonhosted.org/packages/87/6a/b0f68667b8cda2b763798756022b11c6a5a53b9ab60ee635a091aba6f2d8/blade_auth_client-0.4.13-py3-none-any.whl", hash = "sha256:2dc9d993029472fa3338947a97d9e2f4d10abddcb66f0b41a648761a13adc7cb", size = 52959, upload-time = "2026-06-25T10:04:10.059Z" },
 ]
 
 [package.optional-dependencies]

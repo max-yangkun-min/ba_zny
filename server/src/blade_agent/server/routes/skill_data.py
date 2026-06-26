@@ -100,7 +100,7 @@ def _sync_skill_data_to_test_session(
 
 
 def _build_registry_auth_headers(auth_user: AuthenticatedUser) -> dict[str, str] | None:
-    token = auth_user.token or get_registry_pat_for_user(auth_user.user_id)
+    token = get_registry_pat_for_user(auth_user.user_id, bearer_token=auth_user.token) or auth_user.token
     if not token:
         return None
     return {"Authorization": f"Bearer {token}"}
@@ -225,7 +225,7 @@ def skill_add_resource(
             body.model_dump(),
             skill_registry=engine.skill_registry,
             registry_url=registry_url,
-            registry_token=get_registry_pat_for_user(auth_user.user_id),
+            registry_token=get_registry_pat_for_user(auth_user.user_id, bearer_token=auth_user.token),
             sandbox_path=sandbox,
         )
         if result["success"]:
@@ -432,7 +432,7 @@ def init_skill_from_registry(
         resolved = engine.skill_registry.resolve_skill(
             skill_id,
             sandbox / ".tmp_skills",
-            registry_token=get_registry_pat_for_user(auth_user.user_id),
+            registry_token=get_registry_pat_for_user(auth_user.user_id, bearer_token=auth_user.token),
         )
         if not resolved:
             raise HTTPException(404, f"Skill '{skill_id}' not found")

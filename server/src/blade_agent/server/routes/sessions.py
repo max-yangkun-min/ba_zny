@@ -89,7 +89,7 @@ _resolve_import_target = _session_import_target
 
 
 def _registry_token(auth: AuthenticatedUser) -> str | None:
-    return auth.token or get_registry_pat_for_user(auth.user_id)
+    return get_registry_pat_for_user(auth.user_id, bearer_token=auth.token) or auth.token
 
 
 class CreateSessionRequest(BaseModel):

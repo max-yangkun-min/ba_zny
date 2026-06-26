@@ -22,9 +22,5 @@ cookie:
   secure: false
   same_site: lax
 
-pat:
-  # Must match Skill Registry in local unified-login setups.
-  signing_secret: local-dev-shared-sk-blade-v2-signing-secret
-
 jwks_cache_ttl_seconds: 300
 callback_base_url: null
