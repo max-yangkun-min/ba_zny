@@ -171,6 +171,15 @@ class BladeAgentClient:
             raise TypeError(f"unexpected upload response: {type(payload).__name__}")
         return UploadResult.from_payload(payload)
 
+    async def download_file(self, session_id: str, file_path: str) -> bytes:
+        """Download a file from the session workspace, returning raw bytes.
+
+        GET /api/sessions/{session_id}/files/{file_path}
+        """
+        return await self._rest.get_bytes(
+            f"/api/sessions/{session_id}/files/{quote(file_path, safe='')}"
+        )
+
     async def upload_session_skill(
         self,
         session_id: str,
