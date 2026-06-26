@@ -36,6 +36,15 @@ class RestClient:
         response.raise_for_status()
         return response.json()
 
+    async def get_bytes(self, path: str, *, params: dict[str, Any] | None = None) -> bytes:
+        # Override Accept: the client default is application/json, but file
+        # downloads return raw bytes (text or binary).
+        response = await (await self.open()).get(
+            path, params=params, headers={"Accept": "*/*"}
+        )
+        response.raise_for_status()
+        return response.content
+
     async def post_json(self, path: str, *, json: dict[str, Any]) -> Any:
         response = await (await self.open()).post(path, json=json)
         response.raise_for_status()
