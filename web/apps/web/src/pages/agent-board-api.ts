@@ -1,3 +1,5 @@
+import { apiFetch, apiFetchText } from "@blade-hq/agent-kit/react"
+
 export interface AgentBoardRepoSyncResult {
   repo_sync_state?: "ok" | "failed" | "skipped"
   repo_sync_message?: string
@@ -39,6 +41,24 @@ export async function fetchProjectFile(
   const resp = await fetch(`${API}/projects/${projectId}/files/${encodeURIComponent(filePath)}`)
   if (!resp.ok) throw new Error("Failed to load file")
   return resp.json()
+}
+
+export async function fetchSessionDirEntries(sessionId: string, dirPath: string): Promise<AgentBoardDirEntry[]> {
+  return apiFetch<AgentBoardDirEntry[]>(`/api/sessions/${sessionId}/ls/${encodeURIComponent(dirPath)}`)
+}
+
+export async function fetchSessionFile(sessionId: string, filePath: string): Promise<AgentBoardFileContent> {
+  const name = filePath.split("/").filter(Boolean).at(-1) ?? filePath
+  const content = await apiFetchText(`/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}`)
+  return { path: filePath, name, content }
+}
+
+export async function saveSessionFile(sessionId: string, filePath: string, content: string): Promise<void> {
+  await apiFetch(`/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ content }),
+  })
 }
 
 export interface AgentBoardPullRequest {

@@ -28,6 +28,10 @@ import {
   LayoutGrid,
   Loader2,
   MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
   Pencil,
   Plus,
   Rocket,
@@ -45,6 +49,9 @@ import {
 import {
   fetchDirEntries,
   fetchProjectFile,
+  fetchSessionDirEntries,
+  fetchSessionFile,
+  saveSessionFile,
   syncProjectRepo,
   type AgentBoardDirEntry,
 } from "./agent-board-api"
@@ -638,6 +645,8 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
   const queryClient = useQueryClient()
   const registerCreatedSession = useSessionStore((s) => s.registerCreatedSession)
   const [activeSessionId, setActiveSessionIdRaw] = useState<string | null>(urlSessionId)
+  const [showLeftPanel, setShowLeftPanel] = useState(true)
+  const [showRightPanel, setShowRightPanel] = useState(true)
   useEffect(() => {
     if (urlSessionId) {
       setActiveSessionIdRaw(urlSessionId)
@@ -796,84 +805,116 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
     [projectId, queryClient, activeSessionId, setActiveSessionId],
   )
 
+  const layoutControls = (
+    <div className="flex items-center gap-0.5">
+      <button
+        type="button"
+        className={`grid h-6 w-6 shrink-0 place-items-center rounded-md transition-colors ${
+          showLeftPanel
+            ? "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+            : "bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))]"
+        }`}
+        onClick={() => setShowLeftPanel((v) => !v)}
+        title={showLeftPanel ? "隐藏对话列表" : "显示对话列表"}
+      >
+        {showLeftPanel ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}
+      </button>
+      <button
+        type="button"
+        className={`grid h-6 w-6 shrink-0 place-items-center rounded-md transition-colors ${
+          showRightPanel
+            ? "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+            : "bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))]"
+        }`}
+        onClick={() => setShowRightPanel((v) => !v)}
+        title={showRightPanel ? "隐藏侧边面板" : "显示侧边面板"}
+      >
+        {showRightPanel ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+      </button>
+    </div>
+  )
+
   return (
     <PanelGroup direction="horizontal" className="h-full overflow-hidden">
-      <Panel defaultSize={18} minSize={12}>
-      {/* Session list */}
-      <aside className="h-full overflow-hidden border-r border-[hsl(var(--border))] bg-[#fbfbfc]">
-        <div className="relative flex items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3.5 py-3">
-          <div>
-            <h3 className="text-[13px] font-extrabold">项目对话</h3>
-            <p className="mt-1 text-[11px] leading-4 text-[hsl(var(--muted-foreground))]">
-              后台任务在「任务进度」卡片中查看
-            </p>
-          </div>
-          <button
-            type="button"
-            className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 text-sm font-extrabold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/20"
-            title="新建对话"
-            onClick={() => void createConversation()}
-          >
-            {creatingType ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
-          </button>
-        </div>
-
-        {sessionsQuery.isLoading ? (
-          <p className="px-3.5 py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">加载中...</p>
-        ) : sessions.length === 0 ? (
-          <p className="px-3.5 py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">
-            还没有对话，点击 + 创建
-          </p>
-        ) : (
-          sessions.map((session) => {
-            const isActive = session.session_id === (activeSession?.session_id ?? null)
-            const isWorkerSession = isWorkerTaskSession(session)
-            const typeLabel = isWorkerSession ? "卡片后台" : session.biz_role_id
-            const title = getSessionTitle(session)
-            return (
-              <div
-                key={session.session_id}
-                className={`group flex items-start border-b border-[hsl(var(--border))] ${
-                  isActive ? "bg-[hsl(var(--primary))]/10" : "bg-transparent hover:bg-[hsl(var(--muted))]"
-                }`}
-              >
-                <button
-                  type="button"
-                  className="min-w-0 flex-1 px-3.5 py-3 text-left"
-                  onClick={() => setActiveSessionId(session.session_id)}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <strong className="block truncate text-[13px] font-bold">
-                      {title}
-                    </strong>
-                    <span className="shrink-0 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
-                      {typeLabel}
-                    </span>
-                  </div>
-                  <span className="mt-0.5 block text-xs text-[hsl(var(--muted-foreground))]">
-                    {isWorkerSession
-                      ? "任务卡片上的后台对话"
-                      : new Date(session.created_at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}
-                  </span>
-                </button>
-                {!isWorkerSession ? (
-                  <button
-                    type="button"
-                    className="mr-2 mt-3 grid h-5 w-5 shrink-0 place-items-center rounded opacity-0 transition-opacity hover:bg-[hsl(var(--muted))] group-hover:opacity-100"
-                    title="从项目中移除"
-                    onClick={() => void removeSession(session)}
-                  >
-                    <X size={12} className="text-[hsl(var(--muted-foreground))]" />
-                  </button>
-                ) : null}
+      {showLeftPanel ? (
+        <>
+          <Panel defaultSize={18} minSize={12}>
+          {/* Session list */}
+          <aside className="h-full overflow-hidden border-r border-[hsl(var(--border))] bg-[#fbfbfc]">
+            <div className="relative flex items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3.5 py-3">
+              <div>
+                <h3 className="text-[13px] font-extrabold">项目对话</h3>
+                <p className="mt-1 text-[11px] leading-4 text-[hsl(var(--muted-foreground))]">
+                  后台任务在「任务进度」卡片中查看
+                </p>
               </div>
-            )
-          })
-        )}
-      </aside>
-      </Panel>
+              <button
+                type="button"
+                className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 text-sm font-extrabold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/20"
+                title="新建对话"
+                onClick={() => void createConversation()}
+              >
+                {creatingType ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
+              </button>
+            </div>
 
-      <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
+            {sessionsQuery.isLoading ? (
+              <p className="px-3.5 py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">加载中...</p>
+            ) : sessions.length === 0 ? (
+              <p className="px-3.5 py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">
+                还没有对话，点击 + 创建
+              </p>
+            ) : (
+              sessions.map((session) => {
+                const isActive = session.session_id === (activeSession?.session_id ?? null)
+                const isWorkerSession = isWorkerTaskSession(session)
+                const typeLabel = isWorkerSession ? "卡片后台" : session.biz_role_id
+                const title = getSessionTitle(session)
+                return (
+                  <div
+                    key={session.session_id}
+                    className={`group flex items-start border-b border-[hsl(var(--border))] ${
+                      isActive ? "bg-[hsl(var(--primary))]/10" : "bg-transparent hover:bg-[hsl(var(--muted))]"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      className="min-w-0 flex-1 px-3.5 py-3 text-left"
+                      onClick={() => setActiveSessionId(session.session_id)}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <strong className="block truncate text-[13px] font-bold">
+                          {title}
+                        </strong>
+                        <span className="shrink-0 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
+                          {typeLabel}
+                        </span>
+                      </div>
+                      <span className="mt-0.5 block text-xs text-[hsl(var(--muted-foreground))]">
+                        {isWorkerSession
+                          ? "任务卡片上的后台对话"
+                          : new Date(session.created_at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                      </span>
+                    </button>
+                    {!isWorkerSession ? (
+                      <button
+                        type="button"
+                        className="mr-2 mt-3 grid h-5 w-5 shrink-0 place-items-center rounded opacity-0 transition-opacity hover:bg-[hsl(var(--muted))] group-hover:opacity-100"
+                        title="从项目中移除"
+                        onClick={() => void removeSession(session)}
+                      >
+                        <X size={12} className="text-[hsl(var(--muted-foreground))]" />
+                      </button>
+                    ) : null}
+                  </div>
+                )
+              })
+            )}
+          </aside>
+          </Panel>
+          <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
+        </>
+      ) : null}
 
       <Panel minSize={30}>
       {/* Session preview */}
@@ -893,19 +934,24 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
             void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
           }}
           surface="embedded"
+          layoutControls={layoutControls}
         />
       ) : (
-        <div className="grid h-full min-w-0 place-items-center overflow-hidden border-r border-[hsl(var(--border))] bg-[hsl(var(--card))] p-8 text-sm text-[hsl(var(--muted-foreground))]">
+        <div className="relative grid h-full min-w-0 place-items-center overflow-hidden border-r border-[hsl(var(--border))] bg-[hsl(var(--card))] p-8 text-sm text-[hsl(var(--muted-foreground))]">
+          <div className="absolute right-2 top-2">{layoutControls}</div>
           选择或创建一个对话
         </div>
       )}
       </Panel>
 
-      <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
-
-      <Panel defaultSize={28} minSize={18}>
-      <ChatTaskSidePanel projectId={projectId} project={project} sessionId={activeSession?.session_id ?? null} />
-      </Panel>
+      {showRightPanel ? (
+        <>
+          <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
+          <Panel defaultSize={28} minSize={18}>
+          <ChatTaskSidePanel projectId={projectId} project={project} sessionId={activeSession?.session_id ?? null} />
+          </Panel>
+        </>
+      ) : null}
     </PanelGroup>
   )
 }
@@ -943,7 +989,7 @@ function ChatTaskSidePanel({ projectId, project, sessionId }: { projectId: strin
           />
         ) : null}
         {tab === "files" && project ? (
-          <CodePanel project={project} />
+          <CodePanel project={project} sessionId={sessionId ?? undefined} />
         ) : null}
         {tab === "preview" && sessionId ? (
           <AccessUrlPanel sessionId={sessionId} />
@@ -974,6 +1020,7 @@ function SessionPreview({
   onTaskTitleChange,
   onTaskDescriptionChange,
   surface = "card",
+  layoutControls,
 }: {
   session: AgentBoardSession
   title: string
@@ -983,6 +1030,7 @@ function SessionPreview({
   onTaskTitleChange: (taskId: number, nextTitle: string) => Promise<void>
   onTaskDescriptionChange: (taskId: number, nextDescription: string) => Promise<void>
   surface?: "card" | "embedded"
+  layoutControls?: React.ReactNode
 }) {
   const setActiveSession = useSessionStore((s) => s.setActiveSession)
   const patchSession = useSessionStore((s) => s.patchSession)
@@ -1108,15 +1156,18 @@ function SessionPreview({
             </button>
           </div>
         )}
-        <button
-          type="button"
-          className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-          onClick={onOpenFull}
-          title="在新窗口打开"
-          aria-label="在新窗口打开"
-        >
-          <ArrowUpRight size={14} />
-        </button>
+        <div className="flex items-center gap-1">
+          {layoutControls}
+          <button
+            type="button"
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+            onClick={onOpenFull}
+            title="在新窗口打开"
+            aria-label="在新窗口打开"
+          >
+            <ArrowUpRight size={14} />
+          </button>
+        </div>
       </div>
 
       {/* Chat — override max-w-3xl in MessageList to use full width */}
@@ -1161,11 +1212,11 @@ function getFileLanguage(name: string) {
   return "plaintext"
 }
 
-export function CodePanel({ project }: { project: Pick<AgentBoardProject, "id" | "dir_path" | "gitea_repo"> | null }) {
+export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { project: Pick<AgentBoardProject, "id" | "dir_path" | "gitea_repo"> | null; sessionId?: string }) {
   const projectId = String(project?.id ?? "")
   const queryClient = useQueryClient()
-  const rootPath = project?.dir_path?.trim() || "/root"
-  const repo = project?.gitea_repo?.trim() ?? ""
+  const rootPath = sessionIdForWorkspace ? `/root/智能助手工作空间/${sessionIdForWorkspace}` : (project?.dir_path?.trim() || "/root")
+  const repo = sessionIdForWorkspace ? "" : (project?.gitea_repo?.trim() ?? "")
   const projectLocationLabel = getRepoDisplayName(repo, rootPath)
   const [selectedTreePath, setSelectedTreePath] = useState<string | null>(null)
   const [openTabs, setOpenTabs] = useState<OpenFileTab[]>([])
@@ -1191,9 +1242,13 @@ export function CodePanel({ project }: { project: Pick<AgentBoardProject, "id" |
   }, [rootPath])
 
   const treeQuery = useQuery({
-    queryKey: ["agent-board", "dir-entries", projectId, rootPath],
-    queryFn: () => fetchDirEntries(rootPath),
-    enabled: !!projectId && (!repo || syncQuery.isSuccess || syncQuery.isError),
+    queryKey: sessionIdForWorkspace
+      ? ["session", "dir-entries", sessionIdForWorkspace, rootPath]
+      : ["agent-board", "dir-entries", projectId, rootPath],
+    queryFn: () => sessionIdForWorkspace
+      ? fetchSessionDirEntries(sessionIdForWorkspace, rootPath)
+      : fetchDirEntries(rootPath),
+    enabled: sessionIdForWorkspace ? !!sessionIdForWorkspace : (!!projectId && (!repo || syncQuery.isSuccess || syncQuery.isError)),
     select: sortDirEntries,
   })
 
@@ -1250,7 +1305,9 @@ export function CodePanel({ project }: { project: Pick<AgentBoardProject, "id" |
       })
 
       try {
-        const file = await fetchProjectFile(projectId, path)
+        const file = sessionIdForWorkspace
+          ? await fetchSessionFile(sessionIdForWorkspace, path)
+          : await fetchProjectFile(projectId, path)
         setOpenTabs((current) =>
           current.map((tab) =>
             tab.path === path
@@ -1281,7 +1338,7 @@ export function CodePanel({ project }: { project: Pick<AgentBoardProject, "id" |
         )
       }
     },
-    [openTabs, projectId],
+    [openTabs, projectId, sessionIdForWorkspace],
   )
 
   useEffect(() => {
@@ -1293,10 +1350,14 @@ export function CodePanel({ project }: { project: Pick<AgentBoardProject, "id" |
 
 
   const handleSave = useCallback(async () => {
-    if (!projectId || !activeTab || activeTab.isLoading) return
+    if ((!projectId && !sessionIdForWorkspace) || !activeTab || activeTab.isLoading) return
     setSaveError(null)
     try {
-      await saveProjectFile(projectId, activeTab.path, activeTab.content)
+      if (sessionIdForWorkspace) {
+        await saveSessionFile(sessionIdForWorkspace, activeTab.path, activeTab.content)
+      } else {
+        await saveProjectFile(projectId, activeTab.path, activeTab.content)
+      }
       setOpenTabs((current) =>
         current.map((tab) =>
           tab.path === activeTab.path
@@ -1311,7 +1372,7 @@ export function CodePanel({ project }: { project: Pick<AgentBoardProject, "id" |
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : "保存失败")
     }
-  }, [activeTab, projectId])
+  }, [activeTab, projectId, sessionIdForWorkspace])
 
   const closeTab = useCallback(
     (path: string) => {
@@ -1381,6 +1442,7 @@ export function CodePanel({ project }: { project: Pick<AgentBoardProject, "id" |
                   <AgentBoardTreeNodeView
                     key={entry.path}
                     projectId={projectId}
+                    sessionId={sessionIdForWorkspace}
                     path={entry.path}
                     name={entry.name}
                     expandedPaths={expandedPaths}
@@ -1504,12 +1566,14 @@ export function CodePanel({ project }: { project: Pick<AgentBoardProject, "id" |
 
 function AgentBoardTreeNodeView({
   projectId,
+  sessionId: sessionIdForWorkspace,
   path,
   name,
   expandedPaths,
   onEntriesLoaded,
 }: {
   projectId: string
+  sessionId?: string
   path: string
   name: string
   expandedPaths: Set<string>
@@ -1517,9 +1581,13 @@ function AgentBoardTreeNodeView({
 }) {
   const isExpanded = expandedPaths.has(path)
   const query = useQuery({
-    queryKey: ["agent-board", "dir-entries", projectId, path],
-    queryFn: () => fetchDirEntries(path),
-    enabled: isExpanded && Boolean(projectId),
+    queryKey: sessionIdForWorkspace
+      ? ["session", "dir-entries", sessionIdForWorkspace, path]
+      : ["agent-board", "dir-entries", projectId, path],
+    queryFn: () => sessionIdForWorkspace
+      ? fetchSessionDirEntries(sessionIdForWorkspace, path)
+      : fetchDirEntries(path),
+    enabled: isExpanded && (sessionIdForWorkspace ? !!sessionIdForWorkspace : Boolean(projectId)),
     staleTime: 30_000,
     select: sortDirEntries,
   })
@@ -1540,6 +1608,7 @@ function AgentBoardTreeNodeView({
             <AgentBoardTreeNodeView
               key={entry.path}
               projectId={projectId}
+              sessionId={sessionIdForWorkspace}
               path={entry.path}
               name={entry.name}
               expandedPaths={expandedPaths}
