@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from blade_agent.server import deps
 from blade_agent.server.auth_setup import get_auth
 from blade_agent.server.api_keys import (
+    ApiKeyAlreadyExists,
     ApiKeyNotFound,
     ApiKeyQuotaExceeded,
     ApiKeyRecord,
@@ -142,14 +143,27 @@ def create_api_key(
             preferred_username=user.username,
             picture=user.avatar_url,
         )
-        if auth.config.oauth.mock:
+        is_mock = bool(auth.config.oauth.mock)
+        if is_mock and store.list_active(user_id):
+            raise ApiKeyAlreadyExists(
+                "Mock User 模式下每个用户只有一个固定 API Key，请使用列表中的已有 Key"
+            )
+        if is_mock:
             plaintext = auth.issue_personal_access_token(claims, name=body.name)
         else:
             plaintext, _ = deps._issue_blade_oauth_pat(  # noqa: SLF001 - same server package
                 bearer_token=current_auth.token or "",
                 name=body.name,
             )
-        record, plaintext = store.create_with_plaintext(user_id, body.name, plaintext)
+        record, plaintext = store.create_with_plaintext(
+            user_id,
+            body.name,
+            plaintext,
+            restore_revoked=is_mock,
+            restore_revoked_by_user=is_mock,
+        )
+    except ApiKeyAlreadyExists as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ApiKeyQuotaExceeded as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except RuntimeError as exc:

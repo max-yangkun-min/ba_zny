@@ -95,7 +95,6 @@ def test_list_returns_keys_created_for_this_user(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
 
     client.post("/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "a"})
-    client.post("/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "b"})
     client.post(
         "/api/user/api-keys/", headers=_casdoor_auth("u2"), json={"name": "u2-key"}
     )
@@ -103,8 +102,8 @@ def test_list_returns_keys_created_for_this_user(tmp_path: Path) -> None:
     resp = client.get("/api/user/api-keys/", headers=_casdoor_auth("u1"))
     assert resp.status_code == 200
     names = {item["name"] for item in resp.json()}
-    # 不再自动创建默认 key，列表里只有手动建的 a/b
-    assert names == {"a", "b"}
+    # mock 模式下同一用户只有一条固定 key，列表里只有手动建的 a
+    assert names == {"a"}
     # 不应泄露 u2 的 key
     assert "u2-key" not in names
 
@@ -143,10 +142,6 @@ def test_rename_empty_name_returns_422(tmp_path: Path) -> None:
 
 def test_delete_removes_from_list(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
-    # 建两条：删一条时不会触发「最后一个不可删」规则
-    client.post(
-        "/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "keep"}
-    )
     created = client.post(
         "/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "to-delete"}
     ).json()
@@ -197,8 +192,18 @@ def test_unauthenticated_caller_gets_401(tmp_path: Path) -> None:
     assert client.post("/api/user/api-keys/", json={"name": "x"}).status_code == 401
 
 
-def test_quota_enforcement_returns_409(tmp_path: Path) -> None:
+def test_quota_enforcement_returns_409_in_real_mode(tmp_path: Path, monkeypatch) -> None:
     client = _make_client(tmp_path)
+    auth = get_auth()
+    monkeypatch.setattr(auth.config.oauth, "mock", False)
+    issued = {"count": 0}
+
+    def fake_issue(*, bearer_token: str, name: str):
+        issued["count"] += 1
+        token = f"{KEY_V3_PREFIX}{issued['count']:032x}"
+        return token, {"token": token}
+
+    monkeypatch.setattr(deps, "_issue_blade_oauth_pat", fake_issue)
     headers = _casdoor_auth("u1")
     # 无自动建 key，手工造满 20 个上限
     for i in range(20):
@@ -213,6 +218,51 @@ def test_quota_enforcement_returns_409(tmp_path: Path) -> None:
     )
     assert resp.status_code == 409
     assert "上限" in resp.json()["detail"]
+
+
+def test_mock_user_can_only_create_one_fixed_key(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    headers = _casdoor_auth("u1")
+
+    first = client.post(
+        "/api/user/api-keys/", headers=headers, json={"name": "first"}
+    )
+    assert first.status_code == 201
+    assert first.json()["plaintext"].startswith(KEY_V3_PREFIX)
+
+    duplicate = client.post(
+        "/api/user/api-keys/", headers=headers, json={"name": "second"}
+    )
+    assert duplicate.status_code == 409
+    assert "Mock User 模式" in duplicate.json()["detail"]
+    assert "固定 API Key" in duplicate.json()["detail"]
+
+    listed = client.get("/api/user/api-keys/", headers=headers)
+    assert listed.status_code == 200
+    assert [item["name"] for item in listed.json()] == ["first"]
+
+
+def test_mock_user_reuses_fixed_key_after_delete(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    headers = _casdoor_auth("u1")
+
+    first = client.post(
+        "/api/user/api-keys/", headers=headers, json={"name": "first"}
+    ).json()
+    key_id = first["key"]["id"]
+
+    deleted = client.delete(f"/api/user/api-keys/{key_id}", headers=headers)
+    assert deleted.status_code == 204
+
+    recreated = client.post(
+        "/api/user/api-keys/", headers=headers, json={"name": "recreated"}
+    )
+    assert recreated.status_code == 201
+    body = recreated.json()
+    assert body["plaintext"] == first["plaintext"]
+    assert body["plaintext"].startswith(KEY_V3_PREFIX)
+    assert body["key"]["id"] == key_id
+    assert body["key"]["name"] == "recreated"
 
 
 # ---------------------------------------------------------------------------
@@ -354,10 +404,6 @@ def test_invalid_api_key_returns_401_with_invalid(tmp_path: Path) -> None:
 def test_revoked_api_key_returns_401_with_revoked(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     record_id, plaintext = _provision_user_and_key(client, "u1")
-    # 再建一条（语义清晰：被吊销的不是唯一一条）
-    client.post(
-        "/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "keep"}
-    )
     deps.get_api_key_store().revoke("u1", record_id)
 
     resp = client.get("/api/user/api-keys/", headers=_bearer(plaintext))
@@ -374,10 +420,6 @@ def test_revoked_local_v3_key_returns_401_with_revoked(tmp_path: Path) -> None:
     ).json()
     plaintext = created["plaintext"]
     assert plaintext.startswith("sk-blade-v3-")
-    # 再建一条（语义清晰）
-    client.post(
-        "/api/user/api-keys/", headers=_casdoor_auth("u1"), json={"name": "keep"}
-    )
 
     deps.get_api_key_store().revoke("u1", created["key"]["id"])
 
@@ -387,22 +429,21 @@ def test_revoked_local_v3_key_returns_401_with_revoked(tmp_path: Path) -> None:
     assert resp.json()["detail"] == "api key revoked"
 
 
-def test_local_v3_key_can_create_another_key(tmp_path: Path) -> None:
+def test_local_v3_key_cannot_create_duplicate_fixed_key(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
-    _, legacy_key = _provision_user_and_key(client, "u1")
+    _, fixed_key = _provision_user_and_key(client, "u1")
 
     created = client.post(
         "/api/user/api-keys/",
-        headers=_bearer(legacy_key),
-        json={"name": "v2-from-legacy"},
+        headers=_bearer(fixed_key),
+        json={"name": "second"},
     )
-    assert created.status_code == 201
-    plaintext = created.json()["plaintext"]
-    assert plaintext.startswith("sk-blade-v3-")
+    assert created.status_code == 409
+    assert "固定 API Key" in created.json()["detail"]
 
-    listed = client.get("/api/user/api-keys/", headers=_bearer(plaintext))
+    listed = client.get("/api/user/api-keys/", headers=_bearer(fixed_key))
     assert listed.status_code == 200
-    assert any(item["name"] == "v2-from-legacy" for item in listed.json())
+    assert [item["name"] for item in listed.json()] == ["test-key"]
 
 
 def test_bearer_api_key_takes_precedence_over_casdoor(tmp_path: Path) -> None:

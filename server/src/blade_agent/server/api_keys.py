@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import hashlib
+import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
@@ -48,6 +49,10 @@ class ApiKeyNotFound(ApiKeyError):
 
 class ApiKeyQuotaExceeded(ApiKeyError):
     """单用户活跃 key 数已达 :data:`MAX_KEYS_PER_USER`。"""
+
+
+class ApiKeyAlreadyExists(ApiKeyError):
+    """同一明文 key 已有活跃记录。"""
 
 
 @dataclass(frozen=True)
@@ -138,6 +143,8 @@ class ApiKeyStore:
         plaintext: str,
         *,
         revoke_legacy: bool = False,
+        restore_revoked: bool = False,
+        restore_revoked_by_user: bool = False,
     ) -> tuple[ApiKeyRecord, str]:
         """保存已由统一身份层签发的 key，并返回 (record, plaintext)。"""
         cleaned = name.strip()
@@ -155,6 +162,95 @@ class ApiKeyStore:
         created_at = _now()
 
         with self._lock, self._connection() as conn:
+            existing = conn.execute(
+                f"SELECT {_RECORD_COLS} FROM user_api_keys WHERE key_hash = ?",
+                (key_hash,),
+            ).fetchone()
+            if existing is not None:
+                record = _row_to_record(existing)
+                if record.revoked_at is None:
+                    raise ApiKeyAlreadyExists(
+                        "Mock User 模式下每个用户只有一个固定 API Key，请使用列表中的已有 Key"
+                    )
+                if not restore_revoked or record.user_id != user_id:
+                    raise ApiKeyAlreadyExists("api key already exists")
+                conn.execute(
+                    """
+                    UPDATE user_api_keys
+                    SET name = ?, key_prefix = ?, key_suffix = ?, created_at = ?,
+                        last_used_at = NULL, revoked_at = NULL, plaintext = ?
+                    WHERE id = ? AND user_id = ?
+                    """,
+                    (
+                        cleaned,
+                        key_prefix,
+                        key_suffix,
+                        created_at.isoformat(),
+                        plaintext,
+                        record.id,
+                        user_id,
+                    ),
+                )
+                conn.commit()
+                restored = ApiKeyRecord(
+                    id=record.id,
+                    user_id=user_id,
+                    name=cleaned,
+                    key_prefix=key_prefix,
+                    key_suffix=key_suffix,
+                    created_at=created_at,
+                    last_used_at=None,
+                    revoked_at=None,
+                    plaintext=plaintext,
+                )
+                return restored, plaintext
+
+            if restore_revoked_by_user:
+                reusable = conn.execute(
+                    f"""
+                    SELECT {_RECORD_COLS} FROM user_api_keys
+                    WHERE user_id = ? AND revoked_at IS NOT NULL AND plaintext IS NOT NULL
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                    """,
+                    (user_id,),
+                ).fetchone()
+                if reusable is not None:
+                    record = _row_to_record(reusable)
+                    restored_plaintext = record.plaintext
+                    if restored_plaintext:
+                        restored_prefix = restored_plaintext[:MASK_PREFIX_LEN]
+                        restored_suffix = restored_plaintext[-MASK_SUFFIX_LEN:]
+                        conn.execute(
+                            """
+                            UPDATE user_api_keys
+                            SET name = ?, key_prefix = ?, key_suffix = ?, created_at = ?,
+                                last_used_at = NULL, revoked_at = NULL
+                            WHERE id = ? AND user_id = ?
+                            """,
+                            (
+                                cleaned,
+                                restored_prefix,
+                                restored_suffix,
+                                created_at.isoformat(),
+                                record.id,
+                                user_id,
+                            ),
+                        )
+                        conn.commit()
+                        restored = ApiKeyRecord(
+                            id=record.id,
+                            user_id=user_id,
+                            name=cleaned,
+                            key_prefix=restored_prefix,
+                            key_suffix=restored_suffix,
+                            created_at=created_at,
+                            last_used_at=None,
+                            revoked_at=None,
+                            plaintext=restored_plaintext,
+                        )
+                        return restored, restored_plaintext
+
             if revoke_legacy:
                 conn.execute(
                     """
@@ -171,24 +267,27 @@ class ApiKeyStore:
                 raise ApiKeyQuotaExceeded(
                     f"已达上限 {MAX_KEYS_PER_USER} 个，请删除不再使用的 key 后重试"
                 )
-            conn.execute(
-                """
-                INSERT INTO user_api_keys
-                  (id, user_id, name, key_hash, key_prefix, key_suffix, created_at,
-                   last_used_at, revoked_at, plaintext)
-                VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
-                """,
-                (
-                    record_id,
-                    user_id,
-                    cleaned,
-                    key_hash,
-                    key_prefix,
-                    key_suffix,
-                    created_at.isoformat(),
-                    plaintext,
-                ),
-            )
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO user_api_keys
+                      (id, user_id, name, key_hash, key_prefix, key_suffix, created_at,
+                       last_used_at, revoked_at, plaintext)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
+                    """,
+                    (
+                        record_id,
+                        user_id,
+                        cleaned,
+                        key_hash,
+                        key_prefix,
+                        key_suffix,
+                        created_at.isoformat(),
+                        plaintext,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ApiKeyAlreadyExists("api key already exists") from exc
             conn.commit()
 
         record = ApiKeyRecord(
