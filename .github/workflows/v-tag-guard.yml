@@ -1,0 +1,52 @@
+name: v-tag-guard
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  check-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check if tag has a corresponding GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "✅ tag ${TAG} 有对应的 GitHub Release，正常流程。"
+            exit 0
+          fi
+
+          echo "::error::⚠️ tag ${TAG} 被手动推送，但没有对应的 GitHub Release。"
+          echo "约定 v* tag 只能通过 GitHub Release 创建，请删除此 tag："
+          echo "  git push origin :refs/tags/${TAG}"
+          echo "  git tag -d ${TAG}"
+          echo ""
+          echo "然后在 GitHub Releases 页面创建 Release 来自动打 tag。"
+          echo "即使不删除，此 tag 也不会触发 ACR 推送——ACR 只由 Release 事件触发。"
+          exit 1
+
+  notify:
+    needs: check-release
+    if: failure()
+    uses: blade-hq/.github/.github/workflows/feishu-release-notify.yml@main
+    with:
+      title: "【v-tag 防误推】blade-agent"
+      event_key: "v_tag_guard"
+      status_text: "检测到 v* tag 手动推送"
+      color: "yellow"
+      summary: "检测到 v* tag 手动推送，请确认是否需要删除。v* tag 应通过 GitHub Release 创建。"
+      details: ${{ format('tag: {0}, 推送者: {1}', github.ref_name, github.actor) }}
+      button_label: "查看分支策略"
+      button_url: "https://github.com/blade-hq/blade-agent/blob/main/docs/branching-strategy.md"
+      run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    secrets:
+      FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}

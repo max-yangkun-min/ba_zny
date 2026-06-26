@@ -1,6 +1,9 @@
 name: app-image-develop
 
 on:
+  push:
+    tags:
+      - "dev-*"
   workflow_dispatch:
     inputs:
       arch:
@@ -23,7 +26,7 @@ permissions:
   packages: write
 
 concurrency:
-  group: app-image-develop-${{ github.ref }}-${{ inputs.arch }}
+  group: app-image-develop-${{ github.ref }}-${{ inputs.arch || 'both' }}
   cancel-in-progress: true
 
 env:
@@ -40,6 +43,7 @@ jobs:
       platforms: ${{ steps.meta.outputs.platforms }}
     steps:
       - name: Validate dispatch branch
+        if: github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           if [ "${GITHUB_REF_NAME}" != "main" ] && [[ "${GITHUB_REF_NAME}" != ci/gpu23-* ]]; then
@@ -51,31 +55,36 @@ jobs:
         id: meta
         shell: bash
         env:
-          ARCH: ${{ inputs.arch }}
+          ARCH: ${{ inputs.arch || 'both' }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
           image="ghcr.io/${owner}/${IMAGE_NAME}"
           run_suffix="${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+
+          # tag push 时用 tag 名作为镜像 tag，workflow_dispatch 时用 main-{run} 格式
+          if [ "${EVENT_NAME}" = "push" ]; then
+            main_tag="${GITHUB_REF_NAME}"
+          fi
+
           case "${ARCH}" in
             amd64)
               runner="ubuntu-latest"
               runs_on='"ubuntu-latest"'
               platforms="linux/amd64"
-              main_tag="main-${run_suffix}-amd64"
+              main_tag="${main_tag:-main-${run_suffix}-amd64}"
               ;;
             arm64)
               runner="gpu23"
               runs_on='["self-hosted","gpu23"]'
               platforms="linux/arm64"
-              main_tag="main-${run_suffix}-arm64"
+              main_tag="${main_tag:-main-${run_suffix}-arm64}"
               ;;
             both)
-              # both 模式用 x86 runner + arm64 走 QEMU，与 release workflow 一致。
-              # 不反过来：arm runner + QEMU amd64 会让 pnpm/Node build 在 QEMU 下不稳定。
               runner="ubuntu-latest"
               runs_on='"ubuntu-latest"'
               platforms="linux/amd64,linux/arm64"
-              main_tag="main-${run_suffix}"
+              main_tag="${main_tag:-main-${run_suffix}}"
               ;;
             *)
               echo "::error::Unknown arch ${ARCH}"
