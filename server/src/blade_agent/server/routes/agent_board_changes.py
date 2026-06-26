@@ -453,7 +453,7 @@ async def merge_project_pull_request(
     task = _task_by_pr_number(project_id).get(number)
     if task is None:
         raise HTTPException(400, "拉取请求未关联任务，不能在这里合并")
-    if task.status != AgentBoardTaskStatus.IN_REVIEW:
+    if task.status != AgentBoardTaskStatus.REVIEW:
         raise HTTPException(400, "只有审核中的任务才能合并")
     if pr.get("mergeable") is False:
         raise HTTPException(409, "拉取请求当前不能自动合并，通常是和 main 有冲突。请让智能体先更新分支并解决冲突后再合并。")

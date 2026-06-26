@@ -60,7 +60,7 @@ function displayChangeText(text: string) {
   return text
     .replace(/拉取请求/g, "变更请求")
     .replace(/Gitea/g, "代码托管")
-    .replace(/\bin_review\b/g, "待确认")
+    .replace(/\breview\b/g, "待确认")
 }
 
 type DiffRow = {
@@ -303,15 +303,15 @@ export function ProjectChangesPanel({
   const mergeBlockMessage =
     activePr?.state !== "open"
       ? ""
-      : activePr.task_status !== "in_review"
+      : activePr.task_status !== "review"
         ? "只有关联任务处于“待确认”的变更请求才能合并。"
         : activePr.mergeable === false
           ? "这个变更请求当前不能自动合并，通常是和 main 有冲突。请让智能体先更新分支并解决冲突。"
           : activePr.mergeable == null
             ? "代码托管还在计算这个变更请求是否可合并，请稍后刷新。"
             : ""
-  const canMerge = activePr?.state === "open" && activePr.task_status === "in_review" && activePr.mergeable === true
-  const needsAgentMerge = activePr?.state === "open" && activePr.task_status === "in_review" && activePr.mergeable === false
+  const canMerge = activePr?.state === "open" && activePr.task_status === "review" && activePr.mergeable === true
+  const needsAgentMerge = activePr?.state === "open" && activePr.task_status === "review" && activePr.mergeable === false
   const diffFileSummaries = diffQuery.data ? summarizeDiffFiles(diffQuery.data) : []
   const diffStats = getDiffStats(diffFileSummaries)
 

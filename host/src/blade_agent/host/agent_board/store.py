@@ -522,7 +522,7 @@ class AgentBoardStore:
             SET status = ?, updated_at = ?
             WHERE project_id = ? AND id IN ({placeholders})
             """,
-            (AgentBoardTaskStatus.ARCHIVED, archive_time, project_id, *stale_ids),
+            (AgentBoardTaskStatus.ARCHIVE, archive_time, project_id, *stale_ids),
         )
 
     def list_tasks(self, project_id: int) -> list[AgentBoardTask]:

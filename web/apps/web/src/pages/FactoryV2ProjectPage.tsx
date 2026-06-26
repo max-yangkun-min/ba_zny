@@ -568,7 +568,7 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
         const createdTask = await createBoardTask(projectId, {
           title: `给${agentConfig.alias}智能体的任务`,
           description: "",
-          status: "in_progress",
+          status: "running",
           assignee_type: "agent",
           assignee_name: agentConfig.alias,
           agent_config_id: agentConfig.id,
@@ -611,7 +611,7 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
           session_id: sessionId,
           solution_id: agentConfig.solution_id || null,
           biz_role_id: agentConfig.biz_role_id || null,
-          status: "in_progress",
+          status: "running",
         })
 
         const payload: { draftAppend?: string | null } = {

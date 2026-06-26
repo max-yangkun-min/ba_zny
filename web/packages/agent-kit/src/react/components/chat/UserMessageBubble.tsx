@@ -250,7 +250,7 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
         )}
         <MessageContextPills contexts={textContexts} />
         {trimmedClean && (
-          <div className="rounded-2xl border border-[hsl(var(--user-msg-border))] bg-[hsl(var(--user-msg-bg))] px-4 py-2.5 text-sm leading-relaxed text-[hsl(var(--user-msg-fg))] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
+          <div className="max-w-full rounded-2xl border border-[hsl(var(--user-msg-border))] bg-[hsl(var(--user-msg-bg))] px-4 py-2.5 text-sm leading-relaxed text-[hsl(var(--user-msg-fg))] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
             <MarkdownContent
               className={USER_MESSAGE_MARKDOWN_CLASS}
               controls={{ code: true }}

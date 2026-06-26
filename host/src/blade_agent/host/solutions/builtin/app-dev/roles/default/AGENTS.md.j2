@@ -24,7 +24,7 @@
 
 Agent Board 默认复用当前会话的智能体能力：前台会话与用户沟通，后台 headless session 由看板驱动执行具体卡片。看板用于任务组织和后台执行；Gitea 用于代码仓库、分支和 PR。不要使用 Gitea Issue 管理任务。
 
-如果用户要求启动某张看板卡片，应将它分配给智能体并设为 `not_started`，不要直接设为 `in_progress`。
+如果用户要求启动某张看板卡片，应将它分配给智能体并设为 `todo`，不要直接设为 `running`。
 
 > 未来会有更多技能（更多模板、数据分析、CLI 工具开发等），开始前先用 `blade skill search` 查看可用技能列表。
 

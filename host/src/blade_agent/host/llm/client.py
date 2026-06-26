@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import json
 import logging
 from collections.abc import Callable
 from typing import Any
@@ -78,6 +79,58 @@ def _extract_reasoning(delta: Any, compat: OpenAICompat) -> str | None:
 _IMAGE_MAX_DIMENSION = 1280
 _IMAGE_PART_TYPES = frozenset({"image_url", "image"})
 _IMAGE_PART_INDICES_FIELD = "_image_part_indices"
+
+
+def _sanitize_tool_call_arguments_for_replay(message: dict[str, Any]) -> dict[str, Any]:
+    if message.get("role") != "assistant":
+        return message
+    tool_calls = message.get("tool_calls")
+    if not isinstance(tool_calls, list):
+        return message
+
+    sanitized_calls: list[Any] = []
+    changed = False
+    for tool_call in tool_calls:
+        if not isinstance(tool_call, dict):
+            sanitized_calls.append(tool_call)
+            continue
+        function = tool_call.get("function")
+        if not isinstance(function, dict):
+            sanitized_calls.append(tool_call)
+            continue
+        arguments = function.get("arguments")
+        if isinstance(arguments, dict):
+            next_function = dict(function)
+            next_function["arguments"] = json.dumps(arguments, ensure_ascii=False)
+            sanitized_calls.append({**tool_call, "function": next_function})
+            changed = True
+            continue
+        if not isinstance(arguments, str):
+            sanitized_calls.append(tool_call)
+            continue
+        try:
+            json.loads(arguments or "{}")
+        except json.JSONDecodeError as exc:
+            next_function = dict(function)
+            next_function["arguments"] = json.dumps(
+                {
+                    "error": (
+                        f"你的工具调用参数 JSON 格式错误（{exc.msg}），"
+                        "无法解析。为保证会话可用，系统已自动将原始参数保存在 "
+                        "original_malformed_arguments 字段中。请检查并重新发起正确的工具调用。"
+                    ),
+                    "original_malformed_arguments": arguments,
+                },
+                ensure_ascii=False,
+            )
+            sanitized_calls.append({**tool_call, "function": next_function})
+            changed = True
+            continue
+        sanitized_calls.append(tool_call)
+
+    if not changed:
+        return message
+    return {**message, "tool_calls": sanitized_calls}
 
 
 def _compress_image_part(part: dict[str, Any]) -> dict[str, Any]:
@@ -264,6 +317,7 @@ def _prepare_messages_for_request(
         converted.pop(_IMAGE_PART_INDICES_FIELD, None)
         if converted.get("content") is None:
             converted["content"] = ""
+        converted = _sanitize_tool_call_arguments_for_replay(converted)
         if converted.get("role") == "tool":
             converted.pop("name", None)
         if converted.get("role") == "tool" and isinstance(

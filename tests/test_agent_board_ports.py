@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from blade_agent.host.agent_board.models import (
+    AgentBoardProject,
+    AgentBoardTask,
+    AgentBoardTaskStatus,
+)
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import (
     get_agent_board_store,
@@ -50,6 +56,95 @@ def _assert_default_port_bindings(bindings: list[PortBinding]) -> None:
     assert len(bindings) == 3
     assert all(binding.host_port == binding.container_port for binding in bindings)
     assert all(21000 <= binding.host_port <= 25000 for binding in bindings)
+
+
+@pytest.mark.asyncio
+async def test_agent_board_task_auto_run_accepts_todo_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    status = AgentBoardTaskStatus.TODO
+    project = AgentBoardProject(
+        id=7,
+        user_id="u1",
+        name="Task Auto Run",
+        description="",
+        dir_path="/root/task-auto-run",
+        create_mode="blank",
+        gitea_repo="",
+        gitea_host="",
+        gitea_pat="",
+        status="running",
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-01T00:00:00+00:00",
+    )
+    task = AgentBoardTask(
+        id=4,
+        project_id=project.id,
+        title="实现首页",
+        description="",
+        status=status,
+        assignee_type="agent",
+        assignee_name="default",
+        agent_config_id=None,
+        session_id=None,
+        solution_id="app-dev",
+        biz_role_id="default",
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-01T00:00:00+00:00",
+    )
+    calls: list[tuple[str, object]] = []
+
+    class FakeStore:
+        current_task = task
+
+        def get_for_user(self, project_id: int, user_id: str) -> AgentBoardProject | None:
+            assert project_id == project.id
+            assert user_id == "u1"
+            return project
+
+        def update_task(self, task_id: int, project_id: int, **updates: object) -> AgentBoardTask:
+            assert task_id == task.id
+            assert project_id == project.id
+            calls.append(("update_task", updates))
+            self.current_task = replace(self.current_task, **updates)
+            return self.current_task
+
+        def get_task(self, task_id: int, project_id: int) -> AgentBoardTask | None:
+            assert task_id == task.id
+            assert project_id == project.id
+            return self.current_task
+
+        def add_session(self, **kwargs: object) -> None:
+            calls.append(("add_session", kwargs))
+
+    class FakeEngine:
+        def create_session(self, **kwargs: object) -> str:
+            calls.append(("create_session", kwargs))
+            return "session-auto"
+
+    fake_store = FakeStore()
+
+    async def fake_emit_board_task_changed(
+        _project_id: int, _task: AgentBoardTask, _action: str
+    ) -> None:
+        calls.append(("emit", _task.session_id))
+
+    async def fake_run_task_headless(**kwargs: object) -> None:
+        calls.append(("run_headless", kwargs))
+
+    monkeypatch.setattr(agent_board_routes, "get_agent_board_store", lambda: fake_store)
+    monkeypatch.setattr(agent_board_routes, "get_engine", lambda: FakeEngine())
+    monkeypatch.setattr(
+        agent_board_routes, "emit_board_task_changed", fake_emit_board_task_changed
+    )
+    monkeypatch.setattr(agent_board_routes, "_run_task_headless", fake_run_task_headless)
+
+    await agent_board_routes._maybe_auto_run_task(project.id, task, "u1")
+
+    assert ("emit", "session-auto") in calls
+    run_calls = [payload for name, payload in calls if name == "run_headless"]
+    assert len(run_calls) == 1
+    assert run_calls[0]["session_id"] == "session-auto"
 
 
 def test_agent_board_project_bootstrap_allocates_default_ports(tmp_path: Path) -> None:
@@ -101,7 +196,7 @@ def test_agent_board_task_auto_run_allocates_default_ports(
             "title": "实现首页",
             "assignee_type": "agent",
             "assignee_name": "default",
-            "status": "not_started",
+            "status": "todo",
             "solution_id": "app-dev",
             "biz_role_id": "default",
         },

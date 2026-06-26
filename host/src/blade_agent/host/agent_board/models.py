@@ -7,18 +7,23 @@ from enum import StrEnum
 
 
 class AgentBoardTaskStatus(StrEnum):
-    UNASSIGNED = "unassigned"
-    NOT_STARTED = "not_started"
-    IN_PROGRESS = "in_progress"
-    IN_REVIEW = "in_review"
+    TODO = "todo"
+    RUNNING = "running"
+    REVIEW = "review"
     DONE = "done"
-    ARCHIVED = "archived"
+    ARCHIVE = "archive"
 
     @classmethod
     def from_db(cls, value: str) -> AgentBoardTaskStatus:
-        if value == "completed":
-            return cls.DONE
-        return cls(value)
+        _LEGACY = {
+            "completed": cls.DONE,
+            "unassigned": cls.TODO,
+            "not_started": cls.TODO,
+            "in_progress": cls.RUNNING,
+            "in_review": cls.REVIEW,
+            "archived": cls.ARCHIVE,
+        }
+        return _LEGACY.get(value) or cls(value)
 
 
 @dataclass

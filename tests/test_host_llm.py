@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -493,6 +494,31 @@ def test_prepare_messages_strips_internal_tool_metadata() -> None:
     prepared = _prepare_messages_for_request(messages, compat)
 
     assert prepared == [{"role": "tool", "tool_call_id": "call-1", "content": "ok"}]
+
+
+def test_prepare_messages_sanitizes_malformed_tool_call_arguments() -> None:
+    compat = OpenAICompat()
+    raw_arguments = '{"command":"pwd",'
+    messages = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "Bash", "arguments": raw_arguments},
+                }
+            ],
+        }
+    ]
+
+    prepared = _prepare_messages_for_request(messages, compat)
+
+    arguments = prepared[0]["tool_calls"][0]["function"]["arguments"]
+    sanitized = json.loads(arguments)
+    assert sanitized["original_malformed_arguments"] == raw_arguments
+    assert "JSON 格式错误" in sanitized["error"]
 
 
 @pytest.mark.asyncio

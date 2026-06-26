@@ -262,6 +262,56 @@ def _parse_arguments(raw_arguments: Any, *, tool_name: str) -> dict[str, Any] | 
     )
 
 
+def _tool_argument_error_text(result: ToolResult) -> str:
+    try:
+        parsed = json.loads(result.output)
+    except json.JSONDecodeError:
+        return result.output
+    if isinstance(parsed, dict) and isinstance(parsed.get("error"), str):
+        return parsed["error"]
+    return result.output
+
+
+def _tool_call_parse_key(tool_call: dict[str, Any]) -> str:
+    return str(tool_call.get("id") or id(tool_call))
+
+
+def _sanitize_tool_call_arguments(
+    tool_calls: list[Any],
+    *,
+    resolve_tool_name: Callable[[str], str | None],
+) -> dict[str, dict[str, Any] | ToolResult]:
+    parsed_by_id: dict[str, dict[str, Any] | ToolResult] = {}
+    for tool_call in tool_calls:
+        if not isinstance(tool_call, dict):
+            continue
+        function = tool_call.get("function")
+        if not isinstance(function, dict):
+            continue
+        llm_tool_name = str(function.get("name", ""))
+        parsed = _parse_arguments(
+            function.get("arguments"),
+            tool_name=resolve_tool_name(llm_tool_name) or llm_tool_name,
+        )
+        parsed_by_id[_tool_call_parse_key(tool_call)] = parsed
+        if isinstance(parsed, ToolResult):
+            raw_args = function.get("arguments")
+            function["arguments"] = json.dumps(
+                {
+                    "error": (
+                        f"你的工具调用参数 JSON 格式错误（{_tool_argument_error_text(parsed)}），"
+                        "无法解析。为保证会话可用，系统已自动将原始参数保存在 "
+                        "original_malformed_arguments 字段中。请检查并重新发起正确的工具调用。"
+                    ),
+                    "original_malformed_arguments": raw_args,
+                },
+                ensure_ascii=False,
+            )
+        else:
+            function["arguments"] = json.dumps(parsed, ensure_ascii=False)
+    return parsed_by_id
+
+
 def _error_result(message: str) -> ToolResult:
     return ToolResult(
         output=json.dumps({"error": message}, ensure_ascii=False),
@@ -615,6 +665,11 @@ async def agent_loop(
             )
             if current_turn_id is not None:
                 assistant_message["_turn_id"] = current_turn_id
+            tool_calls = assistant_message.get("tool_calls") or []
+            parsed_tool_arguments = _sanitize_tool_call_arguments(
+                tool_calls if isinstance(tool_calls, list) else [],
+                resolve_tool_name=resolve_tool_name,
+            )
             emit(
                 handler,
                 "llm:content:done",
@@ -646,7 +701,6 @@ async def agent_loop(
                 **response_payload,
             )
 
-            tool_calls = assistant_message.get("tool_calls") or []
             cancellation_requested = False
             if not tool_calls:
                 if hook_runner is not None and hook_ctx is not None:
@@ -683,10 +737,12 @@ async def agent_loop(
                 function = tool_call.get("function", {})
                 llm_tool_name = str(function.get("name", ""))
                 resolved_tool_name = resolve_tool_name(llm_tool_name)
-                parsed_arguments = _parse_arguments(
-                    function.get("arguments"),
-                    tool_name=resolved_tool_name or llm_tool_name,
-                )
+                parsed_arguments = parsed_tool_arguments.get(_tool_call_parse_key(tool_call))
+                if parsed_arguments is None:
+                    parsed_arguments = _parse_arguments(
+                        function.get("arguments"),
+                        tool_name=resolved_tool_name or llm_tool_name,
+                    )
 
                 raw_args = (
                     parsed_arguments

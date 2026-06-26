@@ -99,6 +99,53 @@ def test_parse_arguments_keeps_invalid_mid_json_as_error() -> None:
     assert "Invalid arguments for tool 'Echo'" in result.output
 
 
+@pytest.mark.asyncio
+async def test_agent_loop_sanitizes_malformed_tool_call_arguments_and_continues() -> None:
+    raw_arguments = '{"text":"hello",'
+    recorder = _EventRecorder()
+    tool_caller = _ToolCaller(lambda _name, _arguments: ToolResult(output="should not run"))
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "tool-bad-json",
+                        "type": "function",
+                        "function": {"name": "Echo", "arguments": raw_arguments},
+                    }
+                ],
+            },
+            {"role": "assistant", "content": "已修正"},
+        ]
+    )
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="fake"),
+        system_prompt="system",
+        history=[],
+        call_tool=tool_caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(recorder),
+        max_turns=2,
+        event_handler=recorder,
+    )
+
+    assert result.output == "已修正"
+    assert tool_caller.calls == []
+    replay_messages = llm.complete_calls[1]
+    assistant = next(message for message in replay_messages if message.get("tool_calls"))
+    arguments = assistant["tool_calls"][0]["function"]["arguments"]
+    sanitized = json.loads(arguments)
+    assert sanitized["original_malformed_arguments"] == raw_arguments
+    assert "JSON 格式错误" in sanitized["error"]
+    tool_message = next(message for message in replay_messages if message.get("role") == "tool")
+    assert tool_message["tool_call_id"] == "tool-bad-json"
+    assert "Invalid arguments for tool 'Echo'" in tool_message["content"]
+
+
 def test_summarize_args_handles_empty_non_dict_and_large_values() -> None:
     assert _summarize_args({}) == ""
     assert _summarize_args(["line1\nline2", "`value`", "|" * 200]).startswith("［")

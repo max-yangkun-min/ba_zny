@@ -850,7 +850,7 @@ async def remove_project_session(
 # ── board task auto-run ────────────────────────────────────────────────────
 
 
-_AUTO_RUN_STATUSES = {AgentBoardTaskStatus.NOT_STARTED}
+_AUTO_RUN_STATUSES = {AgentBoardTaskStatus.TODO}
 
 
 async def _run_task_headless(
@@ -897,11 +897,11 @@ async def _run_task_headless(
             if updated_task is not None:
                 sync_task_runtime_events(updated_task)
                 _settle_session_from_submit_result(updated_task)
-                if updated_task.status == AgentBoardTaskStatus.IN_PROGRESS:
+                if updated_task.status == AgentBoardTaskStatus.RUNNING:
                     updated_task = store.update_task(
                         updated_task.id,
                         project_id,
-                        status=AgentBoardTaskStatus.IN_REVIEW,
+                        status=AgentBoardTaskStatus.REVIEW,
                     )
                 if updated_task is not None:
                     await emit_board_task_changed(project_id, updated_task, "updated")
@@ -1057,7 +1057,7 @@ async def add_board_task_comment(
     updated_task = store.update_task(
         task.id,
         project_id,
-        status=AgentBoardTaskStatus.IN_PROGRESS,
+        status=AgentBoardTaskStatus.RUNNING,
         assignee_type="agent",
         assignee_name=task.assignee_name or "default",
         solution_id=task.solution_id or "",
@@ -1078,7 +1078,7 @@ async def add_board_task_comment(
 class CreateBoardTaskRequest(BaseModel):
     title: str
     description: str = ""
-    status: AgentBoardTaskStatus = AgentBoardTaskStatus.UNASSIGNED
+    status: AgentBoardTaskStatus = AgentBoardTaskStatus.TODO
     assignee_type: str = "user"
     assignee_name: str = ""
     agent_config_id: int | None = None
@@ -1139,7 +1139,7 @@ async def create_board_task(
     if req.assignee_type not in {"user", "agent"}:
         raise HTTPException(400, "assignee_type 仅支持 user 或 agent")
     status = (
-        AgentBoardTaskStatus.UNASSIGNED if req.assignee_type == "user" else req.status
+        AgentBoardTaskStatus.TODO if req.assignee_type == "user" else req.status
     )
     store = get_agent_board_store()
     assignee_name = req.assignee_name.strip()
@@ -1209,7 +1209,7 @@ async def update_board_task(
         raise HTTPException(400, "assignee_type 仅支持 user 或 agent")
 
     if assignee_type == "user":
-        status = AgentBoardTaskStatus.UNASSIGNED
+        status = AgentBoardTaskStatus.TODO
 
     updates: dict[str, object] = {}
     if "title" in payload:

@@ -94,7 +94,7 @@ def get_input_modalities(item: dict[str, Any]) -> list[str]:
 
 def get_context_window(item: dict[str, Any]) -> int | None:
     candidates: list[int] = []
-    for value in (item.get("context_length"), item.get("context_window")):
+    for value in (item.get("context_length"), item.get("context_window"), item.get("max_model_len")):
         parsed = _positive_int(value)
         if parsed is not None:
             candidates.append(parsed)

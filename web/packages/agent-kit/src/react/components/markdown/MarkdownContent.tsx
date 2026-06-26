@@ -9,7 +9,7 @@ import {
   useState,
 } from "react"
 import { createPortal } from "react-dom"
-import { type ExtraProps, Streamdown } from "streamdown"
+import { type ExtraProps, Streamdown, defaultRehypePlugins } from "streamdown"
 import { getAuthedUrl } from "../../api/client"
 import { cn, copyToClipboard } from "../../lib/utils"
 import { CardCodeBlock } from "../card/CardCodeBlock"
@@ -22,6 +22,24 @@ const LINK_SAFETY_CONFIG: NonNullable<StreamdownProps["linkSafety"]> = {
   enabled: true,
   renderModal: (props) => <ExternalLinkDialog {...props} />,
 }
+
+const hardenFn = Array.isArray(defaultRehypePlugins.harden)
+  ? defaultRehypePlugins.harden[0]
+  : defaultRehypePlugins.harden
+
+const REHYPE_PLUGINS = Object.values({
+  ...defaultRehypePlugins,
+  harden: [
+    hardenFn,
+    {
+      allowedImagePrefixes: ["*"],
+      allowedLinkPrefixes: ["*"],
+      allowedProtocols: ["*"],
+      defaultOrigin: "http://localhost",
+      allowDataImages: true,
+    },
+  ],
+}) as NonNullable<StreamdownProps["rehypePlugins"]>
 
 const STREAMDOWN_PLUGINS = { mermaid } satisfies NonNullable<StreamdownProps["plugins"]>
 
@@ -406,8 +424,10 @@ export function MarkdownContent({
   return (
     <Streamdown
       {...props}
+      className={cn("break-words [&_button[data-streamdown=link]]:max-w-full", props.className)}
       linkSafety={LINK_SAFETY_CONFIG}
       mode={mode ?? "static"}
+      rehypePlugins={REHYPE_PLUGINS}
       allowedTags={resolvedAllowedTags}
       components={resolvedComponents}
       plugins={resolvedPlugins}

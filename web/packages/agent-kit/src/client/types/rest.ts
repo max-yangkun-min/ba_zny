@@ -4464,7 +4464,7 @@ export interface components {
          * AgentBoardTaskStatus
          * @enum {string}
          */
-        AgentBoardTaskStatus: "unassigned" | "not_started" | "in_progress" | "in_review" | "done" | "archived";
+        AgentBoardTaskStatus: "todo" | "running" | "review" | "done" | "archive";
         /** ApiKeyCreateRequest */
         ApiKeyCreateRequest: {
             /** Name */
@@ -5964,7 +5964,7 @@ export interface components {
              * @default
              */
             description: string;
-            /** @default unassigned */
+            /** @default todo */
             status: components["schemas"]["AgentBoardTaskStatus"];
             /**
              * Assignee Type
@@ -6049,7 +6049,7 @@ export interface components {
             description: string;
             /**
              * Status
-             * @default unassigned
+             * @default todo
              */
             status: string;
             /**

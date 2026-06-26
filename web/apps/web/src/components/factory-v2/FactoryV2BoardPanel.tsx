@@ -11,7 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 const API = "/api/factory-v2"
 
-type ProgressLaneKey = "unassigned" | "not_started" | "in_progress" | "in_review" | "done"
+type ProgressLaneKey = "todo" | "running" | "review" | "done"
 type AssigneeType = "user" | "agent"
 
 interface FactoryV2ProjectBoardProject {
@@ -69,10 +69,9 @@ interface AssigneeOption {
 }
 
 const PROGRESS_COLUMNS: Array<{ key: ProgressLaneKey; title: string }> = [
-  { key: "unassigned", title: "待分配" },
-  { key: "not_started", title: "待开始" },
-  { key: "in_progress", title: "运行中" },
-  { key: "in_review", title: "审核中" },
+  { key: "todo", title: "待开始" },
+  { key: "running", title: "运行中" },
+  { key: "review", title: "审核中" },
   { key: "done", title: "完成" },
 ]
 
@@ -100,23 +99,21 @@ function canAutoStartAgentTask(task: Pick<FactoryV2BoardTask, "assignee_type" | 
     task.assignee_type === "agent" &&
     !task.session_id &&
     !!task.agent_config_id &&
-    (task.status === "unassigned" || task.status === "not_started")
+    task.status === "todo"
   )
 }
 
 const PROGRESS_COLUMN_BG_CLASS: Record<ProgressLaneKey, string> = {
-  unassigned: "bg-[hsl(var(--card))]",
-  not_started: "bg-[hsl(var(--card))]",
-  in_progress: "bg-orange-50/45",
-  in_review: "bg-emerald-50/40",
+  todo: "bg-[hsl(var(--card))]",
+  running: "bg-orange-50/45",
+  review: "bg-emerald-50/40",
   done: "bg-sky-50/45",
 }
 
 const PROGRESS_STATUS_LABEL: Record<ProgressLaneKey, string> = {
-  unassigned: "待分配",
-  not_started: "待开始",
-  in_progress: "运行中",
-  in_review: "审核中",
+  todo: "待开始",
+  running: "运行中",
+  review: "审核中",
   done: "完成",
 }
 
@@ -297,7 +294,7 @@ export function FactoryV2BoardPanel({
   const [assigneeType, setAssigneeType] = useState<AssigneeType>("user")
   const [selectedHuman, setSelectedHuman] = useState(HUMAN_ASSIGNEES[0])
   const [selectedAgentId, setSelectedAgentId] = useState<number | "">("")
-  const [statusInput, setStatusInput] = useState<ProgressLaneKey>("unassigned")
+  const [statusInput, setStatusInput] = useState<ProgressLaneKey>("todo")
   const [assigneeMenuOpen, setAssigneeMenuOpen] = useState(false)
   const [statusMenuOpen, setStatusMenuOpen] = useState(false)
   const [actionError, setActionError] = useState("")
@@ -450,7 +447,7 @@ export function FactoryV2BoardPanel({
 
   useEffect(() => {
     const candidates = tasks
-      .filter((task) => task.session_id && task.status !== "in_review" && task.status !== "done")
+      .filter((task) => task.session_id && task.status !== "review" && task.status !== "done")
       .map((task) => {
         const storeSession = allStoreSessions.find((item) => item.id === task.session_id)
         if (!storeSession || storeSession.status !== "completed") return null
@@ -466,7 +463,7 @@ export function FactoryV2BoardPanel({
       for (const taskId of candidates) {
         syncingReviewTaskIdsRef.current.add(taskId)
         try {
-          await updateBoardTask(projectId, taskId, { status: "in_review" })
+          await updateBoardTask(projectId, taskId, { status: "review" })
         } catch {
           // ignore background sync failure
         } finally {
@@ -490,7 +487,7 @@ export function FactoryV2BoardPanel({
     setAssigneeType("user")
     setSelectedHuman(HUMAN_ASSIGNEES[0])
     setSelectedAgentId("")
-    setStatusInput("unassigned")
+    setStatusInput("todo")
     setAssigneeMenuOpen(false)
     setStatusMenuOpen(false)
     setActionError("")
@@ -566,7 +563,7 @@ export function FactoryV2BoardPanel({
           session_id: created.session_id,
           solution_id: agentConfig.solution_id || null,
           biz_role_id: agentConfig.biz_role_id || null,
-          status: "in_progress",
+          status: "running",
         })
         getSocket().send(
           created.session_id,
@@ -598,7 +595,7 @@ export function FactoryV2BoardPanel({
       const createdTask = await createTaskMutation.mutateAsync({
         title: trimmedTitle,
         description: descriptionInput.trim(),
-        status: assigneeType === "user" ? "unassigned" : statusInput,
+        status: assigneeType === "user" ? "todo" : statusInput,
         assignee_type: assigneeType,
         assignee_name:
           assigneeType === "user"
@@ -622,7 +619,7 @@ export function FactoryV2BoardPanel({
       payload: {
         title: trimmedTitle,
         description: descriptionInput.trim(),
-        status: assigneeType === "user" ? "unassigned" : statusInput,
+        status: assigneeType === "user" ? "todo" : statusInput,
         assignee_type: assigneeType,
         assignee_name:
           assigneeType === "user"
@@ -656,7 +653,7 @@ export function FactoryV2BoardPanel({
   const activeTaskSessionUrl = activeTask ? getSessionUrl(activeTask) : null
   const activeTaskReport = activeTask?.session_id ? taskReports[activeTask.session_id] ?? "" : ""
   const isSubmitting = createTaskMutation.isPending || updateTaskMutation.isPending
-  const canMarkDone = dialogState?.mode === "edit" && activeTask?.status === "in_review"
+  const canMarkDone = dialogState?.mode === "edit" && activeTask?.status === "review"
   const availableStatusOptions = PROGRESS_COLUMNS.filter((item) => item.key !== "done" || canMarkDone)
 
   return (
@@ -799,7 +796,7 @@ export function FactoryV2BoardPanel({
                     className="inline-flex items-center gap-2 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3.5 py-1.5 text-xs text-[hsl(var(--foreground))] transition hover:bg-[hsl(var(--muted))] disabled:cursor-not-allowed disabled:text-[hsl(var(--muted-foreground))]"
                   >
                     <span className="text-[hsl(var(--muted-foreground))]">进度状态</span>
-                    <span>{PROGRESS_STATUS_LABEL[assigneeType === "user" ? "unassigned" : statusInput]}</span>
+                    <span>{PROGRESS_STATUS_LABEL[assigneeType === "user" ? "todo" : statusInput]}</span>
                     <ChevronDown size={16} className="text-[hsl(var(--muted-foreground))]" />
                   </button>
                 </PopoverTrigger>
@@ -852,7 +849,7 @@ export function FactoryV2BoardPanel({
                           setAssigneeType("user")
                           setSelectedHuman(option.name)
                           setSelectedAgentId("")
-                          setStatusInput("unassigned")
+                          setStatusInput("todo")
                           setAssigneeMenuOpen(false)
                         }}
                       >
@@ -872,7 +869,7 @@ export function FactoryV2BoardPanel({
                           setAssigneeType("agent")
                           setSelectedHuman(HUMAN_ASSIGNEES[0])
                           setSelectedAgentId(option.agentConfigId ?? "")
-                          if (statusInput === "unassigned") setStatusInput("not_started")
+                          if (statusInput === "todo") setStatusInput("todo")
                           setAssigneeMenuOpen(false)
                         }}
                       >

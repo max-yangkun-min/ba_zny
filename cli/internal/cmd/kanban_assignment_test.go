@@ -45,7 +45,7 @@ func TestKanbanCreateAgentFlagWritesRunnableTask(t *testing.T) {
 			ID:           22,
 			ProjectID:    5,
 			Title:        "实现登记表单",
-			Status:       "not_started",
+			Status:       "todo",
 			AssigneeType: "agent",
 			AssigneeName: "default",
 			SolutionID:   "app-dev",
@@ -61,14 +61,14 @@ func TestKanbanCreateAgentFlagWritesRunnableTask(t *testing.T) {
 		"--description", "创建住宿登记页面",
 		"--agent", "default",
 		"--solution-id", "app-dev",
-		"--status", "not_started",
+		"--status", "todo",
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if body["title"] != "实现登记表单" ||
 		body["description"] != "创建住宿登记页面" ||
-		body["status"] != "not_started" ||
+		body["status"] != "todo" ||
 		body["assignee_type"] != "agent" ||
 		body["assignee_name"] != "default" ||
 		body["solution_id"] != "app-dev" ||

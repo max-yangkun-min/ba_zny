@@ -73,4 +73,4 @@ def test_agent_board_done_tasks_auto_archive_after_two_days(tmp_path: Path) -> N
 
     assert response.status_code == 200
     archived_task = next(item for item in response.json() if item["id"] == task.id)
-    assert archived_task["status"] == "archived"
+    assert archived_task["status"] == "archive"

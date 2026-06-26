@@ -458,6 +458,29 @@ class PublishService:
                 for app_id in await self._blade_os_client.list_blade_app_ids()
                 if app_id.startswith("blade-app-")
             }
+
+            # 重试注册：已部署但未在 blade-os 注册的应用
+            unregistered = alive - registered
+            if unregistered:
+                all_records = await self._deploy_manager.list_deploys()
+                for record in all_records:
+                    if record.os_app_id not in unregistered:
+                        continue
+                    result = await self._blade_os_client.install(
+                        os_app_id=record.os_app_id,
+                        title=record.name,
+                        icon=record.icon,
+                        external_url=self._url(record.host_port),
+                        open_in=record.open_in,
+                    )
+                    if result.ok:
+                        registered.add(record.os_app_id)
+                        logger.info(
+                            "reconcile: registered app %s to Blade OS",
+                            record.os_app_id,
+                        )
+
+            # 清理孤儿：在 blade-os 注册但容器已不存在的应用
             now = time.time()
             orphan_ids = registered - alive
             for app_id in list(self._orphan_first_seen):

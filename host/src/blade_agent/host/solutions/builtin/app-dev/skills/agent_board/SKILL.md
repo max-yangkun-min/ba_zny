@@ -53,33 +53,32 @@ blade kanban project current
 
 ## 看板状态
 
-- `unassigned`：待分配，还没有指定后台执行方。
-- `not_started`：待开始，已指定后台执行方，等待系统自动启动 headless session。
-- `in_progress`：运行中，后台 headless session 正在执行。
-- `in_review`：审核中，后台执行完成，等待前台会话或用户检查。
-- `done`：完成，已结束。
-- `archived`：已归档，系统自动收起的历史卡片。
+- `todo`：待办，等待系统自动启动 headless session（若已分配给智能体）。
+- `running`：运行中，后台 headless session 正在执行。
+- `review`：待确认，后台执行完成，等待前台会话或用户检查。
+- `done`：已完成。
+- `archive`：已归档，系统自动收起的历史卡片。
 
 ## 看板驱动机制
 
 当一张卡片同时满足以下条件时，后台会自动启动一个 headless session：
 
-1. 卡片状态是 `not_started`。
+1. 卡片状态是 `todo`。
 2. 卡片已分配给智能体。
 
 后台 headless session 启动后会执行卡片内容，并按进展更新看板状态。
 
 因此：
 
-- 前台会话启动卡片时，应把状态设为 `not_started`。
-- 不要把待启动卡片直接设为 `in_progress`。
-- `in_progress` 表示后台 headless session 已经开始执行。
-- 不要继续更新或启动 `archived` 卡片；如需返工，应创建新卡片或在原卡片追加评论重新进入执行流。
+- 前台会话启动卡片时，应把状态设为 `todo`。
+- 不要把待启动卡片直接设为 `running`。
+- `running` 表示后台 headless session 已经开始执行。
+- 不要继续更新或启动 `archive` 卡片；如需返工，应创建新卡片或在原卡片追加评论重新进入执行流。
 
-创建并启动卡片示例。优先使用这一条命令，不要先创建 `unassigned` 卡片再更新：
+创建并启动卡片示例：
 
 ```bash
-blade kanban create --project-id <项目ID> --title "<标题>" --description "<完整任务说明>" --agent default --solution-id app-dev --role-id default --status not_started
+blade kanban create --project-id <项目ID> --title "<标题>" --description "<完整任务说明>" --agent default --solution-id app-dev --role-id default --status todo
 ```
 
 ## 前台会话工作流程
@@ -89,8 +88,8 @@ blade kanban create --project-id <项目ID> --title "<标题>" --description "<�
 3. 如果需求不清楚，先追问，不要创建模糊卡片。
 4. 确认或初始化 Gitea 仓库，并写回项目记录。
 5. 创建看板卡片。
-6. 用户要求启动时，使用一条 `blade kanban create ... --agent default --status not_started` 创建并启动卡片。
-7. 后台完成后，检查 `in_review` 卡片和 PR，再和用户确认结果。
+6. 用户要求启动时，使用一条 `blade kanban create ... --agent default --status todo` 创建并启动卡片。
+7. 后台完成后，检查 `review` 卡片和 PR，再和用户确认结果。
 
 ## 卡片写作要求
 
@@ -107,13 +106,13 @@ blade kanban create --project-id <项目ID> --title "<标题>" --description "<�
 创建卡片示例：
 
 ```bash
-blade kanban create --project-id <项目ID> --title "<标题>" --description "<完整任务说明>" --status unassigned
+blade kanban create --project-id <项目ID> --title "<标题>" --description "<完整任务说明>"
 ```
 
 创建并立即交给同款智能体后台执行：
 
 ```bash
-blade kanban create --project-id <项目ID> --title "<标题>" --description "<完整任务说明>" --agent default --solution-id app-dev --role-id default --status not_started
+blade kanban create --project-id <项目ID> --title "<标题>" --description "<完整任务说明>" --agent default --solution-id app-dev --role-id default --status todo
 ```
 
 ## 后台 headless session 工作流程
@@ -121,21 +120,21 @@ blade kanban create --project-id <项目ID> --title "<标题>" --description "<�
 后台 headless session 收到卡片后，应按卡片独立完成工作。
 
 1. 读取卡片内容，确认项目 ID、任务 ID、Gitea clone 命令、输出和验收标准齐全。
-2. 把卡片更新为 `in_progress`。
+2. 把卡片更新为 `running`。
 3. clone Gitea 仓库，创建工作分支。
 4. 完成开发和验证。
 5. 如有代码或文件改动，创建 Gitea PR。
-6. 把卡片更新为 `in_review`。
+6. 把卡片更新为 `review`。
 7. 最终结果说明做了什么、验证了什么、PR 链接、剩余风险。
 
 开始执行示例：
 
 ```bash
-blade kanban update <任务ID> --project-id <项目ID> --status in_progress
+blade kanban update <任务ID> --project-id <项目ID> --status running
 ```
 
 完成执行示例：
 
 ```bash
-blade kanban update <任务ID> --project-id <项目ID> --status in_review
+blade kanban update <任务ID> --project-id <项目ID> --status review
 ```

@@ -509,7 +509,7 @@ async def remove_project_session(
 class CreateBoardTaskRequest(BaseModel):
     title: str
     description: str = ""
-    status: str = "unassigned"
+    status: str = "todo"
     assignee_type: str = "user"
     assignee_name: str = ""
     agent_config_id: int | None = None
@@ -553,7 +553,7 @@ async def create_board_task(
         raise HTTPException(400, "任务标题不能为空")
     if req.assignee_type not in {"user", "agent"}:
         raise HTTPException(400, "assignee_type 仅支持 user 或 agent")
-    status = "unassigned" if req.assignee_type == "user" else req.status
+    status = "todo" if req.assignee_type == "user" else req.status
     store = get_factory_v2_store()
     task = store.create_task(
         project_id,
@@ -585,7 +585,7 @@ async def update_board_task(
     if assignee_type is not None and assignee_type not in {"user", "agent"}:
         raise HTTPException(400, "assignee_type 仅支持 user 或 agent")
     if assignee_type == "user":
-        status = "unassigned"
+        status = "todo"
 
     updates: dict[str, object] = {}
     if "title" in payload:

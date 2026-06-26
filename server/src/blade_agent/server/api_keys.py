@@ -378,6 +378,17 @@ class ApiKeyStore:
             conn.commit()
             return int(cursor.rowcount)
 
+    def revoke_active_v3_keys(self) -> int:
+        """吊销所有活跃 v3 key。仅供 revoke_stale_mock_keys 调用，详见其 docstring。"""
+        now = _now().isoformat()
+        with self._lock, self._connection() as conn:
+            cursor = conn.execute(
+                "UPDATE user_api_keys SET revoked_at = ? WHERE revoked_at IS NULL AND key_prefix = ?",
+                (now, KEY_V3_PREFIX),
+            )
+            conn.commit()
+            return int(cursor.rowcount)
+
     def touch_last_used(self, updates: dict[str, datetime]) -> None:
         """批量更新 ``last_used_at``。由 middleware 的 flush 协程调用。
 

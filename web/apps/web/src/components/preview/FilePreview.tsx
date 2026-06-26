@@ -52,7 +52,7 @@ export function FilePreview({ content, title }: { content: string; title?: strin
       {highlightedHtml ? (
         <pre className="overflow-x-auto rounded bg-[hsl(var(--muted))] p-3 text-xs">
           <code
-            className="font-mono"
+            className="shiki font-mono"
             // biome-ignore lint/security/noDangerouslySetInnerHtml: syntax highlighting output is generated locally
             dangerouslySetInnerHTML={{ __html: highlightedHtml }}
           />

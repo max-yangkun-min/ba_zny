@@ -432,6 +432,41 @@ def get_gitea_pat(user_id: str, *, blocking: bool = False) -> str | None:
     return hit[1] if hit is not None else None
 
 
+def _get_or_refresh_token(
+    user_id: str,
+    *,
+    store: "ApiKeyStore | None",
+    bearer_token: str | None,
+) -> str | None:
+    stored = store.first_active_v3_plaintext(user_id) if store is not None else None
+    if stored is not None:
+        return stored
+    return _mint_session_pat(user_id, bearer_token=bearer_token)
+
+
+def revoke_stale_mock_keys(store: "ApiKeyStore") -> None:
+    """启动时调用：mock 模式下 revoke 所有活跃 v3 key。
+
+    临时 workaround，等 blade-oauth SDK 改为写死 mock 签名密钥后可删除。
+
+    背景：当前 blade-auth-client mock 模式用进程内内存字典 (_MOCK_PAT_REGISTRY)
+    存放签发的 PAT。重启后内存清空，但 SQLite user_api_keys 表里的旧 token 还在。
+    compose_blade_cli_env 优先从 SQLite 取 key 注入沙盒，沙盒拿旧 token 调 API
+    → _verify_mock 在内存里查不到 → 401。
+
+    清理后，下次创建沙盒时 _mint_session_pat 会签发新 token（内存 + 可用），
+    下次用户登录时 _ensure_mock_api_key 会重建 SQLite 记录。
+    """
+    from .auth_setup import get_auth
+
+    auth = get_auth()
+    if not auth.config.oauth.mock:
+        return
+    count = store.revoke_active_v3_keys()
+    if count:
+        logger.info("revoked %d stale mock v3 API keys on startup", count)
+
+
 def compose_blade_cli_env(user_id: str, *, session_id: str | None = None, bearer_token: str | None = None) -> dict[str, str]:
     """生成 Blade CLI 用的环境变量，写入 RuntimeEnvStore 后由沙盒透传。
 
@@ -455,7 +490,7 @@ def compose_blade_cli_env(user_id: str, *, session_id: str | None = None, bearer
     store = _api_key_store
     # 沙盒内 blade CLI 回调本服务需要 token：优先用历史本地 key；如果调用方传入
     # 当前请求 bearer，则向 blade-oauth 现签一枚用户级 PAT。
-    token = (store.first_active_v3_plaintext(user_id) if store is not None else None) or _mint_session_pat(user_id, bearer_token=bearer_token)
+    token = _get_or_refresh_token(user_id, store=store, bearer_token=bearer_token)
     if token:
         env["BLADE_API_TOKEN"] = token
     else:

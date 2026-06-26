@@ -52,7 +52,7 @@ In a normal app-dev conversation after bootstrap, create and start runnable
 cards with one command:
 
 ```bash
-blade kanban create --project-id <project_id> --title "<title>" --description "<self-contained task>" --agent default --solution-id app-dev --role-id default --status not_started
+blade kanban create --project-id <project_id> --title "<title>" --description "<self-contained task>" --agent default --solution-id app-dev --role-id default --status todo
 ```
 
 ## Failure Handling

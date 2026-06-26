@@ -39,7 +39,7 @@ interface AppDevProject {
 
 interface AppDevTask {
   id: number
-  status: "unassigned" | "not_started" | "in_progress" | "in_review" | "done" | "archived"
+  status: "todo" | "running" | "review" | "done" | "archive"
 }
 
 interface UploadedFileEntry {
@@ -253,10 +253,10 @@ const CARD_ACCENTS = [
 
 function summarizeTasks(tasks: AppDevTask[] | undefined, project: AppDevProject) {
   const total = tasks?.length ?? 0
-  const inProgress = tasks?.filter((task) => task.status === "in_progress").length ?? 0
-  const inReview = tasks?.filter((task) => task.status === "in_review").length ?? 0
+  const inProgress = tasks?.filter((task) => task.status === "running").length ?? 0
+  const inReview = tasks?.filter((task) => task.status === "review").length ?? 0
   const done = tasks?.filter((task) => task.status === "done").length ?? 0
-  const archived = tasks?.filter((task) => task.status === "archived").length ?? 0
+  const archived = tasks?.filter((task) => task.status === "archive").length ?? 0
 
   if (inReview > 0) {
     return {
@@ -464,7 +464,7 @@ export function AppDevPage() {
   const runningProjects = projects.filter((project) => project.status === "running").length
   const reviewCount = projects.reduce(
     (sum, project) =>
-      sum + (tasksByProjectId.get(project.id)?.filter((task) => task.status === "in_review").length ?? 0),
+      sum + (tasksByProjectId.get(project.id)?.filter((task) => task.status === "review").length ?? 0),
     0,
   )
 
@@ -643,7 +643,7 @@ function ProjectCard({
 }) {
   const summary = summarizeTasks(tasks, project)
   const taskCount = tasks?.length ?? 0
-  const openTasks = tasks?.filter((task) => !["done", "archived"].includes(task.status)).length ?? 0
+  const openTasks = tasks?.filter((task) => !["done", "archive"].includes(task.status)).length ?? 0
   const badgeLabel = summary.label.includes("待评审") ? summary.label : openTasks > 0 ? `${openTasks} 个进行中` : summary.label
   return (
     <article

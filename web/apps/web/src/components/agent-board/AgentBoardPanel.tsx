@@ -23,7 +23,7 @@ import { Link, useLocation } from "wouter"
 
 const API = "/api/agent-board"
 
-type ProgressLaneKey = "unassigned" | "not_started" | "in_progress" | "in_review" | "done" | "archived"
+type ProgressLaneKey = "todo" | "running" | "review" | "done" | "archive"
 type AssigneeType = "user" | "agent"
 type BoardVariant = "columns" | "compact"
 
@@ -113,25 +113,24 @@ interface AssigneeOption {
 }
 
 const PROGRESS_COLUMNS: Array<{ key: ProgressLaneKey; title: string }> = [
-  { key: "unassigned", title: "Start" },
-  { key: "not_started", title: "Start" },
-  { key: "in_progress", title: "Running" },
-  { key: "in_review", title: "Review" },
+  { key: "todo", title: "Todo" },
+  { key: "running", title: "Running" },
+  { key: "review", title: "Review" },
   { key: "done", title: "Done" },
-  { key: "archived", title: "Archive" },
+  { key: "archive", title: "Archive" },
 ]
 
 const BOARD_COLUMNS: Array<{
-  key: "start" | ProgressLaneKey
+  key: ProgressLaneKey
   title: string
   createStatus?: ProgressLaneKey
   statuses: ProgressLaneKey[]
 }> = [
-  { key: "start", title: "Start", createStatus: "not_started", statuses: ["unassigned", "not_started"] },
-  { key: "in_progress", title: "Running", createStatus: "in_progress", statuses: ["in_progress"] },
-  { key: "in_review", title: "Review", createStatus: "in_review", statuses: ["in_review"] },
+  { key: "todo", title: "Todo", createStatus: "todo", statuses: ["todo"] },
+  { key: "running", title: "Running", createStatus: "running", statuses: ["running"] },
+  { key: "review", title: "Review", createStatus: "review", statuses: ["review"] },
   { key: "done", title: "Done", createStatus: "done", statuses: ["done"] },
-  { key: "archived", title: "Archive", statuses: ["archived"] },
+  { key: "archive", title: "Archive", statuses: ["archive"] },
 ]
 
 function buildSyncedTaskTitle(rawLabel: string, intent: string): string {
@@ -170,31 +169,27 @@ function extractTurnText(blocks: Array<{ type: string; content: unknown }>): str
 }
 
 const PROGRESS_COLUMN_BG_CLASS: Record<string, string> = {
-  start: "bg-[hsl(var(--card))]",
-  unassigned: "bg-[hsl(var(--card))]",
-  not_started: "bg-[hsl(var(--card))]",
-  in_progress: "bg-orange-50/55",
-  in_review: "bg-[hsl(var(--card))]",
+  todo: "bg-[hsl(var(--card))]",
+  running: "bg-orange-50/55",
+  review: "bg-[hsl(var(--card))]",
   done: "bg-[hsl(var(--card))]",
-  archived: "bg-slate-50/60",
+  archive: "bg-slate-50/60",
 }
 
 const PROGRESS_STATUS_LABEL: Record<ProgressLaneKey, string> = {
-  unassigned: "Start",
-  not_started: "Start",
-  in_progress: "Running",
-  in_review: "Review",
+  todo: "Todo",
+  running: "Running",
+  review: "Review",
   done: "Done",
-  archived: "Archive",
+  archive: "Archive",
 }
 
 const PROGRESS_STATUS_DISPLAY: Record<ProgressLaneKey, string> = {
-  unassigned: "待分配",
-  not_started: "待开始",
-  in_progress: "进行中",
-  in_review: "待确认",
+  todo: "待办",
+  running: "进行中",
+  review: "待确认",
   done: "已完成",
-  archived: "已归档",
+  archive: "已归档",
 }
 
 function displayTaskText(text: string) {
@@ -212,30 +207,27 @@ function displayTaskText(text: string) {
     .replace(/创建\s+变更记录/g, "提交变更记录")
     .replace(/通过\s+变更\s+交付/g, "通过变更交付")
     .replace(/填写\s+变更\s+链接/g, "关联变更记录")
-    .replace(/\bin_review\b/g, "待确认")
-    .replace(/\bnot_started\b/g, "待开始")
-    .replace(/\bin_progress\b/g, "进行中")
+    .replace(/\breview\b/g, "待确认")
+    .replace(/\btodo\b/g, "待办")
+    .replace(/\brunning\b/g, "进行中")
     .replace(/\bdone\b/g, "已完成")
     .replace(/\bapp-dev\/default\b/g, "默认开发智能体")
 }
 
 const PROGRESS_STATUS_PILL_CLASS: Record<string, string> = {
-  start: "bg-violet-50 text-violet-700 ring-1 ring-violet-200",
-  unassigned: "bg-violet-50 text-violet-700 ring-1 ring-violet-200",
-  not_started: "bg-violet-50 text-violet-700 ring-1 ring-violet-200",
-  in_progress: "bg-orange-50 text-orange-700 ring-1 ring-orange-200",
-  in_review: "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200",
+  todo: "bg-violet-50 text-violet-700 ring-1 ring-violet-200",
+  running: "bg-orange-50 text-orange-700 ring-1 ring-orange-200",
+  review: "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200",
   done: "bg-blue-50 text-blue-700 ring-1 ring-blue-200",
-  archived: "bg-slate-100 text-slate-700 ring-1 ring-slate-200",
+  archive: "bg-slate-100 text-slate-700 ring-1 ring-slate-200",
 }
 
 const CARD_BORDER_CLASS: Record<ProgressLaneKey, string> = {
-  unassigned: "border-[hsl(var(--border))]",
-  not_started: "border-violet-200 bg-violet-50/35",
-  in_progress: "border-orange-200 shadow-[0_8px_22px_-18px_rgba(234,88,12,0.75)]",
-  in_review: "border-emerald-200",
+  todo: "border-violet-200 bg-violet-50/35",
+  running: "border-orange-200 shadow-[0_8px_22px_-18px_rgba(234,88,12,0.75)]",
+  review: "border-emerald-200",
   done: "border-blue-200",
-  archived: "border-slate-200 bg-slate-50/70 text-slate-500",
+  archive: "border-slate-200 bg-slate-50/70 text-slate-500",
 }
 
 const ASSIGNEE_COLOR_MAP: Record<string, [string, string]> = {
@@ -427,19 +419,19 @@ function taskScopeLabel(task: AgentBoardBoardTask) {
 
 function StatusFlowIcon({ status, size = 14 }: { status: string; size?: number }) {
   const commonClass = "shrink-0"
-  if (status === "start" || status === "unassigned" || status === "not_started") {
-    return <CircleDashed size={size} className={`${commonClass} text-violet-600`} aria-label="Start" />
+  if (status === "todo") {
+    return <CircleDashed size={size} className={`${commonClass} text-violet-600`} aria-label="Todo" />
   }
-  if (status === "in_progress") {
+  if (status === "running") {
     return <RefreshCw size={size} className={`${commonClass} text-orange-600`} aria-label="Running" />
   }
-  if (status === "in_review") {
+  if (status === "review") {
     return <CircleDot size={size} className={`${commonClass} text-emerald-600`} aria-label="Review" />
   }
   if (status === "done") {
     return <CircleCheck size={size} className={`${commonClass} text-blue-600`} aria-label="Done" />
   }
-  if (status === "archived") {
+  if (status === "archive") {
     return <Archive size={size} className={`${commonClass} text-slate-500`} aria-label="Archive" />
   }
   return null
@@ -507,7 +499,7 @@ export function AgentBoardPanel({
   const [assigneeType, setAssigneeType] = useState<AssigneeType>("user")
   const [selectedHuman, setSelectedHuman] = useState("")
   const [selectedAgentId, setSelectedAgentId] = useState<number | "">("")
-  const [statusInput, setStatusInput] = useState<ProgressLaneKey>("unassigned")
+  const [statusInput, setStatusInput] = useState<ProgressLaneKey>("todo")
   const [assigneeMenuOpen, setAssigneeMenuOpen] = useState(false)
   const [statusMenuOpen, setStatusMenuOpen] = useState(false)
   const [actionError, setActionError] = useState("")
@@ -783,7 +775,7 @@ export function AgentBoardPanel({
 
   useEffect(() => {
     const candidates = tasks
-      .filter((task) => task.session_id && task.status !== "in_review" && task.status !== "done" && task.status !== "archived")
+      .filter((task) => task.session_id && task.status !== "review" && task.status !== "done" && task.status !== "archive")
       .map((task) => {
         const storeSession = allStoreSessions.find((item) => item.id === task.session_id)
         if (!storeSession || storeSession.status !== "completed") return null
@@ -799,7 +791,7 @@ export function AgentBoardPanel({
       for (const taskId of candidates) {
         syncingReviewTaskIdsRef.current.add(taskId)
         try {
-          await updateBoardTask(projectId, taskId, { status: "in_review" })
+          await updateBoardTask(projectId, taskId, { status: "review" })
         } catch {
           // ignore background sync failure
         } finally {
@@ -823,7 +815,7 @@ export function AgentBoardPanel({
     setAssigneeType("user")
     setSelectedHuman("")
     setSelectedAgentId("")
-    setStatusInput("unassigned")
+    setStatusInput("todo")
     setAssigneeMenuOpen(false)
     setStatusMenuOpen(false)
     setActionError("")
@@ -922,7 +914,7 @@ export function AgentBoardPanel({
       await createTaskMutation.mutateAsync({
         title: trimmedTitle,
         description: descriptionInput.trim(),
-        status: assigneeType === "user" ? "unassigned" : statusInput,
+        status: assigneeType === "user" ? "todo" : statusInput,
         assignee_type: assigneeType,
         assignee_name:
           assigneeType === "user"
@@ -942,7 +934,7 @@ export function AgentBoardPanel({
       payload: {
         title: trimmedTitle,
         description: descriptionInput.trim(),
-        status: assigneeType === "user" ? "unassigned" : statusInput,
+        status: assigneeType === "user" ? "todo" : statusInput,
         assignee_type: assigneeType,
         assignee_name:
           assigneeType === "user"
@@ -975,7 +967,7 @@ export function AgentBoardPanel({
     ? isRunningSessionStatus(sessionStatusById[activeTaskCurrent.session_id])
     : false
   const isSubmitting = createTaskMutation.isPending || updateTaskMutation.isPending || addCommentMutation.isPending
-  const canMarkDone = dialogState?.mode === "edit" && activeTaskCurrent?.status === "in_review"
+  const canMarkDone = dialogState?.mode === "edit" && activeTaskCurrent?.status === "review"
   const availableStatusOptions = PROGRESS_COLUMNS.filter((item) => item.key !== "done" || canMarkDone)
   const activeRuntime = activeTaskCurrent?.session_id ? taskRuntimeBySession[activeTaskCurrent.session_id] : null
   const projectRepoUrl = project?.gitea_repo?.startsWith("http") ? project.gitea_repo : ""
@@ -984,7 +976,7 @@ export function AgentBoardPanel({
   const activeAssigneeName = assigneeType === "user"
     ? selectedHuman
     : (selectedAssigneeOption?.name || activeTaskCurrent?.assignee_name || "默认智能体")
-  const activeStatus = assigneeType === "user" ? "unassigned" : statusInput
+  const activeStatus = assigneeType === "user" ? "todo" : statusInput
   const compactTasks = boardColumns.flatMap((column) =>
     column.items.map((item) => ({
       item,
@@ -1356,7 +1348,7 @@ export function AgentBoardPanel({
                 </div>
                 <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2.5 pb-3">
                   {column.items.map((item) => {
-                    if (column.key === "archived") {
+                    if (column.key === "archive") {
                       return (
                         <div
                           key={item.id}
@@ -1765,7 +1757,7 @@ export function AgentBoardPanel({
                               setAssigneeType("user")
                               setSelectedHuman(option.name)
                               setSelectedAgentId("")
-                              setStatusInput("unassigned")
+                              setStatusInput("todo")
                               setAssigneeMenuOpen(false)
                             }}
                           >
@@ -1785,7 +1777,7 @@ export function AgentBoardPanel({
                               setAssigneeType("agent")
                               setSelectedHuman("")
                               setSelectedAgentId(option.agentConfigId ?? "")
-                              if (statusInput === "unassigned") setStatusInput("not_started")
+                              if (statusInput === "todo") setStatusInput("todo")
                               setAssigneeMenuOpen(false)
                             }}
                           >

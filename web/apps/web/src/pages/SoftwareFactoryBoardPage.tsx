@@ -24,7 +24,7 @@ import {
 
 type TaskType = string
 type BoardViewMode = "classic" | "progress"
-type ProgressLaneKey = "unassigned" | "not_started" | "in_progress" | "in_review" | "done"
+type ProgressLaneKey = "todo" | "running" | "review" | "done" | "archive"
 
 type TopicItem = {
   id: string
@@ -39,19 +39,19 @@ type AssigneeOption = {
 }
 
 const PROGRESS_COLUMNS: Array<{ key: ProgressLaneKey; title: string }> = [
-  { key: "unassigned", title: "待分配" },
-  { key: "not_started", title: "待开始" },
-  { key: "in_progress", title: "运行中" },
-  { key: "in_review", title: "审核中" },
+  { key: "todo", title: "待办" },
+  { key: "running", title: "运行中" },
+  { key: "review", title: "审核中" },
   { key: "done", title: "完成" },
+  { key: "archive", title: "已归档" },
 ]
 
 const PROGRESS_COLUMN_BG_CLASS: Record<ProgressLaneKey, string> = {
-  unassigned: "bg-[hsl(var(--card))]",
-  not_started: "bg-[hsl(var(--card))]",
-  in_progress: "bg-orange-50/45",
-  in_review: "bg-emerald-50/40",
+  todo: "bg-[hsl(var(--card))]",
+  running: "bg-orange-50/45",
+  review: "bg-emerald-50/40",
   done: "bg-sky-50/45",
+  archive: "bg-slate-50/60",
 }
 
 function normalizeTopics(raw: unknown): TopicItem[] {
@@ -388,11 +388,11 @@ export function SoftwareFactoryBoardPage() {
         progressLabel?: string
       }>
     > = {
-      unassigned: [],
-      not_started: [],
-      in_progress: [],
-      in_review: [],
+      todo: [],
+      running: [],
+      review: [],
       done: [],
+      archive: [],
     }
 
     if (topics.length === 0) return lanes
@@ -400,7 +400,7 @@ export function SoftwareFactoryBoardPage() {
     for (const topic of topics) {
       const nextPending = taskColumns.find((item) => !hasTopicModuleSession(topic.id, item.type))
       if (nextPending) {
-        lanes.unassigned.push({
+        lanes.todo.push({
           kind: "pending",
           topicId: topic.id,
           topicTitle: topic.title,
@@ -413,19 +413,19 @@ export function SoftwareFactoryBoardPage() {
     for (const list of Object.values(cardsByType)) {
       for (const card of list) {
         const status = getModuleStatus(card.timeline_json, card.session_id)
-        let lane: ProgressLaneKey = "not_started"
+        let lane: ProgressLaneKey = "todo"
         switch (status) {
           case "completed":
             lane = "done"; break
           case "in_review":
-            lane = "in_review"; break
+            lane = "review"; break
           case "in_progress":
-            lane = "in_progress"; break
+            lane = "running"; break
           case "first_output":
           case "artifact_submitted":
-            lane = "in_progress"; break
+            lane = "running"; break
           default:
-            lane = "not_started"
+            lane = "todo"
         }
 
         lanes[lane].push({
@@ -841,7 +841,7 @@ export function SoftwareFactoryBoardPage() {
                         <div className="mt-1 flex items-center justify-between">
                           <span className="truncate text-[10px] text-[hsl(var(--muted-foreground)/0.6)]">{item.sessionId}</span>
                           <span className="inline-flex shrink-0 items-center gap-0.5 rounded border px-1.5 py-0.5 text-[11px] text-[hsl(var(--foreground)/0.72)] transition-all duration-150 group-hover:-translate-y-px group-hover:bg-[hsl(var(--background))] group-hover:shadow-xs">
-                            <span>{column.key === "not_started" ? "开始工作" : "进入"}</span>
+                            <span>{column.key === "todo" ? "开始工作" : "进入"}</span>
                             <ChevronRight size={12} />
                           </span>
                         </div>

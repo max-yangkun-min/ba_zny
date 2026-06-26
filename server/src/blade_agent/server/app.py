@@ -39,6 +39,7 @@ from .deps import (
     set_socketio_server,
     get_user_db,
     init_deps,
+    revoke_stale_mock_keys,
 )
 from .routes import (
     admin_env,
@@ -374,6 +375,10 @@ def create_app(
             logger.warning("builtin prod agents sync at startup failed (non-fatal)", exc_info=True)
 
         api_key_store = get_api_key_store()
+        try:
+            revoke_stale_mock_keys(api_key_store)
+        except Exception:
+            logger.debug("stale mock key cleanup failed (non-fatal)", exc_info=True)
         api_key_buffer = get_api_key_last_used_buffer()
         flush_task = asyncio.create_task(
             run_flush_loop(api_key_store, api_key_buffer, interval_seconds=5.0)

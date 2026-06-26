@@ -134,14 +134,27 @@ class BladeOsClient:
             )
             return BladeOsResult(ok=False, reason="鉴权失败", state="auth_failed")
         if response.status_code >= 400:
+            body_text = response.text[:300]
             logger.warning(
                 "Blade OS request returned error: method=%s path=%s status=%s body=%s",
                 method,
                 path,
                 response.status_code,
-                response.text[:300],
+                body_text,
             )
-            return BladeOsResult(ok=False, reason="不可达", state="unreachable")
+            if response.status_code == 404:
+                reason = f"Blade OS 返回 404（用户或路由不存在）: {body_text}"
+                state = "not_found"
+            elif response.status_code == 422:
+                reason = f"Blade OS 请求参数错误: {body_text}"
+                state = "validation_error"
+            elif response.status_code >= 500:
+                reason = f"Blade OS 服务端错误 ({response.status_code})"
+                state = "server_error"
+            else:
+                reason = f"Blade OS 返回 HTTP {response.status_code}: {body_text}"
+                state = "client_error"
+            return BladeOsResult(ok=False, reason=reason, state=state)
 
         data: Any = None
         if response.content:

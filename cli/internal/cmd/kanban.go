@@ -33,12 +33,11 @@ type kanbanListResp struct {
 }
 
 var kanbanTaskStatuses = map[string]struct{}{
-	"unassigned":  {},
-	"not_started": {},
-	"in_progress": {},
-	"in_review":   {},
-	"done":        {},
-	"archived":    {},
+	"todo":    {},
+	"running": {},
+	"review":  {},
+	"done":    {},
+	"archive": {},
 }
 
 func newKanbanCmd() *cobra.Command {
@@ -190,7 +189,7 @@ func newKanbanCreateCmd() *cobra.Command {
 	c.Flags().StringVar(&human, "human", "", "分配给人类成员")
 	c.Flags().StringVar(&solutionID, "solution-id", "", "智能体所属 Solution ID")
 	c.Flags().StringVar(&roleID, "role-id", "", "智能体 BizRole ID")
-	c.Flags().StringVar(&status, "status", "unassigned", "卡片状态")
+	c.Flags().StringVar(&status, "status", "todo", "卡片状态")
 	return c
 }
 
@@ -320,7 +319,7 @@ func validateKanbanStatus(status string) error {
 		return client.NewInputError("--status 不能为空")
 	}
 	if _, ok := kanbanTaskStatuses[status]; !ok {
-		return client.NewInputError("--status 仅支持 unassigned、not_started、in_progress、in_review、done、archived")
+		return client.NewInputError("--status 仅支持 todo、running、review、done、archive")
 	}
 	return nil
 }
