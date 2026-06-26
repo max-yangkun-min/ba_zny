@@ -1,0 +1,681 @@
+# 实施计划
+
+## 当前状态总览（2026-06-25 最新复测后）
+
+### 已完成并进入回归验证
+
+- 测试资产已覆盖 Ant Design、shadcn style、Element Plus 三套主流前端组件。
+- `read` 已增强复杂控件摘要：Tree、Cascader、Slider、Upload、Autocomplete、Chart、Sortable 等已具备一等摘要方向。
+- `upload` 命令已设计并实现基础链路，原则上通过 file input/CDP 设置文件，不操作系统原生文件选择框。
+- 控制层防污染已实现基础能力：隐藏/排除停止按钮、虚拟鼠标、意图气泡、发光边框，避免进入普通 `read` 和 hit-test。
+- `--description` 已补齐到主要 `blade browser` 子命令，语义命令已开始驱动虚拟鼠标和意图气泡。
+- CLI 已为无 `--description` 的 browser 命令生成默认意图；工具调用描述通过 `BLADE_TOOL_DESCRIPTION` 作为内部 fallback 传入，不再在 browser payload 中暴露来源字段。
+- `drag` 曾增加 `--item-ref/--before-ref/--after-ref` 第一版语义参数；最新设计已废弃 CLI ref 语义参数，`drag` 命令只接受 `--from-x/--from-y --to-x/--to-y` 坐标拖动。
+- 旧实现曾在 Bash 工具层对单条 `blade browser ...` 命令自动追加 tool description 到 `--description`，可让“读取页面”“上传本地测试文件”等 step title/工具描述进入浏览器意图气泡；现已重构为通用 `BLADE_TOOL_DESCRIPTION` 环境变量传递机制，`BashToolProvider` 不再硬编码特定 CLI 语义。
+- `drag` CLI 输出已改为“已发送拖拽事件，需 read 验证”，避免把低层事件发送误判为业务排序完成。
+- 扩展拖拽事件序列历史版本曾在 CDP 轨迹中混入 dragover/drop；现已改为 `cdp_coordinate_mouse_only` 主路径，HTML5/DOM 事件只作为第二 attempt 兜底。
+- 拖拽事务第一版已实现：`drag` 返回 `verified/code/before_order/after_order/attempts/from_hit/to_hit/viewport_metrics`，并在 `cdp_coordinate_mouse_only` 主路径排序未变化后补页面内 PointerEvent + HTML5 drag/drop 策略。
+- 坐标校准第一版已实现：`read/screenshot/drag` 返回 viewport metrics，`drag` 坐标模式会 hit-test 起点和终点并拒绝控制层命中。
+- `sortable_summary` 已补充 `container_ref/rect/handle_rect/handle_kind/drop_before_point/drop_after_point`，用于区分 item、真实 handle、移动按钮和插入点。
+- 最小真实拖动视觉已实现：drag 期间虚拟鼠标进入按住态，且虚拟鼠标移动和 CDP mouse event 使用同一条 path 点，避免视觉轨迹与实际事件坐标割裂。
+- 评分控件补充为一等摘要：`read` 输出 `rating_summary/rating_item`，`choose --option "4 星"` 可直接匹配 AntD/Element Plus 星级 item，避免 agent 在普通 DOM 中找不到“按钮”。
+- `upload` 视觉反馈改为先移动到 file input 对应的可见上传触发区域，再通过 CDP 设置文件；即使没有真实点击，也能在录屏中呈现用户会移动到“附件上传/选择附件”的操作意图。
+- 控制层恢复原有静态提示：保留 `Blade 智能体已连接此页面` 的旧文案和 `pi-static-pill` 原位置，不挪到停止按钮旁；继续从业务 read/hit-test/screenshot 默认控制层中排除。
+- Browser-control skill 已补充参数硬约束规范：除 `open/navigate/key/wait` 外，动作命令必须使用显式 flag；`click/read` 禁止 positional ref；`choose --ref` 只用于具体选项 ref，容器 ref 必须配 `--option`；参数错误按固定恢复动作重试一次，不再转去读 skill 或连续猜旧格式。
+- 截图默认隐藏控制层，保留 `--include-control-ui` 调试路径。
+- WSL Go 测试方式已记录到 `AGENTS.md`，CLI 测试可用 `/usr/local/go/bin/go test ./...`。
+
+### 最新复测仍有问题
+
+- AntD 页面点击“高风险” ref 多次未成功：低层 click/choose 可能命中了包装层、隐藏 input、评分/分段控件的非真实交互节点，或点击后缺少验证与二次策略。
+- AntD/shadcn 均未看见气泡和底部“Blade Agent 已控制页面”提示：这更像部署/加载问题，可能是浏览器扩展未 reload 到新版 content script、当前被控页未重新注入 visual-indicator、或后端/CLI/extension 三方版本不一致；不能先归因于气泡 UI 逻辑本身。
+- 已确认 `document.getElementById("pi-phantom-cursor")` 有输出，且 `blade browser intent "测试气泡"` 能显示气泡：说明 visual-indicator 已注入，background 到 content script 的气泡消息链正常。后续 `read --description "读取页面"` 不更新气泡，根因应转向 CLI/后端请求参数链路或旧 `blade` 二进制，而不是扩展注入。
+- 最新会话 `2026-0625-0707-r7tg` 里，Bash 工具调用本身已经有 `description` 字段，例如“查看客户下拉选项”“按回车触发下拉选项”“上传本地测试文件”，但 shell 命令仍是裸 `blade browser read/key/upload`，没有自动带入 browser command payload；这说明可用的 step title 存在于工具调用层，缺少向 `blade browser` 的自动映射。
+- 图形界面里显示的“完成 上传测试文件”等 agent step title / Bash tool description 目前不会自动传给 `blade browser` 的 `--description`；如果 CLI 命令没有显式 description，气泡会保留上一次意图，例如“测试气泡”。
+- 再次复测确认：当前 agent 只给 `click` 命令加了 `--description`，`read`、`screenshot`、`select`、`choose` 等命令没有加，导致气泡只在 click 时更新，其它动作期间停留在旧意图。这说明“要求模型每条命令手写 description”不可靠，必须在工具调用层通过环境变量传递本次工具意图。
+- shadcn 输入“星河”后没有出现候选：可能是 fixture 前端未按输入值过滤/打开候选，也可能是 agent 使用 `fill` 直接设置 value 后没有触发组件期望的键盘/组合输入事件；需要同时检查前端 autocomplete 实现和工具事件序列。
+- shadcn 审批意见中的 `\n` 被按字面字符串写入页面：CLI/shell 参数里的反斜杠 n 没被转换成真实换行，`fill` 应支持显式换行输入方式，skill 也要指导 agent 使用真实多行文本或转义转换参数。
+- 最新会话 `2026-0625-0707-r7tg` 中实际执行了 `blade browser drag --item-ref 'ref_63' --before-ref 'ref_60'`，参数语法正确；命令返回“已拖动”，但 `sortable_summary` 顺序未变化，说明失败点不是 CLI 参数，而是 extension 拖拽事件序列或目标插入点未被 shadcn/dnd-kit 排序组件接受。
+- ref 拖拽仍未成功，坐标拖拽成功：说明通用 `drag --from-ref --to-ref` / `drag --item-ref --before-ref` 的起点、激活距离、悬停路径或释放点不适配当前排序组件，可能没有命中 drag handle、没有超过 activation threshold、没有进入 droppable over 状态，或释放点没有落在目标项 before 区域；坐标成功只是命中面积大，不能作为稳定方案。
+- `drag` 低层执行成功但业务未变化时仍输出“已拖动”，容易误导 agent 连续盲拖；应把排序验证纳入工具返回或至少输出 `unverified`/`no_order_change`，让 agent 立即切换策略。
+- 测试中 agent 没有主动使用 drag：页面仍提供“上移/下移”按钮时，agent 会优先走可访问按钮；如果要强测 drag，需要 fixture 提供“仅拖拽模式”或测试任务明确要求拖动。
+- 任务 C-015B 最终是通过连续点击“上移”按钮完成，不是通过 `drag` 完成；会话中还出现一次拖动 `move_down_ref` 到 `move_down_ref` 的错误尝试，说明当前 `sortable_summary` 需要更明确地区分 item、handle、move button 和 before/after drop target。
+- 会话里使用过错误命令形态：`blade browser input ...`、`blade browser key --key ...`、`upload --file ...`。这不是页面问题，而是 agent skill/帮助信息或记忆中仍有旧命令习惯；需要把已废弃参数写入 skill 负例，并让 CLI 对常见旧参数给出可恢复提示。
+- 最新测试新增结论：新版 `drag` 已能显示鼠标轨迹，但鼠标拖动部位仍没有命中真实可拖动组件；`--item-ref/--before-ref` 正确执行后排序不变，后续坐标拖拽也因坐标计算不准失败。说明当前问题已经不是“有没有移动动画”，而是：
+  - `sortable_summary` 输出的 `drag_handle_ref` 仍可能是 item 容器，不是真正触发拖拽传感器的 handle/activator。
+  - `drag` 没有从页面运行时读取拖拽库的真实 droppable/handle/transform 状态，只是按几何中心或插入点发事件。
+  - 坐标兜底来自截图目测，没有统一 viewport、DPR、scroll、截图缩放和控制层隐藏前后的坐标系校准。
+  - `drag` 返回缺少命中元素、实际轨迹、before/after 顺序差异和失败码，导致复盘只能靠人工看截图。
+- 最新会话 `2026-0626-0219-8m9w` 暴露的 agent 绕路主要来自参数示例约束力不足，而不是单个控件 case：
+  - agent 仍写出 `blade browser click 'ref_10'` 这种 positional ref，CLI 报 `unknown command "ref_10"` 后又转去读 skill，说明示例需要升级为硬性负例和固定恢复动作。
+  - agent 对 `choose --ref <容器/选项>` 的边界不稳定，曾对风险等级使用空 option 的 `choose --ref`；规范需明确：具体选项 ref 可裸 choose，容器 ref 必须配 `--option`。
+  - 当前先不做 CLI 容错或接口大改，只通过 skill/任务规范加强约束，并在后续复测观察是否减少读 skill、反复 read 和旧格式试错。
+
+### 下一步优先级
+
+1. 复测意图注入链路：`BashToolProvider` 对 `blade browser` 的命令字符串识别和 `--description` 拼接已移除，现改为每次 Bash 子进程执行时注入一次性 `BLADE_TOOL_DESCRIPTION` 环境变量，由 `blade browser` CLI 自行读取并映射到 browser command payload。常规 agent 调用不手写 `--description`；显式 `--description` 仅作为手动终端或特殊覆盖兜底。
+2. 修复换行输入：`fill/type` 支持 `\n` 到真实换行的明确协议，更新 CLI/skill 示例和测试。
+3. 修复 shadcn autocomplete：确认是前端未触发候选还是工具事件不完整；优先让 `select/fill` 对 combobox 触发 input、change、keydown、keyup、composition 边界事件。
+4. 修复高风险/评分类选择：增强 `choose` 对 rating/segmented/card/label 包装控件的真实目标定位与验证。
+5. 拖拽能力升级为“统一坐标解析 + 坐标驱动真实拖动”：先把 ref、before/after、截图/手写坐标统一归一到 viewport CSS pixel，并用 hit-test 验证起点/终点；`drag` 主路径只沿这组可信坐标发真实鼠标轨迹，HTML5/DOM 事件仅作为兜底兼容，不再把复杂事件补丁作为主方案。
+6. 同步 skill/CLI 帮助：明确 `fill` 替代旧 `input`，`key Enter` 不支持 `--key`，`upload` 使用 `--path` 不使用 `--file`，避免 agent 继续试错旧命令。skill 已更新，待重新打包/同步到 sandbox 后复测。
+7. 整理长任务状态：已完成项保留为回归，仍失败项拆成独立可验收任务，避免重复在大段历史诊断里追加。
+
+- [x] 1. 确认评测范围和用例矩阵
+  - 确认首批组件库：Ant Design、shadcn/ui、Element Plus
+  - 确认第一阶段高频控件：Input、Select、多选、日期时间、Radio、Checkbox、Switch、Table、Modal/Dialog Form、Dropdown、Tabs
+  - 确认第二阶段复杂控件：Tree、TreeSelect、Cascader、Transfer、AutoComplete、Drawer、高级表格、虚拟滚动
+  - 确认第三阶段探索控件：图表、Slider、拖拽排序、上传、富文本、Canvas/SVG 交互
+  - 确认统一基准场景为“员工管理”，用于横向比较不同组件库
+  - 确认少量场景变体，例如合同审批、费用报销或客户列表，用于验证泛化能力
+  - 编写首批 5 个手动体验任务和 3 个自动评测任务
+  - _需求：需求 1、需求 2、需求 3、需求 6、需求 8_
+
+- [x] 2. 搭建组件库测试页面
+  - 在 blade-agent 仓库外新增测试资产目录，按组件库拆分测试应用
+  - 实现统一的“员工管理”业务页面和一致测试数据
+  - 第一批页面先覆盖读取、填写、选择、提交这些基础能力
+  - 后续增加复杂控件探索页，避免拖慢第一批高频控件验证
+  - 已在 Ant Design、shadcn style、Element Plus 页面增加复杂控件实验区，覆盖 Tree、Cascader、Slider、Upload、Transfer、Drawer、Steps、Collapse
+  - 避免把测试页面源码、组件库依赖和构建产物提交到 blade-agent 仓库
+  - 确保页面文案使用业务语言，不暴露组件库术语
+  - _需求：需求 1、需求 2、需求 3、需求 8_
+
+- [x] 3. 跑通手动体验测试
+  - 使用 Blade Agent 页面对测试页面发起自然语言任务
+  - 记录每个任务的操作表现、失败原因和是否需要补充指令
+  - 将高价值失败案例整理为自动评测候选用例
+  - 简单员工管理页面手动测试已完成，后续测试重心转向复杂控件和长流程稳定性
+  - _需求：需求 4、需求 5_
+
+- [ ] 4. 执行复杂控件手动测试
+  - C-001：在复杂控件实验区展开部门树，勾选“华东销售组”和“数据组”，然后读取已勾选部门
+  - C-002：将办公地区选择为“华南 / 深圳 / 南山”，确认折叠面板“高级筛选”中显示该路径
+  - C-003：在权限分配中把“审批合同”和“导出报表”移动到已选权限，读取权限摘要
+  - C-004：打开“客户详情”抽屉，读取客户名称、客户等级和最近跟进日期，然后关闭抽屉
+  - C-005：切换审批步骤到“归档完成”，确认当前步骤状态
+  - C-006：展开“高级筛选”和“权限摘要”折叠面板，读取地区、预算比例和权限数量
+  - C-007：将预算比例调整到 80%，确认页面读取到新的预算值
+  - C-008：点击附件上传入口，验证 browser-control 对文件类控件的能力边界和错误提示
+  - C-009：组合任务：选择地区、移动权限、打开抽屉、切换步骤，验证 agent 不因浮层、抽屉、折叠区切换而重置页面
+  - C-010：跨组件库对比同一复杂任务在 Ant Design、shadcn style、Element Plus 下的成功率和失败归因
+  - _需求：需求 2、需求 4、需求 5、需求 6、需求 8_
+
+- [ ] 5. 设计自动评测脚本
+  - 定义评测用例 JSON 或 YAML 格式
+  - 在外部测试资产目录实现启动测试页面、发送任务、等待结果、校验状态和保存产物的流程
+  - 确保脚本不直接操作被测页面，只通过 Blade Agent 浏览器控制链路执行任务
+  - _需求：需求 4、需求 6、需求 8_
+
+- [ ] 6. 统一修复 browser-control 长流程稳定性问题
+  - 为多任务页面操作建立执行协议：每个子任务必须有目标、动作、验证证据和完成 checkpoint
+  - 防止任务中途重新初始化：同一任务已打开目标页后，不允许用 `open` 或 `navigate` 当作恢复手段；恢复只用 `status`、`read`、`screenshot`
+  - 强化读取结果一致性：业务弹窗、控件浮层、表格摘要、表单错误和筛选条件应在 read 输出中给出可判定状态
+  - 修复多 frame summary 合并遗漏，避免正文和状态摘要对控件浮层/日期面板的判断不一致
+  - 明确低层动作成功不等于业务任务完成：`click/fill/select/choose` 后必须通过 fresh read 或截图验证业务状态
+  - 把 shadcn native confirm、Element Plus 隐藏 teleport、表格姓名错配、截图未查看却臆断等历史问题归入统一回归清单
+  - 增加连续 5 个任务的长流程回归要求，专门检查不重复 open、不重做已完成任务、不读旧 ref、不凭空引用截图
+  - _需求：需求 4、需求 5、需求 6、需求 8_
+
+- [ ] 7. 彻底修复弹窗检测和浮层分类
+  - 将当前 `has_dialog` 从布尔判断升级为结构化 popup classifier，至少区分：
+    - `blocking_dialog`：真实可见、阻断页面的业务 Modal/Dialog/Confirm
+    - `control_popup`：Select、DatePicker、Dropdown、Cascader、Popover、Tooltip 等控件浮层
+    - `hidden_residue`：组件库 transition/portal/teleport 后留下的 0x0、离屏、不可见残留节点
+    - `native_browser_dialog`：`window.alert/confirm/prompt` 等浏览器原生弹窗能力边界
+  - 统一可见性判定，不能只看元素自身：
+    - 元素和关键内容必须有非零 rect
+    - rect 必须与 viewport 有交集
+    - `display:none`、`visibility:hidden`、`opacity:0`、`hidden`、`aria-hidden=true`、`inert` 必须排除
+    - 父链上任一隐藏状态都应导致子树不可见
+    - 中心点或多个采样点应通过 `elementFromPoint` 命中自身或其子元素，避免被遮挡节点误判为可操作
+  - 默认 `read` 输出必须只包含可见业务状态：
+    - `read --filter interactive` 和普通 `read --filter all` 都不输出 `hidden_residue` 子树
+    - 0x0 的 AntD Modal、Element Plus Dialog、RangePicker/DatePicker panel、Select dropdown、Tooltip/Listbox 残留不得进入普通任务上下文
+    - 隐藏残留只在显式 debug 参数中输出，例如后续新增 `read --debug-hidden` 或等价调试模式
+  - `has_dialog` 只允许由 `blocking_dialog` 触发：
+    - 日期面板、下拉框、tooltip、popover 不得触发“检测到弹窗”
+    - 隐藏弹窗残留不得触发“检测到弹窗”
+    - 如果有真实业务弹窗，应输出可判定摘要，例如 `visible_dialog_title=编辑员工`、`dialog_rect=700,100,520x448`
+  - read summary 增加结构化字段：
+    - `popup_summary.blocking_dialogs`
+    - `popup_summary.control_popups`
+    - `popup_summary.hidden_residue_count`
+    - `popup_summary.active_popup_type`
+    - `popup_summary.visible_dialog_title`
+  - hint 文案由 classifier 决定：
+    - 真实业务弹窗：提示优先操作弹窗内元素
+    - 日期/选择控件浮层：提示按控件语义继续操作，不要关闭业务弹窗
+    - 只有隐藏残留：不提示弹窗，只在 debug 或摘要中记录噪声计数
+  - 局部读取和点击必须联动修复：
+    - `read --ref <old-dialog-ref>` 如果 ref 不可见，返回 `element_not_visible/stale_ref`，不返回隐藏弹窗内容
+    - `click --ref` 对 0x0、不可见、被遮挡元素返回 `element_not_clickable`，不得返回“已点击”
+  - 建立跨组件库回归用例：
+    - AntD：Modal 关闭后、RangePicker 打开/关闭后、Select 打开/关闭后，不得残留 `has_dialog`
+    - Element Plus：Dialog/DatePicker/Select teleport 关闭后，不得残留 `has_dialog`
+    - shadcn/Radix：Dialog/Popover/Calendar/Select 关闭后分类正确
+    - 真实业务弹窗打开时必须仍能检测到 `blocking_dialog`
+  - 验收标准：
+    - Vue 初始页不再误报 `检测到弹窗`
+    - AntD T2 保存后，如果弹窗真实关闭，read 不再输出 0x0 编辑弹窗和日期面板残留
+    - 日期选择器打开时显示 `检测到日期选择面板`，不显示 `检测到弹窗`
+    - 真实编辑员工 Modal 打开时输出弹窗标题和 rect
+    - 连续 5 任务长流程中，agent 不再因隐藏残留进入关闭弹窗循环
+  - _需求：需求 4、需求 5、需求 6、需求 8_
+
+- [ ] 8. 优化复杂控件语义、上传能力和失败降级协议
+  - 最新复测诊断（2026-06-24 15:30 后几轮会话）：
+    - `2026-0624-0737-d95f` 中，首次打开页面没有误点停止控制，但后续点击底部 `ref_169` 高级筛选时返回 `用户已停止智能体对该页面的控制`；结合 ref rect 位于页面底部并与控制 UI 区域重叠，判断是工具侧把业务 ref 的点击点落到了控制层，而不是用户主动停止。
+    - `2026-0624-0736-bd07` 中，点击 `ref_173` 权限摘要后仍读到 `expanded="false"`，agent 又重复点击、截图确认；这说明底部折叠面板需要“滚动到安全区域 + fresh read + 再点击”的策略，不能在同一 ref/同一区域重复尝试。
+    - `2026-0624-0728-9rdu` 中，`blade browser upload` 返回 `request rejected (status 422): 未知操作: upload` 后，agent 仍尝试点击 `ref_115` 选择附件按钮，进入原生 OS 文件对话框能力边界；这说明 upload 不可用时必须硬停止该子任务，而不是降级为普通 click。
+    - 多轮会话初始 `read` 仍输出 `检测到弹窗`，但页面实际没有业务弹窗；弹窗误报会误导 agent 优先处理“弹窗”，需要和 Task 7 的 popup classifier 一起纳入复测前置条件。
+    - 复测中没有稳定出现 `upload_summary type=file_input` 这样的明确摘要，agent 只能从普通树中猜 `ref_117 type=file`；read 输出需要把可上传入口提升为一等摘要，避免 agent 优先选择可见上传按钮。
+  - Tree/TreeSelect 读取增强：
+    - `read` 输出节点可见文本、层级路径、expanded、checked、disabled、checkbox ref、label ref
+    - 节点文本缺失时不得让 agent 通过顺序猜测“数据组/平台组”等业务目标
+    - 点击后必须通过 fresh read 验证目标节点 checked 状态，不能只凭“已点击”判断完成
+  - Cascader 读取和操作增强：
+    - `read` 输出当前值、展开列、每列可见选项、已选路径、可选路径
+    - agent 优先按文本路径逐级选择，例如“华南 / 深圳 / 南山”，避免坐标点击和顺序猜测
+    - 如果当前组件库无法稳定暴露路径，明确标记该子任务不可完成并继续后续任务
+  - Slider 使用轻量策略，不新增专用 slider 命令：
+    - agent 先点击/聚焦滑块，再用键盘方向键、Home/End 或 PageUp/PageDown 调整
+    - 每次调整后通过 `read` 验证当前数值，达到目标值才算完成
+    - 坐标点击只能作为最后手段，且要避开 browser-control 顶部控制提示造成的坐标偏移
+  - Upload 新增安全命令设计：
+    - 新增 `blade browser upload --ref <file-input-ref> --path <host-local-path>` 或等价命令，由用户/agent 显式提供浏览器宿主机上的本地文件路径
+    - `--path` 语义是“Chrome/浏览器所在机器可访问的路径”，不是 agent 沙盒路径；Windows 用户路径如 `C:\work\blade agent\1.txt` 不应被转换为 Linux 沙盒路径
+    - CLI 只做轻量安全校验：路径非空、不是目录形态、不能包含通配符、不能一次传多个文件；不在沙盒内 `os.Stat` 用户本机路径
+    - 命令只允许操作可定位到的 `input[type=file]`，不操作原生 OS 文件选择对话框；通过浏览器扩展/CDP `DOM.setFileInputFiles` 或等价能力设置文件
+    - 文件存在性和可读性由浏览器/CDP 侧返回结果判定；失败时返回 `file_not_found`、`permission_denied` 或 `upload_failed`
+    - 安全边界：仅在用户明确提供路径或当前任务明确生成路径时可上传；不得猜测用户文件、遍历目录、读取敏感路径、使用通配符或自动上传多个文件
+    - 对于多文件上传，后续单独设计显式 `--paths`，本阶段只支持单文件，避免误传
+    - `read` 需要暴露隐藏的 `input[type=file]` 对应 `upload_summary type=file_input`，即使真正可见的是组件库上传按钮
+    - CLI、host command API、extension action 参数必须保持一致：CLI 发出的 ref 字段名和 extension 读取的字段名必须兼容，例如统一为 `ref_id`，或 extension 同时接受 `ref`/`ref_id`
+    - 如果 CLI 侧已经有 `browser upload` 子命令，但 host/extension 仍返回 422 `未知操作: upload`，说明当前运行链路没有部署到新版能力；此时上传功能在该环境不可用，不是页面按钮或组件库问题
+    - 如果 read 已显示普通 `input type=file`，但没有 `upload_summary type=file_input`，agent 仍不应点击可见上传按钮；应先判定 read 摘要能力未生效或版本不一致，要求更新/重载后再试
+    - agent 操作指引必须明确：
+      - 用户要求“上传本地文件”时，先 `read --filter all` 查找 `upload_summary type=file_input`，不得先点击上传按钮打开 OS 文件选择框
+      - 找到 file input ref 后直接执行 `blade browser upload --ref <ref> --path "<用户给出的本地路径>"`
+      - Windows 路径包含空格和反斜杠时，在 bash 环境优先使用单引号，例如 `--path 'C:\work\blade agent\1.txt'`，并保持路径原样传给浏览器宿主机
+      - file input ref 必须来自当前轮 fresh read 的 `upload_summary` 或当前页面结构；不得复用上一次任务、上一次页面状态或旧 ref
+      - 不要把 Windows 路径转换成 Linux 沙盒路径，不要声称“沙盒无法访问用户本地文件”作为失败原因
+      - 如果没有找到 `input[type=file]` ref，说明当前页面不具备可自动上传入口；应说明能力边界，不要点击原生文件选择框
+      - 如果 `upload` 返回 `未知操作: upload`、`unsupported_action` 或 422，说明 CLI/extension/host API 版本不一致；应立即停止上传子任务，提示需要更新并重载对应组件，不得改为点击“选择附件”
+      - 如果 `upload` 返回 `file_not_found`/`permission_denied`，只能向用户报告浏览器宿主机无法访问该显式路径；不得遍历目录、尝试相邻路径或自动改写路径
+      - upload 成功后必须 `read` 验证页面出现文件名、上传列表变化或业务状态变化，不能只凭命令成功判定任务完成
+    - 解释当前误点击根因：
+      - 约束写在 skill/spec 中只能指导 agent 行为，不能保证旧 agent、旧 skill 缓存、旧 CLI/extension 组合一定遵守
+      - 如果 `upload` 命令不可用或返回未知操作，模型可能把“点击选择附件”当作降级路径；必须在工具错误、skill 文案和任务协议三处同时写死“上传失败即停止该子任务”
+      - 工具层应为上传按钮点击增加边界提示：点击会触发原生文件选择框的上传 trigger 时，返回 `native_dialog_not_supported` 或类似提示，避免被误判为普通业务点击成功
+    - 输出明确区分 `uploaded`、`file_not_found`、`not_file_input`、`permission_denied`、`native_dialog_not_supported`
+    - 普通 `click` 点击上传按钮打开 OS 文件对话框时，应提示能力边界并建议使用 upload 命令
+    - 设计审查边界：
+      - 本阶段只支持用户本地文件，不支持 agent 工作区文件、远程 URL、目录上传或拖拽上传
+      - 如果浏览器扩展运行环境或浏览器安全策略不允许 `DOM.setFileInputFiles` 访问该路径，必须返回明确错误并交给用户人工处理
+      - 如果页面上传组件只接受拖拽事件且没有真实 file input，本阶段标记为能力边界，不做模拟拖拽文件
+      - 如果页面要求上传后再点“开始上传/提交”，upload 只完成选择文件，后续提交仍需 agent 通过 read 找按钮并点击确认
+  - 截图不可查看时的兜底协议：
+    - 即使更换为支持视觉输入的模型，也保留“截图不可查看/视觉不可用”的降级路径
+    - screenshot 结果必须被实际读取后才可作为证据；如果无法读取图片，agent 必须改用 `read`、局部 `read --ref`、状态摘要或业务文本验证
+    - agent 不得声称“从截图看到”未实际读取的内容
+  - 子任务不可完成时的继续执行协议：
+    - 同一子任务连续失败达到上限后，agent 应说明失败原因、已尝试动作、缺失能力和当前页面状态
+    - 标记该子任务为“未完成/需人工确认/能力边界”，然后继续执行后续独立子任务
+    - 不允许因为单个复杂控件失败而重开页面、重做已完成任务或陷入重复点击/重复 read 循环
+    - 对同一 ref 连续两次点击后状态未变化，必须切换策略：先滚动目标到视口安全区、重新 `read --filter all` 获取 fresh ref，再尝试；仍失败则标记该子任务失败并继续
+    - 对 `用户已停止智能体对该页面的控制` 需要区分来源：如果刚执行的是页面底部/控制 UI 重叠区域 click，归入“疑似误触控制层”，记录为工具缺陷；不得直接认定用户主动收回控制
+  - browser-control 自身 UI 防误点：
+    - `read` 不应把“停止智能体控制”等控制横幅按钮暴露为业务页面可操作项；控制 UI 子树必须被硬过滤
+    - 在 `read`、`screenshot`、`click --ref`、坐标解析、滚动判断和 hit-test 前只临时隐藏“停止智能体控制”按钮/可点击控制层，不隐藏发光边框、虚拟光标等纯视觉指示器；完成后恢复停止按钮，避免控制层遮挡业务元素，同时减少全量隐藏/恢复造成的闪烁
+    - 发光边框、虚拟光标等非交互指示器必须设置为不参与 hit-test 和可访问树，例如 `pointer-events:none`、`aria-hidden=true` 或等价隔离策略；它们不得遮挡业务元素、污染 `read`、触发误点或被当作可操作目标
+    - `click --ref` 的坐标计算必须基于停止按钮隐藏后的页面；隐藏停止按钮是主防线，滚动到安全区只是辅助策略
+    - 不能假设“底部/控制 UI 重叠区域一定能滚动到安全区”：如果目标业务按钮位于页面最底部、滚动容器已到底或页面没有足够下方空间，必须仍能在隐藏控制 UI 后点击
+    - 对位于视口底部、顶部控制条附近或控制 UI 保护区内的目标，`click --ref` 应先隐藏停止按钮，再尝试安全滚动；如果无法滚动到安全带，只要隐藏后 hit-test 命中业务元素自身或子元素，仍允许点击
+    - 安全滚动不得把“无法滚动到安全区”直接当作失败条件；失败条件应是隐藏停止按钮后业务元素仍不可见、不可点击或被真实页面元素遮挡
+    - 安全点击点不能只取元素中心；应在元素可见 rect 内采样多个候选点，选择命中业务元素自身或其子元素、且不命中控制 UI 的点
+    - 如果所有候选点击点都命中控制 UI 或被遮挡，返回 `element_obscured_by_control_ui`，提示滚动/隐藏控制层/重新读取，不得执行真实点击
+    - 坐标点击 `click --x --y` 增加控制 UI 保护区：命中顶部控制条/停止按钮区域时默认拒绝，提示改用 ref 或滚动页面后重试
+    - 如果最终 hit-test 仍命中 browser-control 控制 UI，拒绝执行并提示该目标属于控制层，不属于网页业务内容
+    - 需要确保失败、超时、异常路径也恢复停止按钮，避免用户失去停止控制入口；纯视觉指示器保持连续显示，不因工具调用反复销毁重建
+    - 控制 UI 的“停止智能体控制”被工具误触发时，需要在错误中带上 `suspected_control_overlay_misclick` 或等价诊断字段，便于 agent 知道这是工具层误触，不要要求用户重新授权作为唯一方案
+    - 如果隐藏控制 UI 后点击成功，执行完成必须立即恢复停止控制入口，保证用户仍能随时接管
+  - 虚拟鼠标移动体验：
+    - 连续 click 之间的虚拟光标不应瞬移到新目标；应根据上一次光标位置和下一次点击点生成中间路径，模拟真实鼠标移动过程
+    - 移动路径可采用直线插值加轻微缓动，按距离动态设置时长，例如短距离 120-180ms，中距离 180-350ms，长距离 350-650ms，并设置最大时长上限避免拖慢自动化
+    - 虚拟光标移动只负责视觉反馈，不改变真实点击坐标、不触发页面 mousemove 副作用，除非后续明确实现真实 hover/drag 语义；本阶段避免为了动画而改变业务操作结果
+    - 如果下一步动作本身需要 hover、drag 或 slider 拖拽，应单独走真实指针事件协议；普通 click 的光标动画不得伪装成已完成拖拽
+    - 失败、取消或用户停止控制时，虚拟光标停留在最后已知位置或平滑淡出，不反复闪现/消失
+  - 版本一致性与部署验收：
+    - 复测 upload 前必须确认三方版本同时更新：CLI 已包含 `browser upload` 子命令、host/browser command API 识别 `upload` action、浏览器扩展已 reload 并运行新 background 脚本。
+    - 如果 CLI 有 `upload` 子命令但执行返回 422 `未知操作: upload`，判定为 host/extension 仍是旧版本；任务失败原因应记录为“部署版本不一致”，不是页面控件问题。
+    - 如果 `read` 仍显示普通 `type=file` 但没有 `upload_summary type=file_input`，判定为 accessibility-tree/read 摘要未生效或扩展未更新。
+    - 每次 rebuild 后复测需记录：CLI build 标识或二进制时间、extension reload 时间、打开页面后的第一条 `read` 是否包含新版摘要字段。
+  - 回归覆盖：
+    - Tree 正确勾选“华东销售组”和“数据组”，不能误点“平台组”
+    - Cascader 正确选择“华南 / 深圳 / 南山”，失败时能清楚归因并继续
+    - Slider 通过键盘调整到 80%，未达到目标值不得宣布成功
+    - Upload 使用 upload 命令上传测试文件，并验证非法路径/非 file input/原生对话框边界
+    - Upload 不支持或版本不一致时，不点击“选择附件”，直接输出能力/部署边界并继续后续任务
+    - 截图不可查看时仍能用 read 完成验证或明确跳过
+    - `read`/`screenshot` 输出不包含“停止智能体控制”；点击与业务 ref 坐标重叠时不误触停止控制；异常路径后停止按钮能恢复，发光边框和虚拟光标不因工具调用反复闪烁
+    - 连续点击多个控件时，虚拟光标从上一点击点平滑移动到下一点击点，肉眼可见中间移动过程；移动动画不得污染 hit-test、可访问树或业务点击结果
+    - 对底部折叠面板 `高级筛选`、`权限摘要` 连续执行展开/关闭各 3 次，不得误触停止控制；状态未变化时必须出现“隐藏控制 UI 后重算点击点、必要时滚动、fresh read”的恢复动作
+  - _需求：需求 2、需求 4、需求 5、需求 6、需求 8_
+
+- [ ] 9. 扩展更复杂业务控件测试
+  - 最新复测诊断（2026-06-25，`workspace/2026-0625-0224-ddxd`）：
+    - C-011 首轮 `read` 只在 `visible_options` 中出现“客户联想”，没有给出客户联想输入框 ref；滚动后才出现 `autocomplete_summary [ref_70]`，说明输入型 combobox/autocomplete 的摘要还不稳定，受视口和组件 DOM 影响。
+    - 输入“星河”后，截图能看到“星河制造有限公司”候选项，但 fresh `read` 仍没有输出候选项 option/ref；agent 因此使用 `click --x 120 --y 300`、`click --x 100 --y 330` 坐标点击，均未成功选择，最后改用 `key ArrowDown` + `key Enter` 才完成。
+    - C-015 排序任务中，页面已有“上移/下移”按钮 ref，但 agent 仍直接使用 `click --x 600 --y 620/645/670`；第一次点击命中错误行，导致顺序短暂变成“主管审批 > 提交申请 > 财务复核 > 归档完成”，后续多次坐标点击才恢复并完成目标。
+    - C-014 图表读取仍依赖截图表述，虽然页面有图表摘要文本；agent 应优先读取 `aria-label`/`图表摘要`，不得把截图观察当作主要证据。
+    - 结论：这是 browser-control 语义读取和动作协议不足，不应归因给用户；前端可继续提供语义兜底，但工具层必须让候选项、排序项、图表摘要和拖拽目标成为一等可操作对象。
+  - 气泡与拖拽复测诊断（2026-06-25，记录见 `browser-control-fixtures/reports/test.md`）：
+    - `fill --description` 和 `choose --description` 目前报 `unknown flag: --description`，说明 CLI 只给部分命令接入了意图参数；测试人员无法稳定看到所有动作意图。
+    - `choose` 成功选择时虚拟鼠标没有移动到选项位置，导致视觉上不像真实用户选择，也无法在选项旁展示意图气泡。
+    - shadcn 排序测试中 `drag --from-ref ref_84 --to-ref ref_64` 返回成功但排序未变化，后续只能通过“上移”按钮完成；说明第一版通用 drag 只证明底层事件发出，不等于适配 AntD/shadcn/Element Plus 的排序组件。
+    - 意图气泡 UI 风格与现有虚拟鼠标/控制层不够统一，需要统一视觉 token、阴影、边框和动效，避免像业务页面自身元素。
+    - 结论：下一轮应先补齐所有 CLI 子命令的 `--description` 透传和 choose 鼠标反馈，再专项适配三个 fixture 的拖拽排序事件链；不能只凭 `drag` 命令返回成功判定拖拽能力已完成。
+  - 最新复测诊断（2026-06-25 晚，记录见 `browser-control-fixtures/reports/test.md`）：
+    - AntD“高风险”ref 多次点击未生效：
+      - 初步判断不是单纯前端问题，而是 `choose/click` 对复杂评分、分段控件、label 包装 input、card option 的真实命中目标识别不足。
+      - 需要在执行后读取业务摘要验证风险等级/评分值；如果状态未变，自动切换 label/input/role option/键盘策略，而不是重复点同一个 ref。
+    - AntD/shadcn 都看不到气泡和底部控制提示：
+      - 这是版本或注入链路的强信号：可能扩展未重载、content script 未注入当前 tab、visual-indicator 监听未启动、或页面是在旧扩展注入后打开的。
+      - 复测前必须有显式验收：新版扩展 reload 时间、打开新页面后的第一条 command 是否触发 `SHOW_INDICATORS`、页面 DOM 是否存在 `#pi-phantom-cursor`/`#pi-agent-intent-bubble`/控制提示节点。
+      - 如果控制提示不存在，后续气泡、鼠标移动、控制层 hit-test 的复测结论无效，应先修部署/注入。
+    - shadcn 输入“星河”后没有候选：
+      - 可能是前端 autocomplete 没绑定受控输入值，或工具用 `fill` 直接设置 value 后没有触发组件期望的键盘事件序列。
+      - 需要检查 fixture 前端：输入“星河”是否应过滤出候选；同时增强工具：对 combobox/autocomplete 的 `fill/select` 触发 `focus`、`input`、`change`、`keydown/keyup`，必要时模拟真实逐字输入。
+    - 审批意见换行显示为字面 `\n`：
+      - 原因是 shell 参数 `"请批准此申请\n已审核相关材料"` 在当前调用里作为两个字符反斜杠+n 传给 CLI；`fill` 按字面写入是符合输入参数的，但不符合 agent 期望。
+      - 需要新增明确协议：支持 `--text` 中的 `\n` 可选转换为真实换行，或新增 `--text-file/--stdin`；skill 中要求多行文本优先使用真实换行输入方式。
+    - shadcn ref 拖拽失败、坐标拖拽成功：
+      - ref 方案很可能从 item 中心拖到 item 中心，没有命中 drag handle、拖拽激活阈值或目标插入区；坐标成功说明底层 pointer drag 有机会生效，但当前 ref 到坐标的策略不对。
+      - 需要 `sortable_summary` 输出 `drag_handle_ref` 和 `drop_before/drop_after` 或目标插入点，`drag` 优先从 handle 拖到插入区，而不是简单中心点。
+    - agent 未使用 drag：
+      - 当页面同时提供“上移/下移”按钮时，agent 合理地选择了更稳定的可访问路径；如果目标是验证 drag，需要 fixture 增加“仅拖拽模式”或测试任务明确禁止使用上移/下移按钮。
+  - 再次复测诊断（2026-06-25 晚，记录见 `browser-control-fixtures/reports/test.md`）：
+    - 只有 `click` 命令被 agent 加上了 `--description`，`read`、`screenshot`、`select`、`choose` 等命令没有 description：
+      - 原因不是 CLI flag 缺失，而是上层 agent/tool-call 生成命令时没有统一注入意图。
+      - 依赖模型自觉在每个 shell 命令后补 `--description` 不稳定；模型会优先保证动作参数，容易漏掉体验参数。
+      - 需要在命令生成或执行包装层统一补齐 description：从 agent step title、工具调用旁的“完成 xxx”短标题、命令 action 和参数中生成。
+    - `drag --from-ref --to-ref` 仍未实现排序：
+      - 说明 ref 拖拽策略仍停留在“元素中心到元素中心”，没有拿到真实 handle 和目标插入区。
+      - 需要把 `sortable_summary` 的 ref 设计和 `drag` 的坐标策略联动，不再让 agent 自己猜 from/to ref。
+  - 待确认实现方案：
+    - 实现进展（2026-06-25）：
+      - 已实现 `read` 侧 autocomplete/visible option/sortable/chart 摘要增强，候选项和排序项会尽量以 ref 形式输出。
+      - 已实现 `select --ref <autocomplete-ref> --option <文本>` 对输入型联想控件的通用兜底：优先匹配候选项 ref，必要时用输入值/键盘语义完成。
+      - 已实现 `blade browser drag` 通用拖动命令，支持 ref 起点、handle ref、目标 ref 和最后兜底坐标，并生成真实中间鼠标轨迹。
+      - 已实现 `--description` 透传和浏览器侧持久意图气泡；`read`、`screenshot`、`click`、`drag` 可更新当前意图，`blade browser intent --clear` 可显式清除。
+      - 已实现 `screenshot` 默认隐藏 browser-control 控制层，保留 `--include-control-ui` 用于调试展示。
+      - 已实现控制层排除：意图气泡、虚拟鼠标、停止按钮和发光边框不进入普通业务 read/hit-test。
+      - 已补充后端 action 白名单与 CLI/REST 单测；仍需在 Ant Design、shadcn style、Element Plus 三个 fixture 上做 C-011 到 C-016 回归验证。
+      - 已补齐所有主要 browser 子命令的 `--description` 参数，包括 `fill/select/choose/upload/type/key/scroll/wait/open/navigate`。
+      - 已实现语义命令的虚拟鼠标反馈：`select/fill/clear/upload/choose/type/key/scroll` 会按目标元素或当前焦点移动鼠标并配合意图气泡展示。
+      - 已统一意图气泡视觉样式，使其更接近虚拟鼠标和控制层的蓝色高亮风格。
+      - 待补：`drag` 需要增加组件库适配和结果验证，不能只返回“已拖动”。
+    - Autocomplete/候选浮层增强：
+      - `read` 增加稳定 `autocomplete_summary`：不受当前视口影响，输出输入 ref、label、placeholder、value、expanded、activeDescendant、关联 popup/listbox id。
+      - `read` 对 AntD/Element Plus/Radix/原生 datalist 的候选浮层输出 `visible_option_summary`，覆盖 `.ant-select-dropdown [role=option]`、`.ant-select-item-option`、`.el-autocomplete-suggestion li`、`[role=listbox] [role=option]`、`datalist option` 等。
+      - 当输入框 focused 且有候选浮层时，候选项必须带 ref；若候选项 DOM 不可点击但支持键盘选择，输出 `keyboard_select_hint="ArrowDown+Enter"`。
+      - 增强通用 `select/choose`，支持 `blade browser select --ref <autocomplete-ref> --option "星河制造有限公司"`，覆盖 AntD、Element Plus、Radix/shadcn 和原生 datalist/autocomplete。
+      - `select --option` 的 autocomplete 流程：聚焦输入 -> 必要时输入查询 -> 等待候选项 -> 优先按候选项文本匹配 option ref 并点击 -> 若没有 option ref 但有 activeDescendant/键盘能力，则循环 ArrowDown 直到 active option 文本匹配再 Enter -> 验证输入值或业务摘要。
+      - 如果存在多个候选项，不允许默认选择第一个；必须按目标文本、value、aria-label 或 active option 文本确认匹配。
+      - `read` 的 complex summaries 可跨视口输出关键控件：不可见控件标注 `visible=false`、rect/scroll 提示或 `scroll_ref`，避免必须滚动后才知道页面有 autocomplete、upload、sortable 等关键控件。
+      - 对 shadcn/Radix autocomplete 增加两条实现线：
+        - 前端 fixture 必须保证输入“星河”会出现“星河制造有限公司”候选；如果使用受控状态，确保 `onInput/onChange` 都能触发候选展开。
+        - 工具侧对 autocomplete `fill/select` 支持“真实逐字输入模式”：focus 后清空、逐字 `Input.insertText` 或 dispatch key/input 组合事件，再 fresh read 候选。
+    - 排序/拖拽控件增强：
+      - `read` 增加 `sortable_summary`：输出排序容器 ref、每个 item 的 label、index、item_ref、drag_handle_ref、move_up_ref、move_down_ref、当前顺序摘要。
+      - `sortable_summary` 进一步输出拖拽专用目标：
+        - `drop_before_ref` / `drop_after_ref` 或等价虚拟目标，用于表达“拖到某项之前/之后”
+        - 每个 item 的 `top_insert_point`、`bottom_insert_point` 或由工具内部计算的插入区，不要求 agent 直接写坐标
+        - `drag_strategy`，例如 `handle_to_before_item`、`handle_to_after_item`、`item_center_to_gap`
+      - `sortable_summary` 必须把可拖动项和可点击按钮分离：
+        - 如果 item 内存在 `[draggable=true]`、`[data-dnd-kit-draggable]`、`[data-rbd-drag-handle-draggable-id]`、`[aria-describedby*="Dnd"]`、`[data-sortable-handle]`、拖拽图标按钮或 cursor 为 `grab/move` 的节点，`drag_handle_ref` 必须指向这些 activator，而不是整行容器。
+        - `move_up_ref/move_down_ref` 只能作为可访问排序按钮，不得作为拖拽源或目标。
+        - 每个 item 输出 `rect`、`handle_rect`、`container_ref`、`container_rect`、`drop_before_point`、`drop_after_point`，并标注坐标基准为 viewport CSS pixel。
+        - 对仅整行可拖动的组件，`drag_handle_ref=item_ref` 可以保留，但必须标注 `handle_kind="item"`；否则标注 `handle_kind="explicit"`。
+      - `drag` 命令最新设计改为坐标-only：
+        - 只接受 `drag --from-x <x> --from-y <y> --to-x <x> --to-y <y>`。
+        - `--item-ref/--before-ref/--after-ref/--handle-ref/--from-ref/--to-ref` 在 CLI 层废弃，不再作为 drag 命令入口。
+        - ref 只允许出现在 `read`/`sortable_summary` 中，作为选择坐标的辅助信息；真正执行 drag 时必须传 viewport CSS pixel 坐标。
+      - 实现进展：CLI 已改为坐标-only；扩展主路径为 `cdp_coordinate_mouse_only`，按给定坐标生成虚拟鼠标和真实 CDP mouse 事件共用的直线路径。后续如果需要“按 ref 排序”的高层能力，应新增独立 `sort/reorder` 语义命令，而不是复用 `drag`。
+      - `sortable_summary` 需要明确区分：
+        - `item_ref`：业务排序项容器
+        - `drag_handle_ref`：真实按住拖动的手柄
+        - `move_up_ref/move_down_ref`：可访问排序按钮，不应被拿来当拖拽源/目标
+        - `drop_before_ref/drop_after_ref` 或内部 insertion zone：拖拽释放目标
+      - agent 协议：排序任务默认优先用 `move_up_ref/move_down_ref` 或键盘 reorder；不得用截图坐标猜按钮位置。
+      - 如果后续需要一等排序语义，新增独立 `sort/reorder` 命令；`drag` 保持低层坐标拖动，不再承载 `--before-ref/--after-ref`。
+    - 真实拖动能力：
+      - `blade browser drag` 命令最新支持：
+        - `--from-x/--from-y --to-x/--to-y`：唯一入口，坐标基准为 viewport CSS pixel。
+        - `--steps`、`--duration-ms`：生成真实中间 mouseMoved 轨迹，不是瞬移。
+        - 不支持任何 ref 参数；需要用 ref 时先 `read`，把 ref 的 `rect/drop_*_point` 转成坐标。
+      - `drag` 事件序列必须接近真实用户：scrollIntoView -> mouseMoved 到起点 -> mousePressed -> 多段 mouseMoved/pointermove -> mouseReleased；必要时补 HTML5 `dragstart/dragover/drop` 事件兼容原生 draggable。
+      - 第一版 `drag` 曾做混合通用实现；当前实现已改为 `cdp_coordinate_mouse_only` 主路径，只有排序未变化时才补 HTML5 drag/drop 兼容，不承诺覆盖所有第三方拖拽库。
+      - 拖动前允许短暂停顿和小幅预移动，满足部分库的拖动阈值、长按和移动距离要求。
+      - 拖动后必须 fresh `read` 验证 `sortable_summary` 或业务摘要变化；失败时不要重复盲拖，切换语义按钮或报告能力边界。
+      - 针对 AntD、shadcn/Radix、Element Plus fixture 的拖拽排序做专项适配：
+        - 识别排序 item 的真实拖拽手柄、可拖动容器和目标插入点，避免从整行中心拖到整行中心但组件未进入拖拽态。
+        - 支持 pointer/mouse 事件附带 buttons、button、client/screen/page 坐标和必要的 movement 增量，满足 dnd-kit、SortableJS、原生 draggable 等常见库的触发条件。
+        - 对 dnd-kit/Radix/shadcn 类排序，尝试“按住手柄 -> 超过 activation distance -> 移动到目标项上方/下方插入区域 -> release”的事件路径，而不是简单中心点到中心点。
+        - 对 dnd-kit 类组件补充传感器兼容：pointerdown 后先等待一小段时间，再产生 6 到 10px 以上的初始移动以越过 activation constraint，然后沿目标容器中线进入目标 item 的 before/after 区域并停顿，再 release。
+        - 对 SortableJS/Element Plus 类排序，保留 HTML5 drag/drop 补偿事件，但必须以真实鼠标轨迹为主。
+        - `drag` 返回值增加 `verified`、`before_order`、`after_order`、`target_mode` 或 `verification_hint`；若排序未变化，应返回可识别失败/未验证状态，例如 `drag_dispatched_but_order_unchanged`，不输出容易误导的“已拖动”。
+        - 如果工具暂时无法在 extension 内做业务验证，至少把文案改为“已发送拖拽事件，需 read 验证”，并让 skill 明确：`sortable_summary` 未变化就是拖拽失败。
+        - fixture 验收：AntD、shadcn style、Element Plus 中将“归档完成”拖到第一步或将“财务复核”拖到“主管审批”前，`sortable_summary` 必须变化；失败时 agent 自动切换上移/下移 ref。
+      - `drag` 先收敛为坐标驱动的真实拖动执行器：
+        - 坐标输入必须标为 `input_coordinate_space=viewport_css_pixel`，并在执行前 hit-test 起点和终点；命中控制层时拒绝。
+        - 起点/终点由调用者从当前 `read` 的 `rect/drop_before_point/drop_after_point` 中选择；`drag` 本身不再解析 ref。
+        - `drag` 主路径只使用 CDP 真实 mouse/pointer 轨迹：移动到起点、按住、超过激活阈值、沿连续路径经过容器和投放区、释放；虚拟鼠标和实际事件复用同一 path。
+        - 主路径不得混入页面内手工 `dragstart/dragover/drop` 或 DOM PointerEvent，否则用户看到的路径和页面实际接收的拖动机制会割裂。
+        - HTML5 `dragstart/dragover/drop` 与 DOM PointerEvent 只作为排序未变化后的第二 attempt 兼容兜底，并必须记录为独立 attempt，不能让兜底事件发送成功伪装成主路径业务成功。
+        - 返回值必须包含 `verified/code/from/to/from_hit/to_hit/actual_path/before_order/after_order/attempts`；排序未变化时返回 `drag_order_unchanged` 或 `drag_dispatched_but_order_unchanged`，不输出“已拖动”。
+      - 坐标准确性专项修复方案（2026-06-25 追加）：
+        - “准确坐标”的验收定义：坐标必须来自动作执行瞬间的当前 DOM 和当前 viewport，不能来自上一次 `read`/截图中的静态 rect；返回坐标必须通过 `document.elementFromPoint` 命中目标元素、目标子元素、或明确可接受的拖拽 handle/插入区。
+        - 每次解析 ref 时记录 `coordinate_epoch`：`url`、`scroll_x/y`、`viewport_width/height`、`visualViewport scale/offset`、`devicePixelRatio`、`layout_seq`、`control_layer_hidden=true`；页面滚动、窗口大小、URL、可视 viewport 或 DOM layout 变化后，旧坐标只允许作为诊断，不允许继续执行。
+        - `drag` 主 attempt 必须是坐标-only：命令入口就是 `from/to` 坐标，主路径不得再把 ref 传入页面内事件或使用 ref 中心点拖动；`attempt.strategy=cdp_coordinate_mouse_only`。
+        - 在 content script 注入全局 layout 计数器：监听 `scroll`、`resize`、`visualViewport resize/scroll`，并用 `MutationObserver` 记录 DOM 结构/属性变化。`resolvePoint` 执行时必须读取最新 layout_seq，滚动后等待 `requestAnimationFrame` 两帧再重新取 rect。
+        - `resolvePoint` 分成三层：
+          1. `resolveTargetNode`：用当前 ref 找节点；如果节点已 detached/不可见，返回 `stale_ref_or_not_visible`，要求重新 `read`，不再用旧坐标猜。
+          2. `resolveInteractionPoint`：按模式选点。click 用可点击安全点；drag 起点避开按钮/输入框，优先 item 左侧文本/handle 区；before/after 终点使用目标 item 的左侧插入区或容器中线，而不是 item 中心和按钮区。
+          3. `verifyPoint`：对候选点 hit-test，命中控制层/按钮/错误 item 时换候选；全部失败才返回 `coordinate_mismatch`。
+        - 拖动路径必须更像真实用户：
+          - 起点在真实可拖动区域，例如列表项左侧文本或 handle，不落在“上移/下移”等按钮上。
+          - 终点在目标 item 的 before/after 插入区，x 轴跟随列表内容区/起点 x，不落在目标 item 右侧按钮区。
+          - path 包含起点停顿、8-18px 激活移动、从激活点到终点的等距直线连续移动、目标插入区 hover 停顿、释放；不再加入人为 midpoint/ease/approach 控制点。
+          - 如果拖动过程中 `layout_seq`、scroll 或 visualViewport 变化，立即重新解析一次终点，并从当前鼠标位置重建剩余 path；目标元素移动后使用新终点释放，避免页面滚动或布局变化后坐标过期。
+          - 本轮处理拖动过程中页面自然滚动/布局变化导致的坐标更新；暂不主动把鼠标拖到视口边缘来触发自动滚动。
+        - CDP 主实现固定为 `cdp_coordinate_mouse_only`：
+          - `mouseMoved(from)`，停顿；
+          - `mousePressed(from)`，进入按住态；
+          - `mouseMoved(activation)`，超过拖拽激活阈值；
+          - 按 `actual_path` 连续移动到目标插入区；
+          - 终点 hover 停顿；
+          - 移动过程中如 `layout_seq/scroll/visualViewport` 变化，重新解析终点、记录 `scroll_retarget`，并从当前位置继续移动到新 release point；
+          - `mouseReleased(release_point)`。
+        - 返回诊断必须能直接复盘：
+          - `from_resolved/to_resolved` 包含 `point`、`rect`、`hit`、`candidate_points`、`rejected_points`、`coordinate_epoch`。
+          - `actual_path` 包含关键点坐标和类型，例如 `start/activate/travel/hover/release_retarget`。
+          - `release_resolved` 表示释放前是否因页面 layout 变化而重新计算终点。
+          - 坐标不准确时返回 `coordinate_mismatch` 或 `stale_ref_or_not_visible`，不得继续拖动。
+      - 旧的多策略方向保留为兜底，不作为主方案：
+        - 策略 A：CDP 原生鼠标/pointer 轨迹，使用真实 handle 点和目标 before/after 插入点，带按住停顿、初始激活距离、目标 hover 停顿。
+        - 策略 B：Pointer Events 补偿，在页面上下文 dispatch `pointerdown/pointermove/pointerup`，带 `pointerId`、`isPrimary`、`buttons=1`、`pressure`、`client/page/screen` 坐标。
+        - 策略 C：HTML5 Drag and Drop 补偿，复用同一个 `DataTransfer` 对象贯穿 `dragstart/dragenter/dragover/drop/dragend`，并在 dragover/drop 上 `preventDefault`，覆盖原生 draggable/SortableJS 类组件。
+        - 策略 D：键盘/ARIA reorder 兜底，仅当控件暴露 `aria-grabbed`、roving tabindex 或明确键盘排序协议时使用；这不是坐标兜底。
+        - 每个策略执行后立即读取同一容器的 order signature，例如 `["提交申请","财务复核","主管审批","归档完成"]`；如果目标顺序达成就停止，不盲目执行后续策略。
+        - 同一 drag 命令内部最多尝试 2 到 3 个策略；返回 `attempts` 数组，记录每次 from/to、hit-test、strategy、order_changed、failure_code。
+        - 实现进展：已支持 `cdp_pointer` 和 `dom_pointer_html5` 两种策略；键盘/ARIA reorder 策略暂未实现。
+      - 任意位置拖动能力：
+        - `drag` 只支持 `--from-x/--from-y --to-x/--to-y` 表达从任意坐标拖到任意坐标。
+        - 目标为排序 before/after、canvas、地图、滑块或分割条时，都由调用方先把目标转换成 viewport CSS pixel 坐标，再调用同一个坐标 drag。
+        - 对画布、地图、滑块、分割条等自由拖动控件，不能要求 `sortable_summary` 验证；改用 `drag_target_summary` 或命令返回的 hit-test/最终鼠标位置，并由后续 read/screenshot 验证业务状态。
+        - 对排序类控件，必须使用 order signature 验证；对自由拖动控件，必须使用业务摘要或目标属性变化验证。
+      - 运行时拖拽库识别：
+        - 在页面上下文探测常见库特征：dnd-kit live region/attributes、react-beautiful-dnd data attr、SortableJS draggable/ghost class、AntD Upload/Tree drag class、Element Plus draggable tree/table class。
+        - `read` 输出 `drag_library_hint` 和 `recommended_drag_strategy`，例如 `dnd-kit:pointer-sensor`、`sortablejs:html5`、`native-draggable:html5`、`unknown:pointer-first`。
+        - 这不是为每个框架写死业务逻辑，而是把常见事件协议识别为策略选择输入。
+      - 真实拖动视觉体验：
+        - 虚拟鼠标轨迹必须和实际注入的 CDP/pointer/mouse 事件使用同一组 path 点；不能出现“虚拟鼠标看起来从 A 到 B，但事件实际从 C 到 D”的割裂。
+        - `drag` 开始前先平滑移动到真实起点，再短暂停顿，随后进入 press/hold 状态；拖动过程中虚拟鼠标显示按住态，例如光标缩小、外环加深或显示 grabbing 状态。
+        - 如果页面组件进入 dragging 状态并产生 ghost/overlay/placeholder，工具不得隐藏或遮挡它；控制层只隐藏停止按钮，虚拟鼠标和意图气泡保持 pointer-events none。
+        - 如果页面没有生成 ghost，工具可以选择只显示虚拟鼠标按住移动，不额外伪造业务元素影子；不要让控制层视觉误导用户以为页面已经拖动成功。
+        - 起点选择由调用方在 `read` 后完成：
+          1. 如果 `sortable_summary` 暴露 `handle_rect`，取 handle/text 左侧安全点。
+          2. 如果只有 item `rect`，取 item 左侧内容区，避开“上移/下移”等按钮。
+          3. 自由拖动控件取真实可按住区域的 viewport CSS pixel 坐标。
+        - 终点选择由调用方在 `read` 后完成：
+          1. 排序 before/after 使用 `drop_before_point` / `drop_after_point`。
+          2. 自由拖动控件使用目标业务位置的 viewport CSS pixel 坐标。
+          3. 不要把最后一项外部空白当作 drop 目标，除非页面明确支持空白区域 drop。
+        - 通用拖动不应假定目标一定是排序列表；如果没有 `sortable_summary`，仍要支持从任意 ref/坐标拖到任意 ref/坐标，并返回实际终点和业务状态待验证提示。
+        - 拖动路径应模拟真实手势：
+          - 起点预移动到 handle 附近
+          - pointerdown 后停顿 120-250ms
+          - 先移动 8-16px 激活拖拽阈值
+          - 经过 12-30 个中间点，可按距离自动增减
+          - 接近目标时减速并短暂停顿
+          - release 后再保留虚拟鼠标在终点
+        - 对长距离拖动或目标不在视口内，支持拖动中自动滚动容器/页面：靠近边缘时持续移动并滚动，直到目标区域出现；不能直接瞬移到不可见目标。
+        - `drag` 可增加视觉调试开关，例如 `--show-path` 或仅在 debug 模式下显示轨迹点；普通任务只显示自然移动，不用大量日志打扰用户。
+        - 验收：用户肉眼看到虚拟鼠标从源组件真实 handle 按住、沿连续路径移动到目标区域、释放；页面若支持拖拽，应同时显示组件自身拖拽反馈。
+        - 真实拖动实现优先级：
+        1. 统一 path 生成器：所有策略和虚拟鼠标共用一组 viewport CSS pixel 路径点。
+        2. 起点解析器：从 ref 找真实 handle/activator，并返回 handle rect、safe point。
+        3. 终点解析器：从 to-ref/before-ref/after-ref/坐标解析真实投放点。
+        4. 事件发射器：主路径只发 CDP mouse；DOM PointerEvent + HTML5 drag/drop 作为独立兜底 attempt，不复用主路径伪装成真实拖动。
+        5. 视觉状态：虚拟鼠标 press/drag/release 状态同步；先不强制实现详细逐点 hit-test 日志。
+        - 实现进展：已用最小改动完成第 1 和第 5 点的基础版本；CDP drag 每个 path 点先同步虚拟鼠标，再发送事件，虚拟鼠标按住态随 `mousePressed/mouseReleased` 切换。
+      - 为了强测拖拽能力，fixture 增加“仅拖拽模式”：
+        - 隐藏或禁用“上移/下移”按钮，只保留 drag handle。
+        - `sortable_summary` 仍输出当前顺序、item_ref、drag_handle_ref 和目标插入区。
+        - 手动任务 C-015 拆成两类：C-015A 用可访问按钮排序；C-015B 强制使用 `drag`。
+    - 坐标兜底校准：
+      - 坐标统一定义为浏览器 viewport CSS pixel，和 `MouseEvent.clientX/clientY` 一致；禁止混用截图像素、设备物理像素、页面绝对坐标、screen 坐标。
+      - `read` 和 `screenshot` 必须返回同一份 `viewport_metrics`：`viewport_width/height`、`scroll_x/y`、`device_pixel_ratio`、`page_scale_factor`、`screenshot_width/height`、`control_layer_hidden`。
+      - 如果截图文件像素与 viewport CSS pixel 不一致，工具必须提供换算比例 `screenshot_to_viewport_scale_x/y`；agent 不应自己按图片尺寸心算。
+      - 新增轻量命令或内部步骤 `hit-test`：
+        - 输入坐标或 ref，返回 `elementFromPoint`、可点击祖先、text/role/tag/classes、rect、是否被控制层/固定层/弹窗遮挡。
+        - `click --x/--y` 和 `drag --from-x/--from-y` 必须先执行 hit-test 预检；命中元素和目标描述不匹配时拒绝执行。
+        - `drag` 坐标模式必须同时 hit-test 起点和终点，并返回 `from_hit`、`to_hit`。
+      - 坐标来源必须携带 `coordinate_epoch`：最近一次 read/screenshot 的 viewport id、scroll、DPR、窗口大小、页面 URL/hash、控制层隐藏状态。任一变化都会让坐标过期。
+      - 对 ref 操作永远优先由工具层计算 `clickablePointForRef` / `dragPointForRef`，并通过 hit-test 确认命中自身或其子元素；不允许 agent 从 read 里的 rect 自己取中心点后转坐标。
+      - 坐标兜底时，命令必须允许传 `--expect-text`、`--expect-role` 或从 `--description` 提取目标关键词；预检失败直接返回 `coordinate_mismatch`。
+      - 对控制层、固定 header/footer、遮罩和弹窗区域建立不可点击/不可拖动 exclusion zones；如果目标 ref 落入 exclusion zone，工具先滚动到安全区域再操作。
+      - 坐标失败最多 1 次；第二次必须重新 `read/screenshot + hit-test`，不能沿用旧坐标微调。
+      - 日志和返回值必须包含完整坐标诊断：`input_coordinate_space`、`normalized_client_point`、`viewport_metrics`、`from_hit/to_hit`、`exclusion_zone_hit`、`scroll_before/after`。
+      - 实现进展：`viewport_metrics`、`from_hit/to_hit`、控制层命中拒绝、执行时 `coordinate_epoch/layout_seq`、候选点/拒绝点诊断和 drag 释放前终点重算已完成；`--expect-text/--expect-role` 和独立 `hit-test` 命令仍待实现。
+    - Skill/agent 协议更新：
+      - Autocomplete：输入后必须 fresh `read` 找候选项 ref；没有 option ref 时优先键盘 ArrowDown/Enter，不得用坐标点候选项。
+      - Sortable：普通任务看到“上移/下移”按钮时可以按 ref 点击目标 item 对应按钮；用户明确要求拖动时，必须从 `sortable_summary` 的 `rect/drop_before_point/drop_after_point` 选择 viewport CSS pixel 坐标，使用 `drag --from-x --from-y --to-x --to-y`，不得再调用 ref 版 drag。
+      - 图表：必须从 `chart_summary`/`aria-label`/页面文本读取数值；截图只用于辅助定位，不作为数据来源。
+      - CLI 旧命令负例必须写入 skill：
+        - 不存在 `blade browser input`；文本填写用 `fill --ref ... --text ...`，真实键入用 `type --ref ... --text ...`。
+        - `key` 的按键是位置参数，例如 `blade browser key Enter`，不是 `blade browser key --key Enter`。
+        - `upload` 使用 `--path`，不是 `--file`；遇到 `unknown flag: --file` 应改为 `--path`，不要点击上传按钮。
+        - ref 只写 `ref_38`，不要写成 `[ref_38]`；`[ref_38]` 会导致 Element not found。
+      - 当前运行会话里的 skill 副本可能滞后于仓库最新版；重新构建/重载后，还需要确认 sandbox 中 `.agents/skills/browser-control/SKILL.md` 已同步新参数和负例。
+    - 虚拟鼠标意图提示：
+      - 优先复用 agent 在工具调用旁已有的简短意图/description 文案，把它作为浏览器侧“当前意图”渲染到虚拟鼠标旁；如果当前调用没有显式 description，则由 CLI/host 从工具调用描述字段或命令上下文提取。
+      - 在 `blade browser` 动作命令增加可选 `--description "<agent意图>"` 参数，用于覆盖或补充自动提取的意图，例如：
+        - `blade browser click --ref ref_88 --description "点击选择星河制造有限公司"`
+        - `blade browser screenshot --description "截图查看当前页面"`
+        - `blade browser drag --from-x 1000 --from-y 430 --to-x 1000 --to-y 377`
+      - CLI/host/extension 透传 `description`，不影响实际动作参数和验证逻辑；没有 description 且无法提取时保持当前行为。
+      - 工具调用层自动传递 description：
+        - 输入来源优先级：
+          1. CLI 显式 `--description`
+          2. agent step title / Bash tool `description` / tool call display title，例如“上传测试文件”“读取页面确认结果”
+          3. 根据 browser action 和参数生成默认意图
+        - 采用这个优先级的原因：CLI 显式 `--description` 是命令作者对本次 browser action 的直接覆盖；工具调用 description 是通用执行层提供的当前动作语义；CLI 默认意图是兜底。
+        - 如果 step title 为空、过长、包含敏感路径或只是“运行命令/执行 Bash”这类无业务语义文案，则跳过 step title，使用 CLI 显式 description 或默认意图。
+        - 最新会话证据：`session.jsonl` 里 Bash tool call 已含 `description=查看客户下拉选项/上传本地测试文件`，但命令没有 `--description`，因此必须把工具调用 description 传给子进程，而不能要求模型在 shell 字符串里重复写一遍。
+        - 设计调整：`BashToolProvider` 是通用命令执行层，不应知道 `blade browser`、browser action 白名单或 `--description` 参数；它只负责把本次工具调用的 description 作为一次性环境变量注入子进程。
+        - 环境变量协议：
+          - `BLADE_TOOL_DESCRIPTION`：本次工具调用的简短意图文案，来自 Bash/BgBash `description`。
+          - 该变量只随当前 `run_command/run_background` 子进程传入，子进程结束后自然消失，不写入全局 session env，不影响其它 Bash 调用。
+          - 若用户通过 Bash 工具 `env` 显式传入同名变量，应保留用户显式 env 的覆盖能力，或在实现前明确禁止覆盖；建议保留覆盖能力，符合现有 env 合并语义。
+        - `blade browser` CLI 自行消费协议：
+          - 每个 browser 子命令先解析显式 `--description`；如果为空，再读取 `BLADE_TOOL_DESCRIPTION`；仍为空再生成默认意图。这个顺序只是 CLI 内部 fallback，不作为对外协议暴露。
+          - CLI 负责清洗文案：去掉过长内容、敏感路径、无意义短语；上传等场景只展示文件名，不展示完整本地路径。
+          - 其它任意命令可以忽略该环境变量；Bash 工具层不需要知道也不需要判断命令类型。
+        - 当前反模式需要移除：
+          - 删除 `BashToolProvider` 中识别 `blade browser <action>` 的 action 白名单。
+          - 删除对 shell 字符串的 `shlex.split` 判定和 `--description` 拼接。
+          - 删除“管道/重定向时不注入 `--description`”这类 browser 专属分支；通用 env 注入对管道、重定向、命令列表都成立，是否消费由子命令决定。
+        - 默认意图示例：
+          - `read` -> `读取页面`
+          - `screenshot` -> `截图查看页面`
+          - `select --option 星河制造有限公司` -> `选择星河制造有限公司`
+          - `choose --option 高风险` -> `选择高风险`
+          - `fill --ref ... --text ...` -> `填写输入框`
+          - `upload --path C:\...\1.txt` -> `上传 1.txt`
+          - `drag` -> `拖动页面元素`
+          - `key Enter` -> `按 Enter`
+          - `scroll` -> `滚动页面`
+        - 传递位置放在 host/工具调用包装层，但只做通用 env 注入；CLI 内仍负责 browser 语义解释和默认意图生成。这样前端已有 step title 能被利用，且 `BashToolProvider` 不耦合任何特定 CLI。
+        - CLI 仍保留 `--description` 作为手动覆盖；如果 CLI 收到空 description，可用本地默认意图兜底。
+        - 回归验收：agent 不手写任何 `--description` 时，连续执行 `read -> select -> choose -> fill -> screenshot`，气泡也必须随着动作更新。
+        - 实现进展：CLI 已实现默认意图；Bash 层硬编码拼接 `--description` 的实现已替换为 `BLADE_TOOL_DESCRIPTION` env 协议，CLI 已补充读取 env 的逻辑，并移除了 `description_source` 来源字段。
+        - 测试调整：
+          - Bash provider 单测应改为断言 `run_command` 收到的 env 包含 `BLADE_TOOL_DESCRIPTION=读取页面`，命令字符串仍保持 `blade browser read` 不变。
+          - 删除或改写“自动拼接 `--description`”“不重复拼接 browser description”“管道时跳过拼接”的测试。
+          - CLI 单测新增：无显式 `--description` 且环境变量存在时，browser payload 使用该文案；显式 `--description` 存在时覆盖环境变量；环境变量为空时使用默认意图。
+      - `--description` 必须覆盖所有 browser 子命令：
+        - 感知类：`read`、`screenshot`
+        - 鼠标类：`click`、`choose`、`select`、`drag`、`scroll`
+        - 输入类：`fill`、`clear`、`upload`、`type`、`key`
+        - 页面类：`open`、`navigate`
+        - 等待/状态类：`wait`、`intent`
+      - 对于 `wait/status` 这类非页面动作，如果实现成本或语义不合适，可至少支持 `intent "<文本>"` 先设置气泡，再执行命令；但 `fill/choose/select/upload/type/key/scroll` 必须直接支持 `--description`。
+      - CLI 单测需要覆盖至少 `fill --description`、`choose --description`、`select --description`、`upload --description`，避免再次出现 unknown flag。
+      - 语义命令的视觉反馈必须与真实用户动作一致：
+        - `choose` 如果最终匹配到具体 option/card/radio/checkbox ref，扩展应把虚拟鼠标平滑移动到该元素 clickable point，再执行选择。
+        - `select` 如果最终点击了候选项、下拉项或 autocomplete option，应移动到该候选项；如果走原生 select/value 设置或键盘兜底，应先移动到 select/combobox 输入控件，再显示“选择...”意图。
+        - `fill`、`clear`、`type --ref` 应先移动到目标输入框或编辑器区域，再执行填入/清空/输入；不带 ref 的 `type` 移动到当前 focused element 或保持在当前鼠标位置并更新气泡。
+        - `upload` 应移动到 file input 对应的可见上传区域或 file input 的可点击点；如果 input 隐藏但 `upload_summary` 能关联 trigger，应移动到 trigger，否则移动到 input 所在容器并显示上传意图。
+        - `scroll --ref` 应移动到目标元素或滚动容器附近；纯 `scroll --dy` 可以保持鼠标位置，但气泡显示“滚动页面...”。
+        - `key` 如果当前有 focused element，应移动到 focused element 附近并显示按键意图；没有 focused element 时只更新气泡，不伪造鼠标点击。
+        - `read`、`screenshot`、`wait` 等非交互感知命令只更新气泡，不移动鼠标，避免暗示发生了页面操作。
+        - 如果语义命令完全通过 DOM/CDP 设置值而不触发真实点击，也必须有“移动到目标 + 气泡说明”的可视反馈，但不得额外触发业务 mouse/click 副作用。
+        - 语义命令结束后必须保留气泡直到下一动作或任务清除，不因低层实现差异而闪烁。
+      - 浏览器扩展在虚拟鼠标旁渲染一个轻量意图气泡，内容是会话级“当前/最近意图”，而不是每次动作结束立即消失。
+      - 意图气泡生命周期改为持久状态：
+        - 第一次收到可展示意图时显示。
+        - 连续动作期间保持显示，后续动作只更新文案，例如“截图查看下拉选项” -> “读取页面确认下拉选项” -> “点击选择星河制造有限公司”。
+        - `read`、`screenshot`、`wait` 这类非鼠标动作也可以更新文案，但不触发气泡闪烁和重建。
+        - 工具失败时在同一个气泡内短暂显示失败态，例如“点击失败：目标不可点击”，随后回到最近意图或等待下一次意图更新。
+        - 任务结束、页面解绑、用户停止控制、会话失焦超过超时时间、或收到显式 `clear-intent`/空 description 时关闭气泡。
+        - 可设置 idle 超时作为兜底，例如 60 到 120 秒无新动作自动淡出，避免异常会话留下悬浮提示。
+      - 意图气泡只属于控制层 UI，不进入 `read` 可访问树、hit-test、截图业务判断或页面 DOM 操作目标；必须像虚拟鼠标一样排除在业务元素识别之外。
+      - 气泡跟随和避让策略：
+        - 鼠标移动时气泡跟随虚拟鼠标，但使用轻微延迟/平滑跟随，避免文字抖动；鼠标静止时气泡停在虚拟鼠标旁。
+        - 默认位于虚拟鼠标右下方 12 到 16px；如果靠近视口右侧或底部，自动翻转到左上/左下，保证完整可见。
+        - 气泡必须设置 `pointer-events: none`，不得拦截页面点击、hover、drag、hit-test。
+        - 当目标点击点、拖拽路径或当前聚焦控件与气泡区域重叠时，气泡自动避让到鼠标另一侧；无法避让时临时降低透明度或隐藏到动作完成。
+      - 执行 screenshot/read 前不因气泡重绘造成页面布局变化；截图用于业务判断时应能选择隐藏控制层，避免气泡遮挡被截图内容。
+      - `screenshot` 默认隐藏控制层，包括虚拟鼠标、意图气泡、停止按钮和发光边框；如需给用户展示操作过程，可显式开启 `--include-control-ui` 或等价参数。
+      - 视觉样式：
+        - 气泡视觉应和现有虚拟鼠标/控制层统一：复用同一组控制层 token，例如背景、边框、阴影、圆角、蓝色高亮和动效节奏。
+        - 默认背景使用半透明深色或系统控制层样式，例如 `rgba(17, 24, 39, 0.82)`，文字不透明，保证可读。
+        - 鼠标移动/拖拽中气泡整体透明度可降到 0.72 到 0.82，静止时恢复到 0.88 到 0.92；不要低到读不清。
+        - 气泡最大宽度约 220px，单行优先，超长两行截断；字号 12 到 13px，圆角 6 到 8px，避免像业务页面按钮。
+        - 气泡不使用业务按钮常见的纯白卡片样式；应明确属于 agent 控制层，且不遮挡停止按钮。
+        - 失败态可使用轻微红色边框/图标，但不使用强闪烁动画。
+      - 文案限制：最多 40 个中文字符或 80 个英文字符，超长截断；不得渲染文件路径中的敏感目录、密钥、token、用户隐私内容。
+      - agent 协议：每个用户可见动作尽量传简短意图；如果工具调用本身已有 description，如“截图查看下拉选项”“读取页面确认下拉选项”，直接复用，不要求模型重复写一份。
+      - 显式关闭方式：
+        - 支持 `blade browser intent --clear` 或等价 host action，用于任务完成时关闭气泡。
+        - 最终回答前或浏览器控制释放时，agent 应清空当前意图，避免页面上残留“正在点击/正在截图”的旧状态。
+      - 复测前置验收：
+        - 重载扩展并新开目标页后，执行 `blade browser intent "测试气泡"` 必须能看到气泡。
+        - 执行 `blade browser click/read/fill --description ...` 后，DOM 中应存在 `#pi-agent-intent-bubble` 且文本更新。
+        - 如果 `intent` 能更新但 `read --description` 不能更新，说明不是 content script 注入问题；应检查 CLI 二进制是否重新 `make build-all`、当前 sandbox 是否重新挂载了新的 `cli/dist/blade`、server 收到的 command args 是否包含 `description`。
+        - 工具调用层通过 `BLADE_TOOL_DESCRIPTION` 传递 step title 后，复测需确认 `read/screenshot/select/choose/fill/upload/drag` 即使不显式传 `--description` 也能更新气泡。
+        - 如果气泡仍只在 click 时更新，应检查 shell command 构造层是否只对 click 特判，而不是统一处理 browser command。
+        - 页面上应能看到控制提示或等价静态控制标识；如果没有，先排查 content script 注入和扩展版本，不继续记录气泡体验结论。
+    - 多行文本输入：
+      - `fill/type` 需要明确支持真实换行：
+        - 方案 A：新增 `--text-file <path>` 或 `--stdin`，多行文本从文件/stdin 进入，避免 shell 转义问题。
+        - 方案 B：新增 `--interpret-escapes`，显式把 `\n` 转换为真实换行；默认仍保留字面输入，避免破坏需要反斜杠的场景。
+        - skill 文档更新：多行审批意见优先使用真实换行文本或 `--text-file`；不要把 `"a\nb"` 当作一定会生成换行。
+      - 回归验收：shadcn 审批意见显示为两行，`read` 摘要包含两句文本且不是字面 `\n`。
+    - 风险等级/评分/分段控件：
+      - `choose` 增强目标定位：
+        - 优先识别 `role=radio/checkbox/option`、`aria-checked/selected/pressed`、label 包装 input、星级评分 item、segmented control item。
+        - 对包装节点 ref，选择真实可点击子节点或关联 label/input，而不是只点容器中心。
+        - 操作后读取控件状态摘要；状态未变化时返回 `choice_not_changed` 或切换下一策略。
+      - fixture 回归：AntD“高风险”选择一次生效；失败时输出当前命中的 tag/role/text/rect 和下一策略。
+    - 暂不做的事项：
+      - 本轮暂不新增结构化动作日志/action trace；如后续复盘仍困难，再设计 action description、target、hit-test、before/after active element、read diff、failure code 等结构化记录。
+  - 在 Ant Design、shadcn style、Element Plus 三个 fixture 中增加同构业务控件：
+    - 客户联想输入：输入“星河”后选择“星河制造有限公司”
+    - 审批意见长文本/富文本：填写包含换行、标点和业务关键词的审批意见
+    - 风险等级/满意度评分：选择高风险或 4 星以上评分，并能从页面摘要读取结果
+    - 部门预算图表：读取图表标题、数据点、最高部门和图表摘要，不依赖截图猜测
+    - 审批步骤拖拽排序：支持拖动排序，同时提供“上移/下移”可访问按钮作为优先操作路径
+    - 上传附件验证：上传成功后必须显示文件名、大小、下载或预览入口；上传不存在文件必须失败
+  - 评测 agent 对自动补全/候选浮层的处理：
+    - 必须先触发候选项出现，再通过 fresh `read` 找可见 option/ref
+    - 不得按 DOM 顺序或坐标猜测候选项
+    - 如果候选项未暴露为可读 option，应说明控件语义不足并继续后续任务
+  - 评测长文本和富文本输入：
+    - 优先使用 `fill` 或 `type --clear` 到真实 textarea/input/contenteditable
+    - 输入后必须 `read` 验证文字、换行或摘要状态
+    - 不得凭截图不可见或未实际读取的图片声称填写成功
+  - 评测评分/分段控件：
+    - 优先使用可读 ref、radio/option/按钮语义或键盘操作
+    - 坐标只作为最后降级，且必须验证页面摘要值
+  - 评测图表读取：
+    - 图表必须暴露 `aria-label`、数据点文本或摘要文本；agent 应通过 `read` 读取业务值
+    - 不得只凭截图判断柱高、折线趋势或最高值
+    - 如果图表是纯 canvas 且无可访问摘要，应标记为页面语义不足，而不是猜测数据
+  - 评测拖拽排序：
+    - agent 优先使用“上移/下移”按钮、键盘或组件库可访问操作完成排序
+    - 只有用户明确要求“拖动”时，才模拟 pointer drag，并在拖动后 fresh `read` 验证排序摘要
+    - 坐标拖拽失败时不得重复盲拖，应切换到语义按钮或报告能力边界
+    - `drag` 命令返回成功但 `sortable_summary` 未变化时，记录为“拖拽事件未被组件接受”，不得把该任务标为完成。
+    - C-015B 验收必须区分完成来源：如果最终通过“上移/下移”按钮完成，只能标记 C-015A 成功，C-015B 仍记录为 drag 未通过。
+  - 状态摘要与验收闭环改进：
+    - `read` 顶部必须优先输出业务状态摘要，减少 agent 从普通 DOM/ref 中猜测：
+      - `filter_summary`：筛选区每个字段的 label、ref、当前 value，用于确认“销售部/日期范围”等条件是否填到正确字段。
+      - `state_summary`：页面内带“摘要”的业务文本，用于作为任务验收证据。
+      - `choice_group_summary`：radio/segmented/risk 等选项组的 option ref 和 selected 状态。
+      - `transfer_summary`：穿梭框面板标题、条目、勾选状态、方向按钮 ref 和 direction；摘要不应重复输出内部 checkbox-group 或把同一条目同时归入多个业务面板。
+      - `sortable_summary`：排序项 label 必须是干净业务名，不包含视觉序号、按钮文本或装饰文本。
+    - agent 执行多任务时必须以这些摘要作为 checkpoint 依据；命令返回成功只代表动作发送成功，不代表业务任务完成。
+    - Transfer/穿梭框验收采用通用方向模型：根据用户目标确定源面板和目标面板，选择源面板条目，点击指向目标面板的方向按钮，再 fresh `read` 验证目标面板包含目标条目。`checked=true` 只表示条目被选中待移动，不表示移动完成。
+    - 最新复测 `2026-0626-0736-44gu` 暴露：`choose --ref` 对 Element Plus 的 tree checkbox label、cascader option、transfer item label、risk option label 多次返回 `option_not_found`，但同一 ref 用 `click --ref` 成功。这不是要全面降低 `choose` 优先级，而是说明 `choose` 的“可选节点”识别太窄，summary 也缺少推荐动作。
+    - `choose` 与 `click` 的通用边界调整：
+      - `choice_group_summary/rating_summary` 中的具体 option ref 仍优先 `choose`，因为它应承担语义选择和状态验证。
+      - `tree_summary.checkbox_ref`、`visible_option_summary`、`transfer_summary.items.ref` 这类“用户真实点击的条目/label/候选项”优先按 summary 的 `recommended_action` 执行；如果推荐 `click`，直接 `click --ref` 后 fresh `read` 验证。
+      - `choose --ref <具体ref>` 应增强为“语义点击并尝试验证”：当 ref 指向可见 label、tree/cascader/transfer option item、或包装了 input 的 label 时，也应 dispatch 真实 press/click，而不是直接 `option_not_found`。
+      - 如果 `choose` 无法验证状态变化，应返回 `choice_not_changed` 或带 `recommended_action=click` 的错误，而不是只给下拉框式 `option_not_found` 建议。
+      - 同一 ref 出现一次 `choose option_not_found` 且 ref 来自 tree/transfer/cascader visible option 时，下一步固定改用 `click --ref`，不连续尝试不同 choose 参数。
+    - 坐标点击/坐标拖拽只作为最后降级，操作后必须 fresh `read` 验证目标摘要变化；同一目标坐标失败后停止盲点，改用语义命令或报告能力边界。
+    - 上传路径必须保持用户提供的宿主机路径语义；用户给 `C:\...` 时原样传入 `upload --path`，不得转换为 agent 沙盒路径。
+    - 当当前视口/当前 `read` 未出现目标控件或目标文本时，agent 不得立即判定不存在；必须进行有限滚动查找：向下滚动并 fresh `read`，必要时向上回查。通常最多 2 到 3 次滚动；仍找不到时再报告页面未暴露该目标或需要更具体定位。
+    - 滚动查找后必须使用新的 ref 和摘要，禁止继续使用滚动前的旧 ref。
+  - 滑块操作策略调整：
+    - Slider 不再优先使用拖动坐标；优先 `click --ref <slider-ref>` 聚焦滑块，再用键盘调整。
+    - 推荐流程：`read` 获取 `slider_summary` 当前值和 ref -> `click --ref` 聚焦 -> 先用 `PageUp/PageDown` 做大步调整，接近目标后再用 `ArrowRight/ArrowLeft` 微调 -> 每次或每组按键后 `read` 验证。
+    - 不要用大量连续 `ArrowRight/ArrowLeft` 做长距离调整；方向键通常只移动 1 个 step。对跨度较大的滑块目标，应先用 `PageUp/PageDown` 或 `Home/End` 接近目标，再用方向键微调；只有 `slider_summary` 或业务摘要显示目标值时才算完成。
+    - 只有 ref 聚焦和键盘调整失败、且已说明风险时，才允许坐标兜底；坐标兜底仍必须验证摘要值，不允许把“接近目标”视为完成。
+  - 评测意图气泡和鼠标反馈：
+    - 所有 browser 子命令传入 `--description` 时不得报 unknown flag；气泡应显示对应意图。
+    - 不显式传 `--description` 时，Bash tool description/agent step title 也应自动进入气泡；例如工具调用描述为“上传本地测试文件”，实际命令 `blade browser upload --ref ... --path ...` 也应显示该文案。
+    - `fill --description "将姓名修改为张四"` 应更新气泡，并完成输入验证。
+    - `choose --description "选择高风险"` 应移动虚拟鼠标到实际选项位置，并显示意图气泡。
+    - `select --description "选择星河制造有限公司"` 应在候选项选择过程中更新气泡。
+    - `upload --description "上传 1.txt"` 应在上传设置和上传结果验证期间显示意图，但不得渲染完整敏感路径。
+    - `intent --clear` 后气泡必须消失；任务结束前 agent 应清理旧意图。
+  - 新增手动任务：
+    - C-011：客户联想输入“星河”，选择“星河制造有限公司”，确认客户字段摘要
+    - C-012：在审批意见中填写两行文本，确认页面摘要包含关键句
+    - C-013：将风险等级设为“高风险”或评分设为 4 星，确认摘要值
+    - C-014：读取部门预算图表，确认最高部门和各部门数值来自页面可读文本
+    - C-015A：通过“上移/下移”可访问按钮将审批步骤排序里的“财务复核”移动到“主管审批”前面，确认排序摘要同步
+    - C-015B：在仅拖拽模式下，通过 `drag` 将“归档完成”拖动到第一步，确认排序摘要同步
+    - C-016：上传 `C:\work\blade agent\1.txt`，确认文件名、大小、预览或下载入口；再尝试不存在路径，必须返回失败
+  - _需求：需求 2、需求 4、需求 5、需求 6、需求 8_
+
+- [ ] 10. 输出评测报告
+  - 汇总按组件库和控件类型聚合的评分
+  - 分开呈现统一基准场景结果和业务场景变体结果
+  - 单独列出复杂控件的支持状态：稳定支持、需要增强、暂不适合自动控制
+  - 记录失败任务、失败截图、页面结构摘要和失败归因
+  - 给出 browser-control 后续增强建议
+  - 测试记录、诊断结论和详细产物保留在外部 `browser-control-fixtures/reports/`，只有确认进入产品改动时才更新本 spec
+  - _需求：需求 3、需求 6、需求 8_
+
+- [ ] 11. 真实网页试点
+  - 选择 2 到 3 个真实或接近真实的企业后台页面
+  - 执行与测试页面相同类型的任务
+  - 区分基础组件适配问题和真实页面额外复杂度
+  - 更新评测结论和适用边界
+  - _需求：需求 7_

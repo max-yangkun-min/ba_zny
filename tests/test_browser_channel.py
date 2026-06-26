@@ -383,6 +383,247 @@ async def test_command_full_roundtrip_rest_handler(monkeypatch) -> None:
     assert body["data"]["pageContent"] == "root"
 
 
+@pytest.mark.asyncio
+async def test_select_command_is_allowed_by_rest_handler(monkeypatch) -> None:
+    manager = BrowserChannelManager()
+    sent: list[dict] = []
+
+    async def plugin_send(message: dict) -> None:
+        sent.append(message)
+        if message["type"] == "execute":
+            manager.resolve_result(
+                client,
+                message["id"],
+                {
+                    "ok": True,
+                    "data": {"method": "native_select", "selected": "17:00"},
+                    "error": None,
+                },
+            )
+
+    client = manager.register_client("u1", "ext-1", plugin_send)
+    await manager.bind(client, tab_id=7, session_id="sess-1")
+
+    engine = _FakeEngine({"sess-1": "u1"})
+    monkeypatch.setattr(browser_routes, "get_engine", lambda: engine)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(browser_manager=manager)))
+
+    body = await browser_routes.post_browser_command(
+        browser_routes.BrowserCommand(
+            session_id="sess-1",
+            action="select",
+            args={"ref_id": "ref_60", "value": "17:00"},
+        ),
+        request,
+        user_id="u1",
+    )
+
+    assert body["ok"] is True
+    assert body["data"]["selected"] == "17:00"
+    assert sent[0]["action"] == "select"
+
+
+@pytest.mark.asyncio
+async def test_fill_command_is_allowed_by_rest_handler(monkeypatch) -> None:
+    manager = BrowserChannelManager()
+    sent: list[dict] = []
+
+    async def plugin_send(message: dict) -> None:
+        sent.append(message)
+        if message["type"] == "execute":
+            manager.resolve_result(
+                client,
+                message["id"],
+                {
+                    "ok": True,
+                    "data": {"method": "value_fill", "filled_text_preview": "张三"},
+                    "error": None,
+                },
+            )
+
+    client = manager.register_client("u1", "ext-1", plugin_send)
+    await manager.bind(client, tab_id=7, session_id="sess-1")
+
+    engine = _FakeEngine({"sess-1": "u1"})
+    monkeypatch.setattr(browser_routes, "get_engine", lambda: engine)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(browser_manager=manager)))
+
+    body = await browser_routes.post_browser_command(
+        browser_routes.BrowserCommand(
+            session_id="sess-1",
+            action="fill",
+            args={"ref_id": "ref_60", "text": "张三"},
+        ),
+        request,
+        user_id="u1",
+    )
+
+    assert body["ok"] is True
+    assert body["data"]["filled_text_preview"] == "张三"
+    assert sent[0]["action"] == "fill"
+
+
+@pytest.mark.asyncio
+async def test_choose_command_is_allowed_by_rest_handler(monkeypatch) -> None:
+    manager = BrowserChannelManager()
+    sent: list[dict] = []
+
+    async def plugin_send(message: dict) -> None:
+        sent.append(message)
+        if message["type"] == "execute":
+            manager.resolve_result(
+                client,
+                message["id"],
+                {
+                    "ok": True,
+                    "data": {"method": "radio_choice", "selected": "是"},
+                    "error": None,
+                },
+            )
+
+    client = manager.register_client("u1", "ext-1", plugin_send)
+    await manager.bind(client, tab_id=7, session_id="sess-1")
+
+    engine = _FakeEngine({"sess-1": "u1"})
+    monkeypatch.setattr(browser_routes, "get_engine", lambda: engine)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(browser_manager=manager)))
+
+    body = await browser_routes.post_browser_command(
+        browser_routes.BrowserCommand(
+            session_id="sess-1",
+            action="choose",
+            args={"option": "是"},
+        ),
+        request,
+        user_id="u1",
+    )
+
+    assert body["ok"] is True
+    assert body["data"]["selected"] == "是"
+    assert sent[0]["action"] == "choose"
+
+
+@pytest.mark.asyncio
+async def test_upload_command_is_allowed_by_rest_handler(monkeypatch) -> None:
+    manager = BrowserChannelManager()
+    sent: list[dict] = []
+
+    async def plugin_send(message: dict) -> None:
+        sent.append(message)
+        if message["type"] == "execute":
+            manager.resolve_result(
+                client,
+                message["id"],
+                {
+                    "ok": True,
+                    "data": {
+                        "method": "file_input_upload",
+                        "uploaded": [{"name": "sample.txt", "size": 4}],
+                    },
+                    "error": None,
+                },
+            )
+
+    client = manager.register_client("u1", "ext-1", plugin_send)
+    await manager.bind(client, tab_id=7, session_id="sess-1")
+
+    engine = _FakeEngine({"sess-1": "u1"})
+    monkeypatch.setattr(browser_routes, "get_engine", lambda: engine)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(browser_manager=manager)))
+
+    body = await browser_routes.post_browser_command(
+        browser_routes.BrowserCommand(
+            session_id="sess-1",
+            action="upload",
+            args={"ref_id": "ref_9", "path": r"C:\work\blade agent\sample.txt"},
+        ),
+        request,
+        user_id="u1",
+    )
+
+    assert body["ok"] is True
+    assert body["data"]["uploaded"][0]["name"] == "sample.txt"
+    assert sent[0]["action"] == "upload"
+    assert sent[0]["args"]["ref_id"] == "ref_9"
+
+
+@pytest.mark.asyncio
+async def test_drag_command_is_allowed_by_rest_handler(monkeypatch) -> None:
+    manager = BrowserChannelManager()
+    sent: list[dict] = []
+
+    async def plugin_send(message: dict) -> None:
+        sent.append(message)
+        if message["type"] == "execute":
+            manager.resolve_result(
+                client,
+                message["id"],
+                {
+                    "ok": True,
+                    "data": {"success": True, "method": "mouse_drag"},
+                    "error": None,
+                },
+            )
+
+    client = manager.register_client("u1", "ext-1", plugin_send)
+    await manager.bind(client, tab_id=7, session_id="sess-1")
+
+    engine = _FakeEngine({"sess-1": "u1"})
+    monkeypatch.setattr(browser_routes, "get_engine", lambda: engine)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(browser_manager=manager)))
+
+    body = await browser_routes.post_browser_command(
+        browser_routes.BrowserCommand(
+            session_id="sess-1",
+            action="drag",
+            args={"handle_ref": "ref_10", "to_ref": "ref_20", "description": "拖动审批步骤"},
+        ),
+        request,
+        user_id="u1",
+    )
+
+    assert body["ok"] is True
+    assert body["data"]["method"] == "mouse_drag"
+    assert sent[0]["action"] == "drag"
+    assert sent[0]["args"]["description"] == "拖动审批步骤"
+
+
+@pytest.mark.asyncio
+async def test_intent_command_is_allowed_by_rest_handler(monkeypatch) -> None:
+    manager = BrowserChannelManager()
+    sent: list[dict] = []
+
+    async def plugin_send(message: dict) -> None:
+        sent.append(message)
+        if message["type"] == "execute":
+            manager.resolve_result(
+                client,
+                message["id"],
+                {"ok": True, "data": {"success": True}, "error": None},
+            )
+
+    client = manager.register_client("u1", "ext-1", plugin_send)
+    await manager.bind(client, tab_id=7, session_id="sess-1")
+
+    engine = _FakeEngine({"sess-1": "u1"})
+    monkeypatch.setattr(browser_routes, "get_engine", lambda: engine)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(browser_manager=manager)))
+
+    body = await browser_routes.post_browser_command(
+        browser_routes.BrowserCommand(
+            session_id="sess-1",
+            action="intent",
+            args={"text": "截图查看当前页面"},
+        ),
+        request,
+        user_id="u1",
+    )
+
+    assert body["ok"] is True
+    assert sent[0]["action"] == "intent"
+    assert sent[0]["args"]["text"] == "截图查看当前页面"
+
+
 def test_command_offline_returns_503(harness) -> None:
     resp = harness.client.post(
         "/api/browser/command",

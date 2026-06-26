@@ -15,6 +15,7 @@ from blade_agent.host.paths import ResolvedWorkspacePath, resolve_tool_path
 from ._util import activation_scope
 
 logger = logging.getLogger(__name__)
+BLADE_TOOL_DESCRIPTION_ENV = "BLADE_TOOL_DESCRIPTION"
 
 
 def _json_error(message: str) -> ToolResult:
@@ -92,6 +93,13 @@ def _contains_unquoted_background_operator(command: str) -> bool:
             continue
         return True
     return False
+
+
+def _tool_description_env(description: str) -> dict[str, str]:
+    text = description.strip()
+    if not text:
+        return {}
+    return {BLADE_TOOL_DESCRIPTION_ENV: text}
 
 
 class BashToolProvider:
@@ -242,7 +250,11 @@ class BashToolProvider:
                 if self._env_resolver is not None
                 else {}
             )
-            merged_env: dict[str, str] = {**session_env, **dict(env or {})}
+            merged_env: dict[str, str] = {
+                **session_env,
+                **_tool_description_env(description),
+                **dict(env or {}),
+            }
             try:
                 with activation_scope(self._command_runner, context.session_id):
                     result = await self._command_runner.run_command(
@@ -315,6 +327,7 @@ class BashToolProvider:
                         cwd=cwd.as_display(),
                         task_id=None,
                         description=description,
+                        env=_tool_description_env(description),
                         on_complete=_emit_completed,
                     )
             except Exception as exc:

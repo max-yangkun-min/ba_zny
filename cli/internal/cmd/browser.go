@@ -2,9 +2,11 @@ package cmd
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +17,7 @@ import (
 )
 
 const browserWaitMaxSeconds = 30
+const bladeToolDescriptionEnv = "BLADE_TOOL_DESCRIPTION"
 
 type browserCommandRequest struct {
 	SessionID string         `json:"session_id"`
@@ -26,6 +29,7 @@ type browserCommandResp struct {
 	OK    bool           `json:"ok"`
 	Data  map[string]any `json:"data"`
 	Error string         `json:"error"`
+	Code  string         `json:"code"`
 }
 
 type browserStatusResp struct {
@@ -52,6 +56,7 @@ func newBrowserCmd() *cobra.Command {
 → read/screenshot 感知页面 → click/type/key/scroll 操作 → 再次感知验证。
 用户也可以在插件中手动把某个页面交给当前会话控制。`,
 	}
+	c.SetFlagErrorFunc(browserFlagError)
 	c.AddCommand(
 		newBrowserStatusCmd(),
 		newBrowserOpenCmd(),
@@ -59,12 +64,40 @@ func newBrowserCmd() *cobra.Command {
 		newBrowserScreenshotCmd(),
 		newBrowserReadCmd(),
 		newBrowserClickCmd(),
+		newBrowserDragCmd(),
+		newBrowserIntentCmd(),
+		newBrowserSelectCmd(),
+		newBrowserFillCmd(),
+		newBrowserClearCmd(),
+		newBrowserUploadCmd(),
+		newBrowserChooseCmd(),
 		newBrowserTypeCmd(),
 		newBrowserKeyCmd(),
 		newBrowserScrollCmd(),
 		newBrowserWaitCmd(),
 	)
 	return c
+}
+
+func browserFlagError(cmd *cobra.Command, err error) error {
+	message := err.Error()
+	name := cmd.Name()
+	switch {
+	case name == "open" && strings.Contains(message, "unknown flag: --url"):
+		return client.NewInputError("%s\n正确写法：blade browser open <url>，例如 blade browser open \"http://localhost:5179/apps/vue-element-plus/\"", message)
+	case name == "select" && strings.Contains(message, "unknown flag: --text"):
+		return client.NewInputError("%s\n正确写法：blade browser select --ref <ref> --option \"选项文本\"", message)
+	case name == "upload" && strings.Contains(message, "unknown flag: --file"):
+		return client.NewInputError("%s\n正确写法：blade browser upload --ref <file-input-ref> --path \"C:\\work\\blade agent\\test.txt\"；用户给 Windows 路径时原样传递。", message)
+	case name == "drag" && (strings.Contains(message, "unknown flag: --from-ref") ||
+		strings.Contains(message, "unknown flag: --to-ref") ||
+		strings.Contains(message, "unknown flag: --item-ref") ||
+		strings.Contains(message, "unknown flag: --before-ref") ||
+		strings.Contains(message, "unknown flag: --after-ref") ||
+		strings.Contains(message, "unknown flag: --handle-ref")):
+		return client.NewInputError("%s\n正确写法：blade browser drag --from-x <x> --from-y <y> --to-x <x> --to-y <y>。drag 不接受 ref 参数。", message)
+	}
+	return err
 }
 
 // runBrowserCommand 统一处理：取会话 → 发指令 → 返回结果（含工具级错误）。
@@ -80,18 +113,133 @@ func runBrowserCommand(action string, args map[string]any) (*browserCommandResp,
 	if args == nil {
 		args = map[string]any{}
 	}
+	ensureBrowserDescription(action, args)
 	var resp browserCommandResp
 	if err := cli.Post(
 		"/api/browser/command",
 		browserCommandRequest{SessionID: sessionID, Action: action, Args: args},
 		&resp,
 	); err != nil {
+		if browserErr := browserHTTPError(err); browserErr != nil {
+			return nil, browserErr
+		}
 		return nil, err
 	}
 	if !resp.OK {
-		return nil, client.NewInputError("页面操作失败：%s", resp.Error)
+		return nil, client.NewInputError("页面操作失败：%s", browserErrorMessage(resp.Code, resp.Error))
 	}
 	return &resp, nil
+}
+
+func getBrowserStatus(sessionID string) (*browserStatusResp, error) {
+	cli, err := newClient()
+	if err != nil {
+		return nil, err
+	}
+	var resp browserStatusResp
+	if err := cli.Get("/api/browser/status", map[string]string{"session_id": sessionID}, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func browserHTTPError(err error) error {
+	typed := client.AsTypedError(err)
+	if typed == nil {
+		return nil
+	}
+	code, message := parseBrowserErrorDetail(typed.Message)
+	if code == "" {
+		return nil
+	}
+	return &client.Error{
+		Kind:    typed.Kind,
+		Status:  typed.Status,
+		Message: "页面操作失败：" + browserErrorMessage(code, message),
+	}
+}
+
+func parseBrowserErrorDetail(message string) (string, string) {
+	start := strings.Index(message, "{")
+	end := strings.LastIndex(message, "}")
+	if start < 0 || end < start {
+		return "", ""
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(message[start:end+1]), &payload); err != nil {
+		return "", ""
+	}
+	if detail, ok := payload["detail"].(map[string]any); ok {
+		payload = detail
+	}
+	code, _ := payload["code"].(string)
+	detailMessage, _ := payload["message"].(string)
+	if detailMessage == "" {
+		detailMessage, _ = payload["error"].(string)
+	}
+	return strings.TrimSpace(code), strings.TrimSpace(detailMessage)
+}
+
+func browserErrorMessage(code string, message string) string {
+	message = strings.TrimSpace(message)
+	if message == "" {
+		message = "未知错误"
+	}
+	hint := browserErrorHint(code, message)
+	if hint == "" {
+		return message
+	}
+	return fmt.Sprintf("%s\n建议：%s", message, hint)
+}
+
+func browserErrorHint(code string, message string) string {
+	switch code {
+	case "extension_offline":
+		return "请用户连接 Blade 浏览器插件后再继续；插件未连接时不要重复操作页面。"
+	case "no_bound_tab":
+		return "先用 blade browser open <url> 打开并绑定页面，或请用户在插件中把页面交给本会话。"
+	case "stopped_by_user":
+		return "用户已收回控制权，停止重试并询问用户是否继续。"
+	case "tab_closed":
+		return "绑定页面已关闭；如用户仍要继续，可重新 open 目标页面。"
+	case "binding_changed":
+		return "绑定页面已变化，先运行 status/read 确认当前页面。"
+	case "command_timeout":
+		return "先 wait 后 screenshot 或 read 判断页面是否卡住，不要盲目重复点击；如果刚点击后出现浏览器原生确认框，需要用户手动确认，或后续使用原生弹窗专项能力处理。"
+	case "element_not_found":
+		return "元素引用可能已失效，重新 read 获取最新 ref。"
+	case "element_not_visible", "element_not_clickable":
+		return "元素当前不可见或不可点击，ref 可能已过期；重新全量 read 获取最新页面状态，不要继续点击旧 ref。"
+	case "frame_not_found":
+		return "iframe 引用可能已失效，重新执行全量 read 获取最新 frame_<id>。"
+	case "option_not_found":
+		return "重新 read 查看可用选项；如果页面显示 value，可改用 --value 或 --index 精确选择。"
+	case "not_selectable":
+		return "目标元素不是可选择控件，重新 read 选择下拉框、组合框或选项列表的 ref。"
+	case "ambiguous_option":
+		return "匹配到多个候选，请使用更完整的选项文本，或改用 --ref / --index 精确选择。"
+	case "not_fillable", "not_text_input":
+		return "目标元素不是可填写输入框，重新 read 选择 input、textarea 或编辑器区域的 ref。"
+	case "not_file_input":
+		return "目标不是文件输入控件；先 read 找到 upload_summary 中 type=file_input 的 ref，再使用 upload。"
+	case "file_not_found":
+		return "请提供明确存在的本地文件路径，不要使用目录、通配符或原生文件选择框。"
+	case "permission_denied":
+		return "文件路径不可访问或不在允许范围内；请让用户确认可上传的具体文件路径。"
+	case "native_dialog_not_supported":
+		return "browser-control 不操作系统原生文件选择框；请改用 upload --ref <file-input-ref> --path <path>。"
+	case "blade_control_overlay":
+		return "该目标属于 browser-control 自身控制层，不是网页业务元素；重新 read 选择业务页面中的 ref。"
+	case "element_obscured_by_control_ui":
+		return "目标疑似被 browser-control 控制层遮挡；重新 read 获取 fresh ref 后再点击，不要认定为用户主动停止。"
+	case "drag_requires_coordinates":
+		return "drag 只支持坐标拖动；先 read 获取 rect/drop_before_point/drop_after_point，再使用 --from-x --from-y --to-x --to-y。"
+	}
+	lower := strings.ToLower(message)
+	if strings.Contains(lower, "element") && strings.Contains(lower, "not found") {
+		return "元素引用可能已失效，重新 read 获取最新 ref。"
+	}
+	return ""
 }
 
 func newBrowserStatusCmd() *cobra.Command {
@@ -104,15 +252,11 @@ func newBrowserStatusCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cli, err := newClient()
+			resp, err := getBrowserStatus(sessionID)
 			if err != nil {
 				return err
 			}
-			var resp browserStatusResp
-			if err := cli.Get("/api/browser/status", map[string]string{"session_id": sessionID}, &resp); err != nil {
-				return err
-			}
-			return format.Render(os.Stdout, currentFormatOptions(), resp, renderBrowserStatus)
+			return format.Render(os.Stdout, currentFormatOptions(), *resp, renderBrowserStatus)
 		},
 	}
 }
@@ -148,12 +292,31 @@ func renderBrowserStatus(data any) string {
 }
 
 func newBrowserOpenCmd() *cobra.Command {
-	return &cobra.Command{
+	var forceNew bool
+	var description string
+	c := &cobra.Command{
 		Use:   "open <url>",
 		Short: "在用户浏览器打开新页面并绑定到当前会话",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			resp, err := runBrowserCommand("open", map[string]any{"url": args[0]})
+			targetURL := args[0]
+			if !forceNew {
+				sessionID, err := currentSessionID()
+				if err != nil {
+					return err
+				}
+				status, err := getBrowserStatus(sessionID)
+				if err != nil {
+					return err
+				}
+				if status.BoundTab != nil && sameBrowserURL(status.BoundTab.URL, targetURL) {
+					fmt.Fprint(os.Stdout, "当前会话已绑定该页面，未重新打开，也未重置页面状态。继续当前任务时用 read 或 screenshot 查看现状；如需强制新开页面，请使用 --new。\n")
+					return nil
+				}
+			}
+			cmdArgs := map[string]any{"url": args[0]}
+			addBrowserDescription(cmdArgs, description)
+			resp, err := runBrowserCommand("open", cmdArgs)
 			if err != nil {
 				return err
 			}
@@ -162,15 +325,31 @@ func newBrowserOpenCmd() *cobra.Command {
 			})
 		},
 	}
+	c.SetFlagErrorFunc(browserFlagError)
+	c.Flags().BoolVar(&forceNew, "new", false, "即使当前会话已绑定同一 URL，也强制新开页面")
+	c.Flags().StringVar(&description, "description", "", "展示在虚拟鼠标旁的本次动作意图")
+	return c
+}
+
+func sameBrowserURL(left string, right string) bool {
+	normalize := func(value string) string {
+		value = strings.TrimSpace(value)
+		value = strings.TrimRight(value, "/")
+		return value
+	}
+	return normalize(left) != "" && normalize(left) == normalize(right)
 }
 
 func newBrowserNavigateCmd() *cobra.Command {
-	return &cobra.Command{
+	var description string
+	c := &cobra.Command{
 		Use:   "navigate <url>",
 		Short: "让已绑定页面跳转到新地址",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			resp, err := runBrowserCommand("navigate", map[string]any{"url": args[0]})
+			cmdArgs := map[string]any{"url": args[0]}
+			addBrowserDescription(cmdArgs, description)
+			resp, err := runBrowserCommand("navigate", cmdArgs)
 			if err != nil {
 				return err
 			}
@@ -179,16 +358,25 @@ func newBrowserNavigateCmd() *cobra.Command {
 			})
 		},
 	}
+	c.Flags().StringVar(&description, "description", "", "展示在虚拟鼠标旁的本次动作意图")
+	return c
 }
 
 func newBrowserScreenshotCmd() *cobra.Command {
 	var outPath string
+	var includeControlUI bool
+	var description string
 	c := &cobra.Command{
 		Use:   "screenshot",
 		Short: "截取已绑定页面的屏幕截图，保存为 PNG 文件",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			resp, err := runBrowserCommand("screenshot", nil)
+			cmdArgs := map[string]any{}
+			if includeControlUI {
+				cmdArgs["include_control_ui"] = true
+			}
+			addBrowserDescription(cmdArgs, description)
+			resp, err := runBrowserCommand("screenshot", cmdArgs)
 			if err != nil {
 				return err
 			}
@@ -218,12 +406,17 @@ func newBrowserScreenshotCmd() *cobra.Command {
 		},
 	}
 	c.Flags().StringVarP(&outPath, "output", "o", "", "截图保存路径（默认 ./browser-screenshots/shot-<时间>.png）")
+	c.Flags().BoolVar(&includeControlUI, "include-control-ui", false, "截图中包含 browser-control 自身控制层")
+	c.Flags().StringVar(&description, "description", "", "展示在虚拟鼠标旁的本次动作意图")
 	return c
 }
 
 func newBrowserReadCmd() *cobra.Command {
 	var filter string
 	var maxChars int
+	var iframe string
+	var ref string
+	var description string
 	c := &cobra.Command{
 		Use:   "read",
 		Short: "读取已绑定页面的结构（带 ref 标注，供 click/type 引用）",
@@ -233,6 +426,25 @@ func newBrowserReadCmd() *cobra.Command {
 			if maxChars > 0 {
 				cmdArgs["maxChars"] = maxChars
 			}
+			if strings.TrimSpace(iframe) != "" {
+				frameID, err := parseBrowserFrameID(iframe)
+				if err != nil {
+					return err
+				}
+				cmdArgs["frameId"] = frameID
+			}
+			if strings.TrimSpace(ref) != "" {
+				if frameID, innerRef, ok := parseBrowserFrameRef(ref); ok {
+					if existing, ok := cmdArgs["frameId"].(int); ok && existing != frameID {
+						return client.NewInputError("--iframe 与 --ref 中的 frame 不一致")
+					}
+					cmdArgs["frameId"] = frameID
+					cmdArgs["refId"] = innerRef
+				} else {
+					cmdArgs["refId"] = ref
+				}
+			}
+			addBrowserDescription(cmdArgs, description)
 			resp, err := runBrowserCommand("read", cmdArgs)
 			if err != nil {
 				return err
@@ -242,7 +454,37 @@ func newBrowserReadCmd() *cobra.Command {
 	}
 	c.Flags().StringVar(&filter, "filter", "interactive", "节点过滤：interactive（默认，仅可交互元素）或 all")
 	c.Flags().IntVar(&maxChars, "max-chars", 0, "输出字符上限（超出截断并标注）")
+	c.Flags().StringVar(&iframe, "iframe", "", "只读取指定 iframe（如 frame_18）")
+	c.Flags().StringVar(&ref, "ref", "", "只读取指定元素子树（如 ref_12 或 frame_18:ref_3）")
+	c.Flags().StringVar(&description, "description", "", "展示在虚拟鼠标旁的本次动作意图")
 	return c
+}
+
+var browserFramePattern = regexp.MustCompile(`^frame_(\d+)$`)
+var browserFrameRefPattern = regexp.MustCompile(`^frame_(\d+):(ref_\d+)$`)
+
+func parseBrowserFrameID(value string) (int, error) {
+	match := browserFramePattern.FindStringSubmatch(strings.TrimSpace(value))
+	if match == nil {
+		return 0, client.NewInputError("--iframe 需要形如 frame_<id>")
+	}
+	id, err := strconv.Atoi(match[1])
+	if err != nil {
+		return 0, client.NewInputError("--iframe 需要形如 frame_<id>")
+	}
+	return id, nil
+}
+
+func parseBrowserFrameRef(value string) (int, string, bool) {
+	match := browserFrameRefPattern.FindStringSubmatch(strings.TrimSpace(value))
+	if match == nil {
+		return 0, "", false
+	}
+	id, err := strconv.Atoi(match[1])
+	if err != nil {
+		return 0, "", false
+	}
+	return id, match[2], true
 }
 
 func renderBrowserRead(data any) string {
@@ -250,18 +492,205 @@ func renderBrowserRead(data any) string {
 	if !ok {
 		return fmt.Sprintf("%v\n", data)
 	}
+	var b strings.Builder
+	title, _ := payload["title"].(string)
+	url, _ := payload["url"].(string)
+	if title != "" {
+		fmt.Fprintf(&b, "页面：%s\n", title)
+	}
+	if url != "" {
+		fmt.Fprintf(&b, "地址：%s\n", url)
+	}
+	if summary, ok := payload["summary"].(map[string]any); ok {
+		if line := renderBrowserReadSummary(summary); line != "" {
+			fmt.Fprintf(&b, "状态：%s\n", line)
+		}
+	}
+	if b.Len() > 0 {
+		b.WriteString("\n")
+	}
 	if content, ok := payload["pageContent"].(string); ok {
 		if !strings.HasSuffix(content, "\n") {
 			content += "\n"
 		}
-		return content
+		b.WriteString(content)
+	} else {
+		fmt.Fprintf(&b, "%v\n", payload)
 	}
-	return fmt.Sprintf("%v\n", payload)
+	if truncated, _ := payload["truncated"].(bool); truncated {
+		b.WriteString("\n提示：页面内容已截断；可增大 --max-chars、使用 screenshot，或先操作已显示的关键控件。\n")
+	}
+	if hint, _ := payload["hint"].(string); strings.TrimSpace(hint) != "" {
+		fmt.Fprintf(&b, "提示：%s\n", strings.TrimSpace(hint))
+	}
+	return b.String()
+}
+
+func renderBrowserReadSummary(summary map[string]any) string {
+	parts := []string{}
+	if count, ok := summary["interactive_count"]; ok {
+		parts = append(parts, fmt.Sprintf("可交互元素 %s 个", formatSummaryNumber(count)))
+	}
+	if hasDialog, _ := summary["has_dialog"].(bool); hasDialog {
+		dialogTitle := ""
+		if popupSummary, ok := summary["popup_summary"].(map[string]any); ok {
+			dialogTitle = strings.TrimSpace(fmt.Sprint(popupSummary["visible_dialog_title"]))
+			if dialogTitle == "<nil>" {
+				dialogTitle = ""
+			}
+		}
+		if dialogTitle != "" {
+			parts = append(parts, "检测到弹窗："+dialogTitle)
+		} else {
+			parts = append(parts, "检测到弹窗")
+		}
+	}
+	if hasControlPopup, _ := summary["has_control_popup"].(bool); hasControlPopup {
+		popupType, _ := summary["active_popup_type"].(string)
+		if strings.TrimSpace(popupType) == "date_picker" {
+			parts = append(parts, "检测到日期选择面板")
+		} else {
+			parts = append(parts, "检测到控件浮层")
+		}
+	}
+	if hasIframe, _ := summary["has_iframe"].(bool); hasIframe {
+		parts = append(parts, "检测到 iframe")
+	}
+	if activeRegion, _ := summary["active_region"].(string); strings.TrimSpace(activeRegion) != "" {
+		parts = append(parts, "当前区域："+strings.TrimSpace(activeRegion))
+	}
+	if pageBusy, _ := summary["page_busy"].(bool); pageBusy {
+		parts = append(parts, "页面有生成/处理中信号")
+	}
+	if inputReady, _ := summary["input_ready"].(bool); inputReady {
+		parts = append(parts, "页面可输入或可选择")
+	}
+	if question, _ := summary["latest_question"].(string); strings.TrimSpace(question) != "" {
+		parts = append(parts, "最近问题："+strings.TrimSpace(question))
+	}
+	if options, ok := summary["visible_options"].([]any); ok && len(options) > 0 {
+		parts = append(parts, "可见选项："+formatSummaryStringList(options, 5))
+	}
+	return strings.Join(parts, "；")
+}
+
+func formatSummaryNumber(value any) string {
+	switch typed := value.(type) {
+	case float64:
+		return strconv.Itoa(int(typed))
+	case int:
+		return strconv.Itoa(typed)
+	case int64:
+		return strconv.FormatInt(typed, 10)
+	default:
+		return fmt.Sprint(value)
+	}
+}
+
+func formatSummaryStringList(values []any, limit int) string {
+	parts := []string{}
+	for _, value := range values {
+		text := strings.TrimSpace(fmt.Sprint(value))
+		if text == "" {
+			continue
+		}
+		parts = append(parts, text)
+		if len(parts) >= limit {
+			break
+		}
+	}
+	return strings.Join(parts, " / ")
+}
+
+func addBrowserDescription(args map[string]any, description string) {
+	if text := strings.TrimSpace(description); text != "" {
+		args["description"] = text
+	}
+}
+
+func ensureBrowserDescription(action string, args map[string]any) {
+	if action == "intent" {
+		return
+	}
+	if text := strings.TrimSpace(fmt.Sprint(args["description"])); text != "" && text != "<nil>" {
+		return
+	}
+	if text := strings.TrimSpace(os.Getenv(bladeToolDescriptionEnv)); text != "" {
+		args["description"] = text
+		return
+	}
+	if text := defaultBrowserDescription(action, args); text != "" {
+		args["description"] = text
+	}
+}
+
+func browserWaitIntent(description string) string {
+	if text := strings.TrimSpace(description); text != "" {
+		return text
+	}
+	if text := strings.TrimSpace(os.Getenv(bladeToolDescriptionEnv)); text != "" {
+		return text
+	}
+	return "等待页面稳定"
+}
+
+func defaultBrowserDescription(action string, args map[string]any) string {
+	switch action {
+	case "open":
+		return "打开页面"
+	case "navigate":
+		return "跳转页面"
+	case "screenshot":
+		return "截图查看页面"
+	case "read":
+		return "读取页面"
+	case "click":
+		return "点击页面元素"
+	case "drag":
+		return "拖动页面元素"
+	case "select":
+		if option := strings.TrimSpace(fmt.Sprint(args["option"])); option != "" && option != "<nil>" {
+			return "选择" + option
+		}
+		if value := strings.TrimSpace(fmt.Sprint(args["value"])); value != "" && value != "<nil>" {
+			return "选择" + value
+		}
+		return "选择选项"
+	case "fill":
+		if text, ok := args["text"].(string); ok && text == "" {
+			return "清空输入框"
+		}
+		return "填写输入框"
+	case "upload":
+		if path := strings.TrimSpace(fmt.Sprint(args["path"])); path != "" && path != "<nil>" {
+			name := filepath.Base(path)
+			if name != "." && name != string(filepath.Separator) {
+				return "上传" + name
+			}
+		}
+		return "上传文件"
+	case "choose":
+		if option := strings.TrimSpace(fmt.Sprint(args["option"])); option != "" && option != "<nil>" {
+			return "选择" + option
+		}
+		return "选择页面选项"
+	case "type":
+		return "输入文字"
+	case "key":
+		if key := strings.TrimSpace(fmt.Sprint(args["key"])); key != "" && key != "<nil>" {
+			return "按 " + key
+		}
+		return "按键"
+	case "scroll":
+		return "滚动页面"
+	}
+	return ""
 }
 
 func newBrowserClickCmd() *cobra.Command {
 	var ref string
 	var x, y int
+	var description string
 	c := &cobra.Command{
 		Use:   "click",
 		Short: "点击页面元素（--ref 引用 read 输出的元素，或 --x/--y 坐标）",
@@ -276,6 +705,7 @@ func newBrowserClickCmd() *cobra.Command {
 			} else {
 				return client.NewInputError("click 需要 --ref，或同时提供 --x 和 --y")
 			}
+			addBrowserDescription(cmdArgs, description)
 			resp, err := runBrowserCommand("click", cmdArgs)
 			if err != nil {
 				return err
@@ -288,16 +718,387 @@ func newBrowserClickCmd() *cobra.Command {
 	c.Flags().StringVar(&ref, "ref", "", "元素引用（read 输出中的 ref_xxx）")
 	c.Flags().IntVar(&x, "x", 0, "点击横坐标")
 	c.Flags().IntVar(&y, "y", 0, "点击纵坐标")
+	c.Flags().StringVar(&description, "description", "", "展示在虚拟鼠标旁的本次动作意图")
 	return c
+}
+
+func newBrowserDragCmd() *cobra.Command {
+	var fromX, fromY, toX, toY int
+	var steps, durationMs int
+	var description string
+	c := &cobra.Command{
+		Use:   "drag",
+		Short: "按住鼠标从一个坐标拖动到另一个坐标",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cmdArgs := map[string]any{}
+			hasFromCoords := cmd.Flags().Changed("from-x") && cmd.Flags().Changed("from-y")
+			hasToCoords := cmd.Flags().Changed("to-x") && cmd.Flags().Changed("to-y")
+			if !hasFromCoords || !hasToCoords {
+				return client.NewInputError("drag 只支持坐标拖动，需要同时提供 --from-x、--from-y、--to-x 和 --to-y；先 read 获取 sortable_summary 中的 rect/drop_before_point/drop_after_point")
+			}
+			cmdArgs["from_x"] = fromX
+			cmdArgs["from_y"] = fromY
+			cmdArgs["to_x"] = toX
+			cmdArgs["to_y"] = toY
+			if steps > 0 {
+				cmdArgs["steps"] = steps
+			}
+			if durationMs > 0 {
+				cmdArgs["duration_ms"] = durationMs
+			}
+			addBrowserDescription(cmdArgs, description)
+			resp, err := runBrowserCommand("drag", cmdArgs)
+			if err != nil {
+				return err
+			}
+			return format.Render(os.Stdout, currentFormatOptions(), resp, func(any) string {
+				if verified, ok := resp.Data["verified"].(bool); ok && verified {
+					return "拖拽已生效，页面顺序或状态已变化。\n"
+				}
+				if code, ok := resp.Data["code"].(string); ok && code != "" {
+					return fmt.Sprintf("已发送拖拽事件，但未确认业务状态变化（%s）。请用 read 验证排序或页面状态。\n", code)
+				}
+				return "已发送拖拽事件。请用 read 验证排序或页面状态是否变化。\n"
+			})
+		},
+	}
+	c.SetFlagErrorFunc(browserFlagError)
+	c.Flags().IntVar(&fromX, "from-x", 0, "拖动起点横坐标（viewport CSS pixel）")
+	c.Flags().IntVar(&fromY, "from-y", 0, "拖动起点纵坐标（viewport CSS pixel）")
+	c.Flags().IntVar(&toX, "to-x", 0, "拖动终点横坐标（viewport CSS pixel）")
+	c.Flags().IntVar(&toY, "to-y", 0, "拖动终点纵坐标（viewport CSS pixel）")
+	c.Flags().IntVar(&steps, "steps", 0, "拖动移动步数（默认由插件决定）")
+	c.Flags().IntVar(&durationMs, "duration-ms", 0, "拖动持续时间毫秒（默认由插件决定）")
+	c.Flags().StringVar(&description, "description", "", "展示在虚拟鼠标旁的本次动作意图")
+	return c
+}
+
+func newBrowserIntentCmd() *cobra.Command {
+	var clear bool
+	c := &cobra.Command{
+		Use:   "intent [文本]",
+		Short: "设置或清除虚拟鼠标旁的智能体意图气泡",
+		Args:  cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cmdArgs := map[string]any{}
+			if clear {
+				cmdArgs["clear"] = true
+			} else {
+				text := strings.TrimSpace(strings.Join(args, " "))
+				if text == "" {
+					return client.NewInputError("intent 需要提供文本，或使用 --clear")
+				}
+				cmdArgs["text"] = text
+			}
+			resp, err := runBrowserCommand("intent", cmdArgs)
+			if err != nil {
+				return err
+			}
+			return format.Render(os.Stdout, currentFormatOptions(), resp, func(any) string {
+				if clear {
+					return "已清除智能体意图气泡。\n"
+				}
+				return "已更新智能体意图气泡。\n"
+			})
+		},
+	}
+	c.Flags().BoolVar(&clear, "clear", false, "清除当前智能体意图气泡")
+	return c
+}
+
+func newBrowserSelectCmd() *cobra.Command {
+	var ref, option, value string
+	var index int
+	var description string
+	c := &cobra.Command{
+		Use:   "select",
+		Short: "设置下拉框或组合框的值，并验证是否生效",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(ref) == "" {
+				return client.NewInputError("select 需要 --ref")
+			}
+			changed := 0
+			if strings.TrimSpace(option) != "" {
+				changed++
+			}
+			if cmd.Flags().Changed("value") {
+				changed++
+			}
+			if cmd.Flags().Changed("index") {
+				changed++
+			}
+			if changed != 1 {
+				return client.NewInputError("select 需要且只能提供 --option、--value、--index 中的一个")
+			}
+			cmdArgs := map[string]any{"ref": ref}
+			if strings.TrimSpace(option) != "" {
+				cmdArgs["option"] = option
+			}
+			if cmd.Flags().Changed("value") {
+				cmdArgs["value"] = value
+			}
+			if cmd.Flags().Changed("index") {
+				if index < 0 {
+					return client.NewInputError("--index 不能为负数")
+				}
+				cmdArgs["index"] = index
+			}
+			addBrowserDescription(cmdArgs, description)
+			resp, err := runBrowserCommand("select", cmdArgs)
+			if err != nil {
+				return err
+			}
+			return format.Render(os.Stdout, currentFormatOptions(), resp.Data, renderBrowserSelect)
+		},
+	}
+	c.SetFlagErrorFunc(browserFlagError)
+	c.Flags().StringVar(&ref, "ref", "", "选择控件引用（read 输出中的 ref_xxx 或 frame_<id>:ref_xxx）")
+	c.Flags().StringVar(&option, "option", "", "按可见文本或可访问名称选择")
+	c.Flags().StringVar(&value, "value", "", "按 option value 精确选择")
+	c.Flags().IntVar(&index, "index", -1, "按候选序号选择（从 0 开始）")
+	c.Flags().StringVar(&description, "description", "", "展示在虚拟鼠标旁的本次动作意图")
+	return c
+}
+
+func renderBrowserSelect(data any) string {
+	payload, ok := data.(map[string]any)
+	if !ok {
+		return "已选择。用 read 或 screenshot 确认页面状态。\n"
+	}
+	selected, _ := payload["selected"].(string)
+	value, _ := payload["value"].(string)
+	method, _ := payload["method"].(string)
+	if selected == "" && value != "" {
+		selected = value
+	}
+	if selected == "" {
+		return "已选择。用 read 或 screenshot 确认页面状态。\n"
+	}
+	if method != "" {
+		return fmt.Sprintf("已选择：%s（%s）。用 read 或 screenshot 确认页面状态。\n", selected, method)
+	}
+	return fmt.Sprintf("已选择：%s。用 read 或 screenshot 确认页面状态。\n", selected)
+}
+
+func newBrowserFillCmd() *cobra.Command {
+	var ref, text string
+	var appendText bool
+	var description string
+	c := &cobra.Command{
+		Use:   "fill",
+		Short: "填写输入框，并验证文本是否进入目标控件",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(ref) == "" {
+				return client.NewInputError("fill 需要 --ref")
+			}
+			if !cmd.Flags().Changed("text") {
+				return client.NewInputError("fill 需要 --text")
+			}
+			cmdArgs := map[string]any{
+				"ref":    ref,
+				"text":   text,
+				"append": appendText,
+			}
+			addBrowserDescription(cmdArgs, description)
+			resp, err := runBrowserCommand("fill", cmdArgs)
+			if err != nil {
+				return err
+			}
+			return format.Render(os.Stdout, currentFormatOptions(), resp.Data, renderBrowserFill)
+		},
+	}
+	c.Flags().StringVar(&ref, "ref", "", "输入控件引用（read 输出中的 ref_xxx 或 frame_<id>:ref_xxx）")
+	c.Flags().StringVar(&text, "text", "", "要填写的完整文本")
+	c.Flags().BoolVar(&appendText, "append", false, "追加文本而不是清空后填写")
+	c.Flags().StringVar(&description, "description", "", "展示在虚拟鼠标旁的本次动作意图")
+	return c
+}
+
+func newBrowserClearCmd() *cobra.Command {
+	var ref string
+	var description string
+	c := &cobra.Command{
+		Use:   "clear",
+		Short: "清空输入框，并验证目标控件为空",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(ref) == "" {
+				return client.NewInputError("clear 需要 --ref")
+			}
+			cmdArgs := map[string]any{
+				"ref":  ref,
+				"text": "",
+			}
+			addBrowserDescription(cmdArgs, description)
+			resp, err := runBrowserCommand("fill", cmdArgs)
+			if err != nil {
+				return err
+			}
+			return format.Render(os.Stdout, currentFormatOptions(), resp.Data, func(any) string {
+				return "已清空。用 read 或 screenshot 确认输入结果。\n"
+			})
+		},
+	}
+	c.Flags().StringVar(&ref, "ref", "", "输入控件引用（read 输出中的 ref_xxx 或 frame_<id>:ref_xxx）")
+	c.Flags().StringVar(&description, "description", "", "展示在虚拟鼠标旁的本次动作意图")
+	return c
+}
+
+func newBrowserUploadCmd() *cobra.Command {
+	var ref, path string
+	var description string
+	c := &cobra.Command{
+		Use:   "upload",
+		Short: "给 input[type=file] 设置待上传文件（不操作系统文件选择框）",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(ref) == "" {
+				return client.NewInputError("upload 需要 --ref")
+			}
+			path = strings.TrimSpace(path)
+			if path == "" {
+				return client.NewInputError("upload 需要 --path")
+			}
+			if strings.HasPrefix(path, "/root/智能助手工作空间/") || strings.HasPrefix(path, "/workspace/") {
+				return client.NewInputError("upload 的 --path 应该是浏览器宿主机可访问的本地路径；用户给 Windows 路径时原样传递，不要改成 agent 沙盒路径")
+			}
+			if strings.ContainsAny(path, "*?") {
+				return client.NewInputError("upload 需要单个明确文件路径，不能使用通配符")
+			}
+			if strings.HasSuffix(path, "/") || strings.HasSuffix(path, "\\") {
+				return client.NewInputError("upload 的 --path 必须是单个文件路径，不能是目录")
+			}
+			cmdArgs := map[string]any{
+				"ref_id": ref,
+				"path":   path,
+			}
+			addBrowserDescription(cmdArgs, description)
+			resp, err := runBrowserCommand("upload", cmdArgs)
+			if err != nil {
+				return err
+			}
+			return format.Render(os.Stdout, currentFormatOptions(), resp.Data, renderBrowserUpload)
+		},
+	}
+	c.SetFlagErrorFunc(browserFlagError)
+	c.Flags().StringVar(&ref, "ref", "", "文件输入控件引用（read 输出中的 ref_xxx 或 frame_<id>:ref_xxx）")
+	c.Flags().StringVar(&path, "path", "", "用户明确提供的本地文件路径")
+	c.Flags().StringVar(&description, "description", "", "展示在虚拟鼠标旁的本次动作意图")
+	return c
+}
+
+func renderBrowserUpload(data any) string {
+	payload, ok := data.(map[string]any)
+	if !ok {
+		return "已设置上传文件。用 read 或页面状态确认上传结果。\n"
+	}
+	files, _ := payload["uploaded"].([]any)
+	if len(files) == 0 {
+		return "已设置上传文件。用 read 或页面状态确认上传结果。\n"
+	}
+	names := []string{}
+	for _, item := range files {
+		if file, ok := item.(map[string]any); ok {
+			if name, _ := file["name"].(string); strings.TrimSpace(name) != "" {
+				names = append(names, name)
+			}
+		}
+	}
+	if len(names) == 0 {
+		return "已设置上传文件。用 read 或页面状态确认上传结果。\n"
+	}
+	return fmt.Sprintf("已设置上传文件：%s。用 read 或页面状态确认上传结果。\n", strings.Join(names, " / "))
+}
+
+func renderBrowserFill(data any) string {
+	payload, ok := data.(map[string]any)
+	if !ok {
+		return "已填写。用 read 或 screenshot 确认输入结果。\n"
+	}
+	preview, _ := payload["filled_text_preview"].(string)
+	if preview == "" {
+		preview, _ = payload["current_text"].(string)
+	}
+	method, _ := payload["method"].(string)
+	if len([]rune(preview)) > 80 {
+		preview = string([]rune(preview)[:80]) + "..."
+	}
+	if preview == "" {
+		return "已填写。用 read 或 screenshot 确认输入结果。\n"
+	}
+	if method != "" {
+		return fmt.Sprintf("已填写：%s（%s）。用 read 或 screenshot 确认输入结果。\n", preview, method)
+	}
+	return fmt.Sprintf("已填写：%s。用 read 或 screenshot 确认输入结果。\n", preview)
+}
+
+func newBrowserChooseCmd() *cobra.Command {
+	var ref, option string
+	var description string
+	c := &cobra.Command{
+		Use:   "choose",
+		Short: "选择单选、复选、卡片选项或 ARIA 选项，并验证是否生效",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(ref) == "" && strings.TrimSpace(option) == "" {
+				return client.NewInputError("choose 需要 --ref 或 --option")
+			}
+			cmdArgs := map[string]any{}
+			if strings.TrimSpace(ref) != "" {
+				cmdArgs["ref"] = ref
+			}
+			if strings.TrimSpace(option) != "" {
+				cmdArgs["option"] = option
+			}
+			addBrowserDescription(cmdArgs, description)
+			resp, err := runBrowserCommand("choose", cmdArgs)
+			if err != nil {
+				return err
+			}
+			return format.Render(os.Stdout, currentFormatOptions(), resp.Data, renderBrowserChoose)
+		},
+	}
+	c.Flags().StringVar(&ref, "ref", "", "选项或容器引用（read 输出中的 ref_xxx 或 frame_<id>:ref_xxx）")
+	c.Flags().StringVar(&option, "option", "", "按可见文本或可访问名称选择")
+	c.Flags().StringVar(&description, "description", "", "展示在虚拟鼠标旁的本次动作意图")
+	return c
+}
+
+func renderBrowserChoose(data any) string {
+	payload, ok := data.(map[string]any)
+	if !ok {
+		return "已选择。用 read 或 screenshot 确认页面状态。\n"
+	}
+	choice, _ := payload["selected"].(string)
+	method, _ := payload["method"].(string)
+	if choice == "" {
+		choice, _ = payload["label"].(string)
+	}
+	if choice == "" {
+		return "已选择。用 read 或 screenshot 确认页面状态。\n"
+	}
+	if method != "" {
+		return fmt.Sprintf("已选择：%s（%s）。用 read 或 screenshot 确认页面状态。\n", choice, method)
+	}
+	return fmt.Sprintf("已选择：%s。用 read 或 screenshot 确认页面状态。\n", choice)
 }
 
 func newBrowserTypeCmd() *cobra.Command {
 	var ref, text string
 	var clearFirst bool
+	var description string
 	c := &cobra.Command{
 		Use:   "type",
 		Short: "向输入框输入文字",
-		Args:  cobra.NoArgs,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return client.NewInputError("type 不接受位置文本参数；正确写法：blade browser type --text %q，或 blade browser type --ref <ref> --text %q", strings.Join(args, " "), strings.Join(args, " "))
+			}
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if text == "" {
 				return client.NewInputError("type 需要 --text")
@@ -306,6 +1107,7 @@ func newBrowserTypeCmd() *cobra.Command {
 			if ref != "" {
 				cmdArgs["ref"] = ref
 			}
+			addBrowserDescription(cmdArgs, description)
 			resp, err := runBrowserCommand("type", cmdArgs)
 			if err != nil {
 				return err
@@ -318,16 +1120,20 @@ func newBrowserTypeCmd() *cobra.Command {
 	c.Flags().StringVar(&ref, "ref", "", "元素引用（read 输出中的 ref_xxx；缺省时输入到当前聚焦元素）")
 	c.Flags().StringVar(&text, "text", "", "要输入的文字")
 	c.Flags().BoolVar(&clearFirst, "clear", false, "输入前清空原有内容")
+	c.Flags().StringVar(&description, "description", "", "展示在虚拟鼠标旁的本次动作意图")
 	return c
 }
 
 func newBrowserKeyCmd() *cobra.Command {
-	return &cobra.Command{
+	var description string
+	c := &cobra.Command{
 		Use:   "key <按键>",
 		Short: "按下键盘按键（如 Enter、Tab、Escape、ArrowDown）",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			resp, err := runBrowserCommand("key", map[string]any{"key": args[0]})
+			cmdArgs := map[string]any{"key": args[0]}
+			addBrowserDescription(cmdArgs, description)
+			resp, err := runBrowserCommand("key", cmdArgs)
 			if err != nil {
 				return err
 			}
@@ -336,11 +1142,14 @@ func newBrowserKeyCmd() *cobra.Command {
 			})
 		},
 	}
+	c.Flags().StringVar(&description, "description", "", "展示在虚拟鼠标旁的本次动作意图")
+	return c
 }
 
 func newBrowserScrollCmd() *cobra.Command {
 	var ref string
 	var dy int
+	var description string
 	c := &cobra.Command{
 		Use:   "scroll",
 		Short: "滚动页面（--ref 滚动到元素，或 --dy 像素值）",
@@ -352,6 +1161,7 @@ func newBrowserScrollCmd() *cobra.Command {
 			} else {
 				cmdArgs["pixels"] = dy
 			}
+			addBrowserDescription(cmdArgs, description)
 			resp, err := runBrowserCommand("scroll", cmdArgs)
 			if err != nil {
 				return err
@@ -363,11 +1173,13 @@ func newBrowserScrollCmd() *cobra.Command {
 	}
 	c.Flags().StringVar(&ref, "ref", "", "滚动到该元素（read 输出中的 ref_xxx）")
 	c.Flags().IntVar(&dy, "dy", 300, "向下滚动的像素值（负数向上）")
+	c.Flags().StringVar(&description, "description", "", "展示在虚拟鼠标旁的本次动作意图")
 	return c
 }
 
 func newBrowserWaitCmd() *cobra.Command {
-	return &cobra.Command{
+	var description string
+	c := &cobra.Command{
 		Use:   "wait <秒数>",
 		Short: "等待页面加载（本地等待，不超过 30 秒）",
 		Args:  cobra.ExactArgs(1),
@@ -379,9 +1191,15 @@ func newBrowserWaitCmd() *cobra.Command {
 			if seconds > browserWaitMaxSeconds {
 				seconds = browserWaitMaxSeconds
 			}
+			intentText := browserWaitIntent(description)
+			if intentText != "" {
+				_, _ = runBrowserCommand("intent", map[string]any{"text": intentText})
+			}
 			time.Sleep(time.Duration(seconds * float64(time.Second)))
 			fmt.Fprintf(os.Stdout, "已等待 %.1f 秒。\n", seconds)
 			return nil
 		},
 	}
+	c.Flags().StringVar(&description, "description", "", "展示在虚拟鼠标旁的本次动作意图")
+	return c
 }

@@ -73,8 +73,9 @@ async def test_bash_tool_provider_runs_foreground_and_background(tmp_path: Path)
         "cwd": bg_payload["cwd"],
     }
     assert bg_result.metadata == {"task_id": "BG01"}
+    bg_env = {"BLADE_TOOL_DESCRIPTION": "运行任务"}
     assert runner.bg_calls == [
-        ("sleep 1", bg_payload["cwd"], None, "运行任务")
+        ("sleep 1", bg_payload["cwd"], None, "运行任务", bg_env)
     ]
     await asyncio.sleep(0)
     assert [event.type for event in handler.events] == ["bg:started", "bg:tasks_completed"]
@@ -206,6 +207,63 @@ async def test_bash_tool_provider_allows_non_background_ampersands(tmp_path: Pat
 
 
 @pytest.mark.asyncio
+async def test_bash_tool_provider_passes_tool_description_env(tmp_path: Path) -> None:
+    runner = FakeCommandRunner()
+    provider = BashToolProvider(runner)
+
+    result = await provider.call_tool(
+        "Bash",
+        {"command": "blade browser read", "description": "读取页面"},
+        context=_context(tmp_path),
+    )
+
+    payload = json.loads(result.output)
+    assert runner.run_calls[0][0] == "blade browser read"
+    assert payload["command"] == "blade browser read"
+    assert runner.run_calls[0][3]["BLADE_TOOL_DESCRIPTION"] == "读取页面"
+
+
+@pytest.mark.asyncio
+async def test_bash_tool_provider_allows_user_env_to_override_tool_description(
+    tmp_path: Path,
+) -> None:
+    runner = FakeCommandRunner()
+    provider = BashToolProvider(runner)
+
+    result = await provider.call_tool(
+        "Bash",
+        {
+            "command": "echo hi",
+            "description": "执行拖拽",
+            "env": {"BLADE_TOOL_DESCRIPTION": "用户覆盖"},
+        },
+        context=_context(tmp_path),
+    )
+
+    payload = json.loads(result.output)
+    assert runner.run_calls[0][0] == "echo hi"
+    assert payload["command"] == "echo hi"
+    assert runner.run_calls[0][3]["BLADE_TOOL_DESCRIPTION"] == "用户覆盖"
+
+
+@pytest.mark.asyncio
+async def test_bash_tool_provider_passes_tool_description_env_to_shell_lists(
+    tmp_path: Path,
+) -> None:
+    runner = FakeCommandRunner()
+    provider = BashToolProvider(runner)
+
+    await provider.call_tool(
+        "Bash",
+        {"command": "blade browser read | cat", "description": "读取页面"},
+        context=_context(tmp_path),
+    )
+
+    assert runner.run_calls[0][0] == "blade browser read | cat"
+    assert runner.run_calls[0][3]["BLADE_TOOL_DESCRIPTION"] == "读取页面"
+
+
+@pytest.mark.asyncio
 async def test_bash_tool_provider_notifies_background_completion_callback(tmp_path: Path) -> None:
     runner = FakeCommandRunner()
     completed: list[tuple[str, dict[str, Any]]] = []
@@ -226,6 +284,7 @@ async def test_bash_tool_provider_notifies_background_completion_callback(tmp_pa
 
     await asyncio.sleep(0)
 
+    assert runner.bg_calls[0][4]["BLADE_TOOL_DESCRIPTION"] == "运行任务"
     assert completed == [
         (
             "s1",

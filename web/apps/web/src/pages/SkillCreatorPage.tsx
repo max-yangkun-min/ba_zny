@@ -406,6 +406,7 @@ export function SkillCreatorWorkspace({
           <CenterPanel
             renderAttachments={renderAttachments}
             onBeforeSend={onBeforeSend}
+            chatInputLabel="技能编辑对话输入框"
           />
         </div>
       </div>
@@ -433,6 +434,7 @@ export function SkillCreatorWorkspace({
             <CenterPanel
               renderAttachments={renderAttachments}
               onBeforeSend={onBeforeSend}
+              chatInputLabel="技能编辑对话输入框"
             />
           </Panel>
         </PanelGroup>

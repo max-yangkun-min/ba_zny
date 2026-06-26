@@ -818,6 +818,7 @@ function ScheduledTaskDialog({
           <DarkField label="标题">
             <input
               type="text"
+              aria-label="定时任务标题"
               value={form.title}
               onChange={(event) => setForm((current) => ({ ...current, title: event.target.value }))}
               className="h-10 w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 text-sm text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground))] focus:border-[hsl(var(--ring))]"
@@ -836,6 +837,7 @@ function ScheduledTaskDialog({
             <label className="flex items-center gap-2 text-sm text-[hsl(var(--foreground))]">
               <input
                 type="checkbox"
+                aria-label="设置过期日期"
                 checked={form.hasExpiration}
                 onChange={(event) => {
                   setExpirationTouched(true)
@@ -848,6 +850,7 @@ function ScheduledTaskDialog({
             {form.hasExpiration ? (
               <input
                 type="date"
+                aria-label="过期日期"
                 value={form.expiresDate}
                 onChange={(event) => {
                   setExpirationTouched(true)
@@ -860,6 +863,7 @@ function ScheduledTaskDialog({
 
           <DarkField label="提示词">
             <textarea
+              aria-label="任务提示词"
               value={form.prompt}
               onChange={(event) => setForm((current) => ({ ...current, prompt: event.target.value }))}
               className="min-h-32 w-full resize-y rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-sm leading-6 text-[hsl(var(--foreground))] outline-none placeholder:text-[hsl(var(--muted-foreground))] focus:border-[hsl(var(--ring))]"
@@ -877,6 +881,7 @@ function ScheduledTaskDialog({
             <button
               type="button"
               role="switch"
+              aria-label="跳过确认"
               aria-checked={form.skipConfirmations}
               onClick={() =>
                 setForm((current) => ({
@@ -908,6 +913,7 @@ function ScheduledTaskDialog({
                 <DarkField label="模型">
                   <input
                     type="text"
+                    aria-label="任务模型"
                     value={form.model}
                     onChange={(event) =>
                       setForm((current) => ({ ...current, model: event.target.value }))
@@ -970,6 +976,7 @@ function SchedulePicker({
       <div className="flex gap-2">
         <input
           type="text"
+          aria-label="自定义 cron 表达式"
           value={value.rawCron}
           readOnly
           className="h-10 min-w-0 flex-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 font-mono text-sm text-[hsl(var(--muted-foreground))] outline-none"
@@ -988,6 +995,7 @@ function SchedulePicker({
   return (
     <div className="grid grid-cols-3 gap-2">
       <select
+        aria-label="重复周期"
         value={value.kind}
         onChange={(event) =>
           onChange({
@@ -1006,6 +1014,7 @@ function SchedulePicker({
         <div />
       ) : (
         <select
+          aria-label={value.kind === "weekly" ? "每周执行日" : "每月执行日"}
           value={value.day}
           onChange={(event) => onChange({ ...value, day: event.target.value })}
           className={selectClass}
@@ -1027,6 +1036,7 @@ function SchedulePicker({
         </select>
       )}
       <select
+        aria-label="执行时间"
         value={TIME_OPTIONS.includes(value.time) ? value.time : ""}
         onChange={(event) => onChange({ ...value, time: event.target.value })}
         className={selectClass}

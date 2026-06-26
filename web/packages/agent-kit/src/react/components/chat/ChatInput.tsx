@@ -147,6 +147,7 @@ interface Props {
   skillStatusBarInnerClassName?: string
   onResyncSkills?: () => void
   isResyncingSkills?: boolean
+  inputLabel?: string
 }
 
 interface EditorJSON {
@@ -945,7 +946,9 @@ export function ChatInput({
   skillStatusBarInnerClassName,
   onResyncSkills,
   isResyncingSkills = false,
+  inputLabel = "输入消息",
 }: Props) {
+  const resolvedInputLabel = inputLabel?.trim() || "输入消息"
   const [input, setInputInternal] = useState(externalDraft?.value ?? "")
   // Mirror every setInput into the optional external channel so the caller
   // (e.g. ship-attack's chat-draft-store) can persist the draft across view
@@ -1343,7 +1346,9 @@ export function ChatInput({
     },
     editorProps: {
       attributes: {
-        "aria-label": "输入消息",
+        "aria-label": resolvedInputLabel,
+        "data-testid": "chat-message-input",
+        "data-blade-input-label": resolvedInputLabel,
         class:
           "min-h-[40px] max-h-[240px] overflow-y-auto px-4 py-3 text-sm leading-relaxed text-[hsl(var(--foreground))] focus:outline-none [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--primary)/0.15)] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--primary))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap [&_p:first-child]:mt-0 [&_p:last-child]:mb-0",
       },
@@ -1422,6 +1427,13 @@ export function ChatInput({
       },
     },
   })
+
+  useEffect(() => {
+    const dom = editor?.view.dom
+    if (!dom) return
+    dom.setAttribute("aria-label", resolvedInputLabel)
+    dom.setAttribute("data-blade-input-label", resolvedInputLabel)
+  }, [editor, resolvedInputLabel])
 
   useEffect(() => {
     if (!editor || !activeSessionId || rewindDraft == null) {

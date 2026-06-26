@@ -46,6 +46,8 @@ cd web && pnpm typecheck                        # TypeScript
 cd cli && make build                            # 当前平台，产物 cli/dist/blade
 cd cli && make build-all                        # 本机架构的 Linux 沙盒二进制，产物 cli/dist/blade
 cd cli && make test                             # go test ./...
+# Windows 本机 PATH 可能没有 go/gofmt；可直接用 WSL 内置 Go 工具链：
+wsl -d Ubuntu-24.04 -- bash -lc "cd '/mnt/c/work/blade agent/blade-agent' && /usr/local/go/bin/gofmt -w cli/internal/cmd/browser.go cli/internal/cmd/browser_test.go && cd cli && /usr/local/go/bin/go test ./..."
 ```
 
 ## 架构

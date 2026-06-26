@@ -46,7 +46,22 @@ AUTH_TIMEOUT_SECONDS = 10.0
 _WS_POLICY_VIOLATION = 1008
 
 ALLOWED_ACTIONS = frozenset(
-    {"open", "navigate", "screenshot", "read", "click", "type", "key", "scroll"}
+    {
+        "open",
+        "navigate",
+        "screenshot",
+        "intent",
+        "read",
+        "click",
+        "drag",
+        "select",
+        "fill",
+        "upload",
+        "choose",
+        "type",
+        "key",
+        "scroll",
+    }
 )
 
 _HTTP_STATUS_BY_CODE = {
@@ -140,6 +155,7 @@ async def _dispatch(
                     "ok": bool(message.get("ok")),
                     "data": message.get("data") or {},
                     "error": message.get("error"),
+                    "code": message.get("code") if isinstance(message.get("code"), str) else "",
                 },
             )
     elif kind == "register":

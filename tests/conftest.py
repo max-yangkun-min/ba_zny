@@ -62,9 +62,6 @@ class FakeOidcClient:
             expires_in=604800,
         )
 
-    async def revoke_token(self, token: str) -> None:
-        self.revoke_calls.append(token)
-
     async def refresh(self, refresh_token: str) -> TokenSet:
         self.refresh_calls.append(refresh_token)
         token = self.tokens_by_refresh.get(refresh_token)

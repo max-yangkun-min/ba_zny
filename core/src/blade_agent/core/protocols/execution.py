@@ -85,6 +85,7 @@ class CommandRunner(Protocol):
         cwd: str = ".",
         task_id: str | None = None,
         description: str = "",
+        env: Mapping[str, str] | None = None,
         on_complete: Callable[[dict[str, object]], None] | None = None,
     ) -> str: ...
 

@@ -20,7 +20,7 @@ DISPLAY_ROOT = "/root/智能助手工作空间/session-1"
 class _FakeCommandRunner:
     def __init__(self) -> None:
         self.fg_calls: list[tuple[str, str, float, dict[str, str] | None]] = []
-        self.bg_calls: list[tuple[str, str, str | None, str]] = []
+        self.bg_calls: list[tuple[str, str, str | None, str, dict[str, str] | None]] = []
         self.bg_status_by_id: dict[str, dict[str, Any]] = {}
 
     async def run_command(
@@ -44,9 +44,10 @@ class _FakeCommandRunner:
         cwd: str = ".",
         task_id: str | None = None,
         description: str = "",
+        env: dict[str, str] | None = None,
         on_complete=None,
     ) -> str:
-        self.bg_calls.append((command, cwd, task_id, description))
+        self.bg_calls.append((command, cwd, task_id, description, env))
         bg_id = task_id or "bg-1"
         log_path = f"{DISPLAY_ROOT}/.agent/bg_tasks/{bg_id}/combined.log"
         self.bg_status_by_id[bg_id] = {
@@ -111,8 +112,23 @@ async def test_bash_tool_provider_rewrites_cwd_for_sandbox_display(tmp_path: Pat
 
     fg_payload = json.loads(foreground.output)
     bg_payload = json.loads(background.output)
-    assert runner.fg_calls == [("pwd", f"{DISPLAY_ROOT}/sub", 120.0, None)]
-    assert runner.bg_calls == [("sleep 1", f"{DISPLAY_ROOT}/sub", None, "bg sub")]
+    assert runner.fg_calls == [
+        (
+            "pwd",
+            f"{DISPLAY_ROOT}/sub",
+            120.0,
+            {"BLADE_TOOL_DESCRIPTION": "看 sub"},
+        )
+    ]
+    assert runner.bg_calls == [
+        (
+            "sleep 1",
+            f"{DISPLAY_ROOT}/sub",
+            None,
+            "bg sub",
+            {"BLADE_TOOL_DESCRIPTION": "bg sub"},
+        )
+    ]
     assert fg_payload["cwd"] == f"{DISPLAY_ROOT}/sub"
     assert fg_payload["cwd_reset"] == DISPLAY_ROOT
     assert fg_payload["cwd_reset_note"] == f"工作目录已恢复为 {DISPLAY_ROOT}"
@@ -139,7 +155,14 @@ async def test_bash_tool_provider_accepts_root_workspace_absolute_cwd_input(
     )
 
     payload = json.loads(result.output)
-    assert runner.fg_calls == [("pwd", f"{DISPLAY_ROOT}/sub", 120.0, None)]
+    assert runner.fg_calls == [
+        (
+            "pwd",
+            f"{DISPLAY_ROOT}/sub",
+            120.0,
+            {"BLADE_TOOL_DESCRIPTION": "看 sub"},
+        )
+    ]
     assert payload["cwd"] == f"{DISPLAY_ROOT}/sub"
     # 未报越界错误即说明入参被正确映射到宿主 session_dir
     assert payload["exit_code"] == 0

@@ -20,7 +20,7 @@ from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 class FakeCommandRunner:
     def __init__(self) -> None:
         self.run_calls: list[tuple[str, str, float, dict[str, str] | None]] = []
-        self.bg_calls: list[tuple[str, str, str | None, str]] = []
+        self.bg_calls: list[tuple[str, str, str | None, str, dict[str, str] | None]] = []
 
     async def run_command(
         self,
@@ -43,9 +43,10 @@ class FakeCommandRunner:
         cwd: str = ".",
         task_id: str | None = None,
         description: str = "",
+        env: dict[str, str] | None = None,
         on_complete=None,
     ) -> str:
-        self.bg_calls.append((command, cwd, task_id, description))
+        self.bg_calls.append((command, cwd, task_id, description, env))
         if on_complete is not None:
             asyncio.get_running_loop().call_soon(
                 on_complete,

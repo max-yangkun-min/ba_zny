@@ -6,7 +6,93 @@
   let isActive = false;
   let isStatic = false;
   let staticPill = null;
+  let intentBubble = null;
+  let intentText = null;
+  let intentTimer = null;
+  let controlLayerHidden = false;
   let lastX = null, lastY = null;
+  let activeMove = null;
+  let isDragging = false;
+
+  function sanitizeIntent(value) {
+    const text = String(value || "").replace(/\s+/g, " ").trim();
+    if (!text) return "";
+    const redacted = text.replace(/[A-Za-z]:\\(?:[^\\\s]+\\){1,}/g, "[path]\\")
+      .replace(/\/(?:Users|home|root)\/[^\s]+/g, "[path]");
+    return redacted.length > 80 ? redacted.slice(0, 77) + "..." : redacted;
+  }
+
+  function ensureIntentBubble() {
+    if (intentBubble) return intentBubble;
+    intentBubble = document.createElement("div");
+    intentBubble.id = "pi-agent-intent-bubble";
+    intentBubble.setAttribute("aria-hidden", "true");
+    intentBubble.style.cssText = `
+      position:fixed;top:0;left:0;pointer-events:none;z-index:2147483646;
+      max-width:220px;padding:6px 10px;border-radius:8px;
+      background:linear-gradient(135deg,rgba(31,41,55,0.92),rgba(49,46,129,0.88));
+      color:#fff;font-size:12px;line-height:1.35;
+      font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+      border:1px solid rgba(129,140,248,0.36);
+      box-shadow:0 8px 22px rgba(15,23,42,0.24),0 0 0 1px rgba(255,255,255,0.06) inset;
+      transform:translate3d(24px,24px,0);transition:transform 160ms ease,opacity 160ms ease;
+      opacity:0.9;white-space:normal;overflow:hidden;display:none;
+    `;
+    intentText = document.createElement("span");
+    intentBubble.appendChild(intentText);
+    document.body.appendChild(intentBubble);
+    return intentBubble;
+  }
+
+  function positionIntentBubble(moving = false) {
+    if (!intentBubble || intentBubble.style.display === "none") return;
+    const x = Number.isFinite(lastX) ? lastX : Math.round(window.innerWidth / 2);
+    const y = Number.isFinite(lastY) ? lastY : Math.round(window.innerHeight / 2);
+    const rect = intentBubble.getBoundingClientRect();
+    let dx = 16, dy = 18;
+    if (x + dx + rect.width > window.innerWidth - 8) dx = -rect.width - 12;
+    if (y + dy + rect.height > window.innerHeight - 8) dy = -rect.height - 10;
+    intentBubble.style.opacity = moving ? "0.78" : "0.9";
+    intentBubble.style.transform = `translate3d(${Math.max(8, x + dx)}px, ${Math.max(8, y + dy)}px, 0)`;
+  }
+
+  function setIntent(text, state = "normal") {
+    const value = sanitizeIntent(text);
+    if (!value) return clearIntent();
+    const bubble = ensureIntentBubble();
+    intentText.textContent = value;
+    bubble.style.border = state === "error" ? "1px solid rgba(248,113,113,0.82)" : "1px solid rgba(129,140,248,0.36)";
+    bubble.style.display = controlLayerHidden ? "none" : "";
+    positionIntentBubble(false);
+    if (intentTimer) clearTimeout(intentTimer);
+    intentTimer = setTimeout(() => clearIntent(), 90000);
+  }
+
+  function clearIntent() {
+    if (intentTimer) { clearTimeout(intentTimer); intentTimer = null; }
+    if (intentBubble) intentBubble.style.display = "none";
+  }
+
+  function hideAllControlLayer() {
+    controlLayerHidden = true;
+    [glowBorder, stopContainer, cursor, staticPill, intentBubble].forEach((node) => {
+      if (node) node.style.display = "none";
+    });
+  }
+
+  function showAllControlLayer() {
+    controlLayerHidden = false;
+    if (isActive) {
+      if (glowBorder) glowBorder.style.display = "";
+      if (stopContainer) stopContainer.style.display = "";
+      if (cursor) cursor.style.display = "";
+    }
+    if (isStatic && staticPill) staticPill.style.display = "";
+    if (intentBubble && intentText?.textContent) {
+      intentBubble.style.display = "";
+      positionIntentBubble(false);
+    }
+  }
 
   function createCursor(x, y) {
     const container = document.createElement("div");
@@ -47,6 +133,8 @@
 
   function moveCursor(x, y) {
     if (!isActive) return Promise.resolve();
+    const fromX = lastX;
+    const fromY = lastY;
     lastX = x; lastY = y;
     if (!cursor) {
       const { container, styled } = createCursor(x, y);
@@ -55,13 +143,42 @@
       document.body.appendChild(cursor);
       return Promise.resolve();
     }
+    if (activeMove) activeMove();
+    const hasPreviousPosition = Number.isFinite(fromX) && Number.isFinite(fromY);
+    const distance = hasPreviousPosition ? Math.hypot(x - fromX, y - fromY) : 0;
+    const duration = isDragging
+      ? Math.max(28, Math.min(90, 24 + distance * 0.12))
+      : Math.max(120, Math.min(650, 120 + distance * 0.45));
+    cursor.style.display = "";
+    cursor.style.transition = `transform ${Math.round(duration)}ms cubic-bezier(0.22, 1, 0.36, 1)`;
     cursor.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    positionIntentBubble(true);
     return new Promise(resolve => {
       let done = false;
       const finish = () => { if (!done) { done = true; resolve(); } };
+      activeMove = finish;
       cursor.addEventListener("transitionend", finish, { once: true });
-      setTimeout(finish, 220);
+      setTimeout(finish, duration + 80);
+    }).finally(() => {
+      if (activeMove) activeMove = null;
+      positionIntentBubble(false);
     });
+  }
+
+  function setCursorDragging(value) {
+    isDragging = Boolean(value);
+    if (!cursor) return;
+    cursor.style.transformOrigin = "3px 3px";
+    cursor.style.filter = isDragging
+      ? "drop-shadow(0 0 7px rgba(79,70,229,0.85))"
+      : "";
+    cursor.style.opacity = isDragging ? "0.96" : "";
+    const svg = cursor.querySelector("#pi-cursor-styled");
+    if (svg) {
+      svg.style.transform = isDragging ? "scale(0.88) rotate(-6deg)" : "";
+      svg.style.transition = "transform 90ms ease";
+    }
+    positionIntentBubble(isDragging);
   }
 
   function removeCursor() {
@@ -190,6 +307,7 @@
 
   function deactivate() {
     isActive = false;
+    clearIntent();
     hideGlow();
     if (stopContainer && stopContainer.parentNode) {
       stopContainer.parentNode.removeChild(stopContainer);
@@ -205,18 +323,17 @@
       moveCursor(msg.x, msg.y).then(() => sendResponse({ success: true }));
       return true;
     }
+    else if (msg.type === "SET_CURSOR_DRAGGING") { setCursorDragging(msg.dragging); sendResponse({ success: true }); }
+    else if (msg.type === "SET_AGENT_INTENT") { setIntent(msg.text, msg.state); sendResponse({ success: true }); }
+    else if (msg.type === "CLEAR_AGENT_INTENT") { clearIntent(); sendResponse({ success: true }); }
+    else if (msg.type === "HIDE_CONTROL_LAYER") { hideAllControlLayer(); sendResponse({ success: true }); }
+    else if (msg.type === "SHOW_CONTROL_LAYER") { showAllControlLayer(); sendResponse({ success: true }); }
     else if (msg.type === "HIDE_FOR_TOOL_USE") {
-      if (glowBorder) glowBorder.style.display = "none";
       if (stopContainer) stopContainer.style.display = "none";
-      if (cursor) cursor.style.display = "none";
-      if (staticPill) staticPill.style.display = "none";
       sendResponse({ success: true });
     }
     else if (msg.type === "SHOW_AFTER_TOOL_USE") {
-      if (glowBorder) glowBorder.style.display = "";
       if (isActive && stopContainer) stopContainer.style.display = "";
-      if (cursor) cursor.style.display = "";
-      if (isStatic && staticPill) staticPill.style.display = "";
       sendResponse({ success: true });
     }
     else if (msg.type === "SHOW_STATIC_INDICATOR") { showStaticPill(); sendResponse({ success: true }); }

@@ -14,11 +14,13 @@ import { useResyncSessionSkills } from "../session/useResyncSessionSkills"
 interface CenterPanelProps {
   renderAttachments?: () => ReactNode
   onBeforeSend?: (content: MessageContent) => MessageContent
+  chatInputLabel?: string
 }
 
 export function CenterPanel({
   renderAttachments,
   onBeforeSend,
+  chatInputLabel,
 }: CenterPanelProps = {}) {
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
   const activeSession = useSessionStore((s) =>
@@ -78,6 +80,7 @@ export function CenterPanel({
         sessionId={activeSessionId}
         renderAttachments={renderAttachments}
         onBeforeSend={onBeforeSend}
+        inputLabel={chatInputLabel}
         onResyncSkills={() => void resync()}
         isResyncingSkills={isResyncing}
         canShareSession={

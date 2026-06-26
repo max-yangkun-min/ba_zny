@@ -272,6 +272,7 @@ class SessionExecutionRuntime(ExecutionRuntime):
         cwd: str = ".",
         task_id: str | None = None,
         description: str = "",
+        env: Mapping[str, str] | None = None,
         on_complete: Callable[[dict[str, object]], None] | None = None,
     ) -> str:
         return await self._runtime_for_path(cwd).run_background(
@@ -279,6 +280,7 @@ class SessionExecutionRuntime(ExecutionRuntime):
             cwd=cwd,
             task_id=task_id,
             description=description,
+            env=env,
             on_complete=on_complete,
         )
 

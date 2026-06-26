@@ -17,6 +17,7 @@ export interface ChatViewProps extends ChatViewCustomization {
   canShareSession?: boolean
   onResyncSkills?: () => void
   isResyncingSkills?: boolean
+  inputLabel?: string
 }
 
 export function ChatView({
@@ -27,6 +28,7 @@ export function ChatView({
   canShareSession = false,
   onResyncSkills,
   isResyncingSkills = false,
+  inputLabel,
   classNames,
   components,
   renderers,
@@ -114,6 +116,7 @@ export function ChatView({
           skillStatusBarInnerClassName={classNames?.skillStatusBarInner}
           onResyncSkills={onResyncSkills}
           isResyncingSkills={isResyncingSkills}
+          inputLabel={inputLabel}
         />
       )}
     </div>

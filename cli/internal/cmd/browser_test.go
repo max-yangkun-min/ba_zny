@@ -67,6 +67,10 @@ func TestBrowserStatusBound(t *testing.T) {
 func TestBrowserOpenSendsCommand(t *testing.T) {
 	var got browserCommandRequest
 	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/browser/status" {
+			writeJSON(t, w, map[string]any{"online": true, "clients": []any{}})
+			return
+		}
 		if r.URL.Path != "/api/browser/command" {
 			t.Fatalf("unexpected path: %s", r.URL.Path)
 		}
@@ -88,6 +92,60 @@ func TestBrowserOpenSendsCommand(t *testing.T) {
 	}
 }
 
+func TestBrowserOpenReusesAlreadyBoundSameURL(t *testing.T) {
+	commandReached := false
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/browser/status" {
+			writeJSON(t, w, map[string]any{
+				"online":  true,
+				"clients": []any{},
+				"bound_tab": map[string]any{
+					"tab_id": 7,
+					"url":    "https://example.com/",
+					"title":  "Example",
+				},
+			})
+			return
+		}
+		if r.URL.Path == "/api/browser/command" {
+			commandReached = true
+		}
+		t.Fatalf("unexpected path: %s", r.URL.Path)
+	})
+
+	out, err := runBrowserForTest(t, server.URL, "browser", "open", "https://example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if commandReached {
+		t.Fatal("open command should not be sent for already bound same URL")
+	}
+	if !strings.Contains(out, "未重新打开") {
+		t.Fatalf("unexpected output:\n%s", out)
+	}
+}
+
+func TestBrowserOpenNewForcesCommand(t *testing.T) {
+	var got browserCommandRequest
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/browser/command" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		writeJSON(t, w, map[string]any{"ok": true, "data": map[string]any{"tab_id": 42}})
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "open", "--new", "https://example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Action != "open" || got.Args["url"] != "https://example.com" {
+		t.Fatalf("request = %#v", got)
+	}
+}
+
 func TestBrowserReadRendersPageContent(t *testing.T) {
 	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(t, w, map[string]any{
@@ -105,6 +163,142 @@ func TestBrowserReadRendersPageContent(t *testing.T) {
 	}
 }
 
+func TestBrowserReadRendersStructuredSummary(t *testing.T) {
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, map[string]any{
+			"ok": true,
+			"data": map[string]any{
+				"title":       "Blade Agent",
+				"url":         "http://localhost:5927/skill-creator/sess-1",
+				"pageContent": "[ref_1] button 确认发布",
+				"summary": map[string]any{
+					"interactive_count": 18,
+					"has_dialog":        true,
+					"has_iframe":        false,
+					"active_region":     "发布技能",
+					"page_busy":         true,
+					"input_ready":       true,
+					"latest_question":   "你希望生成的简历是什么样的视觉风格？",
+					"visible_options":   []string{"简洁商务风", "现代设计风"},
+				},
+				"truncated": true,
+				"hint":      "页面有弹窗，优先操作弹窗内元素。",
+			},
+		})
+	})
+
+	out, err := runBrowserForTest(t, server.URL, "browser", "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"页面：Blade Agent", "地址：http://localhost:5927", "可交互元素 18 个", "检测到弹窗", "页面有生成/处理中信号", "页面可输入或可选择", "最近问题：你希望生成的简历是什么样的视觉风格？", "可见选项：简洁商务风 / 现代设计风", "ref_1", "页面内容已截断", "优先操作弹窗"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestBrowserReadRendersControlPopupSummary(t *testing.T) {
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, map[string]any{
+			"ok": true,
+			"data": map[string]any{
+				"pageContent": "textbox \"Start date\" [ref_3]",
+				"summary": map[string]any{
+					"interactive_count": 4,
+					"has_control_popup": true,
+					"active_popup_type": "date_picker",
+				},
+				"hint": "检测到日期选择面板；可直接 fill 开始日期/结束日期，或继续操作面板。",
+			},
+		})
+	})
+
+	out, err := runBrowserForTest(t, server.URL, "browser", "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"可交互元素 4 个", "检测到日期选择面板", "可直接 fill"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestBrowserReadSendsScopeArgs(t *testing.T) {
+	var got browserCommandRequest
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		writeJSON(t, w, map[string]any{
+			"ok":   true,
+			"data": map[string]any{"pageContent": "textbox \"姓名\" [ref_3]"},
+		})
+	})
+
+	_, err := runBrowserForTest(
+		t,
+		server.URL,
+		"browser",
+		"read",
+		"--filter",
+		"all",
+		"--max-chars",
+		"30000",
+		"--ref",
+		"frame_18:ref_3",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Action != "read" {
+		t.Fatalf("action = %q", got.Action)
+	}
+	if got.Args["filter"] != "all" || got.Args["maxChars"] != float64(30000) {
+		t.Fatalf("args = %#v", got.Args)
+	}
+	if got.Args["description"] != "读取页面" {
+		t.Fatalf("description args = %#v", got.Args)
+	}
+	if got.Args["frameId"] != float64(18) || got.Args["refId"] != "ref_3" {
+		t.Fatalf("scope args = %#v", got.Args)
+	}
+}
+
+func TestBrowserReadRejectsInvalidIframe(t *testing.T) {
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("should not reach server")
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "read", "--iframe", "18")
+	if err == nil || ExitCodeFor(err) != 2 {
+		t.Fatalf("expected input error, got %v", err)
+	}
+}
+
+func TestBrowserReadUsesToolDescriptionEnv(t *testing.T) {
+	t.Setenv("BLADE_TOOL_DESCRIPTION", "读取客户列表")
+	var got browserCommandRequest
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/browser/command" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		writeJSON(t, w, map[string]any{"ok": true, "data": map[string]any{"pageContent": ""}})
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Args["description"] != "读取客户列表" {
+		t.Fatalf("description args = %#v", got.Args)
+	}
+}
+
 func TestBrowserClickRequiresRefOrXY(t *testing.T) {
 	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Fatal("should not reach server")
@@ -113,6 +307,230 @@ func TestBrowserClickRequiresRefOrXY(t *testing.T) {
 	_, err := runBrowserForTest(t, server.URL, "browser", "click")
 	if err == nil {
 		t.Fatal("expected error")
+	}
+	if ExitCodeFor(err) != 2 {
+		t.Fatalf("exit code = %d, want 2", ExitCodeFor(err))
+	}
+}
+
+func TestBrowserClickSendsDescription(t *testing.T) {
+	t.Setenv("BLADE_TOOL_DESCRIPTION", "环境变量描述")
+	var got browserCommandRequest
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/browser/command" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		writeJSON(t, w, map[string]any{"ok": true, "data": map[string]any{}})
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "click", "--ref", "ref_9", "--description", "点击客户")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Action != "click" || got.Args["description"] != "点击客户" {
+		t.Fatalf("request = %#v", got)
+	}
+}
+
+func TestBrowserDragSendsCommand(t *testing.T) {
+	var got browserCommandRequest
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/browser/command" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		writeJSON(t, w, map[string]any{"ok": true, "data": map[string]any{"success": true}})
+	})
+
+	out, err := runBrowserForTest(
+		t,
+		server.URL,
+		"browser",
+		"drag",
+		"--from-x",
+		"120",
+		"--from-y",
+		"200",
+		"--to-x",
+		"340",
+		"--to-y",
+		"260",
+		"--steps",
+		"12",
+		"--duration-ms",
+		"500",
+		"--description",
+		"拖动审批步骤",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Action != "drag" || got.SessionID != "sess-1" {
+		t.Fatalf("request = %#v", got)
+	}
+	if got.Args["from_x"] != float64(120) || got.Args["from_y"] != float64(200) || got.Args["to_x"] != float64(340) || got.Args["to_y"] != float64(260) {
+		t.Fatalf("coordinate args = %#v", got.Args)
+	}
+	if got.Args["description"] != "拖动审批步骤" {
+		t.Fatalf("args = %#v", got.Args)
+	}
+	if got.Args["steps"] != float64(12) || got.Args["duration_ms"] != float64(500) {
+		t.Fatalf("numeric args = %#v", got.Args)
+	}
+	if !strings.Contains(out, "已发送拖拽事件") {
+		t.Fatalf("unexpected output:\n%s", out)
+	}
+}
+
+func TestBrowserDragRejectsRefFlags(t *testing.T) {
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("should not reach server")
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "drag", "--item-ref", "ref_10", "--before-ref", "ref_20")
+	if err == nil {
+		t.Fatalf("expected input error, got %v", err)
+	}
+}
+
+func TestBrowserDragDefaultDescription(t *testing.T) {
+	var got browserCommandRequest
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/browser/command" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		writeJSON(t, w, map[string]any{"ok": true, "data": map[string]any{"success": true}})
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "drag", "--from-x", "1", "--from-y", "2", "--to-x", "3", "--to-y", "4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Action != "drag" || got.Args["from_x"] != float64(1) || got.Args["to_y"] != float64(4) {
+		t.Fatalf("request = %#v", got)
+	}
+	if got.Args["description"] != "拖动页面元素" {
+		t.Fatalf("description args = %#v", got.Args)
+	}
+}
+
+func TestBrowserDragRequiresFromAndTo(t *testing.T) {
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("should not reach server")
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "drag", "--from-x", "10", "--from-y", "20")
+	if err == nil || ExitCodeFor(err) != 2 {
+		t.Fatalf("expected input error, got %v", err)
+	}
+}
+
+func TestBrowserIntentSendsCommand(t *testing.T) {
+	var got browserCommandRequest
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/browser/command" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		writeJSON(t, w, map[string]any{"ok": true, "data": map[string]any{}})
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "intent", "截图查看当前页面")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Action != "intent" || got.Args["text"] != "截图查看当前页面" {
+		t.Fatalf("request = %#v", got)
+	}
+}
+
+func TestBrowserIntentClearSendsCommand(t *testing.T) {
+	var got browserCommandRequest
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		writeJSON(t, w, map[string]any{"ok": true, "data": map[string]any{}})
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "intent", "--clear")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Action != "intent" || got.Args["clear"] != true {
+		t.Fatalf("request = %#v", got)
+	}
+}
+
+func TestBrowserSelectSendsCommand(t *testing.T) {
+	var got browserCommandRequest
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/browser/command" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		writeJSON(t, w, map[string]any{
+			"ok": true,
+			"data": map[string]any{
+				"selected": "每天",
+				"value":    "daily",
+				"method":   "native_select",
+			},
+		})
+	})
+
+	out, err := runBrowserForTest(t, server.URL, "browser", "select", "--ref", "ref_12", "--option", "每天", "--description", "选择每天")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Action != "select" || got.SessionID != "sess-1" {
+		t.Fatalf("request = %#v", got)
+	}
+	if got.Args["ref"] != "ref_12" || got.Args["option"] != "每天" || got.Args["description"] != "选择每天" {
+		t.Fatalf("args = %#v", got.Args)
+	}
+	if !strings.Contains(out, "已选择：每天") || !strings.Contains(out, "native_select") {
+		t.Fatalf("unexpected output:\n%s", out)
+	}
+}
+
+func TestBrowserSelectRequiresRef(t *testing.T) {
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("should not reach server")
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "select", "--option", "每天")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if ExitCodeFor(err) != 2 {
+		t.Fatalf("exit code = %d, want 2", ExitCodeFor(err))
+	}
+}
+
+func TestBrowserSelectRequiresExactlyOneMatcher(t *testing.T) {
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("should not reach server")
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "select", "--ref", "ref_1", "--option", "每天", "--value", "daily")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "只能提供") {
+		t.Fatalf("error = %v", err)
 	}
 	if ExitCodeFor(err) != 2 {
 		t.Fatalf("exit code = %d, want 2", ExitCodeFor(err))
@@ -136,6 +554,293 @@ func TestBrowserToolErrorMapsToInputError(t *testing.T) {
 	}
 }
 
+func TestBrowserSelectOptionNotFoundAddsRecoveryHint(t *testing.T) {
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, map[string]any{
+			"ok":    false,
+			"code":  "option_not_found",
+			"error": "找不到选项：每天；可用选项：每周、每月",
+		})
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "select", "--ref", "ref_9", "--option", "每天")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "重新 read 查看可用选项") {
+		t.Fatalf("error = %v", err)
+	}
+	if ExitCodeFor(err) != 2 {
+		t.Fatalf("exit code = %d, want 2", ExitCodeFor(err))
+	}
+}
+
+func TestBrowserFillSendsCommand(t *testing.T) {
+	var got browserCommandRequest
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/browser/command" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		writeJSON(t, w, map[string]any{
+			"ok": true,
+			"data": map[string]any{
+				"filled_text_preview": "张三",
+				"method":              "value_fill",
+			},
+		})
+	})
+
+	out, err := runBrowserForTest(t, server.URL, "browser", "fill", "--ref", "ref_12", "--text", "张三", "--description", "填写姓名")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Action != "fill" || got.SessionID != "sess-1" {
+		t.Fatalf("request = %#v", got)
+	}
+	if got.Args["ref"] != "ref_12" || got.Args["text"] != "张三" || got.Args["append"] != false || got.Args["description"] != "填写姓名" {
+		t.Fatalf("args = %#v", got.Args)
+	}
+	if !strings.Contains(out, "已填写：张三") || !strings.Contains(out, "value_fill") {
+		t.Fatalf("unexpected output:\n%s", out)
+	}
+}
+
+func TestBrowserFillRequiresRefAndText(t *testing.T) {
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("should not reach server")
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "fill", "--text", "张三")
+	if err == nil || ExitCodeFor(err) != 2 {
+		t.Fatalf("expected ref input error, got %v", err)
+	}
+	_, err = runBrowserForTest(t, server.URL, "browser", "fill", "--ref", "ref_1")
+	if err == nil || ExitCodeFor(err) != 2 {
+		t.Fatalf("expected text input error, got %v", err)
+	}
+}
+
+func TestBrowserClearSendsEmptyFillCommand(t *testing.T) {
+	var got browserCommandRequest
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/browser/command" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		writeJSON(t, w, map[string]any{
+			"ok": true,
+			"data": map[string]any{
+				"current_text": "",
+				"method":       "value_fill",
+			},
+		})
+	})
+
+	out, err := runBrowserForTest(t, server.URL, "browser", "clear", "--ref", "ref_12", "--description", "清空姓名")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Action != "fill" || got.SessionID != "sess-1" {
+		t.Fatalf("request = %#v", got)
+	}
+	if got.Args["ref"] != "ref_12" || got.Args["text"] != "" || got.Args["description"] != "清空姓名" {
+		t.Fatalf("args = %#v", got.Args)
+	}
+	if !strings.Contains(out, "已清空") {
+		t.Fatalf("unexpected output:\n%s", out)
+	}
+}
+
+func TestBrowserUploadSendsCommand(t *testing.T) {
+	var got browserCommandRequest
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/browser/command" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		writeJSON(t, w, map[string]any{
+			"ok": true,
+			"data": map[string]any{
+				"uploaded": []map[string]any{{"name": "sample.txt", "size": 4}},
+			},
+		})
+	})
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sample.txt")
+	if err := os.WriteFile(path, []byte("test"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runBrowserForTest(t, server.URL, "browser", "upload", "--ref", "ref_9", "--path", path, "--description", "上传附件")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Action != "upload" || got.SessionID != "sess-1" || got.Args["ref_id"] != "ref_9" {
+		t.Fatalf("request = %#v", got)
+	}
+	if got.Args["path"] != path || got.Args["description"] != "上传附件" {
+		t.Fatalf("path should be forwarded unchanged, got %#v", got.Args["path"])
+	}
+	if !strings.Contains(out, "sample.txt") {
+		t.Fatalf("unexpected output:\n%s", out)
+	}
+}
+
+func TestBrowserUploadRejectsGlobPath(t *testing.T) {
+	_, err := runBrowserForTest(t, "http://127.0.0.1:1", "browser", "upload", "--ref", "ref_9", "--path", "*.txt")
+	if err == nil || ExitCodeFor(err) != 2 {
+		t.Fatalf("expected input error, got %v", err)
+	}
+}
+
+func TestBrowserUploadForwardsHostPathWithoutStat(t *testing.T) {
+	var got browserCommandRequest
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/browser/command" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		writeJSON(t, w, map[string]any{"ok": true, "data": map[string]any{}})
+	})
+
+	hostPath := `C:\work\blade agent\1.txt`
+	_, err := runBrowserForTest(t, server.URL, "browser", "upload", "--ref", "ref_9", "--path", hostPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Args["path"] != hostPath {
+		t.Fatalf("path should be forwarded unchanged, got %#v", got.Args["path"])
+	}
+}
+
+func TestBrowserChooseSendsCommand(t *testing.T) {
+	var got browserCommandRequest
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/browser/command" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		writeJSON(t, w, map[string]any{
+			"ok": true,
+			"data": map[string]any{
+				"selected": "现代设计风",
+				"method":   "button_choice",
+			},
+		})
+	})
+
+	out, err := runBrowserForTest(t, server.URL, "browser", "choose", "--ref", "ref_20", "--option", "现代设计风", "--description", "选择现代设计风")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Action != "choose" || got.SessionID != "sess-1" {
+		t.Fatalf("request = %#v", got)
+	}
+	if got.Args["ref"] != "ref_20" || got.Args["option"] != "现代设计风" || got.Args["description"] != "选择现代设计风" {
+		t.Fatalf("args = %#v", got.Args)
+	}
+	if !strings.Contains(out, "已选择：现代设计风") || !strings.Contains(out, "button_choice") {
+		t.Fatalf("unexpected output:\n%s", out)
+	}
+}
+
+func TestBrowserChooseRequiresRefOrOption(t *testing.T) {
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("should not reach server")
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "choose")
+	if err == nil || ExitCodeFor(err) != 2 {
+		t.Fatalf("expected input error, got %v", err)
+	}
+}
+
+func TestBrowserTypeKeyScrollAndWaitDescriptions(t *testing.T) {
+	actions := []browserCommandRequest{}
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var got browserCommandRequest
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		actions = append(actions, got)
+		writeJSON(t, w, map[string]any{"ok": true, "data": map[string]any{}})
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "type", "--ref", "ref_1", "--text", "abc", "--description", "输入 abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = runBrowserForTest(t, server.URL, "browser", "key", "Enter", "--description", "按 Enter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = runBrowserForTest(t, server.URL, "browser", "scroll", "--ref", "ref_2", "--description", "滚动到目标")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = runBrowserForTest(t, server.URL, "browser", "wait", "0.1", "--description", "等待页面稳定")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wants := []struct {
+		action string
+		desc   string
+	}{
+		{"type", "输入 abc"},
+		{"key", "按 Enter"},
+		{"scroll", "滚动到目标"},
+		{"intent", "等待页面稳定"},
+	}
+	if len(actions) != len(wants) {
+		t.Fatalf("actions = %#v", actions)
+	}
+	for index, want := range wants {
+		if actions[index].Action != want.action {
+			t.Fatalf("action[%d] = %#v, want %s", index, actions[index], want.action)
+		}
+		key := "description"
+		if want.action == "intent" {
+			key = "text"
+		}
+		if actions[index].Args[key] != want.desc {
+			t.Fatalf("args[%d] = %#v", index, actions[index].Args)
+		}
+	}
+}
+
+func TestBrowserToolErrorWithCodeAddsRecoveryHint(t *testing.T) {
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, map[string]any{
+			"ok":    false,
+			"code":  "stopped_by_user",
+			"error": "用户已停止智能体对该页面的控制。",
+		})
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "click", "--ref", "ref_9")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "停止重试") {
+		t.Fatalf("error = %v", err)
+	}
+	if ExitCodeFor(err) != 2 {
+		t.Fatalf("exit code = %d, want 2", ExitCodeFor(err))
+	}
+}
+
 func TestBrowserOfflineMapsToServerError(t *testing.T) {
 	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -151,11 +856,18 @@ func TestBrowserOfflineMapsToServerError(t *testing.T) {
 	if typed == nil || ExitCodeFor(err) != 5 {
 		t.Fatalf("exit code = %d, want 5 (err=%v)", ExitCodeFor(err), err)
 	}
+	if !strings.Contains(err.Error(), "请用户连接 Blade 浏览器插件") {
+		t.Fatalf("error should include browser recovery hint, got %v", err)
+	}
 }
 
 func TestBrowserScreenshotWritesFile(t *testing.T) {
 	payload := base64.StdEncoding.EncodeToString([]byte("fake-png-bytes"))
+	var got browserCommandRequest
 	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
 		writeJSON(t, w, map[string]any{
 			"ok":   true,
 			"data": map[string]any{"image": payload, "format": "png"},
@@ -164,9 +876,12 @@ func TestBrowserScreenshotWritesFile(t *testing.T) {
 
 	dir := t.TempDir()
 	outPath := filepath.Join(dir, "shot.png")
-	out, err := runBrowserForTest(t, server.URL, "browser", "screenshot", "-o", outPath)
+	out, err := runBrowserForTest(t, server.URL, "browser", "screenshot", "-o", outPath, "--include-control-ui", "--description", "截图查看页面")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got.Action != "screenshot" || got.Args["include_control_ui"] != true || got.Args["description"] != "截图查看页面" {
+		t.Fatalf("request = %#v", got)
 	}
 	if !strings.Contains(out, outPath) {
 		t.Fatalf("unexpected output:\n%s", out)
@@ -184,6 +899,22 @@ func TestBrowserWaitRejectsNonPositive(t *testing.T) {
 	_, err := runBrowserForTest(t, "http://127.0.0.1:1", "browser", "wait", "abc")
 	if err == nil || ExitCodeFor(err) != 2 {
 		t.Fatalf("expected input error, got %v", err)
+	}
+}
+
+func TestBrowserWaitIgnoresIntentUpdateFailure(t *testing.T) {
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"detail": {"code": "extension_offline", "message": "插件未连接"}}`))
+	})
+
+	out, err := runBrowserForTest(t, server.URL, "browser", "wait", "0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "已等待 0.1 秒") {
+		t.Fatalf("unexpected output:\n%s", out)
 	}
 }
 

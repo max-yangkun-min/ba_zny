@@ -731,6 +731,19 @@ def test_engine_config_does_not_inject_helicone_headers_into_profiles() -> None:
     assert "X-Title" in fast_profile.extra_headers
 
 
+def test_app_identity_headers_are_ascii_safe(monkeypatch: pytest.MonkeyPatch) -> None:
+    from blade_agent.host.llm import app_identity
+
+    monkeypatch.delenv("BLADE_AGENT_VERSION", raising=False)
+    monkeypatch.setattr(app_identity.getpass, "getuser", lambda: "刘金山")
+    monkeypatch.setattr(app_identity.socket, "gethostname", lambda: "DESKTOP")
+
+    headers = app_identity.build_app_identity_headers()
+
+    headers["X-Title"].encode("ascii")
+    assert headers["X-Title"] == "Blade Agent dev (@DESKTOP)"
+
+
 def test_engine_config_reads_agent_max_turns(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AGENT_MAX_TURNS", "42")
 

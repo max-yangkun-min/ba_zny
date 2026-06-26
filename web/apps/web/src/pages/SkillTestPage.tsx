@@ -145,7 +145,7 @@ export function SkillTestPage() {
           onReset={handleReset}
         />
         <div className="min-h-0 flex-1">
-          <CenterPanel />
+          <CenterPanel chatInputLabel="技能测试对话输入框" />
         </div>
       </div>
     )
@@ -167,7 +167,7 @@ export function SkillTestPage() {
           </Panel>
           <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
           <Panel defaultSize={55} minSize={28}>
-            <CenterPanel />
+            <CenterPanel chatInputLabel="技能测试对话输入框" />
           </Panel>
           {!rightPanelCollapsed && (
             <>

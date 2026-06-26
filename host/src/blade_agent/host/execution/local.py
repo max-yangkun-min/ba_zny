@@ -138,6 +138,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
         cwd: str = ".",
         task_id: str | None = None,
         description: str = "",
+        env: Mapping[str, str] | None = None,
         on_complete: Callable[[dict[str, object]], None] | None = None,
     ) -> str:
         # Internal callers may still provide task_id; BgBash intentionally does not expose it.
@@ -149,7 +150,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
                 raise ValueError(f"invalid task_id: {exc}") from exc
         else:
             bg_id = self._next_bg_id()
-        await self._sandbox.start_background(bg_id, command, cwd=cwd)
+        await self._sandbox.start_background(bg_id, command, cwd=cwd, env=env)
         self._sandbox_background_manager.register(
             bg_id,
             command,
