@@ -125,7 +125,14 @@ class Compactor:
         # 注意：tokens_before 使用 cut.tokens_before（rough_estimate）以保持与 tokens_after
         # 同尺度可比；estimate_tokens 基于 LLM 真实 usage 的基线估算更精确，但与 rough 不可直接相除
         tokens_before = cut.tokens_before
-        summary_range = _summary_range_for_cut(context_entries, keep_from_index=cut.keep_from_index)
+        context_keep_from_index = _context_index_for_message_cut(
+            context_entries,
+            keep_from_message_index=cut.keep_from_index,
+        )
+        summary_range = _summary_range_for_cut(
+            context_entries,
+            keep_from_index=context_keep_from_index,
+        )
         txn = None
         emit(
             self._event_handler,
@@ -137,7 +144,9 @@ class Compactor:
         )
 
         try:
-            to_summarize = _with_serialize_indexes(messages[: cut.keep_from_index])
+            to_summarize = _with_serialize_indexes(
+                _full_messages_from_entries(context_entries[:context_keep_from_index])
+            )
             archived_files = self._archiver.plan(to_summarize, compaction_id)
             txn = self._archiver.write(archived_files, to_summarize, compaction_id)
             summary = await self._summarizer.summarize(
@@ -588,6 +597,69 @@ def _messages_from_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]
                 copied["_entry_id"] = entry_id
             result.append(copied)
     return result
+
+
+def _full_messages_from_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Like _messages_from_entries but also converts data-only tool_result/ask_user_answer entries."""
+    result: list[dict[str, Any]] = []
+    for entry in entries:
+        message = entry.get("message")
+        if isinstance(message, dict):
+            copied = dict(message)
+            entry_id = entry.get("id")
+            if isinstance(entry_id, str):
+                copied["_entry_id"] = entry_id
+            result.append(copied)
+            continue
+        data = entry.get("data")
+        if not isinstance(data, dict):
+            continue
+        tool_call_id = data.get("tool_call_id")
+        if not isinstance(tool_call_id, str) or not tool_call_id:
+            continue
+        kind = str(entry.get("kind") or "")
+        if kind == "tool_result":
+            raw = data.get("content")
+            content = str(raw or "") if not isinstance(raw, list) else str(raw)
+        else:
+            answer = data.get("answer")
+            content = answer if isinstance(answer, str) and answer.strip() else json.dumps(
+                {k: v for k, v in data.items() if k != "tool_call_id"},
+                ensure_ascii=False,
+            )
+        result.append({
+            "role": "tool",
+            "tool_call_id": tool_call_id,
+            "content": content,
+        })
+    return result
+
+
+def _context_index_for_message_cut(
+    context_entries: list[dict[str, Any]],
+    *,
+    keep_from_message_index: int,
+) -> int:
+    """Map a message-list cut point back to the full context entry list.
+
+    `find_cut_point()` sees only entries with a `message` dict. Context entries
+    can also contain data-only tool results, so a message cut after 2 messages
+    may correspond to `context_entries[:4]`, for example:
+    [user, assistant(tool_calls), tool_result, tool_result, user].
+    """
+    if keep_from_message_index <= 0:
+        return 0
+
+    message_index = 0
+    for entry_index, entry in enumerate(context_entries):
+        if not isinstance(entry.get("message"), dict):
+            continue
+        if message_index == keep_from_message_index:
+            return entry_index
+        message_index += 1
+    if message_index == keep_from_message_index:
+        return len(context_entries)
+    raise RuntimeError("failed to map compaction cut point to context entries")
 
 
 def _summary_range_for_cut(

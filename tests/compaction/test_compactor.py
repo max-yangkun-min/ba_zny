@@ -9,6 +9,7 @@ import pytest
 from blade_agent.host.sessions.compaction import CompactionConfig, TokenCountResult
 from blade_agent.host.sessions.compaction.archive import Archiver
 from blade_agent.host.sessions.compaction.types import CompactionSkipped, SummarizerError
+from blade_agent.host.sessions.context import ContextBuilder
 
 
 def _history_entries() -> list[dict]:
@@ -141,6 +142,76 @@ async def test_compactor_run_success(fake_compactor) -> None:
     state = json.loads((fixture.session_dir / "compaction_state.json").read_text(encoding="utf-8"))
     assert state["consecutive_failures"] == 0
     assert [event.type for event in fixture.event_handler.events] == ["compaction:start", "compaction:end"]
+
+
+@pytest.mark.asyncio
+async def test_compactor_maps_message_cut_to_context_entries_with_tool_results(
+    fake_compactor,
+) -> None:
+    history_entries = [
+        {"kind": "message", "message": {"role": "user", "content": "summarize this turn"}},
+        {
+            "kind": "message",
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "fork-call-1",
+                        "type": "function",
+                        "function": {"name": "fork:Agent", "arguments": "{}"},
+                    },
+                    {
+                        "id": "fork-call-2",
+                        "type": "function",
+                        "function": {"name": "fork:Agent", "arguments": "{}"},
+                    },
+                ],
+            },
+        },
+        {
+            "kind": "tool_result",
+            "loop_name": "root",
+            "data": {"tool_call_id": "fork-call-1", "content": "first fork result"},
+        },
+        {
+            "kind": "tool_result",
+            "loop_name": "root",
+            "data": {"tool_call_id": "fork-call-2", "content": "second fork result"},
+        },
+        {"kind": "message", "message": {"role": "user", "content": "keep this turn"}},
+        {"kind": "message", "message": {"role": "assistant", "content": "kept answer"}},
+    ]
+    base = fake_compactor(history_entries=history_entries)
+    context_builder = ContextBuilder(base.history_store)
+    fixture = fake_compactor(
+        history_entries=[],
+        responses=["## 用户目标\n- compacted"],
+        history_store=base.history_store,
+        context_builder=context_builder,
+        config=CompactionConfig(ratio=0.5, context_window=40_000),
+        token_counter=FixedTokenCounter(tokens=30_000),
+    )
+
+    result = await fixture.compactor.run(
+        session_id="session-1",
+        branch_tip=fixture.history_store.active_branch,
+        cancel_event=asyncio.Event(),
+        trigger="manual",
+    )
+
+    final_entry = fixture.history_store.entries(branch_tip=result.new_branch_tip)[-1]
+    assert final_entry["data"]["summary_range"] == {
+        "start_entry_id": "1",
+        "end_entry_id": "4",
+    }
+    context = fixture.context_builder.build_llm_context(branch_tip=result.new_branch_tip)
+    assert [message.get("role") for message in context] == ["user", "user", "assistant"]
+    assert all(message.get("role") != "tool" for message in context)
+
+    summarize_prompt = fixture.llm.calls[0]["messages"][-1]["content"]
+    assert "first fork result" in summarize_prompt, "fork tool results must be included in summarization input"
+    assert "second fork result" in summarize_prompt
 
 
 @pytest.mark.asyncio

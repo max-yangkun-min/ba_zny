@@ -399,7 +399,7 @@ class ContextBuilder:
 
     @staticmethod
     def _repair_openai_tool_sequences(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Insert synthetic tool replies so assistant.tool_calls never lacks paired tool rows."""
+        """Keep OpenAI tool rows paired with their immediately preceding assistant calls."""
 
         out: list[dict[str, Any]] = []
         index = 0
@@ -417,9 +417,9 @@ class ContextBuilder:
                 satisfied: set[str] = set()
                 while index < len(messages) and messages[index].get("role") == "tool":
                     current = messages[index]
-                    out.append(current)
                     tid = str(current.get("tool_call_id") or "")
-                    if tid:
+                    if tid and tid in expected_ids:
+                        out.append(current)
                         satisfied.add(tid)
                     index += 1
                 for tid in expected_ids:
@@ -431,6 +431,9 @@ class ContextBuilder:
                                 "content": _SYNTHETIC_INTERRUPT_TOOL_CONTENT,
                             }
                         )
+                continue
+            if message.get("role") == "tool":
+                index += 1
                 continue
             out.append(message)
             index += 1

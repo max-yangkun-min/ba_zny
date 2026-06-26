@@ -152,6 +152,31 @@ def test_context_builder_excludes_child_loop_messages_from_root_context(
     assert all("child-bash" not in str(message) for message in context)
 
 
+def test_context_builder_removes_orphaned_tool_messages(tmp_path: Path) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    _append_message(store, "tool", "orphan output", tool_call_id="missing-call")
+    _append_message(store, "user", "continue")
+    _append_message(
+        store,
+        "assistant",
+        "",
+        tool_calls=[
+            {
+                "id": "expected-call",
+                "type": "function",
+                "function": {"name": "Read", "arguments": "{}"},
+            }
+        ],
+    )
+    _append_message(store, "tool", "wrong output", tool_call_id="other-call")
+
+    context = ContextBuilder(store).build_llm_context(branch_tip=store.active_branch)
+
+    assert [message.get("role") for message in context] == ["user", "assistant", "tool"]
+    assert context[-1]["tool_call_id"] == "expected-call"
+    assert "执行已被中止" in context[-1]["content"]
+
+
 def test_context_builder_compaction_endpoint_in_child_loop_preserves_root_tail(
     tmp_path: Path,
 ) -> None:
@@ -185,6 +210,18 @@ def test_context_builder_compaction_endpoint_in_child_loop_preserves_root_tail(
 
 def test_context_builder_scopes_archive_replacement_by_entry_id(tmp_path: Path) -> None:
     store = JsonlHistoryStore(tmp_path / "session")
+    _append_message(
+        store,
+        "assistant",
+        "",
+        tool_calls=[
+            {
+                "id": "dup",
+                "type": "function",
+                "function": {"name": "Read", "arguments": "{}"},
+            }
+        ],
+    )
     first_tool_id = store.append(
         {
             "kind": "message",
