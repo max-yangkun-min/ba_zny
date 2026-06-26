@@ -1290,6 +1290,11 @@ def read_file(
     resolved = _resolve_sandbox_path(ctx.sandbox, file_path, user_home=ctx.user_home)
     if not resolved.exists() or resolved.is_dir():
         raise HTTPException(404, "File not found")
+    # 会话产物常被覆盖重写（同一路径生成新内容）。FileResponse 只带 ETag/Last-Modified、
+    # 不带 Cache-Control，浏览器会走启发式缓存返回旧文件，导致预览陈旧（如 PPTX 预览页数
+    # 与下载不一致）。统一加 no-cache：仍可缓存但每次必须带条件请求校验，未变返回 304、
+    # 已变返回新内容，既消除陈旧又不浪费带宽。
+    no_cache = {"Cache-Control": "no-cache"}
     # Serve binary files (images, PDF, Excel, PPT, video, audio) as FileResponse.
     # FileResponse 支持 HTTP Range，视频/音频可被浏览器流式拉取；否则会落到下面的
     # read_text 分支，把整个文件读进内存（30MB 视频会卡死前端预览）。
@@ -1318,13 +1323,13 @@ def read_file(
                 ".ppt": "application/vnd.ms-powerpoint",
                 ".pptm": "application/vnd.ms-powerpoint.presentation.macroEnabled.12",
             }.get(ext, "application/octet-stream")
-            return FileResponse(resolved, media_type=fallback_mime)
-        return FileResponse(resolved, media_type=mime)
+            return FileResponse(resolved, media_type=fallback_mime, headers=no_cache)
+        return FileResponse(resolved, media_type=mime, headers=no_cache)
     try:
         content = resolved.read_text(encoding="utf-8")
     except (UnicodeDecodeError, ValueError):
-        return FileResponse(resolved, media_type=mime or "application/octet-stream")
-    return PlainTextResponse(content)
+        return FileResponse(resolved, media_type=mime or "application/octet-stream", headers=no_cache)
+    return PlainTextResponse(content, headers=no_cache)
 
 
 @router.get("/{session_id}/serve/{file_path:path}")
@@ -1349,8 +1354,6 @@ def serve_workspace_file(
         ext = resolved.suffix.lower()
         mime = MEDIA_MIME_BY_EXTENSION.get(ext, "application/octet-stream")
     return FileResponse(resolved, media_type=mime)
-
-
 @router.put("/{session_id}/files/{file_path:path}")
 def write_file(
     session_id: str,
