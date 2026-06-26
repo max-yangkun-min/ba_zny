@@ -59,6 +59,18 @@ export namespace ChatStopPayloadSchema {
 }
 export type ChatStopPayload = ChatStopPayloadSchema.ChatStopPayload
 
+export namespace ChatAppendPayloadSchema {
+  export type SessionId = string
+  export type Message = string
+
+  export interface ChatAppendPayload {
+  session_id: SessionId
+  message: Message
+  [k: string]: unknown
+  }
+}
+export type ChatAppendPayload = ChatAppendPayloadSchema.ChatAppendPayload
+
 export namespace ChatCompactPayloadSchema {
   export type SessionId = string
 
@@ -462,6 +474,7 @@ export type ChatCompactAck = ChatCompactAckSchema.ChatCompactAck
 export interface ClientToServerEvents {
   "chat:send": (payload: ChatSendPayload) => void
   "chat:stop": (payload: ChatStopPayload, ack: (response: ChatStopAck) => void) => void
+  "chat:append": (payload: ChatAppendPayload) => void
   "chat:compact": (payload: ChatCompactPayload, ack: (response: ChatCompactAck) => void) => void
   "session:subscribe": (payload: SessionSubscribePayload) => void
   "session:unsubscribe": (payload: SessionUnsubscribePayload) => void
@@ -478,6 +491,7 @@ export interface ClientToServerEvents {
 export interface ServerToClientEvents {
   "chat:start": (payload: ChatStartPayload) => void
   "chat:end": (payload: ChatEndPayload) => void
+  "chat:append:ack": (payload: unknown) => void
   "session:updated": (payload: SessionUpdatedPayload) => void
   "workspace:files_changed": (payload: WorkspaceFilesChangedPayload) => void
   "system:error": (payload: SystemErrorPayload) => void

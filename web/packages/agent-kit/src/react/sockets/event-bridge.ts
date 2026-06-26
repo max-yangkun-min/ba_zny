@@ -1207,6 +1207,19 @@ export class AgentSocket {
     }
   }
 
+  /**
+   * 在 agent loop 运行期间追加补充消息。
+   * 消息会在下一轮 LLM 调用前以 user-supplement 形式注入。
+   */
+  append(sessionId: string, message: string) {
+    this._ensureConnected()
+    this.socket.emit("chat:append", {
+      session_id: sessionId,
+      message,
+    })
+    useChatStore.getState().addUserMessage(sessionId, message)
+  }
+
   stop(sessionId: string) {
     return new Promise<Record<string, unknown>>((resolve, reject) => {
       this.socket.timeout(35_000).emit(

@@ -124,6 +124,80 @@ def test_patch_inline_xml_tool_calls_preserves_structured_edits_parameter() -> N
     }
 
 
+def test_patch_inline_xml_tool_calls_preserves_structured_env_parameter() -> None:
+    message = {
+        "role": "assistant",
+        "content": """
+<tool_call>
+<function=Bash>
+<parameter=description>运行测试</parameter>
+<parameter=command>npm test</parameter>
+<parameter=env>{"NODE_ENV":"test"}</parameter>
+</function>
+</tool_call>
+""",
+    }
+
+    patched = apply_response_patches(message, model="qwen3.5")
+
+    arguments = json.loads(patched["tool_calls"][0]["function"]["arguments"])
+    assert arguments == {
+        "description": "运行测试",
+        "command": "npm test",
+        "env": {"NODE_ENV": "test"},
+    }
+
+
+def test_patch_inline_xml_tool_calls_preserves_structured_questions_parameter() -> None:
+    message = {
+        "role": "assistant",
+        "content": """
+<tool_call>
+<function=AskUserQuestion>
+<parameter=questions>[{"question":"选择方案？","options":[{"label":"A","description":"方案 A"},{"label":"B","description":"方案 B"}]}]</parameter>
+</function>
+</tool_call>
+""",
+    }
+
+    patched = apply_response_patches(message, model="qwen3.5")
+
+    arguments = json.loads(patched["tool_calls"][0]["function"]["arguments"])
+    assert arguments["questions"] == [
+        {
+            "question": "选择方案？",
+            "options": [
+                {"label": "A", "description": "方案 A"},
+                {"label": "B", "description": "方案 B"},
+            ],
+        }
+    ]
+
+
+def test_patch_inline_xml_tool_calls_preserves_structured_tags_parameter() -> None:
+    message = {
+        "role": "assistant",
+        "content": """
+<tool_call>
+<function=Write>
+<parameter=file_path>notes.txt</parameter>
+<parameter=content>hello</parameter>
+<parameter=tags>["draft","finance"]</parameter>
+</function>
+</tool_call>
+""",
+    }
+
+    patched = apply_response_patches(message, model="qwen3.5")
+
+    arguments = json.loads(patched["tool_calls"][0]["function"]["arguments"])
+    assert arguments == {
+        "file_path": "notes.txt",
+        "content": "hello",
+        "tags": ["draft", "finance"],
+    }
+
+
 def test_patch_inline_xml_tool_calls_ignores_existing_openai_tool_calls() -> None:
     existing_tool_calls = [
         {

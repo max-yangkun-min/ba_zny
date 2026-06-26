@@ -38,6 +38,7 @@ export function ChatView({
     isStreaming,
     isStopping,
     send,
+    append,
     stop,
   } = useChat(sessionId)
   const session = useSessionStore((s) => s.sessions.find((ss) => ss.id === sessionId))
@@ -100,6 +101,7 @@ export function ChatView({
           onSend={(msg, _targetSessionId, model) =>
             send(msg, mode, undefined, { model: model || undefined })
           }
+          onAppend={append}
           onStop={stop}
           isStreaming={isStreaming}
           isStopping={isStopping}

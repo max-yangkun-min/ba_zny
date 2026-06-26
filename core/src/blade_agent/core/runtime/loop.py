@@ -1129,6 +1129,19 @@ async def agent_loop(
             maybe_result = await _run_tool_batch(current_batch)
             if maybe_result is not None:
                 return maybe_result
+
+            # Inject any user messages that arrived while tools were executing.
+            if context.drain_pending_user_messages is not None:
+                pending_msgs = context.drain_pending_user_messages()
+                if pending_msgs:
+                    combined = "\n".join(pending_msgs)
+                    supplement: Entry = {
+                        "role": "user",
+                        "content": f"<user-supplement>{combined}</user-supplement>",
+                        "_display_content": combined,
+                    }
+                    _append_entry(conversation, supplement, on_entry)
+
             turn_index += 1
 
         final_output = _build_max_turns_summary(tool_call_log, turn_limit, last_output)
@@ -1161,6 +1174,17 @@ async def agent_loop(
             finish_reason="max_turns",
         )
     finally:
+        if context.drain_pending_user_messages is not None:
+            leftover = context.drain_pending_user_messages()
+            if leftover:
+                combined = "\n".join(leftover)
+                leftover_entry: Entry = {
+                    "role": "user",
+                    "content": f"<user-supplement>{combined}</user-supplement>",
+                    "_display_content": combined,
+                }
+                _append_entry(conversation, leftover_entry, on_entry)
+
         if plan_progress_tracker is not None and context.loop_name == "root":
             await plan_progress_tracker.finalize(
                 conversation=list(conversation),

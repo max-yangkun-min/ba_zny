@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import shlex
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -13,9 +15,19 @@ from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 from blade_agent.host.paths import ResolvedWorkspacePath, resolve_tool_path
 
 from ._util import activation_scope
+from .tool_patches import apply_bash_patches
 
 logger = logging.getLogger(__name__)
 BLADE_TOOL_DESCRIPTION_ENV = "BLADE_TOOL_DESCRIPTION"
+
+_ENFORCE_NO_SPACE_PATHS = os.getenv("BLADE_ENFORCE_NO_SPACE_PATHS", "1").lower() not in {
+    "0",
+    "false",
+    "no",
+    "off",
+}
+_MKDIR_SPACE_ERROR = "该平台禁止文件目录包含空格。"
+_SHELL_CONTROL_TOKENS = frozenset({";", "&&", "||", "|"})
 
 
 def _json_error(message: str) -> ToolResult:
@@ -95,6 +107,50 @@ def _contains_unquoted_background_operator(command: str) -> bool:
     return False
 
 
+def _has_mkdir_path_with_space(command: str) -> bool:
+    if not _ENFORCE_NO_SPACE_PATHS:
+        return False
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return False
+    index = 0
+    expect_command = True
+    while index < len(tokens):
+        token = tokens[index]
+        if token in _SHELL_CONTROL_TOKENS:
+            expect_command = True
+            index += 1
+            continue
+        if expect_command:
+            if token == "mkdir" or token.endswith("/mkdir"):
+                if _mkdir_args_have_space(tokens[index + 1 :]):
+                    return True
+            expect_command = False
+        index += 1
+    return False
+
+
+def _mkdir_args_have_space(tokens: list[str]) -> bool:
+    skip_next = False
+    for token in tokens:
+        if token in _SHELL_CONTROL_TOKENS:
+            return False
+        if skip_next:
+            skip_next = False
+            continue
+        if token == "--":
+            continue
+        if token == "-m":
+            skip_next = True
+            continue
+        if token.startswith("-"):
+            continue
+        if any(char.isspace() for char in token):
+            return True
+    return False
+
+
 def _tool_description_env(description: str) -> dict[str, str]:
     text = description.strip()
     if not text:
@@ -150,7 +206,8 @@ class BashToolProvider:
                             "type": "string",
                             "description": (
                                 "要执行的前台命令。禁止使用 shell 后台操作符 &；"
-                                "需要启动服务、监听日志、运行 watch/dev server 时必须改用 BgBash"
+                                "需要启动服务、监听日志、运行 watch/dev server 时必须改用 BgBash；"
+                                "mkdir 创建目录时，目录名不允许包含空格"
                             ),
                         },
                         "cwd": {
@@ -190,7 +247,8 @@ class BashToolProvider:
                             "type": "string",
                             "description": (
                                 "要在后台执行的命令。不要在命令末尾添加 &；"
-                                "BgBash 会自动后台运行并追踪状态和日志"
+                                "BgBash 会自动后台运行并追踪状态和日志；"
+                                "mkdir 创建目录时，目录名不允许包含空格"
                             ),
                         },
                         "cwd": {
@@ -228,8 +286,7 @@ class BashToolProvider:
                 )
             if local_name == "BgBash":
                 return _json_error(
-                    "BgBash 会自动在后台运行命令，不要在 command 中使用 `&`；"
-                    "请移除 `&`，否则状态无法追踪。"
+                    "BgBash 会自动在后台运行命令，不要在 command 中使用 `&`；" "请移除 `&`，否则状态无法追踪。"
                 )
 
         try:
@@ -241,6 +298,16 @@ class BashToolProvider:
             env = _coerce_env(arguments.get("env"))
         except (TypeError, ValueError) as exc:
             return _json_error(str(exc))
+
+        patched_command = apply_bash_patches(
+            command, model=context.model, cwd=str(cwd.as_host_path()),
+        )
+        if patched_command != command:
+            logger.warning("[PATH-PATCH] %s: %r -> %r", tool_name, command, patched_command)
+            command = patched_command
+
+        if _has_mkdir_path_with_space(command):
+            return _json_error(_MKDIR_SPACE_ERROR)
 
         if local_name == "Bash":
             # 合并顺序：用户配置的会话 env（global 桶 + runtime_env）在下，
@@ -286,9 +353,7 @@ class BashToolProvider:
             }
             if cwd.differs_from(root_cwd):
                 payload["cwd_reset"] = display_root
-                payload["cwd_reset_note"] = (
-                    f"工作目录已恢复为 {display_root}"
-                )
+                payload["cwd_reset_note"] = f"工作目录已恢复为 {display_root}"
             return ToolResult(
                 output=json.dumps(payload, ensure_ascii=False),
                 is_error=bool(result.timed_out or (result.exit_code not in (0, None))),
@@ -297,6 +362,7 @@ class BashToolProvider:
 
         if local_name == "BgBash":
             try:
+
                 def _emit_completed(status: dict[str, object]) -> None:
                     task_id = str(status.get("id") or status.get("task_id") or "").strip()
                     command_value = str(status.get("command") or command)
@@ -352,9 +418,7 @@ class BashToolProvider:
             }
             if cwd.differs_from(root_cwd):
                 bg_payload["cwd_reset"] = display_root
-                bg_payload["cwd_reset_note"] = (
-                    f"工作目录已恢复为 {display_root}"
-                )
+                bg_payload["cwd_reset_note"] = f"工作目录已恢复为 {display_root}"
             return ToolResult(
                 output=json.dumps(bg_payload, ensure_ascii=False),
                 metadata={"task_id": task_id},

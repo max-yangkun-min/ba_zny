@@ -66,6 +66,7 @@ _agent_biz_role_store: AgentBizRoleStore | None = None
 _agent_platform_service: AgentPlatformService | None = None
 _workspace_assistant_session_store: WorkspaceAssistantSessionStore | None = None
 _background_sessions: dict[str, asyncio.Task] = {}
+_pending_user_messages: dict[str, list[str]] = {}
 _runtime_env_store: "RuntimeEnvStore | None" = None
 _session_access_host_store: SessionAccessHostStore | None = None
 _socketio_server: "socketio.AsyncServer | None" = None
@@ -143,6 +144,7 @@ def init_deps(
         download_cache_path=skill_config.download_cache_path,
         memory_client=memory_client,
     )
+    engine._pending_user_message_drainer = lambda sid: lambda: drain_pending_user_messages(sid)
     user_db = UserDB(workspace / ".sessions.db")
     runtime_env_store = RuntimeEnvStore()
     session_access_host_store = SessionAccessHostStore()
@@ -301,6 +303,21 @@ def get_multica_service() -> AgentPlatformService:
 
 def get_background_sessions() -> dict[str, asyncio.Task]:
     return _background_sessions
+
+
+def get_pending_user_messages() -> dict[str, list[str]]:
+    return _pending_user_messages
+
+
+def drain_pending_user_messages(session_id: str) -> list[str]:
+    """取出并清空指定 session 的所有待处理用户补充消息。"""
+    msgs = _pending_user_messages.pop(session_id, [])
+    return msgs
+
+
+def append_pending_user_message(session_id: str, message: str) -> None:
+    """追加一条用户补充消息到指定 session 的待处理队列。"""
+    _pending_user_messages.setdefault(session_id, []).append(message)
 
 
 def get_runtime_env_store() -> RuntimeEnvStore:

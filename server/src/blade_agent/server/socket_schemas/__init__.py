@@ -32,6 +32,11 @@ class ChatSend(BaseModel):
     runtime_env: dict[str, str] | None = None
 
 
+class ChatAppend(BaseModel):
+    session_id: str = Field(min_length=1)
+    message: str = Field(min_length=1)
+
+
 class ChatStop(BaseModel):
     session_id: str = Field(min_length=1)
 
@@ -162,6 +167,7 @@ class FactoryProjectCreated(_AllowExtraModel):
 CLIENT_TO_SERVER: dict[str, type[BaseModel] | None] = {
     "chat:send": ChatSend,
     "chat:stop": ChatStop,
+    "chat:append": ChatAppend,
     "chat:compact": ChatCompact,
     "session:subscribe": SessionSubscribe,
     "session:unsubscribe": SessionUnsubscribe,
@@ -179,6 +185,7 @@ CLIENT_TO_SERVER: dict[str, type[BaseModel] | None] = {
 SERVER_TO_CLIENT: dict[str, type[BaseModel] | None] = {
     "chat:start": ChatStart,
     "chat:end": ChatEnd,
+    "chat:append:ack": None,
     "session:updated": SessionUpdated,
     "workspace:files_changed": WorkspaceFilesChanged,
     "system:error": SystemError,

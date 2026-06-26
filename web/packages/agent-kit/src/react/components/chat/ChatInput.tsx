@@ -96,6 +96,7 @@ import {
 
 interface Props {
   onSend: (message: MessageContent, targetSessionId?: string, model?: string | null) => void
+  onAppend?: (message: string) => void
   onStop: () => void | Promise<void>
   isStreaming: boolean
   isStopping?: boolean
@@ -925,6 +926,7 @@ function showVoiceInputErrorToast(error: VoiceInputError) {
 
 export function ChatInput({
   onSend,
+  onAppend,
   onStop,
   isStreaming,
   isStopping = false,
@@ -1571,7 +1573,17 @@ export function ChatInput({
   }, [activeSessionId, isRecording])
 
   const handleSubmit = async () => {
-    if (isStreaming || connectionStatus !== "connected") {
+    if (connectionStatus !== "connected") {
+      return
+    }
+    // During streaming, append the message as a supplement instead of starting a new chat
+    if (isStreaming) {
+      if (!onAppend) return
+      const json = editor?.getJSON()
+      const text = serializeEditorContent(json)
+      if (!text.trim()) return
+      onAppend(text)
+      editor?.commands.clearContent()
       return
     }
     if (isModelLoading) {

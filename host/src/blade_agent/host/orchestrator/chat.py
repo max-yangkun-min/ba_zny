@@ -131,6 +131,7 @@ class ChatOrchestrator:
         event_handler: EventHandler | None = None,
         plan_progress_profile: Any | None = None,
         background_task_drainer: Callable[[str], Callable[[], list[dict[str, Any]]] | None] | None = None,
+        pending_user_message_drainer: Callable[[str], Callable[[], list[str]]] | None = None,
         on_bg_complete: Callable[[str, dict[str, Any]], None] | None = None,
         set_plan_tracker: Callable[[str, Any | None], None] | None = None,
         tracing_provider: TracingProvider | None = None,
@@ -156,6 +157,7 @@ class ChatOrchestrator:
         self._event_handler = event_handler
         self._plan_progress_profile = plan_progress_profile
         self._background_task_drainer = background_task_drainer
+        self._pending_user_message_drainer = pending_user_message_drainer
         self._on_bg_complete = on_bg_complete
         self._set_plan_tracker = set_plan_tracker
         self._tracing_provider = tracing_provider
@@ -670,6 +672,12 @@ class ChatOrchestrator:
                         else None
                     ),
                     on_background_task_completed=self._on_bg_complete,
+                    drain_pending_user_messages=(
+                        self._pending_user_message_drainer(request.session_id)
+                        if self._pending_user_message_drainer is not None
+                        else None
+                    ),
+                    model=llm_config.model if llm_config is not None else None,
                 ),
                 pause_on_tools=set() if request.headless else set(mode.pause_on_tools) or None,
                 terminal_tools=HEADLESS_TERMINAL_TOOLS if request.headless else None,

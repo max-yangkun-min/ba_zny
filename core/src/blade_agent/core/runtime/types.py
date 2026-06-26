@@ -55,6 +55,8 @@ class ToolCallContext:
     turn_id_factory: Callable[[int], str] | None = None
     drain_background_tasks: Callable[[], list[dict[str, Any]]] | None = None
     on_background_task_completed: Callable[[str, dict[str, Any]], None] | None = None
+    drain_pending_user_messages: Callable[[], list[str]] | None = None
+    model: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

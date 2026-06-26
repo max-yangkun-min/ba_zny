@@ -254,6 +254,7 @@ class ForkResumeMixin:
                     mode=pause_state.mode,
                     tool_registry=child_tool_registry,
                     turn_id_factory=turn_id_factory,
+                    model=child_llm_config.model,
                 ),
                 pause_on_tools={"builtin:AskUserQuestion"},
                 max_turns=pause_state.max_turns_remaining,

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import importlib
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from blade_agent.host.tool_host import BashToolProvider
+from blade_agent.host.tool_host import bash as bash_module
 from blade_agent.host.sessions import SessionIndex
 from blade_agent.server.auth import PLATFORM_USER_ID, UserDB
 from blade_agent.server.deps import RuntimeEnvStore
@@ -306,6 +308,62 @@ async def test_bash_provider_without_resolver_still_works(tmp_path: Path) -> Non
         context=_context(tmp_path),
     )
     assert not result.is_error
+
+
+@pytest.mark.asyncio
+async def test_bash_provider_rejects_mkdir_path_with_space(tmp_path: Path) -> None:
+    runner = FakeCommandRunner()
+    provider = BashToolProvider(runner)
+
+    result = await provider.call_tool(
+        "Bash",
+        {"command": 'mkdir -p "bad name"', "description": "创建目录"},
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error
+    assert "该平台禁止文件目录包含空格。" in result.output
+    assert runner.run_calls == []
+
+
+@pytest.mark.asyncio
+async def test_bgbash_provider_rejects_mkdir_path_with_space(tmp_path: Path) -> None:
+    runner = FakeCommandRunner()
+    provider = BashToolProvider(runner)
+
+    result = await provider.call_tool(
+        "BgBash",
+        {"command": "mkdir bad\\ name", "description": "创建目录"},
+        context=_context(tmp_path),
+    )
+
+    assert result.is_error
+    assert "该平台禁止文件目录包含空格。" in result.output
+    assert runner.bg_calls == []
+
+
+@pytest.mark.asyncio
+async def test_bash_provider_allows_mkdir_space_when_env_switch_is_off(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BLADE_ENFORCE_NO_SPACE_PATHS", "0")
+    importlib.reload(bash_module)
+    try:
+        runner = FakeCommandRunner()
+        provider = bash_module.BashToolProvider(runner)
+
+        result = await provider.call_tool(
+            "Bash",
+            {"command": 'mkdir "bad name"', "description": "创建目录"},
+            context=_context(tmp_path),
+        )
+
+        assert not result.is_error
+        assert runner.run_calls[0][0] == 'mkdir "bad name"'
+    finally:
+        monkeypatch.delenv("BLADE_ENFORCE_NO_SPACE_PATHS", raising=False)
+        importlib.reload(bash_module)
 
 
 def test_env_name_validation_rejects_invalid_names() -> None:

@@ -37,6 +37,7 @@ from ._plan_skill_validators import (
     validate_skill_md,
 )
 from ._util import activation_scope, scrub_host_path
+from .tool_patches import apply_path_patches
 
 
 logger = logging.getLogger(__name__)
@@ -401,8 +402,14 @@ class FileToolProvider:
     ) -> ToolResult:
         local_name = tool_name.removeprefix(f"{self.name}:")
 
+        def _patch_path(raw: str) -> str:
+            fixed = apply_path_patches(raw, model=context.model, cwd=context.cwd)
+            if fixed != raw:
+                logger.warning("[PATH-PATCH] %s: %r -> %r", tool_name, raw, fixed)
+            return fixed
+
         if local_name == "Read":
-            file_path = str(arguments.get("file_path", "")).strip()
+            file_path = _patch_path(str(arguments.get("file_path", "")).strip())
             if not file_path:
                 return _json_error("file_path 参数必填")
             offset = int(arguments.get("offset") or 1)
@@ -628,7 +635,7 @@ class FileToolProvider:
             ))
 
         if local_name == "Write":
-            file_path = str(arguments.get("file_path", "")).strip()
+            file_path = _patch_path(str(arguments.get("file_path", "")).strip())
             content = arguments.get("content")
             file_tags = normalize_file_tags(arguments.get("tags"))
             if not file_path:
@@ -706,6 +713,7 @@ class FileToolProvider:
 
         if local_name == "Edit":
             file_path, edits, expected_checksum = _normalize_edit_arguments(arguments)
+            file_path = _patch_path(file_path)
             if not file_path:
                 return _json_error("path 参数必填")
             if not edits:
@@ -804,7 +812,7 @@ class FileToolProvider:
             )
 
         if local_name == "Ls":
-            raw_path = str(arguments.get("path") or ".")
+            raw_path = _patch_path(str(arguments.get("path") or "."))
             try:
                 path = _resolve_path(
                     raw_path,
@@ -829,7 +837,7 @@ class FileToolProvider:
             pattern = str(arguments.get("pattern", "")).strip()
             if not pattern:
                 return _json_error("pattern 参数必填")
-            raw_path = str(arguments.get("path") or ".")
+            raw_path = _patch_path(str(arguments.get("path") or "."))
             try:
                 path = _resolve_path(
                     raw_path,

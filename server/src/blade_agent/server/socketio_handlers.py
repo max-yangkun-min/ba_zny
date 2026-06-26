@@ -16,8 +16,7 @@ from typing import Any, TypeVar, cast
 import socketio
 from pydantic import BaseModel, ValidationError
 
-from blade_agent.host.sessions import ModeId, SessionStatus
-from blade_agent.host.sessions import LegacySessionLayoutError
+from blade_agent.host.sessions import LegacySessionLayoutError, ModeId, SessionStatus
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.host.orchestrator.whatif_rerun import WhatIfRerunService
@@ -25,11 +24,11 @@ from blade_agent.server.asr import AsrBridge, AsrCallbacks, build_asr_bridge
 from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr_provider
 from blade_agent.server.agent_board_socket import register_agent_board_socket_handlers
 from blade_agent.host import ContentBlock, ProjectionBuilder, TurnProjection
-from blade_agent.server.api_keys import KEY_PREFIX as API_KEY_PREFIX
-from blade_agent.server.api_keys import KEY_V3_PREFIX as API_KEY_V3_PREFIX
+from blade_agent.server.api_keys import KEY_PREFIX as API_KEY_PREFIX, KEY_V3_PREFIX as API_KEY_V3_PREFIX
 from blade_agent.server.auth_setup import extract_socket_token, get_auth
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room
 from blade_agent.server.deps import (
+    append_pending_user_message,
     get_api_key_store,
     get_background_sessions,
     get_engine,
@@ -44,6 +43,7 @@ from blade_agent.server.session_access import extract_session_access_host
 from blade_agent.server.model_options import validate_allowed_model
 from blade_agent.server.routes.sessions_helpers import ensure_session_user_home
 from blade_agent.server.socket_schemas import (
+    ChatAppend,
     ChatCompact,
     ChatSend,
     ChatStop,
@@ -84,7 +84,6 @@ def _coerce_runtime_env(value: Any) -> dict[str, str] | None:
     """校验 chat:send 的 runtime_env，必须是扁平的 str->str 对象。非法返回 None。"""
     return coerce_runtime_env(value)
 
-
 def _extract_text_from_message(message: Any) -> tuple[str, list[Any]]:
     """Pull the concatenated text out of a chat:send message payload.
 
@@ -112,7 +111,6 @@ def _extract_text_from_message(message: Any) -> tuple[str, list[Any]]:
         return "\n".join(text_fragments), other_parts
     return "", []
 
-
 def _extract_whatif_user_text(text: str) -> str:
     """If text is already a canonical what-if prompt, return its user input tail."""
     marker = "以下消息和 step 产物标记为 deprecated_by_rerun，请基于最新用户假设从 step"
@@ -123,14 +121,12 @@ def _extract_whatif_user_text(text: str) -> str:
         return text
     return text.split(user_tag, 1)[1].strip()
 
-
 def _load_json_dict(path: Path) -> dict[str, Any] | None:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
     return payload if isinstance(payload, dict) else None
-
 
 def _extract_scenario_init_script(config: dict[str, Any]) -> str:
     raw_script = config.get("init_script")
@@ -140,19 +136,16 @@ def _extract_scenario_init_script(config: dict[str, Any]) -> str:
         return ""
     return raw_script.strip()
 
-
 def _extract_error_output(stdout: bytes, stderr: bytes) -> str:
     text = (stdout + stderr).decode("utf-8", errors="replace").strip()
     if len(text) <= _INIT_SCRIPT_OUTPUT_LIMIT:
         return text
     return text[-_INIT_SCRIPT_OUTPUT_LIMIT:]
 
-
 def _safe_error_message(error: Exception) -> str:
     detail = str(error).strip() or error.__class__.__name__
     detail = _SECRET_VALUE_RE.sub("[redacted]", detail)
     return f"模型服务暂时不可用，请检查模型配置后重试。\n\n错误详情：{detail}"
-
 
 async def _emit_chat_failure_turn(
     *,
@@ -212,7 +205,6 @@ async def _emit_chat_failure_turn(
     if bool(getattr(session, "shared", False)):
         await sio.emit("turn:end", payload, room=shared_viewer_room(session_id))
 
-
 async def _run_scenario_init_script(
     script: str,
     *,
@@ -240,7 +232,6 @@ async def _run_scenario_init_script(
     raise RuntimeError(
         f"场景初始化脚本执行失败（退出码 {proc.returncode}）{detail}"
     )
-
 
 async def _ensure_scenario_init_script(session_id: str, workspace: Path) -> bool:
     config = _load_json_dict(workspace / _SCENARIO_CONFIG_PATH)
@@ -294,7 +285,6 @@ _GIS_ANALYSIS_MESSAGE_TTL_SECONDS = 300.0
 _GIS_ANALYSIS_MESSAGE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{8,128}$")
 _gis_analysis_session_locks: dict[str, asyncio.Lock] = {}
 
-
 def _gis_analysis_session_lock(session_id: str) -> asyncio.Lock:
     lock = _gis_analysis_session_locks.get(session_id)
     if lock is None:
@@ -302,13 +292,11 @@ def _gis_analysis_session_lock(session_id: str) -> asyncio.Lock:
         _gis_analysis_session_locks[session_id] = lock
     return lock
 
-
 def _prune_gis_analysis_seen_message_ids(now: float) -> None:
     ttl = _GIS_ANALYSIS_MESSAGE_TTL_SECONDS
     stale = [mid for mid, ts in _gis_analysis_seen_message_ids.items() if now - ts > ttl]
     for mid in stale:
         _gis_analysis_seen_message_ids.pop(mid, None)
-
 
 def _gis_analysis_user_message_from_payload(data: dict[str, Any]) -> str:
     """与 multi-agent `chat_handlers._build_gis_input_text` 语义对齐，并附加完整 JSON 供模型引用。"""
@@ -334,7 +322,6 @@ def _gis_analysis_user_message_from_payload(data: dict[str, Any]) -> str:
     json_block = json.dumps(data, ensure_ascii=False)
     return f"{intro}\n\n---GIS分析载荷(JSON)---\n{json_block}"
 
-
 def _validate_gis_analysis_request_payload(data: Any) -> tuple[dict[str, Any] | None, str]:
     """最小校验 GIS 载荷；失败返回 (None, reason_code)。"""
     if not isinstance(data, dict):
@@ -354,7 +341,6 @@ def _validate_gis_analysis_request_payload(data: Any) -> tuple[dict[str, Any] | 
     if not isinstance(data.get("scope"), dict):
         return None, "bad_scope"
     return data, ""
-
 
 async def _run_gis_analysis_chat_background(
     sio: socketio.AsyncServer,
@@ -512,12 +498,10 @@ async def _run_gis_analysis_chat_background(
         except Exception:
             log.exception("memory extraction failed for session %s", session_id)
 
-
 def _stop_log_task(sid: str) -> None:
     task = _log_tasks.pop(sid, None)
     if task and not task.done():
         task.cancel()
-
 
 def register_handlers(sio: socketio.AsyncServer) -> None:
     """Register all Socket.IO event handlers."""
@@ -1104,6 +1088,22 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
         task = asyncio.create_task(_run())
         bg[session_id] = task
+
+    @sio.on("chat:append")  # type: ignore[misc]
+    async def chat_append(sid: str, data: dict[str, Any]) -> None:
+        payload = await _validate_socket_payload(sio, sid, ChatAppend, data)
+        if payload is None:
+            return
+        sid_val, msg = payload.session_id, payload.message
+        if not isinstance(sid_val, str) or not await _require_session_owner(sid, sid_val):
+            await sio.emit("system:error", {"message": "Access denied", "session_id": sid_val}, to=sid)
+            return
+        bg_task = get_background_sessions().get(sid_val)
+        if bg_task is None or bg_task.done():
+            await sio.emit("system:error", {"message": "No active chat", "session_id": sid_val}, to=sid)
+            return
+        append_pending_user_message(sid_val, msg)
+        await sio.emit("chat:append:ack", {"session_id": sid_val}, to=sid)
 
     @sio.on("gis.event.analysis.request")  # type: ignore[misc]
     async def gis_event_analysis_request(sid: str, data: dict[str, Any]) -> dict[str, Any]:

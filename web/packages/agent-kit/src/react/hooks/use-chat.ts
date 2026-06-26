@@ -29,6 +29,13 @@ export function useChat(sessionId: string) {
     [sessionId],
   )
 
+  const append = useCallback(
+    (msg: string) => {
+      getSocket().append(sessionId, msg)
+    },
+    [sessionId],
+  )
+
   const stop = useCallback(async () => {
     if (isStopping) return
     setIsStopping(true)
@@ -64,7 +71,7 @@ export function useChat(sessionId: string) {
     return () => setAnswerCallback(sessionId, undefined)
   }, [answer, sessionId, setAnswerCallback])
 
-  return { messages, isStreaming, isStopping, send, stop }
+  return { messages, isStreaming, isStopping, send, append, stop }
 }
 
 export function buildPendingAskUserAnswer(

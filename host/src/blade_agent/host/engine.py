@@ -234,6 +234,7 @@ class Engine(
                 env_resolver=self._resolve_tool_env,
                 event_handler_resolver=self._event_handler_for_session,
             )
+        self._pending_user_message_drainer: Callable[[str], Callable[[], list[str]]] | None = None
         self._pending_session_titles: dict[str, dict[str, Any]] = {}
         self._last_auto_titles: dict[str, str] = {}
         self._pending_memory_extractions: dict[str, dict[str, Any]] = {}
@@ -264,6 +265,7 @@ class Engine(
             event_handler=event_handler,
             plan_progress_profile=config.fast_profile(),
             background_task_drainer=self._build_background_task_drainer(),
+            pending_user_message_drainer=self._build_pending_user_message_drainer(),
             on_bg_complete=self._on_background_task_completed,
             set_plan_tracker=self.set_plan_tracker,
             tracing_provider=tracing_provider,
@@ -289,6 +291,9 @@ class Engine(
             self.display_name_for_tool,
             sequence_provider=lambda: self._session_manager.next_sequence(session_id),
         )
+
+    def _build_pending_user_message_drainer(self) -> Callable[[str], Callable[[], list[str]]]:
+        return lambda sid: self._pending_user_message_drainer(sid) if self._pending_user_message_drainer else lambda: []
 
     @property
     def tool_registry(self) -> ToolRegistry:

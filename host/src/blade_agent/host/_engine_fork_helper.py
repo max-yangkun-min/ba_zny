@@ -300,6 +300,7 @@ async def spawn_fork_agent(
                 turn_id_factory=turn_id_factory,
                 drain_background_tasks=request.context.drain_background_tasks,
                 on_background_task_completed=request.context.on_background_task_completed,
+                model=request.context.model,
             ),
             pause_on_tools={"builtin:AskUserQuestion"},
             max_turns=request.max_turns,
