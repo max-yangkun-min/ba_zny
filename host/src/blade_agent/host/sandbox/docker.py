@@ -176,6 +176,7 @@ def _blade_cli_binary_is_stale(binary_path: Path, cli_dir: Path) -> bool:
         return True
 
     source_paths = list(cli_dir.rglob("*.go"))
+    source_paths.extend(cli_dir.rglob("*.md"))
     for metadata_name in ("go.mod", "go.sum"):
         metadata_path = cli_dir / metadata_name
         if metadata_path.is_file():

@@ -42,3 +42,4 @@ cli/dist/**
 **/tests/**
 *.md
 !README.md
+!cli/internal/cmd/skill_header.md

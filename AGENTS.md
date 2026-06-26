@@ -100,7 +100,7 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 - 命令组: `blade memory`（记忆搜索/列举/读取/写入）、`blade session`（历史会话列举/搜索/查看文件/复制文件）、`blade deploy` / `blade undeploy`（应用发布/下线）、`blade version`
 - 纯 noun-verb 命令；默认输出语义化文本，`--json` + `--jq <expr>` 在 CLI 端裁剪字段，进入 agent context 前减少 token
 - 沙盒内运行时后端自动注入 `BLADE_API_URL` / `BLADE_API_TOKEN`，无需配置；本机调试用 `--api-url` / `--api-token` 或同名环境变量覆盖
-- 完整命令矩阵与智能体使用指南见 `core/builtin_skills/builtin/blade-cli/SKILL.md`
+- 完整命令矩阵与智能体使用指南由 `blade docs gen-skill` 自动生成，容器启动时写入 `~/.agents/skills/blade-cli/SKILL.md`
 
 ## 关键约定
 

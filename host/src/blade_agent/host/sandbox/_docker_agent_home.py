@@ -29,6 +29,7 @@ GLOBAL_AGENTS_DIR = "/root/.agents"
 GLOBAL_SKILLS_DIR = "/root/.agents/skills"
 GLOBAL_AGENTS_MD = "/root/.agents/AGENTS.md"
 BAKED_AGENTS_MD_SOURCE = "/opt/blade/sandbox-meta/AGENTS.md"
+GENERATED_BLADE_CLI_SKILL = "blade-cli"
 
 
 async def install_agent_home(container: docker.models.containers.Container) -> None:
@@ -42,6 +43,8 @@ async def install_agent_home(container: docker.models.containers.Container) -> N
     """
     builtin_dirs = iter_builtin_skill_dirs()
     current_names = [d.name for d in builtin_dirs]
+    if GENERATED_BLADE_CLI_SKILL not in current_names:
+        current_names.append(GENERATED_BLADE_CLI_SKILL)
 
     # 1) 建父目录 + 复制 AGENTS.md（缺失只 warning，host 注入读烘焙路径本身）。
     setup = (
@@ -56,24 +59,35 @@ async def install_agent_home(container: docker.models.containers.Container) -> N
     #    用户装的不在清单里，永远不删。再写入本次清单。
     await _reconcile_builtin_skills(container, current_names)
 
-    if not builtin_dirs:
-        return
+    if builtin_dirs:
+        # 3) 平铺内置 skill 到 ~/.agents/skills（tar 顶层 entry 为 <name>/...）。
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode="w") as tar:
+            for skill_dir in builtin_dirs:
+                tar.add(str(skill_dir), arcname=skill_dir.name)
+        archive.seek(0)
+        try:
+            await _to_thread(container.put_archive, GLOBAL_SKILLS_DIR, archive.getvalue())
+        except Exception:
+            logger.warning("铺设内置 skill 到 ~/.agents/skills 失败", exc_info=True)
+            return
+        logger.info(
+            "已铺设沙盒 agent home: %s（内置 skill %d 个）",
+            GLOBAL_AGENTS_DIR, len(builtin_dirs),
+        )
 
-    # 3) 平铺内置 skill 到 ~/.agents/skills（tar 顶层 entry 为 <name>/...）。
-    archive = io.BytesIO()
-    with tarfile.open(fileobj=archive, mode="w") as tar:
-        for skill_dir in builtin_dirs:
-            tar.add(str(skill_dir), arcname=skill_dir.name)
-    archive.seek(0)
-    try:
-        await _to_thread(container.put_archive, GLOBAL_SKILLS_DIR, archive.getvalue())
-    except Exception:
-        logger.warning("铺设内置 skill 到 ~/.agents/skills 失败", exc_info=True)
-        return
-    logger.info(
-        "已铺设沙盒 agent home: %s（内置 skill %d 个）",
-        GLOBAL_AGENTS_DIR, len(builtin_dirs),
+    # 4) blade-cli skill 由 CLI 二进制自身生成（cobra 命令定义是唯一真实源）。
+    skill_path = f"{GLOBAL_SKILLS_DIR}/{GENERATED_BLADE_CLI_SKILL}/SKILL.md"
+    tmp_path = f"{skill_path}.tmp"
+    gen_cmd = (
+        f"mkdir -p {GLOBAL_SKILLS_DIR}/{GENERATED_BLADE_CLI_SKILL} && "
+        f"rm -f {tmp_path} && "
+        f"blade docs gen-skill > {tmp_path} && "
+        f"test -s {tmp_path} && "
+        f"mv {tmp_path} {skill_path} || "
+        f"{{ rm -f {tmp_path}; exit 1; }}"
     )
+    await _exec(container, gen_cmd, "gen blade-cli skill")
 
 
 async def _reconcile_builtin_skills(
@@ -121,6 +135,7 @@ async def _exec(
         return False
     if getattr(result, "exit_code", 0) not in (0, None):
         logger.warning("铺设 ~/.agents %s 返回非零: %s", label, _decode(result.output))
+        return False
     return True
 
 

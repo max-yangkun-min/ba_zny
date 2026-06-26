@@ -48,6 +48,7 @@ func NewRoot() *cobra.Command {
 	root.AddCommand(newBrowserCmd())
 	root.AddCommand(newUiCmd())
 	root.AddCommand(newVersionCmd())
+	root.AddCommand(newDocsCmd(root))
 	return root
 }
 

@@ -1,0 +1,87 @@
+Blade Agent 的命令行工具，沙盒内可直接使用。环境变量 `BLADE_API_URL`、
+`BLADE_API_TOKEN` 与 `BLADE_SESSION_ID` 由后端在会话启动时自动注入，**无需手动登录**。
+
+## 何时该用
+
+### blade skill
+- 任务可能需要某个技能（不确定有哪些 → `search`；已知技能名 → 直接 `use`）
+- 用户在消息中 @ 提及了技能（`/技能名`）→ 直接 `blade skill use <技能名>`
+- 技能内容声明了工具，需要执行 → `blade skill run`
+
+### blade memory
+- 写入新记忆（用户偏好、事实、角色心得、skill 使用经验）
+- 搜索/枚举/读取已有记忆
+- **不要**用本 CLI 删除或修改旧记忆（v1 不支持，请在 Web 控制台操作）
+
+### blade session
+- 用户提到"上次"、"之前做的"、"昨天"、"历史任务"等跨会话信息
+- 需要复用其他会话里已生成的文件（把历史文件拷到当前工作目录）
+- 不知道文件在哪个会话里，需要按文件名或关键词搜索
+
+### blade bg
+- 查看当前会话后台任务列表、状态和日志
+- BgBash 启动后，先用 `blade bg list --json` 获取任务 ID（如 `BG01`）
+- **不要**默认执行 `cat .agent/bg_tasks/...`
+
+### blade deploy
+- 应用开发完成、用户要把应用正式上线 / 长期访问 / 分享
+- 仅在「应用开发」类场景使用
+
+## 使用注意
+
+### skill 注意事项
+- 用户 @ 提及技能时，跳过 search 直接 `blade skill use <技能名>`
+- **`blade skill run` 首次执行包含依赖安装，可能耗时数分钟**：Bash timeout 建议 >= 600 秒
+- `use` 输出的工具参数签名来自静态解析；报参数校验错误时按返回的 schema 修正后重试
+- `run` 的大结果会落盘到工作区并返回文件路径，按需读取文件
+- 技能正文里的 `[[子技能名]]` 引用表示该子技能也需要读取
+- 对技能的使用心得用 `blade memory write --scope skill_comment --skill <技能名>` 记录
+
+### memory scope 怎么选
+
+| scope          | 适用场景                                       | owner 默认                                |
+|----------------|------------------------------------------------|-------------------------------------------|
+| `user`         | 关于用户本身的偏好/事实                        | 当前用户 ID（不要手动传 --owner）         |
+| `biz_role`     | 关于某业务角色的，比如"法务专员的工作流程"     | 必须显式传 `--owner solution:xxx/biz_role:yyy` |
+| `skill_comment`| 对某 skill 的使用心得，配合 `--skill <name>`   | 自动 = skill 名                           |
+
+### bg 注意事项
+- CLI 不做日志总结，也不做失败原因分析；你根据 JSON 和日志判断
+- `pid` / `pgid` 默认返回，便于 `ps`、`lsof`、`kill` 排查
+- 不要默认直接读取 `.agent/bg_tasks`、`combined.log`、`status.json`、`exitcode`
+
+### deploy 注意事项
+- 发布容器只运行一条 `start` 命令：前端要先构建静态产物（不要用 dev server）
+- 默认打包 `blade-app.yaml` 所在目录（含已装依赖）；只发布部分文件可加 `include`
+- 再次 `blade deploy` 即更新线上版本
+
+## 用 --jq 节省 token
+
+只关心字段时不要拉全部 JSON 进上下文：
+
+    # 不好（~800 token）
+    blade memory list --json
+
+    # 好（~30 token）
+    blade memory list --json --jq '.items[] | .topic' | sort -u
+
+    # 好：session search 只取 id + intent
+    blade session search "PPT" --json --jq '.items[] | {id: .id[:8], intent}'
+
+## 错误码
+
+| 退出码 | 含义       | 处理                                   |
+|--------|------------|----------------------------------------|
+| 0      | 成功       | -                                      |
+| 2      | 参数错误   | 检查 flag 拼写、日期格式（YYYY-MM-DD） |
+| 4      | 鉴权/配置错 | 检查 BLADE_API_URL / BLADE_API_TOKEN   |
+| 5      | 服务器错   | 后端日志，必要时上报                   |
+| 6      | 网络错     | 后端不可达，检查 URL 与网络            |
+
+## 写入记忆的判断指南
+
+- 用户主动说"记住 X" → write
+- 用户纠正智能体之前的输出 → write，`type=feedback`
+- 智能体总结出有复用价值的经验 → write，`type=experience`
+- **不要**为每次平凡的对话写记忆
+- **不要**用本 CLI 修改/删除旧记忆

@@ -54,9 +54,10 @@ func newMemorySearchCmd() *cobra.Command {
 		limit                      int
 	)
 	c := &cobra.Command{
-		Use:   "search <query>",
-		Short: "按关键词搜索记忆",
-		Args:  cobra.ExactArgs(1),
+		Use:     "search <query>",
+		Short:   "按关键词搜索记忆",
+		Example: `blade memory search "Python 偏好" --scope user --limit 5`,
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cli, err := newClient()
 			if err != nil {
@@ -94,9 +95,10 @@ func newMemoryListCmd() *cobra.Command {
 		limit, offset              int
 	)
 	c := &cobra.Command{
-		Use:   "list",
-		Short: "按过滤条件枚举记忆",
-		Args:  cobra.NoArgs,
+		Use:     "list",
+		Short:   "按过滤条件枚举记忆",
+		Example: `blade memory list --scope user --limit 20`,
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cli, err := newClient()
 			if err != nil {
@@ -131,9 +133,10 @@ func newMemoryListCmd() *cobra.Command {
 
 func newMemoryGetCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "get <id>",
-		Short: "获取单条记忆",
-		Args:  cobra.ExactArgs(1),
+		Use:     "get <id>",
+		Short:   "获取单条记忆",
+		Example: `blade memory get 42`,
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cli, err := newClient()
 			if err != nil {
@@ -163,6 +166,18 @@ func newMemoryWriteCmd() *cobra.Command {
   --scope user：关于用户的偏好/事实，owner 默认当前用户
   --scope biz_role：关于业务角色的，owner 形如 solution:xxx/biz_role:yyy
   --scope skill_comment：对 skill 的使用心得，配合 --skill <name>`,
+		Example: `# 用户偏好
+blade memory write --scope user --type feedback \
+  --content "用户偏好 Python 3.12 + UV 管理依赖" --topic coding-style
+
+# 业务角色心得
+blade memory write --scope biz_role --type experience \
+  --owner "solution:contract_review/biz_role:legal_specialist" \
+  --content "法务在审合同时会优先核对违约金条款"
+
+# 技能使用心得
+blade memory write --scope skill_comment --type experience \
+  --skill helicone-debug --content "Free plan 不支持 batch query"`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if strings.TrimSpace(content) == "" {

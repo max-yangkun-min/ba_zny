@@ -33,7 +33,7 @@ export BLADE_API_TOKEN=***   # 从 Web「个人 API Key」拿
 ./dist/blade session list --from 2025-05-01
 ```
 
-完整命令矩阵与智能体使用指南见 `core/builtin_skills/builtin/blade-cli/SKILL.md`。
+完整命令矩阵与智能体使用指南由 `blade docs gen-skill` 从 cobra 命令定义自动生成（策略内容嵌入在 `internal/cmd/skill_header.md`）。
 
 ## 设计原则
 

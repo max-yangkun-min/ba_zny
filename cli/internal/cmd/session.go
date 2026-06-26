@@ -204,7 +204,9 @@ func newSessionListCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "list",
 		Short: "列出历史会话",
-		Args:  cobra.NoArgs,
+		Example: `blade session list
+blade session list --from 2025-05-01 --to 2025-05-25`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if limit < 1 {
 				return fmt.Errorf("--limit 必须是正整数")
@@ -249,7 +251,10 @@ func newSessionSearchCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "search <query>",
 		Short: "搜索历史会话",
-		Args:  cobra.ExactArgs(1),
+		Example: `blade session search "PPT 演示文稿"
+blade session search "年度报告" --from 2025-05-01
+blade session search "PPT" --json --jq '.items[] | {id, intent}'`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if limit < 1 {
 				return fmt.Errorf("--limit 必须是正整数")
@@ -289,7 +294,9 @@ func newSessionFilesCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "files <session-id>",
 		Short: "列出会话文件",
-		Args:  cobra.ExactArgs(1),
+		Example: `blade session files abc12345
+blade session files abc12345 --dir output/`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cli, err := newClient()
 			if err != nil {
@@ -312,7 +319,10 @@ func newSessionFindFileCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "find-file <pattern>",
 		Short: "按文件名搜索历史会话文件",
-		Args:  cobra.ExactArgs(1),
+		Example: `blade session find-file "*.pptx"
+blade session find-file "*.pptx" --from 2025-05-19 --to 2025-05-25
+blade session find-file "*报告*"`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if sessionLimit < 1 {
 				return fmt.Errorf("--session-limit 必须是正整数")
@@ -354,7 +364,9 @@ func newSessionCopyFileCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "copy-file <session-id> <file-path>",
 		Short: "复制历史会话文件到本地",
-		Args:  cobra.ExactArgs(2),
+		Example: `blade session copy-file abc12345 "output/年度报告.pptx"
+blade session copy-file abc12345 "output/年度报告.pptx" --out ./report.pptx`,
+		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cli, err := newClient()
 			if err != nil {

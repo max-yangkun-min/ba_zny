@@ -59,9 +59,10 @@ func newBgCmd() *cobra.Command {
 func newBgListCmd() *cobra.Command {
 	var debug bool
 	c := &cobra.Command{
-		Use:   "list",
-		Short: "列出当前会话的后台任务",
-		Args:  cobra.NoArgs,
+		Use:     "list",
+		Short:   "列出当前会话的后台任务",
+		Example: `blade bg list --json`,
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			sessionID, err := currentSessionID()
 			if err != nil {
@@ -90,9 +91,10 @@ func newBgListCmd() *cobra.Command {
 func newBgStatusCmd() *cobra.Command {
 	var debug bool
 	c := &cobra.Command{
-		Use:   "status [task-id]",
-		Short: "查看当前会话后台任务状态",
-		Args:  cobra.MaximumNArgs(1),
+		Use:     "status [task-id]",
+		Short:   "查看当前会话后台任务状态",
+		Example: `blade bg status BG01 --json`,
+		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			sessionID, err := currentSessionID()
 			if err != nil {
@@ -126,9 +128,10 @@ func newBgLogsCmd() *cobra.Command {
 	var tail int
 	var debug bool
 	c := &cobra.Command{
-		Use:   "logs [task-id]",
-		Short: "读取当前会话后台任务日志",
-		Args:  cobra.MaximumNArgs(1),
+		Use:     "logs [task-id]",
+		Short:   "读取当前会话后台任务日志",
+		Example: `blade bg logs BG01 --tail 80 --json`,
+		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if tail < 0 {
 				return client.NewInputError("--tail 不能为负数")
@@ -165,9 +168,10 @@ func newBgLogsCmd() *cobra.Command {
 
 func newBgStopCmd() *cobra.Command {
 	c := &cobra.Command{
-		Use:   "stop [task-id]",
-		Short: "停止当前会话后台任务",
-		Args:  cobra.MaximumNArgs(1),
+		Use:     "stop [task-id]",
+		Short:   "停止当前会话后台任务",
+		Example: `blade bg stop BG01`,
+		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			sessionID, err := currentSessionID()
 			if err != nil {

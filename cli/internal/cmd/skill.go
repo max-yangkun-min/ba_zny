@@ -108,9 +108,10 @@ func newSkillCmd() *cobra.Command {
 func newSkillSearchCmd() *cobra.Command {
 	var limit int
 	c := &cobra.Command{
-		Use:   "search <query>",
-		Short: "按关键词搜索已安装技能",
-		Args:  cobra.ExactArgs(1),
+		Use:     "search <query>",
+		Short:   "按关键词搜索已安装技能",
+		Example: `blade skill search "数据分析 报表 图表"`,
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			query := strings.TrimSpace(args[0])
 			if query == "" {
@@ -141,9 +142,10 @@ func newSkillSearchCmd() *cobra.Command {
 
 func newSkillUseCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "use <skill-id-or-query>",
-		Short: "读取技能：返回技能全文与工具清单（找不到时自动按关键词搜索）",
-		Args:  cobra.ExactArgs(1),
+		Use:     "use <skill-id-or-query>",
+		Short:   "读取技能：返回技能全文与工具清单（找不到时自动按关键词搜索）",
+		Example: `blade skill use data-analysis`,
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			skill := strings.TrimSpace(args[0])
 			if skill == "" {
@@ -174,9 +176,10 @@ func newSkillUseCmd() *cobra.Command {
 func newSkillRunCmd() *cobra.Command {
 	var argsJSON string
 	c := &cobra.Command{
-		Use:   "run <skill-id> <tool-name> --args '<json>'",
-		Short: "执行技能内的工具（首次执行含依赖安装，请为 Bash 设置充足超时）",
-		Args:  cobra.ExactArgs(2),
+		Use:     "run <skill-id> <tool-name> --args '<json>'",
+		Short:   "执行技能内的工具（首次执行含依赖安装，请为 Bash 设置充足超时）",
+		Example: `blade skill run data-analysis analyze --args '{"file": "data.csv", "top_n": 5}'`,
+		Args:    cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			skill := strings.TrimSpace(args[0])
 			tool := strings.TrimSpace(args[1])
