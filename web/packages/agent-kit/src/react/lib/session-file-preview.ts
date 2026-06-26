@@ -78,6 +78,14 @@ export function buildSessionBinaryPreviewTarget(
   return null
 }
 
+export function resolveTextPreviewType(fileName: string): PreviewTarget["type"] {
+  const ext = getExt(fileName)
+  if (MARKDOWN_EXTS.has(ext)) return "markdown"
+  if (CSV_EXTS.has(ext)) return "csv"
+  if (HTML_EXTS.has(ext)) return "html"
+  return "file"
+}
+
 export async function resolveSessionFilePreviewTarget(
   sessionId: string,
   filePath: string,
@@ -113,17 +121,9 @@ export async function resolveSessionFilePreviewTarget(
   }
 
   const content = await res.text()
-  const ext = getExt(resolvedFileName)
-  const type: PreviewTarget["type"] = MARKDOWN_EXTS.has(ext)
-    ? "markdown"
-    : CSV_EXTS.has(ext)
-      ? "csv"
-      : HTML_EXTS.has(ext)
-        ? "html"
-        : "file"
 
   return {
-    type,
+    type: resolveTextPreviewType(resolvedFileName),
     content,
     title: resolvedFileName,
     key: filePath,

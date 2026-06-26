@@ -1,4 +1,5 @@
 import { useHighlightedCodeHtml } from "@blade-hq/agent-kit/react"
+import { useMemo } from "react"
 
 const EXT_TO_LANG: Record<string, string> = {
   ".js": "javascript",
@@ -29,9 +30,19 @@ function getLang(title?: string): string | null {
   return EXT_TO_LANG[ext] ?? null
 }
 
+function formatIfJson(content: string, lang: string | null): string {
+  if (lang !== "json") return content
+  try {
+    return JSON.stringify(JSON.parse(content), null, 2)
+  } catch {
+    return content
+  }
+}
+
 export function FilePreview({ content, title }: { content: string; title?: string }) {
   const lang = getLang(title)
-  const { highlightedHtml } = useHighlightedCodeHtml(content, lang)
+  const displayContent = useMemo(() => formatIfJson(content, lang), [content, lang])
+  const { highlightedHtml } = useHighlightedCodeHtml(displayContent, lang)
 
   return (
     <div className="p-3">
@@ -48,7 +59,7 @@ export function FilePreview({ content, title }: { content: string; title?: strin
         </pre>
       ) : (
         <pre className="overflow-x-auto whitespace-pre-wrap rounded bg-[hsl(var(--muted))] p-3 font-mono text-xs">
-          {content}
+          {displayContent}
         </pre>
       )}
     </div>

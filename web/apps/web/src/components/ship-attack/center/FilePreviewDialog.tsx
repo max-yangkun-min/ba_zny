@@ -1,18 +1,17 @@
 import {
-  MarkdownContent,
   apiFetchResponse,
   apiFetchText,
   getAuthedUrl,
+  resolveTextPreviewType,
 } from "@blade-hq/agent-kit/react"
 import { useQuery } from "@tanstack/react-query"
 import { Download, ExternalLink, X } from "lucide-react"
 import { useEffect } from "react"
 import { createPortal } from "react-dom"
 import { PptPreview } from "../../preview/PptPreview"
+import { ReadOnlyPreview } from "../../preview/ReadOnlyPreview"
 import { getDisplayName } from "../right/FileCard"
 
-const MD_EXTS = new Set(["md", "markdown"])
-const JSON_EXTS = new Set(["json", "jsonl"])
 const IMG_EXTS = new Set(["png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "bmp"])
 const BINARY_EXTS = new Set(["pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "zip", "tar", "gz"])
 const PPT_EXTS = new Set(["pptx", "ppt"])
@@ -28,7 +27,7 @@ interface FilePreviewDialogProps {
 }
 
 export function FilePreviewDialog({ file, sessionId, onClose }: FilePreviewDialogProps) {
-  const ext = getExt(file.fileName)
+  const ext = getExt(file.path || file.fileName)
   const isImage = IMG_EXTS.has(ext)
   const isPpt = PPT_EXTS.has(ext)
   const isBinary = (BINARY_EXTS.has(ext) || isImage) && !isPpt
@@ -51,7 +50,6 @@ export function FilePreviewDialog({ file, sessionId, onClose }: FilePreviewDialo
     window.open(downloadFileUrl, "_blank")
   }
 
-  // Only fetch text content for text-based files
   const { data: content, isLoading } = useQuery({
     queryKey: ["session-file", sessionId, file.path],
     queryFn: ({ signal }) =>
@@ -126,35 +124,17 @@ export function FilePreviewDialog({ file, sessionId, onClose }: FilePreviewDialo
       return <span className="text-sm text-[hsl(var(--muted-foreground))]">无法加载文件</span>
     }
 
-    if (MD_EXTS.has(ext)) {
-      return (
-        <MarkdownContent
-          sessionId={sessionId}
-          className="prose prose-sm prose-invert max-w-none"
-        >
-          {content}
-        </MarkdownContent>
-      )
-    }
-
-    if (JSON_EXTS.has(ext)) {
-      let formatted = content
-      try {
-        formatted = JSON.stringify(JSON.parse(content), null, 2)
-      } catch {
-        /* keep raw */
-      }
-      return (
-        <pre className="overflow-auto rounded-lg bg-[hsl(var(--muted))] p-3 text-xs text-[hsl(var(--foreground))]">
-          {formatted}
-        </pre>
-      )
-    }
-
     return (
-      <pre className="overflow-auto rounded-lg bg-[hsl(var(--muted))] p-3 text-xs text-[hsl(var(--foreground))]">
-        {content}
-      </pre>
+      <ReadOnlyPreview
+        target={{
+          type: resolveTextPreviewType(file.path || file.fileName),
+          content,
+          title: file.fileName,
+          key: file.path,
+        }}
+        className="h-[70vh]"
+        sessionId={sessionId}
+      />
     )
   }
 

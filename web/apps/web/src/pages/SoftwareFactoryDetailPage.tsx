@@ -2,7 +2,7 @@ import {
   apiFetchText,
   getAuthedUrl,
   getSocket,
-  MarkdownContent,
+  resolveTextPreviewType,
   sessionsApi,
   solutionsApi,
   useSessionStore,
@@ -19,6 +19,7 @@ import {
   PanelResizeHandle,
 } from "react-resizable-panels"
 import { Link, useLocation, useRoute } from "wouter"
+import { ReadOnlyPreview } from "../components/preview/ReadOnlyPreview"
 import { CenterPanel } from "../components/layout/CenterPanel"
 import { LeftPanel } from "../components/layout/LeftPanel"
 import { RightPanel } from "../components/layout/RightPanel"
@@ -397,7 +398,7 @@ export function SoftwareFactoryDetailPage() {
   const [previewTitle, setPreviewTitle] = useState("")
   const [previewSessionId, setPreviewSessionId] = useState<string | null>(null)
   const [previewFilePath, setPreviewFilePath] = useState<string | null>(null)
-  const [previewView, setPreviewView] = useState<"render" | "source">("render")
+
   const queryClient = useQueryClient()
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
@@ -1104,7 +1105,7 @@ export function SoftwareFactoryDetailPage() {
                                   setPreviewSessionId(module.session_id)
                                   setPreviewFilePath(filePath)
                                   setPreviewTitle(fileName)
-                                  setPreviewView("render")
+
                                   setPreviewOpen(true)
                                 }}
                               />
@@ -1166,74 +1167,36 @@ export function SoftwareFactoryDetailPage() {
           <div className="max-h-[85vh] w-full max-w-4xl overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
             <div className="flex items-center justify-between border-b px-4 py-2">
               <p className="truncate text-sm font-medium">{previewTitle}</p>
-              <div className="flex items-center gap-2">
-                {(() => {
-                  const ext = (previewFilePath ?? "").split(".").pop()?.toLowerCase() ?? ""
-                  const supportsDual = ext === "md" || ext === "markdown" || ext === "html" || ext === "htm"
-                  if (!supportsDual) return null
-                  return (
-                    <div className="inline-flex items-center rounded border p-0.5 text-xs">
-                      <button
-                        type="button"
-                        className={`rounded px-2 py-1 ${previewView === "render" ? "bg-[hsl(var(--muted))]" : "text-[hsl(var(--muted-foreground))]"}`}
-                        onClick={() => setPreviewView("render")}
-                      >
-                        渲染
-                      </button>
-                      <button
-                        type="button"
-                        className={`rounded px-2 py-1 ${previewView === "source" ? "bg-[hsl(var(--muted))]" : "text-[hsl(var(--muted-foreground))]"}`}
-                        onClick={() => setPreviewView("source")}
-                      >
-                        源码
-                      </button>
-                    </div>
-                  )
-                })()}
-                <button
-                  type="button"
-                  className="rounded px-2 py-1 text-xs text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
-                  onClick={() => setPreviewOpen(false)}
-                >
-                  关闭
-                </button>
-              </div>
+              <button
+                type="button"
+                className="rounded px-2 py-1 text-xs text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+                onClick={() => setPreviewOpen(false)}
+              >
+                关闭
+              </button>
             </div>
-            <div className="max-h-[70vh] overflow-auto p-4 text-xs">
+            <div className="h-[70vh]">
               {previewSessionId && previewFilePath ? (
                 /\.(png|jpe?g|gif|webp|bmp|svg)$/iu.test(previewFilePath) ? (
-                  <img
-                    src={getAuthedUrl(
-                      `/api/sessions/${previewSessionId}/files/${encodeURIComponent(previewFilePath)}`,
-                    )}
-                    alt={previewTitle}
-                    className="mx-auto max-h-[66vh] max-w-full"
+                  <ReadOnlyPreview
+                    target={{
+                      type: "image",
+                      content: getAuthedUrl(
+                        `/api/sessions/${previewSessionId}/files/${encodeURIComponent(previewFilePath)}`,
+                      ),
+                      title: previewTitle,
+                      key: previewFilePath,
+                    }}
                   />
                 ) : (
-                  (() => {
-                    const ext = previewFilePath.split(".").pop()?.toLowerCase() ?? ""
-                    const content = previewContentQuery.data ?? ""
-                    const isHtml = ext === "html" || ext === "htm"
-                    const isMd = ext === "md" || ext === "markdown"
-                    if (isHtml && previewView === "render") {
-                      return (
-                        <iframe
-                          className="h-[66vh] w-full rounded border bg-white"
-                          sandbox="allow-same-origin"
-                          srcDoc={content}
-                          title={previewTitle}
-                        />
-                      )
-                    }
-                    if (isMd && previewView === "render") {
-                      return (
-                        <MarkdownContent className="prose prose-sm max-w-none dark:prose-invert">
-                          {content}
-                        </MarkdownContent>
-                      )
-                    }
-                    return <pre className="whitespace-pre-wrap">{content}</pre>
-                  })()
+                  <ReadOnlyPreview
+                    target={{
+                      type: resolveTextPreviewType(previewFilePath),
+                      content: previewContentQuery.data ?? "",
+                      title: previewTitle,
+                      key: previewFilePath,
+                    }}
+                  />
                 )
               ) : null}
             </div>

@@ -7,15 +7,15 @@ import {
   sessionsApi,
   useChatStore,
   useSessionStore,
-  useHighlightedCodeHtml,
-  getCodeLanguageFromFilename,
   type MessageContentPart,
   type MessageContent,
+  resolveTextPreviewType,
 } from "@blade-hq/agent-kit/react"
 import type { PublishedApp } from "@blade-hq/agent-kit/react"
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
 import { AgentConfigModal } from "@/components/agent-board/AgentConfigModal"
 import { AccessUrlPanel } from "@/components/studio/app-dev/AccessUrlPanel"
+import { ReadOnlyPreview } from "@/components/preview/ReadOnlyPreview"
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -1161,33 +1161,6 @@ function getFileLanguage(name: string) {
   return "plaintext"
 }
 
-function CodeHighlightView({ code, filePath }: { code: string; filePath: string }) {
-  const lang = getCodeLanguageFromFilename(filePath)
-  const { highlightedHtml } = useHighlightedCodeHtml(code, lang)
-  const lines = code.split("\n")
-
-  return (
-    <div className="grid h-full min-h-0 grid-cols-[52px_minmax(0,1fr)] overflow-hidden font-mono text-[12px] leading-[1.85]">
-      <div className="overflow-hidden border-r border-[hsl(var(--border))] bg-[#fafafa] py-3 text-right text-[hsl(var(--muted-foreground))]">
-        {lines.map((_, i) => (
-          <div key={i} className="px-3">{i + 1}</div>
-        ))}
-      </div>
-      {highlightedHtml ? (
-        <pre
-          className="h-full overflow-auto bg-white px-4 py-3 font-mono text-[12px] leading-[1.85] [&_.shiki]:!bg-transparent"
-          // biome-ignore lint/security/noDangerouslySetInnerHtml: Shiki produces syntax-highlighted HTML from local code text.
-          dangerouslySetInnerHTML={{ __html: highlightedHtml }}
-        />
-      ) : (
-        <pre className="h-full overflow-auto bg-white px-4 py-3 font-mono text-[12px] leading-[1.85] text-[hsl(var(--foreground))]">
-          {code}
-        </pre>
-      )}
-    </div>
-  )
-}
-
 export function CodePanel({ project }: { project: Pick<AgentBoardProject, "id" | "dir_path" | "gitea_repo"> | null }) {
   const projectId = String(project?.id ?? "")
   const queryClient = useQueryClient()
@@ -1513,7 +1486,14 @@ export function CodePanel({ project }: { project: Pick<AgentBoardProject, "id" |
               {activeTab.error}
             </div>
           ) : (
-            <CodeHighlightView code={activeTab.content} filePath={activeTab.path} />
+            <ReadOnlyPreview
+              target={{
+                type: resolveTextPreviewType(activeTab.name),
+                content: activeTab.content,
+                title: activeTab.name,
+                key: activeTab.path,
+              }}
+            />
           )}
         </div>
       </section>

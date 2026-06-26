@@ -120,6 +120,7 @@ export {
 export {
   buildSessionBinaryPreviewTarget,
   resolveSessionFilePreviewTarget,
+  resolveTextPreviewType,
 } from "./lib/session-file-preview"
 export { locateHtmlElementSource } from "./lib/html-source-locator"
 export type { HtmlSourceLocation, HtmlSourceLocatorElement } from "./lib/html-source-locator"
