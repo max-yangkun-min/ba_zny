@@ -451,6 +451,7 @@ export namespace AgentBoardFileOpPayloadSchema {
   export type FilePath = string
   export type Description = (string | null)
   export type ContentPreview = (string | null)
+  export type FinalContent = (string | null)
   export type ContentDelta = (boolean | null)
   export type IsFinal = (boolean | null)
   export type CreatedAt = string
@@ -463,6 +464,7 @@ export namespace AgentBoardFileOpPayloadSchema {
   file_path: FilePath
   description?: Description
   content_preview?: ContentPreview
+  final_content?: FinalContent
   content_delta?: ContentDelta
   is_final?: IsFinal
   created_at: CreatedAt

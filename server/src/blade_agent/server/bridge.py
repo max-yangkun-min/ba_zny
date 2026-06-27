@@ -429,7 +429,8 @@ def _read_agent_board_final_content(project: Any, payload: dict[str, Any]) -> st
             return None
         if not resolved.is_file():
             return None
-        return _truncate_content_preview(resolved.read_text(encoding="utf-8", errors="replace"))
+        with resolved.open("r", encoding="utf-8", errors="replace") as file:
+            return _truncate_content_preview(file.read(_FILE_OP_CONTENT_PREVIEW_LIMIT + 1))
     except Exception:
         return None
 
