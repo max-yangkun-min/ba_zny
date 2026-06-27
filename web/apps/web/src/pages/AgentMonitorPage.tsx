@@ -1,4 +1,3 @@
-import { AgentBoardHeader } from "@/components/layout/AgentBoardHeader"
 import { getSocket } from "@blade-hq/agent-kit/react"
 import { resolveEffectiveTheme, useUiStore } from "@blade-hq/agent-kit/react"
 import { useQuery } from "@tanstack/react-query"
@@ -355,8 +354,6 @@ export function AgentMonitorPage() {
 
   return (
     <main className="flex h-screen flex-col overflow-hidden bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
-      <AgentBoardHeader />
-
       <div className="flex items-center justify-between gap-4 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-5 py-1.5">
         <div className="flex min-w-0 items-center gap-2.5">
           <button
