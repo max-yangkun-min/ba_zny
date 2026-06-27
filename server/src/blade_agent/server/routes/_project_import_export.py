@@ -504,17 +504,17 @@ def _import_from_tar(
         old_config_id = t.get("agent_config_id")
         old_sid = t.get("session_id")
 
-        status_str = t.get("status", "not_started")
-        # Reset in_progress to not_started
-        if status_str == AgentBoardTaskStatus.IN_PROGRESS:
-            status_str = AgentBoardTaskStatus.NOT_STARTED
+        status = AgentBoardTaskStatus.from_db(t.get("status", "not_started"))
+        # Reset running tasks because imported sessions are not still executing.
+        if status == AgentBoardTaskStatus.RUNNING:
+            status = AgentBoardTaskStatus.TODO
             old_sid = None
 
         new_task = store.create_task(
             project_id=new_project_id,
             title=t.get("title", ""),
             description=t.get("description", ""),
-            status=AgentBoardTaskStatus.from_db(status_str),
+            status=status,
             assignee_type=t.get("assignee_type", "user"),
             assignee_name=t.get("assignee_name", ""),
             agent_config_id=old_config_to_new.get(old_config_id) if old_config_id else None,
@@ -645,5 +645,4 @@ def _extract_tar_dir(tf: tarfile.TarFile, prefix: str, target_dir: Path) -> None
             continue
         with open(target_path, "wb") as dst:
             shutil.copyfileobj(src, dst)
-
 

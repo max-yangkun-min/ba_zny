@@ -218,14 +218,14 @@ class SocketBridge(EventHandler):
         if not isinstance(raw_arguments, str):
             return []
         action = str(payload.get("action") or "")
-        partial_path = _extract_json_string_field_partial(raw_arguments, ("file_path", "path"))
+        partial_path = _extract_json_string_field_complete(raw_arguments, ("file_path", "path"))
         if not partial_path:
             return []
         payload["file_path"] = partial_path
         content = _partial_file_op_content_preview(action, raw_arguments)
         if not content:
             return []
-        key = _file_op_stream_key(payload)
+        key = _file_op_offset_key(payload)
         previous_len = self._agent_board_file_op_offsets.get(key, 0)
         if len(content) <= previous_len:
             return []
@@ -239,7 +239,7 @@ class SocketBridge(EventHandler):
         payloads = _file_op_payloads_from_response(event, self.session_id, include_empty=True)
         final_payloads: list[dict[str, Any]] = []
         for payload in payloads:
-            key = _file_op_stream_key(payload)
+            key = _file_op_offset_key(payload)
             full_content = str(payload.get("content_preview") or "")
             previous_len = self._agent_board_file_op_offsets.pop(key, 0)
             if not full_content and previous_len <= 0:
@@ -374,13 +374,12 @@ def _file_op_payloads_from_response(
     return payloads
 
 
-def _file_op_stream_key(payload: dict[str, Any]) -> str:
+def _file_op_offset_key(payload: dict[str, Any]) -> str:
     return ":".join(
         [
             str(payload.get("session_id") or ""),
             str(payload.get("tool_call_id") or ""),
             str(payload.get("action") or ""),
-            str(payload.get("file_path") or ""),
         ]
     )
 
@@ -399,11 +398,11 @@ def _file_op_content_preview(action: str, args: dict[str, Any]) -> str:
                 continue
             old_text = edit.get("old_text")
             new_text = edit.get("new_text")
-            if not isinstance(new_text, str) or not new_text:
+            if not isinstance(new_text, str):
                 continue
             if isinstance(old_text, str) and old_text:
                 chunks.append(f"# edit {index}\n{_format_diff_block('-', old_text)}\n{_format_diff_block('+', new_text)}")
-            else:
+            elif new_text:
                 chunks.append(f"# edit {index}\n{_format_diff_block('+', new_text)}")
         return _truncate_content_preview("\n".join(chunks))
     return ""
@@ -472,7 +471,19 @@ def _extract_json_string_field_partial(raw: str, names: tuple[str, ...]) -> str:
     return ""
 
 
+def _extract_json_string_field_complete(raw: str, names: tuple[str, ...]) -> str:
+    for name in names:
+        values = _extract_all_json_string_fields(raw, name, require_closed=True)
+        if values:
+            return values[-1]
+    return ""
+
+
 def _extract_all_json_string_field_partials(raw: str, name: str) -> list[str]:
+    return _extract_all_json_string_fields(raw, name, require_closed=False)
+
+
+def _extract_all_json_string_fields(raw: str, name: str, *, require_closed: bool) -> list[str]:
     marker = f'"{name}"'
     values: list[str] = []
     search_from = 0
@@ -486,23 +497,25 @@ def _extract_all_json_string_field_partials(raw: str, name: str) -> list[str]:
         quote_index = raw.find('"', colon_index + 1)
         if quote_index < 0:
             return values
-        values.append(_read_partial_json_string(raw, quote_index + 1))
+        value, closed = _read_json_string(raw, quote_index + 1)
+        if closed or not require_closed:
+            values.append(value)
         search_from = quote_index + 1
 
 
-def _read_partial_json_string(raw: str, start: int) -> str:
+def _read_json_string(raw: str, start: int) -> tuple[str, bool]:
     chars: list[str] = []
     index = start
     while index < len(raw):
         char = raw[index]
         if char == '"':
-            return "".join(chars)
+            return "".join(chars), True
         if char != "\\":
             chars.append(char)
             index += 1
             continue
         if index + 1 >= len(raw):
-            return "".join(chars)
+            return "".join(chars), False
         escaped = raw[index + 1]
         if escaped == "n":
             chars.append("\n")
@@ -522,7 +535,7 @@ def _read_partial_json_string(raw: str, start: int) -> str:
         else:
             chars.append(escaped)
         index += 2
-    return "".join(chars)
+    return "".join(chars), False
 
 
 def _truncate_content_preview(content: str) -> str:
