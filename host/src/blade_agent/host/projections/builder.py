@@ -266,6 +266,8 @@ class ProjectionBuilder:
             return self._sync_patch(state)
 
         if event_type == "llm:tool_call:created":
+            if "arguments_delta" in payload:
+                return None
             self._upsert_tool_call(
                 state,
                 tool_call_id=str(payload.get("id") or ""),

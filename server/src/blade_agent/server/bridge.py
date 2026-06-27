@@ -129,6 +129,7 @@ class SocketBridge(EventHandler):
         self.chat_started = False
         self.chat_ended = False
         self._agent_board_file_op_offsets: dict[str, int] = {}
+        self._agent_board_tool_call_arguments: dict[str, str] = {}
 
     def on_event(self, event: Event) -> None:
         if event.type == "chat:start":
@@ -178,20 +179,20 @@ class SocketBridge(EventHandler):
             )
 
     def _maybe_emit_agent_board_file_op(self, event: Event) -> None:
-        if event.type == "llm:tool_call:created":
-            payloads = self._agent_board_file_op_payloads_from_partial(event)
-        elif event.type == "llm:response:done":
-            payloads = self._agent_board_file_op_payloads_from_response(event)
-        else:
-            return
-        if not payloads:
-            return
         try:
             from blade_agent.server.deps import get_agent_board_store
             from blade_agent.server.routes.agent_board import agent_board_project_room
 
             project = get_agent_board_store().get_by_session(event.session_id or self.session_id)
             if project is None:
+                return
+            if event.type == "llm:tool_call:created":
+                payloads = self._agent_board_file_op_payloads_from_partial(event, project)
+            elif event.type == "llm:response:done":
+                payloads = self._agent_board_file_op_payloads_from_response(event)
+            else:
+                return
+            if not payloads:
                 return
             for payload in payloads:
                 payload["project_id"] = project.id
@@ -209,8 +210,17 @@ class SocketBridge(EventHandler):
         except Exception:
             return
 
-    def _agent_board_file_op_payloads_from_partial(self, event: Event) -> list[dict[str, Any]]:
-        payload = _file_op_payload_from_event(event, self.session_id)
+    def _agent_board_file_op_payloads_from_partial(
+        self, event: Event, project: Any
+    ) -> list[dict[str, Any]]:
+        payload = _file_op_payload_from_event(
+            _event_with_accumulated_tool_arguments(
+                event,
+                self.session_id,
+                self._agent_board_tool_call_arguments,
+            ),
+            self.session_id,
+        )
         if payload is None:
             return []
         function = event.payload.get("function")
@@ -222,6 +232,8 @@ class SocketBridge(EventHandler):
         if not partial_path:
             return []
         payload["file_path"] = partial_path
+        if not _agent_board_path_ready_for_partial(project, payload):
+            return []
         content = _partial_file_op_content_preview(action, raw_arguments)
         if not content:
             return []
@@ -248,6 +260,11 @@ class SocketBridge(EventHandler):
             payload["content_delta"] = previous_len > 0
             payload["is_final"] = True
             final_payloads.append(payload)
+        _clear_tool_call_argument_accumulators(
+            event,
+            self.session_id,
+            self._agent_board_tool_call_arguments,
+        )
         return final_payloads
 
     def _emit_projection_result(
@@ -310,6 +327,52 @@ def _parse_tool_arguments(value: Any) -> dict[str, Any]:
     except Exception:
         return {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+def _event_with_accumulated_tool_arguments(
+    event: Event,
+    fallback_session_id: str,
+    accumulator: dict[str, str],
+) -> Event:
+    arguments_delta = event.payload.get("arguments_delta")
+    if not isinstance(arguments_delta, str):
+        return event
+    payload = dict(event.payload)
+    function = payload.get("function")
+    next_function = dict(function) if isinstance(function, dict) else {}
+    key = _tool_call_delta_key(payload, event.session_id or fallback_session_id)
+    full_arguments = f"{accumulator.get(key, '')}{arguments_delta}"
+    accumulator[key] = full_arguments
+    next_function["arguments"] = full_arguments
+    payload["function"] = next_function
+    return Event(
+        type=event.type,
+        payload=payload,
+        timestamp=event.timestamp,
+        session_id=event.session_id,
+    )
+
+
+def _tool_call_delta_key(payload: dict[str, Any], session_id: str) -> str:
+    return ":".join(
+        [
+            session_id,
+            str(payload.get("index") or ""),
+        ]
+    )
+
+
+def _clear_tool_call_argument_accumulators(
+    event: Event,
+    fallback_session_id: str,
+    accumulator: dict[str, str],
+) -> None:
+    tool_calls = event.payload.get("tool_calls")
+    if not isinstance(tool_calls, list):
+        return
+    session_id = event.session_id or fallback_session_id
+    for index, _tool_call in enumerate(tool_calls):
+        accumulator.pop(f"{session_id}:{index}", None)
 
 
 def _file_op_payload_from_event(event: Event, fallback_session_id: str) -> dict[str, Any] | None:
@@ -415,6 +478,34 @@ def _read_agent_board_final_content(project: Any, payload: dict[str, Any]) -> st
     if not file_path:
         return None
     try:
+        resolved = _resolve_agent_board_payload_path(project, file_path)
+        if resolved is None:
+            return None
+        if not resolved.is_file():
+            return None
+        with resolved.open("r", encoding="utf-8", errors="replace") as file:
+            return _truncate_content_preview(file.read(_FILE_OP_CONTENT_PREVIEW_LIMIT + 1))
+    except Exception:
+        return None
+
+
+def _agent_board_path_ready_for_partial(project: Any, payload: dict[str, Any]) -> bool:
+    action = str(payload.get("action") or "")
+    file_path = str(payload.get("file_path") or "").strip()
+    resolved = _resolve_agent_board_payload_path(project, file_path)
+    if resolved is None:
+        return False
+    if action in {"Edit", "MultiEdit"}:
+        return resolved.is_file()
+    if action == "Write":
+        return resolved.is_file() if resolved.exists() else resolved.parent.is_dir()
+    return False
+
+
+def _resolve_agent_board_payload_path(project: Any, file_path: str) -> Path | None:
+    if not file_path:
+        return None
+    try:
         from blade_agent.server.routes.agent_board import _get_user_home_or_raise, _resolve_dir_path
 
         user_home = _get_user_home_or_raise(str(project.user_id))
@@ -426,10 +517,7 @@ def _read_agent_board_final_content(project: Any, payload: dict[str, Any]) -> st
             resolved = (project_root / requested).resolve()
         if resolved != project_root and project_root not in resolved.parents:
             return None
-        if not resolved.is_file():
-            return None
-        with resolved.open("r", encoding="utf-8", errors="replace") as file:
-            return _truncate_content_preview(file.read(_FILE_OP_CONTENT_PREVIEW_LIMIT + 1))
+        return resolved
     except Exception:
         return None
 

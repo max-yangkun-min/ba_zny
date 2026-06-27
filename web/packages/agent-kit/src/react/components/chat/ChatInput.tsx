@@ -1507,15 +1507,16 @@ export function ChatInput({
 
     editor.chain().focus("end").insertContent(text).run()
   })
+  const editorReady = editor != null
 
   useEffect(() => {
-    if (!draftAppends?.length) {
+    if (!editorReady || !draftAppends?.length) {
       return
     }
 
     applyDraftAppends()
-    // applyDraftAppends 通过 useEffectEvent 读取最新 editor；这里由草稿队列变化触发消费。
-  }, [applyDraftAppends, draftAppends])
+    // 草稿可能早于 TipTap editor 就绪入队；editorReady 变化时需要重跑一次消费。
+  }, [applyDraftAppends, draftAppends, editorReady])
 
   const applySendRequests = useEffectEvent(() => {
     if (!activeSessionId) {

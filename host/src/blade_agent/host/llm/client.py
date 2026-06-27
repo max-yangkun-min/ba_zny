@@ -606,18 +606,19 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                                             )
                                         )
                                 if tool_call_delta.function.arguments:
-                                    acc["arguments"] += tool_call_delta.function.arguments
+                                    arguments_delta = tool_call_delta.function.arguments
+                                    acc["arguments"] += arguments_delta
                                     if on_tool_call_created:
                                         on_tool_call_created(
-                                            ChoiceDeltaToolCall(
-                                                index=index,
-                                                id=acc["id"],
-                                                type="function",
-                                                function=ChoiceDeltaToolCallFunction(
-                                                    name=acc["name"],
-                                                    arguments=acc["arguments"],
-                                                ),
-                                            )
+                                            {
+                                                "index": index,
+                                                "id": acc["id"],
+                                                "type": "function",
+                                                "function": {
+                                                    "name": acc["name"],
+                                                },
+                                                "arguments_delta": arguments_delta,
+                                            }
                                         )
             except Exception as exc:
                 _raise_if_image_input_unsupported(exc, profile)

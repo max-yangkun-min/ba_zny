@@ -1,4 +1,4 @@
-import { getSocket } from "@blade-hq/agent-kit/react"
+import { apiFetch, getSocket } from "@blade-hq/agent-kit/react"
 import { resolveEffectiveTheme, useUiStore } from "@blade-hq/agent-kit/react"
 import { useQuery } from "@tanstack/react-query"
 import {
@@ -79,21 +79,24 @@ const REPLAY_GROUP_GAP_MS = 220
 const MAX_VISIBLE_TABS = 10
 
 async function fetchProject(projectId: string): Promise<AgentBoardProject> {
-  const resp = await fetch(`${API}/projects/${projectId}`)
-  if (!resp.ok) throw new Error("Failed to load project")
-  return resp.json()
+  return apiFetch<AgentBoardProject>(`${API}/projects/${projectId}`)
 }
 
 async function fetchProjectSessions(projectId: string): Promise<AgentBoardSession[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/sessions`)
-  if (!resp.ok) return []
-  return resp.json()
+  try {
+    return await apiFetch<AgentBoardSession[]>(`${API}/projects/${projectId}/sessions`)
+  } catch {
+    return []
+  }
 }
 
 async function fetchProjectFileOps(projectId: string): Promise<AgentBoardFileOp[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/file-ops?limit=200`)
-  if (!resp.ok) return []
-  const data = await resp.json()
+  let data: { items?: AgentBoardFileOp[] }
+  try {
+    data = await apiFetch<{ items?: AgentBoardFileOp[] }>(`${API}/projects/${projectId}/file-ops?limit=200`)
+  } catch {
+    return []
+  }
   return Array.isArray(data.items) ? data.items : []
 }
 
