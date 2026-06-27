@@ -1,10 +1,12 @@
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
 import { CenterPanel } from "@/components/layout/CenterPanel"
 import { AgentBoardHeader } from "@/components/layout/AgentBoardHeader"
+import { HeaderActions } from "@/components/layout/HeaderActions"
 import { AgentBoardPanel } from "@/components/agent-board/AgentBoardPanel"
 import { ProjectChangesPanel } from "@/components/agent-board/ProjectChangesPanel"
 import {
   sessionsApi,
+  useAuthStore,
   useChatStore,
   useSessionStore,
   type MessageContentPart,
@@ -37,7 +39,6 @@ import {
   Plus,
   Rocket,
   Save,
-  Settings,
   X,
 } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -113,6 +114,14 @@ interface AgentBoardGitStatus {
   branch: string
   remote_url: string
   changes: AgentBoardGitChange[]
+}
+
+const BIZ_ROLE_DISPLAY_NAME: Record<string, string> = {
+  default: "开发智能体",
+}
+
+function displayBizRole(bizRoleId: string): string {
+  return BIZ_ROLE_DISPLAY_NAME[bizRoleId] ?? bizRoleId
 }
 
 async function fetchProject(id: string): Promise<AgentBoardProject> {
@@ -374,6 +383,8 @@ export function AgentBoardProjectPage() {
   })
   const headerGit = headerGitQuery.data
   const [showAgentSettings, setShowAgentSettings] = useState(false)
+  const user = useAuthStore((s) => s.user)
+  const logout = useAuthStore((s) => s.logout)
 
   if (isCanonicalProjectRoute) {
     const canonicalTabs = CANONICAL_PROJECT_TAB_ORDER.map((key) => TABS.find((tab) => tab.key === key))
@@ -385,7 +396,7 @@ export function AgentBoardProjectPage() {
             <button
               type="button"
               className="shrink-0 rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-              onClick={() => window.history.back()}
+              onClick={() => navigate("/projects")}
               title="返回"
             >
               <ArrowLeft size={16} />
@@ -443,14 +454,11 @@ export function AgentBoardProjectPage() {
             >
               <MonitorDot size={14} />
             </a>
-            <button
-              type="button"
-              className="shrink-0 rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-              onClick={() => setShowAgentSettings(true)}
-              title="智能体配置"
-            >
-              <Settings size={14} />
-            </button>
+            <HeaderActions
+              avatarUrl={user?.avatar_url}
+              displayName={user?.display_name || user?.username}
+              onLogout={logout}
+            />
           </div>
 
           <div className="min-h-0 flex-1 overflow-hidden">
@@ -501,7 +509,7 @@ export function AgentBoardProjectPage() {
           <button
             type="button"
             className="shrink-0 rounded-md border border-[hsl(var(--border))] p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-            onClick={() => window.history.back()}
+            onClick={() => navigate("/projects")}
             title="返回项目列表"
           >
             <ArrowLeft size={14} />
@@ -538,14 +546,11 @@ export function AgentBoardProjectPage() {
           >
             <MonitorDot size={14} />
           </a>
-          <button
-            type="button"
-            className="shrink-0 rounded-md border border-[hsl(var(--border))] p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-            onClick={() => setShowAgentSettings(true)}
-            title="智能体配置"
-          >
-            <Settings size={14} />
-          </button>
+          <HeaderActions
+            avatarUrl={user?.avatar_url}
+            displayName={user?.display_name || user?.username}
+            onLogout={logout}
+          />
         </div>
       </div>
 
@@ -725,7 +730,7 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
       }
       const storeSession = allStoreSessions.find((s) => s.id === factorySession.session_id)
       const intent = storeSession?.intent
-      const typeLabel = factorySession.biz_role_id
+      const typeLabel = displayBizRole(factorySession.biz_role_id)
       if (intent && intent !== typeLabel) return intent
       return factorySession.label || typeLabel
     },
@@ -887,7 +892,7 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
               sessions.map((session) => {
                 const isActive = session.session_id === (activeSession?.session_id ?? null)
                 const isWorkerSession = isWorkerTaskSession(session)
-                const typeLabel = isWorkerSession ? "卡片后台" : session.biz_role_id
+                const typeLabel = isWorkerSession ? "卡片后台" : displayBizRole(session.biz_role_id)
                 const title = getSessionTitle(session)
                 return (
                   <div
@@ -999,13 +1004,15 @@ function ChatTaskSidePanel({ projectId, project, sessionId }: { projectId: strin
         ))}
       </nav>
       <div className="min-h-0 flex-1 overflow-hidden">
-        {tab === "board" && project ? (
-          <AgentBoardPanel
-            projectId={projectId}
-            project={project}
-            variant="compact"
-            routeBase={`/p/${projectId}/tasks`}
-          />
+        {project ? (
+          <div className={tab === "board" ? "h-full" : "hidden"}>
+            <AgentBoardPanel
+              projectId={projectId}
+              project={project}
+              variant="compact"
+              routeBase={`/p/${projectId}/tasks`}
+            />
+          </div>
         ) : null}
         {tab === "files" && project ? (
           <CodePanel project={project} sessionId={sessionId ?? undefined} />
@@ -2055,27 +2062,27 @@ export function PublishPanel({ projectId }: { projectId: string }) {
     : "等待预览"
 
   return (
-    <div className="flex h-full min-h-0 bg-[#fafafa]">
-      <main className="min-w-0 flex-1 overflow-y-auto bg-[#fbfbfc]">
-        <section className="border-b border-[hsl(var(--border))] bg-white px-6 py-5">
+    <div className="flex h-full min-h-0 bg-background">
+      <main className="min-w-0 flex-1 overflow-y-auto bg-background">
+        <section className="border-b border-border bg-card px-6 py-5">
           <div className="mb-3 flex items-center gap-2">
-            <span className="grid h-6 w-6 place-items-center rounded-lg bg-emerald-50 text-xs font-bold text-emerald-600">
+            <span className="grid h-7 w-7 place-items-center rounded-lg bg-emerald-50 text-sm font-bold text-emerald-600 dark:bg-emerald-950 dark:text-emerald-400">
               1
             </span>
-            <h3 className="text-sm font-semibold">开发预览</h3>
-            <span className="rounded-md border border-emerald-100 bg-emerald-50 px-2 py-0.5 text-[10.5px] font-medium text-emerald-700">
+            <h3 className="text-base font-semibold text-foreground">开发预览</h3>
+            <span className="rounded-md border border-emerald-100 bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-400">
               临时 · 仅你可见
             </span>
             <div className="flex-1" />
-            <span className={`inline-flex items-center gap-1 text-[11px] ${probeDisplay.textClass}`}>
-              <span className={`h-1.5 w-1.5 rounded-full ${probeDisplay.dotClass}`} />
+            <span className={`inline-flex items-center gap-1 text-sm ${probeDisplay.textClass}`}>
+              <span className={`h-2 w-2 rounded-full ${probeDisplay.dotClass}`} />
               {activeApp ? activeStatusLabel : "未创建"}
             </span>
           </div>
 
-          <div className="mb-3 flex items-center gap-2 rounded-lg border border-[hsl(var(--border))] bg-[#fbfbfc] px-3 py-2">
-            <ArrowUpRight size={14} className="text-[#5b5bd6]" />
-            <span className="min-w-0 flex-1 truncate font-mono text-xs text-[#5b5bd6]">
+          <div className="mb-3 flex items-center gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2.5">
+            <ArrowUpRight size={15} className="text-primary" />
+            <span className="min-w-0 flex-1 truncate font-mono text-sm text-primary">
               {serviceUrl || "等待开发会话发布预览地址"}
             </span>
             {serviceUrl ? (
@@ -2083,37 +2090,37 @@ export function PublishPanel({ projectId }: { projectId: string }) {
                 href={serviceUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="rounded-md border border-[hsl(var(--border))] bg-white px-2.5 py-1 text-[11.5px] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]"
+                className="rounded-md border border-border bg-card px-3 py-1.5 text-sm text-foreground hover:bg-accent"
               >
                 打开预览
               </a>
             ) : null}
           </div>
 
-          <p className="text-[12.5px] leading-6 text-[hsl(var(--muted-foreground))]">
+          <p className="text-sm leading-6 text-muted-foreground">
             随智能体改动自动更新，用于联调与确认；不对外，不占用正式地址。
           </p>
 
-          <div className="mt-3 overflow-hidden rounded-lg border border-[hsl(var(--border))]">
-            <div className="flex items-center gap-2 bg-[#fafafa] px-3 py-2 text-[11.5px] text-[hsl(var(--muted-foreground))]">
-              <ChevronRight size={12} />
+          <div className="mt-3 overflow-hidden rounded-lg border border-border">
+            <div className="flex items-center gap-2 bg-muted/30 px-3 py-2.5 text-sm text-muted-foreground">
+              <ChevronRight size={14} />
               运行详情（端口 / 进程 / 输出）
               <div className="flex-1" />
-              <span className="font-mono text-[10.5px] text-emerald-600">
-                {activeApp ? `${activeApp.app_port} -> ${activeApp.host_port}` : "waiting"}
+              <span className="font-mono text-xs text-emerald-600 dark:text-emerald-400">
+                {activeApp ? `${activeApp.app_port} -> ${activeApp.host_port}` : "等待中"}
               </span>
             </div>
-            <div className="flex flex-wrap gap-2 px-3 py-2 font-mono text-[10.5px] text-[hsl(var(--muted-foreground))]">
+            <div className="flex flex-wrap gap-2 px-3 py-2 font-mono text-xs text-muted-foreground">
               {activeApp ? (
                 <>
-                  <span className="rounded-md bg-[hsl(var(--muted))] px-2 py-1">应用 :{activeApp.app_port}</span>
-                  <span className="rounded-md bg-[hsl(var(--muted))] px-2 py-1">主机 :{activeApp.host_port}</span>
-                  <span className="rounded-md bg-[hsl(var(--muted))] px-2 py-1">
+                  <span className="rounded-md bg-muted px-2 py-1">应用 :{activeApp.app_port}</span>
+                  <span className="rounded-md bg-muted px-2 py-1">主机 :{activeApp.host_port}</span>
+                  <span className="rounded-md bg-muted px-2 py-1">
                     {probeDisplay.label || activeStatusLabel}
                   </span>
                 </>
               ) : (
-                <span className="rounded-md bg-[hsl(var(--muted))] px-2 py-1">
+                <span className="rounded-md bg-muted px-2 py-1">
                   暂无预览端口
                 </span>
               )}
@@ -2121,50 +2128,50 @@ export function PublishPanel({ projectId }: { projectId: string }) {
           </div>
         </section>
 
-        <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] px-6 py-4 text-xs text-[hsl(var(--muted-foreground))]">
+        <div className="flex items-center gap-2 border-b border-border px-6 py-4 text-sm text-muted-foreground">
           <ChevronRight size={14} className="rotate-90" />
           确认无误后，正式发布给真实用户
         </div>
 
-        <section className="border-b border-[hsl(var(--border))] bg-white px-6 py-5">
+        <section className="border-b border-border bg-card px-6 py-5">
           <div className="mb-3 flex items-center gap-2">
-            <span className="grid h-6 w-6 place-items-center rounded-lg bg-[#18181b] text-xs font-bold text-white">
+            <span className="grid h-7 w-7 place-items-center rounded-lg bg-foreground text-sm font-bold text-background">
               2
             </span>
-            <h3 className="text-sm font-semibold">正式发布</h3>
-            <span className="rounded-md bg-[hsl(var(--muted))] px-2 py-0.5 text-[10.5px] font-medium text-[hsl(var(--muted-foreground))]">
+            <h3 className="text-base font-semibold text-foreground">正式发布</h3>
+            <span className="rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
               生产 · 对外
             </span>
             <div className="flex-1" />
-            <span className="text-[11px] text-[hsl(var(--muted-foreground))]">
+            <span className="text-sm text-muted-foreground">
               {apps.length > 0 ? "可发布" : "未部署"}
             </span>
           </div>
-          <p className="mb-4 text-[12.5px] leading-6 text-[hsl(var(--muted-foreground))]">
+          <p className="mb-4 text-sm leading-6 text-muted-foreground">
             稳定地址，面向真实用户访问；发布成功后该应用可进入正式服务列表。
           </p>
           <div className="flex items-center gap-3">
             <button
               type="button"
               disabled={!activeApp}
-              className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#18181b] px-4 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-45"
+              className="inline-flex h-10 items-center gap-2 rounded-lg bg-foreground px-4 text-sm font-medium text-background disabled:cursor-not-allowed disabled:opacity-45"
             >
-              <Rocket size={14} />
+              <Rocket size={15} />
               部署到生产
             </button>
-            <span className="text-[11.5px] text-[hsl(var(--muted-foreground))]">
+            <span className="text-sm text-muted-foreground">
               将使用当前预览中的版本
             </span>
           </div>
         </section>
 
         <section className="px-6 py-5">
-          <div className="mb-3 text-[11px] font-semibold uppercase tracking-[0.06em] text-[hsl(var(--muted-foreground))]">
+          <div className="mb-3 text-xs font-semibold uppercase tracking-[0.06em] text-muted-foreground">
             发布历史
           </div>
           <div className="space-y-3">
             {apps.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-[hsl(var(--border))] bg-white px-4 py-6 text-sm text-[hsl(var(--muted-foreground))]">
+              <div className="rounded-lg border border-dashed border-border bg-card px-4 py-6 text-sm text-muted-foreground">
                 暂无发布记录。开发会话创建预览后会出现在这里。
               </div>
             ) : (
@@ -2176,19 +2183,19 @@ export function PublishPanel({ projectId }: { projectId: string }) {
                   <button
                     key={app.session_id}
                     type="button"
-                    className={`flex w-full items-start gap-3 rounded-lg border bg-white px-4 py-3 text-left ${
-                      isActive ? "border-[#dcdcfb] ring-1 ring-[#dcdcfb]" : "border-[hsl(var(--border))]"
+                    className={`flex w-full items-start gap-3 rounded-lg border bg-card px-4 py-3 text-left ${
+                      isActive ? "border-primary/40 ring-1 ring-primary/40" : "border-border"
                     }`}
                     onClick={() => setSelectedSessionId(app.session_id)}
                   >
                     <span className={`mt-1 h-2.5 w-2.5 shrink-0 rounded-full ${dotClass}`} />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm text-[hsl(var(--foreground))]">{app.name}</div>
-                      <div className="mt-1 font-mono text-[11px] text-[hsl(var(--muted-foreground))]">
+                      <div className="truncate text-sm text-foreground">{app.name}</div>
+                      <div className="mt-1 font-mono text-xs text-muted-foreground">
                         :{app.app_port} -&gt; :{app.host_port} · {formatPublishTime(app.created_at)}
                       </div>
                     </div>
-                    <span className="rounded-md border border-emerald-100 bg-emerald-50 px-2 py-0.5 text-[10.5px] text-emerald-700">
+                    <span className="rounded-md border border-emerald-100 bg-emerald-50 px-2 py-0.5 text-xs text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-400">
                       {statusLabel}
                     </span>
                   </button>
@@ -2199,40 +2206,40 @@ export function PublishPanel({ projectId }: { projectId: string }) {
         </section>
       </main>
 
-      <aside className="flex w-[380px] shrink-0 flex-col border-l border-[#2b2b32] bg-[#1c1c20]">
-        <div className="flex h-10 shrink-0 items-center gap-2 border-b border-[#2b2b32] px-4">
-          <span className="text-[11.5px] font-medium text-zinc-200">发布日志</span>
-          <span className="font-mono text-[10.5px] text-zinc-300">preview</span>
+      <aside className="flex w-[380px] shrink-0 flex-col border-l border-border bg-card">
+        <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border px-4">
+          <span className="text-sm font-medium text-foreground">发布日志</span>
+          <span className="font-mono text-xs text-muted-foreground">预览</span>
           <div className="flex-1" />
           <button
             type="button"
-            className="grid h-6 w-6 place-items-center rounded text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+            className="grid h-6 w-6 place-items-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
             title="刷新"
             onClick={() => void appsQuery.refetch()}
           >
-            <RefreshCw size={12} className={appsQuery.isFetching ? "animate-spin" : ""} />
+            <RefreshCw size={13} className={appsQuery.isFetching ? "animate-spin" : ""} />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto p-4 font-mono text-[11px] leading-7 text-zinc-200">
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 font-mono text-sm leading-7 text-foreground">
           {appsQuery.isLoading || sessionsQuery.isLoading ? (
-            <div className="flex items-center gap-2 text-zinc-200">
-              <Loader2 size={13} className="animate-spin" />
-              loading publish state...
+            <div className="flex items-center gap-2 text-muted-foreground">
+              <Loader2 size={14} className="animate-spin" />
+              加载发布状态...
             </div>
           ) : activeApp ? (
             <>
-              <div><span className="text-emerald-300">$</span> blade publish preview</div>
-              <div>app: {activeApp.name}</div>
-              <div>port: {activeApp.app_port} -&gt; {activeApp.host_port}</div>
-              <div>status: {activeStatusLabel}</div>
-              <div>probe: {probeDisplay.label || "checking"}</div>
-              <div className="text-emerald-300">preview ready: {serviceUrl}</div>
+              <div><span className="text-emerald-400">$</span> blade publish preview</div>
+              <div>应用: {activeApp.name}</div>
+              <div>端口: {activeApp.app_port} -&gt; {activeApp.host_port}</div>
+              <div>状态: {activeStatusLabel}</div>
+              <div>探测: {probeDisplay.label || "检测中"}</div>
+              <div className="text-emerald-400">预览就绪: {serviceUrl}</div>
             </>
           ) : (
             <>
-              <div><span className="text-emerald-300">$</span> waiting for preview</div>
-              <div>no published app for this project yet</div>
-              <div>ask the agent to start a development preview</div>
+              <div><span className="text-emerald-400">$</span> 等待预览</div>
+              <div>当前项目暂无已发布的应用</div>
+              <div>请通过智能体启动开发预览</div>
             </>
           )}
         </div>
@@ -2400,7 +2407,7 @@ export function ServicePanel({ projectId }: { projectId: string }) {
     const ports = detail.ports ?? []
     if (ports.length === 0) return []
     const storeSession = allStoreSessions.find((s) => s.id === fs.session_id)
-    const typeLabel = serviceLabelMap[fs.session_type] ?? fs.session_type
+    const typeLabel = serviceLabelMap[fs.session_type] ?? displayBizRole(fs.session_type)
     const title = storeSession?.intent && storeSession.intent !== typeLabel
       ? storeSession.intent
       : fs.label || typeLabel || "对话"

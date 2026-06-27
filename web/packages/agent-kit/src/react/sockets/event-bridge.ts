@@ -508,12 +508,20 @@ export class AgentSocket {
     s.on("turn:start", (data: TurnProjection & { session_id?: string }) => {
       const sessionId = this._resolveSessionId(data)
       if (!sessionId) return
+      if (!useChatStore.getState().isStreaming[sessionId]) {
+        useSessionStore.getState().updateSessionStatus(sessionId, "running")
+        useChatStore.getState().setStreaming(sessionId, true)
+      }
       applyTurn(sessionId, data)
     })
 
     s.on("turn:patch", (data: PatchEnvelope & { session_id?: string }) => {
       const sessionId = this._resolveSessionId(data)
       if (!sessionId) return
+      if (!useChatStore.getState().isStreaming[sessionId]) {
+        useSessionStore.getState().updateSessionStatus(sessionId, "running")
+        useChatStore.getState().setStreaming(sessionId, true)
+      }
       if (data.data.workspace_changed) {
         notifyWorkspaceFilesChanged(sessionId)
       }
@@ -1037,6 +1045,9 @@ export class AgentSocket {
       useUiStore.getState().clearArtifacts()
       useCardStateStore.getState().clearAllStates()
     }
+    if (this.joinedSessions.has(sessionId)) {
+      this._refreshRunningState(sessionId)
+    }
     void this._ensureJoined(sessionId)
   }
 
@@ -1133,6 +1144,23 @@ export class AgentSocket {
 
     this.pendingJoins.set(sessionId, join)
     return join
+  }
+
+  private _refreshRunningState(sessionId: string) {
+    this.socket.timeout(5_000).emit(
+      "session:subscribe",
+      { session_id: sessionId },
+      (err: Error | null, response?: { ok?: boolean; is_running?: boolean }) => {
+        if (err || !response) return
+        if (response.is_running) {
+          useSessionStore.getState().updateSessionStatus(sessionId, "running")
+          useChatStore.getState().setStreaming(sessionId, true)
+        } else if (useChatStore.getState().isStreaming[sessionId]) {
+          useChatStore.getState().setStreaming(sessionId, false)
+          void this._syncSessionTurnsFromHistory(sessionId)
+        }
+      },
+    )
   }
 
   private _shouldWaitForJoinBeforeSend(sessionId: string): boolean {

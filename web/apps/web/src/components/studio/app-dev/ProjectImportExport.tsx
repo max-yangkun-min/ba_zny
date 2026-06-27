@@ -62,13 +62,13 @@ function DirTreeNode({
   return (
     <div>
       <div
-        className="flex items-center gap-1 rounded-lg py-1 pr-2 text-sm hover:bg-[#f0f1f4]"
+        className="flex items-center gap-1 rounded-lg py-1 pr-2 text-sm hover:bg-accent"
         style={{ paddingLeft: `${depth * 16 + 4}px` }}
       >
         <button
           type="button"
           onClick={handleExpand}
-          className="grid h-5 w-5 shrink-0 place-items-center rounded text-[#9ca1ad] hover:text-[#4f5563]"
+          className="grid h-5 w-5 shrink-0 place-items-center rounded text-muted-foreground hover:text-foreground"
         >
           {loading ? (
             <Loader2 size={12} className="animate-spin" />
@@ -85,16 +85,16 @@ function DirTreeNode({
             checked={isSelected}
             onChange={() => onToggleSelect(dir.path)}
             disabled={disabled}
-            className="h-3.5 w-3.5 shrink-0 rounded border-[#d8dae1]"
+            className="h-3.5 w-3.5 shrink-0 rounded border-input"
           />
           {expanded ? (
-            <FolderOpen size={14} className="shrink-0 text-[#8b8fa0]" />
+            <FolderOpen size={14} className="shrink-0 text-muted-foreground" />
           ) : (
-            <Folder size={14} className="shrink-0 text-[#8b8fa0]" />
+            <Folder size={14} className="shrink-0 text-muted-foreground" />
           )}
-          <span className="truncate text-[#4f5563]">{dir.name}</span>
+          <span className="truncate text-secondary-foreground">{dir.name}</span>
           {dir.is_project_root ? (
-            <span className="shrink-0 rounded bg-[#5b5bd6]/10 px-1.5 py-0.5 text-xs text-[#5b5bd6]">
+            <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">
               项目根目录
             </span>
           ) : null}
@@ -161,7 +161,7 @@ function nameToFolderName(name: string): string {
     .trim()
     .toLowerCase()
     .replace(/\s+/g, "-")
-    .replace(/[^\w\u4e00-\u9fff-]/g, "")
+    .replace(/[^\w一-鿿-]/g, "")
     .slice(0, 60)
 }
 
@@ -300,20 +300,20 @@ export function ExportProjectDialog({
   }, [onClose, exporting])
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/10 p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
       <button type="button" aria-label="关闭" className="absolute inset-0 cursor-default" onClick={exporting ? undefined : onClose} />
-      <div className="relative w-full max-w-[500px] rounded-[18px] bg-white p-8 shadow-[0_26px_80px_rgba(24,24,27,0.22)]">
+      <div className="relative w-full max-w-[500px] rounded-2xl bg-card p-8 shadow-xl">
         <button
           type="button"
           onClick={onClose}
           disabled={exporting}
-          className="absolute right-5 top-5 grid h-9 w-9 place-items-center rounded-full text-[#9ca1ad] hover:bg-[#f2f3f6] hover:text-[#4f5563] disabled:opacity-50"
+          className="absolute right-5 top-5 grid h-9 w-9 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
           aria-label="关闭"
         >
           <X size={18} />
         </button>
-        <h2 className="text-2xl font-semibold tracking-normal text-[#24262d]">导出项目</h2>
-        <p className="mt-2 text-base text-[#858996]">{project.name}</p>
+        <h2 className="text-2xl font-semibold tracking-normal text-foreground">导出项目</h2>
+        <p className="mt-2 text-base text-muted-foreground">{project.name}</p>
 
         <div className="mt-6 grid gap-4">
           <label className="flex items-center gap-3 text-base">
@@ -322,29 +322,29 @@ export function ExportProjectDialog({
               checked={includeSessions}
               onChange={(e) => setIncludeSessions(e.target.checked)}
               disabled={exporting}
-              className="h-4 w-4 rounded border-[#d8dae1]"
+              className="h-4 w-4 rounded border-input"
             />
-            <span className="text-[#333640]">包含会话历史</span>
+            <span className="text-foreground">包含会话历史</span>
           </label>
-          <p className="text-sm text-[#a2a6b1]">
+          <p className="text-sm text-muted-foreground">
             {includeSessions ? "将导出所有会话的完整对话记录" : "仅导出项目文件和看板数据"}
           </p>
 
           {/* 工作空间目录树选择器 */}
-          <div className="rounded-[12px] border border-[#e4e5ea] bg-[#fbfbfc] p-4">
+          <div className="rounded-xl border border-border bg-muted/30 p-4">
             <div className="mb-2 flex items-center justify-between">
-              <p className="text-sm font-medium text-[#333640]">选择要导出的工作空间目录</p>
+              <p className="text-sm font-medium text-foreground">选择要导出的工作空间目录</p>
               {selectedPaths.size > 0 ? (
-                <span className="text-xs text-[#858996]">已选 {selectedPaths.size} 个</span>
+                <span className="text-xs text-muted-foreground">已选 {selectedPaths.size} 个</span>
               ) : null}
             </div>
             {loadingDirs ? (
-              <div className="flex items-center gap-2 py-2 text-sm text-[#a2a6b1]">
+              <div className="flex items-center gap-2 py-2 text-sm text-muted-foreground">
                 <Loader2 size={14} className="animate-spin" />
                 <span>加载目录列表...</span>
               </div>
             ) : rootDirs.length === 0 ? (
-              <p className="py-2 text-sm text-[#a2a6b1]">暂无可导出的目录</p>
+              <p className="py-2 text-sm text-muted-foreground">暂无可导出的目录</p>
             ) : (
               <div className="max-h-[220px] overflow-y-auto">
                 {rootDirs.map((d) => (
@@ -363,15 +363,15 @@ export function ExportProjectDialog({
           </div>
 
           {progress.length > 0 ? (
-            <div className="max-h-[160px] overflow-y-auto rounded-[12px] border border-[#e4e5ea] bg-[#fbfbfc] p-4 text-sm">
+            <div className="max-h-[160px] overflow-y-auto rounded-xl border border-border bg-muted/30 p-4 text-sm">
               {progress.map((p, i) => (
                 <div key={i} className="flex items-center gap-2 py-1">
                   <Check size={14} className="shrink-0 text-emerald-500" />
-                  <span className="text-[#4f5563]">{p.message}</span>
+                  <span className="text-secondary-foreground">{p.message}</span>
                 </div>
               ))}
               {exporting ? (
-                <div className="flex items-center gap-2 py-1 text-[#a2a6b1]">
+                <div className="flex items-center gap-2 py-1 text-muted-foreground">
                   <Loader2 size={14} className="shrink-0 animate-spin" />
                   <span>处理中...</span>
                 </div>
@@ -379,7 +379,7 @@ export function ExportProjectDialog({
             </div>
           ) : null}
 
-          {error ? <p className="text-sm text-red-600">{error}</p> : null}
+          {error ? <p className="text-sm text-destructive">{error}</p> : null}
         </div>
 
         <div className="mt-7 flex justify-end gap-3">
@@ -387,7 +387,7 @@ export function ExportProjectDialog({
             type="button"
             onClick={onClose}
             disabled={exporting}
-            className="h-11 rounded-[10px] border border-[#d8dae1] px-5 text-base font-medium text-[#6b7280] hover:bg-[#f5f6f8] disabled:opacity-50"
+            className="h-11 rounded-lg border border-border px-5 text-base font-medium text-muted-foreground hover:bg-accent disabled:opacity-50"
           >
             取消
           </button>
@@ -395,7 +395,7 @@ export function ExportProjectDialog({
             type="button"
             disabled={exporting}
             onClick={startExport}
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-[10px] bg-[#5b5bd6] px-6 text-base font-semibold text-white shadow-[0_8px_18px_rgba(72,72,190,0.26)] hover:bg-[#4f4fc7] disabled:opacity-60"
+            className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-[#5b5bd6] px-6 text-base font-semibold text-white shadow-[0_4px_12px_rgba(72,72,190,0.26)] hover:bg-[#4f4fc7] disabled:opacity-60"
           >
             {exporting ? <Loader2 size={17} className="animate-spin" /> : <Download size={17} />}
             {exporting ? "导出中..." : "开始导出"}
@@ -513,19 +513,19 @@ export function ImportProjectDialog({
   }, [onClose, importing])
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/10 p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
       <button type="button" aria-label="关闭" className="absolute inset-0 cursor-default" onClick={importing ? undefined : onClose} />
-      <div className="relative w-full max-w-[560px] rounded-[18px] bg-white p-8 shadow-[0_26px_80px_rgba(24,24,27,0.22)]">
+      <div className="relative w-full max-w-[560px] rounded-2xl bg-card p-8 shadow-xl">
         <button
           type="button"
           onClick={onClose}
           disabled={importing}
-          className="absolute right-5 top-5 grid h-9 w-9 place-items-center rounded-full text-[#9ca1ad] hover:bg-[#f2f3f6] hover:text-[#4f5563] disabled:opacity-50"
+          className="absolute right-5 top-5 grid h-9 w-9 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
           aria-label="关闭"
         >
           <X size={18} />
         </button>
-        <h2 className="text-2xl font-semibold tracking-normal text-[#24262d]">导入项目</h2>
+        <h2 className="text-2xl font-semibold tracking-normal text-foreground">导入项目</h2>
 
         {!preview ? (
           <>
@@ -542,11 +542,11 @@ export function ImportProjectDialog({
                 if (f && !loading) void handleFileSelect(f)
               }}
             >
-              <label className="flex cursor-pointer flex-col items-center gap-4 rounded-[14px] border-2 border-dashed border-[#d5d7df] bg-[#fbfbfc] px-6 py-10 transition hover:border-[#aaaaf2]">
-                <span className="grid h-14 w-14 place-items-center rounded-[14px] border border-[#e4e5ee] bg-white text-[#5b5bd6] shadow-sm">
+              <label className="flex cursor-pointer flex-col items-center gap-4 rounded-xl border-2 border-dashed border-border bg-muted/30 px-6 py-10 transition hover:border-primary">
+                <span className="grid h-14 w-14 place-items-center rounded-xl border border-border bg-card text-primary shadow-sm">
                   <Upload size={27} />
                 </span>
-                <span className="text-base text-[#858996]">
+                <span className="text-base text-muted-foreground">
                   {loading ? "解析归档文件..." : "拖放或点击选择 .tar.gz 导出包"}
                 </span>
                 <input
@@ -560,13 +560,13 @@ export function ImportProjectDialog({
                   }}
                 />
               </label>
-              {error ? <p className="mt-3 text-sm text-red-600">{error}</p> : null}
+              {error ? <p className="mt-3 text-sm text-destructive">{error}</p> : null}
             </div>
             <div className="mt-7 flex justify-end">
               <button
                 type="button"
                 onClick={onClose}
-                className="h-11 rounded-[10px] border border-[#d8dae1] px-5 text-base font-medium text-[#6b7280] hover:bg-[#f5f6f8]"
+                className="h-11 rounded-lg border border-border px-5 text-base font-medium text-muted-foreground hover:bg-accent"
               >
                 取消
               </button>
@@ -575,61 +575,61 @@ export function ImportProjectDialog({
         ) : (
           <>
             <div className="mt-6 grid gap-5">
-              <div className="rounded-[12px] border border-[#e4e5ea] bg-[#fbfbfc] p-5">
-                <p className="text-lg font-semibold text-[#2e3037]">{preview.project_name}</p>
+              <div className="rounded-xl border border-border bg-muted/30 p-5">
+                <p className="text-lg font-semibold text-foreground">{preview.project_name}</p>
                 {preview.description ? (
-                  <p className="mt-1.5 text-base text-[#858996]">{preview.description}</p>
+                  <p className="mt-1.5 text-base text-muted-foreground">{preview.description}</p>
                 ) : null}
                 <div className="mt-3 flex flex-wrap gap-2 text-sm">
                   {preview.include_sessions ? (
-                    <span className="rounded-[8px] border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-emerald-700">
+                    <span className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-400">
                       {preview.session_count} 个会话
                     </span>
                   ) : null}
-                  <span className="rounded-[8px] border border-[#e4e5ea] bg-white px-2.5 py-1 text-[#6f7480]">
+                  <span className="rounded-lg border border-border bg-card px-2.5 py-1 text-muted-foreground">
                     {preview.task_count} 个任务
                   </span>
                 </div>
               </div>
 
               <div className="grid gap-2.5">
-                <span className="text-base font-medium text-[#333640]">项目包含文件目录</span>
-                <p className="text-sm text-[#a2a6b1]">请确认每个文件目录的保存位置</p>
+                <span className="text-base font-medium text-foreground">项目包含文件目录</span>
+                <p className="text-sm text-muted-foreground">请确认每个文件目录的保存位置</p>
                 <div className="grid gap-2">
                   {allDirEntries.map((entry) => {
                     const exists = existsMap[entry.key] ?? false
                     return (
-                      <div key={entry.key} className="rounded-[11px] border border-[#e4e5ea] bg-[#fbfbfc] px-4 py-3">
-                        <p className="mb-2 text-sm text-[#858996]">
-                          原始路径：<span className="font-mono text-[#6f7480]">{entry.originalPath}</span>
+                      <div key={entry.key} className="rounded-xl border border-border bg-muted/30 px-4 py-3">
+                        <p className="mb-2 text-sm text-muted-foreground">
+                          原始路径：<span className="font-mono text-secondary-foreground">{entry.originalPath}</span>
                           {entry.key === PROJECT_FILES_KEY ? (
-                            <span className="ml-2 rounded bg-[#5b5bd6]/10 px-1.5 py-0.5 text-xs text-[#5b5bd6]">
+                            <span className="ml-2 rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">
                               项目文件
                             </span>
                           ) : null}
                         </p>
                         <label className="grid gap-1">
-                          <span className="text-xs text-[#a2a6b1]">保存到</span>
+                          <span className="text-xs text-muted-foreground">保存到</span>
                           <div
-                            className={`flex items-center gap-0 rounded-[9px] border bg-white px-3 text-sm focus-within:ring-4 ${
+                            className={`flex items-center gap-0 rounded-lg border bg-card px-3 text-sm focus-within:ring-4 ${
                               exists
                                 ? "border-amber-400 focus-within:border-amber-400 focus-within:ring-amber-500/15"
-                                : "border-[#d8dae1] focus-within:border-[#aaaaf2] focus-within:ring-[#5b5bd6]/15"
+                                : "border-input focus-within:border-primary focus-within:ring-primary/15"
                             }`}
                           >
-                            <span className="shrink-0 text-[#a2a6b1]">/root/</span>
+                            <span className="shrink-0 text-muted-foreground">/root/</span>
                             <input
                               value={dirTargets[entry.key] ?? ""}
                               onChange={(e) =>
                                 setDirTargets((prev) => ({ ...prev, [entry.key]: e.target.value }))
                               }
                               disabled={importing}
-                              className="min-h-9 min-w-0 flex-1 bg-transparent text-[#30323a] outline-none"
+                              className="min-h-9 min-w-0 flex-1 bg-transparent text-foreground outline-none"
                               placeholder={entry.label}
                             />
                           </div>
                           {exists ? (
-                            <p className="text-xs text-amber-600">该目录已存在，导入将合并到现有内容中</p>
+                            <p className="text-xs text-amber-600 dark:text-amber-400">该目录已存在，导入将合并到现有内容中</p>
                           ) : null}
                         </label>
                       </div>
@@ -638,7 +638,7 @@ export function ImportProjectDialog({
                 </div>
               </div>
 
-              {error ? <p className="text-sm text-red-600">{error}</p> : null}
+              {error ? <p className="text-sm text-destructive">{error}</p> : null}
             </div>
 
             <div className="mt-7 flex justify-end gap-3">
@@ -646,7 +646,7 @@ export function ImportProjectDialog({
                 type="button"
                 onClick={onClose}
                 disabled={importing}
-                className="h-11 rounded-[10px] border border-[#d8dae1] px-5 text-base font-medium text-[#6b7280] hover:bg-[#f5f6f8] disabled:opacity-50"
+                className="h-11 rounded-lg border border-border px-5 text-base font-medium text-muted-foreground hover:bg-accent disabled:opacity-50"
               >
                 取消
               </button>
@@ -654,7 +654,7 @@ export function ImportProjectDialog({
                 type="button"
                 disabled={importing || !projectDirPath}
                 onClick={handleImport}
-                className="inline-flex h-11 items-center justify-center gap-2 rounded-[10px] bg-[#5b5bd6] px-6 text-base font-semibold text-white shadow-[0_8px_18px_rgba(72,72,190,0.26)] hover:bg-[#4f4fc7] disabled:opacity-60"
+                className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-[#5b5bd6] px-6 text-base font-semibold text-white shadow-[0_4px_12px_rgba(72,72,190,0.26)] hover:bg-[#4f4fc7] disabled:opacity-60"
               >
                 {importing ? <Loader2 size={17} className="animate-spin" /> : <Upload size={17} />}
                 {importing ? "导入中..." : "确认导入"}

@@ -170,10 +170,10 @@ function extractTurnText(blocks: Array<{ type: string; content: unknown }>): str
 
 const PROGRESS_COLUMN_BG_CLASS: Record<string, string> = {
   todo: "bg-[hsl(var(--card))]",
-  running: "bg-orange-50/55",
+  running: "bg-orange-50/55 dark:bg-orange-950/20",
   review: "bg-[hsl(var(--card))]",
   done: "bg-[hsl(var(--card))]",
-  archive: "bg-slate-50/60",
+  archive: "bg-slate-50/60 dark:bg-slate-900/30",
 }
 
 const PROGRESS_STATUS_LABEL: Record<ProgressLaneKey, string> = {
@@ -190,6 +190,12 @@ const PROGRESS_STATUS_DISPLAY: Record<ProgressLaneKey, string> = {
   review: "待确认",
   done: "已完成",
   archive: "已归档",
+}
+
+function displayAssigneeName(name: string): string {
+  if (name === "default") return "开发智能体"
+  if (name === "默认智能体") return "开发智能体"
+  return name
 }
 
 function displayTaskText(text: string) {
@@ -215,19 +221,19 @@ function displayTaskText(text: string) {
 }
 
 const PROGRESS_STATUS_PILL_CLASS: Record<string, string> = {
-  todo: "bg-violet-50 text-violet-700 ring-1 ring-violet-200",
-  running: "bg-orange-50 text-orange-700 ring-1 ring-orange-200",
-  review: "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200",
-  done: "bg-blue-50 text-blue-700 ring-1 ring-blue-200",
-  archive: "bg-slate-100 text-slate-700 ring-1 ring-slate-200",
+  todo: "bg-violet-50 text-violet-700 ring-1 ring-violet-200 dark:bg-violet-950 dark:text-violet-400 dark:ring-violet-800",
+  running: "bg-orange-50 text-orange-700 ring-1 ring-orange-200 dark:bg-orange-950 dark:text-orange-400 dark:ring-orange-800",
+  review: "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-950 dark:text-emerald-400 dark:ring-emerald-800",
+  done: "bg-blue-50 text-blue-700 ring-1 ring-blue-200 dark:bg-blue-950 dark:text-blue-400 dark:ring-blue-800",
+  archive: "bg-slate-100 text-slate-700 ring-1 ring-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:ring-slate-700",
 }
 
 const CARD_BORDER_CLASS: Record<ProgressLaneKey, string> = {
-  todo: "border-violet-200 bg-violet-50/35",
-  running: "border-orange-200 shadow-[0_8px_22px_-18px_rgba(234,88,12,0.75)]",
-  review: "border-emerald-200",
-  done: "border-blue-200",
-  archive: "border-slate-200 bg-slate-50/70 text-slate-500",
+  todo: "border-violet-200 bg-violet-50/35 dark:border-violet-800 dark:bg-violet-950/20",
+  running: "border-orange-200 shadow-[0_8px_22px_-18px_rgba(234,88,12,0.75)] dark:border-orange-800",
+  review: "border-emerald-200 dark:border-emerald-800",
+  done: "border-blue-200 dark:border-blue-800",
+  archive: "border-slate-200 bg-slate-50/70 text-slate-500 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-400",
 }
 
 const ASSIGNEE_COLOR_MAP: Record<string, [string, string]> = {
@@ -384,9 +390,9 @@ function getAssigneeColors(name: string, type: AssigneeType) {
 }
 
 function getRuntimeLineClass(kind: TaskRuntimeSummary["kind"]) {
-  if (kind === "success") return "border-emerald-200 bg-emerald-50 text-emerald-700"
-  if (kind === "error") return "border-red-200 bg-red-50 text-red-700"
-  if (kind === "running") return "border-orange-200 bg-orange-50 text-orange-700"
+  if (kind === "success") return "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-400"
+  if (kind === "error") return "border-red-200 bg-red-50 text-red-700 dark:border-red-800 dark:bg-red-950 dark:text-red-400"
+  if (kind === "running") return "border-orange-200 bg-orange-50 text-orange-700 dark:border-orange-800 dark:bg-orange-950 dark:text-orange-400"
   return "border-[hsl(var(--border))] bg-[hsl(var(--muted))]/45 text-[hsl(var(--muted-foreground))]"
 }
 
@@ -441,7 +447,7 @@ function AssigneeAvatar({ name, type }: { name: string; type: AssigneeType }) {
   if (type === "agent") {
     return (
       <span
-        className="inline-flex h-6 w-6 items-center justify-center rounded-[8px] bg-[#5b5bd6] text-white shadow-[0_0_0_3px_#f5f5ff]"
+        className="inline-flex h-6 w-6 items-center justify-center rounded-[8px] bg-[#5b5bd6] text-white shadow-[0_0_0_3px_hsl(var(--card))]"
         title={name}
       >
         <Bot size={14} />
@@ -622,7 +628,7 @@ export function AgentBoardPanel({
     () => [
       ...agentConfigs.map((item) => ({
         id: `agent:${item.id}`,
-        name: item.alias,
+        name: displayAssigneeName(item.alias),
         type: "agent" as const,
         agentConfigId: item.id,
       })),
@@ -975,7 +981,7 @@ export function AgentBoardPanel({
   const activeScopeLabel = activeTaskCurrent ? taskScopeLabel(activeTaskCurrent) : ""
   const activeAssigneeName = assigneeType === "user"
     ? selectedHuman
-    : (selectedAssigneeOption?.name || activeTaskCurrent?.assignee_name || "默认智能体")
+    : displayAssigneeName(selectedAssigneeOption?.name || activeTaskCurrent?.assignee_name || "开发智能体")
   const activeStatus = assigneeType === "user" ? "todo" : statusInput
   const compactTasks = boardColumns.flatMap((column) =>
     column.items.map((item) => ({
@@ -1050,7 +1056,7 @@ export function AgentBoardPanel({
                       <div className="flex min-w-0 items-center gap-1.5">
                         <AssigneeAvatar name={item.assignee_name || "未"} type={item.assignee_type} />
                         <span className="max-w-[120px] truncate text-[11px] text-[hsl(var(--muted-foreground))]">
-                          {item.assignee_name || "未分配"}
+                          {displayAssigneeName(item.assignee_name) || "未分配"}
                         </span>
                       </div>
                       {runtime ? (
@@ -1069,7 +1075,7 @@ export function AgentBoardPanel({
                         </span>
                       )}
                       {item.runtime_pr_url ? (
-                        <span className="inline-flex items-center gap-1 rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-1 text-[10px] font-semibold text-emerald-700">
+                        <span className="inline-flex items-center gap-1 rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
                           <ArrowUpRight size={11} />
                           变更
                         </span>
@@ -1258,7 +1264,7 @@ export function AgentBoardPanel({
                             <div className="flex min-w-0 items-center gap-2">
                               <AssigneeAvatar name={item.assignee_name || "未"} type={item.assignee_type} />
                               <span className="truncate text-[12px] text-[hsl(var(--muted-foreground))]">
-                                {item.assignee_name || "未分配"}
+                                {displayAssigneeName(item.assignee_name) || "未分配"}
                               </span>
                             </div>
                           </td>
@@ -1277,7 +1283,7 @@ export function AgentBoardPanel({
                               {item.runtime_pr_url ? (
                                 <button
                                   type="button"
-                                  className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100"
+                                  className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-400 dark:hover:bg-emerald-900"
                                   onClick={(event) => {
                                     event.stopPropagation()
                                     window.open(item.runtime_pr_url, "_blank", "noopener,noreferrer")
@@ -1402,14 +1408,14 @@ export function AgentBoardPanel({
                             <span className="truncate">{displayTaskText(runtime.text)}</span>
                           </div>
                         ) : item.assignee_type === "agent" ? (
-                          <div className="mt-2.5 rounded-[7px] border border-violet-200 bg-violet-50 px-2 py-1.5 text-[11px] text-violet-700">
+                          <div className="mt-2.5 rounded-[7px] border border-violet-200 bg-violet-50 px-2 py-1.5 text-[11px] text-violet-700 dark:border-violet-800 dark:bg-violet-950 dark:text-violet-400">
                             分配给智能体后自动开始
                           </div>
                         ) : null}
                         {item.runtime_pr_url ? (
                           <button
                             type="button"
-                            className="mt-2 inline-flex items-center gap-1 rounded-[7px] border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100"
+                            className="mt-2 inline-flex items-center gap-1 rounded-[7px] border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-400 dark:hover:bg-emerald-900"
                             onClick={(event) => {
                               event.stopPropagation()
                               window.open(item.runtime_pr_url, "_blank", "noopener,noreferrer")
@@ -1514,7 +1520,7 @@ export function AgentBoardPanel({
                       {PROGRESS_STATUS_LABEL[activeStatus]}
                     </span>
                     {activeTaskIsRunning ? (
-                      <span className="rounded-md border border-violet-200 bg-violet-50 px-2 py-1 text-[11px] font-medium text-violet-700">
+                      <span className="rounded-md border border-violet-200 bg-violet-50 px-2 py-1 text-[11px] font-medium text-violet-700 dark:border-violet-800 dark:bg-violet-950 dark:text-violet-400">
                         智能体执行中
                       </span>
                     ) : null}
@@ -1584,10 +1590,10 @@ export function AgentBoardPanel({
                         <div className="mt-1">
                           <AssigneeAvatar name={activeAssigneeName} type="agent" />
                         </div>
-                      <div className="min-w-0 flex-1 rounded-[10px] border border-emerald-100 bg-emerald-50 px-4 py-3">
+                      <div className="min-w-0 flex-1 rounded-[10px] border border-emerald-100 bg-emerald-50 px-4 py-3 dark:border-emerald-800 dark:bg-emerald-950/40">
                         <div className="mb-2 flex items-center gap-2">
                           <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                          <span className="text-[12.5px] font-semibold text-emerald-700">
+                          <span className="text-[12.5px] font-semibold text-emerald-700 dark:text-emerald-400">
                             智能体 · {activeTaskIsRunning ? "执行中" : "本轮完成"}
                           </span>
                           <span className="text-[11px] text-emerald-700 dark:text-emerald-300">
@@ -1598,24 +1604,24 @@ export function AgentBoardPanel({
                           {displayTaskText(activeTaskReportText || activeRuntime?.text || "智能体已开始处理该任务。")}
                         </div>
                         {activeProcessEvents.length > 0 ? (
-                          <div className="mt-3 overflow-hidden rounded-[9px] border border-emerald-100 bg-white">
-                            <div className="flex items-center gap-2 border-b border-emerald-50 px-3 py-2">
+                          <div className="mt-3 overflow-hidden rounded-[9px] border border-emerald-100 bg-white dark:border-emerald-800 dark:bg-emerald-950/30">
+                            <div className="flex items-center gap-2 border-b border-emerald-50 px-3 py-2 dark:border-emerald-800">
                               <ChevronDown size={13} className="text-emerald-700 dark:text-emerald-300" />
-                              <span className="text-[11.5px] text-emerald-700">执行过程</span>
+                              <span className="text-[11.5px] text-emerald-700 dark:text-emerald-400">执行过程</span>
                               <span className="font-mono text-[10.5px] text-emerald-400">
                                 {activeProcessEvents.length} 步处理过程
                               </span>
                               <span className="ml-auto text-[10.5px] text-emerald-400">展开</span>
                             </div>
-                            <div className="max-h-32 overflow-y-auto bg-[#fbfefc] px-3 py-2">
+                            <div className="max-h-32 overflow-y-auto bg-[#fbfefc] px-3 py-2 dark:bg-transparent">
                               {activeProcessEvents.slice(0, 6).map((event, index) => {
                                 const isLast = index === Math.min(activeProcessEvents.length, 6) - 1
                                 return (
                                   <div key={event.id} className="relative flex gap-2 pb-2 last:pb-0">
                                     {!isLast ? (
-                                      <span className="absolute left-[4px] top-[11px] bottom-[-2px] w-px bg-emerald-100" />
+                                      <span className="absolute left-[4px] top-[11px] bottom-[-2px] w-px bg-emerald-100 dark:bg-emerald-800" />
                                     ) : null}
-                                    <span className={`relative z-10 mt-1 h-2.5 w-2.5 shrink-0 rounded-full ${event.kind === "submit_result" ? "bg-emerald-500" : "bg-emerald-100"}`} />
+                                    <span className={`relative z-10 mt-1 h-2.5 w-2.5 shrink-0 rounded-full ${event.kind === "submit_result" ? "bg-emerald-500" : "bg-emerald-100 dark:bg-emerald-800"}`} />
                                     <div className="flex min-w-0 flex-1 items-baseline gap-2">
                                       <span className="min-w-0 flex-1 truncate text-[11.5px] text-[hsl(var(--muted-foreground))]">
                                         {displayTaskText(event.description)}
@@ -1645,7 +1651,7 @@ export function AgentBoardPanel({
                           {activeTaskConversationUrl ? (
                             <Link
                               href={activeTaskConversationUrl}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs font-medium text-emerald-700"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs font-medium text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-400"
                               title="这是任务卡片上的后台对话，会在对话页中展示"
                             >
                               <ArrowUpRight size={12} />
@@ -1733,7 +1739,7 @@ export function AgentBoardPanel({
                     <PopoverTrigger asChild>
                       <button
                         type="button"
-                        className="flex h-[62px] w-full items-center gap-3 rounded-lg border border-violet-200 bg-violet-50 px-3 text-left"
+                        className="flex h-[62px] w-full items-center gap-3 rounded-lg border border-violet-200 bg-violet-50 px-3 text-left dark:border-violet-800 dark:bg-violet-950/40"
                       >
                         <AssigneeAvatar name={activeAssigneeName} type={assigneeType} />
                         <span className="min-w-0 flex-1 truncate text-sm font-medium text-[hsl(var(--foreground))]">{activeAssigneeName}</span>

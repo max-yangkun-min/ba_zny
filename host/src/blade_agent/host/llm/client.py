@@ -34,6 +34,10 @@ from .model_capabilities import (
 logger = logging.getLogger(__name__)
 
 
+class EmptyResponseError(RuntimeError):
+    """LLM 返回了空响应（无文本内容也无工具调用）。"""
+
+
 class LLMError(RuntimeError):
     """Base error for host-side LLM failures."""
 
@@ -507,6 +511,8 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         )
         return _prepare_messages_for_request(messages, compat)
 
+    _EMPTY_RESPONSE_MAX_RETRIES = 3
+
     async def complete(
         self,
         messages: list[dict[str, Any]],
@@ -533,6 +539,48 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             compat,
         )
 
+        for attempt in range(1 + self._EMPTY_RESPONSE_MAX_RETRIES):
+            result = await self._do_stream(
+                profile, compat, kwargs, request_options, prepared_messages,
+                on_delta=on_delta,
+                on_reasoning_delta=on_reasoning_delta,
+                on_tool_call_created=on_tool_call_created,
+            )
+            if result is not None:
+                return result
+            if attempt < self._EMPTY_RESPONSE_MAX_RETRIES:
+                delay = 2 ** attempt
+                logger.warning(
+                    "LLM returned empty response, retry %d/%d after %ds. model=%s",
+                    attempt + 1, self._EMPTY_RESPONSE_MAX_RETRIES, delay, profile.model,
+                )
+                await asyncio.sleep(delay)
+
+        for msg in prepared_messages[-2:]:
+            logger.warning(
+                "  recent message: role=%s content=%s",
+                msg.get("role"),
+                (str(msg.get("content", ""))[:200] or "(empty)"),
+            )
+        raise EmptyResponseError(
+            f"模型 {profile.model} 返回了空响应（无文本内容也无工具调用），"
+            f"已重试 {self._EMPTY_RESPONSE_MAX_RETRIES} 次仍为空。"
+            "请检查当前对话是否触发了模型的安全过滤。"
+        )
+
+    async def _do_stream(
+        self,
+        profile: LLMProfile,
+        compat: OpenAICompat,
+        kwargs: dict[str, Any],
+        request_options: dict[str, Any],
+        prepared_messages: list[dict[str, Any]],
+        *,
+        on_delta: Callable[[Any], None] | None = None,
+        on_reasoning_delta: Callable[[str], None] | None = None,
+        on_tool_call_created: Callable[[Any], None] | None = None,
+    ) -> dict[str, Any] | None:
+        """Execute one streaming request. Returns None on empty response."""
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
         tool_calls_acc: dict[int, dict[str, str]] = {}
@@ -639,20 +687,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
 
         full_content = "".join(content_parts)
         if not full_content and not tool_calls_acc:
-            logger.warning(
-                "LLM returned empty content and no tool_calls. model=%s",
-                profile.model,
-            )
-            for msg in prepared_messages[-2:]:
-                logger.warning(
-                    "  recent message: role=%s content=%s",
-                    msg.get("role"),
-                    (str(msg.get("content", ""))[:200] or "(empty)"),
-                )
-            raise RuntimeError(
-                f"模型 {profile.model} 返回了空响应（无文本内容也无工具调用），"
-                "请稍后重试或检查当前对话是否触发了模型的安全过滤。"
-            )
+            return None
 
         message = ChatCompletionMessage(role="assistant", content=full_content or None)
         result: dict[str, Any] = message.model_dump(exclude_none=True)

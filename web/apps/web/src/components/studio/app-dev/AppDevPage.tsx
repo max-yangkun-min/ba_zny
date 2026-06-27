@@ -263,33 +263,33 @@ function summarizeTasks(tasks: AppDevTask[] | undefined, project: AppDevProject)
   if (inReview > 0) {
     return {
       label: `${inReview} 个待评审`,
-      className: "border-emerald-200 bg-emerald-50 text-emerald-700",
+      className: "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-400",
     }
   }
   if (inProgress > 0 || project.status === "running") {
     return {
       label: "开发中",
-      className: "border-orange-200 bg-orange-50 text-orange-700",
+      className: "border-orange-200 bg-orange-50 text-orange-700 dark:border-orange-800 dark:bg-orange-950 dark:text-orange-400",
     }
   }
   if (done > 0 && done + archived >= total && total > 0) {
     return {
       label: "已完成",
-      className: "border-blue-200 bg-blue-50 text-blue-700",
+      className: "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950 dark:text-blue-400",
     }
   }
   if (archived > 0 && archived >= total && total > 0) {
     return {
       label: "已归档",
-      className: "border-slate-200 bg-slate-50 text-slate-500",
+      className: "border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400",
     }
   }
   return {
     label: project.status === "pending" ? "待启动" : "已归档",
     className:
       project.status === "pending"
-        ? "border-violet-200 bg-violet-50 text-violet-700"
-        : "border-slate-200 bg-slate-50 text-slate-500",
+        ? "border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-800 dark:bg-violet-950 dark:text-violet-400"
+        : "border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400",
   }
 }
 
@@ -478,15 +478,15 @@ export function AppDevPage() {
   )
 
   return (
-    <div className="min-h-screen bg-[#f4f4f5] p-4 text-[#24262d] sm:p-6">
-      <div className="mx-auto flex min-h-[calc(100vh-3rem)] max-w-[1760px] flex-col overflow-hidden rounded-[18px] border border-[#dedfe3] bg-[#fafafa] shadow-sm">
-        <header className="flex h-[72px] shrink-0 items-center border-b border-[#e5e5e8] bg-white px-7">
-          <div className="grid h-9 w-9 place-items-center rounded-[9px] bg-blue-600 text-sm font-bold text-white">
+    <div className="min-h-screen bg-background text-foreground">
+      <div className="mx-auto flex min-h-screen max-w-[1760px] flex-col">
+        <header className="flex h-14 shrink-0 items-center border-b border-border bg-card px-5">
+          <div className="grid h-7 w-7 place-items-center rounded-md bg-blue-600 text-xs font-bold text-white">
             B
           </div>
-          <span className="ml-3 text-lg font-semibold tracking-normal">Blade Agent</span>
-          <div className="mx-5 h-5 w-px bg-[#e0e1e5]" />
-          <span className="text-base font-medium text-[#30323a]">工作区</span>
+          <span className="ml-2.5 text-sm font-semibold tracking-normal text-foreground">Blade Agent</span>
+          <div className="mx-3 h-4 w-px bg-border" />
+          <span className="text-sm font-medium text-muted-foreground">工作区</span>
           <div className="flex-1" />
           <HeaderActions
             avatarUrl={user?.avatar_url}
@@ -495,47 +495,47 @@ export function AppDevPage() {
           />
         </header>
 
-        <main className="flex-1 overflow-y-auto bg-white">
-          <section className="flex flex-wrap items-end justify-between gap-5 border-b border-[#ececf0] px-8 py-8">
+        <main className="flex-1 overflow-y-auto bg-background">
+          <section className="flex flex-wrap items-end justify-between gap-4 border-b border-border px-6 py-5">
             <div>
-              <div className="flex items-center gap-3">
-                <h1 className="text-3xl font-semibold tracking-normal">项目</h1>
-                <span className="rounded-full bg-[#eceef3] px-3 py-1 text-lg font-semibold text-[#666c78]">
-                  {projects.length}
+              <div className="flex items-center gap-2.5">
+                <h1 className="text-2xl font-semibold tracking-normal text-foreground">项目</h1>
+                <span className="rounded-full bg-muted px-2.5 py-0.5 text-sm font-semibold text-muted-foreground">
+                  共 {projects.length} 个
                 </span>
               </div>
-              <div className="mt-3 flex flex-wrap items-center gap-3 text-base text-[#858996]">
-                <span className="inline-flex items-center gap-2">
+              <div className="mt-2 flex flex-wrap items-center gap-2.5 text-sm text-muted-foreground">
+                <span className="inline-flex items-center gap-1.5">
                   <span className="h-2 w-2 rounded-full bg-orange-200" />
                   {runningProjects} 个智能体进行中
                 </span>
-                <span className="text-[#c7c9cf]">·</span>
-                <span className="inline-flex items-center gap-2">
-                  <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
+                <span className="text-border">·</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-emerald-500" />
                   {reviewCount} 个变更待评审
                 </span>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="flex h-12 w-[340px] max-w-full items-center gap-3 rounded-[12px] border border-[#e1e2e7] bg-[#fbfbfc] px-4 text-base text-[#a2a6b1] focus-within:border-[#b9b9ff] focus-within:ring-2 focus-within:ring-[#5b5bd6]/15">
-                <Search size={18} />
+            <div className="flex flex-wrap items-center gap-2.5">
+              <label className="flex h-9 w-[280px] max-w-full items-center gap-2.5 rounded-lg border border-input bg-card px-3 text-sm text-muted-foreground focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/15">
+                <Search size={15} />
                 <input
                   type="search"
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
                   placeholder="搜索项目..."
-                  className="min-w-0 flex-1 bg-transparent text-[#30323a] outline-none placeholder:text-[#a2a6b1]"
+                  className="min-w-0 flex-1 bg-transparent text-foreground outline-none placeholder:text-muted-foreground"
                 />
               </label>
               <Select
                 value={sortBy}
                 onValueChange={(value) => setSortBy(value as "created" | "name")}
               >
-                <SelectTrigger className="min-w-[118px] rounded-[12px] border-[#e1e2e7] bg-white px-4 text-base text-[#5f6470] focus-visible:border-[#b9b9ff] focus-visible:ring-[#5b5bd6]/15 data-[size=default]:h-12 [&_svg]:ml-2">
+                <SelectTrigger className="min-w-[100px] rounded-lg border-input bg-card px-3 text-sm text-muted-foreground focus-visible:border-primary focus-visible:ring-primary/15 [&_svg]:ml-1.5">
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent align="end" className="border-[#e1e2e7] bg-white text-[#4f5563]">
+                <SelectContent align="end">
                   <SelectItem value="created">最新创建</SelectItem>
                   <SelectItem value="name">项目名称</SelectItem>
                 </SelectContent>
@@ -543,26 +543,26 @@ export function AppDevPage() {
               <button
                 type="button"
                 onClick={() => setImportOpen(true)}
-                className="inline-flex h-12 items-center gap-2 rounded-[12px] border border-[#d1d4dc] bg-white px-5 text-base font-semibold text-[#4f5563] shadow-sm hover:bg-[#f5f6f8]"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-card px-4 text-sm font-medium text-secondary-foreground shadow-sm hover:bg-accent"
               >
-                <Upload size={18} />
+                <Upload size={15} />
                 导入项目
               </button>
               <button
                 type="button"
                 onClick={() => setCreateOpen(true)}
-                className="inline-flex h-12 items-center gap-2 rounded-[12px] bg-[#5b5bd6] px-6 text-base font-semibold text-white shadow-[0_8px_18px_rgba(72,72,190,0.26)] hover:bg-[#4f4fc7]"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#5b5bd6] px-4 text-sm font-medium text-white shadow-[0_4px_12px_rgba(72,72,190,0.26)] hover:bg-[#4f4fc7]"
               >
-                <Plus size={19} />
+                <Plus size={15} />
                 新建项目
               </button>
             </div>
           </section>
 
-          <section className="px-8 py-8">
+          <section className="px-6 py-5">
             {projectsQuery.isPending ? <ProjectGridLoading /> : null}
             {projectsQuery.isError ? (
-              <div className="rounded-[12px] border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+              <div className="rounded-[12px] border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
                 项目列表加载失败。
               </div>
             ) : null}
@@ -570,7 +570,7 @@ export function AppDevPage() {
               <EmptyProjects onCreate={() => setCreateOpen(true)} />
             ) : null}
             {visibleProjects.length > 0 ? (
-              <div className="grid grid-cols-1 gap-6 lg:grid-cols-2 2xl:grid-cols-3">
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
                 {visibleProjects.map((project, index) => (
                   <ProjectCard
                     key={project.id}
@@ -682,17 +682,17 @@ function ProjectCard({
   const badgeLabel = summary.label.includes("待评审") ? summary.label : openTasks > 0 ? `${openTasks} 个进行中` : summary.label
   return (
     <article
-      className="group relative flex min-h-[240px] flex-col rounded-[16px] border border-[#e4e5ea] bg-white p-7 text-left shadow-[0_3px_10px_rgba(15,23,42,0.05)] outline-none transition hover:-translate-y-0.5 hover:border-[#d4d5dd] hover:shadow-[0_12px_28px_rgba(15,23,42,0.10)] focus-within:border-[#aaaaf2] focus-within:ring-4 focus-within:ring-[#5b5bd6]/15"
+      className="group relative flex min-h-[180px] flex-col rounded-xl border border-border bg-card p-5 text-left shadow-sm outline-none transition hover:-translate-y-0.5 hover:shadow-md focus-within:border-primary focus-within:ring-4 focus-within:ring-primary/15"
     >
-      <button type="button" aria-label={`打开${project.name}`} onClick={onOpen} className="absolute inset-0 z-0 rounded-[16px]" />
-      <div className="pointer-events-none relative z-10 flex items-start justify-between gap-4">
-        <div className="flex min-w-0 items-start gap-4">
-          <span className={`grid h-12 w-12 shrink-0 place-items-center rounded-[13px] text-xl font-semibold ${accentClass}`}>
+      <button type="button" aria-label={`打开${project.name}`} onClick={onOpen} className="absolute inset-0 z-0 rounded-xl" />
+      <div className="pointer-events-none relative z-10 flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-3">
+          <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg text-sm font-semibold ${accentClass}`}>
             {projectInitial(project.name)}
           </span>
           <div className="min-w-0">
-            <h2 className="truncate text-xl font-semibold tracking-normal text-[#2e3037]">{project.name}</h2>
-            <p className="mt-1 truncate font-mono text-base text-[#a5a9b4]">{projectSlug(project)}</p>
+            <h2 className="truncate text-sm font-semibold text-foreground">{project.name}</h2>
+            <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">{projectSlug(project)}</p>
           </div>
         </div>
         <div className="pointer-events-auto relative shrink-0">
@@ -702,22 +702,22 @@ function ProjectCard({
                 type="button"
                 aria-label={`${project.name} 项目操作`}
                 onClick={(event) => event.stopPropagation()}
-                className="grid h-9 w-9 place-items-center rounded-full text-[#a4a8b2] opacity-70 transition hover:bg-[#f1f2f6] hover:text-[#4f5563] hover:opacity-100 focus-visible:bg-[#f1f2f6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5b5bd6]/20 group-hover:opacity-100 data-[state=open]:bg-[#f1f2f6] data-[state=open]:opacity-100"
+                className="grid h-7 w-7 place-items-center rounded-full text-muted-foreground opacity-70 transition hover:bg-accent hover:text-accent-foreground hover:opacity-100 focus-visible:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 group-hover:opacity-100 data-[state=open]:bg-accent data-[state=open]:opacity-100"
               >
-                <MoreHorizontal size={22} />
+                <MoreHorizontal size={16} />
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent className="min-w-36 border-[#e1e2e7] bg-white text-[#4f5563] shadow-[0_14px_36px_rgba(15,23,42,0.18)]">
+            <DropdownMenuContent className="min-w-36">
               <DropdownMenuItem onSelect={onRename}>
-                <Pencil size={15} />
+                <Pencil size={14} />
                 重命名
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={onExport}>
-                <Download size={15} />
+                <Download size={14} />
                 导出项目
               </DropdownMenuItem>
-              <DropdownMenuItem variant="destructive" onSelect={onDelete} className="text-red-600 focus:bg-red-50 focus:text-red-700">
-                <Trash2 size={15} />
+              <DropdownMenuItem variant="destructive" onSelect={onDelete}>
+                <Trash2 size={14} />
                 删除项目
               </DropdownMenuItem>
             </DropdownMenuContent>
@@ -725,19 +725,19 @@ function ProjectCard({
         </div>
       </div>
 
-      <p className="pointer-events-none relative z-10 mt-7 line-clamp-2 min-h-[3.5rem] text-base leading-7 text-[#727783]">
+      <p className="pointer-events-none relative z-10 mt-4 line-clamp-2 min-h-[2.5rem] text-sm leading-relaxed text-muted-foreground">
         {project.description || "暂无项目描述。"}
       </p>
 
-      <div className="pointer-events-none relative z-10 mt-auto border-t border-[#ececf0] pt-5">
-        <div className="flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <span className={`rounded-[8px] border px-3 py-1.5 text-base font-medium ${summary.className}`}>
+      <div className="pointer-events-none relative z-10 mt-auto border-t border-border pt-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <span className={`rounded-md border px-2 py-0.5 text-xs font-medium ${summary.className}`}>
               {badgeLabel}
             </span>
-            <span className="text-base text-[#a2a6b1]">{taskCount} 个任务</span>
+            <span className="text-xs text-muted-foreground">{taskCount} 个任务</span>
           </div>
-          <span className="text-base text-[#a2a6b1]">{formatRelativeTime(project.created_at)}</span>
+          <span className="text-xs text-muted-foreground">{formatRelativeTime(project.created_at)}</span>
         </div>
       </div>
     </article>
@@ -795,50 +795,50 @@ function CreateProjectDialog({
   }, [onClose])
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-950/10 p-5 sm:items-center">
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-5 sm:items-center">
       <button type="button" aria-label="关闭新建项目" className="absolute inset-0 cursor-default" onClick={onClose} />
       <form
         onSubmit={handleSubmit}
-        className="relative my-6 max-h-[calc(100vh-3rem)] w-full max-w-[840px] overflow-y-auto rounded-[22px] bg-white p-10 shadow-[0_26px_80px_rgba(24,24,27,0.20)]"
+        className="relative my-6 max-h-[calc(100vh-3rem)] w-full max-w-[840px] overflow-y-auto rounded-2xl bg-card p-10 shadow-xl"
       >
         <button
           type="button"
           onClick={onClose}
-          className="absolute right-5 top-5 grid h-9 w-9 place-items-center rounded-full text-[#9ca1ad] hover:bg-[#f2f3f6] hover:text-[#4f5563]"
+          className="absolute right-5 top-5 grid h-9 w-9 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-accent-foreground"
           aria-label="关闭"
         >
           <X size={18} />
         </button>
         <div>
-          <h2 className="text-[28px] font-semibold tracking-normal text-[#24262d]">新建项目</h2>
-          <p className="mt-3 text-xl leading-8 text-[#858996]">填写信息，智能体会据此在 Gitea 建立仓库与初始化卡片。</p>
+          <h2 className="text-[28px] font-semibold tracking-normal text-foreground">新建项目</h2>
+          <p className="mt-3 text-xl leading-8 text-muted-foreground">填写信息，智能体会据此在 Gitea 建立仓库与初始化卡片。</p>
         </div>
 
         <div className="mt-8 grid gap-7">
           <label className="grid gap-3">
-            <span className="text-lg font-medium text-[#333640]">项目名称</span>
+            <span className="text-lg font-medium text-foreground">项目名称</span>
             <input
               value={projectNameInput}
               onChange={(event) => onProjectNameChange(event.target.value)}
               placeholder=""
-              className="min-h-14 rounded-[12px] border border-[#d8dae1] bg-white px-5 text-xl text-[#30323a] outline-none focus:border-[#aaaaf2] focus:ring-4 focus:ring-[#5b5bd6]/15"
+              className="min-h-14 rounded-xl border border-input bg-transparent px-5 text-xl text-foreground outline-none focus:border-primary focus:ring-4 focus:ring-primary/15"
             />
           </label>
 
           <label className="grid gap-3">
-            <span className="text-lg font-medium text-[#333640]">项目描述</span>
+            <span className="text-lg font-medium text-foreground">项目描述</span>
             <textarea
               value={projectRequirement}
               onChange={(event) => onProjectRequirementChange(event.target.value)}
               placeholder=""
-              className="min-h-32 resize-none rounded-[12px] border border-[#d8dae1] bg-white px-5 py-4 text-xl leading-8 text-[#30323a] outline-none focus:border-[#aaaaf2] focus:ring-4 focus:ring-[#5b5bd6]/15"
+              className="min-h-32 resize-none rounded-xl border border-input bg-transparent px-5 py-4 text-xl leading-8 text-foreground outline-none focus:border-primary focus:ring-4 focus:ring-primary/15"
             />
           </label>
 
           <div>
             <div className="mb-3 flex items-center gap-2">
-              <span className="text-lg font-medium text-[#333640]">项目文件</span>
-              <span className="text-lg text-[#a2a6b1]">· 选填</span>
+              <span className="text-lg font-medium text-foreground">项目文件</span>
+              <span className="text-lg text-muted-foreground">· 选填</span>
             </div>
             <input
               ref={fileInputRef}
@@ -876,20 +876,20 @@ function CreateProjectDialog({
                   if (files.length > 0) onAddFiles(files)
                 })
               }}
-              className={`flex min-h-[240px] w-full flex-col items-center justify-center rounded-[14px] border border-dashed px-6 py-9 text-center transition-colors ${
-                isDragOver ? "border-[#5b5bd6] bg-[#f4f4ff]" : "border-[#d5d7df] bg-[#fbfbfc] hover:border-[#aaaaf2]"
+              className={`flex min-h-[240px] w-full flex-col items-center justify-center rounded-xl border border-dashed px-6 py-9 text-center transition-colors ${
+                isDragOver ? "border-primary bg-primary/5" : "border-border bg-muted/30 hover:border-primary"
               }`}
             >
-              <span className="grid h-14 w-14 place-items-center rounded-[14px] border border-[#e4e5ee] bg-white text-[#5b5bd6] shadow-sm">
+              <span className="grid h-14 w-14 place-items-center rounded-xl border border-border bg-card text-primary shadow-sm">
                 <Upload size={27} />
               </span>
-              <span className="mt-7 text-xl font-semibold text-[#3a3d46]">把文件或整个项目文件夹拖到这里</span>
-              <span className="mt-2 text-lg text-[#a0a4ae]">拖放同时支持文件与文件夹 · 或从下方选择</span>
+              <span className="mt-7 text-xl font-semibold text-foreground">把文件或整个项目文件夹拖到这里</span>
+              <span className="mt-2 text-lg text-muted-foreground">拖放同时支持文件与文件夹 · 或从下方选择</span>
               <div className="mt-7 flex flex-wrap justify-center gap-4">
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex h-12 items-center gap-3 rounded-[12px] border border-[#d1d4dc] bg-white px-6 text-lg font-semibold text-[#4f5563] shadow-sm hover:bg-[#f5f6f8]"
+                  className="inline-flex h-12 items-center gap-3 rounded-xl border border-border bg-card px-6 text-lg font-semibold text-secondary-foreground shadow-sm hover:bg-accent"
                 >
                   <FileText size={18} />
                   选择文件
@@ -897,7 +897,7 @@ function CreateProjectDialog({
                 <button
                   type="button"
                   onClick={() => folderInputRef.current?.click()}
-                  className="inline-flex h-12 items-center gap-3 rounded-[12px] border border-[#d1d4dc] bg-white px-6 text-lg font-semibold text-[#4f5563] shadow-sm hover:bg-[#f5f6f8]"
+                  className="inline-flex h-12 items-center gap-3 rounded-xl border border-border bg-card px-6 text-lg font-semibold text-secondary-foreground shadow-sm hover:bg-accent"
                 >
                   <FolderOpen size={18} />
                   选择文件夹
@@ -905,7 +905,7 @@ function CreateProjectDialog({
               </div>
             </div>
 
-            <div className="mt-5 flex items-center gap-2 text-base text-[#9ca1ad]">
+            <div className="mt-5 flex items-center gap-2 text-base text-muted-foreground">
               <Info size={17} />
               <span>文件夹按目录结构整体上传，自动忽略 .git / node_modules · 单文件 ≤ 25 MB</span>
             </div>
@@ -915,19 +915,19 @@ function CreateProjectDialog({
                 {uploadedEntries.map((entry) => (
                   <div
                     key={entry.key}
-                    className="flex min-h-[74px] items-center justify-between gap-4 rounded-[12px] border border-[#e1e2e7] bg-white px-4 py-3"
+                    className="flex min-h-[74px] items-center justify-between gap-4 rounded-xl border border-border bg-card px-4 py-3"
                   >
                     <div className="flex min-w-0 items-center gap-4">
                       <span
-                        className={`grid h-12 w-12 shrink-0 place-items-center rounded-[12px] ${
-                          entry.type === "folder" ? "bg-[#f1f0ff] text-[#5b5bd6]" : "bg-[#f4f5f7] text-[#6f7480]"
+                        className={`grid h-12 w-12 shrink-0 place-items-center rounded-xl ${
+                          entry.type === "folder" ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"
                         }`}
                       >
                         {entry.type === "folder" ? <FolderOpen size={23} /> : <FileText size={23} />}
                       </span>
                       <div className="min-w-0">
-                        <div className="truncate text-lg font-medium text-[#333640]">{entry.name}</div>
-                        <div className="mt-0.5 text-base text-[#9ca1ad]">
+                        <div className="truncate text-lg font-medium text-foreground">{entry.name}</div>
+                        <div className="mt-0.5 text-base text-muted-foreground">
                           {entry.type === "folder" ? `保留目录结构 · ${entry.fileCount} 个文件` : "单文件"} ·{" "}
                           {formatFileSize(entry.size)}
                         </div>
@@ -936,7 +936,7 @@ function CreateProjectDialog({
                     <button
                       type="button"
                       onClick={() => removeUploadedEntry(entry)}
-                      className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-[#9ca1ad] hover:bg-[#f2f3f6] hover:text-[#4f5563]"
+                      className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-accent-foreground"
                       aria-label="移除文件"
                     >
                       <X size={18} />
@@ -952,14 +952,14 @@ function CreateProjectDialog({
           <button
             type="button"
             onClick={onClose}
-            className="h-12 rounded-[11px] border border-[#d8dae1] px-6 text-base font-medium text-[#6b7280] hover:bg-[#f5f6f8]"
+            className="h-12 rounded-lg border border-border px-6 text-base font-medium text-muted-foreground hover:bg-accent"
           >
             取消
           </button>
           <button
             type="submit"
             disabled={isPending}
-            className="inline-flex h-12 items-center justify-center gap-2 rounded-[11px] bg-[#5b5bd6] px-7 text-base font-semibold text-white shadow-[0_8px_18px_rgba(72,72,190,0.26)] hover:bg-[#4f4fc7] disabled:opacity-60"
+            className="inline-flex h-12 items-center justify-center gap-2 rounded-lg bg-[#5b5bd6] px-7 text-base font-semibold text-white shadow-[0_4px_12px_rgba(72,72,190,0.26)] hover:bg-[#4f4fc7] disabled:opacity-60"
           >
             {isPending ? <Loader2 size={19} className="animate-spin" /> : <Plus size={19} />}
             交给智能体创建
@@ -1002,37 +1002,37 @@ function EditProjectDialog({
   }, [onClose])
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/10 p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
       <button type="button" aria-label="关闭重命名项目" className="absolute inset-0 cursor-default" onClick={onClose} />
       <form
         onSubmit={handleSubmit}
-        className="relative w-full max-w-[560px] rounded-[18px] bg-white p-8 shadow-[0_26px_80px_rgba(24,24,27,0.22)]"
+        className="relative w-full max-w-[560px] rounded-2xl bg-card p-8 shadow-xl"
       >
         <button
           type="button"
           onClick={onClose}
-          className="absolute right-5 top-5 grid h-9 w-9 place-items-center rounded-full text-[#9ca1ad] hover:bg-[#f2f3f6] hover:text-[#4f5563]"
+          className="absolute right-5 top-5 grid h-9 w-9 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-accent-foreground"
           aria-label="关闭"
         >
           <X size={18} />
         </button>
-        <h2 className="text-2xl font-semibold tracking-normal text-[#24262d]">重命名项目</h2>
+        <h2 className="text-2xl font-semibold tracking-normal text-foreground">重命名项目</h2>
 
         <div className="mt-7 grid gap-5">
           <label className="grid gap-2.5">
-            <span className="text-base font-medium text-[#333640]">项目名称</span>
+            <span className="text-base font-medium text-foreground">项目名称</span>
             <input
               value={projectName}
               onChange={(event) => onNameChange(event.target.value)}
-              className="min-h-12 rounded-[11px] border border-[#d8dae1] bg-white px-4 text-base text-[#30323a] outline-none focus:border-[#aaaaf2] focus:ring-4 focus:ring-[#5b5bd6]/15"
+              className="min-h-12 rounded-lg border border-input bg-transparent px-4 text-base text-foreground outline-none focus:border-primary focus:ring-4 focus:ring-primary/15"
             />
           </label>
           <label className="grid gap-2.5">
-            <span className="text-base font-medium text-[#333640]">项目描述</span>
+            <span className="text-base font-medium text-foreground">项目描述</span>
             <textarea
               value={projectDescription}
               onChange={(event) => onDescriptionChange(event.target.value)}
-              className="min-h-28 resize-none rounded-[11px] border border-[#d8dae1] bg-white px-4 py-3 text-base leading-7 text-[#30323a] outline-none focus:border-[#aaaaf2] focus:ring-4 focus:ring-[#5b5bd6]/15"
+              className="min-h-28 resize-none rounded-lg border border-input bg-transparent px-4 py-3 text-base leading-7 text-foreground outline-none focus:border-primary focus:ring-4 focus:ring-primary/15"
             />
           </label>
         </div>
@@ -1041,14 +1041,14 @@ function EditProjectDialog({
           <button
             type="button"
             onClick={onClose}
-            className="h-11 rounded-[10px] border border-[#d8dae1] px-5 text-base font-medium text-[#6b7280] hover:bg-[#f5f6f8]"
+            className="h-11 rounded-lg border border-border px-5 text-base font-medium text-muted-foreground hover:bg-accent"
           >
             取消
           </button>
           <button
             type="submit"
             disabled={!projectName.trim() || isPending}
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-[10px] bg-[#5b5bd6] px-6 text-base font-semibold text-white shadow-[0_8px_18px_rgba(72,72,190,0.22)] hover:bg-[#4f4fc7] disabled:opacity-60"
+            className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-[#5b5bd6] px-6 text-base font-semibold text-white shadow-[0_4px_12px_rgba(72,72,190,0.22)] hover:bg-[#4f4fc7] disabled:opacity-60"
           >
             {isPending ? <Loader2 size={17} className="animate-spin" /> : <Pencil size={17} />}
             保存
@@ -1079,19 +1079,19 @@ function DeleteProjectDialog({
   }, [onClose])
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/10 p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
       <button type="button" aria-label="关闭删除项目" className="absolute inset-0 cursor-default" onClick={onClose} />
-      <div className="relative w-full max-w-[500px] rounded-[18px] bg-white p-8 shadow-[0_26px_80px_rgba(24,24,27,0.22)]">
+      <div className="relative w-full max-w-[500px] rounded-2xl bg-card p-8 shadow-xl">
         <button
           type="button"
           onClick={onClose}
-          className="absolute right-5 top-5 grid h-9 w-9 place-items-center rounded-full text-[#9ca1ad] hover:bg-[#f2f3f6] hover:text-[#4f5563]"
+          className="absolute right-5 top-5 grid h-9 w-9 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-accent-foreground"
           aria-label="关闭"
         >
           <X size={18} />
         </button>
-        <h2 className="text-2xl font-semibold tracking-normal text-[#24262d]">删除项目</h2>
-        <p className="mt-4 text-base leading-7 text-[#6f7480]">
+        <h2 className="text-2xl font-semibold tracking-normal text-foreground">删除项目</h2>
+        <p className="mt-4 text-base leading-7 text-muted-foreground">
           删除后将移除「{project.name}」及其所有项目数据，此操作不可撤销。
         </p>
 
@@ -1099,7 +1099,7 @@ function DeleteProjectDialog({
           <button
             type="button"
             onClick={onClose}
-            className="h-11 rounded-[10px] border border-[#d8dae1] px-5 text-base font-medium text-[#6b7280] hover:bg-[#f5f6f8]"
+            className="h-11 rounded-lg border border-border px-5 text-base font-medium text-muted-foreground hover:bg-accent"
           >
             取消
           </button>
@@ -1107,7 +1107,7 @@ function DeleteProjectDialog({
             type="button"
             disabled={isPending}
             onClick={onConfirm}
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-[10px] bg-red-600 px-6 text-base font-semibold text-white shadow-[0_8px_18px_rgba(220,38,38,0.22)] hover:bg-red-700 disabled:opacity-60"
+            className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-red-600 px-6 text-base font-semibold text-white shadow-[0_4px_12px_rgba(220,38,38,0.22)] hover:bg-red-700 disabled:opacity-60"
           >
             {isPending ? <Loader2 size={17} className="animate-spin" /> : <Trash2 size={17} />}
             删除项目
@@ -1120,9 +1120,9 @@ function DeleteProjectDialog({
 
 function EmptyProjects({ onCreate }: { onCreate: () => void }) {
   return (
-    <div className="flex min-h-[360px] flex-col items-center justify-center rounded-[16px] border border-dashed border-[#d8dae1] bg-[#fbfbfc] text-center">
-      <CheckCircle2 size={36} className="text-[#a2a6b1]" />
-      <h2 className="mt-4 text-xl font-semibold text-[#30323a]">暂无项目</h2>
+    <div className="flex min-h-[360px] flex-col items-center justify-center rounded-[16px] border border-dashed border-border bg-muted/30 text-center">
+      <CheckCircle2 size={36} className="text-muted-foreground" />
+      <h2 className="mt-4 text-xl font-semibold text-foreground">暂无项目</h2>
       <button
         type="button"
         onClick={onCreate}
@@ -1137,23 +1137,23 @@ function EmptyProjects({ onCreate }: { onCreate: () => void }) {
 
 function ProjectGridLoading() {
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-2 2xl:grid-cols-3">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
       {Array.from({ length: 6 }).map((_, index) => (
-        <div key={index} className="min-h-[240px] rounded-[16px] border border-[#e4e5ea] bg-white p-7">
-          <div className="flex items-center gap-4">
-            <div className="h-12 w-12 rounded-[13px] bg-[#eceef3]" />
-            <div className="space-y-3">
-              <div className="h-5 w-32 rounded bg-[#eceef3]" />
-              <div className="h-4 w-44 rounded bg-[#f0f1f4]" />
+        <div key={index} className="min-h-[180px] rounded-xl border border-border bg-card p-5">
+          <div className="flex items-center gap-3">
+            <div className="h-9 w-9 rounded-lg bg-muted" />
+            <div className="space-y-2">
+              <div className="h-4 w-28 rounded bg-muted" />
+              <div className="h-3 w-36 rounded bg-muted/70" />
             </div>
           </div>
-          <div className="mt-8 space-y-3">
-            <div className="h-4 rounded bg-[#f0f1f4]" />
-            <div className="h-4 w-2/3 rounded bg-[#f0f1f4]" />
+          <div className="mt-5 space-y-2">
+            <div className="h-3.5 rounded bg-muted/70" />
+            <div className="h-3.5 w-2/3 rounded bg-muted/70" />
           </div>
-          <div className="mt-10 flex items-center justify-between border-t border-[#ececf0] pt-5">
-            <CalendarClock size={18} className="text-[#d0d2d8]" />
-            <div className="h-4 w-20 rounded bg-[#f0f1f4]" />
+          <div className="mt-6 flex items-center justify-between border-t border-border pt-3">
+            <CalendarClock size={14} className="text-muted-foreground/40" />
+            <div className="h-3 w-16 rounded bg-muted/70" />
           </div>
         </div>
       ))}
