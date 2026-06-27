@@ -9,7 +9,7 @@ import { ChevronDown, ChevronUp, Loader2 } from "lucide-react"
 import { useMemo, useState } from "react"
 import { toast } from "sonner"
 
-import { EnvBucketEditor } from "./EnvBucketEditor"
+import { EnvBucketEditor, type EnvPreset } from "./EnvBucketEditor"
 import { SkillCombobox } from "./SkillCombobox"
 
 interface EnvBucketsPanelProps {
@@ -182,6 +182,27 @@ function UserGlobalSection({ active }: { active: boolean }) {
     return bucket?.env ?? {}
   }, [query.data])
 
+  const platformQuery = useQuery({
+    queryKey: ["platform-env-readonly"],
+    queryFn: envBucketsApi.getPlatformEnvReadonly,
+    enabled: active,
+  })
+
+  const giteaUrl = platformQuery.data?.env?.GITEA_URL ?? ""
+  const presets = useMemo<EnvPreset[]>(() => [
+    {
+      key: "GITEA_URL",
+      placeholder: "http://host.docker.internal:3000",
+      helpText: "Gitea 服务器地址。沙盒容器内不能用 localhost，建议填 http://host.docker.internal:端口",
+    },
+    {
+      key: "GITEA_TOKEN",
+      placeholder: "粘贴你的 Gitea Personal Access Token",
+      helpText: "用于代码推送和看板操作。在 Gitea 的「设置 → 应用」页面生成，scope 选 all。",
+      helpUrl: giteaUrl ? `${giteaUrl}/user/settings/applications` : undefined,
+    },
+  ], [giteaUrl])
+
   const mutation = useMutation({
     mutationFn: (env: Record<string, string>) => envBucketsApi.setEnvBucket("global", env),
     onSuccess: () => {
@@ -199,6 +220,7 @@ function UserGlobalSection({ active }: { active: boolean }) {
         isLoading={query.isLoading}
         isSaving={mutation.isPending}
         onSave={(env) => mutation.mutate(env)}
+        presets={presets}
       />
     </section>
   )

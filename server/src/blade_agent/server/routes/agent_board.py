@@ -260,6 +260,9 @@ def _start_project_bootstrap(project: AgentBoardProject, user_id: str) -> str:
 
 
 def _gitea_base_url(user_id: str, user_db: UserDB) -> str:
+    from blade_agent.server.deps import get_gitea_credential
+
+    bo_cred = get_gitea_credential(user_id)
     platform_env = user_db.get_env_bucket(PLATFORM_USER_ID, "global")
     user_env = user_db.get_env_bucket(user_id, "global")
     gitea_url = (
@@ -267,6 +270,7 @@ def _gitea_base_url(user_id: str, user_db: UserDB) -> str:
         or user_env.get("GITEA_HOST")
         or platform_env.get("GITEA_URL")
         or platform_env.get("GITEA_HOST")
+        or (bo_cred.base_url if bo_cred else "")
         or os.environ.get("GITEA_URL")
         or os.environ.get("GITEA_HOST")
         or ""
@@ -289,6 +293,9 @@ def _project_clone_url(
 
 
 def _resolve_git_token(user_id: str, user_db: UserDB) -> str:
+    from blade_agent.server.deps import get_gitea_credential
+
+    bo_cred = get_gitea_credential(user_id)
     user_env = user_db.get_env_bucket(user_id, "global")
     platform_env = user_db.get_env_bucket(PLATFORM_USER_ID, "global")
     return (
@@ -298,6 +305,7 @@ def _resolve_git_token(user_id: str, user_db: UserDB) -> str:
         or platform_env.get("GIT_PASSWORD")
         or platform_env.get("GIT_ACCESS_TOKEN")
         or platform_env.get("GITEA_TOKEN")
+        or (bo_cred.token if bo_cred else "")
         or os.environ.get("GIT_PASSWORD")
         or os.environ.get("GIT_ACCESS_TOKEN")
         or os.environ.get("GITEA_TOKEN")

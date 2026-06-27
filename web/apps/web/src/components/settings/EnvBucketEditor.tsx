@@ -1,5 +1,13 @@
-import { Eye, EyeOff, Loader2, Plus, Trash2 } from "lucide-react"
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
+import { Eye, EyeOff, HelpCircle, Loader2, Plus, Trash2 } from "lucide-react"
 import { useMemo, useState } from "react"
+
+export interface EnvPreset {
+  key: string
+  placeholder?: string
+  helpText?: string
+  helpUrl?: string
+}
 
 interface EnvBucketEditorProps {
   env: Record<string, string>
@@ -15,6 +23,7 @@ interface EnvBucketEditorProps {
   overrides?: Record<string, string>
   // 是否只读（隐藏保存/重置/添加/删行按钮）
   readonly?: boolean
+  presets?: EnvPreset[]
 }
 
 interface Row {
@@ -61,8 +70,23 @@ function EditorBody({
   overriddenBy,
   overrides,
   readonly,
+  presets,
 }: EnvBucketEditorProps) {
-  const [rows, setRows] = useState<Row[]>(() => rowsFromEnv(env))
+  const buildRows = (source: Record<string, string>): Row[] => {
+    const pKeys = new Set((presets ?? []).map((p) => p.key))
+    const result: Row[] = []
+    for (const preset of presets ?? []) {
+      result.push({ uid: nextUid(), key: preset.key, value: source[preset.key] ?? "", revealed: false })
+    }
+    for (const [key, value] of Object.entries(source)) {
+      if (!pKeys.has(key)) result.push({ uid: nextUid(), key, value, revealed: false })
+    }
+    return result
+  }
+
+  const [rows, setRows] = useState<Row[]>(() => buildRows(env))
+  const presetKeys = useMemo(() => new Set((presets ?? []).map((p) => p.key)), [presets])
+  const presetMap = useMemo(() => new Map((presets ?? []).map((p) => [p.key, p])), [presets])
 
   const updateRow = (uid: number, patch: Partial<Row>) => {
     setRows((prev) => prev.map((row) => (row.uid === uid ? { ...row, ...patch } : row)))
@@ -77,7 +101,7 @@ function EditorBody({
   }
 
   const reset = () => {
-    setRows(rowsFromEnv(env))
+    setRows(buildRows(env))
   }
 
   const validation = useMemo(() => {
@@ -106,13 +130,19 @@ function EditorBody({
   }, [rows])
 
   const hasError = validation.size > 0
-  const dirty = useMemo(() => {
-    const built: Record<string, string> = {}
+  const buildPayload = () => {
+    const result: Record<string, string> = {}
     for (const row of rows) {
       const key = row.key.trim()
       if (!key) continue
-      built[key] = row.value
+      if (presetKeys.has(key) && !row.value) continue
+      result[key] = row.value
     }
+    return result
+  }
+
+  const dirty = useMemo(() => {
+    const built = buildPayload()
     if (Object.keys(built).length !== Object.keys(env).length) return true
     for (const [k, v] of Object.entries(built)) {
       if (env[k] !== v) return true
@@ -122,13 +152,7 @@ function EditorBody({
 
   const submit = () => {
     if (hasError || isSaving) return
-    const next: Record<string, string> = {}
-    for (const row of rows) {
-      const key = row.key.trim()
-      if (!key) continue
-      next[key] = row.value
-    }
-    onSave(next)
+    onSave(buildPayload())
   }
 
   if (isLoading) {
@@ -169,9 +193,12 @@ function EditorBody({
                     : overridesValue !== undefined
                       ? `覆盖了下层桶的默认值（原值：${overridesValue}）`
                       : undefined
+                const isPreset = presetKeys.has(keyTrim)
+                const preset = presetMap.get(keyTrim)
                 const keyClass = [
                   "w-full rounded-md border bg-[hsl(var(--background))] px-2 py-1.5 font-mono text-xs outline-none focus:border-[hsl(var(--ring))]",
                   error ? "border-red-400" : "border-[hsl(var(--border))]",
+                  isPreset ? "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]" :
                   overrideHint
                     ? "text-amber-500 underline decoration-amber-500/60 decoration-dotted underline-offset-2"
                     : "text-[hsl(var(--foreground))]",
@@ -179,17 +206,41 @@ function EditorBody({
                 return (
                   <tr key={row.uid} className="align-top">
                     <td className="pr-2 pb-2">
-                      <input
-                        type="text"
-                        value={row.key}
-                        spellCheck={false}
-                        autoComplete="off"
-                        placeholder="EXAMPLE_KEY"
-                        readOnly={readonly}
-                        onChange={(e) => updateRow(row.uid, { key: e.target.value })}
-                        title={overrideHint}
-                        className={keyClass}
-                      />
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="text"
+                          value={row.key}
+                          spellCheck={false}
+                          autoComplete="off"
+                          placeholder="EXAMPLE_KEY"
+                          readOnly={readonly || isPreset}
+                          onChange={(e) => updateRow(row.uid, { key: e.target.value })}
+                          title={overrideHint}
+                          className={keyClass}
+                        />
+                        {preset && (
+                          <TooltipProvider>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <HelpCircle size={13} className="shrink-0 text-[hsl(var(--muted-foreground))] cursor-help" />
+                              </TooltipTrigger>
+                              <TooltipContent side="top" className="max-w-xs text-xs">
+                                <p>{preset.helpText}</p>
+                                {preset.helpUrl && (
+                                  <a
+                                    href={preset.helpUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="mt-1 block text-blue-400 underline"
+                                  >
+                                    前往生成
+                                  </a>
+                                )}
+                              </TooltipContent>
+                            </Tooltip>
+                          </TooltipProvider>
+                        )}
+                      </div>
                     </td>
                     <td className="pr-2 pb-2">
                       <div className="relative">
@@ -198,7 +249,7 @@ function EditorBody({
                           value={row.value}
                           spellCheck={false}
                           autoComplete="off"
-                          placeholder="值"
+                          placeholder={preset?.placeholder ?? "值"}
                           readOnly={readonly}
                           onChange={(e) => updateRow(row.uid, { value: e.target.value })}
                           title={overrideHint}
@@ -219,7 +270,7 @@ function EditorBody({
                       {error && <div className="mt-1 text-[10px] text-red-400">{error}</div>}
                     </td>
                     <td className="pb-2">
-                      {!readonly && (
+                      {!readonly && !isPreset && (
                         <button
                           type="button"
                           onClick={() => removeRow(row.uid)}

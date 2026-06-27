@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import os
 import threading
@@ -373,16 +374,25 @@ def get_publish_service() -> PublishService:
 #           真要即时失效/多副本一致再换共享缓存或失效广播。
 _GITEA_PAT_TTL_OK = 600.0
 _GITEA_PAT_TTL_MISS = 30.0
-_gitea_pat_cache: dict[str, tuple[float, str | None]] = {}
-_gitea_pat_inflight: set[str] = set()
-_gitea_pat_lock = threading.Lock()
 
 
-def _fetch_gitea_pat_from_bo(sub: str) -> str | None:
+@dataclasses.dataclass(frozen=True, slots=True)
+class GiteaCredential:
+    token: str
+    base_url: str = ""
+    username: str = ""
+
+
+_gitea_cred_cache: dict[str, tuple[float, GiteaCredential | None]] = {}
+_gitea_cred_inflight: set[str] = set()
+_gitea_cred_lock = threading.Lock()
+
+
+def _fetch_gitea_cred_from_bo(sub: str) -> GiteaCredential | None:
     base = os.environ.get("BLADE_BO_INTERNAL_URL", "").strip()
     secret = os.environ.get("BLADE_BO_INTERNAL_SECRET", "").strip()
     if not base or not secret:
-        return None  # 未配 bo 经纪人 → 无 GIT_ACCESS_TOKEN，功能静默关闭
+        return None
     try:
         resp = httpx.post(
             base.rstrip("/") + "/api/v1/internal/gitea/pat",
@@ -391,62 +401,75 @@ def _fetch_gitea_pat_from_bo(sub: str) -> str | None:
             timeout=3.0,
         )
         if resp.status_code == 200:
-            return resp.json().get("token") or None
+            data = resp.json()
+            token = data.get("token") or ""
+            if not token:
+                return None
+            return GiteaCredential(
+                token=token,
+                base_url=(data.get("gitea_base_url") or "").rstrip("/"),
+                username=data.get("gitea_username") or "",
+            )
     except httpx.HTTPError as exc:
-        logger.warning("fetch gitea pat from bo failed: %s", exc)
+        logger.warning("fetch gitea cred from bo failed: %s", exc)
         return None
-    except ValueError:  # 200 但 body 非 JSON（坏网关/反代错误页）→ 降级，别炸热路径
+    except ValueError:
         logger.warning("bo gitea pat 200 with non-JSON body")
         return None
-    # 403=被管理员禁用/账号非活跃，404=bo 不认识该 sub —— 都属"该用户当前无 PAT"，不告警
     if resp.status_code not in (403, 404):
         logger.warning("bo gitea pat returned %s: %s", resp.status_code, resp.text[:200])
     return None
 
 
-def _refresh_gitea_pat(user_id: str) -> str | None:
+def _refresh_gitea_cred(user_id: str) -> GiteaCredential | None:
     """同步取 sub→打 bo→回填缓存。只在线程池/executor 里跑，勿在事件循环线程直调。"""
     user_db = _user_db
     sub = user_db.get_casdoor_subject_for_user(user_id) if user_db is not None else None
-    token = _fetch_gitea_pat_from_bo(sub) if sub else None
-    ttl = _GITEA_PAT_TTL_OK if token else _GITEA_PAT_TTL_MISS
-    _gitea_pat_cache[user_id] = (time.monotonic() + ttl, token)
-    return token
+    cred = _fetch_gitea_cred_from_bo(sub) if sub else None
+    ttl = _GITEA_PAT_TTL_OK if cred else _GITEA_PAT_TTL_MISS
+    _gitea_cred_cache[user_id] = (time.monotonic() + ttl, cred)
+    return cred
 
 
-def _schedule_gitea_pat_refresh(user_id: str) -> None:
-    with _gitea_pat_lock:
-        if user_id in _gitea_pat_inflight:
-            return  # 已有刷新在途，避免同一过期窗口内 thundering herd
-        _gitea_pat_inflight.add(user_id)
+def _schedule_gitea_cred_refresh(user_id: str) -> None:
+    with _gitea_cred_lock:
+        if user_id in _gitea_cred_inflight:
+            return
+        _gitea_cred_inflight.add(user_id)
 
     def _run() -> None:
         try:
-            _refresh_gitea_pat(user_id)
+            _refresh_gitea_cred(user_id)
         finally:
-            with _gitea_pat_lock:
-                _gitea_pat_inflight.discard(user_id)
+            with _gitea_cred_lock:
+                _gitea_cred_inflight.discard(user_id)
 
     try:
         asyncio.get_running_loop().run_in_executor(None, _run)
     except RuntimeError:
-        _run()  # 无运行中的事件循环（测试/纯同步上下文）→ 直接同步刷新
+        _run()
 
 
-def get_gitea_pat(user_id: str, *, blocking: bool = False) -> str | None:
-    """取该用户经 bo 经纪人签发的 Gitea PAT；未配 bo 内部端点或被禁用时返回 None。
+def get_gitea_credential(user_id: str, *, blocking: bool = False) -> GiteaCredential | None:
+    """取该用户经 bo 经纪人签发的 Gitea 完整凭证（token + base_url + username）。
 
     blocking=False（默认，事件循环热路径）：miss 时只调度后台刷新、返回 stale/None。
     blocking=True（REST 同步路由，已在线程池）：miss 时同步刷新、返回最新值。
     """
     now = time.monotonic()
-    hit = _gitea_pat_cache.get(user_id)
+    hit = _gitea_cred_cache.get(user_id)
     if hit is not None and hit[0] > now:
         return hit[1]
     if blocking:
-        return _refresh_gitea_pat(user_id)
-    _schedule_gitea_pat_refresh(user_id)
+        return _refresh_gitea_cred(user_id)
+    _schedule_gitea_cred_refresh(user_id)
     return hit[1] if hit is not None else None
+
+
+def get_gitea_pat(user_id: str, *, blocking: bool = False) -> str | None:
+    """兼容接口：只返回 token 字符串。"""
+    cred = get_gitea_credential(user_id, blocking=blocking)
+    return cred.token if cred else None
 
 
 def _get_or_refresh_token(
@@ -512,9 +535,28 @@ def compose_blade_cli_env(user_id: str, *, session_id: str | None = None, bearer
         env["BLADE_API_TOKEN"] = token
     else:
         logger.warning("blade cli env: no token available for user %s", user_id)
-    git_pat = get_gitea_pat(user_id)
-    if git_pat:
-        env["GIT_ACCESS_TOKEN"] = git_pat
+    git_cred = get_gitea_credential(user_id)
+    if git_cred:
+        # 只在用户 env bucket 没有显式配置时才注入 BO 凭证，避免覆盖用户设置
+        user_db_ref = _user_db
+        user_env: dict[str, str] = {}
+        platform_env: dict[str, str] = {}
+        if user_db_ref is not None:
+            user_env = user_db_ref.get_env_bucket(user_id, "global")
+            platform_env = user_db_ref.get_env_bucket(PLATFORM_USER_ID, "global")
+        has_user_token = bool(
+            user_env.get("GIT_ACCESS_TOKEN") or user_env.get("GITEA_TOKEN") or user_env.get("GIT_PASSWORD")
+            or platform_env.get("GIT_ACCESS_TOKEN") or platform_env.get("GITEA_TOKEN") or platform_env.get("GIT_PASSWORD")
+        )
+        if not has_user_token:
+            env["GIT_ACCESS_TOKEN"] = git_cred.token
+        if git_cred.base_url:
+            has_user_url = bool(
+                user_env.get("GITEA_URL") or user_env.get("GITEA_HOST")
+                or platform_env.get("GITEA_URL") or platform_env.get("GITEA_HOST")
+            )
+            if not has_user_url:
+                env["GITEA_URL"] = git_cred.base_url
     if "host.docker.internal" in env.get("BLADE_API_URL", ""):
         no_proxy = _append_no_proxy(os.environ.get("NO_PROXY") or os.environ.get("no_proxy"))
         env["NO_PROXY"] = no_proxy

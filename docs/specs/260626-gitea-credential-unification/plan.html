@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Factory V3 Gitea 凭证统一方案</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    .phase-line::before {
+      content: '';
+      position: absolute;
+      left: 1.25rem;
+      top: 2.5rem;
+      bottom: 0;
+      width: 2px;
+      background: #e5e7eb;
+    }
+    .phase-line:last-child::before { display: none; }
+  </style>
+</head>
+<body class="bg-gray-50 text-gray-900 min-h-screen">
+
+  <!-- Header -->
+  <header class="bg-white border-b border-gray-200 sticky top-0 z-10">
+    <div class="max-w-5xl mx-auto px-6 py-4">
+      <h1 class="text-2xl font-bold">Factory V3 — Gitea 凭证统一方案</h1>
+      <p class="text-sm text-gray-500 mt-1">2026-06-26 &middot; blade-agent &middot; Claude + Codex 联合分析</p>
+    </div>
+  </header>
+
+  <main class="max-w-5xl mx-auto px-6 py-8 space-y-10">
+
+    <!-- ===== 问题概述 ===== -->
+    <section>
+      <h2 class="text-xl font-semibold border-b pb-2 mb-4">问题概述</h2>
+      <div class="grid md:grid-cols-2 gap-4">
+        <div class="bg-red-50 border border-red-200 rounded-lg p-4">
+          <h3 class="font-semibold text-red-800 mb-2">核心痛点</h3>
+          <ul class="text-sm space-y-1.5 text-red-900">
+            <li>Factory V3 强依赖 <code class="bg-red-100 px-1 rounded">GITEA_URL</code> 和 <code class="bg-red-100 px-1 rounded">GITEA_TOKEN</code>，但获取路径散乱</li>
+            <li>BO 经纪人返回了 <code class="bg-red-100 px-1 rounded">gitea_base_url</code>，但 blade-agent 直接丢弃了</li>
+            <li>Mock 模式下无 BO → 凭证完全依赖用户手动填写</li>
+            <li>搬运到 main 时，前端 presets UI 引导丢失</li>
+          </ul>
+        </div>
+        <div class="bg-blue-50 border border-blue-200 rounded-lg p-4">
+          <h3 class="font-semibold text-blue-800 mb-2">目标</h3>
+          <ul class="text-sm space-y-1.5 text-blue-900">
+            <li><strong>BO 模式</strong>：用户零配置，Host + Token 全自动</li>
+            <li><strong>Mock 模式</strong>：最多配 2 个平台环境变量 + presets UI 引导</li>
+            <li>统一变量名，消除 <code class="bg-blue-100 px-1 rounded">GITEA_TOKEN</code> vs <code class="bg-blue-100 px-1 rounded">GIT_ACCESS_TOKEN</code> 混乱</li>
+            <li>不新增任何面向用户的系统环境变量</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== 现状分析 ===== -->
+    <section>
+      <h2 class="text-xl font-semibold border-b pb-2 mb-4">现状分析：三种运行模式</h2>
+      <div class="overflow-x-auto">
+        <table class="w-full text-sm border-collapse">
+          <thead>
+            <tr class="bg-gray-100">
+              <th class="border border-gray-300 px-3 py-2 text-left">维度</th>
+              <th class="border border-gray-300 px-3 py-2 text-left">BO 模式（生产）</th>
+              <th class="border border-gray-300 px-3 py-2 text-left">Mock 模式（开发/E2E）</th>
+              <th class="border border-gray-300 px-3 py-2 text-left">纯 Env 模式（降级）</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="border border-gray-300 px-3 py-2 font-medium">前提</td>
+              <td class="border border-gray-300 px-3 py-2"><code>BLADE_BO_INTERNAL_URL</code> + <code>SECRET</code> 已配</td>
+              <td class="border border-gray-300 px-3 py-2"><code>oauth.mock: true</code>，无 BO</td>
+              <td class="border border-gray-300 px-3 py-2">无 BO，非 mock</td>
+            </tr>
+            <tr class="bg-gray-50">
+              <td class="border border-gray-300 px-3 py-2 font-medium">Token 来源</td>
+              <td class="border border-gray-300 px-3 py-2">
+                <span class="text-green-700">BO <code>/api/v1/internal/gitea/pat</code></span><br>
+                <span class="text-xs text-gray-500">自动注入沙盒 GIT_ACCESS_TOKEN</span>
+              </td>
+              <td class="border border-gray-300 px-3 py-2">
+                <span class="text-orange-700">用户填 env bucket</span><br>
+                <span class="text-xs text-gray-500">GITEA_TOKEN / GIT_ACCESS_TOKEN</span>
+              </td>
+              <td class="border border-gray-300 px-3 py-2">
+                <span class="text-orange-700">用户填 env bucket</span>
+              </td>
+            </tr>
+            <tr>
+              <td class="border border-gray-300 px-3 py-2 font-medium">Host 来源</td>
+              <td class="border border-gray-300 px-3 py-2">
+                <span class="text-red-600">丢弃！</span> BO 返回了 <code>gitea_base_url</code>，<br>但 <code>_fetch_gitea_pat_from_bo()</code> 只取 token
+              </td>
+              <td class="border border-gray-300 px-3 py-2">
+                <span class="text-orange-700">用户填 env bucket</span><br>
+                <span class="text-xs text-gray-500">GITEA_URL / GITEA_HOST</span>
+              </td>
+              <td class="border border-gray-300 px-3 py-2">
+                <span class="text-orange-700">用户填 env bucket 或系统 env</span>
+              </td>
+            </tr>
+            <tr class="bg-gray-50">
+              <td class="border border-gray-300 px-3 py-2 font-medium">用户体验</td>
+              <td class="border border-gray-300 px-3 py-2">Token 自动，但还需手动配 Host</td>
+              <td class="border border-gray-300 px-3 py-2">需手动配 2 个变量，无 UI 引导</td>
+              <td class="border border-gray-300 px-3 py-2">需手动配 2 个变量</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ===== 关键发现 ===== -->
+    <section>
+      <h2 class="text-xl font-semibold border-b pb-2 mb-4">关键发现</h2>
+      <div class="space-y-3">
+        <div class="flex items-start gap-3 bg-yellow-50 border border-yellow-200 rounded-lg p-4">
+          <span class="text-yellow-600 text-xl mt-0.5">1</span>
+          <div>
+            <p class="font-medium">BO 响应已包含全部所需信息</p>
+            <p class="text-sm text-gray-600 mt-1">
+              blade-oauth 的 <code>POST /api/v1/internal/gitea/pat</code> 返回
+              <code class="bg-yellow-100 px-1 rounded">{gitea_base_url, gitea_username, token}</code>，
+              但 <code>deps.py:393</code> 只取了 <code>token</code>，白白丢弃了 <code>gitea_base_url</code> 和 <code>gitea_username</code>。
+            </p>
+          </div>
+        </div>
+        <div class="flex items-start gap-3 bg-yellow-50 border border-yellow-200 rounded-lg p-4">
+          <span class="text-yellow-600 text-xl mt-0.5">2</span>
+          <div>
+            <p class="font-medium">变量名不一致导致混乱</p>
+            <p class="text-sm text-gray-600 mt-1">
+              BO 模式注入 <code>GIT_ACCESS_TOKEN</code>，但 SKILL.md 和提示文案要求 <code>GITEA_TOKEN</code>。
+              <code>_resolve_git_token()</code> 支持 3 个变量名 fallback（<code>GIT_PASSWORD</code> / <code>GIT_ACCESS_TOKEN</code> / <code>GITEA_TOKEN</code>），加重混乱。
+            </p>
+          </div>
+        </div>
+        <div class="flex items-start gap-3 bg-yellow-50 border border-yellow-200 rounded-lg p-4">
+          <span class="text-yellow-600 text-xl mt-0.5">3</span>
+          <div>
+            <p class="font-medium">SR 的方案可复用</p>
+            <p class="text-sm text-gray-600 mt-1">
+              skill_registry 同样支持「BO 委托」和「本地 admin token」两种模式。
+              blade-agent 已经实现了 BO 委托的 token 部分，只差同时缓存 <code>gitea_base_url</code>。
+            </p>
+          </div>
+        </div>
+        <div class="flex items-start gap-3 bg-yellow-50 border border-yellow-200 rounded-lg p-4">
+          <span class="text-yellow-600 text-xl mt-0.5">4</span>
+          <div>
+            <p class="font-medium">presets UI 从 public-factory-v3 搬运时丢失</p>
+            <p class="text-sm text-gray-600 mt-1">
+              public-factory-v3 分支在 <code>EnvBucketEditor.tsx</code> 增加了 <code>presets</code> prop，
+              预置 <code>GITEA_URL</code> 和 <code>GITEA_TOKEN</code> 两行（key 只读、灰色背景、tooltip 提示），
+              并在 <code>EnvBucketsPanel</code> 的 UserGlobalSection 传入。搬运到 main 时这部分被遗漏。
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== 方案设计 ===== -->
+    <section>
+      <h2 class="text-xl font-semibold border-b pb-2 mb-4">方案设计</h2>
+
+      <div class="bg-green-50 border border-green-200 rounded-lg p-4 mb-6">
+        <h3 class="font-semibold text-green-800">核心思路</h3>
+        <p class="text-sm text-green-900 mt-1">
+          <strong>BO 模式下完全自动</strong>：缓存 BO 返回的全部字段（token + base_url + username），host-side 和沙盒 env 注入同时覆盖。
+          <strong>Mock/降级模式保留手动配置</strong>：用 presets UI 明确引导用户填写。
+        </p>
+      </div>
+
+      <!-- 改动矩阵 -->
+      <h3 class="text-lg font-semibold mb-3">改动矩阵</h3>
+      <div class="overflow-x-auto">
+        <table class="w-full text-sm border-collapse">
+          <thead>
+            <tr class="bg-gray-100">
+              <th class="border border-gray-300 px-3 py-2 text-left w-8">#</th>
+              <th class="border border-gray-300 px-3 py-2 text-left">文件</th>
+              <th class="border border-gray-300 px-3 py-2 text-left">改动内容</th>
+              <th class="border border-gray-300 px-3 py-2 text-center w-16">影响面</th>
+            </tr>
+          </thead>
+          <tbody>
+            <!-- 后端 -->
+            <tr class="bg-indigo-50">
+              <td colspan="4" class="border border-gray-300 px-3 py-1.5 font-semibold text-indigo-800">后端（Python）</td>
+            </tr>
+            <tr>
+              <td class="border border-gray-300 px-3 py-2 text-center">1</td>
+              <td class="border border-gray-300 px-3 py-2 font-mono text-xs">server/deps.py</td>
+              <td class="border border-gray-300 px-3 py-2">
+                <ul class="list-disc list-inside space-y-1">
+                  <li>新增 <code>GiteaCredential</code> dataclass（token, base_url, username）</li>
+                  <li><code>_fetch_gitea_pat_from_bo()</code> 改为返回 <code>GiteaCredential | None</code></li>
+                  <li>缓存升级：<code>_gitea_pat_cache</code> → <code>_gitea_cred_cache</code>，存完整 credential</li>
+                  <li>新增 <code>get_gitea_credential(user_id)</code> 返回完整凭证</li>
+                  <li>保留 <code>get_gitea_pat()</code> 做兼容（内部调 <code>get_gitea_credential</code>）</li>
+                  <li><code>compose_blade_cli_env()</code> 同时注入 <code>GIT_ACCESS_TOKEN</code> 和 <code>GITEA_URL</code></li>
+                </ul>
+              </td>
+              <td class="border border-gray-300 px-3 py-2 text-center"><span class="bg-red-100 text-red-800 px-2 py-0.5 rounded text-xs">高</span></td>
+            </tr>
+            <tr class="bg-gray-50">
+              <td class="border border-gray-300 px-3 py-2 text-center">2</td>
+              <td class="border border-gray-300 px-3 py-2 font-mono text-xs">server/routes/agent_board.py</td>
+              <td class="border border-gray-300 px-3 py-2">
+                <ul class="list-disc list-inside space-y-1">
+                  <li><code>_gitea_base_url()</code> 增加 BO credential fallback（优先级最高）</li>
+                  <li><code>_resolve_git_token()</code> 增加 BO credential fallback</li>
+                </ul>
+              </td>
+              <td class="border border-gray-300 px-3 py-2 text-center"><span class="bg-yellow-100 text-yellow-800 px-2 py-0.5 rounded text-xs">中</span></td>
+            </tr>
+            <tr>
+              <td class="border border-gray-300 px-3 py-2 text-center">3</td>
+              <td class="border border-gray-300 px-3 py-2 font-mono text-xs">server/routes/agent_board_changes.py</td>
+              <td class="border border-gray-300 px-3 py-2">
+                同上：bootstrap_project_repo 中的 Gitea 配置读取也走 BO credential fallback
+              </td>
+              <td class="border border-gray-300 px-3 py-2 text-center"><span class="bg-yellow-100 text-yellow-800 px-2 py-0.5 rounded text-xs">中</span></td>
+            </tr>
+            <tr class="bg-gray-50">
+              <td class="border border-gray-300 px-3 py-2 text-center">4</td>
+              <td class="border border-gray-300 px-3 py-2 font-mono text-xs">server/routes/_agent_board_messages.py<br>host/.../agent_board/SKILL.md</td>
+              <td class="border border-gray-300 px-3 py-2">
+                统一文案：明确 <code>GIT_ACCESS_TOKEN</code> 或 <code>GITEA_TOKEN</code> 均可，优先前者
+              </td>
+              <td class="border border-gray-300 px-3 py-2 text-center"><span class="bg-green-100 text-green-800 px-2 py-0.5 rounded text-xs">低</span></td>
+            </tr>
+            <!-- 前端 -->
+            <tr class="bg-indigo-50">
+              <td colspan="4" class="border border-gray-300 px-3 py-1.5 font-semibold text-indigo-800">前端（React）</td>
+            </tr>
+            <tr>
+              <td class="border border-gray-300 px-3 py-2 text-center">5</td>
+              <td class="border border-gray-300 px-3 py-2 font-mono text-xs">web/.../settings/EnvBucketEditor.tsx</td>
+              <td class="border border-gray-300 px-3 py-2">
+                <ul class="list-disc list-inside space-y-1">
+                  <li>从 public-factory-v3 搬回 <code>EnvPreset</code> 类型定义</li>
+                  <li>搬回 <code>presets?</code> prop 及相关逻辑（预置行 key 只读、灰底、tooltip）</li>
+                  <li>预置行不可删除</li>
+                </ul>
+              </td>
+              <td class="border border-gray-300 px-3 py-2 text-center"><span class="bg-yellow-100 text-yellow-800 px-2 py-0.5 rounded text-xs">中</span></td>
+            </tr>
+            <tr class="bg-gray-50">
+              <td class="border border-gray-300 px-3 py-2 text-center">6</td>
+              <td class="border border-gray-300 px-3 py-2 font-mono text-xs">web/.../settings/EnvBucketsPanel.tsx</td>
+              <td class="border border-gray-300 px-3 py-2">
+                UserGlobalSection 传入 GITEA_URL / GITEA_TOKEN presets，含 placeholder 和 helpText
+              </td>
+              <td class="border border-gray-300 px-3 py-2 text-center"><span class="bg-green-100 text-green-800 px-2 py-0.5 rounded text-xs">低</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ===== 改后效果 ===== -->
+    <section>
+      <h2 class="text-xl font-semibold border-b pb-2 mb-4">改后效果</h2>
+      <div class="overflow-x-auto">
+        <table class="w-full text-sm border-collapse">
+          <thead>
+            <tr class="bg-gray-100">
+              <th class="border border-gray-300 px-3 py-2 text-left">模式</th>
+              <th class="border border-gray-300 px-3 py-2 text-left">用户需要做什么</th>
+              <th class="border border-gray-300 px-3 py-2 text-left">系统行为</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="border border-gray-300 px-3 py-2 font-medium">BO 模式（生产）</td>
+              <td class="border border-gray-300 px-3 py-2">
+                <span class="bg-green-100 text-green-800 px-2 py-0.5 rounded text-xs font-semibold">零配置</span>
+              </td>
+              <td class="border border-gray-300 px-3 py-2 text-sm">
+                <code>get_gitea_credential()</code> 自动从 BO 获取 token + base_url + username<br>
+                Host-side clone/push 和沙盒 env 都自动注入
+              </td>
+            </tr>
+            <tr class="bg-gray-50">
+              <td class="border border-gray-300 px-3 py-2 font-medium">Mock 模式（开发）</td>
+              <td class="border border-gray-300 px-3 py-2">
+                环境变量页面填 2 个值<br>
+                <span class="text-xs text-gray-500">presets UI 明确告知要填什么</span>
+              </td>
+              <td class="border border-gray-300 px-3 py-2 text-sm">
+                presets 预置 GITEA_URL + GITEA_TOKEN 两行<br>
+                tooltip 显示 placeholder 和帮助链接
+              </td>
+            </tr>
+            <tr>
+              <td class="border border-gray-300 px-3 py-2 font-medium">纯 Env 模式</td>
+              <td class="border border-gray-300 px-3 py-2">
+                手动配 env bucket 或系统 env
+              </td>
+              <td class="border border-gray-300 px-3 py-2 text-sm">
+                行为不变，presets UI 同样可见
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ===== 数据流图 ===== -->
+    <section>
+      <h2 class="text-xl font-semibold border-b pb-2 mb-4">改后数据流</h2>
+      <div class="bg-white border border-gray-200 rounded-lg p-6 font-mono text-xs leading-relaxed overflow-x-auto">
+<pre class="whitespace-pre">
+┌─────────────────────────────────────────────────────────────────────┐
+│                        Gitea 凭证获取优先级                          │
+│                                                                     │
+│  get_gitea_credential(user_id)                                      │
+│  ┌──────────────────────┐    缓存命中？                              │
+│  │  _gitea_cred_cache   │───── YES ──→ 返回 GiteaCredential        │
+│  │  {user_id: (ttl,     │                                           │
+│  │   GiteaCredential)}  │───── NO ───→ _fetch_gitea_pat_from_bo()  │
+│  └──────────────────────┘              │                             │
+│                                        ↓                             │
+│                     BO 已配？(BLADE_BO_INTERNAL_URL)                 │
+│                      │              │                                │
+│                     YES            NO → 返回 None                    │
+│                      ↓                                               │
+│          POST /api/v1/internal/gitea/pat                             │
+│          → {gitea_base_url, gitea_username, token}                   │
+│          → 缓存 600s → 返回 GiteaCredential                         │
+└─────────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────────┐
+│                    Host-side Gitea URL 解析                          │
+│                                                                     │
+│  _gitea_base_url(user_id, user_db)                                  │
+│                                                                     │
+│  优先级：                                                            │
+│   1. BO credential.base_url  ← 新增                                 │
+│   2. user env bucket (GITEA_URL / GITEA_HOST)                       │
+│   3. platform env bucket                                            │
+│   4. 系统环境变量                                                    │
+│   5. "" (空)                                                        │
+└─────────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────────┐
+│                    沙盒环境变量注入                                   │
+│                                                                     │
+│  compose_blade_cli_env(user_id)                                     │
+│                                                                     │
+│  BO credential 存在时自动注入：                                      │
+│   • GIT_ACCESS_TOKEN = credential.token                             │
+│   • GITEA_URL = credential.base_url   ← 新增                       │
+│                                                                     │
+│  BO 不存在时：                                                       │
+│   • 不注入，沙盒内靠 RuntimeEnvStore（用户填的 env bucket）          │
+└─────────────────────────────────────────────────────────────────────┘
+</pre>
+      </div>
+    </section>
+
+    <!-- ===== 执行计划 ===== -->
+    <section>
+      <h2 class="text-xl font-semibold border-b pb-2 mb-4">执行计划</h2>
+      <div class="space-y-6">
+
+        <!-- Phase 1 -->
+        <div class="relative phase-line pl-12">
+          <div class="absolute left-0 top-0 w-10 h-10 bg-indigo-600 text-white rounded-full flex items-center justify-center font-bold text-sm">P1</div>
+          <div class="bg-white border border-gray-200 rounded-lg p-4">
+            <h3 class="font-semibold">后端 credential cache 升级</h3>
+            <p class="text-sm text-gray-500 mb-2">核心改动，其他都依赖它</p>
+            <div class="text-sm space-y-1">
+              <div class="flex items-center gap-2"><input type="checkbox" disabled> <code class="text-xs">deps.py</code>: 新增 <code>GiteaCredential</code> dataclass</div>
+              <div class="flex items-center gap-2"><input type="checkbox" disabled> <code class="text-xs">deps.py</code>: <code>_fetch_gitea_pat_from_bo()</code> 返回完整 credential</div>
+              <div class="flex items-center gap-2"><input type="checkbox" disabled> <code class="text-xs">deps.py</code>: 缓存结构升级，保留 <code>get_gitea_pat()</code> 兼容接口</div>
+              <div class="flex items-center gap-2"><input type="checkbox" disabled> <code class="text-xs">deps.py</code>: <code>compose_blade_cli_env()</code> 注入 <code>GITEA_URL</code></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Phase 2 -->
+        <div class="relative phase-line pl-12">
+          <div class="absolute left-0 top-0 w-10 h-10 bg-indigo-600 text-white rounded-full flex items-center justify-center font-bold text-sm">P2</div>
+          <div class="bg-white border border-gray-200 rounded-lg p-4">
+            <h3 class="font-semibold">host-side Gitea 配置 fallback</h3>
+            <p class="text-sm text-gray-500 mb-2">让 host 端 clone/push 也走 BO credential</p>
+            <div class="text-sm space-y-1">
+              <div class="flex items-center gap-2"><input type="checkbox" disabled> <code class="text-xs">agent_board.py</code>: <code>_gitea_base_url()</code> 增加 BO credential 优先级</div>
+              <div class="flex items-center gap-2"><input type="checkbox" disabled> <code class="text-xs">agent_board.py</code>: <code>_resolve_git_token()</code> 增加 BO credential 优先级</div>
+              <div class="flex items-center gap-2"><input type="checkbox" disabled> <code class="text-xs">agent_board_changes.py</code>: bootstrap 同步适配</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Phase 3 -->
+        <div class="relative phase-line pl-12">
+          <div class="absolute left-0 top-0 w-10 h-10 bg-indigo-600 text-white rounded-full flex items-center justify-center font-bold text-sm">P3</div>
+          <div class="bg-white border border-gray-200 rounded-lg p-4">
+            <h3 class="font-semibold">前端 presets UI 恢复</h3>
+            <p class="text-sm text-gray-500 mb-2">Cherry-pick public-factory-v3 的 presets 机制</p>
+            <div class="text-sm space-y-1">
+              <div class="flex items-center gap-2"><input type="checkbox" disabled> <code class="text-xs">EnvBucketEditor.tsx</code>: 搬回 <code>EnvPreset</code> 类型 + presets prop + 预置行逻辑</div>
+              <div class="flex items-center gap-2"><input type="checkbox" disabled> <code class="text-xs">EnvBucketsPanel.tsx</code>: UserGlobalSection 传入 GITEA presets</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Phase 4 -->
+        <div class="relative phase-line pl-12">
+          <div class="absolute left-0 top-0 w-10 h-10 bg-indigo-600 text-white rounded-full flex items-center justify-center font-bold text-sm">P4</div>
+          <div class="bg-white border border-gray-200 rounded-lg p-4">
+            <h3 class="font-semibold">文案统一 + 测试</h3>
+            <p class="text-sm text-gray-500 mb-2">收尾</p>
+            <div class="text-sm space-y-1">
+              <div class="flex items-center gap-2"><input type="checkbox" disabled> <code class="text-xs">_agent_board_messages.py</code> + <code>SKILL.md</code>: 统一 token 变量名文案</div>
+              <div class="flex items-center gap-2"><input type="checkbox" disabled> 补测试：无手动 env + BO credential 场景下 bootstrap 成功</div>
+              <div class="flex items-center gap-2"><input type="checkbox" disabled> Mock 模式端到端验证：配 presets → 跑通 Factory V3 项目创建</div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ===== 注意事项 ===== -->
+    <section>
+      <h2 class="text-xl font-semibold border-b pb-2 mb-4">注意事项</h2>
+      <div class="grid md:grid-cols-2 gap-4">
+        <div class="bg-amber-50 border border-amber-200 rounded-lg p-4">
+          <h3 class="font-semibold text-amber-800 mb-2">URL 映射问题</h3>
+          <p class="text-sm text-amber-900">
+            BO 返回的 <code>gitea_base_url</code> 是 BO 视角的地址（如 <code>http://gitea:3000</code>）。
+            需要确认这个地址在 blade-agent host-side 是否可达。
+            如果 BO 和 blade-agent 在同一 docker network 内，可直达；
+            否则需要在 <code>_gitea_base_url()</code> 做映射（类似现有的 <code>host.docker.internal → localhost</code> 替换）。
+          </p>
+        </div>
+        <div class="bg-amber-50 border border-amber-200 rounded-lg p-4">
+          <h3 class="font-semibold text-amber-800 mb-2">沙盒 vs Host 地址不同</h3>
+          <p class="text-sm text-amber-900">
+            沙盒内需要 <code>host.docker.internal:端口</code>，host-side 需要 <code>localhost:端口</code>。
+            现有的 <code>_gitea_base_url()</code> 已经做了 <code>.replace("host.docker.internal", "localhost")</code>。
+            <code>compose_blade_cli_env()</code> 注入沙盒时应保持原始 URL 不替换。
+          </p>
+        </div>
+        <div class="bg-amber-50 border border-amber-200 rounded-lg p-4">
+          <h3 class="font-semibold text-amber-800 mb-2">缓存 TTL 策略</h3>
+          <p class="text-sm text-amber-900">
+            当前 token 缓存 600s，base_url 理论上不会变，但放在同一个 credential 里一起过期更简单。
+            不建议单独长期缓存 base_url，以避免 BO 切换 Gitea 实例后旧地址残留。
+          </p>
+        </div>
+        <div class="bg-amber-50 border border-amber-200 rounded-lg p-4">
+          <h3 class="font-semibold text-amber-800 mb-2">向后兼容</h3>
+          <p class="text-sm text-amber-900">
+            用户已配的 env bucket 变量仍然生效（BO credential 只做 fallback，不覆盖用户显式设置）。
+            但 BO 模式下 env bucket 中的 Gitea 变量变成「可选覆盖」而非「必填」。
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== 参考：各项目代码位置 ===== -->
+    <section>
+      <h2 class="text-xl font-semibold border-b pb-2 mb-4">参考：关键代码位置</h2>
+      <div class="text-sm space-y-1 font-mono bg-white border border-gray-200 rounded-lg p-4">
+        <p><span class="text-gray-500">blade-agent</span> server/src/blade_agent/server/deps.py <span class="text-gray-400">:381-524</span> — BO PAT 获取 + 沙盒 env 注入</p>
+        <p><span class="text-gray-500">blade-agent</span> server/src/blade_agent/server/routes/agent_board.py <span class="text-gray-400">:261-316</span> — host-side Gitea 配置读取</p>
+        <p><span class="text-gray-500">blade-agent</span> server/src/blade_agent/server/routes/agent_board_changes.py <span class="text-gray-400">:41+</span> — bootstrap repo</p>
+        <p><span class="text-gray-500">blade-agent</span> web/apps/web/src/components/settings/EnvBucket*.tsx — 前端环境变量编辑器</p>
+        <p><span class="text-gray-500">blade-oauth</span> server/cmd/server/main.go <span class="text-gray-400">:528-567</span> — BO PAT 端点</p>
+        <p><span class="text-gray-500">skill_registry</span> skill_registry/auth/gitea_provisioning.py — SR 的 PAT 委托方案参考</p>
+        <p><span class="text-gray-500">public-factory-v3</span> 分支 EnvBucketEditor.tsx — presets UI 实现参考</p>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="border-t border-gray-200 py-4 text-center text-xs text-gray-400">
+    Generated by Claude + Codex &middot; 2026-06-26
+  </footer>
+
+</body>
+</html>

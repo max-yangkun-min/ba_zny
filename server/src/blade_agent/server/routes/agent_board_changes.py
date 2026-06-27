@@ -23,6 +23,13 @@ from .agent_board import _resolve_dir_path, _get_user_home_or_raise
 
 router = APIRouter(prefix="/api/agent-board", tags=["agent-board"])
 
+
+async def _warm_gitea_cred(user_id: str) -> None:
+    """在线程池中阻塞预热 BO credential cache，供后续同步调用取到热缓存。"""
+    from blade_agent.server.deps import get_gitea_credential
+
+    await asyncio.to_thread(get_gitea_credential, user_id, blocking=True)
+
 _TIMEOUT = 15.0
 _PR_NUMBER_RE = re.compile(r"/(?:pulls|pull)/(?P<number>\d+)(?:$|[/?#])")
 
@@ -49,12 +56,23 @@ def _env_value(user_id: str, user_db: UserDB, *names: str) -> str:
 
 
 def _gitea_base_url(user_id: str, user_db: UserDB) -> str:
+    from blade_agent.server.deps import get_gitea_credential
+
     value = _env_value(user_id, user_db, "GITEA_URL", "GITEA_HOST")
+    if not value:
+        bo_cred = get_gitea_credential(user_id)
+        value = bo_cred.base_url if bo_cred else ""
     return value.rstrip("/").replace("host.docker.internal", "localhost")
 
 
 def _gitea_token(user_id: str, user_db: UserDB) -> str:
-    return _env_value(user_id, user_db, "GITEA_TOKEN", "GIT_ACCESS_TOKEN", "GIT_PASSWORD")
+    from blade_agent.server.deps import get_gitea_credential
+
+    value = _env_value(user_id, user_db, "GITEA_TOKEN", "GIT_ACCESS_TOKEN", "GIT_PASSWORD")
+    if not value:
+        bo_cred = get_gitea_credential(user_id)
+        value = bo_cred.token if bo_cred else ""
+    return value
 
 
 def _repo_owner_name(project: AgentBoardProject) -> tuple[str, str]:
@@ -320,6 +338,7 @@ async def bootstrap_project_repo(
     user_db: UserDB = Depends(get_user_db),
 ):
     project = _get_project_or_404(project_id, user_id)
+    await _warm_gitea_cred(user_id)
     base_url = _gitea_base_url(user_id, user_db)
     token = _gitea_token(user_id, user_db)
     if not base_url:
@@ -391,6 +410,7 @@ async def list_project_pull_requests(
     user_db: UserDB = Depends(get_user_db),
 ):
     project = _get_project_or_404(project_id, user_id)
+    await _warm_gitea_cred(user_id)
     base_url = _gitea_base_url(user_id, user_db)
     token = _gitea_token(user_id, user_db)
     if not base_url or not token:
@@ -416,6 +436,7 @@ async def get_project_pull_request_diff(
     user_db: UserDB = Depends(get_user_db),
 ):
     project = _get_project_or_404(project_id, user_id)
+    await _warm_gitea_cred(user_id)
     base_url = _gitea_base_url(user_id, user_db)
     token = _gitea_token(user_id, user_db)
     if not base_url or not token:
@@ -438,6 +459,7 @@ async def merge_project_pull_request(
     user_db: UserDB = Depends(get_user_db),
 ):
     project = _get_project_or_404(project_id, user_id)
+    await _warm_gitea_cred(user_id)
     base_url = _gitea_base_url(user_id, user_db)
     token = _gitea_token(user_id, user_db)
     if not base_url or not token:

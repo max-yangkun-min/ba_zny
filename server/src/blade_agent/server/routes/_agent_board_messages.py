@@ -45,7 +45,7 @@ def _gitea_clone_url(gitea_repo: str) -> str:
         return ""
     if repo.startswith(("http://", "https://", "ssh://", "git@")):
         return repo if repo.endswith(".git") else f"{repo}.git"
-    return f"${{GITEA_HOST:-$GITEA_URL}}/{repo.removesuffix('.git')}.git"
+    return f"${{GITEA_URL:-$GITEA_HOST}}/{repo.removesuffix('.git')}.git"
 
 
 def build_headless_message(
@@ -68,7 +68,7 @@ def build_headless_message(
         + "\n启动后第一步必须执行：`blade skill use agent_board`。\n"
         + "读取该 skill 后，按后台 headless session 工作流程执行，并先运行："
         + f"`blade kanban update {task.id} --project-id {project.id} --status running`。\n"
-        + "如果这是代码任务，Gitea 连接信息通过环境变量 $GITEA_HOST 或 $GITEA_URL，以及 $GITEA_TOKEN 获取。\n"
+        + "如果这是代码任务，Gitea 连接信息通过环境变量 $GITEA_URL（服务器地址）和 $GIT_ACCESS_TOKEN 或 $GITEA_TOKEN（认证令牌）获取。\n"
         + "完成后必须调用 submit_result：summary 字段填写结果摘要；如果创建了 PR，pr_url 字段填写完整 PR 链接；"
         + "如果无法完成，不要伪造结果，在 err_msg 说明失败原因。\n"
     )
