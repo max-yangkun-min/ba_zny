@@ -75,6 +75,7 @@ class AgentBoardFileOp(_AllowExtraModel):
     file_path: str
     description: str | None = None
     content_preview: str | None = None
+    final_content: str | None = None
     content_delta: bool | None = None
     is_final: bool | None = None
     created_at: str

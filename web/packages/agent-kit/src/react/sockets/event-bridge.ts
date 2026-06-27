@@ -88,6 +88,7 @@ type AgentBoardFileOpEvent = {
   file_path: string
   description?: string | null
   content_preview?: string | null
+  final_content?: string | null
   content_delta?: boolean | null
   is_final?: boolean | null
   created_at: string

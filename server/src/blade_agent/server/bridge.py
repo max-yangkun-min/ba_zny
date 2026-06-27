@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import socketio
@@ -194,6 +195,10 @@ class SocketBridge(EventHandler):
                 return
             for payload in payloads:
                 payload["project_id"] = project.id
+                if payload.get("is_final"):
+                    final_content = _read_agent_board_final_content(project, payload)
+                    if final_content is not None:
+                        payload["final_content"] = final_content
                 asyncio.create_task(
                     self.sio.emit(
                         "agent-board:file-op",
@@ -231,12 +236,14 @@ class SocketBridge(EventHandler):
         return [payload]
 
     def _agent_board_file_op_payloads_from_response(self, event: Event) -> list[dict[str, Any]]:
-        payloads = _file_op_payloads_from_response(event, self.session_id)
+        payloads = _file_op_payloads_from_response(event, self.session_id, include_empty=True)
         final_payloads: list[dict[str, Any]] = []
         for payload in payloads:
             key = _file_op_stream_key(payload)
             full_content = str(payload.get("content_preview") or "")
             previous_len = self._agent_board_file_op_offsets.pop(key, 0)
+            if not full_content and previous_len <= 0:
+                continue
             payload["content_preview"] = full_content[previous_len:]
             payload["content_delta"] = previous_len > 0
             payload["is_final"] = True
@@ -340,7 +347,12 @@ def _file_op_payload_from_event(event: Event, fallback_session_id: str) -> dict[
     }
 
 
-def _file_op_payloads_from_response(event: Event, fallback_session_id: str) -> list[dict[str, Any]]:
+def _file_op_payloads_from_response(
+    event: Event,
+    fallback_session_id: str,
+    *,
+    include_empty: bool = False,
+) -> list[dict[str, Any]]:
     tool_calls = event.payload.get("tool_calls")
     if not isinstance(tool_calls, list):
         return []
@@ -357,7 +369,7 @@ def _file_op_payloads_from_response(event: Event, fallback_session_id: str) -> l
             ),
             fallback_session_id,
         )
-        if payload is not None and payload.get("content_preview"):
+        if payload is not None and (include_empty or payload.get("content_preview")):
             payloads.append(payload)
     return payloads
 
@@ -395,6 +407,31 @@ def _file_op_content_preview(action: str, args: dict[str, Any]) -> str:
                 chunks.append(f"# edit {index}\n{_format_diff_block('+', new_text)}")
         return _truncate_content_preview("\n".join(chunks))
     return ""
+
+
+def _read_agent_board_final_content(project: Any, payload: dict[str, Any]) -> str | None:
+    if str(payload.get("action") or "") not in _FILE_OP_ACTIONS:
+        return None
+    file_path = str(payload.get("file_path") or "").strip()
+    if not file_path:
+        return None
+    try:
+        from blade_agent.server.routes.agent_board import _get_user_home_or_raise, _resolve_dir_path
+
+        user_home = _get_user_home_or_raise(str(project.user_id))
+        project_root = _resolve_dir_path(str(project.dir_path), user_home).resolve()
+        requested = Path(file_path)
+        if requested.is_absolute():
+            resolved = _resolve_dir_path(file_path, user_home).resolve()
+        else:
+            resolved = (project_root / requested).resolve()
+        if resolved != project_root and project_root not in resolved.parents:
+            return None
+        if not resolved.is_file():
+            return None
+        return _truncate_content_preview(resolved.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return None
 
 
 def _partial_file_op_content_preview(action: str, raw_arguments: str) -> str:

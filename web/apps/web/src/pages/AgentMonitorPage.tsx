@@ -41,6 +41,7 @@ type AgentBoardFileOp = {
   file_path: string
   description?: string | null
   content_preview?: string | null
+  final_content?: string | null
   content_delta?: boolean | null
   is_final?: boolean | null
   created_at: string
@@ -53,8 +54,22 @@ type FileTab = {
   sessionId: string
   lastKey: string
   content: string
+  finalContent?: string
   status: "writing" | "done"
   updatedAt: string
+}
+
+type StreamQueueItem = {
+  content: string
+  offset: number
+  isFinal: boolean
+  finalContent?: string
+  resolve: () => void
+}
+
+type StreamQueue = {
+  items: StreamQueueItem[]
+  timer?: ReturnType<typeof setInterval>
 }
 
 const STREAM_CHUNK_SIZE = 18
@@ -165,6 +180,7 @@ export function AgentMonitorPage() {
   const [isReplaying, setIsReplaying] = useState(false)
   const closeTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>())
   const streamTimersRef = useRef(new Set<ReturnType<typeof setInterval>>())
+  const streamQueuesRef = useRef(new Map<string, StreamQueue>())
 
   const projectQuery = useQuery({
     queryKey: ["agent-monitor", "project", projectId],
@@ -202,6 +218,77 @@ export function AgentMonitorPage() {
     }, TAB_CLOSE_DELAY_MS)
     closeTimersRef.current.set(path, timer)
   }, [])
+
+  const markTabDone = useCallback(
+    (path: string, opKey: string, finalContent?: string) => {
+      setTabs((current) =>
+        limitTabs(
+          current.map((tab) =>
+            tab.path === path
+              ? {
+                  ...tab,
+                  lastKey: opKey,
+                  finalContent: finalContent ?? tab.finalContent,
+                  status: "done",
+                }
+              : tab,
+          ),
+          path,
+        ),
+      )
+      scheduleClose(path, opKey)
+    },
+    [scheduleClose],
+  )
+
+  const enqueueStreamChunk = useCallback(
+    (path: string, opKey: string, content: string, isFinal: boolean, finalContent?: string) =>
+      new Promise<void>((resolve) => {
+        const queue = streamQueuesRef.current.get(opKey) ?? { items: [] }
+        queue.items.push({ content, offset: 0, isFinal, finalContent, resolve })
+        streamQueuesRef.current.set(opKey, queue)
+        if (queue.timer) return
+
+        const timer = setInterval(() => {
+          const currentQueue = streamQueuesRef.current.get(opKey)
+          const item = currentQueue?.items[0]
+          if (!currentQueue || !item) {
+            clearInterval(timer)
+            streamTimersRef.current.delete(timer)
+            streamQueuesRef.current.delete(opKey)
+            return
+          }
+
+          const chunk = item.content.slice(item.offset, item.offset + STREAM_CHUNK_SIZE)
+          item.offset += STREAM_CHUNK_SIZE
+          if (chunk) {
+            setTabs((current) =>
+              current.map((tab) =>
+                tab.path === path && tab.lastKey === opKey
+                  ? { ...tab, content: `${tab.content}${chunk}`, status: "writing" }
+                  : tab,
+              ),
+            )
+          }
+
+          if (item.offset < item.content.length) return
+
+          currentQueue.items.shift()
+          item.resolve()
+          if (item.isFinal) {
+            markTabDone(path, opKey, item.finalContent)
+          }
+          if (currentQueue.items.length > 0) return
+
+          clearInterval(timer)
+          streamTimersRef.current.delete(timer)
+          streamQueuesRef.current.delete(opKey)
+        }, STREAM_INTERVAL_MS)
+        queue.timer = timer
+        streamTimersRef.current.add(timer)
+      }),
+    [markTabDone],
+  )
 
   const streamFileOp = useCallback(
     (op: AgentBoardFileOp, options: { activate?: boolean } = {}) => {
@@ -256,52 +343,23 @@ export function AgentMonitorPage() {
 
       return new Promise<void>((resolve) => {
         if (!content) {
-          setTabs((current) =>
-            limitTabs(
-              current.map((tab) =>
-                tab.path === path ? { ...tab, lastKey: opKey, status: "done" } : tab,
-              ),
-              path,
-            ),
-          )
-          scheduleClose(path, opKey)
+          if (op.is_final) {
+            void enqueueStreamChunk(path, opKey, "", true, op.final_content ?? undefined).then(resolve)
+            return
+          }
           resolve()
           return
         }
-        let offset = 0
-        const timer = setInterval(() => {
-          const chunk = content.slice(offset, offset + STREAM_CHUNK_SIZE)
-          offset += STREAM_CHUNK_SIZE
-          if (chunk) {
-            setTabs((current) =>
-              current.map((tab) =>
-                tab.path === path && tab.lastKey === opKey
-                  ? { ...tab, content: `${tab.content}${chunk}`, status: "writing" }
-                  : tab,
-              ),
-            )
-          }
-          if (offset >= content.length) {
-            clearInterval(timer)
-            streamTimersRef.current.delete(timer)
-            if (op.is_final !== false) {
-              setTabs((current) =>
-                limitTabs(
-                  current.map((tab) =>
-                    tab.path === path ? { ...tab, lastKey: opKey, status: "done" } : tab,
-                  ),
-                  path,
-                ),
-              )
-              scheduleClose(path, opKey)
-            }
-            resolve()
-          }
-        }, STREAM_INTERVAL_MS)
-        streamTimersRef.current.add(timer)
+        void enqueueStreamChunk(
+          path,
+          opKey,
+          content,
+          op.is_final !== false,
+          op.final_content ?? undefined,
+        ).then(resolve)
       })
     },
-    [scheduleClose],
+    [enqueueStreamChunk],
   )
 
   useEffect(() => {
@@ -325,6 +383,7 @@ export function AgentMonitorPage() {
       for (const timer of streamTimersRef.current.values()) clearInterval(timer)
       closeTimersRef.current.clear()
       streamTimersRef.current.clear()
+      streamQueuesRef.current.clear()
     }
   }, [])
 
@@ -334,7 +393,7 @@ export function AgentMonitorPage() {
   const activeSessionIds = new Set(
     tabs.filter((tab) => tab.status === "writing").map((tab) => tab.sessionId),
   )
-  const emptyText = isReplaying ? "正在回放历史文件写入。" : "实时监听中，点击回放可模拟历史写入。"
+  const emptyText = isReplaying ? "正在回放历史文件写入。" : "实时监听中"
 
   async function handleReplay() {
     if (!projectId) return
@@ -394,7 +453,7 @@ export function AgentMonitorPage() {
             ) : (
               <History className="h-3.5 w-3.5" />
             )}
-            回放
+            回溯
           </button>
           <div className="flex h-7 items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 text-emerald-700 text-xs font-semibold dark:text-emerald-300">
             <Radio className="h-3.5 w-3.5 animate-pulse" />
@@ -539,15 +598,15 @@ function FileEditorTab({ tab, isDark }: { tab: FileTab; isDark: boolean }) {
 function FileContentPreview({ tab, isDark }: { tab: FileTab; isDark: boolean }) {
   if (tab.status === "done") {
     return (
-      <pre
+      <div
         className={
           isDark
-            ? "whitespace-pre-wrap break-words rounded-md bg-[#010409] p-3 text-[#c9d1d9]"
-            : "whitespace-pre-wrap break-words rounded-md bg-white p-3 text-[#24292f]"
+            ? "rounded-md bg-[#010409] py-3 text-[#c9d1d9]"
+            : "rounded-md bg-white py-3 text-[#24292f]"
         }
       >
-        {finalDisplayContent(tab)}
-      </pre>
+        <LineNumberedCode content={finalDisplayContent(tab)} isDark={isDark} />
+      </div>
     )
   }
   if (tab.action === "Write") {
@@ -603,6 +662,9 @@ function FileContentPreview({ tab, isDark }: { tab: FileTab; isDark: boolean }) 
 }
 
 function finalDisplayContent(tab: FileTab) {
+  if (tab.finalContent != null) {
+    return tab.finalContent
+  }
   if (tab.action !== "Edit" && tab.action !== "MultiEdit") {
     return tab.content
   }
@@ -611,4 +673,26 @@ function finalDisplayContent(tab: FileTab) {
     .filter((line) => line.startsWith("+ "))
     .map((line) => line.slice(2))
     .join("\n")
+}
+
+function LineNumberedCode({ content, isDark }: { content: string; isDark: boolean }) {
+  const lines = content ? content.split("\n") : [""]
+  return (
+    <pre className="m-0">
+      {lines.map((line, index) => (
+        <span key={`${index}:${line}`} className="flex min-w-0">
+          <span
+            className={
+              isDark
+                ? "w-12 shrink-0 select-none pr-3 text-right text-[#6e7681]"
+                : "w-12 shrink-0 select-none pr-3 text-right text-[#8c959f]"
+            }
+          >
+            {index + 1}
+          </span>
+          <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">{line || " "}</span>
+        </span>
+      ))}
+    </pre>
+  )
 }
