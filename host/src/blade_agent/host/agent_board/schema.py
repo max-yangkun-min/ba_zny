@@ -154,6 +154,10 @@ def ensure_agent_board_schema(conn: sqlite3.Connection) -> None:
         conn.execute(
             f"ALTER TABLE {TASK_TABLE} ADD COLUMN description TEXT NOT NULL DEFAULT ''"
         )
+    if "origin_session_id" not in task_columns:
+        conn.execute(
+            f"ALTER TABLE {TASK_TABLE} ADD COLUMN origin_session_id TEXT DEFAULT NULL"
+        )
 
     project_columns = {
         row[1]

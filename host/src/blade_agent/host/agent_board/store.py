@@ -65,6 +65,7 @@ def _row_to_agent_config(row: sqlite3.Row) -> AgentBoardAgentConfig:
 
 
 def _row_to_task(row: sqlite3.Row) -> AgentBoardTask:
+    keys = row.keys() if hasattr(row, "keys") else []
     return AgentBoardTask(
         id=row["id"],
         project_id=row["project_id"],
@@ -77,6 +78,7 @@ def _row_to_task(row: sqlite3.Row) -> AgentBoardTask:
         session_id=row["session_id"],
         solution_id=row["solution_id"],
         biz_role_id=row["biz_role_id"],
+        origin_session_id=row["origin_session_id"] if "origin_session_id" in keys else None,
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
@@ -164,6 +166,14 @@ class AgentBoardStore:
                 (user_id,),
             ).fetchall()
             return [_row_to_project(r) for r in rows]
+
+    def get(self, project_id: int) -> AgentBoardProject | None:
+        with self._lock, self._connection() as conn:
+            row = conn.execute(
+                f"SELECT * FROM {PROJECT_TABLE} WHERE id = ?",
+                (project_id,),
+            ).fetchone()
+            return _row_to_project(row) if row else None
 
     def get_for_user(self, project_id: int, user_id: str) -> AgentBoardProject | None:
         with self._lock, self._connection() as conn:
@@ -547,14 +557,15 @@ class AgentBoardStore:
         session_id: str | None = None,
         solution_id: str | None = None,
         biz_role_id: str | None = None,
+        origin_session_id: str | None = None,
     ) -> AgentBoardTask:
         now = _now_iso()
         with self._lock, self._connection() as conn:
             cur = conn.execute(
                 f"""
                 INSERT INTO {TASK_TABLE}
-                    (project_id, title, description, status, assignee_type, assignee_name, agent_config_id, session_id, solution_id, biz_role_id, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (project_id, title, description, status, assignee_type, assignee_name, agent_config_id, session_id, solution_id, biz_role_id, origin_session_id, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     project_id,
@@ -567,6 +578,7 @@ class AgentBoardStore:
                     session_id,
                     solution_id,
                     biz_role_id,
+                    origin_session_id,
                     now,
                     now,
                 ),

@@ -161,6 +161,9 @@ func newKanbanCreateCmd() *cobra.Command {
 				"assignee_name": assigneeName,
 				"status":        status,
 			}
+			if originSID := os.Getenv("BLADE_SESSION_ID"); originSID != "" {
+				body["origin_session_id"] = originSID
+			}
 			if assigneeType == "agent" {
 				if strings.TrimSpace(solutionID) != "" {
 					body["solution_id"] = strings.TrimSpace(solutionID)

@@ -5984,6 +5984,8 @@ export interface components {
             solution_id?: string | null;
             /** Biz Role Id */
             biz_role_id?: string | null;
+            /** Origin Session Id */
+            origin_session_id?: string | null;
         };
         /** UpdateBoardTaskRequest */
         blade_agent__server__routes__agent_board__UpdateBoardTaskRequest: {

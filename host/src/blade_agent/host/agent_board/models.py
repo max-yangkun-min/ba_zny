@@ -95,5 +95,6 @@ class AgentBoardTask:
     session_id: str | None
     solution_id: str | None
     biz_role_id: str | None
+    origin_session_id: str | None
     created_at: str
     updated_at: str

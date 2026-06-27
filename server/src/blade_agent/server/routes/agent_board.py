@@ -33,6 +33,7 @@ from ._agent_board_messages import (
     build_project_bootstrap_display_message,
     build_project_bootstrap_message,
 )
+from ._agent_board_notify import notify_origin_session
 from ._agent_board_runtime import (
     HEADLESS_TASK_OUTPUT_SCHEMA,
     sync_repo_to_dir,
@@ -905,6 +906,12 @@ async def _run_task_headless(
                     )
                 if updated_task is not None:
                     await emit_board_task_changed(project_id, updated_task, "updated")
+                    asyncio.create_task(
+                        notify_origin_session(
+                            updated_task, exclude_session_id=session_id
+                        ),
+                        name=f"board-notify:{updated_task.id}",
+                    )
 
     bg_task = asyncio.create_task(
         _run_auto_task(), name=f"agent-board-auto:{session_id}"
@@ -1085,6 +1092,7 @@ class CreateBoardTaskRequest(BaseModel):
     session_id: str | None = None
     solution_id: str | None = None
     biz_role_id: str | None = None
+    origin_session_id: str | None = None
 
 
 class UpdateBoardTaskRequest(BaseModel):
@@ -1169,6 +1177,14 @@ async def create_board_task(
         if session is None or session.user_id != user_id:
             raise HTTPException(403, "session 不属于当前用户")
 
+    origin_session_id: str | None = None
+    raw_origin = (req.origin_session_id or "").strip()
+    if raw_origin:
+        eng = get_engine()
+        origin_session = eng.session_manager.index.get(raw_origin)
+        if origin_session is not None and origin_session.user_id == user_id:
+            origin_session_id = raw_origin
+
     task = store.create_task(
         project_id,
         title=title,
@@ -1180,6 +1196,7 @@ async def create_board_task(
         session_id=req.session_id,
         solution_id=solution_id,
         biz_role_id=biz_role_id,
+        origin_session_id=origin_session_id,
     )
     await emit_board_task_changed(project_id, task, "created")
     try:
