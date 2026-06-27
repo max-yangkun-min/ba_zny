@@ -67,6 +67,19 @@ class AgentBoardBoardTaskChanged(_AllowExtraModel):
     task: dict[str, Any]
 
 
+class AgentBoardFileOp(_AllowExtraModel):
+    project_id: int
+    session_id: str
+    tool_call_id: str | None = None
+    action: str
+    file_path: str
+    description: str | None = None
+    content_preview: str | None = None
+    content_delta: bool | None = None
+    is_final: bool | None = None
+    created_at: str
+
+
 class ChatEnd(_AllowExtraModel):
     session_id: str | None = None
     status: str | None = None
@@ -210,6 +223,7 @@ SERVER_TO_CLIENT: dict[str, type[BaseModel] | None] = {
     "vibe:logs:end": VibeLogsEnd,
     "replay:input_mismatch": None,
     "agent-board:board-task:changed": AgentBoardBoardTaskChanged,
+    "agent-board:file-op": AgentBoardFileOp,
 }
 
 

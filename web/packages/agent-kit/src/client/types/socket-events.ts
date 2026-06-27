@@ -443,6 +443,34 @@ export namespace AgentBoardBoardTaskChangedPayloadSchema {
 }
 export type AgentBoardBoardTaskChangedPayload = AgentBoardBoardTaskChangedPayloadSchema.AgentBoardBoardTaskChangedPayload
 
+export namespace AgentBoardFileOpPayloadSchema {
+  export type ProjectId = number
+  export type SessionId = string
+  export type ToolCallId = (string | null)
+  export type Action = string
+  export type FilePath = string
+  export type Description = (string | null)
+  export type ContentPreview = (string | null)
+  export type ContentDelta = (boolean | null)
+  export type IsFinal = (boolean | null)
+  export type CreatedAt = string
+
+  export interface AgentBoardFileOpPayload {
+  project_id: ProjectId
+  session_id: SessionId
+  tool_call_id?: ToolCallId
+  action: Action
+  file_path: FilePath
+  description?: Description
+  content_preview?: ContentPreview
+  content_delta?: ContentDelta
+  is_final?: IsFinal
+  created_at: CreatedAt
+  [k: string]: unknown
+  }
+}
+export type AgentBoardFileOpPayload = AgentBoardFileOpPayloadSchema.AgentBoardFileOpPayload
+
 export namespace ChatStopAckSchema {
   export type Status = string
   export type Message = (string | null)
@@ -516,4 +544,5 @@ export interface ServerToClientEvents {
   "vibe:logs:end": (payload: VibeLogsEndPayload) => void
   "replay:input_mismatch": (payload: unknown) => void
   "agent-board:board-task:changed": (payload: AgentBoardBoardTaskChangedPayload) => void
+  "agent-board:file-op": (payload: AgentBoardFileOpPayload) => void
 }

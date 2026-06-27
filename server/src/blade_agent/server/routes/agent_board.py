@@ -40,6 +40,13 @@ from ._agent_board_runtime import (
     sync_task_runtime_events,
     task_runtime_summary,
 )
+from ._project_import_export import (
+    _resolve_project_dir,
+    build_download_response,
+    export_project_sse,
+    import_project,
+    preview_project_import,
+)
 
 from ..deps import (
     get_background_sessions,
@@ -1405,3 +1412,72 @@ async def list_project_published_apps(
     service = get_publish_service()
     items = await service.list_apps(user_id=user_id, session_ids=session_ids)
     return {"items": items}
+
+
+# ── Project Export / Import ────────────────────────────────────────────────
+
+
+@router.get("/projects/{project_id}/workspace-dirs")
+async def list_workspace_dirs(project_id: int, parent: str = "/root", user_id: str = Depends(get_current_user_id)):
+    """列出指定容器路径下的子目录，供导出文件选择器逐级浏览。"""
+    project = _get_project_or_404(project_id, user_id)
+    user_home = _resolve_user_home(user_id)
+    proj_resolved = _resolve_project_dir(project.dir_path, user_home).resolve()
+    host_dir = _resolve_project_dir(parent, user_home)
+    dirs: list[dict] = []
+    if host_dir.is_dir():
+        for child in sorted(host_dir.iterdir()):
+            if not child.is_dir() or child.name.startswith("."):
+                continue
+            rel = child.resolve().relative_to(user_home.resolve())
+            dirs.append({"name": child.name, "path": f"/root/{rel}", "is_project_root": child.resolve() == proj_resolved})
+    return {"dirs": dirs, "parent": parent}
+
+
+@router.get("/projects/{project_id}/export")
+async def export_project(project_id: int, include_sessions: bool = True, workspace_paths: str = "", user_id: str = Depends(get_current_user_id)):
+    from starlette.responses import StreamingResponse as SSEResponse
+    _get_project_or_404(project_id, user_id)
+    paths_list = [p.strip() for p in workspace_paths.split(",") if p.strip()] if workspace_paths else []
+    return SSEResponse(
+        export_project_sse(
+            engine=get_engine(), store=get_agent_board_store(), project_id=project_id,
+            user_id=user_id, include_sessions=include_sessions,
+            workspace_paths=paths_list, resolve_dir_path_fn=_resolve_user_home,
+        ),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/projects/export/download/{token}")
+async def download_export(token: str):
+    return build_download_response(token)
+
+
+@router.get("/projects/check-path")
+async def check_path_exists(path: str = "/root", user_id: str = Depends(get_current_user_id)):
+    """检查容器路径是否已存在。"""
+    try:
+        host_dir = _resolve_project_dir(path, _resolve_user_home(user_id))
+        return {"exists": host_dir.exists(), "is_dir": host_dir.is_dir()}
+    except HTTPException:
+        return {"exists": False, "is_dir": False}
+
+
+@router.post("/projects/import/preview")
+async def preview_import(file: UploadFile):
+    return preview_project_import(file)
+
+
+@router.post("/projects/import")
+async def do_import_project(file: UploadFile, request: Request, user_id: str = Depends(get_current_user_id)):
+    form = await request.form()
+    dir_path = str(form.get("dir_path", "/root"))
+    raw = str(form.get("workspace_dir_mapping", ""))
+    ws_mapping = json.loads(raw) if raw else None
+    return import_project(
+        engine=get_engine(), store=get_agent_board_store(), file=file,
+        dir_path=dir_path, user_id=user_id,
+        resolve_dir_path_fn=_resolve_user_home, workspace_dir_mapping=ws_mapping,
+    )

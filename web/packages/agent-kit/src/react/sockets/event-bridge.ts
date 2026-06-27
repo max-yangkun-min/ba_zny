@@ -80,6 +80,19 @@ type AgentBoardBoardTaskChangedEvent = {
   [key: string]: any
 }
 
+type AgentBoardFileOpEvent = {
+  project_id: number
+  session_id: string
+  tool_call_id?: string | null
+  action: string
+  file_path: string
+  description?: string | null
+  content_preview?: string | null
+  content_delta?: boolean | null
+  is_final?: boolean | null
+  created_at: string
+}
+
 const OOM_MESSAGE = "沙盒内存使用超出限制，已自动重启。如果经常触发，可以联系管理员调整额度。"
 
 function extractSkillIdForAnalytics(message: MessageContent): string | undefined {
@@ -1039,6 +1052,13 @@ export class AgentSocket {
     this.socket.on("agent-board:board-task:changed", handler)
     return () => {
       this.socket.off("agent-board:board-task:changed", handler)
+    }
+  }
+
+  onAgentBoardFileOp(handler: (data: AgentBoardFileOpEvent) => void) {
+    this.socket.on("agent-board:file-op", handler)
+    return () => {
+      this.socket.off("agent-board:file-op", handler)
     }
   }
 

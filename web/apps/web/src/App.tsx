@@ -107,6 +107,7 @@ const AgentBoardProjectPage = lazyNamed(
   () => import("./pages/AgentBoardProjectPage"),
   "AgentBoardProjectPage",
 )
+const AgentMonitorPage = lazyNamed(() => import("./pages/AgentMonitorPage"), "AgentMonitorPage")
 const HistoryPage = lazyNamed(() => import("./pages/HistoryPage"), "HistoryPage")
 
 export function App() {
@@ -228,6 +229,7 @@ function MainApp() {
       <Route path="/p/:projectId/git/pulls/:pullNumber/files" component={AgentBoardProjectPage} />
       <Route path="/p/:projectId/git/pulls" component={AgentBoardProjectPage} />
       <Route path="/p/:projectId/files" component={AgentBoardProjectPage} />
+      <Route path="/p/:projectId/agent_monitor" component={AgentMonitorPage} />
       <Route path="/p/:projectId/service">
         {(params) => <Redirect to={`/p/${params.projectId}/publish`} />}
       </Route>

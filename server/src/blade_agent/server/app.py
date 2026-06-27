@@ -63,6 +63,7 @@ from .routes import (
     factory_v2,
     agent_board,
     agent_board_changes,
+    agent_board_file_ops,
     agent_board_git,
     scenarios,
     session_extra_info,
@@ -557,6 +558,7 @@ def create_app(
     app.include_router(factory_v2.router)
     app.include_router(agent_board.router)
     app.include_router(agent_board_changes.router)
+    app.include_router(agent_board_file_ops.router)
     app.include_router(agent_board_git.router)
     app.include_router(registry.router)
     app.include_router(swagger.router)

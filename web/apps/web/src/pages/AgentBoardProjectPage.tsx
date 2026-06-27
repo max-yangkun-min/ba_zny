@@ -28,6 +28,7 @@ import {
   LayoutGrid,
   Loader2,
   MessageSquare,
+  MonitorDot,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
@@ -433,6 +434,15 @@ export function AgentBoardProjectPage() {
                 )
               })}
             </nav>
+            <a
+              href={`/p/${projectId}/agent_monitor`}
+              target="_blank"
+              rel="noreferrer"
+              className="shrink-0 rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+              title="文件写入监控"
+            >
+              <MonitorDot size={14} />
+            </a>
             <button
               type="button"
               className="shrink-0 rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
@@ -519,6 +529,15 @@ export function AgentBoardProjectPage() {
               Gitea 已关联
             </span>
           ) : null}
+          <a
+            href={`/p/${projectId}/agent_monitor`}
+            target="_blank"
+            rel="noreferrer"
+            className="shrink-0 rounded-md border border-[hsl(var(--border))] p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+            title="文件写入监控"
+          >
+            <MonitorDot size={14} />
+          </a>
           <button
             type="button"
             className="shrink-0 rounded-md border border-[hsl(var(--border))] p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
