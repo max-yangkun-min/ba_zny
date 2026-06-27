@@ -44,7 +44,7 @@ jobs:
       status_text: "检测到 v* tag 手动推送"
       color: "yellow"
       summary: "检测到 v* tag 手动推送，请确认是否需要删除。v* tag 应通过 GitHub Release 创建。"
-      details: ${{ format('tag: {0}, 推送者: {1}', github.ref_name, github.actor) }}
+      details: "${{ format('tag: {0}, 推送者: {1}', github.ref_name, github.actor) }}"
       button_label: "查看分支策略"
       button_url: "https://github.com/blade-hq/blade-agent/blob/main/docs/branching-strategy.md"
       run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
