@@ -15,55 +15,123 @@ allowed-tools: Bash, Read, Agent
 - Node.js >= 20 + pnpm
 - Go >= 1.22（如需编译 CLI）
 
+## 镜像版本要求
+
+每次测试前先确认最新 release 版本：
+
+```bash
+gh release list -R blade-hq/skill-registry --limit 1
+gh release list -R blade-hq/blade-os --limit 1
+```
+
+当前已验证的版本组合：
+- **Skill Registry**: `registry.cn-beijing.aliyuncs.com/bladeai/skill-registry:v0.4.1`
+- **Blade OS**: `registry.cn-beijing.aliyuncs.com/bladeai/blade-os:v0.2.35`
+- **Gitea**: `gitea/gitea:1.23`（必须 >= 1.23，1.22 的分支保护 API 不兼容）
+
 ## 服务清单与启动顺序
 
 ```
 1. Docker 引擎 (OrbStack)
-2. blade-os        (Docker, port 80)     ← 桌面入口
+2. Gitea           (Docker, port 30030)  ← Factory V3 代码仓库（先启动，SR 依赖）
 3. skill-registry  (Docker, port 8010)   ← 技能搜索
-4. Gitea           (Docker, port 30030)  ← Factory V3 代码仓库
+4. blade-os        (Docker, port 80)     ← 桌面入口
 5. blade-agent 后端 (uvicorn, port 8020)
 6. blade-agent 前端 (Vite, port 5927)    ← 可选，有热更新
 ```
 
-## 第一步：确认 Docker 服务
+## 第一步：启动 Docker 服务
+
+### 1.1 Gitea
 
 ```bash
-docker ps --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}' | grep -E "blade-os|skill-registry|gitea"
-```
-
-需要看到 blade-os (port 80)、skill-registry (port 8010) 都是 healthy。如果没启动，参考各项目的 docker-compose。
-
-### Gitea（Factory V3 必需）
-
-如果 Gitea 容器不存在：
-
-```bash
-docker run -d \
-  --name gitea \
+docker run -d --name gitea \
   -p 30030:3000 \
   -e GITEA__database__DB_TYPE=sqlite3 \
-  -e GITEA__server__ROOT_URL=http://localhost:30030/ \
+  -e GITEA__server__ROOT_URL=http://host.docker.internal:30030/ \
+  -e GITEA__security__INSTALL_LOCK=true \
+  -e GITEA__service__DISABLE_REGISTRATION=true \
   gitea/gitea:1.23
 
-sleep 5
+sleep 8
 
-# POST 安装（创建管理员 dev/dev12345）
-curl -s -X POST 'http://localhost:30030/' \
-  -H 'Content-Type: application/x-www-form-urlencoded' \
-  -d 'db_type=sqlite3&db_path=%2Fdata%2Fgitea%2Fgitea.db&app_name=Gitea&repo_root_path=%2Fdata%2Fgitea%2Fgitea-repositories&run_user=git&domain=localhost&http_port=3000&app_url=http%3A%2F%2Flocalhost%3A30030%2F&log_root_path=%2Fdata%2Fgitea%2Flog&admin_name=dev&admin_passwd=dev12345&admin_confirm_passwd=dev12345&admin_email=dev%40local.dev'
-```
+# 创建 admin 用户（必须用 git 用户执行，否则报 "not supposed to be run as root"）
+docker exec -u git gitea gitea admin user create \
+  --admin --username admin --password admin123 \
+  --email admin@local --must-change-password=false
 
-**版本要求**：Gitea >= 1.23。1.22 版本的分支保护 API 与 blade-agent 不兼容，项目 bootstrap 会返回 502。
-
-创建 API Token：
-
-```bash
-curl -s -X POST 'http://localhost:30030/api/v1/users/dev/tokens' \
-  -u 'dev:dev12345' \
+# 创建 API Token
+curl -s -X POST 'http://localhost:30030/api/v1/users/admin/tokens' \
+  -u 'admin:admin123' \
   -H 'Content-Type: application/json' \
   -d '{"name":"blade-agent","scopes":["all"]}'
-# 记录返回的 sha1 值
+# 记录返回的 sha1 值，后面要用
+```
+
+**关键点**：
+- 必须设 `INSTALL_LOCK=true`，否则重启后 Gitea 回到安装页，API 全部 404
+- 创建用户必须 `docker exec -u git`，root 用户运行 gitea CLI 会报错
+- `ROOT_URL` 用 `host.docker.internal` 确保沙盒容器能访问
+
+### 1.2 Skill Registry
+
+```bash
+docker run -d --name skill-registry \
+  --network host \
+  -e PORT=8010 \
+  -e GITEA_BASE_URL=http://localhost:30030 \
+  -e OAUTH_MOCK=true \
+  -e OAUTH_MOCK_USER_SUB=-1 \
+  -e OAUTH_MOCK_USER_EMAIL=dev@local \
+  -e OAUTH_MOCK_USER_NAME="Local Dev" \
+  -e OAUTH_MOCK_USER_PREFERRED_USERNAME=dev \
+  -e OAUTH_MOCK_USER_PASSWORD=dev \
+  -e EMBEDDING_PROVIDER=openai_compatible \
+  -e EMBEDDING_BASE_URL=http://gpu22:30010/v1 \
+  -e EMBEDDING_API_KEY=sk-local \
+  -e EMBEDDING_MODEL=bge-m3 \
+  -e LOG_LEVEL=INFO \
+  registry.cn-beijing.aliyuncs.com/bladeai/skill-registry:v0.4.1
+
+sleep 8
+curl -s http://localhost:8010/api/health  # 应返回 {"status":"ok",...}
+```
+
+**关键点**：
+- 必须 `--network host`（SR 需要访问宿主机的 Gitea 和 embedding 服务）
+- `EMBEDDING_BASE_URL` 指向可用的 embedding 服务（gpu22 或本地）
+- Mock OAuth 参数必须与 BA 的 mock 配置一致（相同 sub/email），否则跨服务 SSO 不通
+
+### 1.3 Blade OS
+
+```bash
+docker run -d --name blade-os \
+  --network host \
+  -e ENV=development \
+  -e BLADE_AGENT_URL=http://localhost:8020 \
+  -e BLADE_OS_SERVICE_TOKEN=local-test-token \
+  -e OAUTH_MOCK=true \
+  -e OAUTH_MOCK_USER_SUB=-1 \
+  -e OAUTH_MOCK_USER_EMAIL=dev@local \
+  -e OAUTH_MOCK_USER_NAME="Local Dev" \
+  -e OAUTH_MOCK_USER_PREFERRED_USERNAME=dev \
+  -e OAUTH_MOCK_USER_PASSWORD=dev \
+  registry.cn-beijing.aliyuncs.com/bladeai/blade-os:v0.2.35
+
+sleep 5
+curl -s -o /dev/null -w "HTTP %{http_code}" http://localhost:80/  # 应返回 200
+```
+
+**关键点**：
+- `BLADE_OS_SERVICE_TOKEN` 必须与 BA 的 .env 中 `BLADE_OS_SERVICE_TOKEN` 一致
+- `--network host` 让 Blade OS 直接监听 80 端口
+
+### 1.4 确认所有服务
+
+```bash
+echo "Gitea:  $(curl -s -o /dev/null -w '%{http_code}' http://localhost:30030/)"
+echo "SR:     $(curl -s http://localhost:8010/api/health 2>/dev/null | head -1)"
+echo "OS:     $(curl -s -o /dev/null -w '%{http_code}' http://localhost:80/)"
 ```
 
 ## 第二步：配置环境变量
@@ -74,53 +142,57 @@ curl -s -X POST 'http://localhost:30030/api/v1/users/dev/tokens' \
 # Mock 鉴权（跳过 Casdoor，自动登录）
 OAUTH_CONFIG_YAML_PATH=configs/oauth_config.mock.yaml
 
-# Blade OS 集成（发布应用到桌面）
+# Blade OS 集成
 BLADE_OS_BASE_URL=http://localhost:80
-BLADE_OS_SERVICE_TOKEN=local-test-token   # 从 blade-os 容器获取：docker exec blade-os env | grep BLADE_OS_SERVICE_TOKEN
+BLADE_OS_SERVICE_TOKEN=local-test-token
 
 # Skill Registry
 SKILL_REGISTRY_URL=http://127.0.0.1:8010
+
+# Gitea（也可以通过平台 API 设置，见下方）
+GITEA_URL=http://localhost:30030
+GITEA_TOKEN=<第一步创建的 token>
 ```
 
-### 平台环境变量（Gitea 配置，启动后端后设置）
+### 平台环境变量（可选，通过 API 设置）
 
-通过 API 设置（需要先在浏览器中完成 mock 登录以获取 cookie）：
+Gitea 配置也可以通过 API 设为平台级环境变量（所有用户共享，且沙盒内自动注入 `host.docker.internal`）：
 
-**注意**：`GITEA_URL` 必须使用 `http://host.docker.internal:30030` 而非 `http://localhost:30030`。因为智能体在 Docker 沙盒内运行，`localhost` 指向沙盒容器自身，不是宿主机。服务端自身调用 Gitea API 时会自动将 `host.docker.internal` 改写回 `localhost`。
+**注意**：通过 API 设置时，`GITEA_URL` 必须用 `http://host.docker.internal:30030`。沙盒容器内 `localhost` 指向容器自身，不是宿主机。
 
 ```bash
-# 方式一：通过浏览器 JS Console（已登录状态下）
-fetch('/api/admin/env/global', {
-  method: 'PUT',
-  headers: {'Content-Type': 'application/json'},
-  body: JSON.stringify({env: {GITEA_URL: 'http://host.docker.internal:30030', GITEA_TOKEN: '<你的token>'}})
-})
+# 先登录获取 cookie
+STATE=$(curl -s http://localhost:8020/api/auth/login | grep 'name="state"' | sed 's/.*value="//' | sed 's/".*//')
+curl -s -L -c /tmp/ba-cookie.txt -X POST http://localhost:8020/api/auth/login \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  -d "username=dev&password=dev&state=$STATE" -o /dev/null
+COOKIE=$(grep blade_token /tmp/ba-cookie.txt | awk '{print $NF}')
 
-# 方式二：通过 curl（需要从浏览器复制 blade_token cookie）
+# 设置平台环境变量
 curl -X PUT http://localhost:8020/api/admin/env/global \
-  -H 'Content-Type: application/json' \
-  -H 'Cookie: blade_token=<token>' \
-  -d '{"env":{"GITEA_URL":"http://host.docker.internal:30030","GITEA_TOKEN":"<你的token>"}}'
+  -H "Content-Type: application/json" \
+  -H "Cookie: blade_token=$COOKIE" \
+  -d '{"env":{"GITEA_URL":"http://host.docker.internal:30030","GITEA_TOKEN":"<token>"}}'
 ```
 
 ## 第三步：启动 blade-agent
 
 ```bash
-# 安装依赖
 uv sync
 
-# 启动后端（禁止使用 --reload，会监听 workspace/ 写入导致重启）
-uv run uvicorn blade_agent.server.app:create_app --factory --host 0.0.0.0 --port 8020
+# 启动后端（禁止 --reload，会监听 workspace/ 写入导致重启）
+uv run uvicorn blade_agent.server.app:create_app --factory --port 8020
 
-# 启动前端（可选，有热更新）
+# 启动前端（可选）
 cd web && pnpm install && pnpm dev
 ```
 
 ### Mock 登录验证
 
 - 打开 `http://localhost:5927`（或 8020）
-- Mock 模式下 `mock_login_page: false` → 自动登录，无需输入密码
+- `mock_login_page: false` → 自动登录；`mock_login_page: true` → 需要输入 dev/dev
 - 页面右上角显示 "Local Dev" 即为成功
+- 输入框下方应显示 "已安装 N 个技能"（表示 SR 已连接），而非 "尚未登录技能商店"
 
 ## 第四步：Factory V3 创建项目
 
@@ -149,22 +221,17 @@ cd web && pnpm install && pnpm dev
 ### 6.1 验证部署应用
 
 ```bash
-# 检查部署容器
 docker ps --format 'table {{.Names}}\t{{.Ports}}' | grep blade-deploy
-
-# 验证应用可访问
 curl -s -o /dev/null -w "%{http_code}" http://localhost:25005  # 或智能体报告的端口
 ```
 
 ### 6.2 验证 Blade OS 桌面图标
 
-1. 打开 `http://localhost:80`（Blade OS 桌面）
+1. 打开 `http://localhost:80`
 2. 查看是否出现新应用图标（带"自有应用"标签）
-3. 点击图标，确认跳转 URL 正确
+3. 点击图标确认跳转正确
 
 ### 6.3 如果图标不出现 → 手动注册
-
-Blade OS 自动注册有时会失败（后端日志显示 `Blade OS install failed`）。可手动注册：
 
 ```bash
 curl -s -X POST 'http://localhost:80/api/v1/apps/install' \
@@ -180,61 +247,51 @@ curl -s -X POST 'http://localhost:80/api/v1/apps/install' \
   }'
 ```
 
-其中 `{HOST}` 保留原样（Blade OS 会替换为实际 hostname），`<port>` 从部署容器映射中获取。
-
 ## 常见坑点
 
 ### 1. configs/ 目录在 worktree 中不共享
 
-Git worktree 不共享 gitignored 的 `configs/` 目录。后端启动时找不到 `oauth_config.mock.yaml` 会导致登录 500 错误。
+Git worktree 不共享 gitignored 的 `configs/` 目录。后端启动找不到 `oauth_config.mock.yaml` 会 500。
 
 ```bash
-# 解决：手动 symlink
 ln -s <主仓库>/configs <worktree>/configs
 ```
 
 ### 2. 杀端口进程误杀 OrbStack
 
-**不要** `kill $(lsof -nP -tiTCP:8020 -sTCP:LISTEN)`——会杀掉 OrbStack 端口转发进程，导致 Docker 引擎挂掉。
+**不要** `kill $(lsof -nP -tiTCP:8020 -sTCP:LISTEN)`——会杀掉 OrbStack 端口转发进程。
 
 ```bash
-# 正确做法：先看清进程名
-lsof -nP -iTCP:8020 -sTCP:LISTEN
+lsof -nP -iTCP:8020 -sTCP:LISTEN   # 先看清进程名
 kill <只杀 python/uvicorn 的 PID>
 ```
 
-### 3. Gitea 版本不兼容
+### 3. Mock 登出跳转到不存在的 OAuth server
 
-Gitea < 1.23 的分支保护 API 不兼容，项目 bootstrap 时 `blade kanban project bootstrap` 会返回 502。
+Mock 模式下点登出会跳转到 `localhost:19000/logout`（不存在）。切换用户时直接访问 `/api/auth/login` 重新登录即可。
 
 ### 4. Blade OS 图标注册失败
 
-后端日志如果出现 `Blade OS install failed; keeping app container without icon`，说明应用已部署但注册到 Blade OS 桌面失败。原因可能是：
+检查 `BLADE_OS_BASE_URL` 和 `BLADE_OS_SERVICE_TOKEN` 是否一致。失败时应用容器已在运行，可通过端口直接访问。
 
-- `BLADE_OS_BASE_URL` 或 `BLADE_OS_SERVICE_TOKEN` 未配置
-- Service token 与 blade-os 容器内的不一致（通过 `docker exec blade-os env | grep BLADE_OS_SERVICE_TOKEN` 获取正确值）
-- Blade OS 容器内部路由变更
+### 5. Gitea < 1.23 不兼容
 
-此时应用容器已在运行，可通过端口直接访问，图标可手动注册（见第六步 6.3）。
+分支保护 API 变更，`blade kanban project bootstrap` 会返回 502。
 
-### 5. 前端 dev server 与构建产物
+### 6. SR 不同版本配置差异大
 
-- Vite dev server (`localhost:5927`) 仅用于开发热更新
-- Blade OS 桌面打开 blade-agent 时访问的是 `8020` 端口，需要 `cd web && pnpm build` 构建静态产物
-- 测试部署应用不需要前端构建——部署的应用有自己独立的容器和端口
-
-### 6. 平台环境变量通过 API 设置
-
-GITEA_URL 和 GITEA_TOKEN 不是写在 .env 里的，而是通过 `/api/admin/env/global` API 设置到 SQLite 中。需要先完成 mock 登录获取 cookie 才能调用此 API。
+- v0.2.x 及之前：用 `SKILL_PATHS` 本地目录模式
+- v0.3.x+：需要 Gitea 后端
+- v0.4.x+：需要 Gitea + OAuth mock 参数一致
 
 ## 端口速查
 
 | 端口 | 服务 |
 |------|------|
-| 80 | Blade OS（桌面入口） |
-| 8020 | Blade Agent（API + Web） |
-| 5927 | Vite Dev Server（开发用） |
+| 80 | Blade OS |
 | 8010 | Skill Registry |
+| 8020 | Blade Agent API |
+| 5927 | Vite Dev Server |
 | 30030 | Gitea |
-| 21000-21008 | 沙盒端口映射 |
-| 25001-25010 | 部署应用端口映射 |
+| 21000-21008 | 沙盒端口 |
+| 25001-25010 | 部署应用端口 |

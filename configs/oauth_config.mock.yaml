@@ -39,14 +39,18 @@ oauth:
   # 详见 docs/设计-mock模式.md。
   # -----------------------------------------------------------------
   mock: true # 本地测试时候开启为true
-  mock_login_page: false           # 0.4.3+：mock 下直接签发本地登录态
-  mock_user:
-    sub: "-1"                      # OAuth provider 侧稳定 id，provisioner 做绑定 key
-    email: dev@local
-    name: Local Dev
-    preferred_username: dev
-    picture: null
-    password: dev               # 0.4.3+：登录页校验用；不开 mock_login_page 时无所谓
+  mock_login_page: true            # 0.4.3+：启用登录页以支持双用户切换
+  mock_users:
+    - sub: "-1"
+      email: dev@local
+      name: Local Dev
+      preferred_username: dev
+      password: dev
+    - sub: "-2"
+      email: dev2@local
+      name: Local Dev2
+      preferred_username: dev2
+      password: dev2
 
   # -----------------------------------------------------------------
   # 公开 URL 推断开关
