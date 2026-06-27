@@ -113,11 +113,11 @@ interface AssigneeOption {
 }
 
 const PROGRESS_COLUMNS: Array<{ key: ProgressLaneKey; title: string }> = [
-  { key: "todo", title: "Todo" },
-  { key: "running", title: "Running" },
-  { key: "review", title: "Review" },
-  { key: "done", title: "Done" },
-  { key: "archive", title: "Archive" },
+  { key: "todo", title: "待办" },
+  { key: "running", title: "进行中" },
+  { key: "review", title: "待确认" },
+  { key: "done", title: "已完成" },
+  { key: "archive", title: "已归档" },
 ]
 
 const BOARD_COLUMNS: Array<{
@@ -126,11 +126,11 @@ const BOARD_COLUMNS: Array<{
   createStatus?: ProgressLaneKey
   statuses: ProgressLaneKey[]
 }> = [
-  { key: "todo", title: "Todo", createStatus: "todo", statuses: ["todo"] },
-  { key: "running", title: "Running", createStatus: "running", statuses: ["running"] },
-  { key: "review", title: "Review", createStatus: "review", statuses: ["review"] },
-  { key: "done", title: "Done", createStatus: "done", statuses: ["done"] },
-  { key: "archive", title: "Archive", statuses: ["archive"] },
+  { key: "todo", title: "待办", createStatus: "todo", statuses: ["todo"] },
+  { key: "running", title: "进行中", createStatus: "running", statuses: ["running"] },
+  { key: "review", title: "待确认", createStatus: "review", statuses: ["review"] },
+  { key: "done", title: "已完成", createStatus: "done", statuses: ["done"] },
+  { key: "archive", title: "已归档", statuses: ["archive"] },
 ]
 
 function buildSyncedTaskTitle(rawLabel: string, intent: string): string {
@@ -177,11 +177,11 @@ const PROGRESS_COLUMN_BG_CLASS: Record<string, string> = {
 }
 
 const PROGRESS_STATUS_LABEL: Record<ProgressLaneKey, string> = {
-  todo: "Todo",
-  running: "Running",
-  review: "Review",
-  done: "Done",
-  archive: "Archive",
+  todo: "待办",
+  running: "进行中",
+  review: "待确认",
+  done: "已完成",
+  archive: "已归档",
 }
 
 const PROGRESS_STATUS_DISPLAY: Record<ProgressLaneKey, string> = {

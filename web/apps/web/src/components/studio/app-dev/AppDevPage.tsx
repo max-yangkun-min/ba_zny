@@ -781,7 +781,7 @@ function CreateProjectDialog({
             <input
               value={projectNameInput}
               onChange={(event) => onProjectNameChange(event.target.value)}
-              placeholder="住宿登记"
+              placeholder=""
               className="min-h-14 rounded-[12px] border border-[#d8dae1] bg-white px-5 text-xl text-[#30323a] outline-none focus:border-[#aaaaf2] focus:ring-4 focus:ring-[#5b5bd6]/15"
             />
           </label>
@@ -791,7 +791,7 @@ function CreateProjectDialog({
             <textarea
               value={projectRequirement}
               onChange={(event) => onProjectRequirementChange(event.target.value)}
-              placeholder="开发一个民宿用户登记系统，支持用户无需登录填写住宿信息，并提供管理员登录后查看。需前后端 + 登记 API + 文档。"
+              placeholder=""
               className="min-h-32 resize-none rounded-[12px] border border-[#d8dae1] bg-white px-5 py-4 text-xl leading-8 text-[#30323a] outline-none focus:border-[#aaaaf2] focus:ring-4 focus:ring-[#5b5bd6]/15"
             />
           </label>

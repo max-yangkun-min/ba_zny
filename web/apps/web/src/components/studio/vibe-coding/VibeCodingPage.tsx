@@ -203,7 +203,7 @@ export function VibeCodingPage() {
                     createMutation.mutate(projectRequirement)
                   }
                 }}
-                placeholder="项目需求，例如：为民宿前台生成住宿登记系统"
+                placeholder=""
                 className="min-h-10 min-w-0 flex-1 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 text-sm outline-none focus:ring-2 focus:ring-[hsl(var(--ring))]"
               />
               <button
