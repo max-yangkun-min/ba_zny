@@ -6,6 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import {
   CalendarClock,
   CheckCircle2,
+  Download,
   FileText,
   FolderOpen,
   Info,
@@ -18,6 +19,7 @@ import {
   Upload,
   X,
 } from "lucide-react"
+import { ExportProjectDialog, ImportProjectDialog } from "./ProjectImportExport"
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 import { useLocation, useRoute } from "wouter"
@@ -305,6 +307,8 @@ export function AppDevPage() {
   const [editName, setEditName] = useState("")
   const [editDescription, setEditDescription] = useState("")
   const [deletingProject, setDeletingProject] = useState<AppDevProject | null>(null)
+  const [exportingProject, setExportingProject] = useState<AppDevProject | null>(null)
+  const [importOpen, setImportOpen] = useState(false)
   const [projectNameInput, setProjectNameInput] = useState("")
   const [projectRequirement, setProjectRequirement] = useState("")
   const [uploadedFiles, setUploadedFiles] = useState<File[]>([])
@@ -446,6 +450,11 @@ export function AppDevPage() {
     setDeletingProject(project)
   }, [])
 
+  const startExportProject = useCallback((project: AppDevProject) => {
+    setOpenMenuProjectId(null)
+    setExportingProject(project)
+  }, [])
+
   const visibleProjects = useMemo(() => {
     const keyword = query.trim().toLowerCase()
     const filtered = keyword
@@ -533,6 +542,14 @@ export function AppDevPage() {
               </Select>
               <button
                 type="button"
+                onClick={() => setImportOpen(true)}
+                className="inline-flex h-12 items-center gap-2 rounded-[12px] border border-[#d1d4dc] bg-white px-5 text-base font-semibold text-[#4f5563] shadow-sm hover:bg-[#f5f6f8]"
+              >
+                <Upload size={18} />
+                导入项目
+              </button>
+              <button
+                type="button"
                 onClick={() => setCreateOpen(true)}
                 className="inline-flex h-12 items-center gap-2 rounded-[12px] bg-[#5b5bd6] px-6 text-base font-semibold text-white shadow-[0_8px_18px_rgba(72,72,190,0.26)] hover:bg-[#4f4fc7]"
               >
@@ -564,6 +581,7 @@ export function AppDevPage() {
                     onOpen={() => navigate(`/p/${project.id}/chat`)}
                     onMenuOpenChange={(open) => setOpenMenuProjectId(open ? project.id : null)}
                     onRename={() => startRenameProject(project)}
+                    onExport={() => startExportProject(project)}
                     onDelete={() => startDeleteProject(project)}
                   />
                 ))}
@@ -618,6 +636,21 @@ export function AppDevPage() {
           onConfirm={() => deleteMutation.mutate(deletingProject.id)}
         />
       ) : null}
+
+      {exportingProject ? (
+        <ExportProjectDialog project={exportingProject} onClose={() => setExportingProject(null)} />
+      ) : null}
+
+      {importOpen ? (
+        <ImportProjectDialog
+          onClose={() => setImportOpen(false)}
+          onImported={async (projectId) => {
+            setImportOpen(false)
+            await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
+            navigate(`/p/${projectId}/chat`)
+          }}
+        />
+      ) : null}
     </div>
   )
 }
@@ -630,6 +663,7 @@ function ProjectCard({
   onOpen,
   onMenuOpenChange,
   onRename,
+  onExport,
   onDelete,
 }: {
   project: AppDevProject
@@ -639,6 +673,7 @@ function ProjectCard({
   onOpen: () => void
   onMenuOpenChange: (open: boolean) => void
   onRename: () => void
+  onExport: () => void
   onDelete: () => void
 }) {
   const summary = summarizeTasks(tasks, project)
@@ -676,6 +711,10 @@ function ProjectCard({
               <DropdownMenuItem onSelect={onRename}>
                 <Pencil size={15} />
                 重命名
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={onExport}>
+                <Download size={15} />
+                导出项目
               </DropdownMenuItem>
               <DropdownMenuItem variant="destructive" onSelect={onDelete} className="text-red-600 focus:bg-red-50 focus:text-red-700">
                 <Trash2 size={15} />

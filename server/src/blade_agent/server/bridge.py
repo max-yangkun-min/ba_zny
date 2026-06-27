@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import socketio
@@ -58,6 +60,8 @@ _VIEWER_PROJECTION_EVENTS = frozenset(
         *_COMPACTION_EVENTS,
     }
 )
+_FILE_OP_ACTIONS = frozenset({"Write", "Edit", "MultiEdit"})
+_FILE_OP_CONTENT_PREVIEW_LIMIT = 200_000
 
 
 def shared_viewer_room(session_id: str) -> str:
@@ -124,12 +128,16 @@ class SocketBridge(EventHandler):
         self._template_id = template_id
         self.chat_started = False
         self.chat_ended = False
+        self._agent_board_file_op_offsets: dict[str, int] = {}
+        self._agent_board_tool_call_arguments: dict[str, str] = {}
 
     def on_event(self, event: Event) -> None:
         if event.type == "chat:start":
             self.chat_started = True
         elif event.type == "chat:end":
             self.chat_ended = True
+
+        self._maybe_emit_agent_board_file_op(event)
 
         if event.type in _FORWARDED_CONTROL_EVENTS:
             payload = (
@@ -169,6 +177,95 @@ class SocketBridge(EventHandler):
                 room=shared_viewer_room(self.session_id),
                 as_patch=event.type in _COMPACTION_EVENTS,
             )
+
+    def _maybe_emit_agent_board_file_op(self, event: Event) -> None:
+        try:
+            from blade_agent.server.deps import get_agent_board_store
+            from blade_agent.server.routes.agent_board import agent_board_project_room
+
+            project = get_agent_board_store().get_by_session(event.session_id or self.session_id)
+            if project is None:
+                return
+            if event.type == "llm:tool_call:created":
+                payloads = self._agent_board_file_op_payloads_from_partial(event, project)
+            elif event.type == "llm:response:done":
+                payloads = self._agent_board_file_op_payloads_from_response(event)
+            else:
+                return
+            if not payloads:
+                return
+            for payload in payloads:
+                payload["project_id"] = project.id
+                if payload.get("is_final"):
+                    final_content = _read_agent_board_final_content(project, payload)
+                    if final_content is not None:
+                        payload["final_content"] = final_content
+                asyncio.create_task(
+                    self.sio.emit(
+                        "agent-board:file-op",
+                        payload,
+                        room=agent_board_project_room(project.id),
+                    )
+                )
+        except Exception:
+            return
+
+    def _agent_board_file_op_payloads_from_partial(
+        self, event: Event, project: Any
+    ) -> list[dict[str, Any]]:
+        payload = _file_op_payload_from_event(
+            _event_with_accumulated_tool_arguments(
+                event,
+                self.session_id,
+                self._agent_board_tool_call_arguments,
+            ),
+            self.session_id,
+        )
+        if payload is None:
+            return []
+        function = event.payload.get("function")
+        raw_arguments = function.get("arguments") if isinstance(function, dict) else None
+        if not isinstance(raw_arguments, str):
+            return []
+        action = str(payload.get("action") or "")
+        partial_path = _extract_json_string_field_complete(raw_arguments, ("file_path", "path"))
+        if not partial_path:
+            return []
+        payload["file_path"] = partial_path
+        if not _agent_board_path_ready_for_partial(project, payload):
+            return []
+        content = _partial_file_op_content_preview(action, raw_arguments)
+        if not content:
+            return []
+        key = _file_op_offset_key(payload)
+        previous_len = self._agent_board_file_op_offsets.get(key, 0)
+        if len(content) <= previous_len:
+            return []
+        self._agent_board_file_op_offsets[key] = len(content)
+        payload["content_preview"] = content[previous_len:]
+        payload["content_delta"] = True
+        payload["is_final"] = False
+        return [payload]
+
+    def _agent_board_file_op_payloads_from_response(self, event: Event) -> list[dict[str, Any]]:
+        payloads = _file_op_payloads_from_response(event, self.session_id, include_empty=True)
+        final_payloads: list[dict[str, Any]] = []
+        for payload in payloads:
+            key = _file_op_offset_key(payload)
+            full_content = str(payload.get("content_preview") or "")
+            previous_len = self._agent_board_file_op_offsets.pop(key, 0)
+            if not full_content and previous_len <= 0:
+                continue
+            payload["content_preview"] = full_content[previous_len:]
+            payload["content_delta"] = previous_len > 0
+            payload["is_final"] = True
+            final_payloads.append(payload)
+        _clear_tool_call_argument_accumulators(
+            event,
+            self.session_id,
+            self._agent_board_tool_call_arguments,
+        )
+        return final_payloads
 
     def _emit_projection_result(
         self,
@@ -218,3 +315,319 @@ class SocketBridge(EventHandler):
             return
         channel = "turn:start" if projection.status == "streaming" else "turn:end"
         asyncio.create_task(self.sio.emit(channel, payload, room=room))
+
+
+def _parse_tool_arguments(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    if not isinstance(value, str):
+        return {}
+    try:
+        parsed = json.loads(value)
+    except Exception:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _event_with_accumulated_tool_arguments(
+    event: Event,
+    fallback_session_id: str,
+    accumulator: dict[str, str],
+) -> Event:
+    arguments_delta = event.payload.get("arguments_delta")
+    if not isinstance(arguments_delta, str):
+        return event
+    payload = dict(event.payload)
+    function = payload.get("function")
+    next_function = dict(function) if isinstance(function, dict) else {}
+    key = _tool_call_delta_key(payload, event.session_id or fallback_session_id)
+    full_arguments = f"{accumulator.get(key, '')}{arguments_delta}"
+    accumulator[key] = full_arguments
+    next_function["arguments"] = full_arguments
+    payload["function"] = next_function
+    return Event(
+        type=event.type,
+        payload=payload,
+        timestamp=event.timestamp,
+        session_id=event.session_id,
+    )
+
+
+def _tool_call_delta_key(payload: dict[str, Any], session_id: str) -> str:
+    return ":".join(
+        [
+            session_id,
+            str(payload.get("index") or ""),
+        ]
+    )
+
+
+def _clear_tool_call_argument_accumulators(
+    event: Event,
+    fallback_session_id: str,
+    accumulator: dict[str, str],
+) -> None:
+    tool_calls = event.payload.get("tool_calls")
+    if not isinstance(tool_calls, list):
+        return
+    session_id = event.session_id or fallback_session_id
+    for index, _tool_call in enumerate(tool_calls):
+        accumulator.pop(f"{session_id}:{index}", None)
+
+
+def _file_op_payload_from_event(event: Event, fallback_session_id: str) -> dict[str, Any] | None:
+    payload = event.payload
+    raw_name = str(payload.get("name") or payload.get("tool_name") or "")
+    function = payload.get("function")
+    if not raw_name and isinstance(function, dict):
+        raw_name = str(function.get("name") or "")
+    action = raw_name.split(":", 1)[-1]
+    if action not in _FILE_OP_ACTIONS:
+        return None
+
+    raw_arguments: Any = payload.get("arguments")
+    if raw_arguments is None and isinstance(function, dict):
+        raw_arguments = function.get("arguments")
+    args = _parse_tool_arguments(raw_arguments)
+    file_path = str(
+        args.get("file_path")
+        or args.get("path")
+        or args.get("glob")
+        or args.get("pattern")
+        or "."
+    ).strip()
+    if not file_path:
+        file_path = "."
+    return {
+        "project_id": 0,
+        "session_id": event.session_id or fallback_session_id,
+        "tool_call_id": str(payload.get("id") or payload.get("tool_call_id") or ""),
+        "action": action,
+        "file_path": file_path,
+        "description": str(args.get("description") or "").strip(),
+        "content_preview": _file_op_content_preview(action, args),
+        "created_at": event.timestamp.isoformat(),
+    }
+
+
+def _file_op_payloads_from_response(
+    event: Event,
+    fallback_session_id: str,
+    *,
+    include_empty: bool = False,
+) -> list[dict[str, Any]]:
+    tool_calls = event.payload.get("tool_calls")
+    if not isinstance(tool_calls, list):
+        return []
+    payloads: list[dict[str, Any]] = []
+    for tool_call in tool_calls:
+        if not isinstance(tool_call, dict):
+            continue
+        payload = _file_op_payload_from_event(
+            Event(
+                type="llm:tool_call:created",
+                payload=tool_call,
+                timestamp=event.timestamp,
+                session_id=event.session_id,
+            ),
+            fallback_session_id,
+        )
+        if payload is not None and (include_empty or payload.get("content_preview")):
+            payloads.append(payload)
+    return payloads
+
+
+def _file_op_offset_key(payload: dict[str, Any]) -> str:
+    return ":".join(
+        [
+            str(payload.get("session_id") or ""),
+            str(payload.get("tool_call_id") or ""),
+            str(payload.get("action") or ""),
+        ]
+    )
+
+
+def _file_op_content_preview(action: str, args: dict[str, Any]) -> str:
+    if action == "Write":
+        content = args.get("content")
+        return _truncate_content_preview(content if isinstance(content, str) else "")
+    if action in {"Edit", "MultiEdit"}:
+        edits = args.get("edits")
+        if not isinstance(edits, list):
+            return ""
+        chunks: list[str] = []
+        for index, edit in enumerate(edits, start=1):
+            if not isinstance(edit, dict):
+                continue
+            old_text = edit.get("old_text")
+            new_text = edit.get("new_text")
+            if not isinstance(new_text, str):
+                continue
+            if isinstance(old_text, str) and old_text:
+                chunks.append(f"# edit {index}\n{_format_diff_block('-', old_text)}\n{_format_diff_block('+', new_text)}")
+            elif new_text:
+                chunks.append(f"# edit {index}\n{_format_diff_block('+', new_text)}")
+        return _truncate_content_preview("\n".join(chunks))
+    return ""
+
+
+def _read_agent_board_final_content(project: Any, payload: dict[str, Any]) -> str | None:
+    if str(payload.get("action") or "") not in _FILE_OP_ACTIONS:
+        return None
+    file_path = str(payload.get("file_path") or "").strip()
+    if not file_path:
+        return None
+    try:
+        resolved = _resolve_agent_board_payload_path(project, file_path)
+        if resolved is None:
+            return None
+        if not resolved.is_file():
+            return None
+        with resolved.open("r", encoding="utf-8", errors="replace") as file:
+            return _truncate_content_preview(file.read(_FILE_OP_CONTENT_PREVIEW_LIMIT + 1))
+    except Exception:
+        return None
+
+
+def _agent_board_path_ready_for_partial(project: Any, payload: dict[str, Any]) -> bool:
+    action = str(payload.get("action") or "")
+    file_path = str(payload.get("file_path") or "").strip()
+    resolved = _resolve_agent_board_payload_path(project, file_path)
+    if resolved is None:
+        return False
+    if action in {"Edit", "MultiEdit"}:
+        return resolved.is_file()
+    if action == "Write":
+        return resolved.is_file() if resolved.exists() else resolved.parent.is_dir()
+    return False
+
+
+def _resolve_agent_board_payload_path(project: Any, file_path: str) -> Path | None:
+    if not file_path:
+        return None
+    try:
+        from blade_agent.server.routes.agent_board import _get_user_home_or_raise, _resolve_dir_path
+
+        user_home = _get_user_home_or_raise(str(project.user_id))
+        project_root = _resolve_dir_path(str(project.dir_path), user_home).resolve()
+        requested = Path(file_path)
+        if requested.is_absolute():
+            resolved = _resolve_dir_path(file_path, user_home).resolve()
+        else:
+            resolved = (project_root / requested).resolve()
+        if resolved != project_root and project_root not in resolved.parents:
+            return None
+        return resolved
+    except Exception:
+        return None
+
+
+def _partial_file_op_content_preview(action: str, raw_arguments: str) -> str:
+    if action == "Write":
+        content = _extract_json_string_field_partial(raw_arguments, ("content",))
+        return _truncate_content_preview(content)
+    if action in {"Edit", "MultiEdit"}:
+        return _truncate_content_preview(_partial_edit_preview(raw_arguments))
+    return ""
+
+
+def _partial_edit_preview(raw_arguments: str) -> str:
+    old_values = _extract_all_json_string_field_partials(raw_arguments, "old_text")
+    new_values = _extract_all_json_string_field_partials(raw_arguments, "new_text")
+    chunks: list[str] = []
+    for index, new_text in enumerate(new_values, start=1):
+        if not new_text:
+            continue
+        old_text = old_values[index - 1] if index - 1 < len(old_values) else ""
+        if old_text:
+            chunks.append(f"# edit {index}\n{_format_diff_block('-', old_text)}\n{_format_diff_block('+', new_text)}")
+        else:
+            chunks.append(f"# edit {index}\n{_format_diff_block('+', new_text)}")
+    return "\n".join(chunks)
+
+
+def _format_diff_block(prefix: str, text: str) -> str:
+    lines = text.replace("\r\n", "\n").split("\n")
+    return "\n".join(f"{prefix} {line}" for line in lines)
+
+
+def _extract_json_string_field_partial(raw: str, names: tuple[str, ...]) -> str:
+    for name in names:
+        values = _extract_all_json_string_field_partials(raw, name)
+        if values:
+            return values[-1]
+    return ""
+
+
+def _extract_json_string_field_complete(raw: str, names: tuple[str, ...]) -> str:
+    for name in names:
+        values = _extract_all_json_string_fields(raw, name, require_closed=True)
+        if values:
+            return values[-1]
+    return ""
+
+
+def _extract_all_json_string_field_partials(raw: str, name: str) -> list[str]:
+    return _extract_all_json_string_fields(raw, name, require_closed=False)
+
+
+def _extract_all_json_string_fields(raw: str, name: str, *, require_closed: bool) -> list[str]:
+    marker = f'"{name}"'
+    values: list[str] = []
+    search_from = 0
+    while True:
+        marker_index = raw.find(marker, search_from)
+        if marker_index < 0:
+            return values
+        colon_index = raw.find(":", marker_index + len(marker))
+        if colon_index < 0:
+            return values
+        quote_index = raw.find('"', colon_index + 1)
+        if quote_index < 0:
+            return values
+        value, closed = _read_json_string(raw, quote_index + 1)
+        if closed or not require_closed:
+            values.append(value)
+        search_from = quote_index + 1
+
+
+def _read_json_string(raw: str, start: int) -> tuple[str, bool]:
+    chars: list[str] = []
+    index = start
+    while index < len(raw):
+        char = raw[index]
+        if char == '"':
+            return "".join(chars), True
+        if char != "\\":
+            chars.append(char)
+            index += 1
+            continue
+        if index + 1 >= len(raw):
+            return "".join(chars), False
+        escaped = raw[index + 1]
+        if escaped == "n":
+            chars.append("\n")
+        elif escaped == "r":
+            chars.append("\r")
+        elif escaped == "t":
+            chars.append("\t")
+        elif escaped in {'"', "\\", "/"}:
+            chars.append(escaped)
+        elif escaped == "u" and index + 5 < len(raw):
+            code = raw[index + 2 : index + 6]
+            try:
+                chars.append(chr(int(code, 16)))
+            except ValueError:
+                pass
+            index += 4
+        else:
+            chars.append(escaped)
+        index += 2
+    return "".join(chars), False
+
+
+def _truncate_content_preview(content: str) -> str:
+    normalized = content.replace("\r\n", "\n").strip()
+    if len(normalized) <= _FILE_OP_CONTENT_PREVIEW_LIMIT:
+        return normalized
+    return f"{normalized[:_FILE_OP_CONTENT_PREVIEW_LIMIT]}…"

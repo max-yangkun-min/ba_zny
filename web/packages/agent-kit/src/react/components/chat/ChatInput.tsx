@@ -1507,17 +1507,16 @@ export function ChatInput({
 
     editor.chain().focus("end").insertContent(text).run()
   })
+  const editorReady = editor != null
 
   useEffect(() => {
-    if (!draftAppends?.length) {
+    if (!editorReady || !draftAppends?.length) {
       return
     }
 
     applyDraftAppends()
-    // editor 必须在依赖里：草稿可能在 ChatInput 挂载前入队（如 embed 自动建会话），
-    // 首帧 editor 仍为 null（immediatelyRender:false）会被 applyDraftAppends 提前 return，
-    // 需等 editor 就绪后重跑一次才能真正预填（已消费则重跑为 no-op）。
-  }, [applyDraftAppends, draftAppends, editor])
+    // 草稿可能早于 TipTap editor 就绪入队；editorReady 变化时需要重跑一次消费。
+  }, [applyDraftAppends, draftAppends, editorReady])
 
   const applySendRequests = useEffectEvent(() => {
     if (!activeSessionId) {

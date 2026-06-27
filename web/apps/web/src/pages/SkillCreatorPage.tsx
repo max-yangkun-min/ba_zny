@@ -282,7 +282,7 @@ export function SkillCreatorWorkspace({
         // ignore parse error
       }
     }
-  }, [initialMessage, initialMessageOverride, sessionId, sessionInfo, skillInfo, skillInfoLoading])
+  }, [initialMessage, initialMessageOverride, sessionId, sessionInfo, skillInfoLoading])
 
   useEffect(() => {
     if (!sessionId) return

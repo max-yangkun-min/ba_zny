@@ -200,6 +200,21 @@ class AgentBoardStore:
             ).fetchone()
             return _row_to_project(row) if row else None
 
+    def get_by_session(self, session_id: str) -> AgentBoardProject | None:
+        with self._lock, self._connection() as conn:
+            row = conn.execute(
+                f"""
+                SELECT p.*
+                FROM {PROJECT_TABLE} p
+                JOIN {SESSION_TABLE} s ON s.project_id = p.id
+                WHERE s.session_id = ?
+                ORDER BY s.created_at ASC
+                LIMIT 1
+                """,
+                (session_id,),
+            ).fetchone()
+            return _row_to_project(row) if row else None
+
     def create(
         self,
         user_id: str,

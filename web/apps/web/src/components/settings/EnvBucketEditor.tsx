@@ -1,6 +1,6 @@
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { Eye, EyeOff, HelpCircle, Loader2, Plus, Trash2 } from "lucide-react"
-import { useMemo, useState } from "react"
+import { useCallback, useMemo, useState } from "react"
 
 export interface EnvPreset {
   key: string
@@ -40,15 +40,6 @@ let _uidSeq = 0
 const nextUid = () => {
   _uidSeq += 1
   return _uidSeq
-}
-
-function rowsFromEnv(env: Record<string, string>): Row[] {
-  return Object.entries(env).map(([key, value]) => ({
-    uid: nextUid(),
-    key,
-    value,
-    revealed: false,
-  }))
 }
 
 function isMaskedByName(key: string): boolean {
@@ -130,7 +121,7 @@ function EditorBody({
   }, [rows])
 
   const hasError = validation.size > 0
-  const buildPayload = () => {
+  const buildPayload = useCallback(() => {
     const result: Record<string, string> = {}
     for (const row of rows) {
       const key = row.key.trim()
@@ -139,7 +130,7 @@ function EditorBody({
       result[key] = row.value
     }
     return result
-  }
+  }, [presetKeys, rows])
 
   const dirty = useMemo(() => {
     const built = buildPayload()
@@ -148,7 +139,7 @@ function EditorBody({
       if (env[k] !== v) return true
     }
     return false
-  }, [rows, env])
+  }, [buildPayload, env])
 
   const submit = () => {
     if (hasError || isSaving) return
