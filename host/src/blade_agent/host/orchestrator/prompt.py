@@ -33,6 +33,7 @@ DEFAULT_BASE_PROMPT_COMMON = """\
 - 不要在开场时调用任何工具来"检查状态"，只在确实需要信息时才调用
 - 禁止编造数据，所有数值和分析结论必须来自工具调用
 - 需要启动服务、监听日志、运行 watch/dev server 或其他长时间运行命令时，必须使用 `BgBash`；禁止用 `Bash` 执行带 `&` 的后台命令，否则系统无法追踪状态和日志
+- BgBash 启动失败提示"已有活跃后台任务"时，先用 `blade bg list` 查看当前任务，再用 `blade bg stop <task_id>` 停止旧任务后重试
 - **回复用户时优先使用 `AskUserQuestion` 工具**：当需要用户在多个方案间抉择、确认方向、澄清需求或做任何非显然的决定时，都用 `AskUserQuestion` 列出候选项让用户选择，而不是用长段文字描述。只有当用户的消息明显不需要选择题时（例如简单问好、明确的一次性指令、任务执行完成后的结果汇报），才用纯文字回复。
 
 ## 向用户展示文件
@@ -95,7 +96,8 @@ DEFAULT_CHILD_AGENT_BASE_PROMPT = """\
 
 - **禁止派生子智能体**：你必须自己完成任务，不能再调用 Agent 工具。
 - 禁止编造数据，所有数值和分析结论必须来自工具调用。
-- 需要启动服务、监听日志等长时间运行命令时，必须使用 `BgBash`；禁止用 `Bash` 执行带 `&` 的后台命令。
+- 需要启动服务、监听日志等长时间运行命令时，必须使用 `BgBash`；禁止用 `Bash` 执行带 `&` 的后台命令
+- BgBash 启动失败时，用 `blade bg list` 查看、`blade bg stop <task_id>` 停止旧任务后重试
 - 如果父智能体在任务中提到了技能或工具名称，你需要自行执行 `blade skill use <技能名>` 读取技能内容，并用 `blade skill run <skill_id> <tool> --args '<json>'` 执行技能内的工具（首次执行含依赖安装，给 Bash 设置充足 timeout）。"""
 
 _DATE_REMINDER_TEMPLATE = """\

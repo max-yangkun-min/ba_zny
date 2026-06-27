@@ -39,6 +39,7 @@ include = ["src/blade_agent/host/py.typed"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "src/blade_agent/host/sandbox/_bg_supervisor.sh" = "blade_agent/host/sandbox/_bg_supervisor.sh"
+"src/blade_agent/host/sandbox/_bg_wrapper.sh" = "blade_agent/host/sandbox/_bg_wrapper.sh"
 
 [tool.uv.sources]
 blade-agent-core = { workspace = true }

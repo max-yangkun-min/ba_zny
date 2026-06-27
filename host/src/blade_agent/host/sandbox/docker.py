@@ -330,6 +330,8 @@ class DockerSandboxProvider(
         self._image_digests: dict[str, str] = {}  # sandbox_type → image digest
         self._background_run_nonces: dict[str, str] = {}
         self._last_known_background_status: dict[str, dict[str, Any] | None] = {}
+        self._bg_streams: dict[str, Any] = {}
+        self._max_bg_output_lines: int = 500
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._docker_client: Any = None
         self._cached_agents_md: str | None = None

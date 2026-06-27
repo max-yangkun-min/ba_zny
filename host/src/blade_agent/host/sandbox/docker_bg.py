@@ -1,4 +1,10 @@
-"""Background-process helpers for DockerSandboxProvider."""
+"""Background-process helpers for DockerSandboxProvider.
+
+Uses exec stream (not supervisor) to manage background tasks:
+- Wrapper script creates a process group (setsid) and writes pgid
+- Host reads exec stream in a background thread for output
+- Status is tracked in memory, not via status.json polling
+"""
 
 from __future__ import annotations
 
@@ -6,29 +12,30 @@ import asyncio
 import json
 import logging
 import shutil
+import threading
 import time
-import uuid
 from collections.abc import Mapping, Sequence
-from importlib import resources
-from json import JSONDecodeError
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TextIO
 
 from ._background_ids import background_dir
 from ..container_paths import WORKSPACE_PARENT_PATH
 from .docker_runtime import CurrentContainerMount, remap_to_host_from_env, resolve_mount_source
-from .docker_utils import unwrap_exec_id
+from .docker_utils import close_docker_stream, unwrap_exec_id
 
 if TYPE_CHECKING:
     import docker.models.containers
 
 logger = logging.getLogger(__name__)
 
-SUPERVISOR_CONTAINER_PATH = "/var/blade/_supervisor.sh"
+WRAPPER_CONTAINER_PATH = "/var/blade/_bg_wrapper.sh"
 BACKGROUND_MOUNT_PATH = "/var/blade/bg"
 BACKGROUND_LOG_PATH_PREFIX = WORKSPACE_PARENT_PATH
-BACKGROUND_READY_TIMEOUT_SEC = 3.0
 HEARTBEAT_FILE = "/tmp/.blade_last_active"
+
+# Keep old name as alias for imports that reference it
+SUPERVISOR_CONTAINER_PATH = WRAPPER_CONTAINER_PATH
 
 
 def _raise_create_error(message: str, exc: Exception | None = None) -> None:
@@ -47,22 +54,63 @@ def _raise_comm_error(message: str, exc: Exception | None = None) -> None:
     raise SandboxCommError(message) from exc
 
 
+@dataclass
+class BgStreamState:
+    """In-memory state for a background task managed via exec stream."""
+
+    bg_id: str
+    command: str
+    status: str = "starting"
+    exit_code: int | None = None
+    started_at: float = field(default_factory=time.time)
+    started_monotonic: float = field(default_factory=time.monotonic)
+    finished_at: float | None = None
+    exec_id: str | None = None
+    output_lines: list[str] = field(default_factory=list)
+    _stream: Any = field(default=None, repr=False)
+    _reader_thread: threading.Thread | None = field(default=None, repr=False)
+    _log_handle: TextIO | None = field(default=None, repr=False)
+    _cancelled: bool = field(default=False, repr=False)
+
+
+def _start_exec_poller(api: Any, exec_id: str, state: BgStreamState) -> None:
+    """Poll exec_inspect until the exec exits, then update state."""
+
+    def _poll() -> None:
+        while not state._cancelled:
+            time.sleep(2.0)
+            try:
+                inspect = api.exec_inspect(exec_id)
+                if not inspect.get("Running", False):
+                    state.exit_code = inspect.get("ExitCode")
+                    state.finished_at = time.time()
+                    state.status = "done" if state.exit_code == 0 else "failed"
+                    return
+            except Exception:
+                logger.debug("exec poller inspect failed for %s", state.bg_id)
+                state.finished_at = time.time()
+                state.status = "failed"
+                return
+
+    threading.Thread(
+        target=_poll, name=f"bg-poll:{state.bg_id}", daemon=True,
+    ).start()
+
+
 class DockerBackgroundMixin:
     _session_id: str
     _session_root: Path
     CONTAINER_SESSION_DIR: str
 
     def _remap_to_host(self, container_path: Path) -> Path | None:
-        """若配置了 BLADE_AGENT_HOST_DIR，将容器内路径映射为宿主机路径。
-
-        BLADE_AGENT_HOST_DIR 表示宿主机上的项目根目录（workspace 所在目录）。
-        当服务运行在容器中、使用宿主机 dockerd 时，挂载路径必须从宿主机视角给出。
-        """
         return remap_to_host_from_env(container_path)
+
     _bg_logs_root: Path
     _background_run_nonces: dict[str, str]
     _last_known_background_status: dict[str, dict[str, Any] | None]
     _containers: dict[str, docker.models.containers.Container]
+    _bg_streams: dict[str, BgStreamState]
+    _max_bg_output_lines: int
 
     def _background_dir(self, bg_id: str) -> Path:
         return background_dir(self._bg_logs_root, bg_id)
@@ -73,21 +121,20 @@ class DockerBackgroundMixin:
     def _background_log_path(self, bg_id: str) -> Path:
         return self._background_dir(bg_id) / "combined.log"
 
-    def _background_status_path(self, bg_id: str) -> Path:
-        return self._background_dir(bg_id) / "status.json"
-
     def _background_pgid_path(self, bg_id: str) -> Path:
         return self._background_dir(bg_id) / "pgid"
 
-    def _prepare_supervisor_script(self) -> Path:
+    def _prepare_wrapper_script(self) -> Path:
         target = self._session_root / ".blade" / "supervisor" / "supervisor.sh"
         target.parent.mkdir(parents=True, exist_ok=True)
 
-        source = Path(__file__).resolve().parent / "_bg_supervisor.sh"
+        source = Path(__file__).resolve().parent / "_bg_wrapper.sh"
         if source.is_file():
             payload = source.read_bytes()
         else:
-            resource = resources.files("blade_agent.host.sandbox").joinpath("_bg_supervisor.sh")
+            from importlib import resources
+
+            resource = resources.files("blade_agent.host.sandbox").joinpath("_bg_wrapper.sh")
             with resources.as_file(resource) as resolved:
                 payload = Path(resolved).read_bytes()
 
@@ -95,6 +142,9 @@ class DockerBackgroundMixin:
             target.write_bytes(payload)
             target.chmod(0o755)
         return target
+
+    # Keep old name as alias for callers that reference it
+    _prepare_supervisor_script = _prepare_wrapper_script
 
     def _resolve_background_mount_source(
         self,
@@ -109,7 +159,6 @@ class DockerBackgroundMixin:
         except FileNotFoundError as exc:
             _raise_create_error(f"{label} 路径不存在: {path}", exc)
 
-        # 优先使用 BLADE_AGENT_HOST_DIR 显式映射
         host_remapped = self._remap_to_host(resolved)
         if host_remapped is not None:
             return host_remapped
@@ -128,8 +177,8 @@ class DockerBackgroundMixin:
         running_in_container: bool,
     ) -> Path:
         return self._resolve_background_mount_source(
-            self._prepare_supervisor_script(),
-            label="supervisor 脚本",
+            self._prepare_wrapper_script(),
+            label="wrapper 脚本",
             current_mounts=current_mounts,
             running_in_container=running_in_container,
         )
@@ -170,25 +219,19 @@ class DockerBackgroundMixin:
         sandbox_type: str = "default",
     ) -> None:
         container = await self._ensure_container(sandbox_type)
-        bg_dir = self._background_dir(bg_id)
 
-        # 若同 bg_id 仍有活跃 supervisor（status.json 非终态），拒绝启动新任务。
-        # 否则 rmtree + 新 supervisor 会让老进程组成为孤儿（老 pgid 丢失，
-        # 后续 stop 只能杀新的）。caller 应先 stop 或等上次结束。
-        existing = self._read_background_status_file(bg_id)
-        if existing is not None and str(existing.get("status")) in {"starting", "running"}:
+        existing = self._bg_streams.get(bg_id)
+        if existing is not None and existing.status not in ("done", "failed"):
             _raise_comm_error(
-                f"bg_id {bg_id!r} 已有活跃后台任务（status={existing.get('status')!r}）；"
-                "请先 stop 或等其结束"
+                f"bg_id {bg_id!r} 已有活跃后台任务（status={existing.status!r}）。"
+                f"请先执行 `blade bg stop {bg_id}` 停止旧任务后重试。"
             )
 
+        bg_dir = self._background_dir(bg_id)
         if bg_dir.exists():
             shutil.rmtree(bg_dir)
         bg_dir.mkdir(parents=True, exist_ok=True)
 
-        run_nonce = uuid.uuid4().hex
-        self._background_run_nonces[bg_id] = run_nonce
-        self._last_known_background_status[bg_id] = None
         (bg_dir / "artifacts").mkdir(exist_ok=True)
         (bg_dir / "cmd.sh").write_text(command, encoding="utf-8")
         (bg_dir / "cmd.sh").chmod(0o700)
@@ -196,10 +239,9 @@ class DockerBackgroundMixin:
             json.dumps(
                 {
                     "id": bg_id,
-                    "run_nonce": run_nonce,
                     "command": command,
                     "cwd": cwd,
-                    "backend": "docker",
+                    "backend": "docker-stream",
                     "log_path": self._background_logical_path(bg_id),
                     "created_at": time.time(),
                 },
@@ -208,61 +250,93 @@ class DockerBackgroundMixin:
             encoding="utf-8",
         )
 
+        log_path = self._background_log_path(bg_id)
+        log_handle = log_path.open("w", encoding="utf-8", buffering=1)
+
         assert container.client is not None, "Container has no Docker client"
         api = container.client.api
         try:
             resp = await asyncio.to_thread(
                 api.exec_create,
                 container.id,
-                cmd=[
-                    SUPERVISOR_CONTAINER_PATH,
-                    "start",
-                    bg_id,
-                    run_nonce,
-                    cwd,
-                ],
+                cmd=[WRAPPER_CONTAINER_PATH, bg_id, cwd],
                 environment={
                     **(dict(env) if env else {}),
-                    "BLADE_BG_LOG_PATH_PREFIX": f"{self.CONTAINER_SESSION_DIR}/.agent/bg_tasks",
+                    "BLADE_BG_ROOT": BACKGROUND_MOUNT_PATH,
                 },
             )
             exec_id = unwrap_exec_id(resp)
-            await asyncio.to_thread(api.exec_start, exec_id, detach=True)
+            output_gen = await asyncio.to_thread(
+                api.exec_start, exec_id, stream=True, demux=True,
+            )
         except Exception as exc:
+            log_handle.close()
             _raise_comm_error(f"启动后台任务失败: {exc}", exc)
 
-        deadline = time.monotonic() + BACKGROUND_READY_TIMEOUT_SEC
-        while time.monotonic() < deadline:
-            status = self._read_background_status_file(bg_id)
-            if (
-                status is not None
-                and status.get("run_nonce") == run_nonce
-                and self._background_pgid_path(bg_id).exists()
-            ):
-                self._last_known_background_status[bg_id] = status
-                return
-            await asyncio.sleep(0.05)
-
-        # 握手超时前做 best-effort 清理：supervisor 可能实际已启动用户命令但
-        # status/pgid 文件延迟或不可读，如果直接抛错进程会一直跑到容器销毁
-        try:
-            cleanup_resp = await asyncio.to_thread(
-                api.exec_create,
-                container.id,
-                cmd=[SUPERVISOR_CONTAINER_PATH, "stop", bg_id],
-            )
-            await asyncio.to_thread(
-                api.exec_start, unwrap_exec_id(cleanup_resp), detach=False,
-            )
-        except Exception as cleanup_exc:
-            logger.debug(
-                "ready handshake cleanup failed for bg %s: %s",
-                bg_id, cleanup_exc,
-            )
-
-        _raise_comm_error(
-            f"supervisor 未在 3s 内就绪（bg_id={bg_id}, run_nonce={run_nonce}）"
+        state = BgStreamState(
+            bg_id=bg_id,
+            command=command,
+            status="running",
+            exec_id=exec_id,
+            _stream=output_gen,
+            _log_handle=log_handle,
         )
+
+        max_lines = getattr(self, "_max_bg_output_lines", 500)
+
+        def _read_stream() -> None:
+            try:
+                for stdout_bytes, stderr_bytes in output_gen:
+                    if state._cancelled:
+                        break
+                    for data in (stdout_bytes, stderr_bytes):
+                        if not data:
+                            continue
+                        text = data.decode("utf-8", errors="replace")
+                        if log_handle is not None:
+                            log_handle.write(text)
+                        for line in text.splitlines():
+                            if len(state.output_lines) < max_lines:
+                                state.output_lines.append(line)
+                            elif len(state.output_lines) == max_lines:
+                                state.output_lines.append("... (output truncated)")
+            except Exception as exc:
+                if not state._cancelled:
+                    logger.warning("读取后台任务 %s 输出流失败: %s", bg_id, exc)
+                    state.output_lines.append(f"[STREAM ERROR] {exc}")
+            finally:
+                if log_handle is not None:
+                    log_handle.close()
+                    state._log_handle = None
+                close_docker_stream(output_gen)
+                state._stream = None
+
+                # Read exit code from exec_inspect
+                try:
+                    inspect = api.exec_inspect(exec_id)
+                    running = inspect.get("Running", False)
+                    state.exit_code = inspect.get("ExitCode")
+                except Exception:
+                    logger.debug("读取后台任务 %s 退出码失败", bg_id)
+                    running = False
+
+                if running or (state.exit_code is None and not state._cancelled):
+                    # Stream disconnected but exec is still running (e.g.
+                    # Docker read timeout on a quiet process). Start a
+                    # fallback poller so the task eventually reaches a
+                    # terminal state when the exec finally exits.
+                    state.status = "running"
+                    _start_exec_poller(api, exec_id, state)
+                else:
+                    state.finished_at = time.time()
+                    state.status = "done" if state.exit_code == 0 else "failed"
+
+        reader = threading.Thread(
+            target=_read_stream, name=f"bg-stream:{bg_id}", daemon=True,
+        )
+        state._reader_thread = reader
+        self._bg_streams[bg_id] = state
+        reader.start()
 
     async def stop_background(
         self,
@@ -271,46 +345,99 @@ class DockerBackgroundMixin:
         sandbox_type: str = "default",
     ) -> None:
         container = await self._require_container(sandbox_type)
-        assert container.client is not None, "Container has no Docker client"
-        api = container.client.api
-        try:
-            resp = await asyncio.to_thread(
-                api.exec_create,
-                container.id,
-                cmd=[SUPERVISOR_CONTAINER_PATH, "stop", bg_id],
-            )
-            exec_id = unwrap_exec_id(resp)
-            await asyncio.to_thread(api.exec_start, exec_id, detach=False)
-        except Exception as exc:
-            _raise_comm_error(f"停止后台任务失败: {exc}", exc)
 
-    def _read_background_status_file(self, bg_id: str) -> dict[str, Any] | None:
-        """读 status.json。永远不返回 stale 数据：transient 失败 → None。
-
-        上层 tracker 对 None 的处理带 liveness 兜底：超出 ready 窗口时先做
-        liveness 探测而非直接 overlay failed，避免把瞬时读失败误判为终态。
-        """
-        path = self._background_status_path(bg_id)
-        for attempt in range(3):
+        # Read pgid; poll briefly if wrapper hasn't written it yet
+        pgid_path = self._background_pgid_path(bg_id)
+        pgid: int | None = None
+        for _ in range(10):
             try:
-                status = json.loads(path.read_text(encoding="utf-8"))
-            except FileNotFoundError:
-                return None
-            except JSONDecodeError:
-                if attempt == 2:
-                    logger.debug("transient JSON decode failure for bg %s", bg_id)
-                    return None
-                time.sleep(0.05)
-                continue
-            except OSError as exc:
-                logger.debug("transient status read OSError for bg %s: %s", bg_id, exc)
-                return None
-            self._last_known_background_status[bg_id] = status
-            return status
-        return None
+                pgid = int(pgid_path.read_text(encoding="utf-8").strip())
+                break
+            except (FileNotFoundError, ValueError, OSError):
+                await asyncio.sleep(0.3)
+
+        if pgid is not None and pgid > 0:
+            try:
+                await asyncio.to_thread(
+                    container.exec_run,
+                    cmd=["kill", "-TERM", "--", f"-{pgid}"],
+                )
+            except Exception as exc:
+                logger.debug("发送 SIGTERM 到进程组 %d 失败: %s", pgid, exc)
+
+            await asyncio.sleep(1.0)
+
+            try:
+                exit_code, _ = await asyncio.to_thread(
+                    container.exec_run,
+                    cmd=["kill", "-0", "--", f"-{pgid}"],
+                )
+                if exit_code == 0:
+                    await asyncio.to_thread(
+                        container.exec_run,
+                        cmd=["kill", "-9", "--", f"-{pgid}"],
+                    )
+            except Exception:
+                pass
+
+        # Cancel stream reader if still running
+        stream_state = self._bg_streams.get(bg_id)
+        if stream_state is not None:
+            stream_state._cancelled = True
+
+    def _tracker_read_background_status(self, bg_id: str) -> dict[str, Any] | None:
+        """Return in-memory status for SandboxBgTracker compatibility."""
+        state = self._bg_streams.get(bg_id)
+        if state is None:
+            return None
+        elapsed = time.monotonic() - state.started_monotonic
+        return {
+            "id": bg_id,
+            "command": state.command,
+            "status": state.status,
+            "exit_code": state.exit_code,
+            "started_at": state.started_at,
+            "ended_at": state.finished_at,
+            "elapsed_seconds": round(elapsed, 1),
+            "output_preview": state.output_lines[-5:],
+            "output_lines_count": len(state.output_lines),
+            "log_path": self._background_logical_path(bg_id),
+        }
+
+    # Keep old name as alias for callers
+    _read_background_status_file = _tracker_read_background_status
+
+    def _tracker_check_background_liveness(
+        self, bg_id: str, raw_status: dict[str, Any],
+    ) -> tuple[bool, str | None]:
+        state = self._bg_streams.get(bg_id)
+        if state is None:
+            return False, "no_stream"
+        if state.status in {"done", "failed"}:
+            return False, None
+        return True, None
+
+    def _tracker_check_container_alive(self) -> bool:
+        container = self._containers.get("default")
+        if container is None:
+            return False
+        try:
+            import docker.errors
+        except ImportError:
+            return True
+        try:
+            container.reload()
+        except Exception as exc:
+            try:
+                if isinstance(exc, docker.errors.NotFound):
+                    return False
+            except Exception:
+                pass
+            return True
+        return getattr(container, "status", None) == "running"
 
     async def read_background_status(self, bg_id: str) -> dict[str, Any] | None:
-        return await asyncio.to_thread(self._read_background_status_file, bg_id)
+        return self._tracker_read_background_status(bg_id)
 
     async def read_background_log(self, bg_id: str, *, tail: int | None = None) -> str:
         def _read() -> str:

@@ -31,8 +31,6 @@ from .sandbox_bg import SandboxBgTracker
 
 logger = logging.getLogger(__name__)
 
-_ACTIVE_BACKGROUND_STATUSES = {"queued", "starting", "running"}
-
 
 def _path_exists(path: Path) -> bool:
     """宿主上探测容器内路径（如 /root/.agents/skills）可能因权限抛 OSError，按不存在处理。"""
@@ -68,7 +66,6 @@ class LocalExecutionRuntime(ExecutionRuntime):
             )
         self._sandbox_background_manager = SandboxBgTracker(self._sandbox, emit_event=None)
         self._background_manager = _RuntimeBackgroundManager(self)
-        self._bg_counter = 0
 
     @property
     def workspace_root(self) -> Path:
@@ -447,30 +444,7 @@ class LocalExecutionRuntime(ExecutionRuntime):
                     pass
 
     def _next_bg_id(self) -> str:
-        while True:
-            self._bg_counter += 1
-            task_id = f"BG{self._bg_counter:02d}"
-            if self._background_id_available(task_id):
-                return task_id
-
-    def _background_id_available(self, task_id: str) -> bool:
-        tracked_status = self._sandbox_background_manager.get_status(task_id)
-        if tracked_status is not None:
-            return False
-
-        # Runtime objects are recreated after server restarts, but Docker/local
-        # background status files can survive in the session workspace. Avoid
-        # reusing an on-disk active id that the in-memory tracker has not
-        # registered yet, otherwise sandbox start rejects the duplicate id and
-        # the debug-service endpoint surfaces a transient 500.
-        provider = self._sandbox.provider
-        read_status = getattr(provider, "_tracker_read_background_status", None)
-        if not callable(read_status):
-            return True
-        status = read_status(task_id)
-        if status is None:
-            return True
-        return str(status.get("status")) not in _ACTIVE_BACKGROUND_STATUSES
+        return f"bg-{uuid.uuid4().hex[:8]}"
 
 
 class _RuntimeBackgroundManager:
