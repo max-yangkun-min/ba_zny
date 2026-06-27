@@ -713,6 +713,18 @@ class AgentBoardStore:
             ).fetchone()
             return _row_to_task_event(row) if row else None
 
+    def list_all_task_events(self, project_id: int) -> list[AgentBoardTaskEvent]:
+        with self._lock, self._connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM {TASK_EVENT_TABLE}
+                WHERE project_id = ?
+                ORDER BY created_at ASC, id ASC
+                """,
+                (project_id,),
+            ).fetchall()
+            return [_row_to_task_event(row) for row in rows]
+
     def list_task_events(
         self, project_id: int, task_id: int
     ) -> list[AgentBoardTaskEvent]:
