@@ -88,11 +88,12 @@ class PublishResult:
     host_port: int
     status: str
     os_registered: bool
+    is_redeploy: bool = False
     os_reason: str = "未配置"
 
 
-def generate_os_app_id(session_id: str) -> str:
-    raw = session_id.strip()
+def generate_os_app_id(session_id: str, app_name: str = "") -> str:
+    raw = f"{session_id.strip()}-{app_name.strip()}" if app_name.strip() else session_id.strip()
     normalized = _OS_APP_SAFE_RE.sub("-", raw.lower()).strip("-")
     max_plain_base_len = 64 - len("blade-app-")
     changed = (
@@ -266,10 +267,16 @@ def _new_release_version() -> str:
     return f"{time.time_ns()}-{uuid.uuid4().hex[:8]}"
 
 
+def _safe_app_key(app_name: str) -> str:
+    safe = _OS_APP_SAFE_RE.sub("-", app_name.lower()).strip("-") or "app"
+    suffix = hashlib.sha1(app_name.encode("utf-8")).hexdigest()[:6]
+    return f"{safe[:50]}-{suffix}"
+
+
 def snapshot_workspace(source: Path, release_root: Path, session_id: str, manifest: AppManifest) -> Path:
     if not source.is_dir():
         raise PublishError("会话工作区不存在，无法发布")
-    session_release_root = release_root / session_id
+    session_release_root = release_root / session_id / _safe_app_key(manifest.name)
     version = _new_release_version()
     target = session_release_root / version
     tmp_target = session_release_root / f".{version}.tmp"
@@ -355,7 +362,7 @@ class PublishService:
                 manifest, source = load_manifest_with_source(workspace, working_dir=working_dir)
             release_root = self._engine.session_manager.workspace / ".v2_app_release"
             release_dir = snapshot_workspace(source, release_root, session_id, manifest)
-            os_app_id = generate_os_app_id(session_id)
+            os_app_id = generate_os_app_id(session_id, manifest.name)
             deploy_spec = DeployAppSpec(
                 name=manifest.name,
                 start=manifest.start,
@@ -380,10 +387,12 @@ class PublishService:
                 shutil.rmtree(release_dir, ignore_errors=True)
                 raise PublishError(f"发布容器启动失败：{exc}") from exc
             try:
-                cleanup_release_versions(release_root / session_id, release_dir)
+                cleanup_release_versions(
+                    release_root / session_id / _safe_app_key(manifest.name), release_dir,
+                )
             except Exception:
                 logger.warning("failed to cleanup old app release versions: session=%s", session_id, exc_info=True)
-            visible = await self._deploy_manager.get_deploy(session_id)
+            visible = await self._deploy_manager.get_deploy(session_id, app_name=manifest.name)
             if visible is None:
                 logger.warning("published app container is not visible after deploy: session=%s", session_id)
             if not configured:
@@ -407,11 +416,18 @@ class PublishService:
             )
             return self._publish_result(record, registered=False, reason=install_result.reason or "不可达")
 
-    async def unpublish(self, *, session_id: str, user_id: str, username: str | None = None) -> dict[str, bool | str]:
+    async def unpublish(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        username: str | None = None,
+        app_name: str | None = None,
+    ) -> dict[str, bool | str]:
         async with self._sync_lock:
-            record = await self._require_owned_deploy(session_id, user_id)
+            record = await self._require_owned_deploy(session_id, user_id, app_name=app_name)
             os_app_id = record.os_app_id
-            await self._deploy_manager.undeploy(session_id)
+            await self._deploy_manager.undeploy(session_id, app_name=app_name)
             os_registered = False
             if os_app_id and self._blade_os_client.is_configured():
                 delete_result = await self._blade_os_client.delete(os_app_id, username=username)
@@ -430,14 +446,16 @@ class PublishService:
             records = [r for r in records if r.session_id in session_ids]
         return [self._record_to_dict(record) for record in records]
 
-    async def get_app(self, *, session_id: str, user_id: str) -> dict[str, Any]:
-        record = await self._require_owned_deploy(session_id, user_id)
+    async def get_app(self, *, session_id: str, user_id: str, app_name: str | None = None) -> dict[str, Any]:
+        record = await self._require_owned_deploy(session_id, user_id, app_name=app_name)
         return self._record_to_dict(record)
 
-    async def get_logs(self, *, session_id: str, user_id: str, tail: int = 100) -> dict[str, Any]:
-        await self._require_owned_deploy(session_id, user_id)
+    async def get_logs(
+        self, *, session_id: str, user_id: str, app_name: str | None = None, tail: int = 100,
+    ) -> dict[str, Any]:
+        await self._require_owned_deploy(session_id, user_id, app_name=app_name)
         tail = max(1, min(tail, 10000))
-        logs = await self._deploy_manager.get_logs(session_id, tail=tail)
+        logs = await self._deploy_manager.get_logs(session_id, app_name=app_name, tail=tail)
         if logs is None:
             raise PublishError("应用尚未发布")
         return {
@@ -540,8 +558,10 @@ class PublishService:
         if session.user_id != user_id:
             raise PublishError("无权发布该会话")
 
-    async def _require_owned_deploy(self, session_id: str, user_id: str) -> DeployRecord:
-        record = await self._deploy_manager.get_deploy(session_id)
+    async def _require_owned_deploy(
+        self, session_id: str, user_id: str, *, app_name: str | None = None,
+    ) -> DeployRecord:
+        record = await self._deploy_manager.get_deploy(session_id, app_name=app_name)
         if record is None:
             raise PublishError("应用尚未发布")
         if record.user_id != user_id:
@@ -565,6 +585,7 @@ class PublishService:
             host_port=record.host_port,
             status=record.status,
             os_registered=registered,
+            is_redeploy=record.is_redeploy,
             os_reason=reason,
         )
 

@@ -128,7 +128,8 @@ export function VibeCodingPage() {
   })
 
   const unpublishMutation = useMutation({
-    mutationFn: (sessionId: string) => publishedAppsApi.unpublishApp(sessionId),
+    mutationFn: ({ sessionId, appName }: { sessionId: string; appName?: string }) =>
+      publishedAppsApi.unpublishApp(sessionId, appName),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["published-apps"] })
       toast.success("应用已下线")
@@ -222,12 +223,12 @@ export function VibeCodingPage() {
             isLoading={publishedAppsQuery.isPending}
             isError={publishedAppsQuery.isError}
             unpublishingSessionId={
-              unpublishMutation.isPending
-                ? (unpublishMutation.variables as string | undefined)
-                : undefined
+              unpublishMutation.isPending ? unpublishMutation.variables?.sessionId : undefined
             }
             onOpenAll={() => navigate("/apps")}
-            onUnpublish={(sessionId) => unpublishMutation.mutate(sessionId)}
+            onUnpublish={(sessionId, appName) =>
+              unpublishMutation.mutate({ sessionId, appName })
+            }
           />
         </section>
 
@@ -275,7 +276,7 @@ function PublishedAppsPanel({
   isError: boolean
   unpublishingSessionId?: string
   onOpenAll: () => void
-  onUnpublish: (sessionId: string) => void
+  onUnpublish: (sessionId: string, appName?: string) => void
 }) {
   return (
     <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5">
@@ -355,7 +356,7 @@ function PublishedAppsPreview({
   isLoading: boolean
   isError: boolean
   unpublishingSessionId?: string
-  onUnpublish: (sessionId: string) => void
+  onUnpublish: (sessionId: string, appName?: string) => void
 }) {
   if (isLoading) return <PanelLoading label="应用加载中" compact />
   if (isError) return <PanelEmpty icon={<Rocket size={24} />} title="应用列表加载失败" compact />
@@ -401,7 +402,7 @@ function PublishedAppsPreview({
               type="button"
               onClick={() => {
                 if (window.confirm(`确认下线「${app.name || "未命名应用"}」？`)) {
-                  onUnpublish(app.session_id)
+                  onUnpublish(app.session_id, app.name)
                 }
               }}
               disabled={isUnpublishing}

@@ -10,10 +10,11 @@ export class PublishedAppsResource {
     return PublishedAppListResponse.assert(data).items
   }
 
-  async unpublishApp(sessionId: string): Promise<UnpublishAppResponse> {
+  async unpublishApp(sessionId: string, appName?: string): Promise<UnpublishAppResponse> {
+    const params = appName ? `?app_name=${encodeURIComponent(appName)}` : ""
     const data = await this.client.json<unknown>(
       "DELETE",
-      `/api/published-apps/${encodeURIComponent(sessionId)}`,
+      `/api/published-apps/${encodeURIComponent(sessionId)}${params}`,
     )
     return UnpublishAppResponseSchema.assert(data)
   }

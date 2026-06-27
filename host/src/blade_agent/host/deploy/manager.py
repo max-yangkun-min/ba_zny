@@ -93,6 +93,7 @@ class DeployRecord:
     status: DeployStatus
     container_id: str
     container_name: str
+    is_redeploy: bool = False
 
 
 def _container_labels(container: Any) -> dict[str, str]:
@@ -194,12 +195,37 @@ class DeployManager:
     ) -> DeployRecord:
         async with self._lock:
             client = self._get_client()
-            old_containers = await self._list_containers(session_id=session_id)
+            old_containers = await self._list_containers(
+                session_id=session_id, app_name=manifest.name,
+            )
+            is_redeploy = len(old_containers) > 0
             old_port = self._existing_host_port(old_containers)
+
+            if old_port is not None:
+                stopped = await self._stop_containers(old_containers)
+                try:
+                    container = await self._create_container(
+                        client=client,
+                        session_id=session_id,
+                        user_id=user_id,
+                        manifest=manifest,
+                        release_dir=release_dir,
+                        host_port=old_port,
+                        os_app_id=os_app_id,
+                    )
+                except Exception:
+                    await self._start_containers(stopped, ignore_errors=True)
+                    raise
+                await self._remove_containers(
+                    old_containers,
+                    skip_id=getattr(container, "id", ""),
+                    ignore_errors=True,
+                )
+                return self._record_from_container(container, is_redeploy=is_redeploy)
+
             tried: set[int] = set()
             last_error: BaseException | None = None
-
-            for host_port in self._candidate_ports(old_port=old_port, exclude=tried):
+            for host_port in self._candidate_ports(old_port=None, exclude=tried):
                 tried.add(host_port)
                 try:
                     container = await self._create_container(
@@ -211,12 +237,7 @@ class DeployManager:
                         host_port=host_port,
                         os_app_id=os_app_id,
                     )
-                    await self._remove_containers(
-                        old_containers,
-                        skip_id=getattr(container, "id", ""),
-                        ignore_errors=True,
-                    )
-                    return self._record_from_container(container)
+                    return self._record_from_container(container, is_redeploy=False)
                 except Exception as exc:
                     last_error = exc
                     if _is_port_binding_error(exc):
@@ -224,26 +245,26 @@ class DeployManager:
                     raise
             raise DeployError(f"没有可用发布端口: {last_error}") from last_error
 
-    async def undeploy(self, session_id: str) -> None:
+    async def undeploy(self, session_id: str, *, app_name: str | None = None) -> None:
         async with self._lock:
-            containers = await self._list_containers(session_id=session_id)
+            containers = await self._list_containers(session_id=session_id, app_name=app_name)
             await self._remove_containers(containers)
 
     async def list_deploys(self, user_id: str | None = None) -> list[DeployRecord]:
         containers = await self._list_containers(user_id=user_id)
         return [
             self._record_from_container(container)
-            for container in self._latest_containers_by_session(containers).values()
+            for container in self._latest_containers_by_identity(containers).values()
         ]
 
-    async def get_deploy(self, session_id: str) -> DeployRecord | None:
-        containers = await self._list_containers(session_id=session_id)
+    async def get_deploy(self, session_id: str, *, app_name: str | None = None) -> DeployRecord | None:
+        containers = await self._list_containers(session_id=session_id, app_name=app_name)
         if not containers:
             return None
         return self._record_from_container(max(containers, key=self._container_created_at))
 
-    async def get_logs(self, session_id: str, *, tail: int = 100) -> DeployLogs | None:
-        containers = await self._list_containers(session_id=session_id)
+    async def get_logs(self, session_id: str, *, app_name: str | None = None, tail: int = 100) -> DeployLogs | None:
+        containers = await self._list_containers(session_id=session_id, app_name=app_name)
         if not containers:
             return None
         container = max(containers, key=self._container_created_at)
@@ -276,12 +297,15 @@ class DeployManager:
         *,
         session_id: str | None = None,
         user_id: str | None = None,
+        app_name: str | None = None,
     ) -> list[Any]:
         label_filters = [f"{LABEL_DEPLOY}=true"]
         if session_id is not None:
             label_filters.append(f"{LABEL_SESSION}={session_id}")
         if user_id is not None:
             label_filters.append(f"{LABEL_USER_ID}={user_id}")
+        if app_name is not None:
+            label_filters.append(f"{LABEL_APP_NAME}={app_name}")
         client = self._get_client()
         return await asyncio.to_thread(
             client.containers.list,
@@ -290,7 +314,8 @@ class DeployManager:
         )
 
     def _existing_host_port(self, containers: Iterable[Any]) -> int | None:
-        for container in containers:
+        ordered = sorted(containers, key=self._container_created_at, reverse=True)
+        for container in ordered:
             port = _to_int(_container_labels(container).get(LABEL_APP_HOST_PORT))
             if port:
                 return port
@@ -324,15 +349,18 @@ class DeployManager:
     def _container_created_at(self, container: Any) -> float:
         return _to_float(_container_labels(container).get(LABEL_APP_CREATED_AT))
 
-    def _latest_containers_by_session(self, containers: Iterable[Any]) -> dict[str, Any]:
-        latest: dict[str, Any] = {}
+    def _latest_containers_by_identity(self, containers: Iterable[Any]) -> dict[tuple[str, str], Any]:
+        latest: dict[tuple[str, str], Any] = {}
         for container in containers:
-            session_id = _container_labels(container).get(LABEL_SESSION, "")
+            labels = _container_labels(container)
+            session_id = labels.get(LABEL_SESSION, "")
+            app_name = labels.get(LABEL_APP_NAME, "")
             if not session_id:
                 continue
-            current = latest.get(session_id)
+            key = (session_id, app_name)
+            current = latest.get(key)
             if current is None or self._container_created_at(container) > self._container_created_at(current):
-                latest[session_id] = container
+                latest[key] = container
         return latest
 
     async def _create_container(
@@ -377,7 +405,7 @@ class DeployManager:
         }
         for vol_path in manifest.volumes:
             normalized = vol_path.removeprefix("./")
-            vol_name = self._volume_name(session_id, normalized)
+            vol_name = self._volume_name(session_id, normalized, manifest.name)
             container_path = f"{spec.working_dir}/{normalized}"
             mount_volumes[vol_name] = {"bind": container_path, "mode": "rw"}
         run_kwargs: dict[str, Any] = {
@@ -487,7 +515,33 @@ class DeployManager:
                     )
                     continue
 
-    def _record_from_container(self, container: Any) -> DeployRecord:
+    async def _stop_containers(self, containers: Iterable[Any]) -> list[Any]:
+        stopped: list[Any] = []
+        for container in containers:
+            if _status(container) == "exited":
+                continue
+            try:
+                await asyncio.to_thread(container.stop)
+                stopped.append(container)
+            except Exception:
+                await self._start_containers(stopped, ignore_errors=True)
+                raise
+        return stopped
+
+    async def _start_containers(self, containers: Iterable[Any], *, ignore_errors: bool = False) -> None:
+        for container in containers:
+            try:
+                await asyncio.to_thread(container.start)
+            except Exception:
+                if not ignore_errors:
+                    raise
+                logger.warning(
+                    "failed to restart old deploy container: container=%s",
+                    getattr(container, "name", "") or getattr(container, "id", ""),
+                    exc_info=True,
+                )
+
+    def _record_from_container(self, container: Any, *, is_redeploy: bool = False) -> DeployRecord:
         labels = _container_labels(container)
         return DeployRecord(
             session_id=labels.get(LABEL_SESSION, ""),
@@ -502,6 +556,7 @@ class DeployManager:
             status=_status(container),
             container_id=str(getattr(container, "id", "") or ""),
             container_name=str(getattr(container, "name", "") or ""),
+            is_redeploy=is_redeploy,
         )
 
     def _container_name(self, session_id: str) -> str:
@@ -509,7 +564,8 @@ class DeployManager:
         return f"blade-deploy-{session_part}-{uuid.uuid4().hex[:6]}"[:253]
 
     @staticmethod
-    def _volume_name(session_id: str, normalized_path: str) -> str:
-        path_hash = hashlib.sha1(normalized_path.encode()).hexdigest()[:8]
+    def _volume_name(session_id: str, normalized_path: str, app_name: str = "") -> str:
+        key = f"{normalized_path}:{app_name}" if app_name else normalized_path
+        path_hash = hashlib.sha1(key.encode()).hexdigest()[:8]
         session_part = _sanitize_container_name_part(session_id, "session")
         return f"blade-vol-{session_part}-{path_hash}"[:253]

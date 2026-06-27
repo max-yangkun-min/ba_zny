@@ -65,6 +65,9 @@ class _FakeContainer:
         self.stopped = True
         self.status = "exited"
 
+    def start(self) -> None:
+        self.status = "running"
+
     def exec_run(self, command: list[str]):
         self.last_exec_command = command
         exit_code = self.exec_results.pop(0) if self.exec_results else 1
@@ -149,18 +152,20 @@ def _deploy_container(
 async def test_deploy_reuses_existing_session_port_and_removes_old_after_success(tmp_path: Path) -> None:
     old = _deploy_container("s1", "u1", 25010)
     client = _FakeClient([old])
-    manager = DeployManager(client=client, port_available=lambda port: True)
+    manager = DeployManager(client=client, port_available=lambda port: port != 25010)
 
     record = await manager.deploy(
         session_id="s1",
         user_id="u1",
-        manifest=DeployAppSpec(name="New app", start="pnpm start", port=3000, icon="N"),
+        manifest=DeployAppSpec(name="Old app", start="pnpm start", port=3000, icon="N"),
         release_dir=tmp_path,
         os_app_id="blade-app-s1",
     )
 
     assert record.host_port == 25010
-    assert record.name == "New app"
+    assert record.name == "Old app"
+    assert record.is_redeploy is True
+    assert old.stopped is True
     assert old.removed is True
     call = client.containers.run_calls[0]
     assert call["ports"] == {"3000/tcp": 25010}
@@ -180,19 +185,20 @@ async def test_deploy_returns_new_container_when_old_remove_fails(tmp_path: Path
     client = _FakeClient([old])
     manager = DeployManager(
         client=client,
-        port_available=lambda port: True,
+        port_available=lambda port: port != 25010,
         startup_probe_delay_sec=0,
     )
 
     record = await manager.deploy(
         session_id="s1",
         user_id="u1",
-        manifest=DeployAppSpec(name="New app", start="pnpm start", port=3000, icon="N"),
+        manifest=DeployAppSpec(name="Old app", start="pnpm start", port=3000, icon="N"),
         release_dir=tmp_path,
         os_app_id="blade-app-s1",
     )
 
-    assert record.name == "New app"
+    assert record.name == "Old app"
+    assert record.is_redeploy is True
     assert record.container_id != old.id
     assert old.removed is False
     assert old.stopped is True
@@ -209,7 +215,7 @@ async def test_deploy_checks_declared_port_on_container_bridge_address_before_re
     client.containers.next_exec_results = [1, 0]
     manager = DeployManager(
         client=client,
-        port_available=lambda port: True,
+        port_available=lambda port: port != 25010,
         startup_probe_delay_sec=0,
         port_ready_timeout_sec=1,
         port_ready_interval_sec=0,
@@ -218,12 +224,13 @@ async def test_deploy_checks_declared_port_on_container_bridge_address_before_re
     record = await manager.deploy(
         session_id="s1",
         user_id="u1",
-        manifest=DeployAppSpec(name="New app", start="pnpm start", port=3000, icon="N"),
+        manifest=DeployAppSpec(name="Old app", start="pnpm start", port=3000, icon="N"),
         release_dir=tmp_path,
         os_app_id="blade-app-s1",
     )
 
-    assert record.name == "New app"
+    assert record.name == "Old app"
+    assert old.stopped is True
     assert old.removed is True
     new_container = [container for container in client.containers.items if container is not old][0]
     command_text = " ".join(new_container.last_exec_command)
@@ -241,7 +248,7 @@ async def test_deploy_removes_new_and_keeps_old_when_bridge_address_port_never_r
     client.containers.next_exec_results = [1]
     manager = DeployManager(
         client=client,
-        port_available=lambda port: True,
+        port_available=lambda port: port != 25010,
         startup_probe_delay_sec=0,
         port_ready_timeout_sec=0,
         port_ready_interval_sec=0,
@@ -251,12 +258,14 @@ async def test_deploy_removes_new_and_keeps_old_when_bridge_address_port_never_r
         await manager.deploy(
             session_id="s1",
             user_id="u1",
-            manifest=DeployAppSpec(name="New app", start="pnpm start", port=3000, icon="N"),
+            manifest=DeployAppSpec(name="Old app", start="pnpm start", port=3000, icon="N"),
             release_dir=tmp_path,
             os_app_id="blade-app-s1",
         )
 
+    assert old.stopped is True
     assert old.removed is False
+    assert old.status == "running"
     new_container = [container for container in client.containers.items if container is not old][0]
     assert new_container.removed is True
 
@@ -339,18 +348,20 @@ async def test_deploy_remaps_release_dir_when_server_runs_in_container(
 async def test_deploy_failure_keeps_old_container(tmp_path: Path) -> None:
     old = _deploy_container("s1", "u1", 25001)
     client = _FakeClient([old])
-    client.containers.fail_ports_once.update({25001, 25002})
+    client.containers.fail_ports_once.add(25001)
     manager = DeployManager(client=client, port_available=lambda port: True, port_range=(25001, 25002))
 
-    with pytest.raises(Exception, match="没有可用发布端口"):
+    with pytest.raises(Exception, match="port is already allocated"):
         await manager.deploy(
             session_id="s1",
             user_id="u1",
-            manifest=DeployAppSpec(name="App", start="python app.py", port=8080),
+            manifest=DeployAppSpec(name="Old app", start="python app.py", port=8080),
             release_dir=tmp_path,
         )
 
     assert old.removed is False
+    assert old.stopped is True
+    assert old.status == "running"
 
 
 @pytest.mark.asyncio
@@ -360,7 +371,7 @@ async def test_deploy_removes_new_and_keeps_old_when_start_command_exits(tmp_pat
     client.containers.next_reload_statuses = ["running", "exited"]
     manager = DeployManager(
         client=client,
-        port_available=lambda port: True,
+        port_available=lambda port: port != 25001,
         port_range=(25001, 25001),
         startup_probe_delay_sec=0,
     )
@@ -369,11 +380,13 @@ async def test_deploy_removes_new_and_keeps_old_when_start_command_exits(tmp_pat
         await manager.deploy(
             session_id="s1",
             user_id="u1",
-            manifest=DeployAppSpec(name="App", start="bad-command", port=8080),
+            manifest=DeployAppSpec(name="Old app", start="bad-command", port=8080),
             release_dir=tmp_path,
         )
 
+    assert old.stopped is True
     assert old.removed is False
+    assert old.status == "running"
     new_container = [container for container in client.containers.items if container is not old][0]
     assert new_container.removed is True
 
@@ -385,7 +398,7 @@ async def test_deploy_removes_new_and_keeps_old_when_probe_raises(tmp_path: Path
     client.containers.next_reload_error = RuntimeError("docker reload timeout")
     manager = DeployManager(
         client=client,
-        port_available=lambda port: True,
+        port_available=lambda port: port != 25001,
         port_range=(25001, 25001),
         startup_probe_delay_sec=0,
     )
@@ -394,11 +407,13 @@ async def test_deploy_removes_new_and_keeps_old_when_probe_raises(tmp_path: Path
         await manager.deploy(
             session_id="s1",
             user_id="u1",
-            manifest=DeployAppSpec(name="App", start="python app.py", port=8080),
+            manifest=DeployAppSpec(name="Old app", start="python app.py", port=8080),
             release_dir=tmp_path,
         )
 
+    assert old.stopped is True
     assert old.removed is False
+    assert old.status == "running"
     new_container = [container for container in client.containers.items if container is not old][0]
     assert new_container.removed is True
 
@@ -432,6 +447,42 @@ async def test_list_and_get_deploys_return_latest_container_per_session() -> Non
     record = await manager.get_deploy("s1")
     assert record is not None
     assert record.host_port == 25002
+
+
+@pytest.mark.asyncio
+async def test_deploy_different_app_name_creates_independent_deploy(tmp_path: Path) -> None:
+    old = _deploy_container("s1", "u1", 25001)
+    client = _FakeClient([old])
+    manager = DeployManager(client=client, port_available=lambda port: True, port_range=(25001, 25005))
+
+    record = await manager.deploy(
+        session_id="s1",
+        user_id="u1",
+        manifest=DeployAppSpec(name="New app", start="python app.py", port=8080),
+        release_dir=tmp_path,
+    )
+
+    assert record.name == "New app"
+    assert record.is_redeploy is False
+    assert record.host_port != 25001
+    assert old.removed is False
+    assert old.stopped is False
+
+
+@pytest.mark.asyncio
+async def test_deploy_first_time_is_not_redeploy(tmp_path: Path) -> None:
+    client = _FakeClient()
+    manager = DeployManager(client=client, port_available=lambda port: True, port_range=(25001, 25005))
+
+    record = await manager.deploy(
+        session_id="s1",
+        user_id="u1",
+        manifest=DeployAppSpec(name="App", start="python app.py", port=8080),
+        release_dir=tmp_path,
+    )
+
+    assert record.is_redeploy is False
+    assert record.host_port == 25001
 
 
 @pytest.mark.asyncio

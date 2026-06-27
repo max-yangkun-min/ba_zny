@@ -53,7 +53,9 @@ Blade Agent 的命令行工具，沙盒内可直接使用。环境变量 `BLADE_
 ### deploy 注意事项
 - 发布容器只运行一条 `start` 命令：前端要先构建静态产物（不要用 dev server）
 - 默认打包 `blade-app.yaml` 所在目录（含已装依赖）；只发布部分文件可加 `include`
-- 再次 `blade deploy` 即更新线上版本
+- 再次 `blade deploy` 即更新线上版本（同名应用自动重新部署，保留端口和持久化数据）
+- 同一会话可部署多个不同名应用，各自独立运行
+- 部署成功后可用 `blade deploy logs` 查看运行日志排查问题
 
 ## 用 --jq 节省 token
 

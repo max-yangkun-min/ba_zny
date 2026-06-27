@@ -10232,7 +10232,9 @@ export interface operations {
     };
     get_app_api_published_apps__session_id__get: {
         parameters: {
-            query?: never;
+            query?: {
+                app_name?: string | null;
+            };
             header?: never;
             path: {
                 session_id: string;
@@ -10263,7 +10265,9 @@ export interface operations {
     };
     unpublish_app_api_published_apps__session_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                app_name?: string | null;
+            };
             header?: never;
             path: {
                 session_id: string;
@@ -10296,6 +10300,7 @@ export interface operations {
         parameters: {
             query?: {
                 tail?: number;
+                app_name?: string | null;
             };
             header?: never;
             path: {

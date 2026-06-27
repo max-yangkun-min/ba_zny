@@ -57,7 +57,8 @@ export function PublishedAppsPage() {
   )
 
   const unpublishMutation = useMutation({
-    mutationFn: (sessionId: string) => publishedAppsApi.unpublishApp(sessionId),
+    mutationFn: ({ sessionId, appName }: { sessionId: string; appName?: string }) =>
+      publishedAppsApi.unpublishApp(sessionId, appName),
     onSuccess: async () => {
       setConfirmingApp(null)
       await queryClient.invalidateQueries({ queryKey: ["published-apps"] })
@@ -139,7 +140,12 @@ export function PublishedAppsPage() {
           app={confirmingApp}
           busy={unpublishMutation.isPending}
           onCancel={() => setConfirmingApp(null)}
-          onConfirm={() => unpublishMutation.mutate(confirmingApp.session_id)}
+          onConfirm={() =>
+            unpublishMutation.mutate({
+              sessionId: confirmingApp.session_id,
+              appName: confirmingApp.name,
+            })
+          }
         />
       ) : null}
     </div>

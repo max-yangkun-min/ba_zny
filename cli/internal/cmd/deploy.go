@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"bufio"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -28,6 +30,7 @@ type publishResp struct {
 	HostPort     int    `json:"host_port"`
 	Status       string `json:"status"`
 	OSRegistered bool   `json:"os_registered"`
+	IsRedeploy   bool   `json:"is_redeploy"`
 	OSReason     string `json:"os_reason,omitempty"`
 }
 
@@ -66,14 +69,20 @@ func newDeployCmd() *cobra.Command {
 		Long: `从当前目录向上查找 blade-app.yaml（类似 npm 查找 package.json），
 找到后将该目录作为应用根目录发布为独立线上实例。
 
+重新部署机制：
+  同一会话内，对同名应用（blade-app.yaml 的 name 字段）执行 blade deploy 是「重新部署」，
+  会保留原有的访问端口和持久化数据（volumes），仅更新应用代码。
+  如果 name 不同，则视为全新应用，分配新端口独立运行。
+
 用法：
   1. 在应用目录下创建 blade-app.yaml
   2. cd 到该目录（或其子目录）
   3. 执行 blade deploy
+  4. 修改代码后再次执行 blade deploy 即可重新部署
 
 blade-app.yaml 字段说明：
 
-  name:     应用显示名（必填）。上线后作为图标名和标题展示
+  name:     应用显示名（必填）。同时作为重新部署的身份标识
   start:    启动命令（必填）。在 blade-app.yaml 所在目录下执行，应用须监听 0.0.0.0:<port>
   port:     监听端口（必填）。应用在容器内监听的端口号
   icon:     图标 emoji（可选，默认 🧩）。展示在应用列表和桌面图标
@@ -152,8 +161,12 @@ func newDeployStatusCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			query := map[string]string{}
+			if name := readManifestAppName(); name != "" {
+				query["app_name"] = name
+			}
 			var resp publishedAppResp
-			if err := cli.Get("/api/published-apps/"+pathEscape(sessionID), nil, &resp); err != nil {
+			if err := cli.Get("/api/published-apps/"+pathEscape(sessionID), query, &resp); err != nil {
 				return err
 			}
 			return format.Render(os.Stdout, currentFormatOptions(), resp, renderDeployStatus)
@@ -181,6 +194,9 @@ func newDeployLogsCmd() *cobra.Command {
 			}
 			var resp deployLogsResp
 			query := map[string]string{"tail": strconv.Itoa(tail)}
+			if name := readManifestAppName(); name != "" {
+				query["app_name"] = name
+			}
 			if err := cli.Get("/api/published-apps/"+pathEscape(sessionID)+"/logs", query, &resp); err != nil {
 				return err
 			}
@@ -208,8 +224,12 @@ func newUndeployCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			path := "/api/published-apps/" + pathEscape(sessionID)
+			if name := readManifestAppName(); name != "" {
+				path += "?app_name=" + url.QueryEscape(name)
+			}
 			var resp undeployResp
-			if err := cli.Delete("/api/published-apps/"+pathEscape(sessionID), &resp); err != nil {
+			if err := cli.Delete(path, &resp); err != nil {
 				return err
 			}
 			return format.Render(os.Stdout, currentFormatOptions(), resp, renderUndeployResult)
@@ -231,12 +251,17 @@ func renderDeployResult(data any) string {
 		return fmt.Sprintf("%v\n", data)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "应用已发布：%s\n", resp.AppName)
+	if resp.IsRedeploy {
+		fmt.Fprintf(&b, "应用已重新部署：%s（端口和持久化数据已保留）\n", resp.AppName)
+	} else {
+		fmt.Fprintf(&b, "应用已发布：%s\n", resp.AppName)
+	}
 	fmt.Fprintf(&b, "访问地址：%s\n", resp.URL)
 	fmt.Fprintf(&b, "运行状态：%s\n", resp.Status)
 	if !resp.OSRegistered && resp.OSReason != "" {
 		fmt.Fprintf(&b, "桌面图标：未注册（%s）\n", resp.OSReason)
 	}
+	fmt.Fprintln(&b, "可以使用 blade deploy logs 查看运行日志，blade deploy status 查看发布状态")
 	return b.String()
 }
 
@@ -277,6 +302,27 @@ func renderUndeployResult(data any) string {
 		return "应用已下线\n"
 	}
 	return "应用下线请求已提交\n"
+}
+
+func readManifestAppName() string {
+	root, err := findManifestRoot()
+	if err != nil {
+		return ""
+	}
+	f, err := os.Open(filepath.Join(root, manifestFile))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if strings.HasPrefix(line, "name:") {
+			value := strings.TrimSpace(strings.TrimPrefix(line, "name:"))
+			return strings.Trim(value, "\"'")
+		}
+	}
+	return ""
 }
 
 func findManifestRoot() (string, error) {

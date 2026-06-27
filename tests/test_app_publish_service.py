@@ -79,14 +79,17 @@ class _FakeDeployManager:
         record = self.records.get(session_id)
         return record.os_app_id if record else None
 
-    async def undeploy(self, session_id: str) -> None:
+    async def undeploy(self, session_id: str, *, app_name: str | None = None) -> None:
         self.undeployed.append(session_id)
 
     async def list_deploys(self, user_id: str | None = None):
         return [record for record in self.records.values() if user_id is None or record.user_id == user_id]
 
-    async def get_deploy(self, session_id: str):
+    async def get_deploy(self, session_id: str, *, app_name: str | None = None):
         return self.records.get(session_id)
+
+    async def get_logs(self, session_id: str, *, app_name: str | None = None, tail: int = 100):
+        return None
 
     async def list_all_os_app_ids(self):
         return {record.os_app_id for record in self.records.values() if record.os_app_id}
@@ -272,7 +275,7 @@ async def test_publish_checks_ownership_snapshots_and_deploys(tmp_path: Path) ->
     assert result.os_registered is False
     call = deploy_manager.deploy_calls[0]
     assert call["manifest"].name == "报销助手"
-    assert call["release_dir"].parent == tmp_path / ".v2_app_release" / "s1"
+    assert call["release_dir"].parent.parent == tmp_path / ".v2_app_release" / "s1"
     assert (call["release_dir"] / "app.py").exists()
 
 
@@ -517,9 +520,10 @@ async def test_publish_installs_icon_when_blade_os_configured(tmp_path: Path) ->
 
     result = await service.publish(session_id="s1", user_id="u1")
 
+    expected_id = generate_os_app_id("s1", "App")
     assert result.os_registered is True
-    assert blade_os.installed == ["blade-app-s1"]
-    assert deploy_manager.records["s1"].os_app_id == "blade-app-s1"
+    assert blade_os.installed == [expected_id]
+    assert deploy_manager.records["s1"].os_app_id == expected_id
 
 
 @pytest.mark.asyncio
@@ -537,10 +541,11 @@ async def test_publish_keeps_container_when_icon_install_fails(tmp_path: Path) -
 
     result = await service.publish(session_id="s1", user_id="u1")
 
+    expected_id = generate_os_app_id("s1", "App")
     assert result.os_registered is False
     assert result.os_reason == "鉴权失败"
-    assert [call["os_app_id"] for call in deploy_manager.deploy_calls] == ["blade-app-s1"]
-    assert deploy_manager.records["s1"].os_app_id == "blade-app-s1"
+    assert [call["os_app_id"] for call in deploy_manager.deploy_calls] == [expected_id]
+    assert deploy_manager.records["s1"].os_app_id == expected_id
 
 
 @pytest.mark.asyncio

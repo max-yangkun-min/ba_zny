@@ -69,11 +69,12 @@ async def list_apps(
 @router.get("/{session_id}")
 async def get_app(
     session_id: str,
+    app_name: str | None = None,
     user_id: str = Depends(get_current_user_id),
     service: PublishService = Depends(get_publish_service),
 ):
     try:
-        return await service.get_app(session_id=session_id, user_id=user_id)
+        return await service.get_app(session_id=session_id, user_id=user_id, app_name=app_name)
     except PublishError as exc:
         raise _http_error(exc) from exc
     except Exception as exc:
@@ -84,11 +85,12 @@ async def get_app(
 async def get_app_logs(
     session_id: str,
     tail: int = 100,
+    app_name: str | None = None,
     user_id: str = Depends(get_current_user_id),
     service: PublishService = Depends(get_publish_service),
 ):
     try:
-        return await service.get_logs(session_id=session_id, user_id=user_id, tail=tail)
+        return await service.get_logs(session_id=session_id, user_id=user_id, app_name=app_name, tail=tail)
     except PublishError as exc:
         raise _http_error(exc) from exc
     except Exception as exc:
@@ -98,11 +100,14 @@ async def get_app_logs(
 @router.delete("/{session_id}")
 async def unpublish_app(
     session_id: str,
+    app_name: str | None = None,
     auth: AuthenticatedUser = Depends(get_current_auth),
     service: PublishService = Depends(get_publish_service),
 ):
     try:
-        return await service.unpublish(session_id=session_id, user_id=auth.user_id, username=auth.username)
+        return await service.unpublish(
+            session_id=session_id, user_id=auth.user_id, username=auth.username, app_name=app_name,
+        )
     except PublishError as exc:
         raise _http_error(exc) from exc
     except Exception as exc:
