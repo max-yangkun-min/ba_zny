@@ -129,7 +129,7 @@ def test_persistent_create_uses_stable_name_labels_volume_and_limits(
     assert container.name == "blade-user-user-1-default-session-1"
     run_kwargs = client.containers.run_calls[0]
     assert run_kwargs["name"] == "blade-user-user-1-default-session-1"
-    assert run_kwargs["mem_limit"] == "1g"
+    assert run_kwargs["mem_limit"] == "4g"
     assert run_kwargs["cpu_shares"] == 1024
     assert run_kwargs["pids_limit"] == 512
     assert run_kwargs["storage_opt"] == {"size": "8G"}
