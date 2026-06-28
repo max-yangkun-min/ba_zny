@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime
 from typing import Any, Callable, TypeAlias
 from uuid import uuid4
@@ -75,6 +76,7 @@ class ProjectionBuilder:
         self._loop_descriptions: dict[str, str] = {}
         self._pending_child_pauses: dict[str, dict[str, str]] = {}
         self._pending_memory_inject: dict[str, tuple[str, list[MemoryRef]]] = {}
+        self._arg_delta_last_emit: dict[str, float] = {}
 
     def bootstrap(
         self,
@@ -267,6 +269,15 @@ class ProjectionBuilder:
 
         if event_type == "llm:tool_call:created":
             if "arguments_delta" in payload:
+                delta = str(payload.get("arguments_delta") or "")
+                tool_call_id = str(payload.get("id") or "")
+                if delta and tool_call_id:
+                    self._append_tool_call_arguments(
+                        state, tool_call_id, delta,
+                    )
+                    return self._throttled_sync_patch(
+                        state, tool_call_id,
+                    )
                 return None
             self._upsert_tool_call(
                 state,
@@ -686,6 +697,43 @@ class ProjectionBuilder:
         if to_mode not in (None, ""):
             content["to"] = str(to_mode)
         return content
+
+    _ARG_DELTA_INTERVAL = 0.1
+
+    def _append_tool_call_arguments(
+        self,
+        state: _TurnState,
+        tool_call_id: str,
+        delta: str,
+    ) -> None:
+        new_args = ""
+        for i, tc in enumerate(state.tool_calls):
+            if tc.id == tool_call_id:
+                new_args = tc.arguments + delta
+                state.tool_calls[i] = tc.model_copy(
+                    update={"arguments": new_args},
+                )
+                break
+        else:
+            return
+        for i, block in enumerate(state.blocks):
+            if block.type == "tool_use" and block.tool_call_id == tool_call_id:
+                state.blocks[i] = block.model_copy(
+                    update={"content": new_args},
+                )
+                break
+
+    def _throttled_sync_patch(
+        self,
+        state: _TurnState,
+        tool_call_id: str,
+    ) -> PatchEnvelope | None:
+        now = time.monotonic()
+        last = self._arg_delta_last_emit.get(tool_call_id, 0.0)
+        if now - last < self._ARG_DELTA_INTERVAL:
+            return None
+        self._arg_delta_last_emit[tool_call_id] = now
+        return self._sync_patch(state)
 
     def _sync_patch(self, state: _TurnState) -> PatchEnvelope:
         sequence = self._next_sequence()
