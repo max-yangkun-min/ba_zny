@@ -760,12 +760,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                         room=shared_viewer_room(session_id),
                     )
 
-        # 首次发送消息时将 not_started → in_progress
-        try:
+        try:  # 首次发送消息时将 not_started → in_progress
             from blade_agent.server.deps import get_software_factory_store
             get_software_factory_store().mark_in_progress_by_session(session_id)
-        except Exception:
-            pass
+        except Exception: pass  # noqa: E701
 
         current_mode = engine.get_mode(session_id)
         has_resume_payload = isinstance(askuser_answer, dict) and bool(askuser_answer)

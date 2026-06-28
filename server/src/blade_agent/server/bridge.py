@@ -12,6 +12,7 @@ import socketio
 
 from blade_agent.core.events import Event, EventHandler
 from blade_agent.host.projections import PatchEnvelope, ProjectionBuilder, TurnProjection
+from blade_agent.host.projections.types import ContentBlock
 
 _FORWARDED_CONTROL_EVENTS = frozenset(
     {
@@ -131,7 +132,34 @@ class SocketBridge(EventHandler):
         self._agent_board_file_op_offsets: dict[str, int] = {}
         self._agent_board_tool_call_arguments: dict[str, str] = {}
 
+    def _emit_user_turn(self, entry_id: str, display_text: str) -> None:
+        """Emit a completed user turn so the frontend displays the message immediately."""
+        projection = TurnProjection(
+            id=entry_id,
+            sequence=self._projection_builder._next_sequence(),
+            turn_id=entry_id,
+            loop_id="root",
+            role="user",
+            status="completed",
+            blocks=[ContentBlock(type="text", content=display_text)] if display_text else [],
+        )
+        payload = projection.model_dump(mode="json")
+        payload["session_id"] = self.session_id
+        payload["solution_id"] = self._solution_id
+        payload["template_id"] = self._template_id
+        asyncio.create_task(self.sio.emit("turn:end", payload, room=self.session_id))
+        if self._is_session_shared(self.session_id):
+            asyncio.create_task(
+                self.sio.emit("turn:end", payload, room=shared_viewer_room(self.session_id))
+            )
+
     def on_event(self, event: Event) -> None:
+        if event.type == "user:message":
+            self._emit_user_turn(
+                event.payload.get("entry_id", ""),
+                event.payload.get("display_content", ""),
+            )
+            return
         if event.type == "chat:start":
             self.chat_started = True
         elif event.type == "chat:end":

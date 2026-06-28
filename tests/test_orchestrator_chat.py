@@ -1270,7 +1270,7 @@ async def test_chat_orchestrator_emits_pause_tool_name_on_chat_end(
         ("session-1", SessionStatus.RUNNING),
         ("session-1", SessionStatus.WAITING_FOR_INPUT),
     ]
-    assert [event.type for event in handler.events] == ["memory:inject:done", "chat:start", "chat:end"]
+    assert [event.type for event in handler.events] == ["memory:inject:done", "user:message", "chat:start", "chat:end"]
     inject_event = handler.events[0]
     assert "turn_id" in inject_event.payload
     assert "chat_run_id" in inject_event.payload

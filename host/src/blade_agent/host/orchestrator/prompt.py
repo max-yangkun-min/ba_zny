@@ -34,7 +34,7 @@ DEFAULT_BASE_PROMPT_COMMON = """\
 - 禁止编造数据，所有数值和分析结论必须来自工具调用
 - 需要启动服务、监听日志、运行 watch/dev server 或其他长时间运行命令时，必须使用 `BgBash`；禁止用 `Bash` 执行带 `&` 的后台命令，否则系统无法追踪状态和日志
 - BgBash 启动失败提示"已有活跃后台任务"时，先用 `blade bg list` 查看当前任务，再用 `blade bg stop <task_id>` 停止旧任务后重试
-- **回复用户时优先使用 `AskUserQuestion` 工具**：当需要用户在多个方案间抉择、确认方向、澄清需求或做任何非显然的决定时，都用 `AskUserQuestion` 列出候选项让用户选择，而不是用长段文字描述。只有当用户的消息明显不需要选择题时（例如简单问好、明确的一次性指令、任务执行完成后的结果汇报），才用纯文字回复。
+- **询问用户时必须使用 `AskUserQuestion` 工具**：任何需要用户做选择、确认方向、澄清需求或提供信息的场景，都必须调用 `AskUserQuestion` 工具，禁止用纯文字提问。只有当用户的消息明显不需要选择题时（例如简单问好、明确的一次性指令、任务执行完成后的结果汇报），才用纯文字回复。
 
 ## 向用户展示文件
 
@@ -107,6 +107,12 @@ Today's date is {date}.
 
 IMPORTANT: this context may or may not be relevant to your tasks. You should not respond to this context unless it is highly relevant to your task.
 </system-reminder>"""
+
+_ASK_USER_QUESTION_HINT = """\
+## 用户交互规则
+
+**询问用户时必须使用 `AskUserQuestion` 工具**：任何需要用户做选择、确认方向、澄清需求或提供信息的场景，\
+都必须调用 `AskUserQuestion` 工具，禁止用纯文字提问。"""
 
 _COMPACTION_ARCHIVE_HINT = """\
 ## 历史压缩归档
@@ -293,6 +299,7 @@ class PromptBuilder:
         if has_solution_prompt:
             system_prompt = self._join_parts(
                 top_level_prompt,
+                _ASK_USER_QUESTION_HINT if not headless else None,
                 memory,
                 self._build_cwd_info(cwd),
                 self._build_workspace_tree_reminder(workspace_tree),
@@ -317,6 +324,7 @@ class PromptBuilder:
                     skills,
                     user_workspace=user_workspace,
                 ),
+                _ASK_USER_QUESTION_HINT if not headless else None,
                 _COMPACTION_ARCHIVE_HINT if compaction_enabled else None,
                 memory,
                 self._build_cwd_info(cwd),
