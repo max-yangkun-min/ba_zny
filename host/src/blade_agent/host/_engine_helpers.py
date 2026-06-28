@@ -242,7 +242,7 @@ def build_sandbox_config(
         temp_mem_limit=getattr(host_config, "sandbox_temp_mem_limit", "768m"),
         temp_cpu_shares=getattr(host_config, "sandbox_temp_cpu_shares", 512),
         temp_storage_size=getattr(host_config, "sandbox_temp_storage_size", "5G"),
-        persistent_mem_limit=getattr(host_config, "sandbox_persistent_mem_limit", "1g"),
+        persistent_mem_limit=getattr(host_config, "sandbox_persistent_mem_limit", "4g"),
         persistent_cpu_shares=getattr(host_config, "sandbox_persistent_cpu_shares", 1024),
         persistent_storage_size=getattr(host_config, "sandbox_persistent_storage_size", "8G"),
         pids_limit=getattr(host_config, "sandbox_pids_limit", 512),

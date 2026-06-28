@@ -248,7 +248,7 @@ class SandboxConfig:
     temp_mem_limit: str = "768m"
     temp_cpu_shares: int = 512
     temp_storage_size: str = "5G"
-    persistent_mem_limit: str = "1g"
+    persistent_mem_limit: str = "4g"
     persistent_cpu_shares: int = 1024
     persistent_storage_size: str = "8G"
     pids_limit: int = 512
