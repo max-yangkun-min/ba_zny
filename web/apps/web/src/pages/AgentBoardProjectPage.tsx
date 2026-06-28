@@ -12,6 +12,9 @@ import {
   type MessageContentPart,
   type MessageContent,
   resolveTextPreviewType,
+  buildBinaryPreviewTarget,
+  getAuthedUrl,
+  type PreviewTarget,
 } from "@blade-hq/agent-kit/react"
 import type { PublishedApp } from "@blade-hq/agent-kit/react"
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
@@ -1220,6 +1223,7 @@ interface OpenFileTab {
   language: string
   isLoading: boolean
   error: string | null
+  binaryPreview: PreviewTarget | null
 }
 
 function getFileLanguage(name: string) {
@@ -1314,6 +1318,33 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
       if (existing) return
 
       const fileName = name ?? path.split("/").filter(Boolean).at(-1) ?? path
+      const encodedPath = encodeURIComponent(path)
+      const fileUrl = sessionIdForWorkspace
+        ? `/api/sessions/${sessionIdForWorkspace}/files/${encodedPath}`
+        : `/api/agent-board/projects/${projectId}/files-raw/${encodedPath}`
+      const downloadUrl = getAuthedUrl(fileUrl)
+      const binaryTarget = buildBinaryPreviewTarget(fileUrl, downloadUrl, path, fileName)
+
+      if (binaryTarget) {
+        setOpenTabs((current) => {
+          if (current.some((tab) => tab.path === path)) return current
+          return [
+            ...current,
+            {
+              path,
+              name: fileName,
+              content: "",
+              originalContent: "",
+              language: "",
+              isLoading: false,
+              error: null,
+              binaryPreview: binaryTarget,
+            },
+          ]
+        })
+        return
+      }
+
       setOpenTabs((current) => {
         if (current.some((tab) => tab.path === path)) return current
         return [
@@ -1326,6 +1357,7 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
             language: getFileLanguage(fileName),
             isLoading: true,
             error: null,
+            binaryPreview: null,
           },
         ]
       })
@@ -1575,7 +1607,7 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
             </div>
           ) : (
             <ReadOnlyPreview
-              target={{
+              target={activeTab.binaryPreview ?? {
                 type: resolveTextPreviewType(activeTab.name),
                 content: activeTab.content,
                 title: activeTab.name,

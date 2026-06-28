@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from blade_agent.server.auth import UserDB
@@ -34,6 +35,18 @@ class CommitProjectRequest(BaseModel):
 
 class StageGitFileRequest(BaseModel):
     path: str
+
+
+@router.get("/projects/{project_id}/files-raw/{file_path:path}")
+async def read_project_file_raw(
+    project_id: int,
+    file_path: str,
+    user_id: str = Depends(get_current_user_id),
+):
+    _, _user_home, resolved = _resolve_project_file_path(project_id, file_path, user_id)
+    if not resolved.exists() or not resolved.is_file():
+        raise HTTPException(404, "文件不存在")
+    return FileResponse(resolved, filename=resolved.name)
 
 
 @router.get("/projects/{project_id}/files/{file_path:path}")

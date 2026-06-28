@@ -118,6 +118,7 @@ export {
   type AnalyticsEventName,
 } from "./lib/analytics"
 export {
+  buildBinaryPreviewTarget,
   buildSessionBinaryPreviewTarget,
   resolveSessionFilePreviewTarget,
   resolveTextPreviewType,

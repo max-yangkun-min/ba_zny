@@ -39,15 +39,14 @@ function isTextualContentType(contentType: string): boolean {
   )
 }
 
-export function buildSessionBinaryPreviewTarget(
-  sessionId: string,
+export function buildBinaryPreviewTarget(
+  fileUrl: string,
+  downloadUrl: string,
   filePath: string,
   fileName?: string,
 ): PreviewTarget | null {
   const resolvedFileName = getDisplayFileName(filePath, fileName)
   const ext = getExt(resolvedFileName)
-  const filePathUrl = getSessionFilePath(sessionId, filePath)
-  const downloadUrl = getSessionFileDownloadUrl(sessionId, filePath)
 
   if (IMAGE_EXTS.has(ext)) {
     return { type: "image", content: downloadUrl, title: resolvedFileName, key: filePath }
@@ -68,7 +67,7 @@ export function buildSessionBinaryPreviewTarget(
   if (PPT_EXTS.has(ext)) {
     return {
       type: "ppt",
-      content: filePathUrl,
+      content: fileUrl,
       sourceUrl: downloadUrl,
       title: resolvedFileName,
       key: filePath,
@@ -76,6 +75,16 @@ export function buildSessionBinaryPreviewTarget(
   }
 
   return null
+}
+
+export function buildSessionBinaryPreviewTarget(
+  sessionId: string,
+  filePath: string,
+  fileName?: string,
+): PreviewTarget | null {
+  const fileUrl = getSessionFilePath(sessionId, filePath)
+  const downloadUrl = getSessionFileDownloadUrl(sessionId, filePath)
+  return buildBinaryPreviewTarget(fileUrl, downloadUrl, filePath, fileName)
 }
 
 export function resolveTextPreviewType(fileName: string): PreviewTarget["type"] {
