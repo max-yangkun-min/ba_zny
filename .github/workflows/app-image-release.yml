@@ -152,10 +152,7 @@ jobs:
             --username "${ALIYUN_REGISTRY_USERNAME}" \
             --password-stdin
 
-      # buildx cache 推到 GHCR 上一个独立 tag, 仅做构建加速用, 不参与镜像分发。
-      # GitHub runner <-> GHCR 同机房, cache push/pull 极快, 后续 release 能
-      # 复用大部分 layer 加速 build 阶段。cache tag 长期保留, 不删除。
-      - name: Login to GHCR (for buildx cache)
+      - name: Login to GHCR (for image push + buildx cache)
         uses: docker/login-action@v3
         with:
           registry: ${{ env.GHCR_REGISTRY }}
@@ -194,16 +191,9 @@ jobs:
           tags: |
             ${{ needs.prepare.outputs.aliyun_image }}:${{ needs.prepare.outputs.release_tag }}-${{ matrix.arch }}
             ${{ needs.prepare.outputs.ghcr_image }}:${{ needs.prepare.outputs.release_tag }}-${{ matrix.arch }}
-          # build-push-action@v6 默认 provenance: true 会生成 attestation manifest，
-          # 导致 registry 类型的 cache-to 静默不导出缓存（sandbox-image.yml 已修复，
-          # 此处遗漏）。显式关闭以恢复构建缓存导出。
           provenance: false
           cache-from: type=registry,ref=${{ needs.prepare.outputs.ghcr_image }}:buildcache-${{ matrix.arch }}
-          # mode=min 只缓存最终镜像层, 不导出 builder 中间层。
-          # mode=max 会把 PyArmor 加密产物 / 整个 .venv / apt 字体等所有中间层
-          # 物化压缩上传, 在 16GB 的 hosted ARM runner 上导出阶段会 OOM (buildkit
-          # 被无声 SIGKILL)。基础层很少变, min 复用率影响很小但导出稳定得多。
-          cache-to: type=registry,ref=${{ needs.prepare.outputs.ghcr_image }}:buildcache-${{ matrix.arch }},mode=min
+          cache-to: type=registry,ref=${{ needs.prepare.outputs.ghcr_image }}:buildcache-${{ matrix.arch }},mode=max,compression=zstd,compression-level=1
           build-args: |
             ENCRYPT=true
             BLADE_AGENT_VERSION=${{ needs.prepare.outputs.release_tag }}
