@@ -37,12 +37,17 @@ class SolutionRenderContext:
     solution_id: str = ""
     solution_name: str = ""
     solution_version: str = ""
+    solution_description: str = ""
     mode_id: str = ""
     mode_name: str = ""
     sandbox_ports: tuple[PortMapping, ...] = ()
 
     def as_mapping(self) -> dict[str, Any]:
         return {
+            # 顶层别名：AI 写模板时更自然地写 {{ name }} 而不是 {{ solution.name }}
+            "name": self.solution_name,
+            "description": self.solution_description,
+            "version": self.solution_version,
             "workspace_dir": self.workspace_dir,
             "current_date": self.current_date,
             "user": {"email": self.user_email, "name": self.user_name},
@@ -51,6 +56,10 @@ class SolutionRenderContext:
                 "id": self.solution_id,
                 "name": self.solution_name,
                 "version": self.solution_version,
+                # description 必须传：solution_generate 的 init 脚本写出来的
+                # AGENTS.md.j2 模板默认带 `{{ solution.description }}`，未传时会
+                # 在测试会话渲染时抛 'dict object' has no attribute 'description'。
+                "description": self.solution_description,
             },
             "mode": {"id": self.mode_id, "name": self.mode_name},
             "sandbox": {

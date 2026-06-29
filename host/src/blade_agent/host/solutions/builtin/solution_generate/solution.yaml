@@ -1,0 +1,9 @@
+id: solution_generate
+name: Solution 编辑制作
+manifest_version: 3
+version: 0.1.0
+description: 制作和发布可复用的 Solution 解决方案包
+layout_type: solution-editor
+skill_tools_enabled: true
+roles:
+  - default

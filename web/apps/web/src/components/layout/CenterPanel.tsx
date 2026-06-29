@@ -14,6 +14,7 @@ import { useResyncSessionSkills } from "../session/useResyncSessionSkills"
 interface CenterPanelProps {
   renderAttachments?: () => ReactNode
   onBeforeSend?: (content: MessageContent) => MessageContent
+  sessionId?: string
   chatInputLabel?: string
   onDoubleEscape?: (anchorRect: DOMRect | null) => void
   composerHint?: ReactNode
@@ -22,11 +23,13 @@ interface CenterPanelProps {
 export function CenterPanel({
   renderAttachments,
   onBeforeSend,
+  sessionId: sessionIdOverride,
   chatInputLabel,
   onDoubleEscape,
   composerHint,
 }: CenterPanelProps = {}) {
-  const activeSessionId = useSessionStore((s) => s.activeSessionId)
+  const storeActiveSessionId = useSessionStore((s) => s.activeSessionId)
+  const activeSessionId = sessionIdOverride ?? storeActiveSessionId
   const activeSession = useSessionStore((s) =>
     s.sessions.find((session) => session.id === activeSessionId),
   )

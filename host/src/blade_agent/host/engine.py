@@ -125,12 +125,27 @@ class Engine(
             download_cache_path=self._download_cache_path,
         )
         self._solution_registry_generation = 0
-        # 用户态/发布的 solution 落到此目录,与 builtin 一同被注册(发布后热加载)。
         self._user_solutions_root = self._workspace / "solutions"
         self._solution_registry = SolutionRegistry.scan_builtin(
             skill_registry=self._skill_registry,
             extra_roots=(self._user_solutions_root,),
         )
+        # 启动期一次性把已有 user session 的 solution_name/ 扫进 registry,让
+        # user-solution 跟 builtin-solution 一样「冷启动后就在 registry 里」,
+        # 不依赖任何运行时回退。
+        try:
+            all_sessions = self._session_manager.index.list_all()
+            loaded = self._solution_registry.scan_user_sessions(
+                all_sessions,
+                workspace_resolver=self._session_manager.sandbox_workspace_for_session,
+                skill_registry=self._skill_registry,
+            )
+            if loaded:
+                logger.info(
+                    "loaded %d user-solution(s) from existing sessions", loaded
+                )
+        except Exception:
+            logger.exception("scan_user_sessions failed; continuing with builtin only")
         self._sandbox_skills_root = prepare_sandbox_skill_mount(
             self._workspace,
             self._skill_source_paths,

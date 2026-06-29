@@ -9,10 +9,10 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import httpx
-from fastapi import Request
+from fastapi import HTTPException, Request
 
 from blade_agent.host import Engine, EngineConfig
 from blade_agent.host._engine_helpers import build_sandbox_config
@@ -735,6 +735,63 @@ def get_registry_pat_for_user(user_id: str, *, bearer_token: str | None = None) 
     store = _api_key_store
     stored = store.first_active_v3_plaintext(user_id) if store is not None else None
     return stored or _mint_session_pat(user_id, bearer_token=bearer_token)
+
+
+def build_registry_auth_headers(auth_user: AuthenticatedUser) -> dict[str, str] | None:
+    """Build ``Authorization: Bearer ...`` headers for BA→Skill-Registry calls.
+
+    Prefers a registry PAT minted for this user (v3 via blade-oauth when possible),
+    and falls back to the current request bearer token.
+
+    Returns ``None`` when neither is available so the caller can decide whether
+    to surface 401 or continue anonymously.
+    """
+    token = (
+        get_registry_pat_for_user(auth_user.user_id, bearer_token=auth_user.token)
+        or auth_user.token
+    )
+    if not token:
+        return None
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def upload_zip_to_registry(
+    url: str,
+    *,
+    payload: bytes,
+    filename: str,
+    headers: dict[str, str] | None,
+    params: dict[str, str] | None = None,
+    data: dict[str, str] | None = None,
+    auth_user: AuthenticatedUser | None = None,
+    unauthenticated_message: str = "发布到商店需要登录",
+    item_label: str = "item",
+) -> dict[str, Any]:
+    """POST a zip blob to the skill registry and return the parsed JSON response."""
+    import io
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(60)) as client:
+        try:
+            resp = await client.post(
+                url,
+                headers=headers,
+                files={"file": (filename, io.BytesIO(payload), "application/zip")},
+                data=data,
+                params=params,
+            )
+            resp.raise_for_status()
+            return resp.json()
+        except httpx.HTTPStatusError as exc:
+            if (
+                auth_user is not None
+                and auth_user.auth_type != "casdoor"
+                and exc.response.status_code in {401, 403}
+            ):
+                raise HTTPException(409, unauthenticated_message) from exc
+            detail = exc.response.text or "Upload failed"
+            raise HTTPException(exc.response.status_code, detail) from exc
+        except Exception as exc:
+            raise HTTPException(502, f"Failed to upload {item_label}: {exc}") from exc
 
 
 def get_scheduled_task_store() -> ScheduledTaskStore:

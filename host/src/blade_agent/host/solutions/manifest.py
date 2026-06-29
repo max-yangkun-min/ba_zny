@@ -15,14 +15,19 @@ from .model import BizRoleManifest, SolutionManifest
 
 logger = logging.getLogger(__name__)
 
-ALLOWED_LAYOUT_TYPES = frozenset({
-    "default",
-    "skill-editor",
-    "blade-coa",
-    "chat-preview",
-    "chat-only",
-    "solution-app",
-})
+ALLOWED_LAYOUT_TYPES = frozenset(
+    {
+        "default",
+        "skill-editor",
+        "blade-coa",
+        "chat-preview",
+        "chat-only",
+        "solution-app",
+        # Legacy / internal editor layouts.
+        "solution-editor",
+        "solution-editor2",
+    }
+)
 ALLOWED_INITIAL_MODES = frozenset({"planning", "executing"})
 
 

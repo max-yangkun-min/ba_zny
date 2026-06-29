@@ -358,6 +358,7 @@ export class AgentSocket {
   // biome-ignore lint/suspicious/noExplicitAny: event bridge normalizes mixed legacy payloads.
   private socket: any
   private subscribedSession: string | null = null
+  private readonly attachedSessions = new Set<string>()
   private readonly previewArtifactsByToolCall = new Map<string, string>()
   private readonly deliveredBridgeKeys = new Set<string>()
   private readonly pendingReplayMessages = new Map<string, MessageContent>()
@@ -817,6 +818,13 @@ export class AgentSocket {
         // 止按钮"（因为没机会把 isStreaming 翻回 false）。
         void this._ensureJoined(sessionId)
       }
+      // 同样需要重新订阅通过 attachSession 加入的额外 session
+      // （例如 Solution 测试会话）。后端 enter_room 是幂等的。
+      for (const attached of this.attachedSessions) {
+        if (attached !== sessionId) {
+          this.socket.emit("session:subscribe", { session_id: attached })
+        }
+      }
     })
 
     this.socket.on("connect_error", (err: Error) => {
@@ -872,6 +880,21 @@ export class AgentSocket {
             payload: block.content.payload,
             toolCallId: block.tool_call_id,
           })
+          continue
+        }
+
+        if (block.content.action.startsWith("solution.creator.")) {
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(
+              new CustomEvent("blade:solution-creator-bridge", {
+                detail: {
+                  sessionId,
+                  action: block.content.action,
+                  payload: block.content.payload,
+                },
+              }),
+            )
+          }
           continue
         }
 
@@ -1080,8 +1103,11 @@ export class AgentSocket {
    * 前端，卡片就会停留在乐观写入的"运行中"态。
    *
    * 幂等：后端 session:subscribe handler 只做 enter_room，重复 emit 无副作用。
+   * 同时把 sessionId 记到 attachedSessions，连接断开重连时一并重新订阅，
+   * 避免长会话期间断网后再回来时丢掉该 session 的 turn 事件。
    */
   attachSession(sessionId: string) {
+    this.attachedSessions.add(sessionId)
     void this._ensureJoined(sessionId)
   }
 

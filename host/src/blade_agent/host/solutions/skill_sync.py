@@ -61,6 +61,20 @@ def sync_solution_skills(
             seen=seen,
         )
 
+    # 自动扫描 skills/ 下所有技能目录，对每个角色都可见。
+    # 用户不需要在 role.yaml 的 local_skills 里声明，所有角色都能自动读取。
+    if local_root.is_dir():
+        for skill_dir in sorted(local_root.iterdir()):
+            if not skill_dir.is_dir():
+                continue
+            if not (skill_dir / "SKILL.md").is_file():
+                continue
+            rel_name = skill_dir.name
+            if rel_name in seen:
+                continue
+            _copy_skill_dir(skill_dir, target_root / rel_name, target_root, rel_name)
+            seen.add(rel_name)
+
 
 def _copy_imported_skill(
     *,
@@ -123,6 +137,8 @@ def resolve_local_skill_dir(skills_root: Path, local_id: str) -> Path:
 
 
 def _local_skill_snapshot_id(solution_id: str, local_id: str) -> str:
+    if solution_id == "solution_generate" and local_id == "solution_generate_guide":
+        return "builtin/solution_generate_guide"
     if solution_id == "skill_editor" and local_id == "skill_editor_guide":
         return "builtin/skill_editor_guide"
     return local_id

@@ -282,6 +282,11 @@ class PromptBuilder:
                     solution_id=solution.id,
                     solution_name=solution.name,
                     solution_version=solution_version,
+                    # 把 Solution 自身的 description 透传给 Jinja2 模板——
+                    # solution_generate 的 init 脚本写出来的 AGENTS.md.j2
+                    # 默认含 `{{ solution.description }}`，否则会抛
+                    # 'dict object' has no attribute 'description'。
+                    solution_description=solution.description or "",
                     mode_id=mode.id.value,
                     mode_name=mode.title,
                     sandbox_ports=self._normalize_sandbox_ports(sandbox_ports),

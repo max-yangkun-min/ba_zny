@@ -29,6 +29,7 @@ interface EditorState {
   setBaseline: (sessionId: string, filePath: string, baseline: string) => void
   completeSave: (sessionId: string, filePath: string, savedContent: string) => void
   getFile: (sessionId: string, filePath: string) => OpenedFile | null
+  revertToBaseline: (sessionId: string, filePath: string) => void
   getActiveFile: (sessionId: string) => OpenedFile | null
 }
 
@@ -284,6 +285,28 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const state = get()
     const key = `${sessionId}:${filePath}`
     return state.openedFiles[key] || null
+  },
+
+  revertToBaseline: (sessionId: string, filePath: string) => {
+    const key = `${sessionId}:${filePath}`
+    set((state) => {
+      const existingFile = state.openedFiles[key]
+      if (!existingFile) {
+        return state
+      }
+      const baseline = existingFile.conflictBaseline ?? existingFile.baseline ?? ""
+      return {
+        openedFiles: {
+          ...state.openedFiles,
+          [key]: {
+            ...existingFile,
+            content: baseline,
+            isDirty: false,
+            conflictBaseline: null,
+          },
+        },
+      }
+    })
   },
 
   getActiveFile: (_sessionId: string) => {

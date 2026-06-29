@@ -343,7 +343,19 @@ class ChatOrchestrator:
                 else:
                     raise ValueError("solution registry is not configured")
             else:
-                solution = self._solution_registry.get(resolved_id)
+                # solution registry 是纯内存(只 scan_builtin builtin/),重启后
+                # 用户编辑的 user-solution 会从内存里消失,但 session DB 还
+                # 记着 solution_id。这里的回落:registry 找不到时,从当前
+                # session workspace 的 solution_name/ 重新 load 并注册。
+                # - 测试会话在创建时已经把 source session 的 solution_name/
+                #   整包复制到了自己的 workspace。
+                # - 编辑会话自己的 solution_name/ 也在这里。
+                # - 找不到 / 加载失败仍按原行为抛 SolutionNotFound。
+                solution = self._solution_registry.get_or_load_from_session(
+                    resolved_id,
+                    session_workspace=user_workspace,
+                    skill_registry=self._skill_registry,
+                )
                 solution = apply_session_setup_snapshot(
                     self._session_manager,
                     request.session_id,

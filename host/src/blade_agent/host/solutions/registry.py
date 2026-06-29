@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.resources as resources
 from collections.abc import Sequence
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,8 @@ from .manifest import SolutionLoadError, load_manifest, load_role_manifest
 from .model import BizRole, Solution
 from .prompt_renderer import compile_template
 from .skill_sync import _iter_skill_dirs, resolve_local_skill_dir
+
+logger = logging.getLogger(__name__)
 
 
 class SolutionNotFound(KeyError):
@@ -72,6 +75,150 @@ class SolutionRegistry:
 
     def ids(self) -> frozenset[str]:
         return frozenset(self._solutions)
+
+    def register(self, solution: Solution) -> None:
+        """Register a Solution instance directly.
+
+        Used for solutions that live outside ``builtin/`` (e.g. the user-edited
+        Solution under a Solution Generate session's ``solution_name/``) and
+        need to be looked up by id for one specific session creation. Replaces
+        any existing entry with the same id so callers can refresh after edits.
+        """
+        self._solutions[solution.id] = solution
+        self._invalid_solutions.pop(solution.id, None)
+
+    def get_or_load_from_session(
+        self,
+        solution_id: str,
+        *,
+        session_workspace: Path | None,
+        skill_registry: Any | None = None,
+    ) -> Solution:
+        """按 id 取 solution;registry 里没有就回落到 session workspace。
+
+        设计动机:solution registry 是纯内存(只 ``scan_builtin`` builtin/* 目录),
+        重启后会丢失用户在 solution_generate 里编辑的 user-solution。测试会话的
+        DB 里仍记着 ``solution_id``,但 ``_run_chat`` 在 registry 找不到时直接抛
+        ``SolutionNotFound("solution 'xxx' not found")``,表现是"刚开的测试对话
+        不能发消息"。
+
+        回落路径:从 ``session_workspace/solution_name/`` 用 lenient loader 重新
+        加载并 register。
+        - 测试会话在创建时已经把 source session 的 ``solution_name/`` 整包复制
+          到了自己的 workspace,所以这条路径不需要再访问 source session。
+        - 编辑会话自己的 ``solution_name/`` 也在这里,正好覆盖"先编辑再开测
+          试,中间后端重启"这个时序。
+        - 用户的 ``solution_name/`` 布局是 ``solution_name/solution.yaml``(目录名
+          不是 id),必须用 lenient loader(``user_solution.load_user_solution_lenient``),
+          严格 loader 会因 ``solution_dir.name != manifest.id`` 报错。
+        - 加载失败(目录不存在/解析失败/id 不一致)仍按原行为抛 ``SolutionNotFound``。
+        """
+        if solution_id in self._solutions:
+            return self.get(solution_id)
+        if session_workspace is None:
+            raise SolutionNotFound(f"solution {solution_id!r} not found")
+        candidate = session_workspace / "solution_name"
+        if not candidate.is_dir():
+            raise SolutionNotFound(f"solution {solution_id!r} not found")
+        try:
+            # 延迟导入避免循环;lenient loader 不校验目录名,接受用户编辑布局。
+            from .user_solution import load_user_solution_lenient
+            solution = load_user_solution_lenient(candidate)
+        except Exception as exc:
+            raise SolutionNotFound(
+                f"solution {solution_id!r} not found (fallback load from "
+                f"{candidate} failed: {exc})"
+            ) from exc
+        if solution is None:
+            raise SolutionNotFound(
+                f"solution {solution_id!r} not found (no solution.yaml in {candidate})"
+            )
+        if solution.id != solution_id:
+            raise SolutionNotFound(
+                f"solution {solution_id!r} not found (fallback loaded "
+                f"{solution.id!r} from {candidate})"
+            )
+        self.register(solution)
+        return solution
+
+    def load_from_dir(
+        self,
+        solution_dir: Path,
+        *,
+        skill_registry: Any | None = None,
+    ) -> Solution:
+        """Load a Solution from a directory and register it. Returns the loaded Solution."""
+        solution = self._load_solution(solution_dir, skill_registry=skill_registry)
+        self.register(solution)
+        return solution
+
+    def scan_user_sessions(
+        self,
+        sessions: list[Any],
+        *,
+        workspace_resolver: Any,
+        skill_registry: Any | None = None,
+    ) -> int:
+        """从已有 user session 的 workspace 自动恢复 solution。
+
+        设计动机:registry 是纯内存,后端重启后会丢失用户在 solution_generate
+        里编辑的 user-solution;只 ``scan_builtin`` builtin/* 不够,必须主动
+        扫描已有的 user session workspace 把 ``solution_name/`` 重新加载,
+        让 user-solution 跟 builtin-solution 一样「冷启动后就在 registry 里」。
+
+        与 ``get_or_load_from_session`` 的关系:
+        - 本方法:启动期一次性把所有 user session 扫一遍;builtin 之外的 id
+          也能在 ``_run_chat`` 之前就 ready,等同于 builtin 的体验。
+        - ``get_or_load_from_session``:运行期兜底,处理「扫描之后又新建的
+          session」或「扫描时 workspace 还没创建」等边缘场景。
+
+        Returns:
+            成功注册的 solution 数量(已存在的不重复计)。
+        """
+        from .user_solution import load_user_solution_lenient
+
+        loaded_count = 0
+        for session in sessions:
+            solution_id = getattr(session, "solution_id", None)
+            if not isinstance(solution_id, str) or not solution_id.strip():
+                continue
+            if solution_id in self._solutions:
+                # builtin 已经占了同名 id,user session 的 solution 不覆盖
+                continue
+            session_id = getattr(session, "id", None)
+            if not isinstance(session_id, str) or not session_id:
+                continue
+            try:
+                user_workspace = workspace_resolver(session_id)
+            except Exception:
+                continue
+            if user_workspace is None:
+                continue
+            candidate = user_workspace / "solution_name"
+            if not candidate.is_dir():
+                continue
+            solution_yaml = candidate / "solution.yaml"
+            if not solution_yaml.is_file():
+                continue
+            try:
+                solution = load_user_solution_lenient(candidate)
+            except Exception as exc:
+                # 加载失败不阻塞启动;运行期还有 get_or_load_from_session 兜底
+                logger.debug(
+                    "scan_user_sessions: failed to load solution from %s: %s",
+                    candidate, exc,
+                )
+                continue
+            if solution is None:
+                continue
+            if solution.id != solution_id:
+                # id 不一致:说明 session 里写的是老 id 但 solution.yaml 已经
+                # 改名了。这种情况跟 get_or_load_from_session 一样按 not-found
+                # 处理,避免用错文件。
+                continue
+            self.register(solution)
+            loaded_count += 1
+        return loaded_count
 
     def __contains__(self, solution_id: object) -> bool:
         return isinstance(solution_id, str) and solution_id in self._solutions
