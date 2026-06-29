@@ -225,7 +225,7 @@ const PROGRESS_STATUS_PILL_CLASS: Record<string, string> = {
   running: "bg-orange-50 text-orange-700 ring-1 ring-orange-200 dark:bg-orange-950 dark:text-orange-400 dark:ring-orange-800",
   review: "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-950 dark:text-emerald-400 dark:ring-emerald-800",
   done: "bg-blue-50 text-blue-700 ring-1 ring-blue-200 dark:bg-blue-950 dark:text-blue-400 dark:ring-blue-800",
-  archive: "bg-slate-100 text-slate-700 ring-1 ring-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:ring-slate-500",
+  archive: "bg-slate-100 text-slate-700 ring-1 ring-slate-200 dark:bg-slate-700/55 dark:text-slate-100 dark:ring-slate-300/70",
 }
 
 const CARD_BORDER_CLASS: Record<ProgressLaneKey, string> = {
