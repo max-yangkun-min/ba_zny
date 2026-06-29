@@ -482,6 +482,9 @@ class _RuntimeBackgroundManager:
     def has_running(self) -> bool:
         return self._runtime._sandbox_background_manager.has_running()
 
+    def has_completed(self) -> bool:
+        return self._runtime._sandbox_background_manager.has_completed()
+
     async def stop(self, task_id: str) -> str:
         return await self._runtime._sandbox_background_manager.stop(task_id)
 

@@ -485,7 +485,6 @@ async def _run_gis_analysis_chat_background(
         if current_session is not None and current_session.shared:
             await sio.emit("chat:end", chat_end_payload, room=shared_viewer_room(session_id))
     finally:
-        bg.pop(session_id, None)
         try:
             await engine.finalize_pending_session_title(session_id, pending_title)
         except Exception:
@@ -497,7 +496,8 @@ async def _run_gis_analysis_chat_background(
             await engine.finalize_pending_memory_extraction(session_id, pending_memory)
         except Exception:
             log.exception("memory extraction failed for session %s", session_id)
-
+        await engine.release_session_runtime_after_chat(session_id)
+        bg.pop(session_id, None)
 def _stop_log_task(sid: str) -> None:
     task = _log_tasks.pop(sid, None)
     if task and not task.done():
@@ -1083,6 +1083,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     await engine.finalize_pending_memory_extraction(session_id, pending_memory)
                 except Exception:
                     log.exception("memory extraction failed for session %s", session_id)
+                await engine.release_session_runtime_after_chat(session_id) if hasattr(engine, "release_session_runtime_after_chat") else None
 
         task = asyncio.create_task(_run())
         bg[session_id] = task

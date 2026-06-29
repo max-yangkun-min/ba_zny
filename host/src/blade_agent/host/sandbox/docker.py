@@ -563,6 +563,15 @@ class DockerSandboxProvider(
                     pass
                 self._docker_client = None
 
+    async def disconnect(self) -> None:
+        """Close the Docker client without stopping or removing containers."""
+        if self._docker_client is None:
+            return
+        try:
+            await _to_thread(self._docker_client.close)
+        finally:
+            self._docker_client = None
+
     # ------------------------------------------------------------------
     # 容器生命周期
     # ------------------------------------------------------------------

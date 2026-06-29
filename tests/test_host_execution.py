@@ -580,6 +580,132 @@ async def test_drop_session_async_calls_sandbox_stop(tmp_path: Path) -> None:
     assert "session-a" not in runtime._runtimes
 
 
+def test_drop_session_without_running_loop_stops_sandbox(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    session_dir = workspace / "session-a"
+    session_dir.mkdir(parents=True)
+
+    provider = fake_runtime_provider(session_dir)
+    stop_called = False
+    original_stop = provider.stop
+
+    async def tracking_stop() -> None:
+        nonlocal stop_called
+        stop_called = True
+        await original_stop()
+
+    provider.stop = tracking_stop  # type: ignore[assignment]
+
+    runtime = SessionExecutionRuntime(
+        workspace,
+        session_dir_resolver=lambda sid: workspace / sid,
+        sandbox_provider_factory=lambda root, sid: provider,
+    )
+    runtime.runtime_for_session("session-a")
+
+    runtime.drop_session("session-a")
+
+    assert stop_called is True
+    assert "session-a" not in runtime._runtimes
+
+
+@pytest.mark.asyncio
+async def test_drop_cached_runtime_disconnects_sandbox_client(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    session_dir = workspace / "session-a"
+    session_dir.mkdir(parents=True)
+
+    provider = fake_runtime_provider(session_dir)
+    disconnect_called = False
+
+    async def disconnect() -> None:
+        nonlocal disconnect_called
+        disconnect_called = True
+
+    provider.disconnect = disconnect  # type: ignore[attr-defined]
+
+    runtime = SessionExecutionRuntime(
+        workspace,
+        session_dir_resolver=lambda sid: workspace / sid,
+        sandbox_provider_factory=lambda root, sid: provider,
+    )
+    runtime.runtime_for_session("session-a")
+
+    runtime.drop_cached_runtime("session-a")
+    await asyncio.sleep(0)
+
+    assert disconnect_called is True
+    assert "session-a" not in runtime._runtimes
+
+
+@pytest.mark.asyncio
+async def test_release_idle_runtime_keeps_background_state(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    session_dir = workspace / "session-a"
+    session_dir.mkdir(parents=True)
+
+    provider = fake_runtime_provider(session_dir)
+    disconnect_called = False
+
+    async def disconnect() -> None:
+        nonlocal disconnect_called
+        disconnect_called = True
+
+    provider.disconnect = disconnect  # type: ignore[attr-defined]
+
+    runtime = SessionExecutionRuntime(
+        workspace,
+        session_dir_resolver=lambda sid: workspace / sid,
+        sandbox_provider_factory=lambda root, sid: provider,
+    )
+    local_runtime = runtime.runtime_for_session("session-a")
+    local_runtime.background_manager.has_completed = lambda: True  # type: ignore[method-assign]
+
+    released = await runtime.release_idle_runtime_async("session-a")
+
+    assert released is False
+    assert disconnect_called is False
+    assert "session-a" in runtime._runtimes
+
+
+@pytest.mark.asyncio
+async def test_release_idle_runtime_disconnects_without_stopping_sandbox(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    session_dir = workspace / "session-a"
+    session_dir.mkdir(parents=True)
+
+    provider = fake_runtime_provider(session_dir)
+    disconnect_called = False
+    stop_called = False
+    original_stop = provider.stop
+
+    async def disconnect() -> None:
+        nonlocal disconnect_called
+        disconnect_called = True
+
+    async def tracking_stop() -> None:
+        nonlocal stop_called
+        stop_called = True
+        await original_stop()
+
+    provider.disconnect = disconnect  # type: ignore[attr-defined]
+    provider.stop = tracking_stop  # type: ignore[assignment]
+
+    runtime = SessionExecutionRuntime(
+        workspace,
+        session_dir_resolver=lambda sid: workspace / sid,
+        sandbox_provider_factory=lambda root, sid: provider,
+    )
+    runtime.runtime_for_session("session-a")
+
+    released = await runtime.release_idle_runtime_async("session-a")
+
+    assert released is True
+    assert disconnect_called is True
+    assert stop_called is False
+    assert "session-a" not in runtime._runtimes
+
+
 @pytest.mark.asyncio
 async def test_drop_session_async_nonexistent_session_is_noop(tmp_path: Path) -> None:
     """drop_session_async on unknown session should not raise."""

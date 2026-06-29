@@ -124,7 +124,21 @@ class SessionExecutionRuntime(ExecutionRuntime):
 
     def drop_cached_runtime(self, session_id: str) -> None:
         with self._lock_for(session_id):
+            runtime = self._runtimes.pop(session_id, None)
+        if runtime is not None:
+            self._schedule_sandbox_disconnect(runtime)
+
+    async def release_idle_runtime_async(self, session_id: str) -> bool:
+        """Release a cached runtime after chat when no background state must be retained."""
+        with self._lock_for(session_id):
+            runtime = self._runtimes.get(session_id)
+            if runtime is None:
+                return True
+            if self._has_background_state(runtime):
+                return False
             self._runtimes.pop(session_id, None)
+        await self._disconnect_sandbox_safe(runtime)
+        return True
 
     def background_manager_for_session(self, session_id: str):
         return self.runtime_for_session(session_id).background_manager
@@ -181,6 +195,7 @@ class SessionExecutionRuntime(ExecutionRuntime):
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
+            asyncio.run(self._stop_sandbox_safe(runtime))
             return
         loop.create_task(self._stop_sandbox_safe(runtime))
 
@@ -197,6 +212,47 @@ class SessionExecutionRuntime(ExecutionRuntime):
             await runtime.sandbox.stop()
         except Exception:
             logger.warning("sandbox stop 失败 (non-fatal)", exc_info=True)
+
+    @staticmethod
+    def _has_background_state(runtime: LocalExecutionRuntime) -> bool:
+        manager = runtime.background_manager
+        for attr in ("has_running", "has_completed"):
+            fn = getattr(manager, attr, None)
+            if callable(fn):
+                try:
+                    if bool(fn()):
+                        return True
+                except Exception:
+                    logger.warning("background %s check failed", attr, exc_info=True)
+                    return True
+        list_fn = getattr(manager, "list_tasks", None)
+        if callable(list_fn):
+            try:
+                if list_fn():
+                    return True
+            except Exception:
+                pass
+        return False
+
+    @staticmethod
+    async def _disconnect_sandbox_safe(runtime: LocalExecutionRuntime) -> None:
+        disconnect = getattr(runtime.sandbox.provider, "disconnect", None)
+        if not callable(disconnect):
+            return
+        try:
+            result = disconnect()
+            if hasattr(result, "__await__"):
+                await result
+        except Exception:
+            logger.warning("sandbox Docker client disconnect 失败 (non-fatal)", exc_info=True)
+
+    def _schedule_sandbox_disconnect(self, runtime: LocalExecutionRuntime) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            asyncio.run(self._disconnect_sandbox_safe(runtime))
+            return
+        loop.create_task(self._disconnect_sandbox_safe(runtime))
 
     def _session_id_from_path(self, path: str) -> str:
         candidate = Path(path)

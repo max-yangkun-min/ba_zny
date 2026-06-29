@@ -140,6 +140,10 @@ class _FakeClient:
         self.containers = _FakeContainers()
         self.images = SimpleNamespace(list=lambda name=None: [])
         self.api = SimpleNamespace()
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
 
 
 def _expected_extra_mounts(base: Path) -> dict[str, dict[str, str]]:
@@ -189,6 +193,26 @@ def test_resolve_newest_local_sandbox_image_keeps_latest_tag() -> None:
     )
 
     assert result is None
+
+
+@pytest.mark.asyncio
+async def test_disconnect_closes_docker_client_without_stopping_containers(tmp_path: Path) -> None:
+    provider = DockerSandboxProvider(
+        root=tmp_path,
+        image="blade-sandbox:default",
+        session_id="session-disconnect",
+    )
+    fake_client = _FakeClient()
+    fake_container = _FakeContainer()
+    provider._docker_client = fake_client
+    provider._containers["default"] = fake_container
+
+    await provider.disconnect()
+
+    assert fake_client.closed is True
+    assert provider._docker_client is None
+    assert provider._containers["default"] is fake_container
+    assert fake_container.removed is False
 
 
 def test_resolve_newest_local_sandbox_image_upgrades_semver_tag() -> None:

@@ -151,7 +151,7 @@ async def test_get_computer_upgrade_status_closes_docker_client(
     client = SimpleNamespace(close=Mock())
     monkeypatch.setattr("docker.from_env", lambda: client)
     monkeypatch.setattr(
-        "blade_agent.host.engine.read_persistent_container_version",
+        "blade_agent.host._engine_computer.read_persistent_container_version",
         Mock(side_effect=docker.errors.NotFound("missing")),
     )
 
@@ -170,7 +170,7 @@ async def test_upgrade_user_computer_closes_docker_client(
     client = SimpleNamespace(close=Mock())
     monkeypatch.setattr("docker.from_env", lambda: client)
     monkeypatch.setattr(
-        "blade_agent.host.engine.resolve_newest_local_sandbox_image",
+        "blade_agent.host._engine_computer.resolve_newest_local_sandbox_image",
         Mock(return_value=None),
     )
 
@@ -189,7 +189,7 @@ async def test_reset_user_computer_closes_docker_client(
     client = SimpleNamespace(close=Mock())
     monkeypatch.setattr("docker.from_env", lambda: client)
     reset = AsyncMock(return_value=ResetResult(success=False, error_msg="boom"))
-    monkeypatch.setattr("blade_agent.host.engine.reset_docker_user_computer", reset)
+    monkeypatch.setattr("blade_agent.host._engine_computer.reset_docker_user_computer", reset)
 
     result = await engine.reset_user_computer("user-1")
 

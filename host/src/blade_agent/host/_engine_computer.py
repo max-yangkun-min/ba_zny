@@ -1,0 +1,154 @@
+"""Computer lifecycle mixin: reset / upgrade / status / orphan reap."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from ._engine_helpers import build_sandbox_config
+from .sandbox import DockerSandboxProvider
+from .sandbox.docker import (
+    ResetResult,
+    UpgradeResult,
+    read_persistent_container_version,
+    resolve_newest_local_sandbox_image,
+    reset_user_computer as reset_docker_user_computer,
+    upgrade_user_computer as upgrade_docker_user_computer,
+)
+from .sessions import SessionStatus
+
+logger = logging.getLogger(__name__)
+
+_SANDBOX_SEMVER_RE = __import__("re").compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+
+
+def _parse_version(tag: str | None) -> tuple[int, int, int] | None:
+    if tag is None:
+        return None
+    m = _SANDBOX_SEMVER_RE.match(tag)
+    return tuple(int(p) for p in m.groups()) if m else None
+
+
+def _version_str(v: tuple[int, int, int]) -> str:
+    return f"v{v[0]}.{v[1]}.{v[2]}"
+
+
+class EngineComputerMixin:
+    async def reap_sandbox_orphans(
+        self,
+        *,
+        on_reap: Callable[[str], int | None | Awaitable[int | None]] | None = None,
+    ) -> None:
+        cfg = build_sandbox_config(self._config, network_env=self._network_monitor.current)
+        try:
+            await DockerSandboxProvider.reap_orphans(
+                timeout_sec=cfg.session_cleanup_timeout_sec,
+                grace_period_sec=cfg.orphan_grace_period_sec,
+                on_reap=on_reap,
+            )
+        except Exception:
+            logger.warning("orphan reap 失败 (non-fatal)", exc_info=True)
+
+    async def reset_user_computer(self, user_id: str) -> ResetResult:
+        for session in self._session_manager.index.list_active_persistent(user_id):
+            self.stop(session.id)
+            await self._execution_runtime.drop_session_async(session.id)
+            self._session_manager.index.update_status(session.id, SessionStatus.INTERRUPTED)
+        import docker
+
+        client = docker.from_env()
+        try:
+            result = await reset_docker_user_computer(user_id, client)
+        finally:
+            await asyncio.to_thread(client.close)
+        if result.success:
+            try:
+                self._session_manager.purge_persistent_user_workspace(user_id)
+            except OSError as exc:
+                return ResetResult(
+                    success=False,
+                    removed_containers=result.removed_containers,
+                    removed_volume=result.removed_volume,
+                    cleared_memo=result.cleared_memo,
+                    error_msg=f"Failed to remove persistent workspace dir for {user_id}: {exc}",
+                )
+        return result
+
+    async def upgrade_user_computer(self, user_id: str) -> UpgradeResult:
+        import docker
+        import docker.errors
+
+        cfg = build_sandbox_config(self._config, network_env=self._network_monitor.current)
+        client = docker.from_env()
+        try:
+            target = resolve_newest_local_sandbox_image(client, cfg.image)
+            if target is None:
+                return UpgradeResult(success=False, error_msg="无可升级的版本")
+            target_version = _version_str(target[1])
+            try:
+                current_semver = _parse_version(read_persistent_container_version(user_id, client))
+            except docker.errors.NotFound:
+                current_semver = None
+            if current_semver is not None and current_semver >= target[1]:
+                return UpgradeResult(success=False, error_msg="已是最新版本")
+            for session in self._session_manager.index.list_active_persistent(user_id):
+                self.stop(session.id)
+                await self._execution_runtime.drop_session_async(session.id)
+                self._session_manager.index.update_status(session.id, SessionStatus.INTERRUPTED)
+            return await upgrade_docker_user_computer(user_id, client, target_version)
+        finally:
+            await asyncio.to_thread(client.close)
+
+    async def get_computer_upgrade_status(self, user_id: str) -> dict[str, Any]:
+        cfg = build_sandbox_config(self._config, network_env=self._network_monitor.current)
+        import docker
+        import docker.errors
+
+        client = docker.from_env()
+        try:
+            try:
+                current_version = read_persistent_container_version(user_id, client)
+            except docker.errors.NotFound:
+                return {
+                    "upgrade_available": False,
+                    "reason": "no_container",
+                    "current_version": None,
+                    "target_version": None,
+                }
+            target = resolve_newest_local_sandbox_image(client, cfg.image)
+            if target is None:
+                return {
+                    "upgrade_available": False,
+                    "reason": "no_target",
+                    "current_version": current_version,
+                    "target_version": None,
+                }
+            target_version = _version_str(target[1])
+            if current_version == "latest":
+                return {
+                    "upgrade_available": True,
+                    "reason": "current_latest",
+                    "current_version": current_version,
+                    "target_version": target_version,
+                }
+            current_semver = _parse_version(current_version)
+            if current_semver is not None and current_semver >= target[1]:
+                return {
+                    "upgrade_available": False,
+                    "reason": "up_to_date",
+                    "current_version": current_version,
+                    "target_version": target_version,
+                }
+            return {
+                "upgrade_available": True,
+                "reason": "upgrade_available",
+                "current_version": current_version,
+                "target_version": target_version,
+            }
+        finally:
+            await asyncio.to_thread(client.close)
+
+    async def list_sandbox_session_ids(self) -> set[str]:
+        return await DockerSandboxProvider.list_alive_session_ids()
