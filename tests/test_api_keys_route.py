@@ -8,7 +8,9 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from auth_test_utils import get_current_auth_harness
-from blade_auth_client import CasdoorClaims
+from blade_auth_client import AuthConfig, CasdoorClaims
+from blade_auth_client.pat import PersonalAccessTokenManager
+import blade_auth_client.pat as pat_module
 from blade_agent.server import deps
 from blade_agent.server.api_keys import KEY_V3_PREFIX
 from blade_agent.server.app import create_app
@@ -37,6 +39,43 @@ def _casdoor_auth(user_id: str = "u1") -> dict[str, str]:
 def _bearer(key: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"}
 
+
+def test_mock_pat_can_be_verified_without_shared_registry() -> None:
+    """Mock User 模式下 BA/SR 是两个进程，校验端不能依赖签发端内存表。"""
+    config = AuthConfig(
+        oauth={
+            "client_id": "blade-agent",
+            "client_secret": "blade-secret",
+            "internal_endpoint": "http://127.0.0.1:19000",
+            "mock": True,
+            "mock_users": [
+                {
+                    "sub": "shared-user",
+                    "email": "shared@example.com",
+                    "preferred_username": "shared",
+                }
+            ],
+        }
+    )
+    issuer = PersonalAccessTokenManager(config)
+    verifier = PersonalAccessTokenManager(config)
+
+    token = issuer.issue(
+        CasdoorClaims(
+            sub="shared-user",
+            email="shared@example.com",
+            preferred_username="shared",
+        ),
+        name="ba-to-sr",
+    )
+    assert token == f"{KEY_V3_PREFIX}shared-user"
+
+    pat_module._MOCK_PAT_REGISTRY.pop(token, None)
+    claims = asyncio.run(verifier.verify(token))
+
+    assert claims["sub"] == "shared-user"
+    assert claims["email"] == "shared@example.com"
+    assert claims["typ"] == "pat"
 
 # ---------------------------------------------------------------------------
 # REST 层：/api/user/api-keys/*
