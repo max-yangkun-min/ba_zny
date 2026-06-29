@@ -83,6 +83,7 @@ interface UiState extends ClientAwareState {
   leftPanelCollapsed: boolean
   rightPanelCollapsed: boolean
   activeRightTab: ActiveRightTab
+  rightTabActivationId: number
   /** All open artifact tabs */
   artifacts: PreviewTarget[]
   /** Index of the active tab (-1 if none) */
@@ -139,7 +140,13 @@ function upsertArtifactState(state: UiState, target: PreviewTarget, options?: Up
     activeArtifactIndex?: number
   }) => ({
     ...partial,
-    ...(reveal ? { rightPanelCollapsed: false, activeRightTab: "preview" as const } : {}),
+    ...(reveal
+      ? {
+          rightPanelCollapsed: false,
+          activeRightTab: "preview" as const,
+          rightTabActivationId: state.rightTabActivationId + 1,
+        }
+      : {}),
   })
 
   const existing = state.artifacts.findIndex((artifact) => targetKey && (artifact.key ?? artifact.title) === targetKey)
@@ -166,6 +173,7 @@ export const useUiStore = create<UiState>()((set) => ({
   leftPanelCollapsed: false,
   rightPanelCollapsed: false,
   activeRightTab: "situation",
+  rightTabActivationId: 0,
   artifacts: [],
   activeArtifactIndex: -1,
   theme: storedTheme,
@@ -176,7 +184,11 @@ export const useUiStore = create<UiState>()((set) => ({
   setRightPanelCollapsed: (collapsed) => set({ rightPanelCollapsed: collapsed }),
   toggleLeftPanel: () => set((s) => ({ leftPanelCollapsed: !s.leftPanelCollapsed })),
   toggleRightPanel: () => set((s) => ({ rightPanelCollapsed: !s.rightPanelCollapsed })),
-  setActiveRightTab: (tab) => set({ activeRightTab: tab }),
+  setActiveRightTab: (tab) =>
+    set((state) => ({
+      activeRightTab: tab,
+      rightTabActivationId: state.rightTabActivationId + 1,
+    })),
 
   pushArtifact: (target) => set((state) => upsertArtifactState(state, target)),
 
@@ -196,7 +208,7 @@ export const useUiStore = create<UiState>()((set) => ({
   clearArtifacts: () => set({ artifacts: [], activeArtifactIndex: -1 }),
 
   setPreviewTarget: (target: PreviewTarget | null) =>
-    set(() => {
+    set((state) => {
       if (target === null) {
         return { artifacts: [], activeArtifactIndex: -1 }
       }
@@ -206,6 +218,7 @@ export const useUiStore = create<UiState>()((set) => ({
         activeArtifactIndex: 0,
         rightPanelCollapsed: false,
         activeRightTab: "preview",
+        rightTabActivationId: state.rightTabActivationId + 1,
       }
     }),
 

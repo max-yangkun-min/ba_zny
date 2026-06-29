@@ -17,8 +17,14 @@ import {
   Trash2,
 } from "lucide-react"
 import type { ComponentType, ReactNode } from "react"
-import { Suspense, lazy, useCallback, useEffect, useMemo } from "react"
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
+
+export interface ExtraTab {
+  id: string
+  label: string
+  render: () => ReactNode
+}
 
 const EMPTY_MESSAGES: never[] = []
 
@@ -32,6 +38,7 @@ function lazyNamed<TName extends string>(
 
 const PlanVisualization = lazyNamed(() => import("@blade-hq/agent-kit/plan"), "PlanVisualization")
 const PreviewPanel = lazyNamed(() => import("../preview/PreviewPanel"), "PreviewPanel")
+const FilePreviewTab = lazyNamed(() => import("./FilePreviewTab"), "FilePreviewTab")
 const SkillTestPanel = lazyNamed(() => import("./SkillTestPanel"), "SkillTestPanel")
 const AppDevPreviewPanel = lazyNamed(
   () => import("./AppDevPreviewPanel"),
@@ -52,20 +59,20 @@ function TabBar({
   setTab,
   actions,
 }: {
-  tabs: [ActiveRightTab, string][]
-  tab: ActiveRightTab
-  setTab: (tab: ActiveRightTab) => void
+  tabs: [string, string][]
+  tab: string
+  setTab: (tab: string) => void
   actions?: ReactNode
 }) {
   return (
     <div className="flex items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3">
-      <div className="flex">
+      <div className="flex min-w-0 overflow-x-auto">
         {tabs.map(([id, label]) => (
           <button
             key={id}
             type="button"
             onClick={() => setTab(id)}
-            className={`relative px-3 py-2.5 text-xs font-medium transition-colors ${
+            className={`relative shrink-0 whitespace-nowrap px-3 py-2.5 text-xs font-medium transition-colors ${
               tab === id
                 ? "text-[hsl(var(--foreground))]"
                 : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
@@ -73,7 +80,7 @@ function TabBar({
           >
             {label}
             {tab === id && (
-              <span className="absolute inset-x-2 bottom-0 h-px bg-[hsl(var(--primary))]" />
+              <span className="absolute inset-x-2 bottom-0 h-0.5 bg-[hsl(var(--primary))]" />
             )}
           </button>
         ))}
@@ -83,15 +90,37 @@ function TabBar({
   )
 }
 
-export function RightPanel() {
-  const activeSessionId = useSessionStore((state) => state.activeSessionId)
+export function RightPanel({
+  extraTabs,
+  showAppDevBoard = true,
+  sessionId,
+}: { extraTabs?: ExtraTab[]; showAppDevBoard?: boolean; sessionId?: string | null } = {}) {
+  const globalActiveSessionId = useSessionStore((state) => state.activeSessionId)
+  const activeSessionId = sessionId === undefined ? globalActiveSessionId : sessionId
   const solutionId = useSessionStore(
     (state) => state.sessions.find((s) => s.id === activeSessionId)?.solution_id,
   )
   const isAppDev = solutionId === "app-dev"
 
-  const tab = useUiStore((state) => state.activeRightTab)
-  const setTab = useUiStore((state) => state.setActiveRightTab)
+  const storeTab = useUiStore((state) => state.activeRightTab)
+  const rightTabActivationId = useUiStore((state) => state.rightTabActivationId)
+  const setStoreTab = useUiStore((state) => state.setActiveRightTab)
+  const [localTab, setLocalTab] = useState<string | null>(null)
+  const activationRef = useRef(rightTabActivationId)
+  const routedStoreTab = storeTab === "preview" && activeSessionId ? "files" : storeTab
+  const tab = localTab ?? routedStoreTab
+  const setTab = useCallback(
+    (next: string) => {
+      const knownTabs: string[] = ["situation", "preview", "skill-test", "vibe-service", "vibe-preview", "vibe-access", "vibe-board"]
+      if (knownTabs.includes(next)) {
+        setLocalTab(null)
+        setStoreTab(next as ActiveRightTab)
+      } else {
+        setLocalTab(next)
+      }
+    },
+    [setStoreTab],
+  )
   const artifacts = useUiStore((state) => state.artifacts)
   const activeIndex = useUiStore((state) => state.activeArtifactIndex)
   const setRightPanelCollapsed = useUiStore((state) => state.setRightPanelCollapsed)
@@ -116,41 +145,64 @@ export function RightPanel() {
   )
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const hasPlan = planMessages.length > 0
+  const hasExtraTabs = (extraTabs?.length ?? 0) > 0
   const shouldHideEmptyPreview =
     !hasPlan &&
     !hasSkillTest &&
     !isAppDev &&
+    !hasExtraTabs &&
+    !activeSessionId &&
     artifacts.length === 0
   // Refetch skill file status when streaming completes
+  useEffect(() => {
+    if (activationRef.current === rightTabActivationId) return
+    activationRef.current = rightTabActivationId
+    setLocalTab(null)
+  }, [rightTabActivationId])
+
   useEffect(() => {
     if (!isStreaming) {
       void refetchSkillFile()
     }
   }, [isStreaming, refetchSkillFile])
 
+  const prevShouldHide = useRef(shouldHideEmptyPreview)
   useEffect(() => {
-    if (shouldHideEmptyPreview) {
+    if (shouldHideEmptyPreview && !prevShouldHide.current) {
       setRightPanelCollapsed(true)
     }
+    prevShouldHide.current = shouldHideEmptyPreview
   }, [setRightPanelCollapsed, shouldHideEmptyPreview])
 
-  const tabs = useMemo<[ActiveRightTab, string][]>(() => {
-    const result: [ActiveRightTab, string][] = []
+  const tabs = useMemo<[string, string][]>(() => {
+    const result: [string, string][] = []
     if (hasPlan) result.push(["situation", "规划"])
-    result.push(["preview", "预览"])
+    if (activeSessionId) {
+      result.push(["files", "文件"])
+    } else if (!hasExtraTabs) {
+      result.push(["preview", "预览"])
+    }
+    if (extraTabs) {
+      for (const t of extraTabs) {
+        result.push([t.id, t.label])
+      }
+    }
     if (hasSkillTest) result.push(["skill-test", "测试 SKILL"])
     if (isAppDev) {
+      result.push(["vibe-preview", "预览"])
       result.push(["vibe-access", "访问地址"])
-      result.push(["vibe-board", "看板"])
+      if (showAppDevBoard) {
+        result.push(["vibe-board", "看板"])
+      }
     }
     return result
-  }, [hasPlan, hasSkillTest, isAppDev])
+  }, [hasPlan, hasSkillTest, isAppDev, showAppDevBoard, extraTabs, activeSessionId, hasExtraTabs])
 
   // Fall back to "preview" if current tab is no longer valid
   const effectiveTab = useMemo(() => {
     const validTabs = tabs.map(([id]) => id)
     if (validTabs.includes(tab)) return tab
-    return "preview" as ActiveRightTab
+    return validTabs[0] ?? "preview"
   }, [tab, tabs])
 
   const deployAction = isAppDev && activeSessionId ? (
@@ -181,11 +233,11 @@ export function RightPanel() {
       <div className="min-h-0 flex-1">
         {effectiveTab === "preview" ? (
           <Suspense fallback={<PanelLoading label="加载预览面板中..." />}>
-            {isAppDev && activeSessionId ? (
-              <AppDevPreviewPanel sessionId={activeSessionId} />
-            ) : (
-              <PreviewPanel artifacts={artifacts} activeIndex={activeIndex} />
-            )}
+            <PreviewPanel artifacts={artifacts} activeIndex={activeIndex} />
+          </Suspense>
+        ) : effectiveTab === "vibe-preview" && activeSessionId ? (
+          <Suspense fallback={<PanelLoading label="加载预览面板中..." />}>
+            <AppDevPreviewPanel sessionId={activeSessionId} />
           </Suspense>
         ) : effectiveTab === "skill-test" ? (
           <Suspense fallback={<PanelLoading label="加载测试面板中..." />}>
@@ -195,9 +247,17 @@ export function RightPanel() {
           <Suspense fallback={<PanelLoading label="加载访问地址中..." />}>
             <AccessUrlPanel sessionId={activeSessionId} />
           </Suspense>
-        ) : effectiveTab === "vibe-board" && activeSessionId ? (
+        ) : effectiveTab === "vibe-board" && showAppDevBoard && activeSessionId ? (
           <Suspense fallback={<PanelLoading label="加载看板中..." />}>
             <AppDevBoardPanel sessionId={activeSessionId} />
+          </Suspense>
+        ) : effectiveTab === "files" && activeSessionId ? (
+          <Suspense fallback={<PanelLoading label="加载文件面板中..." />}>
+            <FilePreviewTab />
+          </Suspense>
+        ) : extraTabs?.find((t) => t.id === effectiveTab) ? (
+          <Suspense fallback={<PanelLoading label="加载中..." />}>
+            {extraTabs.find((t) => t.id === effectiveTab)!.render()}
           </Suspense>
         ) : activeSessionId ? (
           <PlanPanel sessionId={activeSessionId} />
