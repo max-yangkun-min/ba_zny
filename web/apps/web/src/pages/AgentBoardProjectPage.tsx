@@ -1,5 +1,6 @@
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
 import { CenterPanel } from "@/components/layout/CenterPanel"
+import { RightPanel, type ExtraTab } from "@/components/layout/RightPanel"
 import { AgentBoardHeader } from "@/components/layout/AgentBoardHeader"
 import { HeaderActions } from "@/components/layout/HeaderActions"
 import { AgentBoardPanel } from "@/components/agent-board/AgentBoardPanel"
@@ -19,7 +20,6 @@ import {
 import type { PublishedApp } from "@blade-hq/agent-kit/react"
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
 import { AgentConfigModal } from "@/components/agent-board/AgentConfigModal"
-import { AccessUrlPanel } from "@/components/studio/app-dev/AccessUrlPanel"
 import { ReadOnlyPreview } from "@/components/preview/ReadOnlyPreview"
 import {
   ArrowLeft,
@@ -832,6 +832,35 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
     [projectId, queryClient, activeSessionId, setActiveSessionId],
   )
 
+  const factoryExtraTabs = useMemo<ExtraTab[]>(() => {
+    const tabs: ExtraTab[] = []
+    if (project) {
+      tabs.push({
+        id: "board",
+        label: "任务进度",
+        render: () => (
+          <AgentBoardPanel
+            projectId={projectId}
+            project={project}
+            variant="compact"
+            routeBase={`/p/${projectId}/tasks`}
+          />
+        ),
+      })
+      tabs.push({
+        id: "code",
+        label: "项目文件",
+        render: () => (
+          <CodePanel
+            project={project}
+            sessionId={activeSession?.session_id ?? undefined}
+          />
+        ),
+      })
+    }
+    return tabs
+  }, [projectId, project, activeSession?.session_id])
+
   const layoutControls = (
     <div className="flex items-center gap-0.5">
       <button
@@ -975,66 +1004,13 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
         <>
           <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
           <Panel defaultSize={28} minSize={18}>
-          <ChatTaskSidePanel projectId={projectId} project={project} sessionId={activeSession?.session_id ?? null} />
+          <RightPanel
+            extraTabs={factoryExtraTabs}
+          />
           </Panel>
         </>
       ) : null}
     </PanelGroup>
-  )
-}
-
-type ChatSideTab = "board" | "files" | "preview"
-
-function ChatTaskSidePanel({ projectId, project, sessionId }: { projectId: string; project: AgentBoardProject | null; sessionId: string | null }) {
-  const [tab, setTab] = useState<ChatSideTab>("board")
-
-  return (
-    <aside className="flex h-full min-h-0 flex-col border-l border-[hsl(var(--border))] bg-[#fbfbfc]">
-      <nav className="flex shrink-0 items-center gap-1 border-b border-[hsl(var(--border))] px-2 py-1.5">
-        {([["board", "任务进度"], ["files", "文件"], ["preview", "预览"]] as const).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-              tab === key
-                ? "bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))]"
-                : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-            }`}
-            onClick={() => setTab(key)}
-          >
-            {label}
-          </button>
-        ))}
-      </nav>
-      <div className="min-h-0 flex-1 overflow-hidden">
-        {project ? (
-          <div className={tab === "board" ? "h-full" : "hidden"}>
-            <AgentBoardPanel
-              projectId={projectId}
-              project={project}
-              variant="compact"
-              routeBase={`/p/${projectId}/tasks`}
-            />
-          </div>
-        ) : null}
-        {tab === "files" && project ? (
-          <CodePanel project={project} sessionId={sessionId ?? undefined} />
-        ) : null}
-        {tab === "preview" && sessionId ? (
-          <AccessUrlPanel sessionId={sessionId} />
-        ) : null}
-        {tab === "preview" && !sessionId ? (
-          <div className="grid h-full place-items-center text-sm text-[hsl(var(--muted-foreground))]">
-            选择一个对话后查看
-          </div>
-        ) : null}
-        {tab === "board" && !project ? (
-          <div className="grid h-full place-items-center text-sm text-[hsl(var(--muted-foreground))]">
-            当前项目暂不可用
-          </div>
-        ) : null}
-      </div>
-    </aside>
   )
 }
 

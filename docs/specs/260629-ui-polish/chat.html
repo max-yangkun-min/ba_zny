@@ -1,0 +1,1307 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Blade AI · 对话</title>
+  <meta name="prototype-note" content="chat.html 是普通对话页，是 software_factory_workspace.html 的基础骨架；保留全高左侧栏、单行 header、右侧文件/预览 panel、底部 composer 和项目文件浮出/固定逻辑。" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg: #f5f6f8;
+      --sidebar-bg: #f3f5f8;
+      --panel-bg: #ffffff;
+      --border: #e4e6eb;
+      --border-light: #eceef2;
+      --text: #1a1d26;
+      --text-secondary: #6b7280;
+      --text-muted: #9ca3af;
+      --accent: #6c5ce7;
+      --accent-light: #ede9fe;
+      --accent-hover: #5b4cdb;
+      --blue: #3b82f6;
+      --green: #10b981;
+      --orange: #f59e0b;
+      --red: #ef4444;
+      --sidebar-width: 260px;
+      --right-width: 420px;
+      --header-height: 48px;
+      --splitter-width: 5px;
+      --radius: 8px;
+      --radius-lg: 12px;
+      --shadow-sm: 0 1px 2px rgba(0,0,0,.04);
+      --shadow: 0 2px 8px rgba(0,0,0,.06);
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --mono: "SF Mono", "Fira Code", "Cascadia Code", Consolas, monospace;
+    }
+
+    html, body { height: 100%; overflow: hidden; font-family: var(--font); color: var(--text); background: var(--bg); }
+
+    .app { display: flex; height: 100vh; }
+    .workspace { display: flex; flex: 1; min-width: 0; flex-direction: column; }
+
+    /* ── Header ── */
+    .header {
+      height: var(--header-height);
+      background: var(--panel-bg);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 16px;
+      flex-shrink: 0;
+      z-index: 10;
+    }
+    .header-left { width: 180px; flex-shrink: 0; }
+    .user-menu { position: relative; margin-left: 4px; }
+    .user-pill {
+      height: 28px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0 10px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      background: var(--panel-bg);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      box-shadow: var(--shadow-sm);
+    }
+    .user-pill:hover { background: var(--bg); }
+    .user-avatar {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--accent-light);
+      color: var(--accent);
+      font-size: 10px;
+      font-weight: 600;
+    }
+    .user-caret { width: 12px; height: 12px; color: var(--text-muted); }
+    .user-dropdown {
+      position: absolute;
+      top: calc(100% + 8px);
+      left: 0;
+      width: 160px;
+      padding: 6px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: rgba(255,255,255,.98);
+      box-shadow: 0 12px 28px rgba(15,23,42,.12);
+      opacity: 0;
+      visibility: hidden;
+      transform: translateY(-4px);
+      transition: opacity .15s ease, transform .15s ease, visibility .15s;
+      z-index: 30;
+    }
+    .user-menu:hover .user-dropdown,
+    .user-menu:focus-within .user-dropdown {
+      opacity: 1;
+      visibility: visible;
+      transform: translateY(0);
+    }
+    .user-menu-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      padding: 7px 8px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text);
+      font-size: 12px;
+      text-align: left;
+      cursor: pointer;
+    }
+    .user-menu-item:hover { background: var(--bg); }
+    .user-menu-item svg { width: 14px; height: 14px; color: var(--text-secondary); }
+    .header-right .user-dropdown {
+      left: auto;
+      right: 0;
+    }
+    .header-center {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-width: 0;
+      padding: 0 24px;
+    }
+    .session-title {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 400px;
+    }
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      color: var(--accent);
+      background: var(--accent-light);
+      padding: 2px 8px;
+      border-radius: 10px;
+      white-space: nowrap;
+    }
+    .status-dot {
+      width: 6px; height: 6px;
+      background: var(--accent);
+      border-radius: 50%;
+      animation: pulse 1.5s ease-in-out infinite;
+    }
+    .status-badge.is-stopped {
+      color: var(--text-secondary);
+      background: var(--bg);
+    }
+    .status-badge.is-stopped .status-dot {
+      background: var(--text-muted);
+      animation: none;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: .4; transform: scale(.8); }
+    }
+    .header-right { display: flex; align-items: center; gap: 4px; }
+    .icon-btn {
+      width: 32px; height: 32px;
+      border: none; background: transparent;
+      border-radius: 6px;
+      cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+      color: var(--text-secondary);
+      transition: background .15s, color .15s;
+    }
+    .icon-btn:hover { background: var(--bg); color: var(--text); }
+    .icon-btn svg { width: 16px; height: 16px; }
+    .icon-btn.danger:hover { background: #fef2f2; color: var(--red); }
+
+    /* ── Main layout ── */
+    .main { display: flex; flex: 1; min-height: 0; }
+
+    .panel { display: flex; flex-direction: column; min-width: 180px; overflow: hidden; }
+    .panel-sidebar { width: var(--sidebar-width); background: var(--sidebar-bg); flex-shrink: 0; }
+    .panel-center { flex: 1; background: var(--panel-bg); min-width: 280px; }
+    .panel-right { width: var(--right-width); background: var(--panel-bg); flex-shrink: 0; border-left: none; }
+    .app.left-collapsed .panel-sidebar,
+    .app.left-collapsed #splitterLeft,
+    .app.right-collapsed .panel-right,
+    .app.right-collapsed #splitterRight { display: none; }
+
+    /* ── Splitter ── */
+    .splitter {
+      width: var(--splitter-width);
+      cursor: col-resize;
+      background: transparent;
+      flex-shrink: 0;
+      position: relative;
+      z-index: 5;
+      transition: background .15s;
+    }
+    .splitter::after {
+      content: '';
+      position: absolute;
+      top: 0; bottom: 0;
+      left: 50%; transform: translateX(-50%);
+      width: 1px;
+      background: var(--border);
+    }
+    .splitter:hover::after,
+    .splitter.dragging::after { background: var(--accent); width: 2px; }
+    .splitter:hover, .splitter.dragging { background: rgba(108,92,231,.06); }
+    body.resizing { cursor: col-resize; user-select: none; }
+
+    /* ── Sidebar ── */
+    .sidebar-brand {
+      display: flex;
+      align-items: flex-end;
+      gap: 8px;
+      padding: 14px 14px 16px;
+      border-bottom: 1px solid var(--border-light);
+      flex-shrink: 0;
+    }
+    .sidebar-brand-link { display: block; flex-shrink: 0; }
+    .sidebar-logo {
+      width: 108px;
+      height: 36px;
+      display: block;
+      object-fit: contain;
+      object-position: left center;
+      opacity: .92;
+    }
+    .sidebar-version {
+      color: var(--text-muted);
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 600;
+      padding-bottom: 4px;
+    }
+    .sidebar-nav { padding: 10px 12px 12px; border-top: 1px solid var(--border-light); }
+    .nav-item {
+      display: flex; align-items: center; gap: 8px;
+      padding: 8px 10px;
+      border-radius: var(--radius);
+      font-size: 13px;
+      color: var(--text);
+      cursor: pointer;
+      margin-bottom: 2px;
+      text-decoration: none;
+    }
+    .nav-item:hover { background: rgba(0,0,0,.04); }
+    .nav-item svg { width: 16px; height: 16px; color: var(--text-secondary); flex-shrink: 0; }
+    .nav-badge {
+      font-size: 10px;
+      background: #d1fae5;
+      color: #059669;
+      padding: 1px 6px;
+      border-radius: 8px;
+      margin-left: auto;
+    }
+    .sidebar-section { padding: 16px 12px 8px; }
+    .section-label {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--text-secondary);
+      margin-bottom: 10px;
+      padding: 0 4px;
+    }
+    .search-box {
+      display: flex; align-items: center; gap: 6px;
+      background: var(--panel-bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 6px 10px;
+      margin-bottom: 8px;
+    }
+    .search-box svg { width: 14px; height: 14px; color: var(--text-muted); flex-shrink: 0; }
+    .search-box input {
+      border: none; outline: none; background: transparent;
+      font-size: 12px; width: 100%; color: var(--text);
+    }
+    .search-box input::placeholder { color: var(--text-muted); }
+    .history-list { flex: 1; overflow-y: auto; padding: 0 8px 8px; }
+    .sidebar-group-label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 4px 7px;
+      color: var(--text-muted);
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .sidebar-group-label svg { width: 13px; height: 13px; }
+    .history-item {
+      display: flex; align-items: flex-start; gap: 8px;
+      padding: 8px 8px;
+      border-radius: var(--radius);
+      cursor: pointer;
+      position: relative;
+    }
+    .history-item:hover { background: rgba(0,0,0,.04); }
+    .history-item.active { background: #e8eaf0; }
+    .history-icon {
+      width: 20px; height: 20px;
+      border-radius: 4px;
+      background: var(--accent-light);
+      display: flex; align-items: center; justify-content: center;
+      flex-shrink: 0; margin-top: 1px;
+    }
+    .history-icon svg { width: 11px; height: 11px; color: var(--accent); }
+    .history-content { flex: 1; min-width: 0; }
+    .history-title {
+      font-size: 12px;
+      line-height: 1.4;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .history-time { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+    /* ── Center chat ── */
+    .chat-area { display: flex; flex-direction: column; height: 100%; }
+    .chat-messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 24px;
+    }
+    .msg { margin-bottom: 20px; max-width: 720px; }
+    .msg-user { margin-left: auto; max-width: 480px; }
+    .msg-label {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+      display: flex; align-items: center; gap: 6px;
+    }
+    .msg-bubble {
+      padding: 12px 16px;
+      border-radius: var(--radius-lg);
+      font-size: 13px;
+      line-height: 1.6;
+    }
+    .msg-user .msg-bubble {
+      background: var(--accent);
+      color: #fff;
+      border-bottom-right-radius: 4px;
+    }
+    .msg-agent .msg-bubble {
+      background: var(--bg);
+      border: 1px solid var(--border-light);
+      border-bottom-left-radius: 4px;
+    }
+    .work-card {
+      background: var(--panel-bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 14px 16px;
+      margin-top: 10px;
+      box-shadow: var(--shadow-sm);
+    }
+    .work-header {
+      display: flex; align-items: center; justify-content: space-between;
+      margin-bottom: 10px;
+    }
+    .work-title { font-size: 13px; font-weight: 500; }
+    .work-stats { font-size: 12px; color: var(--text-secondary); }
+    .work-stats .add { color: var(--green); }
+    .work-stats .del { color: var(--red); }
+    .file-change {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 6px 8px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-family: var(--mono);
+      cursor: pointer;
+      margin-bottom: 2px;
+    }
+    .file-change:hover { background: var(--bg); }
+    .file-change.active { background: var(--accent-light); }
+    .file-change-name { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .file-change-diff { display: flex; gap: 6px; flex-shrink: 0; font-size: 11px; }
+    .work-actions { display: flex; gap: 8px; margin-top: 10px; }
+    .btn {
+      padding: 5px 14px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--panel-bg);
+      color: var(--text);
+    }
+    .btn:hover { background: var(--bg); }
+    .btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .code-block {
+      background: #1e1e2e;
+      color: #cdd6f4;
+      border-radius: var(--radius);
+      padding: 12px 14px;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.6;
+      margin-top: 10px;
+      overflow-x: auto;
+    }
+    .code-block .kw { color: #cba6f7; }
+    .code-block .str { color: #a6e3a1; }
+    .code-block .cm { color: #6c7086; }
+    .typing-indicator {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 8px 0;
+    }
+    .typing-indicator span {
+      width: 6px; height: 6px;
+      background: var(--text-muted);
+      border-radius: 50%;
+      animation: typing 1.2s ease-in-out infinite;
+    }
+    .typing-indicator span:nth-child(2) { animation-delay: .2s; }
+    .typing-indicator span:nth-child(3) { animation-delay: .4s; }
+    @keyframes typing {
+      0%, 60%, 100% { opacity: .3; transform: translateY(0); }
+      30% { opacity: 1; transform: translateY(-3px); }
+    }
+    .elapsed { font-size: 11px; color: var(--text-muted); margin-top: 6px; }
+
+    .chat-input-area {
+      padding: 12px 24px 18px;
+      background: var(--panel-bg);
+    }
+    .chat-input-box {
+      display: flex;
+      flex-direction: column;
+      background: var(--panel-bg);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 0;
+      box-shadow: 0 2px 5px rgba(30, 41, 59, .03);
+      transition: border .15s, box-shadow .15s;
+    }
+    .chat-input-box:focus-within {
+      border-color: #c9d5ee;
+      box-shadow: 0 0 0 4px rgba(37,99,255,.06);
+    }
+    .chat-input-box textarea {
+      width: 100%;
+      border: none;
+      outline: none;
+      resize: none;
+      font-size: 15px;
+      line-height: 1.5;
+      min-height: 62px;
+      max-height: 160px;
+      padding: 18px 20px 4px;
+      font-family: var(--font);
+      background: transparent;
+      color: var(--text);
+    }
+    .chat-input-box textarea::placeholder { color: #9ba3af; }
+    .input-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 18px 14px;
+    }
+    .chat-add-btn {
+      width: 38px;
+      height: 38px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--panel-bg);
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .chat-add-btn:hover { background: var(--bg); color: var(--text); }
+    .chat-add-btn svg { width: 18px; height: 18px; }
+    .input-tools { display: flex; align-items: center; gap: 12px; }
+    .chat-ghost-icon {
+      position: relative;
+      width: 28px;
+      height: 28px;
+      border: 0;
+      background: transparent;
+      color: #8f97a4;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+    }
+    .chat-ghost-icon:hover { color: var(--text-secondary); }
+    .chat-ghost-icon svg { width: 18px; height: 18px; }
+    .chat-shortcut-tip {
+      position: absolute;
+      right: 50%;
+      bottom: calc(100% + 10px);
+      min-width: 150px;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--panel-bg);
+      color: var(--text-secondary);
+      box-shadow: var(--shadow);
+      font-size: 12px;
+      line-height: 1.7;
+      text-align: left;
+      white-space: nowrap;
+      opacity: 0;
+      visibility: hidden;
+      transform: translate(50%, 4px);
+      transition: opacity .15s ease, transform .15s ease, visibility .15s;
+      z-index: 20;
+      pointer-events: none;
+    }
+    .chat-shortcut-tip::after {
+      content: "";
+      position: absolute;
+      right: 50%;
+      bottom: -5px;
+      width: 9px;
+      height: 9px;
+      border-right: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      background: var(--panel-bg);
+      transform: translateX(50%) rotate(45deg);
+    }
+    .chat-ghost-icon:hover .chat-shortcut-tip,
+    .chat-ghost-icon:focus-visible .chat-shortcut-tip {
+      opacity: 1;
+      visibility: visible;
+      transform: translate(50%, 0);
+    }
+    .send-btn {
+      width: 40px; height: 40px;
+      background: #c084fc;
+      border: none; border-radius: 50%;
+      cursor: pointer;
+      display: grid; place-items: center;
+      color: #fff;
+      box-shadow: 0 8px 18px rgba(168,85,247,.22);
+    }
+    .send-btn:hover { background: #a855f7; }
+    .send-btn svg { width: 20px; height: 20px; }
+
+    /* ── Right panel tabs ── */
+    .right-tabs {
+      display: flex;
+      align-items: center;
+      border-bottom: 1px solid var(--border);
+      padding: 0 8px;
+      flex-shrink: 0;
+    }
+    .right-tab {
+      padding: 10px 14px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+      margin-bottom: -1px;
+      transition: color .15s;
+      white-space: nowrap;
+    }
+    .right-tab:hover { color: var(--text); }
+    .right-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+    .right-tabs-spacer { flex: 1; }
+    .file-tree-pin-btn {
+      width: 28px;
+      height: 28px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-secondary);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: background .15s, color .15s;
+    }
+    .file-tree-pin-btn:hover { background: var(--bg); color: var(--text); }
+    .file-tree-pin-btn.active {
+      background: var(--accent-light);
+      color: var(--accent);
+    }
+    .file-tree-pin-btn svg { width: 15px; height: 15px; }
+    .right-content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    .tab-pane { display: none; flex: 1; min-height: 0; flex-direction: column; }
+    .tab-pane.active { display: flex; }
+
+    /* File tree split */
+    .file-tree-layout { display: flex; flex: 1; min-height: 0; position: relative; overflow: hidden; }
+    .file-preview {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 120px;
+      overflow: hidden;
+      margin-right: 28px;
+    }
+    .file-preview-header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border-light);
+      font-size: 12px;
+      flex-shrink: 0;
+    }
+    .file-preview-name {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-secondary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .file-preview-body {
+      flex: 1;
+      overflow: auto;
+      padding: 12px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      line-height: 1.7;
+      background: #fafbfc;
+    }
+    .line-num {
+      display: inline-block;
+      width: 32px;
+      text-align: right;
+      color: var(--text-muted);
+      user-select: none;
+      margin-right: 12px;
+    }
+    .line-add { background: #ecfdf5; display: block; margin: 0 -12px; padding: 0 12px; }
+    .line-add .code { color: var(--green); }
+    .line-del { background: #fef2f2; display: block; margin: 0 -12px; padding: 0 12px; }
+    .line-del .code { color: var(--red); text-decoration: line-through; }
+    .line-normal .code { color: var(--text); }
+
+    .file-list-panel {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: 208px;
+      z-index: 4;
+      transform: translateX(180px);
+      transition: transform .18s ease, filter .18s ease;
+    }
+    .file-list-panel::before {
+      content: "项目文件";
+      position: absolute;
+      top: 10px;
+      left: 0;
+      width: 28px;
+      min-height: 72px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 8px 0;
+      border: 1px solid var(--border);
+      border-right: none;
+      border-radius: 8px 0 0 8px;
+      background: rgba(255,255,255,.94);
+      color: var(--text-secondary);
+      font-size: 11px;
+      font-weight: 500;
+      writing-mode: vertical-rl;
+      letter-spacing: .08em;
+      box-shadow: -8px 8px 24px rgba(15,23,42,.08);
+    }
+    .file-list-panel:hover,
+    .file-list-panel:focus-within {
+      transform: translateX(0);
+      filter: drop-shadow(-18px 0 30px rgba(15,23,42,.12));
+    }
+    .file-list-float {
+      height: 100%;
+      margin-left: 28px;
+      display: flex;
+      flex-direction: column;
+      background: rgba(255,255,255,.98);
+      border-left: 1px solid var(--border);
+      backdrop-filter: blur(10px);
+    }
+    .file-tree-layout.tree-pinned .file-preview { margin-right: 0; }
+    .file-tree-layout.tree-pinned .file-list-panel {
+      position: relative;
+      top: auto;
+      right: auto;
+      bottom: auto;
+      width: 180px;
+      flex-shrink: 0;
+      transform: none;
+      filter: none;
+    }
+    .file-tree-layout.tree-pinned .file-list-panel::before { display: none; }
+    .file-tree-layout.tree-pinned .file-list-float {
+      margin-left: 0;
+      background: var(--panel-bg);
+      backdrop-filter: none;
+    }
+    .file-list-header {
+      padding: 8px 12px;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      border-bottom: 1px solid var(--border-light);
+    }
+    .file-tree { flex: 1; overflow-y: auto; padding: 6px 0; }
+    .tree-folder, .tree-file {
+      display: flex; align-items: center; gap: 6px;
+      padding: 5px 12px 5px 0;
+      font-size: 12px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .tree-folder:hover, .tree-file:hover { background: var(--bg); }
+    .tree-file.active { background: var(--accent-light); color: var(--accent); }
+    .tree-file svg, .tree-folder svg { width: 14px; height: 14px; flex-shrink: 0; color: var(--text-muted); }
+    .tree-file.active svg { color: var(--accent); }
+    .tree-indent-1 { padding-left: 12px; }
+    .tree-indent-2 { padding-left: 28px; }
+    .tree-indent-3 { padding-left: 44px; }
+    .tree-badge {
+      font-size: 10px;
+      margin-left: auto;
+      padding: 0 4px;
+    }
+    .tree-badge.new { color: var(--green); }
+    .tree-badge.mod { color: var(--orange); }
+
+    /* Preview tab */
+    .preview-pane { flex: 1; display: flex; align-items: center; justify-content: center; background: var(--bg); }
+    .preview-placeholder { text-align: center; color: var(--text-muted); font-size: 13px; }
+    .preview-placeholder svg { width: 48px; height: 48px; margin-bottom: 12px; opacity: .4; }
+
+    .prototype-notes {
+      position: fixed;
+      right: 14px;
+      bottom: 14px;
+      z-index: 80;
+      width: min(340px, calc(100vw - 28px));
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      background: rgba(255,255,255,.96);
+      color: var(--text-secondary);
+      box-shadow: 0 14px 34px rgba(15,23,42,.14);
+      font-size: 12px;
+      line-height: 1.6;
+      opacity: .28;
+      transition: opacity .15s ease;
+    }
+    .prototype-notes:hover,
+    .prototype-notes:focus-within,
+    .prototype-notes[open] { opacity: 1; }
+    .prototype-notes summary {
+      padding: 8px 10px;
+      cursor: pointer;
+      color: var(--text);
+      font-weight: 700;
+      list-style: none;
+    }
+    .prototype-notes summary::-webkit-details-marker { display: none; }
+    .prototype-notes-body {
+      padding: 0 12px 12px;
+      border-top: 1px solid var(--border-light);
+    }
+    .prototype-notes ul { padding-left: 16px; }
+    .prototype-notes li + li { margin-top: 4px; }
+
+  </style>
+</head>
+<body>
+  <!--
+    Prototype implementation notes for engineering:
+    1. chat.html is the normal conversation page and the shared base for Software Factory workspace.
+    2. Keep this shell stable: full-height left sidebar, single-line header, center chat stream,
+       bottom composer, right file/preview panel, splitters, and collapse controls.
+    3. The top-right controls intentionally only include theme, left-hide, right-hide, and user pill.
+    4. The bottom demo button was removed; Software Factory lives in the bottom left sidebar nav.
+    5. The right file tree uses a Feishu-doc-like hover flyout plus a pin button for persistent display.
+    6. Do not add a Terminal tab back to the right panel.
+    7. software_factory_workspace.html should be a small variant of this page, not an unrelated shell.
+  -->
+  <div class="app">
+    <!-- Left Sidebar -->
+    <aside class="panel panel-sidebar" id="sidebarPanel" title="研发说明：普通对话页左侧栏必须通高；底部软件工厂入口跳到 software_factory_workspace.html。">
+      <div class="sidebar-brand">
+        <a class="sidebar-brand-link" href="index.html" aria-label="返回首页">
+          <img class="sidebar-logo" src="images/logo.png" alt="Blade AI" />
+        </a>
+        <span class="sidebar-version">v0.5.24</span>
+      </div>
+      <div class="sidebar-section" style="flex:1;display:flex;flex-direction:column;min-height:0;padding-bottom:0;">
+        <div class="section-label">历史记录</div>
+        <div class="search-box">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input type="text" placeholder="搜索标题或聊过的内容..." />
+        </div>
+        <div class="history-list">
+          <div class="sidebar-group-label">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 17v5"/><path d="M5 17h14"/><path d="m7 9 5-7 5 7"/><path d="M8 9h8v8H8z"/></svg>
+            置顶
+          </div>
+          <div class="history-item active">
+            <div class="history-icon"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L2 7l10 5 10-5-10-5z"/></svg></div>
+            <div class="history-content">
+              <div class="history-title">【演示】写一个中国绿色发展的 PPT</div>
+              <div class="history-time">7天前</div>
+            </div>
+          </div>
+          <div class="history-item">
+            <div class="history-icon"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L2 7l10 5 10-5-10-5z"/></svg></div>
+            <div class="history-content">
+              <div class="history-title">【演示】基于这两套方案，辅助下...</div>
+              <div class="history-time">7天前</div>
+            </div>
+          </div>
+          <div class="history-item">
+            <div class="history-icon"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L2 7l10 5 10-5-10-5z"/></svg></div>
+            <div class="history-content">
+              <div class="history-title">【演示】基于这个报告打数据...</div>
+              <div class="history-time">7天前</div>
+            </div>
+          </div>
+          <div class="sidebar-group-label">更早</div>
+          <div class="history-item">
+            <div class="history-icon" style="background:#fef3c7;"><svg viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg></div>
+            <div class="history-content">
+              <div class="history-title">SKILL Test for 2026-0627-15...</div>
+              <div class="history-time">昨天</div>
+            </div>
+          </div>
+          <div class="history-item">
+            <div class="history-icon" style="background:#fee2e2;"><svg viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2"><circle cx="12" cy="12" r="10"/></svg></div>
+            <div class="history-content">
+              <div class="history-title">联邦数据识别智能体项目需求及工...</div>
+              <div class="history-time">5天前</div>
+            </div>
+          </div>
+          <div class="history-item">
+            <div class="history-icon"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L2 7l10 5 10-5-10-5z"/></svg></div>
+            <div class="history-content">
+              <div class="history-title">2026-0623-双机编队航迹规划...</div>
+              <div class="history-time">6天前</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="sidebar-nav">
+        <a class="nav-item" href="software_factory_workspace.html">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z"/></svg>
+          软件工厂
+          <span class="nav-badge">1个在线</span>
+        </a>
+        <div class="nav-item">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          定时任务
+        </div>
+      </div>
+    </aside>
+
+    <div class="splitter" id="splitterLeft" data-target="sidebar"></div>
+
+    <div class="workspace">
+    <!-- Header -->
+    <header class="header" title="研发说明：普通对话页保持单行 header；右侧只保留 theme、左右隐藏和用户菜单。">
+      <div class="header-left"></div>
+      <div class="header-center">
+        <span class="session-title">【演示】写一个中国绿色发展的 PPT</span>
+        <span class="status-badge"><span class="status-dot"></span>运行中</span>
+      </div>
+      <div class="header-right">
+        <button class="icon-btn" title="主题" aria-label="主题">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>
+        </button>
+        <button class="icon-btn" id="toggleLeftPanel" title="隐藏左侧" aria-label="隐藏左侧">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/><polyline points="6 12 3 9 6 6"/></svg>
+        </button>
+        <button class="icon-btn" id="toggleRightPanel" title="隐藏右侧" aria-label="隐藏右侧">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/><polyline points="18 12 21 9 18 6"/></svg>
+        </button>
+        <div class="user-menu">
+          <button class="user-pill" aria-label="刘扬菜单">
+            <span class="user-avatar">刘</span>
+            <span>刘扬</span>
+            <svg class="user-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div class="user-dropdown">
+            <button class="user-menu-item">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0116 0"/></svg>
+              个人资料
+            </button>
+            <button class="user-menu-item">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10M7 12h6"/></svg>
+              工作空间
+            </button>
+            <button class="user-menu-item">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+              退出登录
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="main" id="mainLayout">
+
+
+      <!-- Center Chat -->
+      <main class="panel panel-center" id="centerPanel" title="研发说明：中间区域是普通 chat message stream；软件工厂页也应复用这套结构。">
+        <div class="chat-area">
+          <div class="chat-messages" id="chatMessages">
+            <div class="msg msg-user">
+              <div class="msg-label">你</div>
+              <div class="msg-bubble">帮我写一个关于中国绿色发展的 PPT，大概 15 页，包含封面、目录、发展现状、政策框架、技术创新、案例分析、未来展望等章节，风格要专业简洁。</div>
+            </div>
+
+            <div class="msg msg-agent">
+              <div class="msg-label">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/></svg>
+                Blade AI
+              </div>
+              <div class="msg-bubble">
+                好的，我正在为你创建 PPT 项目结构并逐页生成内容。已完成大纲规划和前 3 页的设计。
+                <div class="work-card">
+                  <div class="work-header">
+                    <span class="work-title">已编辑 5 个文件</span>
+                    <span class="work-stats"><span class="add">+186</span> <span class="del">-12</span></span>
+                  </div>
+                  <div class="file-change active" data-file="outline.md">
+                    <span class="file-change-name">outline.md</span>
+                    <span class="file-change-diff"><span class="add">+42</span> <span class="del">-0</span></span>
+                  </div>
+                  <div class="file-change" data-file="slides/01-cover.html">
+                    <span class="file-change-name">slides/01-cover.html</span>
+                    <span class="file-change-diff"><span class="add">+38</span> <span class="del">-0</span></span>
+                  </div>
+                  <div class="file-change" data-file="slides/02-toc.html">
+                    <span class="file-change-name">slides/02-toc.html</span>
+                    <span class="file-change-diff"><span class="add">+35</span> <span class="del">-0</span></span>
+                  </div>
+                  <div class="file-change" data-file="slides/03-status.html">
+                    <span class="file-change-name">slides/03-status.html</span>
+                    <span class="file-change-diff"><span class="add">+51</span> <span class="del">-0</span></span>
+                  </div>
+                  <div class="file-change" data-file="styles/theme.css">
+                    <span class="file-change-name">styles/theme.css</span>
+                    <span class="file-change-diff"><span class="add">+20</span> <span class="del">-12</span></span>
+                  </div>
+                  <div class="work-actions">
+                    <button class="btn">撤销</button>
+                    <button class="btn btn-primary">预览</button>
+                  </div>
+                </div>
+                <p style="margin-top:12px;">正在生成第 4 页「政策框架」...</p>
+                <div class="typing-indicator"><span></span><span></span><span></span></div>
+                <div class="elapsed">已工作 2m 18s ›</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="chat-input-area" title="研发说明：composer 与首页视觉一致，问号 hover 展示快捷键说明。">
+            <div class="chat-input-box">
+              <textarea rows="2" placeholder="描述后续修改需求..."></textarea>
+              <div class="input-actions">
+                <button class="chat-add-btn" type="button" title="添加文件" aria-label="添加文件">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+                </button>
+                <div class="input-tools">
+                  <button class="chat-ghost-icon" type="button" aria-label="帮助">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M9.1 9a3 3 0 1 1 4.8 2.4c-1.05.7-1.9 1.2-1.9 2.6"/><path d="M12 17h.01"/></svg>
+                    <span class="chat-shortcut-tip" role="tooltip">
+                      Enter 发送<br>
+                      Shift+Enter 换行<br>
+                      / 调用技能<br>
+                      @ 引用文件
+                    </span>
+                  </button>
+                  <button class="chat-ghost-icon" type="button" title="语音输入" aria-label="语音输入">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>
+                  </button>
+                  <button class="send-btn" type="button" title="发送" aria-label="发送">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <div class="splitter" id="splitterRight" data-target="right"></div>
+
+      <!-- Right Panel -->
+      <aside class="panel panel-right" id="rightPanel" title="研发说明：右侧只有文件树和预览；终端 tab 已明确移除。项目文件树默认是浮出形态，可用 pin 常驻。">
+        <div class="right-tabs">
+          <div class="right-tab active" data-tab="files">文件树</div>
+          <div class="right-tab" data-tab="preview">预览</div>
+          <div class="right-tabs-spacer"></div>
+          <button class="file-tree-pin-btn" id="toggleFileTreePin" title="固定项目文件" aria-label="固定项目文件" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/><path d="M7 8h4M7 12h4M7 16h4"/></svg>
+          </button>
+        </div>
+        <div class="right-content">
+          <!-- File Tree Tab -->
+          <div class="tab-pane active" id="tab-files">
+            <div class="file-tree-layout" id="fileTreeLayout">
+              <div class="file-preview" id="filePreview">
+                <div class="file-preview-header">
+                  <span class="file-preview-name" id="previewFileName">slides/03-status.html</span>
+                  <span style="font-size:11px;color:var(--text-muted);">HTML</span>
+                </div>
+                <div class="file-preview-body" id="previewContent">
+                  <div class="line-normal"><span class="line-num">1</span><span class="code">&lt;!DOCTYPE html&gt;</span></div>
+                  <div class="line-normal"><span class="line-num">2</span><span class="code">&lt;html lang="zh-CN"&gt;</span></div>
+                  <div class="line-normal"><span class="line-num">3</span><span class="code">&lt;head&gt;</span></div>
+                  <div class="line-add"><span class="line-num">4</span><span class="code">  &lt;meta charset="UTF-8"&gt;</span></div>
+                  <div class="line-add"><span class="line-num">5</span><span class="code">  &lt;link rel="stylesheet" href="../styles/theme.css"&gt;</span></div>
+                  <div class="line-normal"><span class="line-num">6</span><span class="code">&lt;/head&gt;</span></div>
+                  <div class="line-normal"><span class="line-num">7</span><span class="code">&lt;body class="slide"&gt;</span></div>
+                  <div class="line-add"><span class="line-num">8</span><span class="code">  &lt;div class="slide-header"&gt;</span></div>
+                  <div class="line-add"><span class="line-num">9</span><span class="code">    &lt;h1&gt;中国绿色发展现状&lt;/h1&gt;</span></div>
+                  <div class="line-add"><span class="line-num">10</span><span class="code">    &lt;p class="subtitle"&gt;2020–2025 关键指标概览&lt;/p&gt;</span></div>
+                  <div class="line-add"><span class="line-num">11</span><span class="code">  &lt;/div&gt;</span></div>
+                  <div class="line-add"><span class="line-num">12</span><span class="code">  &lt;div class="metrics-grid"&gt;</span></div>
+                  <div class="line-add"><span class="line-num">13</span><span class="code">    &lt;div class="metric"&gt;&lt;span class="value"&gt;51%&lt;/span&gt;&lt;span class="label"&gt;可再生能源装机占比&lt;/span&gt;&lt;/div&gt;</span></div>
+                  <div class="line-add"><span class="line-num">14</span><span class="code">    &lt;div class="metric"&gt;&lt;span class="value"&gt;-3.8%&lt;/span&gt;&lt;span class="label"&gt;单位 GDP 碳排放降幅&lt;/span&gt;&lt;/div&gt;</span></div>
+                  <div class="line-add"><span class="line-num">15</span><span class="code">    &lt;div class="metric"&gt;&lt;span class="value"&gt;24.1%&lt;/span&gt;&lt;span class="label"&gt;森林覆盖率&lt;/span&gt;&lt;/div&gt;</span></div>
+                  <div class="line-add"><span class="line-num">16</span><span class="code">  &lt;/div&gt;</span></div>
+                  <div class="line-normal"><span class="line-num">17</span><span class="code">&lt;/body&gt;</span></div>
+                  <div class="line-normal"><span class="line-num">18</span><span class="code">&lt;/html&gt;</span></div>
+                </div>
+              </div>
+              <div class="file-list-panel" id="fileListPanel">
+                <div class="file-list-float">
+                  <div class="file-list-header">项目文件</div>
+                  <div class="file-tree" id="fileTree">
+                    <div class="tree-folder tree-indent-1">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>
+                      green-development-ppt
+                    </div>
+                    <div class="tree-file tree-indent-2" data-file="outline.md">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                      outline.md
+                      <span class="tree-badge new">+42</span>
+                    </div>
+                    <div class="tree-folder tree-indent-2">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>
+                      slides
+                    </div>
+                    <div class="tree-file tree-indent-3" data-file="slides/01-cover.html">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                      01-cover.html
+                      <span class="tree-badge new">+38</span>
+                    </div>
+                    <div class="tree-file tree-indent-3" data-file="slides/02-toc.html">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                      02-toc.html
+                      <span class="tree-badge new">+35</span>
+                    </div>
+                    <div class="tree-file tree-indent-3 active" data-file="slides/03-status.html">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                      03-status.html
+                      <span class="tree-badge new">+51</span>
+                    </div>
+                    <div class="tree-file tree-indent-3" data-file="slides/04-policy.html" style="opacity:.5;">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                      04-policy.html
+                      <span class="tree-badge" style="color:var(--accent);">生成中...</span>
+                    </div>
+                    <div class="tree-folder tree-indent-2">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>
+                      styles
+                    </div>
+                    <div class="tree-file tree-indent-3" data-file="styles/theme.css">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                      theme.css
+                      <span class="tree-badge mod">±20</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Preview Tab -->
+          <div class="tab-pane" id="tab-preview">
+            <div class="preview-pane">
+              <div class="preview-placeholder">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                <div>幻灯片预览</div>
+                <div style="font-size:12px;margin-top:4px;">第 3 / 15 页 · 中国绿色发展现状</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+    </div>
+  </div>
+
+  <details class="prototype-notes" title="展开查看此原型背后的研发约束">
+    <summary>研发说明</summary>
+    <div class="prototype-notes-body">
+      <ul>
+        <li>本页是普通对话页，也是软件工厂页的基础骨架。</li>
+        <li>左侧栏通高；顶部保持单行；底部输入框与首页一致。</li>
+        <li>右侧只保留文件树和预览，不恢复终端 tab。</li>
+        <li>项目文件树默认 hover 浮出；pin 按钮用于切换常驻。</li>
+        <li>顶部右侧只保留 theme、左侧隐藏、右侧隐藏、用户菜单。</li>
+        <li>左下“软件工厂”入口跳转 <code>software_factory_workspace.html</code>。</li>
+      </ul>
+    </div>
+  </details>
+
+  <script>
+    const appLayout = document.querySelector('.app');
+    const toggleLeftPanel = document.getElementById('toggleLeftPanel');
+    const toggleRightPanel = document.getElementById('toggleRightPanel');
+    const fileTreeLayout = document.getElementById('fileTreeLayout');
+    const toggleFileTreePin = document.getElementById('toggleFileTreePin');
+
+    toggleLeftPanel.addEventListener('click', () => {
+      const isCollapsed = appLayout.classList.toggle('left-collapsed');
+      toggleLeftPanel.title = isCollapsed ? '显示左侧' : '隐藏左侧';
+      toggleLeftPanel.setAttribute('aria-label', toggleLeftPanel.title);
+    });
+
+    toggleRightPanel.addEventListener('click', () => {
+      const isCollapsed = appLayout.classList.toggle('right-collapsed');
+      toggleRightPanel.title = isCollapsed ? '显示右侧' : '隐藏右侧';
+      toggleRightPanel.setAttribute('aria-label', toggleRightPanel.title);
+    });
+
+    toggleFileTreePin.addEventListener('click', () => {
+      const isPinned = fileTreeLayout.classList.toggle('tree-pinned');
+      toggleFileTreePin.classList.toggle('active', isPinned);
+      toggleFileTreePin.setAttribute('aria-pressed', String(isPinned));
+      toggleFileTreePin.title = isPinned ? '取消固定项目文件' : '固定项目文件';
+      toggleFileTreePin.setAttribute('aria-label', toggleFileTreePin.title);
+      document.querySelector('.right-tab[data-tab="files"]').click();
+    });
+
+    // ── Resizable splitters ──
+    function makeSplitter(splitterEl, panelEl, options = {}) {
+      const { side = 'left', minWidth = 180, maxWidth = 600, cssVar } = options;
+      let startX, startWidth;
+
+      splitterEl.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        startX = e.clientX;
+        startWidth = panelEl.offsetWidth;
+        splitterEl.classList.add('dragging');
+        document.body.classList.add('resizing');
+
+        const onMove = (e) => {
+          const delta = side === 'left' ? e.clientX - startX : startX - e.clientX;
+          let newWidth = startWidth + delta;
+          newWidth = Math.max(minWidth, Math.min(maxWidth, newWidth));
+          panelEl.style.width = newWidth + 'px';
+          if (cssVar) document.documentElement.style.setProperty(cssVar, newWidth + 'px');
+        };
+
+        const onUp = () => {
+          splitterEl.classList.remove('dragging');
+          document.body.classList.remove('resizing');
+          document.removeEventListener('mousemove', onMove);
+          document.removeEventListener('mouseup', onUp);
+        };
+
+        document.addEventListener('mousemove', onMove);
+        document.addEventListener('mouseup', onUp);
+      });
+    }
+
+    makeSplitter(
+      document.getElementById('splitterLeft'),
+      document.getElementById('sidebarPanel'),
+      { side: 'left', minWidth: 200, maxWidth: 400, cssVar: '--sidebar-width' }
+    );
+
+    makeSplitter(
+      document.getElementById('splitterRight'),
+      document.getElementById('rightPanel'),
+      { side: 'right', minWidth: 300, maxWidth: 700, cssVar: '--right-width' }
+    );
+
+    // ── Tab switching ──
+    document.querySelectorAll('.right-tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        document.querySelectorAll('.right-tab').forEach(t => t.classList.remove('active'));
+        document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+        tab.classList.add('active');
+        document.getElementById('tab-' + tab.dataset.tab).classList.add('active');
+      });
+    });
+
+    // ── File tree selection ──
+    const fileContents = {
+      'outline.md': { lang: 'Markdown', lines: [
+        ['# 中国绿色发展 PPT 大纲', 'normal'],
+        ['', 'normal'],
+        ['## 章节结构', 'add'],
+        ['1. 封面 - 中国绿色发展', 'add'],
+        ['2. 目录', 'add'],
+        ['3. 发展现状与关键指标', 'add'],
+        ['4. 政策框架 ("双碳"目标)', 'add'],
+        ['5. 技术创新与产业升级', 'add'],
+        ['6. 典型案例分析', 'add'],
+        ['7. 未来展望与行动建议', 'add'],
+      ]},
+      'slides/01-cover.html': { lang: 'HTML', lines: [
+        ['<!DOCTYPE html>', 'normal'],
+        ['<html lang="zh-CN">', 'normal'],
+        ['<body class="slide cover">', 'add'],
+        ['  <h1 class="title">中国绿色发展</h1>', 'add'],
+        ['  <p class="subtitle">迈向可持续未来的征程</p>', 'add'],
+        ['  <footer>2026</footer>', 'add'],
+        ['</body>', 'normal'],
+      ]},
+      'slides/02-toc.html': { lang: 'HTML', lines: [
+        ['<body class="slide toc">', 'add'],
+        ['  <h2>目录</h2>', 'add'],
+        ['  <ol>', 'add'],
+        ['    <li>发展现状与关键指标</li>', 'add'],
+        ['    <li>政策框架</li>', 'add'],
+        ['    <li>技术创新</li>', 'add'],
+        ['  </ol>', 'add'],
+        ['</body>', 'normal'],
+      ]},
+      'slides/03-status.html': { lang: 'HTML', lines: [
+        ['<!DOCTYPE html>', 'normal'],
+        ['<html lang="zh-CN">', 'normal'],
+        ['<head>', 'normal'],
+        ['  <meta charset="UTF-8">', 'add'],
+        ['  <link rel="stylesheet" href="../styles/theme.css">', 'add'],
+        ['</head>', 'normal'],
+        ['<body class="slide">', 'normal'],
+        ['  <div class="slide-header">', 'add'],
+        ['    <h1>中国绿色发展现状</h1>', 'add'],
+        ['    <p class="subtitle">2020–2025 关键指标概览</p>', 'add'],
+        ['  </div>', 'add'],
+        ['  <div class="metrics-grid">', 'add'],
+        ['    <div class="metric"><span class="value">51%</span></div>', 'add'],
+        ['  </div>', 'add'],
+        ['</body>', 'normal'],
+        ['</html>', 'normal'],
+      ]},
+      'styles/theme.css': { lang: 'CSS', lines: [
+        [':root {', 'normal'],
+        ['  --primary: #2d6a4f;', 'add'],
+        ['  --accent: #52b788;', 'add'],
+        ['  --bg: #f8faf9;', 'add'],
+        ['}', 'normal'],
+        ['.slide { width: 960px; height: 540px; }', 'add'],
+        ['.metrics-grid { display: grid; gap: 24px; }', 'add'],
+      ]},
+    };
+
+    function renderPreview(filename) {
+      const data = fileContents[filename];
+      if (!data) return;
+      document.getElementById('previewFileName').textContent = filename;
+      document.getElementById('previewContent').innerHTML = data.lines.map((line, i) => {
+        const cls = line[1] === 'add' ? 'line-add' : line[1] === 'del' ? 'line-del' : 'line-normal';
+        return `<div class="${cls}"><span class="line-num">${i + 1}</span><span class="code">${line[0].replace(/</g,'&lt;').replace(/>/g,'&gt;')}</span></div>`;
+      }).join('');
+    }
+
+    document.querySelectorAll('.tree-file[data-file]').forEach(el => {
+      el.addEventListener('click', () => {
+        document.querySelectorAll('.tree-file').forEach(f => f.classList.remove('active'));
+        el.classList.add('active');
+        renderPreview(el.dataset.file);
+        document.querySelector('.right-tab[data-tab="files"]').click();
+      });
+    });
+
+    document.querySelectorAll('.file-change[data-file]').forEach(el => {
+      el.addEventListener('click', () => {
+        document.querySelectorAll('.file-change').forEach(f => f.classList.remove('active'));
+        el.classList.add('active');
+        const file = el.dataset.file;
+        document.querySelectorAll('.tree-file').forEach(f => {
+          f.classList.toggle('active', f.dataset.file === file);
+        });
+        renderPreview(file);
+        document.querySelector('.right-tab[data-tab="files"]').click();
+      });
+    });
+
+    // Auto-scroll chat to bottom
+    const chatEl = document.getElementById('chatMessages');
+    chatEl.scrollTop = chatEl.scrollHeight;
+  </script>
+</body>
+</html>

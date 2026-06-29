@@ -1,0 +1,726 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Blade AI · 入口页</title>
+  <meta name="prototype-note" content="入口页负责首页启动和路由分流：普通历史/演示/输入提交进入 chat.html；软件工厂、应用开发入口进入 software_factory_workspace.html。左侧栏需要与对话页保持一致，只是首页 logo 更大。" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg: #ffffff;
+      --sidebar-bg: #f3f5f8;
+      --panel: #ffffff;
+      --border: #e3e7ef;
+      --border-strong: #d9dee8;
+      --text: #242832;
+      --text-soft: #525866;
+      --muted: #8b93a1;
+      --muted-2: #a7afbc;
+      --blue: #2563ff;
+      --blue-soft: #eaf1ff;
+      --purple: #a855f7;
+      --green: #10b981;
+      --orange: #f97316;
+      --cyan: #06b6d4;
+      --radius: 10px;
+      --shadow: 0 14px 36px rgba(28, 39, 68, .08);
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 14px;
+    }
+
+    a { color: inherit; text-decoration: none; }
+    button, textarea, input { font: inherit; }
+    button { cursor: pointer; }
+
+    .app {
+      display: flex;
+      height: 100vh;
+      min-width: 900px;
+      background: var(--bg);
+    }
+
+    .sidebar {
+      width: 260px;
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--sidebar-bg);
+      border-right: 1px solid var(--border);
+      padding: 14px 12px 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 4px 2px 20px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand-mark {
+      width: 128px;
+      height: 43px;
+      flex-shrink: 0;
+    }
+    .brand-logo {
+      display: block;
+      width: 128px;
+      height: 43px;
+      object-fit: contain;
+      object-position: left center;
+    }
+    .brand-copy { display: flex; align-items: flex-end; min-width: 0; }
+    .brand-version {
+      color: var(--muted-2);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10px;
+      font-weight: 600;
+      padding-bottom: 5px;
+    }
+
+    .sidebar-nav {
+      display: grid;
+      gap: 6px;
+      flex-shrink: 0;
+      padding: 10px 4px 0;
+      border-top: 1px solid var(--border);
+    }
+
+    .nav-row {
+      min-height: 38px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 9px;
+      border-radius: 8px;
+      color: var(--text-soft);
+      font-size: 16px;
+      font-weight: 600;
+    }
+    .nav-row:hover { background: rgba(255,255,255,.7); color: var(--text); }
+    .nav-row svg { width: 17px; height: 17px; color: #8a929f; flex-shrink: 0; }
+    .nav-badge {
+      margin-left: auto;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #d5f8eb;
+      color: #0d9b73;
+      font-size: 11px;
+      font-weight: 700;
+    }
+
+    .history-head {
+      padding: 8px 4px 10px;
+      color: var(--text-soft);
+      font-size: 16px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    .search {
+      height: 38px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 11px;
+      border: 1px solid transparent;
+      border-radius: 9px;
+      background: #e7ebf1;
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+    .search svg { width: 15px; height: 15px; flex-shrink: 0; }
+    .search input {
+      width: 100%;
+      border: 0;
+      outline: 0;
+      color: var(--text);
+      background: transparent;
+    }
+    .search input::placeholder { color: var(--muted); }
+
+    .history {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 12px 0;
+    }
+
+    .group-label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px 7px;
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .group-label svg { width: 13px; height: 13px; }
+
+    .history-list { display: grid; gap: 4px; margin-bottom: 14px; }
+    .history-link {
+      display: grid;
+      grid-template-columns: 18px minmax(0, 1fr);
+      gap: 7px;
+      padding: 7px 8px;
+      border-radius: 9px;
+      color: var(--text-soft);
+    }
+    .history-link:hover,
+    .history-link.active {
+      background: #e8edf5;
+      color: var(--text);
+    }
+    .pin-icon {
+      width: 14px;
+      height: 14px;
+      margin-top: 2px;
+      color: var(--blue);
+    }
+    .chat-icon {
+      width: 14px;
+      height: 14px;
+      margin-top: 2px;
+      color: #858c98;
+    }
+    .history-title {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      line-height: 1.45;
+    }
+    .history-time {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 5px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: #0ea5e9;
+    }
+    .dot.gray { background: #8d929a; }
+    .dot.red { background: #ff647d; }
+    .temp-tag {
+      margin-left: auto;
+      padding: 1px 5px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      color: var(--muted);
+      font-size: 10px;
+    }
+
+    .main {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      background: #fff;
+    }
+
+    .topbar {
+      height: 56px;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      padding: 0 24px;
+      flex-shrink: 0;
+    }
+
+    .mode-menu {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 106px;
+      height: 34px;
+      padding: 0 12px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      background: #fff;
+      color: var(--text-soft);
+      box-shadow: 0 1px 2px rgba(15,23,42,.03);
+    }
+    .mode-avatar {
+      color: var(--blue);
+      font-weight: 700;
+    }
+    .mode-menu svg { width: 14px; height: 14px; color: var(--muted); }
+
+    .home {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0 40px 110px;
+    }
+
+    .home-inner {
+      width: min(760px, 100%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+    }
+
+    .headline {
+      color: #444850;
+      font-size: 30px;
+      font-weight: 800;
+      letter-spacing: 0;
+      line-height: 1.25;
+    }
+    .subhead {
+      margin-top: 20px;
+      color: #898f9a;
+      font-size: 16px;
+      line-height: 1.6;
+    }
+
+    .composer {
+      width: 100%;
+      margin-top: 44px;
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      background: #fff;
+      box-shadow: 0 2px 5px rgba(30, 41, 59, .03);
+      text-align: left;
+      transition: border .15s, box-shadow .15s;
+    }
+    .composer:focus-within {
+      border-color: #c9d5ee;
+      box-shadow: 0 0 0 4px rgba(37,99,255,.06);
+    }
+    .composer textarea {
+      width: 100%;
+      min-height: 68px;
+      resize: none;
+      border: 0;
+      outline: 0;
+      padding: 18px 20px 4px;
+      color: var(--text);
+      background: transparent;
+      font-size: 15px;
+      line-height: 1.5;
+    }
+    .composer textarea::placeholder { color: #9ba3af; }
+    .composer-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 18px 14px;
+    }
+    .round-btn {
+      width: 38px;
+      height: 38px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #fff;
+      color: var(--text-soft);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .round-btn:hover { background: #f7f9fc; color: var(--text); }
+    .round-btn svg { width: 18px; height: 18px; }
+    .right-actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .ghost-icon {
+      position: relative;
+      width: 28px;
+      height: 28px;
+      border: 0;
+      background: transparent;
+      color: #8f97a4;
+      display: grid;
+      place-items: center;
+    }
+    .ghost-icon svg { width: 18px; height: 18px; }
+    .shortcut-tip {
+      position: absolute;
+      right: 50%;
+      bottom: calc(100% + 10px);
+      min-width: 150px;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #fff;
+      color: var(--text-soft);
+      box-shadow: var(--shadow);
+      font-size: 12px;
+      line-height: 1.7;
+      text-align: left;
+      white-space: nowrap;
+      opacity: 0;
+      visibility: hidden;
+      transform: translate(50%, 4px);
+      transition: opacity .15s ease, transform .15s ease, visibility .15s;
+      z-index: 20;
+      pointer-events: none;
+    }
+    .shortcut-tip::after {
+      content: "";
+      position: absolute;
+      right: 50%;
+      bottom: -5px;
+      width: 9px;
+      height: 9px;
+      border-right: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      background: #fff;
+      transform: translateX(50%) rotate(45deg);
+    }
+    .ghost-icon:hover .shortcut-tip,
+    .ghost-icon:focus-visible .shortcut-tip {
+      opacity: 1;
+      visibility: visible;
+      transform: translate(50%, 0);
+    }
+    .send {
+      width: 40px;
+      height: 40px;
+      border: 0;
+      border-radius: 50%;
+      background: #c084fc;
+      color: #fff;
+      display: grid;
+      place-items: center;
+      box-shadow: 0 8px 18px rgba(168,85,247,.22);
+    }
+    .send:hover { background: #a855f7; }
+    .send svg { width: 20px; height: 20px; }
+
+    .store-note {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 44px;
+      color: #8c929d;
+      font-size: 13px;
+    }
+    .store-note::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #7f858e;
+    }
+
+    .quick-actions {
+      margin-top: 48px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      max-width: 720px;
+    }
+    .quick {
+      height: 38px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 18px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      background: #fff;
+      color: #727986;
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(15,23,42,.03);
+    }
+    .quick:hover {
+      border-color: #cdd6e6;
+      background: #f8fafc;
+      color: var(--text);
+    }
+    .quick svg { width: 17px; height: 17px; }
+    .quick.custom { margin-top: 4px; }
+    .more-link {
+      width: 100%;
+      border: 0;
+      background: transparent;
+      color: #969da8;
+      font-size: 13px;
+      padding-top: 4px;
+    }
+
+    @media (max-width: 1000px) {
+      .sidebar { width: 240px; }
+      .headline { font-size: 26px; }
+      .home { padding-left: 28px; padding-right: 28px; }
+      .quick { padding: 0 14px; }
+    }
+
+    .prototype-notes {
+      position: fixed;
+      right: 14px;
+      bottom: 14px;
+      z-index: 80;
+      width: min(340px, calc(100vw - 28px));
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: rgba(255,255,255,.96);
+      color: var(--text-soft);
+      box-shadow: var(--shadow);
+      font-size: 12px;
+      line-height: 1.6;
+      opacity: .28;
+      transition: opacity .15s ease;
+    }
+    .prototype-notes:hover,
+    .prototype-notes:focus-within,
+    .prototype-notes[open] { opacity: 1; }
+    .prototype-notes summary {
+      padding: 8px 10px;
+      cursor: pointer;
+      color: var(--text);
+      font-weight: 700;
+      list-style: none;
+    }
+    .prototype-notes summary::-webkit-details-marker { display: none; }
+    .prototype-notes-body {
+      padding: 0 12px 12px;
+      border-top: 1px solid var(--border);
+    }
+    .prototype-notes ul { padding-left: 16px; }
+    .prototype-notes li + li { margin-top: 4px; }
+  </style>
+</head>
+<body>
+  <!--
+    Prototype implementation notes for engineering:
+    1. index.html is the entry/home page, not a Software Factory workspace.
+    2. Keep the left sidebar visually consistent with chat.html and software_factory_workspace.html.
+       The only intentional difference is that the homepage brand/logo is larger and more prominent.
+    3. Route ordinary history rows, the demo mode pill, and the main composer submit to chat.html.
+    4. Route Software Factory / app development entry points to software_factory_workspace.html.
+    5. The bottom demo entry strip was intentionally removed; do not reintroduce it.
+    6. The help icon tooltip documents composer shortcuts and should stay aligned with chat/workspace.
+  -->
+  <div class="app">
+    <aside class="sidebar" title="研发说明：首页左侧栏要和对话页保持一致；导航项放在底部，底部演示条已明确移除。">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <img class="brand-logo" src="images/logo.png" alt="" />
+        </div>
+        <div class="brand-copy">
+          <span class="brand-version">v0.5.24</span>
+        </div>
+      </div>
+
+      <div class="history-head">历史记录</div>
+      <label class="search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+        <input type="search" placeholder="搜索标题或聊过的内容..." />
+      </label>
+
+      <div class="history">
+        <section>
+          <div class="group-label">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 17v5"/><path d="M5 17h14"/><path d="m7 9 5-7 5 7"/><path d="M8 9h8v8H8z"/></svg>
+            <span>置顶</span>
+          </div>
+          <div class="history-list">
+            <a class="history-link" href="chat.html">
+              <svg class="pin-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M16 3 8 3 8 5 10 5 10 11 7 14 7 16 11 16 11 22 13 22 13 16 17 16 17 14 14 11 14 5 16 5 16 3Z"/></svg>
+              <span>
+                <span class="history-title">【演示】基于这两套方案，辅助下...</span>
+                <span class="history-time"><span class="dot"></span>7天前</span>
+              </span>
+            </a>
+            <a class="history-link active" href="chat.html">
+              <svg class="pin-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M16 3 8 3 8 5 10 5 10 11 7 14 7 16 11 16 11 22 13 22 13 16 17 16 17 14 14 11 14 5 16 5 16 3Z"/></svg>
+              <span>
+                <span class="history-title">【演示】写一个中国绿色发展的 PPT</span>
+                <span class="history-time"><span class="dot"></span>7天前</span>
+              </span>
+            </a>
+            <a class="history-link" href="chat.html">
+              <svg class="pin-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M16 3 8 3 8 5 10 5 10 11 7 14 7 16 11 16 11 22 13 22 13 16 17 16 17 14 14 11 14 5 16 5 16 3Z"/></svg>
+              <span>
+                <span class="history-title">【演示】基于这个俄乌打击数据，...</span>
+                <span class="history-time"><span class="dot"></span>7天前</span>
+              </span>
+            </a>
+            <a class="history-link" href="chat.html">
+              <svg class="pin-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M16 3 8 3 8 5 10 5 10 11 7 14 7 16 11 16 11 22 13 22 13 16 17 16 17 14 14 11 14 5 16 5 16 3Z"/></svg>
+              <span>
+                <span class="history-title">【演示】发现敌方舰队位于我东南...</span>
+                <span class="history-time"><span class="dot"></span>7天前</span>
+              </span>
+            </a>
+            <a class="history-link" href="chat.html">
+              <svg class="pin-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M16 3 8 3 8 5 10 5 10 11 7 14 7 16 11 16 11 22 13 22 13 16 17 16 17 14 14 11 14 5 16 5 16 3Z"/></svg>
+              <span>
+                <span class="history-title">【演示】投标文件生成及资质图片...</span>
+                <span class="history-time"><span class="dot"></span>7天前</span>
+              </span>
+            </a>
+          </div>
+        </section>
+
+        <section>
+          <div class="group-label">更早</div>
+          <div class="history-list">
+            <a class="history-link" href="#">
+              <svg class="chat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/></svg>
+              <span>
+                <span class="history-title">SKILL Test for 2026-0627-15...</span>
+                <span class="history-time"><span class="dot gray"></span>昨天 <span class="temp-tag">临时</span></span>
+              </span>
+            </a>
+            <a class="history-link" href="#">
+              <svg class="chat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/></svg>
+              <span>
+                <span class="history-title">航母舰载识别智能体项目需求及工...</span>
+                <span class="history-time"><span class="dot red"></span>5天前</span>
+              </span>
+            </a>
+            <a class="history-link" href="#">
+              <svg class="chat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/></svg>
+              <span>
+                <span class="history-title">20260623-双机编队航迹规...</span>
+                <span class="history-time"><span class="dot gray"></span>6天前 <span class="temp-tag">临时</span></span>
+              </span>
+            </a>
+            <a class="history-link" href="#">
+              <svg class="chat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/></svg>
+              <span>
+                <span class="history-title">角色定义读取与设计规范文档生成</span>
+                <span class="history-time"><span class="dot"></span>7天前</span>
+              </span>
+            </a>
+          </div>
+        </section>
+      </div>
+
+      <nav class="sidebar-nav">
+        <a class="nav-row" href="software_factory_workspace.html">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/></svg>
+          <span>软件工厂</span>
+          <span class="nav-badge">1个在线</span>
+        </a>
+        <a class="nav-row" href="#">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/><path d="M8 2v3M16 2v3"/></svg>
+          <span>定时任务</span>
+        </a>
+      </nav>
+    </aside>
+
+    <main class="main" title="研发说明：首页是任务启动入口；普通输入提交到 chat.html，应用开发入口跳到 software_factory_workspace.html。">
+      <header class="topbar">
+        <a class="mode-menu" href="chat.html" title="进入演示对话">
+          <span class="mode-avatar">演</span>
+          <span>演示</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+        </a>
+      </header>
+
+      <section class="home">
+        <div class="home-inner">
+          <h1 class="headline">早上好，需要我帮你处理什么？</h1>
+          <p class="subhead">选择下方场景快速开始，或直接描述你的需求</p>
+
+          <form class="composer" action="chat.html" title="研发说明：首页 composer 进入普通 chat.html；不要直接进入软件工厂，除非用户点应用开发/软件工厂入口。">
+            <textarea id="promptInput" name="prompt" rows="2" placeholder="描述你想完成的任务..."></textarea>
+            <div class="composer-actions">
+              <button class="round-btn" type="button" title="添加文件" aria-label="添加文件">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+              </button>
+              <div class="right-actions">
+                <button class="ghost-icon" type="button" aria-label="帮助">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M9.1 9a3 3 0 1 1 4.8 2.4c-1.05.7-1.9 1.2-1.9 2.6"/><path d="M12 17h.01"/></svg>
+                  <span class="shortcut-tip" role="tooltip">
+                    Enter 发送<br>
+                    Shift+Enter 换行<br>
+                    / 调用技能<br>
+                    @ 引用文件
+                  </span>
+                </button>
+                <button class="ghost-icon" type="button" title="语音输入" aria-label="语音输入">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>
+                </button>
+                <button class="send" type="submit" title="开始任务" aria-label="开始任务">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+                </button>
+              </div>
+            </div>
+          </form>
+
+          <div class="store-note">尚未登录技能商店</div>
+
+          <div class="quick-actions" aria-label="快捷场景" title="研发说明：快捷场景中只有应用开发进入软件工厂；其他按钮只填充首页输入框。">
+            <button class="quick" type="button" data-prompt="帮我审查以下合同，找出潜在的法律风险和不合理条款">
+              <svg viewBox="0 0 24 24" fill="none" stroke="var(--purple)" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M9 15h6"/><path d="M9 18h4"/></svg>
+              合同审查
+            </button>
+            <button class="quick" type="button" data-prompt="帮我分析以下数据，提炼关键洞察并整理成简明结论">
+              <svg viewBox="0 0 24 24" fill="none" stroke="#3b82f6" stroke-width="2"><path d="M4 19V5"/><path d="M4 19h16"/><path d="M8 16V9"/><path d="M12 16V6"/><path d="M16 16v-4"/></svg>
+              数据分析
+            </button>
+            <button class="quick" type="button" data-prompt="帮我撰写一份结构清晰、表达专业的报告初稿">
+              <svg viewBox="0 0 24 24" fill="none" stroke="var(--green)" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h8"/><path d="M8 9h2"/></svg>
+              报告撰写
+            </button>
+            <button class="quick" type="button" data-prompt="帮我检索并整理这个主题的关键信息、来源和结论">
+              <svg viewBox="0 0 24 24" fill="none" stroke="var(--orange)" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg>
+              信息检索
+            </button>
+            <a class="quick" href="software_factory_workspace.html">
+              <svg viewBox="0 0 24 24" fill="none" stroke="var(--cyan)" stroke-width="2"><path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/><path d="m14 4-4 16"/></svg>
+              应用开发
+            </a>
+            <button class="quick custom" type="button" data-prompt="请根据我的目标推荐几个适合直接开始的使用场景">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+              添加自定义提示词
+            </button>
+            <button class="more-link" type="button">更多</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <details class="prototype-notes" title="展开查看此原型背后的研发约束">
+    <summary>研发说明</summary>
+    <div class="prototype-notes-body">
+      <ul>
+        <li>本页是入口页，只负责启动任务和路由分流。</li>
+        <li>历史记录、演示入口、首页输入提交进入 <code>chat.html</code>。</li>
+        <li>左侧“软件工厂”和快捷入口“应用开发”进入 <code>software_factory_workspace.html</code>。</li>
+        <li>左侧栏和对话页保持一致；首页 logo 可以更大，进入对话/工作区后 logo 降低存在感。</li>
+        <li>底部演示条已删除，不要恢复；问号 hover 的快捷键提示需要和其他页面一致。</li>
+      </ul>
+    </div>
+  </details>
+
+  <script>
+    const promptInput = document.getElementById('promptInput');
+    document.querySelectorAll('[data-prompt]').forEach((button) => {
+      button.addEventListener('click', () => {
+        promptInput.value = button.dataset.prompt || '';
+        promptInput.focus();
+      });
+    });
+  </script>
+</body>
+</html>
