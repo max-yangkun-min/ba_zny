@@ -388,6 +388,60 @@ _gitea_cred_inflight: set[str] = set()
 _gitea_cred_lock = threading.Lock()
 
 
+def _gitea_credential_from_payload(data: object) -> GiteaCredential | None:
+    if not isinstance(data, dict):
+        return None
+    token = data.get("token") or ""
+    if not token:
+        return None
+    return GiteaCredential(
+        token=str(token),
+        base_url=str(data.get("gitea_base_url") or "").rstrip("/"),
+        username=str(data.get("gitea_username") or ""),
+    )
+
+
+def _bo_public_base_url() -> str:
+    try:
+        from .auth_setup import get_auth
+
+        endpoint = getattr(get_auth().config.oauth, "internal_endpoint", "")
+    except Exception:
+        endpoint = ""
+    return str(endpoint or "").strip()
+
+
+def _fetch_gitea_cred_from_bo_user_token(
+    bearer_token: str | None,
+) -> GiteaCredential | None:
+    """用当前用户的 BO bearer token 读取自己的 Gitea 凭证。
+
+    这是设置页的首选路径：用户只要通过 BO 登录，BA 不需要额外配置
+    ``BLADE_BO_INTERNAL_SECRET``，也不需要在环境变量表单里手填 Gitea token。
+    """
+    token = (bearer_token or "").strip()
+    base = _bo_public_base_url()
+    if not token or not base:
+        return None
+    try:
+        resp = httpx.get(
+            base.rstrip("/") + "/api/v1/gitea/pat",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=3.0,
+        )
+        if resp.status_code == 200:
+            return _gitea_credential_from_payload(resp.json())
+    except httpx.HTTPError as exc:
+        logger.warning("fetch gitea cred from bo user endpoint failed: %s", exc)
+        return None
+    except ValueError:
+        logger.warning("bo user gitea pat 200 with non-JSON body")
+        return None
+    if resp.status_code not in (401, 403, 404, 503):
+        logger.warning("bo user gitea pat returned %s: %s", resp.status_code, resp.text[:200])
+    return None
+
+
 def _fetch_gitea_cred_from_bo(sub: str) -> GiteaCredential | None:
     base = os.environ.get("BLADE_BO_INTERNAL_URL", "").strip()
     secret = os.environ.get("BLADE_BO_INTERNAL_SECRET", "").strip()
@@ -401,37 +455,31 @@ def _fetch_gitea_cred_from_bo(sub: str) -> GiteaCredential | None:
             timeout=3.0,
         )
         if resp.status_code == 200:
-            data = resp.json()
-            token = data.get("token") or ""
-            if not token:
-                return None
-            return GiteaCredential(
-                token=token,
-                base_url=(data.get("gitea_base_url") or "").rstrip("/"),
-                username=data.get("gitea_username") or "",
-            )
+            return _gitea_credential_from_payload(resp.json())
     except httpx.HTTPError as exc:
         logger.warning("fetch gitea cred from bo failed: %s", exc)
         return None
     except ValueError:
         logger.warning("bo gitea pat 200 with non-JSON body")
         return None
-    if resp.status_code not in (403, 404):
+    if resp.status_code not in (403, 404, 503):
         logger.warning("bo gitea pat returned %s: %s", resp.status_code, resp.text[:200])
     return None
 
 
-def _refresh_gitea_cred(user_id: str) -> GiteaCredential | None:
-    """同步取 sub→打 bo→回填缓存。只在线程池/executor 里跑，勿在事件循环线程直调。"""
-    user_db = _user_db
-    sub = user_db.get_casdoor_subject_for_user(user_id) if user_db is not None else None
-    cred = _fetch_gitea_cred_from_bo(sub) if sub else None
+def _refresh_gitea_cred(user_id: str, *, bearer_token: str | None = None) -> GiteaCredential | None:
+    """同步取 BO Gitea 凭证并回填缓存。只在线程池/executor 里跑。"""
+    cred = _fetch_gitea_cred_from_bo_user_token(bearer_token)
+    if cred is None:
+        user_db = _user_db
+        sub = user_db.get_casdoor_subject_for_user(user_id) if user_db is not None else None
+        cred = _fetch_gitea_cred_from_bo(sub) if sub else None
     ttl = _GITEA_PAT_TTL_OK if cred else _GITEA_PAT_TTL_MISS
     _gitea_cred_cache[user_id] = (time.monotonic() + ttl, cred)
     return cred
 
 
-def _schedule_gitea_cred_refresh(user_id: str) -> None:
+def _schedule_gitea_cred_refresh(user_id: str, *, bearer_token: str | None = None) -> None:
     with _gitea_cred_lock:
         if user_id in _gitea_cred_inflight:
             return
@@ -439,7 +487,7 @@ def _schedule_gitea_cred_refresh(user_id: str) -> None:
 
     def _run() -> None:
         try:
-            _refresh_gitea_cred(user_id)
+            _refresh_gitea_cred(user_id, bearer_token=bearer_token)
         finally:
             with _gitea_cred_lock:
                 _gitea_cred_inflight.discard(user_id)
@@ -450,7 +498,12 @@ def _schedule_gitea_cred_refresh(user_id: str) -> None:
         _run()
 
 
-def get_gitea_credential(user_id: str, *, blocking: bool = False) -> GiteaCredential | None:
+def get_gitea_credential(
+    user_id: str,
+    *,
+    blocking: bool = False,
+    bearer_token: str | None = None,
+) -> GiteaCredential | None:
     """取该用户经 bo 经纪人签发的 Gitea 完整凭证（token + base_url + username）。
 
     blocking=False（默认，事件循环热路径）：miss 时只调度后台刷新、返回 stale/None。
@@ -458,11 +511,11 @@ def get_gitea_credential(user_id: str, *, blocking: bool = False) -> GiteaCreden
     """
     now = time.monotonic()
     hit = _gitea_cred_cache.get(user_id)
-    if hit is not None and hit[0] > now:
+    if hit is not None and hit[0] > now and (hit[1] is not None or not bearer_token):
         return hit[1]
     if blocking:
-        return _refresh_gitea_cred(user_id)
-    _schedule_gitea_cred_refresh(user_id)
+        return _refresh_gitea_cred(user_id, bearer_token=bearer_token)
+    _schedule_gitea_cred_refresh(user_id, bearer_token=bearer_token)
     return hit[1] if hit is not None else None
 
 
@@ -470,6 +523,36 @@ def get_gitea_pat(user_id: str, *, blocking: bool = False) -> str | None:
     """兼容接口：只返回 token 字符串。"""
     cred = get_gitea_credential(user_id, blocking=blocking)
     return cred.token if cred else None
+
+
+def sync_gitea_env_bucket(
+    user_id: str,
+    *,
+    blocking: bool = True,
+    bearer_token: str | None = None,
+) -> GiteaCredential | None:
+    """把 BO 下发的 Gitea 地址和令牌回填到用户全局环境变量。
+
+    设置页展示的是持久化的用户 global bucket；运行时临时注入不会显示在这里。
+    因此在用户打开环境变量设置时，若 BO 已能返回凭证，就自动补齐
+    ``GITEA_URL`` / ``GITEA_TOKEN``，但不覆盖用户手动填写的值。
+    """
+    user_db = _user_db
+    if user_db is None:
+        return None
+    cred = get_gitea_credential(user_id, blocking=blocking, bearer_token=bearer_token)
+    if cred is None:
+        return None
+
+    current = user_db.get_env_bucket(user_id, "global")
+    updated = dict(current)
+    if cred.base_url and not updated.get("GITEA_URL"):
+        updated["GITEA_URL"] = cred.base_url
+    if cred.token and not updated.get("GITEA_TOKEN"):
+        updated["GITEA_TOKEN"] = cred.token
+    if updated != current:
+        user_db.set_env_bucket(user_id, "global", updated)
+    return cred
 
 
 def _get_or_refresh_token(

@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from blade_agent.server import deps
-from blade_agent.server.auth import UserDB
+from blade_agent.server.auth import AuthenticatedUser, UserDB
 
 router = APIRouter(prefix="/api/user/env-buckets", tags=["user-env"])
 
@@ -61,9 +61,11 @@ class SetEnvBucketRequest(BaseModel):
 
 @router.get("")
 def list_env_buckets(
-    user_id: str = Depends(deps.get_current_user_id),
+    current_auth: AuthenticatedUser = Depends(deps.get_current_auth),
     user_db: UserDB = Depends(deps.get_user_db),
 ) -> list[EnvBucket]:
+    user_id = current_auth.user_id
+    deps.sync_gitea_env_bucket(user_id, blocking=True, bearer_token=current_auth.token)
     buckets = user_db.list_env_buckets(user_id)
     return [EnvBucket(bucket=name, env=env) for name, env in buckets.items()]
 
@@ -71,9 +73,12 @@ def list_env_buckets(
 @router.get("/{bucket:path}")
 def get_env_bucket(
     bucket: str,
-    user_id: str = Depends(deps.get_current_user_id),
+    current_auth: AuthenticatedUser = Depends(deps.get_current_auth),
     user_db: UserDB = Depends(deps.get_user_db),
 ) -> EnvBucket:
+    user_id = current_auth.user_id
+    if bucket == "global":
+        deps.sync_gitea_env_bucket(user_id, blocking=True, bearer_token=current_auth.token)
     return EnvBucket(bucket=bucket, env=user_db.get_env_bucket(user_id, bucket))
 
 

@@ -12,6 +12,7 @@ from blade_agent.host.tool_host import BashToolProvider
 from blade_agent.host.tool_host import bash as bash_module
 from blade_agent.host.sessions import SessionIndex
 from blade_agent.server.auth import PLATFORM_USER_ID, UserDB
+from blade_agent.server import deps as deps_module
 from blade_agent.server.deps import RuntimeEnvStore
 
 from _tool_providers_helpers import FakeCommandRunner, _context
@@ -51,6 +52,119 @@ def test_runtime_env_store(tmp_path: Path) -> None:
     assert store.get("s1") == {"SEAT_IP": "10.0.0.42"}
     store.clear("s1")
     assert store.get("s1") == {}
+
+
+def test_sync_gitea_env_bucket_backfills_bo_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _user_db(tmp_path)
+    monkeypatch.setattr(deps_module, "_user_db", db)
+    monkeypatch.setattr(
+        deps_module,
+        "get_gitea_credential",
+        lambda user_id, *, blocking=False, bearer_token=None: deps_module.GiteaCredential(
+            token="gitea-token",
+            base_url="http://host.docker.internal:3000",
+            username="alice",
+        ),
+    )
+
+    cred = deps_module.sync_gitea_env_bucket("u1", blocking=True)
+
+    assert cred is not None
+    assert db.get_env_bucket("u1", "global") == {
+        "GITEA_URL": "http://host.docker.internal:3000",
+        "GITEA_TOKEN": "gitea-token",
+    }
+
+
+def test_sync_gitea_env_bucket_preserves_user_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _user_db(tmp_path)
+    db.set_env_bucket(
+        "u1",
+        "global",
+        {
+            "GITEA_URL": "http://manual-gitea:3000",
+            "GITEA_TOKEN": "manual-token",
+            "OTHER": "keep",
+        },
+    )
+    monkeypatch.setattr(deps_module, "_user_db", db)
+    monkeypatch.setattr(
+        deps_module,
+        "get_gitea_credential",
+        lambda user_id, *, blocking=False, bearer_token=None: deps_module.GiteaCredential(
+            token="bo-token",
+            base_url="http://bo-gitea:3000",
+            username="alice",
+        ),
+    )
+
+    deps_module.sync_gitea_env_bucket("u1", blocking=True)
+
+    assert db.get_env_bucket("u1", "global") == {
+        "GITEA_URL": "http://manual-gitea:3000",
+        "GITEA_TOKEN": "manual-token",
+        "OTHER": "keep",
+    }
+
+
+def test_sync_gitea_env_bucket_passes_bearer_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _user_db(tmp_path)
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(deps_module, "_user_db", db)
+
+    def fake_get_gitea_credential(
+        user_id: str, *, blocking: bool = False, bearer_token: str | None = None
+    ) -> deps_module.GiteaCredential:
+        seen["user_id"] = user_id
+        seen["blocking"] = blocking
+        seen["bearer_token"] = bearer_token
+        return deps_module.GiteaCredential(
+            token="bo-user-token",
+            base_url="http://bo-gitea:3000",
+            username="alice",
+        )
+
+    monkeypatch.setattr(deps_module, "get_gitea_credential", fake_get_gitea_credential)
+
+    deps_module.sync_gitea_env_bucket("u1", blocking=True, bearer_token="bo-jwt")
+
+    assert seen == {"user_id": "u1", "blocking": True, "bearer_token": "bo-jwt"}
+    assert db.get_env_bucket("u1", "global") == {
+        "GITEA_URL": "http://bo-gitea:3000",
+        "GITEA_TOKEN": "bo-user-token",
+    }
+
+
+def test_refresh_gitea_cred_prefers_bo_user_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(deps_module, "_gitea_cred_cache", {})
+    monkeypatch.setattr(
+        deps_module,
+        "_fetch_gitea_cred_from_bo_user_token",
+        lambda bearer_token: deps_module.GiteaCredential(
+            token=f"from-{bearer_token}",
+            base_url="http://bo-user-gitea:3000",
+            username="alice",
+        ),
+    )
+
+    def fail_internal_fetch(sub: str) -> deps_module.GiteaCredential | None:
+        raise AssertionError("internal BO endpoint should not be used when user bearer works")
+
+    monkeypatch.setattr(deps_module, "_fetch_gitea_cred_from_bo", fail_internal_fetch)
+
+    cred = deps_module.get_gitea_credential("u1", blocking=True, bearer_token="jwt")
+
+    assert cred == deps_module.GiteaCredential(
+        token="from-jwt",
+        base_url="http://bo-user-gitea:3000",
+        username="alice",
+    )
 
 
 def test_env_resolver_merge_precedence(tmp_path: Path) -> None:
