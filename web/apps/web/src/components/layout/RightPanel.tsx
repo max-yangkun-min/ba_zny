@@ -66,13 +66,13 @@ function TabBar({
 }) {
   return (
     <div className="flex items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3">
-      <div className="flex">
+      <div className="flex min-w-0 overflow-x-auto">
         {tabs.map(([id, label]) => (
           <button
             key={id}
             type="button"
             onClick={() => setTab(id)}
-            className={`relative px-3 py-2.5 text-xs font-medium transition-colors ${
+            className={`relative shrink-0 whitespace-nowrap px-3 py-2.5 text-xs font-medium transition-colors ${
               tab === id
                 ? "text-[hsl(var(--foreground))]"
                 : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
@@ -80,7 +80,7 @@ function TabBar({
           >
             {label}
             {tab === id && (
-              <span className="absolute inset-x-2 bottom-0 h-px bg-[hsl(var(--primary))]" />
+              <span className="absolute inset-x-2 bottom-0 h-0.5 bg-[hsl(var(--primary))]" />
             )}
           </button>
         ))}

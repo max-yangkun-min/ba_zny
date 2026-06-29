@@ -19,10 +19,11 @@ export function FilePreviewTab() {
   const artifacts = useUiStore((state) => state.artifacts)
   const activeIndex = useUiStore((state) => state.activeArtifactIndex)
   const [treePinned, setTreePinned] = useState(false)
+  const [treeHovered, setTreeHovered] = useState(false)
 
   return (
     <div className="relative flex h-full min-h-0">
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col" style={treePinned ? undefined : { marginRight: 28 }}>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col" style={treePinned ? undefined : { marginRight: 32 }}>
         <Suspense
           fallback={
             <div className="flex h-full items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
@@ -38,30 +39,32 @@ export function FilePreviewTab() {
         <div
           className={
             treePinned
-              ? "flex w-[180px] shrink-0 flex-col border-l border-[hsl(var(--border))] bg-[hsl(var(--card))]"
-              : "absolute bottom-0 right-0 top-0 z-[4] w-[208px] transition-transform duration-150 ease-out"
+              ? "flex w-[240px] shrink-0 flex-col border-l border-[hsl(var(--border))] bg-[hsl(var(--card))]"
+              : `absolute bottom-0 right-0 top-0 z-[4] w-[272px] transition-transform duration-150 ease-out ${treeHovered ? "bg-[hsl(var(--card))]" : ""}`
           }
           style={
             treePinned
               ? undefined
-              : { transform: "translateX(180px)" }
+              : { transform: "translateX(240px)" }
           }
           onMouseEnter={(e) => {
             if (!treePinned) {
+              setTreeHovered(true)
               e.currentTarget.style.transform = "translateX(0)"
-              e.currentTarget.style.filter = "drop-shadow(-18px 0 30px rgba(15,23,42,.12))"
+              e.currentTarget.style.filter = "drop-shadow(-8px 0 24px rgba(15,23,42,.18))"
             }
           }}
           onMouseLeave={(e) => {
             if (!treePinned) {
-              e.currentTarget.style.transform = "translateX(180px)"
+              setTreeHovered(false)
+              e.currentTarget.style.transform = "translateX(240px)"
               e.currentTarget.style.filter = ""
             }
           }}
         >
-          {!treePinned && (
+          {!treePinned && !treeHovered && (
             <div
-              className="absolute left-0 top-[10px] flex min-h-[72px] w-7 items-center justify-center rounded-l-lg border border-r-0 border-[hsl(var(--border))] bg-[hsl(var(--card))]/94 text-[11px] font-medium text-[hsl(var(--muted-foreground))] shadow-[-8px_8px_24px_rgba(15,23,42,.08)]"
+              className="absolute left-0 top-[10px] flex min-h-[72px] w-8 items-center justify-center rounded-l-lg border border-r-0 border-[hsl(var(--border))] bg-[hsl(var(--card))]/94 text-[11px] font-medium text-[hsl(var(--muted-foreground))] shadow-[-8px_8px_24px_rgba(15,23,42,.08)]"
               style={{ writingMode: "vertical-rl", letterSpacing: "0.08em" }}
             >
               项目文件
@@ -71,7 +74,7 @@ export function FilePreviewTab() {
             className={
               treePinned
                 ? "flex h-full flex-col"
-                : "ml-7 flex h-full flex-col border-l border-[hsl(var(--border))] bg-[hsl(var(--card))]/98 backdrop-blur-[10px]"
+                : `${treeHovered ? "" : "ml-8"} flex h-full flex-col border-l border-[hsl(var(--border))] bg-[hsl(var(--card))]`
             }
           >
             <div className="flex shrink-0 items-center justify-between border-b border-[hsl(var(--border-light,var(--border)))] px-3 py-1.5">

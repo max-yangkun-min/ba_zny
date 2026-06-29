@@ -187,10 +187,14 @@ export function HomeSessionItem({
           </div>
           <div
             className={cn(
-              "pointer-events-none absolute right-0 top-1/2 flex -translate-y-1/2 shrink-0 items-center gap-0.5 rounded-md bg-sidebar-item-hover pl-2 transition-opacity",
+              "pointer-events-none absolute right-0 top-1/2 flex -translate-y-1/2 shrink-0 items-center gap-0.5 rounded-md transition-opacity",
               "opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100",
               (pinning || deleteOpen) && "pointer-events-auto opacity-100",
             )}
+            style={{
+              paddingLeft: 20,
+              background: "linear-gradient(to right, transparent, hsl(var(--sidebar-item-hover)) 16px)",
+            }}
           >
             <button
               type="button"

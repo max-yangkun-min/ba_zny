@@ -45,6 +45,7 @@ export default defineConfig({
   server: {
     port: 5927,
     strictPort: true,
+    allowedHosts: true,
     proxy: {
       "/api-registry": {
         target: process.env.VITE_REGISTRY_URL || "http://localhost:8010",
