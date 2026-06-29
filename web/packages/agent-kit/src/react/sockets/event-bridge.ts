@@ -123,22 +123,6 @@ function invalidateFileTree(sessionId: string) {
   void queryClient.invalidateQueries({ queryKey: ["file-tree", sessionId] })
 }
 
-function shouldSuppressOptimisticUserMessage(
-  sessionId: string,
-  askuserAnswer?: Record<string, unknown>,
-): boolean {
-  if (askuserAnswer && typeof askuserAnswer.tool_call_id === "string") {
-    return true
-  }
-  const session = useSessionStore.getState().sessions.find((item) => item.id === sessionId)
-  if (session?.status !== "waiting_for_input") {
-    return false
-  }
-  const messages = useChatStore.getState().messages[sessionId] ?? []
-  return messages.some((message) =>
-    (message.tool_calls ?? []).some((toolCall) => toolCall.status === "awaiting_answer"),
-  )
-}
 
 function invalidateSkillStats(sessionId: string) {
   const queryClient = (globalThis as { __agentQueryClient?: QueryClientLike }).__agentQueryClient
@@ -1188,16 +1172,7 @@ export class AgentSocket {
     },
   ) {
     this._ensureConnected()
-    const suppressOptimisticUserMessage = shouldSuppressOptimisticUserMessage(
-      sessionId,
-      askuserAnswer,
-    )
-    if (!suppressOptimisticUserMessage) {
-      useChatStore.getState().addUserMessage(sessionId, message)
-    }
     useChatStore.getState().setStreaming(sessionId, true)
-    // Optimistically update askAnswers so live multi-turn AskUserQuestion
-    // sessions keep previously answered cards in answered state.
     if (askuserAnswer && typeof askuserAnswer.tool_call_id === "string") {
       const { tool_call_id, ...rest } = askuserAnswer
       const current = useChatStore.getState().askAnswers[sessionId] ?? {}
@@ -1206,14 +1181,12 @@ export class AgentSocket {
         [tool_call_id]: rest as { selections: Record<number, number[]>; custom: Record<number, string> },
       })
     }
-    if (!suppressOptimisticUserMessage) {
-      useRuntimeStore.getState().addEvent(sessionId, {
-        type: "chat:start",
-        title: "User prompt sent",
-        status: "running",
-        detail: contentPreview(message),
-      })
-    }
+    useRuntimeStore.getState().addEvent(sessionId, {
+      type: "chat:start",
+      title: "User prompt sent",
+      status: "running",
+      detail: contentPreview(message),
+    })
     if (!extras?.replay_decision) {
       this.pendingReplayMessages.set(sessionId, message)
       this.pendingReplayModes.set(sessionId, mode)
