@@ -18,7 +18,7 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useLocation } from "wouter"
 
 const API = "/api/agent-board"
@@ -225,7 +225,17 @@ const PROGRESS_STATUS_PILL_CLASS: Record<string, string> = {
   running: "bg-orange-50 text-orange-700 ring-1 ring-orange-200 dark:bg-orange-950 dark:text-orange-400 dark:ring-orange-800",
   review: "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-950 dark:text-emerald-400 dark:ring-emerald-800",
   done: "bg-blue-50 text-blue-700 ring-1 ring-blue-200 dark:bg-blue-950 dark:text-blue-400 dark:ring-blue-800",
-  archive: "bg-slate-100 text-slate-700 ring-1 ring-slate-200 dark:bg-slate-700/55 dark:text-slate-100 dark:ring-slate-300/70",
+  archive: "bg-slate-100 text-slate-700 ring-1 ring-slate-200 dark:bg-slate-700 dark:text-slate-100 dark:ring-slate-300",
+}
+
+const ARCHIVE_STATUS_PILL_STYLE: CSSProperties = {
+  backgroundColor: "color-mix(in oklab, hsl(var(--foreground)) 12%, hsl(var(--card)))",
+  boxShadow: "0 0 0 1px color-mix(in oklab, hsl(var(--foreground)) 48%, transparent)",
+  color: "hsl(var(--foreground))",
+}
+
+function getProgressStatusPillStyle(status: ProgressLaneKey): CSSProperties | undefined {
+  return status === "archive" ? ARCHIVE_STATUS_PILL_STYLE : undefined
 }
 
 const CARD_BORDER_CLASS: Record<ProgressLaneKey, string> = {
@@ -1013,6 +1023,7 @@ export function AgentBoardPanel({
                 <span
                   key={column.key}
                   className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold ${PROGRESS_STATUS_PILL_CLASS[column.key]}`}
+                  style={getProgressStatusPillStyle(column.key)}
                 >
                   <span>{column.title}</span>
                   <span>{column.items.length}</span>
@@ -1048,7 +1059,10 @@ export function AgentBoardPanel({
                           </div>
                         ) : null}
                       </div>
-                      <span className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-semibold ${PROGRESS_STATUS_PILL_CLASS[item.status]}`}>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-semibold ${PROGRESS_STATUS_PILL_CLASS[item.status]}`}
+                        style={getProgressStatusPillStyle(item.status)}
+                      >
                         {PROGRESS_STATUS_LABEL[item.status]}
                       </span>
                     </div>
@@ -1170,7 +1184,10 @@ export function AgentBoardPanel({
                           })
                         }}
                       />
-                      <span className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 ${PROGRESS_STATUS_PILL_CLASS[column.key]}`}>
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 ${PROGRESS_STATUS_PILL_CLASS[column.key]}`}
+                        style={getProgressStatusPillStyle(column.key)}
+                      >
                         <StatusFlowIcon status={column.key} size={12} />
                         {column.title}
                       </span>
@@ -1215,6 +1232,7 @@ export function AgentBoardPanel({
                       <span
                         key={column.key}
                         className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold ${PROGRESS_STATUS_PILL_CLASS[column.key]}`}
+                        style={getProgressStatusPillStyle(column.key)}
                       >
                         <StatusFlowIcon status={column.key} size={12} />
                         <span>{column.title}</span>
@@ -1255,7 +1273,10 @@ export function AgentBoardPanel({
                             </button>
                           </td>
                           <td className="border-b border-[hsl(var(--border))] px-3 py-3.5 align-top">
-                            <span className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium ${PROGRESS_STATUS_PILL_CLASS[item.status]}`}>
+                            <span
+                              className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium ${PROGRESS_STATUS_PILL_CLASS[item.status]}`}
+                              style={getProgressStatusPillStyle(item.status)}
+                            >
                               <StatusFlowIcon status={item.status} size={12} />
                               {PROGRESS_STATUS_LABEL[item.status]}
                             </span>
@@ -1515,7 +1536,10 @@ export function AgentBoardPanel({
               <div className="flex min-w-0 flex-1 flex-col">
                 <div className="min-h-0 flex-1 overflow-y-auto px-8 py-7">
                   <div className="flex items-center gap-2">
-                    <span className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium ${PROGRESS_STATUS_PILL_CLASS[activeStatus]}`}>
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium ${PROGRESS_STATUS_PILL_CLASS[activeStatus]}`}
+                      style={getProgressStatusPillStyle(activeStatus)}
+                    >
                       <StatusFlowIcon status={activeStatus} size={14} />
                       {PROGRESS_STATUS_LABEL[activeStatus]}
                     </span>
