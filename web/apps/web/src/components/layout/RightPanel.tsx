@@ -179,7 +179,7 @@ export function RightPanel({
     if (hasPlan) result.push(["situation", "规划"])
     if (activeSessionId) {
       result.push(["files", "文件"])
-    } else {
+    } else if (!hasExtraTabs) {
       result.push(["preview", "预览"])
     }
     if (extraTabs) {
@@ -196,7 +196,7 @@ export function RightPanel({
       }
     }
     return result
-  }, [hasPlan, hasSkillTest, isAppDev, showAppDevBoard, extraTabs, activeSessionId])
+  }, [hasPlan, hasSkillTest, isAppDev, showAppDevBoard, extraTabs, activeSessionId, hasExtraTabs])
 
   // Fall back to "preview" if current tab is no longer valid
   const effectiveTab = useMemo(() => {
