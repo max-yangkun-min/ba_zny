@@ -220,6 +220,48 @@ function displayTaskText(text: string) {
     .replace(/\bapp-dev\/default\b/g, "默认开发智能体")
 }
 
+function EmptyTaskGuidance({ compact = false }: { compact?: boolean }) {
+  return (
+    <div
+      className={`rounded-lg border border-dashed border-violet-200 bg-violet-50/55 px-4 text-left text-[13px] leading-6 text-violet-950/80 dark:border-violet-800 dark:bg-violet-950/20 dark:text-violet-100/80 ${
+        compact ? "py-7" : "py-5"
+      }`}
+    >
+      <div className="text-[15px] font-semibold text-violet-950 dark:text-violet-100">当前没有看板任务</div>
+      <div className="mt-2">
+        可以在对话里告诉智能体进行看板开发，智能体会根据项目需求拆分任务并在这里跟踪进度。
+      </div>
+      <div className="mt-3 rounded-md border border-violet-200/80 bg-white/70 px-3 py-2.5 text-[13px] font-medium leading-6 text-violet-800 dark:border-violet-800/70 dark:bg-violet-950/30 dark:text-violet-200">
+        示例：请根据当前项目需求进行看板开发，先拆分任务，再安排智能体并行实现、修复问题并提交变更。
+      </div>
+    </div>
+  )
+}
+
+function EmptyBoardGuidance() {
+  return (
+    <div className="pointer-events-none absolute inset-x-6 top-16 z-10">
+      <div className="mx-auto max-w-3xl rounded-xl border border-violet-200 bg-white/92 px-6 py-5 text-left shadow-[0_18px_50px_rgba(79,70,229,0.12)] backdrop-blur dark:border-violet-800 dark:bg-violet-950/80">
+        <div className="text-base font-semibold text-violet-950 dark:text-violet-100">当前没有看板任务</div>
+        <p className="mt-2 text-sm leading-6 text-violet-950/75 dark:text-violet-100/75">
+          可以在对话里告诉智能体进行看板开发，智能体会根据项目需求拆分任务并在这里跟踪进度。
+        </p>
+        <div className="mt-4 rounded-lg border border-violet-200/80 bg-violet-50/70 px-4 py-3 text-sm font-medium leading-6 text-violet-800 dark:border-violet-800/70 dark:bg-violet-950/50 dark:text-violet-200">
+          示例：请根据当前项目需求进行看板开发，先拆分任务，再安排智能体并行实现、修复问题并提交变更。
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function EmptyColumnPlaceholder() {
+  return (
+    <div className="rounded-lg border border-dashed border-[hsl(var(--border))] px-3 py-5 text-center text-xs text-[hsl(var(--muted-foreground))]/65">
+      无任务
+    </div>
+  )
+}
+
 const PROGRESS_STATUS_PILL_CLASS: Record<string, string> = {
   todo: "bg-violet-50 text-violet-700 ring-1 ring-violet-200 dark:bg-violet-950 dark:text-violet-400 dark:ring-violet-800",
   running: "bg-orange-50 text-orange-700 ring-1 ring-orange-200 dark:bg-orange-950 dark:text-orange-400 dark:ring-orange-800",
@@ -989,6 +1031,7 @@ export function AgentBoardPanel({
       runtime: item.session_id ? taskRuntimeBySession[item.session_id] : null,
     })),
   )
+  const hasVisibleBoardTask = boardColumns.some((column) => column.items.length > 0)
   const isRouteTaskDetail = Boolean(initialTaskId)
 
   return (
@@ -1022,9 +1065,7 @@ export function AgentBoardPanel({
           </div>
           <div className="min-h-0 flex-1 overflow-auto p-3">
             {compactTasks.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-10 text-center text-xs text-[hsl(var(--muted-foreground))]">
-                暂无任务
-              </div>
+              <EmptyTaskGuidance compact />
             ) : (
               <div className="space-y-2">
                 {compactTasks.map(({ item, runtime }) => (
@@ -1304,9 +1345,10 @@ export function AgentBoardPanel({
           ) : (
             <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden">
               <div
-                className="grid h-full min-w-[1220px]"
+                className="relative grid h-full min-w-[1220px]"
                 style={{ gridTemplateColumns: `repeat(${Math.max(boardColumns.length, 1)}, minmax(0, 1fr))` }}
               >
+                {!hasVisibleBoardTask ? <EmptyBoardGuidance /> : null}
             {boardColumns.map((column) => (
               <section
                 key={column.key}
@@ -1452,9 +1494,7 @@ export function AgentBoardPanel({
                     )
                   })}
                   {column.items.length === 0 ? (
-                    <div className="rounded-lg border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-6 text-center text-xs text-[hsl(var(--muted-foreground))]">
-                      暂无任务
-                    </div>
+                    hasVisibleBoardTask ? <EmptyColumnPlaceholder /> : null
                   ) : null}
                 </div>
               </section>

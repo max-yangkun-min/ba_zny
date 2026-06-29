@@ -1,0 +1,118 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from auth_test_utils import get_current_auth_harness
+from blade_agent.server.app import create_app
+from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_db
+
+
+def _make_client(tmp_path: Path) -> TestClient:
+    workspace = tmp_path / "workspace"
+    skills = tmp_path / "skills"
+    workspace.mkdir(exist_ok=True)
+    skills.mkdir(exist_ok=True)
+    app = create_app(workspace=workspace, skills_path=skills)
+    return TestClient(app)
+
+
+def _ensure_user(user_id: str = "u1", username: str | None = None) -> None:
+    user_db = get_user_db()
+    if user_db.get_by_id(user_id) is None:
+        user_db.ensure_casdoor_user(user_id, username or f"user-{user_id}")
+
+
+def _auth(user_id: str = "u1") -> dict[str, str]:
+    _ensure_user(user_id)
+    token = get_current_auth_harness().issue_token(
+        sub=user_id,
+        preferred_username=f"user-{user_id}",
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_rename_project_moves_directory_and_updates_dir_path(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    user_home = get_engine().session_manager.local_user_home("u1")
+    old_dir = user_home / "旧项目"
+    old_dir.mkdir(parents=True)
+    (old_dir / "README.md").write_text("keep\n", encoding="utf-8")
+    project = get_agent_board_store().create(
+        user_id="u1",
+        name="旧项目",
+        description="",
+        dir_path="/root/旧项目",
+        create_mode="local",
+    )
+
+    response = client.patch(
+        f"/api/agent-board/projects/{project.id}",
+        headers=_auth(),
+        json={"name": "新项目"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["dir_path"] == "/root/新项目"
+    assert not old_dir.exists()
+    assert (user_home / "新项目" / "README.md").read_text(encoding="utf-8") == "keep\n"
+    stored = get_agent_board_store().get_for_user(project.id, "u1")
+    assert stored is not None
+    assert stored.dir_path == "/root/新项目"
+
+
+def test_rename_project_preserves_parent_directory(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    user_home = get_engine().session_manager.local_user_home("u1")
+    old_dir = user_home / "projects" / "旧项目"
+    old_dir.mkdir(parents=True)
+    (old_dir / "README.md").write_text("keep\n", encoding="utf-8")
+    project = get_agent_board_store().create(
+        user_id="u1",
+        name="旧项目",
+        description="",
+        dir_path="/root/projects/旧项目",
+        create_mode="local",
+    )
+
+    response = client.patch(
+        f"/api/agent-board/projects/{project.id}",
+        headers=_auth(),
+        json={"name": "新项目"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["dir_path"] == "/root/projects/新项目"
+    assert not old_dir.exists()
+    assert (user_home / "projects" / "新项目" / "README.md").read_text(encoding="utf-8") == "keep\n"
+
+
+def test_rename_session_workspace_project_keeps_workspace_path(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    user_home = get_engine().session_manager.local_user_home("u1")
+    old_dir = user_home / "智能助手工作空间" / "session-123"
+    old_dir.mkdir(parents=True)
+    (old_dir / "README.md").write_text("keep\n", encoding="utf-8")
+    project = get_agent_board_store().create(
+        user_id="u1",
+        name="旧项目",
+        description="",
+        dir_path="/root/智能助手工作空间/session-123",
+        create_mode="local",
+    )
+
+    response = client.patch(
+        f"/api/agent-board/projects/{project.id}",
+        headers=_auth(),
+        json={"name": "新项目"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["name"] == "新项目"
+    assert response.json()["dir_path"] == "/root/智能助手工作空间/session-123"
+    assert (old_dir / "README.md").read_text(encoding="utf-8") == "keep\n"
+    assert not (user_home / "智能助手工作空间" / "新项目").exists()
+    stored = get_agent_board_store().get_for_user(project.id, "u1")
+    assert stored is not None
+    assert stored.dir_path == "/root/智能助手工作空间/session-123"

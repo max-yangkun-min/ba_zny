@@ -34,6 +34,9 @@ from ._agent_board_messages import (
     build_project_bootstrap_message,
 )
 from ._agent_board_notify import notify_origin_session
+from ._agent_board_project_fs import (
+    delete_linked_sessions, delete_project_dir, rename_project_dir, validate_linked_session_id, validate_linked_sessions, validate_project_dir_deletable,
+)
 from ._agent_board_runtime import (
     HEADLESS_TASK_OUTPUT_SCHEMA,
     sync_repo_to_dir,
@@ -774,11 +777,16 @@ async def update_project(
     user_db: UserDB = Depends(get_user_db),
 ):
     store = get_agent_board_store()
+    existing = store.get_for_user(project_id, user_id)
+    if not existing:
+        raise HTTPException(404, "项目不存在")
+    next_dir_path = rename_project_dir(existing, req.name, _get_user_home_or_raise(user_id), _resolve_dir_path)
     project = store.update_for_user(
         project_id,
         user_id,
         name=req.name,
         description=req.description,
+        dir_path=next_dir_path,
         gitea_repo=req.gitea_repo,
         gitea_host=req.gitea_host,
         gitea_pat=req.gitea_pat,
@@ -806,8 +814,15 @@ async def sync_project_repo(
 @router.delete("/projects/{project_id}")
 async def delete_project(project_id: int, user_id: str = Depends(get_current_user_id)):
     store = get_agent_board_store()
-    if not store.delete_for_user(project_id, user_id):
+    project = store.get_for_user(project_id, user_id)
+    if not project:
         raise HTTPException(404, "项目不存在")
+    user_home = _get_user_home_or_raise(user_id)
+    validate_linked_sessions(project.id, store, get_engine(), user_id)
+    validate_project_dir_deletable(project, user_home, _resolve_dir_path)
+    await delete_linked_sessions(project.id, store, get_engine(), user_id, user_home)
+    delete_project_dir(project, user_home, _resolve_dir_path)
+    store.delete_for_user(project_id, user_id)
     return {"ok": True}
 
 
@@ -838,14 +853,15 @@ async def register_project_session(
     user_id: str = Depends(get_current_user_id),
 ):
     _get_project_or_404(project_id, user_id)
+    session_id = validate_linked_session_id(req.session_id)
+    linked_session = get_engine().session_manager.index.get(session_id)
+    if linked_session is None:
+        raise HTTPException(404, "会话不存在")
+    if linked_session.user_id != user_id:
+        raise HTTPException(403, "会话不属于当前用户")
     store = get_agent_board_store()
     session = store.add_session(
-        project_id=project_id,
-        session_id=req.session_id,
-        session_type=req.session_type,
-        label=req.label,
-        solution_id=req.solution_id,
-        biz_role_id=req.biz_role_id,
+        project_id, session_id, req.session_type, req.label, req.solution_id, req.biz_role_id
     )
     return asdict(session)
 

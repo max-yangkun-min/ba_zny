@@ -263,6 +263,7 @@ class AgentBoardStore:
         *,
         name: str | None = None,
         description: str | None = None,
+        dir_path: str | None = None,
         gitea_repo: str | None = None,
         gitea_host: str | None = None,
         gitea_pat: str | None = None,
@@ -275,6 +276,9 @@ class AgentBoardStore:
         if description is not None:
             sets.append("description = ?")
             params.append(description)
+        if dir_path is not None:
+            sets.append("dir_path = ?")
+            params.append(dir_path)
         if gitea_repo is not None:
             sets.append("gitea_repo = ?")
             params.append(gitea_repo)

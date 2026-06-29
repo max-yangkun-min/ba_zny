@@ -44,6 +44,17 @@ interface AppDevTask {
   status: "todo" | "running" | "review" | "done" | "archive"
 }
 
+interface AppDevProjectSession {
+  id: number
+  project_id: number
+  session_id: string
+  session_type: string
+  label: string
+  solution_id: string
+  biz_role_id: string
+  created_at: string
+}
+
 interface UploadedFileEntry {
   key: string
   type: "folder" | "file"
@@ -61,6 +72,12 @@ async function fetchProjects(): Promise<AppDevProject[]> {
 
 async function fetchProjectTasks(projectId: number): Promise<AppDevTask[]> {
   const resp = await fetch(`${API}/projects/${projectId}/board-tasks`)
+  if (!resp.ok) return []
+  return resp.json()
+}
+
+async function fetchProjectSessions(projectId: number): Promise<AppDevProjectSession[]> {
+  const resp = await fetch(`${API}/projects/${projectId}/sessions`)
   if (!resp.ok) return []
   return resp.json()
 }
@@ -136,6 +153,16 @@ function readDroppedFile(entry: FileSystemFileEntry): Promise<File> {
   return new Promise((resolve, reject) => {
     entry.file(resolve, reject)
   })
+}
+
+function projectDeleteDirLabel(dirPath: string) {
+  const normalized = dirPath.replace(/\\/g, "/")
+  if (normalized === "/root" || normalized.startsWith("/root/")) return normalized
+  return normalized.startsWith("/") ? `/root${normalized}` : `/root/${normalized}`
+}
+
+function sessionWorkspaceDeleteDirLabel(sessionId: string) {
+  return `/root/智能助手工作空间/${sessionId}`
 }
 
 function readDroppedDirectory(entry: FileSystemDirectoryEntry): Promise<FileSystemEntry[]> {
@@ -353,6 +380,23 @@ export function AppDevPage() {
     })
     return map
   }, [projects, taskQueries])
+
+  const deletingProjectSessionsQuery = useQuery({
+    queryKey: ["agent-board", "sessions", deletingProject?.id],
+    queryFn: () => fetchProjectSessions(deletingProject!.id),
+    enabled: Boolean(deletingProject),
+  })
+
+  const deletingProjectDirs = useMemo(() => {
+    if (!deletingProject) return []
+    const dirs = [
+      projectDeleteDirLabel(deletingProject.dir_path),
+      ...(deletingProjectSessionsQuery.data ?? []).map((session) =>
+        sessionWorkspaceDeleteDirLabel(session.session_id),
+      ),
+    ]
+    return Array.from(new Set(dirs))
+  }, [deletingProject, deletingProjectSessionsQuery.data])
 
   const projectName = projectNameInput.trim() || projectRequirement.trim() || "新建项目"
   const folderName = nameToFolderName(projectName) || "新建项目"
@@ -631,6 +675,8 @@ export function AppDevPage() {
       {deletingProject ? (
         <DeleteProjectDialog
           project={deletingProject}
+          deleteDirs={deletingProjectDirs}
+          isLoadingDirs={deletingProjectSessionsQuery.isFetching}
           isPending={deleteMutation.isPending}
           onClose={() => setDeletingProject(null)}
           onConfirm={() => deleteMutation.mutate(deletingProject.id)}
@@ -1061,11 +1107,15 @@ function EditProjectDialog({
 
 function DeleteProjectDialog({
   project,
+  deleteDirs,
+  isLoadingDirs,
   isPending,
   onClose,
   onConfirm,
 }: {
   project: AppDevProject
+  deleteDirs: string[]
+  isLoadingDirs: boolean
   isPending: boolean
   onClose: () => void
   onConfirm: () => void
@@ -1092,8 +1142,28 @@ function DeleteProjectDialog({
         </button>
         <h2 className="text-2xl font-semibold tracking-normal text-foreground">删除项目</h2>
         <p className="mt-4 text-base leading-7 text-muted-foreground">
-          删除后将移除「{project.name}」及其所有项目数据，此操作不可撤销。
+          删除后会移除「{project.name}」及其云电脑上的文件目录，此操作不可撤销。
         </p>
+        <div className="mt-5 rounded-xl border border-red-200 bg-red-50/70 p-4 dark:border-red-900/70 dark:bg-red-950/25">
+          <div className="text-sm font-semibold text-red-950 dark:text-red-100">将删除以下文件夹</div>
+          {isLoadingDirs ? (
+            <div className="mt-3 flex items-center gap-2 text-sm text-red-900/70 dark:text-red-100/70">
+              <Loader2 size={15} className="animate-spin" />
+              正在读取关联会话...
+            </div>
+          ) : (
+            <ul className="mt-3 max-h-36 space-y-2 overflow-auto text-sm text-red-950 dark:text-red-100">
+              {deleteDirs.map((dir) => (
+                <li
+                  key={dir}
+                  className="rounded-md border border-red-200/80 bg-white/75 px-3 py-2 font-mono text-[13px] leading-5 dark:border-red-900/70 dark:bg-red-950/30"
+                >
+                  {dir}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
 
         <div className="mt-7 flex justify-end gap-3">
           <button
