@@ -6,6 +6,7 @@ import { Lightbulb, Pencil } from "lucide-react"
 import { useQueryClient } from "@tanstack/react-query"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
+import { SessionSettingsMenu } from "../session/SessionSettingsMenu"
 
 export function SessionTitleBar() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
@@ -140,6 +141,9 @@ export function SessionTitleBar() {
           ) : null}
         </div>
       )}
+      {activeSessionId && session && isOwner ? (
+        <SessionSettingsMenu session={session} side="bottom" />
+      ) : null}
     </div>
   )
 }

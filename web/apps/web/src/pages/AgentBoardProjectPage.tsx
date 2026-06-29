@@ -985,6 +985,7 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
               <RightPanel
                 extraTabs={factoryExtraTabs}
                 showAppDevBoard={false}
+                sessionId={activeSession?.session_id ?? null}
               />
               </Panel>
             </>

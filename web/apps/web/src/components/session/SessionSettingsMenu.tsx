@@ -8,6 +8,7 @@ import { useEffect, useState } from "react"
 import { toast } from "sonner"
 
 type ReplaySpeed = 1 | 2 | 5
+type PopoverSide = "top" | "right" | "bottom" | "left"
 
 const SPEED_OPTIONS: Array<{ value: ReplaySpeed; label: string }> = [
   { value: 1, label: "1x" },
@@ -15,7 +16,10 @@ const SPEED_OPTIONS: Array<{ value: ReplaySpeed; label: string }> = [
   { value: 5, label: "5x" },
 ]
 
-export function SessionSettingsMenu({ session }: { session: SessionInfo }) {
+export function SessionSettingsMenu({
+  session,
+  side = "top",
+}: { session: SessionInfo; side?: PopoverSide }) {
   const initialSpeed =
     session.replay_state?.status === "replay"
       ? ((session.replay_state.speed as ReplaySpeed | undefined) ?? 1)
@@ -112,7 +116,7 @@ export function SessionSettingsMenu({ session }: { session: SessionInfo }) {
         </button>
       </PopoverTrigger>
       <PopoverContent
-        side="top"
+        side={side}
         align="end"
         sideOffset={10}
         collisionPadding={12}

@@ -93,17 +93,22 @@ function TabBar({
 export function RightPanel({
   extraTabs,
   showAppDevBoard = true,
-}: { extraTabs?: ExtraTab[]; showAppDevBoard?: boolean } = {}) {
-  const activeSessionId = useSessionStore((state) => state.activeSessionId)
+  sessionId,
+}: { extraTabs?: ExtraTab[]; showAppDevBoard?: boolean; sessionId?: string | null } = {}) {
+  const globalActiveSessionId = useSessionStore((state) => state.activeSessionId)
+  const activeSessionId = sessionId === undefined ? globalActiveSessionId : sessionId
   const solutionId = useSessionStore(
     (state) => state.sessions.find((s) => s.id === activeSessionId)?.solution_id,
   )
   const isAppDev = solutionId === "app-dev"
 
   const storeTab = useUiStore((state) => state.activeRightTab)
+  const rightTabActivationId = useUiStore((state) => state.rightTabActivationId)
   const setStoreTab = useUiStore((state) => state.setActiveRightTab)
   const [localTab, setLocalTab] = useState<string | null>(null)
-  const tab = localTab ?? storeTab
+  const activationRef = useRef(rightTabActivationId)
+  const routedStoreTab = storeTab === "preview" && activeSessionId ? "files" : storeTab
+  const tab = localTab ?? routedStoreTab
   const setTab = useCallback(
     (next: string) => {
       const knownTabs: string[] = ["situation", "preview", "skill-test", "vibe-service", "vibe-preview", "vibe-access", "vibe-board"]
@@ -150,6 +155,12 @@ export function RightPanel({
     artifacts.length === 0
   // Refetch skill file status when streaming completes
   useEffect(() => {
+    if (activationRef.current === rightTabActivationId) return
+    activationRef.current = rightTabActivationId
+    setLocalTab(null)
+  }, [rightTabActivationId])
+
+  useEffect(() => {
     if (!isStreaming) {
       void refetchSkillFile()
     }
@@ -178,6 +189,7 @@ export function RightPanel({
     }
     if (hasSkillTest) result.push(["skill-test", "测试 SKILL"])
     if (isAppDev) {
+      result.push(["vibe-preview", "预览"])
       result.push(["vibe-access", "访问地址"])
       if (showAppDevBoard) {
         result.push(["vibe-board", "看板"])
@@ -221,11 +233,11 @@ export function RightPanel({
       <div className="min-h-0 flex-1">
         {effectiveTab === "preview" ? (
           <Suspense fallback={<PanelLoading label="加载预览面板中..." />}>
-            {isAppDev && activeSessionId ? (
-              <AppDevPreviewPanel sessionId={activeSessionId} />
-            ) : (
-              <PreviewPanel artifacts={artifacts} activeIndex={activeIndex} />
-            )}
+            <PreviewPanel artifacts={artifacts} activeIndex={activeIndex} />
+          </Suspense>
+        ) : effectiveTab === "vibe-preview" && activeSessionId ? (
+          <Suspense fallback={<PanelLoading label="加载预览面板中..." />}>
+            <AppDevPreviewPanel sessionId={activeSessionId} />
           </Suspense>
         ) : effectiveTab === "skill-test" ? (
           <Suspense fallback={<PanelLoading label="加载测试面板中..." />}>
