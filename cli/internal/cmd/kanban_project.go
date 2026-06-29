@@ -166,7 +166,6 @@ func renderKanbanProject(data any) string {
 	fmt.Fprintf(&b, "看板项目 #%d\n", project.ID)
 	format.PrependLabel(&b, "Name", project.Name)
 	format.PrependLabel(&b, "Status", project.Status)
-	format.PrependLabel(&b, "Directory", project.DirPath)
 	format.PrependLabel(&b, "Gitea Repo", project.GiteaRepo)
 	format.PrependLabel(&b, "Gitea Host", project.GiteaHost)
 	format.PrependLabel(&b, "Created", project.CreatedAt)

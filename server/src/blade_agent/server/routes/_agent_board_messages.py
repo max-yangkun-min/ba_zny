@@ -7,12 +7,11 @@ from blade_agent.host.agent_board.models import AgentBoardProject, AgentBoardTas
 
 def build_project_bootstrap_message(project: AgentBoardProject) -> str:
     return (
-        "本项目刚刚创建，用户选择了以下文件夹。当前会话已使用 app-dev/default 角色启动，"
+        "本项目刚刚创建。当前会话已使用 app-dev/default 角色启动，"
         "本地 agent_board skill 已可用。\n\n"
         f"- project_id: {project.id}\n"
         f"- 项目名称: {project.name}\n"
         f"- 项目描述: {project.description or '未填写'}\n"
-        f"- 用户选择的文件夹: {project.dir_path}\n"
         f"- 当前 Gitea repo: {project.gitea_repo or '未配置'}\n\n"
         "第一步必须直接执行 `blade skill use agent_board`；不要先执行 `blade skill search`、"
         "不要查看 `blade kanban --help`，也不要 WebSearch。读取该 skill 后，按其中的"
@@ -32,7 +31,6 @@ def build_project_bootstrap_display_message(project: AgentBoardProject) -> str:
         f"- 项目 ID：{project.id}\n"
         f"- 项目名称：{project.name}\n"
         f"- 项目描述：{project.description or '未填写'}\n"
-        f"- 项目文件夹：{project.dir_path}\n"
         f"- 代码仓库：{project.gitea_repo or '正在初始化'}\n\n"
         "我会先完成项目仓库初始化：创建或确认代码仓库、保护主分支，并把结果写回项目记录。"
         "完成后会报告项目已就绪以及最终代码仓库。"

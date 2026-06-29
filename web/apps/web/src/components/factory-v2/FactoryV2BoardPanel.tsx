@@ -209,12 +209,10 @@ function normalizeText(value?: string | null) {
 function buildProjectContext(project: FactoryV2ProjectBoardProject | null) {
   const name = normalizeText(project?.name)
   const description = normalizeText(project?.description)
-  const dirPath = normalizeText(project?.dir_path)
   const repo = normalizeText(project?.gitea_repo)
   return [
     `项目名称：${name}`,
     `项目描述：${description}`,
-    `项目所有路径：${dirPath}。你需要先切换到 ${dirPath} 并将它作为工作空间开启工作。`,
     ...(repo ? [`项目对应仓库：${repo}。你需要工作区路径下 .git，如果里面没有对应仓库，git clone 仓库到项目路径中。`] : []),
   ]
     .filter(Boolean)
