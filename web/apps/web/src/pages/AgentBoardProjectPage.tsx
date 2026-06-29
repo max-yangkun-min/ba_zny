@@ -3,6 +3,7 @@ import { CenterPanel } from "@/components/layout/CenterPanel"
 import { RightPanel, type ExtraTab } from "@/components/layout/RightPanel"
 import { AgentBoardHeader } from "@/components/layout/AgentBoardHeader"
 import { HeaderActions } from "@/components/layout/HeaderActions"
+import { VersionBadge } from "@/components/layout/VersionBadge"
 import { AgentBoardPanel } from "@/components/agent-board/AgentBoardPanel"
 import { ProjectChangesPanel } from "@/components/agent-board/ProjectChangesPanel"
 import {
@@ -395,26 +396,24 @@ export function AgentBoardProjectPage() {
     return (
       <div className="flex h-screen overflow-hidden bg-[hsl(var(--card))] text-[hsl(var(--foreground))]">
         <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-[hsl(var(--card))]">
-          <div className="flex h-[60px] shrink-0 items-center gap-3 border-b border-[hsl(var(--border))] px-5">
-            <button
-              type="button"
-              className="shrink-0 rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-              onClick={() => navigate("/projects")}
-              title="返回"
-            >
-              <ArrowLeft size={16} />
-            </button>
-            <span className="grid h-[30px] w-[30px] shrink-0 place-items-center rounded-[9px] bg-blue-600 text-[13px] font-bold text-white">
-              {project ? project.name.charAt(0) : "?"}
-            </span>
-            <div className="min-w-0 max-w-[520px]">
-              <h2 className="truncate text-[15px] font-semibold leading-tight">
-                {getProjectDisplayName(project)}
-              </h2>
-              <p className="truncate font-mono text-[10.5px] text-[hsl(var(--muted-foreground))]">
-                {project?.gitea_repo || project?.dir_path || ""}
-              </p>
+          <div className="relative flex h-[60px] shrink-0 items-center gap-3 border-b border-[hsl(var(--border))] px-5">
+            <div className="flex min-w-0 shrink-0 items-center gap-2.5">
+              <button
+                type="button"
+                className="shrink-0 rounded-md p-1 transition-opacity hover:opacity-80"
+                onClick={() => navigate("/projects")}
+                title="返回软件工厂"
+              >
+                <img src="/images/logo.png" alt="Blade AI" className="h-7" />
+              </button>
+              <div className="min-w-0 leading-none">
+                <div className="text-sm font-semibold leading-4">软件工厂</div>
+                <VersionBadge className="mt-0.5 block" />
+              </div>
             </div>
+            <h1 className="pointer-events-none absolute left-1/2 max-w-[42vw] -translate-x-1/2 truncate text-center text-[17px] font-semibold leading-tight">
+              {project ? getProjectDisplayName(project) : "加载中..."}
+            </h1>
             <div className="flex-1" />
             <nav className="flex min-w-0 items-center gap-1 overflow-x-auto">
               {canonicalTabs.map((tab) => {
@@ -807,18 +806,6 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
     ],
   )
 
-  const openSession = useCallback(
-    (session: AgentBoardSession) => {
-      const url = session.solution_id === "app-dev"
-        ? `/p/${projectId}/chat/${session.session_id}`
-        : session.solution_id
-          ? `/sol/${session.solution_id}/sess/${session.session_id}`
-          : `/chat/${session.session_id}`
-      window.open(url, "_blank", "noopener,noreferrer")
-    },
-    [projectId],
-  )
-
   const removeSession = useCallback(
     async (session: AgentBoardSession) => {
       try {
@@ -847,19 +834,9 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
           />
         ),
       })
-      tabs.push({
-        id: "code",
-        label: "项目文件",
-        render: () => (
-          <CodePanel
-            project={project}
-            sessionId={activeSession?.session_id ?? undefined}
-          />
-        ),
-      })
     }
     return tabs
-  }, [projectId, project, activeSession?.session_id])
+  }, [projectId, project])
 
   const layoutControls = (
     <div className="flex items-center gap-0.5">
@@ -894,7 +871,7 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
     <PanelGroup direction="horizontal" className="h-full overflow-hidden">
       {showLeftPanel ? (
         <>
-          <Panel defaultSize={18} minSize={12}>
+          <Panel id="project-chat-list" order={1} defaultSize={18} minSize={12}>
           {/* Session list */}
           <aside className="h-full overflow-hidden border-r border-[hsl(var(--border))] bg-[#fbfbfc]">
             <div className="relative flex items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3.5 py-3">
@@ -972,44 +949,48 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
         </>
       ) : null}
 
-      <Panel minSize={30}>
-      {/* Session preview */}
-      {activeSession ? (
-        <SessionPreview
-          session={activeSession}
-          title={getSessionTitle(activeSession)}
-          onOpenFull={() => openSession(activeSession)}
-          project={project}
-          task={taskBySessionId[activeSession.session_id] ?? null}
-          onTaskTitleChange={async (taskId, nextTitle) => {
-            await updateBoardTask(projectId, taskId, { title: nextTitle })
-            void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
-          }}
-          onTaskDescriptionChange={async (taskId, nextDescription) => {
-            await updateBoardTask(projectId, taskId, { description: nextDescription })
-            void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
-          }}
-          surface="embedded"
-          layoutControls={layoutControls}
-        />
-      ) : (
-        <div className="relative grid h-full min-w-0 place-items-center overflow-hidden border-r border-[hsl(var(--border))] bg-[hsl(var(--card))] p-8 text-sm text-[hsl(var(--muted-foreground))]">
-          <div className="absolute right-2 top-2">{layoutControls}</div>
-          选择或创建一个对话
-        </div>
-      )}
-      </Panel>
-
-      {showRightPanel ? (
-        <>
-          <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
-          <Panel defaultSize={28} minSize={18}>
-          <RightPanel
-            extraTabs={factoryExtraTabs}
-          />
+      <Panel id="project-main-area" order={2} defaultSize={showLeftPanel ? 82 : 100} minSize={40}>
+        <PanelGroup direction="horizontal" className="h-full overflow-hidden">
+          <Panel id="project-session-preview" order={1} minSize={30}>
+          {/* Session preview */}
+          {activeSession ? (
+            <SessionPreview
+              session={activeSession}
+              title={getSessionTitle(activeSession)}
+              project={project}
+              task={taskBySessionId[activeSession.session_id] ?? null}
+              onTaskTitleChange={async (taskId, nextTitle) => {
+                await updateBoardTask(projectId, taskId, { title: nextTitle })
+                void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
+              }}
+              onTaskDescriptionChange={async (taskId, nextDescription) => {
+                await updateBoardTask(projectId, taskId, { description: nextDescription })
+                void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
+              }}
+              surface="embedded"
+              layoutControls={layoutControls}
+            />
+          ) : (
+            <div className="relative grid h-full min-w-0 place-items-center overflow-hidden border-r border-[hsl(var(--border))] bg-[hsl(var(--card))] p-8 text-sm text-[hsl(var(--muted-foreground))]">
+              <div className="absolute right-2 top-2">{layoutControls}</div>
+              选择或创建一个对话
+            </div>
+          )}
           </Panel>
-        </>
-      ) : null}
+
+          {showRightPanel ? (
+            <>
+              <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
+              <Panel id="project-right-panel" order={2} defaultSize={28} minSize={18}>
+              <RightPanel
+                extraTabs={factoryExtraTabs}
+                showAppDevBoard={false}
+              />
+              </Panel>
+            </>
+          ) : null}
+        </PanelGroup>
+      </Panel>
     </PanelGroup>
   )
 }
@@ -1019,7 +1000,6 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
 function SessionPreview({
   session,
   title,
-  onOpenFull,
   project,
   task,
   onTaskTitleChange,
@@ -1029,7 +1009,6 @@ function SessionPreview({
 }: {
   session: AgentBoardSession
   title: string
-  onOpenFull: () => void
   project: AgentBoardProject | null
   task: AgentBoardBoardTask | null
   onTaskTitleChange: (taskId: number, nextTitle: string) => Promise<void>
@@ -1119,7 +1098,7 @@ function SessionPreview({
       }
     >
       {/* Header */}
-      <div className="flex items-center justify-between gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5">
+      <div className="flex h-[38px] items-center justify-between gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3">
         {editing ? (
           <div className="flex min-w-0 flex-1 items-center gap-1">
             <input
@@ -1163,15 +1142,6 @@ function SessionPreview({
         )}
         <div className="flex items-center gap-1">
           {layoutControls}
-          <button
-            type="button"
-            className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-            onClick={onOpenFull}
-            title="在新窗口打开"
-            aria-label="在新窗口打开"
-          >
-            <ArrowUpRight size={14} />
-          </button>
         </div>
       </div>
 

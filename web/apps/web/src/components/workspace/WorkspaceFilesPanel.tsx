@@ -12,6 +12,8 @@ interface WorkspaceFilesPanelProps {
   title?: string
   rootPath?: string
   readOnly?: boolean
+  expandedDirs?: Set<string>
+  onExpandedDirsChange?: (dirs: Set<string>) => void
   onShareFile?: (path: string, name: string) => Promise<void>
   onSync?: () => Promise<void>
   allowDelete?: boolean

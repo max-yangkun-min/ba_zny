@@ -1,6 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { FileText, FolderTree, FolderUp, Loader2, PanelRightOpen, RefreshCw, Upload } from "lucide-react"
-import { type ChangeEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react"
+import {
+  type ChangeEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import { uploadFiles } from "../../api/sessions"
 import { isUiMeta } from "../../lib/ui-meta"
 import { cn } from "../../lib/utils"
@@ -25,6 +33,8 @@ interface WorkspaceFilesPanelProps {
   title?: string
   rootPath?: string
   readOnly?: boolean
+  expandedDirs?: Set<string>
+  onExpandedDirsChange?: (dirs: Set<string>) => void
   onShareFile?: (path: string, name: string) => Promise<void>
   onSync?: () => Promise<void>
   allowDelete?: boolean
@@ -54,6 +64,8 @@ export function WorkspaceFilesPanel({
   title = "工作区",
   rootPath = ".",
   readOnly = false,
+  expandedDirs: controlledExpandedDirs,
+  onExpandedDirsChange,
   onShareFile,
   onSync,
   allowDelete = false,
@@ -62,7 +74,8 @@ export function WorkspaceFilesPanel({
   listDir,
   queryKeyScope,
 }: WorkspaceFilesPanelProps) {
-  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set())
+  const [internalExpandedDirs, setInternalExpandedDirs] = useState<Set<string>>(new Set([rootPath]))
+  const expandedDirs = controlledExpandedDirs ?? internalExpandedDirs
   const [isUploading, setIsUploading] = useState(false)
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
   const [uploadFileCount, setUploadFileCount] = useState(0)
@@ -75,6 +88,16 @@ export function WorkspaceFilesPanel({
     sessionId ? (state.messages[sessionId] ?? EMPTY_MESSAGES) : EMPTY_MESSAGES,
   )
   const pushArtifact = useUiStore((state) => state.pushArtifact)
+
+  const updateExpandedDirs = useCallback(
+    (dirs: Set<string>) => {
+      if (!controlledExpandedDirs) {
+        setInternalExpandedDirs(dirs)
+      }
+      onExpandedDirsChange?.(dirs)
+    },
+    [controlledExpandedDirs, onExpandedDirsChange],
+  )
 
   const inlineResources = useMemo<InlineResourceItem[]>(() => {
     if (!sessionId) return []
@@ -181,11 +204,9 @@ export function WorkspaceFilesPanel({
       })
 
       if (targetDir !== ".") {
-        setExpandedDirs((prev) => {
-          const next = new Set(prev)
-          next.add(targetDir)
-          return next
-        })
+        const next = new Set(expandedDirs)
+        next.add(targetDir)
+        updateExpandedDirs(next)
       }
 
       if (result.failed.length > 0) {
@@ -336,7 +357,8 @@ export function WorkspaceFilesPanel({
             key={sessionId ?? "workspace-empty"}
             sessionId={sessionId}
             enableEditor={enableEditor}
-            onExpandedDirsChange={setExpandedDirs}
+            expandedDirs={expandedDirs}
+            onExpandedDirsChange={updateExpandedDirs}
             rootPath={rootPath}
             readOnly={readOnly}
             onShareFile={onShareFile}

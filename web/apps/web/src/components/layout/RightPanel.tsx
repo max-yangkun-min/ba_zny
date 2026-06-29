@@ -90,7 +90,10 @@ function TabBar({
   )
 }
 
-export function RightPanel({ extraTabs }: { extraTabs?: ExtraTab[] } = {}) {
+export function RightPanel({
+  extraTabs,
+  showAppDevBoard = true,
+}: { extraTabs?: ExtraTab[]; showAppDevBoard?: boolean } = {}) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const solutionId = useSessionStore(
     (state) => state.sessions.find((s) => s.id === activeSessionId)?.solution_id,
@@ -176,10 +179,12 @@ export function RightPanel({ extraTabs }: { extraTabs?: ExtraTab[] } = {}) {
     if (hasSkillTest) result.push(["skill-test", "测试 SKILL"])
     if (isAppDev) {
       result.push(["vibe-access", "访问地址"])
-      result.push(["vibe-board", "看板"])
+      if (showAppDevBoard) {
+        result.push(["vibe-board", "看板"])
+      }
     }
     return result
-  }, [hasPlan, hasSkillTest, isAppDev, extraTabs, activeSessionId])
+  }, [hasPlan, hasSkillTest, isAppDev, showAppDevBoard, extraTabs, activeSessionId])
 
   // Fall back to "preview" if current tab is no longer valid
   const effectiveTab = useMemo(() => {
@@ -230,7 +235,7 @@ export function RightPanel({ extraTabs }: { extraTabs?: ExtraTab[] } = {}) {
           <Suspense fallback={<PanelLoading label="加载访问地址中..." />}>
             <AccessUrlPanel sessionId={activeSessionId} />
           </Suspense>
-        ) : effectiveTab === "vibe-board" && activeSessionId ? (
+        ) : effectiveTab === "vibe-board" && showAppDevBoard && activeSessionId ? (
           <Suspense fallback={<PanelLoading label="加载看板中..." />}>
             <AppDevBoardPanel sessionId={activeSessionId} />
           </Suspense>

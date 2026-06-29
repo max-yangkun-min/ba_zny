@@ -34,6 +34,8 @@ interface FileTreeProps {
   sessionId: string | null
   checkActiveSession?: boolean
   enableEditor?: boolean
+  expandedDirs?: Set<string>
+  defaultExpandedDirs?: Set<string>
   onExpandedDirsChange?: (dirs: Set<string>) => void
   rootPath?: string
   readOnly?: boolean
@@ -48,6 +50,8 @@ export function FileTree({
   sessionId,
   checkActiveSession = true,
   enableEditor = false,
+  expandedDirs: controlledExpandedDirs,
+  defaultExpandedDirs,
   onExpandedDirsChange,
   rootPath = ROOT_PATH,
   readOnly = false,
@@ -58,7 +62,10 @@ export function FileTree({
   queryKeyScope,
 }: FileTreeProps) {
   const pushArtifact = useUiStore((state) => state.pushArtifact)
-  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set([rootPath]))
+  const [internalExpandedDirs, setInternalExpandedDirs] = useState<Set<string>>(
+    () => new Set(defaultExpandedDirs ?? [rootPath]),
+  )
+  const expandedDirs = controlledExpandedDirs ?? internalExpandedDirs
   const [selectedPath, setSelectedPath] = useState<string | undefined>()
   const [openingFilePath, setOpeningFilePath] = useState<string | null>(null)
   const isStreaming = useChatStore((s) => (sessionId ? (s.isStreaming[sessionId] ?? false) : false))
@@ -66,7 +73,9 @@ export function FileTree({
   const prevStreamingRef = useRef(isStreaming)
 
   const applyExpandedDirs = useEffectEvent((dirs: Set<string>) => {
-    setExpandedDirs(dirs)
+    if (!controlledExpandedDirs) {
+      setInternalExpandedDirs(dirs)
+    }
     onExpandedDirsChange?.(dirs)
   })
 
@@ -608,13 +617,33 @@ function FileNode({
     }
   }
 
+  const openEntry = () => {
+    if (isRenaming) return
+    onSelectPath(entry.path)
+    void onOpenFile(entry.path, entry.name)
+  }
+
   return (
     <div
-      className={cn(TREE_ROW_CLASS, isSelected && "bg-muted")}
+      className={cn(
+        TREE_ROW_CLASS,
+        "items-center gap-1.5 py-1.5",
+        isSelected && "bg-muted",
+      )}
       draggable={!isRenaming}
+      role={!isRenaming ? "button" : undefined}
+      tabIndex={!isRenaming ? 0 : undefined}
+      onClick={openEntry}
       onDragStart={(e) => {
         e.dataTransfer.setData("application/blade-file-ref", JSON.stringify({ path: entry.path, name: entry.name }))
         e.dataTransfer.effectAllowed = "copy"
+      }}
+      onKeyDown={(event) => {
+        if (isRenaming) return
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault()
+          openEntry()
+        }
       }}
     >
       <span className="size-5 shrink-0" />
@@ -640,22 +669,16 @@ function FileNode({
           }}
         />
       ) : (
-        <button
-          type="button"
-          className="flex min-w-0 flex-1 cursor-pointer items-center border-none bg-transparent p-0 text-left"
-          onClick={() => {
-            onSelectPath(entry.path)
-            void onOpenFile(entry.path, entry.name)
-          }}
-        >
+        <div className="flex min-w-0 flex-1 items-center text-left">
           <FileTreeName className="min-w-0 flex-1">{entry.name}</FileTreeName>
           <FileTagList tags={entry.tags} />
-        </button>
+        </div>
       )}
       {isOpening ? (
         <Loader2 size={12} className="ml-auto shrink-0 animate-spin text-[hsl(var(--muted-foreground))]" />
-      ) : !readOnly ? (
-        <FileTreeActions className="ml-auto hidden shrink-0 group-hover:flex">
+      ) : null}
+      {!isOpening && !readOnly ? (
+        <FileTreeActions className="ml-auto hidden shrink-0 group-hover:flex group-focus-within:flex">
           <TreeActionButton
             onClick={() => {
               const anchor = document.createElement("a")
@@ -720,8 +743,8 @@ function FileNode({
             )}
           </TreeActionButton>
         </FileTreeActions>
-      ) : allowDelete ? (
-        <FileTreeActions className="ml-auto hidden shrink-0 group-hover:flex">
+      ) : !isOpening && allowDelete ? (
+        <FileTreeActions className="ml-auto hidden shrink-0 group-hover:flex group-focus-within:flex">
           <TreeActionButton
             disabled={activeAction !== null}
             onClick={() => void handleDelete()}
