@@ -234,7 +234,7 @@ async def test_run_skill_tool_execution_failure_raises_execution_error(
 async def test_use_skill_search_fallback_does_not_recurse_for_inaccessible_skill(
     tmp_path: Path,
 ) -> None:
-    """solution 会话（session_only）：搜索唯一命中会话外技能时应报未找到，而非无限递归。"""
+    """registry 不可达时：搜索唯一命中会话外技能时应报未找到，而非无限递归。"""
     from types import SimpleNamespace
 
     registry = SkillRegistry(tmp_path / "skills", registry_url="")
@@ -248,7 +248,7 @@ async def test_use_skill_search_fallback_does_not_recurse_for_inaccessible_skill
     service = _service(
         tmp_path,
         registry,
-        session_only_resolver=lambda _sid: True,
+        registry_allowed_resolver=lambda _sid: False,
     )
     with pytest.raises(SkillNotFoundError):
         await service.use_skill("s1", "会话外关键词")

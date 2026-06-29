@@ -20,15 +20,13 @@ class FakeRegistry:
         return self
 
 
-def test_solution_skill_tools_disabled_hides_skill_tools() -> None:
+def test_build_mode_tool_registry_includes_all_tools_by_default() -> None:
     registry = FakeRegistry()
 
     result = _build_mode_tool_registry(
         registry,  # type: ignore[arg-type]
         ToolFilter(),
-        skill_tools_enabled=False,
     )
 
     assert result is not None
-    assert registry.exclude_tools is not None
-    assert "skill:ReadSkill" in registry.exclude_tools
+    assert registry.exclude_tools is None

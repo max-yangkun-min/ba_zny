@@ -76,7 +76,6 @@ class SkillKernel:
         user_id_resolver: Callable[[str], str | None] | None = None,
         memory_enabled_resolver: Callable[[str], bool] | None = None,
         registry_token_resolver: Callable[[str], str | None] | None = None,
-        session_only_resolver: Callable[[str], bool] | None = None,
         # 回调返回值约定：
         #   - None = 本次没有发生绑定（已绑定 / 非 ship-attack / skill 未知 / 异常）
         #   - str  = 本次为首次成功绑定，返回绑定后的 intent（用于 emit session:updated）
@@ -94,7 +93,6 @@ class SkillKernel:
         self._user_id_resolver = user_id_resolver
         self._memory_enabled_resolver = memory_enabled_resolver
         self._registry_token_resolver = registry_token_resolver
-        self._session_only_resolver = session_only_resolver
         self._on_first_skill_use = on_first_skill_use
         self._env_resolver = env_resolver
 
@@ -138,11 +136,13 @@ class SkillKernel:
         skill_name: str,
         session_skill_root: Path,
         context: ToolCallContext,
+        *,
+        registry_allowed: bool = True,
     ) -> SkillMeta | None:
-        local_skill = self._resolve_local_skill(skill_name, session_skill_root, context)
+        local_skill = self._resolve_local_skill(skill_name, session_skill_root)
         if local_skill is not None:
             return local_skill
-        if self._session_only(context):
+        if not registry_allowed:
             return None
         session_skill_root.mkdir(parents=True, exist_ok=True)
         registry_token = (
@@ -150,9 +150,6 @@ class SkillKernel:
             if self._registry_token_resolver
             else None
         )
-        # 模型点名拉一个本地/容器都没有的 skill → 走 registry 下载时要求「已安装」：
-        # 没装(未 star)就只拿到「未安装」提示，引导去能力中心装。系统加载(primary/
-        # solution/bound/编辑器)不走这条，不受影响。
         return self._skill_registry.resolve_skill(
             skill_name,
             session_skill_root,
@@ -165,10 +162,9 @@ class SkillKernel:
         skill_name: str,
         session_skill_root: Path,
         context: ToolCallContext,
+        *,
+        registry_allowed: bool = True,
     ) -> SkillMeta | None:
-        """优先级：**会话级 → 容器全局 → registry（缓存/下载）**。容器全局（含用户
-        ``npx -g`` 装的）优先于 registry 解析/下载，避免被同名 registry skill 静默
-        shadow。惰性：会话命中就不查容器（少一次容器 exec）。"""
         session = self._match_in(
             skill_name, self._skill_registry.get_session_skills(session_skill_root),
         )
@@ -179,15 +175,18 @@ class SkillKernel:
             match = self._match_in(skill_name, container)
             if match is not None:
                 return match
-        return self._resolve_skill(skill_name, session_skill_root, context)
+        return self._resolve_skill(
+            skill_name, session_skill_root, context, registry_allowed=registry_allowed,
+        )
 
     async def _get_skill_content(
         self,
         skill_name: str,
         session_skill_root: Path,
         context: ToolCallContext,
+        *,
+        registry_allowed: bool = True,
     ) -> tuple[SkillMeta | None, str | None, bool]:
-        # 优先级同 _resolve_skill_async：会话 → 容器全局 → registry（缓存→下载）。
         session = self._match_in(
             skill_name, self._skill_registry.get_session_skills(session_skill_root),
         )
@@ -198,13 +197,11 @@ class SkillKernel:
             match = self._match_in(skill_name, container)
             if match is not None:
                 return match, await self._read_skill_md(context.session_id, match), False
-        if self._session_only(context):
+        if not registry_allowed:
             return None, None, False
-        # registry 缓存（已落本地，不算新下载）
-        cached = self._resolve_local_skill(skill_name, session_skill_root, context)
+        cached = self._resolve_local_skill(skill_name, session_skill_root)
         if cached is not None:
             return cached, await self._read_skill_md(context.session_id, cached), False
-        # registry 远程下载到会话
         meta = self._resolve_skill(skill_name, session_skill_root, context)
         if meta is None:
             return None, None, False
@@ -269,16 +266,12 @@ class SkillKernel:
         self,
         skill_name: str,
         session_skill_root: Path,
-        context: ToolCallContext,
     ) -> SkillMeta | None:
-        """会话级 + registry（缓存）解析；容器全局由更高层 _match_in 在 registry 前处理。"""
         session = self._match_in(
             skill_name, self._skill_registry.get_session_skills(session_skill_root),
         )
         if session is not None:
             return session
-        if self._session_only(context):
-            return None
         if self._skill_registry.has(skill_name):
             return self._skill_registry.get(skill_name)
         matches = self._compact_skill_matches(
@@ -357,7 +350,6 @@ class SkillKernel:
         self,
         session_skill_root: Path,
         *,
-        context: ToolCallContext | None = None,
         limit: int = 30,
     ) -> list[str]:
         skill_ids = {
@@ -365,12 +357,11 @@ class SkillKernel:
             for meta in self._skill_registry.get_session_skills(session_skill_root)
             if meta.skill_id
         }
-        if not self._session_only(context):
-            skill_ids.update(
-                meta.skill_id
-                for meta in self._skill_registry.all_unique()
-                if meta.skill_id
-            )
+        skill_ids.update(
+            meta.skill_id
+            for meta in self._skill_registry.all_unique()
+            if meta.skill_id
+        )
         return sorted(skill_ids)[:limit]
 
     def _skill_state_dir(
@@ -414,11 +405,6 @@ class SkillKernel:
             if (candidate / ".agent").exists() or (candidate / ".agents").exists():
                 return candidate
         return current
-
-    def _session_only(self, context: ToolCallContext | None = None) -> bool:
-        if context is None or self._session_only_resolver is None:
-            return False
-        return bool(self._session_only_resolver(context.session_id))
 
     def _session_skill_root(
         self,

@@ -20,7 +20,6 @@ from blade_agent.host.orchestrator import (
     PromptBuildResult,
     PromptBuilder,
 )
-from blade_agent.host.orchestrator.chat import _build_mode_tool_registry
 from blade_agent.host.sessions import ModeId, ModeSpec, SessionConfig, SessionStatus, TemplateId
 from blade_agent.host.sessions.modes import ToolFilter
 from blade_agent.host.tool_host import DynamicToolEntry, SubmitResultToolProvider, build_submit_result_spec
@@ -287,20 +286,6 @@ class _RecordingPromptBuilder:
             system_prompt="system-prompt",
             user_message_injections=("inject-1", "inject-2"),
         )
-
-
-def test_build_mode_tool_registry_excludes_skill_tools_when_disabled() -> None:
-    registry = _RecordingToolRegistry()
-
-    _build_mode_tool_registry(
-        registry,
-        ToolFilter(),
-        skill_tools_enabled=False,
-    )
-
-    assert registry.subset_calls == [
-        (None, {"skill:ReadSkill"}),
-    ]
 
 
 def test_submit_result_spec_injects_err_msg_for_schema() -> None:
@@ -905,7 +890,7 @@ async def test_chat_orchestrator_injects_tracing_headers_and_callbacks(
 
 
 @pytest.mark.asyncio
-async def test_chat_orchestrator_can_disable_solution_skill_tools(
+async def test_chat_orchestrator_skips_auto_search_when_registry_disabled(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -938,14 +923,7 @@ async def test_chat_orchestrator_can_disable_solution_skill_tools(
     await orchestrator.chat(ChatRequest(session_id="session-1", message="hello"))
 
     build_call = prompt_builder.build_calls[0]
-    assert build_call["skills"] == []
-    assert "ReadSkill" not in build_call["base_prompt"]
-    assert tool_registry.subset_calls == [
-        (
-            None,
-            {"skill:ReadSkill"},
-        )
-    ]
+    assert build_call["auto_search_skills"] == []
 
 
 @pytest.mark.asyncio

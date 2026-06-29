@@ -10,17 +10,10 @@ def build_mode_tool_registry(
     registry: ToolRegistry,
     tool_filter: ToolFilter,
     *,
-    skill_tools_enabled: bool = True,
     disable_tools: tuple[str, ...] | list[str] | None = None,
 ) -> MutableLoopToolRegistry:
     include_names = tool_filter.include_names
     exclude_names = set(tool_filter.exclude_names)
-    if not skill_tools_enabled:
-        exclude_names.update(
-            runtime_name
-            for runtime_name in registry.list_runtime_names()
-            if is_skill_tool_runtime(runtime_name)
-        )
     for item in disable_tools or ():
         text = str(item).strip()
         if not text:

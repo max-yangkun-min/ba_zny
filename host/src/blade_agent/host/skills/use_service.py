@@ -134,7 +134,7 @@ class SkillUseService:
         user_id_resolver: Callable[[str], str | None] | None = None,
         memory_enabled_resolver: Callable[[str], bool] | None = None,
         registry_token_resolver: Callable[[str], str | None] | None = None,
-        session_only_resolver: Callable[[str], bool] | None = None,
+        registry_allowed_resolver: Callable[[str], bool] | None = None,
         on_first_skill_use: Callable[[str, str], str | None] | None = None,
         env_resolver: EnvResolver | None = None,
         event_handler_resolver: Callable[[str], EventHandler | None] | None = None,
@@ -150,11 +150,11 @@ class SkillUseService:
             user_id_resolver=user_id_resolver,
             memory_enabled_resolver=memory_enabled_resolver,
             registry_token_resolver=registry_token_resolver,
-            session_only_resolver=session_only_resolver,
             on_first_skill_use=on_first_skill_use,
             env_resolver=env_resolver,
         )
         self._skill_registry = skill_registry
+        self._registry_allowed_resolver = registry_allowed_resolver
         self._event_handler_resolver = event_handler_resolver
 
     def search(self, session_id: str, query: str, *, limit: int = 10) -> dict[str, Any]:
@@ -164,14 +164,20 @@ class SkillUseService:
         context = self._context(session_id)
         session_workspace = self._kernel._session_workspace(context)
         session_skill_root = self._kernel._session_skill_root(context, session_workspace)
-        registry_token = self._kernel._registry_token_resolver(session_id) if self._kernel._registry_token_resolver else None
+        registry_allowed = self._is_registry_allowed(session_id)
+        registry_token = (
+            self._kernel._registry_token_resolver(session_id)
+            if self._kernel._registry_token_resolver and registry_allowed
+            else None
+        )
         results = self._skill_registry.search(
             q,
             top_k=limit,
             session_dir=session_skill_root,
             registry_token=registry_token,
+            session_only=not registry_allowed,
         )
-        return {
+        payload: dict[str, Any] = {
             "results": [
                 {
                     "skill_id": item.skill_id,
@@ -181,6 +187,11 @@ class SkillUseService:
                 for item in results[:limit]
             ]
         }
+        if not registry_allowed:
+            payload["hint"] = (
+                "当前方案不允许搜索技能商店，只能使用会话内已有的技能。"
+            )
+        return payload
 
     async def use_skill(
         self,
@@ -195,22 +206,27 @@ class SkillUseService:
         context = self._context(session_id)
         session_workspace = self._kernel._session_workspace(context)
         session_skill_root = self._kernel._session_skill_root(context, session_workspace)
+        registry_allowed = self._is_registry_allowed(session_id)
         try:
             meta, content, downloaded = await self._kernel._get_skill_content(
                 requested,
                 session_skill_root,
                 context,
+                registry_allowed=registry_allowed,
             )
         except AmbiguousSkillNameError as exc:
             raise SkillAmbiguousError(self._candidates(exc.skill_ids)) from exc
         if meta is None or content is None:
-            available = self._kernel._available_local_skill_ids(session_skill_root, context=context)
+            available = self._kernel._available_local_skill_ids(session_skill_root)
             if not _search_fallback:
                 raise SkillNotFoundError(requested, available)
             search_result = self.search(session_id, requested, limit=5)["results"]
-            # 搜索退化只允许一跳：solution 会话（session_only）里搜索可能命中
-            # 会话外的 registry 技能，该技能同样解析失败，无限制递归会死循环
-            if len(search_result) == 1 and search_result[0]["skill_id"] != requested:
+            exact = next((r for r in search_result if r["skill_id"] == requested), None)
+            if exact is not None:
+                return await self.use_skill(
+                    session_id, exact["skill_id"], _search_fallback=False,
+                )
+            if len(search_result) == 1:
                 return await self.use_skill(
                     session_id,
                     search_result[0]["skill_id"],
@@ -265,12 +281,15 @@ class SkillUseService:
         context = self._context(session_id)
         session_workspace = self._kernel._session_workspace(context)
         session_skill_root = self._kernel._session_skill_root(context, session_workspace)
+        registry_allowed = self._is_registry_allowed(session_id)
         try:
-            meta = await self._kernel._resolve_skill_async(skill, session_skill_root, context)
+            meta = await self._kernel._resolve_skill_async(
+                skill, session_skill_root, context, registry_allowed=registry_allowed,
+            )
         except AmbiguousSkillNameError as exc:
             raise SkillAmbiguousError(self._candidates(exc.skill_ids)) from exc
         if meta is None:
-            available = self._kernel._available_local_skill_ids(session_skill_root, context=context)
+            available = self._kernel._available_local_skill_ids(session_skill_root)
             raise SkillNotFoundError(skill, available)
         skill_dir = Path(meta.md_path).parent
         result = await self._kernel._invoke_skill_tool(
@@ -289,6 +308,11 @@ class SkillUseService:
             session_workspace=session_workspace,
             schema=await self._tool_schema(session_id, meta, skill_dir, tool_name),
         )
+
+    def _is_registry_allowed(self, session_id: str) -> bool:
+        if self._registry_allowed_resolver is None:
+            return True
+        return bool(self._registry_allowed_resolver(session_id))
 
     def _context(self, session_id: str) -> ToolCallContext:
         session_workspace = self._kernel._session_workspace_resolver(session_id) if self._kernel._session_workspace_resolver else Path(".")

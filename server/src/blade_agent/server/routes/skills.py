@@ -64,10 +64,6 @@ def _get_owned_session_for_skills(engine: Engine, session_id: str, user_id: str)
         raise HTTPException(404, "Session not found")
     if session.user_id != user_id:
         raise HTTPException(403, "Access denied")
-    if session.solution_id:
-        solution = engine.solution_registry.get(session.solution_id)
-        if solution is not None and not solution.skill_tools_enabled:
-            raise HTTPException(403, "Skill tools are disabled for this session")
     return session
 
 

@@ -207,7 +207,7 @@ class Engine(
                 user_id_resolver=self._resolve_session_user_id,
                 memory_enabled_resolver=self._is_session_memory_enabled,
                 registry_token_resolver=self._resolve_session_registry_token,
-                session_only_resolver=self._is_solution_session,
+                registry_allowed_resolver=self._is_registry_allowed,
                 on_first_skill_use=self._maybe_bind_first_skill,
                 env_resolver=self._resolve_tool_env,
                 event_handler_resolver=self._event_handler_for_session,
@@ -428,9 +428,14 @@ class Engine(
         info = self._session_manager.index.get(session_id)
         return bool(info is None or info.memory_enabled)
 
-    def _is_solution_session(self, session_id: str) -> bool:
+    def _is_registry_allowed(self, session_id: str) -> bool:
         info = self._session_manager.index.get(session_id)
-        return bool(info and info.solution_id)
+        if not info or not info.solution_id:
+            return True
+        solution = self._solution_registry.get(info.solution_id)
+        if solution is None:
+            return False
+        return solution.skill_tools_enabled
 
     def list_sessions(
         self,

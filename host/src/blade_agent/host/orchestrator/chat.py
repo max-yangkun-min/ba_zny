@@ -104,7 +104,6 @@ from .prompt import (
     build_workspace_tree,
 )
 from .tool_registry_setup import build_mode_tool_registry as _build_mode_tool_registry
-from .tool_registry_setup import is_skill_tool_runtime as _is_skill_tool_runtime
 
 logger = logging.getLogger(__name__)
 
@@ -351,21 +350,12 @@ class ChatOrchestrator:
         mode_registry = _build_mode_tool_registry(
             self._tool_registry,
             effective_tool_filter,
-            skill_tools_enabled=solution.skill_tools_enabled if solution is not None else True,
             disable_tools=getattr(session_info, "disable_tools", ()),
         )
         if request.headless:
             inject_submit_result_tool(mode_registry, request.output_schema)
         if paused_dynamic_tools:
-            entries_to_load = (
-                [
-                    entry
-                    for entry in paused_dynamic_tools
-                    if not _is_skill_tool_runtime(getattr(entry, "runtime_name", ""))
-                ]
-                if solution is not None and not solution.skill_tools_enabled
-                else list(paused_dynamic_tools)
-            )
+            entries_to_load = list(paused_dynamic_tools)
             if entries_to_load:
                 mode_registry.load_dynamic_tools(entries_to_load)
         effective_max_turns = self._resolve_max_turns(mode)
@@ -420,7 +410,7 @@ class ChatOrchestrator:
             current_skill=current_skill,
             memory_enabled=memory_enabled,
             registry_token=request.registry_token,
-            skill_tools_enabled=solution.skill_tools_enabled if solution is not None else True,
+            registry_allowed=solution.skill_tools_enabled if solution is not None else True,
             sandbox_agents_md=sandbox_agents_md,
             sandbox_skills=sandbox_skills,
             headless=request.headless,
@@ -949,7 +939,7 @@ class ChatOrchestrator:
         current_skill: str | None = None,
         memory_enabled: bool = True,
         registry_token: str | None = None,
-        skill_tools_enabled: bool = True,
+        registry_allowed: bool = True,
         sandbox_agents_md: str | None = None,
         sandbox_skills: list | None = None,
         headless: bool = False,
@@ -973,12 +963,10 @@ class ChatOrchestrator:
 
         session_skills = (
             self._skill_registry.get_session_skills(session_dir)
-            if self._skill_registry is not None and skill_tools_enabled
+            if self._skill_registry is not None
             else []
         )
-        # 并入沙盒全局 skill（内置 + npx -g 装的），按 skill_id 去重（会话级优先），
-        # 让全局新装的 skill 自动出现在 <available_skills>。
-        if sandbox_skills and skill_tools_enabled:
+        if sandbox_skills:
             seen_ids = {m.skill_id for m in session_skills}
             session_skills = list(session_skills) + [
                 m for m in sandbox_skills if m.skill_id not in seen_ids
@@ -987,7 +975,7 @@ class ChatOrchestrator:
             self._skill_registry.auto_search(
                 message, session_dir=session_dir, registry_token=registry_token,
             )
-            if self._skill_registry is not None and message is not None and solution is None
+            if self._skill_registry is not None and message is not None and registry_allowed
             else []
         )
         remote_auto_search = [item for item in auto_search_results if not item.local]
@@ -1012,7 +1000,7 @@ class ChatOrchestrator:
             session_id=session_id,
             user_id=session_user_id,
             mode=mode,
-            base_prompt=DEFAULT_BASE_PROMPT if skill_tools_enabled else DEFAULT_NO_SKILL_BASE_PROMPT,
+            base_prompt=DEFAULT_BASE_PROMPT if registry_allowed else DEFAULT_NO_SKILL_BASE_PROMPT,
             tools=tools,
             skills=session_skills,
             memory=memories_text,

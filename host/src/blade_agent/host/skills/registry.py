@@ -823,6 +823,7 @@ class SkillRegistry:
         *,
         session_dir: Path | None = None,
         registry_token: str | None = None,
+        session_only: bool = False,
     ) -> list[SkillMeta]:
         session_skills_root = self._normalize_session_skills_root(session_dir)
         seen: set[str] = set()
@@ -840,6 +841,9 @@ class SkillRegistry:
             ):
                 seen.add(key)
                 results.append(session_skill)
+
+        if session_only:
+            return results[:top_k]
 
         for local_skill in self.all_unique():
             key = local_skill.skill_id

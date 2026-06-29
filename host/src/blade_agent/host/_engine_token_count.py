@@ -199,24 +199,12 @@ class EngineTokenCountMixin:
         session_info = self.get_session(session_id)
         if session_info is None:
             raise ValueError(f"Session '{session_id}' not found")
-        resolved = resolve_for_db(
-            solution_id=getattr(session_info, "solution_id", None),
-            template_id=getattr(session_info, "template_id", None),
-        )
-        resolved_kind = resolved.kind
-        resolved_id = resolved.id
-
-        skill_tools_enabled = True
-        if resolved_kind == "solution" and self._solution_registry is not None:
-            solution = self._solution_registry.get(resolved_id)
-            skill_tools_enabled = solution.skill_tools_enabled
 
         mode_id = self._session_manager.get_mode(session_id)
         mode = self._session_manager.mode_manager.get_spec(mode_id)
         mode_registry = _build_mode_tool_registry(
             self._tool_registry,
             mode.tool_filter,
-            skill_tools_enabled=skill_tools_enabled,
         )
         return mode_registry.to_llm_schema()
 

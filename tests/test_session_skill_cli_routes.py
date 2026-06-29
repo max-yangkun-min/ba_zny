@@ -104,13 +104,6 @@ def test_session_skill_route_rejects_other_user() -> None:
     assert response.status_code == 403
 
 
-def test_session_skill_route_rejects_skill_disabled_solution() -> None:
-    with _client(_FakeEngine(solution_id="no-skills", enabled=False)) as client:
-        response = client.post("/api/sessions/s1/skills:use", json={"skill": "demo"})
-
-    assert response.status_code == 403
-
-
 def test_session_skill_route_allows_missing_solution_metadata() -> None:
     with _client(_FakeEngine(solution_id="missing")) as client:
         response = client.post("/api/sessions/s1/skills:use", json={"skill": "demo"})
