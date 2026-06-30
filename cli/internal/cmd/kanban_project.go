@@ -129,8 +129,9 @@ func newKanbanProjectUpdateCmd() *cobra.Command {
 
 func newKanbanProjectBootstrapCmd() *cobra.Command {
 	var projectID string
+	var includePath string
 	c := &cobra.Command{
-		Use:   "bootstrap --project-id <id>",
+		Use:   "bootstrap --project-id <id> [--include <path>]",
 		Short: "一次性创建或确认项目仓库并写回看板项目",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -142,14 +143,19 @@ func newKanbanProjectBootstrapCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			body := map[string]any{}
+			if includePath != "" {
+				body["include_path"] = includePath
+			}
 			var project kanbanProject
-			if err := cli.Post(kanbanProjectPath(projectID)+"/bootstrap", map[string]any{}, &project); err != nil {
+			if err := cli.Post(kanbanProjectPath(projectID)+"/bootstrap", body, &project); err != nil {
 				return err
 			}
 			return format.Render(os.Stdout, currentFormatOptions(), project, renderKanbanProject)
 		},
 	}
 	addProjectIDFlag(c, &projectID)
+	c.Flags().StringVar(&includePath, "include", "", "导入文件目录路径，初始化时提交到仓库")
 	return c
 }
 

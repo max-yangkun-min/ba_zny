@@ -3812,6 +3812,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent-board/projects/{project_id}/export-git": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Project Git
+         * @description 通过 Gitea API 下载项目仓库 zip（仅 git 跟踪的文件）。
+         */
+        get: operations["export_project_git_api_agent_board_projects__project_id__export_git_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent-board/projects/{project_id}/pull-requests": {
         parameters: {
             query?: never;
@@ -15217,6 +15237,43 @@ export interface operations {
         };
     };
     bootstrap_project_repo_api_agent_board_projects__project_id__bootstrap_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_project_git_api_agent_board_projects__project_id__export_git_get: {
         parameters: {
             query?: never;
             header?: never;

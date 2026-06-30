@@ -81,6 +81,7 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
                 user.id,
                 _MOCK_AUTO_API_KEY_NAME,
                 plaintext,
+                restore_revoked=True,
             )
         except ApiKeyQuotaExceeded:
             return

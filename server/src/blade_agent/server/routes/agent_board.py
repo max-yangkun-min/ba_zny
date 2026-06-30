@@ -70,6 +70,7 @@ APP_DEV_SOLUTION_ID = "app-dev"
 APP_DEV_DEFAULT_ROLE_ID = "default"
 
 
+
 def agent_board_project_room(project_id: int) -> str:
     return f"agent-board:project:{project_id}"
 
@@ -211,7 +212,10 @@ def _get_project_or_404(project_id: int, user_id: str):
 
 
 def _start_project_bootstrap(
-    project: AgentBoardProject, user_id: str, uploaded_files: list[str] | None = None
+    project: AgentBoardProject,
+    user_id: str,
+    uploaded_files: list[str] | None = None,
+    has_include: bool = False,
 ) -> str:
     return start_project_bootstrap(
         project,
@@ -222,6 +226,7 @@ def _start_project_bootstrap(
         resolve_dir_path=_resolve_dir_path,
         get_user_home=_get_user_home_or_raise,
         uploaded_files=uploaded_files,
+        has_include=has_include,
     )
 
 
@@ -664,6 +669,7 @@ async def create_project(
     user_id: str = Depends(get_current_user_id),
 ):
     files: list[UploadFile | StarletteUploadFile] = []
+    import_zip: UploadFile | StarletteUploadFile | None = None
     content_type = request.headers.get("content-type", "")
     if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
         form = await request.form()
@@ -672,6 +678,9 @@ async def create_project(
             for item in form.getlist("files")
             if isinstance(item, (UploadFile, StarletteUploadFile))
         ]
+        raw_import = form.get("import_zip")
+        if isinstance(raw_import, (UploadFile, StarletteUploadFile)):
+            import_zip = raw_import
         req = CreateProjectRequest(
             name=str(form.get("name") or ""),
             description=str(form.get("description") or ""),
@@ -704,6 +713,35 @@ async def create_project(
 
     uploaded_files = await write_project_uploads(resolved, files)
 
+    # 导入 zip：解压到 .include/
+    has_include = False
+    if import_zip is not None:
+        import zipfile
+        import io
+
+        include_dir = resolved / ".include"
+        include_dir.mkdir(parents=True, exist_ok=True)
+        zip_data = await import_zip.read()
+        with zipfile.ZipFile(io.BytesIO(zip_data)) as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                # 去掉 zip 内可能的顶层目录前缀
+                parts = info.filename.split("/")
+                # 如果所有文件都在同一个顶层目录下，去掉它
+                rel_path = "/".join(parts[1:]) if len(parts) > 1 and all(
+                    m.filename.startswith(parts[0] + "/") for m in zf.infolist() if not m.is_dir()
+                ) else info.filename
+                if not rel_path:
+                    continue
+                # 防止路径穿越
+                dest = (include_dir / rel_path).resolve()
+                if not dest.is_relative_to(include_dir.resolve()):
+                    continue
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(zf.read(info))
+        has_include = True
+
     project = store.create(
         user_id=user_id,
         name=req.name,
@@ -716,7 +754,7 @@ async def create_project(
     )
     try:
         initialization_session_id = _start_project_bootstrap(
-            project, user_id, uploaded_files=uploaded_files
+            project, user_id, uploaded_files=uploaded_files, has_include=has_include
         )
     except SandboxPortPoolExhausted as exc:
         store.delete_for_user(project.id, user_id)

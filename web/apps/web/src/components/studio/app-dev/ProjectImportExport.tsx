@@ -319,7 +319,7 @@ export function ExportProjectDialog({
         >
           <X size={18} />
         </button>
-        <h2 className="text-2xl font-semibold tracking-normal text-foreground">导出项目</h2>
+        <h2 className="text-2xl font-semibold tracking-normal text-foreground">导出完整 Session</h2>
         <p className="mt-2 text-base text-muted-foreground">{project.name}</p>
 
         <div className="mt-6 grid gap-4">
@@ -554,7 +554,7 @@ export function ImportProjectDialog({
         >
           <X size={18} />
         </button>
-        <h2 className="text-2xl font-semibold tracking-normal text-foreground">导入项目</h2>
+        <h2 className="text-2xl font-semibold tracking-normal text-foreground">通过完整 Session 创建</h2>
 
         {!preview ? (
           <>

@@ -466,20 +466,20 @@ export function AgentMonitorPage() {
       </div>
 
       <div className="min-h-0 flex-1 overflow-hidden bg-[hsl(var(--muted))]/50 p-3">
-        <section className="grid h-full min-w-0 grid-cols-[260px_minmax(0,1fr)] gap-3">
-          <aside className="min-h-0 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4">
-            <div className="mb-4 flex items-center gap-2 font-medium text-[hsl(var(--foreground))]">
-              <Bot className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />
+        <section className="grid h-full min-w-0 grid-cols-[240px_minmax(0,1fr)] gap-3">
+          <aside className="flex min-h-0 flex-col rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3">
+            <div className="mb-3 flex items-center gap-2 text-[12px] font-medium text-[hsl(var(--foreground))]">
+              <Bot className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
               智能体会话
             </div>
-            <div className="space-y-2 overflow-auto">
+            <div className="min-h-0 flex-1 space-y-1.5 overflow-auto">
               {sessions.map((session) => (
                 <div
                   key={session.session_id}
-                  className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-3"
+                  className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-2.5"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="truncate font-medium text-sm">
+                    <div className="truncate text-[12px] font-medium">
                       {session.label || session.session_type || "未命名会话"}
                     </div>
                     <span
@@ -496,24 +496,24 @@ export function AgentMonitorPage() {
                 </div>
               ))}
               {sessions.length === 0 ? (
-                <div className="rounded-md border border-[hsl(var(--border))] border-dashed p-4 text-[hsl(var(--muted-foreground))] text-sm">
+                <div className="rounded-md border border-[hsl(var(--border))] border-dashed p-3 text-[12px] text-[hsl(var(--muted-foreground))]">
                   还没有会话。
                 </div>
               ) : null}
             </div>
           </aside>
 
-          <section className="min-h-0 min-w-0 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4">
-            <div className="mb-4 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2 font-medium">
-                <FileCode2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+          <section className="flex min-h-0 min-w-0 flex-col rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3">
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-[12px] font-medium">
+                <FileCode2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                 文件写入
               </div>
-              <div className="text-[hsl(var(--muted-foreground))] text-sm">{tabs.length} 个正在显示的文件</div>
+              <div className="text-[12px] text-[hsl(var(--muted-foreground))]">{tabs.length} 个正在显示的文件</div>
             </div>
             {tabs.length > 0 ? (
-              <div className="min-w-0 overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))]">
-                <div className="flex min-w-0 gap-1 overflow-x-auto border-[hsl(var(--border))] border-b bg-[hsl(var(--muted))]/60 px-2 pt-2">
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))]">
+                <div className="flex min-w-0 shrink-0 gap-1 overflow-x-auto border-[hsl(var(--border))] border-b bg-[hsl(var(--muted))]/60 px-2 pt-1.5">
                   {tabs.map((tab) => (
                     <button
                       key={tab.path}
@@ -521,15 +521,15 @@ export function AgentMonitorPage() {
                       onClick={() => setActivePath(tab.path)}
                       className={
                         activeTab?.path === tab.path
-                          ? "flex max-w-[280px] items-center gap-2 rounded-t-md border-[hsl(var(--border))] border-x border-t bg-[hsl(var(--background))] px-3 py-2 text-left text-sm"
-                          : "flex max-w-[220px] items-center gap-2 rounded-t-md px-3 py-2 text-left text-[hsl(var(--muted-foreground))] text-sm hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                          ? "flex max-w-[240px] items-center gap-1.5 rounded-t-md border-[hsl(var(--border))] border-x border-t bg-[hsl(var(--background))] px-2.5 py-1.5 text-left text-[12px]"
+                          : "flex max-w-[200px] items-center gap-1.5 rounded-t-md px-2.5 py-1.5 text-left text-[12px] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
                       }
                       title={tab.path}
                     >
                       {tab.status === "writing" ? (
-                        <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-400" />
+                        <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
                       ) : (
-                        <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                        <Check className="h-3 w-3 shrink-0 text-emerald-400" />
                       )}
                       <span className="truncate font-mono">{fileNameFromPath(tab.path)}</span>
                     </button>
@@ -538,7 +538,7 @@ export function AgentMonitorPage() {
                 {activeTab ? <FileEditorTab tab={activeTab} isDark={isDark} /> : null}
               </div>
             ) : (
-              <div className="flex h-[520px] items-center justify-center rounded-lg border border-[hsl(var(--border))] border-dashed text-[hsl(var(--muted-foreground))]">
+              <div className="flex min-h-0 flex-1 items-center justify-center rounded-lg border border-[hsl(var(--border))] border-dashed text-[12px] text-[hsl(var(--muted-foreground))]">
                 {emptyText}
               </div>
             )}
@@ -560,8 +560,8 @@ function FileEditorTab({ tab, isDark }: { tab: FileTab; isDark: boolean }) {
   }, [tab])
 
   return (
-    <article>
-      <div className="flex items-center justify-between gap-3 border-b border-[hsl(var(--border))] bg-[hsl(var(--background))] px-4 py-3">
+    <article className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <span className="rounded bg-[hsl(var(--muted))] px-2 py-0.5 text-[11px] text-[hsl(var(--muted-foreground))]">
@@ -576,10 +576,10 @@ function FileEditorTab({ tab, isDark }: { tab: FileTab; isDark: boolean }) {
             >
               {tab.status === "writing" ? "正在写入" : "写入完成"}
             </span>
-            <span className="truncate font-mono text-sm">{tab.path}</span>
+            <span className="truncate font-mono text-[12px]">{tab.path}</span>
           </div>
           {tab.description ? (
-            <div className="mt-1 text-[12px] text-[hsl(var(--muted-foreground))]">{tab.description}</div>
+            <div className="mt-1 truncate text-[11px] text-[hsl(var(--muted-foreground))]">{tab.description}</div>
           ) : null}
         </div>
         <span className="shrink-0 text-[11px] text-[hsl(var(--muted-foreground))]">{relativeTime(tab.updatedAt)}</span>
@@ -588,8 +588,8 @@ function FileEditorTab({ tab, isDark }: { tab: FileTab; isDark: boolean }) {
         ref={scrollerRef}
         className={
           isDark
-            ? "h-[620px] overflow-auto bg-[#0d1117] p-4 font-mono text-[12px] leading-5"
-            : "h-[620px] overflow-auto bg-[#f6f8fa] p-4 font-mono text-[12px] leading-5"
+            ? "min-h-0 flex-1 overflow-auto bg-[#0d1117] p-3 font-mono text-[11px] leading-[18px]"
+            : "min-h-0 flex-1 overflow-auto bg-[#f6f8fa] p-3 font-mono text-[11px] leading-[18px]"
         }
       >
         <FileContentPreview tab={tab} isDark={isDark} />
@@ -604,8 +604,8 @@ function FileContentPreview({ tab, isDark }: { tab: FileTab; isDark: boolean }) 
       <div
         className={
           isDark
-            ? "rounded-md bg-[#010409] py-3 text-[#c9d1d9]"
-            : "rounded-md bg-white py-3 text-[#24292f]"
+            ? "max-w-full overflow-hidden rounded-md bg-[#010409] py-2 text-[#c9d1d9]"
+            : "max-w-full overflow-hidden rounded-md bg-white py-2 text-[#24292f]"
         }
       >
         <LineNumberedCode content={finalDisplayContent(tab)} isDark={isDark} />
@@ -617,8 +617,8 @@ function FileContentPreview({ tab, isDark }: { tab: FileTab; isDark: boolean }) 
       <pre
         className={
           isDark
-            ? "whitespace-pre-wrap break-words rounded-md bg-[#033a16] p-3 text-[#aff5b4]"
-            : "whitespace-pre-wrap break-words rounded-md bg-[#dafbe1] p-3 text-[#0f2419]"
+            ? "max-w-full whitespace-pre-wrap break-words rounded-md bg-[#033a16] p-2.5 text-[#aff5b4]"
+            : "max-w-full whitespace-pre-wrap break-words rounded-md bg-[#dafbe1] p-2.5 text-[#0f2419]"
         }
       >
         {tab.content}
@@ -631,8 +631,8 @@ function FileContentPreview({ tab, isDark }: { tab: FileTab; isDark: boolean }) 
       <pre
         className={
           isDark
-            ? "whitespace-pre-wrap break-words rounded-md border border-[#30363d] bg-[#010409] py-2"
-            : "whitespace-pre-wrap break-words rounded-md border border-[#d0d7de] bg-white py-2"
+            ? "max-w-full whitespace-pre-wrap break-words rounded-md border border-[#30363d] bg-[#010409] py-2"
+            : "max-w-full whitespace-pre-wrap break-words rounded-md border border-[#d0d7de] bg-white py-2"
         }
       >
         {lines.map((line, index) => {
@@ -658,7 +658,7 @@ function FileContentPreview({ tab, isDark }: { tab: FileTab; isDark: boolean }) 
     )
   }
   return (
-    <pre className={isDark ? "whitespace-pre-wrap break-words text-[#c9d1d9]" : "whitespace-pre-wrap break-words text-[#24292f]"}>
+    <pre className={isDark ? "max-w-full whitespace-pre-wrap break-words text-[#c9d1d9]" : "max-w-full whitespace-pre-wrap break-words text-[#24292f]"}>
       {tab.content}
     </pre>
   )
@@ -681,14 +681,14 @@ function finalDisplayContent(tab: FileTab) {
 function LineNumberedCode({ content, isDark }: { content: string; isDark: boolean }) {
   const lines = content ? content.split("\n") : [""]
   return (
-    <pre className="m-0">
+    <pre className="m-0 max-w-full">
       {lines.map((line, index) => (
         <span key={`${index}:${line}`} className="flex min-w-0">
           <span
             className={
               isDark
-                ? "w-12 shrink-0 select-none pr-3 text-right text-[#6e7681]"
-                : "w-12 shrink-0 select-none pr-3 text-right text-[#8c959f]"
+                ? "w-10 shrink-0 select-none pr-2 text-right text-[#6e7681]"
+                : "w-10 shrink-0 select-none pr-2 text-right text-[#8c959f]"
             }
           >
             {index + 1}

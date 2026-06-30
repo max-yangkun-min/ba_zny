@@ -34,7 +34,7 @@ flowchart TD
 **在执行任何 Git 远程操作之前**，先配置全局认证头：
 
 ```bash
-git config --global http.extraHeader "Authorization: Basic $(echo -n "git:${GIT_PASSWORD}" | base64)"
+git config --global http.extraHeader "Authorization: Basic $(echo -n "git:${GITEA_TOKEN}" | base64)"
 ```
 
 配置后所有 `clone`、`push`、`pull`、`fetch` 自动携带认证，后续命令无需在 URL 中嵌入密码。
@@ -55,15 +55,15 @@ git clone http://git.example.com:3000/org/repo.git
 
 ### 情况 B：用户只给了仓库路径
 
-如 `system/test`、`org/repo`，用环境变量 `GIT_HOST` 拼接：
+如 `system/test`、`org/repo`，用环境变量 `GITEA_URL` 拼接：
 
 ```bash
-git clone "http://${GIT_HOST}/system/test.git"
+git clone "${GITEA_URL}/system/test.git"
 ```
 
 沙盒环境变量：
-- `GIT_HOST` — 默认 Git 服务器地址（含端口，如 `git.example.com:3000`）
-- `GIT_PASSWORD` — 访问密码（已通过 extraHeader 全局配置，无需手动拼接）
+- `GITEA_URL` — 默认 Git 服务器完整地址（如 `http://host.docker.internal:3000`）
+- `GITEA_TOKEN` — 访问密码（已通过 extraHeader 全局配置，无需手动拼接）
 
 ## 常用操作
 

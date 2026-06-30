@@ -16,7 +16,9 @@ def _format_uploaded_files(uploaded_files: list[str] | None) -> str:
 
 
 def build_project_bootstrap_message(
-    project: AgentBoardProject, uploaded_files: list[str] | None = None
+    project: AgentBoardProject,
+    uploaded_files: list[str] | None = None,
+    has_include: bool = False,
 ) -> str:
     upload_note = ""
     formatted_uploads = _format_uploaded_files(uploaded_files)
@@ -26,6 +28,14 @@ def build_project_bootstrap_message(
             f"{formatted_uploads}\n"
             "如果后续用户要求查看或处理这些资料，优先使用上述工作区相对路径。"
             "本次初始化仍只执行仓库 bootstrap，不要读取这些文件。\n\n"
+        )
+    include_flag = ""
+    if has_include:
+        include_dir = f"{project.dir_path}/.include"
+        include_flag = f" --include {include_dir}"
+        upload_note += (
+            f"\n用户导入了项目文件，已解压到 `{include_dir}`。"
+            "bootstrap 命令需要带上 `--include` 参数，将这些文件提交到仓库初始 commit。\n\n"
         )
     return (
         "本项目刚刚创建。当前会话已使用 app-dev/default 角色启动，"
@@ -39,7 +49,7 @@ def build_project_bootstrap_message(
         "不要查看 `blade kanban --help`，也不要 WebSearch。读取该 skill 后，按其中的"
         "项目初始化说明执行。\n\n"
         "项目仓库初始化必须使用一条命令完成："
-        f"`blade kanban project bootstrap --project-id {project.id}`。"
+        f"`blade kanban project bootstrap --project-id {project.id}{include_flag}`。"
         "该命令会创建或确认 Gitea 仓库、保护主分支并写回项目记录。"
         "命令成功后，本初始化会话的任务就完成了。不要创建、编辑或读取项目文件，"
         "不要实现应用代码，不要启动服务，也不要创建看板卡片；只用一句话报告项目已就绪"
@@ -48,7 +58,9 @@ def build_project_bootstrap_message(
 
 
 def build_project_bootstrap_display_message(
-    project: AgentBoardProject, uploaded_files: list[str] | None = None
+    project: AgentBoardProject,
+    uploaded_files: list[str] | None = None,
+    has_include: bool = False,
 ) -> str:
     formatted_uploads = _format_uploaded_files(uploaded_files)
     upload_note = (
@@ -56,6 +68,7 @@ def build_project_bootstrap_display_message(
         if formatted_uploads
         else ""
     )
+    include_note = "- 已导入项目文件，将随仓库初始化一并提交\n" if has_include else ""
     return (
         "本项目刚刚创建，已进入应用开发工作台。\n\n"
         f"- 项目 ID：{project.id}\n"
@@ -63,6 +76,7 @@ def build_project_bootstrap_display_message(
         f"- 项目描述：{project.description or '未填写'}\n"
         f"- 代码仓库：{project.gitea_repo or '正在初始化'}\n\n"
         f"{upload_note}"
+        f"{include_note}"
         "我会先完成项目仓库初始化：创建或确认代码仓库、保护主分支，并把结果写回项目记录。"
         "完成后会报告项目已就绪以及最终代码仓库。"
     )
