@@ -949,50 +949,52 @@ function CreateProjectDialog({
   }, [onClose])
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-5 sm:items-center">
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-3 sm:items-center">
       <button type="button" aria-label="关闭新建项目" className="absolute inset-0 cursor-default" onClick={onClose} />
       <form
         onSubmit={handleSubmit}
-        className="relative my-6 max-h-[calc(100vh-3rem)] w-full max-w-[840px] overflow-y-auto rounded-2xl bg-card p-10 shadow-xl"
+        className="relative my-3 flex max-h-[calc(100vh-1.5rem)] w-full max-w-[760px] flex-col overflow-hidden rounded-xl bg-card shadow-xl"
       >
         <button
           type="button"
           onClick={onClose}
-          className="absolute right-5 top-5 grid h-9 w-9 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+          className="absolute right-4 top-4 z-10 grid h-8 w-8 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-accent-foreground"
           aria-label="关闭"
         >
-          <X size={18} />
+          <X size={16} />
         </button>
-        <div>
-          <h2 className="text-[28px] font-semibold tracking-normal text-foreground">新建项目</h2>
-          <p className="mt-3 text-xl leading-8 text-muted-foreground">填写信息，智能体会据此在 Gitea 建立仓库与初始化卡片。</p>
-        </div>
-
-        <div className="mt-8 grid gap-7">
-          <label className="grid gap-3">
-            <span className="text-lg font-medium text-foreground">项目名称</span>
-            <input
-              value={projectNameInput}
-              onChange={(event) => onProjectNameChange(event.target.value)}
-              placeholder=""
-              className="min-h-14 rounded-xl border border-input bg-transparent px-5 text-xl text-foreground outline-none focus:border-primary focus:ring-4 focus:ring-primary/15"
-            />
-          </label>
-
-          <label className="grid gap-3">
-            <span className="text-lg font-medium text-foreground">项目描述</span>
-            <textarea
-              value={projectRequirement}
-              onChange={(event) => onProjectRequirementChange(event.target.value)}
-              placeholder=""
-              className="min-h-32 resize-none rounded-xl border border-input bg-transparent px-5 py-4 text-xl leading-8 text-foreground outline-none focus:border-primary focus:ring-4 focus:ring-primary/15"
-            />
-          </label>
-
+        <div className="min-h-0 overflow-y-auto px-7 pb-5 pt-6">
           <div>
-            <div className="mb-3 flex items-center gap-2">
-              <span className="text-lg font-medium text-foreground">项目文件</span>
-              <span className="text-lg text-muted-foreground">· 选填</span>
+            <h2 className="text-2xl font-semibold tracking-normal text-foreground">新建项目</h2>
+            <p className="mt-2 text-[15px] leading-6 text-muted-foreground">填写信息，智能体会据此在 Gitea 建立仓库与初始化卡片。</p>
+          </div>
+
+          <div className="mt-5 grid gap-4">
+            <label className="grid gap-2">
+              <span className="text-sm font-medium text-foreground">项目名称</span>
+              <input
+                value={projectNameInput}
+                onChange={(event) => onProjectNameChange(event.target.value)}
+                placeholder=""
+                className="min-h-11 rounded-lg border border-input bg-transparent px-3.5 text-base text-foreground outline-none focus:border-primary focus:ring-4 focus:ring-primary/15"
+              />
+            </label>
+
+            <label className="grid gap-2">
+              <span className="text-sm font-medium text-foreground">项目描述</span>
+              <textarea
+                value={projectRequirement}
+                onChange={(event) => onProjectRequirementChange(event.target.value)}
+                placeholder=""
+                className="min-h-24 resize-none rounded-lg border border-input bg-transparent px-3.5 py-2.5 text-base leading-6 text-foreground outline-none focus:border-primary focus:ring-4 focus:ring-primary/15"
+              />
+            </label>
+
+            <div>
+              <div className="mb-2 flex items-center gap-1.5">
+                <span className="text-sm font-medium text-foreground">项目文件</span>
+                <span className="text-sm text-muted-foreground">· 选填</span>
+              </div>
             </div>
             <input
               ref={fileInputRef}
@@ -1030,58 +1032,58 @@ function CreateProjectDialog({
                   if (files.length > 0) onAddFiles(files)
                 })
               }}
-              className={`flex min-h-[240px] w-full flex-col items-center justify-center rounded-xl border border-dashed px-6 py-9 text-center transition-colors ${
+              className={`flex min-h-[150px] w-full flex-col items-center justify-center rounded-lg border border-dashed px-5 py-5 text-center transition-colors ${
                 isDragOver ? "border-primary bg-primary/5" : "border-border bg-muted/30 hover:border-primary"
               }`}
             >
-              <span className="grid h-14 w-14 place-items-center rounded-xl border border-border bg-card text-primary shadow-sm">
-                <Upload size={27} />
+              <span className="grid h-10 w-10 place-items-center rounded-lg border border-border bg-card text-primary shadow-sm">
+                <Upload size={21} />
               </span>
-              <span className="mt-7 text-xl font-semibold text-foreground">把文件或整个项目文件夹拖到这里</span>
-              <span className="mt-2 text-lg text-muted-foreground">拖放同时支持文件与文件夹 · 或从下方选择</span>
-              <div className="mt-7 flex flex-wrap justify-center gap-4">
+              <span className="mt-4 text-base font-semibold text-foreground">把文件或整个项目文件夹拖到这里</span>
+              <span className="mt-1 text-sm text-muted-foreground">拖放支持文件与文件夹，也可以从下方选择</span>
+              <div className="mt-4 flex flex-wrap justify-center gap-3">
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex h-12 items-center gap-3 rounded-xl border border-border bg-card px-6 text-lg font-semibold text-secondary-foreground shadow-sm hover:bg-accent"
+                  className="inline-flex h-10 items-center gap-2 rounded-lg border border-border bg-card px-4 text-sm font-semibold text-secondary-foreground shadow-sm hover:bg-accent"
                 >
-                  <FileText size={18} />
+                  <FileText size={15} />
                   选择文件
                 </button>
                 <button
                   type="button"
                   onClick={() => folderInputRef.current?.click()}
-                  className="inline-flex h-12 items-center gap-3 rounded-xl border border-border bg-card px-6 text-lg font-semibold text-secondary-foreground shadow-sm hover:bg-accent"
+                  className="inline-flex h-10 items-center gap-2 rounded-lg border border-border bg-card px-4 text-sm font-semibold text-secondary-foreground shadow-sm hover:bg-accent"
                 >
-                  <FolderOpen size={18} />
+                  <FolderOpen size={15} />
                   选择文件夹
                 </button>
               </div>
             </div>
 
-            <div className="mt-5 flex items-center gap-2 text-base text-muted-foreground">
-              <Info size={17} />
+            <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
+              <Info size={14} />
               <span>文件夹按目录结构整体上传，自动忽略 .git / node_modules · 单文件 ≤ 25 MB</span>
             </div>
 
             {uploadedEntries.length > 0 ? (
-              <div className="mt-5 grid max-h-56 gap-3 overflow-y-auto">
+              <div className="mt-3 grid max-h-40 gap-2 overflow-y-auto">
                 {uploadedEntries.map((entry) => (
                   <div
                     key={entry.key}
-                    className="flex min-h-[74px] items-center justify-between gap-4 rounded-xl border border-border bg-card px-4 py-3"
+                    className="flex min-h-[58px] items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2"
                   >
-                    <div className="flex min-w-0 items-center gap-4">
+                    <div className="flex min-w-0 items-center gap-3">
                       <span
-                        className={`grid h-12 w-12 shrink-0 place-items-center rounded-xl ${
+                        className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg ${
                           entry.type === "folder" ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"
                         }`}
                       >
-                        {entry.type === "folder" ? <FolderOpen size={23} /> : <FileText size={23} />}
+                        {entry.type === "folder" ? <FolderOpen size={17} /> : <FileText size={17} />}
                       </span>
                       <div className="min-w-0">
-                        <div className="truncate text-lg font-medium text-foreground">{entry.name}</div>
-                        <div className="mt-0.5 text-base text-muted-foreground">
+                        <div className="truncate text-sm font-medium text-foreground">{entry.name}</div>
+                        <div className="mt-0.5 text-xs text-muted-foreground">
                           {entry.type === "folder" ? `保留目录结构 · ${entry.fileCount} 个文件` : "单文件"} ·{" "}
                           {formatFileSize(entry.size)}
                         </div>
@@ -1090,10 +1092,10 @@ function CreateProjectDialog({
                     <button
                       type="button"
                       onClick={() => removeUploadedEntry(entry)}
-                      className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-accent-foreground"
                       aria-label="移除文件"
                     >
-                      <X size={18} />
+                      <X size={15} />
                     </button>
                   </div>
                 ))}
@@ -1102,7 +1104,7 @@ function CreateProjectDialog({
           </div>
         </div>
 
-        <div className="mt-7 flex items-center justify-between">
+        <div className="flex shrink-0 items-center justify-between border-t border-border bg-card px-7 py-4">
           <button
             type="button"
             onClick={onImportClick}
@@ -1115,16 +1117,16 @@ function CreateProjectDialog({
             <button
               type="button"
               onClick={onClose}
-              className="h-12 rounded-lg border border-border px-6 text-base font-medium text-muted-foreground hover:bg-accent"
+              className="h-10 rounded-lg border border-border px-5 text-sm font-medium text-muted-foreground hover:bg-accent"
             >
               取消
             </button>
             <button
               type="submit"
               disabled={isPending}
-              className="inline-flex h-12 items-center justify-center gap-2 rounded-lg bg-[#5b5bd6] px-7 text-base font-semibold text-white shadow-[0_4px_12px_rgba(72,72,190,0.26)] hover:bg-[#4f4fc7] disabled:opacity-60"
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-[#5b5bd6] px-6 text-sm font-semibold text-white shadow-[0_4px_12px_rgba(72,72,190,0.26)] hover:bg-[#4f4fc7] disabled:opacity-60"
             >
-              {isPending ? <Loader2 size={19} className="animate-spin" /> : <Plus size={19} />}
+              {isPending ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
               交给智能体创建
             </button>
           </div>
