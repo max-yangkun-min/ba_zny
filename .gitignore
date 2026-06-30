@@ -62,3 +62,4 @@ host/src/blade_agent/host/tokenize/data/**/tokenizer.json
 # === 本地 Solution 实验目录 ===
 host/src/blade_agent/host/solutions/builtin/uuv/
 configs/oauth_config.ybz.yaml
+configs/oauth_config.casdoor-shared.yaml
