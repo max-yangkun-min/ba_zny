@@ -1,4 +1,5 @@
 import { useQueries } from "@tanstack/react-query"
+import { Loader2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { apiFetchResponse, getAuthedUrl } from "../../api/client"
 import { extractTextAttachments, getFileParts, getImageParts, getTextContent } from "../../lib/chat"
@@ -51,6 +52,8 @@ function buildSessionFileUrl(sessionId: string, filePath: string): string {
     `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(filePath)}`,
   )
 }
+
+const isSending = (message: ChatMessage) => message.status === "streaming"
 
 export function UserMessageBubble({ message, className }: UserMessageProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
@@ -259,12 +262,18 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
             </MarkdownContent>
           </div>
         )}
-        {trimmedClean && (
-          <MessageActions
-            content={cleanText}
-            className="opacity-0 transition-opacity group-hover:opacity-100"
-          />
-        )}
+        {trimmedClean &&
+          (isSending(message) ? (
+            <div className="flex items-center gap-1.5 text-xs text-[hsl(var(--muted-foreground))]">
+              <Loader2 size={12} className="animate-spin" />
+              <span>发送中</span>
+            </div>
+          ) : (
+            <MessageActions
+              content={cleanText}
+              className="opacity-0 transition-opacity group-hover:opacity-100"
+            />
+          ))}
       </div>
     </div>
   )

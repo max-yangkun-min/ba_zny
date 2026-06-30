@@ -453,7 +453,7 @@ export const useChatStore = create<ChatState>()((set) => ({
         turn_id: turnId,
         loop_id: "root",
         role: "user",
-        status: "completed",
+        status: "streaming",
         blocks: [{ type: "text", content }],
         tool_calls: [],
         model: null,
@@ -470,7 +470,10 @@ export const useChatStore = create<ChatState>()((set) => ({
 
   upsertTurn: (sessionId, turn) => {
     set((state) => {
-      const existing = [...(state.turns[sessionId] ?? [])]
+      let existing = [...(state.turns[sessionId] ?? [])]
+      if (turn.role === "user" && !turn.turn_id.startsWith("local-user-")) {
+        existing = existing.filter((t) => !t.turn_id.startsWith("local-user-"))
+      }
       const index = existing.findIndex((item) => item.turn_id === turn.turn_id)
       if (index >= 0) {
         existing[index] = turn
