@@ -174,17 +174,37 @@ def _build_solution_zip_bytes(
     solution_name_dir: Path, solution_id: str
 ) -> bytes:
     """把 solution_name/ 打成 zip,内部根目录 = solution_id。返回 zip 字节。"""
+    if not _SOLUTION_NAME_RE.match(solution_id):
+        raise ValueError(
+            f"invalid solution_id for zip archive: {solution_id!r}"
+        )
     buf = io.BytesIO()
+    solution_name_dir = solution_name_dir.resolve()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for file_path in sorted(solution_name_dir.rglob("*")):
+            # 跳过软链：避免 solution_name 里塞一个指向宿主文件的软链，
+            # 把 /workspace 或 .env 等敏感文件塞进 zip。
+            if file_path.is_symlink():
+                continue
             if not file_path.is_file():
+                continue
+            # 防御性：即使 rglob 也会包含符号链接解析后的路径，
+            # 这里再确认每个解析后的实路径都在 solution_name_dir 内。
+            try:
+                real_path = file_path.resolve(strict=True)
+                real_path.relative_to(solution_name_dir)
+            except (OSError, ValueError):
                 continue
             rel = file_path.relative_to(solution_name_dir)
             if any(part in _SOLUTION_PACKAGE_EXCLUDED_DIRS for part in rel.parts):
                 continue
             if rel.name in _SOLUTION_PACKAGE_EXCLUDED_FILES:
                 continue
-            zf.write(file_path, f"{solution_id}/{rel.as_posix()}")
+            # 防御 zip entry 路径遍历：禁用绝对路径 / 父目录引用。
+            rel_posix = rel.as_posix()
+            if rel_posix.startswith("/") or ".." in Path(rel_posix).parts:
+                continue
+            zf.write(file_path, f"{solution_id}/{rel_posix}")
     return buf.getvalue()
 
 
@@ -370,7 +390,9 @@ def solution_register(
                 "trying lenient",
                 solution_id, exc,
             )
-            from ._solution_test_session import load_user_solution_lenient
+            from blade_agent.host.solutions.user_solution import (
+                load_user_solution_lenient,
+            )
             solution = load_user_solution_lenient(target_dir)
             if solution is None:
                 raise HTTPException(
@@ -762,8 +784,8 @@ def solution_cancel_import(
 
     bash_script = (
         f"set -e; "
-        f"if [ -d 'solution_name/skills/{safe_dir}' ]; then "
-        f"  rm -rf 'solution_name/skills/{safe_dir}'; "
+        f"if [ -d {shlex.quote(f'solution_name/skills/{safe_dir}')} ]; then "
+        f"  rm -rf {shlex.quote(f'solution_name/skills/{safe_dir}')}; "
         f"  echo DELETED; "
         f"else "
         f"  echo NOT_FOUND; "
@@ -838,8 +860,8 @@ def solution_delete_skill(
 
     bash_script = (
         f"set -e; "
-        f"if [ -d 'solution_name/skills/{safe_dir}' ]; then "
-        f"  rm -rf 'solution_name/skills/{safe_dir}'; "
+        f"if [ -d {shlex.quote(f'solution_name/skills/{safe_dir}')} ]; then "
+        f"  rm -rf {shlex.quote(f'solution_name/skills/{safe_dir}')}; "
         f"  echo DELETED; "
         f"else "
         f"  echo NOT_FOUND; "

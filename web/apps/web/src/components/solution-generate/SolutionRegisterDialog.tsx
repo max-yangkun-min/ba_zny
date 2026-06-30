@@ -1,6 +1,7 @@
 import { Bookmark, Check, Loader2, X } from "lucide-react"
 import { useQuery } from "@tanstack/react-query"
 import { useState } from "react"
+import { apiFetchResponse } from "@blade-hq/agent-kit/react"
 
 type SolutionRegisterDialogProps = {
   sessionId: string
@@ -21,7 +22,9 @@ export function SolutionRegisterDialog({ sessionId, onClose }: SolutionRegisterD
   const { data: info } = useQuery({
     queryKey: ["sessions", sessionId, "solution-info"],
     queryFn: async () => {
-      const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/solution-info`)
+      const res = await apiFetchResponse(
+        `/api/sessions/${encodeURIComponent(sessionId)}/solution-info`,
+      )
       if (!res.ok) throw new Error("读取方案信息失败")
       return (await res.json()) as SolutionInfo
     },
@@ -31,7 +34,7 @@ export function SolutionRegisterDialog({ sessionId, onClose }: SolutionRegisterD
     setRegistering(true)
     setResult(null)
     try {
-      const res = await fetch(
+      const res = await apiFetchResponse(
         `/api/sessions/${encodeURIComponent(sessionId)}/solution-register`,
         { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
       )
