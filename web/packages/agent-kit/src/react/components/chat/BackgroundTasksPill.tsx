@@ -1,9 +1,13 @@
-import { FileText, Square, Terminal } from "lucide-react"
-import { useState } from "react"
+import { Check, FileText, Square, Terminal } from "lucide-react"
+import { useMemo, useState } from "react"
 import { getBackgroundTask } from "../../api/sessions"
 import { useBackgroundTasks } from "../../hooks/use-background-tasks"
 import { cn } from "../../lib/utils"
 import { getSocket } from "../../sockets/socket-state"
+import { useBackgroundStore } from "../../stores/background-store"
+
+const FAILED_STATES = new Set(["failed", "timeout", "lost"])
+const EMPTY_IDS: string[] = []
 
 function formatStartedAt(value: number | null | undefined) {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
@@ -31,6 +35,8 @@ function statusClass(status: string) {
 
 export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
   const { data: tasks } = useBackgroundTasks(sessionId)
+  const dismissed = useBackgroundStore((s) => s.dismissedTaskIds[sessionId] ?? EMPTY_IDS)
+  const dismissTask = useBackgroundStore((s) => s.dismissTask)
   const [open, setOpen] = useState(false)
   const [logTask, setLogTask] = useState<{
     id: string
@@ -40,9 +46,14 @@ export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
     error: string | null
   } | null>(null)
 
-  if (tasks.length === 0) return null
+  const visibleTasks = useMemo(
+    () => tasks.filter((task) => !dismissed.includes(task.id)),
+    [tasks, dismissed],
+  )
 
-  const runningCount = tasks.filter((task) => task.status === "running").length
+  if (visibleTasks.length === 0) return null
+
+  const runningCount = visibleTasks.filter((task) => task.status === "running").length
 
   const openTaskLog = async (task: (typeof tasks)[number]) => {
     const title = `${task.id} ${task.description || task.command || "后台任务"}`
@@ -115,13 +126,13 @@ export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
           )}
         >
           <Terminal size={13} />
-          后台任务 {tasks.length}
+          后台任务 {visibleTasks.length}
           {runningCount > 0 ? <span>运行中 {runningCount}</span> : null}
         </button>
         {open ? (
           <div className="absolute bottom-full left-0 z-40 mb-2 w-[min(24rem,calc(100vw-2rem))] rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-2 text-xs text-[hsl(var(--popover-foreground))] shadow-xl">
             <div className="max-h-72 space-y-2 overflow-y-auto">
-              {tasks.map((task) => (
+              {visibleTasks.map((task) => (
                 <div key={task.id} className="rounded-lg border border-[hsl(var(--border))] p-2">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -156,6 +167,15 @@ export function BackgroundTasksPill({ sessionId }: { sessionId: string }) {
                       >
                         <Square size={10} />
                         停止
+                      </button>
+                    ) : FAILED_STATES.has(task.status) ? (
+                      <button
+                        type="button"
+                        onClick={() => dismissTask(sessionId, task.id)}
+                        className="inline-flex h-6 items-center gap-1 rounded-md border border-[hsl(var(--border))] px-2 text-[11px] hover:bg-[hsl(var(--accent))]"
+                      >
+                        <Check size={11} />
+                        确认
                       </button>
                     ) : null}
                   </div>
