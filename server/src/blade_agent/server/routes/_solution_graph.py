@@ -642,7 +642,14 @@ def _should_skip_resource_path(rel: Path) -> bool:
 
 
 def _read_resource_file_content(path: Path) -> tuple[str | None, str, int, bool]:
-    """读取资源文件预览内容。返回 (content, content_type, size_bytes, truncated)。"""
+    """读取资源文件预览内容。返回 (content, content_type, size_bytes, truncated)。
+
+    拒绝读取 symlink:graph scanner 调用方已经做了 symlink 跳过,但
+    这里再做一次兜底,防止其他未走 scanner 的调用方把指向 host 敏感
+    文件的 symlink 内容读进 payload。
+    """
+    if path.is_symlink():
+        return None, "symlink", 0, False
     try:
         size = path.stat().st_size
     except OSError:
@@ -685,13 +692,26 @@ def load_solution_root_resources(solution_dir: Path) -> list[dict[str, Any]]:
     """扫描 solution 根目录下 data/、resource/、references/ 中的文件（非仅 JSON）。"""
     resources: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
+    solution_dir_resolved = solution_dir.resolve()
 
     for source_dir_name in _SOLUTION_RESOURCE_DIRS:
         root = solution_dir / source_dir_name
         if not root.is_dir():
             continue
         for file_path in sorted(root.rglob("*")):
+            # 跳过软链:solution_name 下塞一个软链指向 host 敏感文件
+            # (例如 references/secret -> /workspace/.../.env),默认 rglob /
+            # is_file() 会跟随软链并把目标内容读进 graph payload,
+            # 绕过 export/register/copy 路径上的 symlink 防护。
+            if file_path.is_symlink():
+                continue
             if not file_path.is_file():
+                continue
+            # 防御性二次校验:即使 is_file() 不跟随,解析后实路径仍可能
+            # 落在 solution_dir 之外(例如 mounted bind),这里确认一下。
+            try:
+                file_path.resolve(strict=True).relative_to(solution_dir_resolved)
+            except (OSError, ValueError):
                 continue
             rel = file_path.relative_to(solution_dir)
             if _should_skip_resource_path(rel):

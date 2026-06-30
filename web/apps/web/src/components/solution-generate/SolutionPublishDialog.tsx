@@ -1,7 +1,7 @@
 import { Upload, X } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { listSkillOrgs, solutionsApi } from "@blade-hq/agent-kit/react"
+import { apiFetchResponse, listSkillOrgs, solutionsApi } from "@blade-hq/agent-kit/react"
 
 type SolutionPublishDialogProps = {
   sessionId: string
@@ -31,7 +31,9 @@ export function SolutionPublishDialog({ sessionId, onClose }: SolutionPublishDia
   const { data: info } = useQuery({
     queryKey: ["sessions", sessionId, "solution-info"],
     queryFn: async () => {
-      const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/solution-info`)
+      const res = await apiFetchResponse(
+        `/api/sessions/${encodeURIComponent(sessionId)}/solution-info`,
+      )
       if (!res.ok) throw new Error("读取方案信息失败")
       return (await res.json()) as SolutionInfo
     },
