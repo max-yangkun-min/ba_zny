@@ -992,7 +992,9 @@ export function AgentBoardPanel({
       payload: {
         title: trimmedTitle,
         description: descriptionInput.trim(),
-        status: assigneeType === "user" ? "todo" : statusInput,
+        // 编辑态状态只读、由智能体推进：用实时状态回写，避免编辑标题/描述时
+        // 用打开时捕获的旧 statusInput 把任务悄悄退回原泳道。改派给人仍重置为 todo。
+        status: assigneeType === "user" ? "todo" : (activeTaskCurrent?.status ?? statusInput),
         assignee_type: assigneeType,
         assignee_name:
           assigneeType === "user"
@@ -1005,6 +1007,7 @@ export function AgentBoardPanel({
     closeTaskDetail()
     void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
   }, [
+    activeTaskCurrent,
     agentConfigs,
     assigneeType,
     createTaskMutation,
@@ -1035,6 +1038,8 @@ export function AgentBoardPanel({
     ? selectedHuman
     : displayAssigneeName(selectedAssigneeOption?.name || activeTaskCurrent?.assignee_name || "开发智能体")
   const activeStatus = assigneeType === "user" ? "todo" : statusInput
+  // 详情只读展示用任务的实时状态（智能体可能在后台推进），而非打开时捕获的 statusInput。
+  const displayStatus = activeTaskCurrent?.status ?? activeStatus
   const compactTasks = boardColumns.flatMap((column) =>
     column.items.map((item) => ({
       item,
@@ -1766,35 +1771,44 @@ export function AgentBoardPanel({
               <aside className="flex w-[296px] shrink-0 flex-col gap-5 overflow-y-auto border-l border-[hsl(var(--border))] bg-[#fbfbfc] px-5 py-6">
                 <div>
                   <div className="mb-2 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[hsl(var(--muted-foreground))]">状态</div>
-                  <Popover open={statusMenuOpen} onOpenChange={setStatusMenuOpen}>
-                    <PopoverTrigger asChild>
-                      <button
-                        type="button"
-                        disabled={assigneeType === "user"}
-                        className="flex h-10 w-full items-center gap-2 rounded-lg border border-[hsl(var(--border))] bg-white px-3 text-left text-sm disabled:cursor-not-allowed disabled:text-[hsl(var(--muted-foreground))]"
-                      >
-                        <StatusFlowIcon status={activeStatus} size={15} />
-                        <span>{PROGRESS_STATUS_LABEL[activeStatus]}</span>
-                        <ChevronDown size={14} className="ml-auto text-[hsl(var(--muted-foreground))]" />
-                      </button>
-                    </PopoverTrigger>
-                    <PopoverContent align="start" className="w-52 p-1">
-                      {availableStatusOptions.map((item) => (
+                  {dialogState.mode === "create" ? (
+                    // 新建任务时人工设初始状态是合理动作（且有保存落库）；查看已有任务时
+                    // 状态由智能体推进，这里只读展示实时状态，不提供下拉选择。
+                    <Popover open={statusMenuOpen} onOpenChange={setStatusMenuOpen}>
+                      <PopoverTrigger asChild>
                         <button
-                          key={item.key}
                           type="button"
-                          className="flex w-full items-center justify-between rounded px-3 py-2 text-left text-sm hover:bg-[hsl(var(--muted))]"
-                          onClick={() => {
-                            setStatusInput(item.key)
-                            setStatusMenuOpen(false)
-                          }}
+                          disabled={assigneeType === "user"}
+                          className="flex h-10 w-full items-center gap-2 rounded-lg border border-[hsl(var(--border))] bg-white px-3 text-left text-sm disabled:cursor-not-allowed disabled:text-[hsl(var(--muted-foreground))]"
                         >
-                          <span>{item.title}</span>
-                          {statusInput === item.key ? <span className="text-xs text-[hsl(var(--muted-foreground))]">当前</span> : null}
+                          <StatusFlowIcon status={activeStatus} size={15} />
+                          <span>{PROGRESS_STATUS_LABEL[activeStatus]}</span>
+                          <ChevronDown size={14} className="ml-auto text-[hsl(var(--muted-foreground))]" />
                         </button>
-                      ))}
-                    </PopoverContent>
-                  </Popover>
+                      </PopoverTrigger>
+                      <PopoverContent align="start" className="w-52 p-1">
+                        {availableStatusOptions.map((item) => (
+                          <button
+                            key={item.key}
+                            type="button"
+                            className="flex w-full items-center justify-between rounded px-3 py-2 text-left text-sm hover:bg-[hsl(var(--muted))]"
+                            onClick={() => {
+                              setStatusInput(item.key)
+                              setStatusMenuOpen(false)
+                            }}
+                          >
+                            <span>{item.title}</span>
+                            {statusInput === item.key ? <span className="text-xs text-[hsl(var(--muted-foreground))]">当前</span> : null}
+                          </button>
+                        ))}
+                      </PopoverContent>
+                    </Popover>
+                  ) : (
+                    <div className="flex h-10 w-full items-center gap-2 rounded-lg border border-[hsl(var(--border))] bg-white px-3 text-sm text-[hsl(var(--foreground))]">
+                      <StatusFlowIcon status={displayStatus} size={15} />
+                      <span>{PROGRESS_STATUS_LABEL[displayStatus]}</span>
+                    </div>
+                  )}
                 </div>
 
                 <div>
