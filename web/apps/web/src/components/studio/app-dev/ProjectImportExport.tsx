@@ -410,6 +410,17 @@ export function ExportProjectDialog({
 
 const PROJECT_FILES_KEY = "__project__"
 
+function normalizeContainerPath(path: string): string {
+  return path.replace(/\/+$/g, "")
+}
+
+function isProjectWorkspaceDir(preview: ImportPreview, dirName: string, index: number): boolean {
+  const projectPath = normalizeContainerPath(preview.original_dir_path)
+  const originalPath = normalizeContainerPath(preview.workspace_paths?.[index] ?? "")
+  if (originalPath && originalPath === projectPath) return true
+  return dirName === projectPath.split("/").pop()
+}
+
 export function ImportProjectDialog({
   onClose,
   onImported,
@@ -435,11 +446,14 @@ export function ImportProjectDialog({
           label: "项目文件",
           originalPath: preview.original_dir_path,
         },
-        ...preview.workspace_dirs.map((dirName, idx) => ({
-          key: dirName,
-          label: dirName,
-          originalPath: preview.workspace_paths?.[idx] ?? dirName,
-        })),
+        ...preview.workspace_dirs
+          .map((dirName, idx) => ({ dirName, idx }))
+          .filter(({ dirName, idx }) => !isProjectWorkspaceDir(preview, dirName, idx))
+          .map(({ dirName, idx }) => ({
+            key: dirName,
+            label: dirName,
+            originalPath: preview.workspace_paths?.[idx] ?? dirName,
+          })),
       ]
     : []
 
@@ -471,6 +485,7 @@ export function ImportProjectDialog({
       const defaults: Record<string, string> = { [PROJECT_FILES_KEY]: initFolder }
       for (let i = 0; i < prev.workspace_dirs.length; i++) {
         const dirName = prev.workspace_dirs[i]
+        if (isProjectWorkspaceDir(prev, dirName, i)) continue
         const originalPath = prev.workspace_paths?.[i] ?? ""
         defaults[dirName] = originalPath.startsWith("/root/") ? originalPath.slice(6) : dirName
       }

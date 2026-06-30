@@ -113,6 +113,10 @@ def _add_dir_to_tar(
 _SENTINEL = object()
 
 
+def _normalize_container_path(path: str) -> str:
+    return path.rstrip("/")
+
+
 def _merge_paths(paths: list[Path]) -> list[Path]:
     """去除有包含关系的路径，只保留最外层的祖先路径。"""
     resolved = sorted({p.resolve() for p in paths})
@@ -560,7 +564,19 @@ def _import_from_tar(
                 archived_ws_dirs.add(parts[0])
 
         mapping = workspace_dir_mapping or {}
+        original_project_dir = _normalize_container_path(str(project_meta.get("dir_path", "")))
+        original_project_name = original_project_dir.rsplit("/", 1)[-1] if original_project_dir else ""
+        workspace_paths = [
+            _normalize_container_path(str(p))
+            for p in manifest.get("workspace_paths", [])
+            if isinstance(p, str)
+        ]
         for dir_name in sorted(archived_ws_dirs):
+            original_ws_path = next((p for p in workspace_paths if p.rsplit("/", 1)[-1] == dir_name), "")
+            if original_ws_path == original_project_dir or (
+                not original_ws_path and dir_name == original_project_name
+            ):
+                continue
             target_container_path = mapping.get(dir_name, f"/root/{dir_name}")
             target_host_dir = _resolve_project_dir(target_container_path, user_home)
             target_host_dir.mkdir(parents=True, exist_ok=True)
@@ -645,4 +661,3 @@ def _extract_tar_dir(tf: tarfile.TarFile, prefix: str, target_dir: Path) -> None
             continue
         with open(target_path, "wb") as dst:
             shutil.copyfileobj(src, dst)
-
