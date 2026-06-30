@@ -173,6 +173,7 @@ interface ExportProgress {
   file_count?: number
   current?: number
   total?: number
+  skipped_count?: number
 }
 
 export function ExportProjectDialog({
@@ -186,6 +187,7 @@ export function ExportProjectDialog({
   const [progress, setProgress] = useState<ExportProgress[]>([])
   const [exporting, setExporting] = useState(false)
   const [error, setError] = useState("")
+  const [skippedCount, setSkippedCount] = useState(0)
   const [rootDirs, setRootDirs] = useState<WorkspaceDir[]>([])
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set())
   const [loadingDirs, setLoadingDirs] = useState(false)
@@ -271,7 +273,12 @@ export function ExportProjectDialog({
                 link.click()
                 document.body.removeChild(link)
                 setExporting(false)
-                onClose()
+                // 有文件被跳过时保留弹窗，让用户看到提示再手动关闭；否则照常自动关闭
+                if (data.skipped_count && data.skipped_count > 0) {
+                  setSkippedCount(data.skipped_count)
+                } else {
+                  onClose()
+                }
                 return
               } else if (eventType === "error") {
                 setError(data.message || "导出失败")
@@ -377,6 +384,13 @@ export function ExportProjectDialog({
                 </div>
               ) : null}
             </div>
+          ) : null}
+
+          {skippedCount > 0 ? (
+            <p className="text-sm text-amber-600 dark:text-amber-500">
+              导出已完成，但有 {skippedCount} 个文件无法访问被跳过（常见于依赖目录里的符号链接）。
+              详情见导出包内的 <span className="font-mono">export_report.json</span>。
+            </p>
           ) : null}
 
           {error ? <p className="text-sm text-destructive">{error}</p> : null}

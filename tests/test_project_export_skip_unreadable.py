@@ -1,0 +1,117 @@
+"""导出打包：忽略目录剪枝 + 无法访问文件跳过留痕。
+
+覆盖 docs/specs/260630-export-skip-unreadable/。
+"""
+
+from __future__ import annotations
+
+import io
+import tarfile
+from pathlib import Path
+
+import blade_agent.server.routes._project_import_export as ie
+from blade_agent.server.routes._project_import_export import _add_dir_to_tar
+
+
+def _names(tf_bytes: bytes) -> set[str]:
+    with tarfile.open(fileobj=io.BytesIO(tf_bytes), mode="r:gz") as tf:
+        return set(tf.getnames())
+
+
+def _clean_src(tmp_path: Path) -> Path:
+    # conftest 的 autouse fixture 会往 tmp_path 写入 oauth_config.yaml，
+    # 用独立子目录作为打包源，避免干扰文件计数。
+    src = tmp_path / "src"
+    src.mkdir()
+    return src
+
+
+def test_prunes_ignored_dirs(tmp_path: Path) -> None:
+    """node_modules 等忽略目录不被打包，且记入 pruned_dirs。"""
+    src = _clean_src(tmp_path)
+    (src / "main.py").write_text("print('hi')", encoding="utf-8")
+    nm = src / "frontend" / "node_modules" / "pkg"
+    nm.mkdir(parents=True)
+    (nm / "index.js").write_text("// dep", encoding="utf-8")
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        res = _add_dir_to_tar(tf, src, "root/project_files")
+
+    names = _names(buf.getvalue())
+    assert "root/project_files/main.py" in names
+    # node_modules 下任何文件都不应进入包
+    assert not any("node_modules" in n for n in names)
+    assert res.file_count == 1
+    assert any("node_modules" in p for p in res.pruned_dirs)
+
+
+def test_unreadable_file_is_skipped_with_record(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """is_file() 抛 OSError（模拟 WinError 1920）的文件被跳过且记录，不中断其余文件。"""
+    src = _clean_src(tmp_path)
+    (src / "good.txt").write_text("ok", encoding="utf-8")
+    (src / "bad-link").write_text("placeholder", encoding="utf-8")
+
+    real_is_file = Path.is_file
+
+    def fake_is_file(self: Path) -> bool:
+        if self.name == "bad-link":
+            raise OSError("[WinError 1920] 系统无法访问此文件。")
+        return real_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", fake_is_file)
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        res = _add_dir_to_tar(tf, src, "root/project_files")
+
+    names = _names(buf.getvalue())
+    assert "root/project_files/good.txt" in names
+    assert "root/project_files/bad-link" not in names
+    assert res.file_count == 1
+    assert len(res.skipped) == 1
+    rec = res.skipped[0]
+    assert rec["path"] == "root/project_files/bad-link"
+    assert "1920" in rec["error"]
+
+
+def test_symlink_target_recorded(tmp_path: Path, monkeypatch) -> None:
+    """无法访问的符号链接记录里带上链接目标，给追踪线索。"""
+    src = _clean_src(tmp_path)
+    target = src / "real.cjs"
+    target.write_text("// real", encoding="utf-8")
+    link = src / "tool"
+    link.symlink_to(target.name)  # 相对链接
+
+    real_is_file = Path.is_file
+
+    def fake_is_file(self: Path) -> bool:
+        if self.name == "tool":
+            raise OSError("[WinError 1920] 系统无法访问此文件。")
+        return real_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", fake_is_file)
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        res = _add_dir_to_tar(tf, src, "root/project_files")
+
+    assert len(res.skipped) == 1
+    rec = res.skipped[0]
+    assert rec["reason"] == "symlink_unreadable"
+    assert rec["symlink_target"] == "real.cjs"
+
+
+def test_missing_dir_returns_empty(tmp_path: Path) -> None:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        res = _add_dir_to_tar(tf, tmp_path / "nope", "root/project_files")
+    assert res.file_count == 0
+    assert res.skipped == []
+    assert res.pruned_dirs == []
+
+
+def test_ignored_dirs_constant_unchanged() -> None:
+    assert {"node_modules", ".venv", "__pycache__"} <= ie._EXPORT_IGNORED_DIRS
