@@ -85,6 +85,7 @@ def test_create_project_route_keeps_uploaded_relative_path(
         _project: AgentBoardProject,
         _user_id: str,
         uploaded_files: list[str] | None = None,
+        has_include: bool = False,
     ) -> str:
         bootstrap_uploads.extend(uploaded_files or [])
         return "bootstrap-session"

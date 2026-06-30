@@ -1,4 +1,5 @@
 import {
+  apiFetchResponse,
   envBucketsApi,
   resolveEffectiveTheme,
   useAuthStore,
@@ -686,9 +687,23 @@ export function AppDevPage() {
                     onOpen={() => navigate(`/p/${project.id}/chat`)}
                     onMenuOpenChange={(open) => setOpenMenuProjectId(open ? project.id : null)}
                     onRename={() => startRenameProject(project)}
-                    onExportGit={() => {
+                    onExportGit={async () => {
                       setOpenMenuProjectId(null)
-                      window.open(`${API}/projects/${project.id}/export-git`, "_blank")
+                      try {
+                        const resp = await apiFetchResponse(`${API}/projects/${project.id}/export-git`)
+                        if (!resp.ok) throw new Error("导出失败")
+                        const blob = await resp.blob()
+                        const url = URL.createObjectURL(blob)
+                        const a = document.createElement("a")
+                        a.href = url
+                        a.download = `${project.name}.zip`
+                        document.body.appendChild(a)
+                        a.click()
+                        document.body.removeChild(a)
+                        URL.revokeObjectURL(url)
+                      } catch (e) {
+                        toast.error(e instanceof Error ? e.message : "导出失败")
+                      }
                     }}
                     onInfo={() => {
                       setOpenMenuProjectId(null)
