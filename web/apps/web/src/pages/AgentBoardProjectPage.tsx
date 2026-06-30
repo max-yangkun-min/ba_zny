@@ -982,12 +982,12 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
           {showRightPanel ? (
             <>
               <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
-              <Panel id="project-right-panel" order={2} defaultSize={28} minSize={18}>
-              <RightPanel
-                extraTabs={factoryExtraTabs}
-                showAppDevBoard={false}
-                sessionId={activeSession?.session_id ?? null}
-              />
+              <Panel id="project-right-panel" order={2} defaultSize={45} minSize={34}>
+                <RightPanel
+                  extraTabs={factoryExtraTabs}
+                  showAppDevBoard={false}
+                  sessionId={activeSession?.session_id ?? null}
+                />
               </Panel>
             </>
           ) : null}
@@ -1355,14 +1355,6 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
     [openTabs, projectId, sessionIdForWorkspace],
   )
 
-  useEffect(() => {
-    if (activeFilePath || !treeQuery.data?.length) return
-    const firstFile = treeQuery.data.find((entry) => !entry.is_dir)
-    if (!firstFile) return
-    void openFile(firstFile.path, firstFile.name)
-  }, [activeFilePath, openFile, treeQuery.data])
-
-
   const handleSave = useCallback(async () => {
     if ((!projectId && !sessionIdForWorkspace) || !activeTab || activeTab.isLoading) return
     setSaveError(null)
@@ -1409,73 +1401,103 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
   return (
     <PanelGroup direction="horizontal" className="h-full min-h-0">
       <Panel defaultSize={20} minSize={12}>
-      <section className="flex h-full min-h-0 flex-col border-r border-[hsl(var(--border))] bg-[#fbfbfc]">
-        <div className="border-b border-[hsl(var(--border))] px-3 py-3">
-          <h3 className="truncate text-[12px] font-semibold text-[hsl(var(--foreground))]">
-            项目文件
-          </h3>
-          <p className="mt-1 truncate font-mono text-[11px] text-[hsl(var(--muted-foreground))]" title={rootPath}>
-            {projectLocationLabel}
-          </p>
-          {repo ? (
-            <p className="mt-0.5 truncate text-[11px] text-[hsl(var(--muted-foreground))]">
-              {syncQuery.isFetching
-                ? "同步主分支中..."
-                : syncQuery.isError
-                  ? `同步失败：${syncQuery.error instanceof Error ? syncQuery.error.message : "未知错误"}`
-                  : syncQuery.data?.repo_sync_state === "failed"
-                    ? `同步失败：${syncQuery.data.repo_sync_message || "未知错误"}`
-                    : "已连接主分支"}
-            </p>
-          ) : null}
-        </div>
+        <section className="flex h-full min-h-0 flex-col border-r border-[hsl(var(--border))] bg-[#fbfbfc]">
+          <div className="border-b border-[hsl(var(--border))] bg-white px-3 py-3">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <GitBranch size={15} className="shrink-0 text-[#5b5bd6]" />
+                  <h3 className="truncate text-[15px] font-semibold text-[hsl(var(--foreground))]">
+                    远端仓库文件
+                  </h3>
+                </div>
+                <p className="mt-1.5 text-[12px] leading-5 text-[hsl(var(--muted-foreground))]">
+                  展示已同步到本项目的远端主分支文件
+                </p>
+              </div>
+              {repo ? (
+                <span
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ${
+                    syncQuery.isFetching
+                      ? "bg-amber-50 text-amber-700 ring-amber-200"
+                      : syncQuery.isError || syncQuery.data?.repo_sync_state === "failed"
+                        ? "bg-red-50 text-red-600 ring-red-200"
+                        : "bg-emerald-50 text-emerald-700 ring-emerald-200"
+                  }`}
+                  title={
+                    syncQuery.isFetching
+                      ? "正在同步远端主分支"
+                      : syncQuery.isError
+                        ? syncQuery.error instanceof Error ? syncQuery.error.message : "同步失败"
+                        : syncQuery.data?.repo_sync_state === "failed"
+                          ? syncQuery.data.repo_sync_message || "同步失败"
+                          : "已同步远端仓库主分支"
+                  }
+                >
+                  {syncQuery.isFetching ? (
+                    <Loader2 size={10} className="animate-spin" />
+                  ) : (
+                    <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                  )}
+                  {syncQuery.isFetching
+                    ? "同步中"
+                    : syncQuery.isError || syncQuery.data?.repo_sync_state === "failed"
+                      ? "同步失败"
+                      : "已同步"}
+                </span>
+              ) : null}
+            </div>
+            <div className="mt-2.5 truncate rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/35 px-2.5 py-1.5 font-mono text-[12px] text-[hsl(var(--muted-foreground))]" title={rootPath}>
+              {projectLocationLabel}
+            </div>
+          </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
-          {treeQuery.isLoading ? (
-            <div className="flex min-h-[420px] items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
-              加载目录中...
-            </div>
-          ) : treeQuery.isError || !treeQuery.data ? (
-            <div className="flex min-h-[420px] items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
-              无法加载目录
-            </div>
-          ) : (
-            <FileTree
-              className="agent-board-filetree h-full !rounded-none !border-0 !bg-transparent p-0 font-sans text-[12px] leading-5 [&>div]:p-0 [&_.size-4.text-primary]:hidden [&_.ml-4]:ml-2 [&_.border-l]:border-l-[hsl(var(--border))] [&_.rounded.px-2.py-1]:!px-1.5 [&_.rounded.px-2.py-1]:!py-0.5 [&_.border-none.bg-transparent.px-2.py-1]:!px-1.5 [&_.border-none.bg-transparent.px-2.py-1]:!py-0.5"
-              expanded={expandedPaths}
-              onExpandedChange={setExpandedPaths}
-              selectedPath={treeSelectedPath ?? undefined}
-              onSelect={(path) => {
-                setSelectedTreePath(path)
-                if (pathKinds.get(path) === "dir") return
-                void openFile(path)
-              }}
-            >
-              {treeQuery.data.map((entry) =>
-                entry.is_dir ? (
-                  <AgentBoardTreeNodeView
-                    key={entry.path}
-                    projectId={projectId}
-                    sessionId={sessionIdForWorkspace}
-                    path={entry.path}
-                    name={entry.name}
-                    expandedPaths={expandedPaths}
-                    onEntriesLoaded={handleEntriesLoaded}
-                  />
-                ) : (
-                  <FileTreeFile key={entry.path} path={entry.path} name={entry.name} />
-                ),
-              )}
-            </FileTree>
-          )}
-        </div>
-      </section>
+          <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+            {treeQuery.isLoading ? (
+              <div className="flex min-h-[420px] items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
+                加载目录中...
+              </div>
+            ) : treeQuery.isError || !treeQuery.data ? (
+              <div className="flex min-h-[420px] items-center justify-center text-sm text-[hsl(var(--muted-foreground))]">
+                无法加载目录
+              </div>
+            ) : (
+              <FileTree
+                className="agent-board-filetree h-full !rounded-none !border-0 !bg-transparent p-0 font-sans text-[12px] leading-5 [&>div]:p-0 [&_.size-4.text-primary]:hidden [&_.ml-4]:ml-2 [&_.border-l]:border-l-[hsl(var(--border))] [&_.rounded.px-2.py-1]:!px-1.5 [&_.rounded.px-2.py-1]:!py-0.5 [&_.border-none.bg-transparent.px-2.py-1]:!px-1.5 [&_.border-none.bg-transparent.px-2.py-1]:!py-0.5"
+                expanded={expandedPaths}
+                onExpandedChange={setExpandedPaths}
+                selectedPath={treeSelectedPath ?? undefined}
+                onSelect={(path) => {
+                  setSelectedTreePath(path)
+                  if (pathKinds.get(path) === "dir") return
+                  void openFile(path)
+                }}
+              >
+                {treeQuery.data.map((entry) =>
+                  entry.is_dir ? (
+                    <AgentBoardTreeNodeView
+                      key={entry.path}
+                      projectId={projectId}
+                      sessionId={sessionIdForWorkspace}
+                      path={entry.path}
+                      name={entry.name}
+                      expandedPaths={expandedPaths}
+                      onEntriesLoaded={handleEntriesLoaded}
+                    />
+                  ) : (
+                    <FileTreeFile key={entry.path} path={entry.path} name={entry.name} />
+                  ),
+                )}
+              </FileTree>
+            )}
+          </div>
+        </section>
       </Panel>
 
       <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
 
       <Panel minSize={30}>
-      <section className="flex h-full min-h-0 flex-col bg-[hsl(var(--card))]">
+        <section className="flex h-full min-h-0 flex-col bg-[hsl(var(--card))]">
         {openTabs.length > 0 ? (
           <div className="flex h-[38px] shrink-0 items-end justify-between gap-2 overflow-x-auto border-b border-[hsl(var(--border))] bg-[#fafafa] px-2">
             <div className="flex items-end gap-1">
@@ -1532,7 +1554,7 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
         <div className="flex h-[38px] shrink-0 items-center gap-2 border-b border-[hsl(var(--border))] px-4">
           <Code2 size={13} className="text-[hsl(var(--muted-foreground))]" />
           <div className="truncate font-mono text-[11.5px] text-[hsl(var(--muted-foreground))]">
-            {activeDisplayPath || "选择一个文件开始编辑"}
+            {activeDisplayPath || "请选择文件树中的文件以打开文件。"}
           </div>
           <div className="flex-1" />
           {activeTab ? (
@@ -1551,7 +1573,7 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
         <div className="min-h-0 flex-1 bg-white">
           {!activeTab ? (
             <div className="flex h-full items-center justify-center p-8 text-sm text-[hsl(var(--muted-foreground))]">
-              选择一个文本文件开始编辑
+              请选择文件树中的文件以打开文件。
             </div>
           ) : activeTab.isLoading ? (
             <div className="flex h-full items-center justify-center p-8 text-sm text-[hsl(var(--muted-foreground))]">
@@ -1572,7 +1594,7 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
             />
           )}
         </div>
-      </section>
+        </section>
       </Panel>
     </PanelGroup>
   )

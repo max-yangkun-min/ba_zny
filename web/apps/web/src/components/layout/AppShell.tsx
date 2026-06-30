@@ -90,7 +90,7 @@ export function AppShell() {
         {!rightCollapsed && (
           <>
             <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
-            <Panel defaultSize={25} minSize={24} collapsible>
+            <Panel defaultSize={45} minSize={34} collapsible>
               <RightPanel />
             </Panel>
           </>

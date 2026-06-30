@@ -1,4 +1,4 @@
-import { useAuthStore, useSessionStore } from "@blade-hq/agent-kit/react"
+import { resolveEffectiveTheme, useAuthStore, useSessionStore, useUiStore } from "@blade-hq/agent-kit/react"
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { HeaderActions } from "@/components/layout/HeaderActions"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -326,6 +326,8 @@ export function AppDevPage() {
   const queryClient = useQueryClient()
   const user = useAuthStore((state) => state.user)
   const logout = useAuthStore((state) => state.logout)
+  const theme = useUiStore((state) => state.theme)
+  const effectiveTheme = resolveEffectiveTheme(theme)
   const [query, setQuery] = useState("")
   const [sortBy, setSortBy] = useState<"created" | "name">("created")
   const [createOpen, setCreateOpen] = useState(isNewRoute)
@@ -525,12 +527,19 @@ export function AppDevPage() {
     <div className="min-h-screen bg-background text-foreground">
       <div className="mx-auto flex min-h-screen max-w-[1760px] flex-col">
         <header className="flex h-14 shrink-0 items-center border-b border-border bg-card px-5">
-          <div className="grid h-7 w-7 place-items-center rounded-md bg-blue-600 text-xs font-bold text-white">
-            B
+          <img
+            src={effectiveTheme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"}
+            alt="Blade AI"
+            className="h-7"
+          />
+          <div className="ml-3 border-l border-border pl-3">
+            <div className="text-lg font-semibold leading-5 tracking-normal text-foreground">
+              软件工厂
+            </div>
+            <div className="mt-0.5 text-[10px] font-medium uppercase leading-3 tracking-[0.08em] text-muted-foreground">
+              DEV
+            </div>
           </div>
-          <span className="ml-2.5 text-sm font-semibold tracking-normal text-foreground">Blade Agent</span>
-          <div className="mx-3 h-4 w-px bg-border" />
-          <span className="text-sm font-medium text-muted-foreground">工作区</span>
           <div className="flex-1" />
           <HeaderActions
             avatarUrl={user?.avatar_url}

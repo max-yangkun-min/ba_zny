@@ -433,7 +433,6 @@ def _get_git_password(user_id: str, user_db: UserDB) -> str:
 
 # ── directory browsing ──────────────────────────────────────────────────────
 
-
 @router.get("/ls/{dir_path:path}")
 async def list_dir(
     dir_path: str,
@@ -449,6 +448,8 @@ async def list_dir(
         for child in sorted(
             resolved.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())
         ):
+            if child.name == ".git":
+                continue
             entries.append(
                 {
                     "name": child.name,

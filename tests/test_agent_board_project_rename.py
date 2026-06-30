@@ -62,6 +62,29 @@ def test_rename_project_moves_directory_and_updates_dir_path(tmp_path: Path) -> 
     assert stored.dir_path == "/root/新项目"
 
 
+def test_project_files_hide_git_directory(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    user_home = get_engine().session_manager.local_user_home("u1")
+    project_dir = user_home / "日程管理"
+    (project_dir / ".git").mkdir(parents=True)
+    (project_dir / "src").mkdir()
+    get_agent_board_store().create(
+        user_id="u1",
+        name="日程管理",
+        description="",
+        dir_path="/root/日程管理",
+        create_mode="local",
+    )
+
+    response = client.get(
+        "/api/agent-board/ls/%2Froot%2F日程管理",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 200
+    assert [entry["name"] for entry in response.json()] == ["src"]
+
+
 def test_rename_project_preserves_parent_directory(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     user_home = get_engine().session_manager.local_user_home("u1")
