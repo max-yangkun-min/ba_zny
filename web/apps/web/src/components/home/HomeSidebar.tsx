@@ -9,7 +9,7 @@ import {
   useUiStore,
 } from "@blade-hq/agent-kit/react"
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
-import { CalendarClock, Code2, Loader2, Pin, Search, Upload } from "lucide-react"
+import { CalendarClock, Code2, Loader2, MessageSquarePlus, Pin, Search, Upload } from "lucide-react"
 import { useDeferredValue, useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
@@ -195,21 +195,32 @@ export function HomeSidebar() {
           <div className={`font-medium text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>
             历史记录
           </div>
-          <button
-            type="button"
-            onClick={() => sessionImport.openImportFile()}
-            disabled={sessionImport.importing || sessionImport.previewing}
-            className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[hsl(var(--muted-foreground))] opacity-0 transition-all hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] disabled:opacity-50 group-hover/history:opacity-100 group-focus-within/history:opacity-100"
-            aria-label="导入对话"
-            title="导入对话"
-          >
-            {sessionImport.importing || sessionImport.previewing ? (
-              <Loader2 size={12} className="animate-spin" />
-            ) : (
-              <Upload size={12} />
-            )}
-            <span>导入</span>
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => sessionImport.openImportFile()}
+              disabled={sessionImport.importing || sessionImport.previewing}
+              className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[hsl(var(--muted-foreground))] opacity-0 transition-all hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] disabled:opacity-50 group-hover/history:opacity-100 group-focus-within/history:opacity-100"
+              aria-label="导入对话"
+              title="导入对话"
+            >
+              {sessionImport.importing || sessionImport.previewing ? (
+                <Loader2 size={12} className="animate-spin" />
+              ) : (
+                <Upload size={12} />
+              )}
+              <span>导入</span>
+            </button>
+            <Link
+              href="/chat"
+              className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[hsl(var(--muted-foreground))] transition-all hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+              aria-label="新建对话"
+              title="新建对话"
+            >
+              <MessageSquarePlus size={12} aria-hidden="true" />
+              <span>新建</span>
+            </Link>
+          </div>
         </div>
         <div className="mt-2 px-1">
           <label className={`flex items-center gap-2 rounded-lg border border-sidebar-border bg-sidebar-item-active px-2.5 py-2 text-[hsl(var(--muted-foreground))] transition-colors focus-within:border-[hsl(var(--ring))] focus-within:text-[hsl(var(--foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>
