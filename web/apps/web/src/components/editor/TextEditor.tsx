@@ -111,33 +111,31 @@ export function TextEditor({ sessionId, defaultFilePath }: TextEditorProps) {
       openFile(sessionId, defaultFilePath, "", true)
     }
 
-    let cancelled = false
+    // fetch 不绑定 effect cleanup:openFile/setActiveFile 会改 store 触发本 effect 重跑,
+    // 若用 cleanup 的 cancelled 标记取消,会误杀这次正在进行的 fetch,导致内容永远加载
+    // 不出来(竞态——表现为进文本编辑卡在「等待内容加载」,手动点一次文件才好)。
+    // 改用 defaultFileRequestRef 守卫:fetch 完成时只要这次请求仍是当前请求(ref 未被
+    // 别的文件/会话抢占)就应用结果;会话切换会改写 ref,旧请求结果自然被丢弃。
     void (async () => {
       try {
         const content = await apiFetchText(
           `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeURIComponent(defaultFilePath)}`,
         )
-        if (!cancelled) {
+        if (defaultFileRequestRef.current === defaultFileKey) {
           syncFileContent(sessionId, defaultFilePath, content)
         }
       } catch (error) {
         console.error("Failed to open default file:", error)
-        if (!cancelled) {
+        if (defaultFileRequestRef.current === defaultFileKey) {
           closeFile(sessionId, defaultFilePath)
         }
       } finally {
         if (defaultFileRequestRef.current === defaultFileKey) {
           defaultFileRequestRef.current = null
-        }
-        if (!cancelled) {
           setFileLoading(sessionId, defaultFilePath, false)
         }
       }
     })()
-
-    return () => {
-      cancelled = true
-    }
   }, [
     closeFile,
     currentFile,

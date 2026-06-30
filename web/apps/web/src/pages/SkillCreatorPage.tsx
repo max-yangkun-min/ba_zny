@@ -8,6 +8,7 @@ import {
   sessionsApi,
   skillDisplayName,
   useAgents,
+  useChatStore,
   useDataSources,
   useKnowledgeBases,
   useRuntimeFeaturesStore,
@@ -37,6 +38,7 @@ import {
   PanelGroup,
   PanelResizeHandle,
 } from "react-resizable-panels"
+import { toast } from "sonner"
 import { GlobalHeader } from "../components/layout/GlobalHeader"
 import { SkillCreatorPanel } from "../components/layout/SkillCreatorPanel"
 import { CenterPanel } from "../components/layout/CenterPanel"
@@ -73,31 +75,6 @@ type SkillInfoResources = {
 
 function buildResourceAddedKey(resourceType: string, resourceId: string) {
   return `${resourceType}::${resourceId}`
-}
-
-function buildResourceConfigPayload(item: ResourceItem): Record<string, unknown> {
-  if (item.config && Object.keys(item.config).length > 0) {
-    return item.config
-  }
-
-  const excludedKeys = new Set([
-    "id",
-    "name",
-    "description",
-    "tags",
-    "config",
-    "type",
-    "subtype",
-  ])
-
-  return Object.fromEntries(
-    Object.entries(item).filter(([key, value]) => {
-      if (excludedKeys.has(key)) return false
-      if (value === undefined || value === null) return false
-      if (typeof value === "string" && value.trim().length === 0) return false
-      return true
-    }),
-  )
 }
 
 function appendDiffText(content: MessageContent, diffText: string): MessageContent {
@@ -511,11 +488,6 @@ function SkillCreatorLeftPanel({
   const [expandedResources, setExpandedResources] = useState<Set<ResourceCategoryKey>>(
     new Set(["database", "knowledge", "tools", "agent", "env"]),
   )
-  const [selectedResource, setSelectedResource] = useState<{
-    item: ResourceItem
-    category: ResourceCategoryConfig
-  } | null>(null)
-  const [addingResource, setAddingResource] = useState(false)
   const queryClient = useQueryClient()
 
   // Fetch skill-info to check which resources are already added
@@ -648,37 +620,25 @@ function SkillCreatorLeftPanel({
   const hasAvailableResources =
     toolProviders.length > 0 || dataSources.length > 0 || knowledgeBases.length > 0 || agents.length > 0
 
-  const handleAddResource = async () => {
-    if (!selectedResource) return
-
-    setAddingResource(true)
-    try {
-      const { item, category } = selectedResource
-      const resourceData = {
-        id: item.id,
-        name: item.name,
-        description: item.description || "",
-        tags: item.tags || [],
-        type: category.apiType,
-        subtype: (item.subtype as string) || category.apiType,
-        driver: (item.driver as string) || "",
-        config: buildResourceConfigPayload(item),
-        official_skill_id: (item.official_skill_id as string) || undefined,
-      }
-
-      await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/skill-add-resource`, {
-        method: "POST",
-        body: JSON.stringify(resourceData),
-      })
-
-      queryClient.invalidateQueries({ queryKey: ["sessions", sessionId, "skill-info"] })
-      setSelectedResource(null)
-    } catch (error) {
-      console.error("Failed to add resource:", error)
-      alert(error instanceof Error ? error.message : "添加资源失败")
-    } finally {
-      setAddingResource(false)
+  // 点「可用资源」里某项的加号:不再硬触发写 resource/*.json + SKILL.md「可用资源」段,
+  // 而是直接把这个资源以一句话交给右侧智能体。关键设计:智能体只用 `blade resource get`
+  // **验证**资源、了解结构,**不能把取到的配置值(尤其密码/密钥)写进技能文件**——而是把
+  // `blade resource get <id>` 这条命令本身作为步骤写进技能流程,让运行期执行技能的智能体
+  // 再动态取配置(凭据不落盘到 skill)。资源名是不可信数据(防 prompt 注入):去控制字符/尖
+  // 括号 + 截断 + JSON 引号包裹;操作句柄只用不可变的 id。
+  const handleSendResourceToAgent = (item: ResourceItem, category: ResourceCategoryConfig) => {
+    // 智能体正在回复(streaming)时起新一轮会被后端拒(Session already has an active chat),
+    // 直接提示用户等它结束再加,不做排队。
+    if (useChatStore.getState().isStreaming[sessionId]) {
+      toast.error("智能体正在回复中，请等它结束后再添加资源")
+      return
     }
+    const kind = [category.apiType, item.subtype, item.driver]
+      .filter((v): v is string => typeof v === "string" && v.length > 0)
+      .join("/")
+    const safeName = item.name.replace(/[\r\n\t<>]+/g, " ").slice(0, 80)
+    const intent = `资源 id=${item.id}，类型 ${kind}，名称：${JSON.stringify(safeName)}。用 \`blade resource get ${item.id}\` 取配置来了解、验证它，但别把取到的值（尤其密码/密钥）写进技能文件——而是把 \`blade resource get ${item.id}\` 这条命令写进技能流程、与业务结合，让运行技能的智能体到那一步自己取最新配置。先想清楚把它放在流程哪一步、怎么用，给我你的方案，等我确认。`
+    getSocket().send(sessionId, intent, "executing")
   }
 
   const handleRemoveResource = async (item: ResourceItem, category: ResourceCategoryConfig) => {
@@ -774,7 +734,7 @@ function SkillCreatorLeftPanel({
                   expanded={expandedResources.has(category.key)}
                   onToggle={() => toggleResource(category.key)}
                   addedResourceIds={addedResourceIds}
-                  onAddClick={(item) => setSelectedResource({ item, category })}
+                  onAddClick={(item) => handleSendResourceToAgent(item, category)}
                   onRemoveClick={(item) => handleRemoveResource(item, category)}
                 />
               ))}
@@ -782,17 +742,6 @@ function SkillCreatorLeftPanel({
           </div>
         ) : null}
       </div>
-
-      {/* Add Resource Confirm Dialog */}
-      {selectedResource && (
-        <AddResourceConfirmDialog
-          item={selectedResource.item}
-          category={selectedResource.category}
-          onClose={() => setSelectedResource(null)}
-          onConfirm={handleAddResource}
-          adding={addingResource}
-        />
-      )}
     </div>
   )
 }
@@ -875,7 +824,7 @@ function ResourceCategory({
                       type="button"
                       onClick={() => onAddClick(item)}
                       className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-blue-500/20 transition-opacity"
-                      title="添加到 SKILL"
+                      title="交给智能体处理"
                     >
                       <Plus size={14} className="text-blue-400" />
                     </button>
@@ -888,188 +837,6 @@ function ResourceCategory({
       )}
     </div>
   )
-}
-
-const TYPE_LABELS: Record<string, string> = {
-  datasource: "数据源",
-  tools: "工具",
-  knowledge: "知识库",
-  agent: "智能体",
-}
-
-function AddResourceConfirmDialog({
-  item,
-  category,
-  onClose,
-  onConfirm,
-  adding,
-}: {
-  item: ResourceItem
-  category: ResourceCategoryConfig
-  onClose: () => void
-  onConfirm: () => void
-  adding: boolean
-}) {
-  const [configExpanded, setConfigExpanded] = useState(true)
-  const resolvedConfig = getResourceConfigPreview(item)
-  const hasConfig = Object.keys(resolvedConfig).length > 0
-  const typeLabel = TYPE_LABELS[category.apiType] || "资源"
-  const headerBadgeClass = resolveDialogBadgeClass(category.colorClass)
-  const tags = Array.isArray(item.tags) ? item.tags.filter(Boolean) : []
-
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-      onClick={onClose}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") onClose()
-      }}
-    >
-      <div
-        className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => e.stopPropagation()}
-      >
-        <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[hsl(var(--border))] px-5 py-4">
-          <div className="flex min-w-0 items-start gap-3">
-            <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white ${headerBadgeClass}`}>
-              {category.icon}
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h3 className="truncate text-base font-semibold text-[hsl(var(--foreground))]">
-                  {item.name}
-                </h3>
-                <span className="rounded-full bg-[hsl(var(--secondary))] px-2 py-0.5 text-[10px] text-[hsl(var(--secondary-foreground))]">
-                  {typeLabel}
-                </span>
-              </div>
-              <p className="mt-1 text-sm text-[hsl(var(--muted-foreground))]">
-                {item.description || "确认后会把该资源写入当前 SKILL 的 resource 配置中。"}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md p-1 text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-          >
-            <X size={16} />
-          </button>
-        </div>
-
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-          <div className="grid gap-4">
-            <section className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-4">
-              <h4 className="mb-3 text-xs font-semibold uppercase tracking-[0.16em] text-[hsl(var(--muted-foreground))]">
-                基本信息
-              </h4>
-              <dl className="grid gap-2 text-sm">
-                <div className="grid grid-cols-[88px_1fr] gap-3">
-                  <dt className="text-[hsl(var(--muted-foreground))]">ID</dt>
-                  <dd className="break-all text-[hsl(var(--foreground))]">{item.id}</dd>
-                </div>
-                <div className="grid grid-cols-[88px_1fr] gap-3">
-                  <dt className="text-[hsl(var(--muted-foreground))]">类型</dt>
-                  <dd className="text-[hsl(var(--foreground))]">
-                    {typeof item.subtype === "string" ? item.subtype : typeLabel}
-                  </dd>
-                </div>
-              </dl>
-            </section>
-
-            <section className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-4">
-              <button
-                type="button"
-                onClick={() => setConfigExpanded(!configExpanded)}
-                className="flex items-center gap-1 text-xs font-semibold uppercase tracking-[0.16em] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
-              >
-                {configExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                配置
-              </button>
-              {configExpanded ? (
-                <pre className="mt-3 overflow-x-auto whitespace-pre-wrap break-all rounded-lg bg-[hsl(var(--muted))] p-3 text-xs leading-5 text-[hsl(var(--foreground))]">
-                  {hasConfig ? JSON.stringify(resolvedConfig, null, 2) : "无配置"}
-                </pre>
-              ) : null}
-            </section>
-
-            {tags.length > 0 ? (
-              <section className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-4">
-                <h4 className="mb-3 text-xs font-semibold uppercase tracking-[0.16em] text-[hsl(var(--muted-foreground))]">
-                  标签
-                </h4>
-                <div className="flex flex-wrap gap-1.5">
-                  {tags.map((tag) => (
-                    <span
-                      key={tag}
-                      className="rounded-full bg-[hsl(var(--secondary))] px-2 py-0.5 text-[10px] text-[hsl(var(--secondary-foreground))]"
-                    >
-                      {tag}
-                    </span>
-                  ))}
-                </div>
-              </section>
-            ) : null}
-          </div>
-        </div>
-
-        <div className="flex shrink-0 justify-end gap-2 border-t border-[hsl(var(--border))] px-5 py-4">
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={adding}
-            className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-sm text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            onClick={onConfirm}
-            disabled={adding}
-            className="flex items-center gap-1.5 rounded-md bg-blue-500 px-3 py-1.5 text-sm text-white transition-colors hover:bg-blue-600 disabled:opacity-50"
-          >
-            <Plus size={14} />
-            {adding ? "添加中..." : "添加到 SKILL"}
-          </button>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-function getResourceConfigPreview(item: ResourceItem): Record<string, unknown> {
-  if (item.config && typeof item.config === "object" && Object.keys(item.config).length > 0) {
-    return item.config
-  }
-
-  const excludedKeys = new Set([
-    "id",
-    "name",
-    "description",
-    "tags",
-    "config",
-    "type",
-    "subtype",
-  ])
-
-  const fallbackEntries = Object.entries(item).filter(([key, value]) => {
-    if (excludedKeys.has(key)) return false
-    if (value === undefined || value === null) return false
-    if (typeof value === "string" && value.trim().length === 0) return false
-    return true
-  })
-
-  return Object.fromEntries(fallbackEntries)
-}
-
-function resolveDialogBadgeClass(colorClass: string): string {
-  if (colorClass.includes("blue")) return "bg-blue-500"
-  if (colorClass.includes("green")) return "bg-green-500"
-  if (colorClass.includes("orange")) return "bg-orange-500"
-  if (colorClass.includes("violet")) return "bg-violet-500"
-  if (colorClass.includes("yellow")) return "bg-yellow-500"
-  return "bg-[hsl(var(--studio-primary))]"
 }
 
 function PublishDialog({ sessionId, onClose }: { sessionId: string; onClose: () => void }) {

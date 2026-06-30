@@ -2,12 +2,9 @@
 set -euo pipefail
 
 skill_data="${WORKSPACE_DIR}/skill_data"
-mkdir -p \
-  "${skill_data}/resource/agent" \
-  "${skill_data}/resource/datasource" \
-  "${skill_data}/resource/knowledge" \
-  "${skill_data}/resource/tool" \
-  "${skill_data}/scripts"
+# 资源不再硬触发写进 skill_data/resource/*.json（改由智能体用 `blade resource get`
+# 按需取、自行融入流程），所以脚手架不再预建 resource/ 目录。只留 scripts/。
+mkdir -p "${skill_data}/scripts"
 
 cat > "${skill_data}/SKILL.md" <<'EOF'
 ---
