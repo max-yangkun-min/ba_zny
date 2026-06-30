@@ -33,7 +33,7 @@ from blade_agent.services.multica import AgentPlatformService
 from blade_agent.services.sandbox_port_pool import SandboxPortPool
 
 from .api_key_middleware import LastUsedBuffer
-from .api_keys import ApiKeyStore
+from .api_keys import AUTO_CREATED_KEY_NAME, ApiKeyAlreadyExists, ApiKeyQuotaExceeded, ApiKeyStore
 from .auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from .auth_setup import authenticate_request, init_auth
 from .scheduled_tasks import ScheduledTaskStore
@@ -723,6 +723,39 @@ def _mint_session_pat(user_id: str, *, bearer_token: str | None = None) -> str |
     except Exception:
         logger.warning("mint session pat failed for user %s", user_id, exc_info=True)
         return None
+
+
+def ensure_user_pat(user_id: str, *, bearer_token: str | None = None) -> bool:
+    """确保用户名下有活跃 PAT，没有则创建。返回是否新创建了。"""
+    store = _api_key_store
+    if store is None:
+        return False
+    if store.first_active_v3_plaintext(user_id) is not None:
+        return False
+    plaintext = _mint_session_pat(user_id, bearer_token=bearer_token)
+    if not plaintext:
+        return False
+    try:
+        store.create_with_plaintext(user_id, AUTO_CREATED_KEY_NAME, plaintext)
+        logger.info("auto-created PAT for user %s", user_id)
+        return True
+    except (ApiKeyQuotaExceeded, ApiKeyAlreadyExists):
+        return False
+    except Exception:
+        logger.warning("ensure_user_pat failed for user %s", user_id, exc_info=True)
+        return False
+
+
+def ensure_all_users_have_pat() -> int:
+    """遍历所有已知用户，确保每人名下有活跃 PAT。返回新创建的数量。"""
+    user_db = _user_db
+    if user_db is None:
+        return 0
+    created = 0
+    for user_id in user_db.list_user_ids():
+        if ensure_user_pat(user_id):
+            created += 1
+    return created
 
 
 def get_registry_pat_for_user(user_id: str, *, bearer_token: str | None = None) -> str | None:

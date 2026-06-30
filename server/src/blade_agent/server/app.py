@@ -29,6 +29,8 @@ from blade_agent.host.tool_host._document_reader_config import describe_document
 from .api_key_middleware import ApiKeyAuthMiddleware, run_flush_loop
 from .auth_setup import get_auth, load_auth_config, resolve_session_secret
 from .deps import (
+    ensure_all_users_have_pat,
+    ensure_user_pat,
     get_api_key_last_used_buffer,
     get_api_key_store,
     get_engine,
@@ -103,6 +105,7 @@ SANDBOX_ORPHAN_REAP_INTERVAL_SECONDS = 300.0
 PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS = float(
     os.environ.get("PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS", "300")
 )
+PAT_ENSURE_INTERVAL_SECONDS = 3600.0
 
 
 def _resolve_repo_root() -> Path:
@@ -226,6 +229,19 @@ async def _run_published_app_reconciler(interval_seconds: float) -> None:
             await get_publish_service().reconcile()
         except Exception:
             logger.debug("periodic published app reconcile failed (non-fatal)", exc_info=True)
+
+
+async def _run_pat_ensure_loop(interval_seconds: float) -> None:
+    import asyncio
+
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            created = ensure_all_users_have_pat()
+            if created:
+                logger.info("periodic PAT ensure: created %d PAT(s)", created)
+        except Exception:
+            logger.debug("periodic PAT ensure failed (non-fatal)", exc_info=True)
 
 
 def _resolve_frontend_dist_dir() -> Path:
@@ -380,6 +396,12 @@ def create_app(
             revoke_stale_mock_keys(api_key_store)
         except Exception:
             logger.debug("stale mock key cleanup failed (non-fatal)", exc_info=True)
+        try:
+            created = ensure_all_users_have_pat()
+            if created:
+                logger.info("startup PAT ensure: created %d PAT(s)", created)
+        except Exception:
+            logger.warning("startup PAT ensure failed (non-fatal)", exc_info=True)
         api_key_buffer = get_api_key_last_used_buffer()
         flush_task = asyncio.create_task(
             run_flush_loop(api_key_store, api_key_buffer, interval_seconds=5.0)
@@ -399,10 +421,18 @@ def create_app(
                 get_engine()._session_manager.index,
             )
         )
+        pat_ensure_task = asyncio.create_task(
+            _run_pat_ensure_loop(PAT_ENSURE_INTERVAL_SECONDS)
+        )
 
         try:
             yield
         finally:
+            pat_ensure_task.cancel()
+            try:
+                await pat_ensure_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
             payload_cleanup_task.cancel()
             try:
                 await payload_cleanup_task
@@ -504,6 +534,7 @@ def create_app(
         try:
             auth_user = await authenticate_request(request, allow_query_token=True)
             is_admin = get_user_db().ensure_admin_from_env_or_bootstrap(auth_user.user_id)
+            ensure_user_pat(auth_user.user_id, bearer_token=auth_user.token)
             # display_name 取 OIDC name claim（Casdoor displayName=真实姓名）；
             # 飞书登录时 username 是 open_id (on_xxx)，不能直接当展示名。
             claims = auth_user.claims or {}
