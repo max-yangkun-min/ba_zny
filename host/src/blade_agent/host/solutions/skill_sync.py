@@ -36,7 +36,8 @@ def sync_solution_skills(
     for local_id in role.local_skills:
         dest_id = _local_skill_snapshot_id(solution.id, local_id)
         _check_collision(dest_id, seen, source="local")
-        _copy_skill_dir(local_root / local_id, target_root / dest_id, target_root, dest_id)
+        source_dir = resolve_local_skill_dir(local_root, local_id)
+        _copy_skill_dir(source_dir, target_root / dest_id, target_root, dest_id)
         seen.add(dest_id)
 
     solution_imported: set[str] = set()
@@ -102,6 +103,23 @@ def _resolve_imported_skill(skill_registry: Any, imported_id: str, target_root: 
         if meta is not None:
             return meta
     raise SolutionLoadError(f"imported_skills: {imported_id} not in registry")
+
+
+def resolve_local_skill_dir(skills_root: Path, local_id: str) -> Path:
+    """local skill 源目录:优先 ``skills/<id>/``,回退 ``skills/builtin/<id>/``。
+
+    让 solution 的内嵌 skill 既可放 ``skills/<id>/``(blade-agent 习惯),也可放
+    ``skills/builtin/<id>/``(skill_registry「内置 skill」约定,会被其控制台计入);
+    两种布局运行期名字都仍是 ``<id>``(role.yaml local_skills 不变)。
+    不存在时返回 direct,交给上层报缺失。
+    """
+    direct = skills_root / local_id
+    if (direct / "SKILL.md").is_file():
+        return direct
+    builtin = skills_root / "builtin" / local_id
+    if (builtin / "SKILL.md").is_file():
+        return builtin
+    return direct
 
 
 def _local_skill_snapshot_id(solution_id: str, local_id: str) -> str:

@@ -125,7 +125,12 @@ class Engine(
             download_cache_path=self._download_cache_path,
         )
         self._solution_registry_generation = 0
-        self._solution_registry = SolutionRegistry.scan_builtin(skill_registry=self._skill_registry)
+        # 用户态/发布的 solution 落到此目录,与 builtin 一同被注册(发布后热加载)。
+        self._user_solutions_root = self._workspace / "solutions"
+        self._solution_registry = SolutionRegistry.scan_builtin(
+            skill_registry=self._skill_registry,
+            extra_roots=(self._user_solutions_root,),
+        )
         self._sandbox_skills_root = prepare_sandbox_skill_mount(
             self._workspace,
             self._skill_source_paths,
@@ -301,8 +306,50 @@ class Engine(
     def solution_registry(self) -> SolutionRegistry:
         return self._solution_registry
 
+    @property
+    def user_solutions_root(self) -> Path:
+        return self._user_solutions_root
+
+    def ensure_solution_from_registry(self, registry_id: str) -> str:
+        """按 ``org/name`` 从 skill_registry 下载并热加载注册;返回本地 solution id。
+
+        - 优先下载(已注册同 id 也重新拉取覆盖,取最新)。
+        - 下载不到时(未托管 / registry 不可达)若本地已有同名 solution(builtin 或
+          先前已注册)则回退用本地那个 —— 保证原有 builtin 方案经 ``?id=org/name``
+          仍能打开,不被新机制破坏。
+
+        供 /open-solution?id=<org>/<name>。
+        """
+        from .solutions.remote_sync import (
+            RemoteSolutionError,
+            download_and_unpack,
+            resolve_registry_coord,
+        )
+
+        raw = (registry_id or "").strip().strip("/")
+        name = raw.rsplit("/", 1)[-1]  # 'blade/smart_bid'→'smart_bid';'smart_bid'→'smart_bid'
+        try:
+            # 只给 name 时到 registry 反查出 org/name,再下载(兼容旧式纯路径链接)。
+            coord = resolve_registry_coord(raw)
+            local_id = download_and_unpack(
+                coord, user_solutions_root=self._user_solutions_root
+            )
+        except RemoteSolutionError:
+            # 回退:本地已有同名(builtin/已注册)→ 直接用,不强依赖下载/registry。
+            if name in self._solution_registry:
+                return name
+            raise
+        self.reload_solution_registry()
+        if local_id not in self._solution_registry:
+            reason = self._solution_registry.list_invalid().get(local_id, "未知原因")
+            raise RemoteSolutionError(f"注册失败: {local_id} — {reason}")
+        return local_id
+
     def reload_solution_registry(self) -> SolutionRegistry:
-        self._solution_registry = SolutionRegistry.scan_builtin(skill_registry=self._skill_registry)
+        self._solution_registry = SolutionRegistry.scan_builtin(
+            skill_registry=self._skill_registry,
+            extra_roots=(self._user_solutions_root,),
+        )
         self._solution_registry_generation += 1
         chat_orchestrator = getattr(self, "_chat_orchestrator", None)
         if chat_orchestrator is not None:

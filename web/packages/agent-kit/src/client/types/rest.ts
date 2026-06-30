@@ -1515,6 +1515,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/solutions/ensure-from-registry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ensure Solution From Registry
+         * @description 本地无此 solution 时,按 org/name 从 skill_registry 下载并热加载注册。
+         *
+         *     返回本地 solution_id(= solution.yaml 的 id),前端据此建会话进对话页。
+         */
+        post: operations["ensure_solution_from_registry_api_solutions_ensure_from_registry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/solutions": {
         parameters: {
             query?: never;
@@ -5102,6 +5124,11 @@ export interface components {
              * @default patch
              */
             bump: string;
+        };
+        /** EnsureFromRegistryRequest */
+        EnsureFromRegistryRequest: {
+            /** Registry Id */
+            registry_id: string;
         };
         /** EnvBucket */
         EnvBucket: {
@@ -9489,6 +9516,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ScheduledTaskRunPublic"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ensure_solution_from_registry_api_solutions_ensure_from_registry_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EnsureFromRegistryRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string;
+                    };
                 };
             };
             /** @description Validation Error */

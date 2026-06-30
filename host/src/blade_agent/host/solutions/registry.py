@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import importlib.resources as resources
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from .manifest import SolutionLoadError, load_manifest, load_role_manifest
 from .model import BizRole, Solution
 from .prompt_renderer import compile_template
-from .skill_sync import _iter_skill_dirs
+from .skill_sync import _iter_skill_dirs, resolve_local_skill_dir
 
 
 class SolutionNotFound(KeyError):
@@ -22,11 +23,21 @@ class SolutionRegistry:
         self._invalid_solutions: dict[str, str] = {}
 
     @classmethod
-    def scan_builtin(cls, *, skill_registry: Any | None = None) -> SolutionRegistry:
+    def scan_builtin(
+        cls,
+        *,
+        skill_registry: Any | None = None,
+        extra_roots: Sequence[Path] = (),
+    ) -> SolutionRegistry:
+        """扫内置 solution;``extra_roots`` 追加扫用户态/项目目录(后者同 id 覆盖前者)。"""
         registry = cls()
         builtin_root = resources.files(__package__).joinpath("builtin")
         with resources.as_file(builtin_root) as root:
             registry.scan(root, skill_registry=skill_registry)
+        for extra in extra_roots:
+            extra = Path(extra)
+            if extra.is_dir():
+                registry.scan(extra, skill_registry=skill_registry)
         return registry
 
     def scan(self, root: Path, *, skill_registry: Any | None = None) -> None:
@@ -205,7 +216,8 @@ def _validate_local_skill_refs(
             )
         for skill_id in role.local_skills:
             _validate_relative_skill_id(skill_id, solution_dir / "roles" / role.id / "role.yaml")
-            if not (solution_dir / "skills" / skill_id / "SKILL.md").is_file():
+            # skills/<id>/ 或 skills/builtin/<id>/ 任一存在即可
+            if not (resolve_local_skill_dir(solution_dir / "skills", skill_id) / "SKILL.md").is_file():
                 raise SolutionLoadError(
                     f"{solution_dir / 'roles' / role.id / 'role.yaml'} local_skills: "
                     f"{skill_id} not found in solution skills"

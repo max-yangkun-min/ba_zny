@@ -34,6 +34,29 @@ def _solution_to_manifest_subset(solution: Solution, roles: list[Any] | None = N
     return result
 
 
+class EnsureFromRegistryRequest(BaseModel):
+    registry_id: str  # 'org/name',如 'blade/smart_bid'
+
+
+@router.post("/ensure-from-registry")
+def ensure_solution_from_registry(
+    req: EnsureFromRegistryRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+) -> dict[str, str]:
+    """本地无此 solution 时,按 org/name 从 skill_registry 下载并热加载注册。
+
+    返回本地 solution_id(= solution.yaml 的 id),前端据此建会话进对话页。
+    """
+    from blade_agent.host.solutions.remote_sync import RemoteSolutionError
+
+    engine = get_engine()
+    try:
+        solution_id = engine.ensure_solution_from_registry(req.registry_id.strip())
+    except RemoteSolutionError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return {"solution_id": solution_id}
+
+
 @router.get("")
 def list_solutions(auth: AuthenticatedUser = Depends(get_current_auth)) -> dict[str, list[dict[str, Any]]]:
     engine = get_engine()

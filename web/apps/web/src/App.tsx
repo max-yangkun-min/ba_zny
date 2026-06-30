@@ -37,6 +37,10 @@ const SolutionAppCreateRoute = lazyNamed(
   () => import("./layouts/solution-app/SolutionAppLayout"),
   "SolutionAppCreateRoute",
 )
+const OpenSolutionRoute = lazyNamed(
+  () => import("./pages/OpenSolutionRoute"),
+  "OpenSolutionRoute",
+)
 const SkillsPage = lazyNamed(
   () => import("./components/studio/skills/SkillsPage"),
   "SkillsPage",
@@ -258,6 +262,10 @@ function MainApp() {
         component={SolutionReplayRoute}
       />
       <Route path="/sess/:sourceSessionId/replay/new" component={DefaultReplayRoute} />
+      {/* 深链:给 solution_id 即「建会话 + 进对话页」(外部入口/桌面图标用)。
+          路径段 = 本地 id;`?id=<org>/<name>` = 从 skill_registry 下载注册后再进。 */}
+      <Route path="/open-solution/:solutionId" component={OpenSolutionRoute} />
+      <Route path="/open-solution" component={OpenSolutionRoute} />
       <Route path="/sol/:solutionId/new" component={SolutionAppCreateRoute} />
       <Route path="/sol/:solutionId/sess/:sessionId" component={SolutionShell} />
       <Route path="/sol/:solutionId" component={SolutionAppListRoute} />
