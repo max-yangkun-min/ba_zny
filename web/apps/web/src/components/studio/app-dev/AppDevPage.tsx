@@ -115,7 +115,7 @@ async function createAppDevProject(
   if (importZip) {
     formData.append("import_zip", importZip, importZip.name)
   }
-  const resp = await fetch(`${API}/projects`, { method: "POST", body: formData })
+  const resp = await apiFetchResponse(`${API}/projects`, { method: "POST", body: formData })
   if (!resp.ok) {
     const body = await resp.json().catch(() => ({ detail: "创建失败" }))
     throw new Error(body.detail ?? "创建失败")

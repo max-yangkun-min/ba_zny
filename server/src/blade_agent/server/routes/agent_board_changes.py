@@ -449,8 +449,12 @@ async def export_project_git(
     if not base_url or not token:
         raise HTTPException(400, "缺少 Gitea 配置")
     owner, repo = _repo_owner_name(project)
+    repo_payload = await _gitea_get_repo_or_none(base_url, token, owner, repo)
+    if repo_payload is None:
+        raise HTTPException(404, f"Gitea 仓库不存在: {owner}/{repo}")
+    branch = str(repo_payload.get("default_branch") or "main")
 
-    archive_url = f"{base_url}/api/v1/repos/{quote(owner)}/{quote(repo)}/archive/main.zip"
+    archive_url = f"{base_url}/api/v1/repos/{quote(owner)}/{quote(repo)}/archive/{quote(branch)}.zip"
     async with httpx.AsyncClient(timeout=60.0) as client:
         resp = await client.get(archive_url, headers=_headers(token), follow_redirects=True)
     if resp.status_code >= 400:
