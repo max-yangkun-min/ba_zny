@@ -58,11 +58,11 @@ git clone http://git.example.com:3000/org/repo.git
 如 `system/test`、`org/repo`，用环境变量 `GITEA_URL` 拼接：
 
 ```bash
-git clone "http://${GITEA_URL}/system/test.git"
+git clone "${GITEA_URL}/system/test.git"
 ```
 
 沙盒环境变量：
-- `GITEA_URL` — 默认 Git 服务器地址（含端口，如 `git.example.com:3000`）
+- `GITEA_URL` — 默认 Git 服务器完整地址（如 `http://host.docker.internal:3000`）
 - `GITEA_TOKEN` — 访问密码（已通过 extraHeader 全局配置，无需手动拼接）
 
 ## 常用操作
