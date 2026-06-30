@@ -15,6 +15,7 @@ import {
   type MessageContent,
   resolveTextPreviewType,
   buildBinaryPreviewTarget,
+  isOfficePdfPreviewable,
   getAuthedUrl,
   type PreviewTarget,
 } from "@blade-hq/agent-kit/react"
@@ -1270,7 +1271,15 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
         ? `/api/sessions/${sessionIdForWorkspace}/files/${encodedPath}`
         : `/api/agent-board/projects/${projectId}/files-raw/${encodedPath}`
       const downloadUrl = getAuthedUrl(fileUrl)
-      const binaryTarget = buildBinaryPreviewTarget(fileUrl, downloadUrl, path, fileName)
+      let binaryTarget = buildBinaryPreviewTarget(fileUrl, downloadUrl, path, fileName)
+
+      // 需要后端 soffice 转 PDF 的 Office 格式（Visio 等），仅在 session 关联时可用
+      if (!binaryTarget && sessionIdForWorkspace && isOfficePdfPreviewable(fileName)) {
+        const pdfUrl = getAuthedUrl(
+          `/api/sessions/${sessionIdForWorkspace}/preview-pdf/${encodedPath}`,
+        )
+        binaryTarget = { type: "pdf", content: pdfUrl, title: fileName, key: path }
+      }
 
       if (binaryTarget) {
         setOpenTabs((current) => {

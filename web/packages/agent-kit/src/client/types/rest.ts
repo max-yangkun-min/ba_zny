@@ -1133,6 +1133,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/preview-pdf/{file_path}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview As Pdf
+         * @description 将 Office 文件（Visio 等）在沙盒内用 soffice 转为 PDF，供前端 PdfPreview 渲染。
+         *
+         *     转换结果按源文件 mtime+size 缓存，避免重复转换。
+         *     需要沙盒镜像内安装 LibreOffice。
+         */
+        get: operations["preview_as_pdf_api_sessions__session_id__preview_pdf__file_path__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/upset_extra_info": {
         parameters: {
             query?: never;
@@ -8503,6 +8526,38 @@ export interface operations {
         };
     };
     serve_workspace_file_api_sessions__session_id__serve__file_path__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                file_path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_as_pdf_api_sessions__session_id__preview_pdf__file_path__get: {
         parameters: {
             query?: never;
             header?: never;

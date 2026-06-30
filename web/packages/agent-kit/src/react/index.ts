@@ -120,6 +120,7 @@ export {
 export {
   buildBinaryPreviewTarget,
   buildSessionBinaryPreviewTarget,
+  isOfficePdfPreviewable,
   resolveSessionFilePreviewTarget,
   resolveTextPreviewType,
 } from "./lib/session-file-preview"

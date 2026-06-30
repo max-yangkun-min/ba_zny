@@ -9,6 +9,9 @@ const CSV_EXTS = new Set(["csv"])
 const MARKDOWN_EXTS = new Set(["md", "markdown"])
 const HTML_EXTS = new Set(["html", "htm"])
 
+/** 需要后端 soffice 转 PDF 才能预览的 Office 格式 */
+const OFFICE_PDF_EXTS = new Set(["vsdx", "vsd", "odt", "ods", "odp", "odg", "rtf", "wps", "wpd"])
+
 function getExt(fileName: string): string {
   return fileName.split(".").pop()?.toLowerCase() ?? ""
 }
@@ -19,6 +22,10 @@ function getDisplayFileName(filePath: string, fileName?: string): string {
 
 export function getSessionFilePath(sessionId: string, filePath: string): string {
   return `/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}`
+}
+
+function getSessionPreviewPdfPath(sessionId: string, filePath: string): string {
+  return `/api/sessions/${sessionId}/preview-pdf/${encodeURIComponent(filePath)}`
 }
 
 function getSessionFileDownloadUrl(sessionId: string, filePath: string): string {
@@ -84,7 +91,23 @@ export function buildSessionBinaryPreviewTarget(
 ): PreviewTarget | null {
   const fileUrl = getSessionFilePath(sessionId, filePath)
   const downloadUrl = getSessionFileDownloadUrl(sessionId, filePath)
-  return buildBinaryPreviewTarget(fileUrl, downloadUrl, filePath, fileName)
+  const common = buildBinaryPreviewTarget(fileUrl, downloadUrl, filePath, fileName)
+  if (common) return common
+
+  // 需要后端 soffice 转 PDF 的 Office 格式（Visio 等）
+  const resolvedFileName = getDisplayFileName(filePath, fileName)
+  const ext = getExt(resolvedFileName)
+  if (OFFICE_PDF_EXTS.has(ext)) {
+    const pdfUrl = getAuthedUrl(getSessionPreviewPdfPath(sessionId, filePath))
+    return { type: "pdf", content: pdfUrl, title: resolvedFileName, key: filePath }
+  }
+
+  return null
+}
+
+/** 判断文件是否需要后端 soffice 转 PDF 才能预览 */
+export function isOfficePdfPreviewable(fileName: string): boolean {
+  return OFFICE_PDF_EXTS.has(getExt(fileName))
 }
 
 export function resolveTextPreviewType(fileName: string): PreviewTarget["type"] {

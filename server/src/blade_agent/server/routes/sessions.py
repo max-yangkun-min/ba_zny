@@ -53,6 +53,11 @@ from blade_agent.server.routes._session_import_export import (
     preview_session_import,
     _resolve_import_target as _session_import_target,
 )
+from blade_agent.server.routes._session_office_preview import (
+    can_convert_to_pdf,
+    convert_to_pdf_in_sandbox,
+    get_cached_pdf,
+)
 from blade_agent.server.routes.sessions_helpers import (
     EXCEL_EXTENSIONS,
     EXCEL_MIME_TYPES,
@@ -1354,6 +1359,43 @@ def serve_workspace_file(
         ext = resolved.suffix.lower()
         mime = MEDIA_MIME_BY_EXTENSION.get(ext, "application/octet-stream")
     return FileResponse(resolved, media_type=mime)
+
+
+@router.get("/{session_id}/preview-pdf/{file_path:path}")
+async def preview_as_pdf(
+    session_id: str,
+    file_path: str,
+    user_id: str = Depends(get_current_user_id_with_query_token),
+):
+    """将 Office 文件（Visio 等）在沙盒内用 soffice 转为 PDF，供前端 PdfPreview 渲染。
+
+    转换结果按源文件 mtime+size 缓存，避免重复转换。
+    需要沙盒镜像内安装 LibreOffice。
+    """
+    ctx = _require_session_sandbox(session_id, user_id)
+    resolved = _resolve_sandbox_path(ctx.sandbox, file_path, user_home=ctx.user_home)
+    if not resolved.exists() or resolved.is_dir():
+        raise HTTPException(404, "File not found")
+    if not can_convert_to_pdf(resolved):
+        raise HTTPException(422, "此文件格式不支持转换预览")
+    workspace = ctx.sandbox.resolve()
+
+    # 优先返回缓存
+    cached = get_cached_pdf(resolved, workspace)
+    if cached is not None:
+        return FileResponse(cached, media_type="application/pdf", headers={"Cache-Control": "no-cache"})
+
+    # 委托沙盒容器内的 soffice 转换
+    engine = get_engine()
+    runtime = engine._execution_runtime  # noqa: SLF001
+    session_runtime = getattr(runtime, "runtime_for_session", None)
+    if session_runtime is None:
+        raise HTTPException(501, "当前部署不支持沙盒文件转换")
+    local_runtime = session_runtime(session_id)
+    pdf_path = await convert_to_pdf_in_sandbox(resolved, workspace, local_runtime.sandbox)
+    return FileResponse(pdf_path, media_type="application/pdf", headers={"Cache-Control": "no-cache"})
+
+
 @router.put("/{session_id}/files/{file_path:path}")
 def write_file(
     session_id: str,
