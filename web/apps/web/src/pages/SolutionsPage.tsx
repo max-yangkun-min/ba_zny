@@ -17,10 +17,12 @@ import {
   MessageSquare,
   Plus,
   SquarePen,
+  Trash2,
   X,
 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Link, useLocation } from "wouter"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
 
 export function SolutionsPage() {
@@ -30,6 +32,7 @@ export function SolutionsPage() {
   const registerCreatedSession = useSessionStore((state) => state.registerCreatedSession)
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
   const updateSessionIntent = useSessionStore((state) => state.updateSessionIntent)
+  const deleteSession = useSessionStore((state) => state.deleteSession)
   const [selectedSolutionId, setSelectedSolutionId] = useState<string | null>(null)
   const [creatingSolutionId, setCreatingSolutionId] = useState<string | null>(null)
   const [roleMenu, setRoleMenu] = useState<{ solution: Solution; roles: BizRole[] } | null>(null)
@@ -241,6 +244,7 @@ export function SolutionsPage() {
                         onRename={(nextName) => {
                           updateSessionIntent(session.id, nextName)
                         }}
+                        onDelete={() => deleteSession(session.id)}
                       />
                     ))}
                   </div>
@@ -313,15 +317,20 @@ function SessionRow({
   solution,
   onOpen,
   onRename,
+  onDelete,
 }: {
   session: SessionInfo
   solution: Solution
   onOpen: () => void
   onRename: (nextName: string) => void
+  onDelete: () => Promise<void>
 }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(session.intent || solution.name)
   const [saving, setSaving] = useState(false)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
   const roleName =
     solution.roles?.find((role) => role.id === session.biz_role_id)?.name ??
     (session.biz_role_id && session.biz_role_id !== "default" ? session.biz_role_id : null)
@@ -346,6 +355,21 @@ function SessionRow({
       setEditing(false)
     } finally {
       setSaving(false)
+    }
+  }
+
+  const submitDelete = async () => {
+    if (deleting) return
+    setDeleting(true)
+    setDeleteError(null)
+    try {
+      await onDelete()
+      setDeleteOpen(false)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "请稍后再试"
+      setDeleteError(`删除失败：${message}`)
+    } finally {
+      setDeleting(false)
     }
   }
 
@@ -421,6 +445,59 @@ function SessionRow({
           >
             <SquarePen size={14} />
           </button>
+          <Popover
+            open={deleteOpen}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) {
+                setDeleteError(null)
+              }
+              setDeleteOpen(nextOpen)
+            }}
+          >
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                onClick={(event) => event.stopPropagation()}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity hover:bg-[hsl(var(--destructive)/0.1)] hover:text-[hsl(var(--destructive))] group-hover:opacity-100 group-focus-within:opacity-100"
+                title="删除对话"
+                aria-label="删除对话"
+              >
+                <Trash2 size={14} />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent align="end" sideOffset={6} className="w-64 gap-3">
+              <div className="flex flex-col gap-1">
+                <div className="text-sm font-medium text-[hsl(var(--foreground))]">
+                  确定要删除这个对话吗？
+                </div>
+                <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                  删除后这个对话和它的所有内容都会消失，无法恢复。
+                </p>
+              </div>
+              {deleteError ? (
+                <p className="text-xs text-[hsl(var(--destructive))]">{deleteError}</p>
+              ) : null}
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDeleteOpen(false)}
+                  disabled={deleting}
+                  className="rounded-md border border-[hsl(var(--border))] px-2.5 py-1 text-xs text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void submitDelete()}
+                  disabled={deleting}
+                  className="flex items-center gap-1 rounded-md bg-[hsl(var(--destructive))] px-2.5 py-1 text-xs font-medium text-white transition-colors hover:opacity-90 disabled:opacity-50"
+                >
+                  {deleting ? <Loader2 size={12} className="animate-spin" /> : null}
+                  删除
+                </button>
+              </div>
+            </PopoverContent>
+          </Popover>
           <button
             type="button"
             onClick={onOpen}

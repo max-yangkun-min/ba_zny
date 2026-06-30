@@ -209,6 +209,10 @@ class SessionExecutionRuntime(ExecutionRuntime):
     @staticmethod
     async def _stop_sandbox_safe(runtime: LocalExecutionRuntime) -> None:
         try:
+            await runtime._restore_host_workspace_ownership()
+        except Exception:
+            logger.warning("恢复宿主工作区所有权失败 (non-fatal)", exc_info=True)
+        try:
             await runtime.sandbox.stop()
         except Exception:
             logger.warning("sandbox stop 失败 (non-fatal)", exc_info=True)

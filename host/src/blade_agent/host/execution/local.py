@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shlex
 import shutil
 import uuid
@@ -91,6 +92,32 @@ class LocalExecutionRuntime(ExecutionRuntime):
         del session_id
         await self.stop_all_backgrounds()
         await self._sandbox.stop()
+
+    async def _restore_host_workspace_ownership(self) -> None:
+        provider = self._sandbox.provider
+        containers = getattr(provider, "_containers", None)
+        if not containers:
+            return
+
+        container_workspace = self._sandbox.container_session_dir
+        targets = [container_workspace]
+        if not bool(getattr(provider, "_is_persistent", False)):
+            targets.append("/root")
+
+        uid = os.getuid()
+        gid = os.getgid()
+        quoted_targets = " ".join(shlex.quote(target) for target in targets)
+        result = await self._sandbox.execute(
+            f"chown -R {uid}:{gid} -- {quoted_targets}",
+            cwd=container_workspace,
+            timeout=30,
+        )
+        if result.exit_code not in (0, None):
+            logger.warning(
+                "恢复 session 工作区所有权失败，后续删除可能失败: exit=%s output=%s",
+                result.exit_code,
+                result.output.strip(),
+            )
 
     async def run_command(
         self,

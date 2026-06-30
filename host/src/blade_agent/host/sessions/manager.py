@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -19,6 +20,7 @@ from ..container_paths import AGENT_WORKSPACE_DIR_NAME
 
 CURRENT_WORKSPACE_VERSION = 1
 _LOCAL_USER_HOME_SAFE_RE = re.compile(r"[^A-Za-z0-9_.-]+")
+logger = logging.getLogger(__name__)
 
 
 def _local_user_home_name(user_id: str) -> str:
@@ -467,7 +469,20 @@ class SessionManager:
             path.unlink()
             return
         if path.exists():
-            shutil.rmtree(path)
+            shutil.rmtree(path, onexc=SessionManager._chmod_and_retry_remove)
+
+    @staticmethod
+    def _chmod_and_retry_remove(function, path: str, excinfo) -> None:
+        if not isinstance(excinfo, PermissionError):
+            raise excinfo
+        target = Path(path)
+        try:
+            target.parent.chmod(0o700)
+            if not target.is_symlink():
+                target.chmod(0o700 if target.is_dir() else 0o600)
+            function(path)
+        except Exception:
+            raise excinfo
 
     @staticmethod
     def _remove_empty_dir(path: Path) -> None:
@@ -476,13 +491,19 @@ class SessionManager:
         except OSError:
             pass
 
+    def _remove_path_best_effort(self, path: Path, *, label: str) -> None:
+        try:
+            self._remove_path(path)
+        except OSError:
+            logger.warning("删除 %s 失败，保留残留文件: %s", label, path, exc_info=True)
+
     def delete_session(self, session_id: str) -> bool:
         session = self._index.get(session_id)
         persistent_workspace = self._persistent_workspace_path(session_id, session)
         deleted = self._index.delete(session_id)
         session_root = self.session_root(session_id)
-        self._remove_path(session_root)
+        self._remove_path_best_effort(session_root, label="session 工作区")
         if persistent_workspace is not None:
-            self._remove_path(persistent_workspace)
+            self._remove_path_best_effort(persistent_workspace, label="persistent 工作区")
             self._remove_empty_dir(persistent_workspace.parent)
         return deleted
