@@ -57,7 +57,7 @@ from .orchestrator import (
 from .projections import ProjectionBuilder
 
 from .sessions import ModeId, PayloadLogStore, SessionInfo, SessionManager
-from .solutions import Solution, SolutionRegistry
+from .solutions import Solution, SolutionNotFound, SolutionRegistry
 from .skills import SkillRegistry
 from .skills.use_service import SkillUseService
 from .tool_host import (
@@ -516,7 +516,12 @@ class Engine(
         info = self._session_manager.index.get(session_id)
         if info is None or not info.solution_id:
             return None
-        return self._solution_registry.get(info.solution_id)
+        try:
+            return self._solution_registry.get(info.solution_id)
+        except SolutionNotFound:
+            # registry miss 归一化成 None:上层调用方(详情页、_is_registry_allowed
+            # 等)对"找不到"统一按 None 处理,避免漏写 try/except 就 500。
+            return None
 
     def _is_registry_allowed(self, session_id: str) -> bool:
         info = self._session_manager.index.get(session_id)

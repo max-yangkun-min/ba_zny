@@ -529,8 +529,10 @@ export interface paths {
          *     是在 test,只应该知道自己就是那个 solution。整条调用链跟正常打开
          *     一个 Solution 页面完全一致:
          *
-         *     1. 加载用户编辑的 Solution(严格加载失败时回退到宽松加载)并注册到
-         *        engine 的 registry
+         *     1. 加载用户编辑的 Solution(严格加载失败时回退到宽松加载),不写全局
+         *        registry。改通过 ``engine.create_session(..., session_solution=solution)``
+         *        把草稿挂到 test session 的 session-local 字典,跟其他用户的 draft
+         *        / builtin 隔离。
          *     2. 用 ``engine.create_session(solution_id=..., biz_role_id=...)`` 建
          *        test session,让 engine 自己跑完整套 setup:
          *        - 写 session-setup snapshot
@@ -539,12 +541,6 @@ export interface paths {
          *     3. 用 ``pre_workspace_hook`` 在 engine 跑 setup 之前把用户最新编辑的
          *        ``solution_name/`` 复制到 test session 的工作区,确保 engine 看到的
          *        是用户当前编辑的版本而不是 init 脚本的默认输出
-         *
-         *     跟正常 solution 唯一的差别：test session 的 Solution 注册是临时的,
-         *     session 一删,SOLUTION_TEST_SESSION_ID 文件一删,这个 Solution 在
-         *     registry 里依然保留(下次创建 test session 时会被同一个 source session
-         *     重新注册覆盖)。如果用户不想"永久注册",可以自己 cleanup 这个 source
-         *     session。
          *
          *     body 字段:
          *     - ``biz_role_id``: 可选;未传时默认取第一个角色。多角色 solution 建议显式传。
@@ -5127,6 +5123,17 @@ export interface components {
              * @enum {string}
              */
             position: "before" | "turn_end";
+            /**
+             * Mode
+             * @default conversation
+             * @enum {string}
+             */
+            mode: "both" | "conversation" | "code";
+            /**
+             * Linear
+             * @default false
+             */
+            linear: boolean;
         };
         /** CommitProjectRequest */
         CommitProjectRequest: {
@@ -5688,6 +5695,17 @@ export interface components {
         RewindRequest: {
             /** Checkpoint Id */
             checkpoint_id: string;
+            /**
+             * Mode
+             * @default conversation
+             * @enum {string}
+             */
+            mode: "both" | "conversation" | "code";
+            /**
+             * Linear
+             * @default false
+             */
+            linear: boolean;
         };
         /** RollbackArchitectureRequest */
         RollbackArchitectureRequest: {
@@ -5750,6 +5768,11 @@ export interface components {
              * @default false
              */
             memoryEnabled: boolean;
+            /**
+             * Checkpointsenabled
+             * @default false
+             */
+            checkpointsEnabled: boolean;
         };
         /** SaveArchitectureRequest */
         SaveArchitectureRequest: {

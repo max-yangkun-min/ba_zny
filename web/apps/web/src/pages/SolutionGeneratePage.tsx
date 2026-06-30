@@ -284,6 +284,19 @@ export function SolutionGenerateWorkspace({
         }
         useChatStore.getState().setTurns(testSessionId, turns)
         getSocket().attachSession(testSessionId)
+        // 跟源会话的 auto-start 行为对齐:刚创建的 test session(空 turns
+        // 且 solution 配了 initial_message)需要立即把开场白发出去,否则
+        // agent 不会主动回复,UI 看起来是"空白的测试对话"。上面源会话的
+        // auto-start effect 绑的是编辑器路由的 sessionId,不会触发到这里。
+        const sessionStore = useSessionStore.getState()
+        const isFresh = sessionStore.isFreshSession(testSessionId)
+        const solution = detail?.solution
+        const initialMessage = solution?.initial_message
+        if (isFresh && initialMessage && turns.length === 0) {
+          sessionStore.setMode(testSessionId, "executing")
+          sessionStore.setActiveSession(testSessionId)
+          getSocket().send(testSessionId, initialMessage, "executing")
+        }
       } catch (err) {
         console.error("Failed to attach to solution test session:", err)
       }
