@@ -734,7 +734,10 @@ async def create_project(
                 ) else info.filename
                 if not rel_path:
                     continue
-                dest = include_dir / rel_path
+                # 防止路径穿越
+                dest = (include_dir / rel_path).resolve()
+                if not dest.is_relative_to(include_dir.resolve()):
+                    continue
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(zf.read(info))
         has_include = True
