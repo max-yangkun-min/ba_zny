@@ -1,16 +1,25 @@
-import { resolveEffectiveTheme, useAuthStore, useSessionStore, useUiStore } from "@blade-hq/agent-kit/react"
+import {
+  envBucketsApi,
+  resolveEffectiveTheme,
+  useAuthStore,
+  useSessionStore,
+  useUiStore,
+} from "@blade-hq/agent-kit/react"
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { HeaderActions } from "@/components/layout/HeaderActions"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import {
+  ArrowUpRight,
   CalendarClock,
   CheckCircle2,
+  ChevronRight,
   Download,
   FileText,
   FolderOpen,
   Info,
   Loader2,
+  MessageSquare,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -336,7 +345,7 @@ export function AppDevPage() {
   const [editName, setEditName] = useState("")
   const [editDescription, setEditDescription] = useState("")
   const [deletingProject, setDeletingProject] = useState<AppDevProject | null>(null)
-  const [exportingProject, setExportingProject] = useState<AppDevProject | null>(null)
+  const [infoProject, setInfoProject] = useState<AppDevProject | null>(null)
   const [importOpen, setImportOpen] = useState(false)
   const [projectNameInput, setProjectNameInput] = useState("")
   const [projectRequirement, setProjectRequirement] = useState("")
@@ -496,10 +505,6 @@ export function AppDevPage() {
     setDeletingProject(project)
   }, [])
 
-  const startExportProject = useCallback((project: AppDevProject) => {
-    setOpenMenuProjectId(null)
-    setExportingProject(project)
-  }, [])
 
   const visibleProjects = useMemo(() => {
     const keyword = query.trim().toLowerCase()
@@ -595,14 +600,6 @@ export function AppDevPage() {
               </Select>
               <button
                 type="button"
-                onClick={() => setImportOpen(true)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-card px-4 text-sm font-medium text-secondary-foreground shadow-sm hover:bg-accent"
-              >
-                <Upload size={15} />
-                导入项目
-              </button>
-              <button
-                type="button"
                 onClick={() => setCreateOpen(true)}
                 className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#5b5bd6] px-4 text-sm font-medium text-white shadow-[0_4px_12px_rgba(72,72,190,0.26)] hover:bg-[#4f4fc7]"
               >
@@ -634,7 +631,10 @@ export function AppDevPage() {
                     onOpen={() => navigate(`/p/${project.id}/chat`)}
                     onMenuOpenChange={(open) => setOpenMenuProjectId(open ? project.id : null)}
                     onRename={() => startRenameProject(project)}
-                    onExport={() => startExportProject(project)}
+                    onInfo={() => {
+                      setOpenMenuProjectId(null)
+                      setInfoProject(project)
+                    }}
                     onDelete={() => startDeleteProject(project)}
                   />
                 ))}
@@ -660,6 +660,10 @@ export function AppDevPage() {
           onDragOverChange={setIsDragOver}
           onClose={closeCreateDialog}
           onSubmit={() => createMutation.mutate()}
+          onImportClick={() => {
+            closeCreateDialog()
+            setImportOpen(true)
+          }}
         />
       ) : null}
 
@@ -692,8 +696,8 @@ export function AppDevPage() {
         />
       ) : null}
 
-      {exportingProject ? (
-        <ExportProjectDialog project={exportingProject} onClose={() => setExportingProject(null)} />
+      {infoProject ? (
+        <ProjectInfoDialog project={infoProject} onClose={() => setInfoProject(null)} />
       ) : null}
 
       {importOpen ? (
@@ -718,7 +722,7 @@ function ProjectCard({
   onOpen,
   onMenuOpenChange,
   onRename,
-  onExport,
+  onInfo,
   onDelete,
 }: {
   project: AppDevProject
@@ -728,7 +732,7 @@ function ProjectCard({
   onOpen: () => void
   onMenuOpenChange: (open: boolean) => void
   onRename: () => void
-  onExport: () => void
+  onInfo: () => void
   onDelete: () => void
 }) {
   const summary = summarizeTasks(tasks, project)
@@ -767,9 +771,9 @@ function ProjectCard({
                 <Pencil size={14} />
                 重命名
               </DropdownMenuItem>
-              <DropdownMenuItem onSelect={onExport}>
-                <Download size={14} />
-                导出项目
+              <DropdownMenuItem onSelect={onInfo}>
+                <Info size={14} />
+                信息
               </DropdownMenuItem>
               <DropdownMenuItem variant="destructive" onSelect={onDelete}>
                 <Trash2 size={14} />
@@ -814,6 +818,7 @@ function CreateProjectDialog({
   onDragOverChange,
   onClose,
   onSubmit,
+  onImportClick,
 }: {
   projectNameInput: string
   projectRequirement: string
@@ -829,6 +834,7 @@ function CreateProjectDialog({
   onDragOverChange: (value: boolean) => void
   onClose: () => void
   onSubmit: () => void
+  onImportClick: () => void
 }) {
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault()
@@ -1003,22 +1009,32 @@ function CreateProjectDialog({
           </div>
         </div>
 
-        <div className="mt-7 flex justify-end gap-3">
+        <div className="mt-7 flex items-center justify-between">
           <button
             type="button"
-            onClick={onClose}
-            className="h-12 rounded-lg border border-border px-6 text-base font-medium text-muted-foreground hover:bg-accent"
+            onClick={onImportClick}
+            className="inline-flex items-center gap-1 text-[11px] text-muted-foreground/60 hover:text-muted-foreground"
           >
-            取消
+            <Upload size={11} />
+            通过完整session创建
           </button>
-          <button
-            type="submit"
-            disabled={isPending}
-            className="inline-flex h-12 items-center justify-center gap-2 rounded-lg bg-[#5b5bd6] px-7 text-base font-semibold text-white shadow-[0_4px_12px_rgba(72,72,190,0.26)] hover:bg-[#4f4fc7] disabled:opacity-60"
-          >
-            {isPending ? <Loader2 size={19} className="animate-spin" /> : <Plus size={19} />}
-            交给智能体创建
-          </button>
+          <div className="flex gap-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="h-12 rounded-lg border border-border px-6 text-base font-medium text-muted-foreground hover:bg-accent"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              disabled={isPending}
+              className="inline-flex h-12 items-center justify-center gap-2 rounded-lg bg-[#5b5bd6] px-7 text-base font-semibold text-white shadow-[0_4px_12px_rgba(72,72,190,0.26)] hover:bg-[#4f4fc7] disabled:opacity-60"
+            >
+              {isPending ? <Loader2 size={19} className="animate-spin" /> : <Plus size={19} />}
+              交给智能体创建
+            </button>
+          </div>
         </div>
       </form>
     </div>
@@ -1237,5 +1253,210 @@ function ProjectGridLoading() {
         </div>
       ))}
     </div>
+  )
+}
+
+// ── Project Info Dialog ──────────────────────────────────────────────────
+
+function getGiteaBrowserUrl(giteaRepo: string, giteaBaseUrl: string): string | null {
+  if (!giteaRepo || !giteaBaseUrl) return null
+  const base = giteaBaseUrl.replace(/\/+$/, "")
+  try {
+    const repoUrl = new URL(giteaRepo)
+    return `${base}${repoUrl.pathname.replace(/\.git$/, "")}`
+  } catch {
+    // gitea_repo 不是完整 URL，当作相对路径处理
+    const path = giteaRepo.replace(/\.git$/, "").replace(/^\/+/, "")
+    return path ? `${base}/${path}` : null
+  }
+}
+
+function ProjectInfoDialog({ project, onClose }: { project: AppDevProject; onClose: () => void }) {
+  const [exporting, setExporting] = useState(false)
+  const [showConversations, setShowConversations] = useState(false)
+  const [showBoardSessions, setShowBoardSessions] = useState(false)
+
+  const sessionsQuery = useQuery({
+    queryKey: ["agent-board", "sessions", project.id],
+    queryFn: () => fetchProjectSessions(project.id),
+  })
+
+  const envBucketsQuery = useQuery({
+    queryKey: ["user-env-buckets"],
+    queryFn: envBucketsApi.listEnvBuckets,
+  })
+  const platformEnvQuery = useQuery({
+    queryKey: ["platform-env-readonly"],
+    queryFn: envBucketsApi.getPlatformEnvReadonly,
+  })
+
+  const sessions = sessionsQuery.data ?? []
+  const boardSessions = sessions.filter((s) => s.session_type === "agent_board_task")
+  const otherSessions = sessions.filter((s) => s.session_type !== "agent_board_task")
+
+  const giteaBaseUrl =
+    envBucketsQuery.data?.find((b) => b.bucket === "global")?.env?.GITEA_URL
+    || platformEnvQuery.data?.env?.GITEA_URL
+    || ""
+  const giteaBrowserUrl = getGiteaBrowserUrl(project.gitea_repo, giteaBaseUrl)
+
+  const openSession = (sessionId: string) => {
+    window.open(`/p/${project.id}/chat/${sessionId}`, "_blank")
+  }
+
+  return (
+    <>
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+        <button type="button" aria-label="关闭" className="absolute inset-0 cursor-default" onClick={onClose} />
+        <div className="relative max-h-[80vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-card p-6 shadow-xl">
+          <button
+            type="button"
+            onClick={onClose}
+            className="absolute right-4 top-4 grid h-8 w-8 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+            aria-label="关闭"
+          >
+            <X size={16} />
+          </button>
+
+          <h2 className="text-lg font-semibold text-foreground">{project.name}</h2>
+          {project.description ? (
+            <p className="mt-1 text-sm text-muted-foreground">{project.description}</p>
+          ) : null}
+
+          <div className="mt-5 space-y-3 text-sm">
+            <InfoRow label="工作目录" value={project.dir_path} />
+            <InfoRow label="状态" value={project.status === "running" ? "运行中" : project.status === "pending" ? "待启动" : "已停止"} />
+            <InfoRow label="创建时间" value={new Date(project.created_at).toLocaleString("zh-CN")} />
+            <InfoRow label="更新时间" value={new Date(project.updated_at).toLocaleString("zh-CN")} />
+
+            {giteaBrowserUrl ? (
+              <div className="flex items-start gap-3">
+                <span className="w-20 shrink-0 text-muted-foreground">Git 仓库</span>
+                <a
+                  href={giteaBrowserUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-primary underline-offset-2 hover:underline"
+                >
+                  {projectSlug(project)}
+                  <ArrowUpRight size={12} />
+                </a>
+              </div>
+            ) : (
+              <InfoRow label="Git 仓库" value={projectSlug(project)} />
+            )}
+          </div>
+
+          {/* 会话列表 */}
+          {sessionsQuery.isLoading ? (
+            <div className="mt-5 flex items-center gap-2 text-xs text-muted-foreground">
+              <Loader2 size={12} className="animate-spin" />
+              加载会话...
+            </div>
+          ) : sessions.length > 0 ? (
+            <div className="mt-5 space-y-2">
+              {otherSessions.length > 0 ? (
+                <CollapsibleSessionGroup
+                  title={`对话会话 (${otherSessions.length})`}
+                  open={showConversations}
+                  onToggle={() => setShowConversations((v) => !v)}
+                >
+                  {otherSessions.map((s) => (
+                    <SessionLink
+                      key={s.id}
+                      label={s.label || s.session_id.slice(0, 8)}
+                      time={s.created_at}
+                      onClick={() => openSession(s.session_id)}
+                    />
+                  ))}
+                </CollapsibleSessionGroup>
+              ) : null}
+              {boardSessions.length > 0 ? (
+                <CollapsibleSessionGroup
+                  title={`看板会话 (${boardSessions.length})`}
+                  open={showBoardSessions}
+                  onToggle={() => setShowBoardSessions((v) => !v)}
+                >
+                  {boardSessions.map((s) => (
+                    <SessionLink
+                      key={s.id}
+                      label={s.label || s.session_id.slice(0, 8)}
+                      time={s.created_at}
+                      onClick={() => openSession(s.session_id)}
+                    />
+                  ))}
+                </CollapsibleSessionGroup>
+              ) : null}
+            </div>
+          ) : null}
+
+          {/* 导出按钮 */}
+          <div className="mt-5 flex justify-end border-t border-border pt-3">
+            <button
+              type="button"
+              onClick={() => setExporting(true)}
+              className="inline-flex items-center gap-1 text-[11px] text-muted-foreground/60 transition hover:text-muted-foreground"
+            >
+              <Download size={11} />
+              导出完整 Session
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {exporting ? (
+        <ExportProjectDialog project={project} onClose={() => setExporting(false)} />
+      ) : null}
+    </>
+  )
+}
+
+function InfoRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-start gap-3">
+      <span className="w-20 shrink-0 text-muted-foreground">{label}</span>
+      <span className="min-w-0 break-all text-foreground">{value}</span>
+    </div>
+  )
+}
+
+function CollapsibleSessionGroup({
+  title,
+  open,
+  onToggle,
+  children,
+}: {
+  title: string
+  open: boolean
+  onToggle: () => void
+  children: React.ReactNode
+}) {
+  return (
+    <div className="rounded-lg border border-border">
+      <button
+        type="button"
+        onClick={onToggle}
+        className="flex w-full items-center gap-1.5 px-3 py-2 text-xs font-medium text-muted-foreground transition hover:text-foreground"
+      >
+        <ChevronRight size={13} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
+        {title}
+      </button>
+      {open ? <div className="border-t border-border px-1 py-1">{children}</div> : null}
+    </div>
+  )
+}
+
+function SessionLink({ label, time, onClick }: { label: string; time: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm transition hover:bg-accent"
+    >
+      <MessageSquare size={13} className="shrink-0 text-muted-foreground" />
+      <span className="min-w-0 flex-1 truncate text-foreground">{label}</span>
+      <span className="shrink-0 text-[11px] text-muted-foreground">{new Date(time).toLocaleDateString("zh-CN")}</span>
+      <ArrowUpRight size={12} className="shrink-0 text-muted-foreground/50" />
+    </button>
   )
 }
