@@ -1,10 +1,16 @@
-"""会话沙盒内 solution 的发布 / 校验路由。
+"""会话沙盒内 solution 的发布路由（薄代理）。
 
-与 ``skill_data.py`` 的 ``skill-publish`` 对称：把会话工作区里的一个 solution 目录打成 zip，
-转发到 skill_registry 的 ``POST /api/solutions/{org}/{name}`` 上传接口（带用户 registry 鉴权）。
-registry 侧会再做一遍权威校验，但发布前先在本地跑同款校验，让智能体一次拿到所有要改的问题。
+与 ``skill_data.py`` 的 ``skill-publish`` 对称：把会话工作区里的一个 solution 目录打成
+zip，附带用户的 registry 鉴权，转发到 skill_registry 的 ``POST /api/solutions/{org}/{name}``。
 
-CLI 入口：``blade solution publish`` / ``blade solution validate``（见 cli/internal/cmd/solution.go）。
+之所以经 blade-agent 中转而不是 CLI 直连 registry：solution 文件在会话沙盒里，且 registry
+的写权限 PAT 由 blade-agent 端持有/签发（沙盒只有 blade-agent token）——与 ``blade skill
+publish`` / ``blade resource`` / ``blade deploy`` 同一套代理模式。
+
+**校验完全交给 registry**：上传接口解包后跑权威校验，失败时 400 整批返回中文问题清单，本端
+原样透传，不在这里重复实现校验规则。
+
+CLI 入口：``blade solution publish``（见 cli/internal/cmd/solution.go）。
 """
 
 from __future__ import annotations
@@ -20,7 +26,6 @@ from blade_agent.host.solutions import (
     SolutionPackError,
     pack_solution_archive,
     read_solution_id,
-    validate_solution_dir,
 )
 from blade_agent.host.skills.registry_url import normalized_registry_url, registry_enabled
 from blade_agent.server.auth import AuthenticatedUser
@@ -34,10 +39,6 @@ router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 log = logging.getLogger(__name__)
 
 _UPLOAD_TIMEOUT = httpx.Timeout(120)
-
-
-class SolutionValidateRequest(BaseModel):
-    path: str | None = None
 
 
 class SolutionPublishRequest(BaseModel):
@@ -78,32 +79,13 @@ def _resolve_solution_dir(sandbox: Path, path: str | None) -> Path:
     return candidates[0]
 
 
-@router.post("/{session_id}/solution:validate")
-def solution_validate(
-    session_id: str,
-    body: SolutionValidateRequest,
-    auth_user: AuthenticatedUser = Depends(get_current_auth),
-) -> dict:
-    """对会话工作区里的 solution 目录跑发布前校验（不联网）。"""
-    engine = get_engine()
-    _get_owned_session(engine, session_id, auth_user.user_id)
-    sandbox = engine.get_session_sandbox(session_id).resolve()
-    solution_dir = _resolve_solution_dir(sandbox, body.path)
-    problems = validate_solution_dir(solution_dir)
-    return {
-        "ok": not problems,
-        "dir": solution_dir.relative_to(sandbox).as_posix() or ".",
-        "problems": problems,
-    }
-
-
 @router.post("/{session_id}/solution-publish")
 async def solution_publish(
     session_id: str,
     body: SolutionPublishRequest,
     auth_user: AuthenticatedUser = Depends(get_current_auth),
 ) -> dict:
-    """把会话工作区里的 solution 发布到 skill_registry。"""
+    """把会话工作区里的 solution 打包转发到 skill_registry 发布。"""
     org = (body.org or "").strip()
     if not org:
         raise HTTPException(400, "org 不能为空")
@@ -116,14 +98,6 @@ async def solution_publish(
     _get_owned_session(engine, session_id, auth_user.user_id)
     sandbox = engine.get_session_sandbox(session_id).resolve()
     solution_dir = _resolve_solution_dir(sandbox, body.path)
-
-    # 发布前本地校验（与 registry 同款），有问题整批返回，不上传。
-    problems = validate_solution_dir(solution_dir)
-    if problems:
-        raise HTTPException(
-            422,
-            "解决方案校验未通过，请先修正以下问题：\n" + "\n".join(f"· {p}" for p in problems),
-        )
 
     name = (body.name or "").strip() or read_solution_id(solution_dir) or solution_dir.name
 
@@ -148,6 +122,7 @@ async def solution_publish(
             raise HTTPException(
                 409, "发布解决方案需要 Casdoor 登录（registry 鉴权已启用）"
             ) from exc
+        # registry 的校验失败（400，含完整中文问题清单）等错误原样透传给智能体。
         detail = exc.response.text or "上传失败"
         raise HTTPException(exc.response.status_code, detail) from exc
     except HTTPException:

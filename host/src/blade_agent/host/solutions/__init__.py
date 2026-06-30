@@ -15,7 +15,6 @@ from .publish_sync import (
     SolutionPackError,
     pack_solution_archive,
     read_solution_id,
-    validate_solution_dir,
 )
 from .registry import SolutionNotFound, SolutionRegistry
 from .skill_sync import sync_solution_skills
@@ -40,7 +39,6 @@ __all__ = [
     "pack_solution_archive",
     "read_solution_id",
     "render",
-    "validate_solution_dir",
     "resolve_for_create",
     "resolve_for_db",
     "run",

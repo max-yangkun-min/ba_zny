@@ -127,20 +127,16 @@ imported_skills: []
 
 只有「自定义」方案（自带前端/服务）才需要 `deploy/`。`deploy/meta.yaml` 设 `install_required: true` + `docker-compose.yaml` 描述服务，平台据此真部署并探活。`type: embedded`（绝大多数情况）不需要 `deploy/`。
 
-## 9. 标准流程：写 → 校验 → 发布 → 验证
+## 9. 标准流程：写 → 发布 → 验证
 
 1. 在工作区建目录（建议 `solutions/<id>/`），按上面结构写文件。
-2. **本地校验**（不联网，把所有问题一次性列出来）：
-   ```bash
-   blade solution validate solutions/<id>
-   ```
-   有问题就逐条修，直到「校验通过」。
-3. **发布**到解决方案库（首次发布）：
+2. **发布**到解决方案库（首次发布）：
    ```bash
    blade solution publish --org <组织> solutions/<id>
    ```
+   解决方案库会统一校验，**不合规会一次性列出全部要修正的问题**；逐条改完重发即可。
    再次发布同名方案要加 `--overwrite`。方案名默认取 `solution.yaml` 的 `id`，可用 `--name` 覆盖。
-4. **验证闭环**：发布成功会返回打开链接 `/open-solution?id=<组织>/<名称>`，打开它就能下载、注册并运行你的方案。
+3. **验证闭环**：发布成功会返回打开链接 `/open-solution?id=<组织>/<名称>`，打开它就能下载、注册并运行你的方案。
 
 ## 10. 完整范例（最小单角色 embedded 方案）
 
@@ -195,4 +191,4 @@ description: 审查合同时，逐条对照风险清单标注问题并给出修�
 1. ……
 ```
 
-写完跑 `blade solution validate solutions/contract-review`，通过后 `blade solution publish --org <组织> solutions/contract-review`。
+写完直接 `blade solution publish --org <组织> solutions/contract-review`，按解决方案库返回的问题清单（若有）修正后重发。

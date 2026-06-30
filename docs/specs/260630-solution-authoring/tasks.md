@@ -1,53 +1,33 @@
 # 实施计划
 
-> 顺序建议：先做能立刻自测的本地能力（技能 + 校验），再做依赖 registry 的发布上传。
+> 落地后按「校验归 registry、blade-agent 只做薄代理」收敛（见 design 顶部实现修订）。
+> 原稿的「本地校验 / `blade solution validate` / host `validate_solution`」三项已废弃。
 
-- [ ] 1. 编写 `solution-dev` 引导技能
-  - 新建 `host/.../solutions/builtin/app-dev/skills/solution-dev/SKILL.md`，覆盖 design §3.1 的 9 个小节（含最小 Solution 范例全文）
+- [x] 1. 编写 `solution-dev` 引导技能
+  - 新建 `host/.../solutions/builtin/app-dev/skills/solution-dev/SKILL.md`，基于 registry schema 覆盖目录契约/字段/提示词/发布流程（含最小 Solution 范例全文）
   - 在 `host/.../app-dev/roles/default/role.yaml` 的 `local_skills` 末尾追加 `solution-dev`
-  - 提示词长度限制一律用「词数」，文案用业务语言
-  - 本地验证：在 app-dev 会话内 `blade skill use solution-dev` 能返回全文
+  - 提示词长度限制用「词数」，文案用业务语言
   - _需求：1_
 
-- [ ] 2. host 侧本地校验 `validate_solution`
-  - 在 `engine.py` 新增 `validate_solution(session_id, path)`，定位目录 → 调 `manifest.load_manifest` 校验 `solution.yaml` 与各 `role.yaml`
-  - 校验错误结构化为 `{file, message}` 列表
-  - 单测：合法/缺字段/非法枚举/缺 role.yaml 的定位
-  - _需求：2.4, 3.3_
-
-- [ ] 3. 后端校验端点 + CLI `blade solution validate`
-  - `server/.../routes/solutions.py` 新增 `POST /api/sessions/{id}/solution:validate`（所有权校验，调 `engine.validate_solution`）
-  - 新建 `cli/internal/cmd/solution.go`，实现 `solution validate [path]`，`root.go` 注册命令组
-  - `solution_test.go`：前置检查、退出码、`--json/--jq`
-  - _需求：2.3, 2.4, 2.5, 3.2_
-
-- [ ] 4. host 侧打包 `pack_solution_archive`
-  - 新建 `host/.../solutions/publish_sync.py`（与 `remote_sync.py` 对称，避免单文件超 1500 行）
-  - 实现：`load_manifest` 校验 → 收集目录 → 剔敏感文件（`.env`/凭证/`.git`）→ 防 `../` 越界 → zip（顶层即 solution.yaml 所在目录）
-  - 单测：合法→zip 结构正确；非法→`RemoteSolutionError` 带定位；敏感文件被剔；越界被拒
+- [x] 2. host 侧打包 `publish_sync.py`
+  - 新建 `host/.../solutions/publish_sync.py`：`pack_solution_archive`（剔 `.env`/`.git`/缓存，zip 顶层即 solution.yaml 层）、`read_solution_id`（默认发布名）、`collect_solution_files`
+  - **不做 schema 校验**（归 registry，避免重复实现）
+  - 单测：zip 结构 / 敏感文件剔除 / 非 solution 目录报错 / posix 相对路径
   - _需求：3.3, 3.4, 安全_
 
-- [ ] 5. registry 上传接口对齐（外部依赖）
-  - 与 registry/ClawHub 团队确认上传接口：路径、鉴权（X-Service-Token vs 用户 PAT）、`name` 来源（manifest `id`?）、覆盖/版本语义、组织权限门禁
-  - 在 `publish_sync.py` 实现 `upload_solution_archive`（mock 可联调）
-  - _需求：3.4, 3.5, 4.3_
+- [x] 3. 发布端点（薄代理）+ CLI `blade solution publish`
+  - 新建 `server/.../routes/solution_publish.py`：`POST /api/sessions/{id}/solution-publish`（所有权校验 → 定位沙盒目录 → 打包 → 附用户 registry PAT 转发 registry `POST /api/solutions/{org}/{name}` → 原样透传 registry 校验/错误），挂到 `app.py`
+  - 新建 `cli/internal/cmd/solution.go`：`solution publish --org <org> [--name] [--overwrite] [path]`，`root.go` 注册
+  - 单测：CLI 请求体/退出码/`--org` 必填/`BLADE_SESSION_ID` 必需
+  - _需求：2.1, 2.2, 2.6, 3.1, 3.2, 3.6, 4.1, 4.2_
 
-- [ ] 6. 发布端点 + CLI `blade solution publish`
-  - `engine.py` 新增 `publish_solution(session_id, org, path)`：定位 → `pack_solution_archive` → `upload_solution_archive` → 返回 `{registry_id, open_url}`
-  - `server/.../routes/solutions.py` 新增 `POST /api/sessions/{id}/solution-publish`（所有权校验；校验失败 422 带定位；registry 鉴权错映射 4xx 并透传原因）
-  - `solution.go` 实现 `solution publish --org <org> [path]`（前置检查、长超时、文本+`--json/--jq` 渲染）
-  - 默认目录定位约定 `<workspace>/solutions/<id>/`（design §3.4），歧义报输入错误
-  - 单测：CLI 请求体/退出码；host 发布流程（mock 上传）
-  - _需求：2.1, 2.2, 2.6, 3.1, 3.2, 3.6_
-
-- [ ] 7. 闭环验证与文档
-  - 手测：`blade skill use solution-dev` → 写最小 solution → `blade solution validate` → `blade solution publish` → `/open-solution?id=org/name` 拉回运行
-  - 确认 `blade docs gen-skill` 已把 `solution` 命令矩阵写进容器内 `blade-cli/SKILL.md`
-  - 跑 `uv run pytest`、`cd cli && make test`、CI 行数检查
-  - _需求：4.1, 4.2_
+- [x] 4. 验证
+  - host 单测 5 passed、CLI go test ok、ruff 全绿、`create_app()` 路由注册 OK、app-dev solution 正常加载且含 `solution-dev`、行数 <1500
+  - registry 上传接口已确认存在（`skill_registry` 的 `POST /api/solutions/{org}/{name}`，含权威校验），无需外部对齐
+  - 待手测闭环：`blade skill use solution-dev` → 写最小 solution → `blade solution publish` → `/open-solution?id=org/name` 拉回运行
 
 ## 验收口径
 
-- 智能体在 `app-dev` 会话内可独立完成「读规范 → 写 Solution → 本地校验 → 发布 → 被 /open-solution 拉回运行」全闭环。
+- 智能体在 `app-dev` 会话内可完成「读规范 → 写 Solution → 发布 → 被 /open-solution 拉回运行」闭环。
+- 校验唯一权威是 registry 上传接口；blade-agent 不重复实现校验，仅薄代理。
 - 不新增独立 solution、不改 `software_factory`；提示词不内联进 manifest。
-- 发布端与下载端打包结构对称，复用同一套 `load_manifest` 校验。

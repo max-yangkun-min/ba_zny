@@ -12,20 +12,7 @@ import (
 )
 
 // 打包 + 上传到 registry 可能耗时，超时放宽。
-const (
-	solutionValidateTimeout = 60 * time.Second
-	solutionPublishTimeout  = 120 * time.Second
-)
-
-type solutionValidateRequest struct {
-	Path string `json:"path,omitempty"`
-}
-
-type solutionValidateResp struct {
-	OK       bool     `json:"ok"`
-	Dir      string   `json:"dir"`
-	Problems []string `json:"problems,omitempty"`
-}
+const solutionPublishTimeout = 120 * time.Second
 
 type solutionPublishRequest struct {
 	Org       string `json:"org"`
@@ -43,44 +30,9 @@ type solutionPublishResp struct {
 func newSolutionCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "solution",
-		Short: "解决方案：本地校验、发布到解决方案库",
+		Short: "解决方案：发布到解决方案库",
 	}
-	c.AddCommand(newSolutionValidateCmd())
 	c.AddCommand(newSolutionPublishCmd())
-	return c
-}
-
-func newSolutionValidateCmd() *cobra.Command {
-	c := &cobra.Command{
-		Use:     "validate [path]",
-		Short:   "发布前本地校验解决方案目录（不联网）",
-		Example: `blade solution validate solutions/my-solution`,
-		Args:    cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			sessionID, err := currentSessionID()
-			if err != nil {
-				return err
-			}
-			cli, err := newClient()
-			if err != nil {
-				return err
-			}
-			req := solutionValidateRequest{}
-			if len(args) == 1 {
-				req.Path = strings.TrimSpace(args[0])
-			}
-			var resp solutionValidateResp
-			if err := cli.PostWithTimeout(
-				"/api/sessions/"+pathEscape(sessionID)+"/solution:validate",
-				req,
-				&resp,
-				solutionValidateTimeout,
-			); err != nil {
-				return err
-			}
-			return format.Render(os.Stdout, currentFormatOptions(), resp, renderSolutionValidate)
-		},
-	}
 	return c
 }
 
@@ -91,7 +43,9 @@ func newSolutionPublishCmd() *cobra.Command {
 		Use:     "publish --org <organization> [path]",
 		Short:   "把当前会话工作区的解决方案发布到解决方案库",
 		Example: `blade solution publish --org blade solutions/my-solution`,
-		Args:    cobra.MaximumNArgs(1),
+		Long: "把会话工作区里的一个解决方案目录打包发布到解决方案库。\n" +
+			"解决方案的合法性由解决方案库统一校验，校验未通过会列出全部要修正的问题。",
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			org = strings.TrimSpace(org)
 			if org == "" {
@@ -129,22 +83,6 @@ func newSolutionPublishCmd() *cobra.Command {
 	c.Flags().StringVar(&name, "name", "", "解决方案名（缺省取 solution.yaml 的 id）")
 	c.Flags().BoolVar(&overwrite, "overwrite", false, "覆盖同名解决方案（再次发布时需要）")
 	return c
-}
-
-func renderSolutionValidate(data any) string {
-	resp, ok := data.(solutionValidateResp)
-	if !ok {
-		return fmt.Sprintf("%v\n", data)
-	}
-	if resp.OK {
-		return fmt.Sprintf("校验通过：%s\n", resp.Dir)
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "校验未通过（%s），请修正以下问题：\n", resp.Dir)
-	for _, p := range resp.Problems {
-		fmt.Fprintf(&b, "· %s\n", p)
-	}
-	return b.String()
 }
 
 func renderSolutionPublish(data any) string {

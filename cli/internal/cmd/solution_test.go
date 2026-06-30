@@ -7,42 +7,6 @@ import (
 	"testing"
 )
 
-func TestSolutionValidateSendsPathAndRendersProblems(t *testing.T) {
-	var method, path string
-	var body solutionValidateRequest
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		method = r.Method
-		path = r.URL.Path
-		decodeJSON(t, r, &body)
-		writeJSON(t, w, solutionValidateResp{
-			OK:       false,
-			Dir:      "solutions/demo",
-			Problems: []string{"solution.yaml 缺少非空的 id 字段"},
-		})
-	}))
-	t.Cleanup(server.Close)
-
-	t.Setenv(envSessionID, "session-1")
-	out, err := runRootForTest(t, server.URL, "solution", "validate", "solutions/demo")
-	if err != nil {
-		t.Fatalf("execute solution validate: %v", err)
-	}
-	if method != http.MethodPost {
-		t.Fatalf("method = %s, want POST", method)
-	}
-	if path != "/api/sessions/session-1/solution:validate" {
-		t.Fatalf("path = %s", path)
-	}
-	if body.Path != "solutions/demo" {
-		t.Fatalf("body = %+v", body)
-	}
-	for _, want := range []string{"校验未通过", "缺少非空的 id 字段"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("output missing %q: %s", want, out)
-		}
-	}
-}
-
 func TestSolutionPublishSendsFieldsAndRendersRegistryID(t *testing.T) {
 	var method, path string
 	var body solutionPublishRequest
@@ -93,7 +57,7 @@ func TestSolutionPublishRequiresOrg(t *testing.T) {
 
 func TestSolutionCommandsRequireSessionID(t *testing.T) {
 	t.Setenv(envSessionID, "")
-	_, err := runRootForTest(t, "http://127.0.0.1:1", "solution", "validate")
+	_, err := runRootForTest(t, "http://127.0.0.1:1", "solution", "publish", "--org", "blade")
 	if err == nil {
 		t.Fatal("expected error without BLADE_SESSION_ID")
 	}

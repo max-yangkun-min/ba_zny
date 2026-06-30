@@ -1,13 +1,23 @@
 # 技术设计文档
 
+> **实现修订（落地后）**：本文初稿在调研 registry 之前写成，假设 blade-agent 需要自带
+> 一套 manifest 校验并提供 `blade solution validate`。落地时发现 **skill_registry 的上传接口
+> `POST /api/solutions/{org}/{name}` 已内置权威校验**（`validate_solution_files`，失败 400
+> 整批返回中文问题清单），且没有独立的 dry-run/validate 端点。为避免重复实现校验规则、各自
+> 漂移，最终方案：**校验完全归 registry**；blade-agent 只做**薄代理**（定位沙盒目录 → 打包 →
+> 附带用户 registry PAT 转发上传 → 原样透传 registry 的校验/错误）；**不提供** `blade solution
+> validate` 与 host 侧 `validate_solution`。下文凡涉及「本地校验 / validate 命令 / load_manifest
+> 校验」的段落以本修订为准。需要真正的 dry-run 时应在 registry 加 `?dry_run=true`，而非在
+> blade-agent 重写校验。
+
 ## 1. 架构概览
 
 本设计把「skill 编写 + 发布」范式对称复制到 Solution 层。三个改动点分布在三个模块：
 
 ```
 app-dev solution (host)        →  新增 local skill: solution-dev/SKILL.md   —— 编写规范（智能体读）
-blade CLI (cli, Go)            →  新增 solution 命令组: publish / validate    —— 发布与本地校验入口
-server + host                  →  新增 POST /solution-publish + 打包上传逻辑  —— 与下载链路对称
+blade CLI (cli, Go)            →  新增 solution 命令组: publish               —— 发布入口
+server + host                  →  新增 POST /solution-publish（打包+转发薄代理）—— 校验归 registry
 ```
 
 数据流（编写 → 发布 → 分发 → 运行）：
@@ -146,8 +156,7 @@ def upload_solution_archive(registry_url, org, name, data: bytes, service_token)
 
 修改：
 - `host/.../solutions/builtin/app-dev/roles/default/role.yaml`（`local_skills` 追加 `solution-dev`）
-- `host/.../engine.py`（新增 `publish_solution` / `validate_solution`）
-- `server/.../routes/solutions.py`（新增 `solution-publish` / `solution:validate` 端点）
+- `server/.../routes/solution_publish.py`（新增 `solution-publish` 薄代理端点，挂 `/api/sessions`）
 - `cli/internal/cmd/root.go`（注册 `solution` 命令组）
 
 外部依赖（非本仓）：
