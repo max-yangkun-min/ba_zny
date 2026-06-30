@@ -130,13 +130,81 @@ async def sync_repo_to_dir(repo_url: str, target_dir: Path, env: dict[str, str] 
     if not repo_url:
         return {}
     target_dir.mkdir(parents=True, exist_ok=True)
-    command = (
-        ["git", "pull", "--ff-only"]
-        if (target_dir / ".git").is_dir()
-        else ["git", "clone", repo_url, "."]
+
+    is_git = (target_dir / ".git").is_dir()
+    has_files = not is_git and any(target_dir.iterdir())
+
+    if is_git:
+        return await _run_git_sync(["git", "pull", "--ff-only"], target_dir, env)
+
+    if not has_files:
+        return await _run_git_sync(["git", "clone", repo_url, "."], target_dir, env)
+
+    # 目录非空但没有 .git：先 init + fetch，再 reset 到远端默认分支
+    # 任何步骤失败都清理 .git，避免后续 poll 走 git pull 路径无法恢复
+    import shutil
+    for step_cmd in (
+        ["git", "init"],
+        ["git", "remote", "add", "origin", repo_url],
+        ["git", "fetch", "origin"],
+    ):
+        result = await _run_git_sync(step_cmd, target_dir, env)
+        if result.get("repo_sync_state") == "failed":
+            shutil.rmtree(target_dir / ".git", ignore_errors=True)
+            return result
+
+    # 检测远端默认分支，checkout 并设置跟踪（后续 sync 走 git pull）
+    default_branch = await _detect_remote_default_branch(target_dir, env)
+    if not default_branch:
+        shutil.rmtree(target_dir / ".git", ignore_errors=True)
+        return {"repo_sync_state": "skipped", "repo_sync_message": "远端仓库暂无分支，等待首次推送"}
+
+    # 先 reset 覆盖本地文件，再 rename 分支到远端同名（避免 checkout 的 untracked file 冲突）
+    reset_result = await _run_git_sync(
+        ["git", "reset", "--hard", f"origin/{default_branch}"],
+        target_dir,
+        env,
     )
-    if command[1] == "clone" and any(target_dir.iterdir()):
-        return {"repo_sync_state": "skipped", "repo_sync_message": "目标文件夹非空，未自动 clone"}
+    if reset_result.get("repo_sync_state") == "failed":
+        return reset_result
+    await _run_git_sync(
+        ["git", "branch", "-M", default_branch],
+        target_dir,
+        env,
+    )
+    await _run_git_sync(
+        ["git", "branch", "--set-upstream-to", f"origin/{default_branch}"],
+        target_dir,
+        env,
+    )
+    return reset_result
+
+
+async def _detect_remote_default_branch(target_dir: Path, env: dict[str, str] | None) -> str:
+    """返回远端默认分支名，如果远端为空仓库（无任何 commit）则返回空字符串。"""
+    proc = await asyncio.create_subprocess_exec(
+        "git", "remote", "show", "origin",
+        cwd=target_dir,
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=15)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.communicate()
+        return ""
+    for line in stdout.decode(errors="replace").splitlines():
+        if "HEAD branch:" in line:
+            branch = line.split(":", 1)[1].strip()
+            if branch == "(unknown)":
+                return ""
+            return branch
+    return ""
+
+
+async def _run_git_sync(command: list[str], target_dir: Path, env: dict[str, str] | None) -> dict[str, str]:
     proc = await asyncio.create_subprocess_exec(
         *command,
         cwd=target_dir,
