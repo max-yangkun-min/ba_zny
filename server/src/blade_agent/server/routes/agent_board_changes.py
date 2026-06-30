@@ -395,6 +395,11 @@ async def bootstrap_project_repo(
         include_count = await _commit_include_files(
             base_url, token, owner, repo, branch, include_path, user_id
         )
+        if include_count > 0:
+            import shutil
+            user_home = _get_user_home_or_raise(user_id)
+            include_dir = _resolve_dir_path(include_path, user_home)
+            shutil.rmtree(include_dir, ignore_errors=True)
 
     protection = await _ensure_main_branch_protection(base_url, token, owner, repo, branch)
     repo_value = f"{owner}/{repo}"
