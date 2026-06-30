@@ -223,6 +223,40 @@ def test_persistent_session_uses_registered_user_home(tmp_path: Path) -> None:
     )
 
 
+def test_delete_session_removes_local_persistent_workspace(tmp_path: Path) -> None:
+    manager = SessionManager(tmp_path / "workspace")
+    manager.create_session("session-1", "intent", user_id="-1", is_persistent=True)
+    persistent_workspace = manager.sandbox_workspace_for_session("session-1")
+    (persistent_workspace / "report.txt").write_text("keep until delete", encoding="utf-8")
+
+    assert manager.delete_session("session-1") is True
+
+    assert not manager.session_root("session-1").exists()
+    assert not persistent_workspace.exists()
+    assert not persistent_workspace.parent.exists()
+
+
+def test_delete_session_removes_only_matching_registered_persistent_workspace(
+    tmp_path: Path,
+) -> None:
+    manager = SessionManager(tmp_path / "workspace")
+    user_home = tmp_path / "users" / "-1"
+    manager.create_session("session-1", "intent", user_id="-1", is_persistent=True)
+    manager.create_session("session-2", "intent", user_id="-1", is_persistent=True)
+    manager.register_user_home("-1", user_home)
+    deleted_workspace = manager.sandbox_workspace_for_session("session-1")
+    remaining_workspace = manager.sandbox_workspace_for_session("session-2")
+    (deleted_workspace / "deleted.txt").write_text("deleted", encoding="utf-8")
+    (remaining_workspace / "remaining.txt").write_text("remaining", encoding="utf-8")
+
+    assert manager.delete_session("session-1") is True
+
+    assert not manager.session_root("session-1").exists()
+    assert not deleted_workspace.exists()
+    assert remaining_workspace.exists()
+    assert (remaining_workspace / "remaining.txt").read_text(encoding="utf-8") == "remaining"
+
+
 def test_persistent_sandbox_provider_mounts_local_user_home(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
     session_id = engine.create_session("intent", user_id="-1", is_persistent=True)

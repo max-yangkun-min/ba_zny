@@ -449,9 +449,40 @@ class SessionManager:
     def update_session_env(self, session_id: str, session_env: dict[str, str]) -> SessionInfo | None:
         return self._index.update_session_env(session_id, session_env)
 
+    def _persistent_workspace_path(
+        self,
+        session_id: str,
+        session: SessionInfo | None,
+    ) -> Path | None:
+        if session is None or not session.is_persistent or not session.user_id:
+            return None
+        user_home = self._user_home_paths.get(session.user_id)
+        if user_home is None:
+            user_home = self.local_user_home(session.user_id)
+        return user_home / AGENT_WORKSPACE_DIR_NAME / session_id
+
+    @staticmethod
+    def _remove_path(path: Path) -> None:
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+            return
+        if path.exists():
+            shutil.rmtree(path)
+
+    @staticmethod
+    def _remove_empty_dir(path: Path) -> None:
+        try:
+            path.rmdir()
+        except OSError:
+            pass
+
     def delete_session(self, session_id: str) -> bool:
+        session = self._index.get(session_id)
+        persistent_workspace = self._persistent_workspace_path(session_id, session)
         deleted = self._index.delete(session_id)
         session_root = self.session_root(session_id)
-        if session_root.exists():
-            shutil.rmtree(session_root)
+        self._remove_path(session_root)
+        if persistent_workspace is not None:
+            self._remove_path(persistent_workspace)
+            self._remove_empty_dir(persistent_workspace.parent)
         return deleted
