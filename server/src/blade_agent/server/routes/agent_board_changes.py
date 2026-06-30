@@ -259,7 +259,8 @@ async def _gitea_get_repo_or_none(
 
 
 async def _ensure_project_repo(
-    project: AgentBoardProject, base_url: str, token: str
+    project: AgentBoardProject, base_url: str, token: str,
+    *, skip_auto_init: bool = False,
 ) -> tuple[str, str, dict, bool]:
     user = await _gitea_get(base_url, token, "/api/v1/user")
     owner = str(user.get("login") or user.get("username") or "").strip()
@@ -285,7 +286,7 @@ async def _ensure_project_repo(
                 "name": repo,
                 "description": project.description or project.name,
                 "private": True,
-                "auto_init": True,
+                "auto_init": not skip_auto_init,
                 "default_branch": "main",
             },
         )
@@ -331,12 +332,49 @@ async def _ensure_main_branch_protection(
     return existing
 
 
+async def _commit_include_files(
+    base_url: str, token: str, owner: str, repo: str, branch: str,
+    include_path: str, user_id: str,
+) -> int:
+    """将 include_path 目录下的文件提交到仓库，返回提交的文件数。"""
+    import base64
+
+    user_home = _get_user_home_or_raise(user_id)
+    include_dir = _resolve_dir_path(include_path, user_home)
+    if not include_dir.is_dir():
+        return 0
+
+    files: list[tuple[str, bytes]] = []
+    for file_path in sorted(include_dir.rglob("*")):
+        if not file_path.is_file():
+            continue
+        rel = file_path.relative_to(include_dir).as_posix()
+        files.append((rel, file_path.read_bytes()))
+
+    if not files:
+        return 0
+
+    for rel_path, content in files:
+        await _gitea_post(
+            base_url, token,
+            f"/api/v1/repos/{quote(owner)}/{quote(repo)}/contents/{quote(rel_path, safe='')}",
+            {
+                "message": f"chore: add {rel_path}",
+                "content": base64.b64encode(content).decode(),
+                "branch": branch,
+            },
+        )
+    return len(files)
+
+
 @router.post("/projects/{project_id}/bootstrap")
 async def bootstrap_project_repo(
     project_id: int,
+    body: dict | None = None,
     user_id: str = Depends(get_current_user_id),
     user_db: UserDB = Depends(get_user_db),
 ):
+    include_path = (body or {}).get("include_path", "")
     project = _get_project_or_404(project_id, user_id)
     await _warm_gitea_cred(user_id)
     base_url = _gitea_base_url(user_id, user_db)
@@ -346,8 +384,18 @@ async def bootstrap_project_repo(
     if not token:
         raise HTTPException(400, "缺少 GITEA_TOKEN")
 
-    owner, repo, repo_payload, created = await _ensure_project_repo(project, base_url, token)
+    owner, repo, repo_payload, created = await _ensure_project_repo(
+        project, base_url, token, skip_auto_init=bool(include_path)
+    )
     branch = str(repo_payload.get("default_branch") or "main")
+
+    # 在分支保护之前提交导入文件
+    include_count = 0
+    if include_path:
+        include_count = await _commit_include_files(
+            base_url, token, owner, repo, branch, include_path, user_id
+        )
+
     protection = await _ensure_main_branch_protection(base_url, token, owner, repo, branch)
     repo_value = f"{owner}/{repo}"
     updated = get_agent_board_store().update_for_user(
@@ -363,6 +411,7 @@ async def bootstrap_project_repo(
         "repo_owner": owner,
         "repo_name": repo,
         "repo_created": created,
+        "include_files_committed": include_count,
         "default_branch": branch,
         "branch_protection": {
             "direct_push_disabled": not bool(protection.get("enable_push")),
@@ -377,6 +426,39 @@ async def bootstrap_project_repo(
             ),
         },
     }
+
+
+@router.get("/projects/{project_id}/export-git")
+async def export_project_git(
+    project_id: int,
+    user_id: str = Depends(get_current_user_id),
+    user_db: UserDB = Depends(get_user_db),
+):
+    """通过 Gitea API 下载项目仓库 zip（仅 git 跟踪的文件）。"""
+    project = _get_project_or_404(project_id, user_id)
+    if not project.gitea_repo.strip():
+        raise HTTPException(400, "项目未绑定代码仓库")
+    await _warm_gitea_cred(user_id)
+    base_url = _gitea_base_url(user_id, user_db)
+    token = _gitea_token(user_id, user_db)
+    if not base_url or not token:
+        raise HTTPException(400, "缺少 Gitea 配置")
+    owner, repo = _repo_owner_name(project)
+
+    archive_url = f"{base_url}/api/v1/repos/{quote(owner)}/{quote(repo)}/archive/main.zip"
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        resp = await client.get(archive_url, headers=_headers(token), follow_redirects=True)
+    if resp.status_code >= 400:
+        raise _api_error(resp)
+
+    from starlette.responses import Response
+
+    filename = f"{repo}.zip"
+    return Response(
+        content=resp.content,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 def _pr_payload(raw: Any, task: AgentBoardTask | None) -> dict:

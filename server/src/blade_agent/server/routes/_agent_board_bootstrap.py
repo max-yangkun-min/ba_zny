@@ -35,6 +35,7 @@ def start_project_bootstrap(
     resolve_dir_path: Callable[[str, Path], Path],
     get_user_home: Callable[[str], Path],
     uploaded_files: list[str] | None = None,
+    has_include: bool = False,
 ) -> str:
     engine = get_engine()
     store = get_agent_board_store()
@@ -57,9 +58,11 @@ def start_project_bootstrap(
     copied_uploads = _copy_bootstrap_uploads(
         project, user_id, session_id, resolve_dir_path, get_user_home, uploaded_files
     )
-    message = build_project_bootstrap_message(project, uploaded_files=copied_uploads)
+    message = build_project_bootstrap_message(
+        project, uploaded_files=copied_uploads, has_include=has_include
+    )
     display_message = build_project_bootstrap_display_message(
-        project, uploaded_files=copied_uploads
+        project, uploaded_files=copied_uploads, has_include=has_include
     )
     sio = get_socketio_server()
     bridge = create_socket_bridge(sio, engine, session_id)

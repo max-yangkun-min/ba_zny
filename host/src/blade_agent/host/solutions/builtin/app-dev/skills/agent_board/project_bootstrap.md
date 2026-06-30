@@ -15,9 +15,19 @@ Use exactly one command:
 blade kanban project bootstrap --project-id <project_id>
 ```
 
+If the project creation message mentions imported files in a `.include`
+directory, add the `--include` flag so those files are committed to the initial
+repository:
+
+```bash
+blade kanban project bootstrap --project-id <project_id> --include <.include_path>
+```
+
 This command performs the full project repository setup in the host:
 
 - creates or verifies the Gitea repository;
+- if `--include` is provided, commits all files from that directory to the repo
+  before branch protection is applied;
 - initializes the default branch when a repo is created;
 - protects the default branch so direct push and force push are disabled;
 - writes the final `owner/name` repo value back to the Agent Board project;

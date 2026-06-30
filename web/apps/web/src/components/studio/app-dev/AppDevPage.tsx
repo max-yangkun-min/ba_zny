@@ -99,6 +99,7 @@ async function createAppDevProject(
     create_mode: "blank"
   },
   files?: File[],
+  importZip?: File,
 ): Promise<AppDevProject> {
   const formData = new FormData()
   formData.append("name", payload.name)
@@ -109,6 +110,9 @@ async function createAppDevProject(
     for (const file of files) {
       formData.append("files", file, file.webkitRelativePath || file.name)
     }
+  }
+  if (importZip) {
+    formData.append("import_zip", importZip, importZip.name)
   }
   const resp = await fetch(`${API}/projects`, { method: "POST", body: formData })
   if (!resp.ok) {
@@ -350,6 +354,9 @@ export function AppDevPage() {
   const [projectNameInput, setProjectNameInput] = useState("")
   const [projectRequirement, setProjectRequirement] = useState("")
   const [uploadedFiles, setUploadedFiles] = useState<File[]>([])
+  const [importZipFile, setImportZipFile] = useState<File | null>(null)
+  const [importDialogOpen, setImportDialogOpen] = useState(false)
+  const [importProjectName, setImportProjectName] = useState("")
   const [isDragOver, setIsDragOver] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
@@ -465,6 +472,37 @@ export function AppDevPage() {
     },
     onError: (error) => {
       toast.error(error instanceof Error ? error.message : "创建失败")
+    },
+  })
+
+  const importMutation = useMutation({
+    mutationFn: async () => {
+      if (!importZipFile) throw new Error("请选择文件")
+      const name = importProjectName.trim() || "导入项目"
+      const folderName = nameToFolderName(name) || "imported-project"
+      return createAppDevProject(
+        { name, description: "", dir_path: `/root/${folderName}`, create_mode: "blank" },
+        undefined,
+        importZipFile,
+      )
+    },
+    onSuccess: async (project) => {
+      const now = new Date().toISOString()
+      if (project.initialization_session_id) {
+        useSessionStore.getState().registerCreatedSession(
+          { id: project.initialization_session_id, intent: project.name, status: "created", created_at: now, updated_at: now, solution_id: APP_DEV_SOLUTION_ID },
+          "executing",
+        )
+        useSessionStore.getState().setMode(project.initialization_session_id, "executing")
+      }
+      setImportDialogOpen(false)
+      setImportZipFile(null)
+      setImportProjectName("")
+      await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
+      navigate(project.initialization_session_id ? `/p/${project.id}/chat/${project.initialization_session_id}` : `/p/${project.id}/chat`)
+    },
+    onError: (error) => {
+      toast.error(error instanceof Error ? error.message : "导入失败")
     },
   })
 
@@ -590,7 +628,7 @@ export function AppDevPage() {
                 value={sortBy}
                 onValueChange={(value) => setSortBy(value as "created" | "name")}
               >
-                <SelectTrigger className="min-w-[100px] rounded-lg border-input bg-card px-3 text-sm text-muted-foreground focus-visible:border-primary focus-visible:ring-primary/15 [&_svg]:ml-1.5">
+                <SelectTrigger className="!h-9 min-w-[100px] rounded-lg border-input bg-card px-3 text-sm text-muted-foreground focus-visible:border-primary focus-visible:ring-primary/15 [&_svg]:ml-1.5">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent align="end">
@@ -598,6 +636,23 @@ export function AppDevPage() {
                   <SelectItem value="name">项目名称</SelectItem>
                 </SelectContent>
               </Select>
+              <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-card px-4 text-sm font-medium text-secondary-foreground shadow-sm hover:bg-accent">
+                <Download size={15} />
+                导入项目
+                <input
+                  type="file"
+                  accept=".zip"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0]
+                    if (f) {
+                      setImportZipFile(f)
+                      setImportDialogOpen(true)
+                    }
+                    e.target.value = ""
+                  }}
+                />
+              </label>
               <button
                 type="button"
                 onClick={() => setCreateOpen(true)}
@@ -631,6 +686,10 @@ export function AppDevPage() {
                     onOpen={() => navigate(`/p/${project.id}/chat`)}
                     onMenuOpenChange={(open) => setOpenMenuProjectId(open ? project.id : null)}
                     onRename={() => startRenameProject(project)}
+                    onExportGit={() => {
+                      setOpenMenuProjectId(null)
+                      window.open(`${API}/projects/${project.id}/export-git`, "_blank")
+                    }}
                     onInfo={() => {
                       setOpenMenuProjectId(null)
                       setInfoProject(project)
@@ -700,6 +759,17 @@ export function AppDevPage() {
         <ProjectInfoDialog project={infoProject} onClose={() => setInfoProject(null)} />
       ) : null}
 
+      {importDialogOpen && importZipFile ? (
+        <ImportProjectZipDialog
+          fileName={importZipFile.name}
+          projectName={importProjectName}
+          isPending={importMutation.isPending}
+          onNameChange={setImportProjectName}
+          onClose={() => { setImportDialogOpen(false); setImportZipFile(null); setImportProjectName("") }}
+          onSubmit={() => importMutation.mutate()}
+        />
+      ) : null}
+
       {importOpen ? (
         <ImportProjectDialog
           onClose={() => setImportOpen(false)}
@@ -722,6 +792,7 @@ function ProjectCard({
   onOpen,
   onMenuOpenChange,
   onRename,
+  onExportGit,
   onInfo,
   onDelete,
 }: {
@@ -732,6 +803,7 @@ function ProjectCard({
   onOpen: () => void
   onMenuOpenChange: (open: boolean) => void
   onRename: () => void
+  onExportGit: () => void
   onInfo: () => void
   onDelete: () => void
 }) {
@@ -771,6 +843,12 @@ function ProjectCard({
                 <Pencil size={14} />
                 重命名
               </DropdownMenuItem>
+              {project.gitea_repo ? (
+                <DropdownMenuItem onSelect={onExportGit}>
+                  <Download size={14} />
+                  导出项目
+                </DropdownMenuItem>
+              ) : null}
               <DropdownMenuItem onSelect={onInfo}>
                 <Info size={14} />
                 信息
@@ -1390,7 +1468,7 @@ function ProjectInfoDialog({ project, onClose }: { project: AppDevProject; onClo
             </div>
           ) : null}
 
-          {/* 导出按钮 */}
+          {/* 导出完整 Session */}
           <div className="mt-5 flex justify-end border-t border-border pt-3">
             <button
               type="button"
@@ -1458,5 +1536,78 @@ function SessionLink({ label, time, onClick }: { label: string; time: string; on
       <span className="shrink-0 text-[11px] text-muted-foreground">{new Date(time).toLocaleDateString("zh-CN")}</span>
       <ArrowUpRight size={12} className="shrink-0 text-muted-foreground/50" />
     </button>
+  )
+}
+
+// ── Import Project Zip Dialog ────────────────────────────────────────────
+
+function ImportProjectZipDialog({
+  fileName,
+  projectName,
+  isPending,
+  onNameChange,
+  onClose,
+  onSubmit,
+}: {
+  fileName: string
+  projectName: string
+  isPending: boolean
+  onNameChange: (v: string) => void
+  onClose: () => void
+  onSubmit: () => void
+}) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+      <button type="button" aria-label="关闭" className="absolute inset-0 cursor-default" onClick={isPending ? undefined : onClose} />
+      <div className="relative w-full max-w-md rounded-2xl bg-card p-6 shadow-xl">
+        <button
+          type="button"
+          onClick={onClose}
+          disabled={isPending}
+          className="absolute right-4 top-4 grid h-8 w-8 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
+          aria-label="关闭"
+        >
+          <X size={16} />
+        </button>
+
+        <h2 className="text-lg font-semibold text-foreground">导入项目</h2>
+        <p className="mt-1 text-sm text-muted-foreground">{fileName}</p>
+
+        <div className="mt-5">
+          <label className="text-sm font-medium text-foreground">
+            项目名称
+            <input
+              type="text"
+              value={projectName}
+              onChange={(e) => onNameChange(e.target.value)}
+              placeholder="输入项目名称"
+              disabled={isPending}
+              className="mt-1.5 block w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm font-normal text-foreground outline-none placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:opacity-50"
+              onKeyDown={(e) => { if (e.key === "Enter" && !isPending) onSubmit() }}
+            />
+          </label>
+        </div>
+
+        <div className="mt-6 flex justify-end gap-3">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={isPending}
+            className="h-9 rounded-lg border border-border px-4 text-sm font-medium text-muted-foreground hover:bg-accent disabled:opacity-50"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            disabled={isPending || !projectName.trim()}
+            onClick={onSubmit}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#5b5bd6] px-5 text-sm font-semibold text-white shadow-[0_4px_12px_rgba(72,72,190,0.26)] hover:bg-[#4f4fc7] disabled:opacity-60"
+          >
+            {isPending ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}
+            创建
+          </button>
+        </div>
+      </div>
+    </div>
   )
 }
