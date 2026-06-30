@@ -1247,26 +1247,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/sessions/{session_id}/extract-zip": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Extract Zip Archive
-         * @description Extract an uploaded zip archive into a directory under the session sandbox.
-         */
-        post: operations["extract_zip_archive_api_sessions__session_id__extract_zip_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/sessions/{session_id}/files/{file_path}": {
         parameters: {
             query?: never;
@@ -4440,54 +4420,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/registry/skills": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Registry Skills
-         * @description 直连 skill_registry 列出所有已注册 skill（Gitea 模式才有数据）。
-         *
-         *     跟 ``/api/skills`` 的差别：那个是 blade-agent 本地 + 会话级 skill 的合并；
-         *     这个直接代理到 skill_registry 的 ``/api/skills``，是 skill 商店的"全部"
-         *     视角。BladeHub / Solution 编辑器用它。
-         */
-        get: operations["list_registry_skills_api_registry_skills_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api-registry/skills": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Registry Skills
-         * @description 直连 skill_registry 列出所有已注册 skill（Gitea 模式才有数据）。
-         *
-         *     跟 ``/api/skills`` 的差别：那个是 blade-agent 本地 + 会话级 skill 的合并；
-         *     这个直接代理到 skill_registry 的 ``/api/skills``，是 skill 商店的"全部"
-         *     视角。BladeHub / Solution 编辑器用它。
-         */
-        get: operations["list_registry_skills_api_registry_skills_get_2"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/registry/templates": {
         parameters: {
             query?: never;
@@ -5096,16 +5028,6 @@ export interface components {
         Body_do_import_project_api_agent_board_projects_import_post: {
             /** File */
             file: string;
-        };
-        /** Body_extract_zip_archive_api_sessions__session_id__extract_zip_post */
-        Body_extract_zip_archive_api_sessions__session_id__extract_zip_post: {
-            /** File */
-            file: string;
-            /**
-             * Target Dir
-             * @default skills
-             */
-            target_dir: string;
         };
         /** Body_import_factory_project_api_software_factory_software_import_post */
         Body_import_factory_project_api_software_factory_software_import_post: {
@@ -9050,41 +8972,6 @@ export interface operations {
         requestBody?: {
             content: {
                 "multipart/form-data": components["schemas"]["Body_upload_files_api_sessions__session_id__upload_post"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    extract_zip_archive_api_sessions__session_id__extract_zip_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "multipart/form-data": components["schemas"]["Body_extract_zip_archive_api_sessions__session_id__extract_zip_post"];
             };
         };
         responses: {
@@ -16714,74 +16601,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
-                };
-            };
-        };
-    };
-    list_registry_skills_api_registry_skills_get: {
-        parameters: {
-            query?: {
-                limit?: number;
-                offset?: number;
-                /** @description 可选过滤关键词 */
-                q?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_registry_skills_api_registry_skills_get_2: {
-        parameters: {
-            query?: {
-                limit?: number;
-                offset?: number;
-                /** @description 可选过滤关键词 */
-                q?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

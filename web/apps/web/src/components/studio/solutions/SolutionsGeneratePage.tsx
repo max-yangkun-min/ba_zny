@@ -104,7 +104,7 @@ function formatFileSize(size: number) {
 
 async function loadDevelopingSkills(): Promise<DevelopingSkillItem[]> {
   const [skillEditorSessions, legacySkillSessions] = await Promise.all([
-    sessionsApi.listSessions("solution_generate"),
+    sessionsApi.listSessions(undefined, "solution_generate"),
     sessionsApi.listSessionsWithSkillData(),
   ])
 

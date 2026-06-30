@@ -625,7 +625,7 @@ def solution_import_skill(
         resolved = engine.skill_registry.resolve_skill(
             skill_id,
             tmp_root,
-            registry_token=get_registry_pat_for_user(auth_user.user_id),
+            registry_token=get_registry_pat_for_user(auth_user.user_id, bearer_token=auth_user.token),
         )
         if not resolved:
             raise HTTPException(404, f"Skill '{skill_id}' not found")
@@ -672,11 +672,12 @@ def solution_import_skill(
         bash_script = (
             f"set -e; "
             f"mkdir -p 'solution_name/skills'; "
-            f"rm -rf 'solution_name/skills/{safe_folder}'; "
-            f"mv '.tmp_skills/{resolved.dir_name}' 'solution_name/skills/{safe_folder}'; "
+            f"rm -rf {shlex.quote(f'solution_name/skills/{safe_folder}')}; "
+            f"mv {shlex.quote(f'.tmp_skills/{resolved.dir_name}')} "
+            f"   {shlex.quote(f'solution_name/skills/{safe_folder}')}; "
             f"printf '%s' {shlex.quote(resolved_skill_id)} "
-            f"> 'solution_name/skills/{safe_folder}/{SKILL_ID_FILENAME}'; "
-            f"rm -rf '.tmp_skills/{resolved.dir_name}'; "
+            f"> {shlex.quote(f'solution_name/skills/{safe_folder}/{SKILL_ID_FILENAME}')}; "
+            f"rm -rf {shlex.quote(f'.tmp_skills/{resolved.dir_name}')}; "
             f"echo OK"
         ).encode("utf-8")
 
