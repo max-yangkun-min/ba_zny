@@ -186,8 +186,14 @@ class SessionExecutionRuntime(ExecutionRuntime):
 
         return await list_global_skills(_exec)
 
+    def _remove_session_lock(self, session_id: str) -> None:
+        with self._locks_guard:
+            self._session_locks.pop(session_id, None)
+
     def drop_session(self, session_id: str) -> None:
-        runtime = self._runtimes.pop(session_id, None)
+        with self._lock_for(session_id):
+            runtime = self._runtimes.pop(session_id, None)
+        self._remove_session_lock(session_id)
         if runtime is None:
             return
         runtime.background_manager.stop_all()
@@ -200,7 +206,9 @@ class SessionExecutionRuntime(ExecutionRuntime):
         loop.create_task(self._stop_sandbox_safe(runtime))
 
     async def drop_session_async(self, session_id: str) -> None:
-        runtime = self._runtimes.pop(session_id, None)
+        with self._lock_for(session_id):
+            runtime = self._runtimes.pop(session_id, None)
+        self._remove_session_lock(session_id)
         if runtime is None:
             return
         await runtime.stop_all_backgrounds()

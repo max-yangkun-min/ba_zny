@@ -504,6 +504,9 @@ class _RecordingChatOrchestrator:
         self.stop_calls.append(session_id)
         return False
 
+    def cleanup_session(self, session_id: str) -> None:
+        pass
+
     def set_event_handler(self, event_handler: Any) -> None:
         del event_handler
 

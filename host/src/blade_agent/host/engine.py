@@ -247,6 +247,7 @@ class Engine(
             context_window=profile.context_window,
             event_handler=event_handler,
             plan_progress_profile=config.fast_profile(),
+            profile=profile,
             background_task_drainer=self._build_background_task_drainer(),
             pending_user_message_drainer=self._build_pending_user_message_drainer(),
             on_bg_complete=self._on_background_task_completed,
@@ -560,7 +561,9 @@ class Engine(
     def _cleanup_session_state(self, session_id: str) -> None:
         """清理 session 关联的内存状态（不涉及 runtime/sandbox）。"""
         self._chat_orchestrator.stop(session_id)
+        self._chat_orchestrator.cleanup_session(session_id)
         self._plan_trackers.pop(session_id, None)
+        self._active_registry_tokens.pop(session_id, None)
         self._pending_session_titles.pop(session_id, None)
         self._last_auto_titles.pop(session_id, None)
         self._pending_memory_extractions.pop(session_id, None)

@@ -147,8 +147,10 @@ class ChatOrchestrator:
         sandbox_agents_md_resolver: Callable[[str], Awaitable[str | None]] | None = None,
         sandbox_skills_resolver: Callable[[str], Awaitable[list]] | None = None,
         session_access_host_resolver: Callable[[str], Any | None] | None = None,
+        profile: Any | None = None,
     ) -> None:
         self._llm = llm
+        self._profile = profile
         self._session_manager = session_manager
         self._tool_registry = tool_registry
         self._prompt_builder = prompt_builder or PromptBuilder()
@@ -274,6 +276,12 @@ class ChatOrchestrator:
             task.cancel()
             stopped = True
         return cancel_compaction_task(session_id, self._compaction_tasks) or stopped
+
+    def cleanup_session(self, session_id: str) -> None:
+        """清理 session 关联的内存状态，由 Engine._cleanup_session_state 调用。"""
+        self._workspace_tree_injected_sessions.discard(session_id)
+        self._paused_root_dynamic_tools.pop(session_id, None)
+        self._compaction_tasks.pop(session_id, None)
 
     async def run_manual_compaction(
         self,
@@ -506,7 +514,7 @@ class ChatOrchestrator:
             )
         )
         multimodal_policy = await build_multimodal_policy_async(
-            profile=None,
+            profile=self._profile,
             llm_config=llm_config,
         )
         runtime_user_message: dict[str, Any] | None = None

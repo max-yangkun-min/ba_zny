@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time as _time
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -55,15 +56,26 @@ def get_ssl_verify() -> bool:
     return value in {"true", "1", "yes", "on"}
 
 
+_BACKEND_CACHE_TTL = 600  # 10 分钟后重新探测
+_backend_cache: dict[str, tuple[str, float]] = {}
+
+
 def detect_backend(base_url: str, api_key: str = "") -> str:
     """Probe ``/v1/models`` to detect the backend family."""
     if not base_url or "openrouter.ai" in base_url.lower():
         return ""
 
+    cached = _backend_cache.get(base_url)
+    if cached is not None:
+        value, ts = cached
+        if (_time.monotonic() - ts) < _BACKEND_CACHE_TTL:
+            return value
+
     headers: dict[str, str] = {}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     url = f"{base_url.rstrip('/')}/models"
+    now = _time.monotonic()
     try:
         response = httpx.get(
             url,
@@ -75,11 +87,14 @@ def detect_backend(base_url: str, api_key: str = "") -> str:
         owned_by = (data.get("data") or [{}])[0].get("owned_by", "")
         owned_by_lower = str(owned_by).lower()
         if "sglang" in owned_by_lower:
+            _backend_cache[base_url] = ("sglang", now)
             return "sglang"
         if "vllm" in owned_by_lower:
+            _backend_cache[base_url] = ("vllm", now)
             return "vllm"
     except Exception as exc:
         logger.debug("Backend detection failed for %s: %s", base_url, exc)
+    _backend_cache[base_url] = ("", now)
     return ""
 
 
