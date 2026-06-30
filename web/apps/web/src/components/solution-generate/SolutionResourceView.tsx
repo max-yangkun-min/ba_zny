@@ -598,6 +598,10 @@ function UploadSkillTab({ sessionId }: { sessionId: string }) {
             }
           } catch {
             // 忽略
+          } finally {
+            // 超时也要清掉解析状态:之前只在 poll 命中时 setParsing(false),
+            // 2 分钟没新 skill 出来时 UI 会卡在 "解析中..." 直到刷新页面。
+            setParsing(false)
           }
         })()
         queryClient.invalidateQueries({ queryKey: ["solution-skills-dirs", sessionId] })

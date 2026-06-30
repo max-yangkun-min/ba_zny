@@ -120,7 +120,13 @@ async function loadDevelopingSkills(): Promise<DevelopingSkillItem[]> {
     })
   }
 
+  // listSessionsWithSkillData() 返回所有 skill_data session(包含
+  // Skill Editor 场景)。Solution 页面的删除按钮会调 deleteSession,
+  // 不能把无关的 Skill Editor session 误删/展示在这里 —— 只保留
+  // solution_id=solution_generate 的会话(兼容老数据未填 solution_id 的
+  // 历史 session 也能通过 listSessions 的 filter 被找回)。
   for (const item of legacySkillSessions) {
+    if (item.session.solution_id !== "solution_generate") continue
     const existing = merged.get(item.session.id)
     merged.set(item.session.id, {
       id: item.session.id,

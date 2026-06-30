@@ -84,7 +84,11 @@ def copy_solution_name_to_test_session(
     test_solution = test_sandbox / "solution_name"
     if test_solution.exists():
         shutil.rmtree(test_solution)
-    shutil.copytree(source_solution, test_solution)
+    # symlinks=True:保留软链而不是跟随。solution_name 里的软链如果指向
+    # host 敏感文件(例如 references/secret -> /workspace/.../.env),默认
+    # copytree 会跟随并把目标内容写进测试 workspace,绕过 export/register
+    # 路径加上的 symlink 防护。这里跟 register 端保持同样的处理方式。
+    shutil.copytree(source_solution, test_solution, symlinks=True)
     return True
 
 
