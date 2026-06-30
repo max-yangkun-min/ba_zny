@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import queue as queue_mod
 import secrets
 import shutil
@@ -13,7 +14,7 @@ import tempfile
 import threading
 import time
 from collections.abc import AsyncIterator
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -72,42 +73,89 @@ def _register_download_cleanup() -> None:
 # ── Export ─────────────────────────────────────────────────────────────────
 
 
-def _should_skip(rel_parts: tuple[str, ...]) -> bool:
-    return bool(_EXPORT_IGNORED_DIRS.intersection(rel_parts))
-
-
 def _count_files(directory: Path) -> int:
     if not directory.is_dir():
         return 0
     count = 0
-    for p in directory.rglob("*"):
-        if p.is_file() and not _should_skip(p.relative_to(directory).parts):
-            count += 1
+    for root, dirnames, filenames in os.walk(directory):
+        # 在下钻前剪掉忽略目录（node_modules 等），避免遍历巨大依赖树
+        dirnames[:] = [d for d in dirnames if d not in _EXPORT_IGNORED_DIRS]
+        for name in filenames:
+            try:
+                if (Path(root) / name).is_file():
+                    count += 1
+            except OSError:
+                # 宿主无法访问的文件（如容器创建的 Linux 符号链接），统计时直接跳过
+                continue
     return count
+
+
+@dataclass
+class _DirAddResult:
+    """打包一个目录的结果：成功文件数、被跳过文件的明细、被剪枝目录列表。"""
+
+    file_count: int
+    skipped: list[dict[str, Any]]
+    pruned_dirs: list[str]
+
+
+def _describe_skipped(
+    file_path: Path, rel: Path, arcname_prefix: str, exc: OSError
+) -> dict[str, Any]:
+    """为无法访问的文件生成可追踪记录；用不跟随链接的方式取符号链接目标。"""
+    rec: dict[str, Any] = {
+        "path": f"{arcname_prefix}/{rel.as_posix()}",
+        "reason": "unreadable",
+        "error": str(exc),
+    }
+    try:
+        if file_path.is_symlink():
+            rec["reason"] = "symlink_unreadable"
+            rec["symlink_target"] = os.readlink(file_path)
+    except OSError:
+        pass
+    return rec
 
 
 def _add_dir_to_tar(
     tf: tarfile.TarFile,
     source_dir: Path,
     arcname_prefix: str,
-) -> int:
-    """Add directory contents to tar, return file count."""
+) -> _DirAddResult:
+    """Add directory contents to tar.
+
+    忽略目录（node_modules/.venv/__pycache__）在遍历阶段剪枝，永不进入；无法被宿主
+    访问的文件（如容器创建的 Linux 符号链接，原生 Windows Python 跟不动 → WinError 1920）
+    跳过但记录到 skipped，而非中断整个导出。
+    """
     if not source_dir.is_dir():
-        return 0
+        return _DirAddResult(0, [], [])
     count = 0
-    for file_path in sorted(source_dir.rglob("*")):
-        if not file_path.is_file():
-            continue
-        rel = file_path.relative_to(source_dir)
-        if _should_skip(rel.parts):
-            continue
-        arcname = f"{arcname_prefix}/{rel}"
-        try:
-            tf.add(str(file_path), arcname=arcname)
-            count += 1
-        except (FileNotFoundError, PermissionError):
-            continue
-    return count
+    skipped: list[dict[str, Any]] = []
+    pruned: list[str] = []
+    for root, dirnames, filenames in os.walk(source_dir):
+        root_path = Path(root)
+        kept: list[str] = []
+        for d in dirnames:
+            if d in _EXPORT_IGNORED_DIRS:
+                rel_dir = (root_path / d).relative_to(source_dir)
+                pruned.append(f"{arcname_prefix}/{rel_dir.as_posix()}")
+            else:
+                kept.append(d)
+        dirnames[:] = kept  # 阻止 os.walk 进入忽略目录
+        for name in sorted(filenames):
+            file_path = root_path / name
+            rel = file_path.relative_to(source_dir)
+            arcname = f"{arcname_prefix}/{rel.as_posix()}"
+            try:
+                if not file_path.is_file():
+                    continue
+                tf.add(str(file_path), arcname=arcname)
+                count += 1
+            except OSError as exc:
+                skipped.append(_describe_skipped(file_path, rel, arcname_prefix, exc))
+                continue
+    return _DirAddResult(count, skipped, pruned)
 
 
 _SENTINEL = object()
@@ -188,6 +236,9 @@ def _export_in_thread(
                 },
             }
 
+            all_skipped: list[dict[str, Any]] = []
+            all_pruned: list[str] = []
+
             with tarfile.open(tmp_path, "w:gz") as tf:
                 _add_json_to_tar(tf, manifest, f"{root_name}/manifest.json")
                 _add_json_to_tar(tf, [_sanitize_record(asdict(c)) for c in agent_configs], f"{root_name}/agent_configs.json")
@@ -196,8 +247,10 @@ def _export_in_thread(
                 _add_json_to_tar(tf, [_sanitize_record(asdict(e)) for e in task_events], f"{root_name}/task_events.json")
 
                 queue.put(_sse("progress", {"step": "project_files", "message": "正在打包项目文件..."}))
-                file_count = _add_dir_to_tar(tf, project_host_dir, f"{root_name}/project_files")
-                queue.put(_sse("progress", {"step": "project_files", "message": f"项目文件打包完成（{file_count} 个文件）", "file_count": file_count}))
+                res = _add_dir_to_tar(tf, project_host_dir, f"{root_name}/project_files")
+                all_skipped += res.skipped
+                all_pruned += res.pruned_dirs
+                queue.put(_sse("progress", {"step": "project_files", "message": f"项目文件打包完成（{res.file_count} 个文件）", "file_count": res.file_count}))
 
                 if include_sessions and sessions:
                     total = len(sessions)
@@ -206,7 +259,9 @@ def _export_in_thread(
                         try:
                             session_meta = engine.session_manager.blade_meta_dir(bs.session_id)
                             if session_meta.is_dir():
-                                _add_dir_to_tar(tf, session_meta, f"{root_name}/sessions/{bs.session_id}/.blade")
+                                sres = _add_dir_to_tar(tf, session_meta, f"{root_name}/sessions/{bs.session_id}/.blade")
+                                all_skipped += sres.skipped
+                                all_pruned += sres.pruned_dirs
                         except Exception:
                             logger.warning("导出会话 %s 失败，跳过", bs.session_id, exc_info=True)
 
@@ -218,15 +273,28 @@ def _export_in_thread(
                         queue.put(_sse("progress", {"step": "workspace_files", "message": f"正在打包工作空间目录 {i}/{total_wp}: {dir_name}..."}))
                         try:
                             if host_dir.is_dir():
-                                fc = _add_dir_to_tar(tf, host_dir, f"{root_name}/workspace_files/{dir_name}")
-                                queue.put(_sse("progress", {"step": "workspace_files", "message": f"工作空间目录 {dir_name} 打包完成（{fc} 个文件）"}))
+                                wres = _add_dir_to_tar(tf, host_dir, f"{root_name}/workspace_files/{dir_name}")
+                                all_skipped += wres.skipped
+                                all_pruned += wres.pruned_dirs
+                                queue.put(_sse("progress", {"step": "workspace_files", "message": f"工作空间目录 {dir_name} 打包完成（{wres.file_count} 个文件）"}))
                         except Exception:
                             logger.warning("导出工作空间目录 %s 失败，跳过", wp, exc_info=True)
+
+                # 导出报告：留下跳过文件与剪枝目录的可追踪记录
+                _add_json_to_tar(tf, {
+                    "skipped_files": all_skipped,
+                    "pruned_dirs": sorted(set(all_pruned)),
+                    "note": "skipped_files：因无法访问被跳过的文件（常见于容器创建的 Linux 符号链接，"
+                            "宿主 Windows Python 无法跟随）；pruned_dirs：按规则忽略的目录，可重新安装依赖还原。",
+                }, f"{root_name}/export_report.json")
+
+            if all_skipped:
+                queue.put(_sse("progress", {"step": "skipped", "message": f"{len(all_skipped)} 个文件无法访问已跳过（详见包内 export_report.json）", "skipped_count": len(all_skipped)}))
 
             filename = f"{project.name}.tar.gz"
             size_bytes = tmp_path.stat().st_size
             token = _register_download(tmp_path, filename)
-            queue.put(_sse("done", {"download_token": token, "filename": filename, "size_bytes": size_bytes}))
+            queue.put(_sse("done", {"download_token": token, "filename": filename, "size_bytes": size_bytes, "skipped_count": len(all_skipped)}))
 
         except Exception:
             tmp_path.unlink(missing_ok=True)
