@@ -14,6 +14,7 @@ import yaml
 from fastapi import HTTPException
 
 from blade_agent.host.solutions.model import BizRole
+from blade_agent.host.solutions.registry import SolutionCollisionError
 from blade_agent.host.solutions.user_solution import load_user_solution_lenient
 
 log = logging.getLogger(__name__)
@@ -117,7 +118,19 @@ def load_test_session_solution_only(
             "solution-test: lenient load also failed for %s", source_solution
         )
         return None
-    engine.solution_registry.register(solution)
+    # 测试草稿不允许覆盖全局 registry 里已有的 builtin / extra-root /
+    # 其他 session 的 solution:用 replace=False 让 registry 帮我们检测
+    # collision,撞 id 时跳过全局注册,改由运行期 get_or_load_from_session
+    # 从该 session_workspace 兜底加载。
+    try:
+        engine.solution_registry.register(solution, replace=False)
+    except SolutionCollisionError as exc:
+        log.warning(
+            "solution-test: %s — refusing to register globally; "
+            "runtime will fall back to session workspace",
+            exc,
+        )
+        return None
     log.info("solution-test: loaded %r (lenient) into registry", solution.id)
     return solution
 

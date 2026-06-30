@@ -557,14 +557,16 @@ function UploadSkillTab({ sessionId }: { sessionId: string }) {
             `/api/sessions/${encodeURIComponent(sessionId)}/ls/solution_name/skills`,
           )
           const skillDirs = entries.filter((e) => e.is_dir).map((e) => e.name)
-          // If new skills appeared (not just __pending__), refresh
-          if (skillDirs.some((d) => d !== "__pending__")) {
+          // 必须跟 preParseSnapshot 严格 diff:如果 solution 解析前就已经
+          // 有 skill 目录,首次 poll 拿到的 dirs 也会包含非 __pending__ 项,
+          // 旧逻辑会立即判完成、但 parser 可能还没真正处理完本次上传。
+          const preSet = new Set(preParseSnapshot)
+          const newDirs = skillDirs.filter(
+            (d) => d !== "__pending__" && !preSet.has(d),
+          )
+          if (newDirs.length > 0) {
             clearInterval(checkInterval)
-            // 解析完成：跟解析前的快照 diff，找出本次新增的 skill id，标记为本地上传
-            const preSet = new Set(preParseSnapshot)
-            const newLocal = skillDirs.filter(
-              (d) => d !== "__pending__" && !preSet.has(d),
-            )
+            const newLocal = newDirs
             if (newLocal.length > 0) {
               markSkillsUploadedLocally(sessionId, newLocal)
             }

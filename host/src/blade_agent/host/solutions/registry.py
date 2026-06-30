@@ -20,6 +20,15 @@ class SolutionNotFound(KeyError):
     """Raised when a solution id is not registered."""
 
 
+class SolutionCollisionError(ValueError):
+    """Raised when ``register(replace=False)`` would overwrite an existing id.
+
+    Lets callers (e.g. test-session loaders) detect that a draft would
+    clobber a builtin or another session's solution in the process-wide
+    registry and fall back to a session-scoped lookup path.
+    """
+
+
 class SolutionRegistry:
     def __init__(self) -> None:
         self._solutions: dict[str, Solution] = {}
@@ -76,14 +85,29 @@ class SolutionRegistry:
     def ids(self) -> frozenset[str]:
         return frozenset(self._solutions)
 
-    def register(self, solution: Solution) -> None:
+    def register(self, solution: Solution, *, replace: bool = True) -> None:
         """Register a Solution instance directly.
 
         Used for solutions that live outside ``builtin/`` (e.g. the user-edited
         Solution under a Solution Generate session's ``solution_name/``) and
-        need to be looked up by id for one specific session creation. Replaces
-        any existing entry with the same id so callers can refresh after edits.
+        need to be looked up by id for one specific session creation.
+
+        Args:
+            solution: The Solution instance to register.
+            replace: If ``True`` (default), replace any existing entry with
+                the same id (used for built-in / extra-root solutions and for
+                the legitimate ``solution_register`` endpoint that copies a
+                draft into ``builtin/``). If ``False``, refuse to overwrite
+                an existing entry; the caller is expected to fall back to a
+                session-scoped lookup path. This guards against a user's
+                draft accidentally clobbering a builtin or another user's
+                extra-root solution in the process-wide registry.
         """
+        if not replace and solution.id in self._solutions:
+            raise SolutionCollisionError(
+                f"solution {solution.id!r} already registered; pass "
+                "replace=True to overwrite or rename the draft"
+            )
         self._solutions[solution.id] = solution
         self._invalid_solutions.pop(solution.id, None)
 
@@ -138,7 +162,7 @@ class SolutionRegistry:
                 f"solution {solution_id!r} not found (fallback loaded "
                 f"{solution.id!r} from {candidate})"
             )
-        self.register(solution)
+        self.register(solution, replace=True)
         return solution
 
     def load_from_dir(
@@ -149,7 +173,7 @@ class SolutionRegistry:
     ) -> Solution:
         """Load a Solution from a directory and register it. Returns the loaded Solution."""
         solution = self._load_solution(solution_dir, skill_registry=skill_registry)
-        self.register(solution)
+        self.register(solution, replace=True)
         return solution
 
     def scan_user_sessions(
@@ -216,7 +240,10 @@ class SolutionRegistry:
                 # 改名了。这种情况跟 get_or_load_from_session 一样按 not-found
                 # 处理,避免用错文件。
                 continue
-            self.register(solution)
+            # 启动期扫描,显式 allow replace:builtin 同 id 时最后一次启动扫描胜出
+            # (跟 scan() 一致),用户态 solution 后续通过 test session / register
+            # 路径走 replace=False 避免覆盖 builtin。
+            self.register(solution, replace=True)
             loaded_count += 1
         return loaded_count
 

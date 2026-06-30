@@ -364,19 +364,41 @@ def solution_register(
     solution_name = str(raw.get("name") or solution_id)
     if not solution_id:
         raise HTTPException(400, "solution.yaml missing required field: id")
+    # solution_id 会直接拼到 builtin 路径后面做 shutil.rmtree / copytree,
+    # 必须先校验只允许安全字符,防止 ``../shared`` 这类输入逃出 builtin 目录。
+    if not _SOLUTION_NAME_RE.match(solution_id):
+        raise HTTPException(
+            400,
+            f"invalid solution id {solution_id!r}: must match {_SOLUTION_NAME_RE.pattern}",
+        )
 
     # 解析 builtin 目录路径（跟 scan_builtin 一致）
     import importlib.resources as resources
     import blade_agent.host.solutions as solutions_pkg
     builtin_root = resources.files(solutions_pkg).joinpath("builtin")
     with resources.as_file(builtin_root) as root:
-        target_dir = root / solution_id
+        builtin_root_resolved = Path(root).resolve()
+        target_dir = (Path(root) / solution_id).resolve()
+        # 防御性二次校验:即使校验过 solution_id 格式,也用 resolve 后
+        # 的实路径确认 target_dir 真的落在 builtin 根目录之内。
+        try:
+            target_dir.relative_to(builtin_root_resolved)
+        except ValueError:
+            raise HTTPException(
+                400,
+                f"solution id {solution_id!r} resolves outside builtin root",
+            )
 
         # 如果目标已存在，先删掉再复制（覆盖注册）
         if target_dir.exists():
             shutil.rmtree(target_dir)
 
-        shutil.copytree(source_dir, target_dir)
+        # symlinks=True 保留软链而不是跟随:用户编辑中的 solution_name
+        # 可能塞一个软链指向 host 敏感文件(如 /workspace/.../.env),
+        # 默认 copytree 会跟随并把目标内容写进 builtin,造成持久化的
+        # server-side 文件泄露。保留为软链后,任何走 builtin 目录读文件的
+        # 调用方都需要自己决定要不要 resolve,这里至少不主动把数据落盘。
+        shutil.copytree(source_dir, target_dir, symlinks=True)
 
         # 注册到 engine 的 registry，使其立即可见
         try:
