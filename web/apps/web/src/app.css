@@ -1,4 +1,4 @@
-@import url("https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600&family=JetBrains+Mono:ital,wght@0,400;0,500;1,400&display=swap");
+@import url("/fonts/fonts.css");
 @import "tailwindcss";
 @plugin "@tailwindcss/typography";
 @source "../../../packages/agent-kit/src";

@@ -121,6 +121,7 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 - `entry_type` 已废弃，统一改用 `template_id`
 - **单个 Python 文件不超过 1500 行（CI 和 pre-commit 强制检查）**：Release 构建使用 PyArmor 试用版加密 core/host，试用版无法处理大文件。超过时需拆分到辅助模块
 - **发版/打标签前必须先阅读 [docs/branching-strategy.md](docs/branching-strategy.md)**：项目使用 `dev-*` tag + GitHub Release 两级发布策略，`v*` tag 只能通过 GitHub Release 创建，禁止手动 push
+- **禁止引入外部 CDN / 互联网依赖**：项目部署在离线断网环境，所有前端资源（字体、CSS 框架、JS 库）必须本地化。字体文件放在 `web/apps/web/public/fonts/`，Tailwind Play CDN 已替换为本地 `web/apps/web/public/tailwindcss.js`（供 `html_render.py` 的 iframe 预览使用）。新增任何 HTML/CSS 中的外部 URL 前务必确认有本地替代
 - 禁止直接推送到 main 分支，必须通过 PR 来更新 main 分支的代码
 
 ### Git 操作与提交信息

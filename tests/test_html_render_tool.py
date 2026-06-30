@@ -55,7 +55,7 @@ async def test_render_html_returns_resource_html_with_tailwind(tmp_path: Path) -
     assert ui["target"] == "preview"
     assert ui["height"] == 420
     assert ui["title"] == "销售看板"
-    assert '<script src="https://cdn.tailwindcss.com"></script>' in ui["resourceHTML"]
+    assert '<script src="/tailwindcss.js"></script>' in ui["resourceHTML"]
     assert "<main class='p-4'>销售摘要</main>" in ui["resourceHTML"]
 
 

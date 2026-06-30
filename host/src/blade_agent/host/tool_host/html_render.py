@@ -13,7 +13,7 @@ _HTML_RENDER_MAX_BYTES = 200 * 1024
 _HTML_RENDER_DEFAULT_HEIGHT = 360
 _HTML_RENDER_MIN_HEIGHT = 120
 _HTML_RENDER_MAX_HEIGHT = 800
-_TAILWIND_CDN_SCRIPT = '<script src="https://cdn.tailwindcss.com"></script>'
+_TAILWIND_CDN_SCRIPT = '<script src="/tailwindcss.js"></script>'
 
 
 def make_html_render_tool_spec() -> ToolSpec:

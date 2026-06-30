@@ -148,12 +148,14 @@ export function ResourceIframe({ ui, sessionId }: { ui: UiMeta; sessionId: strin
   const inlineHeight = autoHeight ?? ui.height
   const sandbox = resourceUri ? "allow-scripts allow-same-origin" : "allow-scripts"
 
+  const srcDoc = ui.resourceHTML ? injectBaseTag(ui.resourceHTML) : undefined
+
   return (
     <iframe
       ref={iframeRef}
       title={ui.title ?? "工具界面"}
       src={resourceUri}
-      srcDoc={ui.resourceHTML}
+      srcDoc={srcDoc}
       sandbox={sandbox}
       loading="lazy"
       scrolling={ui.target === "preview" ? undefined : "no"}
@@ -165,4 +167,16 @@ export function ResourceIframe({ ui, sessionId }: { ui: UiMeta; sessionId: strin
       }}
     />
   )
+}
+
+function injectBaseTag(html: string): string {
+  const base = `<base href="${window.location.origin}/">`
+  const headIdx = html.toLowerCase().indexOf("<head")
+  if (headIdx >= 0) {
+    const closeIdx = html.indexOf(">", headIdx)
+    if (closeIdx >= 0) {
+      return `${html.slice(0, closeIdx + 1)}\n${base}\n${html.slice(closeIdx + 1)}`
+    }
+  }
+  return `${base}\n${html}`
 }

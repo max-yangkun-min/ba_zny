@@ -5,7 +5,9 @@
       "**"
     ],
     "ignore": [
-      "**/dist/**"
+      "**/dist/**",
+      "**/public/tailwindcss.js",
+      "**/public/fonts/**"
     ]
   },
   "organizeImports": {
