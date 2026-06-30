@@ -1,0 +1,198 @@
+---
+name: 解决方案开发指南
+description: >-
+  当需要编写一个新的「解决方案（Solution）」——一套决定会话初始提示词、角色分工、
+  内嵌技能与界面布局的可复用方案包，并发布到解决方案库供他人打开使用时使用
+---
+
+# 解决方案开发指南
+
+一个**解决方案（Solution）就是一个目录包**，以顶层 `solution.yaml` 为清单，约定布局组织角色、内嵌技能、界面与（可选）部署文件。写好后用 `blade solution publish` 发布到解决方案库，其他人即可通过打开链接下载、运行。
+
+> 区分两件事：用「应用开发」做的是**一个具体应用**；写解决方案做的是**一类可复用的工作方案本身**——它规定了新会话一打开就具备的角色、提示词、技能和界面。
+
+## 1. 什么时候写解决方案
+
+用户想要「做一个新的工作助手 / 一套固定的业务流程 / 一类能反复使用的场景方案」，且希望它能被分发给其他人打开使用时。典型：智能标书助手、客服分派助手、合同审查流程。
+
+## 2. 目录结构
+
+```
+<solution>/
+├── README.md            # 给人看的总说明（推荐）
+├── solution.yaml        # 顶层清单（必需）
+├── ui.json              # 可选：界面定义（layout_type=solution-app 时读）
+├── logo.svg             # 可选：图标（或 logo/ 目录放多尺寸）
+├── roles/               # 角色
+│   └── <role-id>/
+│       ├── role.yaml        # 角色元数据（必需）
+│       ├── AGENTS.md.j2     # 可选：该角色的提示词模板
+│       └── init/run.sh      # 可选：会话创建时执行一次
+├── skills/              # 内嵌技能（被 role 的 local_skills 引用）
+│   └── <skill-id>/SKILL.md      # 也支持 skills/builtin/<skill-id>/SKILL.md
+├── deploy/              # 可选：仅 type=custom 自带服务时需要
+│   ├── meta.yaml
+│   └── docker-compose.yaml
+└── source_codes/        # 可选：自带前端/服务的源码
+```
+
+约定文件名固定：`solution.yaml` / `role.yaml` / `SKILL.md` / `README.md`。
+
+## 3. `solution.yaml` —— 顶层清单
+
+| 字段 | 类型 | 必需 | 说明 |
+|------|------|:--:|------|
+| `id` | str | ✔ | 解决方案 id，发布默认用它作方案名。只能 `字母数字` 开头，含 `字母数字 . - _` |
+| `name` | str | ✔ | 显示名称 |
+| `manifest_version` | int | ✔ | 固定写 `3` |
+| `version` | str | | 版本号（**纯展示**，不做版本控制） |
+| `description` | str | | 一句话描述 |
+| `layout_type` | str | | 布局，枚举见下；缺省 `default` |
+| `type` | str | | `embedded`（内嵌，复用平台页面）或 `custom`（自定义，自带前端+`deploy/`）。缺省按是否需安装推断 |
+| `initial_mode` | str | | `planning` 或 `executing` |
+| `initial_message` | str | | 会话首条消息 |
+| `skill_tools_enabled` | bool | | 是否启用技能工具 |
+| `roles` | list[str] | ✔ | 角色 id 列表，对应 `roles/` 子目录名 |
+| `data` | dict | | 业务自定义数据（多角色编排蓝图等） |
+
+`layout_type` 枚举：`default`（标准对话）、`chat-only`（纯对话）、`chat-preview`（对话+预览）、`skill-editor`、`blade-coa`、`solution-app`（应用式：项目列表+创建表单+对话，配 `ui.json`）。
+
+最小示例：
+
+```yaml
+id: contract-review
+name: 合同审查助手
+manifest_version: 3
+version: "0.1.0"
+description: 上传合同，逐条标出风险点并给出修改建议
+layout_type: default
+initial_mode: executing
+skill_tools_enabled: true
+roles:
+  - default
+```
+
+## 4. `roles/<role-id>/role.yaml` —— 角色
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `id` | str | 角色 id（= 目录名） |
+| `name` | str | 显示名 |
+| `description` | str | 角色职责 |
+| `layout_type` | str | 角色级布局（缺省回退到 solution 级） |
+| `initial_mode` | str | `planning` / `executing` |
+| `initial_message` | str | 首条消息 |
+| `local_skills` | list[str] | 内嵌技能 id，指向 `skills/<id>/` 或 `skills/builtin/<id>/` |
+| `imported_skills` | list[str] | 引用解决方案库里已注册的技能 id |
+
+附带文件：`AGENTS.md.j2`（角色提示词）、`init/run.sh`（会话创建时跑一次，做初始化）。
+
+```yaml
+id: default
+name: 合同审查助手
+description: 审查合同条款、标注风险、给修改建议
+layout_type: default
+initial_mode: executing
+local_skills:
+  - contract_review_guide
+imported_skills: []
+```
+
+## 5. 提示词：`AGENTS.md.j2`
+
+角色提示词**必须**写在 `roles/<id>/AGENTS.md.j2`（或 solution 根的 `AGENTS.md.j2` 作各角色兜底）。**禁止**把提示词内联进 `solution.yaml` 的 `system_prompt:` 字段——会被校验拒绝。
+
+它是 Jinja2 模板，约束：
+
+- 用 `StrictUndefined`——引用了不存在的变量会直接报错，别拼写错。
+- **禁用** `{% include %}` / `{% extends %}` / `{% from %}` / `{% import %}`。
+- 可用变量：`workspace_dir`、`current_date`、`user`、`session`、`solution`、`mode`、`sandbox.ports`。
+
+写法上让智能体「不预置知识、先读技能」：做任何事前先 `blade skill use <技能名>` 读对应内嵌技能，再动手。
+
+## 6. 内嵌技能 vs 导入技能
+
+- **`local_skills`**：技能跟解决方案一起走，放 `skills/<id>/SKILL.md`。每个 `SKILL.md` 必须有 frontmatter，且 `name` / `description` 非空。方案自带、强绑定的能力用它。
+- **`imported_skills`**：引用解决方案库里别人已发布的通用技能，不复制进包。多个方案共用的通用能力用它。
+
+技能本身怎么写见 `blade skill use skill_dev_guide`。
+
+## 7. `README.md` / `logo` / `ui.json`（可选）
+
+- `README.md`：放根目录，给人看的总说明（用途、角色、用法）。推荐写。
+- `logo`：根目录 `logo.svg`/`logo.png`…，或 `logo/` 放多尺寸；也可在 `solution.yaml` 写 `logo: logo.svg` 显式指定。
+- `ui.json`：仅当 `layout_type: solution-app`（应用式界面）时需要，定义品牌、项目列表、创建表单字段。参考库里 `smart_bid` 方案的 `ui.json`。
+
+## 8. 部署（仅 `type: custom`）
+
+只有「自定义」方案（自带前端/服务）才需要 `deploy/`。`deploy/meta.yaml` 设 `install_required: true` + `docker-compose.yaml` 描述服务，平台据此真部署并探活。`type: embedded`（绝大多数情况）不需要 `deploy/`。
+
+## 9. 标准流程：写 → 校验 → 发布 → 验证
+
+1. 在工作区建目录（建议 `solutions/<id>/`），按上面结构写文件。
+2. **本地校验**（不联网，把所有问题一次性列出来）：
+   ```bash
+   blade solution validate solutions/<id>
+   ```
+   有问题就逐条修，直到「校验通过」。
+3. **发布**到解决方案库（首次发布）：
+   ```bash
+   blade solution publish --org <组织> solutions/<id>
+   ```
+   再次发布同名方案要加 `--overwrite`。方案名默认取 `solution.yaml` 的 `id`，可用 `--name` 覆盖。
+4. **验证闭环**：发布成功会返回打开链接 `/open-solution?id=<组织>/<名称>`，打开它就能下载、注册并运行你的方案。
+
+## 10. 完整范例（最小单角色 embedded 方案）
+
+`solutions/contract-review/solution.yaml`：
+
+```yaml
+id: contract-review
+name: 合同审查助手
+manifest_version: 3
+version: "0.1.0"
+description: 上传合同，逐条标出风险点并给出修改建议
+layout_type: default
+initial_mode: executing
+skill_tools_enabled: true
+roles:
+  - default
+```
+
+`solutions/contract-review/roles/default/role.yaml`：
+
+```yaml
+id: default
+name: 合同审查助手
+description: 审查合同条款、标注风险、给修改建议
+layout_type: default
+initial_mode: executing
+local_skills:
+  - contract_review_guide
+imported_skills: []
+```
+
+`solutions/contract-review/roles/default/AGENTS.md.j2`：
+
+```jinja
+你是「合同审查助手」。今天是 {{ current_date }}，工作目录 {{ workspace_dir }}。
+
+接到合同审查请求时，先 `blade skill use contract_review_guide` 读审查规范，再逐条审查。
+不要凭空作答，所有结论以技能里的规范为准。
+```
+
+`solutions/contract-review/skills/contract_review_guide/SKILL.md`：
+
+```markdown
+---
+name: 合同审查规范
+description: 审查合同时，逐条对照风险清单标注问题并给出修改建议
+---
+
+# 合同审查规范
+
+## 风险清单
+1. ……
+```
+
+写完跑 `blade solution validate solutions/contract-review`，通过后 `blade solution publish --org <组织> solutions/contract-review`。
