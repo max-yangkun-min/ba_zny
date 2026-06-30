@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import threading
 import time
@@ -26,6 +27,12 @@ from blade_agent.core.runtime.types import (
 )
 from blade_agent.core.tracing import TracingLLMClient, build_trace_headers
 
+from ..checkpoints import (
+    ROOT_SNAPSHOT_KEY,
+    SKILL_EDITOR_SOLUTION_ID,
+    FileSnapshotStore,
+    is_file_checkpoints_enabled,
+)
 from ..llm import ContextLengthExceeded, OpenAICompatLLMClient
 from ..memory import (
     InjectionResult,
@@ -172,12 +179,35 @@ class ChatOrchestrator:
         self._port_allocator: Callable[[str], Any] | None = None
         self._running_tasks: dict[str, asyncio.Task[ChatResult]] = {}
         self._compaction_tasks: dict[str, CompactionTaskState] = {}
+        # Background exit auto-compaction tasks, tracked separately so a linear
+        # rewind can settle them without changing stop()/manual-compaction.
+        self._exit_compaction_tasks: dict[str, asyncio.Task[Any]] = {}
         self._paused_root_dynamic_tools: dict[str, tuple[Any, ...]] = {}
         self._workspace_tree_injected_sessions: set[str] = set()
 
     @property
     def running_tasks(self) -> dict[str, asyncio.Task[ChatResult]]:
         return self._running_tasks
+
+    async def cancel_pending_compaction(self, session_id: str) -> None:
+        """Cancel and await any in-flight compaction for the session — both the
+        background exit auto-compaction and a manual /compact run.
+
+        Called before a destructive linear rewind so a late-finishing compactor
+        can't append to (or move the branch past) the tip that truncate_to() is
+        about to delete.
+        """
+        exit_task = self._exit_compaction_tasks.get(session_id)
+        if exit_task is not None and not exit_task.done():
+            exit_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await exit_task
+        # Manual /compact lives in a separate registry; settle it too.
+        manual = self._compaction_tasks.get(session_id)
+        if manual is not None and not manual.task.done():
+            cancel_compaction_task(session_id, self._compaction_tasks)
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await manual.task
 
     def set_event_handler(self, event_handler: EventHandler | None) -> None:
         self._event_handler = event_handler
@@ -507,6 +537,17 @@ class ChatOrchestrator:
             interaction_messages = [{"role": "user", "content": display_content}]
         current_turn_start_entry_id: str | None = None
         if request.message is not None:
+            # Snapshot skill_data/ keyed by the tip BEFORE this message: disk now
+            # reflects the end of the previous turn = the "before this message"
+            # state that rewinding to this checkpoint should restore.
+            snapshot_prev_tip = current_branch_tip
+            # Snapshot BEFORE appending the user message: the leaf/has-children
+            # decision must read the pre-append graph (after the append, prev_tip
+            # would have this new message as a child and look non-overwritable).
+            # The append doesn't touch skill_data/, so the captured files match.
+            self._maybe_snapshot_skill_files(
+                request.session_id, session_info, user_workspace, snapshot_prev_tip
+            )
             stored_user_message = dict(runtime_user_message or {})
             stored_user_message["_display_content"] = display_content
             current_turn_start_entry_id = history_store.append(
@@ -876,6 +917,17 @@ class ChatOrchestrator:
             request.session_id,
             **end_payload,
         )
+        # End-of-turn snapshot keyed by the current tip, so the branch leaf (which
+        # never becomes a prev-tip unless another message follows) is restorable.
+        # ponytail: only the success path snapshots the leaf; a turn that errors
+        # or is cancelled mid-edit leaves its leaf unsnapshotted. The common
+        # "undo this turn" still works — rewinding to *before* that message
+        # targets the prior leaf, which is snapshotted — so we don't snapshot in
+        # the failure paths. Add it there if turn_end-of-a-failed-leaf restore is
+        # ever needed.
+        self._maybe_snapshot_skill_files(
+            request.session_id, session_info, user_workspace, current_branch_tip_ref[0]
+        )
         if not paused and not headless_outcome.empty_output:
             async def _run_exit_auto_compaction() -> None:
                 try:
@@ -896,10 +948,21 @@ class ChatOrchestrator:
                         request.session_id,
                     )
 
-            asyncio.create_task(
+            exit_compaction_task = asyncio.create_task(
                 _run_exit_auto_compaction(),
                 name=f"auto-compact-exit:{request.session_id}",
             )
+            # Track so a destructive linear rewind can cancel/await it first: this
+            # background task holds the old branch_tip and could append a compaction
+            # entry parented to a tip that truncate_to() just deleted. Kept in a
+            # dedicated registry so stop()/manual-compaction behavior is unchanged.
+            self._exit_compaction_tasks[request.session_id] = exit_compaction_task
+
+            def _clear_exit_compaction(_done: asyncio.Task[Any]) -> None:
+                if self._exit_compaction_tasks.get(request.session_id) is _done:
+                    self._exit_compaction_tasks.pop(request.session_id, None)
+
+            exit_compaction_task.add_done_callback(_clear_exit_compaction)
         finish_chat_tracing(
             provider=self._tracing_provider,
             flush_lock=self._tracing_flush_lock,
@@ -1016,6 +1079,44 @@ class ChatOrchestrator:
             output_schema=output_schema,
         )
         return prompt, injection_result
+
+    def _maybe_snapshot_skill_files(
+        self,
+        session_id: str,
+        session_info: Any,
+        user_workspace: Path,
+        key: str | None,
+    ) -> None:
+        """Best-effort snapshot of skill_data/ for skill_editor sessions.
+
+        No-op unless the global flag is on AND this is a skill_editor session.
+        ``key`` is the conversation tip the files sit on (the prev tip when a
+        user message arrives, or the current tip at end of turn). Failures are
+        logged, never raised — checkpointing must never break a chat turn.
+
+        Overwrites only when ``key`` is a true leaf (no forward children): then
+        re-capturing the actual on-disk files records manual edits made between
+        turns. If the tip still has forward children — e.g. after a non-linear
+        branch-graph rewind — it is a historical checkpoint shared by other
+        branches, so we keep write-once and never rewrite its manifest.
+        """
+        if not is_file_checkpoints_enabled():
+            return
+        if getattr(session_info, "solution_id", None) != SKILL_EDITOR_SOLUTION_ID:
+            return
+        try:
+            history_store = self._session_manager.history_store(session_id)
+            overwrite = not history_store.has_children(key)
+            store = FileSnapshotStore(
+                self._session_manager.blade_meta_dir(session_id) / "file-snapshots"
+            )
+            store.snapshot(
+                user_workspace / "skill_data", key or ROOT_SNAPSHOT_KEY, overwrite=overwrite
+            )
+        except Exception:
+            logger.warning(
+                "skill file snapshot failed (non-fatal) session=%s", session_id, exc_info=True
+            )
 
     def _maybe_build_workspace_tree(self, session_id: str, session_dir: Any) -> str | None:
         """首次发现工作区非空时，生成一次目录树 reminder；之后本 session 不再注入。"""

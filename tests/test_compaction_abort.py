@@ -416,6 +416,34 @@ async def test_exit_auto_compaction_cancel_keeps_chat_result_and_skips_compactio
 
 
 @pytest.mark.asyncio
+async def test_cancel_pending_compaction_settles_manual_run(tmp_path: Path) -> None:
+    from blade_agent.host.orchestrator.chat_compaction import CompactionTaskState
+
+    orchestrator = ChatOrchestrator(
+        llm=_StubLLM(),
+        session_manager=_RecordingSessionManager(tmp_path, contexts_by_tip={}),
+        tool_registry=_ToolRegistry(),
+        prompt_builder=_PromptBuilder(),
+        compactor_factory=lambda session_id, **_kwargs: _ExitCancelCompactor(),
+    )
+    started = asyncio.Event()
+
+    async def _long() -> None:
+        started.set()
+        await asyncio.sleep(30)
+
+    task = asyncio.create_task(_long())
+    orchestrator._compaction_tasks["s"] = CompactionTaskState(
+        task=task, cancel_event=asyncio.Event()
+    )
+    await started.wait()
+
+    # A linear rewind calls this; it must settle the manual /compact task too.
+    await orchestrator.cancel_pending_compaction("s")
+    assert task.done()
+
+
+@pytest.mark.asyncio
 async def test_exit_auto_compaction_skips_when_chat_is_paused(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

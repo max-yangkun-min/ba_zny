@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -276,21 +277,67 @@ class JsonlHistoryStore(HistoryStore):
             )
         return result
 
-    def checkout(self, checkpoint_id: str, position: str) -> dict[str, Any]:
+    def resolve_checkout_target(self, checkpoint_id: str, position: str) -> str | None:
+        """Compute the branch tip a checkout would land on, without mutating.
+
+        ``before`` -> the checkpoint's parent (state before that message);
+        ``turn_end`` -> the last entry of that checkpoint's turn. Pure: lets
+        callers (e.g. files-only restore) resolve the target without writing a
+        rewind_marker or moving ``active_branch``.
+        """
         entry = self._by_id.get(checkpoint_id)
         if entry is None:
             raise ValueError(f"Entry '{checkpoint_id}' not found")
-        materialized_entry = self._materialize_entry(entry)
-
         if position == "before":
             target = entry.get("parent_id")
         elif position == "turn_end":
             target = self._turn_end_target(checkpoint_id)
         else:
             raise ValueError(f"Invalid position: {position}")
-
         if target is not None and not isinstance(target, str):
             raise ValueError(f"Invalid target_id for checkpoint '{checkpoint_id}'")
+        return target
+
+    def has_children(self, entry_id: str | None) -> bool:
+        """Whether any entry is parented on ``entry_id`` (i.e. it has forward
+        history). ``None`` checks for root-level entries. Used to decide whether
+        a tip is a true leaf safe to overwrite-snapshot, vs a historical branch
+        point whose manifest must stay immutable.
+        """
+        for entry in self._by_id.values():
+            parent = entry.get("parent_id")
+            if entry_id is None:
+                if not isinstance(parent, str) or not parent:
+                    return True
+            elif parent == entry_id:
+                return True
+        return False
+
+    def ancestor_chain_ids(self, entry_id: str | None) -> list[str]:
+        """Walk parent_id links from ``entry_id`` to the root.
+
+        Returns ``[entry_id, parent, ..., root]`` (``[]`` for ``None``). Used to
+        find the nearest checkpoint that has a file snapshot when restoring.
+        """
+        chain: list[str] = []
+        visited: set[str] = set()
+        current = entry_id
+        while isinstance(current, str) and current and current not in visited:
+            visited.add(current)
+            chain.append(current)
+            entry = self._by_id.get(current)
+            if entry is None:
+                break
+            parent_id = entry.get("parent_id")
+            current = parent_id if isinstance(parent_id, str) else None
+        return chain
+
+    def checkout(self, checkpoint_id: str, position: str) -> dict[str, Any]:
+        entry = self._by_id.get(checkpoint_id)
+        if entry is None:
+            raise ValueError(f"Entry '{checkpoint_id}' not found")
+        materialized_entry = self._materialize_entry(entry)
+        target = self.resolve_checkout_target(checkpoint_id, position)
         self._active_branch = target
         marker = {
             "kind": "rewind_marker",
@@ -307,6 +354,63 @@ class JsonlHistoryStore(HistoryStore):
             "position": position,
             "branch_tip": target,
         }
+
+    def truncate_to(self, target: str | None) -> list[str]:
+        """Make history linear from root to ``target``; permanently drop every
+        entry that is not an ancestor-or-equal of ``target``.
+
+        This is the destructive alternative to ``checkout`` for callers that
+        want a single linear timeline with no branches (the skill editor's
+        rewind). Returns the dropped entry ids so the caller can prune their
+        file snapshots. The session header is always kept; rewind markers are
+        dropped. ``active_branch`` is set to ``target``.
+        """
+        # append() persists to disk but does not maintain _raw_entries, so
+        # reload from the file to get the full raw set before filtering.
+        self.load()
+        keep = set(self.ancestor_chain_ids(target))
+        removed_ids: list[str] = []
+        new_raw: list[dict[str, Any]] = []
+        for raw in self._raw_entries:
+            kind = raw.get("kind")
+            if kind == "session_header":
+                new_raw.append(raw)
+                continue
+            if kind == "rewind_marker":
+                continue
+            entry_id = raw.get("id")
+            if isinstance(entry_id, str) and entry_id in keep:
+                new_raw.append(raw)
+            elif isinstance(entry_id, str):
+                removed_ids.append(entry_id)
+        self._rewrite_session_file(new_raw)
+        self.load()
+        self._active_branch = target
+        return removed_ids
+
+    def _rewrite_session_file(self, raws: list[dict[str, Any]]) -> None:
+        self._session_file.parent.mkdir(parents=True, exist_ok=True)
+        self._dir_ensured = True
+        payload = "".join(json.dumps(raw, ensure_ascii=False) + "\n" for raw in raws)
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=self._session_file.parent,
+                prefix=f".{self._session_file.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                tmp_path = Path(tmp.name)
+                tmp.write(payload)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            os.replace(tmp_path, self._session_file)
+        except Exception:
+            if tmp_path is not None and tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+            raise
 
     def checkpoint_branch_tip(
         self,

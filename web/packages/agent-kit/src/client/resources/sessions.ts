@@ -312,10 +312,21 @@ export class SessionsResource {
     sessionId: string,
     checkpointId: string,
     position: "before" | "turn_end",
-  ): Promise<{ id: string; content: string; position: string }> {
+    mode?: "both" | "conversation" | "code",
+    linear?: boolean,
+  ): Promise<{
+    id: string
+    content: string
+    position: string
+    mode?: string
+    files_restored?: boolean
+    linear?: boolean
+  }> {
     return this.client.json("POST", `/api/sessions/${sessionId}/checkout`, {
       checkpoint_id: checkpointId,
       position,
+      ...(mode ? { mode } : {}),
+      ...(linear ? { linear } : {}),
     })
   }
 

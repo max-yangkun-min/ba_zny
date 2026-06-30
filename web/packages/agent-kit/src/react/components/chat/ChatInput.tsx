@@ -25,6 +25,7 @@ import {
   Paperclip,
   Plus,
   Rocket,
+  RotateCcw,
   Scissors,
   Send,
   Sparkles,
@@ -94,6 +95,9 @@ import {
   skillMentionSuggestionKey,
 } from "./extensions/skill-mention"
 
+/** Max gap between the two Escape presses that open the rewind gesture. */
+const DOUBLE_ESCAPE_MS = 450
+
 interface Props {
   onSend: (message: MessageContent, targetSessionId?: string, model?: string | null) => void
   onAppend?: (message: string) => void
@@ -149,6 +153,15 @@ interface Props {
   onResyncSkills?: () => void
   isResyncingSkills?: boolean
   inputLabel?: string
+  /**
+   * Opt-in: invoked when the user presses Escape twice quickly on the composer.
+   * Undefined for all consumers except the skill editor's rewind gesture, so
+   * the shared composer behaves identically to today when not provided. The
+   * composer's bounding rect is passed so the caller can anchor a popover.
+   */
+  onDoubleEscape?: (anchorRect: DOMRect | null) => void
+  /** Opt-in faint hint shown over the empty composer (e.g. the Esc-Esc tip). */
+  composerHint?: ReactNode
 }
 
 interface EditorJSON {
@@ -949,6 +962,8 @@ export function ChatInput({
   onResyncSkills,
   isResyncingSkills = false,
   inputLabel = "输入消息",
+  onDoubleEscape,
+  composerHint,
 }: Props) {
   const resolvedInputLabel = inputLabel?.trim() || "输入消息"
   const [input, setInputInternal] = useState(externalDraft?.value ?? "")
@@ -1029,6 +1044,7 @@ export function ChatInput({
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const editorRef = useRef<TiptapEditor | null>(null)
+  const lastEscapeAtRef = useRef(0)
   const localImageUrlsRef = useRef(new Map<string, string>())
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const sessions = useSessionStore((state) => state.sessions)
@@ -1149,6 +1165,7 @@ export function ChatInput({
     navigateDown: inputHistory.navigateDown,
     isNavigatingHistory: inputHistory.isNavigating,
     handleSubmit: stableHandleSubmit,
+    onDoubleEscape,
   }))
 
   const syncEditorState = (editorInstance: TiptapEditor) => {
@@ -1405,6 +1422,29 @@ export function ChatInput({
             event.preventDefault()
             replaceEditorText(editorRef.current, nextEntry)
             return true
+          }
+
+          // Opt-in skill-editor rewind gesture: two quick Escapes on the
+          // composer. Reached only after the mention-menu early-returns above,
+          // so the first Esc still closes an open "/" or "@" menu. No-op (and
+          // identical to today) when onDoubleEscape is not provided.
+          if (
+            state.onDoubleEscape &&
+            event.key === "Escape" &&
+            !event.isComposing &&
+            !event.repeat
+          ) {
+            const now = Date.now()
+            if (now - lastEscapeAtRef.current <= DOUBLE_ESCAPE_MS) {
+              lastEscapeAtRef.current = 0
+              event.preventDefault()
+              const rect =
+                editorRef.current?.view.dom.getBoundingClientRect() ?? null
+              state.onDoubleEscape(rect)
+              return true
+            }
+            lastEscapeAtRef.current = now
+            return false
           }
 
           if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
@@ -1984,6 +2024,21 @@ export function ChatInput({
                       <FolderUp size={13} />
                       上传文件夹
                     </button>
+                    {onDoubleEscape ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          actionMenuRef.current?.removeAttribute("open")
+                          onDoubleEscape(
+                            editorRef.current?.view.dom.getBoundingClientRect() ?? null,
+                          )
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))]"
+                      >
+                        <RotateCcw size={13} />
+                        回到之前的某一步
+                      </button>
+                    ) : null}
                     {onCommand ? (
                       <>
                         <button
@@ -2107,6 +2162,7 @@ export function ChatInput({
                         <div>Shift+Enter 换行</div>
                         <div>/ 调用技能</div>
                         <div>@ 引用文件</div>
+                        {composerHint && <div>{composerHint}</div>}
                       </div>
                     </div>
                   </div>

@@ -93,6 +93,7 @@ async function loadRuntimeConfig(baseUrl: string) {
       asrProvider,
       publicSharingEnabled,
       memoryEnabled,
+      checkpointsEnabled,
     } = await client.json<{
       sentryDsn?: string
       posthogKey?: string
@@ -101,6 +102,7 @@ async function loadRuntimeConfig(baseUrl: string) {
       asrProvider?: "volcengine" | "qwen"
       publicSharingEnabled?: boolean
       memoryEnabled?: boolean
+      checkpointsEnabled?: boolean
     }>("GET", `${baseUrl.replace(/\/$/, "")}/api/config`)
     if (sentryDsn) {
       Sentry.init({
@@ -114,6 +116,7 @@ async function loadRuntimeConfig(baseUrl: string) {
       asrProvider: asrProvider ?? "volcengine",
       publicSharingEnabled: !!publicSharingEnabled,
       memoryEnabled: !!memoryEnabled,
+      checkpointsEnabled: !!checkpointsEnabled,
     })
     if (posthogKey) {
       const apiHost = posthogHost || "https://us.i.posthog.com"

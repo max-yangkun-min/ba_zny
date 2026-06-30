@@ -22,6 +22,12 @@ from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
 from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.core.tracing import build_trace_headers, extract_trace_context
 
+from .checkpoints import (
+    ROOT_SNAPSHOT_KEY,
+    SKILL_EDITOR_SOLUTION_ID,
+    FileSnapshotStore,
+    is_file_checkpoints_enabled,
+)
 from .network_env import NetworkEnv, resolve_registry
 from .fork_pause import ChildPauseState
 from .projections import ProjectionBuilder
@@ -487,6 +493,77 @@ async def maybe_generate_session_title(
 class EngineHelperMixin:
     def get_session_sandbox(self, session_id: str) -> Path:
         return self._session_manager.sandbox_workspace_for_session(session_id)
+
+    # -- skill-editor file checkpoints -------------------------------------
+    def _file_checkpoints_active(self, session_id: str) -> bool:
+        """Gate: feature flag on AND this is a skill_editor session."""
+        if not is_file_checkpoints_enabled():
+            return False
+        info = self._session_manager.index.get(session_id)
+        return bool(info and getattr(info, "solution_id", None) == SKILL_EDITOR_SOLUTION_ID)
+
+    def _file_snapshot_store(self, session_id: str) -> FileSnapshotStore:
+        root = self._session_manager.blade_meta_dir(session_id) / "file-snapshots"
+        return FileSnapshotStore(root)
+
+    def _skill_data_dir(self, session_id: str) -> Path:
+        # Persistent skill_editor sessions resolve skill_data under the shared
+        # user home, so use the sandbox workspace, NOT user_workspace().
+        return self.get_session_sandbox(session_id) / "skill_data"
+
+    def _reject_rewind_if_chat_running(self, session_id: str) -> None:
+        """Reject a destructive rewind/restore if a chat turn is still active.
+
+        The running agent still holds the branch tip and keeps appending; a
+        truncate or file restore now would orphan history or get overwritten.
+        The picker disables this while streaming, but another tab / direct API
+        bypasses the UI, so the backend must guard too.
+        """
+        chat_task = self._chat_orchestrator.running_tasks.get(session_id)
+        if chat_task is not None and not chat_task.done():
+            raise ValueError("会话正在进行中，请等待本轮结束后再回溯")
+
+    def _resnapshot_current_tip(self, session_id: str, tip: str | None) -> None:
+        """Re-capture skill_data/ under the current tip after a files-only restore.
+
+        Files-only restore changes the on-disk files without moving the
+        conversation tip, so the tip's existing (write-once) manifest goes stale.
+        Overwrite it so continuing from this tip — and any later rewind back to
+        it — reflects the files the user actually continued from.
+        """
+        if not self._file_checkpoints_active(session_id):
+            return
+        try:
+            self._file_snapshot_store(session_id).snapshot(
+                self._skill_data_dir(session_id), tip or ROOT_SNAPSHOT_KEY, overwrite=True
+            )
+        except Exception:
+            logger.warning("resnapshot after code restore failed session=%s", session_id, exc_info=True)
+
+    def _restore_skill_files(self, session_id: str, target: str | None) -> bool:
+        """Reconcile skill_data/ to the nearest snapshot at/above ``target``.
+
+        Returns whether files were restored (False when the feature is inactive
+        or no snapshot exists for the target chain). Errors propagate: this is
+        an explicit, user-initiated restore, so a corrupt snapshot must surface
+        rather than report false success. Emits ``workspace:changed`` so the
+        frontend file panels refetch.
+        """
+        if not self._file_checkpoints_active(session_id):
+            return False
+        store = self._session_manager.history_store(session_id)
+        keys = [*store.ancestor_chain_ids(target), ROOT_SNAPSHOT_KEY]
+        restored = self._file_snapshot_store(session_id).restore(
+            self._skill_data_dir(session_id), keys
+        )
+        if restored:
+            emit(
+                self._event_handler_for_session(session_id),
+                "workspace:changed",
+                session_id,
+                loop_name="root",
+            )
+        return restored
 
     def _get_existing_modern_session(self, session_id: str):
         session = self.get_session(session_id)

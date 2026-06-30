@@ -10,6 +10,7 @@ import {
   useAgents,
   useDataSources,
   useKnowledgeBases,
+  useRuntimeFeaturesStore,
   useSessionStore,
   useToolProviders,
   useUiBridgeStore,
@@ -39,6 +40,7 @@ import {
 import { GlobalHeader } from "../components/layout/GlobalHeader"
 import { SkillCreatorPanel } from "../components/layout/SkillCreatorPanel"
 import { CenterPanel } from "../components/layout/CenterPanel"
+import { SkillRewindPicker } from "../components/skill-editor/SkillRewindPicker"
 import { WorkspaceFilesPanel } from "../components/workspace/WorkspaceFilesPanel"
 import { useSkillCreatorStore } from "../stores/skill-creator-store"
 
@@ -380,6 +382,9 @@ export function SkillCreatorWorkspace({
   }, [])
 
   const rightPanelCollapsed = useUiStore((s) => s.rightPanelCollapsed)
+  const checkpointsEnabled = useRuntimeFeaturesStore((s) => s.checkpointsEnabled)
+  const [rewindOpen, setRewindOpen] = useState(false)
+  const [rewindAnchor, setRewindAnchor] = useState<DOMRect | null>(null)
 
   if (!sessionId) {
     return (
@@ -435,10 +440,26 @@ export function SkillCreatorWorkspace({
               renderAttachments={renderAttachments}
               onBeforeSend={onBeforeSend}
               chatInputLabel="技能编辑对话输入框"
+              {...(checkpointsEnabled
+                ? {
+                    onDoubleEscape: (rect: DOMRect | null) => {
+                      setRewindAnchor(rect)
+                      setRewindOpen(true)
+                    },
+                    composerHint: "连按两次 Esc，回到之前的某一步",
+                  }
+                : {})}
             />
           </Panel>
         </PanelGroup>
       </div>
+      {checkpointsEnabled && rewindOpen && (
+        <SkillRewindPicker
+          sessionId={sessionId}
+          anchorRect={rewindAnchor}
+          onClose={() => setRewindOpen(false)}
+        />
+      )}
     </div>
   )
 }

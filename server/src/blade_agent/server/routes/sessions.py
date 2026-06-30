@@ -122,13 +122,26 @@ class CreateSessionRequest(BaseModel):
         return self
 
 
+RewindMode = Literal["both", "conversation", "code"]
+
+
 class RewindRequest(BaseModel):
     checkpoint_id: str
+    # Default "conversation" preserves the pre-existing rewind behavior for
+    # callers that omit mode (e.g. the generic branch-graph UI). The skill
+    # editor's picker passes "both"/"code" explicitly. File restore is a no-op
+    # unless the skill-editor file-checkpoint feature is enabled.
+    mode: RewindMode = "conversation"
+    # linear=True permanently drops everything after the target (no branching);
+    # the skill editor uses this for a fork-free timeline.
+    linear: bool = False
 
 
 class CheckoutRequest(BaseModel):
     checkpoint_id: str
     position: Literal["before", "turn_end"] = "before"
+    mode: RewindMode = "conversation"
+    linear: bool = False
 
 
 class BgTaskOutputRequest(BaseModel):
@@ -676,7 +689,9 @@ def tokenize_messages(
 async def rewind(session_id: str, body: RewindRequest, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
-    return await engine.rewind(session_id, body.checkpoint_id)
+    return await engine.rewind(
+        session_id, body.checkpoint_id, mode=body.mode, linear=body.linear
+    )
 
 
 @router.post("/{session_id}/compact")
@@ -694,7 +709,13 @@ async def checkout(session_id: str, body: CheckoutRequest, user_id: str = Depend
     engine = get_engine()
     _get_owned_session(engine, session_id, user_id)
     try:
-        return await engine.checkout(session_id, body.checkpoint_id, body.position)
+        return await engine.checkout(
+            session_id,
+            body.checkpoint_id,
+            body.position,
+            mode=body.mode,
+            linear=body.linear,
+        )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 

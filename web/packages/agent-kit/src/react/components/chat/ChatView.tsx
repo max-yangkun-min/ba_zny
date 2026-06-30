@@ -18,6 +18,8 @@ export interface ChatViewProps extends ChatViewCustomization {
   onResyncSkills?: () => void
   isResyncingSkills?: boolean
   inputLabel?: string
+  onDoubleEscape?: (anchorRect: DOMRect | null) => void
+  composerHint?: ReactNode
 }
 
 export function ChatView({
@@ -29,6 +31,8 @@ export function ChatView({
   onResyncSkills,
   isResyncingSkills = false,
   inputLabel,
+  onDoubleEscape,
+  composerHint,
   classNames,
   components,
   renderers,
@@ -119,6 +123,8 @@ export function ChatView({
           onResyncSkills={onResyncSkills}
           isResyncingSkills={isResyncingSkills}
           inputLabel={inputLabel}
+          onDoubleEscape={onDoubleEscape}
+          composerHint={composerHint}
         />
       )}
     </div>

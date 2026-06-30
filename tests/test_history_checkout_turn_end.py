@@ -21,6 +21,17 @@ def _append_message(
     )
 
 
+def test_has_children_distinguishes_leaf_from_branch_point(tmp_path: Path) -> None:
+    store = JsonlHistoryStore(tmp_path / "session")
+    assert store.has_children(None) is False  # empty history → no root entry yet
+    user = _append_message(store, "user", "问题")
+    assistant = _append_message(store, "assistant", "回复")
+
+    assert store.has_children(None) is True       # a root-level entry now exists
+    assert store.has_children(user) is True        # assistant is parented on user
+    assert store.has_children(assistant) is False  # leaf — safe to overwrite-snapshot
+
+
 def test_checkout_turn_end_returns_tail_of_current_turn(tmp_path: Path) -> None:
     store = JsonlHistoryStore(tmp_path / "session")
     user = _append_message(store, "user", "需求")

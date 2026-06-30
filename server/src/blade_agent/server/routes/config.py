@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from blade_agent.server.asr.factory import is_asr_enabled, resolve_asr_provider
+from blade_agent.host.checkpoints import is_file_checkpoints_enabled
 from blade_agent.host.llm.config import EngineConfig
 from blade_agent.host.llm.model_capabilities import (
     ExtractedModels,
@@ -34,6 +35,7 @@ class RuntimeConfig(BaseModel):
     bladeOsPath: str = ""
     publicSharingEnabled: bool = False
     memoryEnabled: bool = False
+    checkpointsEnabled: bool = False
 
 
 class ModelsConfig(BaseModel):
@@ -59,6 +61,7 @@ def get_runtime_config() -> RuntimeConfig:
         publicSharingEnabled=os.environ.get("BLADE_PUBLIC_SHARING", "").lower()
         == "true",
         memoryEnabled=True,
+        checkpointsEnabled=is_file_checkpoints_enabled(),
     )
 
 

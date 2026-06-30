@@ -8,11 +8,13 @@ interface RuntimeFeaturesState extends ClientAwareState {
   asrProvider: AsrProvider
   publicSharingEnabled: boolean
   memoryEnabled: boolean
+  checkpointsEnabled: boolean
   setFeatures: (features: {
     asrEnabled?: boolean
     asrProvider?: AsrProvider
     publicSharingEnabled?: boolean
     memoryEnabled?: boolean
+    checkpointsEnabled?: boolean
   }) => void
 }
 
@@ -25,6 +27,7 @@ export const useRuntimeFeaturesStore = create<RuntimeFeaturesState>((set) => ({
   asrProvider: "volcengine",
   publicSharingEnabled: false,
   memoryEnabled: false,
+  checkpointsEnabled: false,
   setFeatures: (features) =>
     set((prev) => ({
       asrEnabled: features.asrEnabled ?? prev.asrEnabled,
@@ -32,5 +35,6 @@ export const useRuntimeFeaturesStore = create<RuntimeFeaturesState>((set) => ({
       publicSharingEnabled:
         features.publicSharingEnabled ?? prev.publicSharingEnabled,
       memoryEnabled: features.memoryEnabled ?? prev.memoryEnabled,
+      checkpointsEnabled: features.checkpointsEnabled ?? prev.checkpointsEnabled,
     })),
 }))

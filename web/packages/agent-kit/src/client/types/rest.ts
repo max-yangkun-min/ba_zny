@@ -4829,6 +4829,17 @@ export interface components {
              * @enum {string}
              */
             position: "before" | "turn_end";
+            /**
+             * Mode
+             * @default conversation
+             * @enum {string}
+             */
+            mode: "both" | "conversation" | "code";
+            /**
+             * Linear
+             * @default false
+             */
+            linear: boolean;
         };
         /** CommitProjectRequest */
         CommitProjectRequest: {
@@ -5390,6 +5401,17 @@ export interface components {
         RewindRequest: {
             /** Checkpoint Id */
             checkpoint_id: string;
+            /**
+             * Mode
+             * @default conversation
+             * @enum {string}
+             */
+            mode: "both" | "conversation" | "code";
+            /**
+             * Linear
+             * @default false
+             */
+            linear: boolean;
         };
         /** RollbackArchitectureRequest */
         RollbackArchitectureRequest: {
@@ -5452,6 +5474,11 @@ export interface components {
              * @default false
              */
             memoryEnabled: boolean;
+            /**
+             * Checkpointsenabled
+             * @default false
+             */
+            checkpointsEnabled: boolean;
         };
         /** SaveArchitectureRequest */
         SaveArchitectureRequest: {

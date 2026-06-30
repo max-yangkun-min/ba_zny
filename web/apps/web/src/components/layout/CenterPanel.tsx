@@ -15,12 +15,16 @@ interface CenterPanelProps {
   renderAttachments?: () => ReactNode
   onBeforeSend?: (content: MessageContent) => MessageContent
   chatInputLabel?: string
+  onDoubleEscape?: (anchorRect: DOMRect | null) => void
+  composerHint?: ReactNode
 }
 
 export function CenterPanel({
   renderAttachments,
   onBeforeSend,
   chatInputLabel,
+  onDoubleEscape,
+  composerHint,
 }: CenterPanelProps = {}) {
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
   const activeSession = useSessionStore((s) =>
@@ -81,6 +85,8 @@ export function CenterPanel({
         renderAttachments={renderAttachments}
         onBeforeSend={onBeforeSend}
         inputLabel={chatInputLabel}
+        onDoubleEscape={onDoubleEscape}
+        composerHint={composerHint}
         onResyncSkills={() => void resync()}
         isResyncingSkills={isResyncing}
         canShareSession={
