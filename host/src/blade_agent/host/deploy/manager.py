@@ -134,6 +134,8 @@ def _is_port_available(port: int) -> bool:
 
 
 def _is_port_binding_error(exc: BaseException) -> bool:
+    if isinstance(exc, DeployError):
+        return False
     text = str(exc).lower()
     return any(fragment in text for fragment in ("port is already allocated", "bind", "address already in use"))
 
@@ -431,18 +433,21 @@ class DeployManager:
         try:
             await asyncio.wait_for(asyncio.to_thread(container.reload), timeout=10)
             if getattr(container, "status", "") != "running":
+                logs = await self._collect_container_logs(container)
                 await asyncio.to_thread(container.remove, force=True)
-                raise DeployError("部署容器启动后未进入运行状态")
+                raise DeployError(f"部署容器启动后未进入运行状态\n\n容器日志:\n{logs}")
             if self._startup_probe_delay_sec > 0:
                 await asyncio.sleep(self._startup_probe_delay_sec)
             await asyncio.wait_for(asyncio.to_thread(container.reload), timeout=10)
             if getattr(container, "status", "") != "running":
+                logs = await self._collect_container_logs(container)
                 await asyncio.to_thread(container.remove, force=True)
-                raise DeployError("部署容器启动命令已退出")
+                raise DeployError(f"部署容器启动命令已退出\n\n容器日志:\n{logs}")
             if not await self._wait_for_container_port(container, manifest.port):
+                logs = await self._collect_container_logs(container)
                 await asyncio.to_thread(container.remove, force=True)
                 raise DeployError(
-                    f"应用未在声明端口 {manifest.port} 就绪，请检查 blade-app.yaml 的 port 与启动命令是否匹配"
+                    f"应用未在声明端口 {manifest.port} 就绪，请检查 blade-app.yaml 的 port 与启动命令是否匹配\n\n容器日志:\n{logs}"
                 )
         except Exception:
             try:
@@ -451,6 +456,14 @@ class DeployManager:
                 pass
             raise
         return container
+
+    async def _collect_container_logs(self, container: Any, tail: int = 50) -> str:
+        await asyncio.sleep(5)
+        try:
+            logs: bytes = await asyncio.to_thread(container.logs, tail=tail)
+            return logs.decode("utf-8", errors="replace").strip() or "(empty)"
+        except Exception as exc:
+            return f"(failed to collect logs: {exc})"
 
     async def _wait_for_container_port(self, container: Any, port: int) -> bool:
         deadline = time.monotonic() + self._port_ready_timeout_sec
