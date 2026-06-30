@@ -1,0 +1,249 @@
+from __future__ import annotations
+
+import asyncio
+from io import BytesIO
+from pathlib import Path
+
+import pytest
+from fastapi import UploadFile
+from fastapi.testclient import TestClient
+
+from blade_agent.host.agent_board.models import AgentBoardProject
+from blade_agent.server.app import create_app
+from blade_agent.server.deps import get_engine, get_user_db
+from blade_agent.server.routes import agent_board as agent_board_routes
+from blade_agent.server.routes import _agent_board_bootstrap as bootstrap_routes
+from blade_agent.server.routes._agent_board_uploads import write_project_uploads
+from auth_test_utils import get_current_auth_harness
+
+
+def _make_client(tmp_path: Path) -> TestClient:
+    workspace = tmp_path / "workspace"
+    skills = tmp_path / "skills"
+    workspace.mkdir(exist_ok=True)
+    skills.mkdir(exist_ok=True)
+    app = create_app(workspace=workspace, skills_path=skills)
+    return TestClient(app)
+
+
+def _ensure_user(user_id: str = "u1", username: str | None = None) -> None:
+    user_db = get_user_db()
+    if user_db.get_by_id(user_id) is None:
+        user_db.ensure_casdoor_user(user_id, username or f"user-{user_id}")
+
+
+def _auth(user_id: str = "u1") -> dict[str, str]:
+    _ensure_user(user_id)
+    token = get_current_auth_harness().issue_token(
+        sub=user_id,
+        preferred_username=f"user-{user_id}",
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _project(dir_path: str = "/root/upload-app") -> AgentBoardProject:
+    return AgentBoardProject(
+        id=42,
+        user_id="u1",
+        name="Upload App",
+        description="",
+        dir_path=dir_path,
+        create_mode="blank",
+        gitea_repo="",
+        gitea_host="",
+        gitea_pat="",
+        status="running",
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-01T00:00:00+00:00",
+    )
+
+
+@pytest.mark.asyncio
+async def test_project_creation_upload_preserves_relative_markdown_path(
+    tmp_path: Path,
+) -> None:
+    project_root = tmp_path / "upload-app"
+    project_root.mkdir()
+    upload = UploadFile(
+        filename="docs/需求说明.md",
+        file=BytesIO("# 需求\n".encode()),
+    )
+
+    uploaded = await write_project_uploads(project_root, [upload])
+
+    assert uploaded == ["docs/需求说明.md"]
+    assert (project_root / "docs" / "需求说明.md").read_text() == "# 需求\n"
+
+
+def test_create_project_route_keeps_uploaded_relative_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _make_client(tmp_path)
+    bootstrap_uploads: list[str] = []
+
+    def fake_start_bootstrap(
+        _project: AgentBoardProject,
+        _user_id: str,
+        uploaded_files: list[str] | None = None,
+    ) -> str:
+        bootstrap_uploads.extend(uploaded_files or [])
+        return "bootstrap-session"
+
+    monkeypatch.setattr(
+        agent_board_routes, "_start_project_bootstrap", fake_start_bootstrap
+    )
+
+    response = client.post(
+        "/api/agent-board/projects",
+        headers=_auth(),
+        data={
+            "name": "Upload App",
+            "description": "",
+            "dir_path": "/root/upload-app",
+            "create_mode": "blank",
+        },
+        files={
+            "files": ("docs/需求说明.md", "# 需求\n".encode(), "text/markdown")
+        },
+    )
+
+    assert response.status_code == 200
+    user_home = get_engine().session_manager.local_user_home("u1")
+    assert (user_home / "upload-app" / "docs" / "需求说明.md").read_text() == "# 需求\n"
+    assert bootstrap_uploads == ["docs/需求说明.md"]
+
+
+@pytest.mark.asyncio
+async def test_project_bootstrap_mirrors_uploaded_files_before_chat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_home = tmp_path / "home"
+    project_root = user_home / "upload-app"
+    session_workspace = tmp_path / "sessions" / "bootstrap-session"
+    (project_root / "docs").mkdir(parents=True)
+    (project_root / "docs" / "需求说明.md").write_text("# 需求\n")
+    chat_messages: list[str] = []
+
+    class FakeSessionManager:
+        def sandbox_workspace_for_session(self, session_id: str) -> Path:
+            assert session_id == "bootstrap-session"
+            return session_workspace
+
+    class FakeEngine:
+        session_manager = FakeSessionManager()
+
+        def create_session(self, **_kwargs: object) -> str:
+            return "bootstrap-session"
+
+        async def chat(self, _session_id: str, message: str, **_kwargs: object) -> None:
+            assert (
+                session_workspace / "项目资料" / "docs" / "需求说明.md"
+            ).read_text() == "# 需求\n"
+            assert not (session_workspace / "docs" / "需求说明.md").exists()
+            chat_messages.append(message)
+
+    class FakeStore:
+        def add_session(self, **_kwargs: object) -> None:
+            return None
+
+    class FakeSocket:
+        async def emit(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+    class FakeBridge:
+        chat_ended = True
+
+    background_sessions: dict[str, asyncio.Task[None]] = {}
+
+    monkeypatch.setattr(bootstrap_routes, "get_engine", lambda: FakeEngine())
+    monkeypatch.setattr(bootstrap_routes, "get_agent_board_store", lambda: FakeStore())
+    monkeypatch.setattr(bootstrap_routes, "get_socketio_server", lambda: FakeSocket())
+    monkeypatch.setattr(
+        bootstrap_routes, "create_socket_bridge", lambda *_args: FakeBridge()
+    )
+    monkeypatch.setattr(
+        bootstrap_routes, "get_background_sessions", lambda: background_sessions
+    )
+    monkeypatch.setattr(
+        agent_board_routes, "_get_user_home_or_raise", lambda _user_id: user_home
+    )
+
+    session_id = agent_board_routes._start_project_bootstrap(
+        _project(), "u1", uploaded_files=["docs/需求说明.md"]
+    )
+
+    assert session_id == "bootstrap-session"
+    await background_sessions[session_id]
+    assert "项目资料/docs/需求说明.md" in chat_messages[0]
+
+
+@pytest.mark.asyncio
+async def test_project_bootstrap_does_not_copy_uploads_into_active_agents_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_home = tmp_path / "home"
+    project_root = user_home / "upload-app"
+    session_workspace = tmp_path / "sessions" / "bootstrap-session"
+    (project_root / ".agents" / "skills" / "agent_board").mkdir(parents=True)
+    (project_root / ".agents" / "skills" / "agent_board" / "SKILL.md").write_text(
+        "stale skill"
+    )
+    chat_messages: list[str] = []
+
+    class FakeSessionManager:
+        def sandbox_workspace_for_session(self, _session_id: str) -> Path:
+            return session_workspace
+
+    class FakeEngine:
+        session_manager = FakeSessionManager()
+
+        def create_session(self, **_kwargs: object) -> str:
+            return "bootstrap-session"
+
+        async def chat(self, _session_id: str, message: str, **_kwargs: object) -> None:
+            assert not (
+                session_workspace / ".agents" / "skills" / "agent_board" / "SKILL.md"
+            ).exists()
+            assert (
+                session_workspace
+                / "项目资料"
+                / ".agents"
+                / "skills"
+                / "agent_board"
+                / "SKILL.md"
+            ).read_text() == "stale skill"
+            chat_messages.append(message)
+
+    class FakeStore:
+        def add_session(self, **_kwargs: object) -> None:
+            return None
+
+    class FakeSocket:
+        async def emit(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+    class FakeBridge:
+        chat_ended = True
+
+    background_sessions: dict[str, asyncio.Task[None]] = {}
+    monkeypatch.setattr(bootstrap_routes, "get_engine", lambda: FakeEngine())
+    monkeypatch.setattr(bootstrap_routes, "get_agent_board_store", lambda: FakeStore())
+    monkeypatch.setattr(bootstrap_routes, "get_socketio_server", lambda: FakeSocket())
+    monkeypatch.setattr(
+        bootstrap_routes, "create_socket_bridge", lambda *_args: FakeBridge()
+    )
+    monkeypatch.setattr(
+        bootstrap_routes, "get_background_sessions", lambda: background_sessions
+    )
+    monkeypatch.setattr(
+        agent_board_routes, "_get_user_home_or_raise", lambda _user_id: user_home
+    )
+
+    session_id = agent_board_routes._start_project_bootstrap(
+        _project(),
+        "u1",
+        uploaded_files=[".agents/skills/agent_board/SKILL.md"],
+    )
+
+    await background_sessions[session_id]
+    assert "项目资料/.agents/skills/agent_board/SKILL.md" in chat_messages[0]

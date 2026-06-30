@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from blade_agent.host.container_paths import container_workspace_path
 from blade_agent.host._engine_runtime import _resolve_user_home_host_path
@@ -27,11 +28,10 @@ from blade_agent.host.sessions import SessionStatus
 from blade_agent.server.auth import PLATFORM_USER_ID, UserDB
 from blade_agent.server.bridge import create_socket_bridge
 from blade_agent.services.sandbox_port_pool import SandboxPortPoolExhausted
+from ._agent_board_bootstrap import start_project_bootstrap
 from ._agent_board_messages import (
     _gitea_clone_url,
     build_headless_message,
-    build_project_bootstrap_display_message,
-    build_project_bootstrap_message,
 )
 from ._agent_board_notify import notify_origin_session
 from ._agent_board_project_fs import (
@@ -43,6 +43,7 @@ from ._agent_board_runtime import (
     sync_task_runtime_events,
     task_runtime_summary,
 )
+from ._agent_board_uploads import write_project_uploads
 from ._project_import_export import (
     _resolve_project_dir,
     build_download_response,
@@ -209,64 +210,19 @@ def _get_project_or_404(project_id: int, user_id: str):
     return project
 
 
-def _start_project_bootstrap(project: AgentBoardProject, user_id: str) -> str:
-    engine = get_engine()
-    store = get_agent_board_store()
-    session_id = engine.create_session(
-        intent="项目初始化",
-        user_id=user_id,
+def _start_project_bootstrap(
+    project: AgentBoardProject, user_id: str, uploaded_files: list[str] | None = None
+) -> str:
+    return start_project_bootstrap(
+        project,
+        user_id,
         solution_id=APP_DEV_SOLUTION_ID,
         biz_role_id=APP_DEV_DEFAULT_ROLE_ID,
-        is_persistent=True,
         pre_init_hook=_allocate_sandbox_ports,
+        resolve_dir_path=_resolve_dir_path,
+        get_user_home=_get_user_home_or_raise,
+        uploaded_files=uploaded_files,
     )
-    store.add_session(
-        project_id=project.id,
-        session_id=session_id,
-        session_type="conversation",
-        label="项目初始化",
-        solution_id=APP_DEV_SOLUTION_ID,
-        biz_role_id=APP_DEV_DEFAULT_ROLE_ID,
-    )
-    message = build_project_bootstrap_message(project)
-    display_message = build_project_bootstrap_display_message(project)
-    sio = get_socketio_server()
-    bridge = create_socket_bridge(sio, engine, session_id)
-
-    async def _run_bootstrap() -> None:
-        try:
-            await engine.chat(
-                session_id,
-                message,
-                display_message=display_message,
-                headless=False,
-                event_handler=bridge,
-            )
-        except Exception as exc:
-            logger.exception(
-                "[agent-board] project bootstrap failed: project=%d session=%s",
-                project.id,
-                session_id,
-            )
-            if not bridge.chat_ended:
-                await sio.emit(
-                    "system:error",
-                    {"message": str(exc), "session_id": session_id},
-                    room=session_id,
-                )
-                await sio.emit(
-                    "chat:end",
-                    {"session_id": session_id, "status": "failed"},
-                    room=session_id,
-                )
-        finally:
-            get_background_sessions().pop(session_id, None)
-
-    bg_task = asyncio.create_task(
-        _run_bootstrap(), name=f"agent-board-bootstrap:{session_id}"
-    )
-    get_background_sessions()[session_id] = bg_task
-    return session_id
 
 
 def _gitea_base_url(user_id: str, user_db: UserDB) -> str:
@@ -706,11 +662,15 @@ async def create_project(
     request: Request,
     user_id: str = Depends(get_current_user_id),
 ):
-    files: list[UploadFile] = []
+    files: list[UploadFile | StarletteUploadFile] = []
     content_type = request.headers.get("content-type", "")
     if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
         form = await request.form()
-        files = [item for item in form.getlist("files") if isinstance(item, UploadFile)]
+        files = [
+            item
+            for item in form.getlist("files")
+            if isinstance(item, (UploadFile, StarletteUploadFile))
+        ]
         req = CreateProjectRequest(
             name=str(form.get("name") or ""),
             description=str(form.get("description") or ""),
@@ -741,15 +701,7 @@ async def create_project(
     else:
         raise HTTPException(400, f"不支持的创建模式: {req.create_mode}")
 
-    for uf in files:
-        if not uf.filename:
-            continue
-        safe_name = Path(uf.filename).name
-        if not safe_name:
-            continue
-        dest = resolved / safe_name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(await uf.read())
+    uploaded_files = await write_project_uploads(resolved, files)
 
     project = store.create(
         user_id=user_id,
@@ -762,7 +714,9 @@ async def create_project(
         gitea_pat=req.gitea_pat,
     )
     try:
-        initialization_session_id = _start_project_bootstrap(project, user_id)
+        initialization_session_id = _start_project_bootstrap(
+            project, user_id, uploaded_files=uploaded_files
+        )
     except SandboxPortPoolExhausted as exc:
         store.delete_for_user(project.id, user_id)
         raise HTTPException(409, str(exc)) from exc

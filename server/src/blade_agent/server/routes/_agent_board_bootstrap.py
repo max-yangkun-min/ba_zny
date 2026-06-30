@@ -1,0 +1,128 @@
+"""Project bootstrap session helpers for Agent Board routes."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable
+from pathlib import Path
+
+from blade_agent.host.agent_board.models import AgentBoardProject
+from blade_agent.server.bridge import create_socket_bridge
+
+from ..deps import (
+    get_agent_board_store,
+    get_background_sessions,
+    get_engine,
+    get_socketio_server,
+)
+from ._agent_board_messages import (
+    build_project_bootstrap_display_message,
+    build_project_bootstrap_message,
+)
+from ._agent_board_uploads import copy_project_uploads_to_session
+
+logger = logging.getLogger(__name__)
+
+
+def start_project_bootstrap(
+    project: AgentBoardProject,
+    user_id: str,
+    *,
+    solution_id: str,
+    biz_role_id: str,
+    pre_init_hook: Callable[[str, Path], None],
+    resolve_dir_path: Callable[[str, Path], Path],
+    get_user_home: Callable[[str], Path],
+    uploaded_files: list[str] | None = None,
+) -> str:
+    engine = get_engine()
+    store = get_agent_board_store()
+    session_id = engine.create_session(
+        intent="项目初始化",
+        user_id=user_id,
+        solution_id=solution_id,
+        biz_role_id=biz_role_id,
+        is_persistent=True,
+        pre_init_hook=pre_init_hook,
+    )
+    store.add_session(
+        project_id=project.id,
+        session_id=session_id,
+        session_type="conversation",
+        label="项目初始化",
+        solution_id=solution_id,
+        biz_role_id=biz_role_id,
+    )
+    copied_uploads = _copy_bootstrap_uploads(
+        project, user_id, session_id, resolve_dir_path, get_user_home, uploaded_files
+    )
+    message = build_project_bootstrap_message(project, uploaded_files=copied_uploads)
+    display_message = build_project_bootstrap_display_message(
+        project, uploaded_files=copied_uploads
+    )
+    sio = get_socketio_server()
+    bridge = create_socket_bridge(sio, engine, session_id)
+
+    async def _run_bootstrap() -> None:
+        try:
+            await engine.chat(
+                session_id,
+                message,
+                display_message=display_message,
+                headless=False,
+                event_handler=bridge,
+            )
+        except Exception as exc:
+            logger.exception(
+                "[agent-board] project bootstrap failed: project=%d session=%s",
+                project.id,
+                session_id,
+            )
+            if not bridge.chat_ended:
+                await sio.emit(
+                    "system:error",
+                    {"message": str(exc), "session_id": session_id},
+                    room=session_id,
+                )
+                await sio.emit(
+                    "chat:end",
+                    {"session_id": session_id, "status": "failed"},
+                    room=session_id,
+                )
+        finally:
+            get_background_sessions().pop(session_id, None)
+
+    bg_task = asyncio.create_task(
+        _run_bootstrap(), name=f"agent-board-bootstrap:{session_id}"
+    )
+    get_background_sessions()[session_id] = bg_task
+    return session_id
+
+
+def _copy_bootstrap_uploads(
+    project: AgentBoardProject,
+    user_id: str,
+    session_id: str,
+    resolve_dir_path: Callable[[str, Path], Path],
+    get_user_home: Callable[[str], Path],
+    uploaded_files: list[str] | None,
+) -> list[str]:
+    if not uploaded_files:
+        return []
+    engine = get_engine()
+    try:
+        project_root = resolve_dir_path(project.dir_path, get_user_home(user_id))
+        session_workspace = engine.session_manager.sandbox_workspace_for_session(
+            session_id
+        )
+        return copy_project_uploads_to_session(
+            project_root, session_workspace, uploaded_files
+        )
+    except Exception:
+        logger.exception(
+            "[agent-board] failed to mirror project uploads: project=%d session=%s",
+            project.id,
+            session_id,
+        )
+        return []

@@ -5,7 +5,28 @@ from __future__ import annotations
 from blade_agent.host.agent_board.models import AgentBoardProject, AgentBoardTask
 
 
-def build_project_bootstrap_message(project: AgentBoardProject) -> str:
+def _format_uploaded_files(uploaded_files: list[str] | None) -> str:
+    if not uploaded_files:
+        return ""
+    visible = uploaded_files[:20]
+    lines = "\n".join(f"- ./{path}" for path in visible)
+    if len(uploaded_files) > len(visible):
+        lines += f"\n- ……另有 {len(uploaded_files) - len(visible)} 个文件"
+    return lines
+
+
+def build_project_bootstrap_message(
+    project: AgentBoardProject, uploaded_files: list[str] | None = None
+) -> str:
+    upload_note = ""
+    formatted_uploads = _format_uploaded_files(uploaded_files)
+    if formatted_uploads:
+        upload_note = (
+            "\n用户创建项目时上传的文件已保存在项目目录，并已复制到本初始化会话工作区：\n"
+            f"{formatted_uploads}\n"
+            "如果后续用户要求查看或处理这些资料，优先使用上述工作区相对路径。"
+            "本次初始化仍只执行仓库 bootstrap，不要读取这些文件。\n\n"
+        )
     return (
         "本项目刚刚创建。当前会话已使用 app-dev/default 角色启动，"
         "本地 agent_board skill 已可用。\n\n"
@@ -13,6 +34,7 @@ def build_project_bootstrap_message(project: AgentBoardProject) -> str:
         f"- 项目名称: {project.name}\n"
         f"- 项目描述: {project.description or '未填写'}\n"
         f"- 当前 Gitea repo: {project.gitea_repo or '未配置'}\n\n"
+        f"{upload_note}"
         "第一步必须直接执行 `blade skill use agent_board`；不要先执行 `blade skill search`、"
         "不要查看 `blade kanban --help`，也不要 WebSearch。读取该 skill 后，按其中的"
         "项目初始化说明执行。\n\n"
@@ -25,13 +47,22 @@ def build_project_bootstrap_message(project: AgentBoardProject) -> str:
     )
 
 
-def build_project_bootstrap_display_message(project: AgentBoardProject) -> str:
+def build_project_bootstrap_display_message(
+    project: AgentBoardProject, uploaded_files: list[str] | None = None
+) -> str:
+    formatted_uploads = _format_uploaded_files(uploaded_files)
+    upload_note = (
+        f"- 已上传资料：\n{formatted_uploads}\n"
+        if formatted_uploads
+        else ""
+    )
     return (
         "本项目刚刚创建，已进入应用开发工作台。\n\n"
         f"- 项目 ID：{project.id}\n"
         f"- 项目名称：{project.name}\n"
         f"- 项目描述：{project.description or '未填写'}\n"
         f"- 代码仓库：{project.gitea_repo or '正在初始化'}\n\n"
+        f"{upload_note}"
         "我会先完成项目仓库初始化：创建或确认代码仓库、保护主分支，并把结果写回项目记录。"
         "完成后会报告项目已就绪以及最终代码仓库。"
     )
