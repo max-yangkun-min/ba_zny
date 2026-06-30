@@ -6,7 +6,8 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
+from fastapi import File as FormFile
 
 from blade_agent.host.skills.registry_url import normalized_registry_url, registry_enabled
 from blade_agent.server.auth import AuthenticatedUser
@@ -15,6 +16,7 @@ from blade_agent.server.deps import get_current_auth, get_registry_pat_for_user
 router = APIRouter(tags=["registry"])
 
 _TIMEOUT_SECONDS = 10
+_UPLOAD_TIMEOUT_SECONDS = 120
 
 
 def _registry_token(auth: AuthenticatedUser) -> str | None:
@@ -116,6 +118,51 @@ async def list_skill_orgs(
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
     return await _proxy("skills/orgs", registry_token=_registry_token(auth))
+
+
+@router.post("/api-registry/solutions/{org}/{solution_name}")
+@router.post("/api/registry/solutions/{org}/{solution_name}")
+async def upload_solution(
+    org: str,
+    solution_name: str,
+    file: UploadFile = FormFile(...),
+    overwrite: bool = Query(False),
+    auth: AuthenticatedUser = Depends(get_current_auth),
+):
+    """把 CLI 打好的 solution zip 透传到 registry 的上传接口。
+
+    校验由 registry 权威负责（解包后跑 validate_solution_files，失败 400 整批返回中文
+    问题清单），本端只带上用户 registry token 转发，并把响应/错误原样回传。
+    """
+    registry_url = normalized_registry_url()
+    if not registry_enabled(registry_url):
+        raise HTTPException(503, "skill registry disabled")
+
+    payload = await file.read()
+    headers = {"Authorization": f"Bearer {_registry_token(auth)}"}
+    upstream = f"{registry_url}/api/solutions/{quote(org, safe='')}/{quote(solution_name, safe='')}"
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(_UPLOAD_TIMEOUT_SECONDS)) as client:
+            resp = await client.post(
+                upstream,
+                headers=headers,
+                params={"overwrite": str(overwrite).lower()},
+                files={"file": (file.filename or "solution.zip", payload, "application/zip")},
+            )
+            try:
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                raise HTTPException(
+                    exc.response.status_code, exc.response.text or "Upstream registry error"
+                ) from exc
+            try:
+                return resp.json()
+            except ValueError as exc:
+                raise HTTPException(502, "Invalid JSON response from registry") from exc
+    except httpx.TimeoutException as exc:
+        raise HTTPException(504, "Skill registry request timed out") from exc
+    except httpx.RequestError as exc:
+        raise HTTPException(502, "Failed to request skill registry") from exc
 
 
 @router.get("/api-registry/templates")

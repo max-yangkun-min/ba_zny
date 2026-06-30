@@ -72,7 +72,6 @@ from .routes import (
     skill_data,
     stats,
     skills,
-    solution_publish,
     solutions,
     swagger,
     user_env,
@@ -541,7 +540,6 @@ def create_app(
     app.include_router(scheduled_tasks.router)
     app.include_router(solutions.router)
     app.include_router(solutions.admin_router)
-    app.include_router(solution_publish.router)
     if share.is_public_sharing_enabled():
         app.include_router(share.router)
     app.include_router(skills.router)

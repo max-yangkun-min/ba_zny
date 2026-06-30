@@ -11,11 +11,6 @@ from .legacy_resolver import (
 from .manifest import SolutionLoadError, load_manifest
 from .model import BizRole, BizRoleManifest, Solution, SolutionManifest
 from .prompt_renderer import PortMapping, SolutionRenderContext, compile_template, render
-from .publish_sync import (
-    SolutionPackError,
-    pack_solution_archive,
-    read_solution_id,
-)
 from .registry import SolutionNotFound, SolutionRegistry
 from .skill_sync import sync_solution_skills
 
@@ -32,12 +27,9 @@ __all__ = [
     "SolutionNotFound",
     "SolutionRegistry",
     "PortMapping",
-    "SolutionPackError",
     "SolutionRenderContext",
     "compile_template",
     "load_manifest",
-    "pack_solution_archive",
-    "read_solution_id",
     "render",
     "resolve_for_create",
     "resolve_for_db",

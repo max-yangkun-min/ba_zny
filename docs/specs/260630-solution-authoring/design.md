@@ -1,14 +1,18 @@
 # 技术设计文档
 
-> **实现修订（落地后）**：本文初稿在调研 registry 之前写成，假设 blade-agent 需要自带
-> 一套 manifest 校验并提供 `blade solution validate`。落地时发现 **skill_registry 的上传接口
-> `POST /api/solutions/{org}/{name}` 已内置权威校验**（`validate_solution_files`，失败 400
-> 整批返回中文问题清单），且没有独立的 dry-run/validate 端点。为避免重复实现校验规则、各自
-> 漂移，最终方案：**校验完全归 registry**；blade-agent 只做**薄代理**（定位沙盒目录 → 打包 →
-> 附带用户 registry PAT 转发上传 → 原样透传 registry 的校验/错误）；**不提供** `blade solution
-> validate` 与 host 侧 `validate_solution`。下文凡涉及「本地校验 / validate 命令 / load_manifest
-> 校验」的段落以本修订为准。需要真正的 dry-run 时应在 registry 加 `?dry_run=true`，而非在
-> blade-agent 重写校验。
+> **实现修订（落地后，以本节为准）**：本文初稿假设 blade-agent 要自带校验并提供
+> `blade solution validate`、再用一个 bespoke 端点读沙盒+打包+转发。落地核实后两点都简化了：
+>
+> 1. **校验完全归 registry**：`skill_registry` 上传接口 `POST /api/solutions/{org}/{name}`
+>    已内置权威校验（`validate_solution_files`，失败 400 整批返回中文问题清单），无独立 dry-run
+>    端点。blade-agent 不重复实现校验，删除 `blade solution validate` 与 host `validate_solution`。
+> 2. **不写 bespoke 端点，CLI 自己打包 + 走通用 registry 透传**：CLI 就在沙盒里、文件在手边，
+>    由它打 zip；blade-agent 已有通用透传 `routes/registry.py`（`blade skill orgs`/`blade resource`
+>    都走它，带用户 registry token 转发）。本功能复用同一模式：新增一条 `POST
+>    /api/registry/solutions/{org}/{name}` 透传，CLI 把 zip multipart 上去即可。**不再有**
+>    `routes/solution_publish.py` 与 `host/solutions/publish_sync.py`。
+>
+> 下文凡涉及「本地校验 / validate 命令 / bespoke solution-publish 端点 / host 打包模块」以本修订为准。
 
 ## 1. 架构概览
 
@@ -16,8 +20,9 @@
 
 ```
 app-dev solution (host)        →  新增 local skill: solution-dev/SKILL.md   —— 编写规范（智能体读）
-blade CLI (cli, Go)            →  新增 solution 命令组: publish               —— 发布入口
-server + host                  →  新增 POST /solution-publish（打包+转发薄代理）—— 校验归 registry
+blade CLI (cli, Go)            →  新增 solution publish：本地打 zip → 传给 registry 透传
+server (registry passthrough)  →  routes/registry.py 加 POST /api/registry/solutions/{org}/{name}
+registry (外部)                →  已有 POST /api/solutions/{org}/{name}（权威校验 + 建 Gitea repo）
 ```
 
 数据流（编写 → 发布 → 分发 → 运行）：
@@ -156,7 +161,8 @@ def upload_solution_archive(registry_url, org, name, data: bytes, service_token)
 
 修改：
 - `host/.../solutions/builtin/app-dev/roles/default/role.yaml`（`local_skills` 追加 `solution-dev`）
-- `server/.../routes/solution_publish.py`（新增 `solution-publish` 薄代理端点，挂 `/api/sessions`）
+- `server/.../routes/registry.py`（新增 `POST /api/registry/solutions/{org}/{name}` 透传，复用现有 `_registry_token`）
+- `cli/internal/cmd/solution.go`（CLI 端打 zip + multipart 上传）、`cli/internal/client/client.go`（新增 `PostMultipart`）
 - `cli/internal/cmd/root.go`（注册 `solution` 命令组）
 
 外部依赖（非本仓）：
