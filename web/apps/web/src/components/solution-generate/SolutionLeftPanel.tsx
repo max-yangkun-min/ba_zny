@@ -187,8 +187,16 @@ export function SolutionLeftPanel({ sessionId }: SolutionLeftPanelProps) {
   const hasAvailableResources =
     toolProviders.length > 0 || dataSources.length > 0 || knowledgeBases.length > 0 || agents.length > 0
 
+  const isSolutionSession = !!solutionInfo?.solution_test_session_id
+
   const handleAddResource = async () => {
     if (!selectedResource) return
+
+    if (isSolutionSession) {
+      alert("Solution 工作区暂不支持添加资源，请先进入技能编辑页面操作。")
+      setSelectedResource(null)
+      return
+    }
 
     setAddingResource(true)
     try {
@@ -278,45 +286,7 @@ export function SolutionLeftPanel({ sessionId }: SolutionLeftPanelProps) {
           treeContainerClassName="min-h-0 flex-1 overflow-y-auto"
         />
 
-        {hasAvailableResources ? (
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            <div className="flex items-center justify-between px-3 py-2">
-              <span className="text-[10px] font-medium tracking-[0.18em] text-[hsl(var(--muted-foreground))] uppercase">
-                可用资源
-              </span>
-              <div className="relative">
-                <Search
-                  className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[hsl(var(--muted-foreground))]"
-                  size={14}
-                />
-                <input
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  placeholder="搜索资源..."
-                  className="h-9 w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] pl-9 pr-3 text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] outline-none focus-visible:border-[hsl(var(--ring))] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
-                />
-              </div>
-            </div>
-            {hasError ? (
-              <div className="px-3 pb-2 text-xs text-amber-300">
-                部分资源加载失败，请检查网络或后端代理配置
-              </div>
-            ) : null}
-            <div className="px-2 pb-4">
-              {resourceCategories.map((category) => (
-                <SolutionResourceCategory
-                  key={category.key}
-                  category={category}
-                  expanded={expandedResources.has(category.key)}
-                  onToggle={() => toggleResource(category.key)}
-                  addedResourceIds={addedResourceIds}
-                  onAddClick={(item) => setSelectedResource({ item, category })}
-                  onRemoveClick={(item) => handleRemoveResource(item, category)}
-                />
-              ))}
-            </div>
-          </div>
-        ) : null}
+        {hasAvailableResources ? null : null}
       </div>
 
       {/* Add Resource Confirm Dialog */}

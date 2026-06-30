@@ -40,13 +40,13 @@ export function SolutionPublishDialog({ sessionId, onClose }: SolutionPublishDia
   })
 
   useEffect(() => {
-    // 优先用中文 name，没有才退到 id
-    if (info?.solution_name && !name) {
-      setName(info.solution_name)
-    } else if (info?.solution_id && !name) {
+    // 默认值必须是 ASCII slug(下框 hint 明确说只接受英文/数字/._-)。
+    // solution_name 是中文/带空格时,默认填它会被后端 400 拒掉,
+    // 退到 solution_id(slug 形式)才安全。display name 当作只读上下文展示。
+    if (!name && info?.solution_id) {
       setName(info.solution_id)
     }
-  }, [info?.solution_name, info?.solution_id, name])
+  }, [info?.solution_id, name])
 
   const handlePublish = async () => {
     if (!org || !name) return

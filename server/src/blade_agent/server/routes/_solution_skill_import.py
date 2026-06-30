@@ -13,6 +13,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from packaging.version import Version
+
 import yaml
 
 
@@ -129,7 +131,7 @@ def _register_bladehub_skill(
     if versions_dir.is_dir():
         version_dirs = sorted(
             [d for d in versions_dir.iterdir() if d.is_dir()],
-            key=lambda d: d.name,
+            key=lambda d: Version(d.name),
             reverse=True,
         )
         if version_dirs:

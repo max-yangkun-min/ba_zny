@@ -44,8 +44,13 @@ type SolutionInfo = {
  *
  * selectedRoleId 只在「切换 Solution」或「role 列表变化导致选中项失效」时才被重置。
  */
-export function SkillTestPanel() {
-  const activeSessionId = useSessionStore((state) => state.activeSessionId)
+export function SkillTestPanel({
+  editorSessionId,
+}: {
+  editorSessionId?: string
+}) {
+  const globalActiveSessionId = useSessionStore((state) => state.activeSessionId)
+  const effectiveSessionId = editorSessionId ?? globalActiveSessionId
   const queryClient = useQueryClient()
 
   const solutionTestSessionId = useSolutionGenerateStore((s) => s.solutionTestSessionId)
@@ -58,13 +63,13 @@ export function SkillTestPanel() {
 
   // 拉 solution-info: roles + 已有 test session id
   const { data: solutionInfo } = useQuery({
-    queryKey: ["sessions", activeSessionId, "solution-info"],
+    queryKey: ["sessions", effectiveSessionId, "solution-info"],
     queryFn: async () => {
       return (await apiFetch(
-        `/api/sessions/${encodeURIComponent(activeSessionId!)}/solution-info`,
+        `/api/sessions/${encodeURIComponent(effectiveSessionId!)}/solution-info`,
       )) as SolutionInfo
     },
-    enabled: !!activeSessionId,
+    enabled: !!effectiveSessionId,
   })
 
   const roles: SolutionRole[] = solutionInfo?.roles ?? []
@@ -119,7 +124,7 @@ export function SkillTestPanel() {
 
   /** 进入测试环境:首次创建 test session,带上当前选中的角色。 */
   const handleEnterTest = async () => {
-    if (!activeSessionId) return
+    if (!effectiveSessionId) return
     const roleId = resolveEffectiveRoleId()
     if (!roleId) return
 
@@ -127,7 +132,7 @@ export function SkillTestPanel() {
     setError(null)
     try {
       const result = (await apiFetch(
-        `/api/sessions/${encodeURIComponent(activeSessionId)}/create-solution-test-session`,
+        `/api/sessions/${encodeURIComponent(effectiveSessionId)}/create-solution-test-session`,
         {
           method: "POST",
           body: JSON.stringify({ biz_role_id: roleId }),
@@ -137,7 +142,7 @@ export function SkillTestPanel() {
       setActiveWorkspaceTab("test")
       // 让 solution-info 重新拉,这样"已有 test session id"会被后端填上
       queryClient.invalidateQueries({
-        queryKey: ["sessions", activeSessionId, "solution-info"],
+        queryKey: ["sessions", effectiveSessionId, "solution-info"],
       })
     } catch (err) {
       setError(err instanceof Error ? err.message : "创建测试环境失败")
@@ -154,7 +159,7 @@ export function SkillTestPanel() {
    * selectedRoleId 保持不变(用户可能选了同一个角色点 reload,或新选了一个再 reload)
    */
   const handleReloadTest = async () => {
-    if (!activeSessionId || !solutionTestSessionId) return
+    if (!effectiveSessionId || !solutionTestSessionId) return
     const roleId = resolveEffectiveRoleId()
 
     setIsLoading(true)
@@ -165,7 +170,7 @@ export function SkillTestPanel() {
         {
           method: "POST",
           body: JSON.stringify({
-            source_session_id: activeSessionId,
+            source_session_id: effectiveSessionId,
             ...(roleId ? { biz_role_id: roleId } : {}),
           }),
         },
@@ -185,7 +190,7 @@ export function SkillTestPanel() {
 
   // ===== Render =====
 
-  if (!activeSessionId) {
+  if (!effectiveSessionId) {
     return (
       <div className="flex h-full items-center justify-center px-6 text-sm text-[hsl(var(--muted-foreground))]">
         <p>选择一个会话以测试 Solution</p>

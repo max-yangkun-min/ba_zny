@@ -68,11 +68,20 @@ def load_user_solution_lenient(solution_dir: Path) -> Solution | None:
 
     # 顶层 AGENTS.md.j2 兜底（用户可能没建 role）
     top_prompt_path = solution_dir / "AGENTS.md.j2"
-    top_prompt_source = (
-        top_prompt_path.read_text(encoding="utf-8")
-        if top_prompt_path.is_file()
-        else ""
-    )
+    # 跟 role prompt 同主题:跳过 symlink,防止用户塞 solution_name/AGENTS.md.j2
+    # -> /workspace/.../.env 把 host 敏感文件读成 prompt 走 LLM。
+    # 同时校验解析后路径在 solution_dir 内(防止 mounted bind 等边缘场景)。
+    top_prompt_source = ""
+    if top_prompt_path.is_file() and not top_prompt_path.is_symlink():
+        try:
+            top_prompt_path.resolve(strict=True).relative_to(solution_dir.resolve())
+        except (OSError, ValueError):
+            top_prompt_source = ""
+        else:
+            try:
+                top_prompt_source = top_prompt_path.read_text(encoding="utf-8")
+            except OSError:
+                top_prompt_source = ""
 
     # 角色
     role_manifests = raw.get("roles") or []
@@ -84,6 +93,25 @@ def load_user_solution_lenient(solution_dir: Path) -> Solution | None:
         if isinstance(role_manifest, str):
             role_id = role_manifest.strip()
             role_dict: dict[str, Any] = {}
+            # v3 默认布局:roles/<id>/role.yaml 由 solution_generate_guide 生成,
+            # 字符串列表写法时也要把 role.yaml 读出来,否则 role 级别的
+            # name/description/initial_message/local_skills 等配置全丢。
+            # 注意:跳过 symlink 的 role.yaml 防止恶意把 server 端任意文件
+            # 读成 role 配置(跟 prompt symlink 防护同主题)。
+            role_yaml_path = solution_dir / "roles" / role_id / "role.yaml"
+            if role_yaml_path.is_file() and not role_yaml_path.is_symlink():
+                try:
+                    role_yaml_raw = yaml.safe_load(
+                        role_yaml_path.read_text(encoding="utf-8")
+                    )
+                    if isinstance(role_yaml_raw, dict):
+                        role_dict = role_yaml_raw
+                        role_id = (
+                            str(role_yaml_raw.get("id") or role_id).strip() or role_id
+                        )
+                except Exception:
+                    # 解析失败不阻塞 lenient load,跟主 manifest 的策略一致
+                    pass
         elif isinstance(role_manifest, dict):
             role_id = str(role_manifest.get("id") or "").strip()
             role_dict = role_manifest
@@ -91,10 +119,22 @@ def load_user_solution_lenient(solution_dir: Path) -> Solution | None:
             continue
         if not role_id:
             continue
+        # 拒绝路径穿越和绝对路径：role_id 不能含 ".." 或 "/"
+        role_path = Path(role_id)
+        if role_path.is_absolute() or ".." in role_path.parts:
+            continue
         setup_dir = (solution_dir / "roles" / role_id).resolve()
         prompt_path = setup_dir / "AGENTS.md.j2"
-        if prompt_path.is_file():
-            prompt_source = prompt_path.read_text(encoding="utf-8")
+        # 拒绝 symlink 路径:draft 用户塞个 AGENTS.md.j2 -> /workspace/.env
+        # 这种,is_file() 会跟随,把 host 敏感文件读进 compiled prompt 走 chat。
+        # 跟 _solution_graph / _build_solution_zip_bytes 的 symlink 防护同主题。
+        if prompt_path.is_file() and not prompt_path.is_symlink():
+            try:
+                prompt_path.resolve(strict=True).relative_to(solution_dir.resolve())
+            except (OSError, ValueError):
+                prompt_source = ""
+            else:
+                prompt_source = prompt_path.read_text(encoding="utf-8")
         elif top_prompt_source:
             prompt_source = top_prompt_source
         else:

@@ -127,7 +127,7 @@ class SolutionRegistry:
         不能发消息"。
 
         回落路径:从 ``session_workspace/solution_name/`` 用 lenient loader 重新
-        加载并 register。
+        加载,**只**返回加载结果,不再写全局 registry。
         - 测试会话在创建时已经把 source session 的 ``solution_name/`` 整包复制
           到了自己的 workspace,所以这条路径不需要再访问 source session。
         - 编辑会话自己的 ``solution_name/`` 也在这里,正好覆盖"先编辑再开测
@@ -135,6 +135,9 @@ class SolutionRegistry:
         - 用户的 ``solution_name/`` 布局是 ``solution_name/solution.yaml``(目录名
           不是 id),必须用 lenient loader(``user_solution.load_user_solution_lenient``),
           严格 loader 会因 ``solution_dir.name != manifest.id`` 报错。
+        - 调用方拿到 Solution 实例后,通过 ``engine.create_session(...
+          session_solution=...)`` 挂到 session-local,或直接用返回值
+          (``_run_chat`` 的解析路径)—— 都不再走全局 registry。
         - 加载失败(目录不存在/解析失败/id 不一致)仍按原行为抛 ``SolutionNotFound``。
         """
         if solution_id in self._solutions:
@@ -162,7 +165,10 @@ class SolutionRegistry:
                 f"solution {solution_id!r} not found (fallback loaded "
                 f"{solution.id!r} from {candidate})"
             )
-        self.register(solution, replace=True)
+        # 之前这里会 self.register(solution, replace=True) 把草稿写进全局,导致
+        # 一个用户的草稿被任何其他用户通过 /api/solutions 看到 / 跑。
+        # 现在不再写全局,调用方按 session-local 路径使用即可(详情页、_run_chat
+        # 等都走 get_session_solution → session-local 优先 → workspace 兜底)。
         return solution
 
     def load_from_dir(
@@ -311,6 +317,20 @@ class SolutionRegistry:
         )
 
 
+def _safe_read_prompt(prompt_path: Path, solution_dir: Path) -> str:
+    """Read AGENTS.md.j2 safely: skip symlinks and verify path is within solution_dir."""
+    if not prompt_path.is_file() or prompt_path.is_symlink():
+        return ""
+    try:
+        prompt_path.resolve(strict=True).relative_to(solution_dir.resolve())
+    except (OSError, ValueError):
+        return ""
+    try:
+        return prompt_path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
 def _load_roles(
     solution_dir: Path,
     role_manifests: tuple[Any, ...],
@@ -319,7 +339,7 @@ def _load_roles(
 ) -> tuple[BizRole, ...]:
     if not role_manifests:
         prompt_path = solution_dir / "AGENTS.md.j2"
-        prompt_source = prompt_path.read_text(encoding="utf-8") if prompt_path.is_file() else ""
+        prompt_source = _safe_read_prompt(prompt_path, solution_dir)
         return (
             BizRole(
                 id="default",
@@ -347,7 +367,7 @@ def _load_roles(
                 )
             role_manifest = loaded_manifest
         prompt_path = setup_dir / "AGENTS.md.j2"
-        prompt_source = prompt_path.read_text(encoding="utf-8") if prompt_path.is_file() else ""
+        prompt_source = _safe_read_prompt(prompt_path, solution_dir)
         roles.append(
             BizRole(
                 id=role_manifest.id,

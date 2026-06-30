@@ -229,6 +229,14 @@ def resync_test_session_solution(
             biz_role_id, encoding="utf-8"
         )
 
+    # 刷新 session-local:重置 / reload 时如果用户改了顶层 solution.yaml
+    # (比如 skill_tools_enabled、layout_type、description),_session_local_solutions
+    # 里的旧值会盖住 apply_session_setup_snapshot 之后的字段。重新覆盖一次,
+    # 后续 _run_chat / 详情页 / fork 等都从 session-local 拿最新 Solution。
+    session_local = getattr(engine, "_session_local_solutions", None)
+    if isinstance(session_local, dict):
+        session_local[test_session_id] = solution
+
     # solution 改名 / 用户切换 solution 之后,test session 的索引里
     # 旧的 solution_id 可能过期,这里再写一次保证一致
     try:
@@ -381,22 +389,27 @@ def build_solution_info_response(sandbox: Path) -> dict[str, Any]:
                                 )
                     except Exception:
                         log.debug("failed to parse role.yaml for %s", rid, exc_info=True)
-                if agents_file.exists():
+                if agents_file.exists() and not agents_file.is_symlink():
                     try:
-                        prompt_text = agents_file.read_text(encoding="utf-8").strip()
-                        enriched["has_prompt"] = bool(prompt_text)
-                        if prompt_text:
-                            lines = [
-                                line
-                                for line in prompt_text.splitlines()
-                                if line.strip()
-                                and not line.startswith("---")
-                                and not line.startswith("{{")
-                                and not line.startswith("{%")
-                            ]
-                            enriched["prompt_summary"] = "\n".join(lines[:8])[:500]
-                    except Exception:
+                        agents_file.resolve(strict=True).relative_to(solution_name_dir.resolve())
+                    except (OSError, ValueError):
                         pass
+                    else:
+                        try:
+                            prompt_text = agents_file.read_text(encoding="utf-8").strip()
+                            enriched["has_prompt"] = bool(prompt_text)
+                            if prompt_text:
+                                lines = [
+                                    line
+                                    for line in prompt_text.splitlines()
+                                    if line.strip()
+                                    and not line.startswith("---")
+                                    and not line.startswith("{{")
+                                    and not line.startswith("{%")
+                                ]
+                                enriched["prompt_summary"] = "\n".join(lines[:8])[:500]
+                        except Exception:
+                            pass
                 enriched["skill_count"] = len(enriched["local_skills"]) + len(
                     enriched["imported_skills"]
                 )

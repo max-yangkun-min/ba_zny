@@ -628,18 +628,16 @@ function UploadSkillTab({ sessionId }: { sessionId: string }) {
           ref={fileInputRef}
           type="file"
           multiple
-          // @ts-expect-error webkitdirectory is a non-standard attribute for folder selection
-          webkitdirectory=""
           accept=".md,.zip,.json,.py,.txt,.yaml,.yml"
           className="hidden"
           onChange={handleUpload}
         />
         <Upload size={24} className="mx-auto mb-2 text-[hsl(var(--muted-foreground))/50]" />
         <p className="text-sm text-[hsl(var(--muted-foreground))]">
-          点击上传文件、文件夹或压缩包
+          点击上传文件或压缩包
         </p>
-        <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))/60]">
-          支持 SKILL.md、ZIP 压缩包、整个文件夹等
+        <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))/70]">
+          支持 .md / .zip / .json / .py / .yaml 等格式,多选
         </p>
       </label>
 

@@ -8,7 +8,7 @@ import {
 import { extractLatestPlanMessages } from "@blade-hq/agent-kit/plan"
 import { Database, FileText, Route, Share2, TestTube2 } from "lucide-react"
 import type { ComponentType } from "react"
-import { Suspense, lazy, useEffect, useMemo } from "react"
+import { Suspense, lazy, useEffect, useMemo, useRef } from "react"
 
 const EMPTY_MESSAGES: never[] = []
 
@@ -91,8 +91,17 @@ function TabBar({
   )
 }
 
-export function SolutionGeneratePanel() {
+export function SolutionGeneratePanel({
+  routeSessionId,
+}: {
+  routeSessionId?: string
+}) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
+  // 用 ref 固定编辑会话 id:测试会话 auto-send 会改全局 activeSessionId,
+  // 导致点"重新加载测试"时传的 source_session_id 变成测试会话 id,
+  // reset 变成"测试复制到自己身上",500 或丢失编辑内容。
+  const pinnedEditorId = useRef(routeSessionId ?? activeSessionId)
+  const editorSessionId = routeSessionId ?? pinnedEditorId.current
   const tab = useUiStore((state) => state.activeRightTab)
   const setTab = useUiStore((state) => state.setActiveRightTab)
   const { exists: hasSolutionTest } = useCheckSolutionFile(activeSessionId)
@@ -165,7 +174,7 @@ export function SolutionGeneratePanel() {
           )
         ) : effectiveTab === "solution-test" ? (
           <Suspense fallback={<PanelLoading label="加载测试面板中..." />}>
-            <SkillTestPanel />
+            <SkillTestPanel editorSessionId={editorSessionId} />
           </Suspense>
         ) : effectiveTab === "situation" && activeSessionId ? (
           <PlanPanel sessionId={activeSessionId} />

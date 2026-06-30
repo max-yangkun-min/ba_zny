@@ -690,8 +690,9 @@ def solution_import_skill(
             or (resolved.skill_id or skill_id).rsplit("/", 1)[-1]
         )
         # 文件系统安全：禁掉路径分隔符和控制字符
+        invalid_chars = '/\\<>:"|?*'
         safe_folder = "".join(
-            ch for ch in folder_name if ch not in r'/\<>:"\|\?*\x00'
+            ch for ch in folder_name if ch not in invalid_chars and ch != "\x00"
         ).strip() or resolved.dir_name
 
         # 找到 mount 了该 session workspace 的容器。
@@ -792,12 +793,15 @@ def solution_cancel_import(
     _get_owned_session(engine, session_id, user_id)
     sandbox = engine.get_session_sandbox(session_id).resolve()
 
-    # 路径安全检查：只允许 solution_name/skills/<dir_name>
-    safe_dir = "".join(
-        ch for ch in dir_name if ch not in r'/\<>:"\|\?*\x00.'
-    ).strip()
-    if not safe_dir or safe_dir != dir_name:
+    # 路径安全检查:只允许 solution_name/skills/<dir_name>。
+    # 名称里允许带点(比如 "Node.js"、"v1.0" 这种合法的 hub skill 名),
+    # 只拒绝路径分隔符和控制字符,以及 "." / ".." 这类路径段。
+    invalid_chars = '/\\<>"|?*'
+    if not dir_name or "\x00" in dir_name or any(ch in invalid_chars for ch in dir_name):
         raise HTTPException(400, "invalid dir_name")
+    if dir_name in (".", ".."):
+        raise HTTPException(400, "invalid dir_name")
+    safe_dir = dir_name
 
     container = _find_session_container(sandbox)
     if container is None:
@@ -868,12 +872,15 @@ def solution_delete_skill(
     _get_owned_session(engine, session_id, user_id)
     sandbox = engine.get_session_sandbox(session_id).resolve()
 
-    # 路径安全检查：只允许 solution_name/skills/<dir_name>
-    safe_dir = "".join(
-        ch for ch in dir_name if ch not in r'/\<>:"\|\?*\x00.'
-    ).strip()
-    if not safe_dir or safe_dir != dir_name:
+    # 路径安全检查:只允许 solution_name/skills/<dir_name>。
+    # 名称里允许带点(比如 "Node.js"、"v1.0" 这种合法的 hub skill 名),
+    # 只拒绝路径分隔符和控制字符,以及 "." / ".." 这类路径段。
+    invalid_chars = '/\\<>"|?*'
+    if not dir_name or "\x00" in dir_name or any(ch in invalid_chars for ch in dir_name):
         raise HTTPException(400, "invalid dir_name")
+    if dir_name in (".", ".."):
+        raise HTTPException(400, "invalid dir_name")
+    safe_dir = dir_name
 
     container = _find_session_container(sandbox)
     if container is None:
@@ -986,9 +993,21 @@ def get_solution_relationship_graph(
             prompt_path = role_dir / "AGENTS.md.j2"
             prompt_summary = ""
             prompt_full = ""
-            if prompt_path.exists():
+            # 跟 _read_resource_file_content / user_solution 一致:跳过 symlink
+            # 防止用户塞一个 AGENTS.md.j2 -> /workspace/.env 把 host 敏感
+            # 文件读进 relationship graph payload。
+            if prompt_path.is_file() and not prompt_path.is_symlink():
                 try:
-                    prompt_full = prompt_path.read_text(encoding="utf-8")
+                    prompt_path.resolve(strict=True).relative_to(sandbox.resolve())
+                except (OSError, ValueError):
+                    pass
+                else:
+                    try:
+                        prompt_full = prompt_path.read_text(encoding="utf-8")
+                    except OSError:
+                        prompt_full = ""
+            if prompt_full:
+                try:
                     lines = prompt_full.strip().splitlines()
                     # 去掉 frontmatter 和空行，取前 10 行有意义的内容作为摘要
                     content_lines = [

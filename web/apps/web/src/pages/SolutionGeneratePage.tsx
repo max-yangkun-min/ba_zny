@@ -362,7 +362,7 @@ export function SolutionGenerateWorkspace({
           <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
           {!rightPanelCollapsed && (
             <Panel defaultSize={42} minSize={24} collapsible>
-                <SolutionGeneratePanel />
+                <SolutionGeneratePanel routeSessionId={sessionId} />
               </Panel>
           )}
         </PanelGroup>

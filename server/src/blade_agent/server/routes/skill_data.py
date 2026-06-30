@@ -214,10 +214,15 @@ def skill_add_resource(
     user_id = auth_user.user_id
     _get_owned_session(engine, session_id, user_id)
     sandbox = engine.get_session_sandbox(session_id).resolve()
-    skill_data_dir = sandbox / "skill_data"
 
+    # Solution 场景用 solution_name/，Skill Editor 场景用 skill_data/
+    skill_data_dir = sandbox / "skill_data"
     if not skill_data_dir.exists() or not skill_data_dir.is_dir():
-        raise HTTPException(400, "skill_data directory not found in session")
+        solution_dir = sandbox / "solution_name"
+        if solution_dir.exists() and solution_dir.is_dir():
+            skill_data_dir = solution_dir
+        else:
+            raise HTTPException(400, "skill_data or solution_name directory not found in session")
 
     try:
         result = add_skill_resource(

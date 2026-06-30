@@ -1,17 +1,17 @@
 {
   "conversation_refactor.json": {
-    "tokens_before": 38590,
-    "tokens_after": 17058,
-    "saved_ratio": 0.5579683855921223
+    "tokens_before": 37988,
+    "tokens_after": 16745,
+    "saved_ratio": 0.5592029061808992
   },
   "conversation_debug.json": {
-    "tokens_before": 26032,
-    "tokens_after": 18005,
-    "saved_ratio": 0.3083512599877074
+    "tokens_before": 25665,
+    "tokens_after": 17692,
+    "saved_ratio": 0.31065653613871036
   },
   "conversation_long_tool.json": {
-    "tokens_before": 26676,
-    "tokens_after": 409,
-    "saved_ratio": 0.9846678662468136
+    "tokens_before": 26597,
+    "tokens_after": 398,
+    "saved_ratio": 0.9850359063052224
   }
 }

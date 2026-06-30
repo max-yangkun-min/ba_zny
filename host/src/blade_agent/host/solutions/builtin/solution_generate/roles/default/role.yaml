@@ -9,5 +9,4 @@ local_skills:
   - solution_generate_guide
   - skill_parser
   - relationship_graph
-  - bladehub_importer
 imported_skills: []
