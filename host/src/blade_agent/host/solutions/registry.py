@@ -170,10 +170,24 @@ class SolutionRegistry:
         solution_dir: Path,
         *,
         skill_registry: Any | None = None,
+        register: bool = True,
     ) -> Solution:
-        """Load a Solution from a directory and register it. Returns the loaded Solution."""
+        """Load a Solution from a directory and (optionally) register it.
+
+        Args:
+            solution_dir: solution 目录路径。
+            skill_registry: 用于解析 solution 里的 imported_skills。
+            register: ``True`` (默认) 时调用 ``self.register(replace=True)``,
+                适用于 builtin/extra-root 扫描。Solution Test Session 等
+                需要把草稿挂到 session-local 而不污染全局 registry 的调用方,
+                传 ``register=False`` 只拿加载结果。
+
+        Returns:
+            加载出来的 Solution 实例。
+        """
         solution = self._load_solution(solution_dir, skill_registry=skill_registry)
-        self.register(solution, replace=True)
+        if register:
+            self.register(solution, replace=True)
         return solution
 
     def scan_user_sessions(
@@ -183,31 +197,33 @@ class SolutionRegistry:
         workspace_resolver: Any,
         skill_registry: Any | None = None,
     ) -> int:
-        """从已有 user session 的 workspace 自动恢复 solution。
+        """从已有 user session 的 workspace 校验 solution.yaml 是否仍然有效。
 
         设计动机:registry 是纯内存,后端重启后会丢失用户在 solution_generate
-        里编辑的 user-solution;只 ``scan_builtin`` builtin/* 不够,必须主动
-        扫描已有的 user session workspace 把 ``solution_name/`` 重新加载,
-        让 user-solution 跟 builtin-solution 一样「冷启动后就在 registry 里」。
+        里编辑的 user-solution。本方法启动期扫描一次,主要是为了**校验**:
+        每个 session workspace 的 ``solution_name/`` 还在不在、id 是否一致、
+        是否能加载 —— 任一失败就跳过(让 ``get_or_load_from_session`` 运行期
+        再决定怎么报错)。
 
-        与 ``get_or_load_from_session`` 的关系:
-        - 本方法:启动期一次性把所有 user session 扫一遍;builtin 之外的 id
-          也能在 ``_run_chat`` 之前就 ready,等同于 builtin 的体验。
-        - ``get_or_load_from_session``:运行期兜底,处理「扫描之后又新建的
-          session」或「扫描时 workspace 还没创建」等边缘场景。
+        **不在全局 registry 写**:之前会 ``register(solution, replace=True)``
+        把所有 user draft 写进全局,导致:
+        1. 一个用户的草稿 id 撞 builtin 时直接覆盖 builtin;
+        2. 所有用户的草稿在 ``/api/solutions`` 里互相可见、能跑。
+
+        现在的语义:本方法只做校验,真正加载由运行期 ``get_or_load_from_session``
+        (从 session_workspace 兜底)或者新建 test session 时通过
+        ``engine.create_session(session_solution=...)`` 走 session-local
+        lookup 完成。每个用户的草稿天然隔离,不会污染其他用户 / builtin。
 
         Returns:
-            成功注册的 solution 数量(已存在的不重复计)。
+            校验通过的 session 数量(供调用方打日志)。
         """
         from .user_solution import load_user_solution_lenient
 
-        loaded_count = 0
+        validated_count = 0
         for session in sessions:
             solution_id = getattr(session, "solution_id", None)
             if not isinstance(solution_id, str) or not solution_id.strip():
-                continue
-            if solution_id in self._solutions:
-                # builtin 已经占了同名 id,user session 的 solution 不覆盖
                 continue
             session_id = getattr(session, "id", None)
             if not isinstance(session_id, str) or not session_id:
@@ -236,16 +252,11 @@ class SolutionRegistry:
             if solution is None:
                 continue
             if solution.id != solution_id:
-                # id 不一致:说明 session 里写的是老 id 但 solution.yaml 已经
-                # 改名了。这种情况跟 get_or_load_from_session 一样按 not-found
-                # 处理,避免用错文件。
+                # id 不一致:session DB 写的是老 id 但 solution.yaml 已经改名。
+                # 不写全局,运行期按 not-found 处理。
                 continue
-            # 启动期扫描,显式 allow replace:builtin 同 id 时最后一次启动扫描胜出
-            # (跟 scan() 一致),用户态 solution 后续通过 test session / register
-            # 路径走 replace=False 避免覆盖 builtin。
-            self.register(solution, replace=True)
-            loaded_count += 1
-        return loaded_count
+            validated_count += 1
+        return validated_count
 
     def __contains__(self, solution_id: object) -> bool:
         return isinstance(solution_id, str) and solution_id in self._solutions

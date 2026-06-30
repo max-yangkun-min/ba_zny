@@ -54,7 +54,7 @@ from ..sessions import (
 )
 from ..sessions.templates import DEFAULT_TEMPLATE
 from ..skills import SkillRegistry
-from ..solutions import Solution, SolutionRegistry, resolve_for_db
+from ..solutions import Solution, SolutionNotFound, SolutionRegistry, resolve_for_db
 from ..tool_approval import AutoApproveToolApproval
 from ..tool_host import ToolRegistry
 from .chat_compaction import (
@@ -148,6 +148,7 @@ class ChatOrchestrator:
         sandbox_skills_resolver: Callable[[str], Awaitable[list]] | None = None,
         session_access_host_resolver: Callable[[str], Any | None] | None = None,
         profile: Any | None = None,
+        session_solution_resolver: Callable[[str], Any | None] | None = None,
     ) -> None:
         self._llm = llm
         self._profile = profile
@@ -156,6 +157,10 @@ class ChatOrchestrator:
         self._prompt_builder = prompt_builder or PromptBuilder()
         self._skill_registry = skill_registry
         self._solution_registry = solution_registry
+        # engine._session_local_solutions 的访问入口(create_session 写入的
+        # 草稿 solution),优先用它做 session-scoped lookup,绕过 reload 后
+        # registry 丢掉草稿的边界。提供方(engine)负责实际状态。
+        self._session_solution_resolver = session_solution_resolver
         self._memory_store = memory_store
         self._memory_service = memory_service
         self._tool_approval = tool_approval
@@ -343,19 +348,35 @@ class ChatOrchestrator:
                 else:
                     raise ValueError("solution registry is not configured")
             else:
-                # solution registry 是纯内存(只 scan_builtin builtin/),重启后
-                # 用户编辑的 user-solution 会从内存里消失,但 session DB 还
-                # 记着 solution_id。这里的回落:registry 找不到时,从当前
-                # session workspace 的 solution_name/ 重新 load 并注册。
-                # - 测试会话在创建时已经把 source session 的 solution_name/
-                #   整包复制到了自己的 workspace。
-                # - 编辑会话自己的 solution_name/ 也在这里。
-                # - 找不到 / 加载失败仍按原行为抛 SolutionNotFound。
-                solution = self._solution_registry.get_or_load_from_session(
-                    resolved_id,
-                    session_workspace=user_workspace,
-                    skill_registry=self._skill_registry,
+                # 解析顺序:
+                # 1. session-local(create_session(... session_solution=...) 写入的草稿)
+                # 2. registry builtin / extra-root
+                # 3. registry 找不到时,从当前 session workspace 的 solution_name/
+                #    重新 load。覆盖冷启动(草稿从未进入 registry)、测试会话
+                #    (source 已复制到 test workspace)两类场景。
+                # 4. 仍找不到则按原行为抛 SolutionNotFound。
+                local_solution = (
+                    self._session_solution_resolver(request.session_id)
+                    if self._session_solution_resolver is not None
+                    else None
                 )
+                if local_solution is not None and local_solution.id == resolved_id:
+                    solution = local_solution
+                else:
+                    # SolutionRegistry.get() 在 id 缺失时抛 SolutionNotFound,
+                    # 不是返回 None —— 直接传到这里会让下面的 if solution is None
+                    # 死掉,导致冷启动(草稿从未进 registry,session-local 也为空)
+                    # 之后无法走 workspace 兜底。捕获异常,让 fallback 接管。
+                    try:
+                        solution = self._solution_registry.get(resolved_id)
+                    except SolutionNotFound:
+                        solution = None
+                if solution is None:
+                    solution = self._solution_registry.get_or_load_from_session(
+                        resolved_id,
+                        session_workspace=user_workspace,
+                        skill_registry=self._skill_registry,
+                    )
                 solution = apply_session_setup_snapshot(
                     self._session_manager,
                     request.session_id,

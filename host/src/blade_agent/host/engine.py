@@ -57,7 +57,7 @@ from .orchestrator import (
 from .projections import ProjectionBuilder
 
 from .sessions import ModeId, PayloadLogStore, SessionInfo, SessionManager
-from .solutions import SolutionRegistry
+from .solutions import Solution, SolutionRegistry
 from .skills import SkillRegistry
 from .skills.use_service import SkillUseService
 from .tool_host import (
@@ -126,6 +126,10 @@ class Engine(
         )
         self._solution_registry_generation = 0
         self._user_solutions_root = self._workspace / "solutions"
+        # session-scoped solutions:create_session(... session_solution=...) 写入,
+        # 避免 reload_solution_registry() 丢掉草稿,也不让一个用户的草稿进
+        # 全局 registry 影响其他用户。key 是 session_id(就是新建出来的那个)。
+        self._session_local_solutions: dict[str, Solution] = {}
         self._solution_registry = SolutionRegistry.scan_builtin(
             skill_registry=self._skill_registry,
             extra_roots=(self._user_solutions_root,),
@@ -254,6 +258,10 @@ class Engine(
             prompt_builder=self._prompt_builder,
             skill_registry=self._skill_registry,
             solution_registry=self._solution_registry,
+            # 把 session-local solution 访问入口暴露给 orchestrator,
+            # 让 _run_chat 优先读 create_session 写入的草稿,
+            # 而不是被 reload_solution_registry() 之后又被 .get 拿空。
+            session_solution_resolver=lambda sid: self._session_local_solutions.get(sid),
             memory_store=self._memory_store,
             memory_service=self._memory_service,
             tool_approval=tool_approval,
@@ -491,13 +499,35 @@ class Engine(
         info = self._session_manager.index.get(session_id)
         return bool(info is None or info.memory_enabled)
 
+    def get_session_solution(self, session_id: str) -> Solution | None:
+        """按 session_id 取该 session 的 solution,优先 session-local 覆盖。
+
+        解析顺序:
+        1. ``_session_local_solutions[session_id]`` (create_session 写入的草稿)
+        2. ``self._solution_registry.get(...)`` (builtin / extra-root / 启动扫描)
+
+        都不命中返回 None —— 调用方可以再尝试
+        ``solution_registry.get_or_load_from_session(workspace=...)`` 从
+        session_workspace 的 solution_name/ 兜底加载。
+        """
+        local = self._session_local_solutions.get(session_id)
+        if local is not None:
+            return local
+        info = self._session_manager.index.get(session_id)
+        if info is None or not info.solution_id:
+            return None
+        return self._solution_registry.get(info.solution_id)
+
     def _is_registry_allowed(self, session_id: str) -> bool:
         info = self._session_manager.index.get(session_id)
         if not info or not info.solution_id:
             return True
-        solution = self._solution_registry.get(info.solution_id)
+        # 用 get_session_solution 兼顾 session-local 草稿:
+        # 没找到时按"未注册 solution"放行,避免 cold-start 的草稿 session
+        # 因为不在 registry 里就被禁止用 skill。
+        solution = self.get_session_solution(session_id)
         if solution is None:
-            return False
+            return True
         return solution.skill_tools_enabled
 
     def list_sessions(
@@ -590,6 +620,9 @@ class Engine(
             wakeup_task.cancel()
         self._session_event_handlers.pop(session_id, None)
         self._clear_fork_pause_states(session_id)
+        # session 关联的草稿 solution 释放;否则 process 长时间跑下来
+        # 这个 dict 会无限增长,泄露 session 引用的 prompt/source_dir。
+        self._session_local_solutions.pop(session_id, None)
 
     def _rollback_session(self, session_id: str) -> None:
         """Best-effort cleanup for create_session rollback in sync or async contexts."""

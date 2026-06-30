@@ -14,7 +14,6 @@ import yaml
 from fastapi import HTTPException
 
 from blade_agent.host.solutions.model import BizRole
-from blade_agent.host.solutions.registry import SolutionCollisionError
 from blade_agent.host.solutions.user_solution import load_user_solution_lenient
 
 log = logging.getLogger(__name__)
@@ -97,9 +96,23 @@ def load_test_session_solution_only(
     engine: Any,
     source_sandbox: Path,
 ) -> Any:
-    """只加载 + 注册用户编辑的 Solution,不重定向 setup_dir、不重写 snapshot。
+    """只加载用户编辑的 Solution,不写全局 registry、不重定向 setup_dir、不重写 snapshot。
 
-    setup_dir 保持指向 source 即可：pre_workspace_hook 之后
+    返回的 Solution 由调用方通过 ``engine.create_session(...,
+    session_solution=solution)`` 挂到新 session 的 session-local 字典。
+    之前的实现会 ``register(solution)`` 写全局,有两个问题:
+    1. 撞 builtin / 其他用户草稿时会互相覆盖(架构问题);
+    2. engine.create_session 内部 ``reload_solution_registry()`` 会丢掉
+       刚注册的草稿,导致新 session 拿到 ``unknown solution_id``。
+
+    现在不写全局 registry:
+    - 测试 session 的草稿走 session-local,跟其它用户隔离;
+    - engine.create_session 的 reload 不会影响;
+    - 运行期 ``get_or_load_from_session(session_workspace=...)`` 仍能从
+      test session 的 workspace(已经由 copy_solution_name_before_setup 复制)
+      兜底加载。
+
+    setup_dir 保持指向 source 即可:pre_workspace_hook 之后
     ``solution_name/`` 已经被复制到 test session 工作区,snapshot 从
     source 读 AGENTS.md.j2 与从 test 工作区读出来的内容一致(因为刚刚
     整包复制过)。
@@ -107,13 +120,15 @@ def load_test_session_solution_only(
     source_solution = source_sandbox / "solution_name"
     try:
         solution = engine.solution_registry.load_from_dir(
-            source_solution, skill_registry=engine.skill_registry
+            source_solution,
+            skill_registry=engine.skill_registry,
+            register=False,
         )
-        log.info("solution-test: loaded %r (strict) into registry", solution.id)
+        log.info("solution-test: loaded %r (strict)", solution.id)
         return solution
     except Exception as strict_exc:
         log.info(
-            "solution-test: strict load_from_dir failed (%s); falling back to lenient",
+            "solution-test: strict load failed (%s); falling back to lenient",
             strict_exc,
         )
     solution = load_user_solution_lenient(source_solution)
@@ -122,20 +137,7 @@ def load_test_session_solution_only(
             "solution-test: lenient load also failed for %s", source_solution
         )
         return None
-    # 测试草稿不允许覆盖全局 registry 里已有的 builtin / extra-root /
-    # 其他 session 的 solution:用 replace=False 让 registry 帮我们检测
-    # collision,撞 id 时跳过全局注册,改由运行期 get_or_load_from_session
-    # 从该 session_workspace 兜底加载。
-    try:
-        engine.solution_registry.register(solution, replace=False)
-    except SolutionCollisionError as exc:
-        log.warning(
-            "solution-test: %s — refusing to register globally; "
-            "runtime will fall back to session workspace",
-            exc,
-        )
-        return None
-    log.info("solution-test: loaded %r (lenient) into registry", solution.id)
+    log.info("solution-test: loaded %r (lenient)", solution.id)
     return solution
 
 

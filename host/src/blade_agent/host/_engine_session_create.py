@@ -38,6 +38,7 @@ class EngineSessionCreateMixin:
         disable_tools: tuple[str, ...] | list[str] | None = None,
         pre_workspace_hook: Callable[[str, Path], None] | None = None,
         pre_init_hook: Callable[[str, Path], None] | None = None,
+        session_solution: Any | None = None,
     ) -> str:
         if solution_id is not None and template_id not in (None, TemplateId.DEFAULT, TemplateId.DEFAULT.value, ""):
             raise ValueError("solution_id and template_id are mutually exclusive")
@@ -47,25 +48,42 @@ class EngineSessionCreateMixin:
             raise ValueError("user_id is required for persistent sessions")
         uses_default_template = template_id in (None, TemplateId.DEFAULT, TemplateId.DEFAULT.value, "")
         template_id_value = None if solution_id is not None or uses_default_template else str(template_id)
+        # session_solution 是调用方已经加载好的 Solution 实例(例如 solution
+        # test session 端点从 source sandbox 加载出来的草稿),优先用它做
+        # session-bound lookup,跳过 ``reload_solution_registry()`` 之后
+        # 又从 registry 重新 .get 的路径 —— 那个路径会因为 reload 丢掉
+        # 草稿而返回 None,导致测试会话刚开起来就 unknown solution_id。
+        if session_solution is not None and solution_id is None:
+            solution_id = session_solution.id
         if primary_skill_id is not None and solution_id is None and uses_default_template:
             template = None
             solution = None
         else:
             solution_registry = self.reload_solution_registry()
-            resolved_top_level = resolve_for_create(
-                solution_id=solution_id,
-                template_id=template_id_value,
-                solution_ids=solution_registry.ids(),
-            )
-            if resolved_top_level.kind == "template":
-                template = (
-                    DEFAULT_TEMPLATE
-                    if resolved_top_level.id == TemplateId.DEFAULT.value
-                    else TEMPLATES[TemplateId(resolved_top_level.id)]
-                )
-            else:
+            if session_solution is not None:
+                # 调用方明确给了 solution 实例,直接信任(可能未在 registry 中)。
+                # 不要调 resolve_for_create —— 它的 solution_ids 参数只有
+                # registry 里的 id,默认草稿 id(my-solution 之类)不在 registry,
+                # resolve_for_create 会按 unknown 处理,导致测试会话 500。
+                # session_solution 一定是 Solution 实例(kind=solution,不是
+                # template),直接走 solution 分支。
                 template = None
-            solution = solution_registry.get(resolved_top_level.id) if resolved_top_level.kind == "solution" else None
+                solution = session_solution
+            else:
+                resolved_top_level = resolve_for_create(
+                    solution_id=solution_id,
+                    template_id=template_id_value,
+                    solution_ids=solution_registry.ids(),
+                )
+                if resolved_top_level.kind == "template":
+                    template = (
+                        DEFAULT_TEMPLATE
+                        if resolved_top_level.id == TemplateId.DEFAULT.value
+                        else TEMPLATES[TemplateId(resolved_top_level.id)]
+                    )
+                else:
+                    template = None
+                solution = solution_registry.get(resolved_top_level.id) if resolved_top_level.kind == "solution" else None
         resolved_biz_role_id: str | None = None
         if solution is not None:
             resolved_biz_role_id = self._resolve_solution_biz_role(solution, biz_role_id)
@@ -76,6 +94,13 @@ class EngineSessionCreateMixin:
         if primary_skill_id is not None and not self._skill_registry.has(primary_skill_id):
             raise ValueError(f"Primary skill '{primary_skill_id}' not found in registry")
         session_id = short_session_id()
+        # 草稿 solution 挂到 session-local 字典,后续 _run_chat /
+        # _is_registry_allowed / fork 等路径都从 get_session_solution() 优先
+        # 读这里,绕过 reload_solution_registry() 把草稿丢掉的问题。
+        # 只有调用方显式传 session_solution 才写入,builtin / extra-root
+        # 走 registry 那条路,不会被这个 dict 重复覆盖。
+        if session_solution is not None:
+            self._session_local_solutions[session_id] = session_solution
         self._session_manager.create_session(
             session_id,
             intent,

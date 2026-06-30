@@ -448,8 +448,10 @@ def create_solution_test_session(
     是在 test,只应该知道自己就是那个 solution。整条调用链跟正常打开
     一个 Solution 页面完全一致:
 
-    1. 加载用户编辑的 Solution(严格加载失败时回退到宽松加载)并注册到
-       engine 的 registry
+    1. 加载用户编辑的 Solution(严格加载失败时回退到宽松加载),不写全局
+       registry。改通过 ``engine.create_session(..., session_solution=solution)``
+       把草稿挂到 test session 的 session-local 字典,跟其他用户的 draft
+       / builtin 隔离。
     2. 用 ``engine.create_session(solution_id=..., biz_role_id=...)`` 建
        test session,让 engine 自己跑完整套 setup:
        - 写 session-setup snapshot
@@ -458,12 +460,6 @@ def create_solution_test_session(
     3. 用 ``pre_workspace_hook`` 在 engine 跑 setup 之前把用户最新编辑的
        ``solution_name/`` 复制到 test session 的工作区,确保 engine 看到的
        是用户当前编辑的版本而不是 init 脚本的默认输出
-
-    跟正常 solution 唯一的差别：test session 的 Solution 注册是临时的,
-    session 一删,SOLUTION_TEST_SESSION_ID 文件一删,这个 Solution 在
-    registry 里依然保留(下次创建 test session 时会被同一个 source session
-    重新注册覆盖)。如果用户不想"永久注册",可以自己 cleanup 这个 source
-    session。
 
     body 字段:
     - ``biz_role_id``: 可选;未传时默认取第一个角色。多角色 solution 建议显式传。
@@ -484,9 +480,10 @@ def create_solution_test_session(
         if not source_solution_dir.exists() or not source_solution_dir.is_dir():
             raise HTTPException(400, "solution_name/ not found in source session")
 
-        # 1. 加载 Solution(严格加载失败时回退到宽松加载)并注册到 engine
-        # engine.create_session 内部会通过 solution_id 从 registry 查回这个
-        # Solution 实例,所以必须先注册。
+        # 1. 加载 Solution(不写全局 registry)。改用 session_solution= 参数把
+        # 草稿挂到新 test session 的 session-local 字典,绕过
+        # engine.create_session 内部 reload_solution_registry() 丢掉草稿的
+        # 边界,也避免用户的草稿进全局 registry 撞 builtin / 别人的 draft。
         solution = load_test_session_solution_only(
             engine=engine, source_sandbox=source_sandbox
         )
@@ -513,12 +510,14 @@ def create_solution_test_session(
         # - 写 session-setup snapshot(里面装 AGENTS.md.j2 的 prompt)
         # - sync_solution_skills 把 Solution 的 skill 复制到 test session
         # - _run_solution_init 跑 Solution 的 init 脚本
+        # session_solution 走 session-local lookup,reload 不会丢。
         test_session_id = engine.create_session(
             intent=f"Solution Test for {source_session_id}",
             user_id=user_id,
             solution_id=solution.id,
             biz_role_id=biz_role_id,
             pre_workspace_hook=copy_solution_name_before_setup,
+            session_solution=solution,
         )
 
         # 重要：engine.create_session() 内部会执行 Solution 的 init/run.sh，
