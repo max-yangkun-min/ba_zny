@@ -1,7 +1,7 @@
-"""按 ``org/name`` 从 skill_registry 下载 solution 包并落到用户态目录(阶段三)。
+"""按 ``org/name`` 从 blade_hub 下载 solution 包并落到用户态目录(阶段三)。
 
 供 ``/open-solution?id=<org>/<name>`` 用:blade-agent 本地没有该 solution 时,凭
-``X-Service-Token`` 从 skill_registry 拉 zip → 解包到 ``user_solutions_root`` → 由
+``X-Service-Token`` 从 blade_hub 拉 zip → 解包到 ``user_solutions_root`` → 由
 ``SolutionRegistry`` 热加载注册,然后建会话进对话页。
 
 - 下载接口:``GET {registry}/api/solutions/{org}/{name}/download``(返回剥单顶层目录、
@@ -28,6 +28,9 @@ class RemoteSolutionError(RuntimeError):
 
 
 def _service_token() -> str:
+    # 下载 blade-hub 私有 solution 用的 service token,值与 blade-os service token 同源
+    # (bh 服务端按 settings.blade_os_service_token 校验)。env 名保持历史 SKILL_REGISTRY_ /
+    # BLADE_OS_ 兼容存量部署——不引入 BLADE_HUB_SERVICE_TOKEN(bh 侧并不读这个名)。
     return (
         os.environ.get("SKILL_REGISTRY_SERVICE_TOKEN")
         or os.environ.get("BLADE_OS_SERVICE_TOKEN")
@@ -53,7 +56,7 @@ def resolve_registry_coord(
     service_token: str | None = None,
     timeout: float = 10.0,
 ) -> str:
-    """``'org/name'`` 原样返回;只给 ``'name'`` 时到 skill_registry 列表按名反查出 ``'org/name'``。
+    """``'org/name'`` 原样返回;只给 ``'name'`` 时到 blade_hub 列表按名反查出 ``'org/name'``。
 
     让旧式纯路径链接 ``/open-solution/<name>``(无 org)也能定位到 registry 仓库去下载。
     多个同名取第一个(列表已按确定序返回)。
@@ -65,7 +68,7 @@ def resolve_registry_coord(
         raise RemoteSolutionError("solution 标识为空")
     url = (registry_url or normalized_registry_url()).rstrip("/")
     if not url:
-        raise RemoteSolutionError("SKILL_REGISTRY_URL 未配置,无法按名反查")
+        raise RemoteSolutionError("BLADE_HUB_URL 未配置,无法按名反查")
     token = service_token if service_token is not None else _service_token()
     headers = {"X-Service-Token": token} if token else {}
     try:
@@ -77,7 +80,7 @@ def resolve_registry_coord(
             trust_env=False,
         )
     except httpx.HTTPError as exc:
-        raise RemoteSolutionError(f"skill_registry 不可达: {exc}") from exc
+        raise RemoteSolutionError(f"blade_hub 不可达: {exc}") from exc
     if resp.status_code != 200:
         raise RemoteSolutionError(f"查询 solution 列表失败 {resp.status_code}")
     items = (resp.json() or {}).get("solutions", []) or []
@@ -87,14 +90,14 @@ def resolve_registry_coord(
         if str(it.get("id", "")).rsplit("/", 1)[-1] == s
     ]
     if not matches:
-        raise RemoteSolutionError(f"skill_registry 中找不到名为 {s!r} 的 solution")
+        raise RemoteSolutionError(f"blade_hub 中找不到名为 {s!r} 的 solution")
     return matches[0]
 
 
 def fetch_solution_archive(
     registry_url: str, org: str, name: str, *, service_token: str, timeout: float = 30.0
 ) -> bytes:
-    """从 skill_registry 下载 solution zip(bytes)。"""
+    """从 blade_hub 下载 solution zip(bytes)。"""
     url = f"{registry_url.rstrip('/')}/api/solutions/{org}/{name}/download"
     headers = {"X-Service-Token": service_token} if service_token else {}
     try:
@@ -102,7 +105,7 @@ def fetch_solution_archive(
             url, headers=headers, timeout=timeout, trust_env=False, follow_redirects=True
         )
     except httpx.HTTPError as exc:
-        raise RemoteSolutionError(f"skill_registry 不可达: {exc}") from exc
+        raise RemoteSolutionError(f"blade_hub 不可达: {exc}") from exc
     if resp.status_code == 403:
         raise RemoteSolutionError("下载被拒(X-Service-Token 无效或缺失)")
     if resp.status_code == 404:
@@ -152,7 +155,7 @@ def download_and_unpack(
     org, name = parse_registry_id(registry_id)
     url = (registry_url or normalized_registry_url()).rstrip("/")
     if not url:
-        raise RemoteSolutionError("SKILL_REGISTRY_URL 未配置,无法下载 solution")
+        raise RemoteSolutionError("BLADE_HUB_URL 未配置,无法下载 solution")
     token = service_token if service_token is not None else _service_token()
     data = fetch_solution_archive(url, org, name, service_token=token)
 
