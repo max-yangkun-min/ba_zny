@@ -372,12 +372,38 @@ class EngineConfig(BaseSettings):
             return cls._DEFAULT_COMPACTION_RATIO
         return ratio
 
+    def _resolve_auto_model(self) -> str:
+        """When MODEL_ID is 'auto', discover the first available chat model."""
+        if self.model.lower() != "auto":
+            return self.model
+        if not self.base_url:
+            logger.warning("MODEL_ID=auto but BASE_URL is empty, cannot discover model")
+            return self.model
+        try:
+            from .model_capabilities import fetch_model_capabilities
+
+            models = fetch_model_capabilities(
+                base_url=self.base_url,
+                api_key=self.api_key,
+                timeout=5,
+            )
+            if models and models.ids:
+                resolved = models.ids[0]
+                logger.info("MODEL_ID=auto resolved to '%s'", resolved)
+                return resolved
+        except Exception:
+            logger.debug("Auto model discovery failed", exc_info=True)
+        logger.warning("MODEL_ID=auto but no models discovered from %s", self.base_url)
+        return self.model
+
     def create_profile(self) -> LLMProfile:
         provider_list = [
             provider.strip()
             for provider in self.provider_order.split(",")
             if provider.strip()
         ]
+        if self.model.lower() == "auto":
+            self.model = self._resolve_auto_model()
         backend = self.llm_backend or detect_backend(self.base_url, self.api_key)
         if backend:
             logger.info("LLM backend detected: %s", backend)
