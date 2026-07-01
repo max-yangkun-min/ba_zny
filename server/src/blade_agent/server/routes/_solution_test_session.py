@@ -287,11 +287,10 @@ def build_solution_info_response(sandbox: Path) -> dict[str, Any]:
             try:
                 raw = yaml.safe_load(solution_yaml.read_text(encoding="utf-8"))
                 if isinstance(raw, dict):
-                    result["solution_id"] = raw.get("id", "")
-                    result["solution_name"] = raw.get("name", "")
-                    result["solution_version"] = raw.get("version", "")
-                    result["description"] = raw.get("description", "")
-                    result["layout_type"] = raw.get("layout_type", "")
+                    result.update(_json_safe_solution_manifest(raw))
+                    result["solution_id"] = str(raw.get("id") or "")
+                    result["solution_name"] = str(raw.get("name") or "")
+                    result["solution_version"] = str(raw.get("version") or "")
                     for item in raw.get("roles") or []:
                         if isinstance(item, str):
                             role_id = item.strip()
@@ -444,3 +443,27 @@ def build_solution_info_response(sandbox: Path) -> dict[str, Any]:
             log.debug("Failed to read solution_test_biz_role_id", exc_info=True)
 
     return result
+
+
+def _json_safe_solution_manifest(raw: dict[Any, Any]) -> dict[str, Any]:
+    """Return a JSON-safe copy of solution.yaml top-level fields."""
+    result: dict[str, Any] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str):
+            continue
+        result[key] = _json_safe_value(value)
+    return result
+
+
+def _json_safe_value(value: Any) -> Any:
+    if value is None or isinstance(value, str | int | float | bool):
+        return value
+    if isinstance(value, list | tuple):
+        return [_json_safe_value(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            str(key): _json_safe_value(item)
+            for key, item in value.items()
+            if isinstance(key, str | int | float | bool)
+        }
+    return str(value)

@@ -22,6 +22,7 @@ summary: "精细设计 Solution 界面"
 - `chat-preview`：左侧对话、右侧预览，适合报告、网页、文件预览。
 - `chat-only`：纯对话，适合轻量问答和咨询。
 - `solution-app`：带列表、创建页和工作流入口，适合任务型业务应用。
+- `custom`：使用 `solution_name/layout/` 的专属业务界面；只有精细设计时才使用。
 - `skill-editor`：技能编辑场景专用，普通业务 Solution 不优先推荐。
 
 本技能只处理 `solution_name/layout/` 下的业务界面代码，以及与其配套的构建脚手架目录。不要把动态 layout 代码写进宿主 Web 项目源码。
@@ -52,7 +53,7 @@ flowchart TD
    - `SolutionLayout.tsx`
    - `README.md`（可选但建议）
 6. 在 `solution_name/` 同级或 Solution 根目录旁创建 sibling 构建目录：`<solution-id>.blade-build/`。不要把构建脚手架放进 `layout/.blade/`。
-7. 检查 `solution_name/solution.yaml`，确保该 Solution 能声明动态 layout。不要因为编辑界面而随意改 `id`、`name`、`version`、`roles`。
+7. 检查 `solution_name/solution.yaml`，确保 `layout_type: custom`。自定义 layout 必须显式使用 `custom`，不要用 `default` 隐式触发。不要因为编辑界面而随意改 `id`、`name`、`version`、`roles`。
 8. 按“入口规范”“依赖边界”“样式约定”检查所有 layout 文件。
 9. 能运行时，执行 layout 的 `typecheck` 或项目提供的动态 layout 构建检查；不能运行时，明确告诉用户未验证原因。
 10. 最后用业务语言说明界面变更，不向非技术用户解释 Vite、shim、bundle 等内部细节。
@@ -69,6 +70,12 @@ solution_name/
     ├── index.ts
     ├── types.ts
     └── SolutionLayout.tsx
+```
+
+使用动态 layout 时，`solution.yaml` 必须声明：
+
+```yaml
+layout_type: custom
 ```
 
 构建脚手架使用 sibling 目录，示例：

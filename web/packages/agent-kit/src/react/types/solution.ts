@@ -7,6 +7,7 @@ export enum LayoutType {
   ChatPreview = "chat-preview",
   ChatOnly = "chat-only",
   SolutionApp = "solution-app",
+  Custom = "custom",
 }
 
 export interface Solution {

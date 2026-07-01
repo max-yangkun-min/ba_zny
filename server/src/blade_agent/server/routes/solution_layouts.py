@@ -15,11 +15,14 @@ from blade_agent.server.solution_layout_builder import (
     resolve_layout_asset,
     solution_has_layout,
 )
+from blade_agent.host.solutions.user_solution import load_user_solution_lenient
 
-router = APIRouter(prefix="/api/solutions", tags=["solution-layouts"])
+from .sessions import _get_owned_session
+
+router = APIRouter(tags=["solution-layouts"])
 
 
-@router.get("/{solution_id}/layout/manifest")
+@router.get("/api/solutions/{solution_id}/layout/manifest")
 def get_solution_layout_manifest(
     solution_id: str,
     auth: AuthenticatedUser = Depends(get_current_auth),
@@ -34,7 +37,7 @@ def get_solution_layout_manifest(
         raise HTTPException(500, str(exc)) from exc
 
 
-@router.post("/{solution_id}/layout/build")
+@router.post("/api/solutions/{solution_id}/layout/build")
 def rebuild_solution_layout(
     solution_id: str,
     auth: AuthenticatedUser = Depends(get_current_auth),
@@ -49,7 +52,7 @@ def rebuild_solution_layout(
         raise HTTPException(500, str(exc)) from exc
 
 
-@router.get("/{solution_id}/layout/assets/{build_id}/{file_path:path}")
+@router.get("/api/solutions/{solution_id}/layout/assets/{build_id}/{file_path:path}")
 def get_solution_layout_asset(
     solution_id: str,
     build_id: str,
@@ -72,9 +75,75 @@ def get_solution_layout_asset(
     )
 
 
+@router.get("/api/sessions/{session_id}/solution-layout/manifest")
+def get_session_solution_layout_manifest(
+    session_id: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+) -> dict[str, object]:
+    solution = _get_session_solution(session_id, auth.user_id)
+    if not solution_has_layout(solution):
+        raise HTTPException(404, f"session {session_id!r} does not define a layout directory")
+    try:
+        build = build_solution_layout(solution)
+        return build.to_manifest(
+            asset_base=f"/api/sessions/{session_id}/solution-layout/assets/{build.build_id}",
+        )
+    except SolutionLayoutBuildError as exc:
+        raise HTTPException(500, str(exc)) from exc
+
+
+@router.post("/api/sessions/{session_id}/solution-layout/build")
+def rebuild_session_solution_layout(
+    session_id: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+) -> dict[str, object]:
+    solution = _get_session_solution(session_id, auth.user_id)
+    if not solution_has_layout(solution):
+        raise HTTPException(404, f"session {session_id!r} does not define a layout directory")
+    try:
+        build = build_solution_layout(solution, force=True)
+        return build.to_manifest(
+            asset_base=f"/api/sessions/{session_id}/solution-layout/assets/{build.build_id}",
+        )
+    except SolutionLayoutBuildError as exc:
+        raise HTTPException(500, str(exc)) from exc
+
+
+@router.get("/api/sessions/{session_id}/solution-layout/assets/{build_id}/{file_path:path}")
+def get_session_solution_layout_asset(
+    session_id: str,
+    build_id: str,
+    file_path: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+) -> FileResponse:
+    solution = _get_session_solution(session_id, auth.user_id)
+    try:
+        resolved = resolve_layout_asset(solution, build_id, file_path)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "layout asset not found") from exc
+    except SolutionLayoutBuildError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    media_type = mimetypes.guess_type(resolved.name)[0] or "application/octet-stream"
+    return FileResponse(
+        resolved,
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
+
+
 def _get_solution(solution_id: str):
     engine = get_engine()
     try:
         return engine.solution_registry.get(solution_id)
     except Exception as exc:
         raise HTTPException(404, str(exc)) from exc
+
+
+def _get_session_solution(session_id: str, user_id: str):
+    engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
+    sandbox = engine.get_session_sandbox(session_id).resolve()
+    solution = load_user_solution_lenient(sandbox / "solution_name")
+    if solution is None:
+        raise HTTPException(404, f"session {session_id!r} does not define a solution_name")
+    return solution

@@ -63,8 +63,11 @@ export function SolutionLeftPanel({ sessionId }: SolutionLeftPanelProps) {
   const setSolutionTestSessionId = useSolutionGenerateStore((s) => s.setSolutionTestSessionId)
   // 把 solutionTestSessionId 写入全局 store，供 SolutionGeneratePage 读取以切换聊天会话
   useEffect(() => {
-    setSolutionTestSessionId(solutionTestSessionId)
-  }, [solutionTestSessionId, setSolutionTestSessionId])
+    if (solutionInfo === undefined) return
+    if (solutionTestSessionId) {
+      setSolutionTestSessionId(solutionTestSessionId)
+    }
+  }, [solutionInfo, solutionTestSessionId, setSolutionTestSessionId])
   const workspaceTabSessionRef = useRef<string | null>(null)
   // 切换 skill session 时，把工作区 tab 重置为 "solution"，避免上一会话遗留的
   // "test" 选择直接套到新会话上、默认进入测试工作区。

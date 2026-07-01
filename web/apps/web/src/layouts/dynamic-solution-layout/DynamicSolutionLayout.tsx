@@ -10,6 +10,7 @@ type DynamicSolutionLayoutProps = {
   session: SessionInfo
   sessionId: string
   solution: Solution
+  manifestUrl?: string
 }
 
 type LayoutBuildManifest = {
@@ -35,11 +36,13 @@ declare global {
   } | undefined
 }
 
-export function DynamicSolutionLayout({ session, sessionId, solution }: DynamicSolutionLayoutProps) {
+export function DynamicSolutionLayout({ session, sessionId, solution, manifestUrl }: DynamicSolutionLayoutProps) {
   const manifestQuery = useQuery({
-    queryKey: ["solution-layout-manifest", solution.id],
+    queryKey: ["solution-layout-manifest", solution.id, manifestUrl ?? "default"],
     queryFn: () =>
-      apiFetch<LayoutBuildManifest>(`/api/solutions/${encodeURIComponent(solution.id)}/layout/manifest`),
+      apiFetch<LayoutBuildManifest>(
+        manifestUrl ?? `/api/solutions/${encodeURIComponent(solution.id)}/layout/manifest`,
+      ),
     staleTime: 30_000,
     retry: false,
   })

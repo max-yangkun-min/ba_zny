@@ -33,8 +33,8 @@ class SolutionLayoutBuild:
     cached: bool
     built_at: float
 
-    def to_manifest(self) -> dict[str, Any]:
-        base = f"/api/solutions/{self.solution_id}/layout/assets/{self.build_id}"
+    def to_manifest(self, *, asset_base: str | None = None) -> dict[str, Any]:
+        base = asset_base or f"/api/solutions/{self.solution_id}/layout/assets/{self.build_id}"
         css_urls = [
             f"{base}/{path.relative_to(self.dist_dir).as_posix()}"
             for path in sorted(self.dist_dir.rglob("*.css"))

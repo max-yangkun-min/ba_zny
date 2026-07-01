@@ -3,7 +3,6 @@ import {
   type MessageContent,
   type MessageContentPart,
   sessionsApi,
-  useChatStore,
   useSessionStore,
   useUiBridgeStore,
   useUiStore,
@@ -22,8 +21,6 @@ import { SolutionGeneratePanel } from "../components/layout/SolutionGeneratePane
 import { CenterPanel } from "../components/layout/CenterPanel"
 import { SolutionLeftPanel } from "../components/solution-generate/SolutionLeftPanel"
 import { appendDiffText } from "../components/solution-generate/solution-utils"
-import { useSolutionGenerateStore } from "../stores/solution-generate-store"
-import { FlaskConical } from "lucide-react"
 
 type SolutionGenerateWorkspaceProps = {
   sessionId?: string
@@ -226,88 +223,6 @@ export function SolutionGenerateWorkspace({
 
   const rightPanelCollapsed = useUiStore((s) => s.rightPanelCollapsed)
 
-  // 读取工作区 tab 状态和测试会话 ID，用于切换聊天会话
-  const activeWorkspaceTab = useSolutionGenerateStore((s) => s.activeWorkspaceTab)
-  const solutionTestSessionId = useSolutionGenerateStore((s) => s.solutionTestSessionId)
-  const testSessionResetVersion = useSolutionGenerateStore((s) => s.testSessionResetVersion)
-  const effectiveChatSessionId =
-    activeWorkspaceTab === "test" && solutionTestSessionId ? solutionTestSessionId : sessionId
-
-  // 进入 Solution 测试工作区时，必须把 socket 也订阅到测试会话的 room，
-  // 否则后端把 turn:start / turn:patch / turn:end / chat:end 广播到
-  // testSessionId 的 room，前端收不到，UI 上看起来"agent 没回复"。
-  // 同时把测试会话的详情和 turn 历史载入本地 store，让用户能看到之前
-  // 的对话。attachSession 在后端是幂等的（仅 enter_room），重复调用
-  // 不会有副作用。离开测试时不去主动 unsubscribe：源会话和测试会话
-  // 仍属于当前用户，保留订阅避免来回切换时丢事件；AgentSocket 的
-  // connect handler 会重新订阅主会话。
-  // 进入 Solution 测试工作区时，必须把 socket 也订阅到测试会话的 room，
-  // 否则后端把 turn:start / turn:patch / turn:end / chat:end 广播到
-  // testSessionId 的 room，前端收不到，UI 上看起来"agent 没回复"。
-  // 同时把测试会话的详情和 turn 历史载入本地 store，让用户能看到之前
-  // 的对话。attachSession 在后端是幂等的（仅 enter_room），重复调用
-  // 不会有副作用。离开测试时不去主动 unsubscribe：源会话和测试会话
-  // 仍属于当前用户，保留订阅避免来回切换时丢事件；AgentSocket 的
-  // connect handler 会重新订阅主会话。
-  //
-  // 注意：test session 跟正常打开一个 Solution 页面完全等价，agent
-  // 不知道自己是在 test，所以这里不自动发任何开场白。用户在 solution.yaml
-  // / role.yaml 里配的 initial_message 由 SolutionGenerateWorkspace
-  // 上层 useEffect 走正常的 fresh-session 逻辑自动发送。
-  const testSessionAttachRef = useRef<string | null>(null)
-  // 当"用最新数据重新测试"时，testSessionResetVersion 递增，
-  // 此 effect 清除 testSessionAttachRef，让下方的 attach effect 重新执行
-  const resetVersionRef = useRef(testSessionResetVersion)
-  useEffect(() => {
-    if (testSessionResetVersion !== resetVersionRef.current) {
-      resetVersionRef.current = testSessionResetVersion
-      testSessionAttachRef.current = null
-    }
-  }, [testSessionResetVersion])
-  useEffect(() => {
-    if (!sessionId) return
-    if (activeWorkspaceTab !== "test" || !solutionTestSessionId) return
-    if (testSessionAttachRef.current === solutionTestSessionId) return
-    testSessionAttachRef.current = solutionTestSessionId
-
-    const testSessionId = solutionTestSessionId
-    let cancelled = false
-    const loadTestSession = async () => {
-      try {
-        const [detail, turns] = await Promise.all([
-          sessionsApi.getSession(testSessionId).catch(() => null),
-          sessionsApi.getSessionTurns(testSessionId).catch(() => []),
-        ])
-        if (cancelled) return
-        if (detail) {
-          useSessionStore.getState().upsertSession(detail)
-        }
-        useChatStore.getState().setTurns(testSessionId, turns)
-        getSocket().attachSession(testSessionId)
-        // 跟源会话的 auto-start 行为对齐:刚创建的 test session(空 turns
-        // 且 solution 配了 initial_message)需要立即把开场白发出去,否则
-        // agent 不会主动回复,UI 看起来是"空白的测试对话"。上面源会话的
-        // auto-start effect 绑的是编辑器路由的 sessionId,不会触发到这里。
-        const sessionStore = useSessionStore.getState()
-        const isFresh = sessionStore.isFreshSession(testSessionId)
-        const solution = detail?.solution
-        const initialMessage = solution?.initial_message
-        if (isFresh && initialMessage && turns.length === 0) {
-          sessionStore.setMode(testSessionId, "executing")
-          sessionStore.setActiveSession(testSessionId)
-          getSocket().send(testSessionId, initialMessage, "executing")
-        }
-      } catch (err) {
-        console.error("Failed to attach to solution test session:", err)
-      }
-    }
-    void loadTestSession()
-
-    return () => {
-      cancelled = true
-    }
-  }, [activeWorkspaceTab, sessionId, solutionTestSessionId])
-
   if (!sessionId) {
     return (
       <div className="studio flex h-screen items-center justify-center bg-[hsl(var(--background))]">
@@ -330,12 +245,10 @@ export function SolutionGenerateWorkspace({
     return (
       <div className="studio flex h-screen flex-col bg-[hsl(var(--background))]">
         <div className="min-h-0 flex-1">
-          <TestModeWrapper isTestMode={activeWorkspaceTab === "test" && !!solutionTestSessionId}>
-            <CenterPanel
-              renderAttachments={renderAttachments}
-              onBeforeSend={onBeforeSend}
-            />
-          </TestModeWrapper>
+          <CenterPanel
+            renderAttachments={renderAttachments}
+            onBeforeSend={onBeforeSend}
+          />
         </div>
       </div>
     )
@@ -351,13 +264,11 @@ export function SolutionGenerateWorkspace({
           </Panel>
           <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
           <Panel defaultSize={40} minSize={28}>
-            <TestModeWrapper isTestMode={activeWorkspaceTab === "test" && !!solutionTestSessionId}>
-              <CenterPanel
-                renderAttachments={renderAttachments}
-                onBeforeSend={onBeforeSend}
-                sessionId={effectiveChatSessionId}
-              />
-            </TestModeWrapper>
+            <CenterPanel
+              renderAttachments={renderAttachments}
+              onBeforeSend={onBeforeSend}
+              sessionId={sessionId}
+            />
           </Panel>
           <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
           {!rightPanelCollapsed && (
@@ -370,44 +281,3 @@ export function SolutionGenerateWorkspace({
     </div>
   )
 }
-
-/** 测试模式包裹层：在 test 模式下添加紫色发光边框和提示条 */
-function TestModeWrapper({ isTestMode, children }: { isTestMode: boolean; children: React.ReactNode }) {
-  return (
-    <div className="relative h-full">
-      {isTestMode && (
-        <>
-          {/* 测试模式背景水印：低透明度旋转大字，pointer-events-none 不挡交互 */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-0 flex items-center justify-center overflow-hidden"
-          >
-            <span
-              className="select-none whitespace-nowrap font-black text-zinc-300/[0.18]"
-              style={{
-                fontSize: "clamp(40px, 6vw, 72px)",
-                transform: "rotate(-12deg)",
-                letterSpacing: "0.05em",
-              }}
-            >
-              Solution 测试
-            </span>
-          </div>
-          {/* 测试模式发光边框 */}
-          <div className="pointer-events-none absolute -inset-[2px] z-10 rounded-2xl border-2 border-violet-400/50 shadow-[0_0_24px_rgba(139,92,246,0.25),0_0_60px_rgba(139,92,246,0.10)]" />
-          {/* 测试模式提示条 */}
-          <div className="absolute left-1/2 top-2 z-20 -translate-x-1/2">
-            <div className="flex items-center gap-2 rounded-full border border-violet-400/40 bg-violet-500/20 px-4 py-1 text-xs text-violet-300 shadow-[0_0_20px_rgba(139,92,246,0.20)] backdrop-blur-sm">
-              <FlaskConical size={12} />
-              <span className="font-medium">Solution 测试模式</span>
-              <span className="text-violet-400/60">·</span>
-              <span className="text-violet-400/80">对话将发送到测试会话</span>
-            </div>
-          </div>
-        </>
-      )}
-      {children}
-    </div>
-  )
-}
-
