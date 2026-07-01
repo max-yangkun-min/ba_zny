@@ -17,7 +17,7 @@ summary: "制作 Solution"
 - **Solution**：可复用的业务解决方案包，包含 AI 角色定义、内置技能和配置
 - **BizRole**：业务角色，定义 AI 的身份、提示词和初始行为
 - **LayoutType**：布局类型，决定 Solution 的界面形态（default/skill-editor/blade-coa）
-- **Role ↔ Skill 关联**：`role.yaml` 的 `local_skills` / `imported_skills` 一般可保持空（所有技能自动可见）；若要在关系图谱中突出「某角色主要用哪些技能」，可显式声明。
+- **Role ↔ Skill 约束**：不写 `role.yaml` 的 `local_skills` / `imported_skills` 时，角色默认可使用所有技能；一旦在 `roles/<role_id>/role.yaml` 显式声明，角色只能使用声明的技能，关系图谱也按声明展示。
 
 ## 工作流程
 
@@ -65,32 +65,41 @@ flowchart TD
    - 如果写入被拒绝，先根据错误提示修正内容。
    - 最后向用户说明 Solution 的使用场景、核心功能和剩余待确认点。
 
-## 角色如何关联技能（关系图谱会展示）
+## 角色如何约束可用技能
 
-> 目标：让关系图谱里出现清晰的 **Role → Skill** 关联（“谁在用什么”）。
+> 目标：通过 `roles/<role_id>/role.yaml` 控制某个角色能使用哪些技能，并让关系图谱准确展示 **Role → Skill** 关系。
 
-### 1) 推荐：显式声明（更清晰、更可控）
+### 1) 默认行为：不声明时全可见
 
-在 `solution_name/roles/<role_id>/role.yaml` 里维护两个列表：
+如果没有 `role.yaml`，或 `role.yaml` 中的 `local_skills` / `imported_skills` 为空，系统视为「该角色可使用 Solution 内所有技能」。
+
+此时关系图谱会把该角色连到全部技能节点，表示默认可用。
+
+### 2) 显式约束：写 `role.yaml` 限定角色可用技能
+
+如果希望某个角色只能使用指定技能，在 `solution_name/roles/<role_id>/role.yaml` 里维护两个列表：
 
 - `local_skills`：指向本 Solution 内 `solution_name/skills/<skill_id>/` 的技能（通常写 skill_id）
 - `imported_skills`：指向从 BladeHub 导入的技能（通常写其 skill_id；如果你有全局命名规范，也可写 org/skill_id）
 
-当你显式写了这两个字段，关系图谱会按声明绘制角色→技能连线，表示「该角色主要使用这些技能」。
+```yaml
+local_skills:
+  - contract_review
+  - risk_check
+imported_skills: []
+```
 
-### 2) 默认行为：隐式全可见（不写也能用）
-
-如果 `local_skills` / `imported_skills` 为空，系统仍视为「该角色可使用 Solution 内所有技能」，关系图谱会把该角色连到全部技能节点（表示默认可用，未区分优先级）。
+当显式写了这两个字段且列表非空时，该角色只能使用声明的技能；未列出的技能不会对该角色可用。关系图谱也会按声明绘制角色→技能连线。
 
 ### 3) 技能之间的引用（可选，但建议）
 
-如果某个技能在 `SKILL.md` 里出现以下调用形式，关系图谱会自动画出 **Skill → Skill** 的“引用”边：
+如果某个技能需要引用、阅读或执行其它技能，在 `SKILL.md` 里写 Blade CLI 命令。关系图谱会根据这些命令画出 **Skill → Skill** 的“引用”边：
 
-- `GetSkillContent("other-skill")`
-- `LoadSkillTools("other-skill")`
-- `RunSkillTool("other-skill", ...)`
+- `blade skill search "关键词"`：搜索可用技能
+- `blade skill use other-skill`：阅读并使用其它技能（输出包含技能文档、技能树和工具清单）
+- `blade skill run other-skill <tool_name> --args '<json>'`：执行其它技能提供的工具
 
-建议在技能工作流中明确“什么时候调用其它技能”，让图谱更符合真实执行路径。
+建议在技能工作流中明确“什么时候执行 `blade skill use xxx-skill`”，让图谱更符合真实执行路径。
 
 ## Solution 级共享资源（关系图谱「资源」列）
 
@@ -136,10 +145,9 @@ data:  # 可选的业务数据
 ## `AGENTS.md.j2` 示例结构
 
 ```jinja2
-你是 {{ name }}，帮助用户完成特定任务。
+你是[实际角色名称]，帮助用户完成特定任务。
 
-当前会话：{{ session.id }}
-工作区：`{{ workspace_dir }}`
+当前会话（可选）：{{ session.id }}
 
 ## 你的身份
 
@@ -167,9 +175,7 @@ data:  # 可选的业务数据
 
 ## Jinja2 模板变量
 
-- `{{ session.id }}`：当前会话 ID
-- `{{ workspace_dir }}`：工作区目录路径
-- `{{ name }}`：角色名称
+- `{{ session.id }}`：当前会话 ID，可按需写入提示词
 
 ## `SKILL.md` 格式规范（**所有内置技能必须严格遵守**）
 
