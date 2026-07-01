@@ -24,6 +24,7 @@ def _solution_to_manifest_subset(solution: Solution, roles: list[Any] | None = N
         "version": solution.version,
         "description": solution.description,
         "layout_type": solution.layout_type,
+        "source": _solution_source(solution),
         "initial_message": solution.initial_message,
         "data": getattr(solution, "data", None),
         "roles": [_role_to_dict(solution, role) for role in visible_roles],
@@ -60,10 +61,11 @@ def ensure_solution_from_registry(
 @router.get("")
 def list_solutions(auth: AuthenticatedUser = Depends(get_current_auth)) -> dict[str, list[dict[str, Any]]]:
     engine = get_engine()
+    registry = engine.reload_solution_registry()
     return {
         "items": [
             _solution_to_manifest_subset(solution, _available_roles_for_user(auth.user_id, solution))
-            for solution in engine.solution_registry.list_all()
+            for solution in registry.list_all()
         ]
     }
 
@@ -157,6 +159,14 @@ def _is_admin(auth: AuthenticatedUser) -> bool:
     if isinstance(auth.claims, dict):
         email = str(auth.claims.get("email") or "")
     return get_user_db().ensure_admin_from_env_or_bootstrap(auth.user_id, email=email)
+
+
+def _solution_source(solution: Solution) -> str:
+    try:
+        solution.source_dir.relative_to(get_engine().user_solutions_root)
+    except ValueError:
+        return "builtin"
+    return "personal"
 
 
 def _resolve_solution_file_path(solution: Solution, file_path: str) -> Path:

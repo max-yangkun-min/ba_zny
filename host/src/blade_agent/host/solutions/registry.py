@@ -56,6 +56,8 @@ class SolutionRegistry:
         for solution_dir in sorted(root.iterdir(), key=lambda item: item.name):
             if not solution_dir.is_dir() or solution_dir.name.startswith("."):
                 continue
+            if solution_dir.name.endswith(".blade-build"):
+                continue
             if solution_dir.name == "default" and not (solution_dir / "solution.yaml").exists():
                 continue
             try:
