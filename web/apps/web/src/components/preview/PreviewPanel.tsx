@@ -183,6 +183,8 @@ interface Props {
 
 export function PreviewPanel({ artifacts, activeIndex }: Props) {
   const setActive = useUiStore((s) => s.setActiveArtifact)
+  const setRightPanelAutoJump = useUiStore((s) => s.setRightPanelAutoJump)
+  const unreadArtifactKeys = useUiStore((s) => s.previewUnreadArtifactKeys)
   const closeArtifact = useUiStore((s) => s.closeArtifact)
   const clearAll = useUiStore((s) => s.clearArtifacts)
   const [textArtifactStates, setTextArtifactStates] = useState<Record<string, TextArtifactDraftState>>({})
@@ -227,6 +229,15 @@ export function PreviewPanel({ artifacts, activeIndex }: Props) {
     clearAll()
   }, [clearAll])
 
+  const handleActivateArtifact = useCallback(
+    (artifact: PreviewTarget, index: number) => {
+      const artifactId = getArtifactId(artifact)
+      setRightPanelAutoJump(unreadArtifactKeys.includes(artifactId))
+      setActive(index)
+    },
+    [setActive, setRightPanelAutoJump, unreadArtifactKeys],
+  )
+
   useEffect(() => {
     const openArtifactIds = new Set(artifacts.filter(isTextArtifact).map((artifact) => getArtifactId(artifact)))
     setTextArtifactStates((currentStates) => {
@@ -263,18 +274,21 @@ export function PreviewPanel({ artifacts, activeIndex }: Props) {
                 key={`${art.key ?? art.title ?? "tab"}-${i}`}
                 role="tab"
                 tabIndex={0}
-                onClick={() => setActive(i)}
+                onClick={() => handleActivateArtifact(art, i)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") setActive(i)
+                  if (e.key === "Enter" || e.key === " ") handleActivateArtifact(art, i)
                 }}
                 className={cn(
-                  "group flex shrink-0 items-center gap-1 border-r px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer",
+                  "group relative flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap border-r px-3 py-1.5 text-xs font-medium transition-colors",
                   i === activeIndex
                     ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))]"
                     : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]",
                 )}
               >
                 <span className="max-w-[120px] min-w-0 truncate">{tabTitles[i]}</span>
+                {unreadArtifactKeys.includes(getArtifactId(art)) ? (
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-violet-500 shadow-[0_0_0_3px_rgba(139,92,246,0.18)]" />
+                ) : null}
                 <button
                   type="button"
                   onClick={(e) => {

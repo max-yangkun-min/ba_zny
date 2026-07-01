@@ -85,10 +85,13 @@ interface UiState extends ClientAwareState {
   rightPanelCollapsed: boolean
   activeRightTab: ActiveRightTab
   rightTabActivationId: number
+  rightPanelAutoJump: boolean
+  rightPanelUnreadTabs: string[]
   /** All open artifact tabs */
   artifacts: PreviewTarget[]
   /** Index of the active tab (-1 if none) */
   activeArtifactIndex: number
+  previewUnreadArtifactKeys: string[]
   theme: ThemeValue
 
   setLeftPanelSize: (size: number) => void
@@ -98,6 +101,12 @@ interface UiState extends ClientAwareState {
   toggleLeftPanel: () => void
   toggleRightPanel: () => void
   setActiveRightTab: (tab: ActiveRightTab) => void
+  setRightPanelAutoJump: (enabled: boolean) => void
+  markRightPanelTabUnread: (tab: string) => void
+  clearRightPanelTabUnread: (tab: string) => void
+  markPreviewArtifactUnread: (key: string) => void
+  clearPreviewArtifactUnread: (key: string) => void
+  activateLatestUnreadArtifact: () => void
   /** Add or update an artifact tab (matched by key/title). Opens the panel automatically. */
   pushArtifact: (target: PreviewTarget) => void
   /** Add or update an artifact tab with optional reveal/activate control. */
@@ -116,11 +125,19 @@ interface UiState extends ClientAwareState {
 }
 
 function removeArtifactAtIndex(state: UiState, index: number) {
+  const removed = state.artifacts[index]
+  const removedKey = removed ? getPreviewTargetKey(removed) : null
   const next = state.artifacts.filter((_: PreviewTarget, i: number) => i !== index)
   let nextActive = state.activeArtifactIndex
 
   if (next.length === 0) {
-    return { artifacts: [], activeArtifactIndex: -1, rightPanelCollapsed: true }
+    return {
+      artifacts: [],
+      activeArtifactIndex: -1,
+      previewUnreadArtifactKeys: [],
+      rightPanelUnreadTabs: state.rightPanelUnreadTabs.filter((tab) => tab !== "files"),
+      rightPanelCollapsed: true,
+    }
   }
 
   if (index < nextActive) {
@@ -129,7 +146,26 @@ function removeArtifactAtIndex(state: UiState, index: number) {
     nextActive = Math.min(index, next.length - 1)
   }
 
-  return { artifacts: next, activeArtifactIndex: nextActive }
+  const previewUnreadArtifactKeys = removedKey
+    ? state.previewUnreadArtifactKeys.filter((key) => key !== removedKey)
+    : state.previewUnreadArtifactKeys
+
+  return {
+    artifacts: next,
+    activeArtifactIndex: nextActive,
+    previewUnreadArtifactKeys,
+    rightPanelUnreadTabs: previewUnreadArtifactKeys.length === 0
+      ? state.rightPanelUnreadTabs.filter((tab) => tab !== "files")
+      : state.rightPanelUnreadTabs,
+  }
+}
+
+function getPreviewTargetKey(target: PreviewTarget) {
+  return target.key ?? target.title ?? target.type
+}
+
+function addUnique(values: string[], value: string) {
+  return values.includes(value) ? values : [...values, value]
 }
 
 function upsertArtifactState(state: UiState, target: PreviewTarget, options?: UpsertArtifactOptions) {
@@ -175,8 +211,11 @@ export const useUiStore = create<UiState>()((set) => ({
   rightPanelCollapsed: false,
   activeRightTab: "situation",
   rightTabActivationId: 0,
+  rightPanelAutoJump: true,
+  rightPanelUnreadTabs: [],
   artifacts: [],
   activeArtifactIndex: -1,
+  previewUnreadArtifactKeys: [],
   theme: storedTheme,
 
   setLeftPanelSize: (size) => set({ leftPanelSize: size }),
@@ -190,12 +229,63 @@ export const useUiStore = create<UiState>()((set) => ({
       activeRightTab: tab,
       rightTabActivationId: state.rightTabActivationId + 1,
     })),
+  setRightPanelAutoJump: (enabled) => set({ rightPanelAutoJump: enabled }),
+  markRightPanelTabUnread: (tab) =>
+    set((state) => ({ rightPanelUnreadTabs: addUnique(state.rightPanelUnreadTabs, tab) })),
+  clearRightPanelTabUnread: (tab) =>
+    set((state) => ({
+      rightPanelUnreadTabs: state.rightPanelUnreadTabs.filter((item) => item !== tab),
+    })),
+  markPreviewArtifactUnread: (key) =>
+    set((state) => ({
+      previewUnreadArtifactKeys: addUnique(state.previewUnreadArtifactKeys, key),
+    })),
+  clearPreviewArtifactUnread: (key) =>
+    set((state) => {
+      const previewUnreadArtifactKeys = state.previewUnreadArtifactKeys.filter((item) => item !== key)
+      return {
+        previewUnreadArtifactKeys,
+        rightPanelUnreadTabs: previewUnreadArtifactKeys.length === 0
+          ? state.rightPanelUnreadTabs.filter((tab) => tab !== "files")
+          : state.rightPanelUnreadTabs,
+      }
+    }),
+  activateLatestUnreadArtifact: () =>
+    set((state) => {
+      for (let index = state.artifacts.length - 1; index >= 0; index -= 1) {
+        const key = getPreviewTargetKey(state.artifacts[index])
+        if (state.previewUnreadArtifactKeys.includes(key)) {
+          const previewUnreadArtifactKeys = state.previewUnreadArtifactKeys.filter((item) => item !== key)
+          return {
+            activeArtifactIndex: index,
+            previewUnreadArtifactKeys,
+            rightPanelUnreadTabs: previewUnreadArtifactKeys.length === 0
+              ? state.rightPanelUnreadTabs.filter((tab) => tab !== "files")
+              : state.rightPanelUnreadTabs,
+          }
+        }
+      }
+      return state
+    }),
 
   pushArtifact: (target) => set((state) => upsertArtifactState(state, target)),
 
   upsertArtifact: (target, options) => set((state) => upsertArtifactState(state, target, options)),
 
-  setActiveArtifact: (index) => set({ activeArtifactIndex: index }),
+  setActiveArtifact: (index) =>
+    set((state) => {
+      const artifact = state.artifacts[index]
+      const key = artifact ? getPreviewTargetKey(artifact) : null
+      if (!key) return { activeArtifactIndex: index }
+      const previewUnreadArtifactKeys = state.previewUnreadArtifactKeys.filter((item) => item !== key)
+      return {
+        activeArtifactIndex: index,
+        previewUnreadArtifactKeys,
+        rightPanelUnreadTabs: previewUnreadArtifactKeys.length === 0
+          ? state.rightPanelUnreadTabs.filter((tab) => tab !== "files")
+          : state.rightPanelUnreadTabs,
+      }
+    }),
 
   closeArtifact: (index) => set((state) => removeArtifactAtIndex(state, index)),
 
@@ -206,7 +296,13 @@ export const useUiStore = create<UiState>()((set) => ({
       return removeArtifactAtIndex(state, index)
     }),
 
-  clearArtifacts: () => set({ artifacts: [], activeArtifactIndex: -1 }),
+  clearArtifacts: () =>
+    set((state) => ({
+      artifacts: [],
+      activeArtifactIndex: -1,
+      previewUnreadArtifactKeys: [],
+      rightPanelUnreadTabs: state.rightPanelUnreadTabs.filter((tab) => tab !== "files"),
+    })),
 
   setPreviewTarget: (target: PreviewTarget | null) =>
     set((state) => {

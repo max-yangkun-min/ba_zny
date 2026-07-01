@@ -1,8 +1,11 @@
 import {
   type ActiveRightTab,
+  apiFetch,
   buildMessageContent,
   getSocket,
   publishedAppsApi,
+  type PreviewTarget,
+  resolveTextPreviewType,
   useChatStore,
   useCheckSkillFile,
   useSessionStore,
@@ -19,6 +22,7 @@ import {
 import type { ComponentType, ReactNode } from "react"
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
+import { fetchAppDevBoardProject } from "./AppDevBoardPanel"
 
 export interface ExtraTab {
   id: string
@@ -27,6 +31,58 @@ export interface ExtraTab {
 }
 
 const EMPTY_MESSAGES: never[] = []
+
+type AgentBoardFileOpEvent = {
+  project_id: number
+  session_id: string
+  tool_call_id?: string | null
+  action: string
+  file_path: string
+  description?: string | null
+  content_preview?: string | null
+  final_content?: string | null
+  content_delta?: boolean | null
+  is_final?: boolean | null
+  created_at: string
+}
+
+type AgentBoardProjectFileResponse = {
+  path: string
+  name: string
+  content: string
+}
+
+function getFileNameFromPath(path: string) {
+  return path.split("/").filter(Boolean).at(-1) || path || "文件"
+}
+
+function buildProjectFileArtifactKey(projectId: number, filePath: string) {
+  return `agent-board-project:${projectId}:${filePath}`
+}
+
+function buildProjectFileArtifact(
+  projectId: number,
+  filePath: string,
+  content: string,
+  revision: number,
+  type?: PreviewTarget["type"],
+): PreviewTarget {
+  const title = getFileNameFromPath(filePath)
+  return {
+    type: type ?? resolveTextPreviewType(title),
+    content,
+    title,
+    key: buildProjectFileArtifactKey(projectId, filePath),
+    revision,
+  }
+}
+
+async function fetchAgentBoardProjectFileContent(projectId: number, filePath: string) {
+  const data = await apiFetch<AgentBoardProjectFileResponse>(
+    `/api/agent-board/projects/${projectId}/files/${encodeURIComponent(filePath)}`,
+  )
+  return data.content
+}
 
 function lazyNamed<TName extends string>(
   // biome-ignore lint/suspicious/noExplicitAny: ComponentType generic requires any for dynamic module loading
@@ -57,11 +113,13 @@ function TabBar({
   tabs,
   tab,
   setTab,
+  unreadTabs,
   actions,
 }: {
   tabs: [string, string][]
   tab: string
   setTab: (tab: string) => void
+  unreadTabs?: string[]
   actions?: ReactNode
 }) {
   return (
@@ -79,6 +137,9 @@ function TabBar({
             }`}
           >
             {label}
+            {unreadTabs?.includes(id) ? (
+              <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-violet-500 shadow-[0_0_0_3px_rgba(139,92,246,0.18)]" />
+            ) : null}
             {tab === id && (
               <span className="absolute inset-x-2 bottom-0 h-0.5 bg-[hsl(var(--primary))]" />
             )}
@@ -104,13 +165,28 @@ export function RightPanel({
 
   const storeTab = useUiStore((state) => state.activeRightTab)
   const rightTabActivationId = useUiStore((state) => state.rightTabActivationId)
+  const rightPanelAutoJump = useUiStore((state) => state.rightPanelAutoJump)
+  const unreadTabs = useUiStore((state) => state.rightPanelUnreadTabs)
   const setStoreTab = useUiStore((state) => state.setActiveRightTab)
+  const setRightPanelAutoJump = useUiStore((state) => state.setRightPanelAutoJump)
+  const clearRightPanelTabUnread = useUiStore((state) => state.clearRightPanelTabUnread)
+  const activateLatestUnreadArtifact = useUiStore((state) => state.activateLatestUnreadArtifact)
   const [localTab, setLocalTab] = useState<string | null>(null)
   const activationRef = useRef(rightTabActivationId)
+  const projectFileContentsRef = useRef<Map<string, string>>(new Map())
+  const projectFileLastOpRef = useRef<Map<string, string>>(new Map())
   const routedStoreTab = storeTab === "preview" && activeSessionId ? "files" : storeTab
   const tab = localTab ?? routedStoreTab
   const setTab = useCallback(
     (next: string) => {
+      const hasUnread = useUiStore.getState().rightPanelUnreadTabs.includes(next)
+      setRightPanelAutoJump(hasUnread)
+      if (hasUnread) {
+        clearRightPanelTabUnread(next)
+        if (next === "files") {
+          activateLatestUnreadArtifact()
+        }
+      }
       const knownTabs: string[] = ["situation", "preview", "skill-test", "vibe-service", "vibe-preview", "vibe-access", "vibe-board"]
       if (knownTabs.includes(next)) {
         setLocalTab(null)
@@ -119,7 +195,7 @@ export function RightPanel({
         setLocalTab(next)
       }
     },
-    [setStoreTab],
+    [activateLatestUnreadArtifact, clearRightPanelTabUnread, setRightPanelAutoJump, setStoreTab],
   )
   const artifacts = useUiStore((state) => state.artifacts)
   const activeIndex = useUiStore((state) => state.activeArtifactIndex)
@@ -128,11 +204,23 @@ export function RightPanel({
   const isStreaming = useChatStore(
     (state) => (activeSessionId ? state.isStreaming[activeSessionId] : false) ?? false,
   )
+  const hasExtraTabs = (extraTabs?.length ?? 0) > 0
+  const appDevBoardTabId = showAppDevBoard
+    ? "vibe-board"
+    : extraTabs?.some((item) => item.id === "board")
+      ? "board"
+      : null
   const { data: publishedApps } = useQuery({
     queryKey: ["published-apps"],
     queryFn: () => publishedAppsApi.listPublishedApps(),
     enabled: Boolean(isAppDev && activeSessionId),
     refetchInterval: isAppDev ? 8_000 : false,
+  })
+  const { data: appDevBoardProject } = useQuery({
+    queryKey: ["app-dev", "board-project", activeSessionId],
+    queryFn: () => fetchAppDevBoardProject(activeSessionId!),
+    enabled: Boolean(activeSessionId && isAppDev && appDevBoardTabId),
+    staleTime: 60_000,
   })
   const isAppDevPublished = useMemo(
     () => Boolean(publishedApps?.some((app) => app.session_id === activeSessionId)),
@@ -145,7 +233,6 @@ export function RightPanel({
   )
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const hasPlan = planMessages.length > 0
-  const hasExtraTabs = (extraTabs?.length ?? 0) > 0
   const shouldHideEmptyPreview =
     !hasPlan &&
     !hasSkillTest &&
@@ -174,6 +261,87 @@ export function RightPanel({
     prevShouldHide.current = shouldHideEmptyPreview
   }, [setRightPanelCollapsed, shouldHideEmptyPreview])
 
+  const revealAgentBoardFileOp = useCallback(async (event: AgentBoardFileOpEvent) => {
+    const projectId = Number(event.project_id)
+    const filePath = event.file_path?.trim()
+    if (!projectId || !filePath) return
+
+    const artifactKey = buildProjectFileArtifactKey(projectId, filePath)
+    const opKey = [
+      event.session_id,
+      event.tool_call_id ?? "",
+      event.action,
+    ].join(":")
+    const isSameOp = projectFileLastOpRef.current.get(artifactKey) === opKey
+    const previousContent = projectFileContentsRef.current.get(artifactKey) ?? ""
+    let nextContent: string | null = null
+
+    if (typeof event.final_content === "string") {
+      nextContent = event.final_content
+    } else if (typeof event.content_preview === "string" && event.content_preview) {
+      const baseContent = event.content_delta && isSameOp ? previousContent : ""
+      nextContent = baseContent + event.content_preview
+    } else if (event.is_final) {
+      try {
+        nextContent = await fetchAgentBoardProjectFileContent(projectId, filePath)
+      } catch {
+        nextContent = previousContent || null
+      }
+    }
+
+    if (nextContent == null) return
+    projectFileContentsRef.current.set(artifactKey, nextContent)
+    projectFileLastOpRef.current.set(artifactKey, opKey)
+
+    const previewType =
+      event.is_final !== false || event.action === "Write"
+        ? undefined
+        : "file"
+    const target = buildProjectFileArtifact(projectId, filePath, nextContent, Date.now(), previewType)
+    const uiStore = useUiStore.getState()
+    if (uiStore.rightPanelAutoJump) {
+      uiStore.clearRightPanelTabUnread("files")
+      uiStore.clearPreviewArtifactUnread(artifactKey)
+      uiStore.setActiveRightTab("preview")
+      uiStore.upsertArtifact(target)
+    } else {
+      uiStore.upsertArtifact(target, { reveal: false, activate: false })
+      uiStore.markRightPanelTabUnread("files")
+      uiStore.markPreviewArtifactUnread(artifactKey)
+    }
+  }, [])
+
+  useEffect(() => {
+    const projectId = appDevBoardProject?.id
+    if (!projectId) return
+    const socket = getSocket()
+    socket.subscribeAgentBoardProject(projectId)
+    const offTaskChanged = socket.onAgentBoardTaskChanged((event) => {
+      if (event.project_id !== projectId) return
+      const uiStore = useUiStore.getState()
+      const boardTabId = appDevBoardTabId ?? "vibe-board"
+      if (uiStore.rightPanelAutoJump) {
+        uiStore.clearRightPanelTabUnread(boardTabId)
+        if (boardTabId === "vibe-board") {
+          uiStore.setActiveRightTab("vibe-board")
+        } else {
+          setLocalTab(boardTabId)
+        }
+      } else {
+        uiStore.markRightPanelTabUnread(boardTabId)
+      }
+    })
+    const offFileOp = socket.onAgentBoardFileOp((event) => {
+      if (event.project_id !== projectId) return
+      void revealAgentBoardFileOp(event)
+    })
+    return () => {
+      offTaskChanged()
+      offFileOp()
+      socket.unsubscribeAgentBoardProject(projectId)
+    }
+  }, [appDevBoardProject?.id, appDevBoardTabId, revealAgentBoardFileOp])
+
   const tabs = useMemo<[string, string][]>(() => {
     const result: [string, string][] = []
     if (hasPlan) result.push(["situation", "规划"])
@@ -192,7 +360,7 @@ export function RightPanel({
       result.push(["vibe-preview", "预览"])
       result.push(["vibe-access", "访问地址"])
       if (showAppDevBoard) {
-        result.push(["vibe-board", "看板"])
+        result.push(["vibe-board", "看板（任务进度）"])
       }
     }
     return result
@@ -205,31 +373,59 @@ export function RightPanel({
     return validTabs[0] ?? "preview"
   }, [tab, tabs])
 
-  const deployAction = isAppDev && activeSessionId ? (
-    <button
-      type="button"
-      disabled={isStreaming}
-      onClick={() => {
-        const text = isAppDevPublished ? "下线此应用" : "发布此应用"
-        if (isAppDevPublished && !window.confirm("确认下线此应用？")) {
-          return
-        }
-        getSocket().send(activeSessionId, buildMessageContent(text, []), "executing")
-      }}
-      className={`my-1.5 flex items-center gap-1 rounded-lg px-3 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-50 ${
-        isAppDevPublished
-          ? "bg-[hsl(var(--destructive))]/10 text-[hsl(var(--destructive))] hover:bg-[hsl(var(--destructive))]/15"
-          : "bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/20"
-      }`}
-    >
-      {isAppDevPublished ? <Trash2 size={13} /> : <Upload size={13} />}
-      {isAppDevPublished ? "下线" : "发布"}
-    </button>
-  ) : null
+  const actions = (
+    <div className="flex items-center gap-2">
+      <label className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-[11px] font-medium text-[hsl(var(--muted-foreground))]">
+        <input
+          type="checkbox"
+          checked={rightPanelAutoJump}
+          onChange={(event) => setRightPanelAutoJump(event.target.checked)}
+          className="sr-only"
+        />
+        <span
+          className={
+            rightPanelAutoJump
+              ? "flex h-4 w-7 items-center rounded-full bg-emerald-500 px-0.5 transition-colors"
+              : "flex h-4 w-7 items-center rounded-full bg-[hsl(var(--muted-foreground))]/30 px-0.5 transition-colors"
+          }
+        >
+          <span
+            className={
+              rightPanelAutoJump
+                ? "h-3 w-3 translate-x-3 rounded-full bg-white shadow-sm transition-transform"
+                : "h-3 w-3 rounded-full bg-white shadow-sm transition-transform"
+            }
+          />
+        </span>
+        自动跳转
+      </label>
+      {isAppDev && activeSessionId ? (
+        <button
+          type="button"
+          disabled={isStreaming}
+          onClick={() => {
+            const text = isAppDevPublished ? "下线此应用" : "发布此应用"
+            if (isAppDevPublished && !window.confirm("确认下线此应用？")) {
+              return
+            }
+            getSocket().send(activeSessionId, buildMessageContent(text, []), "executing")
+          }}
+          className={`my-1.5 flex items-center gap-1 rounded-lg px-3 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-50 ${
+            isAppDevPublished
+              ? "bg-[hsl(var(--destructive))]/10 text-[hsl(var(--destructive))] hover:bg-[hsl(var(--destructive))]/15"
+              : "bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/20"
+          }`}
+        >
+          {isAppDevPublished ? <Trash2 size={13} /> : <Upload size={13} />}
+          {isAppDevPublished ? "下线" : "发布"}
+        </button>
+      ) : null}
+    </div>
+  )
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
-      <TabBar tabs={tabs} tab={effectiveTab} setTab={setTab} actions={deployAction} />
+      <TabBar tabs={tabs} tab={effectiveTab} setTab={setTab} unreadTabs={unreadTabs} actions={actions} />
       <div className="min-h-0 flex-1">
         {effectiveTab === "preview" ? (
           <Suspense fallback={<PanelLoading label="加载预览面板中..." />}>

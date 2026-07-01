@@ -368,6 +368,7 @@ export class AgentSocket {
   private readonly joinedSessions = new Set<string>()
   private readonly requestedJoins = new Set<string>()
   private readonly pendingJoins = new Map<string, Promise<void>>()
+  private readonly boardProjectRefCounts = new Map<number, number>()
   private patchFlushHandle: number | ReturnType<typeof globalThis.setTimeout> | null = null
   private patchFlushCancel: (() => void) | null = null
 
@@ -724,15 +725,25 @@ export class AgentSocket {
           ? fileUrl
           : data.content
 
-      useUiStore.getState().setActiveRightTab("preview")
-      useUiStore.getState().pushArtifact({
+      const target = {
         type,
         content,
         sourceUrl: type === "ppt" ? fileUrl : undefined,
         title: data.title,
         key: data.file_path,
         revision: Date.now(),
-      })
+      } as const
+      const uiStore = useUiStore.getState()
+      if (uiStore.rightPanelAutoJump) {
+        uiStore.clearRightPanelTabUnread("files")
+        uiStore.clearPreviewArtifactUnread(data.file_path)
+        uiStore.setActiveRightTab("preview")
+        uiStore.pushArtifact(target)
+      } else {
+        uiStore.upsertArtifact(target, { reveal: false, activate: false })
+        uiStore.markRightPanelTabUnread("files")
+        uiStore.markPreviewArtifactUnread(data.file_path)
+      }
     }
 
     s.on("artifact:created", (data: ArtifactEvent) => {
@@ -791,13 +802,24 @@ export class AgentSocket {
       notifyWorkspaceFilesChanged(sessionId, data.file_path)
       if (sessionId !== this.subscribedSession) return
       if (data.old_string != null && data.new_string != null) {
-        useUiStore.getState().pushArtifact({
+        const target = {
           type: "diff",
           content: data.new_string,
           oldContent: data.old_string,
           title: data.title,
           key: data.file_path,
-        })
+        } as const
+        const uiStore = useUiStore.getState()
+        if (uiStore.rightPanelAutoJump) {
+          uiStore.clearRightPanelTabUnread("files")
+          uiStore.clearPreviewArtifactUnread(data.file_path)
+          uiStore.setActiveRightTab("preview")
+          uiStore.pushArtifact(target)
+        } else {
+          uiStore.upsertArtifact(target, { reveal: false, activate: false })
+          uiStore.markRightPanelTabUnread("files")
+          uiStore.markPreviewArtifactUnread(data.file_path)
+        }
         return
       }
       handleArtifact(sessionId, data)
@@ -1062,11 +1084,23 @@ export class AgentSocket {
 
   subscribeAgentBoardProject(projectId: string | number) {
     this._ensureConnected()
-    this.socket.emit("agent-board:project:subscribe", { project_id: Number(projectId) })
+    const id = Number(projectId)
+    const prev = this.boardProjectRefCounts.get(id) ?? 0
+    this.boardProjectRefCounts.set(id, prev + 1)
+    if (prev === 0) {
+      this.socket.emit("agent-board:project:subscribe", { project_id: id })
+    }
   }
 
   unsubscribeAgentBoardProject(projectId: string | number) {
-    this.socket.emit("agent-board:project:unsubscribe", { project_id: Number(projectId) })
+    const id = Number(projectId)
+    const prev = this.boardProjectRefCounts.get(id) ?? 0
+    if (prev <= 1) {
+      this.boardProjectRefCounts.delete(id)
+      this.socket.emit("agent-board:project:unsubscribe", { project_id: id })
+    } else {
+      this.boardProjectRefCounts.set(id, prev - 1)
+    }
   }
 
   onAgentBoardTaskChanged(handler: (data: AgentBoardBoardTaskChangedEvent) => void) {
