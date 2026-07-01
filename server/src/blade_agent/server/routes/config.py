@@ -69,6 +69,8 @@ def get_runtime_config() -> RuntimeConfig:
 def get_models_config() -> ModelsConfig:
     config = EngineConfig()
     default_model = config.model.strip()
+    if default_model.lower() == "auto":
+        default_model = config._resolve_auto_model()
     if not config.base_url.strip():
         return _build_models_config(default_model, None, supports_vision=config.supports_vision)
 
