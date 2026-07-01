@@ -5,7 +5,7 @@
 - **类型**：`custom`（自带前端/服务，平台不代渲染，打开=跳到部署好的服务）
 - **模板**：`agent-native-app`（自带 leaflet 地图 + agent-kit SDK + `ba_skills/`）
 - **内嵌技能**：2 个 `ba_skills` —— `recon_assess`（侦察态势评估）+ `strike_plan`（打击航线规划）
-- **对标**：和 [embedded-battlefield-brief.md](embedded-battlefield-brief.md) 的纯文字方案形成「一简一繁」；和模板自带的 strike-simulation 同族，但**小一号、战术级**。
+- **对标**：和 [内嵌-简历初筛助手.md](内嵌-简历初筛助手.md) 形成「一简一繁」；和模板自带的 strike-simulation 同族，但**小一号、战术级**。
 
 ## 1. 场景与目标
 
