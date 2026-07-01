@@ -74,22 +74,26 @@ roles:
 
 ## 4. `roles/<role-id>/role.yaml` —— 角色
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `id` | str | 角色 id（= 目录名） |
-| `name` | str | 显示名 |
-| `description` | str | 角色职责 |
-| `layout_type` | str | 角色级布局（缺省回退到 solution 级） |
-| `initial_mode` | str | `planning` / `executing` |
-| `initial_message` | str | 首条消息 |
-| `local_skills` | list[str] | 内嵌技能 id，指向 `skills/<id>/` 或 `skills/builtin/<id>/` |
-| `imported_skills` | list[str] | 引用解决方案库里已注册的技能 id |
+| 字段 | 类型 | 必需 | 说明 |
+|------|------|:--:|------|
+| `id` | str | ✔ | 角色 id（= 目录名） |
+| `name` | str | ✔ | 显示名 |
+| `version` | str | ✔ | 版本号（**必填**，如 `0.1.0`；漏写会导致方案能发布却无法打开运行） |
+| `description` | str | | 角色职责 |
+| `layout_type` | str | | 角色级布局（缺省回退到 solution 级） |
+| `initial_mode` | str | | `planning` / `executing` |
+| `initial_message` | str | | 首条消息 |
+| `local_skills` | list[str] | | 内嵌技能 id，指向 `skills/<id>/` 或 `skills/builtin/<id>/` |
+| `imported_skills` | list[str] | | 引用解决方案库里已注册的技能 id |
+
+> `id` / `name` / `version` 三个是**硬性必填**：解决方案库校验较松不查它们，但打开/运行方案时会严格校验，漏写会「发得出去、打不开」。
 
 附带文件：`AGENTS.md.j2`（角色提示词）、`init/run.sh`（会话创建时跑一次，做初始化）。
 
 ```yaml
 id: default
 name: 合同审查助手
+version: "0.1.0"
 description: 审查合同条款、标注风险、给修改建议
 layout_type: default
 initial_mode: executing
@@ -160,6 +164,7 @@ roles:
 ```yaml
 id: default
 name: 合同审查助手
+version: "0.1.0"
 description: 审查合同条款、标注风险、给修改建议
 layout_type: default
 initial_mode: executing
