@@ -15,6 +15,9 @@ from typing import Any
 from blade_agent.host.solutions import Solution
 
 
+_BUILDER_VERSION = "solution-layout-v2"
+
+
 class SolutionLayoutBuildError(RuntimeError):
     """Raised when a Solution layout cannot be built."""
 
@@ -148,12 +151,14 @@ def _build_root() -> Path:
     configured = os.environ.get("SOLUTION_LAYOUT_BUILD_ROOT")
     if configured:
         return Path(configured).expanduser().resolve()
-    return (_repo_root() / "data" / "solution-layout-builds").resolve()
+    return (_repo_root() / "workspace" / ".solution-layout-builds").resolve()
 
 
 def _hash_layout_dir(layout_dir: Path) -> str:
     digest = hashlib.sha256()
-    digest.update(b"solution-layout-v1")
+    digest.update(_BUILDER_VERSION.encode("utf-8"))
+    digest.update(b"\0")
+    _hash_package_dependency_spec(digest, layout_dir / "package.json")
     for path in sorted(layout_dir.rglob("*")):
         if not path.is_file():
             continue
@@ -165,6 +170,21 @@ def _hash_layout_dir(layout_dir: Path) -> str:
         digest.update(path.read_bytes())
         digest.update(b"\0")
     return digest.hexdigest()[:20]
+
+
+def _hash_package_dependency_spec(digest: Any, package_path: Path) -> None:
+    if not package_path.is_file():
+        return
+    try:
+        package_data = json.loads(package_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return
+    dependency_spec = {
+        key: package_data.get(key) or {}
+        for key in ("dependencies", "peerDependencies", "devDependencies", "optionalDependencies")
+    }
+    digest.update(json.dumps(dependency_spec, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+    digest.update(b"\0")
 
 
 def _metadata_built_at(metadata_path: Path) -> float:

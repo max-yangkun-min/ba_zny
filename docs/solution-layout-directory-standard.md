@@ -211,6 +211,28 @@ layout 组件应该满足：
 
 可以通过 `@blade-hq/agent-kit/react` 使用会话 store、`ChatView`、API client 等公开能力。
 
+## 宿主运行时
+
+宿主前端即使已经是生产构建后的 JS，浏览器里仍然有运行时对象。动态 layout 不能再打包一份自己的 React 或 agent-kit store，而应该复用宿主页面已经加载的运行时：
+
+```ts
+globalThis.__BLADE_LAYOUT_SHARED__ = {
+  React,
+  ReactJsxRuntime,
+  AgentKitReact,
+}
+```
+
+后端 build 会把 layout 源码中的共享依赖替换成 shim：
+
+```text
+react                       -> globalThis.__BLADE_LAYOUT_SHARED__.React
+react/jsx-runtime           -> globalThis.__BLADE_LAYOUT_SHARED__.ReactJsxRuntime
+@blade-hq/agent-kit/react   -> globalThis.__BLADE_LAYOUT_SHARED__.AgentKitReact
+```
+
+这样动态 layout 和宿主共用同一份 React、JSX runtime、Zustand store、API client 和 hooks。否则容易出现两个 React、两个 store，导致 Context、hooks 或状态同步异常。
+
 ## 构建约束
 
 现场 build 服务应该以 `layout/package.json` 为边界：
@@ -229,6 +251,22 @@ layout 组件应该满足：
 - builder 版本
 - `@blade-hq/agent-kit` 版本
 
+默认编译产物目录：
+
+```text
+workspace/.solution-layout-builds/<solution-id>/<build-id>/
+  src/
+  dist/
+    index.js
+  build.json
+```
+
+可以通过环境变量覆盖：
+
+```text
+SOLUTION_LAYOUT_BUILD_ROOT=/path/to/build-root
+```
+
 第一版构建由后端执行 Vite library build。为了让动态模块和宿主页面共用同一份 React、JSX runtime 和 agent-kit store，后端会在临时构建目录生成共享依赖 shim：
 
 ```text
@@ -238,6 +276,54 @@ react/jsx-runtime           -> globalThis.__BLADE_LAYOUT_SHARED__.ReactJsxRuntim
 ```
 
 前端宿主在动态 import 前负责初始化 `globalThis.__BLADE_LAYOUT_SHARED__`。layout 源码仍然按正常 npm 包方式 import，不需要感知 shim 的存在。
+
+### builder 版本
+
+builder 版本指后端动态 layout 构建器自身的构建规则版本，不是 npm 包版本，也不是 solution 版本。它应该参与 `build_id` 计算：
+
+```text
+build_id = hash(builder_version + layout 源码 + package 依赖声明 + ...)
+```
+
+当 Vite 配置、共享依赖 shim、输出格式、CSS/chunk 命名规则等构建规则发生变化时，应提升 builder 版本。这样即使 layout 源码没有变化，也会得到新的 `build_id`，避免复用旧规则生成的缓存产物。
+
+### 缓存策略
+
+第一版缓存命中条件：
+
+- 同一个 `solution_id`
+- 同一份 `layout/` 源码内容
+- 同一份 `package.json` 依赖声明
+- 同一个 builder 版本
+- 已存在 `dist/index.js` 和 `build.json`
+
+命中后直接返回 manifest，不再执行 `pnpm install` 和 `vite build`。
+
+不同用户如果在同一个本机 workspace 下构建同一个个人 solution，并且源码和依赖声明完全一致，会得到相同的 `build_id`，落到同一个缓存目录。不同机器、不同 workspace 默认不共享缓存；后续如需跨机器复用，需要引入远端产物缓存。
+
+`pnpm install` 的进一步优化建议是按依赖声明建立独立依赖缓存：
+
+```text
+workspace/.solution-layout-builds/.deps/<deps-hash>/node_modules
+```
+
+`deps-hash` 由 `package.json` 依赖声明、pnpm 版本、Node 版本和平台信息计算。layout build 时复用或软链对应 `node_modules`，避免每个 `build_id` 重新安装依赖。
+
+### 版本兼容
+
+`package.json` 版本写错会导致两类问题：
+
+- 构建期失败：依赖版本不存在、网络不可用、包无法解析，`pnpm install` 失败。
+- 运行期失败：依赖能安装，但 layout 使用的 API 与宿主共享运行时不兼容。
+
+第一版必须遵守：
+
+- `react` 和 `react-dom` 只允许放在 `peerDependencies`，不能打进 layout 产物。
+- `@blade-hq/agent-kit` 必须使用 npm 版本号，不能使用 `workspace:*`。
+- layout 声明的 `@blade-hq/agent-kit` 版本范围必须与宿主实际运行时版本兼容。
+- 不兼容时宿主应该显示明确错误，例如“此场景需要更新系统版本”，而不是让页面白屏。
+
+后续可以在 build manifest 中记录 layout 声明的 agent-kit range，并在前端动态 import 前做兼容性检查。
 
 ## UUV 示例
 
