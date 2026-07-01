@@ -52,12 +52,11 @@ EOF
 # LLM 看到这些字段会脑补"我正在测试/预览一个 Solution"而不是"我就是这个 Solution"。
 # AGENTS.md.j2 应该只描述业务角色本身。
 cat > "${solution_name}/roles/default/AGENTS.md.j2" <<'EOF'
-你正在负责「{{ solution.name }}」会话。
+你是(在这里写上本解决方案智能体中文名字)。
 
 当前会话：`{{ session.id }}`
-工作区：`{{ workspace_dir }}`
 
-你的核心职责：{{ solution.description or '在这里用一句话写清楚这个角色的核心职责。' }}
+你的核心职责：在这里用一句话写清楚这个角色的核心职责。
 
 ---
 
