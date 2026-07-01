@@ -365,7 +365,14 @@ function FolderNode({
   return (
     <Collapsible open={isExpanded} onOpenChange={() => onToggleDir(entry.path)}>
       <div>
-        <div className={cn(TREE_ROW_CLASS, isSelected && "bg-muted")}>
+        <div
+          className={cn(TREE_ROW_CLASS, isSelected && "bg-muted")}
+          draggable={!isRenaming}
+          onDragStart={(e) => {
+            e.dataTransfer.setData("application/blade-file-ref", JSON.stringify({ path: entry.path, name: entry.name }))
+            e.dataTransfer.effectAllowed = "copy"
+          }}
+        >
           <CollapsibleTrigger asChild>
             <button
               type="button"

@@ -266,6 +266,51 @@ async function getUploadFileName(file: File): Promise<string> {
   return file.name || "未命名文件"
 }
 
+// 从操作系统拖入时，dataTransfer.files 不包含文件夹内容。改用 webkitGetAsEntry 递归
+// 读取目录，把相对路径写进 File.name（如 "myfolder/sub/a.txt"），上传时据此重建目录结构。
+async function collectDroppedFiles(dataTransfer: DataTransfer): Promise<File[]> {
+  const entries = Array.from(dataTransfer.items)
+    .map((item) => item.webkitGetAsEntry())
+    .filter((entry): entry is FileSystemEntry => Boolean(entry))
+  if (entries.length === 0) return Array.from(dataTransfer.files)
+  const nested = await Promise.all(entries.map((entry) => readDroppedEntry(entry)))
+  return nested.flat()
+}
+
+async function readDroppedEntry(entry: FileSystemEntry, parentPath = ""): Promise<File[]> {
+  if (entry.isFile) {
+    const file = await new Promise<File>((resolve, reject) =>
+      (entry as FileSystemFileEntry).file(resolve, reject),
+    )
+    const relativeName = parentPath ? `${parentPath}/${file.name}` : file.name
+    // globalThis.File：本文件从 lucide 导入了同名 File 图标，会遮蔽 DOM 的 File 构造函数
+    return [new globalThis.File([file], relativeName, { type: file.type, lastModified: file.lastModified })]
+  }
+  if (!entry.isDirectory) return []
+  const directoryPath = parentPath ? `${parentPath}/${entry.name}` : entry.name
+  const children = await readDroppedDirectory(entry as FileSystemDirectoryEntry)
+  const nested = await Promise.all(children.map((child) => readDroppedEntry(child, directoryPath)))
+  return nested.flat()
+}
+
+function readDroppedDirectory(entry: FileSystemDirectoryEntry): Promise<FileSystemEntry[]> {
+  const reader = entry.createReader()
+  const collected: FileSystemEntry[] = []
+  return new Promise((resolve, reject) => {
+    const readNextBatch = () => {
+      reader.readEntries((batch) => {
+        if (batch.length === 0) {
+          resolve(collected)
+          return
+        }
+        collected.push(...batch)
+        readNextBatch()
+      }, reject)
+    }
+    readNextBatch()
+  })
+}
+
 function getImagePreviewUrl(
   attachment: FileComposerAttachment,
   sessionId: string | null,
@@ -1840,7 +1885,10 @@ export function ChatInput({
                 } catch { /* ignore malformed data */ }
                 return
               }
-              void stableAppendFiles(event.dataTransfer.files)
+              // 从操作系统拖入：递归展开文件夹后再上传，与拖入文件保持一致
+              void collectDroppedFiles(event.dataTransfer).then((files) => {
+                if (files.length > 0) void stableAppendFiles(files)
+              })
             }}
           >
             <div

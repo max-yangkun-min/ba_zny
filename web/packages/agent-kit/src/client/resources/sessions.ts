@@ -390,8 +390,11 @@ export class SessionsResource {
     for (const entry of entries) {
       formData.append("files", entry.file, entry.name)
     }
-    if (entries.some((e) => Boolean(e.file.webkitRelativePath))) {
-      formData.append("paths", JSON.stringify(entries.map((e) => e.file.webkitRelativePath || e.name)))
+    // webkitdirectory 选择的文件带 webkitRelativePath；拖入的文件夹把相对路径放在 name 里。
+    // 任一形式包含目录分隔符时都发送 paths，供服务端重建目录结构。
+    const relativePaths = entries.map((e) => e.file.webkitRelativePath || e.name)
+    if (relativePaths.some((p) => p.includes("/"))) {
+      formData.append("paths", JSON.stringify(relativePaths))
     }
     const response = await this.client.formData(
       "POST",
