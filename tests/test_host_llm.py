@@ -768,6 +768,17 @@ def test_app_identity_headers_are_ascii_safe(monkeypatch: pytest.MonkeyPatch) ->
 
     headers["X-Title"].encode("ascii")
     assert headers["X-Title"] == "Blade Agent dev (@DESKTOP)"
+    assert headers["HTTP-Referer"] == "https://desktop.bladeai.com"
+
+
+def test_app_identity_referer_uses_version_when_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    from blade_agent.host.llm import app_identity
+
+    monkeypatch.setenv("BLADE_AGENT_VERSION", "1.2.3")
+
+    headers = app_identity.build_app_identity_headers()
+
+    assert headers["HTTP-Referer"] == "https://1-2-3.bladeai.com"
 
 
 def test_engine_config_reads_agent_max_turns(monkeypatch: pytest.MonkeyPatch) -> None:

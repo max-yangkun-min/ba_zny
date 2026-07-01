@@ -29,6 +29,7 @@ import {
   Upload,
   X,
 } from "lucide-react"
+import { VersionBadge } from "@/components/layout/VersionBadge"
 import { ExportProjectDialog, ImportProjectDialog } from "./ProjectImportExport"
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
@@ -580,9 +581,7 @@ export function AppDevPage() {
             <div className="text-lg font-semibold leading-5 tracking-normal text-foreground">
               软件工厂
             </div>
-            <div className="mt-0.5 text-[10px] font-medium uppercase leading-3 tracking-[0.08em] text-muted-foreground">
-              DEV
-            </div>
+            <VersionBadge className="mt-0.5" />
           </div>
           <div className="flex-1" />
           <HeaderActions

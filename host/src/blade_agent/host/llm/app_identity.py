@@ -5,14 +5,23 @@ from __future__ import annotations
 import getpass
 import logging
 import os
+import re
 import socket
 
 logger = logging.getLogger(__name__)
+
+_DOMAIN_LABEL_INVALID_CHARS = re.compile(r"[^a-zA-Z0-9]+")
 
 
 def _header_safe_ascii(value: str) -> str:
     """HTTP header values must be ASCII for httpx."""
     return value.encode("ascii", errors="ignore").decode("ascii").strip()
+
+
+def _domain_label(value: str) -> str:
+    """DNS labels only allow ASCII letters, digits and hyphens."""
+    ascii_value = _header_safe_ascii(value)
+    return _DOMAIN_LABEL_INVALID_CHARS.sub("-", ascii_value).strip("-").lower()
 
 
 def build_app_title() -> str:
@@ -28,8 +37,23 @@ def build_app_title() -> str:
         return "Blade Agent"
 
 
+def build_app_referer() -> str:
+    try:
+        version = os.environ.get("BLADE_AGENT_VERSION", "")
+        if version:
+            label = _domain_label(version)
+        else:
+            username = getpass.getuser()
+            hostname = socket.gethostname()
+            label = _domain_label(f"{username}-{hostname}")
+        return f"https://{label}.bladeai.com" if label else "https://bladeai.com"
+    except Exception:
+        logger.debug("failed to build app referer", exc_info=True)
+        return "https://bladeai.com"
+
+
 def build_app_identity_headers() -> dict[str, str]:
     return {
         "X-Title": build_app_title(),
-        "HTTP-Referer": "https://bladeai.com",
+        "HTTP-Referer": build_app_referer(),
     }
