@@ -710,6 +710,9 @@ export class AgentSocket {
     const handleArtifact = (sessionId: string, data: ArtifactEvent) => {
       if (_isHiddenPath(data.file_path)) return
 
+      // 只处理当前订阅的 session，避免 attachSession 附加的其他 session 的文件推到预览面板
+      if (sessionId !== this.subscribedSession) return
+
       const type = resolveArtifactType(data.content_type)
       const filePath = `/api/sessions/${sessionId}/files/${encodeURIComponent(data.file_path)}`
       const fileUrl = this.client.buildAuthedUrl(filePath)
@@ -720,9 +723,7 @@ export class AgentSocket {
           ? fileUrl
           : data.content
 
-      if (data.session_id != null && data.session_id === this.subscribedSession) {
-        useUiStore.getState().setActiveRightTab("preview")
-      }
+      useUiStore.getState().setActiveRightTab("preview")
       useUiStore.getState().pushArtifact({
         type,
         content,
@@ -787,6 +788,7 @@ export class AgentSocket {
       const sessionId = this._resolveSessionId(data)
       if (!sessionId) return
       notifyWorkspaceFilesChanged(sessionId, data.file_path)
+      if (sessionId !== this.subscribedSession) return
       if (data.old_string != null && data.new_string != null) {
         useUiStore.getState().pushArtifact({
           type: "diff",
