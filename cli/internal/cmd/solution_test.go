@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -114,5 +115,81 @@ func TestSolutionPublishRejectsNonSolutionDir(t *testing.T) {
 	}
 	if ExitCodeFor(err) != 2 {
 		t.Fatalf("exit code = %d, want 2", ExitCodeFor(err))
+	}
+}
+
+// ---- 预编译测试(preCompileCheck) ----
+
+func writeSol(t *testing.T, dir, solYaml string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "solution.yaml"), []byte(solYaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPreCompileSkipsNonCustom(t *testing.T) {
+	dir := t.TempDir()
+	writeSol(t, dir, "id: x\ntype: embedded\n")
+	if err := preCompileCheck(dir); err != nil {
+		t.Fatalf("embedded 应跳过: %v", err)
+	}
+}
+
+func TestPreCompileSkipsCustomNoCompose(t *testing.T) {
+	dir := t.TempDir()
+	writeSol(t, dir, "id: x\ntype: custom\n")
+	if err := preCompileCheck(dir); err != nil {
+		t.Fatalf("无 compose 应跳过: %v", err)
+	}
+}
+
+func TestBuildContextParsing(t *testing.T) {
+	if buildContext("../src") != "../src" {
+		t.Fatal("string 形式")
+	}
+	if buildContext(map[string]any{"context": "../src", "dockerfile": "Dockerfile"}) != "../src" {
+		t.Fatal("map 形式")
+	}
+	if buildContext(nil) != "" {
+		t.Fatal("nil 应为空")
+	}
+}
+
+func TestTailLines(t *testing.T) {
+	if got := tailLines("a\nb\nc\nd", 2); got != "c\nd" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func writeCustomNodeSolution(t *testing.T, buildScript string) string {
+	t.Helper()
+	dir := t.TempDir()
+	writeSol(t, dir, "id: x\nname: X\nversion: \"0.1.0\"\nmanifest_version: 3\ntype: custom\n")
+	mustMkdir(t, filepath.Join(dir, "deploy"))
+	os.WriteFile(filepath.Join(dir, "deploy", "docker-compose.yaml"),
+		[]byte("services:\n  app:\n    build:\n      context: ../app\n"), 0o644)
+	mustMkdir(t, filepath.Join(dir, "app"))
+	os.WriteFile(filepath.Join(dir, "app", "package.json"),
+		[]byte(`{"name":"x","scripts":{"build":"`+buildScript+`"}}`), 0o644)
+	return dir
+}
+
+func TestPreCompileFailsOnBadBuild(t *testing.T) {
+	if _, err := exec.LookPath("npm"); err != nil {
+		t.Skip("no npm")
+	}
+	dir := writeCustomNodeSolution(t, "node -e \\\"process.exit(1)\\\"")
+	if err := preCompileCheck(dir); err == nil {
+		t.Fatal("构建失败应中止发布")
+	}
+}
+
+func TestPreCompilePassesOnGoodBuild(t *testing.T) {
+	if _, err := exec.LookPath("npm"); err != nil {
+		t.Skip("no npm")
+	}
+	dir := writeCustomNodeSolution(t, "node -e \\\"process.exit(0)\\\"")
+	if err := preCompileCheck(dir); err != nil {
+		t.Fatalf("构建成功应放行: %v", err)
 	}
 }

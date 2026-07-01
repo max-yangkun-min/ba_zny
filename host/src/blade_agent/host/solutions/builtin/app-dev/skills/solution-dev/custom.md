@@ -127,7 +127,8 @@ health_check:
 ## 5. 发布与上线
 
 1. `blade solution publish --org <组织> solutions/<id>`（同主 `SKILL.md` §9）。
-2. 在 Hub 里点「上线」：custom 方案是**真部署**——blade-os 按 `docker-compose.yaml` 起容器、按 `health_check` 探活，全过才转「运行中」。
+   - **发布前会自动跑「预编译测试」**：对 compose 里 `build:` 的 node 项目跑一次 `npm install + npm run build`，**编译不过（依赖冲突、tsc 报错等）会直接中止发布并贴出错误**——先修好（对齐 SDK 用法、React 版本等）再发。急用可 `--skip-build-check` 跳过（不推荐）。
+2. 在 Hub 里点「上线」：custom 方案是**真部署**——blade-os 按 `docker-compose.yaml` 起容器（有 `build:` 就现场构建镜像）、按 `health_check` 探活，全过才转「运行中」。
 3. 用户「打开」= 跳转到 `service_url`（已部署的服务，所有用户共享，探活通过才可点）。
 
 > **现状说明**：schema 里 `ui.json` 的 `mount`(iframe/spa/webcomponent)/`entry` 把自定义前端挂进平台对话页的能力**尚在接入中**。当前 custom 的可用形态是上面这套——**自带独立服务 + `deploy/` 真部署 + 用 `service_url` 外链打开**。要「自定义前端 + 用平台会话」的话，就按 agent-native-app 那样：app 自己用 SDK 连 BA，部署后靠 cookie 注入鉴权。

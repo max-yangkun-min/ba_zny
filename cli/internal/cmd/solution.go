@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/so2liu/blade-agent/cli/internal/client"
 	"github.com/so2liu/blade-agent/cli/internal/format"
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
 )
 
 // 打包 + registry 侧建 repo/同步 main 可能耗时，超时放宽。
@@ -41,7 +43,7 @@ func newSolutionCmd() *cobra.Command {
 
 func newSolutionPublishCmd() *cobra.Command {
 	var org, name string
-	var overwrite bool
+	var overwrite, skipBuildCheck bool
 	c := &cobra.Command{
 		Use:     "publish --org <organization> [path]",
 		Short:   "把解决方案目录发布到解决方案库",
@@ -68,6 +70,12 @@ func newSolutionPublishCmd() *cobra.Command {
 					return client.NewInputError("无法解析目录：%v", err)
 				}
 				solutionName = filepath.Base(abs)
+			}
+
+			if !skipBuildCheck {
+				if err := preCompileCheck(dir); err != nil {
+					return err
+				}
 			}
 
 			zipBytes, err := zipSolutionDir(dir)
@@ -101,7 +109,91 @@ func newSolutionPublishCmd() *cobra.Command {
 	c.Flags().StringVar(&org, "org", "", "发布到的组织")
 	c.Flags().StringVar(&name, "name", "", "解决方案名（缺省取目录名）")
 	c.Flags().BoolVar(&overwrite, "overwrite", false, "覆盖同名解决方案（再次发布时需要）")
+	c.Flags().BoolVar(&skipBuildCheck, "skip-build-check", false, "跳过 custom 方案发布前的预编译测试")
 	return c
+}
+
+// preCompileCheck 是 custom 方案发布前的预编译测试：对 deploy compose 里 build 的
+// node 项目跑一次 npm install + npm run build，编译不过就中止发布（fail-fast，别等
+// 部署才发现 tsc/依赖错误）。只对 type: custom 生效；非 node 项目或无 npm 时跳过。
+func preCompileCheck(dir string) error {
+	metaRaw, err := os.ReadFile(filepath.Join(dir, "solution.yaml"))
+	if err != nil {
+		return nil // solution.yaml 缺失交给后续校验
+	}
+	var meta struct {
+		Type string `yaml:"type"`
+	}
+	_ = yaml.Unmarshal(metaRaw, &meta)
+	if strings.TrimSpace(meta.Type) != "custom" {
+		return nil // 只测 custom
+	}
+	composeRaw, err := os.ReadFile(filepath.Join(dir, "deploy", "docker-compose.yaml"))
+	if err != nil {
+		return nil // 没 compose，交给静态校验
+	}
+	var cf struct {
+		Services map[string]struct {
+			Build any `yaml:"build"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(composeRaw, &cf); err != nil {
+		return client.NewInputError("deploy/docker-compose.yaml 不是合法 YAML：%v", err)
+	}
+	if _, err := exec.LookPath("npm"); err != nil {
+		fmt.Fprintln(os.Stderr, "提示：未找到 npm，跳过预编译测试（发布继续）")
+		return nil
+	}
+	for name, svc := range cf.Services {
+		ctx := buildContext(svc.Build)
+		if ctx == "" {
+			continue
+		}
+		proj := filepath.Clean(filepath.Join(dir, "deploy", ctx)) // context 相对 compose 文件(deploy/)
+		if _, err := os.Stat(filepath.Join(proj, "package.json")); err != nil {
+			continue // 非 node 项目，当前只预编译 node
+		}
+		fmt.Fprintf(os.Stderr, "预编译测试 service %q：%s …\n", name, proj)
+		if out, err := runNodeBuild(proj); err != nil {
+			return client.NewInputError(
+				"预编译失败（service %s）——修好再发布，或 --skip-build-check 跳过：\n%s",
+				name, tailLines(out, 30),
+			)
+		}
+	}
+	return nil
+}
+
+// buildContext 从 compose 的 build 字段取 context（支持 "ctx" 简写或 {context, ...}）。
+func buildContext(b any) string {
+	switch v := b.(type) {
+	case string:
+		return v
+	case map[string]any:
+		if c, ok := v["context"].(string); ok {
+			return c
+		}
+	}
+	return ""
+}
+
+func runNodeBuild(proj string) (string, error) {
+	for _, args := range [][]string{{"install"}, {"run", "build"}} {
+		cmd := exec.Command("npm", args...)
+		cmd.Dir = proj
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return string(out), err
+		}
+	}
+	return "", nil
+}
+
+func tailLines(s string, n int) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }
 
 // zipSolutionDir 把解决方案目录打成 zip：顶层即 solution.yaml 所在层，剔除敏感/缓存文件。
