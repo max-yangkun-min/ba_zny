@@ -378,6 +378,35 @@ class SessionIndex:
             )
             self._conn.commit()
 
+    def update_solution_binding(
+        self,
+        session_id: str,
+        *,
+        solution_id: str | None,
+        biz_role_id: str | None,
+        template_id: str | None = None,
+    ) -> None:
+        """把已存在的 session 重新绑到某个 solution / biz_role。
+
+        solution_id 和 template_id 互斥：传 solution_id 就要把 template_id
+        置空。biz_role_id 跟着 solution 走，独立传也允许。
+        """
+        if solution_id is not None and template_id is not None:
+            raise ValueError("solution_id and template_id are mutually exclusive")
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sessions SET solution_id=?, biz_role_id=?, "
+                "template_id=COALESCE(?, template_id), updated_at=? WHERE id=?",
+                (
+                    _clean_optional(solution_id),
+                    _clean_optional(biz_role_id),
+                    _clean_optional(template_id),
+                    _now().isoformat(),
+                    session_id,
+                ),
+            )
+            self._conn.commit()
+
     def set_pinned(self, session_id: str, pinned: bool) -> SessionInfo | None:
         """置顶或取消置顶。pinned=True 时记录 pinned_at；False 时清空。
 

@@ -7,6 +7,7 @@ import { ChatOnlyLayout } from "./ChatOnlyLayout"
 import { ChatPreviewLayout } from "./ChatPreviewLayout"
 import { DefaultLayout } from "./DefaultLayout"
 import { SkillEditorLayout } from "./SkillEditorLayout"
+import { SolutionGenerateLayout } from "./SolutionGenerateLayout"
 import { BladeCoaLayout } from "./blade-coa-layout/BladeCoaLayout"
 import { SolutionAppWorkspace } from "./solution-app/SolutionAppWorkspace"
 import { fetchAppDevBoardProject } from "@/components/layout/AppDevBoardPanel"
@@ -44,6 +45,16 @@ export function SolutionShell() {
   }
 
   const layoutType = session.solution?.layout_type ?? LayoutType.Default
+  const solutionId = session.solution_id ?? routeSolutionId
+
+  // 向后兼容：旧会话的 solution_generate 在数据库里存的 layout_type 还是 skill-editor
+  if (solutionId === "solution_generate") {
+    return <SolutionGenerateLayout sessionId={sessionId} initialMessage={session.solution?.initial_message} />
+  }
+
+  if (layoutType === LayoutType.SolutionEditor) {
+    return <SolutionGenerateLayout sessionId={sessionId} initialMessage={session.solution?.initial_message} />
+  }
   if (layoutType === LayoutType.SkillEditor) {
     return <SkillEditorLayout sessionId={sessionId} initialMessage={session.solution?.initial_message} />
   }

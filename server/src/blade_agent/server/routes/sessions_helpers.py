@@ -13,7 +13,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from blade_agent.host.sessions import SessionInfo
-from blade_agent.host.solutions import Solution, SolutionNotFound
+from blade_agent.host.solutions import Solution
 from blade_agent.server.deps import get_engine, get_sandbox_port_pool, get_user_db
 
 MAX_UPLOAD_FILE_SIZE = 1000 * 1024 * 1024
@@ -154,14 +154,19 @@ def _session_solution_subset(engine, session: SessionInfo, user_id: str) -> dict
     solution_id = getattr(session, "solution_id", None)
     if not solution_id:
         return None
-    try:
-        return _solution_to_manifest_subset(
-            engine.solution_registry.get(solution_id),
-            user_id,
-            getattr(session, "biz_role_id", None),
-        )
-    except SolutionNotFound as exc:
-        raise HTTPException(422, str(exc)) from exc
+    # 走 get_session_solution 而不是 registry.get:
+    # - test session 的草稿 solution 只在 session-local,registry 里没有
+    # - 冷启动的草稿 session 也不在 registry,workspace 兜底由 chat 路径负责
+    # 这里只覆盖 session-local + registry 两个快路径,够 session detail 渲染
+    # 用(详情页要的是 id/name/version,缺失时允许返 None 而不是 422)。
+    solution = engine.get_session_solution(session.id)
+    if solution is None:
+        return None
+    return _solution_to_manifest_subset(
+        solution,
+        user_id,
+        getattr(session, "biz_role_id", None),
+    )
 
 
 def _session_to_dict(

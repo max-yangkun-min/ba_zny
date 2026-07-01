@@ -73,6 +73,7 @@ from .routes import (
     share,
     skill_data,
     stats,
+    solution_name,
     skills,
     solutions,
     swagger,
@@ -561,6 +562,7 @@ def create_app(
     app.include_router(auth.router, prefix="/api/auth")
     app.include_router(gis.router)
     app.include_router(skill_data.router)
+    app.include_router(solution_name.router)
     app.include_router(sessions.router)
     app.include_router(session_extra_info.router)
     app.include_router(user_preferences.router)

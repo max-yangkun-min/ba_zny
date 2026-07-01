@@ -2,6 +2,8 @@ export enum LayoutType {
   Default = "default",
   SkillEditor = "skill-editor",
   BladeCoa = "blade-coa",
+  SolutionEditor = "solution-editor",
+  SolutionEditor2 = "solution-editor2",
   ChatPreview = "chat-preview",
   ChatOnly = "chat-only",
   SolutionApp = "solution-app",
@@ -12,6 +14,7 @@ export interface Solution {
   name: string
   version: string
   description?: string | null
+  source?: "builtin" | "personal" | string | null
   layout_type: LayoutType | string
   initial_mode?: "planning" | "executing" | string | null
   initial_message?: string | null

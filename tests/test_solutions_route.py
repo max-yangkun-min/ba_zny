@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -15,7 +16,7 @@ def _auth(user_id: str = "user-1") -> AuthenticatedUser:
 
 class _FakeSolutionRegistry:
     def __init__(self, source_dir=None) -> None:
-        self._source_dir = source_dir
+        self._source_dir = source_dir or Path("/tmp/builtin/default")
 
     def list_all(self):
         return [
@@ -53,6 +54,10 @@ class _FakeSolutionRegistry:
 class _FakeEngine:
     def __init__(self, source_dir=None) -> None:
         self.solution_registry = _FakeSolutionRegistry(source_dir)
+        self.user_solutions_root = Path("/tmp/blade-user-solutions")
+
+    def reload_solution_registry(self):
+        return self.solution_registry
 
 
 def test_list_solutions_returns_manifest_subsets(monkeypatch) -> None:
@@ -78,6 +83,7 @@ def test_list_solutions_returns_manifest_subsets(monkeypatch) -> None:
                 "version": "0.1.0",
                 "description": "Default solution",
                 "layout_type": "default",
+                "source": "builtin",
                 "initial_message": None,
                 "data": None,
                 "roles": [],
@@ -88,6 +94,7 @@ def test_list_solutions_returns_manifest_subsets(monkeypatch) -> None:
                 "version": "0.1.0",
                 "description": "Edit skills",
                 "layout_type": "skill-editor",
+                "source": "builtin",
                 "initial_message": "请开始引导我创建一个 skill。",
                 "data": None,
                 "roles": [],
@@ -113,11 +120,20 @@ def test_list_solutions_filters_roles_by_current_user(monkeypatch) -> None:
             SimpleNamespace(id="frontend", name="前端开发", description=""),
             SimpleNamespace(id="pm", name="产品经理", description=""),
         ),
+        source_dir=Path("/tmp/builtin/product-dev"),
     )
+
+    class Engine:
+        solution_registry = SimpleNamespace(list_all=lambda: [solution])
+        user_solutions_root = Path("/tmp/blade-user-solutions")
+
+        def reload_solution_registry(self):
+            return self.solution_registry
+
     monkeypatch.setattr(
         solutions,
         "get_engine",
-        lambda: SimpleNamespace(solution_registry=SimpleNamespace(list_all=lambda: [solution])),
+        lambda: Engine(),
     )
     monkeypatch.setattr(
         solutions,

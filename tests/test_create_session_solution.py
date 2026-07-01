@@ -51,6 +51,14 @@ class _FakeEngine:
         return "session-1"
 
 
+class _FakeSandboxPortPool:
+    def allocate(self, session_id: str) -> None:
+        del session_id
+
+    def release(self, session_id: str) -> None:
+        del session_id
+
+
 class _FakeUserDB:
     def get_preference(self, user_id: str, key: str) -> str | None:
         del user_id, key
@@ -66,6 +74,7 @@ def _client(engine: _FakeEngine, monkeypatch) -> TestClient:
     app.include_router(sessions.router)
     app.dependency_overrides[deps.get_current_user_id] = lambda: "user-1"
     monkeypatch.setattr(sessions, "get_engine", lambda: engine)
+    monkeypatch.setattr(sessions, "get_sandbox_port_pool", lambda: _FakeSandboxPortPool())
     monkeypatch.setattr(sessions, "get_user_db", lambda: _FakeUserDB())
     return TestClient(app)
 

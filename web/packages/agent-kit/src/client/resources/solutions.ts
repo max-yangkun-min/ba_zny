@@ -1,6 +1,11 @@
 import type { BizRole, Solution } from "../../react/types/solution"
 import type { BladeClient } from "../blade-client"
 
+export type ExportedSolutionFile = {
+  blob: Blob
+  filename: string
+}
+
 export class SolutionsResource {
   constructor(private client: BladeClient) {}
 
@@ -31,4 +36,57 @@ export class SolutionsResource {
     )
     return Array.isArray(payload.items) ? payload.items : []
   }
+
+  /**
+   * 把编辑会话里的 solution_name/ 打成 zip 并下载。
+   * 返回 Blob 和从 Content-Disposition 解析出来的文件名,
+   * 调用方自己负责触发浏览器下载(<a download> 或 window.URL.createObjectURL)。
+   */
+  async exportSolution(sessionId: string): Promise<ExportedSolutionFile> {
+    const response = await this.client.responseFromInit(
+      `/api/sessions/${encodeURIComponent(sessionId)}/solution-package`,
+      { method: "POST" },
+    )
+    const filename =
+      parseContentDispositionFilename(response.headers.get("content-disposition")) ??
+      `${sessionId}.zip`
+    const blob = await response.blob()
+    return { blob, filename }
+  }
+
+  /**
+   * 把编辑会话里的 solution 打包并发布到 skill_registry 商店。
+   * 后端会打 zip 并 POST 到 registry,这里只传 org + name + overwrite。
+   */
+  publishSolution(
+    sessionId: string,
+    org: string,
+    name: string,
+    overwrite = true,
+  ): Promise<{ success: boolean; solution_id: string; message: string }> {
+    return this.client.json(
+      "POST",
+      `/api/sessions/${encodeURIComponent(sessionId)}/solution-publish`,
+      { org, name, overwrite },
+    )
+  }
+}
+
+function parseContentDispositionFilename(header: string | null): string | null {
+  if (!header) return null
+  // RFC 5987: filename*=UTF-8''<percent-encoded> 优先
+  const starMatch = header.match(/filename\*\s*=\s*[^']*''([^;]+)/i)
+  if (starMatch) {
+    try {
+      return decodeURIComponent(starMatch[1].trim())
+    } catch {
+      // fallthrough
+    }
+  }
+  const plainMatch = header.match(/filename\s*=\s*"([^"]+)"/i) ??
+    header.match(/filename\s*=\s*([^;]+)/i)
+  if (plainMatch) {
+    return plainMatch[1].trim().replace(/^"|"$/g, "")
+  }
+  return null
 }

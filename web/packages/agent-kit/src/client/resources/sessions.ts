@@ -173,12 +173,12 @@ export class SessionsResource {
     return this.client.json("GET", `/api/sessions?${searchParams.toString()}`)
   }
 
-  async listSessions(template_id_prefix?: string): Promise<SessionInfo[]> {
+  async listSessions(template_id_prefix?: string, solution_id?: string): Promise<SessionInfo[]> {
     const pageSize = 100
     const sessions: SessionInfo[] = []
     let offset = 0
     while (true) {
-      const page = await this.fetchSessionsPage({ limit: pageSize, offset, template_id_prefix })
+      const page = await this.fetchSessionsPage({ limit: pageSize, offset, template_id_prefix, solution_id })
       sessions.push(...page.items)
       if (sessions.length >= page.total || page.items.length === 0) return sessions
       offset += page.items.length

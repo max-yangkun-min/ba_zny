@@ -62,6 +62,17 @@ class _FakeEngine:
             return None
         return self._session
 
+    def get_session_solution(self, session_id: str):
+        # 模拟 host.engine.Engine.get_session_solution:先查 session-local,
+        # 再 fallback 到 registry;registry miss 归一化成 None,跟真实实现一致。
+        solution_id = getattr(self._session, "solution_id", None)
+        if not solution_id:
+            return None
+        try:
+            return self.solution_registry.get(solution_id)
+        except SolutionNotFound:
+            return None
+
 
 def _session(**overrides):
     defaults = dict(
@@ -199,11 +210,15 @@ def test_get_plain_chat_session_keeps_solution_empty(monkeypatch) -> None:
     assert payload["solution"] is None
 
 
-def test_get_session_maps_missing_solution_to_4xx(monkeypatch) -> None:
+def test_get_session_returns_none_solution_when_missing(monkeypatch) -> None:
+    # 跟 P2-1 的新约定:草稿 test session / 冷启动的草稿不会出现在 registry,
+    # session detail 走 get_session_solution 找不到时返回 None 而不是 422。
+    # 422 会让前端详情页整个挂掉,这个 case 选择降级——详情页照样渲染,
+    # 只是没有 solution 元信息。
     engine = _FakeEngine(_session(), missing_solution=True)
 
     with _client(engine, monkeypatch) as client:
         response = client.get("/api/sessions/session-1")
 
-    assert response.status_code == 422
-    assert "skill_editor" in response.json()["detail"]
+    assert response.status_code == 200
+    assert response.json()["solution"] is None

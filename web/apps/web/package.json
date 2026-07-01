@@ -12,6 +12,7 @@
   "dependencies": {
     "@agent/collab-editor": "workspace:*",
     "@blade-hq/agent-kit": "workspace:*",
+    "@dagrejs/dagre": "^3.0.0",
     "@jvmr/pptx-to-html": "^1.0.1",
     "@monaco-editor/react": "^4.7.0",
     "@radix-ui/react-alert-dialog": "^1.1.14",
@@ -32,6 +33,7 @@
     "clsx": "^2.1.0",
     "diff": "^8.0.3",
     "docx-preview": "^0.3.7",
+    "js-yaml": "^4.1.0",
     "lucide-react": "^0.468.0",
     "mermaid": "^11.14.0",
     "monaco-editor": "^0.55.1",
@@ -52,7 +54,7 @@
   "devDependencies": {
     "@tailwindcss/typography": "^0.5.19",
     "@tailwindcss/vite": "^4.0.0",
-    "@types/diff": "^8.0.0",
+    "@types/js-yaml": "^4.0.9",
     "@types/papaparse": "^5.5.2",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",

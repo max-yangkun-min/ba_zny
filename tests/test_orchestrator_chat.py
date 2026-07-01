@@ -920,7 +920,10 @@ async def test_chat_orchestrator_skips_auto_search_when_registry_disabled(
         prompt_builder=prompt_builder,
         skill_registry=_RecordingSkillRegistry(),
         memory_store=_RecordingMemoryStore(),
-        solution_registry=SimpleNamespace(get=lambda _solution_id: solution),
+        solution_registry=SimpleNamespace(
+            get=lambda _solution_id: solution,
+            get_or_load_from_session=lambda _solution_id, **kwargs: solution,
+        ),
     )
 
     await orchestrator.chat(ChatRequest(session_id="session-1", message="hello"))

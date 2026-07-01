@@ -18,6 +18,7 @@ export interface GlobalSkillStats {
 export interface InstalledRegistrySkill {
   id: string
   name: string
+  display_name?: string | null
   description?: string | null
   is_installed?: boolean
   is_preset?: boolean

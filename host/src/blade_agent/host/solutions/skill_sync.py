@@ -123,6 +123,8 @@ def resolve_local_skill_dir(skills_root: Path, local_id: str) -> Path:
 
 
 def _local_skill_snapshot_id(solution_id: str, local_id: str) -> str:
+    if solution_id == "solution_generate" and local_id == "solution_generate_guide":
+        return "builtin/solution_generate_guide"
     if solution_id == "skill_editor" and local_id == "skill_editor_guide":
         return "builtin/skill_editor_guide"
     return local_id
@@ -133,6 +135,11 @@ def _check_collision(name: str, seen: set[str], *, source: str) -> None:
         raise SolutionLoadError(f"skill path conflict for {name!r} from {source} skills")
 
 
+def _skip_symlinks(dir_path: str, names: list[str]) -> list[str]:
+    """Return names that are symlinks in dir_path — these will be skipped by copytree."""
+    return [n for n in names if (Path(dir_path) / n).is_symlink()]
+
+
 def _copy_skill_dir(source: Path, dest: Path, target_root: Path, dir_name: str) -> None:
     if not source.is_dir():
         raise SolutionLoadError(f"skill source directory not found: {source}")
@@ -140,4 +147,4 @@ def _copy_skill_dir(source: Path, dest: Path, target_root: Path, dir_name: str) 
         shutil.rmtree(dest)
     copy_skill_common(source, target_root, dir_name)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(source, dest)
+    shutil.copytree(source, dest, ignore=_skip_symlinks)

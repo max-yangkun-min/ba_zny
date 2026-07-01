@@ -1,0 +1,12 @@
+id: default
+name: 默认角色
+version: 0.1.0
+description: 制作和发布 Solution 解决方案包
+layout_type: skill-editor
+initial_mode: executing
+initial_message: 请开始引导我创建一个 Solution。
+local_skills:
+  - solution_generate_guide
+  - skill_parser
+  - relationship_graph
+imported_skills: []

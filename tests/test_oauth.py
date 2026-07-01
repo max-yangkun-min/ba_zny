@@ -8,8 +8,7 @@ import pytest
 
 from blade_agent.server import auth_setup as auth_setup_module
 from blade_agent.server.auth import AuthenticatedUser, UserDB
-from blade_agent.server.deps import get_current_user_id_with_query_token
-from blade_agent.server.routes.skill_data import _build_registry_auth_headers
+from blade_agent.server.deps import build_registry_auth_headers, get_current_user_id_with_query_token
 
 
 def _authorize_callback_flow(client) -> str:
@@ -242,7 +241,7 @@ def test_build_registry_auth_headers_uses_casdoor_token() -> None:
         claims={"sub": "u1"},
     )
 
-    assert _build_registry_auth_headers(auth_user) == {
+    assert build_registry_auth_headers(auth_user) == {
         "Authorization": "Bearer casdoor-access-token"
     }
 

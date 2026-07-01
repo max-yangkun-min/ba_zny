@@ -397,6 +397,300 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/check-solution-file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Check Solution File */
+        get: operations["check_solution_file_api_sessions__session_id__check_solution_file_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/solution-info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Solution Info
+         * @description Return solution_name metadata and linked test session id when present.
+         */
+        get: operations["get_solution_info_api_sessions__session_id__solution_info_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/solution-package": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Solution Package
+         * @description 把当前会话编辑中的 solution_name/ 打成 zip 流式返回。
+         *
+         *     zip 内部根目录 = ``solution.yaml`` 里的 ``id``(不是 ``solution_name/``),
+         *     这样接收方解压后可以直接放到 ``host/solutions/builtin/<id>/`` 下当 builtin
+         *     使用。文件名形如 ``<name>-<version>.zip``(中文友好名优先,缺失退到 id)。
+         *
+         *     不做严格校验:编辑中的 solution 经常是"草稿状态"(比如还没填 role.yaml),
+         *     严格加载会直接 422。这里只读 manifest 拿到 id/version/name,实际内容不做审查,
+         *     接收方导入时由 ``SolutionRegistry._load_solution`` 严格校验。
+         */
+        post: operations["solution_package_api_sessions__session_id__solution_package_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/solution-publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Solution Publish
+         * @description 把编辑中的 solution_name/ 打 zip 后上传到 skill_registry 的商店。
+         *
+         *     跟 skill-publish 同款 proxy 模式:blade-agent 后端读 manifest → 打 zip →
+         *     POST 到 ``{SKILL_REGISTRY_URL}/api/solutions/{org}/{name}``,把结果透传。
+         */
+        post: operations["solution_publish_api_sessions__session_id__solution_publish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/solution-register": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Solution Register
+         * @description 把编辑中的 solution 注册到用户个人 Solution 目录，立即在 /solutions 页面可见。
+         *
+         *     1. 读取 solution.yaml 的 id 和 name
+         *     2. 整包复制到个人目录 ``<user_solutions_root>/<id>/``（目录名必须是 id）
+         *     3. 用 ``load_from_dir`` 注册到 engine 的内存 registry
+         *     4. 返回 name（中文名）供前端展示
+         *
+         *     不需要重启服务，注册后立即在 ``/api/solutions`` 中可见。
+         */
+        post: operations["solution_register_api_sessions__session_id__solution_register_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/create-solution-test-session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Solution Test Session
+         * @description 创建一个跟正常 solution 完全等价的"临时"测试会话。
+         *
+         *     关键原则：test session 就是临时跑的 solution——agent 不应该知道自己
+         *     是在 test,只应该知道自己就是那个 solution。整条调用链跟正常打开
+         *     一个 Solution 页面完全一致:
+         *
+         *     1. 加载用户编辑的 Solution(严格加载失败时回退到宽松加载),不写全局
+         *        registry。改通过 ``engine.create_session(..., session_solution=solution)``
+         *        把草稿挂到 test session 的 session-local 字典,跟其他用户的 draft
+         *        / builtin 隔离。
+         *     2. 用 ``engine.create_session(solution_id=..., biz_role_id=...)`` 建
+         *        test session,让 engine 自己跑完整套 setup:
+         *        - 写 session-setup snapshot
+         *        - 同步 Solution 的 skills 到 test session 的 ``~/.agents/skills/``
+         *        - 跑 Solution 的 init 脚本
+         *     3. 用 ``pre_workspace_hook`` 在 engine 跑 setup 之前把用户最新编辑的
+         *        ``solution_name/`` 复制到 test session 的工作区,确保 engine 看到的
+         *        是用户当前编辑的版本而不是 init 脚本的默认输出
+         *
+         *     body 字段:
+         *     - ``biz_role_id``: 可选;未传时默认取第一个角色。多角色 solution 建议显式传。
+         */
+        post: operations["create_solution_test_session_api_sessions__session_id__create_solution_test_session_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/reset-solution-test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reset Solution Test */
+        post: operations["reset_solution_test_api_sessions__session_id__reset_solution_test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/init-solution-test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Init Solution Test */
+        post: operations["init_solution_test_api_sessions__session_id__init_solution_test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/solution-import-skill": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Solution Import Skill
+         * @description 从 BladeHub (skill_registry) 导入一个 skill 到 solution_name/skills/。
+         *
+         *     跟旧版差异：以前写到 sandbox/skill_data/（一个临时位），现在直接注册到
+         *     Solution 标准目录 solution_name/skills/<display_name>/，跟用户手工
+         *     写的 skill 路径一致，方便后续 Solution 制作时使用。
+         *
+         *     文件夹名用 display_name（中文名），跟 BladeHub 列表里展示的标题一致。
+         *
+         *     实现要点：``solution_name/skills/`` 是 solution 初始化脚本在 docker 容器里
+         *     以 root 身份创建的，host 用户 (xiangyahaian) 没有写权限。所以下载到 host
+         *     上的 ``.tmp_skills/`` 后，**必须**用 docker exec 在容器里以 root 身份
+         *     把目录搬到 solution_name/skills/。
+         */
+        post: operations["solution_import_skill_api_sessions__session_id__solution_import_skill_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/solution-cancel-import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Solution Cancel Import
+         * @description 撤销刚导入的 skill——把 solution_name/skills/<dir_name>/ 整个删掉。
+         *
+         *     跟普通 DELETE /files 不同点：``solution_name/skills/`` 是 container 里的
+         *     root-owned 目录，host 用户没写权限，所以得用 docker exec 在容器里删。
+         */
+        post: operations["solution_cancel_import_api_sessions__session_id__solution_cancel_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/solution-delete-skill": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Solution Delete Skill
+         * @description 删除 solution_name/skills/<dir_name>/ 整个目录。
+         *
+         *     ``solution_name/skills/`` 是容器内 root 创建的，host 用户没有写权限，
+         *     通用 DELETE /files/ 端点删不掉（文件能删但 rmdir 失败）。
+         *     必须用 docker exec 在容器内以 root 执行 rm -rf。
+         */
+        post: operations["solution_delete_skill_api_sessions__session_id__solution_delete_skill_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/solution-relationship-graph": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Solution Relationship Graph
+         * @description 返回 Solution 的完整关系图谱数据。
+         *
+         *     包括:
+         *     - solution: 元信息
+         *     - roles: 每个角色的 id、name、description、prompt 摘要
+         *     - skills: 每个技能的 id、name、description、summary、工具列表
+         *     - resources: solution 根目录 data/、resource/、references/ 下的文件
+         *     - relationships: 角色→技能、solution→资源 等关联关系
+         */
+        get: operations["get_solution_relationship_graph_api_sessions__session_id__solution_relationship_graph_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions": {
         parameters: {
             query?: never;
@@ -5896,6 +6190,18 @@ export interface components {
             /** Updated At */
             updated_at: string;
         };
+        /** SolutionPublishRequest */
+        SolutionPublishRequest: {
+            /** Org */
+            org: string;
+            /** Name */
+            name: string;
+            /**
+             * Overwrite
+             * @default true
+             */
+            overwrite: boolean;
+        };
         /** StageGitFileRequest */
         StageGitFileRequest: {
             /** Path */
@@ -7074,6 +7380,446 @@ export interface operations {
                 "application/json": components["schemas"]["SkillPublishRequest"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_solution_file_api_sessions__session_id__check_solution_file_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: boolean;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_solution_info_api_sessions__session_id__solution_info_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    solution_package_api_sessions__session_id__solution_package_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    solution_publish_api_sessions__session_id__solution_publish_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SolutionPublishRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    solution_register_api_sessions__session_id__solution_register_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_solution_test_session_api_sessions__session_id__create_solution_test_session_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reset_solution_test_api_sessions__session_id__reset_solution_test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: boolean;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    init_solution_test_api_sessions__session_id__init_solution_test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: boolean;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    solution_import_skill_api_sessions__session_id__solution_import_skill_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    solution_cancel_import_api_sessions__session_id__solution_cancel_import_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    solution_delete_skill_api_sessions__session_id__solution_delete_skill_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_solution_relationship_graph_api_sessions__session_id__solution_relationship_graph_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
