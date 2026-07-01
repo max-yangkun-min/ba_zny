@@ -119,6 +119,8 @@ imported_skills: []
 - **`local_skills`**：技能跟解决方案一起走，放 `skills/<id>/SKILL.md`。每个 `SKILL.md` 必须有 frontmatter，且 `name` / `description` 非空。方案自带、强绑定的能力用它。
 - **`imported_skills`**：引用解决方案库里别人已发布的通用技能，不复制进包。多个方案共用的通用能力用它。
 
+> **技能目录布局**：`skills/<id>/SKILL.md`（扁平）和 `skills/builtin/<id>/SKILL.md` 两种都可以，运行、校验、解决方案库计数都一致——**默认用更简单的扁平 `skills/<id>/` 即可**，不必套一层 `builtin/`。
+
 技能本身怎么写见 `blade skill use skill_dev_guide`。
 
 ## 7. `README.md` / `logo` / `ui.json`（可选）
