@@ -123,3 +123,4 @@
 - 航线**直穿威胁区**、不体现规避/掩体取舍；或只给一条不给备选。
 - 智能体**自动「执行」**而没等指挥确认（缺人在回路）。
 - 只在对话里出文字、**产物没进地图**（前端没读会话产物渲染）。
+- **compose 写了 `build:`**：平台部署（blade-os）只认预构建 `image:`，`build:`（context/dockerfile）会被拒——报 `service '...' 用到不支持的字段: build`。镜像应由 CI 从 `source_codes/` 构建推送，compose 只写 `image:`（`Dockerfile` 放 `source_codes/` 供 CI 用即可）。

@@ -100,7 +100,18 @@ health_check:
   expected_status: 200
 ```
 
-**`deploy/docker-compose.yaml`**：描述服务、镜像、端口。镜像可由 `.gitea/workflows/` CI 从 `source_codes/` 构建推送后被引用（CI/runner 属平台基建）。部署细节看 `blade skill use deploy_guide`。
+**`deploy/docker-compose.yaml`**（示例）：
+```yaml
+services:
+  app:
+    image: ${REGISTRY:-registry.local}/<id>:latest   # 必须是预构建镜像
+    ports:
+      - "8080:8080"
+    environment:
+      - VITE_BA_BASE_URL=${BA_BASE_URL}
+```
+
+> ⚠️ **平台部署只认预构建 `image:`，禁止 `build:`**。写 `build:`（`context`/`dockerfile`）会被拒：`service '...' 用到不支持的字段: build`；service 也不能缺 `image`。部署机不现场构建源码——镜像应由 `.gitea/workflows/` CI 从 `source_codes/` 构建、推到镜像仓库，compose 里 **只写 `image:` 引用它**。`source_codes/` 里可以放 `Dockerfile` 供 CI 用，但 **compose 不要写 `build:`**。部署细节看 `blade skill use deploy_guide`。
 
 ## 5. 发布与上线
 
