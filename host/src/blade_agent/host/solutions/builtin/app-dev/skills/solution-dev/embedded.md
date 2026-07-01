@@ -1,13 +1,6 @@
----
-name: 解决方案开发-内嵌应用界面(ui.json)
-description: >-
-  写内嵌(embedded)类型解决方案的应用式界面时使用——layout_type: solution-app 下
-  用 ui.json 定义品牌、项目列表卡片、创建表单字段。先读 solution-dev 主指南
----
+# 内嵌方案的应用界面：`ui.json`（solution-dev 子文档）
 
-# 内嵌方案的应用界面：`ui.json`
-
-前置：先 `blade skill use solution-dev` 读主指南（目录结构、solution.yaml、role.yaml、发布流程）。本篇只讲 **embedded 类型 + `layout_type: solution-app`** 时怎么写 `ui.json`。
+> 本文是 `solution-dev` 技能的 **embedded 专项子文档**。只讲 **embedded 类型 + `layout_type: solution-app`** 时怎么写 `ui.json`；通用部分（目录、solution.yaml、role.yaml、发布流程）见主 `SKILL.md`。
 
 ## 1. 什么时候需要 ui.json
 
@@ -141,4 +134,4 @@ description: >-
 - `ui.json` 放**方案根目录**（与 `solution.yaml` 同级）。
 - 角色技能负责往 `.ui/state.json` 写 `pipeline` / `meta`，界面据此渲染。
 
-写完回主指南 §9 的流程发布：`blade solution publish --org <组织> solutions/<id>`。
+写完回主 `SKILL.md` §9 的流程发布：`blade solution publish --org <组织> solutions/<id>`。

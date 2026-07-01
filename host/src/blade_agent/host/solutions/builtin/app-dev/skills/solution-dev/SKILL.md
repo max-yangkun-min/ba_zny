@@ -127,10 +127,14 @@ imported_skills: []
 
 `solution.yaml` 的 `type` 决定方案形态，两条路，选一个，再读对应**专项指南**：
 
-| type | 什么样 | 界面/代码 | 专项指南 |
+| type | 什么样 | 界面/代码 | 专项子文档 |
 |------|--------|-----------|----------|
-| **embedded**（内嵌，默认） | 复用平台页面，不自带前端 | 纯对话/轻量用 `layout_type: default`/`chat-only` 直接就行；要「项目列表 + 创建表单」的应用式界面用 `layout_type: solution-app` + `ui.json` | **`blade skill use solution-dev-embedded`**（讲 `ui.json` 怎么写） |
-| **custom**（自定义） | 自带前端/服务，自己写代码，用到 blade-agent 能力 | 用 **vibe-coding-v2** 模板 + `@blade-hq/agent-kit` SDK 自建 app，打包 `source_codes/` + `deploy/` | **`blade skill use solution-dev-custom`**（讲 SDK 怎么用、用哪个模板、怎么打包发布） |
+| **embedded**（内嵌，默认） | 复用平台页面，不自带前端 | 纯对话/轻量用 `layout_type: default`/`chat-only` 直接就行；要「项目列表 + 创建表单」的应用式界面用 `layout_type: solution-app` + `ui.json` | **`embedded.md`**（`ui.json` 怎么写） |
+| **custom**（自定义） | 自带前端/服务，自己写代码，用到 blade-agent 能力 | 用 **vibe-coding-v2** 模板 + `@blade-hq/agent-kit` SDK 自建 app，打包 `source_codes/` + `deploy/` | **`custom.md`**（SDK 怎么用、用哪个模板、怎么打包发布） |
+
+> 两个专项细节在**本技能目录下的子文档**里，按需读对应那个再动手：
+> - embedded 界面（ui.json）：`cat .agents/skills/solution-dev/embedded.md`
+> - custom 自定义前端：`cat .agents/skills/solution-dev/custom.md`
 
 - **绝大多数方案是 embedded**：一个角色 + 提示词 + 内嵌技能就够了，`type: embedded` + `layout_type: default`，连 `ui.json` 都不用——最省事。
 - 只有当平台现成页面满足不了、需要自定义界面/可视化/独立服务时，才走 custom。

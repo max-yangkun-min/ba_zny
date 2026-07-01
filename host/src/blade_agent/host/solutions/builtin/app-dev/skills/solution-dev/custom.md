@@ -1,13 +1,6 @@
----
-name: 解决方案开发-自定义前端(SDK+模板)
-description: >-
-  写自定义(custom)类型解决方案时使用——自带前端/服务、用到 blade-agent 能力，
-  用 vibe-coding-v2 模板 + @blade-hq/agent-kit SDK 自建 app 再打包发布。先读 solution-dev 主指南
----
+# 自定义方案：自己写代码 + blade-agent 能力（solution-dev 子文档）
 
-# 自定义方案：自己写代码 + blade-agent 能力
-
-前置：先 `blade skill use solution-dev` 读主指南（目录结构、solution.yaml、发布流程）。本篇讲 **custom 类型**——平台现成页面满足不了、要自定义界面/可视化/独立服务，且要用到 blade-agent 智能体能力时怎么做。
+> 本文是 `solution-dev` 技能的 **custom 专项子文档**。讲 custom 类型——平台现成页面满足不了、要自定义界面/可视化/独立服务，且用到 blade-agent 智能体能力时怎么做；通用部分见主 `SKILL.md`。
 
 > 什么时候用 custom：需要独特交互（地图/3D/自定义可视化）、或一个自带前后端的独立应用。**大多数方案不需要 custom**，能用 embedded（`layout_type: default` 或 `solution-app`）就别自建前端。
 
@@ -71,7 +64,7 @@ const url = client.buildAuthedUrl(`/api/sessions/${sessionId}/files/${encodeURIC
 
 ## 4. 打包成 custom solution
 
-app 做好后，按解决方案目录组织（见主指南 §2），关键差异在 `type` 和 `deploy/`：
+app 做好后，按解决方案目录组织（见主 `SKILL.md` §2），关键差异在 `type` 和 `deploy/`：
 
 ```
 <solution>/
@@ -94,7 +87,7 @@ layout_type: default
 roles:
   - default
 ```
-（custom 方案仍需 `roles/<id>/role.yaml`，`id`/`name`/`version` 必填——见主指南 §4。）
+（custom 方案仍需 `roles/<id>/role.yaml`，`id`/`name`/`version` 必填——见主 `SKILL.md` §4。）
 
 **`deploy/meta.yaml`**（决定「上线」怎么起服务、怎么探活）：
 ```yaml
@@ -111,7 +104,7 @@ health_check:
 
 ## 5. 发布与上线
 
-1. `blade solution publish --org <组织> solutions/<id>`（同主指南 §9）。
+1. `blade solution publish --org <组织> solutions/<id>`（同主 `SKILL.md` §9）。
 2. 在 Hub 里点「上线」：custom 方案是**真部署**——blade-os 按 `docker-compose.yaml` 起容器、按 `health_check` 探活，全过才转「运行中」。
 3. 用户「打开」= 跳转到 `service_url`（已部署的服务，所有用户共享，探活通过才可点）。
 
