@@ -372,12 +372,60 @@ class EngineConfig(BaseSettings):
             return cls._DEFAULT_COMPACTION_RATIO
         return ratio
 
+    def _resolve_auto_model(self) -> str:
+        """When MODEL_ID is 'auto', discover the first available chat model.
+
+        Filters by ``kind == "chat"`` when the provider returns it (e.g.
+        llm-gateway); falls back to the first text-input model otherwise.
+        """
+        if self.model.lower() != "auto":
+            return self.model
+        if not self.base_url:
+            logger.warning("MODEL_ID=auto but BASE_URL is empty, cannot discover model")
+            return self.model
+        try:
+            base = self.base_url.rstrip("/")
+            headers: dict[str, str] = {}
+            if self.api_key:
+                headers["Authorization"] = f"Bearer {self.api_key}"
+            resp = httpx.get(
+                f"{base}/models",
+                headers=headers,
+                timeout=5,
+                verify=get_ssl_verify(),
+            )
+            if resp.status_code != 200:
+                logger.warning("MODEL_ID=auto: /models returned %s", resp.status_code)
+                return self.model
+            data = resp.json().get("data", [])
+            chat_ids = [
+                m["id"] for m in data
+                if isinstance(m, dict) and m.get("kind") == "chat" and m.get("id")
+            ]
+            if chat_ids:
+                logger.info("MODEL_ID=auto resolved to '%s' (chat)", chat_ids[0])
+                return chat_ids[0]
+            all_ids = [
+                m["id"] if isinstance(m, dict) else m
+                for m in data
+                if (isinstance(m, dict) and m.get("id")) or isinstance(m, str)
+            ]
+            if all_ids:
+                logger.info("MODEL_ID=auto resolved to '%s' (first available)", all_ids[0])
+                return all_ids[0]
+        except Exception:
+            logger.debug("Auto model discovery failed", exc_info=True)
+        logger.warning("MODEL_ID=auto but no models discovered from %s", self.base_url)
+        return self.model
+
     def create_profile(self) -> LLMProfile:
         provider_list = [
             provider.strip()
             for provider in self.provider_order.split(",")
             if provider.strip()
         ]
+        if self.model.lower() == "auto":
+            self.model = self._resolve_auto_model()
         backend = self.llm_backend or detect_backend(self.base_url, self.api_key)
         if backend:
             logger.info("LLM backend detected: %s", backend)
