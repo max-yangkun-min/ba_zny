@@ -100,18 +100,29 @@ health_check:
   expected_status: 200
 ```
 
-**`deploy/docker-compose.yaml`**（示例）：
-```yaml
-services:
-  app:
-    image: ${REGISTRY:-registry.local}/<id>:latest   # 必须是预构建镜像
-    ports:
-      - "8080:8080"
-    environment:
-      - VITE_BA_BASE_URL=${BA_BASE_URL}
-```
+**`deploy/docker-compose.yaml`** —— 两种写法二选一：
 
-> ⚠️ **平台部署只认预构建 `image:`，禁止 `build:`**。写 `build:`（`context`/`dockerfile`）会被拒：`service '...' 用到不支持的字段: build`；service 也不能缺 `image`。部署机不现场构建源码——镜像应由 `.gitea/workflows/` CI 从 `source_codes/` 构建、推到镜像仓库，compose 里 **只写 `image:` 引用它**。`source_codes/` 里可以放 `Dockerfile` 供 CI 用，但 **compose 不要写 `build:`**。部署细节看 `blade skill use deploy_guide`。
+- **A. `build:` 从源码构建（推荐，自带源码就用它）**：上线时平台按 `source_codes/` 现场构建镜像。`context` 按 docker 惯例**相对本 compose 文件所在目录（`deploy/`）**写。
+  ```yaml
+  services:
+    app:
+      build:
+        context: ../source_codes/frontend   # 相对 deploy/；构建目录须在方案目录内
+        dockerfile: Dockerfile
+      ports:
+        - "8080:8080"
+      environment:
+        - VITE_BA_BASE_URL=${BA_BASE_URL}
+  ```
+- **B. 预构建 `image:`（镜像已由 CI 构建推送）**：
+  ```yaml
+  services:
+    app:
+      image: ${REGISTRY:-registry.local}/<id>:latest
+      ports: ["8080:8080"]
+  ```
+
+> 约束：service 要么有 `build:` 要么有 `image:`；`build.context` 不能逃出方案目录（越界会被拒）。用 A 时把 `Dockerfile` 放进 `source_codes/<对应目录>/`。部署细节看 `blade skill use deploy_guide`。
 
 ## 5. 发布与上线
 
