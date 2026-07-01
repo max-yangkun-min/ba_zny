@@ -61,33 +61,6 @@ def sync_solution_skills(
             seen=seen,
         )
 
-    # 自动扫描 skills/ 下所有技能目录，对每个角色都可见。
-    # 用户不需要在 role.yaml 的 local_skills 里声明，所有角色都能自动读取。
-    if local_root.is_dir():
-        local_root_resolved = local_root.resolve()
-        for skill_dir in sorted(local_root.iterdir()):
-            # 跳过 symlink:用户塞个 skills/secret -> /workspace/.../.env 这种
-            # 软链,is_dir() 跟随,_copy_skill_dir 会把目标文件内容复制到
-            # ~/.agents/skills/ 落到 test session 里 —— 跟之前 export/register/
-            # copy 路径上的 symlink 防护同主题,这里之前漏了。
-            if skill_dir.is_symlink():
-                continue
-            if not skill_dir.is_dir():
-                continue
-            # 二次校验:解析后路径必须仍在 local_root 内(防止 mounted bind
-            # 之类绕过 is_dir 的边缘场景)。
-            try:
-                skill_dir.resolve(strict=True).relative_to(local_root_resolved)
-            except (OSError, ValueError):
-                continue
-            if not (skill_dir / "SKILL.md").is_file():
-                continue
-            rel_name = skill_dir.name
-            if rel_name in seen:
-                continue
-            _copy_skill_dir(skill_dir, target_root / rel_name, target_root, rel_name)
-            seen.add(rel_name)
-
 
 def _copy_imported_skill(
     *,

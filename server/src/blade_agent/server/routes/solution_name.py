@@ -1075,34 +1075,20 @@ def get_solution_relationship_graph(
     relationships: list[dict[str, Any]] = []
 
     # 角色 → 技能
-    # - 显式: role.yaml 的 local_skills/imported_skills
-    # - 隐式: 若角色未显式声明，则默认"所有角色可见所有 skills"（用 dashed 边表示）
-    all_skill_ids_in_solution = [s.get("id") for s in skills if s.get("id")]
+    # role.yaml 的 local_skills/imported_skills 同时决定运行期可用技能和图谱边。
     for role in roles:
         explicit_ids = list(role.get("local_skills") or []) + list(role.get("imported_skills") or [])
         explicit_ids = [str(x).strip() for x in explicit_ids if str(x).strip()]
-        if explicit_ids:
-            for sid in explicit_ids:
-                if sid in skill_map:
-                    relationships.append({
-                        "source_type": "role",
-                        "source_id": role["id"],
-                        "target_type": "skill",
-                        "target_id": sid,
-                        "relation": "uses_explicit",
-                        "implicit": False,
-                    })
-        else:
-            for sid in all_skill_ids_in_solution:
-                if sid in skill_map:
-                    relationships.append({
-                        "source_type": "role",
-                        "source_id": role["id"],
-                        "target_type": "skill",
-                        "target_id": sid,
-                        "relation": "uses",
-                        "implicit": True,
-                    })
+        for sid in explicit_ids:
+            if sid in skill_map:
+                relationships.append({
+                    "source_type": "role",
+                    "source_id": role["id"],
+                    "target_type": "skill",
+                    "target_id": sid,
+                    "relation": "uses_explicit",
+                    "implicit": False,
+                })
 
     # 技能 → 资源（若 SKILL.md 正文引用了根目录资源路径）
     skill_resource_pairs: set[tuple[str, str]] = set()

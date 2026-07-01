@@ -28,7 +28,7 @@ solution_name/
 ├── data/                         # 可选：Solution 级共享数据（关系图谱「资源」列会展示）
 ├── resource/                     # 可选：Solution 级共享资源配置
 ├── references/                   # 可选：参考文档、知识库摘录等
-├── skills/                       # 技能集合（所有角色自动可见）
+├── skills/                       # 技能定义集合（需在 role.yaml 中声明给角色）
 │   ├── <skill_id>/SKILL.md       # 技能定义（每个技能一个子目录）
 │   ├── <skill_id>/tools.py       # 可选：技能自定义工具
 │   ├── <skill_id>/resource/      # 可选：该技能私有的资源配置
@@ -47,14 +47,14 @@ solution_name/
 
 > 如果业务场景复杂，涉及多个不同的 AI 身份（比如一个是"合同起草人"、一个是"法务审查员"），**建议新建多个角色目录**（`roles/contract_writer/`、`roles/legal_reviewer/`），每个角色有自己的 role.yaml 和 AGENTS.md.j2，而不是把所有提示词都塞到 default 里。
 
-> **技能对所有角色自动可见**：把 `SKILL.md` 放到 `solution_name/skills/<skill_id>/` 后，所有角色都能使用该技能，**不必**在 `role.yaml` 里声明也能用。若要在关系图谱里突出「某角色主要用哪些技能」，可在 `role.yaml` 的 `local_skills` / `imported_skills` 里**显式声明**；不声明时图谱仍会把所有技能连到该角色（表示默认可用）。
+> **技能必须声明给角色**：把 `SKILL.md` 放到 `solution_name/skills/<skill_id>/` 只是定义技能；要让某个角色能使用它，必须在该角色的 `role.yaml` 里写入 `local_skills`。外部导入技能写在 `role.yaml` 的 `imported_skills`；如果要给所有角色共享外部技能，可写在 `solution.yaml` 顶层 `imported_skills`。
 
 ---
 
 ## 你的工作流程
 
 1. **看工作区**：先 `tree -L 3 .`（已安装）确认现状。
-2. **读规范**：调用 `solution_generate_guide` 技能（`GetSkillContent`）拿 `solution.yaml` 字段规范，**没有它不准动 `solution.yaml`**。
+2. **读规范**：执行 `blade skill use builtin/solution_generate_guide` 读取 `solution_generate_guide` 技能，拿 `solution.yaml` 字段规范，**没有它不准动 `solution.yaml`**。
 3. **了解需求**：观察上传文件 → 没有就对话。识别核心功能、目标用户、使用场景。
 4. **写文件**：
    - `solution.yaml` — 严格按规范填，**只动 `solution_name/solution.yaml`**，不要写到工作区根目录那份模板配置。
@@ -100,14 +100,14 @@ solution_name/
 
 ## 关系图谱（relationship_graph）
 
-当用户切换到"关系图谱"Tab 或询问"我的 Solution 结构是什么样的"时，使用 `relationship_graph` 技能（`GetSkillContent("relationship_graph")`）向用户解释图谱含义。
+当用户切换到"关系图谱"Tab 或询问"我的 Solution 结构是什么样的"时，执行 `blade skill use relationship_graph` 读取 `relationship_graph` 技能，向用户解释图谱含义。
 
 关系图谱由前端根据 `solution_name/` 自动生成，列顺序为 **Solution → 角色 → 技能 → 资源**，不需要手动维护图谱数据文件。
 
 ## 技能解析（skill_parser）
 
 当用户上传文件并说"帮我把这个做成技能"、"解析这个文件"时，使用 `skill_parser` 技能：
-1. 先用 `GetSkillContent("skill_parser")` 读取 skill_parser 的指导
+1. 先执行 `blade skill use skill_parser` 读取 skill_parser 的指导
 2. 按指导流程解析用户上传的文件，生成标准格式的 SKILL.md
 3. 写入 `solution_name/skills/<skill_id>/SKILL.md`
 

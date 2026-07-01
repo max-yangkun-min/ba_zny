@@ -17,7 +17,7 @@ summary: "制作 Solution"
 - **Solution**：可复用的业务解决方案包，包含 AI 角色定义、内置技能和配置
 - **BizRole**：业务角色，定义 AI 的身份、提示词和初始行为
 - **LayoutType**：布局类型，决定 Solution 的界面形态（default/skill-editor/blade-coa）
-- **Role ↔ Skill 约束**：不写 `role.yaml` 的 `local_skills` / `imported_skills` 时，角色默认可使用所有技能；一旦在 `roles/<role_id>/role.yaml` 显式声明，角色只能使用声明的技能，关系图谱也按声明展示。
+- **Role ↔ Skill 约束**：`roles/<role_id>/role.yaml` 的 `local_skills` / `imported_skills` 决定该角色可用的角色级技能；未声明的本地技能不会自动对该角色可用，关系图谱也按声明展示。
 
 ## 工作流程
 
@@ -65,19 +65,15 @@ flowchart TD
    - 如果写入被拒绝，先根据错误提示修正内容。
    - 最后向用户说明 Solution 的使用场景、核心功能和剩余待确认点。
 
-## 角色如何约束可用技能
+## 角色如何声明可用技能
 
 > 目标：通过 `roles/<role_id>/role.yaml` 控制某个角色能使用哪些技能，并让关系图谱准确展示 **Role → Skill** 关系。
 
-### 1) 默认行为：不声明时全可见
+### 1) 本地技能必须声明给角色
 
-如果没有 `role.yaml`，或 `role.yaml` 中的 `local_skills` / `imported_skills` 为空，系统视为「该角色可使用 Solution 内所有技能」。
+把 `SKILL.md` 放到 `solution_name/skills/<skill_id>/` 只是在 Solution 中定义了这个技能；要让某个角色在会话中使用它，必须在该角色的 `role.yaml` 中声明 `local_skills`。
 
-此时关系图谱会把该角色连到全部技能节点，表示默认可用。
-
-### 2) 显式约束：写 `role.yaml` 限定角色可用技能
-
-如果希望某个角色只能使用指定技能，在 `solution_name/roles/<role_id>/role.yaml` 里维护两个列表：
+在 `solution_name/roles/<role_id>/role.yaml` 里维护两个列表：
 
 - `local_skills`：指向本 Solution 内 `solution_name/skills/<skill_id>/` 的技能（通常写 skill_id）
 - `imported_skills`：指向从 BladeHub 导入的技能（通常写其 skill_id；如果你有全局命名规范，也可写 org/skill_id）
@@ -89,7 +85,11 @@ local_skills:
 imported_skills: []
 ```
 
-当显式写了这两个字段且列表非空时，该角色只能使用声明的技能；未列出的技能不会对该角色可用。关系图谱也会按声明绘制角色→技能连线。
+该角色只能使用 `local_skills`、`imported_skills` 和 Solution 级共享导入中声明的技能；未列出的本地技能不会对该角色可用。关系图谱也会按声明绘制角色→技能连线。
+
+### 2) Solution 级导入适合所有角色共享的外部技能
+
+如果某个外部技能要对 Solution 内所有角色可用，可以写在 `solution.yaml` 顶层的 `imported_skills`；如果只给某个角色使用，写在对应 `role.yaml` 的 `imported_skills`。
 
 ### 3) 技能之间的引用（可选，但建议）
 

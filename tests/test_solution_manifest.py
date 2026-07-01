@@ -4,7 +4,12 @@ from pathlib import Path
 
 import pytest
 
-from blade_agent.host.solutions import SolutionLoadError, SolutionRegistry, load_manifest
+from blade_agent.host.solutions import (
+    SolutionLoadError,
+    SolutionRegistry,
+    load_manifest,
+    sync_solution_skills,
+)
 
 
 def _write_manifest(solution_dir: Path, extra: str = "") -> None:
@@ -151,6 +156,61 @@ def test_solution_registry_loads_v3_role_yaml_and_local_skills(tmp_path: Path) -
     assert role.local_skills == ("draft",)
     assert solution.effective_layout_type("writer") == "skill-editor"
     assert solution.effective_preview("writer") == {"url": "/writer-preview", "title": "写作预览"}
+
+
+def test_solution_skill_sync_only_copies_role_declared_local_skills(tmp_path: Path) -> None:
+    solution_dir = tmp_path / "demo"
+    (solution_dir / "roles" / "writer").mkdir(parents=True)
+    for skill_id in ("draft", "review"):
+        skill_dir = solution_dir / "skills" / skill_id
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            f"---\nname: {skill_id}\ndescription: {skill_id}\n---\n",
+            encoding="utf-8",
+        )
+    (solution_dir / "solution.yaml").write_text(
+        "\n".join(
+            [
+                "id: demo",
+                "name: 演示方案",
+                "manifest_version: 3",
+                "version: 0.1.0",
+                "layout_type: default",
+                "roles:",
+                "  - writer",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (solution_dir / "roles" / "writer" / "role.yaml").write_text(
+        "\n".join(
+            [
+                "id: writer",
+                "name: 写作者",
+                "version: 0.1.0",
+                "local_skills:",
+                "  - draft",
+                "imported_skills: []",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    registry = SolutionRegistry()
+    registry.scan(tmp_path, skill_registry=None)
+    solution = registry.get("demo")
+    workspace_root = tmp_path / "session"
+
+    sync_solution_skills(
+        workspace_root=workspace_root,
+        solution=solution,
+        skill_registry=None,
+        biz_role_id="writer",
+    )
+
+    session_skills = workspace_root / ".agents" / "skills"
+    assert (session_skills / "draft" / "SKILL.md").is_file()
+    assert not (session_skills / "review").exists()
 
 
 def test_solution_registry_rejects_v3_role_private_skills(tmp_path: Path) -> None:
