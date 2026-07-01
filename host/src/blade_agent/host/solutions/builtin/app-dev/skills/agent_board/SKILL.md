@@ -1,140 +1,129 @@
 ---
 name: agent_board
 description: >-
-  面向复杂任务，通过看板卡片和后台 headless session 组织智能体协作。
+  面向复杂应用开发、软件工厂项目初始化、后台执行和多智能体协作，通过看板卡片与 headless session 推进交付。
 ---
 
 # Agent Board
 
-Agent Board 是智能体的通用看板协作能力。默认情况下，你仍然应该直接和用户讨论并完成当前任务。
+Agent Board 是应用开发的后台协作能力。当前台任务明显不适合一次性手工完成时，应主动使用它，不必等用户说“看板”。
 
-只有当用户明确要求使用看板、卡片、分配任务、后台执行、并行开发或多智能体协作时，才使用 Agent Board。
+## 何时主动使用
 
-## 工作形态
+满足任一条件就优先使用 Agent Board：
 
-Agent Board 默认复用当前会话的智能体能力。
+- 全新应用或软件工厂项目初始化后还需要继续开发。
+- 需求包含多个页面、模块、角色、数据流或验收项。
+- 用户只给业务目标，希望你负责推进落地。
+- 任务可以拆成独立后台卡片，前台只需验收 review/PR。
+- 用户要求后台执行、并行开发、分配任务、卡片或多智能体协作。
 
-同一个智能体会以两种形态工作：
+很小的单点修改、一次性答疑、只需前台马上完成的工作，可以不使用。
 
-- 前台会话：直接和用户交流，确认需求，初始化项目，创建和管理看板。
-- 后台 headless session：由看板自动启动，执行某张具体卡片。
+## 最少工具调用流程
 
-不要把它理解成固定的 Master/Worker 两个角色。看板只是把任务交给后台 headless session 执行，后台仍然使用被分配智能体的能力。
+### 1. 获取项目 ID
 
-## Gitea 与看板分工
-
-- Gitea 用于存储代码仓库、分支和 Pull Request。
-- 看板用于组织任务、状态流转和后台 headless session 协作。
-- 不要使用 Gitea Issue 做任务管理；任务管理以看板为准。
-- 如果任务涉及代码或文件修改，最终产物必须通过 Gitea PR 交付。
-
-环境中可用：
-
-- `GITEA_HOST` 或 `GITEA_URL`：Gitea 服务地址。
-- `GITEA_TOKEN`：Gitea API token。
-- SSH key 已配置，可用于访问 Gitea 仓库。
-
-## 项目初始化
-
-看板任务启动前，必须确认项目有可 clone 的 Gitea 仓库，并且项目记录里保存了这个仓库。
-
-初始化或确认 Gitea 项目时，阅读并执行同技能目录下的 `project_bootstrap.md`。
-当前会话中该文件位于：
-
-```bash
-.agents/skills/agent_board/project_bootstrap.md
-```
-
-当前会话关联的看板项目可通过以下命令获取；如果还没有项目记录，系统会自动创建：
+如果创建项目消息里已有项目 ID，直接使用它；否则只调用一次：
 
 ```bash
 blade kanban project current
 ```
 
-## 看板状态
+### 2. 一跳初始化仓库
 
-- `todo`：待办，等待系统自动启动 headless session（若已分配给智能体）。
-- `running`：运行中，后台 headless session 正在执行。
-- `review`：待确认，后台执行完成，等待前台会话或用户检查。
-- `done`：已完成。
-- `archive`：已归档，系统自动收起的历史卡片。
-
-## 看板驱动机制
-
-当一张卡片同时满足以下条件时，后台会自动启动一个 headless session：
-
-1. 卡片状态是 `todo`。
-2. 卡片已分配给智能体。
-
-后台 headless session 启动后会执行卡片内容，并按进展更新看板状态。
-
-因此：
-
-- 前台会话启动卡片时，应把状态设为 `todo`。
-- 不要把待启动卡片直接设为 `running`。
-- `running` 表示后台 headless session 已经开始执行。
-- 不要继续更新或启动 `archive` 卡片；如需返工，应创建新卡片或在原卡片追加评论重新进入执行流。
-
-创建并启动卡片示例：
+立即执行同目录指南里的 fast path，不要手动 curl Gitea，也不要先 update 再 get：
 
 ```bash
-blade kanban create --project-id <项目ID> --title "<标题>" --description "<完整任务说明>" --agent default --solution-id app-dev --role-id default --status todo
+bash .agents/skills/agent_board/scripts/bootstrap_project.sh --project-id <project_id>
 ```
 
-## 前台会话工作流程
+如果创建项目时导入了 `.include` 目录：
 
-1. 用户明确要求使用 Agent Board 后，先确认需求目标、范围和验收标准。
-2. 执行 `blade kanban project current` 获取当前会话关联的看板项目 ID。
-3. 如果需求不清楚，先追问，不要创建模糊卡片。
-4. 确认或初始化 Gitea 仓库，并写回项目记录。
-5. 创建看板卡片。
-6. 用户要求启动时，使用一条 `blade kanban create ... --agent default --status todo` 创建并启动卡片。
-7. 后台完成后，检查 `review` 卡片和 PR，再和用户确认结果。
+```bash
+bash .agents/skills/agent_board/scripts/bootstrap_project.sh --project-id <project_id> --include <.include_path>
+```
+
+详细规则见：
+
+```bash
+.agents/skills/agent_board/project_bootstrap.md
+```
+
+### 3. 创建并启动后台卡片
+
+app-dev / 软件工厂卡片不要依赖 `blade kanban` 的专用快捷参数；使用本 skill 提供的脚本，一条命令完成“分配给默认 app-dev 智能体 + todo 启动”：
+
+```bash
+bash .agents/skills/agent_board/scripts/start_app_dev_task.sh create --project-id <project_id> --title "<标题>" --description "<自包含任务说明>"
+```
+
+脚本内部只组合通用看板参数：
+
+```bash
+blade kanban create --agent default --solution-id app-dev --role-id default --status todo ...
+```
+
+如果卡片已存在，使用一条命令交给 app-dev 后台：
+
+```bash
+bash .agents/skills/agent_board/scripts/start_app_dev_task.sh update --project-id <project_id> --task-id <task_id>
+```
+
+后台启动后，前台不要继续代替后台实现卡片内容；前台负责跟踪 review 状态、检查 PR、向用户汇报。
+
+## Gitea 与看板分工
+
+- Gitea 用于代码仓库、分支和 Pull Request。
+- 看板用于任务组织、状态流转和后台 headless session。
+- 不要使用 Gitea Issue 管理任务。
+- 涉及代码或文件修改的卡片，最终必须通过 Gitea PR 交付。
+
+## 状态语义
+
+- `todo`：待办；若已分配给智能体，系统会自动启动后台 headless session。
+- `running`：后台正在执行。
+- `review`：后台完成，等待前台或用户检查。
+- `done`：已完成。
+- `archive`：历史卡片，不要继续启动；返工请新建卡片或追加说明后重新进入执行流。
+
+前台启动卡片时设为 `todo`，不要直接设为 `running`。
 
 ## 卡片写作要求
 
-每张卡片必须自包含，让后台 headless session 不依赖前台上下文也能执行。
+卡片必须自包含，让后台不依赖前台上下文也能执行。描述至少包含：
 
-卡片描述必须包含：
-
-- 背景：为什么做，当前项目状态是什么。
-- 输入：Gitea clone 命令、相关路径、已有信息、约束、用户补充要求。
+- 背景：为什么做、当前项目状态。
+- 输入：Gitea repo/clone 信息、相关路径、约束、用户要求。
 - 输出：要交付什么。
-- 验收标准：完成后如何判断正确。
-- 交付要求：如涉及代码或文件修改，必须创建 Gitea PR。
+- 验收标准：如何判断正确。
+- 交付要求：代码/文件改动必须创建 Gitea PR。
 
-创建卡片示例：
+推荐描述模板：
 
-```bash
-blade kanban create --project-id <项目ID> --title "<标题>" --description "<完整任务说明>"
+```text
+背景：...
+输入：项目仓库 <owner/name 或 clone URL>；相关路径 ...；约束 ...
+输出：...
+验收标准：...
+交付要求：完成验证后创建 PR，并把卡片更新到 review。
 ```
 
-创建并立即交给同款智能体后台执行：
+## 后台 headless session 工作流
 
-```bash
-blade kanban create --project-id <项目ID> --title "<标题>" --description "<完整任务说明>" --agent default --solution-id app-dev --role-id default --status todo
-```
+后台收到卡片后：
 
-## 后台 headless session 工作流程
-
-后台 headless session 收到卡片后，应按卡片独立完成工作。
-
-1. 读取卡片内容，确认项目 ID、任务 ID、Gitea clone 命令、输出和验收标准齐全。
-2. 把卡片更新为 `running`。
-3. clone Gitea 仓库，创建工作分支。
+1. 读取卡片，确认项目 ID、任务 ID、repo、输出和验收标准齐全。
+2. 将卡片更新为 `running`。
+3. clone Gitea 仓库并创建工作分支。
 4. 完成开发和验证。
-5. 如有代码或文件改动，创建 Gitea PR。
-6. 把卡片更新为 `review`。
-7. 最终结果说明做了什么、验证了什么、PR 链接、剩余风险。
+5. 有改动则创建 Gitea PR。
+6. 将卡片更新为 `review`。
+7. 汇报改动、验证、PR 链接和剩余风险。
 
-开始执行示例：
-
-```bash
-blade kanban update <任务ID> --project-id <项目ID> --status running
-```
-
-完成执行示例：
+命令：
 
 ```bash
-blade kanban update <任务ID> --project-id <项目ID> --status review
+blade kanban update <任务ID> --project-id <project_id> --status running
+blade kanban update <任务ID> --project-id <project_id> --status review
 ```

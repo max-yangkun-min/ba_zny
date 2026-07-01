@@ -768,6 +768,44 @@ def test_default_blade_cli_binary_path_builds_missing_linux_blade(
     assert docker_module._default_blade_cli_binary_path(build_if_missing=True) == blade_binary
 
 
+def test_resolve_go_binary_uses_explicit_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    go_binary = tmp_path / "go"
+    go_binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setenv("BLADE_GO_BINARY", str(go_binary))
+    monkeypatch.setattr(docker_module.shutil, "which", lambda _name: None)
+
+    assert docker_module._resolve_go_binary() == go_binary
+
+
+def test_default_blade_cli_binary_path_builds_with_explicit_go_binary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project_root = tmp_path / "repo"
+    module_path = project_root / "host" / "src" / "blade_agent" / "host" / "sandbox" / "docker.py"
+    cli_dir = project_root / "cli"
+    blade_binary = cli_dir / "dist" / "blade"
+    go_binary = tmp_path / "go"
+    module_path.parent.mkdir(parents=True)
+    cli_dir.mkdir(parents=True)
+    go_binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    module_path.write_text("", encoding="utf-8")
+    (cli_dir / "go.mod").write_text("module example\n", encoding="utf-8")
+    monkeypatch.setattr(docker_module, "__file__", str(module_path))
+    monkeypatch.setenv("BLADE_GO_BINARY", str(go_binary))
+    monkeypatch.setattr(docker_module.shutil, "which", lambda _name: None)
+
+    def _fake_run(cmd: list[str], *args: object, **kwargs: object) -> None:
+        del args, kwargs
+        assert cmd[0] == str(go_binary)
+        blade_binary.write_bytes(_linux_elf_header_for_current_arch() + b"built\n")
+
+    monkeypatch.setattr(docker_module.subprocess, "run", _fake_run)
+
+    assert docker_module._default_blade_cli_binary_path(build_if_missing=True) == blade_binary
+
+
 def test_default_blade_cli_binary_path_ignores_host_platform_blade(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

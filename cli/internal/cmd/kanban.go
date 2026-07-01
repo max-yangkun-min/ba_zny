@@ -379,6 +379,10 @@ func renderKanbanOne(data any) string {
 		b.WriteString(task.Description)
 		b.WriteString("\n")
 	}
+	if task.Status == "todo" && task.AssigneeType == "agent" {
+		b.WriteString("--\n")
+		b.WriteString("Next: 后台智能体会自动启动；前台等待卡片进入 review 后检查 PR。\n")
+	}
 	return b.String()
 }
 

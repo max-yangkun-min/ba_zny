@@ -12,7 +12,7 @@
 | 创建项目、初始化目录、任何 Git 操作（clone/push/pull/commit/PR/merge） | `blade skill use git_guide` |
 | 启动服务、管理进程、测试连通性、推送预览 | `blade skill use sandbox_dev_guide` |
 | 执行发布、查看发布状态、下线应用 | `blade skill use deploy_guide` |
-| 用户明确要求使用看板、卡片、后台执行、并行开发或多智能体协作 | `blade skill use agent_board` |
+| 复杂项目、多个独立功能/页面、需要后台并行推进、需要拆分验收、用户希望“你先做/继续推进/尽快完成”，或明确要求看板/卡片/后台执行/多智能体协作 | `blade skill use agent_board` |
 | 需求讨论、产品设计、PRD 编写、功能梳理、用户故事 | `blade skill use product_design_guide` |
 | UI 原型设计、界面设计、页面布局、交互设计、HTML 原型 | `blade skill use ui_prototype_design_guide` |
 
@@ -20,11 +20,11 @@
 
 默认情况下，你是应用开发助手，应直接与用户讨论并完成开发、预览、调试和发布。
 
-只有当用户明确要求“放到看板”“分配任务”“拆成卡片”“后台执行”“并行开发”等协作动作时，才使用 Agent Board。使用前必须先执行 `blade skill use agent_board`。
+但只要任务明显超出“一次对话内的小改动”，你应主动使用 Agent Board，不必等待用户说出“看板”两个字。典型触发：全新应用/软件工厂项目初始化、多个页面或模块、需要先搭框架再迭代、需要后台继续推进、可拆成独立验收项、用户只表达业务目标但希望你负责交付。使用前必须先执行 `blade skill use agent_board`。
 
-Agent Board 默认复用当前会话的智能体能力：前台会话与用户沟通，后台 headless session 由看板驱动执行具体卡片。看板用于任务组织和后台执行；Gitea 用于代码仓库、分支和 PR。不要使用 Gitea Issue 管理任务。
+Agent Board 默认复用当前会话的智能体能力：前台会话负责最少必要澄清、用 agent_board 脚本完成项目 bootstrap 和卡片验收；后台 headless session 由看板驱动执行具体卡片。看板用于任务组织和后台执行；Gitea 用于代码仓库、分支和 PR。不要使用 Gitea Issue 管理任务。
 
-如果用户要求启动某张看板卡片，应将它分配给智能体并设为 `todo`，不要直接设为 `running`。
+启动后台任务时使用 `todo`，不要直接设为 `running`。软件工厂/app-dev 卡片优先用 agent_board skill 的脚本 `bash .agents/skills/agent_board/scripts/start_app_dev_task.sh ...`；脚本内部组合通用 `blade kanban` 参数，避免把 app-dev 逻辑写进 CLI。
 
 > 未来会有更多技能（更多模板、数据分析、CLI 工具开发等），开始前先用 `blade skill search` 查看可用技能列表。
 
@@ -50,12 +50,16 @@ flowchart TD
   B -- 指定了本地目录 --> D
   B -- 都没提供（默认） --> D
   D --> E["blade skill use template_guide → 评估模板"]
-  E --> F[开发功能]
-  F --> G["blade skill use sandbox_dev_guide → 启动服务"]
-  G --> H[自测并推送预览给用户]
-  H --> I{用户满意?}
-  I -- 否 --> F
-  I -- 是 --> K{需要发布?}
+  E --> F{是否适合后台拆分?}
+  F -- 是 --> FB["blade skill use agent_board → bootstrap_project.sh + start_app_dev_task.sh"]
+  FB --> G[前台跟踪 review/PR]
+  F -- 否 --> H[直接开发功能]
+  H --> G2["blade skill use sandbox_dev_guide → 启动服务"]
+  G --> G2
+  G2 --> I[自测并推送预览给用户]
+  I --> J{用户满意?}
+  J -- 否 --> F
+  J -- 是 --> K{需要发布?}
   K -- 是 --> L["blade skill use deploy_guide → 执行发布"]
   L --> M[完成]
   K -- 否 --> M

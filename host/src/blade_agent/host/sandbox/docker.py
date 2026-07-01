@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import platform
+import shutil
 import subprocess
 import tarfile
 import time
@@ -194,10 +195,14 @@ def _blade_cli_binary_is_stale(binary_path: Path, cli_dir: Path) -> bool:
 def _build_default_blade_cli_binary(cli_dir: Path, output_path: Path) -> Path | None:
     arch = platform.machine().lower()
     goarch = "arm64" if arch in {"aarch64", "arm64"} else "amd64"
+    go_binary = _resolve_go_binary()
+    if go_binary is None:
+        logger.warning("构建 Blade CLI 失败，跳过注入: cli_dir=%s error=go not found", cli_dir)
+        return None
     try:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(
-            ["go", "build", "-trimpath", "-ldflags", "-s -w", "-o", str(output_path), "."],
+            [str(go_binary), "build", "-trimpath", "-ldflags", "-s -w", "-o", str(output_path), "."],
             cwd=cli_dir,
             env={**os.environ, "GOOS": "linux", "GOARCH": goarch, "CGO_ENABLED": "0"},
             check=True,
@@ -210,6 +215,33 @@ def _build_default_blade_cli_binary(cli_dir: Path, output_path: Path) -> Path | 
     if output_path.is_file() and _is_linux_elf_for_current_arch(output_path):
         return output_path
     logger.warning("构建 Blade CLI 后未得到当前架构 Linux 产物，跳过注入: %s", output_path)
+    return None
+
+
+def _resolve_go_binary() -> Path | None:
+    """Find a usable Go binary even when services start with a narrow PATH."""
+    env_value = os.environ.get("BLADE_GO_BINARY", "").strip()
+    if env_value:
+        candidate = Path(env_value).expanduser()
+        if candidate.is_file():
+            return candidate
+
+    path_value = shutil.which("go")
+    if path_value:
+        return Path(path_value)
+
+    home = Path.home()
+    candidates = [
+        home / ".local" / "go" / "bin" / "go",
+        home / "go" / "bin" / "go",
+        *sorted((home / ".local").glob("go*/bin/go"), reverse=True),
+        Path("/usr/local/go/bin/go"),
+        Path("/opt/homebrew/bin/go"),
+        Path("/usr/bin/go"),
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
     return None
 
 

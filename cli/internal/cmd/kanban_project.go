@@ -32,7 +32,6 @@ func newKanbanProjectCmd() *cobra.Command {
 	c.AddCommand(newKanbanProjectGetCmd())
 	c.AddCommand(newKanbanProjectCurrentCmd())
 	c.AddCommand(newKanbanProjectUpdateCmd())
-	c.AddCommand(newKanbanProjectBootstrapCmd())
 	return c
 }
 
@@ -80,7 +79,7 @@ func newKanbanProjectCurrentCmd() *cobra.Command {
 			if err := cli.Get("/api/agent-board/sessions/"+pathEscape(sessionID)+"/board-project", nil, &project); err != nil {
 				return err
 			}
-			return format.Render(os.Stdout, currentFormatOptions(), project, renderKanbanProject)
+			return format.Render(os.Stdout, currentFormatOptions(), project, renderKanbanProjectCurrent)
 		},
 	}
 }
@@ -127,38 +126,6 @@ func newKanbanProjectUpdateCmd() *cobra.Command {
 	return c
 }
 
-func newKanbanProjectBootstrapCmd() *cobra.Command {
-	var projectID string
-	var includePath string
-	c := &cobra.Command{
-		Use:   "bootstrap --project-id <id> [--include <path>]",
-		Short: "一次性创建或确认项目仓库并写回看板项目",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			projectID, err := requireProjectID(projectID)
-			if err != nil {
-				return err
-			}
-			cli, err := newClient()
-			if err != nil {
-				return err
-			}
-			body := map[string]any{}
-			if includePath != "" {
-				body["include_path"] = includePath
-			}
-			var project kanbanProject
-			if err := cli.Post(kanbanProjectPath(projectID)+"/bootstrap", body, &project); err != nil {
-				return err
-			}
-			return format.Render(os.Stdout, currentFormatOptions(), project, renderKanbanProject)
-		},
-	}
-	addProjectIDFlag(c, &projectID)
-	c.Flags().StringVar(&includePath, "include", "", "导入文件目录路径，初始化时提交到仓库")
-	return c
-}
-
 func kanbanProjectPath(projectID string) string {
 	return "/api/agent-board/projects/" + pathEscape(projectID)
 }
@@ -180,6 +147,20 @@ func renderKanbanProject(data any) string {
 		b.WriteString("--\n")
 		b.WriteString(project.Description)
 		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+func renderKanbanProjectCurrent(data any) string {
+	project, ok := data.(kanbanProject)
+	if !ok {
+		return fmt.Sprintf("%v\n", data)
+	}
+	var b strings.Builder
+	b.WriteString(renderKanbanProject(project))
+	if strings.TrimSpace(project.GiteaRepo) == "" {
+		b.WriteString("--\n")
+		fmt.Fprintf(&b, "Next: bash .agents/skills/agent_board/scripts/bootstrap_project.sh --project-id %d\n", project.ID)
 	}
 	return b.String()
 }

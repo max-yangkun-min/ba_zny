@@ -128,7 +128,7 @@ kill <只杀 python/uvicorn 的 PID>
 
 ### 2. Gitea 版本不兼容
 
-Gitea < 1.23 的分支保护 API 与 blade-agent 不兼容，项目 bootstrap 时 `blade kanban project bootstrap` 会返回 502。使用 Gitea >= 1.23。
+Gitea < 1.23 的分支保护 API 与 blade-agent 不兼容，项目 bootstrap 时 `bash .agents/skills/agent_board/scripts/bootstrap_project.sh` 会返回 502。使用 Gitea >= 1.23。
 
 ### 3. API Key 未自动创建
 

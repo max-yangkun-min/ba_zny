@@ -104,31 +104,23 @@ func TestKanbanProjectCurrentUsesSessionID(t *testing.T) {
 	}
 }
 
-func TestKanbanProjectBootstrapPostsOnce(t *testing.T) {
-	var count int
+func TestKanbanProjectCurrentSuggestsBootstrapWhenRepoMissing(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		count++
-		if r.Method != http.MethodPost || r.URL.Path != "/api/agent-board/projects/4/bootstrap" {
-			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
-		}
 		writeJSON(t, w, kanbanProject{
-			ID:        4,
-			Name:      "住宿登记",
-			DirPath:   "/root/住宿登记",
-			GiteaRepo: "ly/app-4",
-			Status:    "pending",
+			ID:      7,
+			Name:    "Vibe App",
+			DirPath: "/root/智能助手工作空间/sess-1",
+			Status:  "pending",
 		})
 	}))
 	defer server.Close()
 
-	out, err := runRootForTest(t, server.URL, "kanban", "project", "bootstrap", "--project-id", "4")
+	t.Setenv(envSessionID, "sess-1")
+	out, err := runRootForTest(t, server.URL, "kanban", "project", "current")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if count != 1 {
-		t.Fatalf("request count = %d", count)
-	}
-	if !strings.Contains(out, "ly/app-4") {
+	if !strings.Contains(out, "Next: bash .agents/skills/agent_board/scripts/bootstrap_project.sh --project-id 7") {
 		t.Fatalf("unexpected output:\n%s", out)
 	}
 }

@@ -14,8 +14,13 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 
 from blade_agent.host.agent_board.models import AgentBoardProject, AgentBoardTask, AgentBoardTaskStatus
-from blade_agent.server.auth import PLATFORM_USER_ID, UserDB
-from blade_agent.server.deps import get_current_user_id, get_agent_board_store, get_user_db
+from blade_agent.server.auth import AuthenticatedUser, PLATFORM_USER_ID, UserDB
+from blade_agent.server.deps import (
+    get_agent_board_store,
+    get_current_auth,
+    get_current_user_id,
+    get_user_db,
+)
 
 from ._agent_board_runtime import extract_pr_url, sync_repo_to_dir
 from ._agent_board_messages import _gitea_clone_url
@@ -24,11 +29,16 @@ from .agent_board import _resolve_dir_path, _get_user_home_or_raise
 router = APIRouter(prefix="/api/agent-board", tags=["agent-board"])
 
 
-async def _warm_gitea_cred(user_id: str) -> None:
+async def _warm_gitea_cred(user_id: str, *, bearer_token: str | None = None) -> None:
     """在线程池中阻塞预热 BO credential cache，供后续同步调用取到热缓存。"""
     from blade_agent.server.deps import get_gitea_credential
 
-    await asyncio.to_thread(get_gitea_credential, user_id, blocking=True)
+    await asyncio.to_thread(
+        get_gitea_credential,
+        user_id,
+        blocking=True,
+        bearer_token=bearer_token,
+    )
 
 _TIMEOUT = 15.0
 _PR_NUMBER_RE = re.compile(r"/(?:pulls|pull)/(?P<number>\d+)(?:$|[/?#])")
@@ -219,7 +229,10 @@ async def _repo_data(base_url: str, token: str, owner: str, repo: str) -> Any:
 def _branch_protection_allows_only_pr(raw: Any) -> bool:
     if raw.get("enable_push") is not False:
         return False
-    if raw.get("enable_force_push") is not False:
+    # Gitea 1.22 does not include enable_force_push in the branch protection
+    # response. Treat the missing field as disabled; newer versions still return
+    # False when force-push is blocked.
+    if raw.get("enable_force_push", False) is not False:
         return False
     for key in (
         "push_whitelist_usernames",
@@ -371,18 +384,25 @@ async def _commit_include_files(
 async def bootstrap_project_repo(
     project_id: int,
     body: dict | None = None,
-    user_id: str = Depends(get_current_user_id),
+    current_auth: AuthenticatedUser = Depends(get_current_auth),
     user_db: UserDB = Depends(get_user_db),
 ):
+    user_id = current_auth.user_id
     include_path = (body or {}).get("include_path", "")
     project = _get_project_or_404(project_id, user_id)
-    await _warm_gitea_cred(user_id)
+    await _warm_gitea_cred(user_id, bearer_token=current_auth.token)
     base_url = _gitea_base_url(user_id, user_db)
     token = _gitea_token(user_id, user_db)
     if not base_url:
-        raise HTTPException(400, "缺少 GITEA_URL")
+        raise HTTPException(
+            400,
+            "缺少 GITEA_URL。Stop: 项目仓库初始化不能继续；不要继续探测其它 API。请先配置用户/平台环境变量 GITEA_URL 与 GITEA_TOKEN，或启用 Blade OAuth 的 Gitea broker。",
+        )
     if not token:
-        raise HTTPException(400, "缺少 GITEA_TOKEN")
+        raise HTTPException(
+            400,
+            "缺少 GITEA_TOKEN。Stop: 项目仓库初始化不能继续；不要继续探测其它 API。请先配置用户/平台环境变量 GITEA_URL 与 GITEA_TOKEN，或启用 Blade OAuth 的 Gitea broker。",
+        )
 
     owner, repo, repo_payload, created = await _ensure_project_repo(
         project, base_url, token, skip_auto_init=bool(include_path)

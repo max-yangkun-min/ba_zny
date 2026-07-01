@@ -1,76 +1,57 @@
 # Agent Board Project Bootstrap
 
-Use this guide when an Agent Board project has just been created or when the
-foreground session needs to verify that the project is ready for board-driven
-headless work.
-
-Your goal is to make sure the project has a usable Gitea repository with a
-default branch and that the project record stores that repository.
+目标：用最少工具调用，让当前项目具备可被后台智能体 clone、开发、提交 PR 的 Gitea 仓库。
 
 ## Fast Path
 
-Use exactly one command:
+已知项目 ID 时，只执行一条命令：
 
 ```bash
-blade kanban project bootstrap --project-id <project_id>
+bash .agents/skills/agent_board/scripts/bootstrap_project.sh --project-id <project_id>
 ```
 
-If the project creation message mentions imported files in a `.include`
-directory, add the `--include` flag so those files are committed to the initial
-repository:
+如果项目创建消息提到导入文件在 `.include` 目录，加 `--include`，让后端在初始化仓库时一次性提交这些文件：
 
 ```bash
-blade kanban project bootstrap --project-id <project_id> --include <.include_path>
+bash .agents/skills/agent_board/scripts/bootstrap_project.sh --project-id <project_id> --include <.include_path>
 ```
 
-This command performs the full project repository setup in the host:
+该命令在后端一次性完成：
 
-- creates or verifies the Gitea repository;
-- if `--include` is provided, commits all files from that directory to the repo
-  before branch protection is applied;
-- initializes the default branch when a repo is created;
-- protects the default branch so direct push and force push are disabled;
-- writes the final `owner/name` repo value back to the Agent Board project;
-- returns the updated project record.
+- 创建或确认 Gitea 仓库；
+- 如传入 `--include`，把目录内容提交到初始仓库；
+- 初始化默认分支；
+- 设置默认分支保护，禁用直接 push 和 force push；
+- 把最终 `owner/name` 仓库写回 Agent Board 项目；
+- 返回更新后的项目记录和下一步提示。
 
-Do not manually call Gitea with `curl` before trying this command. Do not run
-`blade kanban project update` plus `blade kanban project get` as the default
-path; `bootstrap` already does the write and verification.
+不要先手动 curl Gitea。不要默认执行 `project update` + `project get`；bootstrap 脚本已经包含写入和校验。
 
-## Required Input
+## 缺少项目 ID
 
-The project id is provided in the project creation message. If it is missing,
-run:
+只调用一次：
 
 ```bash
 blade kanban project current
 ```
 
-## Success Criteria
+然后用输出里的 Project ID 执行 bootstrap 脚本。
 
-The project is ready for board-driven work only when
-`blade kanban project bootstrap --project-id <project_id>` succeeds and the
-output includes a non-empty `Gitea Repo`.
+## 成功标准
 
-If the current session was created only to initialize a new project, stop after
-the bootstrap command succeeds. Do not create, edit, or read project files; do
-not implement app code; do not start services; do not create board cards. Reply
-with one short sentence that the project is ready and include the final Gitea
-repo.
+项目只有在 bootstrap 脚本成功且输出包含非空 `Gitea Repo` 时，才算可交给后台卡片执行。
 
-In a normal app-dev conversation after bootstrap, create and start runnable
-cards with one command:
+如果当前会话只负责项目初始化，bootstrap 脚本成功后立即停止：不要创建/编辑/读取项目文件，不要实现应用代码，不要启动服务，不要创建卡片。只用一句话回复项目已就绪，并包含最终 Gitea Repo。
+
+普通 app-dev 对话中，bootstrap 脚本后用 skill 脚本一条命令创建并启动后台卡片；不要让 `blade kanban` 自身耦合 app-dev：
 
 ```bash
-blade kanban create --project-id <project_id> --title "<title>" --description "<self-contained task>" --agent default --solution-id app-dev --role-id default --status todo
+bash .agents/skills/agent_board/scripts/start_app_dev_task.sh create --project-id <project_id> --title "<title>" --description "<self-contained task>"
 ```
 
-## Failure Handling
+## 失败处理
 
-- If the command reports missing `GITEA_URL` or `GITEA_TOKEN`, stop and say the
-  runtime Gitea configuration is missing.
-- If the command reports branch protection failure, stop and report that the
-  project is not ready for background board work.
-- If the command reports an existing configured repo is missing, ask the user
-  whether to clear the repo or bind a different repo.
-- Do not create board cards that need code changes until bootstrap succeeds.
+- 缺少 `GITEA_URL` 或 `GITEA_TOKEN`：停止并说明运行环境缺少 Gitea 配置。
+- 分支保护失败：停止并说明项目尚不能用于后台协作。
+- 已配置仓库但仓库不存在：停止并让用户选择清空 repo 绑定或绑定另一个 repo。
+- bootstrap 脚本未成功前，不要创建需要改代码的后台卡片。

@@ -35,7 +35,7 @@ def build_project_bootstrap_message(
         include_flag = f" --include {include_dir}"
         upload_note += (
             f"\n用户导入了项目文件，已解压到 `{include_dir}`。"
-            "bootstrap 命令需要带上 `--include` 参数，将这些文件提交到仓库初始 commit。\n\n"
+            "bootstrap 脚本需要带上 `--include` 参数，将这些文件提交到仓库初始 commit。\n\n"
         )
     return (
         "本项目刚刚创建。当前会话已使用 app-dev/default 角色启动，"
@@ -49,8 +49,8 @@ def build_project_bootstrap_message(
         "不要查看 `blade kanban --help`，也不要 WebSearch。读取该 skill 后，按其中的"
         "项目初始化说明执行。\n\n"
         "项目仓库初始化必须使用一条命令完成："
-        f"`blade kanban project bootstrap --project-id {project.id}{include_flag}`。"
-        "该命令会创建或确认 Gitea 仓库、保护主分支并写回项目记录。"
+        f"`bash .agents/skills/agent_board/scripts/bootstrap_project.sh --project-id {project.id}{include_flag}`。"
+        "该脚本会创建或确认 Gitea 仓库、保护主分支并写回项目记录。"
         "命令成功后，本初始化会话的任务就完成了。不要创建、编辑或读取项目文件，"
         "不要实现应用代码，不要启动服务，也不要创建看板卡片；只用一句话报告项目已就绪"
         "以及最终 Gitea repo。\n"

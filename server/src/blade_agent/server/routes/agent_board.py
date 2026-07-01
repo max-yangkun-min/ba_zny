@@ -25,7 +25,7 @@ from blade_agent.host.agent_board.models import (
     AgentBoardTaskStatus,
 )
 from blade_agent.host.sessions import SessionStatus
-from blade_agent.server.auth import PLATFORM_USER_ID, UserDB
+from blade_agent.server.auth import AuthenticatedUser, PLATFORM_USER_ID, UserDB
 from blade_agent.server.bridge import create_socket_bridge
 from blade_agent.services.sandbox_port_pool import SandboxPortPoolExhausted
 from ._agent_board_bootstrap import start_project_bootstrap
@@ -54,6 +54,7 @@ from ._project_import_export import (
 
 from ..deps import (
     get_background_sessions,
+    get_current_auth,
     get_current_user_id,
     get_engine,
     get_agent_board_store,
@@ -61,6 +62,7 @@ from ..deps import (
     get_sandbox_port_pool,
     get_socketio_server,
     get_user_db,
+    sync_gitea_env_bucket,
 )
 
 logger = logging.getLogger(__name__)
@@ -68,7 +70,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/agent-board", tags=["agent-board"])
 APP_DEV_SOLUTION_ID = "app-dev"
 APP_DEV_DEFAULT_ROLE_ID = "default"
-
 
 
 def agent_board_project_room(project_id: int) -> str:
@@ -666,8 +667,9 @@ async def get_session_board_project(
 @router.post("/projects")
 async def create_project(
     request: Request,
-    user_id: str = Depends(get_current_user_id),
+    current_auth: AuthenticatedUser = Depends(get_current_auth),
 ):
+    user_id = current_auth.user_id
     files: list[UploadFile | StarletteUploadFile] = []
     import_zip: UploadFile | StarletteUploadFile | None = None
     content_type = request.headers.get("content-type", "")
@@ -694,6 +696,12 @@ async def create_project(
         req = CreateProjectRequest.model_validate(await request.json())
     store = get_agent_board_store()
     user_home = _get_user_home_or_raise(user_id)
+    await asyncio.to_thread(
+        sync_gitea_env_bucket,
+        user_id,
+        blocking=True,
+        bearer_token=current_auth.token,
+    )
 
     if req.create_mode == "blank":
         resolved = _resolve_dir_path(req.dir_path, user_home)
