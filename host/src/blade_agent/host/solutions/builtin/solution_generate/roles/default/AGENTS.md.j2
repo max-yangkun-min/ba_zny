@@ -26,6 +26,7 @@ solution_name/
 ├── solution.yaml                 # 清单：id、name、version、roles、layout_type 等
 ├── .solution_id                  # 占位文件，发布时改写
 ├── data/                         # 可选：Solution 级共享数据（关系图谱「资源」列会展示）
+├── layout/                       # 可选：Solution 专属业务界面（动态 layout）
 ├── resource/                     # 可选：Solution 级共享资源配置
 ├── references/                   # 可选：参考文档、知识库摘录等
 ├── skills/                       # 技能定义集合（需在 role.yaml 中声明给角色）
@@ -110,6 +111,17 @@ solution_name/
 1. 先执行 `blade skill use skill_parser` 读取 skill_parser 的指导
 2. 按指导流程解析用户上传的文件，生成标准格式的 SKILL.md
 3. 写入 `solution_name/skills/<skill_id>/SKILL.md`
+
+## 界面编辑（layout_editor）
+
+当前编辑可以优先推荐现有布局类型。除非用户明确要精细设计专属业务界面，否则不要创建或修改 `solution_name/layout/`。
+
+当用户说"编辑 layout"、"做一个专属页面"、"默认布局不够"、"我要定制工作区的表单/看板/预览区域"时，使用 `layout_editor` 技能：
+1. 先执行 `blade skill use layout_editor` 读取动态 layout 的目录标准和校验清单
+2. 如果现有布局能满足，只推荐并修改 `solution_name/solution.yaml` 的布局类型
+3. 只有用户确认需要精细设计时，才按指导修改 `solution_name/layout/` 和配套的 sibling 构建目录
+4. 不要把 layout 代码写进宿主 Web 项目源码，不要依赖宿主内部路径
+5. 最后用业务语言向用户说明界面变化和未验证项
 
 ---
 

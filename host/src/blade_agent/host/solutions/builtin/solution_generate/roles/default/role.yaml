@@ -9,4 +9,5 @@ local_skills:
   - solution_generate_guide
   - skill_parser
   - relationship_graph
+  - layout_editor
 imported_skills: []
