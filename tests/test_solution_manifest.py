@@ -213,6 +213,39 @@ def test_solution_skill_sync_only_copies_role_declared_local_skills(tmp_path: Pa
     assert not (session_skills / "review").exists()
 
 
+def test_solution_registry_scan_extra_roots_uses_lenient_loader(tmp_path: Path) -> None:
+    builtin_root = tmp_path / "builtin"
+    builtin_root.mkdir()
+    personal_root = tmp_path / "personal"
+    solution_dir = personal_root / "draft-folder"
+    (solution_dir / "roles" / "default").mkdir(parents=True)
+    (solution_dir / "solution.yaml").write_text(
+        "\n".join(
+            [
+                "id: personal-solution",
+                "name: 个人方案",
+                "version: 0.1.0",
+                "layout_type: default",
+                "roles:",
+                "  - default",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (solution_dir / "roles" / "default" / "AGENTS.md.j2").write_text(
+        "你是个人方案助手。",
+        encoding="utf-8",
+    )
+
+    registry = SolutionRegistry()
+    registry.scan(builtin_root, skill_registry=None)
+    registry.scan(personal_root, skill_registry=None, lenient=True)
+
+    solution = registry.get("personal-solution")
+    assert solution.source_dir == solution_dir
+    assert solution.name == "个人方案"
+
+
 def test_solution_registry_rejects_v3_role_private_skills(tmp_path: Path) -> None:
     solution_dir = tmp_path / "demo"
     role_dir = solution_dir / "roles" / "writer"
