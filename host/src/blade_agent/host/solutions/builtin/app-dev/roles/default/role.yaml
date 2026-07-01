@@ -15,4 +15,6 @@ local_skills:
   - product_design_guide
   - ui_prototype_design_guide
   - solution-dev
+  - solution-dev-embedded
+  - solution-dev-custom
 imported_skills: []

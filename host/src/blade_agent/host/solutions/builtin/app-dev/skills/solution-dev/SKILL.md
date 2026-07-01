@@ -123,15 +123,18 @@ imported_skills: []
 
 技能本身怎么写见 `blade skill use skill_dev_guide`。
 
-## 7. `README.md` / `logo` / `ui.json`（可选）
+## 7. 选类型：`embedded` 还是 `custom`
 
-- `README.md`：放根目录，给人看的总说明（用途、角色、用法）。推荐写。
-- `logo`：根目录 `logo.svg`/`logo.png`…，或 `logo/` 放多尺寸；也可在 `solution.yaml` 写 `logo: logo.svg` 显式指定。
-- `ui.json`：仅当 `layout_type: solution-app`（应用式界面）时需要，定义品牌、项目列表、创建表单字段。参考库里 `smart_bid` 方案的 `ui.json`。
+`solution.yaml` 的 `type` 决定方案形态，两条路，选一个，再读对应**专项指南**：
 
-## 8. 部署（仅 `type: custom`）
+| type | 什么样 | 界面/代码 | 专项指南 |
+|------|--------|-----------|----------|
+| **embedded**（内嵌，默认） | 复用平台页面，不自带前端 | 纯对话/轻量用 `layout_type: default`/`chat-only` 直接就行；要「项目列表 + 创建表单」的应用式界面用 `layout_type: solution-app` + `ui.json` | **`blade skill use solution-dev-embedded`**（讲 `ui.json` 怎么写） |
+| **custom**（自定义） | 自带前端/服务，自己写代码，用到 blade-agent 能力 | 用 **vibe-coding-v2** 模板 + `@blade-hq/agent-kit` SDK 自建 app，打包 `source_codes/` + `deploy/` | **`blade skill use solution-dev-custom`**（讲 SDK 怎么用、用哪个模板、怎么打包发布） |
 
-只有「自定义」方案（自带前端/服务）才需要 `deploy/`。`deploy/meta.yaml` 设 `install_required: true` + `docker-compose.yaml` 描述服务，平台据此真部署并探活。`type: embedded`（绝大多数情况）不需要 `deploy/`。
+- **绝大多数方案是 embedded**：一个角色 + 提示词 + 内嵌技能就够了，`type: embedded` + `layout_type: default`，连 `ui.json` 都不用——最省事。
+- 只有当平台现成页面满足不了、需要自定义界面/可视化/独立服务时，才走 custom。
+- `README.md`（推荐写）与 `logo`：见 §2；`logo` 也可在 `solution.yaml` 写 `logo: logo.svg` 显式指定。
 
 ## 9. 标准流程：写 → 发布 → 验证
 
