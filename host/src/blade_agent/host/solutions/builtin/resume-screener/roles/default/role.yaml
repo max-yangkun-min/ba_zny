@@ -1,0 +1,10 @@
+id: default
+name: 简历初筛助手
+version: "0.1.0"
+description: 解析岗位 JD 结构化要求，逐份简历匹配打分排序，给出通过/待定/不通过初筛结论
+layout_type: solution-app
+initial_mode: executing
+local_skills:
+  - jd_parse
+  - resume_match
+imported_skills: []

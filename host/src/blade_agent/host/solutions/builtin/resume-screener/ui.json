@@ -1,0 +1,52 @@
+{
+  "branding": {
+    "name": "简历初筛助手",
+    "subtitle": "Resume Screening Assistant",
+    "icon_text": "筛",
+    "icon_gradient": "from-emerald-500 to-teal-600"
+  },
+  "list": {
+    "title": "岗位筛选项目",
+    "create_button": "新建岗位筛选",
+    "card": {
+      "subtitle": "$.meta.position",
+      "stats": [
+        { "label": "候选人", "value": "$.meta.total" },
+        { "label": "通过", "value": "$.meta.passed", "color": "green" },
+        { "label": "待定", "value": "$.meta.pending", "color": "amber" }
+      ]
+    }
+  },
+  "create": {
+    "title": "新建岗位筛选",
+    "description": "粘贴岗位 JD，上传候选人简历（PDF / Word），系统将自动解析岗位要求并逐份匹配打分",
+    "submit_button": "开始筛选",
+    "sections": [
+      {
+        "id": "jd",
+        "title": "岗位要求（JD）",
+        "description": "粘贴完整的岗位 JD，包括职责、硬性条件（学历/年限/证书）、加分项（技能/项目/行业经验）",
+        "fields": [
+          {
+            "id": "jd_text",
+            "kind": "textarea",
+            "label": "岗位 JD（必填）",
+            "placeholder": "粘贴 JD：职责、硬性条件（学历/年限/证书）、加分项（技能/项目/行业经验）……"
+          }
+        ]
+      },
+      {
+        "id": "resumes",
+        "title": "上传简历",
+        "description": "可一次上传多份候选人简历，支持 PDF 和 Word 格式",
+        "fields": [
+          {
+            "id": "resume_files",
+            "kind": "file-upload",
+            "accept": [".pdf", ".doc", ".docx"]
+          }
+        ]
+      }
+    ]
+  }
+}
