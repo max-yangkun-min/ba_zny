@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from blade_agent.host.sessions import SessionInfo
 from blade_agent.host.solutions import Solution
 from blade_agent.server.deps import get_engine, get_sandbox_port_pool, get_user_db
+from blade_agent.server.solution_layout_builder import solution_has_layout
 
 MAX_UPLOAD_FILE_SIZE = 1000 * 1024 * 1024
 EXCEL_EXTENSIONS = {".xlsx", ".xls", ".xlsm", ".xlsb"}
@@ -112,6 +113,13 @@ def _solution_to_manifest_subset(
     preview = selected_preview if selected_preview is not None else getattr(solution, "preview", None)
     if preview is not None:
         result["preview"] = preview
+    if solution_has_layout(solution):
+        result["layout"] = {
+            "available": True,
+            "source_dir": "layout",
+            "entry": "index.ts",
+            "export": "SolutionLayout",
+        }
     return result
 
 

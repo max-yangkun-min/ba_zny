@@ -72,6 +72,7 @@ from .routes import (
     sessions,
     share,
     skill_data,
+    solution_layouts,
     stats,
     solution_name,
     skills,
@@ -572,6 +573,7 @@ def create_app(
     app.include_router(api_keys.router)
     app.include_router(scheduled_tasks.router)
     app.include_router(solutions.router)
+    app.include_router(solution_layouts.router)
     app.include_router(solutions.admin_router)
     if share.is_public_sharing_enabled():
         app.include_router(share.router)

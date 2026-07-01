@@ -8,6 +8,7 @@ from typing import Any
 from blade_agent.host.solutions import Solution, SolutionNotFound
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import get_current_auth, get_engine, get_user_db
+from blade_agent.server.solution_layout_builder import solution_has_layout
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse
@@ -32,6 +33,13 @@ def _solution_to_manifest_subset(solution: Solution, roles: list[Any] | None = N
     preview = getattr(solution, "preview", None)
     if preview is not None:
         result["preview"] = preview
+    if solution_has_layout(solution):
+        result["layout"] = {
+            "available": True,
+            "source_dir": "layout",
+            "entry": "index.ts",
+            "export": "SolutionLayout",
+        }
     return result
 
 

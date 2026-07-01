@@ -19,6 +19,12 @@ export interface Solution {
   initial_mode?: "planning" | "executing" | string | null
   initial_message?: string | null
   preview?: { url: string; title?: string | null } | null
+  layout?: {
+    available?: boolean
+    source_dir?: string
+    entry?: string
+    export?: string
+  } | null
   roles?: BizRole[] | null
   data?: Record<string, unknown> | null
   ui_config?: SolutionAppUiConfig | null

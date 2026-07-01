@@ -9,6 +9,7 @@ import { DefaultLayout } from "./DefaultLayout"
 import { SkillEditorLayout } from "./SkillEditorLayout"
 import { SolutionGenerateLayout } from "./SolutionGenerateLayout"
 import { BladeCoaLayout } from "./blade-coa-layout/BladeCoaLayout"
+import { DynamicSolutionLayout } from "./dynamic-solution-layout/DynamicSolutionLayout"
 import { SolutionAppWorkspace } from "./solution-app/SolutionAppWorkspace"
 import { fetchAppDevBoardProject } from "@/components/layout/AppDevBoardPanel"
 
@@ -54,6 +55,9 @@ export function SolutionShell() {
 
   if (layoutType === LayoutType.SolutionEditor) {
     return <SolutionGenerateLayout sessionId={sessionId} initialMessage={session.solution?.initial_message} />
+  }
+  if (session.solution?.layout?.available) {
+    return <DynamicSolutionLayout session={session} sessionId={sessionId} solution={session.solution} />
   }
   if (layoutType === LayoutType.SkillEditor) {
     return <SkillEditorLayout sessionId={sessionId} initialMessage={session.solution?.initial_message} />

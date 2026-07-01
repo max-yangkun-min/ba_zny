@@ -1,0 +1,80 @@
+"""Dynamic Solution layout build and asset routes."""
+
+from __future__ import annotations
+
+import mimetypes
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
+
+from blade_agent.server.auth import AuthenticatedUser
+from blade_agent.server.deps import get_current_auth, get_engine
+from blade_agent.server.solution_layout_builder import (
+    SolutionLayoutBuildError,
+    build_solution_layout,
+    resolve_layout_asset,
+    solution_has_layout,
+)
+
+router = APIRouter(prefix="/api/solutions", tags=["solution-layouts"])
+
+
+@router.get("/{solution_id}/layout/manifest")
+def get_solution_layout_manifest(
+    solution_id: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+) -> dict[str, object]:
+    del auth
+    solution = _get_solution(solution_id)
+    if not solution_has_layout(solution):
+        raise HTTPException(404, f"solution {solution_id!r} does not define a layout directory")
+    try:
+        return build_solution_layout(solution).to_manifest()
+    except SolutionLayoutBuildError as exc:
+        raise HTTPException(500, str(exc)) from exc
+
+
+@router.post("/{solution_id}/layout/build")
+def rebuild_solution_layout(
+    solution_id: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+) -> dict[str, object]:
+    del auth
+    solution = _get_solution(solution_id)
+    if not solution_has_layout(solution):
+        raise HTTPException(404, f"solution {solution_id!r} does not define a layout directory")
+    try:
+        return build_solution_layout(solution, force=True).to_manifest()
+    except SolutionLayoutBuildError as exc:
+        raise HTTPException(500, str(exc)) from exc
+
+
+@router.get("/{solution_id}/layout/assets/{build_id}/{file_path:path}")
+def get_solution_layout_asset(
+    solution_id: str,
+    build_id: str,
+    file_path: str,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+) -> FileResponse:
+    del auth
+    solution = _get_solution(solution_id)
+    try:
+        resolved = resolve_layout_asset(solution, build_id, file_path)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "layout asset not found") from exc
+    except SolutionLayoutBuildError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    media_type = mimetypes.guess_type(resolved.name)[0] or "application/octet-stream"
+    return FileResponse(
+        resolved,
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
+
+
+def _get_solution(solution_id: str):
+    engine = get_engine()
+    try:
+        return engine.solution_registry.get(solution_id)
+    except Exception as exc:
+        raise HTTPException(404, str(exc)) from exc
