@@ -496,10 +496,10 @@ export interface paths {
         put?: never;
         /**
          * Solution Register
-         * @description 把编辑中的 solution 注册到 builtin/ 目录，立即在 /solutions 页面可见。
+         * @description 把编辑中的 solution 注册到用户个人 Solution 目录，立即在 /solutions 页面可见。
          *
          *     1. 读取 solution.yaml 的 id 和 name
-         *     2. 整包复制到 ``builtin/<id>/``（目录名必须是 id，因为严格加载器要求一致）
+         *     2. 整包复制到个人目录 ``<user_solutions_root>/<id>/``（目录名必须是 id）
          *     3. 用 ``load_from_dir`` 注册到 engine 的内存 registry
          *     4. 返回 name（中文名）供前端展示
          *

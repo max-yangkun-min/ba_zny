@@ -60,8 +60,8 @@ flowchart LR
 | Solution → 角色 | Solution 包含哪些角色 | 按角色着色的贝塞尔曲线，同色贯穿该角色的整条路径 |
 | 角色 → 技能 | 角色可使用哪些技能 | 与对应 Solution→角色 连线同色 |
 
-- 若在 `roles/<id>/role.yaml` 的 `local_skills` / `imported_skills` 中**显式声明**了技能，图谱优先按声明绘制角色→技能边。
-- 若未声明，默认视为「该角色可见 Solution 内全部技能」，图谱仍会绘制角色→全部技能的连线。
+- 只有在 `roles/<id>/role.yaml` 的 `local_skills` / `imported_skills` 中声明了技能，图谱才会绘制角色→技能边。
+- 若未声明，图谱不会假设该角色可见 Solution 内全部技能；请先在 `role.yaml` 里补充角色可用技能。
 
 后端 API 还会计算 Solution→资源、技能→资源（当 `SKILL.md` 正文引用了根目录资源路径时）等关系；**当前关系图谱 Tab 主要展示 Solution→角色→技能连线**，资源列以节点卡片形式展示，点击可预览文件全文。
 

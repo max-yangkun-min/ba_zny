@@ -125,7 +125,8 @@ class Engine(
             download_cache_path=self._download_cache_path,
         )
         self._solution_registry_generation = 0
-        self._user_solutions_root = self._workspace / "solutions"
+        # 用户态/发布的 solution 落到系统用户的个人电脑目录,与 builtin 一同被注册。
+        self._user_solutions_root = self._workspace / "users" / "system" / "智能体解决方案"
         # session-scoped solutions:create_session(... session_solution=...) 写入,
         # 避免 reload_solution_registry() 丢掉草稿,也不让一个用户的草稿进
         # 全局 registry 影响其他用户。key 是 session_id(就是新建出来的那个)。

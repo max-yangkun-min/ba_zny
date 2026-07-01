@@ -6,18 +6,15 @@ import {
   useToolProviders,
 } from "@blade-hq/agent-kit/react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { BookOpen, Bot, Database, FlaskConical, Hammer, Search, Wrench } from "lucide-react"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { FlaskConical, Hammer } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
 import { WorkspaceFilesPanel } from "../workspace/WorkspaceFilesPanel"
 import { useSolutionGenerateStore } from "../../stores/solution-generate-store"
-import { SolutionResourceCategory } from "./SolutionResourceCategory"
 import { SolutionAddResourceDialog } from "./SolutionAddResourceDialog"
 import { SolutionHeader } from "./SolutionHeader"
 import {
-  buildResourceAddedKey,
   buildResourceConfigPayload,
   type ResourceCategoryConfig,
-  type ResourceCategoryKey,
   type ResourceItem,
   type SkillInfoResources,
 } from "./solution-utils"
@@ -27,10 +24,6 @@ type SolutionLeftPanelProps = {
 }
 
 export function SolutionLeftPanel({ sessionId }: SolutionLeftPanelProps) {
-  const [query, setQuery] = useState("")
-  const [expandedResources, setExpandedResources] = useState<Set<ResourceCategoryKey>>(
-    new Set(["database", "knowledge", "tools", "agent", "env"]),
-  )
   const [selectedResource, setSelectedResource] = useState<{
     item: ResourceItem
     category: ResourceCategoryConfig
@@ -85,105 +78,10 @@ export function SolutionLeftPanel({ sessionId }: SolutionLeftPanelProps) {
   const workspaceSessionId =
     effectiveWorkspaceTab === "test" && testSessionId ? testSessionId : sessionId
 
-  // Build a set of added resource IDs for quick lookup
-  const addedResourceIds = useMemo(() => {
-    const ids = new Set<string>()
-    if (skillInfo?.resources) {
-      for (const [resourceType, list] of Object.entries(skillInfo.resources)) {
-        for (const item of list) {
-          if (item.id) ids.add(buildResourceAddedKey(resourceType, String(item.id)))
-        }
-      }
-    }
-    return ids
-  }, [skillInfo])
-
-  const {
-    data: toolProviders = [],
-    error: toolsError,
-  } = useToolProviders()
-  const {
-    data: dataSources = [],
-    error: dataSourcesError,
-  } = useDataSources()
-  const {
-    data: knowledgeBases = [],
-    error: knowledgeError,
-  } = useKnowledgeBases()
-  const {
-    data: agents = [],
-    error: agentsError,
-  } = useAgents()
-
-  const toggleResource = (type: ResourceCategoryKey) => {
-    setExpandedResources((prev) => {
-      const next = new Set(prev)
-      if (next.has(type)) {
-        next.delete(type)
-      } else {
-        next.add(type)
-      }
-      return next
-    })
-  }
-
-  const resourceCategories = useMemo<ResourceCategoryConfig[]>(() => {
-    const toResourceItem = <T extends { id: string; name: string; description?: string; tags?: string[] }>(
-      item: T,
-    ): ResourceItem => ({
-      ...item,
-      id: item.id,
-      name: item.name,
-      description: item.description,
-      tags: item.tags,
-    })
-
-    const matchQuery = query.trim().toLowerCase()
-    const filterItems = (items: ResourceItem[]) =>
-      matchQuery.length === 0
-        ? items
-        : items.filter((item) => item.name.toLowerCase().includes(matchQuery))
-
-    const sortItems = (items: ResourceItem[]) =>
-      [...items].sort((a, b) => a.name.localeCompare(b.name))
-
-    return [
-      {
-        key: "tools" as const,
-        icon: <Wrench size={14} />,
-        label: "工具",
-        colorClass: "text-orange-500",
-        items: filterItems(sortItems(toolProviders.map(toResourceItem))),
-        apiType: "tools",
-      },
-      {
-        key: "database" as const,
-        icon: <Database size={14} />,
-        label: "数据源",
-        colorClass: "text-blue-500",
-        items: filterItems(sortItems(dataSources.map(toResourceItem))),
-        apiType: "datasource",
-      },
-      {
-        key: "knowledge" as const,
-        icon: <BookOpen size={14} />,
-        label: "知识库",
-        colorClass: "text-green-500",
-        items: filterItems(sortItems(knowledgeBases.map(toResourceItem))),
-        apiType: "knowledge",
-      },
-      {
-        key: "agent" as const,
-        icon: <Bot size={14} />,
-        label: "智能体",
-        colorClass: "text-violet-500",
-        items: filterItems(sortItems(agents.map(toResourceItem))),
-        apiType: "agent",
-      },
-    ]
-  }, [toolProviders, dataSources, knowledgeBases, agents, query])
-
-  const hasError = Boolean(toolsError || dataSourcesError || knowledgeError || agentsError)
+  const { data: toolProviders = [] } = useToolProviders()
+  const { data: dataSources = [] } = useDataSources()
+  const { data: knowledgeBases = [] } = useKnowledgeBases()
+  const { data: agents = [] } = useAgents()
   const hasAvailableResources =
     toolProviders.length > 0 || dataSources.length > 0 || knowledgeBases.length > 0 || agents.length > 0
 
@@ -225,24 +123,6 @@ export function SolutionLeftPanel({ sessionId }: SolutionLeftPanelProps) {
       alert(error instanceof Error ? error.message : "添加技能失败")
     } finally {
       setAddingResource(false)
-    }
-  }
-
-  const handleRemoveResource = async (item: ResourceItem, category: ResourceCategoryConfig) => {
-    try {
-      await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/skill-delete-resource`, {
-        method: "POST",
-        body: JSON.stringify({
-          type: category.apiType,
-          subtype: (item.subtype as string) || category.apiType,
-          id: item.id,
-          name: item.name,
-        }),
-      })
-      queryClient.invalidateQueries({ queryKey: ["sessions", sessionId, "skill-info"] })
-    } catch (error) {
-      console.error("Failed to remove resource:", error)
-      alert(error instanceof Error ? error.message : "移除资源失败")
     }
   }
 

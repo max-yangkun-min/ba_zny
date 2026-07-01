@@ -178,7 +178,10 @@ export function SolutionsPage() {
             <section className="flex min-h-0 flex-col">
               <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[hsl(var(--border))] px-5 py-4">
                 <div className="min-w-0">
-                  <h2 className="truncate text-base font-semibold">{selectedSolution.name}</h2>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <h2 className="truncate text-base font-semibold">{selectedSolution.name}</h2>
+                    <SolutionSourceBadge source={selectedSolution.source} />
+                  </div>
                   {selectedSolution.description ? (
                     <p className="mt-1 line-clamp-2 text-sm text-[hsl(var(--muted-foreground))]">
                       {selectedSolution.description}
@@ -296,7 +299,10 @@ function SolutionNavItem({
       )}
     >
       <span className="min-w-0">
-        <span className="block truncate text-sm font-medium">{solution.name}</span>
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-sm font-medium">{solution.name}</span>
+          <SolutionSourceBadge source={solution.source} compact />
+        </span>
         {solution.description ? (
           <span className="mt-1 block line-clamp-2 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
             {solution.description}
@@ -309,6 +315,29 @@ function SolutionNavItem({
         </span>
       ) : null}
     </button>
+  )
+}
+
+function SolutionSourceBadge({
+  source,
+  compact = false,
+}: {
+  source?: Solution["source"]
+  compact?: boolean
+}) {
+  const isPersonal = source === "personal"
+  return (
+    <span
+      className={cn(
+        "shrink-0 rounded-full border font-medium",
+        compact ? "px-1.5 py-0.5 text-[10px]" : "px-2 py-0.5 text-xs",
+        isPersonal
+          ? "border-[hsl(var(--primary)/0.35)] bg-[hsl(var(--primary)/0.08)] text-[hsl(var(--primary))]"
+          : "border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.55)] text-[hsl(var(--muted-foreground))]",
+      )}
+    >
+      {isPersonal ? "个人" : "内置"}
+    </span>
   )
 }
 

@@ -341,10 +341,10 @@ def solution_register(
     body: dict,
     user_id: str = Depends(get_current_user_id),
 ) -> dict[str, Any]:
-    """把编辑中的 solution 注册到 builtin/ 目录，立即在 /solutions 页面可见。
+    """把编辑中的 solution 注册到用户个人 Solution 目录，立即在 /solutions 页面可见。
 
     1. 读取 solution.yaml 的 id 和 name
-    2. 整包复制到 ``builtin/<id>/``（目录名必须是 id，因为严格加载器要求一致）
+    2. 整包复制到个人目录 ``<user_solutions_root>/<id>/``（目录名必须是 id）
     3. 用 ``load_from_dir`` 注册到 engine 的内存 registry
     4. 返回 name（中文名）供前端展示
 
@@ -364,69 +364,66 @@ def solution_register(
     solution_name = str(raw.get("name") or solution_id)
     if not solution_id:
         raise HTTPException(400, "solution.yaml missing required field: id")
-    # solution_id 会直接拼到 builtin 路径后面做 shutil.rmtree / copytree,
-    # 必须先校验只允许安全字符,防止 ``../shared`` 这类输入逃出 builtin 目录。
+    # solution_id 会直接拼到个人 Solution 根目录后面做 shutil.rmtree / copytree,
+    # 必须先校验只允许安全字符,防止 ``../shared`` 这类输入逃出目标目录。
     if not _SOLUTION_NAME_RE.match(solution_id):
         raise HTTPException(
             400,
             f"invalid solution id {solution_id!r}: must match {_SOLUTION_NAME_RE.pattern}",
         )
 
-    # 解析 builtin 目录路径（跟 scan_builtin 一致）
-    import importlib.resources as resources
-    import blade_agent.host.solutions as solutions_pkg
-    builtin_root = resources.files(solutions_pkg).joinpath("builtin")
-    with resources.as_file(builtin_root) as root:
-        builtin_root_resolved = Path(root).resolve()
-        target_dir = (Path(root) / solution_id).resolve()
-        # 防御性二次校验:即使校验过 solution_id 格式,也用 resolve 后
-        # 的实路径确认 target_dir 真的落在 builtin 根目录之内。
-        try:
-            target_dir.relative_to(builtin_root_resolved)
-        except ValueError:
+    user_root = engine.user_solutions_root.resolve()
+    user_root.mkdir(parents=True, exist_ok=True)
+    target_dir = (user_root / solution_id).resolve()
+    # 防御性二次校验:即使校验过 solution_id 格式,也用 resolve 后
+    # 的实路径确认 target_dir 真的落在个人 Solution 根目录之内。
+    try:
+        target_dir.relative_to(user_root)
+    except ValueError:
+        raise HTTPException(
+            400,
+            f"solution id {solution_id!r} resolves outside user solution root",
+        )
+
+    # 如果目标已存在，先删掉再复制（覆盖注册）
+    if target_dir.exists():
+        shutil.rmtree(target_dir)
+
+    # symlinks=True 保留软链而不是跟随:用户编辑中的 solution_name
+    # 可能塞一个软链指向 host 敏感文件(如 /workspace/.../.env),
+    # 默认 copytree 会跟随并把目标内容写进个人目录,造成持久化的
+    # server-side 文件泄露。保留为软链后,任何走注册目录读文件的
+    # 调用方都需要自己决定要不要 resolve,这里至少不主动把数据落盘。
+    shutil.copytree(source_dir, target_dir, symlinks=True)
+
+    # 注册到 engine 的 registry，使其立即可见
+    try:
+        engine.solution_registry.load_from_dir(
+            target_dir, skill_registry=engine.skill_registry
+        )
+    except Exception as exc:
+        # 严格加载失败时回退到 lenient 加载
+        log.warning(
+            "strict load_from_dir failed for registered solution %s: %s; "
+            "trying lenient",
+            solution_id, exc,
+        )
+        from blade_agent.host.solutions.user_solution import (
+            load_user_solution_lenient,
+        )
+        solution = load_user_solution_lenient(target_dir)
+        if solution is None:
             raise HTTPException(
                 400,
-                f"solution id {solution_id!r} resolves outside builtin root",
-            )
-
-        # 如果目标已存在，先删掉再复制（覆盖注册）
-        if target_dir.exists():
-            shutil.rmtree(target_dir)
-
-        # symlinks=True 保留软链而不是跟随:用户编辑中的 solution_name
-        # 可能塞一个软链指向 host 敏感文件(如 /workspace/.../.env),
-        # 默认 copytree 会跟随并把目标内容写进 builtin,造成持久化的
-        # server-side 文件泄露。保留为软链后,任何走 builtin 目录读文件的
-        # 调用方都需要自己决定要不要 resolve,这里至少不主动把数据落盘。
-        shutil.copytree(source_dir, target_dir, symlinks=True)
-
-        # 注册到 engine 的 registry，使其立即可见
-        try:
-            engine.solution_registry.load_from_dir(
-                target_dir, skill_registry=engine.skill_registry
-            )
-        except Exception as exc:
-            # 严格加载失败时回退到 lenient 加载
-            log.warning(
-                "strict load_from_dir failed for registered solution %s: %s; "
-                "trying lenient",
-                solution_id, exc,
-            )
-            from blade_agent.host.solutions.user_solution import (
-                load_user_solution_lenient,
-            )
-            solution = load_user_solution_lenient(target_dir)
-            if solution is None:
-                raise HTTPException(
-                    400,
-                    f"failed to load solution {solution_id!r} after copy",
-                ) from exc
-            engine.solution_registry.register(solution)
+                f"failed to load solution {solution_id!r} after copy",
+            ) from exc
+        engine.solution_registry.register(solution)
 
     return {
         "success": True,
         "solution_id": solution_id,
         "solution_name": solution_name,
+        "target_dir": str(target_dir),
         "message": f"Solution「{solution_name}」已注册到本地",
     }
 
@@ -1075,34 +1072,20 @@ def get_solution_relationship_graph(
     relationships: list[dict[str, Any]] = []
 
     # 角色 → 技能
-    # - 显式: role.yaml 的 local_skills/imported_skills
-    # - 隐式: 若角色未显式声明，则默认"所有角色可见所有 skills"（用 dashed 边表示）
-    all_skill_ids_in_solution = [s.get("id") for s in skills if s.get("id")]
+    # role.yaml 的 local_skills/imported_skills 同时决定运行期可用技能和图谱边。
     for role in roles:
         explicit_ids = list(role.get("local_skills") or []) + list(role.get("imported_skills") or [])
         explicit_ids = [str(x).strip() for x in explicit_ids if str(x).strip()]
-        if explicit_ids:
-            for sid in explicit_ids:
-                if sid in skill_map:
-                    relationships.append({
-                        "source_type": "role",
-                        "source_id": role["id"],
-                        "target_type": "skill",
-                        "target_id": sid,
-                        "relation": "uses_explicit",
-                        "implicit": False,
-                    })
-        else:
-            for sid in all_skill_ids_in_solution:
-                if sid in skill_map:
-                    relationships.append({
-                        "source_type": "role",
-                        "source_id": role["id"],
-                        "target_type": "skill",
-                        "target_id": sid,
-                        "relation": "uses",
-                        "implicit": True,
-                    })
+        for sid in explicit_ids:
+            if sid in skill_map:
+                relationships.append({
+                    "source_type": "role",
+                    "source_id": role["id"],
+                    "target_type": "skill",
+                    "target_id": sid,
+                    "relation": "uses_explicit",
+                    "implicit": False,
+                })
 
     # 技能 → 资源（若 SKILL.md 正文引用了根目录资源路径）
     skill_resource_pairs: set[tuple[str, str]] = set()

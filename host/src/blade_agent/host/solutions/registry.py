@@ -49,21 +49,41 @@ class SolutionRegistry:
         for extra in extra_roots:
             extra = Path(extra)
             if extra.is_dir():
-                registry.scan(extra, skill_registry=skill_registry)
+                registry.scan(extra, skill_registry=skill_registry, lenient=True)
         return registry
 
-    def scan(self, root: Path, *, skill_registry: Any | None = None) -> None:
+    def scan(
+        self,
+        root: Path,
+        *,
+        skill_registry: Any | None = None,
+        lenient: bool = False,
+    ) -> None:
         for solution_dir in sorted(root.iterdir(), key=lambda item: item.name):
             if not solution_dir.is_dir() or solution_dir.name.startswith("."):
+                continue
+            if solution_dir.name.endswith(".blade-build"):
                 continue
             if solution_dir.name == "default" and not (solution_dir / "solution.yaml").exists():
                 continue
             try:
                 solution = self._load_solution(solution_dir, skill_registry=skill_registry)
             except Exception as exc:
-                self._invalid_solutions[solution_dir.name] = str(exc)
-                continue
+                if not lenient:
+                    self._invalid_solutions[solution_dir.name] = str(exc)
+                    continue
+                try:
+                    from .user_solution import load_user_solution_lenient
+                    solution = load_user_solution_lenient(solution_dir)
+                except Exception as lenient_exc:
+                    self._invalid_solutions[solution_dir.name] = str(lenient_exc)
+                    continue
+                if solution is None:
+                    self._invalid_solutions[solution_dir.name] = str(exc)
+                    continue
             self._solutions[solution.id] = solution
+            self._invalid_solutions.pop(solution.id, None)
+            self._invalid_solutions.pop(solution_dir.name, None)
 
     def get(self, solution_id: str) -> Solution:
         try:

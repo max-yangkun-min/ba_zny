@@ -14,6 +14,7 @@ export interface Solution {
   name: string
   version: string
   description?: string | null
+  source?: "builtin" | "personal" | string | null
   layout_type: LayoutType | string
   initial_mode?: "planning" | "executing" | string | null
   initial_message?: string | null
