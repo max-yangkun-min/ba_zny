@@ -342,6 +342,12 @@ class PublishService:
         self._sync_lock = asyncio.Lock()
         self._reconcile_grace_seconds = reconcile_grace_seconds
         self._orphan_first_seen: dict[str, float] = {}
+        self._reconcile_task: asyncio.Task[None] | None = None
+        self._last_reconcile_at: float = 0.0
+        self._reconcile_interval: float = 60.0
+        self._deploy_cache: tuple[list[DeployRecord], float] = ([], 0.0)
+        self._deploy_cache_ttl: float = 5.0
+        self._deploy_cache_lock = asyncio.Lock()
 
     async def publish(
         self,
@@ -361,7 +367,9 @@ class PublishService:
                 workspace = self._engine.session_manager.sandbox_workspace_for_session(session_id)
                 manifest, source = load_manifest_with_source(workspace, working_dir=working_dir)
             release_root = self._engine.session_manager.workspace / ".v2_app_release"
-            release_dir = snapshot_workspace(source, release_root, session_id, manifest)
+            release_dir = await asyncio.to_thread(
+                snapshot_workspace, source, release_root, session_id, manifest,
+            )
             os_app_id = generate_os_app_id(session_id, manifest.name)
             deploy_spec = DeployAppSpec(
                 name=manifest.name,
@@ -381,13 +389,14 @@ class PublishService:
                     os_app_id=os_app_id if configured else "",
                 )
             except DeployError as exc:
-                shutil.rmtree(release_dir, ignore_errors=True)
+                await asyncio.to_thread(shutil.rmtree, release_dir, True)
                 raise PublishError(f"发布容器启动失败：{exc}") from exc
             except Exception as exc:
-                shutil.rmtree(release_dir, ignore_errors=True)
+                await asyncio.to_thread(shutil.rmtree, release_dir, True)
                 raise PublishError(f"发布容器启动失败：{exc}") from exc
             try:
-                cleanup_release_versions(
+                await asyncio.to_thread(
+                    cleanup_release_versions,
                     release_root / session_id / _safe_app_key(manifest.name), release_dir,
                 )
             except Exception:
@@ -395,6 +404,7 @@ class PublishService:
             visible = await self._deploy_manager.get_deploy(session_id, app_name=manifest.name)
             if visible is None:
                 logger.warning("published app container is not visible after deploy: session=%s", session_id)
+            self._invalidate_deploy_cache()
             if not configured:
                 return self._publish_result(record, registered=False, reason="未配置")
 
@@ -428,6 +438,7 @@ class PublishService:
             record = await self._require_owned_deploy(session_id, user_id, app_name=app_name)
             os_app_id = record.os_app_id
             await self._deploy_manager.undeploy(session_id, app_name=app_name)
+            self._invalidate_deploy_cache()
             os_registered = False
             if os_app_id and self._blade_os_client.is_configured():
                 delete_result = await self._blade_os_client.delete(os_app_id, username=username)
@@ -441,10 +452,28 @@ class PublishService:
         session_ids: set[str] | None = None,
     ) -> list[dict[str, Any]]:
         self.trigger_reconcile()
-        records = await self._deploy_manager.list_deploys(user_id=user_id)
+        records = await self._list_deploys_cached()
+        records = [r for r in records if r.user_id == user_id]
         if session_ids is not None:
             records = [r for r in records if r.session_id in session_ids]
         return [self._record_to_dict(record) for record in records]
+
+    async def _list_deploys_cached(self) -> list[DeployRecord]:
+        cached, expires = self._deploy_cache
+        now = time.monotonic()
+        if now < expires:
+            return list(cached)
+        async with self._deploy_cache_lock:
+            cached, expires = self._deploy_cache
+            now = time.monotonic()
+            if now < expires:
+                return list(cached)
+            records = await self._deploy_manager.list_deploys()
+            self._deploy_cache = (records, now + self._deploy_cache_ttl)
+            return list(records)
+
+    def _invalidate_deploy_cache(self) -> None:
+        self._deploy_cache = ([], 0.0)
 
     async def get_app(self, *, session_id: str, user_id: str, app_name: str | None = None) -> dict[str, Any]:
         record = await self._require_owned_deploy(session_id, user_id, app_name=app_name)
@@ -519,7 +548,21 @@ class PublishService:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        loop.create_task(self.reconcile())
+        if self._reconcile_task is not None and not self._reconcile_task.done():
+            return
+        now = loop.time()
+        if now - self._last_reconcile_at < self._reconcile_interval:
+            return
+        if self._sync_lock.locked():
+            return
+        self._last_reconcile_at = now
+        self._reconcile_task = loop.create_task(self._reconcile_background())
+
+    async def _reconcile_background(self) -> None:
+        try:
+            await self.reconcile()
+        except Exception:
+            logger.warning("background reconcile failed", exc_info=True)
 
     def _owned_workspace(self, session_id: str, user_id: str) -> Path:
         self._require_owned_session(session_id, user_id)

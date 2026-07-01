@@ -8,7 +8,7 @@ import logging
 import socket
 import time
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -227,7 +227,7 @@ class DeployManager:
 
             tried: set[int] = set()
             last_error: BaseException | None = None
-            for host_port in self._candidate_ports(old_port=None, exclude=tried):
+            async for host_port in self._candidate_ports(old_port=None, exclude=tried):
                 tried.add(host_port)
                 try:
                     container = await self._create_container(
@@ -323,12 +323,9 @@ class DeployManager:
                 return port
         return None
 
-    def _used_ports(self) -> set[int]:
+    async def _used_ports(self) -> set[int]:
         ports: set[int] = set()
-        containers = self._get_client().containers.list(
-            all=True,
-            filters={"label": [f"{LABEL_DEPLOY}=true"]},
-        )
+        containers = await self._list_containers()
         for container in containers:
             port = _to_int(_container_labels(container).get(LABEL_APP_HOST_PORT))
             session = _container_labels(container).get(LABEL_SESSION)
@@ -336,16 +333,16 @@ class DeployManager:
                 ports.add(port)
         return ports
 
-    def _candidate_ports(self, *, old_port: int | None, exclude: set[int]) -> Iterable[int]:
-        used_ports = self._used_ports()
+    async def _candidate_ports(self, *, old_port: int | None, exclude: set[int]) -> AsyncIterator[int]:
+        used_ports = await self._used_ports()
         if old_port is not None:
             used_ports.discard(old_port)
-            if old_port not in exclude and self._port_available(old_port):
+            if old_port not in exclude and await asyncio.to_thread(self._port_available, old_port):
                 yield old_port
         for port in range(self._port_start, self._port_end + 1):
             if port in exclude or port in used_ports:
                 continue
-            if self._port_available(port):
+            if await asyncio.to_thread(self._port_available, port):
                 yield port
 
     def _container_created_at(self, container: Any) -> float:

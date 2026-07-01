@@ -8,11 +8,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/so2liu/blade-agent/cli/internal/client"
 	"github.com/so2liu/blade-agent/cli/internal/format"
 	"github.com/spf13/cobra"
 )
+
+const deployTimeout = 3 * time.Minute
 
 const envSessionID = "BLADE_SESSION_ID"
 
@@ -136,7 +139,7 @@ blade-app.yaml 字段说明：
 			}
 			req := publishRequest{SessionID: sessionID, AppDir: appDir}
 			var resp publishResp
-			if err := cli.Post("/api/published-apps", req, &resp); err != nil {
+			if err := cli.PostWithTimeout("/api/published-apps", req, &resp, deployTimeout); err != nil {
 				return err
 			}
 			return format.Render(os.Stdout, currentFormatOptions(), resp, renderDeployResult)
