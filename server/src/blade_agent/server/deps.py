@@ -123,6 +123,16 @@ def _make_env_resolver(user_db: UserDB, runtime_store: RuntimeEnvStore, engine: 
     return resolve
 
 
+def _make_session_api_key_resolver(engine: Engine):
+    def resolve(session_id: str) -> str | None:
+        user_id = engine._resolve_session_user_id(session_id)
+        if not user_id:
+            return None
+        return _get_or_refresh_token(user_id, store=_api_key_store, bearer_token=None)
+
+    return resolve
+
+
 def init_deps(
     workspace: Path,
     skill_config: SkillSourceConfig,
@@ -187,6 +197,7 @@ def init_deps(
     set_network_env_getter(lambda: engine._network_monitor.current)
     init_auth(user_db)
     engine.set_env_resolver(_make_env_resolver(user_db, runtime_env_store, engine))
+    engine.set_session_api_key_resolver(_make_session_api_key_resolver(engine))
     engine.set_session_access_host_resolver(session_access_host_store.get)
     def _allocate_and_refresh_runtime(sid: str) -> None:
         get_sandbox_port_pool().allocate(sid)

@@ -149,8 +149,10 @@ class ChatOrchestrator:
         session_access_host_resolver: Callable[[str], Any | None] | None = None,
         profile: Any | None = None,
         session_solution_resolver: Callable[[str], Any | None] | None = None,
+        session_llm_factory: Callable[[str], LLMClient] | None = None,
     ) -> None:
         self._llm = llm
+        self._session_llm_factory = session_llm_factory
         self._profile = profile
         self._session_manager = session_manager
         self._tool_registry = tool_registry
@@ -294,8 +296,17 @@ class ChatOrchestrator:
         *,
         event_handler: EventHandler | None = None,
     ) -> Any:
+        session_llm = (
+            self._session_llm_factory(session_id)
+            if self._session_llm_factory is not None
+            else None
+        )
+
+        def _factory_with_session_llm(sid: str) -> Any:
+            return self._compactor_factory(sid, llm=session_llm)
+
         return await run_manual_compaction(
-            compactor_factory=self._compactor_factory,
+            compactor_factory=_factory_with_session_llm if session_llm else self._compactor_factory,
             session_id=session_id,
             history_store=self._session_manager.history_store(session_id),
             running_tasks=self._running_tasks,
@@ -433,11 +444,17 @@ class ChatOrchestrator:
         # 该变量未使用
         # tool_specs = mode_registry.to_llm_schema()
         available_tools = mode_registry.list_tools()
+        session_llm = (
+            self._session_llm_factory(request.session_id)
+            if self._session_llm_factory is not None
+            else self._llm
+        )
         compactor = (
             self._compactor_factory(
                 request.session_id,
                 history_store=history_store,
                 context_builder=context_builder,
+                llm=session_llm,
             )
             if self._compactor_factory is not None
             else None
@@ -722,7 +739,7 @@ class ChatOrchestrator:
             )
 
             return await agent_loop(
-                llm=self._llm,
+                llm=session_llm,
                 llm_config=llm_config,
                 system_prompt=prompt.system_prompt,
                 history=history,

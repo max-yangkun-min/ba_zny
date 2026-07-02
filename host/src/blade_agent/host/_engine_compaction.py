@@ -50,12 +50,16 @@ def build_compactor_factory(
     compaction_ratio: float,
     event_handler: EventHandler | None,
 ) -> Any:
+    default_llm = llm
+
     def _build_compactor(
         session_id: str,
         *,
         history_store: Any | None = None,
         context_builder: Any | None = None,
+        llm: LLMClientProtocol | None = None,
     ) -> Compactor:
+        effective_llm = llm or default_llm
         resolved_history_store = history_store or session_manager.history_store(session_id)
         session_config = session_manager.get_session_config(session_id)
         model = session_config.model or profile.model
@@ -85,7 +89,7 @@ def build_compactor_factory(
                     enable_thinking=enable_thinking,
                     context_window=compaction_window,
                 )
-                prepare_history = getattr(llm, "prepare_history", None)
+                prepare_history = getattr(effective_llm, "prepare_history", None)
                 token_counter = TokenizerMessageTokenCounter(
                     tokenizer=TokenizerClient(
                         TokenizerClientConfig(
@@ -122,12 +126,11 @@ def build_compactor_factory(
                 artifacts_root=session_manager.artifacts_dir(session_id),
             ),
             summarizer=Summarizer(
-                llm,
+                effective_llm,
                 llm_config=LLMRequestConfig(
                     model=model,
                     enable_thinking=False,
                     context_window=compaction_window,
-                    # 主 agent 触发的压缩；agent_id 默认 main、role=compaction
                     extra_headers=build_eval_headers(session_id, call_role="compaction") or None,
                 ),
             ),

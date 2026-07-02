@@ -99,7 +99,7 @@ class EngineMemoryMixin:
                 else None
             )
             manager = MemoryManagerAgent(
-                llm=self._llm,
+                llm=self._get_session_llm(session_id),
                 service=self._memory_service,
                 store=self._memory_store,
             )
@@ -118,7 +118,7 @@ class EngineMemoryMixin:
             memories = await extract_memories(
                 self._profile,
                 pending["messages"],
-                llm_client=self._llm,
+                llm_client=self._get_session_llm(session_id),
                 trace_context=pending.get("trace_context"),
             )
         except Exception:
@@ -144,7 +144,7 @@ class EngineMemoryMixin:
                         self._profile,
                         new_batch,
                         candidates,
-                        llm_client=self._llm,
+                        llm_client=self._get_session_llm(session_id),
                         trace_context=pending.get("trace_context"),
                     )
                 except Exception:

@@ -67,6 +67,7 @@ class LLMRequestConfig:
     enable_thinking: bool | None = None
     extra_headers: dict[str, str] | None = None
     context_window: int = 0
+    api_key: str | None = None
 
     def with_extra_headers(self, headers: dict[str, str] | None) -> LLMRequestConfig:
         return replace(self, extra_headers=headers)

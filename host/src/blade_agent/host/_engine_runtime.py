@@ -65,6 +65,26 @@ def _resolve_user_home_host_path(session: Any | None) -> Path | None:
 
 
 class EngineRuntimeMixin:
+
+    def set_session_api_key_resolver(self, resolver: Any) -> None:
+        self._session_api_key_resolver = resolver
+
+    def _resolve_session_api_key(self, session_id: str) -> str | None:
+        if self._session_api_key_resolver is None:
+            return None
+        try:
+            return self._session_api_key_resolver(session_id)
+        except Exception:
+            logger.warning("session api key resolver failed for session %s", session_id, exc_info=True)
+            return None
+
+    def _get_session_llm(self, session_id: str) -> Any:
+        from .llm.session_client import SessionScopedLLMClient
+        api_key = self._resolve_session_api_key(session_id)
+        if not api_key:
+            return self._llm
+        return SessionScopedLLMClient(self._llm, api_key)
+
     def _resolve_user_home_host_path(self, session: Any | None) -> Path | None:
         return _resolve_user_home_host_path(session)
 
@@ -165,7 +185,7 @@ class EngineRuntimeMixin:
             skill_registry=self._skill_registry,
             solution_registry=self._solution_registry,
             prompt_builder=self._prompt_builder,
-            llm=self._llm,
+            llm=self._get_session_llm(request.context.session_id),
             event_handler=self._event_handler,
             tracing_provider=self._tracing_provider,
             memory_store=self._memory_store,

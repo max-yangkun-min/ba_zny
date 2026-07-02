@@ -217,6 +217,7 @@ class Engine(
                     client=memory_client,
                 )
         self._env_resolver: EnvResolver | None = None
+        self._session_api_key_resolver: Callable[[str], str | None] | None = None
         self._session_access_host_resolver: Callable[[str], Any | None] | None = None
         if tool_registry is None:
             self._register_builtin_providers(self._execution_runtime)
@@ -284,6 +285,7 @@ class Engine(
                 compaction_ratio=config.compaction_ratio,
                 event_handler=self._event_handler,
             ),
+            session_llm_factory=self._get_session_llm,
             compaction_enabled=config.compaction_ratio > 0,
             env_resolver=self._resolve_tool_env,
             sandbox_agents_md_resolver=getattr(
@@ -948,7 +950,7 @@ class Engine(
 
         intent_before = session.intent or ""
         generated_title = await maybe_generate_session_title(
-            self._llm,
+            self._get_session_llm(session_id),
             self._profile,
             pending.get("first_user_input", ""),
             pending.get("first_assistant_output", ""),

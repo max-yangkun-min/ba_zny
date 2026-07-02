@@ -231,6 +231,7 @@ class LLMProfile:
             ),
             extra_headers=headers,
             backend=backend,
+            api_key=config.api_key or self.api_key,
         )
 
 
