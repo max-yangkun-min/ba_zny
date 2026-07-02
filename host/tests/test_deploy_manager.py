@@ -45,6 +45,9 @@ class _FakeContainer:
         self.reload_statuses = reload_statuses or []
         self.reload_error: Exception | None = None
         self.exec_results: list[int] = [0]
+        self.exec_error: Exception | None = None
+        self.log_text = b"Traceback: app crashed"
+        self.update_calls: list[dict[str, Any]] = []
 
     def reload(self) -> None:
         self.reload_count += 1
@@ -70,8 +73,16 @@ class _FakeContainer:
 
     def exec_run(self, command: list[str]):
         self.last_exec_command = command
+        if self.exec_error is not None:
+            raise self.exec_error
         exit_code = self.exec_results.pop(0) if self.exec_results else 1
         return exit_code, b""
+
+    def logs(self, tail: int = 50) -> bytes:
+        return self.log_text
+
+    def update(self, **kwargs: Any) -> None:
+        self.update_calls.append(kwargs)
 
 
 class _FakeContainers:
@@ -82,6 +93,7 @@ class _FakeContainers:
         self.next_reload_statuses: list[str] | None = None
         self.next_reload_error: Exception | None = None
         self.next_exec_results: list[int] | None = None
+        self.next_exec_error: Exception | None = None
 
     def list(self, *, all: bool = False, filters: dict[str, Any] | None = None) -> list[_FakeContainer]:
         del all
@@ -111,9 +123,11 @@ class _FakeContainers:
         container.reload_error = self.next_reload_error
         if self.next_exec_results is not None:
             container.exec_results = self.next_exec_results
+        container.exec_error = self.next_exec_error
         self.next_reload_statuses = None
         self.next_reload_error = None
         self.next_exec_results = None
+        self.next_exec_error = None
         self.items.append(container)
         return container
 
@@ -172,7 +186,10 @@ async def test_deploy_reuses_existing_session_port_and_removes_old_after_success
     assert call["labels"][LABEL_DEPLOY] == "true"
     assert call["labels"][LABEL_SESSION] == "s1"
     assert call["labels"][LABEL_USER_ID] == "u1"
-    assert call["restart_policy"] == {"Name": "unless-stopped"}
+    # 重启策略延迟到健康检查通过后设置，避免启动失败的容器无限重启
+    assert "restart_policy" not in call
+    new_container = [container for container in client.containers.items if container is not old][0]
+    assert new_container.update_calls == [{"restart_policy": {"Name": "unless-stopped"}}]
     assert call["working_dir"] == "/root/智能助手工作空间/s1"
     assert call["environment"]["HOME"] == "/root"
     assert call["extra_hosts"] == {"host.docker.internal": "host-gateway"}
@@ -252,6 +269,7 @@ async def test_deploy_removes_new_and_keeps_old_when_bridge_address_port_never_r
         startup_probe_delay_sec=0,
         port_ready_timeout_sec=0,
         port_ready_interval_sec=0,
+        log_collect_delay_sec=0,
     )
 
     with pytest.raises(Exception, match="应用未在声明端口 3000 就绪"):
@@ -374,9 +392,10 @@ async def test_deploy_removes_new_and_keeps_old_when_start_command_exits(tmp_pat
         port_available=lambda port: port != 25001,
         port_range=(25001, 25001),
         startup_probe_delay_sec=0,
+        log_collect_delay_sec=0,
     )
 
-    with pytest.raises(Exception, match="启动命令已退出"):
+    with pytest.raises(Exception, match="启动命令已退出") as exc_info:
         await manager.deploy(
             session_id="s1",
             user_id="u1",
@@ -384,7 +403,71 @@ async def test_deploy_removes_new_and_keeps_old_when_start_command_exits(tmp_pat
             release_dir=tmp_path,
         )
 
+    assert "Traceback: app crashed" in str(exc_info.value)
     assert old.stopped is True
+    assert old.removed is False
+    assert old.status == "running"
+    new_container = [container for container in client.containers.items if container is not old][0]
+    assert new_container.removed is True
+    assert new_container.update_calls == []
+
+
+@pytest.mark.asyncio
+async def test_deploy_survives_exec_conflict_and_returns_logs(tmp_path: Path) -> None:
+    """容器在端口探测期间退出时，exec 的 409 冲突不应穿透，而应返回容器日志。"""
+    client = _FakeClient()
+    client.containers.next_reload_statuses = ["running", "running", "running", "exited"]
+    client.containers.next_exec_error = RuntimeError(
+        "409 Client Error: container is restarting"
+    )
+    manager = DeployManager(
+        client=client,
+        port_available=lambda port: True,
+        port_range=(25001, 25001),
+        startup_probe_delay_sec=0,
+        port_ready_timeout_sec=5,
+        port_ready_interval_sec=0,
+        log_collect_delay_sec=0,
+    )
+
+    with pytest.raises(Exception, match="启动命令已退出") as exc_info:
+        await manager.deploy(
+            session_id="s1",
+            user_id="u1",
+            manifest=DeployAppSpec(name="App", start="python app.py", port=8080),
+            release_dir=tmp_path,
+        )
+
+    message = str(exc_info.value)
+    assert "409" not in message
+    assert "Traceback: app crashed" in message
+    assert client.containers.items[0].removed is True
+
+
+@pytest.mark.asyncio
+async def test_deploy_fails_when_app_dies_right_after_port_ready(tmp_path: Path) -> None:
+    """端口就绪后、重启策略生效前崩溃的应用不能被当成发布成功。"""
+    old = _deploy_container("s1", "u1", 25010)
+    client = _FakeClient([old])
+    client.containers.next_reload_statuses = ["running", "running", "running", "exited"]
+    manager = DeployManager(
+        client=client,
+        port_available=lambda port: port != 25010,
+        startup_probe_delay_sec=0,
+        port_ready_timeout_sec=1,
+        port_ready_interval_sec=0,
+        log_collect_delay_sec=0,
+    )
+
+    with pytest.raises(Exception, match="启动命令已退出") as exc_info:
+        await manager.deploy(
+            session_id="s1",
+            user_id="u1",
+            manifest=DeployAppSpec(name="Old app", start="python app.py", port=3000),
+            release_dir=tmp_path,
+        )
+
+    assert "Traceback: app crashed" in str(exc_info.value)
     assert old.removed is False
     assert old.status == "running"
     new_container = [container for container in client.containers.items if container is not old][0]

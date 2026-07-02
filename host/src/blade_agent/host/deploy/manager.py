@@ -157,6 +157,7 @@ class DeployManager:
         startup_probe_delay_sec: float = 1.5,
         port_ready_timeout_sec: float = 30.0,
         port_ready_interval_sec: float = 1.0,
+        log_collect_delay_sec: float = 5.0,
         network_env_getter: Callable[[], NetworkEnv] | None = None,
     ) -> None:
         self._image = image
@@ -170,6 +171,7 @@ class DeployManager:
         self._startup_probe_delay_sec = startup_probe_delay_sec
         self._port_ready_timeout_sec = port_ready_timeout_sec
         self._port_ready_interval_sec = port_ready_interval_sec
+        self._log_collect_delay_sec = log_collect_delay_sec
         self._network_env_getter = network_env_getter
         self._lock = asyncio.Lock()
 
@@ -420,7 +422,8 @@ class DeployManager:
             "network_mode": "bridge",
             "extra_hosts": spec.extra_hosts,
             "ports": {f"{manifest.port}/tcp": host_port},
-            "restart_policy": {"Name": "unless-stopped"},
+            # 创建时不设置重启策略：应用启动即崩时容器直接退出，
+            # 便于收集报错日志返回给智能体；健康检查通过后再补上 unless-stopped
             "mem_limit": self._mem_limit,
             "cpu_shares": self._cpu_shares,
             "pids_limit": self._pids_limit,
@@ -442,10 +445,28 @@ class DeployManager:
                 raise DeployError(f"部署容器启动命令已退出\n\n容器日志:\n{logs}")
             if not await self._wait_for_container_port(container, manifest.port):
                 logs = await self._collect_container_logs(container)
+                exited = getattr(container, "status", "") != "running"
                 await asyncio.to_thread(container.remove, force=True)
+                if exited:
+                    raise DeployError(f"部署容器启动命令已退出\n\n容器日志:\n{logs}")
                 raise DeployError(
                     f"应用未在声明端口 {manifest.port} 就绪，请检查 blade-app.yaml 的 port 与启动命令是否匹配\n\n容器日志:\n{logs}"
                 )
+            try:
+                await asyncio.to_thread(container.update, restart_policy={"Name": "unless-stopped"})
+            except Exception:
+                logger.warning(
+                    "failed to set restart policy on deploy container: container=%s",
+                    getattr(container, "name", "") or getattr(container, "id", ""),
+                    exc_info=True,
+                )
+            # 应用可能在端口就绪后、重启策略生效前的窗口内崩溃——此时容器
+            # 不会被 Docker 自动拉起。最后复查一次，避免把死容器当发布成功
+            await asyncio.wait_for(asyncio.to_thread(container.reload), timeout=10)
+            if getattr(container, "status", "") != "running":
+                logs = await self._collect_container_logs(container)
+                await asyncio.to_thread(container.remove, force=True)
+                raise DeployError(f"部署容器启动命令已退出\n\n容器日志:\n{logs}")
         except Exception:
             try:
                 await asyncio.to_thread(container.remove, force=True)
@@ -455,7 +476,8 @@ class DeployManager:
         return container
 
     async def _collect_container_logs(self, container: Any, tail: int = 50) -> str:
-        await asyncio.sleep(5)
+        if self._log_collect_delay_sec > 0:
+            await asyncio.sleep(self._log_collect_delay_sec)
         try:
             logs: bytes = await asyncio.to_thread(container.logs, tail=tail)
             return logs.decode("utf-8", errors="replace").strip() or "(empty)"
@@ -465,6 +487,9 @@ class DeployManager:
     async def _wait_for_container_port(self, container: Any, port: int) -> bool:
         deadline = time.monotonic() + self._port_ready_timeout_sec
         while True:
+            await asyncio.wait_for(asyncio.to_thread(container.reload), timeout=10)
+            if getattr(container, "status", "") != "running":
+                return False
             if await asyncio.to_thread(self._probe_container_port, container, port):
                 return True
             if time.monotonic() >= deadline:
@@ -494,7 +519,12 @@ class DeployManager:
                 "s.close()\n"
             ),
         ]
-        exit_code, _output = container.exec_run(command)
+        try:
+            exit_code, _output = container.exec_run(command)
+        except Exception:
+            # 容器在探测瞬间退出/重启会导致 exec 报 409，视为探测失败，
+            # 由 _wait_for_container_port 的状态检查决定是否终止等待
+            return False
         return int(exit_code) == 0
 
     async def _remove_containers(

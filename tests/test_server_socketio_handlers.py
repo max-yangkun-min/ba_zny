@@ -243,6 +243,105 @@ async def test_chat_send_allows_executing_resume_with_askuser_answer(
 
 
 @pytest.mark.asyncio
+async def test_chat_append_without_active_chat_downgrades_to_chat_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+
+    engine = _FakeEngine(mode="executing")
+    background_sessions: dict[str, object] = {}
+    emitted: list[tuple[str, dict[str, object]]] = []
+
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_background_sessions",
+        lambda: background_sessions,
+    )
+
+    async def fake_get_session(sid: str) -> dict[str, str]:
+        assert sid == "sid-1"
+        return {"user_id": "user-1"}
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del to, room
+        emitted.append((event, data))
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    await sio.handlers["/"]["chat:append"](
+        "sid-1",
+        {"session_id": "session01", "message": "补充说明"},
+    )
+
+    task = background_sessions["session01"]
+    await task
+
+    assert len(engine.chat_calls) == 1
+    assert engine.chat_calls[0]["message"] == "补充说明"
+    assert not any(event == "system:error" for event, _ in emitted)
+
+
+@pytest.mark.asyncio
+async def test_chat_append_with_active_chat_queues_pending_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+
+    engine = _FakeEngine(mode="executing")
+    running = asyncio.get_running_loop().create_future()
+    background_sessions: dict[str, object] = {"session01": running}
+    emitted: list[tuple[str, dict[str, object]]] = []
+    queued: list[tuple[str, str]] = []
+
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_background_sessions",
+        lambda: background_sessions,
+    )
+    monkeypatch.setattr(
+        socketio_handlers,
+        "append_pending_user_message",
+        lambda session_id, message: queued.append((session_id, message)),
+    )
+
+    async def fake_get_session(sid: str) -> dict[str, str]:
+        assert sid == "sid-1"
+        return {"user_id": "user-1"}
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del to, room
+        emitted.append((event, data))
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    await sio.handlers["/"]["chat:append"](
+        "sid-1",
+        {"session_id": "session01", "message": "补充说明"},
+    )
+    running.cancel()
+
+    assert queued == [("session01", "补充说明")]
+    assert engine.chat_calls == []
+    assert any(event == "chat:append:ack" for event, _ in emitted)
+
+
+@pytest.mark.asyncio
 async def test_chat_send_passes_headless_fields_to_engine(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

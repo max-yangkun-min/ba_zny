@@ -901,7 +901,14 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             return
         bg_task = get_background_sessions().get(sid_val)
         if bg_task is None or bg_task.done():
-            await sio.emit("system:error", {"message": "No active chat", "session_id": sid_val}, to=sid)
+            # 前端依据本地 isStreaming 决定走 append 还是 send，该状态可能过期
+            # （chat:end 事件丢失、服务重启等）。此时降级为一次新的 chat:send，
+            # 保证用户消息不丢，而不是报 "No active chat" 把会话打成失败态。
+            log.info(
+                "chat:append downgraded to chat:send for session %s (no active chat)",
+                sid_val,
+            )
+            await chat_send(sid, {"session_id": sid_val, "message": msg})
             return
         append_pending_user_message(sid_val, msg)
         await sio.emit("chat:append:ack", {"session_id": sid_val}, to=sid)
