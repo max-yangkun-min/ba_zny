@@ -1,8 +1,9 @@
-import { apiFetch, useChatStore, useSessionStore } from "@blade-hq/agent-kit/react"
+import { apiFetch, useSessionStore } from "@blade-hq/agent-kit/react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { FlaskConical, Loader2, RefreshCw, AlertCircle, CheckCircle2, ChevronDown, ChevronRight, User, BookOpen, MessageSquare, FileText, Download, Tag } from "lucide-react"
+import { FlaskConical, Loader2, RefreshCw, AlertCircle, CheckCircle2, ChevronDown, ChevronRight, User, BookOpen, MessageSquare, FileText, Download, Tag, Maximize2 } from "lucide-react"
 import { useEffect, useState, useCallback } from "react"
 import { useSolutionGenerateStore } from "../../stores/solution-generate-store"
+import { SolutionGeneratePreviewPanel } from "./SolutionGeneratePreviewPanel"
 
 type SkillMeta = {
   name?: string
@@ -36,11 +37,10 @@ type SolutionInfo = {
 /**
  * Solution 测试面板。
  *
- * 交互核心：把"选/换角色"和"后端交互"解耦。
+ * 交互核心：右侧常驻测试预览，不切换左侧/中间编辑会话。
  * - 选/换角色：只更新本地 selectedRoleId，不调后端，UI 立即响应。
- * - 「进入测试环境」：首次创建 test session，携带当前 selectedRoleId。
- * - 「重新加载测试」：用当前 selectedRoleId 调后端 reset + 清空聊天；selectedRoleId 保持不变。
- * - 「返回编辑」：仅切 tab，不动后端。
+ * - 「开启新对话」：创建新的 test session，携带当前 selectedRoleId。
+ * - 「刷新 UI」：重新构建并刷新预览界面，不清空测试对话。
  *
  * selectedRoleId 只在「切换 Solution」或「role 列表变化导致选中项失效」时才被重置。
  */
@@ -58,8 +58,7 @@ export function SkillTestPanel({
   const incrementTestSessionResetVersion = useSolutionGenerateStore(
     (s) => s.incrementTestSessionResetVersion,
   )
-  const activeWorkspaceTab = useSolutionGenerateStore((s) => s.activeWorkspaceTab)
-  const setActiveWorkspaceTab = useSolutionGenerateStore((s) => s.setActiveWorkspaceTab)
+  const testSessionResetVersion = useSolutionGenerateStore((s) => s.testSessionResetVersion)
 
   // 拉 solution-info: roles + 已有 test session id
   const { data: solutionInfo } = useQuery({
@@ -106,12 +105,21 @@ export function SkillTestPanel({
 
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [autoStarted, setAutoStarted] = useState(false)
   // 当前展开详情的角色 id（单选，多角色列表里只允许同时展开一个）
   const [expandedRoleId, setExpandedRoleId] = useState<string | null>(null)
 
-  const isInTestMode = activeWorkspaceTab === "test"
-  const hasTestSession = !!solutionTestSessionId
+  const currentTestSessionId = solutionTestSessionId || solutionInfo?.solution_test_session_id || null
+  const hasTestSession = !!currentTestSessionId
+  const isInTestMode = hasTestSession
   const selectedRole = roles.find((r) => r.id === selectedRoleId) ?? null
+  const fullscreenPreviewUrl =
+    effectiveSessionId && currentTestSessionId && solutionInfo?.solution_id
+      ? `/sol/${encodeURIComponent(solutionInfo.solution_id)}/sess/${encodeURIComponent(currentTestSessionId)}?${new URLSearchParams({
+          file_from: effectiveSessionId,
+          v: String(testSessionResetVersion),
+        }).toString()}`
+      : null
 
   // ===== Actions =====
 
@@ -122,8 +130,8 @@ export function SkillTestPanel({
     setError(null)
   }
 
-  /** 进入测试环境:首次创建 test session,带上当前选中的角色。 */
-  const handleEnterTest = async () => {
+  /** 开启新对话：创建一个新的测试会话，带上当前选中的角色。 */
+  const handleStartNewConversation = useCallback(async () => {
     if (!effectiveSessionId) return
     const roleId = resolveEffectiveRoleId()
     if (!roleId) return
@@ -139,53 +147,70 @@ export function SkillTestPanel({
         },
       )) as { test_session_id: string }
       setSolutionTestSessionId(result.test_session_id)
-      setActiveWorkspaceTab("test")
       // 让 solution-info 重新拉,这样"已有 test session id"会被后端填上
       queryClient.invalidateQueries({
         queryKey: ["sessions", effectiveSessionId, "solution-info"],
       })
     } catch (err) {
-      setError(err instanceof Error ? err.message : "创建测试环境失败")
+      setError(err instanceof Error ? err.message : "开启新对话失败")
     } finally {
       setIsLoading(false)
     }
-  }
+  }, [effectiveSessionId, queryClient, resolveEffectiveRoleId, setSolutionTestSessionId])
 
-  /**
-   * 重新加载测试:
-   * - 用当前 selectedRoleId 重置后端 test session
-   * - 清空本地聊天记录
-   * - 触发 SolutionGeneratePage 重新 attach test session room
-   * selectedRoleId 保持不变(用户可能选了同一个角色点 reload,或新选了一个再 reload)
-   */
-  const handleReloadTest = async () => {
-    if (!effectiveSessionId || !solutionTestSessionId) return
-    const roleId = resolveEffectiveRoleId()
+  useEffect(() => {
+    if (autoStarted || hasTestSession || isLoading) return
+    if (!effectiveSessionId || !resolveEffectiveRoleId()) return
+    setAutoStarted(true)
+    void handleStartNewConversation()
+  }, [autoStarted, effectiveSessionId, handleStartNewConversation, hasTestSession, isLoading, resolveEffectiveRoleId])
 
+  /** 刷新 UI：重新构建动态 layout 并刷新预览查询，不重置测试对话。 */
+  const handleRefreshUi = async () => {
+    if (!effectiveSessionId) return
     setIsLoading(true)
     setError(null)
     try {
-      await apiFetch(
-        `/api/sessions/${encodeURIComponent(solutionTestSessionId)}/reset-solution-test`,
+      const refreshResult = await apiFetch<{ success?: boolean }>(
+        currentTestSessionId
+          ? `/api/sessions/${encodeURIComponent(currentTestSessionId)}/init-solution-test`
+          : `/api/sessions/${encodeURIComponent(effectiveSessionId)}/solution-layout/build`,
         {
           method: "POST",
           body: JSON.stringify({
             source_session_id: effectiveSessionId,
-            ...(roleId ? { biz_role_id: roleId } : {}),
+            ...(resolveEffectiveRoleId() ? { biz_role_id: resolveEffectiveRoleId() } : {}),
           }),
         },
       )
-      useChatStore.getState().clearMessages(solutionTestSessionId)
+      if (refreshResult && refreshResult.success === false) {
+        throw new Error("Solution 测试环境刷新失败，请检查 solution_name 配置")
+      }
+      await queryClient.invalidateQueries({
+        queryKey: ["solution-generate", "preview-test"],
+      })
+      if (currentTestSessionId) {
+        await queryClient.invalidateQueries({
+          queryKey: ["solution-generate", "preview-test", "session", currentTestSessionId],
+        })
+        await queryClient.refetchQueries({
+          queryKey: ["solution-generate", "preview-test", "session", currentTestSessionId],
+        })
+      }
+      await queryClient.invalidateQueries({
+        queryKey: ["solution-layout-manifest"],
+      })
       incrementTestSessionResetVersion()
     } catch (err) {
-      setError(err instanceof Error ? err.message : "重新加载失败")
+      setError(err instanceof Error ? err.message : "刷新 UI 失败")
     } finally {
       setIsLoading(false)
     }
   }
 
-  const handleBackToEdit = () => {
-    setActiveWorkspaceTab("solution")
+  const handleOpenFullscreenPreview = () => {
+    if (!fullscreenPreviewUrl) return
+    window.open(fullscreenPreviewUrl, "_blank", "noopener,noreferrer")
   }
 
   // ===== Render =====
@@ -210,6 +235,61 @@ export function SkillTestPanel({
     )
   }
 
+  if (hasTestSession) {
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <div className="flex min-h-14 items-center gap-3 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-violet-500/15 text-violet-400">
+            <FlaskConical size={16} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">预览测试</h3>
+            <p className="mt-0.5 truncate text-xs text-[hsl(var(--muted-foreground))]">
+              {selectedRole ? `当前角色：${selectedRole.name || selectedRole.id}` : "正在使用测试环境"}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleStartNewConversation}
+            disabled={isLoading}
+            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-violet-500 px-3 text-xs font-medium text-white transition-colors hover:bg-violet-600 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {isLoading ? <Loader2 size={12} className="animate-spin" /> : <FlaskConical size={12} />}
+            开启新对话
+          </button>
+          <button
+            type="button"
+            onClick={handleRefreshUi}
+            disabled={isLoading}
+            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-[hsl(var(--border))] px-3 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {isLoading ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+            刷新 UI
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenFullscreenPreview}
+            disabled={!fullscreenPreviewUrl}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
+            aria-label="全屏显示"
+            title="全屏显示"
+          >
+            <Maximize2 size={13} />
+          </button>
+        </div>
+        {error && (
+          <div className="mx-4 mt-3 flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+            <AlertCircle size={14} className="mt-0.5 shrink-0" />
+            <span className="leading-relaxed">{error}</span>
+          </div>
+        )}
+        <div className="min-h-0 flex-1">
+          <SolutionGeneratePreviewPanel editorSessionId={effectiveSessionId} />
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="flex h-full flex-col gap-4 p-5">
       {/* 状态概览 */}
@@ -229,9 +309,9 @@ export function SkillTestPanel({
             <FlaskConical size={18} />
           </div>
           <div className="min-w-0 flex-1">
-            <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">Solution 测试</h3>
+            <h3 className="text-sm font-semibold text-[hsl(var(--foreground))]">预览测试</h3>
             <p className="mt-0.5 truncate text-xs text-[hsl(var(--muted-foreground))]">
-              {isInTestMode ? "当前在测试工作区" : "准备好后点击下方按钮进入测试环境"}
+              选择角色后开启新对话，右侧预览会使用测试会话
             </p>
           </div>
           <div
@@ -266,7 +346,7 @@ export function SkillTestPanel({
             </h4>
             {selectedRole && (
               <span className="text-[10px] text-[hsl(var(--muted-foreground))]/70">
-                点「重新加载测试」生效
+                点「开启新对话」生效
               </span>
             )}
           </div>
@@ -336,36 +416,25 @@ export function SkillTestPanel({
 
       {/* 操作按钮 */}
       <section className="flex flex-col gap-2">
-        {!isInTestMode ? (
-          <button
-            type="button"
-            onClick={handleEnterTest}
-            disabled={isLoading || !resolveEffectiveRoleId()}
-            className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-violet-500 px-4 text-sm font-medium text-white transition-colors hover:bg-violet-600 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {isLoading ? (
-              <Loader2 size={14} className="animate-spin" />
-            ) : (
-              <FlaskConical size={14} />
-            )}
-            进入测试环境
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={handleBackToEdit}
-            disabled={isLoading}
-            className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-[hsl(var(--border))] px-4 text-sm font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:opacity-50"
-          >
-            返回编辑
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={handleStartNewConversation}
+          disabled={isLoading || !resolveEffectiveRoleId()}
+          className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-violet-500 px-4 text-sm font-medium text-white transition-colors hover:bg-violet-600 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {isLoading ? (
+            <Loader2 size={14} className="animate-spin" />
+          ) : (
+            <FlaskConical size={14} />
+          )}
+          开启新对话
+        </button>
 
         <button
           type="button"
-          onClick={handleReloadTest}
-          disabled={isLoading || !hasTestSession}
-          title={hasTestSession ? "用当前 Solution + 当前选中角色刷新测试会话" : "请先进入测试环境"}
+          onClick={handleRefreshUi}
+          disabled={isLoading}
+          title="重新构建并刷新预览 UI"
           className="inline-flex h-9 items-center justify-center gap-2 rounded-lg border border-[hsl(var(--border))] px-4 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
         >
           {isLoading ? (
@@ -373,7 +442,7 @@ export function SkillTestPanel({
           ) : (
             <RefreshCw size={12} />
           )}
-          重新加载测试
+          刷新 UI
         </button>
       </section>
 
@@ -393,19 +462,19 @@ export function SkillTestPanel({
         <ul className="space-y-1.5 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
           <li className="flex items-start gap-2">
             <ChevronRight size={12} className="mt-0.5 shrink-0 text-violet-400" />
-            <span>选择/更换角色后点「重新加载测试」生效</span>
+            <span>选择/更换角色后点「开启新对话」生效</span>
           </li>
           <li className="flex items-start gap-2">
             <ChevronRight size={12} className="mt-0.5 shrink-0 text-violet-400" />
-            <span>点击「进入测试环境」，左侧工作区切换到测试会话</span>
+            <span>左侧和中间保持编辑会话，测试对话只在右侧预览中运行</span>
           </li>
           <li className="flex items-start gap-2">
             <ChevronRight size={12} className="mt-0.5 shrink-0 text-violet-400" />
-            <span>中间聊天区切换到测试会话，可上传测试文件后提需求</span>
+            <span>点击「刷新 UI」会重新构建并刷新预览界面，不清空测试对话</span>
           </li>
           <li className="flex items-start gap-2">
             <ChevronRight size={12} className="mt-0.5 shrink-0 text-violet-400" />
-            <span>测试完成后点击「返回编辑」继续修改 Solution</span>
+            <span>需要全新测试上下文时，再次点击「开启新对话」</span>
           </li>
         </ul>
       </section>

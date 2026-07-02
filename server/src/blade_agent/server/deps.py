@@ -902,6 +902,10 @@ async def get_current_auth(request: Request) -> AuthenticatedUser:
     return await authenticate_request(request)
 
 
+async def get_current_auth_with_query_token(request: Request) -> AuthenticatedUser:
+    return await authenticate_request(request, allow_query_token=True)
+
+
 async def get_current_user_id(request: Request) -> str:
     return (await authenticate_request(request)).user_id
 

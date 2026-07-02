@@ -1,32 +1,84 @@
-import * as Sentry from "@sentry/react"
-import { LayoutType, sessionsApi, useSessionStore } from "@blade-hq/agent-kit/react"
+import { apiFetch, sessionsApi, useSessionStore } from "@blade-hq/agent-kit/react"
 import { useQuery } from "@tanstack/react-query"
-import { useEffect } from "react"
+import { useEffect, useMemo } from "react"
 import { Redirect, useParams } from "wouter"
-import { ChatOnlyLayout } from "./ChatOnlyLayout"
-import { ChatPreviewLayout } from "./ChatPreviewLayout"
-import { DefaultLayout } from "./DefaultLayout"
-import { SkillEditorLayout } from "./SkillEditorLayout"
-import { SolutionGenerateLayout } from "./SolutionGenerateLayout"
-import { BladeCoaLayout } from "./blade-coa-layout/BladeCoaLayout"
-import { SolutionAppWorkspace } from "./solution-app/SolutionAppWorkspace"
+import { SolutionRuntimeLayout } from "./SolutionRuntimeLayout"
 import { fetchAppDevBoardProject } from "@/components/layout/AppDevBoardPanel"
+
+type FileSourceSolutionInfo = {
+  solution_id?: string
+  solution_name?: string
+  solution_version?: string
+  description?: string
+  layout_type?: string
+  preview?: {
+    url?: string | null
+    title?: string | null
+  } | null
+  layout?: {
+    available?: boolean
+    source_dir?: string
+    entry?: string
+    export?: string
+  } | null
+}
 
 export function SolutionShell() {
   const params = useParams<{ solutionId: string; sessionId: string }>()
   const sessionId = params.sessionId ?? null
   const routeSolutionId = params.solutionId ?? null
+  const searchParams = new URLSearchParams(window.location.search)
+  const fileFromSessionId = searchParams.get("file_from")
+  const previewVersion = searchParams.get("v") ?? "0"
+  const embeddedPreview = searchParams.get("preview_embed") === "1"
   const { data: session, isError, isLoading } = useQuery({
     queryKey: ["session", sessionId, "solution-shell"],
     queryFn: () => sessionsApi.getSession(sessionId ?? ""),
     enabled: Boolean(sessionId),
   })
+  const { data: fileSourceSolution, isLoading: isFileSourceLoading } = useQuery({
+    queryKey: ["session", fileFromSessionId, "solution-info", "solution-shell"],
+    queryFn: async () =>
+      (await apiFetch(
+        `/api/sessions/${encodeURIComponent(fileFromSessionId ?? "")}/solution-info`,
+      )) as FileSourceSolutionInfo,
+    enabled: Boolean(fileFromSessionId),
+  })
+
+  const runtimeSession = useMemo(() => {
+    if (!session || !fileSourceSolution || !session.solution) return session
+    const fileSourcePreview =
+      typeof fileSourceSolution.preview?.url === "string" && fileSourceSolution.preview.url.trim()
+        ? {
+            url: fileSourceSolution.preview.url,
+            title: fileSourceSolution.preview.title ?? null,
+          }
+        : undefined
+    return {
+      ...session,
+      solution: {
+        ...session.solution,
+        id: fileSourceSolution.solution_id || session.solution.id,
+        name: fileSourceSolution.solution_name || session.solution.name,
+        version: fileSourceSolution.solution_version || session.solution.version,
+        description: fileSourceSolution.description || session.solution.description,
+        layout_type: fileSourceSolution.layout_type || session.solution.layout_type,
+        preview: fileSourcePreview ?? session.solution.preview,
+        layout: fileSourceSolution.layout ?? session.solution.layout,
+      },
+    }
+  }, [fileSourceSolution, session])
+
+  const dynamicManifestUrl =
+    fileFromSessionId && runtimeSession?.solution?.layout?.available
+      ? `/api/sessions/${encodeURIComponent(fileFromSessionId)}/solution-layout/manifest?v=${encodeURIComponent(previewVersion)}`
+      : undefined
 
   useEffect(() => {
-    if (session) {
-      useSessionStore.getState().upsertSession(session)
+    if (runtimeSession) {
+      useSessionStore.getState().upsertSession(runtimeSession)
     }
-  }, [session])
+  }, [runtimeSession])
 
   if (!sessionId || !routeSolutionId) {
     return <Redirect to="/chat" />
@@ -36,7 +88,7 @@ export function SolutionShell() {
     return <Redirect to="/chat" />
   }
 
-  if (isLoading || !session) {
+  if (isLoading || (fileFromSessionId && isFileSourceLoading) || !runtimeSession) {
     return <RouteLoading />
   }
 
@@ -44,43 +96,15 @@ export function SolutionShell() {
     return <AppDevProjectRedirect sessionId={sessionId} />
   }
 
-  const layoutType = session.solution?.layout_type ?? LayoutType.Default
-  const solutionId = session.solution_id ?? routeSolutionId
-
-  // 向后兼容：旧会话的 solution_generate 在数据库里存的 layout_type 还是 skill-editor
-  if (solutionId === "solution_generate") {
-    return <SolutionGenerateLayout sessionId={sessionId} initialMessage={session.solution?.initial_message} />
-  }
-
-  if (layoutType === LayoutType.SolutionEditor) {
-    return <SolutionGenerateLayout sessionId={sessionId} initialMessage={session.solution?.initial_message} />
-  }
-  if (layoutType === LayoutType.SkillEditor) {
-    return <SkillEditorLayout sessionId={sessionId} initialMessage={session.solution?.initial_message} />
-  }
-  if (layoutType === LayoutType.BladeCoa && session.solution) {
-    return <BladeCoaLayout sessionId={sessionId} solution={session.solution} />
-  }
-  if (layoutType === LayoutType.ChatPreview && session.solution) {
-    return <ChatPreviewLayout session={session} sessionId={sessionId} solution={session.solution} />
-  }
-  if (layoutType === LayoutType.ChatOnly) {
-    return <ChatOnlyLayout session={session} sessionId={sessionId} />
-  }
-  if (layoutType === LayoutType.SolutionApp && session.solution) {
-    return <SolutionAppWorkspace sessionId={sessionId} session={session} solution={session.solution} />
-  }
-  if (layoutType === LayoutType.Default) {
-    return <DefaultLayout sessionId={sessionId} />
-  }
-
-  reportUnknownLayoutType({
-    layoutType,
-    routeSolutionId,
-    sessionId,
-    sessionSolutionId: session.solution_id ?? null,
-  })
-  return <DefaultLayout sessionId={sessionId} />
+  return (
+    <SolutionRuntimeLayout
+      session={runtimeSession}
+      sessionId={sessionId}
+      routeSolutionId={routeSolutionId}
+      dynamicManifestUrl={dynamicManifestUrl}
+      embeddedPreview={embeddedPreview}
+    />
+  )
 }
 
 function AppDevProjectRedirect({ sessionId }: { sessionId: string }) {
@@ -108,19 +132,4 @@ function RouteLoading() {
       <p>加载工作环境中...</p>
     </div>
   )
-}
-
-function reportUnknownLayoutType(context: {
-  layoutType: string
-  routeSolutionId: string
-  sessionId: string
-  sessionSolutionId: string | null
-}) {
-  const error = new Error(`Unknown solution layout_type: ${context.layoutType}`)
-  Sentry.captureException(error, {
-    tags: { area: "solution-shell" },
-    extra: context,
-  })
-  // TODO: 接入统一错误监控后替换为项目级 reportError。
-  console.error(error, context)
 }

@@ -23,6 +23,7 @@ ALLOWED_LAYOUT_TYPES = frozenset(
         "chat-preview",
         "chat-only",
         "solution-app",
+        "custom",
         # Legacy / internal editor layouts.
         "solution-editor",
         "solution-editor2",

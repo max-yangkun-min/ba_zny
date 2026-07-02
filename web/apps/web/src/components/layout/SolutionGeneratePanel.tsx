@@ -6,7 +6,7 @@ import {
   useUiStore,
 } from "@blade-hq/agent-kit/react"
 import { extractLatestPlanMessages } from "@blade-hq/agent-kit/plan"
-import { Database, FileText, Route, Share2, TestTube2 } from "lucide-react"
+import { Database, Eye, FileText, Route, Share2 } from "lucide-react"
 import type { ComponentType } from "react"
 import { Suspense, lazy, useEffect, useMemo, useRef } from "react"
 
@@ -34,15 +34,20 @@ const SolutionTextEditor = lazyNamed(() => import("../solution-generate/Solution
 const SolutionVisualization = lazyNamed(() => import("../solution-generate/SolutionVisualization"), "SolutionVisualization")
 const FlowView = lazyNamed(() => import("../solution-generate/SolutionFlowView"), "SolutionFlowView")
 const ResourceView = lazyNamed(() => import("../solution-generate/SolutionResourceView"), "SolutionResourceView")
-
-type TabId = "text-editor" | "structure" | "resource" | "graph" | "solution-test" | "situation"
+type TabId =
+  | "text-editor"
+  | "structure"
+  | "resource"
+  | "graph"
+  | "solution-test"
+  | "situation"
 
 const TAB_CONFIG: Record<TabId, { icon: typeof FileText; label: string }> = {
   "text-editor": { icon: FileText, label: "文本编辑" },
   structure: { icon: FileText, label: "整体结构" },
   resource: { icon: Database, label: "技能管理" },
   graph: { icon: Share2, label: "关系图谱" },
-  "solution-test": { icon: TestTube2, label: "Solution 测试" },
+  "solution-test": { icon: Eye, label: "预览测试" },
   situation: { icon: Route, label: "规划" },
 }
 
@@ -104,11 +109,11 @@ export function SolutionGeneratePanel({
   const editorSessionId = routeSessionId ?? pinnedEditorId.current
   const tab = useUiStore((state) => state.activeRightTab)
   const setTab = useUiStore((state) => state.setActiveRightTab)
-  const { exists: hasSolutionTest } = useCheckSolutionFile(activeSessionId)
+  const { exists: hasSolutionTest } = useCheckSolutionFile(editorSessionId)
 
   // Check if there are planning messages
   const messages = useChatStore(
-    (state) => (activeSessionId ? state.messages[activeSessionId] : null) ?? EMPTY_MESSAGES,
+    (state) => (editorSessionId ? state.messages[editorSessionId] : null) ?? EMPTY_MESSAGES,
   )
   const planMessages = useMemo(() => extractLatestPlanMessages(messages), [messages])
   const hasPlan = planMessages.length > 0
@@ -138,10 +143,10 @@ export function SolutionGeneratePanel({
       <TabBar tabs={tabs} tab={effectiveTab} setTab={setTab} />
       <div className="relative min-h-0 flex-1">
         {effectiveTab === "text-editor" ? (
-          activeSessionId ? (
+          editorSessionId ? (
             <Suspense fallback={<PanelLoading label="加载编辑器中..." />}>
               <SolutionTextEditor
-                sessionId={activeSessionId}
+                sessionId={editorSessionId}
                 defaultFilePath="solution_name/solution.yaml"
               />
             </Suspense>
@@ -149,25 +154,25 @@ export function SolutionGeneratePanel({
             <EmptyState icon={FileText} title="选择一个会话" description="选择左侧文件进行编辑。" />
           )
         ) : effectiveTab === "structure" ? (
-          activeSessionId ? (
+          editorSessionId ? (
             <Suspense fallback={<PanelLoading label="加载结构视图中..." />}>
-              <SolutionVisualization sessionId={activeSessionId} />
+              <SolutionVisualization sessionId={editorSessionId} />
             </Suspense>
           ) : (
             <EmptyState icon={FileText} title="选择一个会话" description="选择会话查看整体结构。" />
           )
         ) : effectiveTab === "resource" ? (
-          activeSessionId ? (
+          editorSessionId ? (
             <Suspense fallback={<PanelLoading label="加载技能管理中..." />}>
-              <ResourceView sessionId={activeSessionId} />
+              <ResourceView sessionId={editorSessionId} />
             </Suspense>
           ) : (
             <EmptyState icon={Database} title="选择一个会话" description="选择会话管理技能。" />
           )
         ) : effectiveTab === "graph" ? (
-          activeSessionId ? (
+          editorSessionId ? (
             <Suspense fallback={<PanelLoading label="加载关系图中..." />}>
-              <FlowView sessionId={activeSessionId} />
+              <FlowView sessionId={editorSessionId} />
             </Suspense>
           ) : (
             <EmptyState icon={Share2} title="选择一个会话" description="选择会话查看关系图谱。" />
@@ -176,8 +181,8 @@ export function SolutionGeneratePanel({
           <Suspense fallback={<PanelLoading label="加载测试面板中..." />}>
             <SkillTestPanel editorSessionId={editorSessionId} />
           </Suspense>
-        ) : effectiveTab === "situation" && activeSessionId ? (
-          <PlanPanel sessionId={activeSessionId} />
+        ) : effectiveTab === "situation" && editorSessionId ? (
+          <PlanPanel sessionId={editorSessionId} />
         ) : (
           <EmptyState icon={FileText} title="选择一个会话" description="右侧会显示规划进度和文件预览。" />
         )}

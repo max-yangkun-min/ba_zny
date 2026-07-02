@@ -232,7 +232,11 @@ async def test_query_token_precedes_cookie(auth_harness) -> None:
     assert user_id == "query-user"
 
 
-def test_build_registry_auth_headers_uses_casdoor_token() -> None:
+def test_build_registry_auth_headers_uses_casdoor_token(monkeypatch) -> None:
+    from blade_agent.server import deps
+    monkeypatch.setattr(deps, "_api_key_store", None)
+    monkeypatch.setattr(deps, "_user_db", None)
+
     auth_user = AuthenticatedUser(
         user_id="u1",
         username="alice",
