@@ -12,19 +12,19 @@
 
 按已确认的方案：
 
-- **编写载体**：在现有 `app-dev` solution 的 `skills/` 下新增一个 `solution-dev` 引导技能（local skill），不新建独立 solution、不改 `software_factory`。
+- **编写载体**：在现有 `app-dev` solution 的 `skills/` 下新增一个 `solution_dev_guide` 引导技能（local skill），不新建独立 solution、不改 `software_factory`。
 - **发布通道**：新增 `blade solution publish` 命令组 + 后端 `solution-publish` 端点 + registry 上传。
 
 ## 需求
 
-### 需求 1 - solution-dev 引导技能
+### 需求 1 - solution_dev_guide 引导技能
 
 **用户故事：** 作为在 `app-dev` 会话里干活的智能体，我想要一份讲清「Solution 目录契约与编写规范」的技能文档，以便在用户要求做一个新解决方案时，按规范产出可被 registry 接受的 Solution 包。
 
 #### 验收标准
 
-1. 当智能体在 `app-dev` 会话内执行 `blade skill use solution-dev` 时，系统应该返回 `solution-dev` 技能的完整 `SKILL.md`。
-2. `solution-dev` 技能应该作为 `local_skill` 内嵌在 `host/.../solutions/builtin/app-dev/skills/solution-dev/`，并被 `app-dev` 的 `default` 角色 `local_skills` 引用。
+1. 当智能体在 `app-dev` 会话内执行 `blade skill use solution_dev_guide` 时，系统应该返回 `solution_dev_guide` 技能的完整 `SKILL.md`。
+2. `solution_dev_guide` 技能应该作为 `local_skill` 内嵌在 `host/.../solutions/builtin/app-dev/skills/solution_dev_guide/`，并被 `app-dev` 的 `default` 角色 `local_skills` 引用。
 3. `SKILL.md` 应该覆盖以下契约：`solution.yaml`（manifest_version 3、`id`/`name`/`version`/`layout_type`/`initial_mode`/`roles` 等字段及枚举白名单）、`roles/<id>/{role.yaml, AGENTS.md.j2, init/run.sh}` 的职责、`local_skills` 与 `imported_skills` 的区别与放置位置、`AGENTS.md.j2` 的 Jinja2 约束（`StrictUndefined`、禁用 `include/extends/import`、可用变量 `workspace_dir/current_date/user/session/solution/mode/sandbox.ports`）。
 4. `SKILL.md` 应该说明「写完后用 `blade solution validate` 本地校验、`blade solution publish --org <org>` 发布」的标准流程。
 5. 当 Solution 的提示词被错误地内联进 `solution.yaml` 的 `system_prompt:` 时，技能文档应该明确指出该写法会被 manifest 校验拒绝，提示词必须放在 `AGENTS.md.j2`。
@@ -67,7 +67,7 @@
 
 ## 范围与非目标
 
-- **本期不做**：Studio 构建态新增「Solution 工坊」UI（对标 skill-editor 的 `SkillsPage`）。本期编写态完全由智能体在 `app-dev` 会话内通过 `solution-dev` 技能驱动。
+- **本期不做**：Studio 构建态新增「Solution 工坊」UI（对标 skill-editor 的 `SkillsPage`）。本期编写态完全由智能体在 `app-dev` 会话内通过 `solution_dev_guide` 技能驱动。
 - **本期不做**：新建独立 `solution_editor` solution。
 - **本期不做**：Solution 的版本管理 / 灰度 / 回滚等 registry 高级能力。
 - **本期不做**：`software_factory` 多角色编排的任何改动。

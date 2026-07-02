@@ -4,9 +4,9 @@
 > ② 不写 bespoke 端点，CLI 自己打包 + 走通用 registry 透传，删 `solution_publish.py` 与
 > `publish_sync.py`。
 
-- [x] 1. 编写 `solution-dev` 引导技能
-  - 新建 `host/.../solutions/builtin/app-dev/skills/solution-dev/SKILL.md`，基于 registry schema 覆盖目录契约/字段/提示词/发布流程（含最小 Solution 范例全文）
-  - 在 `host/.../app-dev/roles/default/role.yaml` 的 `local_skills` 末尾追加 `solution-dev`
+- [x] 1. 编写 `solution_dev_guide` 引导技能
+  - 新建 `host/.../solutions/builtin/app-dev/skills/solution_dev_guide/SKILL.md`，基于 registry schema 覆盖目录契约/字段/提示词/发布流程（含最小 Solution 范例全文）
+  - 在 `host/.../app-dev/roles/default/role.yaml` 的 `local_skills` 末尾追加 `solution_dev_guide`
   - 提示词长度限制用「词数」，文案用业务语言
   - _需求：1_
 
@@ -22,9 +22,9 @@
   - _需求：3.1, 3.2, 3.6_
 
 - [x] 4. 验证
-  - CLI go test ok、ruff 全绿、`create_app()` 路由注册 OK、app-dev solution 正常加载且含 `solution-dev`、无残留引用
+  - CLI go test ok、ruff 全绿、`create_app()` 路由注册 OK、app-dev solution 正常加载且含 `solution_dev_guide`、无残留引用
   - registry 上传接口已确认存在（`skill_registry` 的 `POST /api/solutions/{org}/{name}`，含权威校验）
-  - 待手测闭环：`blade skill use solution-dev` → 写最小 solution → `blade solution publish` → `/open-solution?id=org/name` 拉回运行
+  - 待手测闭环：`blade skill use solution_dev_guide` → 写最小 solution → `blade solution publish` → `/open-solution?id=org/name` 拉回运行
 
 ## 验收口径
 

@@ -1,6 +1,6 @@
-# 内嵌方案的应用界面：`ui.json`（solution-dev 子文档）
+# 内嵌方案的应用界面：`ui.json`（solution_dev_guide 子文档）
 
-> 本文是 `solution-dev` 技能的 **embedded 专项子文档**。只讲 **embedded 类型 + `layout_type: solution-app`** 时怎么写 `ui.json`；通用部分（目录、solution.yaml、role.yaml、发布流程）见主 `SKILL.md`。
+> 本文是 `solution_dev_guide` 技能的 **embedded 专项子文档**。只讲 **embedded 类型 + `layout_type: solution-app`** 时怎么写 `ui.json`；通用部分（目录、solution.yaml、role.yaml、发布流程）见主 `SKILL.md`。
 
 ## 1. 什么时候需要 ui.json
 

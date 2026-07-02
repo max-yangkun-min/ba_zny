@@ -14,5 +14,5 @@ local_skills:
   - agent_board
   - product_design_guide
   - ui_prototype_design_guide
-  - solution-dev
+  - solution_dev_guide
 imported_skills: []

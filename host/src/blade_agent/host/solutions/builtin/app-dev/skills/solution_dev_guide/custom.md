@@ -1,6 +1,6 @@
-# 自定义方案：自己写代码 + blade-agent 能力（solution-dev 子文档）
+# 自定义方案：自己写代码 + blade-agent 能力（solution_dev_guide 子文档）
 
-> 本文是 `solution-dev` 技能的 **custom 专项子文档**。讲 custom 类型——平台现成页面满足不了、要自定义界面/可视化/独立服务，且用到 blade-agent 智能体能力时怎么做；通用部分见主 `SKILL.md`。
+> 本文是 `solution_dev_guide` 技能的 **custom 专项子文档**。讲 custom 类型——平台现成页面满足不了、要自定义界面/可视化/独立服务，且用到 blade-agent 智能体能力时怎么做；通用部分见主 `SKILL.md`。
 
 > 什么时候用 custom：需要独特交互（地图/3D/自定义可视化）、或一个自带前后端的独立应用。**大多数方案不需要 custom**，能用 embedded（`layout_type: default` 或 `solution-app`）就别自建前端。
 

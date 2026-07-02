@@ -19,7 +19,7 @@
 本设计把「skill 编写 + 发布」范式对称复制到 Solution 层。三个改动点分布在三个模块：
 
 ```
-app-dev solution (host)        →  新增 local skill: solution-dev/SKILL.md   —— 编写规范（智能体读）
+app-dev solution (host)        →  新增 local skill: solution_dev_guide/SKILL.md   —— 编写规范（智能体读）
 blade CLI (cli, Go)            →  新增 solution publish：本地打 zip → 传给 registry 透传
 server (registry passthrough)  →  routes/registry.py 加 POST /api/registry/solutions/{org}/{name}
 registry (外部)                →  已有 POST /api/solutions/{org}/{name}（权威校验 + 建 Gitea repo）
@@ -29,7 +29,7 @@ registry (外部)                →  已有 POST /api/solutions/{org}/{name}（
 
 ```
 [app-dev 会话内]
-  agent: blade skill use solution-dev          # 读编写规范
+  agent: blade skill use solution_dev_guide          # 读编写规范
   agent: 在工作区写出 <solution>/ 目录
   agent: blade solution validate <solution>    # 本地 manifest 校验（不联网）
   agent: blade solution publish --org <org>     # 发布
@@ -55,11 +55,11 @@ registry (外部)                →  已有 POST /api/solutions/{org}/{name}（
 
 ## 3. 详细设计
 
-### 3.1 solution-dev 引导技能（需求 1）
+### 3.1 solution_dev_guide 引导技能（需求 1）
 
-落位：`host/src/blade_agent/host/solutions/builtin/app-dev/skills/solution-dev/SKILL.md`
+落位：`host/src/blade_agent/host/solutions/builtin/app-dev/skills/solution_dev_guide/SKILL.md`
 
-挂载：在 `host/.../app-dev/roles/default/role.yaml` 的 `local_skills` 末尾追加 `solution-dev`。
+挂载：在 `host/.../app-dev/roles/default/role.yaml` 的 `local_skills` 末尾追加 `solution_dev_guide`。
 
 `SKILL.md` 内容结构（要点，正文用业务语言、面向智能体）：
 
@@ -141,9 +141,9 @@ def upload_solution_archive(registry_url, org, name, data: bytes, service_token)
 ## 4. 测试策略
 
 - **host 单测**：`pack_solution_archive` 对合法/非法 manifest 的行为（合法→zip 顶层含 solution.yaml；非法→RemoteSolutionError 带定位）；敏感文件剔除；`../` 越界拒绝。registry 上传用 mock。
-- **host 单测**：`validate_solution` 与发布端校验走同一 `load_manifest`，对 `software_factory` / `vibe-coding-v2` / 新 `solution-dev` 所在的 `app-dev` 跑一遍确保不回归。
+- **host 单测**：`validate_solution` 与发布端校验走同一 `load_manifest`，对 `software_factory` / `vibe-coding-v2` / 新 `solution_dev_guide` 所在的 `app-dev` 跑一遍确保不回归。
 - **CLI 测试**：`cli/internal/cmd/solution_test.go`，参照 `skill_test.go`，校验前置检查、退出码、`--json/--jq` 裁剪、HTTP 请求体。
-- **闭环手测**：在 `app-dev` 会话内 `blade skill use solution-dev` → 写最小 solution → `blade solution validate` → `blade solution publish` → `/open-solution?id=org/name` 拉回运行。
+- **闭环手测**：在 `app-dev` 会话内 `blade skill use solution_dev_guide` → 写最小 solution → `blade solution validate` → `blade solution publish` → `/open-solution?id=org/name` 拉回运行。
 - CI 行数检查：新增 host 文件控制在 1500 行内（倾向新建 `publish_sync.py` 而非堆进 `remote_sync.py`）。
 
 ## 5. 安全考虑
@@ -155,12 +155,12 @@ def upload_solution_archive(registry_url, org, name, data: bytes, service_token)
 ## 6. 涉及文件清单
 
 新增：
-- `host/.../solutions/builtin/app-dev/skills/solution-dev/SKILL.md`
+- `host/.../solutions/builtin/app-dev/skills/solution_dev_guide/SKILL.md`
 - `host/.../solutions/publish_sync.py`（打包+上传，与 `remote_sync.py` 对称）
 - `cli/internal/cmd/solution.go` + `solution_test.go`
 
 修改：
-- `host/.../solutions/builtin/app-dev/roles/default/role.yaml`（`local_skills` 追加 `solution-dev`）
+- `host/.../solutions/builtin/app-dev/roles/default/role.yaml`（`local_skills` 追加 `solution_dev_guide`）
 - `server/.../routes/registry.py`（新增 `POST /api/registry/solutions/{org}/{name}` 透传，复用现有 `_registry_token`）
 - `cli/internal/cmd/solution.go`（CLI 端打 zip + multipart 上传）、`cli/internal/client/client.go`（新增 `PostMultipart`）
 - `cli/internal/cmd/root.go`（注册 `solution` 命令组）
