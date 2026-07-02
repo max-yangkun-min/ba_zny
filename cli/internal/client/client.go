@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -167,6 +168,34 @@ func (c *Client) PostWithTimeout(path string, body any, out any, timeout time.Du
 		SetHeader("Accept", "application/json").
 		SetTimeout(timeout)
 	req := rest.R().SetBody(body).SetHeader("Content-Type", "application/json")
+	if out != nil {
+		req.SetResult(out)
+	}
+	resp, err := req.Post(path)
+	return c.handle(resp, err)
+}
+
+// PostMultipart 以 multipart/form-data 上传一个文件字段，并把 JSON 反序列化到 out。
+// 用独立 resty 实例支持按请求放宽超时（上传 + registry 侧建 repo 可能较慢）。
+func (c *Client) PostMultipart(
+	path string,
+	query map[string]string,
+	fieldName, fileName string,
+	data []byte,
+	out any,
+	timeout time.Duration,
+) error {
+	rest := resty.New().
+		SetBaseURL(c.URL).
+		SetHeader("Authorization", "Bearer "+c.Token).
+		SetHeader("Accept", "application/json").
+		SetTimeout(timeout)
+	req := rest.R().SetFileReader(fieldName, fileName, bytes.NewReader(data))
+	for k, v := range query {
+		if v != "" {
+			req.SetQueryParam(k, v)
+		}
+	}
 	if out != nil {
 		req.SetResult(out)
 	}

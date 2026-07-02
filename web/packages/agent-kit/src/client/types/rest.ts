@@ -4436,6 +4436,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/registry/solutions/{org}/{solution_name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Solution
+         * @description 把 CLI 打好的 solution zip 透传到 registry 的上传接口。
+         *
+         *     校验由 registry 权威负责（解包后跑 validate_solution_files，失败 400 整批返回中文
+         *     问题清单），本端只带上用户 registry token 转发，并把响应/错误原样回传。
+         */
+        post: operations["upload_solution_api_registry_solutions__org___solution_name__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api-registry/solutions/{org}/{solution_name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Solution
+         * @description 把 CLI 打好的 solution zip 透传到 registry 的上传接口。
+         *
+         *     校验由 registry 权威负责（解包后跑 validate_solution_files，失败 400 整批返回中文
+         *     问题清单），本端只带上用户 registry token 转发，并把响应/错误原样回传。
+         */
+        post: operations["upload_solution_api_registry_solutions__org___solution_name__post_2"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/registry/templates": {
         parameters: {
             query?: never;
@@ -5121,6 +5167,11 @@ export interface components {
         Body_upload_software_factory_documents_api_software_factory_software__software_id__upload_documents_post: {
             /** Files */
             files?: string[] | null;
+        };
+        /** Body_upload_solution_api_registry_solutions__org___solution_name__post */
+        Body_upload_solution_api_registry_solutions__org___solution_name__post: {
+            /** File */
+            file: string;
         };
         /** BrowserCommand */
         BrowserCommand: {
@@ -16654,6 +16705,82 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    upload_solution_api_registry_solutions__org___solution_name__post: {
+        parameters: {
+            query?: {
+                overwrite?: boolean;
+            };
+            header?: never;
+            path: {
+                org: string;
+                solution_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_solution_api_registry_solutions__org___solution_name__post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_solution_api_registry_solutions__org___solution_name__post_2: {
+        parameters: {
+            query?: {
+                overwrite?: boolean;
+            };
+            header?: never;
+            path: {
+                org: string;
+                solution_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_solution_api_registry_solutions__org___solution_name__post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

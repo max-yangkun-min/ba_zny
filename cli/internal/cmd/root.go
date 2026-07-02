@@ -44,6 +44,7 @@ func NewRoot() *cobra.Command {
 	root.AddCommand(newUndeployCmd())
 	root.AddCommand(newSessionCmd())
 	root.AddCommand(newSkillCmd())
+	root.AddCommand(newSolutionCmd())
 	root.AddCommand(newKanbanCmd())
 	root.AddCommand(newBrowserCmd())
 	root.AddCommand(newUiCmd())
