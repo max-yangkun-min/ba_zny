@@ -55,7 +55,7 @@ flowchart TD
 6. 在 `solution_name/` 同级或 Solution 根目录旁创建 sibling 构建目录：`<solution-id>.blade-build/`。不要把构建脚手架放进 `layout/.blade/`。
 7. 检查 `solution_name/solution.yaml`，确保 `layout_type: custom`。自定义 layout 必须显式使用 `custom`，不要用 `default` 隐式触发。不要因为编辑界面而随意改 `id`、`name`、`version`、`roles`。
 8. 按“入口规范”“依赖边界”“样式约定”检查所有 layout 文件。
-9. 能运行时，执行 layout 的 `typecheck` 或项目提供的动态 layout 构建检查；不能运行时，明确告诉用户未验证原因。
+9. 运行“生成后自检”。能运行时，执行 layout 的 `typecheck` 或项目提供的动态 layout 构建检查；不能运行时，明确告诉用户未验证原因。
 10. 最后用业务语言说明界面变更，不向非技术用户解释 Vite、shim、bundle 等内部细节。
 
 ## 标准目录
@@ -118,6 +118,207 @@ export type SolutionLayoutProps = {
 ```
 
 第一版只使用这三个字段。需要聊天、会话、API 能力时，从 `@blade-hq/agent-kit/react` 使用公开组件、store、hook 或 API client。
+
+## 聊天组件接入规范
+
+动态 layout 中需要对话区时，优先直接使用 `@blade-hq/agent-kit/react` 暴露的 `ChatView`：
+
+```tsx
+import { ChatView } from "@blade-hq/agent-kit/react"
+import type { SolutionLayoutProps } from "./types"
+
+export function SolutionLayout({ sessionId }: SolutionLayoutProps) {
+  return (
+    <div className="flex min-h-0 h-full">
+      <section className="flex min-w-0 flex-1 flex-col">
+        <ChatView sessionId={sessionId} />
+      </section>
+      <section className="min-w-0 flex-1">
+        {/* 业务工作区 */}
+      </section>
+    </div>
+  )
+}
+```
+
+`ChatView` 的必填参数是 `sessionId`，不是 `session` 或 `solution`。不要写成：
+
+```tsx
+<ChatView session={session} solution={solution} />
+```
+
+原因：`ChatView` 内部通过 `useChat(sessionId)` 发送消息，最终会发出 Socket.IO `chat:send`。后端 `chat:send` schema 要求 payload 必须包含 `session_id` 和 `message`：
+
+```ts
+{
+  session_id: sessionId,
+  message: msg,
+  mode,
+  model,
+}
+```
+
+如果没有把 `sessionId` 传给 `ChatView`，浏览器会发出缺少 `session_id` 的消息，例如：
+
+```text
+42["chat:send",{"message":"你好","mode":"executing","model":"..."}]
+```
+
+服务端会在 schema 校验阶段返回 `system:error` / `invalid_payload` / `Field required`，界面表现为消息一直卡在发送中。
+
+只有在必须自定义输入框或发送流程时，才使用低层能力，并且必须显式带上当前 `sessionId`：
+
+```tsx
+import { useChat } from "@blade-hq/agent-kit/react"
+import type { SolutionLayoutProps } from "./types"
+
+export function SolutionLayout({ sessionId }: SolutionLayoutProps) {
+  const { send, isStreaming } = useChat(sessionId)
+
+  return (
+    <button
+      type="button"
+      disabled={isStreaming}
+      onClick={() => send("开始分析", "executing")}
+    >
+      开始分析
+    </button>
+  )
+}
+```
+
+不要在 layout 中直接 `getSocket().emit("chat:send", ...)`，除非正在实现 SDK 本身。业务 layout 应使用 `ChatView` 或 `useChat(sessionId)`，让 SDK 负责订阅、错误归属、流式状态、停止和历史同步。
+
+## 生成后自检
+
+每次创建或修改 `layout/` 后，AI 必须先做轻量自检，再向用户汇报。自检目标是尽早发现会导致页面无法发消息、无法构建或离线不可用的常见问题。
+
+### 1. 对话发送自检
+
+检查所有 layout 源码中 `ChatView` 是否传入 `sessionId`：
+
+```bash
+rg -n "<ChatView\\b" solution_name/layout
+```
+
+看到 `ChatView` 时必须确认写法是：
+
+```tsx
+<ChatView sessionId={sessionId} />
+```
+
+或等价地传入当前 props 中的会话 ID。以下写法必须修复：
+
+```tsx
+<ChatView session={session} solution={solution} />
+<ChatView />
+```
+
+如果使用 `useChat`，必须传当前 `sessionId`：
+
+```bash
+rg -n "useChat\\(" solution_name/layout
+```
+
+允许：
+
+```tsx
+const { send } = useChat(sessionId)
+```
+
+禁止：
+
+```tsx
+const { send } = useChat()
+const { send } = useChat(session.id) // 只有当 session.id 明确存在且等于当前 sessionId 时才可接受
+```
+
+检查是否手写了 Socket.IO 发送：
+
+```bash
+rg -n "chat:send|getSocket\\(\\)|\\.emit\\(" solution_name/layout
+```
+
+业务 layout 原则上不要直接 emit `chat:send`。如果确实必须手写，必须确认 payload 至少包含：
+
+```ts
+{
+  session_id: sessionId,
+  message,
+}
+```
+
+发现下面这种缺少 `session_id` 的代码必须修复：
+
+```ts
+socket.emit("chat:send", { message, mode, model })
+```
+
+### 2. 入口与 Props 自检
+
+检查标准入口：
+
+```bash
+sed -n '1,80p' solution_name/layout/index.ts
+sed -n '1,120p' solution_name/layout/types.ts
+```
+
+必须满足：
+
+- `index.ts` 导出 `SolutionLayout`、`layoutManifest` 和相关类型。
+- `SolutionLayoutProps` 包含 `sessionId: string`、`session: SessionInfo`、`solution: Solution`。
+- `SolutionLayout` 组件参数中没有丢掉 `sessionId`；如果组件内有对话区，必须能把 `sessionId` 传给 `ChatView` 或 `useChat(sessionId)`。
+
+### 3. 依赖边界自检
+
+检查是否引用宿主内部源码、构建脚手架或 workspace 依赖：
+
+```bash
+rg -n "web/apps/web/src|@/|\\.\\./.*blade-build|workspace:\\*" solution_name/layout
+```
+
+有结果时必须逐条判断并修复。layout 只能依赖 npm 包、已发布的 `@blade-hq/agent-kit` 和同目录相对路径。
+
+检查 `package.json`：
+
+```bash
+sed -n '1,180p' solution_name/layout/package.json
+```
+
+必须确认：
+
+- `@blade-hq/agent-kit` 使用 npm 版本号，例如 `^1.0.0`，不要用 `workspace:*`。
+- `react` 和 `react-dom` 只在 `peerDependencies`，不要放进 `dependencies`。
+
+### 4. 离线资源自检
+
+检查外部 URL：
+
+```bash
+rg -n "https?://|//[^\\\"']+" solution_name/layout
+```
+
+默认禁止远程字体、CSS、脚本、地图瓦片和图片。调试 iframe 如果必须指向本地服务，应使用本机或内网地址，并在汇报中说明这是业务预览地址，不是外部 CDN 依赖。
+
+### 5. 类型或构建自检
+
+如果 `layout/package.json` 中的脚本可运行，优先执行：
+
+```bash
+cd solution_name/layout
+pnpm run typecheck
+```
+
+如果没有 sibling 构建目录或依赖未安装，至少运行上面的静态自检命令，并在最终说明中明确“未运行 typecheck 的原因”。不要声称已经验证通过。
+
+### 6. 自检结论格式
+
+最终回复用户时，简短说明：
+
+- 已检查对话发送：`ChatView sessionId` / `useChat(sessionId)` 是否正确。
+- 已检查入口和依赖边界。
+- 是否发现外部 URL，以及是否需要用户确认保留。
+- 是否运行了 `typecheck`；如果没有，说明缺少什么条件。
 
 ## 标准 Manifest
 
@@ -204,6 +405,7 @@ import { RefreshCw } from "lucide-react"
 
 - 使用宿主 CSS 变量和工具类，例如 `bg-[hsl(var(--background))]`。
 - 不引入远程字体、远程 CSS 或 CDN。
+- 不引入远程地图瓦片、图片、脚本或样式 URL；离线环境下这些资源不可用。需要地图或图片时，使用本地资源、宿主已有预览能力，或把外部服务做成可配置的内网地址。
 - 不修改全局 DOM。
 - 不覆盖宿主路由。
 - 不直接读取浏览器 cookie 或 token。
@@ -216,6 +418,7 @@ import { RefreshCw } from "lucide-react"
 
 - `solution_name/layout/index.ts` 导出 `SolutionLayout` 和 `layoutManifest`。
 - `SolutionLayout` 接收 `sessionId`、`session`、`solution` 三个 props。
+- 对话区使用 `<ChatView sessionId={sessionId} />`，或 `useChat(sessionId)`；没有手写缺少 `session_id` 的 `chat:send`。
 - `layout/package.json` 没有 `workspace:*`。
 - `react`、`react-dom` 没有写进 `dependencies`。
 - layout 没有 import 宿主内部源码路径。
