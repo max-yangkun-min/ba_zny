@@ -343,13 +343,98 @@ if (!shared?.AgentKitReact) {
   throw new Error("Blade layout shared agent-kit runtime is not initialized")
 }
 
-export const ChatView = shared.AgentKitReact.ChatView
-export const useSessionStore = shared.AgentKitReact.useSessionStore
-export const getSocket = shared.AgentKitReact.getSocket
-export const sessionsApi = shared.AgentKitReact.sessionsApi
-export const apiFetch = shared.AgentKitReact.apiFetch
-export const apiFetchText = shared.AgentKitReact.apiFetchText
-export const cn = shared.AgentKitReact.cn
+const kit = shared.AgentKitReact
+
+// ── API ──
+export const apiFetch = kit.apiFetch
+export const apiFetchResponse = kit.apiFetchResponse
+export const apiFetchText = kit.apiFetchText
+export const getAuthedUrl = kit.getAuthedUrl
+export const getBaseUrl = kit.getBaseUrl
+export const uploadFiles = kit.uploadFiles
+
+// ── API namespaces ──
+export const sessionsApi = kit.sessionsApi
+export const skillsApi = kit.skillsApi
+export const solutionsApi = kit.solutionsApi
+export const memoriesApi = kit.memoriesApi
+export const modelsApi = kit.modelsApi
+export const authApi = kit.authApi
+
+// ── Socket ──
+export const agentSocket = kit.agentSocket
+export const getSocket = kit.getSocket
+
+// ── Components ──
+export const ChatView = kit.ChatView
+export const ChatInput = kit.ChatInput
+export const MessageList = kit.MessageList
+export const MarkdownContent = kit.MarkdownContent
+export const SkillStatusBar = kit.SkillStatusBar
+export const ModelSelector = kit.ModelSelector
+export const ResourceIframe = kit.ResourceIframe
+export const CardCodeBlock = kit.CardCodeBlock
+export const VoiceWaveform = kit.VoiceWaveform
+
+// ── Hooks ──
+export const useChat = kit.useChat
+export const useSession = kit.useSession
+export const useSkills = kit.useSkills
+export const useBackgroundTasks = kit.useBackgroundTasks
+export const useCheckSolutionFile = kit.useCheckSolutionFile
+export const useCheckSkillFile = kit.useCheckSkillFile
+export const useModelConfig = kit.useModelConfig
+export const usePreferredModel = kit.usePreferredModel
+export const useResolvedModel = kit.useResolvedModel
+export const useHighlightedCodeHtml = kit.useHighlightedCodeHtml
+export const useCardContext = kit.useCardContext
+export const useCardState = kit.useCardState
+export const useAgents = kit.useAgents
+export const useDataSources = kit.useDataSources
+export const useKnowledgeBases = kit.useKnowledgeBases
+export const useToolProviders = kit.useToolProviders
+export const useInputHistory = kit.useInputHistory
+export const useVoiceInput = kit.useVoiceInput
+
+// ── Stores ──
+export const useAuthStore = kit.useAuthStore
+export const useChatStore = kit.useChatStore
+export const useSessionStore = kit.useSessionStore
+export const useConnectionStore = kit.useConnectionStore
+export const useRuntimeStore = kit.useRuntimeStore
+export const useRuntimeFeaturesStore = kit.useRuntimeFeaturesStore
+export const useTaskStore = kit.useTaskStore
+export const useUiStore = kit.useUiStore
+export const useUiBridgeStore = kit.useUiBridgeStore
+export const useBackgroundStore = kit.useBackgroundStore
+export const useCardStateStore = kit.useCardStateStore
+export const invalidateHomeSidebarSessions = kit.invalidateHomeSidebarSessions
+export const resolveEffectiveTheme = kit.resolveEffectiveTheme
+
+// ── Schemas / Enums ──
+export const SessionInfo = kit.SessionInfo
+export const SessionStatus = kit.SessionStatus
+export const LayoutType = kit.LayoutType
+export const Task = kit.Task
+export const TaskStatus = kit.TaskStatus
+
+// ── Utilities ──
+export const cn = kit.cn
+export const copyToClipboard = kit.copyToClipboard
+export const buildMessageContent = kit.buildMessageContent
+export const getTextContent = kit.getTextContent
+export const groupMessagesByLoop = kit.groupMessagesByLoop
+export const getCodeLanguageFromFilename = kit.getCodeLanguageFromFilename
+export const normalizeCodeLanguage = kit.normalizeCodeLanguage
+export const isInsideIframe = kit.isInsideIframe
+export const postToParent = kit.postToParent
+export const subscribeBladeBridge = kit.subscribeBladeBridge
+export const dispatchBladeBridge = kit.dispatchBladeBridge
+export const formatFileSize = kit.formatFileSize
+export const cardRegistry = kit.cardRegistry
+export const CardJSON = kit.CardJSON
+export const CardContext = kit.CardContext
+export const skillDisplayName = kit.skillDisplayName
 """.lstrip(),
         encoding="utf-8",
     )
