@@ -291,6 +291,14 @@ def build_solution_info_response(sandbox: Path) -> dict[str, Any]:
                     result["solution_id"] = str(raw.get("id") or "")
                     result["solution_name"] = str(raw.get("name") or "")
                     result["solution_version"] = str(raw.get("version") or "")
+                    layout_dir = solution_name_dir / "layout"
+                    if layout_dir.is_dir() and (layout_dir / "index.ts").is_file():
+                        result["layout"] = {
+                            "available": True,
+                            "source_dir": "layout",
+                            "entry": "index.ts",
+                            "export": "SolutionLayout",
+                        }
                     for item in raw.get("roles") or []:
                         if isinstance(item, str):
                             role_id = item.strip()

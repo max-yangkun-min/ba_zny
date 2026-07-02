@@ -227,6 +227,8 @@ async def _repo_data(base_url: str, token: str, owner: str, repo: str) -> Any:
 
 
 def _branch_protection_allows_only_pr(raw: Any) -> bool:
+    if not isinstance(raw, dict):
+        return False
     if raw.get("enable_push") is not False:
         return False
     # Gitea 1.22 does not include enable_force_push in the branch protection
@@ -331,15 +333,25 @@ async def _ensure_main_branch_protection(
     except HTTPException as exc:
         if exc.status_code != 404:
             raise
-        existing = await _gitea_post(
+        created = await _gitea_post(
             base_url,
             token,
             f"/api/v1/repos/{quote(owner)}/{quote(repo)}/branch_protections",
             payload,
         )
+        existing = (
+            created
+            if _branch_protection_allows_only_pr(created)
+            else await _gitea_get(base_url, token, path)
+        )
     else:
         if not _branch_protection_allows_only_pr(existing):
-            existing = await _gitea_patch(base_url, token, path, payload)
+            patched = await _gitea_patch(base_url, token, path, payload)
+            existing = (
+                patched
+                if _branch_protection_allows_only_pr(patched)
+                else await _gitea_get(base_url, token, path)
+            )
     if not _branch_protection_allows_only_pr(existing):
         raise HTTPException(502, "main 分支保护未达到仅允许 PR 合并的要求")
     return existing

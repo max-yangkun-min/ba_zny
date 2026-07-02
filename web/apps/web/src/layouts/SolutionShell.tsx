@@ -15,13 +15,21 @@ type FileSourceSolutionInfo = {
     url?: string | null
     title?: string | null
   } | null
+  layout?: {
+    available?: boolean
+    source_dir?: string
+    entry?: string
+    export?: string
+  } | null
 }
 
 export function SolutionShell() {
   const params = useParams<{ solutionId: string; sessionId: string }>()
   const sessionId = params.sessionId ?? null
   const routeSolutionId = params.solutionId ?? null
-  const fileFromSessionId = new URLSearchParams(window.location.search).get("file_from")
+  const searchParams = new URLSearchParams(window.location.search)
+  const fileFromSessionId = searchParams.get("file_from")
+  const previewVersion = searchParams.get("v") ?? "0"
   const { data: session, isError, isLoading } = useQuery({
     queryKey: ["session", sessionId, "solution-shell"],
     queryFn: () => sessionsApi.getSession(sessionId ?? ""),
@@ -55,9 +63,15 @@ export function SolutionShell() {
         description: fileSourceSolution.description || session.solution.description,
         layout_type: fileSourceSolution.layout_type || session.solution.layout_type,
         preview: fileSourcePreview ?? session.solution.preview,
+        layout: fileSourceSolution.layout ?? session.solution.layout,
       },
     }
   }, [fileSourceSolution, session])
+
+  const dynamicManifestUrl =
+    fileFromSessionId && runtimeSession?.solution?.layout?.available
+      ? `/api/sessions/${encodeURIComponent(fileFromSessionId)}/solution-layout/manifest?v=${encodeURIComponent(previewVersion)}`
+      : undefined
 
   useEffect(() => {
     if (runtimeSession) {
@@ -86,6 +100,7 @@ export function SolutionShell() {
       session={runtimeSession}
       sessionId={sessionId}
       routeSolutionId={routeSolutionId}
+      dynamicManifestUrl={dynamicManifestUrl}
     />
   )
 }

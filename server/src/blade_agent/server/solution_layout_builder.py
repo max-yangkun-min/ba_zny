@@ -10,7 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import time
-from typing import Any
+from typing import Any, Callable
 
 from blade_agent.host.solutions import Solution
 
@@ -55,7 +55,15 @@ def solution_has_layout(solution: Solution) -> bool:
     return _layout_dir(solution).is_dir() and (_layout_dir(solution) / "index.ts").is_file()
 
 
-def build_solution_layout(solution: Solution, *, force: bool = False) -> SolutionLayoutBuild:
+BuildLogCallback = Callable[[str, str], None]
+
+
+def build_solution_layout(
+    solution: Solution,
+    *,
+    force: bool = False,
+    log: BuildLogCallback | None = None,
+) -> SolutionLayoutBuild:
     layout_dir = _layout_dir(solution)
     if not solution_has_layout(solution):
         raise SolutionLayoutBuildError(f"solution {solution.id!r} does not define a layout directory")
@@ -68,6 +76,7 @@ def build_solution_layout(solution: Solution, *, force: bool = False) -> Solutio
     entry_file = dist_dir / "index.js"
 
     if not force and entry_file.is_file() and metadata_path.is_file():
+        _emit_log(log, "info", "业务界面已编译，使用缓存。")
         return SolutionLayoutBuild(
             solution_id=solution.id,
             build_id=build_id,
@@ -79,6 +88,7 @@ def build_solution_layout(solution: Solution, *, force: bool = False) -> Solutio
             built_at=_metadata_built_at(metadata_path),
         )
 
+    _emit_log(log, "info", "准备业务界面构建目录。")
     if force and build_root.exists():
         shutil.rmtree(build_root)
     build_root.mkdir(parents=True, exist_ok=True)
@@ -91,7 +101,7 @@ def build_solution_layout(solution: Solution, *, force: bool = False) -> Solutio
     )
     _write_vite_config(src_dir)
     _write_shared_shims(src_dir)
-    _run_build(src_dir)
+    _run_build(src_dir, log=log)
 
     if not entry_file.is_file():
         raise SolutionLayoutBuildError(f"layout build did not produce expected entry: {entry_file}")
@@ -110,6 +120,7 @@ def build_solution_layout(solution: Solution, *, force: bool = False) -> Solutio
         ),
         encoding="utf-8",
     )
+    _emit_log(log, "info", "业务界面编译完成。")
     return SolutionLayoutBuild(
         solution_id=solution.id,
         build_id=build_id,
@@ -198,6 +209,11 @@ def _metadata_built_at(metadata_path: Path) -> float:
 def _read_export_name(layout_dir: Path) -> str:
     # V1 固定导出名。保留函数边界，后续可解析 layoutManifest。
     return "SolutionLayout"
+
+
+def _emit_log(log: BuildLogCallback | None, level: str, message: str) -> None:
+    if log is not None:
+        log(level, message)
 
 
 def _write_vite_config(src_dir: Path) -> None:
@@ -323,32 +339,46 @@ export const cn = shared.AgentKitReact.cn
     )
 
 
-def _run_build(src_dir: Path) -> None:
+def _run_build(src_dir: Path, *, log: BuildLogCallback | None = None) -> None:
     install_cmd = ["pnpm", "install", "--ignore-scripts", "--frozen-lockfile=false"]
     build_cmd = ["pnpm", "exec", "vite", "build", "--config", "vite.config.mjs"]
     env = os.environ.copy()
     env.setdefault("CI", "1")
     for cmd in (install_cmd, build_cmd):
+        _emit_log(log, "info", f"执行：{' '.join(cmd)}")
         try:
-            completed = subprocess.run(
+            process = subprocess.Popen(
                 cmd,
                 cwd=src_dir,
                 env=env,
-                check=False,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
                 text=True,
-                timeout=180,
             )
         except FileNotFoundError as exc:
             raise SolutionLayoutBuildError(f"required command not found: {cmd[0]}") from exc
-        except subprocess.TimeoutExpired as exc:
-            raise SolutionLayoutBuildError(f"layout build timed out while running: {' '.join(cmd)}") from exc
-        if completed.returncode != 0:
-            detail = "\n".join(
-                part.strip()
-                for part in (completed.stdout, completed.stderr)
-                if part and part.strip()
-            )
+
+        output_lines: list[str] = []
+        start = time.monotonic()
+        assert process.stdout is not None
+        while True:
+            if time.monotonic() - start > 180:
+                process.kill()
+                raise SolutionLayoutBuildError(f"layout build timed out while running: {' '.join(cmd)}")
+            line = process.stdout.readline()
+            if line:
+                cleaned = line.rstrip()
+                if cleaned:
+                    output_lines.append(cleaned)
+                    _emit_log(log, "info", cleaned)
+                continue
+            if process.poll() is not None:
+                break
+            time.sleep(0.05)
+
+        return_code = process.wait()
+        if return_code != 0:
+            detail = "\n".join(output_lines)
             raise SolutionLayoutBuildError(
                 f"layout build command failed ({' '.join(cmd)}):\n{detail[-4000:]}"
             )
