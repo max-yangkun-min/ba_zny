@@ -2,6 +2,18 @@
 
 > 本文是 `solution_dev_guide` 技能的 **embedded 专项子文档**。只讲 **embedded 类型 + `layout_type: solution-app`** 时怎么写 `ui.json`；通用部分（目录、solution.yaml、role.yaml、发布流程）见主 `SKILL.md`。
 
+## 0. embedded 的界面怎么选：默认 `solution-app`
+
+embedded 方案有两种「带展示」的界面，**做正式方案默认用 `solution-app`（展示体验最好）**：
+
+| 布局 | 长什么样 | 适合 | 需不需要 ui.json |
+|---|---|---|:--:|
+| **`solution-app`（默认推荐）** | 应用式三段：项目列表 + 创建表单 + 对话工作区；可配品牌、列表卡片统计、上传表单 | 正式、要反复用的业务方案；结构化、完整、专业 | 需要 |
+| `chat-preview` | 左对话 + 右预览：智能体边聊边把结果生成成文件（报告 / 网页 / 表格），用户在右侧预览看 | 轻量、就出一份可预览文档、界面固定 | 不需要 |
+
+- **区别**：`chat-preview` 只是「对话 + 单份文件预览」，轻、快、界面固定；`solution-app` 是「完整应用界面（列表 / 创建 / 工作区）」，更结构化、展示体验更好，是正式方案的首选。
+- **默认选 `solution-app`**；只有方案很轻、本质就是「边聊边出一份可预览文档」时才用 `chat-preview`。纯对话（无展示需求）用 `default` / `chat-only`。
+
 ## 1. 什么时候需要 ui.json
 
 - `type: embedded` 且 `layout_type: solution-app` 时**才**读 `ui.json`。

@@ -63,6 +63,8 @@ description: >-
 
 `layout_type` 枚举：`default`（标准对话）、`chat-only`（纯对话）、`chat-preview`（对话+预览）、`skill-editor`、`blade-coa`、`solution-app`（应用式：项目列表+创建表单+对话，配 `ui.json`）。
 
+> **embedded 要带界面时，默认用 `solution-app`（展示体验最好）**：应用式三段界面 + 可配卡片统计/上传表单，正式方案首选。`chat-preview` 是更轻的「对话 + 右侧单文件预览」，只在方案很轻、就出一份可预览文档时用；纯对话用 `default` / `chat-only`。区别与选型详见 [`embedded.md`](embedded.md) §0。
+
 最小示例：
 
 ```yaml
