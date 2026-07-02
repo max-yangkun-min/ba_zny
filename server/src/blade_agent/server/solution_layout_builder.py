@@ -66,6 +66,8 @@ class SolutionLayoutBuild:
 
 
 def solution_has_layout(solution: Solution) -> bool:
+    if not getattr(solution, "source_dir", None):
+        return False
     return _layout_dir(solution).is_dir() and (_layout_dir(solution) / "index.ts").is_file()
 
 
