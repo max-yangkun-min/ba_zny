@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+from fastapi import HTTPException
 from fastapi import UploadFile
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
@@ -15,6 +16,36 @@ from ._session_file_helpers import (
 )
 
 PROJECT_UPLOAD_SESSION_DIR = Path("项目资料")
+MAX_PROJECT_UPLOAD_FILES = 1000
+MAX_PROJECT_UPLOAD_FILE_SIZE = 500 * 1024 * 1024
+PROJECT_UPLOAD_FORM_MAX_FILES = 10_000
+
+
+def _format_size(bytes_count: int) -> str:
+    if bytes_count < 1024:
+        return f"{bytes_count} B"
+    if bytes_count < 1024 * 1024:
+        return f"{bytes_count / 1024:.1f} KB"
+    return f"{bytes_count / (1024 * 1024):.1f} MB"
+
+
+def validate_project_uploads(files: list[UploadFile | StarletteUploadFile]) -> None:
+    if len(files) > MAX_PROJECT_UPLOAD_FILES:
+        raise HTTPException(
+            413,
+            f"上传文件过多：最多 {MAX_PROJECT_UPLOAD_FILES} 个，当前 {len(files)} 个",
+        )
+
+    for upload in files:
+        size = getattr(upload, "size", None)
+        if size is None:
+            continue
+        if size > MAX_PROJECT_UPLOAD_FILE_SIZE:
+            filename = upload.filename or "未命名文件"
+            raise HTTPException(
+                413,
+                f"文件 {filename} 超过 500 MB 限制，当前 {_format_size(size)}",
+            )
 
 
 async def write_project_uploads(

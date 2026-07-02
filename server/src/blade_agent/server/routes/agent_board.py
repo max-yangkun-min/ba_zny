@@ -43,7 +43,7 @@ from ._agent_board_runtime import (
     sync_task_runtime_events,
     task_runtime_summary,
 )
-from ._agent_board_uploads import write_project_uploads
+from ._agent_board_uploads import PROJECT_UPLOAD_FORM_MAX_FILES, validate_project_uploads, write_project_uploads
 from ._project_import_export import (
     _resolve_project_dir,
     build_download_response,
@@ -674,12 +674,9 @@ async def create_project(
     import_zip: UploadFile | StarletteUploadFile | None = None
     content_type = request.headers.get("content-type", "")
     if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
-        form = await request.form()
-        files = [
-            item
-            for item in form.getlist("files")
-            if isinstance(item, (UploadFile, StarletteUploadFile))
-        ]
+        form = await request.form(max_files=PROJECT_UPLOAD_FORM_MAX_FILES)
+        files = [item for item in form.getlist("files") if isinstance(item, (UploadFile, StarletteUploadFile))]
+        validate_project_uploads(files)
         raw_import = form.get("import_zip")
         if isinstance(raw_import, (UploadFile, StarletteUploadFile)):
             import_zip = raw_import

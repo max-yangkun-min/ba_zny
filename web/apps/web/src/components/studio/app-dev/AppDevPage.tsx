@@ -32,11 +32,14 @@ import {
 import { VersionBadge } from "@/components/layout/VersionBadge"
 import { ExportProjectDialog, ImportProjectDialog } from "./ProjectImportExport"
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { flushSync } from "react-dom"
 import { toast } from "sonner"
 import { useLocation, useRoute } from "wouter"
 
 const APP_DEV_SOLUTION_ID = "app-dev"
 const API = "/api/agent-board"
+const MAX_PROJECT_UPLOAD_FILES = 1000
+const MAX_PROJECT_UPLOAD_FILE_SIZE = 500 * 1024 * 1024
 
 interface AppDevProject {
   id: number
@@ -233,6 +236,32 @@ function getFilePath(file: File) {
   return file.webkitRelativePath || file.name
 }
 
+function validateProjectUploadFiles(files: File[]) {
+  if (files.length > MAX_PROJECT_UPLOAD_FILES) {
+    return `最多上传 ${MAX_PROJECT_UPLOAD_FILES} 个文件，当前已选择 ${files.length} 个文件`
+  }
+  const oversized = files.filter((file) => file.size > MAX_PROJECT_UPLOAD_FILE_SIZE)
+  if (oversized.length > 0) {
+    const visible = oversized
+      .slice(0, 3)
+      .map((file) => `${getFilePath(file)}（${formatFileSize(file.size)}）`)
+      .join("、")
+    const suffix = oversized.length > 3 ? ` 等 ${oversized.length} 个文件` : ""
+    return `单文件最大 500 MB，${visible}${suffix} 已超限`
+  }
+  return ""
+}
+
+function buildUploadAddError(error: string) {
+  return `本次新增失败：${error}。已忽略本次新增文件，可继续用当前已选择文件创建。`
+}
+
+function waitForUploadParsingPaint() {
+  return new Promise<void>((resolve) => {
+    window.setTimeout(resolve, 50)
+  })
+}
+
 function buildUploadedFileEntries(files: File[]): UploadedFileEntry[] {
   const folders = new Map<string, UploadedFileEntry>()
   const standaloneFiles: UploadedFileEntry[] = []
@@ -356,12 +385,17 @@ export function AppDevPage() {
   const [projectNameInput, setProjectNameInput] = useState("")
   const [projectRequirement, setProjectRequirement] = useState("")
   const [uploadedFiles, setUploadedFiles] = useState<File[]>([])
+  const [uploadError, setUploadError] = useState("")
+  const [submitError, setSubmitError] = useState("")
+  const [isAwaitingUploadSelection, setIsAwaitingUploadSelection] = useState(false)
+  const [isParsingUpload, setIsParsingUpload] = useState(false)
   const [importZipFile, setImportZipFile] = useState<File | null>(null)
   const [importDialogOpen, setImportDialogOpen] = useState(false)
   const [importProjectName, setImportProjectName] = useState("")
   const [isDragOver, setIsDragOver] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
+  const isParsingUploadRef = useRef(false)
 
   useEffect(() => {
     if (isNewRoute) {
@@ -369,15 +403,107 @@ export function AppDevPage() {
     }
   }, [isNewRoute])
 
-  const addFiles = useCallback((incoming: FileList | File[]) => {
+  useEffect(() => {
+    isParsingUploadRef.current = isParsingUpload
+  }, [isParsingUpload])
+
+  useEffect(() => {
+    if (!isAwaitingUploadSelection) return
+    const onFocus = () => {
+      window.setTimeout(() => {
+        if (!isParsingUploadRef.current) setIsAwaitingUploadSelection(false)
+      }, 300)
+    }
+    window.addEventListener("focus", onFocus)
+    return () => window.removeEventListener("focus", onFocus)
+  }, [isAwaitingUploadSelection])
+
+  const isCheckingUpload = isAwaitingUploadSelection || isParsingUpload
+
+  const startUploadSelection = useCallback(() => {
+    flushSync(() => {
+      setIsAwaitingUploadSelection(true)
+      setUploadError("")
+      setSubmitError("")
+    })
+  }, [])
+
+  const cancelUploadSelection = useCallback(() => {
+    setIsAwaitingUploadSelection(false)
+  }, [])
+
+  useEffect(() => {
+    const fileInput = fileInputRef.current
+    const folderInput = folderInputRef.current
+    fileInput?.addEventListener("cancel", cancelUploadSelection)
+    folderInput?.addEventListener("cancel", cancelUploadSelection)
+    return () => {
+      fileInput?.removeEventListener("cancel", cancelUploadSelection)
+      folderInput?.removeEventListener("cancel", cancelUploadSelection)
+    }
+  }, [cancelUploadSelection])
+
+  const addParsedFiles = useCallback((incoming: FileList | File[]) => {
     const arr = Array.from(incoming)
     if (arr.length === 0) return
     setUploadedFiles((prev) => {
       const existing = new Set(prev.map((f) => `${f.webkitRelativePath || f.name}:${f.size}`))
       const unique = arr.filter((f) => !existing.has(`${f.webkitRelativePath || f.name}:${f.size}`))
-      return [...prev, ...unique]
+      const next = [...prev, ...unique]
+      const error = validateProjectUploadFiles(next)
+      if (error) {
+        const message = buildUploadAddError(error)
+        setUploadError(message)
+        toast.error(message)
+        return prev
+      }
+      setUploadError("")
+      setSubmitError("")
+      return next
     })
   }, [])
+
+  const addFiles = useCallback(
+    async (incoming: FileList | File[]) => {
+      const files = Array.from(incoming)
+      if (files.length === 0) {
+        setIsAwaitingUploadSelection(false)
+        return
+      }
+      setIsAwaitingUploadSelection(false)
+      setIsParsingUpload(true)
+      setUploadError("")
+      setSubmitError("")
+      try {
+        await waitForUploadParsingPaint()
+        addParsedFiles(files)
+      } finally {
+        setIsParsingUpload(false)
+      }
+    },
+    [addParsedFiles],
+  )
+
+  const addDroppedFiles = useCallback(
+    async (dataTransfer: DataTransfer) => {
+      setIsParsingUpload(true)
+      setUploadError("")
+      setSubmitError("")
+      try {
+        const filesPromise = collectDroppedFiles(dataTransfer)
+        await waitForUploadParsingPaint()
+        const files = await filesPromise
+        if (files.length > 0) addParsedFiles(files)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "解析文件失败"
+        setUploadError(`本次新增失败：${message}。已忽略本次新增文件，可继续用当前已选择文件创建。`)
+        toast.error(message)
+      } finally {
+        setIsParsingUpload(false)
+      }
+    },
+    [addParsedFiles],
+  )
 
   const projectsQuery = useQuery({
     queryKey: ["agent-board", "projects"],
@@ -426,19 +552,34 @@ export function AppDevPage() {
     setProjectNameInput("")
     setProjectRequirement("")
     setUploadedFiles([])
+    setUploadError("")
+    setSubmitError("")
+    setIsAwaitingUploadSelection(false)
+    setIsParsingUpload(false)
     setIsDragOver(false)
+    if (fileInputRef.current) fileInputRef.current.value = ""
+    if (folderInputRef.current) folderInputRef.current.value = ""
   }, [])
 
   const closeCreateDialog = useCallback(() => {
+    resetCreateForm()
     setCreateOpen(false)
     if (isNewRoute) {
       navigate("/projects")
     }
-  }, [isNewRoute, navigate])
+  }, [isNewRoute, navigate, resetCreateForm])
 
   const createMutation = useMutation({
-    mutationFn: async () =>
-      createAppDevProject(
+    mutationFn: async () => {
+      if (isCheckingUpload) {
+        throw new Error("正在选择或检查文件，请稍候")
+      }
+      const uploadValidationError = validateProjectUploadFiles(uploadedFiles)
+      if (uploadValidationError) {
+        throw new Error(uploadValidationError)
+      }
+      setSubmitError("")
+      return createAppDevProject(
         {
           name: projectName,
           description: projectRequirement.trim(),
@@ -446,7 +587,8 @@ export function AppDevPage() {
           create_mode: "blank",
         },
         uploadedFiles.length > 0 ? uploadedFiles : undefined,
-      ),
+      )
+    },
     onSuccess: async (project) => {
       const now = new Date().toISOString()
       if (project.initialization_session_id) {
@@ -473,7 +615,9 @@ export function AppDevPage() {
       )
     },
     onError: (error) => {
-      toast.error(error instanceof Error ? error.message : "创建失败")
+      const message = error instanceof Error ? error.message : "创建失败"
+      setSubmitError(message)
+      toast.error(message)
     },
   })
 
@@ -722,17 +866,45 @@ export function AppDevPage() {
           projectNameInput={projectNameInput}
           projectRequirement={projectRequirement}
           uploadedFiles={uploadedFiles}
+          uploadError={uploadError}
+          submitError={submitError}
           isDragOver={isDragOver}
+          isAwaitingUploadSelection={isAwaitingUploadSelection}
+          isParsingUpload={isParsingUpload}
           isPending={createMutation.isPending}
           fileInputRef={fileInputRef}
           folderInputRef={folderInputRef}
           onProjectNameChange={setProjectNameInput}
           onProjectRequirementChange={setProjectRequirement}
+          onStartFileSelection={startUploadSelection}
           onAddFiles={addFiles}
-          onRemoveFile={(index) => setUploadedFiles((prev) => prev.filter((_, i) => i !== index))}
+          onAddDroppedFiles={addDroppedFiles}
+          onRemoveFile={(index) =>
+            setUploadedFiles((prev) => {
+              const next = prev.filter((_, i) => i !== index)
+              const nextError = validateProjectUploadFiles(next)
+              setUploadError(nextError ? buildUploadAddError(nextError) : "")
+              if (!nextError) setSubmitError("")
+              return next
+            })
+          }
           onDragOverChange={setIsDragOver}
           onClose={closeCreateDialog}
-          onSubmit={() => createMutation.mutate()}
+          onSubmit={() => {
+            if (isCheckingUpload) {
+              setSubmitError("正在选择或检查文件，请稍候")
+              return
+            }
+            const uploadValidationError = validateProjectUploadFiles(uploadedFiles)
+            if (uploadValidationError) {
+              setUploadError(buildUploadAddError(uploadValidationError))
+              setSubmitError(uploadValidationError)
+              toast.error(uploadValidationError)
+              return
+            }
+            setSubmitError("")
+            createMutation.mutate()
+          }}
           onImportClick={() => {
             closeCreateDialog()
             setImportOpen(true)
@@ -899,13 +1071,19 @@ function CreateProjectDialog({
   projectNameInput,
   projectRequirement,
   uploadedFiles,
+  uploadError,
+  submitError,
   isDragOver,
+  isAwaitingUploadSelection,
+  isParsingUpload,
   isPending,
   fileInputRef,
   folderInputRef,
   onProjectNameChange,
   onProjectRequirementChange,
+  onStartFileSelection,
   onAddFiles,
+  onAddDroppedFiles,
   onRemoveFile,
   onDragOverChange,
   onClose,
@@ -915,22 +1093,29 @@ function CreateProjectDialog({
   projectNameInput: string
   projectRequirement: string
   uploadedFiles: File[]
+  uploadError: string
+  submitError: string
   isDragOver: boolean
+  isAwaitingUploadSelection: boolean
+  isParsingUpload: boolean
   isPending: boolean
   fileInputRef: React.RefObject<HTMLInputElement | null>
   folderInputRef: React.RefObject<HTMLInputElement | null>
   onProjectNameChange: (value: string) => void
   onProjectRequirementChange: (value: string) => void
-  onAddFiles: (files: FileList | File[]) => void
+  onStartFileSelection: () => void
+  onAddFiles: (files: FileList | File[]) => void | Promise<void>
+  onAddDroppedFiles: (dataTransfer: DataTransfer) => void | Promise<void>
   onRemoveFile: (index: number) => void
   onDragOverChange: (value: boolean) => void
   onClose: () => void
   onSubmit: () => void
   onImportClick: () => void
 }) {
+  const isCheckingUpload = isAwaitingUploadSelection || isParsingUpload
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault()
-    if (!isPending) onSubmit()
+    if (!isPending && !isCheckingUpload) onSubmit()
   }
   const uploadedEntries = useMemo(() => buildUploadedFileEntries(uploadedFiles), [uploadedFiles])
   const removeUploadedEntry = (entry: UploadedFileEntry) => {
@@ -1001,7 +1186,7 @@ function CreateProjectDialog({
               multiple
               className="hidden"
               onChange={(event) => {
-                if (event.target.files) onAddFiles(event.target.files)
+                if (event.target.files) void onAddFiles(event.target.files)
                 event.target.value = ""
               }}
             />
@@ -1013,7 +1198,7 @@ function CreateProjectDialog({
               webkitdirectory=""
               className="hidden"
               onChange={(event) => {
-                if (event.target.files) onAddFiles(event.target.files)
+                if (event.target.files) void onAddFiles(event.target.files)
                 event.target.value = ""
               }}
             />
@@ -1026,24 +1211,29 @@ function CreateProjectDialog({
               onDrop={(event) => {
                 event.preventDefault()
                 onDragOverChange(false)
-                const dataTransfer = event.dataTransfer
-                void collectDroppedFiles(dataTransfer).then((files) => {
-                  if (files.length > 0) onAddFiles(files)
-                })
+                void onAddDroppedFiles(event.dataTransfer)
               }}
               className={`flex min-h-[150px] w-full flex-col items-center justify-center rounded-lg border border-dashed px-5 py-5 text-center transition-colors ${
                 isDragOver ? "border-primary bg-primary/5" : "border-border bg-muted/30 hover:border-primary"
               }`}
             >
               <span className="grid h-10 w-10 place-items-center rounded-lg border border-border bg-card text-primary shadow-sm">
-                <Upload size={21} />
+                {isParsingUpload ? <Loader2 size={21} className="animate-spin" /> : <Upload size={21} />}
               </span>
-              <span className="mt-4 text-base font-semibold text-foreground">把文件或整个项目文件夹拖到这里</span>
-              <span className="mt-1 text-sm text-muted-foreground">拖放支持文件与文件夹，也可以从下方选择</span>
+              <span className="mt-4 text-base font-semibold text-foreground">
+                {isParsingUpload ? "正在解析并检查文件..." : "把文件或整个项目文件夹拖到这里"}
+              </span>
+              <span className="mt-1 text-sm text-muted-foreground">
+                {isParsingUpload ? "正在检查文件数量和单文件大小，完成前暂不能创建项目" : "拖放支持文件与文件夹，也可以从下方选择"}
+              </span>
               <div className="mt-4 flex flex-wrap justify-center gap-3">
                 <button
                   type="button"
-                  onClick={() => fileInputRef.current?.click()}
+                  disabled={isCheckingUpload || isPending}
+                  onClick={() => {
+                    onStartFileSelection()
+                    fileInputRef.current?.click()
+                  }}
                   className="inline-flex h-10 items-center gap-2 rounded-lg border border-border bg-card px-4 text-sm font-semibold text-secondary-foreground shadow-sm hover:bg-accent"
                 >
                   <FileText size={15} />
@@ -1051,7 +1241,11 @@ function CreateProjectDialog({
                 </button>
                 <button
                   type="button"
-                  onClick={() => folderInputRef.current?.click()}
+                  disabled={isCheckingUpload || isPending}
+                  onClick={() => {
+                    onStartFileSelection()
+                    folderInputRef.current?.click()
+                  }}
                   className="inline-flex h-10 items-center gap-2 rounded-lg border border-border bg-card px-4 text-sm font-semibold text-secondary-foreground shadow-sm hover:bg-accent"
                 >
                   <FolderOpen size={15} />
@@ -1062,11 +1256,21 @@ function CreateProjectDialog({
 
             <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
               <Info size={14} />
-              <span>文件夹按目录结构整体上传，自动忽略 .git / node_modules · 单文件 ≤ 25 MB</span>
+              <span>文件夹按目录结构整体上传，自动忽略 .git / node_modules · 最多 1000 个文件 · 单文件 ≤ 500 MB</span>
             </div>
+
+            {uploadError ? (
+              <div className="rounded-lg border border-red-500/25 bg-red-500/10 px-3 py-2 text-sm text-red-700 dark:text-red-300">
+                {uploadError}
+              </div>
+            ) : null}
 
             {uploadedEntries.length > 0 ? (
               <div className="mt-3 grid max-h-40 gap-2 overflow-y-auto">
+                <div className="rounded-lg border border-border bg-muted/25 px-3 py-2 text-xs text-muted-foreground">
+                  已选择 {uploadedFiles.length} 个文件 · 合计{" "}
+                  {formatFileSize(uploadedFiles.reduce((sum, file) => sum + file.size, 0))}
+                </div>
                 {uploadedEntries.map((entry) => (
                   <div
                     key={entry.key}
@@ -1113,6 +1317,17 @@ function CreateProjectDialog({
             通过完整session创建
           </button>
           <div className="flex gap-3">
+            <div className="flex min-w-[220px] flex-col items-end justify-center text-right">
+              {isAwaitingUploadSelection ? (
+                <span className="text-xs text-muted-foreground">等待文件选择确认，完成前暂不能创建</span>
+              ) : isParsingUpload ? (
+                <span className="text-xs text-muted-foreground">正在解析并检查文件，请稍候</span>
+              ) : isPending ? (
+                <span className="text-xs text-muted-foreground">正在上传项目文件并初始化智能体，请勿关闭页面</span>
+              ) : submitError ? (
+                <span className="text-xs font-medium text-red-600 dark:text-red-300">{submitError}，请调整后重试</span>
+              ) : null}
+            </div>
             <button
               type="button"
               onClick={onClose}
@@ -1122,11 +1337,11 @@ function CreateProjectDialog({
             </button>
             <button
               type="submit"
-              disabled={isPending}
+              disabled={isPending || isCheckingUpload}
               className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-[#5b5bd6] px-6 text-sm font-semibold text-white shadow-[0_4px_12px_rgba(72,72,190,0.26)] hover:bg-[#4f4fc7] disabled:opacity-60"
             >
               {isPending ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
-              交给智能体创建
+              {isPending ? "正在创建项目..." : submitError ? "重试创建" : "交给智能体创建"}
             </button>
           </div>
         </div>

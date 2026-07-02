@@ -13,7 +13,11 @@ from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_engine, get_user_db
 from blade_agent.server.routes import agent_board as agent_board_routes
 from blade_agent.server.routes import _agent_board_bootstrap as bootstrap_routes
-from blade_agent.server.routes._agent_board_uploads import write_project_uploads
+from blade_agent.server.routes import _agent_board_uploads as upload_routes
+from blade_agent.server.routes._agent_board_uploads import (
+    MAX_PROJECT_UPLOAD_FILES,
+    write_project_uploads,
+)
 from auth_test_utils import get_current_auth_harness
 
 
@@ -112,6 +116,65 @@ def test_create_project_route_keeps_uploaded_relative_path(
     user_home = get_engine().session_manager.local_user_home("u1")
     assert (user_home / "upload-app" / "docs" / "需求说明.md").read_text() == "# 需求\n"
     assert bootstrap_uploads == ["docs/需求说明.md"]
+
+
+def test_create_project_route_rejects_too_many_uploaded_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _make_client(tmp_path)
+    monkeypatch.setattr(
+        agent_board_routes, "_start_project_bootstrap", lambda *_args, **_kwargs: "bootstrap-session"
+    )
+
+    files = [
+        ("files", (f"src/file-{index}.txt", b"x", "text/plain"))
+        for index in range(MAX_PROJECT_UPLOAD_FILES + 1)
+    ]
+    response = client.post(
+        "/api/agent-board/projects",
+        headers=_auth(),
+        data={
+            "name": "Too Many Files",
+            "description": "",
+            "dir_path": "/root/too-many-files",
+            "create_mode": "blank",
+        },
+        files=files,
+    )
+
+    assert response.status_code == 413
+    assert response.json()["detail"] == "上传文件过多：最多 1000 个，当前 1001 个"
+
+
+def test_create_project_route_rejects_oversized_uploaded_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _make_client(tmp_path)
+    monkeypatch.setattr(
+        agent_board_routes, "_start_project_bootstrap", lambda *_args, **_kwargs: "bootstrap-session"
+    )
+    monkeypatch.setattr(upload_routes, "MAX_PROJECT_UPLOAD_FILE_SIZE", 1024)
+
+    response = client.post(
+        "/api/agent-board/projects",
+        headers=_auth(),
+        data={
+            "name": "Oversized File",
+            "description": "",
+            "dir_path": "/root/oversized-file",
+            "create_mode": "blank",
+        },
+        files={
+            "files": (
+                "large.bin",
+                b"x" * 1025,
+                "application/octet-stream",
+            )
+        },
+    )
+
+    assert response.status_code == 413
+    assert response.json()["detail"] == "文件 large.bin 超过 500 MB 限制，当前 1.0 KB"
 
 
 @pytest.mark.asyncio
