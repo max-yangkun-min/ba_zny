@@ -15,9 +15,13 @@ from pathlib import Path
 import socketio
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import Headers
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.staticfiles import NotModifiedResponse
+from starlette.types import Receive, Scope, Send
 
 from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.host.sessions.payload_cleanup import cleanup_loop
@@ -102,6 +106,10 @@ if _sentry_dsn := os.environ.get("SENTRY_DSN"):
 _SPA_EXCLUDED_PREFIXES = {"api", "frontend_config", "static"}
 _FRONTEND_HTML_CACHE_CONTROL = "no-cache"
 _FRONTEND_ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable"
+# 非 hash 命名的前端静态文件（fonts/、images/、tailwindcss.js 等）：短缓存 + ETag 复验
+_FRONTEND_STATIC_CACHE_CONTROL = "public, max-age=3600"
+# 内置静态资源（swagger 等）仅随版本升级变化：缓存一天，过期后靠 ETag 复验
+_BUILTIN_STATIC_CACHE_CONTROL = "public, max-age=86400"
 SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7
 SANDBOX_ORPHAN_REAP_INTERVAL_SECONDS = 300.0
 PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS = float(
@@ -255,21 +263,44 @@ def _resolve_frontend_dist_dir() -> Path:
     return repo_root / "web" / "apps" / "web" / "dist"
 
 
-def _serve_frontend_html(path: Path) -> FileResponse:
-    return FileResponse(
+# 只借用 StaticFiles 的条件请求判断逻辑（If-None-Match / If-Modified-Since），不用于实际 serving
+_conditional_request_checker = StaticFiles(check_dir=False)
+
+
+def _frontend_file_response(
+    path: Path, request_headers: Headers, cache_control: str
+) -> Response:
+    response = FileResponse(
         path,
-        headers={"Cache-Control": _FRONTEND_HTML_CACHE_CONTROL},
+        stat_result=path.stat(),
+        headers={"Cache-Control": cache_control},
     )
+    if _conditional_request_checker.is_not_modified(response.headers, request_headers):
+        return NotModifiedResponse(response.headers)
+    return response
 
 
-def _serve_frontend_asset(path: Path) -> FileResponse:
-    headers = {}
-    if "assets" in path.parts:
-        headers["Cache-Control"] = _FRONTEND_ASSET_CACHE_CONTROL
-    return FileResponse(path, headers=headers)
+class _RangeAwareGZipMiddleware(GZipMiddleware):
+    """带 Range 头的请求跳过压缩：206 Partial Content 压缩后 Content-Range 与实际字节不符。"""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and Headers(scope=scope).get("range"):
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
 
 
-def _serve_frontend(frontend_dir: Path, requested_path: str) -> FileResponse:
+class _CachedStaticFiles(StaticFiles):
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 304):
+            response.headers["Cache-Control"] = _BUILTIN_STATIC_CACHE_CONTROL
+        return response
+
+
+def _serve_frontend(
+    frontend_dir: Path, requested_path: str, request_headers: Headers
+) -> Response:
     index_file = frontend_dir / "index.html"
     if not frontend_dir.is_dir() or not index_file.is_file():
         raise HTTPException(status_code=404, detail="Frontend not available")
@@ -282,22 +313,33 @@ def _serve_frontend(frontend_dir: Path, requested_path: str) -> FileResponse:
 
         candidate = (frontend_dir / normalized_path).resolve()
         try:
-            candidate.relative_to(frontend_dir)
+            relative = candidate.relative_to(frontend_dir)
         except ValueError as exc:
             raise HTTPException(status_code=404, detail="Not Found") from exc
 
         if candidate.is_file():
-            return _serve_frontend_asset(candidate)
+            if candidate.suffix == ".html":
+                # 直接访问 /index.html 等路径时也必须走 no-cache，否则发版后用户拿到旧 app shell
+                cache_control = _FRONTEND_HTML_CACHE_CONTROL
+            elif "assets" in relative.parts:
+                cache_control = _FRONTEND_ASSET_CACHE_CONTROL
+            else:
+                cache_control = _FRONTEND_STATIC_CACHE_CONTROL
+            return _frontend_file_response(candidate, request_headers, cache_control)
 
         if candidate.is_dir():
             nested_index = candidate / "index.html"
             if nested_index.is_file():
-                return _serve_frontend_html(nested_index)
+                return _frontend_file_response(
+                    nested_index, request_headers, _FRONTEND_HTML_CACHE_CONTROL
+                )
 
         if Path(normalized_path).suffix:
             raise HTTPException(status_code=404, detail="Not Found")
 
-    return _serve_frontend_html(index_file)
+    return _frontend_file_response(
+        index_file, request_headers, _FRONTEND_HTML_CACHE_CONTROL
+    )
 
 
 def create_app(
@@ -490,6 +532,8 @@ def create_app(
             },
         )
 
+    # GZip 压缩：JSON API 与前端 JS/CSS 收益明显；SSE(text/event-stream) 由中间件默认排除
+    app.add_middleware(_RangeAwareGZipMiddleware, minimum_size=1024, compresslevel=6)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -616,17 +660,17 @@ def create_app(
 
     app.state.browser_manager = BrowserChannelManager()
 
-    app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+    app.mount("/static", _CachedStaticFiles(directory=str(static_dir)), name="static")
 
     frontend_dist_dir = _resolve_frontend_dist_dir()
     if frontend_dist_dir.is_dir():
         app.state.frontend_dist_dir = frontend_dist_dir
 
-        async def serve_frontend_root() -> FileResponse:
-            return _serve_frontend(frontend_dist_dir, "")
+        async def serve_frontend_root(request: Request) -> Response:
+            return _serve_frontend(frontend_dist_dir, "", request.headers)
 
-        async def serve_frontend_path(full_path: str) -> FileResponse:
-            return _serve_frontend(frontend_dist_dir, full_path)
+        async def serve_frontend_path(request: Request, full_path: str) -> Response:
+            return _serve_frontend(frontend_dist_dir, full_path, request.headers)
 
         app.add_api_route(
             "/", serve_frontend_root, methods=["GET"], include_in_schema=False

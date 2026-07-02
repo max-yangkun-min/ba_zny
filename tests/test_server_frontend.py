@@ -139,9 +139,12 @@ def test_frontend_dist_serves_assets_and_spa_fallback(
 ) -> None:
     dist_dir = tmp_path / "dist"
     assets_dir = dist_dir / "assets"
+    fonts_dir = dist_dir / "fonts"
     assets_dir.mkdir(parents=True)
+    fonts_dir.mkdir(parents=True)
     (dist_dir / "index.html").write_text("<html>app</html>", encoding="utf-8")
     (assets_dir / "app.js").write_text("console.log('ok')", encoding="utf-8")
+    (fonts_dir / "app.woff2").write_bytes(b"fake-font")
 
     monkeypatch.setenv("FRONTEND_DIST_DIR", str(dist_dir))
     monkeypatch.setenv("FRONTEND_CONFIG_DIR", str(tmp_path / "frontend-config"))
@@ -158,6 +161,14 @@ def test_frontend_dist_serves_assets_and_spa_fallback(
     assert "console.log" in asset.text
     assert asset.headers["cache-control"] == "public, max-age=31536000, immutable"
 
+    font = client.get("/fonts/app.woff2")
+    assert font.status_code == 200
+    assert font.headers["cache-control"] == "public, max-age=3600"
+
+    direct_html = client.get("/index.html")
+    assert direct_html.status_code == 200
+    assert direct_html.headers["cache-control"] == "no-cache"
+
     spa = client.get("/chat")
     assert spa.status_code == 200
     assert "app" in spa.text
@@ -165,6 +176,68 @@ def test_frontend_dist_serves_assets_and_spa_fallback(
 
     missing_api = client.get("/api/not-found")
     assert missing_api.status_code == 404
+
+
+def test_frontend_dist_conditional_requests_return_304(
+    tmp_path: Path, monkeypatch
+) -> None:
+    dist_dir = tmp_path / "dist"
+    dist_dir.mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<html>app</html>", encoding="utf-8")
+
+    monkeypatch.setenv("FRONTEND_DIST_DIR", str(dist_dir))
+    monkeypatch.setenv("FRONTEND_CONFIG_DIR", str(tmp_path / "frontend-config"))
+
+    client = _make_app(tmp_path, monkeypatch)
+
+    first = client.get("/")
+    assert first.status_code == 200
+    etag = first.headers["etag"]
+
+    revalidated = client.get("/", headers={"If-None-Match": etag})
+    assert revalidated.status_code == 304
+    assert revalidated.headers["cache-control"] == "no-cache"
+    assert not revalidated.content
+
+
+def test_large_responses_are_gzip_compressed(tmp_path: Path, monkeypatch) -> None:
+    dist_dir = tmp_path / "dist"
+    assets_dir = dist_dir / "assets"
+    assets_dir.mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<html>app</html>", encoding="utf-8")
+    (assets_dir / "big.js").write_text("console.log('x');\n" * 500, encoding="utf-8")
+
+    monkeypatch.setenv("FRONTEND_DIST_DIR", str(dist_dir))
+    monkeypatch.setenv("FRONTEND_CONFIG_DIR", str(tmp_path / "frontend-config"))
+
+    client = _make_app(tmp_path, monkeypatch)
+
+    compressed = client.get("/assets/big.js", headers={"Accept-Encoding": "gzip"})
+    assert compressed.status_code == 200
+    assert compressed.headers["content-encoding"] == "gzip"
+
+    identity = client.get("/assets/big.js", headers={"Accept-Encoding": "identity"})
+    assert identity.status_code == 200
+    assert "content-encoding" not in identity.headers
+
+    ranged = client.get(
+        "/assets/big.js",
+        headers={"Accept-Encoding": "gzip", "Range": "bytes=0-2047"},
+    )
+    assert ranged.status_code == 206
+    assert "content-encoding" not in ranged.headers
+    assert ranged.headers["content-range"].startswith("bytes 0-2047/")
+    assert len(ranged.content) == 2048
+
+
+def test_builtin_static_files_have_cache_control(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("FRONTEND_CONFIG_DIR", str(tmp_path / "frontend-config"))
+
+    client = _make_app(tmp_path, monkeypatch)
+
+    response = client.get("/static/swagger-ui/swagger-ui.css")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "public, max-age=86400"
 
 
 def test_create_app_initializes_host_engine(tmp_path: Path, monkeypatch) -> None:
