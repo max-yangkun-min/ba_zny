@@ -576,6 +576,18 @@ def get_gitea_pat(user_id: str, *, blocking: bool = False) -> str | None:
     return cred.token if cred else None
 
 
+def _sandbox_gitea_url(fallback: str) -> str:
+    """沙盒可达的 Gitea 地址。
+
+    优先 ``BLADE_SANDBOX_GITEA_URL``（部署方按宿主发布端口配，如
+    ``http://host.docker.internal:30030``）。bo 下发的 ``base_url`` 是 bo 自己够
+    gitea 用的 compose 内网名（如 ``http://gitea:3000``），沙盒在独立 bridge 网络
+    解析不了，直接注进去 git 会连不上——故沙盒侧统一用这个 env 覆盖。未配则回退
+    bo 的值（保持旧行为）。
+    """
+    return os.environ.get("BLADE_SANDBOX_GITEA_URL", "").strip() or (fallback or "")
+
+
 def sync_gitea_env_bucket(
     user_id: str,
     *,
@@ -600,8 +612,11 @@ def sync_gitea_env_bucket(
 
     current = user_db.get_env_bucket(user_id, "global")
     updated = dict(current)
-    if cred.base_url and not updated.get("GITEA_URL"):
-        updated["GITEA_URL"] = cred.base_url
+    gitea_url = _sandbox_gitea_url(cred.base_url)  # 面板里回填沙盒可达地址，别塞 gitea:3000
+    # 与 compose_blade_cli_env 的 guard 一致：GITEA_URL 或 GITEA_HOST 任一存在都算用户已配，
+    # 不回填（否则会盖住用户手设的 GITEA_HOST——提示词用 ${GITEA_URL:-$GITEA_HOST}）。
+    if gitea_url and not (updated.get("GITEA_URL") or updated.get("GITEA_HOST")):
+        updated["GITEA_URL"] = gitea_url
     if cred.token and not updated.get("GITEA_TOKEN"):
         updated["GITEA_TOKEN"] = cred.token
     if updated != current:
@@ -687,14 +702,18 @@ def compose_blade_cli_env(user_id: str, *, session_id: str | None = None, bearer
         )
         if not has_user_token:
             env["GIT_ACCESS_TOKEN"] = git_cred.token
-        if git_cred.base_url:
+        gitea_url = _sandbox_gitea_url(git_cred.base_url)
+        if gitea_url:
             has_user_url = bool(
                 user_env.get("GITEA_URL") or user_env.get("GITEA_HOST")
                 or platform_env.get("GITEA_URL") or platform_env.get("GITEA_HOST")
             )
             if not has_user_url:
-                env["GITEA_URL"] = git_cred.base_url
-    if "host.docker.internal" in env.get("BLADE_API_URL", ""):
+                env["GITEA_URL"] = gitea_url
+    # BLADE_API_URL 或 GITEA_URL 任一走 host.docker.internal 时都要加 NO_PROXY：
+    # 沙盒透传宿主代理，否则到 host-gateway 的 git/http 会被代理拦（Codex #1114）。
+    if "host.docker.internal" in env.get("BLADE_API_URL", "") or \
+            "host.docker.internal" in env.get("GITEA_URL", ""):
         no_proxy = _append_no_proxy(os.environ.get("NO_PROXY") or os.environ.get("no_proxy"))
         env["NO_PROXY"] = no_proxy
         env["no_proxy"] = no_proxy
