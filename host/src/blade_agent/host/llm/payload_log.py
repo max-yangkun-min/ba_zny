@@ -76,7 +76,10 @@ class PayloadLoggingLLMClient:
             inner_config = config.with_extra_headers(stripped_headers or None)
         record_id = uuid.uuid4().hex
         started = time.monotonic()
-        should_log = bool(session_id)
+        # hotfix(#1132): b212 高并发下每次 LLM 调用向 llm_payloads 写两次事务，
+        # 与 SessionIndex 共用 .sessions.db，加剧文件锁竞争和 fdatasync 刷盘，
+        # 暂停写入（wrapper 保留以继续剥离 trace headers，读取路由不受影响）。
+        should_log = False
         if should_log:
             model = (config.model if config is not None else None) or self._inner.default_model
             logged_messages = self._inner.prepare_history(messages, config=inner_config)
