@@ -262,12 +262,24 @@ func formatErrorValue(value any) string {
 	return strings.TrimSpace(fmt.Sprint(value))
 }
 
+// maxErrorMessageChars 限制错误消息长度。部署失败等错误会携带容器日志
+// （最多 200 行），智能体需要完整内容才能定位问题，因此上限要足够大；
+// 仍保留兜底截断，防止代理返回的整页 HTML 之类的超大响应刷爆上下文。
+const maxErrorMessageChars = 16000
+
+// 超长时保留开头（错误摘要在最前）和结尾（traceback 的根因在最后），丢弃中间。
+const snippetHeadChars = 4000
+
 func snippet(body string) string {
 	body = strings.TrimSpace(body)
-	if len(body) > 400 {
-		return body[:400] + "..."
+	runes := []rune(body)
+	if len(runes) <= maxErrorMessageChars {
+		return body
 	}
-	return body
+	tailChars := maxErrorMessageChars - snippetHeadChars
+	return string(runes[:snippetHeadChars]) +
+		"\n... (中间内容过长已截断) ...\n" +
+		string(runes[len(runes)-tailChars:])
 }
 
 // AsTypedError 解包成 *Error，用于 main.go 拿 Kind 决定退出码。

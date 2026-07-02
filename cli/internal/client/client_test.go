@@ -37,3 +37,30 @@ func TestClientErrorUsesEmptyResponseFallback(t *testing.T) {
 		t.Fatalf("empty error message = %q", got)
 	}
 }
+
+func TestSnippetKeepsLongDeployLogsIntact(t *testing.T) {
+	// 部署失败携带的容器日志（数百行 traceback）必须完整保留
+	logs := strings.Repeat("File \"app.py\", line 1, in <module>\n", 200)
+	if got := snippet(logs); got != strings.TrimSpace(logs) {
+		t.Fatalf("long deploy logs should not be truncated, got %d chars", len(got))
+	}
+}
+
+func TestSnippetKeepsHeadAndTailWhenOversized(t *testing.T) {
+	head := "发布容器启动失败：部署容器启动后未进入运行状态"
+	crash := "ModuleNotFoundError: No module named 'fastapi'"
+	body := head + "\n" + strings.Repeat("启动输出噪音行错错错\n", 4000) + crash
+	got := snippet(body)
+	if !strings.Contains(got, "... (中间内容过长已截断) ...") {
+		t.Fatal("oversized body should be truncated in the middle")
+	}
+	if !strings.HasPrefix(got, head) {
+		t.Fatal("truncation must keep the leading error summary")
+	}
+	if !strings.HasSuffix(got, crash) {
+		t.Fatal("truncation must keep the trailing crash line")
+	}
+	if strings.Contains(got, "�") {
+		t.Fatal("truncation must not split a UTF-8 rune")
+	}
+}

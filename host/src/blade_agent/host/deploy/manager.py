@@ -475,7 +475,7 @@ class DeployManager:
             raise
         return container
 
-    async def _collect_container_logs(self, container: Any, tail: int = 50) -> str:
+    async def _collect_container_logs(self, container: Any, tail: int = 200) -> str:
         if self._log_collect_delay_sec > 0:
             await asyncio.sleep(self._log_collect_delay_sec)
         try:
