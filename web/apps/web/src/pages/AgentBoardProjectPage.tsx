@@ -869,10 +869,14 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
   )
 
   return (
-    <PanelGroup direction="horizontal" className="h-full overflow-hidden">
+    <PanelGroup
+      autoSaveId="agent-board-project-shell-v2"
+      direction="horizontal"
+      className="h-full overflow-hidden"
+    >
       {showLeftPanel ? (
         <>
-          <Panel id="project-chat-list" order={1} defaultSize={18} minSize={12}>
+          <Panel id="project-chat-list" order={1} defaultSize={18} minSize={12} maxSize={24}>
           {/* Session list */}
           <aside className="h-full overflow-hidden border-r border-[hsl(var(--border))] bg-[#fbfbfc]">
             <div className="relative flex items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3.5 py-3">
@@ -951,8 +955,12 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
       ) : null}
 
       <Panel id="project-main-area" order={2} defaultSize={showLeftPanel ? 82 : 100} minSize={40}>
-        <PanelGroup direction="horizontal" className="h-full overflow-hidden">
-          <Panel id="project-session-preview" order={1} minSize={30}>
+        <PanelGroup
+          autoSaveId="agent-board-project-main-v2"
+          direction="horizontal"
+          className="h-full overflow-hidden"
+        >
+          <Panel id="project-session-preview" order={1} defaultSize={55} minSize={30}>
           {/* Session preview */}
           {activeSession ? (
             <SessionPreview
@@ -982,7 +990,7 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
           {showRightPanel ? (
             <>
               <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
-              <Panel id="project-right-panel" order={2} defaultSize={45} minSize={34}>
+              <Panel id="project-right-panel" order={2} defaultSize={45} minSize={34} maxSize={52}>
                 <RightPanel
                   extraTabs={factoryExtraTabs}
                   showAppDevBoard={false}

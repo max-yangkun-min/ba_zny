@@ -303,7 +303,7 @@ export function UnifiedSidebar({ variant }: UnifiedSidebarProps) {
           )}
         >
           <Code2 size={14} aria-hidden="true" />
-          <span>应用开发</span>
+          <span>软件工厂</span>
           {onlineAppCount > 0 ? (
             <span className="ml-auto shrink-0 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium leading-snug text-emerald-600 ring-1 ring-emerald-500/20">
               {onlineAppCount} 个在线

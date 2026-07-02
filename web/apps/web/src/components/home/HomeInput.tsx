@@ -722,12 +722,12 @@ export function HomeInput({
             {isAppDevMode && (
               <div className="flex items-center gap-1 rounded-lg bg-cyan-500/12 px-2.5 py-[5px] text-xs font-medium text-cyan-700 dark:text-cyan-300">
                 <Code2 size={13} aria-hidden="true" />
-                <span>应用开发</span>
+                <span>软件工厂</span>
                 <button
                   type="button"
                   onClick={onClearAppDevMode}
                   className="ml-0.5 rounded transition-colors hover:text-cyan-800 dark:hover:text-cyan-200"
-                  aria-label="取消应用开发模式"
+                  aria-label="取消软件工厂模式"
                 >
                   <X size={11} />
                 </button>

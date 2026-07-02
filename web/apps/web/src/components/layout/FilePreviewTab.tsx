@@ -165,12 +165,16 @@ export function FilePreviewTab() {
 
   if (treePinned && fileTreePane) {
     return (
-      <PanelGroup direction="horizontal" className="h-full min-h-0">
-        <Panel defaultSize={76} minSize={50}>
+      <PanelGroup
+        autoSaveId="right-panel-file-preview-v2"
+        direction="horizontal"
+        className="h-full min-h-0"
+      >
+        <Panel id="file-preview-content" order={1} defaultSize={54} minSize={42}>
           {previewPane}
         </Panel>
         <PanelResizeHandle className="w-px cursor-col-resize bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
-        <Panel defaultSize={24} minSize={20}>
+        <Panel id="file-preview-tree" order={2} defaultSize={46} minSize={30} maxSize={52}>
           {fileTreePane}
         </Panel>
       </PanelGroup>
