@@ -137,25 +137,51 @@ class AgentBoardStore:
     def __init__(self, db_path: Path, conn: sqlite3.Connection | None = None) -> None:
         self._db_path = db_path
         self._external_conn = conn
+        self._owned_conn: sqlite3.Connection | None = None
         self._lock = threading.RLock()
         with self._connection() as c:
             ensure_agent_board_schema(c)
+
+    def _owned_connection(self) -> sqlite3.Connection:
+        """Lazily open and cache a single connection for this store.
+
+        Every CRUD method serializes access under ``self._lock``, so one
+        long-lived connection is reused instead of opening and closing a fresh
+        one (and re-applying pragmas) on every call.
+        """
+        if self._owned_conn is None:
+            self._owned_conn = connect_sqlite(
+                self._db_path,
+                row_factory=sqlite3.Row,
+                pragmas=("PRAGMA journal_mode=WAL", "PRAGMA foreign_keys=ON"),
+            )
+        return self._owned_conn
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
         if self._external_conn is not None:
             yield self._external_conn
             return
-        conn = connect_sqlite(
-            self._db_path,
-            row_factory=sqlite3.Row,
-            pragmas=("PRAGMA journal_mode=WAL", "PRAGMA foreign_keys=ON"),
-        )
+        conn = self._owned_connection()
         try:
             yield conn
             conn.commit()
-        finally:
-            conn.close()
+        except Exception:
+            conn.rollback()
+            raise
+
+    def close(self) -> None:
+        """Close the cached connection if this store owns one.
+
+        Only the store's own connection is closed; an externally injected
+        connection is left to its owner. Safe to call multiple times. Useful in
+        tests/teardown or wherever the SQLite file handle must be released
+        promptly.
+        """
+        with self._lock:
+            if self._owned_conn is not None:
+                self._owned_conn.close()
+                self._owned_conn = None
 
     # ── CRUD ────────────────────────────────────────────────────────────────
 
