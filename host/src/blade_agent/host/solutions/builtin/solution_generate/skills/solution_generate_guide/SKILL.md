@@ -11,6 +11,7 @@ summary: "制作 Solution"
 - 先理解业务问题再动手；用业务语言沟通，每次只问一个关键问题。
 - 会话已备好 `solution_name/`，不要要求用户再初始化目录。
 - 产物只写入 `solution_name/`（尤其是 `solution.yaml`），不要写到工作区根目录或其它路径。
+- **禁止重命名 `solution_name/` 目录**。即使 `solution.yaml` 里的 `id` 与目录名不同，也必须保持目录名为 `solution_name`。后端和前端均依赖这个固定名称。
 
 ## Solution 核心概念
 
