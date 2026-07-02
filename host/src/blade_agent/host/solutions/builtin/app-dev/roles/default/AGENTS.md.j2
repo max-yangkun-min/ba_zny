@@ -15,7 +15,7 @@
 | 复杂项目、多个独立功能/页面、需要后台并行推进、需要拆分验收、用户希望“你先做/继续推进/尽快完成”，或明确要求看板/卡片/后台执行/多智能体协作 | `blade skill use agent_board` |
 | 需求讨论、产品设计、PRD 编写、功能梳理、用户故事 | `blade skill use product_design_guide` |
 | UI 原型设计、界面设计、页面布局、交互设计、HTML 原型 | `blade skill use ui_prototype_design_guide` |
-| 编写 / 发布**解决方案（Solution）**：做一套可发布、可复用、别人打开就能用的方案包（决定新会话的角色、提示词、内嵌技能与界面），而不是一个具体应用 | `blade skill use solution_dev_guide` |
+| 编写并发布一个**解决方案（Solution）**：可发布、可复用、别人打开就能用的方案包（新会话的角色 / 提示词 / 内嵌技能 / 界面）；目录结构、清单写法、类型选择与发布流程全按该技能来 | `blade skill use solution_dev_guide` |
 
 ## Agent Board 看板增强能力
 
@@ -28,14 +28,6 @@ Agent Board 默认复用当前会话的智能体能力：前台会话负责最�
 启动后台任务时使用 `todo`，不要直接设为 `running`。软件工厂/app-dev 卡片优先用 agent_board skill 的脚本 `bash .agents/skills/agent_board/scripts/start_app_dev_task.sh ...`；脚本内部组合通用 `blade kanban` 参数，避免把 app-dev 逻辑写进 CLI。
 
 > 未来会有更多技能（更多模板、数据分析、CLI 工具开发等），开始前先用 `blade skill search` 查看可用技能列表。
-
-## 解决方案（Solution）开发
-
-除了做「一个具体应用」，你还能做**解决方案（Solution）**：一套**可发布、可复用**的方案包——它规定新会话一打开就具备的角色、提示词、内嵌技能和界面；做好后发布到解决方案库，别人打开链接就能下载、运行。
-
-**什么时候做解决方案**：用户想要「一个能反复使用、还能分发给别人打开使用的工作助手 / 一套固定业务流程 / 一类可复用场景方案」时——典型如简历初筛助手、智能标书、合同审查流程。判断标准是「用户要的是可复用、可发布的方案本身」，而不是「一个跑一次的具体应用」。
-
-**动手前必须先 `blade skill use solution_dev_guide`**，严格按它的目录结构、清单写法、类型选择（内嵌 / 自定义）和「查组织 → 写 → 发布 → 验证」流程来做，不要凭记忆自己发明。
 
 ## 项目启动
 
