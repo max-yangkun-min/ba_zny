@@ -846,7 +846,7 @@ export class AgentSocket {
       // （例如 Solution 测试会话）。后端 enter_room 是幂等的。
       for (const attached of this.attachedSessions) {
         if (attached !== sessionId) {
-          this.socket.emit("session:subscribe", { session_id: attached })
+          this.socket.emit("session:subscribe", { session_id: attached, mode: "status" })
         }
       }
     })
@@ -1144,10 +1144,16 @@ export class AgentSocket {
    */
   attachSession(sessionId: string) {
     this.attachedSessions.add(sessionId)
-    void this._ensureJoined(sessionId)
+    void this._ensureJoined(sessionId, "status")
   }
 
-  private _ensureJoined(sessionId: string): Promise<void> {
+  private _ensureJoined(sessionId: string, mode: "full" | "status" = "full"): Promise<void> {
+    // status 订阅不记录到 joinedSessions，直接 fire-and-forget
+    if (mode === "status") {
+      this.socket.emit("session:subscribe", { session_id: sessionId, mode: "status" })
+      return Promise.resolve()
+    }
+
     if (this.joinedSessions.has(sessionId)) {
       return Promise.resolve()
     }

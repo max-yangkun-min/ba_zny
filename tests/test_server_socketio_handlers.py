@@ -1003,9 +1003,12 @@ async def test_unsubscribe_leaves_owner_and_shared_rooms() -> None:
         {"session_id": "session01"},
     )
 
+    from blade_agent.server.bridge import status_room
+
     assert left_rooms == [
         ("sid-viewer", "session01"),
         ("sid-viewer", shared_viewer_room("session01")),
+        ("sid-viewer", status_room("session01")),
     ]
 
 

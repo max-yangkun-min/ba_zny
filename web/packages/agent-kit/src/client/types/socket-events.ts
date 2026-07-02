@@ -83,9 +83,11 @@ export type ChatCompactPayload = ChatCompactPayloadSchema.ChatCompactPayload
 
 export namespace SessionSubscribePayloadSchema {
   export type SessionId = string
+  export type Mode = string
 
   export interface SessionSubscribePayload {
   session_id: SessionId
+  mode?: Mode
   [k: string]: unknown
   }
 }

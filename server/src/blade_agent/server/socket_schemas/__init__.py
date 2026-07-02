@@ -47,6 +47,7 @@ class ChatCompact(BaseModel):
 
 class SessionSubscribe(BaseModel):
     session_id: str = Field(min_length=1)
+    mode: str = "full"
 
 
 class SessionUnsubscribe(BaseModel):

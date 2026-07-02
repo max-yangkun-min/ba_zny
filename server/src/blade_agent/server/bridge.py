@@ -33,6 +33,9 @@ _FORWARDED_CONTROL_EVENTS = frozenset(
     }
 )
 _VIEWER_CONTROL_EVENTS = frozenset({"chat:start", "chat:end", "session:rewind"})
+_STATUS_ROOM_EVENTS = frozenset(
+    {"chat:start", "chat:end", "session:updated", "task:updated", "task:synced", "system:error"}
+)
 _COMPACTION_EVENTS = frozenset(
     {
         "compaction:start",
@@ -67,6 +70,10 @@ _FILE_OP_CONTENT_PREVIEW_LIMIT = 200_000
 
 def shared_viewer_room(session_id: str) -> str:
     return f"{session_id}:shared"
+
+
+def status_room(session_id: str) -> str:
+    return f"{session_id}:status"
 
 
 def create_socket_bridge(
@@ -180,6 +187,14 @@ class SocketBridge(EventHandler):
                         event.type,
                         payload,
                         room=shared_viewer_room(self.session_id),
+                    )
+                )
+            if event.type in _STATUS_ROOM_EVENTS:
+                asyncio.create_task(
+                    self.sio.emit(
+                        event.type,
+                        payload,
+                        room=status_room(self.session_id),
                     )
                 )
 

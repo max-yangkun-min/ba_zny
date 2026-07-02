@@ -96,6 +96,7 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 **web** (pnpm monorepo)
 - `packages/core` (`@bladeai/agent-core`): Zustand stores (7 个)、API client (REST + Socket.IO)、Chat 和 Plan 组件、Arktype schemas、custom hooks (useChat, useSession, useSkills)
 - `apps/web` (`@agent/web`): Vite + React 19 + Tailwind CSS 4 + Wouter 路由，业务域组件 (runtime, session, skill, task, preview)
+- **App Dev / Factory V3**（`/projects/p/<proj_id>/chat` 路由）：当前正式的软件工厂入口。Vibe Coding / Vibe Coding V2 / Factory V1 / Factory V2 均为老版本，测试和验证时必须使用 Factory V3 路径
 - **Studio 构建态**（`/studio` 路由）：资源管理界面，各模块开发指南见 [docs/studio-dev-guide.md](docs/studio-dev-guide.md)
 
 **cli** (Go CLI, module `github.com/so2liu/blade-agent/cli`) -- 独立 Go module（不在 UV workspace 内），编译进沙盒镜像
