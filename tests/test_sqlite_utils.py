@@ -34,6 +34,7 @@ def test_connect_sqlite_closes_connection_when_pragma_fails(
         connect_sqlite(
             Path("store.sqlite"),
             pragmas=("PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"),
+            apply_default_pragmas=False,
         )
 
     assert conn.closed is True
@@ -50,9 +51,56 @@ def test_connect_sqlite_returns_initialized_connection(
         Path("store.sqlite"),
         row_factory=sqlite3.Row,
         pragmas=("PRAGMA busy_timeout=5000",),
+        apply_default_pragmas=False,
     )
 
     assert returned is conn
     assert conn.closed is False
     assert conn.row_factory is sqlite3.Row
     assert conn.executed == ["PRAGMA busy_timeout=5000"]
+
+
+def test_connect_sqlite_applies_default_pragmas_before_caller_pragmas(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = _FakeConnection()
+    monkeypatch.setattr(sqlite3, "connect", lambda *args, **kwargs: conn)
+
+    connect_sqlite(
+        Path("store.sqlite"),
+        pragmas=("PRAGMA journal_mode=WAL",),
+    )
+
+    # Defaults run first (so caller pragmas can still override), and busy_timeout
+    # mirrors the default connect() timeout of 10s.
+    assert conn.executed == [
+        "PRAGMA busy_timeout=10000",
+        "PRAGMA synchronous=NORMAL",
+        "PRAGMA temp_store=MEMORY",
+        "PRAGMA cache_size=-16000",
+        "PRAGMA journal_mode=WAL",
+    ]
+
+
+def test_connect_sqlite_busy_timeout_derives_from_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = _FakeConnection()
+    monkeypatch.setattr(sqlite3, "connect", lambda *args, **kwargs: conn)
+
+    connect_sqlite(Path("store.sqlite"), timeout=3)
+
+    # busy_timeout follows the connect() timeout instead of clamping every
+    # caller down to a hardcoded value.
+    assert "PRAGMA busy_timeout=3000" in conn.executed
+
+
+def test_connect_sqlite_can_skip_default_pragmas(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = _FakeConnection()
+    monkeypatch.setattr(sqlite3, "connect", lambda *args, **kwargs: conn)
+
+    connect_sqlite(Path("store.sqlite"), apply_default_pragmas=False)
+
+    assert conn.executed == []
