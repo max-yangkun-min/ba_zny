@@ -1,6 +1,6 @@
 import type { SessionInfo, Solution } from "@blade-hq/agent-kit/react"
 import * as AgentKitReact from "@blade-hq/agent-kit/react"
-import { getAuthedUrl } from "@blade-hq/agent-kit/react"
+import { getAuthedUrl, useSessionStore } from "@blade-hq/agent-kit/react"
 import { useQuery } from "@tanstack/react-query"
 import type { ComponentType, ReactNode } from "react"
 import * as React from "react"
@@ -42,11 +42,30 @@ declare global {
 }
 
 export function DynamicSolutionLayout({ session, sessionId, solution, manifestUrl }: DynamicSolutionLayoutProps) {
+  const activeSessionId = useSessionStore((state) => state.activeSessionId)
+  const fetchSessions = useSessionStore((state) => state.fetchSessions)
+  const setActiveSession = useSessionStore((state) => state.setActiveSession)
+  const upsertSession = useSessionStore((state) => state.upsertSession)
   const buildStreamUrl = React.useMemo(
     () => resolveBuildStreamUrl(solution.id, manifestUrl),
     [manifestUrl, solution.id],
   )
   const buildState = useLayoutBuildStream(buildStreamUrl)
+
+  React.useEffect(() => {
+    upsertSession(session)
+    if (activeSessionId !== sessionId) {
+      setActiveSession(sessionId)
+    }
+  }, [activeSessionId, session, sessionId, setActiveSession, upsertSession])
+
+  React.useEffect(() => {
+    void fetchSessions().catch(() => {})
+  }, [fetchSessions])
+
+  if (activeSessionId !== sessionId) {
+    return <RouteLoading label="加载会话中..." />
+  }
 
   if (buildState.status === "building") {
     return <LayoutBuildProgress logs={buildState.logs} />

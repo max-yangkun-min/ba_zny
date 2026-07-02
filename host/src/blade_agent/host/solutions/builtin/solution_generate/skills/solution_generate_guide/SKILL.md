@@ -40,20 +40,22 @@ flowchart TD
 2. **梳理 Solution 架构**
    - 明确目标用户：这个 Solution 给谁用。
    - 识别核心场景：用户主要用这个 Solution 做什么。
-   - 决定布局类型：default（通用）、skill-editor（技能编辑）、blade-coa（COA）
+   - 决定布局类型：default（通用）、chat-preview（对话+预览）、chat-only（纯对话）、solution-app（任务应用）、custom（专属动态界面）、skill-editor（技能编辑）、blade-coa（COA）
    - 确定初始模式：planning（先规划）或 executing（直接执行）
 
 3. **编写 `solution_name/solution.yaml`**
    - 必须包含：id、name、version、layout_type
-   - layout_type 必须为：default、skill-editor 或 blade-coa 之一
+   - layout_type 必须为合法布局类型之一
    - initial_mode 必须为：planning 或 executing 之一
    - roles 至少包含一个角色 ID
+   - `solution.yaml` 的 `layout_type` 是默认值；如果 `roles/<role_id>/role.yaml` 写了 `layout_type`，角色级配置会覆盖它
 
 4. **编写角色提示词**
    - 根据角色定义编写 `solution_name/roles/<role_id>/AGENTS.md.j2`
    - 使用 Jinja2 模板语法
    - 定义清晰的角色身份和职责
    - 说明工作流程和注意事项
+   - 根据需要编写 `solution_name/roles/<role_id>/role.yaml`；不要无意义写死 `layout_type: default`，否则后续把 Solution 改为 `custom` 时会被该 role 覆盖
 
 5. **添加内置技能（可选）**
    - 如需内置技能，创建 `solution_name/skills/<skill_id>/SKILL.md`
@@ -90,6 +92,21 @@ imported_skills: []
 ### 2) Solution 级导入适合所有角色共享的外部技能
 
 如果某个外部技能要对 Solution 内所有角色可用，可以写在 `solution.yaml` 顶层的 `imported_skills`；如果只给某个角色使用，写在对应 `role.yaml` 的 `imported_skills`。
+
+## 角色如何继承和覆盖布局
+
+布局类型按角色运行时解析：
+
+- `solution.yaml` 的 `layout_type` 是 Solution 默认布局。
+- `roles/<role_id>/role.yaml` 的 `layout_type` 是角色级覆盖。
+- 如果 role 不写 `layout_type`，该 role 继承 `solution.yaml`。
+- 如果 role 写了 `layout_type`，即使值是 `default`，也会覆盖 `solution.yaml` 的 `custom`。
+
+因此：
+
+- 新建普通 Solution 时，role 可以不写 `layout_type`，让它继承 solution 默认布局。
+- 更新某个 Solution 的布局时，必须检查目标 role 是否已有 `layout_type`。
+- 启用动态专属 layout 时，目标 role 必须明确写 `layout_type: custom`，不能只改 `solution.yaml`。
 
 ### 3) 技能之间的引用（可选，但建议）
 
@@ -133,7 +150,7 @@ id: my-solution
 name: 我的解决方案
 version: 0.1.0
 description: 用一句话说明这个 Solution 解决什么业务问题
-layout_type: default  # default | skill-editor | blade-coa
+layout_type: default  # default | chat-preview | chat-only | solution-app | custom | skill-editor | blade-coa
 initial_mode: executing  # planning | executing
 skill_tools_enabled: true  # 是否启用技能工具
 roles:                    # 至少一个角色
@@ -170,7 +187,7 @@ data:  # 可选的业务数据
 - `solution.yaml` 必须能被 YAML 解析。
 - `id` 使用英文字母、数字和连字符，不能包含空格。
 - `name` 使用中文名称，清晰表达解决方案内容。
-- `layout_type` 必须为合法值：default、skill-editor、blade-coa。
+- `layout_type` 必须为合法值：default、chat-preview、chat-only、solution-app、custom、skill-editor、blade-coa。
 - `initial_mode` 必须为合法值：planning、executing。
 
 ## Jinja2 模板变量

@@ -33,7 +33,7 @@ summary: "精细设计 Solution 界面"
 flowchart TD
     A[确认是否真的需要精细设计] --> B[优先推荐现有布局]
     B --> C{现有布局是否足够}
-    C -->|足够| D[只更新 solution.yaml 布局类型]
+    C -->|足够| D[更新 solution 和目标 role 布局类型]
     C -->|不够| E[检查 solution_name 结构]
     E --> F[创建或更新 layout 目录]
     F --> G[创建或更新 sibling 构建目录]
@@ -42,7 +42,7 @@ flowchart TD
     I --> J[向用户说明界面变化]
 ```
 
-1. 先判断用户是否只是想“选一个合适界面”。如果是，推荐现有布局类型，只修改 `solution_name/solution.yaml`，不要动 `layout/`。
+1. 先判断用户是否只是想“选一个合适界面”。如果是，推荐现有布局类型，并按“layout_type 继承关系”更新 `solution_name/solution.yaml` 与目标 `roles/<role_id>/role.yaml`，不要动 `layout/`。
 2. 只有用户确认现有布局不够，才继续动态 layout 设计。
 3. 用业务语言确认用户想要的界面：主要给谁用、要展示哪些信息、需要哪些操作入口。
 4. 执行 `tree -L 3 solution_name` 查看当前 Solution 结构。
@@ -53,7 +53,7 @@ flowchart TD
    - `SolutionLayout.tsx`
    - `README.md`（可选但建议）
 6. 在 `solution_name/` 同级或 Solution 根目录旁创建 sibling 构建目录：`<solution-id>.blade-build/`。不要把构建脚手架放进 `layout/.blade/`。
-7. 检查 `solution_name/solution.yaml`，确保 `layout_type: custom`。自定义 layout 必须显式使用 `custom`，不要用 `default` 隐式触发。不要因为编辑界面而随意改 `id`、`name`、`version`、`roles`。
+7. 检查 `solution_name/solution.yaml` 与目标 `roles/<role_id>/role.yaml`，确保动态专属界面对应的实际运行角色为 `layout_type: custom`。自定义 layout 必须显式使用 `custom`，不要用 `default` 隐式触发。不要因为编辑界面而随意改 `id`、`name`、`version`、`roles`。
 8. 按“入口规范”“依赖边界”“样式约定”检查所有 layout 文件。
 9. 运行“生成后自检”。能运行时，执行 layout 的 `typecheck` 或项目提供的动态 layout 构建检查；不能运行时，明确告诉用户未验证原因。
 10. 最后用业务语言说明界面变更，不向非技术用户解释 Vite、shim、bundle 等内部细节。
@@ -72,7 +72,27 @@ solution_name/
     └── SolutionLayout.tsx
 ```
 
-使用动态 layout 时，`solution.yaml` 必须声明：
+## layout_type 继承关系
+
+布局类型有两层：
+
+- `solution_name/solution.yaml` 的 `layout_type` 是 Solution 默认布局。
+- `solution_name/roles/<role_id>/role.yaml` 的 `layout_type` 是角色级覆盖；只要 role 写了该字段，就优先于 solution。
+- 如果 role 不写 `layout_type`，该角色继承 `solution.yaml` 的布局。
+
+因此，更新布局时必须同时检查目标角色：
+
+1. 如果只是给整个 Solution 设默认布局，可以更新 `solution.yaml`，并删除目标 role 中不需要的 `layout_type` 覆盖，让它继承。
+2. 如果目标 role 已经写了 `layout_type`，必须同步改该 role，否则旧值会覆盖 solution。
+3. 如果创建或启用 `layout/` 动态专属界面，目标 role 必须明确写成 `layout_type: custom`，不能只改 `solution.yaml`。
+
+使用动态 layout 时，`solution.yaml` 建议声明：
+
+```yaml
+layout_type: custom
+```
+
+目标角色也必须声明：
 
 ```yaml
 layout_type: custom
@@ -187,7 +207,9 @@ export function SolutionLayout({ sessionId }: SolutionLayoutProps) {
 }
 ```
 
-不要在 layout 中直接 `getSocket().emit("chat:send", ...)`，除非正在实现 SDK 本身。业务 layout 应使用 `ChatView` 或 `useChat(sessionId)`，让 SDK 负责订阅、错误归属、流式状态、停止和历史同步。
+不要在 layout 中直接 `getSocket().emit("chat:send", ...)`，除非正在实现 SDK 本身。业务 layout 应使用 `ChatView` 或 `useChat(sessionId)`，让 Agent Kit 负责消息格式、错误归属、流式状态和停止。
+
+订阅与历史回拉由宿主页面在激活 session 时完成，动态 layout 宿主会调用 `setActiveSession(sessionId)`。业务 layout 组件不要自己发 `session:subscribe`，也不要自己拉历史列表；只要正确传入当前 `sessionId`。
 
 ## 生成后自检
 
