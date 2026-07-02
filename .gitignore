@@ -63,3 +63,7 @@ host/src/blade_agent/host/tokenize/data/**/tokenizer.json
 host/src/blade_agent/host/solutions/builtin/uuv/
 configs/oauth_config.ybz.yaml
 configs/oauth_config.casdoor-shared.yaml
+
+# === 本地脚本 ===
+scripts/cleanup_llm_payloads.py
+scripts/container_fd_audit.sh
