@@ -151,9 +151,14 @@ func newSolutionPublishCmd() *cobra.Command {
 	return c
 }
 
-// preCompileCheck 是 custom 方案发布前的预编译测试：对 deploy compose 里 build 的
-// node 项目跑一次 npm install + npm run build，编译不过就中止发布（fail-fast，别等
-// 部署才发现 tsc/依赖错误）。只对 type: custom 生效；非 node 项目或无 npm 时跳过。
+// preCompileCheck 是 custom 方案发布前的预编译测试：对 deploy compose 里每个带 build 的
+// service，按它声明的 build.context + Dockerfile 跑一次 `docker build`——与 blade-os 部署时
+// 的构建方式**完全一致**（部署也是 docker build 同一 context/Dockerfile），从而在发布阶段
+// 就 fail-fast 暴露 Dockerfile 里会失败的编译，而不是等真部署才发现。只对 type: custom 生效。
+//
+// 关键：这里必须用 Dockerfile 构建，绝不能退化成宿主机跑 `npm run build`——那与 Dockerfile
+// 的 node 版本 / 包管理器 / 构建步骤可能不一致，给出误导性的通过/失败结论。docker 不可用时
+// 直接跳过（部署侧仍会按 Dockerfile 构建），而不是换一套构建。
 func preCompileCheck(dir string) error {
 	metaRaw, err := os.ReadFile(filepath.Join(dir, "solution.yaml"))
 	if err != nil {
@@ -178,52 +183,71 @@ func preCompileCheck(dir string) error {
 	if err := yaml.Unmarshal(composeRaw, &cf); err != nil {
 		return client.NewInputError("deploy/docker-compose.yaml 不是合法 YAML：%v", err)
 	}
-	if _, err := exec.LookPath("npm"); err != nil {
-		fmt.Fprintln(os.Stderr, "提示：未找到 npm，跳过预编译测试（发布继续）")
+
+	type buildSvc struct{ name, context, dockerfile string }
+	var svcs []buildSvc
+	for name, svc := range cf.Services {
+		ctx, dockerfile := buildSpec(svc.Build)
+		if ctx == "" {
+			continue // 用 image: 的 service 无需构建
+		}
+		svcs = append(svcs, buildSvc{name, ctx, dockerfile})
+	}
+	if len(svcs) == 0 {
 		return nil
 	}
-	for name, svc := range cf.Services {
-		ctx := buildContext(svc.Build)
-		if ctx == "" {
-			continue
+	if !dockerAvailable() {
+		fmt.Fprintln(os.Stderr, "提示：docker 不可用，跳过预编译测试（部署时仍会按 Dockerfile 构建镜像）")
+		return nil
+	}
+	for _, s := range svcs {
+		// context 相对 compose 文件(deploy/)，dockerfile 相对 context —— 与 blade-os 一致。
+		ctx := filepath.Clean(filepath.Join(dir, "deploy", s.context))
+		if info, err := os.Stat(ctx); err != nil || !info.IsDir() {
+			return client.NewInputError("service %s 的 build context 不存在：%s", s.name, s.context)
 		}
-		proj := filepath.Clean(filepath.Join(dir, "deploy", ctx)) // context 相对 compose 文件(deploy/)
-		if _, err := os.Stat(filepath.Join(proj, "package.json")); err != nil {
-			continue // 非 node 项目，当前只预编译 node
-		}
-		fmt.Fprintf(os.Stderr, "预编译测试 service %q：%s …\n", name, proj)
-		if out, err := runNodeBuild(proj); err != nil {
+		dockerfilePath := filepath.Join(ctx, s.dockerfile)
+		fmt.Fprintf(os.Stderr, "预编译测试 service %q：docker build %s（Dockerfile: %s）…\n", s.name, ctx, s.dockerfile)
+		if out, err := runDockerBuild(ctx, dockerfilePath); err != nil {
 			return client.NewInputError(
-				"预编译失败（service %s）——修好再发布，或 --skip-build-check 跳过：\n%s",
-				name, tailLines(out, 30),
+				"预编译失败（service %s，docker build 未通过）——修好再发布，或 --skip-build-check 跳过：\n%s",
+				s.name, tailLines(out, 40),
 			)
 		}
 	}
 	return nil
 }
 
-// buildContext 从 compose 的 build 字段取 context（支持 "ctx" 简写或 {context, ...}）。
-func buildContext(b any) string {
+// buildSpec 从 compose 的 build 字段取 (context, dockerfile)。支持 "ctx" 简写或
+// {context, dockerfile}；dockerfile 缺省 "Dockerfile"（相对 context，同 docker 惯例）。
+func buildSpec(b any) (context, dockerfile string) {
+	dockerfile = "Dockerfile"
 	switch v := b.(type) {
 	case string:
-		return v
+		return v, dockerfile
 	case map[string]any:
-		if c, ok := v["context"].(string); ok {
-			return c
+		ctx, _ := v["context"].(string)
+		if df, ok := v["dockerfile"].(string); ok && strings.TrimSpace(df) != "" {
+			dockerfile = df
 		}
+		return ctx, dockerfile
 	}
-	return ""
+	return "", dockerfile
 }
 
-func runNodeBuild(proj string) (string, error) {
-	for _, args := range [][]string{{"install"}, {"run", "build"}} {
-		cmd := exec.Command("npm", args...)
-		cmd.Dir = proj
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return string(out), err
-		}
+// dockerAvailable 判断本机 docker 是否可用（有 CLI 且 daemon 起着）。
+func dockerAvailable() bool {
+	if _, err := exec.LookPath("docker"); err != nil {
+		return false
 	}
-	return "", nil
+	return exec.Command("docker", "info").Run() == nil
+}
+
+// runDockerBuild 按 Dockerfile 构建镜像，与 blade-os 部署一致：docker build --pull --rm -f <dockerfile> <context>。
+func runDockerBuild(ctx, dockerfilePath string) (string, error) {
+	cmd := exec.Command("docker", "build", "--pull", "--rm", "-f", dockerfilePath, ctx)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }
 
 func tailLines(s string, n int) string {

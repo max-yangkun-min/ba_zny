@@ -130,7 +130,8 @@ health_check:
 ## 5. 发布与上线
 
 1. `blade solution publish --org <组织> solutions/<id>`（同主 `SKILL.md` §9）。
-   - **发布前会自动跑「预编译测试」**：对 compose 里 `build:` 的 node 项目跑一次 `npm install + npm run build`，**编译不过（依赖冲突、tsc 报错等）会直接中止发布并贴出错误**——先修好（对齐 SDK 用法、React 版本等）再发。急用可 `--skip-build-check` 跳过（不推荐）。
+   - **发布前会自动跑「预编译测试」**：对 compose 里每个带 `build:` 的 service，按它声明的 `context` + `Dockerfile` 跑一次 `docker build`——**与上线时 blade-os 的构建完全一致的方式**（同一 context、同一 Dockerfile），从而在发布阶段就把 Dockerfile 里会失败的编译（依赖冲突、tsc 报错、`COPY` 缺文件等）暴露出来。**构建不过会直接中止发布并贴出 docker build 日志**——先修好再发。急用可 `--skip-build-check` 跳过（不推荐）。
+   - 因为它就是跑你的 Dockerfile，所以**预编译能过 ≈ 上线能构建**：不会出现「本地 npm build 过了、进 Dockerfile 却挂」的偏差。本机没有 docker 时会自动跳过（上线时仍按 Dockerfile 构建）。
 2. 在 Hub 里点「上线」：custom 方案是**真部署**——blade-os 按 `docker-compose.yaml` 起容器（有 `build:` 就现场构建镜像）、按 `health_check` 探活，全过才转「运行中」。
 3. 用户「打开」= 跳转到 `service_url`（已部署的服务，所有用户共享，探活通过才可点）。
 

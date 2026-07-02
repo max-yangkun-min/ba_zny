@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -143,15 +142,18 @@ func TestPreCompileSkipsCustomNoCompose(t *testing.T) {
 	}
 }
 
-func TestBuildContextParsing(t *testing.T) {
-	if buildContext("../src") != "../src" {
-		t.Fatal("string 形式")
+func TestBuildSpecParsing(t *testing.T) {
+	if ctx, df := buildSpec("../src"); ctx != "../src" || df != "Dockerfile" {
+		t.Fatalf("string 形式: %q %q", ctx, df)
 	}
-	if buildContext(map[string]any{"context": "../src", "dockerfile": "Dockerfile"}) != "../src" {
-		t.Fatal("map 形式")
+	if ctx, df := buildSpec(map[string]any{"context": "../src", "dockerfile": "Dockerfile.prod"}); ctx != "../src" || df != "Dockerfile.prod" {
+		t.Fatalf("map 形式: %q %q", ctx, df)
 	}
-	if buildContext(nil) != "" {
-		t.Fatal("nil 应为空")
+	if ctx, df := buildSpec(map[string]any{"context": "../src"}); ctx != "../src" || df != "Dockerfile" {
+		t.Fatalf("map 缺 dockerfile 应缺省 Dockerfile: %q %q", ctx, df)
+	}
+	if ctx, _ := buildSpec(nil); ctx != "" {
+		t.Fatal("nil 应为空 context")
 	}
 }
 
@@ -161,7 +163,9 @@ func TestTailLines(t *testing.T) {
 	}
 }
 
-func writeCustomNodeSolution(t *testing.T, buildScript string) string {
+// writeCustomDockerSolution 造一个 custom 方案：deploy/docker-compose.yaml 里 app service
+// 用 build.context=../app，app/ 下放给定内容的 Dockerfile。预编译会对它跑 docker build。
+func writeCustomDockerSolution(t *testing.T, dockerfile string) string {
 	t.Helper()
 	dir := t.TempDir()
 	writeSol(t, dir, "id: x\nname: X\nversion: \"0.1.0\"\nmanifest_version: 3\ntype: custom\n")
@@ -169,27 +173,28 @@ func writeCustomNodeSolution(t *testing.T, buildScript string) string {
 	os.WriteFile(filepath.Join(dir, "deploy", "docker-compose.yaml"),
 		[]byte("services:\n  app:\n    build:\n      context: ../app\n"), 0o644)
 	mustMkdir(t, filepath.Join(dir, "app"))
-	os.WriteFile(filepath.Join(dir, "app", "package.json"),
-		[]byte(`{"name":"x","scripts":{"build":"`+buildScript+`"}}`), 0o644)
+	os.WriteFile(filepath.Join(dir, "app", "Dockerfile"), []byte(dockerfile), 0o644)
 	return dir
 }
 
 func TestPreCompileFailsOnBadBuild(t *testing.T) {
-	if _, err := exec.LookPath("npm"); err != nil {
-		t.Skip("no npm")
+	if !dockerAvailable() {
+		t.Skip("no docker")
 	}
-	dir := writeCustomNodeSolution(t, "node -e \\\"process.exit(1)\\\"")
+	// scratch 无 shell，RUN 会立即失败——无需联网即可触发 docker build 失败。
+	dir := writeCustomDockerSolution(t, "FROM scratch\nRUN true\n")
 	if err := preCompileCheck(dir); err == nil {
-		t.Fatal("构建失败应中止发布")
+		t.Fatal("docker build 失败应中止发布")
 	}
 }
 
 func TestPreCompilePassesOnGoodBuild(t *testing.T) {
-	if _, err := exec.LookPath("npm"); err != nil {
-		t.Skip("no npm")
+	if !dockerAvailable() {
+		t.Skip("no docker")
 	}
-	dir := writeCustomNodeSolution(t, "node -e \\\"process.exit(0)\\\"")
+	// scratch + COPY 本地文件，无需联网即可构建成功。
+	dir := writeCustomDockerSolution(t, "FROM scratch\nCOPY Dockerfile /\n")
 	if err := preCompileCheck(dir); err != nil {
-		t.Fatalf("构建成功应放行: %v", err)
+		t.Fatalf("docker build 成功应放行: %v", err)
 	}
 }
