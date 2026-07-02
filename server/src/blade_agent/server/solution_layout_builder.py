@@ -22,6 +22,20 @@ class SolutionLayoutBuildError(RuntimeError):
     """Raised when a Solution layout cannot be built."""
 
 
+def _safe_solution_dir(root: Path, solution_id: str) -> Path:
+    """Return ``root / solution_id`` after verifying it stays inside *root*.
+
+    Prevents path-traversal attacks where *solution_id* contains ``..`` or
+    is an absolute path.
+    """
+    joined = (root / solution_id).resolve()
+    if not joined.is_relative_to(root.resolve()):
+        raise SolutionLayoutBuildError(
+            f"solution id {solution_id!r} resolves outside the build root"
+        )
+    return joined
+
+
 @dataclass(frozen=True, slots=True)
 class SolutionLayoutBuild:
     solution_id: str
@@ -69,7 +83,7 @@ def build_solution_layout(
         raise SolutionLayoutBuildError(f"solution {solution.id!r} does not define a layout directory")
 
     build_id = _hash_layout_dir(layout_dir)
-    build_root = _build_root() / solution.id / build_id
+    build_root = _safe_solution_dir(_build_root(), solution.id) / build_id
     src_dir = build_root / "src"
     dist_dir = build_root / "dist"
     metadata_path = build_root / "build.json"
@@ -136,7 +150,7 @@ def build_solution_layout(
 def resolve_layout_asset(solution: Solution, build_id: str, file_path: str) -> Path:
     if not build_id or "/" in build_id or "\\" in build_id:
         raise SolutionLayoutBuildError("invalid layout build id")
-    dist_dir = _build_root() / solution.id / build_id / "dist"
+    dist_dir = _safe_solution_dir(_build_root(), solution.id) / build_id / "dist"
     candidate = Path(file_path)
     if candidate.is_absolute():
         raise SolutionLayoutBuildError("layout asset path must be relative")

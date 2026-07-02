@@ -30,6 +30,7 @@ export function SolutionShell() {
   const searchParams = new URLSearchParams(window.location.search)
   const fileFromSessionId = searchParams.get("file_from")
   const previewVersion = searchParams.get("v") ?? "0"
+  const embeddedPreview = searchParams.get("preview_embed") === "1"
   const { data: session, isError, isLoading } = useQuery({
     queryKey: ["session", sessionId, "solution-shell"],
     queryFn: () => sessionsApi.getSession(sessionId ?? ""),
@@ -101,6 +102,7 @@ export function SolutionShell() {
       sessionId={sessionId}
       routeSolutionId={routeSolutionId}
       dynamicManifestUrl={dynamicManifestUrl}
+      embeddedPreview={embeddedPreview}
     />
   )
 }

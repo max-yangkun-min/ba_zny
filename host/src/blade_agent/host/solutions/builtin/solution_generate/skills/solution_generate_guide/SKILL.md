@@ -81,6 +81,11 @@ flowchart TD
 - `imported_skills`：指向从 BladeHub 导入的技能（通常写其 skill_id；如果你有全局命名规范，也可写 org/skill_id）
 
 ```yaml
+id: default
+name: 默认角色
+version: 0.1.0
+description: "默认角色 — 负责处理所有用户请求，根据场景委派给具体技能"
+initial_mode: executing
 local_skills:
   - contract_review
   - risk_check

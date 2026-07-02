@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 
 from blade_agent.server.auth import AuthenticatedUser
-from blade_agent.server.deps import get_current_auth, get_engine
+from blade_agent.server.deps import get_current_auth, get_current_auth_with_query_token, get_engine
 from blade_agent.server.solution_layout_builder import (
     SolutionLayoutBuildError,
     build_solution_layout,
@@ -70,11 +70,11 @@ def stream_solution_layout_build(
 
 
 @router.get("/api/solutions/{solution_id}/layout/assets/{build_id}/{file_path:path}")
-def get_solution_layout_asset(
+async def get_solution_layout_asset(
     solution_id: str,
     build_id: str,
     file_path: str,
-    auth: AuthenticatedUser = Depends(get_current_auth),
+    auth: AuthenticatedUser = Depends(get_current_auth_with_query_token),
 ) -> FileResponse:
     del auth
     solution = _get_solution(solution_id)
@@ -143,11 +143,11 @@ def stream_session_solution_layout_build(
 
 
 @router.get("/api/sessions/{session_id}/solution-layout/assets/{build_id}/{file_path:path}")
-def get_session_solution_layout_asset(
+async def get_session_solution_layout_asset(
     session_id: str,
     build_id: str,
     file_path: str,
-    auth: AuthenticatedUser = Depends(get_current_auth),
+    auth: AuthenticatedUser = Depends(get_current_auth_with_query_token),
 ) -> FileResponse:
     solution = _get_session_solution(session_id, auth.user_id)
     try:

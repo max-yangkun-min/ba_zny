@@ -215,10 +215,11 @@ function DynamicLayoutModule({
   useSharedLayoutRuntime()
   useLayoutCss(manifest.css_urls ?? [])
 
+  const authedEntryUrl = React.useMemo(() => getAuthedUrl(manifest.entry_url), [manifest.entry_url])
   const moduleQuery = useQuery({
     queryKey: ["solution-layout-module", manifest.solution_id, manifest.build_id, manifest.entry_url],
     queryFn: async () => {
-      const mod = await import(/* @vite-ignore */ manifest.entry_url)
+      const mod = await import(/* @vite-ignore */ authedEntryUrl)
       const component = mod[manifest.export_name] as SolutionLayoutComponent | undefined
       if (!component) {
         throw new Error(`Layout export not found: ${manifest.export_name}`)
@@ -254,7 +255,7 @@ function useLayoutCss(cssUrls: string[]) {
     const links = cssUrls.map((url) => {
       const link = document.createElement("link")
       link.rel = "stylesheet"
-      link.href = url
+      link.href = getAuthedUrl(url)
       link.dataset.bladeSolutionLayoutCss = "true"
       document.head.appendChild(link)
       return link
