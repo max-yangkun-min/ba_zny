@@ -16,6 +16,8 @@ from .tokenize.client import TokenizerClient, TokenizerClientConfig
 
 
 class EngineTokenCountMixin:
+    _tokenizer_client_cache: dict[tuple[str, bool, bool | None], TokenizerClient]
+
     def _build_tokenizer_client(
         self,
         *,
@@ -23,13 +25,24 @@ class EngineTokenCountMixin:
         add_generation_prompt: bool = True,
         enable_thinking: bool | None = None,
     ) -> TokenizerClient:
-        return TokenizerClient(
+        cache = getattr(self, "_tokenizer_client_cache", None)
+        if cache is None:
+            cache = {}
+            self._tokenizer_client_cache = cache
+        effective_model = model or self.model
+        cache_key = (effective_model, add_generation_prompt, enable_thinking)
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
+        client = TokenizerClient(
             TokenizerClientConfig(
-                model=model or self.model,
+                model=effective_model,
                 add_generation_prompt=add_generation_prompt,
                 enable_thinking=enable_thinking,
             )
         )
+        cache[cache_key] = client
+        return client
 
     def warmup_tokenizer_assets(self, *, model: str | None = None) -> dict[str, str]:
         """Eagerly initialize tokenizer assets (download if missing)."""

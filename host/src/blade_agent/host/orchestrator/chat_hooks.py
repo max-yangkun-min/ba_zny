@@ -175,9 +175,14 @@ async def compact_history_before_turn(
     context_builder: Any,
     event_handler: EventHandler | None,
 ) -> str | None:
-    messages = context_builder.build_llm_context(branch_tip=branch_tip)
-    history_entries = history_store.entries(branch_tip=branch_tip)
-    if not compactor.should_run(messages, history_entries=history_entries):
+    should_run = await asyncio.to_thread(
+        _should_run_compaction,
+        compactor,
+        history_store,
+        context_builder,
+        branch_tip,
+    )
+    if not should_run:
         return None
     try:
         _bind_event_handler(compactor, event_handler)
@@ -198,3 +203,14 @@ async def compact_history_before_turn(
         )
         return None
     return result.new_branch_tip
+
+
+def _should_run_compaction(
+    compactor: Any,
+    history_store: Any,
+    context_builder: Any,
+    branch_tip: str | None,
+) -> bool:
+    messages = context_builder.build_llm_context(branch_tip=branch_tip)
+    history_entries = history_store.entries(branch_tip=branch_tip)
+    return bool(compactor.should_run(messages, history_entries=history_entries))

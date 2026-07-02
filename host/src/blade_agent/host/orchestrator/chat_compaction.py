@@ -55,9 +55,14 @@ async def maybe_run_auto_compaction(
     if compactor is None:
         return None
     _bind_event_handler(compactor, event_handler)
-    messages = context_builder.build_llm_context(branch_tip=branch_tip)
-    history_entries = history_store.entries(branch_tip=branch_tip)
-    if not compactor.should_run(messages, history_entries=history_entries):
+    should_run = await asyncio.to_thread(
+        _should_run_compaction,
+        compactor,
+        history_store,
+        context_builder,
+        branch_tip,
+    )
+    if not should_run:
         return None
     try:
         result = await compactor.run(
@@ -72,6 +77,17 @@ async def maybe_run_auto_compaction(
         logger.exception("auto compaction failed during %s for session %s", phase, session_id)
         return None
     return result.new_branch_tip
+
+
+def _should_run_compaction(
+    compactor: Any,
+    history_store: Any,
+    context_builder: Any,
+    branch_tip: str | None,
+) -> bool:
+    messages = context_builder.build_llm_context(branch_tip=branch_tip)
+    history_entries = history_store.entries(branch_tip=branch_tip)
+    return bool(compactor.should_run(messages, history_entries=history_entries))
 
 
 async def run_manual_compaction(

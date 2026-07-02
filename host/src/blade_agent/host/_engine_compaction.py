@@ -51,6 +51,7 @@ def build_compactor_factory(
     event_handler: EventHandler | None,
 ) -> Any:
     default_llm = llm
+    tokenizer_cache: dict[tuple[str, bool | None], TokenizerClient] = {}
 
     def _build_compactor(
         session_id: str,
@@ -90,14 +91,19 @@ def build_compactor_factory(
                     context_window=compaction_window,
                 )
                 prepare_history = getattr(effective_llm, "prepare_history", None)
-                token_counter = TokenizerMessageTokenCounter(
-                    tokenizer=TokenizerClient(
+                tokenizer_key = (model, enable_thinking)
+                tokenizer = tokenizer_cache.get(tokenizer_key)
+                if tokenizer is None:
+                    tokenizer = TokenizerClient(
                         TokenizerClientConfig(
                             model=model,
                             add_generation_prompt=True,
                             enable_thinking=enable_thinking,
                         )
-                    ),
+                    )
+                    tokenizer_cache[tokenizer_key] = tokenizer
+                token_counter = TokenizerMessageTokenCounter(
+                    tokenizer=tokenizer,
                     fallback=rough_counter,
                     model=model,
                     enable_thinking=enable_thinking,
