@@ -111,6 +111,34 @@ def test_sync_gitea_env_bucket_preserves_user_values(
     }
 
 
+def test_sync_gitea_env_bucket_skips_bo_when_env_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _user_db(tmp_path)
+    db.set_env_bucket(
+        PLATFORM_USER_ID,
+        "global",
+        {
+            "GITEA_URL": "http://platform-gitea:3000",
+            "GITEA_TOKEN": "platform-token",
+        },
+    )
+    monkeypatch.setattr(deps_module, "_user_db", db)
+
+    def fail_get_gitea_credential(*args: object, **kwargs: object) -> None:
+        raise AssertionError("configured Gitea env should avoid BO lookup")
+
+    monkeypatch.setattr(deps_module, "get_gitea_credential", fail_get_gitea_credential)
+
+    cred = deps_module.sync_gitea_env_bucket("u1", blocking=True)
+
+    assert cred == deps_module.GiteaCredential(
+        token="platform-token",
+        base_url="http://platform-gitea:3000",
+    )
+    assert db.get_env_bucket("u1", "global") == {}
+
+
 def test_sync_gitea_env_bucket_passes_bearer_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -165,6 +193,49 @@ def test_refresh_gitea_cred_prefers_bo_user_token(monkeypatch: pytest.MonkeyPatc
         base_url="http://bo-user-gitea:3000",
         username="alice",
     )
+
+
+def test_refresh_gitea_cred_skips_bo_user_endpoint_in_mock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(deps_module, "_gitea_cred_cache", {})
+    monkeypatch.setattr(deps_module, "_auth_uses_mock", lambda: True)
+    monkeypatch.setattr(deps_module, "_user_db", None)
+
+    def fail_user_endpoint(bearer_token: str | None) -> None:
+        raise AssertionError("mock auth must not call Blade OAuth Gitea broker")
+
+    def fail_internal_endpoint(sub: str) -> None:
+        raise AssertionError("mock auth must not call internal Gitea broker")
+
+    monkeypatch.setattr(deps_module, "_fetch_gitea_cred_from_bo_user_token", fail_user_endpoint)
+    monkeypatch.setattr(deps_module, "_fetch_gitea_cred_from_bo", fail_internal_endpoint)
+
+    assert deps_module.get_gitea_credential("u1", blocking=True, bearer_token="mock-token") is None
+
+
+@pytest.mark.asyncio
+async def test_agent_board_warm_gitea_cred_skips_when_env_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from blade_agent.server.routes import agent_board_changes
+
+    db = _user_db(tmp_path)
+    db.set_env_bucket(
+        "u1",
+        "global",
+        {
+            "GITEA_URL": "http://user-gitea:3000",
+            "GITEA_TOKEN": "user-token",
+        },
+    )
+
+    def fail_get_gitea_credential(*args: object, **kwargs: object) -> None:
+        raise AssertionError("configured Gitea env should avoid warm BO lookup")
+
+    monkeypatch.setattr(deps_module, "get_gitea_credential", fail_get_gitea_credential)
+
+    await agent_board_changes._warm_gitea_cred("u1", user_db=db, bearer_token="mock-token")
 
 
 def test_env_resolver_merge_precedence(tmp_path: Path) -> None:

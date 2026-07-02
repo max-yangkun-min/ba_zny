@@ -385,6 +385,8 @@ def get_publish_service() -> PublishService:
 #           真要即时失效/多副本一致再换共享缓存或失效广播。
 _GITEA_PAT_TTL_OK = 600.0
 _GITEA_PAT_TTL_MISS = 30.0
+_GITEA_URL_KEYS = ("GITEA_URL", "GITEA_HOST")
+_GITEA_TOKEN_KEYS = ("GIT_PASSWORD", "GIT_ACCESS_TOKEN", "GITEA_TOKEN")
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -412,11 +414,47 @@ def _gitea_credential_from_payload(data: object) -> GiteaCredential | None:
     )
 
 
+def _auth_uses_mock() -> bool:
+    try:
+        from .auth_setup import get_auth
+
+        return bool(getattr(get_auth().config.oauth, "mock", False))
+    except Exception:
+        return False
+
+
+def _first_non_empty_env_value(*envs: dict[str, str], names: tuple[str, ...]) -> str:
+    for env in envs:
+        for name in names:
+            value = env.get(name)
+            if value:
+                return value.strip()
+    return ""
+
+
+def _configured_gitea_credential(user_id: str, user_db: UserDB) -> GiteaCredential | None:
+    user_env = user_db.get_env_bucket(user_id, "global")
+    platform_env = user_db.get_env_bucket(PLATFORM_USER_ID, "global")
+    process_env = dict(os.environ)
+    base_url = _first_non_empty_env_value(
+        user_env, platform_env, process_env, names=_GITEA_URL_KEYS
+    )
+    token = _first_non_empty_env_value(
+        user_env, platform_env, process_env, names=_GITEA_TOKEN_KEYS
+    )
+    if not base_url or not token:
+        return None
+    return GiteaCredential(token=token, base_url=base_url.rstrip("/"))
+
+
 def _bo_public_base_url() -> str:
     try:
         from .auth_setup import get_auth
 
-        endpoint = getattr(get_auth().config.oauth, "internal_endpoint", "")
+        auth = get_auth()
+        if getattr(auth.config.oauth, "mock", False):
+            return ""
+        endpoint = getattr(auth.config.oauth, "internal_endpoint", "")
     except Exception:
         endpoint = ""
     return str(endpoint or "").strip()
@@ -480,11 +518,13 @@ def _fetch_gitea_cred_from_bo(sub: str) -> GiteaCredential | None:
 
 def _refresh_gitea_cred(user_id: str, *, bearer_token: str | None = None) -> GiteaCredential | None:
     """同步取 BO Gitea 凭证并回填缓存。只在线程池/executor 里跑。"""
-    cred = _fetch_gitea_cred_from_bo_user_token(bearer_token)
-    if cred is None:
-        user_db = _user_db
-        sub = user_db.get_casdoor_subject_for_user(user_id) if user_db is not None else None
-        cred = _fetch_gitea_cred_from_bo(sub) if sub else None
+    user_db = _user_db
+    cred = _configured_gitea_credential(user_id, user_db) if user_db is not None else None
+    if cred is None and not _auth_uses_mock():
+        cred = _fetch_gitea_cred_from_bo_user_token(bearer_token)
+        if cred is None:
+            sub = user_db.get_casdoor_subject_for_user(user_id) if user_db is not None else None
+            cred = _fetch_gitea_cred_from_bo(sub) if sub else None
     ttl = _GITEA_PAT_TTL_OK if cred else _GITEA_PAT_TTL_MISS
     _gitea_cred_cache[user_id] = (time.monotonic() + ttl, cred)
     return cred
@@ -551,6 +591,9 @@ def sync_gitea_env_bucket(
     user_db = _user_db
     if user_db is None:
         return None
+    existing = _configured_gitea_credential(user_id, user_db)
+    if existing is not None:
+        return existing
     cred = get_gitea_credential(user_id, blocking=blocking, bearer_token=bearer_token)
     if cred is None:
         return None
