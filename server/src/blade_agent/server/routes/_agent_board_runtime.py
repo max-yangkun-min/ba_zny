@@ -5,6 +5,7 @@ import json
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 HEADLESS_TASK_OUTPUT_SCHEMA = {
     "type": "object",
@@ -22,6 +23,9 @@ HEADLESS_TASK_OUTPUT_SCHEMA = {
 }
 
 _PR_URL_PATTERN = re.compile(r"https?://\S+/pulls/\d+")
+
+# 只能在容器内解析、对宿主机浏览器无效的 host，需要改写成浏览器可见地址
+_CONTAINER_ONLY_HOSTS = {"host.docker.internal", "host.containers.internal"}
 
 
 def _parse_tool_arguments(value: object) -> dict[str, object]:
@@ -55,6 +59,23 @@ def extract_pr_url(payload_json: str) -> str:
             if match:
                 return match.group(0)
     return ""
+
+
+def rewrite_url_host(url: str) -> str:
+    """把容器视角地址的 PR 链接改写成浏览器可见地址。
+
+    智能体在沙盒里生成的 PR 链接，host 可能是 host.docker.internal 这类「容器视角
+    的宿主机」地址，直接给宿主机浏览器打开会失败。这类地址本质就等价于 localhost
+    （同一宿主机、同一端口），所以仅把 host 换成 localhost，scheme/端口/路径全部保留。
+    已经是浏览器可见 host 的链接（含指向其它 Gitea 服务器的）原样返回。
+    """
+    if not url:
+        return url
+    src = urlsplit(url)
+    if (src.hostname or "") not in _CONTAINER_ONLY_HOSTS:
+        return url
+    port = f":{src.port}" if src.port else ""
+    return urlunsplit((src.scheme, f"localhost{port}", src.path, src.query, src.fragment))
 
 
 def sync_task_runtime_events(task: Any) -> None:
@@ -122,7 +143,7 @@ def task_runtime_summary(task: Any) -> dict[str, str]:
     if submit_event is not None:
         pr_url = extract_pr_url(submit_event.payload_json)
         if pr_url:
-            summary["runtime_pr_url"] = pr_url
+            summary["runtime_pr_url"] = rewrite_url_host(pr_url)
     return summary
 
 
