@@ -204,7 +204,6 @@ function PreviewRenderer({
   const solutionId = session.solution_id ?? session.solution.id
   const previewParams = new URLSearchParams({
     file_from: editorSessionId,
-    preview_embed: "1",
     v: String(refreshVersion),
   })
   const previewUrl = `/sol/${encodeURIComponent(solutionId)}/sess/${encodeURIComponent(previewSessionId)}?${previewParams.toString()}`
