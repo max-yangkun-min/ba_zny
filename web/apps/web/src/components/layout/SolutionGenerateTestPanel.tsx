@@ -117,7 +117,6 @@ export function SkillTestPanel({
     effectiveSessionId && currentTestSessionId && solutionInfo?.solution_id
       ? `/sol/${encodeURIComponent(solutionInfo.solution_id)}/sess/${encodeURIComponent(currentTestSessionId)}?${new URLSearchParams({
           file_from: effectiveSessionId,
-          preview_embed: "1",
           v: String(testSessionResetVersion),
         }).toString()}`
       : null
