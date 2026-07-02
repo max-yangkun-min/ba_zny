@@ -8,7 +8,7 @@
 - `layout_type: default`/`chat-only`/`chat-preview` 等**不需要** `ui.json`（纯对话/预览，平台直接渲染）。
 - `solution-app` 是「应用式」布局：**项目列表页 + 创建表单页 + 对话工作区**三段式（智能标书 smart_bid 就是它）。`ui.json` 只描述这套界面的可配置项，平台负责渲染，你不写前端代码。
 
-缺 `ui.json` 或字段不全时平台有兜底配置（不会白屏），但体验差，正式方案要写全。
+**完全不写** `ui.json` 时平台用兜底配置渲染（不会白屏）。但**写了却不完整**（例如只有 `branding`，缺 `list` 或 `create`）反而会让列表/创建页在读取 `list.title`、`create.title` 等字段时崩溃——平台一旦发现 `branding` 就用你给的整份配置、不再兜底。所以要么干脆不写 `ui.json`，要么 `branding` / `list` / `create` 三块**全部写全**，不要只写一半。
 
 ## 2. 三大块：`branding` / `list` / `create`
 

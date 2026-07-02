@@ -19,7 +19,7 @@
 | `react-fastapi` | 普通 React + FastAPI 全栈业务应用（分层后端 + Radix UI 前端） | 否 |
 | **`agent-native-app`** | **接入 blade-agent 智能体的原生应用**：前端用 SDK 连 BA、自带 `ba_skills/`、典型「人机协作工作台」 | **是** |
 
-**要用到 blade-agent 能力，就用 `agent-native-app`。** 拷模板：`cp -R .agent/solution/_templates/agent-native-app/. <project>/`，然后**必须先读项目内 `开发规范.md`** 再改（约定：后端 5001、前端 5000、不改 `main.tsx`、接口走相对路径经 Vite proxy）。
+**要用到 blade-agent 能力，就用 `agent-native-app`。** 模板的具体位置和拷贝命令**以 `template_guide` 为准**（不同会话里模板暂存路径可能不同，别硬编码 `.agent/solution/_templates/…` 之类路径——那在 app-dev 会话里不一定存在，直接 `cp` 会报 `cannot stat`）。拷好后**必须先读项目内 `开发规范.md`** 再改（约定：后端 5001、前端 5000、不改 `main.tsx`、接口走相对路径经 Vite proxy）。
 
 ## 3. 用 SDK 接 blade-agent（`@blade-hq/agent-kit`）
 
@@ -43,6 +43,9 @@ const res = await client.sessions.createSessionWithRequest({ intent: "一句话�
 
 **把方案自带技能上传到会话**（幂等；技能放模板的 `ba_skills/<skill>/`）
 ```ts
+// name 必须是「命名空间/技能名」两段式，匹配 ^[a-z0-9-]+/[a-z0-9-]+$，
+// 例如 "strike/simulation"；直接用 ba_skills 下的单段目录名（如 "simulation"）会被上传接口拒绝。
+const SKILL_NAME = "strike/simulation"
 const skills = await client.skills.listSessionSkills(sessionId)
 if (!skills.some(s => s.skill_id === SKILL_NAME))
   await client.skills.uploadSessionSkill(sessionId, { name: SKILL_NAME, files: SKILL_FILES })

@@ -138,16 +138,18 @@ async def upload_solution(
     if not registry_enabled(registry_url):
         raise HTTPException(503, "skill registry disabled")
 
-    payload = await file.read()
     headers = {"Authorization": f"Bearer {_registry_token(auth)}"}
     upstream = f"{registry_url}/api/solutions/{quote(org, safe='')}/{quote(solution_name, safe='')}"
+    # 直接把 UploadFile 底层的 SpooledTemporaryFile 交给 httpx 流式转发，避免把整个
+    # 归档读进内存（大包 / 高并发下会撑爆内存）；spooled 文件超过阈值会自动落盘。
+    await file.seek(0)
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(_UPLOAD_TIMEOUT_SECONDS)) as client:
             resp = await client.post(
                 upstream,
                 headers=headers,
                 params={"overwrite": str(overwrite).lower()},
-                files={"file": (file.filename or "solution.zip", payload, "application/zip")},
+                files={"file": (file.filename or "solution.zip", file.file, "application/zip")},
             )
             try:
                 resp.raise_for_status()

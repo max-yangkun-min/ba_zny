@@ -20,11 +20,43 @@ import (
 // 打包 + registry 侧建 repo/同步 main 可能耗时，超时放宽。
 const solutionPublishTimeout = 120 * time.Second
 
-// 打包时跳过的目录与文件（凭证 / 版本控制 / 缓存）。
+// 打包时跳过的目录与文件（凭证 / 版本控制 / 缓存 / 会话技能快照）。
+// ".agents" 是会话本地技能快照目录（<workspace>/.agents/skills），从工作区根发布时必须排除，
+// 否则会把缓存技能一并打进包里。
 var (
-	solutionExcludeDirs  = map[string]bool{".git": true, "__pycache__": true, "node_modules": true, ".venv": true, ".agent": true}
+	solutionExcludeDirs  = map[string]bool{".git": true, "__pycache__": true, "node_modules": true, ".venv": true, ".agent": true, ".agents": true}
 	solutionExcludeFiles = map[string]bool{".env": true}
+	// 保留的 env 示例文件（不含真实密钥），不排除。
+	solutionEnvExamples = map[string]bool{".env.example": true, ".env.sample": true, ".env.template": true}
 )
+
+// isExcludedSolutionFile 判断某个文件名是否应跳过：显式排除表、或 .env / .env.<变体>（密钥文件），
+// 但保留 .env.example 等示例。
+func isExcludedSolutionFile(name string) bool {
+	if solutionExcludeFiles[name] {
+		return true
+	}
+	if name == ".env" || strings.HasPrefix(name, ".env.") {
+		return !solutionEnvExamples[name]
+	}
+	return false
+}
+
+// readManifestID 从 solution.yaml 读取 id 字段（发布名默认用它，保证与 manifest 一致，
+// 避免 registry 目录名与 manifest id 不符导致 /open-solution 加载失败）。
+func readManifestID(dir string) string {
+	raw, err := os.ReadFile(filepath.Join(dir, "solution.yaml"))
+	if err != nil {
+		return ""
+	}
+	var meta struct {
+		ID string `yaml:"id"`
+	}
+	if err := yaml.Unmarshal(raw, &meta); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(meta.ID)
+}
 
 // solutionUploadResp 对应 registry 的 SolutionUploadResponse。
 type solutionUploadResp struct {
@@ -63,7 +95,13 @@ func newSolutionPublishCmd() *cobra.Command {
 			if info, err := os.Stat(filepath.Join(dir, "solution.yaml")); err != nil || info.IsDir() {
 				return client.NewInputError("%s 下没有 solution.yaml，不是解决方案目录", dir)
 			}
+			// 发布名默认取 solution.yaml 的 id（而非目录名）：registry 下载后按
+			// <root>/<name> 落盘，而 SolutionRegistry 要求目录名与 manifest id 一致，
+			// 用目录名会导致改名/包一层目录后 /open-solution 加载失败。目录名仅作兜底。
 			solutionName := strings.TrimSpace(name)
+			if solutionName == "" {
+				solutionName = readManifestID(dir)
+			}
 			if solutionName == "" {
 				abs, err := filepath.Abs(dir)
 				if err != nil {
@@ -220,10 +258,15 @@ func zipSolutionDir(dir string) ([]byte, error) {
 				return nil
 			}
 		}
+		// 跳过软链接（文件或目录）：os.ReadFile 会跟随符号链接，恶意工作区里
+		// logo.svg -> /etc/passwd 之类会把链接目标字节打进包，泄露方案目录外的内容。
+		if d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
 		if d.IsDir() {
 			return nil
 		}
-		if solutionExcludeFiles[d.Name()] {
+		if isExcludedSolutionFile(d.Name()) {
 			return nil
 		}
 		data, err := os.ReadFile(path)

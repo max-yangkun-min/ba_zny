@@ -51,9 +51,9 @@ description: >-
 | `id` | str | ✔ | 解决方案 id，发布默认用它作方案名。只能 `字母数字` 开头，含 `字母数字 . - _` |
 | `name` | str | ✔ | 显示名称 |
 | `manifest_version` | int | ✔ | 固定写 `3` |
-| `version` | str | | 版本号（**纯展示**，不做版本控制） |
+| `version` | str | ✔ | 版本号（**必填**，如 `0.1.0`；仅作展示、不做版本控制，但缺了打开/运行会校验失败） |
 | `description` | str | | 一句话描述 |
-| `layout_type` | str | | 布局，枚举见下；缺省 `default` |
+| `layout_type` | str | ✔ | 布局，枚举见下（**必填**，纯对话填 `default`）；漏写会「发得出去、打不开」 |
 | `type` | str | | `embedded`（内嵌，复用平台页面）或 `custom`（自定义，自带前端+`deploy/`）。缺省按是否需安装推断 |
 | `initial_mode` | str | | `planning` 或 `executing` |
 | `initial_message` | str | | 会话首条消息 |
@@ -130,6 +130,8 @@ imported_skills: []
 技能本身怎么写见 `blade skill use skill_dev_guide`。
 
 ## 7. 选类型：`embedded` 还是 `custom`
+
+> **默认优先用 `embedded`。** 除非平台现成页面确实满足不了（需要独特交互/可视化，或一个自带前后端的独立服务），否则一律用 embedded——它不用自己写前端、不用部署、发布即可打开运行，最省事也最稳。custom 要写代码、要真部署、维护成本高，是最后手段，不确定时就选 embedded。
 
 `solution.yaml` 的 `type` 决定方案形态，两条路，选一个，再读对应**专项指南**：
 
