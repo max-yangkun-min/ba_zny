@@ -415,11 +415,12 @@ def _schedule_plan_review_if_needed(
 def _append_entry(
     history: list[Entry],
     entry: Entry,
-    on_entry: Callable[[Entry], None] | None,
-) -> None:
-    if on_entry is not None:
-        on_entry(entry)
+    on_entry: Callable[[Entry], Any] | None,
+) -> Any:
+    """追加条目并返回 on_entry 的返回值（host 侧为持久化后的 entry_id）。"""
+    entry_id = on_entry(entry) if on_entry is not None else None
     history.append(entry)
+    return entry_id
 
 
 def _append_background_completion_reminder(
@@ -1140,7 +1141,13 @@ async def agent_loop(
                         "content": f"<user-supplement>{combined}</user-supplement>",
                         "_display_content": combined,
                     }
-                    _append_entry(conversation, supplement, on_entry)
+                    supplement_id = _append_entry(conversation, supplement, on_entry)
+                    # 流式通道同步展示注入的用户消息，保持与历史加载一致
+                    emit(
+                        handler, "user:message", context.session_id,
+                        entry_id=str(supplement_id or ""),
+                        display_content=combined,
+                    )
 
             turn_index += 1
 
@@ -1183,7 +1190,12 @@ async def agent_loop(
                     "content": f"<user-supplement>{combined}</user-supplement>",
                     "_display_content": combined,
                 }
-                _append_entry(conversation, leftover_entry, on_entry)
+                leftover_id = _append_entry(conversation, leftover_entry, on_entry)
+                emit(
+                    handler, "user:message", context.session_id,
+                    entry_id=str(leftover_id or ""),
+                    display_content=combined,
+                )
 
         if plan_progress_tracker is not None and context.loop_name == "root":
             await plan_progress_tracker.finalize(

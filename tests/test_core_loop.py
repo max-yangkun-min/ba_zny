@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import asyncio
 import time
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -502,6 +503,86 @@ async def test_agent_loop_completes_after_tool_result() -> None:
     assert tool_start_event.payload["arguments"] == {"text": "hello"}
     assert tool_done_event.payload["is_error"] is False
     assert tool_done_event.payload["duration_ms"] >= 0
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_emits_user_message_for_injected_pending_messages() -> None:
+    recorder = _EventRecorder()
+    llm = _FakeLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [_tool_call("Echo", {"text": "hello"})],
+            },
+            {"role": "assistant", "content": "已完成"},
+        ]
+    )
+    caller = _ToolCaller(lambda _name, arguments: ToolResult(output=arguments["text"]))
+    pending = [["看板任务已完成"]]
+
+    def persist_entry(entry: dict[str, Any]) -> str:
+        return f"entry-{entry['role']}"
+
+    context = replace(
+        _context(recorder),
+        drain_pending_user_messages=lambda: pending.pop(0) if pending else [],
+    )
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="test-model"),
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "执行任务"}],
+        tool_specs=[{"type": "function", "function": {"name": "Echo"}}],
+        call_tool=caller,
+        resolve_tool_name=lambda name: name,
+        context=context,
+        on_entry=persist_entry,
+        event_handler=recorder,
+    )
+
+    assert result.output == "已完成"
+    user_events = [event for event in recorder.events if event.type == "user:message"]
+    assert len(user_events) == 1
+    assert user_events[0].payload["display_content"] == "看板任务已完成"
+    assert user_events[0].payload["entry_id"] == "entry-user"
+    # 注入的补充消息应参与下一轮 LLM 调用
+    second_call = llm.complete_calls[1]
+    supplement = next(m for m in second_call if "user-supplement" in str(m.get("content", "")))
+    assert "看板任务已完成" in supplement["content"]
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_emits_user_message_for_leftover_pending_messages() -> None:
+    recorder = _EventRecorder()
+    llm = _FakeLLM([{"role": "assistant", "content": "已完成"}])
+    drained: list[str] = []
+
+    context = replace(
+        _context(recorder),
+        drain_pending_user_messages=(
+            lambda: [] if drained else (drained.append("done") or ["收尾时到达的消息"])
+        ),
+    )
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="test-model"),
+        system_prompt="system prompt",
+        history=[{"role": "user", "content": "执行任务"}],
+        call_tool=_ToolCaller(lambda _name, _arguments: ToolResult(output="")),
+        resolve_tool_name=lambda name: name,
+        context=context,
+        on_entry=lambda entry: "entry-leftover",
+        event_handler=recorder,
+    )
+
+    assert result.output == "已完成"
+    user_events = [event for event in recorder.events if event.type == "user:message"]
+    assert len(user_events) == 1
+    assert user_events[0].payload["display_content"] == "收尾时到达的消息"
+    assert user_events[0].payload["entry_id"] == "entry-leftover"
 
 
 @pytest.mark.asyncio
