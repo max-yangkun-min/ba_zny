@@ -214,3 +214,45 @@ async def test_socket_bridge_emits_projection_lists() -> None:
     assert [event for event, _, _ in sio.emitted] == ["turn:end", "turn:end"]
     assert sio.emitted[0][1]["loop_id"] == "agent:child"
     assert sio.emitted[1][1]["loop_id"] == "root"
+
+
+class _CountingAgentBoardStore:
+    def __init__(self, project: object = None) -> None:
+        self.calls = 0
+        self._project = project
+
+    def get_by_session(self, session_id: str) -> object:
+        self.calls += 1
+        return self._project
+
+
+def test_agent_board_file_op_skips_store_for_unrelated_events(monkeypatch) -> None:
+    """非 file-op 事件（如流式文本 delta）不应触发 agent-board 归属查询。"""
+    import blade_agent.server.deps as deps
+
+    store = _CountingAgentBoardStore()
+    monkeypatch.setattr(deps, "get_agent_board_store", lambda: store)
+    bridge = SocketBridge(_FakeSocketServer(), "session-1")
+
+    for event_type in ["llm:content:delta", "llm:thinking:delta", "tool:result:done"]:
+        bridge._maybe_emit_agent_board_file_op(
+            Event(type=event_type, session_id="session-1", payload={})
+        )
+
+    assert store.calls == 0
+
+
+def test_agent_board_project_lookup_is_cached_per_session(monkeypatch) -> None:
+    """file-op 事件的归属查询按 session 缓存（含 None 结果），不随 delta 次数放大。"""
+    import blade_agent.server.deps as deps
+
+    store = _CountingAgentBoardStore()
+    monkeypatch.setattr(deps, "get_agent_board_store", lambda: store)
+    bridge = SocketBridge(_FakeSocketServer(), "session-1")
+
+    for _ in range(10):
+        bridge._maybe_emit_agent_board_file_op(
+            Event(type="llm:tool_call:created", session_id="session-1", payload={})
+        )
+
+    assert store.calls == 1

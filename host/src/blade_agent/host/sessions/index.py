@@ -56,6 +56,8 @@ class SessionIndex:
         self._db_path = workspace / ".sessions.db"
         self._lock = threading.Lock()
         self._legacy_checker = legacy_checker
+        # session_id -> (下一个待发序号, 本区间上限)。见 next_sequence。
+        self._sequence_blocks: dict[str, tuple[int, int]] = {}
         workspace.mkdir(parents=True, exist_ok=True)
         self._conn = connect_sqlite(
             self._db_path,
@@ -799,27 +801,48 @@ class SessionIndex:
             )
         return result
 
+    # 每次落库预留的序号区间大小。序号只用于投影排序，要求单调递增、允许空洞，
+    # 因此可以一次 DB 提交预留一段、之后在内存中分发，把流式高频调用
+    #（每个 turn:patch 一次）的 SQLite 写放大降为 1/N。进程重启后从 DB 值
+    # 继续，最多跳过一个未用完的区间，不影响排序正确性。
+    _SEQUENCE_BLOCK_SIZE = 512
+
     def next_sequence(self, session_id: str) -> int:
         with self._lock:
-            cursor = self._conn.execute(
-                "UPDATE sessions SET last_sequence=last_sequence + 1 WHERE id=?",
-                (session_id,),
-            )
-            if cursor.rowcount == 0:
-                self._conn.rollback()
-                raise KeyError(f"Session '{session_id}' not found")
-            row = self._conn.execute(
-                "SELECT last_sequence FROM sessions WHERE id=?",
-                (session_id,),
-            ).fetchone()
-            if row is None:
-                self._conn.rollback()
-                raise KeyError(f"Session '{session_id}' not found")
-            self._conn.commit()
-        return int(row[0])
+            block = self._sequence_blocks.get(session_id)
+            if block is None or block[0] > block[1]:
+                block = self._reserve_sequence_block(session_id)
+            value = block[0]
+            self._sequence_blocks[session_id] = (value + 1, block[1])
+        return value
+
+    def _reserve_sequence_block(self, session_id: str) -> tuple[int, int]:
+        """从 DB 预留一段序号区间，返回 (区间起点, 区间上限)。调用方需持有锁。"""
+        cursor = self._conn.execute(
+            "UPDATE sessions SET last_sequence=last_sequence + ? WHERE id=?",
+            (self._SEQUENCE_BLOCK_SIZE, session_id),
+        )
+        if cursor.rowcount == 0:
+            self._conn.rollback()
+            raise KeyError(f"Session '{session_id}' not found")
+        row = self._conn.execute(
+            "SELECT last_sequence FROM sessions WHERE id=?",
+            (session_id,),
+        ).fetchone()
+        if row is None:
+            self._conn.rollback()
+            raise KeyError(f"Session '{session_id}' not found")
+        self._conn.commit()
+        ceiling = int(row[0])
+        return (ceiling - self._SEQUENCE_BLOCK_SIZE + 1, ceiling)
 
     def current_sequence(self, session_id: str) -> int:
         with self._lock:
+            block = self._sequence_blocks.get(session_id)
+            if block is not None:
+                # block[0] 是下一个待发序号，减一即最近发出的序号；
+                # 新预留而未分发时等于预留前的 DB 值。
+                return block[0] - 1
             row = self._conn.execute(
                 "SELECT last_sequence FROM sessions WHERE id=?",
                 (session_id,),
@@ -830,6 +853,7 @@ class SessionIndex:
 
     def delete(self, session_id: str) -> bool:
         with self._lock:
+            self._sequence_blocks.pop(session_id, None)
             cursor = self._conn.execute("DELETE FROM sessions WHERE id=?", (session_id,))
             self._conn.execute(
                 "DELETE FROM session_shares WHERE session_id=?",

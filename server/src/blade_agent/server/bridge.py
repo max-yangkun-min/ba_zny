@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -66,6 +67,10 @@ _VIEWER_PROJECTION_EVENTS = frozenset(
 )
 _FILE_OP_ACTIONS = frozenset({"Write", "Edit", "MultiEdit"})
 _FILE_OP_CONTENT_PREVIEW_LIMIT = 200_000
+_AGENT_BOARD_FILE_OP_EVENTS = frozenset({"llm:tool_call:created", "llm:response:done"})
+# session -> agent-board project 的归属在会话生命周期内基本不变，但存在
+# 会话运行中被挂到项目上的场景，所以缓存带 TTL 而不是永久缓存。
+_AGENT_BOARD_PROJECT_CACHE_TTL_SECONDS = 30.0
 
 
 def shared_viewer_room(session_id: str) -> str:
@@ -138,6 +143,10 @@ class SocketBridge(EventHandler):
         self.chat_ended = False
         self._agent_board_file_op_offsets: dict[str, int] = {}
         self._agent_board_tool_call_arguments: dict[str, str] = {}
+        # session_id -> (查询时间, project 或 None)。流式 tool call 的每个参数
+        # delta 都会触发一次 agent-board 归属检查，必须缓存住（含 None 结果），
+        # 否则高并发下事件循环会被 per-delta 的 SQLite 查询占满（#1132）。
+        self._agent_board_project_cache: dict[str, tuple[float, Any]] = {}
 
     def _emit_user_turn(self, entry_id: str, display_text: str) -> None:
         """Emit a completed user turn so the frontend displays the message immediately."""
@@ -221,20 +230,30 @@ class SocketBridge(EventHandler):
                 as_patch=event.type in _COMPACTION_EVENTS,
             )
 
+    def _get_agent_board_project(self, session_id: str) -> Any | None:
+        now = time.monotonic()
+        cached = self._agent_board_project_cache.get(session_id)
+        if cached is not None and now - cached[0] < _AGENT_BOARD_PROJECT_CACHE_TTL_SECONDS:
+            return cached[1]
+        from blade_agent.server.deps import get_agent_board_store
+
+        project = get_agent_board_store().get_by_session(session_id)
+        self._agent_board_project_cache[session_id] = (now, project)
+        return project
+
     def _maybe_emit_agent_board_file_op(self, event: Event) -> None:
+        if event.type not in _AGENT_BOARD_FILE_OP_EVENTS:
+            return
         try:
-            from blade_agent.server.deps import get_agent_board_store
             from blade_agent.server.routes.agent_board import agent_board_project_room
 
-            project = get_agent_board_store().get_by_session(event.session_id or self.session_id)
+            project = self._get_agent_board_project(event.session_id or self.session_id)
             if project is None:
                 return
             if event.type == "llm:tool_call:created":
                 payloads = self._agent_board_file_op_payloads_from_partial(event, project)
-            elif event.type == "llm:response:done":
-                payloads = self._agent_board_file_op_payloads_from_response(event)
             else:
-                return
+                payloads = self._agent_board_file_op_payloads_from_response(event)
             if not payloads:
                 return
             for payload in payloads:

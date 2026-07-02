@@ -195,10 +195,39 @@ def test_session_index_persists_monotonic_sequence(tmp_path: Path) -> None:
     assert index.current_sequence("session-1") == 0
     assert index.next_sequence("session-1") == 1
     assert index.next_sequence("session-1") == 2
+    assert index.current_sequence("session-1") == 2
 
+    # 重启后从 DB 预留水位继续：允许跳过未用完的区间，但必须严格递增。
     reopened = SessionIndex(workspace)
-    assert reopened.current_sequence("session-1") == 2
-    assert reopened.next_sequence("session-1") == 3
+    assert reopened.next_sequence("session-1") > 2
+
+
+def test_session_index_sequence_reserves_blocks(tmp_path: Path) -> None:
+    """区间预留：区间内序号密集分发，DB 只在预留时写一次。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    index = SessionIndex(workspace)
+    index.create("session-1", "intent")
+
+    block_size = SessionIndex._SEQUENCE_BLOCK_SIZE
+    values = [index.next_sequence("session-1") for _ in range(block_size + 1)]
+
+    # 区间内连续无空洞，跨区间仍严格递增
+    assert values == list(range(1, block_size + 2))
+    # 第一个区间预留后 DB 水位为 block_size，用尽后再预留翻倍
+    row = index._conn.execute(
+        "SELECT last_sequence FROM sessions WHERE id=?", ("session-1",)
+    ).fetchone()
+    assert int(row[0]) == block_size * 2
+
+
+def test_session_index_next_sequence_unknown_session(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    index = SessionIndex(workspace)
+
+    with pytest.raises(KeyError):
+        index.next_sequence("missing-session")
 
 
 def test_persistent_session_uses_local_user_home_when_no_registered_home(
