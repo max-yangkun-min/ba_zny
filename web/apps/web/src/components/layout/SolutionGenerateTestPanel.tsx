@@ -171,7 +171,7 @@ export function SkillTestPanel({
     setIsLoading(true)
     setError(null)
     try {
-      await apiFetch(
+      const refreshResult = await apiFetch<{ success?: boolean }>(
         currentTestSessionId
           ? `/api/sessions/${encodeURIComponent(currentTestSessionId)}/init-solution-test`
           : `/api/sessions/${encodeURIComponent(effectiveSessionId)}/solution-layout/build`,
@@ -182,7 +182,10 @@ export function SkillTestPanel({
             ...(resolveEffectiveRoleId() ? { biz_role_id: resolveEffectiveRoleId() } : {}),
           }),
         },
-      ).catch(() => null)
+      )
+      if (refreshResult && refreshResult.success === false) {
+        throw new Error("Solution 测试环境刷新失败，请检查 solution_name 配置")
+      }
       await queryClient.invalidateQueries({
         queryKey: ["solution-generate", "preview-test"],
       })
