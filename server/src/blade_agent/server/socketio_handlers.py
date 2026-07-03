@@ -57,6 +57,7 @@ from blade_agent.server.socket_schemas import (
     ChatSend,
     ChatStop,
     SessionSubscribe,
+    SessionSubscribeBatch,
     SessionUnsubscribe,
 )
 from blade_agent.server.workspace_watchers import WorkspaceWatcherRegistry
@@ -445,6 +446,35 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         bg = get_background_sessions()
         is_running = session_id in bg and not bg[session_id].done()
         return {"ok": True, "session_id": session_id, "room": room, "is_running": is_running}
+
+    @sio.on("session:subscribe_batch")  # type: ignore[misc]
+    async def subscribe_batch(sid: str, data: dict[str, Any]) -> dict[str, Any] | None:
+        payload = await _validate_socket_payload(sio, sid, SessionSubscribeBatch, data)
+        if payload is None:
+            return
+        bg = get_background_sessions()
+        results: list[dict[str, Any]] = []
+        for item in payload.sessions:
+            session_id = item.session_id
+            access_level = await _resolve_session_access_level(sid, session_id)
+            if access_level is None:
+                results.append({"session_id": session_id, "ok": False, "message": "Access denied"})
+                continue
+            if item.mode == "status":
+                if access_level != "owner":
+                    results.append({"session_id": session_id, "ok": False, "message": "Status subscription requires owner access"})
+                    continue
+                room = status_room(session_id)
+                await sio.enter_room(sid, room)
+                is_running = session_id in bg and not bg[session_id].done()
+                results.append({"session_id": session_id, "ok": True, "room": room, "is_running": is_running})
+            else:
+                room = session_id if access_level == "owner" else shared_viewer_room(session_id)
+                await sio.enter_room(sid, room)
+                await _refresh_session_access_host(sid, session_id)
+                is_running = session_id in bg and not bg[session_id].done()
+                results.append({"session_id": session_id, "ok": True, "room": room, "is_running": is_running})
+        return {"ok": True, "results": results}
 
     @sio.on("session:unsubscribe")  # type: ignore[misc]
     async def unsubscribe(sid: str, data: dict[str, Any]) -> None:

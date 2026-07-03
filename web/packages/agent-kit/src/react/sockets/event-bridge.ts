@@ -842,12 +842,11 @@ export class AgentSocket {
         // 止按钮"（因为没机会把 isStreaming 翻回 false）。
         void this._ensureJoined(sessionId)
       }
-      // 同样需要重新订阅通过 attachSession 加入的额外 session
-      // （例如 Solution 测试会话）。后端 enter_room 是幂等的。
-      for (const attached of this.attachedSessions) {
-        if (attached !== sessionId) {
-          this.socket.emit("session:subscribe", { session_id: attached, mode: "status" })
-        }
+      const batchItems = [...this.attachedSessions]
+        .filter((id) => id !== sessionId)
+        .map((id) => ({ session_id: id, mode: "status" as const }))
+      if (batchItems.length > 0) {
+        this.socket.emit("session:subscribe_batch", { sessions: batchItems })
       }
     })
 

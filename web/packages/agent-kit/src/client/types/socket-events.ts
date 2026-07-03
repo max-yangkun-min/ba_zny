@@ -93,6 +93,27 @@ export namespace SessionSubscribePayloadSchema {
 }
 export type SessionSubscribePayload = SessionSubscribePayloadSchema.SessionSubscribePayload
 
+export namespace SessionSubscribeBatchPayloadSchema {
+  /**
+   * @minItems 1
+   * @maxItems 200
+   */
+  export type Sessions = [SessionSubscribe, ...(SessionSubscribe)[]]
+  export type SessionId = string
+  export type Mode = string
+
+  export interface SessionSubscribeBatchPayload {
+  sessions: Sessions
+  [k: string]: unknown
+  }
+  export interface SessionSubscribe {
+  session_id: SessionId
+  mode?: Mode
+  [k: string]: unknown
+  }
+}
+export type SessionSubscribeBatchPayload = SessionSubscribeBatchPayloadSchema.SessionSubscribeBatchPayload
+
 export namespace SessionUnsubscribePayloadSchema {
   export type SessionId = string
 
@@ -509,6 +530,7 @@ export interface ClientToServerEvents {
   "chat:append": (payload: ChatAppendPayload) => void
   "chat:compact": (payload: ChatCompactPayload, ack: (response: ChatCompactAck) => void) => void
   "session:subscribe": (payload: SessionSubscribePayload) => void
+  "session:subscribe_batch": (payload: SessionSubscribeBatchPayload) => void
   "session:unsubscribe": (payload: SessionUnsubscribePayload) => void
   "agent-board:project:subscribe": (payload: AgentBoardProjectSubscribePayload) => void
   "agent-board:project:unsubscribe": (payload: AgentBoardProjectUnsubscribePayload) => void

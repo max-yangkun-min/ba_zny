@@ -50,6 +50,10 @@ class SessionSubscribe(BaseModel):
     mode: str = "full"
 
 
+class SessionSubscribeBatch(BaseModel):
+    sessions: list[SessionSubscribe] = Field(min_length=1, max_length=200)
+
+
 class SessionUnsubscribe(BaseModel):
     session_id: str = Field(min_length=1)
 
@@ -185,6 +189,7 @@ CLIENT_TO_SERVER: dict[str, type[BaseModel] | None] = {
     "chat:append": ChatAppend,
     "chat:compact": ChatCompact,
     "session:subscribe": SessionSubscribe,
+    "session:subscribe_batch": SessionSubscribeBatch,
     "session:unsubscribe": SessionUnsubscribe,
     "agent-board:project:subscribe": AgentBoardProjectSubscribe,
     "agent-board:project:unsubscribe": AgentBoardProjectUnsubscribe,
@@ -253,6 +258,7 @@ __all__ = [
     "AsrText",
     "PatchEnvelopePayload",
     "SessionSubscribe",
+    "SessionSubscribeBatch",
     "SessionUnsubscribe",
     "SessionUpdated",
     "SystemError",

@@ -1291,3 +1291,49 @@ async def test_chat_send_rejects_session_without_owner(
         ("system:error", {"message": "Access denied for session", "session_id": "session01"})
     ]
     assert engine.chat_calls == []
+
+
+@pytest.mark.asyncio
+async def test_subscribe_batch_joins_multiple_status_rooms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Batch subscribe should join all requested sessions in one packet,
+    avoiding Engine.IO max_decode_packets overflow on reconnect."""
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+
+    engine = _FakeEngine()
+    engine.get_session = lambda sid: SimpleNamespace(  # type: ignore[method-assign]
+        user_id="user-1", shared=False,
+    )
+    entered_rooms: list[tuple[str, str]] = []
+
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(socketio_handlers, "get_background_sessions", lambda: {})
+
+    async def fake_get_session(sid: str) -> dict[str, str]:
+        return {"user_id": "user-1"}
+
+    async def fake_enter_room(sid: str, room: str) -> None:
+        entered_rooms.append((sid, room))
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.enter_room = fake_enter_room  # type: ignore[method-assign]
+
+    session_ids = [f"session{i:02d}" for i in range(20)]
+    result = await sio.handlers["/"]["session:subscribe_batch"](
+        "sid-owner",
+        {"sessions": [{"session_id": sid, "mode": "status"} for sid in session_ids]},
+    )
+
+    assert result is not None
+    assert result["ok"] is True
+    assert len(result["results"]) == 20
+    for i, r in enumerate(result["results"]):
+        assert r["ok"] is True
+        assert r["session_id"] == f"session{i:02d}"
+
+    from blade_agent.server.bridge import status_room
+
+    expected_rooms = [("sid-owner", status_room(sid)) for sid in session_ids]
+    assert entered_rooms == expected_rooms
