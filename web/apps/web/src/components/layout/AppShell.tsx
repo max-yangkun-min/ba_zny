@@ -83,14 +83,14 @@ export function AppShell() {
   return (
     <UnifiedShell variant="inner" headerCenter={<SessionTitleBar />}>
       <FixedBrowserPreviewSync />
-      <PanelGroup direction="horizontal" className="h-full">
-        <Panel defaultSize={55} minSize={28}>
+      <PanelGroup direction="horizontal" autoSaveId="chat-route-main-v1" className="h-full">
+        <Panel id="chat-route-center" order={1} defaultSize={55} minSize={28}>
           <CenterPanel />
         </Panel>
         {!rightCollapsed && (
           <>
             <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
-            <Panel defaultSize={45} minSize={34} collapsible>
+            <Panel id="chat-route-right" order={2} defaultSize={45} minSize={34} collapsible>
               <RightPanel />
             </Panel>
           </>

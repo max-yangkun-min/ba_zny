@@ -1,6 +1,11 @@
 import type { ReactNode } from "react"
 import { useCallback, useRef, useState } from "react"
-import { type ImperativePanelHandle, Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
+import {
+  type ImperativePanelHandle,
+  Panel,
+  PanelGroup,
+  PanelResizeHandle,
+} from "react-resizable-panels"
 import { UnifiedHeader } from "./UnifiedHeader"
 import { UnifiedSidebar } from "./UnifiedSidebar"
 
@@ -32,8 +37,10 @@ export function UnifiedShell({
 
   return (
     <div className="flex h-screen w-full overflow-hidden bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
-      <PanelGroup direction="horizontal">
+      <PanelGroup direction="horizontal" autoSaveId={`unified-shell-${variant}-v1`}>
         <Panel
+          id="unified-shell-sidebar"
+          order={1}
           ref={sidebarRef}
           defaultSize={18}
           minSize={14}
@@ -46,7 +53,7 @@ export function UnifiedShell({
           <UnifiedSidebar variant={variant} />
         </Panel>
         <PanelResizeHandle className="w-px cursor-col-resize bg-sidebar-border transition-colors hover:bg-[hsl(var(--ring)/0.6)]" />
-        <Panel minSize={40}>
+        <Panel id="unified-shell-main" order={2} minSize={40}>
           <div className="flex h-full flex-col min-w-0">
             {showHeader && (
               <UnifiedHeader
