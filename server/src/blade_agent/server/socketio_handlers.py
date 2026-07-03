@@ -26,6 +26,7 @@ from blade_agent.server.agent_board_socket import register_agent_board_socket_ha
 from blade_agent.host import ContentBlock, ProjectionBuilder, TurnProjection
 from blade_agent.server.api_keys import KEY_PREFIX as API_KEY_PREFIX, KEY_V3_PREFIX as API_KEY_V3_PREFIX
 from blade_agent.server.auth_setup import extract_socket_token, get_auth
+from blade_agent.services.license_client import LicenseCheckFailed, get_license_client
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room, status_room
 from blade_agent.server.gis_analysis import (
     gis_analysis_session_lock as _gis_analysis_session_lock,
@@ -347,6 +348,13 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         username = getattr(auth_user, "username", None) or getattr(auth_user, "name", None)
         if not isinstance(user_id, str) or not isinstance(username, str):
             return False
+        # 整机 license 门：证书无效拒绝建立 socket（与 HTTP 请求同一策略，
+        # invalid → 拒，bo 不可达 → fail-open 放行）。
+        try:
+            await get_license_client().require_valid_license(token)
+        except LicenseCheckFailed:
+            log.info("socketio connect rejected: license invalid")
+            return False
         # 透传给下游 Skill Registry 的令牌必须 user-scoped：优先取本地 key；若当前
         # 连接令牌可被 blade-oauth 接受，则用它现签一枚用户级 v3 PAT。
         registry_token = get_registry_pat_for_user(user_id, bearer_token=token)
@@ -360,6 +368,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 "username": username,
                 "registry_token": registry_token,
                 "access_host": access_host,
+                # 存连接令牌，供长连 socket 上的状态变更事件复查 license
+                # （证书中途过期时，缓存到期后即拦，不必等 socket 重连）。
+                "auth_token": token,
             },
         )
         log.info("authenticated user=%s sid=%s", username, sid)
@@ -402,6 +413,19 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
     async def _require_session_owner(sid: str, session_id: str) -> bool:
         return await _resolve_session_access_level(sid, session_id) == "owner"
+
+    async def _license_ok(sid: str) -> bool:
+        """长连 socket 的 license 复查：用 connect 时存的令牌走缓存校验。
+        证书中途过期时，缓存到期后状态变更事件即被拒，不必等 socket 重连。
+        invalid → False；bo 不可达 → fail-open（缓存 unknown 不缓存，与 HTTP 一致）。"""
+        socket_session = await sio.get_session(sid)
+        token = socket_session.get("auth_token") if isinstance(socket_session, dict) else None
+        try:
+            await get_license_client().require_valid_license(token)
+            return True
+        except LicenseCheckFailed:
+            log.info("socket chat rejected: license invalid sid=%s", sid)
+            return False
 
     async def _refresh_session_access_host(sid: str, session_id: str) -> None:
         socket_session = await sio.get_session(sid)
@@ -523,6 +547,13 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             await sio.emit(
                 "system:error",
                 {"message": "Access denied for session", "session_id": err_sid},
+                to=sid,
+            )
+            return
+        if not await _license_ok(sid):
+            await sio.emit(
+                "system:error",
+                {"message": "证书校验失败：证书无效或已过期", "session_id": err_sid},
                 to=sid,
             )
             return
@@ -935,6 +966,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if not isinstance(sid_val, str) or not await _require_session_owner(sid, sid_val):
             await sio.emit("system:error", {"message": "Access denied", "session_id": sid_val}, to=sid)
             return
+        if not await _license_ok(sid):
+            await sio.emit("system:error", {"message": "证书校验失败：证书无效或已过期", "session_id": sid_val}, to=sid)
+            return
         bg_task = get_background_sessions().get(sid_val)
         if bg_task is None or bg_task.done():
             # 前端依据本地 isStreaming 决定走 append 还是 send，该状态可能过期
@@ -1072,6 +1106,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if not isinstance(session_id, str) or not await _require_session_owner(sid, session_id):
             await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
             return {"status": "error", "message": "Access denied for session"}
+        if not await _license_ok(sid):
+            msg = "证书校验失败：证书无效或已过期"
+            await sio.emit("system:error", {"message": msg}, to=sid)
+            return {"status": "error", "message": msg}
         engine = get_engine()
 
         def sequence_provider() -> int:

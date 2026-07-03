@@ -862,6 +862,7 @@ async def test_connect_accepts_casdoor_token(
                     "username": "alice",
                     "registry_token": None,
                     "access_host": None,
+                    "auth_token": "casdoor-token",
                 },
             )
         ]

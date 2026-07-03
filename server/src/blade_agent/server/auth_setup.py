@@ -28,6 +28,7 @@ from fastapi import HTTPException, Request, status
 
 from .api_keys import ApiKeyQuotaExceeded, ApiKeyStore
 from .auth import AuthenticatedUser, User, UserDB
+from .deps_license import enforce_license
 
 logger = logging.getLogger(__name__)
 
@@ -209,6 +210,8 @@ async def authenticate_request(
             if isinstance(api_key_token, str) and api_key_token
             else _resolve_downstream_token_for_api_key(request, api_key_user)
         )
+        # 整机 license 门：证书无效即拦（含 API key 访问路径）。
+        await enforce_license(downstream_token)
         return AuthenticatedUser(
             user_id=api_key_user.id,
             username=api_key_user.username,
@@ -233,6 +236,8 @@ async def authenticate_request(
             detail="Unauthorized",
         )
     user, claims, token = authenticated
+    # 整机 license 门：证书无效即拦（cookie / header / query-token 全路径）。
+    await enforce_license(token)
     return AuthenticatedUser(
         user_id=user.id,
         username=user.username,

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import time
+
 import httpx
+import jwt
 import pytest
 
 from blade_agent.services.license_client import (
@@ -10,95 +13,193 @@ from blade_agent.services.license_client import (
     LicenseClient,
 )
 
+_KEY = "secret-key-at-least-32-bytes-long-xx"
 
-def _ok(body: dict) -> httpx.Response:
-    return httpx.Response(200, request=httpx.Request("GET", "http://test"), json=body)
+
+def _tok(ttl: int = 3600, **extra) -> str:
+    return jwt.encode({"exp": int(time.time()) + ttl, **extra}, _KEY, algorithm="HS256")
+
+
+def _patch_transport(monkeypatch, handler):
+    """把 httpx.AsyncClient 的 transport 换成 MockTransport(handler)。"""
+    real_init = httpx.AsyncClient.__init__
+
+    def _init(self, *args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        real_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(httpx.AsyncClient, "__init__", _init)
+
+
+def _json(body: dict):
+    def handler(request):
+        return httpx.Response(200, json=body)
+
+    return handler
 
 
 class TestLicenseClient:
-    def test_validate_success(self, monkeypatch):
-        monkeypatch.setattr(httpx, "get", lambda url, **kw: _ok({
-            "state": "valid",
-            "validate": True,
-            "message": "",
-        }))
+    @pytest.mark.asyncio
+    async def test_validate_success(self, monkeypatch):
+        _patch_transport(monkeypatch, _json({"state": "valid", "validate": True, "message": ""}))
         client = LicenseClient("http://blade-oauth:19010", "bk-token")
-        result = client.validate()
+        result = await client.validate()
         assert result.state == "valid"
         assert result.validate is True
 
-    def test_validate_unreachable(self, monkeypatch):
-        def boom(url, **kw):
+    @pytest.mark.asyncio
+    async def test_validate_unreachable(self, monkeypatch):
+        def boom(request):
             raise httpx.ConnectError("connection refused")
-        monkeypatch.setattr(httpx, "get", boom)
+
+        _patch_transport(monkeypatch, boom)
         client = LicenseClient("http://blade-oauth:19010", "bk-token")
-        result = client.validate()
+        result = await client.validate()
         assert result.state == "unknown"
         assert result.validate is False
 
-    def test_validate_invalid_license(self, monkeypatch):
-        monkeypatch.setattr(httpx, "get", lambda url, **kw: _ok({
-            "state": "invalid",
-            "validate": False,
-            "message": "领铄系统证书已过期",
-        }))
+    @pytest.mark.asyncio
+    async def test_validate_invalid_license(self, monkeypatch):
+        _patch_transport(monkeypatch, _json({"state": "invalid", "validate": False, "message": "领铄系统证书已过期"}))
         client = LicenseClient("http://blade-oauth:19010", "bk-token")
-        result = client.validate()
+        result = await client.validate()
         assert result.state == "invalid"
         assert result.validate is False
 
-    def test_validate_not_configured(self):
+    @pytest.mark.asyncio
+    async def test_validate_not_configured(self):
         client = LicenseClient("", "")
-        result = client.validate()
+        result = await client.validate()
         assert result.state == "unknown"
 
-    def test_require_valid_license_passes(self, monkeypatch):
-        monkeypatch.setattr(httpx, "get", lambda url, **kw: _ok({
-            "state": "valid", "validate": True,
-        }))
+    @pytest.mark.asyncio
+    async def test_require_valid_license_passes(self, monkeypatch):
+        _patch_transport(monkeypatch, _json({"state": "valid", "validate": True}))
         client = LicenseClient("http://blade-oauth:19010", "bk-token")
-        client.require_valid_license()
+        await client.require_valid_license()
 
-    def test_require_valid_license_fails(self, monkeypatch):
-        monkeypatch.setattr(httpx, "get", lambda url, **kw: _ok({
-            "state": "invalid", "validate": False, "message": "证书已过期",
-        }))
+    @pytest.mark.asyncio
+    async def test_require_valid_license_blocks(self, monkeypatch):
+        _patch_transport(monkeypatch, _json({"state": "invalid", "validate": False, "message": "过期"}))
         client = LicenseClient("http://blade-oauth:19010", "bk-token")
-        with pytest.raises(LicenseCheckFailed, match="证书已过期"):
-            client.require_valid_license()
+        with pytest.raises(LicenseCheckFailed, match="过期"):
+            await client.require_valid_license()
 
-    def test_require_valid_license_unknown_passes(self, monkeypatch):
-        def boom(url, **kw):
-            raise httpx.ConnectError("refused")
-        monkeypatch.setattr(httpx, "get", boom)
-        client = LicenseClient("http://blade-oauth:19010", "bk-token")
-        client.require_valid_license()
+    @pytest.mark.asyncio
+    async def test_require_valid_license_blocks_on_401(self, monkeypatch):
+        def handler(request):
+            return httpx.Response(401, json={"error": "missing_api_key"})
 
-    def test_validate_401_fails_closed(self, monkeypatch):
-        monkeypatch.setattr(httpx, "get", lambda url, **kw: httpx.Response(
-            401, request=httpx.Request("GET", url), json={"error": "missing_api_key"},
-        ))
-        client = LicenseClient("http://blade-oauth:19010", "bk-token")
-        result = client.validate()
-        assert result.state == "invalid"
-        assert not result.validate
-
-    def test_require_valid_license_blocks_on_401(self, monkeypatch):
-        monkeypatch.setattr(httpx, "get", lambda url, **kw: httpx.Response(
-            401, request=httpx.Request("GET", url), json={"error": "missing_api_key"},
-        ))
+        _patch_transport(monkeypatch, handler)
         client = LicenseClient("http://blade-oauth:19010", "bk-token")
         with pytest.raises(LicenseCheckFailed, match="鉴权失败"):
-            client.require_valid_license()
+            await client.require_valid_license()
 
-    def test_validate_500_fails_open(self, monkeypatch):
-        monkeypatch.setattr(httpx, "get", lambda url, **kw: httpx.Response(
-            500, request=httpx.Request("GET", url),
-        ))
+    @pytest.mark.asyncio
+    async def test_validate_500_fails_open(self, monkeypatch):
+        def handler(request):
+            return httpx.Response(500)
+
+        _patch_transport(monkeypatch, handler)
         client = LicenseClient("http://blade-oauth:19010", "bk-token")
-        result = client.validate()
+        result = await client.validate()
         assert result.state == "unknown"
 
     def test_is_configured(self):
-        assert LicenseClient("http://host", "").is_configured()
-        assert not LicenseClient("", "").is_configured()
+        assert LicenseClient("http://host", "tok").is_configured() is True
+        assert not LicenseClient("", "tok").is_configured()
+
+
+class TestLicenseCache:
+    @pytest.mark.asyncio
+    async def test_result_cached_within_token_ttl(self, monkeypatch):
+        calls = {"n": 0}
+
+        def handler(request):
+            calls["n"] += 1
+            return httpx.Response(200, json={"state": "valid", "validate": True})
+
+        _patch_transport(monkeypatch, handler)
+        client = LicenseClient("http://blade-oauth:19010", "bk-token")
+        token = _tok()
+        await client.require_valid_license(token)
+        await client.require_valid_license(token)
+        await client.require_valid_license(token)
+        assert calls["n"] == 1
+
+    @pytest.mark.asyncio
+    async def test_different_tokens_cached_separately(self, monkeypatch):
+        calls = {"n": 0}
+
+        def handler(request):
+            calls["n"] += 1
+            return httpx.Response(200, json={"state": "valid", "validate": True})
+
+        _patch_transport(monkeypatch, handler)
+        client = LicenseClient("http://blade-oauth:19010", "bk-token")
+        await client.require_valid_license(_tok(sub="a"))
+        await client.require_valid_license(_tok(sub="b"))
+        assert calls["n"] == 2
+
+    @pytest.mark.asyncio
+    async def test_unknown_not_cached(self, monkeypatch):
+        calls = {"n": 0}
+
+        def handler(request):
+            calls["n"] += 1
+            raise httpx.ConnectError("refused")
+
+        _patch_transport(monkeypatch, handler)
+        client = LicenseClient("http://blade-oauth:19010", "bk-token")
+        await client.require_valid_license("tok")  # fail-open, no raise
+        await client.require_valid_license("tok")
+        assert calls["n"] == 2
+
+    @pytest.mark.asyncio
+    async def test_invalid_blocks_and_is_cached(self, monkeypatch):
+        calls = {"n": 0}
+
+        def handler(request):
+            calls["n"] += 1
+            return httpx.Response(200, json={"state": "invalid", "validate": False, "message": "过期"})
+
+        _patch_transport(monkeypatch, handler)
+        client = LicenseClient("http://blade-oauth:19010", "bk-token")
+        token = _tok()
+        with pytest.raises(LicenseCheckFailed):
+            await client.require_valid_license(token)
+        with pytest.raises(LicenseCheckFailed):
+            await client.require_valid_license(token)
+        assert calls["n"] == 1
+
+
+class TestEnforceLicense:
+    @pytest.mark.asyncio
+    async def test_enforce_raises_http_403_on_invalid(self, monkeypatch):
+        from fastapi import HTTPException
+
+        from blade_agent.server import deps_license
+        from blade_agent.services import license_client
+
+        _patch_transport(monkeypatch, _json({"state": "invalid", "validate": False, "message": "过期"}))
+        license_client.reset_license_client()
+        monkeypatch.setenv("BLADE_OAUTH_URL", "http://blade-oauth:19010")
+        monkeypatch.setenv("BLADE_AGENT_LICENSE_SERVICE_TOKEN", "bk-token")
+
+        with pytest.raises(HTTPException) as ei:
+            await deps_license.enforce_license("tok")
+        assert ei.value.status_code == 403
+        license_client.reset_license_client()
+
+    @pytest.mark.asyncio
+    async def test_enforce_passes_on_valid(self, monkeypatch):
+        from blade_agent.server import deps_license
+        from blade_agent.services import license_client
+
+        _patch_transport(monkeypatch, _json({"state": "valid", "validate": True}))
+        license_client.reset_license_client()
+        monkeypatch.setenv("BLADE_OAUTH_URL", "http://blade-oauth:19010")
+        monkeypatch.setenv("BLADE_AGENT_LICENSE_SERVICE_TOKEN", "bk-token")
+
+        await deps_license.enforce_license("tok")  # no raise
+        license_client.reset_license_client()
