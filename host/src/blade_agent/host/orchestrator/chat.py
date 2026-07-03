@@ -337,7 +337,11 @@ class ChatOrchestrator:
                 logger.warning("port re-allocation failed for %s", request.session_id)
 
         handler = event_handler or self._event_handler
-        history_store = self._session_manager.history_store(request.session_id)
+        # history_store() eagerly reads + json.loads()整个 session.jsonl，
+        # 单 session 也可能几十毫秒；同步调用会卡住事件循环，影响其它并发 session。
+        history_store = await asyncio.to_thread(
+            self._session_manager.history_store, request.session_id
+        )
         context_builder = ContextBuilder(history_store)
         # 持久 session 时容器挂的是 user 级共享 workspace，tool 的 cwd 必须用同一 resolver；
         # 否则 BashToolProvider 解析出来的默认 cwd 在 sandbox runtime root 外面，
@@ -423,7 +427,9 @@ class ChatOrchestrator:
             if request.branch_tip is not None
             else history_store.active_branch
         )
-        llm_history = context_builder.build_llm_context(branch_tip=current_branch_tip)
+        llm_history = await asyncio.to_thread(
+            context_builder.build_llm_context, branch_tip=current_branch_tip
+        )
 
         effective_tool_filter = mode.tool_filter
         if request.headless:
@@ -470,7 +476,9 @@ class ChatOrchestrator:
             )
             if compacted_tip is not None:
                 current_branch_tip = compacted_tip
-                llm_history = context_builder.build_llm_context(branch_tip=current_branch_tip)
+                llm_history = await asyncio.to_thread(
+                    context_builder.build_llm_context, branch_tip=current_branch_tip
+                )
 
         # 技能记忆经 blade skill use 的 workspace_memory 返回，不再扫描历史归因
         current_skill: str | None = None
@@ -485,7 +493,10 @@ class ChatOrchestrator:
             if self._sandbox_skills_resolver is not None
             else []
         )
-        prompt, injection_result = self._build_prompt(
+        # _build_prompt 内部含 mem0 向量检索（embedding 推理 + Chroma 查询）、技能语义
+        # 搜索、Jinja2 渲染，均为同步 CPU/IO 操作，包一层线程池避免卡住事件循环。
+        prompt, injection_result = await asyncio.to_thread(
+            self._build_prompt,
             message=request.message,
             template=template,
             solution=solution,

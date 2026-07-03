@@ -41,12 +41,22 @@ class CompressLlmRequestHook:
         archive_large_tool_results = getattr(self.compactor, "archive_large_tool_results", None)
         if not callable(archive_large_tool_results):
             return None
-        context_entries = self.context_builder.build_llm_context_entries(branch_tip=branch_tip)
+        # 本 hook 每次 LLM 往返都会跑一次（工具密集的一轮可能触发几十次），
+        # 这里的 context 构建/归档判断/token 计数全部是同步 CPU 工作，必须
+        # 丢线程池执行，否则一个 session 的多轮工具调用会连续卡住事件循环。
+        context_entries = await asyncio.to_thread(
+            self.context_builder.build_llm_context_entries, branch_tip=branch_tip
+        )
         current_turn_entries = entries_since(context_entries, self.current_turn_start_entry_id)
         if not current_turn_entries:
             return None
         try:
             _bind_event_handler(self.compactor, request.context._event_handler)
+            # 注意：不能丢线程池执行——命中归档时会经 emit() 触发
+            # event_handler.on_event()，生产环境的 SocketBridge 内部用
+            # asyncio.create_task 广播，worker 线程没有运行中的事件循环，
+            # 会抛 RuntimeError 并被下面的 except Exception 静默吞掉，
+            # 导致归档在最需要它的场景（真的有大结果要归档时）悄悄失效。
             result = archive_large_tool_results(
                 session_id=self.session_id,
                 branch_tip=branch_tip,
@@ -66,8 +76,8 @@ class CompressLlmRequestHook:
         if result is None:
             return None
         self.current_branch_tip_ref[0] = result.new_branch_tip
-        prepared_history = self.context_builder.build_llm_context(
-            branch_tip=result.new_branch_tip
+        prepared_history = await asyncio.to_thread(
+            self.context_builder.build_llm_context, branch_tip=result.new_branch_tip
         )
         system_messages = [
             message for message in request.messages if message.get("role") == "system"
