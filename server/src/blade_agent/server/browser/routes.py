@@ -89,22 +89,32 @@ async def browser_ws(websocket: WebSocket) -> None:
     await websocket.accept()
     try:
         first = await asyncio.wait_for(websocket.receive_json(), AUTH_TIMEOUT_SECONDS)
-    except (asyncio.TimeoutError, WebSocketDisconnect, ValueError):
-        await websocket.close(code=_WS_POLICY_VIOLATION, reason="auth required")
+    except WebSocketDisconnect:
+        return
+    except (asyncio.TimeoutError, ValueError):
+        await _close_websocket_safely(
+            websocket, code=_WS_POLICY_VIOLATION, reason="auth required"
+        )
         return
 
     if not isinstance(first, dict) or first.get("type") != "auth":
-        await websocket.close(code=_WS_POLICY_VIOLATION, reason="auth required")
+        await _close_websocket_safely(
+            websocket, code=_WS_POLICY_VIOLATION, reason="auth required"
+        )
         return
     token = first.get("token")
     if not isinstance(token, str):
-        await websocket.close(code=_WS_POLICY_VIOLATION, reason="invalid api key")
+        await _close_websocket_safely(
+            websocket, code=_WS_POLICY_VIOLATION, reason="invalid api key"
+        )
         return
     resolved = await resolve_api_key_user(
         token, store=get_api_key_store(), user_db=get_user_db()
     )
     if resolved is None:
-        await websocket.close(code=_WS_POLICY_VIOLATION, reason="invalid api key")
+        await _close_websocket_safely(
+            websocket, code=_WS_POLICY_VIOLATION, reason="invalid api key"
+        )
         return
     user, record = resolved
     # v3 PAT 无状态验证，没有本地 record；仅本地 key 才记录 last_used。
@@ -113,17 +123,19 @@ async def browser_ws(websocket: WebSocket) -> None:
 
     client_id = first.get("client_id")
     if not isinstance(client_id, str) or not client_id:
-        await websocket.close(code=_WS_POLICY_VIOLATION, reason="client_id required")
+        await _close_websocket_safely(
+            websocket, code=_WS_POLICY_VIOLATION, reason="client_id required"
+        )
         return
 
     user_id = str(getattr(user, "id", ""))
     username = getattr(user, "username", None) or getattr(user, "name", None) or user_id
     manager = _manager(websocket)
     client = manager.register_client(user_id, client_id, websocket.send_json)
-    await websocket.send_json({"type": "auth_ok", "user": username})
-    logger.info("browser extension connected user=%s client=%s", username, client_id)
 
     try:
+        await websocket.send_json({"type": "auth_ok", "user": username})
+        logger.info("browser extension connected user=%s client=%s", username, client_id)
         while True:
             message = await websocket.receive_json()
             if isinstance(message, dict):
@@ -135,6 +147,21 @@ async def browser_ws(websocket: WebSocket) -> None:
     finally:
         manager.unregister_client(client)
         logger.info("browser extension disconnected user=%s client=%s", username, client_id)
+
+
+async def _close_websocket_safely(
+    websocket: WebSocket, *, code: int, reason: str
+) -> None:
+    try:
+        await websocket.close(code=code, reason=reason)
+    except WebSocketDisconnect:
+        logger.debug("browser ws already disconnected while closing")
+    except AttributeError as exc:
+        if "transfer_data_task" not in str(exc):
+            raise
+        logger.debug("browser ws close ignored websockets compatibility error: %s", exc)
+    except (RuntimeError, OSError) as exc:
+        logger.debug("browser ws close ignored disconnected socket: %s", exc)
 
 
 async def _dispatch(

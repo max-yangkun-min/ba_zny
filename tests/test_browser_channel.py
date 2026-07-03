@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from blade_agent.server import deps
 from blade_agent.server.app import create_app
@@ -295,6 +296,98 @@ def harness(tmp_path: Path, monkeypatch):
 def _auth_ws(ws, key: str, client_id: str = "ext-1") -> dict:
     ws.send_json({"type": "auth", "token": key, "client_id": client_id})
     return ws.receive_json()
+
+
+class _FakeBrowserWebSocket:
+    def __init__(
+        self,
+        *,
+        receive_error: Exception | None = None,
+        receive_messages: list[dict] | None = None,
+        close_error: Exception | None = None,
+        send_error: Exception | None = None,
+    ) -> None:
+        self.app = SimpleNamespace(state=SimpleNamespace(browser_manager=BrowserChannelManager()))
+        self.accepted = False
+        self.close_calls: list[dict] = []
+        self.sent: list[dict] = []
+        self._receive_error = receive_error
+        self._receive_messages = list(receive_messages or [])
+        self._close_error = close_error
+        self._send_error = send_error
+
+    async def accept(self) -> None:
+        self.accepted = True
+
+    async def receive_json(self) -> dict:
+        if self._receive_error is not None:
+            raise self._receive_error
+        if self._receive_messages:
+            return self._receive_messages.pop(0)
+        raise WebSocketDisconnect(1006)
+
+    async def close(self, **kwargs) -> None:
+        self.close_calls.append(kwargs)
+        if self._close_error is not None:
+            raise self._close_error
+
+    async def send_json(self, message: dict) -> None:
+        self.sent.append(message)
+        if self._send_error is not None:
+            raise self._send_error
+
+
+@pytest.mark.asyncio
+async def test_ws_disconnect_before_auth_does_not_close_again() -> None:
+    ws = _FakeBrowserWebSocket(
+        receive_error=WebSocketDisconnect(1006),
+        close_error=AssertionError("close should not be called after disconnect"),
+    )
+
+    await browser_routes.browser_ws(ws)
+
+    assert ws.accepted is True
+    assert ws.close_calls == []
+
+
+@pytest.mark.asyncio
+async def test_ws_auth_reject_ignores_transfer_data_task_close_error() -> None:
+    ws = _FakeBrowserWebSocket(
+        receive_messages=[{"type": "register", "bindings": []}],
+        close_error=AttributeError(
+            "'WebSocketProtocol' object has no attribute 'transfer_data_task'"
+        ),
+    )
+
+    await browser_routes.browser_ws(ws)
+
+    assert ws.close_calls == [
+        {"code": browser_routes._WS_POLICY_VIOLATION, "reason": "auth required"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_ws_disconnect_after_register_cleans_client(monkeypatch) -> None:
+    user = SimpleNamespace(id="u1", username="browser-user")
+
+    async def resolve_api_key_user(*args, **kwargs):
+        return user, None
+
+    monkeypatch.setattr(browser_routes, "resolve_api_key_user", resolve_api_key_user)
+    monkeypatch.setattr(browser_routes, "get_api_key_store", lambda: object())
+    monkeypatch.setattr(browser_routes, "get_user_db", lambda: object())
+    ws = _FakeBrowserWebSocket(
+        receive_messages=[
+            {"type": "auth", "token": "sk-test", "client_id": "ext-1"},
+        ],
+        send_error=WebSocketDisconnect(1006),
+    )
+
+    await browser_routes.browser_ws(ws)
+
+    assert ws.app.state.browser_manager.status(user_id="u1", session_id="sess-1")[
+        "online"
+    ] is False
 
 
 def test_ws_rejects_invalid_token(harness) -> None:
