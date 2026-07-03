@@ -5078,6 +5078,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/system-info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get System Info */
+        get: operations["get_system_info_api_system_info_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/command": {
         parameters: {
             query?: never;
@@ -6409,6 +6426,31 @@ export interface components {
             assignee_name?: string | null;
             /** Assignee Type */
             assignee_type?: string | null;
+        };
+        /** SystemInfo */
+        SystemInfo: {
+            /** Python Version */
+            python_version: string;
+            /** Platform */
+            platform: string;
+            /** Architecture */
+            architecture: string;
+            /** Hostname */
+            hostname: string;
+            /** Git */
+            git: {
+                [key: string]: string;
+            };
+            /** Package Versions */
+            package_versions: {
+                [key: string]: string;
+            };
+            /** Env Groups */
+            env_groups: components["schemas"]["_EnvGroup"][];
+            /** Startup Env */
+            startup_env: {
+                [key: string]: string;
+            };
         };
         /**
          * TemplateId
@@ -17933,6 +17975,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_system_info_api_system_info_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemInfo"];
                 };
             };
         };

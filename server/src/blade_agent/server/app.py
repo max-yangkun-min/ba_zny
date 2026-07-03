@@ -82,6 +82,7 @@ from .routes import (
     skills,
     solutions,
     swagger,
+    system_info,
     user_env,
     user_preferences,
     vide_coding,
@@ -645,6 +646,7 @@ def create_app(
     app.include_router(frontend_config.router)
     app.include_router(vide_coding.router)
     app.include_router(env.router)
+    app.include_router(system_info.router)
     app.include_router(browser_routes.router)
 
     async def api_not_found(full_path: str) -> JSONResponse:

@@ -1,12 +1,25 @@
 import { useConfigStore } from "@/stores/config-store"
 import {
+  apiFetch,
   sessionsApi,
   userPreferencesApi,
   useSessionStore,
 } from "@blade-hq/agent-kit/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { KeyRound, Loader2, MonitorX, Settings, Variable, Wrench, X } from "lucide-react"
-import { useEffect, useState } from "react"
+import {
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  KeyRound,
+  Loader2,
+  MonitorX,
+  Settings,
+  Variable,
+  Wrench,
+  X,
+} from "lucide-react"
+import { useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"
 
 import { ApiKeysPanel } from "./ApiKeysPanel"
@@ -619,41 +632,192 @@ function getComputerUpgradeDescription(
   }
 }
 
+interface SystemInfoResponse {
+  python_version: string
+  platform: string
+  architecture: string
+  hostname: string
+  git: Record<string, string>
+  package_versions: Record<string, string>
+  env_groups: Array<{
+    group: string
+    items: Array<{
+      env_var: string
+      value: unknown
+      default: unknown
+      remark: string
+    }>
+  }>
+  startup_env: Record<string, string>
+}
+
+function formatSystemInfoText(info: SystemInfoResponse): string {
+  const lines: string[] = []
+
+  lines.push("=== 系统信息 ===")
+  lines.push("")
+  lines.push(`Python: ${info.python_version}`)
+  lines.push(`平台: ${info.platform}`)
+  lines.push(`主机名: ${info.hostname}`)
+  if (info.git.commit) {
+    lines.push(`Git Commit: ${info.git.commit}${info.git.commit_date ? ` (${info.git.commit_date})` : ""}`)
+  }
+
+  if (Object.keys(info.package_versions).length > 0) {
+    lines.push("")
+    lines.push("--- 依赖版本 ---")
+    for (const [pkg, ver] of Object.entries(info.package_versions)) {
+      lines.push(`${pkg}: ${ver}`)
+    }
+  }
+
+  for (const group of info.env_groups) {
+    lines.push("")
+    lines.push(`--- ${group.group} ---`)
+    for (const item of group.items) {
+      const val = item.value === "" || item.value == null ? "(未设置)" : String(item.value)
+      lines.push(`${item.env_var} = ${val}`)
+    }
+  }
+
+  if (Object.keys(info.startup_env).length > 0) {
+    lines.push("")
+    lines.push("--- 启动环境变量 ---")
+    for (const [key, val] of Object.entries(info.startup_env)) {
+      lines.push(`${key} = ${val}`)
+    }
+  }
+
+  lines.push("")
+  lines.push("--- 前端信息 ---")
+  lines.push(`User-Agent: ${navigator.userAgent}`)
+  lines.push(`页面地址: ${window.location.origin}`)
+  lines.push(`时间: ${new Date().toISOString()}`)
+
+  return lines.join("\n")
+}
+
 function AdvancedPanel() {
+  const [copied, setCopied] = useState(false)
+
+  const { data: systemInfo, isLoading } = useQuery<SystemInfoResponse>({
+    queryKey: ["system-info"],
+    queryFn: () => apiFetch<SystemInfoResponse>("/api/system-info"),
+  })
+
+  const handleCopy = useCallback(async () => {
+    if (!systemInfo) return
+    const text = formatSystemInfoText(systemInfo)
+    await navigator.clipboard.writeText(text)
+    setCopied(true)
+    toast.success("系统信息已复制到剪贴板")
+    setTimeout(() => setCopied(false), 2000)
+  }, [systemInfo])
+
+  const systemInfoText = systemInfo ? formatSystemInfoText(systemInfo) : ""
+
   return (
-    <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
-      <a
-        href="/settings/llm-obs"
-        target="_blank"
-        rel="noreferrer"
-        className="inline-block text-sm text-[hsl(var(--primary))] hover:underline"
-      >
-        LLM 观测面板
-      </a>
-      <div>
-        <a
-          href="/api/browser/extension.zip"
-          download
-          className="inline-block text-sm text-[hsl(var(--primary))] hover:underline"
-        >
-          下载浏览器插件
-        </a>
-        <ol className="mt-2 list-inside list-decimal space-y-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
-          <li>点击上方链接下载 zip 文件，解压到任意文件夹</li>
-          <li>
-            打开 Chrome 浏览器，在地址栏输入{" "}
-            <code className="rounded bg-[hsl(var(--muted))] px-1 py-0.5 font-mono text-[11px]">
-              chrome://extensions
-            </code>{" "}
-            并回车
-          </li>
-          <li>打开页面右上角的「开发者模式」开关</li>
-          <li>点击左上角出现的「加载已解压的扩展程序」按钮，选择刚才解压的文件夹</li>
-          <li>
-            点击浏览器右上角的插件图标（拼图形状），找到 Blade Browser
-            Agent，填入本站地址和 API Key 即可连接
-          </li>
-        </ol>
+    <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+      {/* 工具 */}
+      <div className="space-y-2">
+        <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">
+          工具
+        </div>
+        <div className="flex items-center justify-between rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
+          <div className="min-w-0">
+            <div className="text-sm text-[hsl(var(--foreground))]">LLM 观测面板</div>
+            <div className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">
+              查看模型调用的详细日志和性能数据
+            </div>
+          </div>
+          <a
+            href="/settings/llm-obs"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
+          >
+            <ExternalLink size={13} />
+            打开
+          </a>
+        </div>
+      </div>
+
+      {/* 浏览器插件 */}
+      <div className="space-y-2">
+        <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">
+          浏览器插件
+        </div>
+        <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
+          <div className="flex items-center justify-between">
+            <div className="min-w-0">
+              <div className="text-sm text-[hsl(var(--foreground))]">Blade Browser Agent</div>
+              <div className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">
+                Chrome 浏览器插件，用于连接 Blade Agent
+              </div>
+            </div>
+            <a
+              href="/api/browser/extension.zip"
+              download
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
+            >
+              <Download size={13} />
+              下载
+            </a>
+          </div>
+          <ol className="mt-3 list-inside list-decimal space-y-1 border-t border-[hsl(var(--border))] pt-3 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+            <li>下载并解压 zip 文件到任意文件夹</li>
+            <li>
+              打开 Chrome，地址栏输入{" "}
+              <code className="rounded bg-[hsl(var(--muted))] px-1 py-0.5 font-mono text-[11px]">
+                chrome://extensions
+              </code>{" "}
+              并回车
+            </li>
+            <li>打开右上角「开发者模式」开关</li>
+            <li>点击「加载已解压的扩展程序」，选择解压的文件夹</li>
+            <li>
+              点击浏览器插件图标，找到 Blade Browser Agent，填入本站地址和 API Key 即可连接
+            </li>
+          </ol>
+        </div>
+      </div>
+
+      {/* 系统信息 */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between">
+          <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">
+            系统信息
+          </div>
+          <button
+            type="button"
+            onClick={handleCopy}
+            disabled={isLoading || !systemInfo}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {isLoading ? (
+              <Loader2 size={13} className="animate-spin" />
+            ) : copied ? (
+              <Check size={13} />
+            ) : (
+              <Copy size={13} />
+            )}
+            {isLoading ? "加载中" : copied ? "已复制" : "复制"}
+          </button>
+        </div>
+        <div className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+          {isLoading ? (
+            <div className="flex items-center justify-center py-8">
+              <Loader2 size={16} className="animate-spin text-[hsl(var(--muted-foreground))]" />
+            </div>
+          ) : (
+            <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-all px-3 py-2 font-mono text-[11px] leading-5 text-[hsl(var(--muted-foreground))]">
+              {systemInfoText}
+            </pre>
+          )}
+        </div>
+        <div className="text-xs text-[hsl(var(--muted-foreground))]">
+          反馈问题时请附上以上信息，有助于排查原因
+        </div>
       </div>
     </div>
   )
