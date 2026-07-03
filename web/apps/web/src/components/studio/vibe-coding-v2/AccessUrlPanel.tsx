@@ -1,4 +1,4 @@
-import { sessionsApi } from "@blade-hq/agent-kit/react"
+import { copyToClipboard, sessionsApi } from "@blade-hq/agent-kit/react"
 import { useQuery } from "@tanstack/react-query"
 import { CheckCircle2, Copy, ExternalLink, Loader2, RadioTower, XCircle } from "lucide-react"
 import { toast } from "sonner"
@@ -213,8 +213,9 @@ function AccessUrlCard({
           className="rounded-md p-2 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
           title="复制地址"
           onClick={async () => {
-            await navigator.clipboard.writeText(url)
-            toast.success("已复制预览地址")
+            const ok = await copyToClipboard(url)
+            if (ok) toast.success("已复制预览地址")
+            else toast.error("复制失败，请手动复制")
           }}
         >
           <Copy size={15} />
