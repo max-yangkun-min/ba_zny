@@ -703,6 +703,7 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
   const isCompactScreen = useMediaQuery("(max-width: 900px)")
   const effectiveShowLeftPanel = showLeftPanel && !isCompactScreen
   const effectiveShowRightPanel = showRightPanel && !isCompactScreen
+  const compactShowingRightPanel = isCompactScreen && showRightPanel
   useEffect(() => {
     if (urlSessionId) {
       setActiveSessionIdRaw(urlSessionId)
@@ -761,6 +762,10 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
     return [linkedWorkerSession, ...managerSessions]
   }, [sessionsQuery.data, urlSessionId])
   const activeSession = sessions.find((s) => s.session_id === activeSessionId) ?? sessions[0] ?? null
+  useEffect(() => {
+    if (!activeSession) return
+    setActiveSession(activeSession.session_id)
+  }, [activeSession, setActiveSession])
   // Read session intents from session store (auto-generated titles)
   const allStoreSessions = useSessionStore((s) => s.sessions)
   const getSessionTitle = useCallback(
@@ -945,6 +950,15 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
             {creatingType ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
             新建
           </button>
+          <button
+            type="button"
+            className="inline-flex h-9 shrink-0 items-center rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 text-[13px] font-bold text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))] disabled:opacity-60"
+            title={compactShowingRightPanel ? "返回对话" : "查看成果"}
+            disabled={!activeSession}
+            onClick={() => setShowRightPanel((value) => !value)}
+          >
+            {compactShowingRightPanel ? "对话" : "成果"}
+          </button>
         </div>
       ) : null}
       <PanelGroup
@@ -1040,7 +1054,13 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
         >
           <Panel id="project-session-preview" order={1} defaultSize={effectiveShowRightPanel ? 55 : 100} minSize={isCompactScreen ? 70 : 30}>
           {/* Session preview */}
-          {activeSession ? (
+          {compactShowingRightPanel ? (
+            <RightPanel
+              extraTabs={factoryExtraTabs}
+              showAppDevBoard={false}
+              sessionId={activeSession?.session_id ?? null}
+            />
+          ) : activeSession ? (
             <SessionPreview
               session={activeSession}
               title={getSessionTitle(activeSession)}
