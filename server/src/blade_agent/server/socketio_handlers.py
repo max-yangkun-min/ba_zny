@@ -26,6 +26,7 @@ from blade_agent.server.agent_board_socket import register_agent_board_socket_ha
 from blade_agent.host import ContentBlock, ProjectionBuilder, TurnProjection
 from blade_agent.server.api_keys import KEY_PREFIX as API_KEY_PREFIX, KEY_V3_PREFIX as API_KEY_V3_PREFIX
 from blade_agent.server.auth_setup import extract_socket_token, get_auth
+from blade_agent.services.license_client import LicenseCheckFailed, get_license_client
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room, status_room
 from blade_agent.server.gis_analysis import (
     gis_analysis_session_lock as _gis_analysis_session_lock,
@@ -346,6 +347,13 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         user_id = getattr(auth_user, "id", None) or getattr(auth_user, "user_id", None)
         username = getattr(auth_user, "username", None) or getattr(auth_user, "name", None)
         if not isinstance(user_id, str) or not isinstance(username, str):
+            return False
+        # 整机 license 门：证书无效拒绝建立 socket（与 HTTP 请求同一策略，
+        # invalid → 拒，bo 不可达 → fail-open 放行）。
+        try:
+            get_license_client().require_valid_license(token)
+        except LicenseCheckFailed:
+            log.info("socketio connect rejected: license invalid")
             return False
         # 透传给下游 Skill Registry 的令牌必须 user-scoped：优先取本地 key；若当前
         # 连接令牌可被 blade-oauth 接受，则用它现签一枚用户级 v3 PAT。

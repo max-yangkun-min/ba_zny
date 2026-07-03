@@ -1,20 +1,32 @@
 """blade-oauth license API 客户端。
 
-blade-agent 通过此客户端在 session 创建时校验证书状态，
-提供比 OAuth 层更友好的错误信息。
+blade-agent 在每个已认证请求上校验整机证书状态（挂在鉴权入口
+``authenticate_request``，见 server/deps_license.py）。证书是整机一张，
+blade-oauth ``/api/v1/license/validate`` 返回全局 state，与调用方无关。
+
+为避免每个请求都打一次 bo，按 token 缓存校验结果：TTL = 该 token 的剩余
+有效期（封顶 ``_MAX_CACHE_TTL``）。语义上等于「每个登录会话校验一次」——
+license 中途过期时，存量会话凭缓存的 valid 用到自己 token 过期那一刻，下次
+校验拿到 invalid 即被拦（宽限到 token 过期）。
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import threading
+import time
 from dataclasses import dataclass
 
 import httpx
+import jwt
 
 logger = logging.getLogger(__name__)
 
 _TIMEOUT = 5.0
+# 无法从 token 解析出 exp 时的兜底缓存时长，也作为所有缓存的上限，
+# 保证 license 状态变化最迟这么久后被下游感知。
+_MAX_CACHE_TTL = 300.0
 
 
 @dataclass(frozen=True)
@@ -26,6 +38,23 @@ class LicenseValidateResult:
 
 class LicenseCheckFailed(RuntimeError):
     pass
+
+
+def _token_ttl(token: str | None) -> float:
+    """token 剩余有效期（秒），封顶 _MAX_CACHE_TTL；无法解析则用兜底值。"""
+    if not token:
+        return _MAX_CACHE_TTL
+    try:
+        claims = jwt.decode(token, options={"verify_signature": False})
+    except jwt.PyJWTError:
+        return _MAX_CACHE_TTL
+    exp = claims.get("exp")
+    if not isinstance(exp, (int, float)):
+        return _MAX_CACHE_TTL
+    remaining = float(exp) - time.time()
+    if remaining <= 0:
+        return 0.0
+    return min(remaining, _MAX_CACHE_TTL)
 
 
 class LicenseClient:
@@ -40,6 +69,9 @@ class LicenseClient:
         self._service_token = (
             service_token or os.environ.get("BLADE_AGENT_LICENSE_SERVICE_TOKEN", "")
         )
+        # 缓存整机 license 校验结果；key 用登录 token（不同 token 各自计时）。
+        self._lock = threading.Lock()
+        self._cache: dict[str, tuple[float, LicenseValidateResult]] = {}
 
     def is_configured(self) -> bool:
         return bool(self._base_url)
@@ -78,8 +110,28 @@ class LicenseClient:
             message=data.get("message", ""),
         )
 
-    def require_valid_license(self) -> None:
+    def _validate_cached(self, token: str | None) -> LicenseValidateResult:
+        """带缓存的整机校验。unknown（fail-open）不缓存，下次请求会重试。"""
+        cache_key = token or ""
+        now = time.time()
+        with self._lock:
+            hit = self._cache.get(cache_key)
+            if hit is not None and hit[0] > now:
+                return hit[1]
+
         result = self.validate()
+
+        if result.state != "unknown":
+            ttl = _token_ttl(token)
+            if ttl > 0:
+                with self._lock:
+                    self._cache[cache_key] = (now + ttl, result)
+        return result
+
+    def require_valid_license(self, token: str | None = None) -> None:
+        """整机 license 校验门。invalid → 抛 LicenseCheckFailed；unknown（bo 不可
+        达）→ 放行（fail-open，避免 bo 抖动全站瘫）。token 用于缓存计时。"""
+        result = self._validate_cached(token)
         if result.state == "unknown":
             return
         if not result.validate:
