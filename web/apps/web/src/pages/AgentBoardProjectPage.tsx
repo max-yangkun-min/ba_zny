@@ -62,6 +62,7 @@ import {
   syncProjectRepo,
   type AgentBoardDirEntry,
 } from "./agent-board-api"
+import { projectRefetchInterval, shouldRefetchProjectOnCodeTab } from "./project-refresh"
 
 // ── Types & API ────────────────────────────────────────────────────────────
 
@@ -376,9 +377,22 @@ export function AgentBoardProjectPage() {
     queryKey: ["agent-board", "project", projectId],
     queryFn: () => fetchProject(projectId),
     enabled: !!projectId,
+    refetchInterval: (query) =>
+      projectRefetchInterval({
+        activeTab,
+        hasRepo: Boolean((query.state.data as AgentBoardProject | undefined)?.gitea_repo?.trim()),
+      }),
   })
 
   const project = projectQuery.data
+  const projectHasRepo = Boolean(project?.gitea_repo?.trim())
+
+  useEffect(() => {
+    if (!projectId || !shouldRefetchProjectOnCodeTab({ activeTab, hasRepo: projectHasRepo })) {
+      return
+    }
+    void projectQuery.refetch()
+  }, [activeTab, projectHasRepo, projectId, projectQuery.refetch])
 
   const headerGitQuery = useQuery({
     queryKey: ["agent-board", "git-status", projectId],
@@ -1212,7 +1226,7 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
   const [pathKinds, setPathKinds] = useState<Map<string, "dir" | "file">>(new Map())
 
   const syncQuery = useQuery({
-    queryKey: ["agent-board", "repo-sync", projectId],
+    queryKey: ["agent-board", "repo-sync", projectId, repo],
     queryFn: () => syncProjectRepo(projectId),
     enabled: !!projectId && !!repo,
     refetchInterval: 30_000,
@@ -2749,4 +2763,3 @@ function ServiceLog({ sessionId, taskId }: { sessionId: string; taskId: string }
     </pre>
   )
 }
-
