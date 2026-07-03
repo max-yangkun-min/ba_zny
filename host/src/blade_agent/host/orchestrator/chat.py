@@ -314,8 +314,16 @@ class ChatOrchestrator:
             event_handler=event_handler or self._event_handler,
         )
 
-    def _build_tracker_llm(self, profile: Any) -> LLMClient:
+    def _build_tracker_llm(
+        self, profile: Any, *, session_id: str | None = None
+    ) -> LLMClient:
         llm: LLMClient = OpenAICompatLLMClient(profile)
+        if session_id and self._session_llm_factory is not None and not profile.api_key:
+            from ..llm.session_client import SessionScopedLLMClient
+
+            session_llm = self._session_llm_factory(session_id)
+            if isinstance(session_llm, SessionScopedLLMClient):
+                llm = SessionScopedLLMClient(llm, session_llm.session_api_key)
         if self._tracing_provider is None:
             return llm
         return TracingLLMClient(llm, self._tracing_provider)
@@ -658,7 +666,9 @@ class ChatOrchestrator:
                 profile=self._plan_progress_profile,
                 event_handler=handler,
                 session_id=request.session_id,
-                llm_factory=self._build_tracker_llm,
+                llm_factory=lambda profile: self._build_tracker_llm(
+                    profile, session_id=request.session_id
+                ),
                 history_store=history_store,
                 trace_context=tracing_headers,
             )
