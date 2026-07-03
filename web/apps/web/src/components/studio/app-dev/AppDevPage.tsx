@@ -79,19 +79,19 @@ interface UploadedFileEntry {
 }
 
 async function fetchProjects(): Promise<AppDevProject[]> {
-  const resp = await fetch(`${API}/projects`)
+  const resp = await apiFetchResponse(`${API}/projects`)
   if (!resp.ok) throw new Error("项目列表加载失败")
   return resp.json()
 }
 
 async function fetchProjectTasks(projectId: number): Promise<AppDevTask[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/board-tasks`)
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/board-tasks`)
   if (!resp.ok) return []
   return resp.json()
 }
 
 async function fetchProjectSessions(projectId: number): Promise<AppDevProjectSession[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/sessions`)
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/sessions`)
   if (!resp.ok) return []
   return resp.json()
 }
@@ -128,7 +128,7 @@ async function createAppDevProject(
 }
 
 async function updateProject(id: number, payload: { name: string; description: string }): Promise<void> {
-  const resp = await fetch(`${API}/projects/${id}`, {
+  const resp = await apiFetchResponse(`${API}/projects/${id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -137,7 +137,7 @@ async function updateProject(id: number, payload: { name: string; description: s
 }
 
 async function deleteProject(id: number): Promise<void> {
-  const resp = await fetch(`${API}/projects/${id}`, { method: "DELETE" })
+  const resp = await apiFetchResponse(`${API}/projects/${id}`, { method: "DELETE" })
   if (!resp.ok) throw new Error("项目删除失败")
 }
 

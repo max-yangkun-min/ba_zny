@@ -1,3 +1,4 @@
+import { apiFetchResponse } from "@blade-hq/agent-kit/react"
 import { AgentBoardHeader } from "@/components/layout/AgentBoardHeader"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Check, ChevronRight, Folder, FolderOpen, Loader2, Pencil, Trash2, X } from "lucide-react"
@@ -28,7 +29,7 @@ interface DirEntry {
 }
 
 async function fetchProjects(): Promise<AgentBoardProject[]> {
-  const resp = await fetch(`${API}/projects`)
+  const resp = await apiFetchResponse(`${API}/projects`)
   if (!resp.ok) throw new Error("Failed to load projects")
   return resp.json()
 }
@@ -48,7 +49,7 @@ async function createProject(payload: CreatePayload): Promise<AgentBoardProject>
   formData.append("dir_path", payload.dir_path)
   formData.append("create_mode", payload.create_mode)
   if (payload.gitea_repo) formData.append("gitea_repo", payload.gitea_repo)
-  const resp = await fetch(`${API}/projects`, { method: "POST", body: formData })
+  const resp = await apiFetchResponse(`${API}/projects`, { method: "POST", body: formData })
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({ detail: "创建失败" }))
     throw new Error(err.detail ?? "创建失败")
@@ -57,7 +58,7 @@ async function createProject(payload: CreatePayload): Promise<AgentBoardProject>
 }
 
 async function updateProject(id: number, payload: { name: string; description: string }): Promise<void> {
-  const resp = await fetch(`${API}/projects/${id}`, {
+  const resp = await apiFetchResponse(`${API}/projects/${id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -66,12 +67,12 @@ async function updateProject(id: number, payload: { name: string; description: s
 }
 
 async function deleteProject(id: number): Promise<void> {
-  const resp = await fetch(`${API}/projects/${id}`, { method: "DELETE" })
+  const resp = await apiFetchResponse(`${API}/projects/${id}`, { method: "DELETE" })
   if (!resp.ok) throw new Error("Failed to delete project")
 }
 
 async function listDir(dirPath: string): Promise<DirEntry[]> {
-  const resp = await fetch(`${API}/ls/${encodeURIComponent(dirPath)}`)
+  const resp = await apiFetchResponse(`${API}/ls/${encodeURIComponent(dirPath)}`)
   if (!resp.ok) return []
   return resp.json()
 }
@@ -83,7 +84,7 @@ interface ValidateRepoResult {
 }
 
 async function validateRepo(repoUrl: string): Promise<ValidateRepoResult> {
-  const resp = await fetch(`${API}/validate-repo`, {
+  const resp = await apiFetchResponse(`${API}/validate-repo`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ repo_url: repoUrl }),
