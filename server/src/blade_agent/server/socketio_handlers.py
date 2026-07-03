@@ -1040,6 +1040,14 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     "detail": "Access denied for session",
                 }
 
+            if not await _license_ok(sid):
+                return {
+                    "ok": False,
+                    "error": "license_invalid",
+                    "message_id": message_id,
+                    "detail": "证书校验失败：证书无效或已过期",
+                }
+
             if engine.get_session(session_id) is None:
                 return {
                     "ok": False,

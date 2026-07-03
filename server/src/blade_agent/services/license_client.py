@@ -27,6 +27,8 @@ _TIMEOUT = 5.0
 # 无法从 token 解析出 exp 时的兜底缓存时长，也作为所有缓存的上限，
 # 保证 license 状态变化最迟这么久后被下游感知。
 _MAX_CACHE_TTL = 300.0
+# 缓存条目数达此阈值时，写入前清理过期条目（轮换的登录 token 会不断新增 key）。
+_CACHE_PRUNE_THRESHOLD = 128
 
 
 @dataclass(frozen=True)
@@ -128,6 +130,11 @@ class LicenseClient:
             ttl = _token_ttl(token)
             if ttl > 0:
                 with self._lock:
+                    # 顺手清理已过期条目：缓存 key 是轮换的登录 token，否则
+                    # 长跑进程会为每个见过的 token 永久留一条（过期 secret 也驻留内存）。
+                    if len(self._cache) >= _CACHE_PRUNE_THRESHOLD:
+                        for k in [k for k, (exp, _) in self._cache.items() if exp <= now]:
+                            del self._cache[k]
                     self._cache[cache_key] = (now + ttl, result)
         return result
 

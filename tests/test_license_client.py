@@ -128,6 +128,24 @@ class TestLicenseCache:
         assert calls["n"] == 1
 
     @pytest.mark.asyncio
+    async def test_expired_entries_pruned_on_write(self, monkeypatch):
+        from blade_agent.services import license_client as lc
+
+        _patch_transport(monkeypatch, _json({"state": "valid", "validate": True}))
+        client = LicenseClient("http://blade-oauth:19010", "bk-token")
+        # 塞满超过阈值、且已过期的条目（exp=1，远早于 now）
+        past = 1.0
+        result = lc.LicenseValidateResult(state="valid", validate=True)
+        for i in range(lc._CACHE_PRUNE_THRESHOLD + 1):
+            client._cache[f"stale-{i}"] = (past, result)
+        assert len(client._cache) > lc._CACHE_PRUNE_THRESHOLD
+
+        # 一次新写入应触发清理：过期条目全被删，只剩新写的这条
+        await client.require_valid_license(_tok(sub="fresh"))
+        assert not any(k.startswith("stale-") for k in client._cache)
+        assert len(client._cache) == 1
+
+    @pytest.mark.asyncio
     async def test_different_tokens_cached_separately(self, monkeypatch):
         calls = {"n": 0}
 
