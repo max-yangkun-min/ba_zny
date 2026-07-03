@@ -78,15 +78,29 @@ def rewrite_url_host(url: str) -> str:
     return urlunsplit((src.scheme, f"localhost{port}", src.path, src.query, src.fragment))
 
 
+# 每个 (session, task) 已同步过的历史文件签名 (mtime_ns, size)。
+# 看板列表 GET 会对每个任务调用 sync，而解析整份 session.jsonl 很贵；
+# 文件没变时直接跳过，只有历史真的追加了才重新解析。
+_synced_history_signatures: dict[tuple[str, int], tuple[int, int]] = {}
+
+
 def sync_task_runtime_events(task: Any) -> None:
     from ..deps import get_engine, get_agent_board_store
 
     if not task.session_id:
         return
+    manager = get_engine().session_manager
+    session_file = manager.history_dir(task.session_id) / "session.jsonl"
     try:
-        history = get_engine().session_manager.history_store(task.session_id)
-        if not history.load():
-            return
+        stat = session_file.stat()
+    except OSError:
+        return
+    cache_key = (task.session_id, task.id)
+    signature = (stat.st_mtime_ns, stat.st_size)
+    if _synced_history_signatures.get(cache_key) == signature:
+        return
+    try:
+        history = manager.history_store(task.session_id)
         entries = history.entries()
     except Exception:
         return
@@ -120,6 +134,7 @@ def sync_task_runtime_events(task: Any) -> None:
                 payload_json=json.dumps(args, ensure_ascii=False),
                 created_at=timestamp or None,
             )
+    _synced_history_signatures[cache_key] = signature
 
 
 def task_runtime_summary(task: Any) -> dict[str, str]:

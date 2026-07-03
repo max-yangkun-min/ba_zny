@@ -47,17 +47,6 @@ interface AgentBoardAgentConfig {
   updated_at: string
 }
 
-interface AgentBoardProjectSession {
-  id: number
-  project_id: number
-  session_id: string
-  session_type: string
-  label: string
-  solution_id: string
-  biz_role_id: string
-  created_at: string
-}
-
 interface AgentBoardBoardTask {
   id: number
   project_id: number
@@ -132,14 +121,6 @@ const BOARD_COLUMNS: Array<{
   { key: "done", title: "已完成", createStatus: "done", statuses: ["done"] },
   { key: "archive", title: "已归档", statuses: ["archive"] },
 ]
-
-function buildSyncedTaskTitle(rawLabel: string, intent: string): string {
-  const placeholderMatch = rawLabel.match(/^给.+智能体的任务\s*(\d+)$/)
-  if (placeholderMatch) {
-    return `${placeholderMatch[1]}.${intent}`
-  }
-  return `${rawLabel} / ${intent}`
-}
 
 function normalizeText(value?: string | null) {
   const text = (value ?? "").trim()
@@ -296,12 +277,6 @@ const ASSIGNEE_COLOR_MAP: Record<string, [string, string]> = {
 
 async function fetchAgentConfigs(projectId: string): Promise<AgentBoardAgentConfig[]> {
   const resp = await fetch(`${API}/projects/${projectId}/agent-configs`)
-  if (!resp.ok) return []
-  return resp.json()
-}
-
-async function fetchProjectSessions(projectId: string): Promise<AgentBoardProjectSession[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/sessions`)
   if (!resp.ok) return []
   return resp.json()
 }
@@ -550,7 +525,6 @@ export function AgentBoardPanel({
 }) {
   const queryClient = useQueryClient()
   const [, navigate] = useLocation()
-  const allStoreSessions = useSessionStore((s) => s.sessions)
   const [dialogState, setDialogState] = useState<TaskDialogState | null>(null)
   const [titleInput, setTitleInput] = useState("")
   const [descriptionInput, setDescriptionInput] = useState("")
@@ -567,8 +541,6 @@ export function AgentBoardPanel({
   const [visibleStatuses, setVisibleStatuses] = useState<Set<ProgressLaneKey>>(
     () => new Set(PROGRESS_COLUMNS.map((column) => column.key)),
   )
-  const syncingTaskIdsRef = useRef<Set<number>>(new Set())
-  const syncingReviewTaskIdsRef = useRef<Set<number>>(new Set())
   const dragTaskIdRef = useRef<number | null>(null)
   const [dragOverColumnKey, setDragOverColumnKey] = useState<string | null>(null)
 
@@ -582,15 +554,8 @@ export function AgentBoardPanel({
     queryFn: () => fetchAgentConfigs(projectId),
     enabled: !!projectId,
   })
-  const projectSessionsQuery = useQuery({
-    queryKey: ["agent-board", "sessions", projectId],
-    queryFn: () => fetchProjectSessions(projectId),
-    enabled: !!projectId,
-  })
-
   const tasks = tasksQuery.data ?? []
   const agentConfigs = agentConfigsQuery.data ?? []
-  const projectSessions = projectSessionsQuery.data ?? []
   const storeSessions = useSessionStore((s) => s.sessions)
   const chatMessagesBySession = useChatStore((s) => s.messages)
   const sessionStatusById = useMemo(() => {
@@ -779,7 +744,6 @@ export function AgentBoardPanel({
         next[index] = changedTask
         return next
       })
-      void queryClient.invalidateQueries({ queryKey })
     }
 
     socket.subscribeAgentBoardProject(projectIdNumber)
@@ -789,83 +753,6 @@ export function AgentBoardPanel({
       socket.unsubscribeAgentBoardProject(projectIdNumber)
     }
   }, [projectId, queryClient])
-
-  useEffect(() => {
-    const candidates = tasks
-      .map((task) => {
-        if (!task.session_id) return null
-        const factorySession = projectSessions.find((item) => item.session_id === task.session_id)
-        const storeSession = allStoreSessions.find((item) => item.id === task.session_id)
-        const rawLabel = normalizeText(factorySession?.label)
-        const intent = normalizeText(storeSession?.intent)
-        if (!rawLabel || !intent || rawLabel === intent) return null
-        const combinedTitle = buildSyncedTaskTitle(rawLabel, intent)
-        if (task.title === combinedTitle) return null
-        if (syncingTaskIdsRef.current.has(task.id)) return null
-        return { taskId: task.id, combinedTitle }
-      })
-      .filter((item): item is { taskId: number; combinedTitle: string } => item !== null)
-
-    if (candidates.length === 0) return
-
-    let cancelled = false
-    const run = async () => {
-      for (const item of candidates) {
-        syncingTaskIdsRef.current.add(item.taskId)
-        try {
-          await updateBoardTask(projectId, item.taskId, { title: item.combinedTitle })
-        } catch {
-          // ignore background sync failure
-        } finally {
-          syncingTaskIdsRef.current.delete(item.taskId)
-        }
-      }
-      if (!cancelled) {
-        void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
-      }
-    }
-
-    void run()
-    return () => {
-      cancelled = true
-    }
-  }, [allStoreSessions, projectId, projectSessions, queryClient, tasks])
-
-  useEffect(() => {
-    const candidates = tasks
-      .filter((task) => task.session_id && task.status !== "review" && task.status !== "done" && task.status !== "archive")
-      .map((task) => {
-        const storeSession = allStoreSessions.find((item) => item.id === task.session_id)
-        if (!storeSession || storeSession.status !== "completed") return null
-        if (syncingReviewTaskIdsRef.current.has(task.id)) return null
-        return task.id
-      })
-      .filter((taskId): taskId is number => taskId !== null)
-
-    if (candidates.length === 0) return
-
-    let cancelled = false
-    const run = async () => {
-      for (const taskId of candidates) {
-        syncingReviewTaskIdsRef.current.add(taskId)
-        try {
-          await updateBoardTask(projectId, taskId, { status: "review" })
-        } catch {
-          // ignore background sync failure
-        } finally {
-          syncingReviewTaskIdsRef.current.delete(taskId)
-        }
-      }
-      if (!cancelled) {
-        void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
-      }
-    }
-
-    void run()
-    return () => {
-      cancelled = true
-    }
-  }, [allStoreSessions, projectId, queryClient, tasks])
 
   const resetDialogForm = useCallback(() => {
     setTitleInput("")

@@ -214,7 +214,7 @@ export function RightPanel({
     queryKey: ["published-apps"],
     queryFn: () => publishedAppsApi.listPublishedApps(),
     enabled: Boolean(isAppDev && activeSessionId),
-    refetchInterval: isAppDev ? 8_000 : false,
+    refetchInterval: isAppDev ? 30_000 : false,
   })
   const { data: appDevBoardProject } = useQuery({
     queryKey: ["app-dev", "board-project", activeSessionId],

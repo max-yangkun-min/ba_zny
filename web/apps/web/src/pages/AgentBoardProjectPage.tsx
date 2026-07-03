@@ -2140,7 +2140,7 @@ export function PublishPanel({ projectId }: { projectId: string }) {
     queryKey: ["agent-board", "published-apps", projectId],
     queryFn: () => fetchProjectPublishedApps(projectId),
     enabled: !!projectId,
-    refetchInterval: 15_000,
+    refetchInterval: 30_000,
   })
 
   const apps = appsQuery.data ?? []

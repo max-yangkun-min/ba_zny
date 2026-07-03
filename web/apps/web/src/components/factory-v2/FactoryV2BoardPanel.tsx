@@ -75,14 +75,6 @@ const PROGRESS_COLUMNS: Array<{ key: ProgressLaneKey; title: string }> = [
   { key: "done", title: "完成" },
 ]
 
-function buildSyncedTaskTitle(rawLabel: string, intent: string): string {
-  const placeholderMatch = rawLabel.match(/^给.+智能体的任务\s*(\d+)$/)
-  if (placeholderMatch) {
-    return `${placeholderMatch[1]}.${intent}`
-  }
-  return `${rawLabel} / ${intent}`
-}
-
 function extractTurnText(blocks: Array<{ type: string; content: unknown }>): string {
   return blocks
     .filter((block) => block.type === "text")
@@ -133,14 +125,6 @@ const ASSIGNEE_COLOR_MAP: Record<string, [string, string]> = {
 async function fetchAgentConfigs(projectId: string): Promise<FactoryV2AgentConfig[]> {
   try {
     return await apiFetch<FactoryV2AgentConfig[]>(`${API}/projects/${projectId}/agent-configs`)
-  } catch {
-    return []
-  }
-}
-
-async function fetchProjectSessions(projectId: string): Promise<FactoryV2ProjectSession[]> {
-  try {
-    return await apiFetch<FactoryV2ProjectSession[]>(`${API}/projects/${projectId}/sessions`)
   } catch {
     return []
   }
@@ -297,9 +281,7 @@ export function FactoryV2BoardPanel({
   const [statusMenuOpen, setStatusMenuOpen] = useState(false)
   const [actionError, setActionError] = useState("")
   const [startingTaskId, setStartingTaskId] = useState<number | null>(null)
-  const syncingTaskIdsRef = useRef<Set<number>>(new Set())
   const syncingReviewTaskIdsRef = useRef<Set<number>>(new Set())
-
   const tasksQuery = useQuery({
     queryKey: ["factory-v2", "board-tasks", projectId],
     queryFn: () => fetchBoardTasks(projectId),
@@ -310,15 +292,8 @@ export function FactoryV2BoardPanel({
     queryFn: () => fetchAgentConfigs(projectId),
     enabled: !!projectId,
   })
-  const projectSessionsQuery = useQuery({
-    queryKey: ["factory-v2", "sessions", projectId],
-    queryFn: () => fetchProjectSessions(projectId),
-    enabled: !!projectId,
-  })
-
   const tasks = tasksQuery.data ?? []
   const agentConfigs = agentConfigsQuery.data ?? []
-  const projectSessions = projectSessionsQuery.data ?? []
   const taskSessionIds = useMemo(
     () => [...new Set(tasks.map((task) => task.session_id).filter((sessionId): sessionId is string => !!sessionId))],
     [tasks],
@@ -402,47 +377,8 @@ export function FactoryV2BoardPanel({
     },
   })
 
-  useEffect(() => {
-    const candidates = tasks
-      .map((task) => {
-        if (!task.session_id) return null
-        const factorySession = projectSessions.find((item) => item.session_id === task.session_id)
-        const storeSession = allStoreSessions.find((item) => item.id === task.session_id)
-        const rawLabel = normalizeText(factorySession?.label)
-        const intent = normalizeText(storeSession?.intent)
-        if (!rawLabel || !intent || rawLabel === intent) return null
-        const combinedTitle = buildSyncedTaskTitle(rawLabel, intent)
-        if (task.title === combinedTitle) return null
-        if (syncingTaskIdsRef.current.has(task.id)) return null
-        return { taskId: task.id, combinedTitle }
-      })
-      .filter((item): item is { taskId: number; combinedTitle: string } => item !== null)
-
-    if (candidates.length === 0) return
-
-    let cancelled = false
-    const run = async () => {
-      for (const item of candidates) {
-        syncingTaskIdsRef.current.add(item.taskId)
-        try {
-          await updateBoardTask(projectId, item.taskId, { title: item.combinedTitle })
-        } catch {
-          // ignore background sync failure
-        } finally {
-          syncingTaskIdsRef.current.delete(item.taskId)
-        }
-      }
-      if (!cancelled) {
-        void queryClient.invalidateQueries({ queryKey: ["factory-v2", "board-tasks", projectId] })
-      }
-    }
-
-    void run()
-    return () => {
-      cancelled = true
-    }
-  }, [allStoreSessions, projectId, projectSessions, queryClient, tasks])
-
+  // V2 后端没有 V3 _run_auto_task 那样的完成态自动流转，
+  // 会话完成后由前端把任务从 running 推进到 review（每个任务只 PATCH 一次）。
   useEffect(() => {
     const candidates = tasks
       .filter((task) => task.session_id && task.status !== "review" && task.status !== "done")
@@ -463,8 +399,6 @@ export function FactoryV2BoardPanel({
         try {
           await updateBoardTask(projectId, taskId, { status: "review" })
         } catch {
-          // ignore background sync failure
-        } finally {
           syncingReviewTaskIdsRef.current.delete(taskId)
         }
       }
