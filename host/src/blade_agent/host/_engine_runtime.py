@@ -79,10 +79,17 @@ class EngineRuntimeMixin:
             return None
 
     def _get_session_llm(self, session_id: str) -> Any:
+        if not self._config.gateway_mode:
+            return self._llm
+        if self._session_api_key_resolver is None:
+            return self._llm
         from .llm.session_client import SessionScopedLLMClient
         api_key = self._resolve_session_api_key(session_id)
         if not api_key:
-            return self._llm
+            raise RuntimeError(
+                f"Gateway 模式下会话 {session_id} 无可用 PAT，"
+                "请检查 blade-oauth 是否正常运行"
+            )
         return SessionScopedLLMClient(self._llm, api_key)
 
     def _resolve_user_home_host_path(self, session: Any | None) -> Path | None:

@@ -94,6 +94,7 @@ class PlanProgressTracker:
         event_handler: EventHandler,
         session_id: str,
         *,
+        llm: LLMClient | None = None,
         llm_factory: PlanTrackerClientFactory | None = None,
         history_store: Any | None = None,
         trace_context: dict[str, str] | None = None,
@@ -102,6 +103,7 @@ class PlanProgressTracker:
         self._profile = profile
         self._event_handler = event_handler
         self._session_id = session_id
+        self._llm = llm
         self._llm_factory = llm_factory
         self._history_store = history_store
         self._trace_context = dict(trace_context or {})
@@ -392,6 +394,8 @@ class PlanProgressTracker:
             return {}
 
     def _build_llm_client(self) -> LLMClient | None:
+        if self._llm is not None:
+            return self._llm
         if self._llm_factory is not None:
             return self._llm_factory(self._profile)
         try:

@@ -1007,6 +1007,7 @@ async def test_chat_orchestrator_passes_plan_progress_tracker_in_executing_mode(
             profile: Any,
             event_handler: Any,
             session_id: str,
+            llm: Any | None = None,
             llm_factory: Any | None = None,
             history_store: Any | None = None,
             trace_context: dict[str, str] | None = None,
@@ -1071,6 +1072,7 @@ async def test_chat_orchestrator_passes_tracing_context_into_plan_progress_track
             profile: Any,
             event_handler: Any,
             session_id: str,
+            llm: Any | None = None,
             llm_factory: Any | None = None,
             history_store: Any | None = None,
             trace_context: dict[str, str] | None = None,
@@ -1131,11 +1133,12 @@ async def test_chat_orchestrator_clears_plan_tracker_on_pre_loop_failure(
             profile: Any,
             event_handler: Any,
             session_id: str,
+            llm: Any | None = None,
             llm_factory: Any | None = None,
             history_store: Any | None = None,
             trace_context: dict[str, str] | None = None,
         ) -> None:
-            del plan_yaml_path, profile, event_handler, history_store, llm_factory, trace_context
+            del plan_yaml_path, profile, event_handler, llm, history_store, llm_factory, trace_context
             self.session_id = session_id
 
     class _FailingIndex(_RecordingIndex):

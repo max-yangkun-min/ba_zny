@@ -419,6 +419,11 @@ class EngineConfig(BaseSettings):
         logger.warning("MODEL_ID=auto but no models discovered from %s", self.base_url)
         return self.model
 
+    @property
+    def gateway_mode(self) -> bool:
+        """API_KEY 为空表示 LLM 请求经由 Gateway，鉴权使用用户 PAT。"""
+        return not self.api_key
+
     def create_profile(self) -> LLMProfile:
         provider_list = [
             provider.strip()

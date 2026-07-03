@@ -197,7 +197,11 @@ def init_deps(
     set_network_env_getter(lambda: engine._network_monitor.current)
     init_auth(user_db)
     engine.set_env_resolver(_make_env_resolver(user_db, runtime_env_store, engine))
-    engine.set_session_api_key_resolver(_make_session_api_key_resolver(engine))
+    if config.gateway_mode:
+        engine.set_session_api_key_resolver(_make_session_api_key_resolver(engine))
+        logger.info("LLM 鉴权模式: gateway（使用用户 PAT）")
+    else:
+        logger.info("LLM 鉴权模式: 直连（使用环境变量 API_KEY）")
     engine.set_session_access_host_resolver(session_access_host_store.get)
     def _allocate_and_refresh_runtime(sid: str) -> None:
         get_sandbox_port_pool().allocate(sid)
