@@ -351,7 +351,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         # 整机 license 门：证书无效拒绝建立 socket（与 HTTP 请求同一策略，
         # invalid → 拒，bo 不可达 → fail-open 放行）。
         try:
-            get_license_client().require_valid_license(token)
+            await get_license_client().require_valid_license(token)
         except LicenseCheckFailed:
             log.info("socketio connect rejected: license invalid")
             return False

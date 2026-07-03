@@ -76,7 +76,7 @@ class LicenseClient:
     def is_configured(self) -> bool:
         return bool(self._base_url)
 
-    def validate(self) -> LicenseValidateResult:
+    async def validate(self) -> LicenseValidateResult:
         if not self.is_configured():
             return LicenseValidateResult(state="unknown", validate=False, message="license client not configured")
 
@@ -86,7 +86,8 @@ class LicenseClient:
             headers["Authorization"] = f"Bearer {self._service_token}"
 
         try:
-            resp = httpx.get(url, headers=headers, timeout=_TIMEOUT)
+            async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+                resp = await client.get(url, headers=headers)
         except httpx.HTTPError as exc:
             logger.warning("license validate network error (fail-open): %s", exc)
             return LicenseValidateResult(state="unknown", validate=False, message=str(exc))
@@ -110,7 +111,7 @@ class LicenseClient:
             message=data.get("message", ""),
         )
 
-    def _validate_cached(self, token: str | None) -> LicenseValidateResult:
+    async def _validate_cached(self, token: str | None) -> LicenseValidateResult:
         """带缓存的整机校验。unknown（fail-open）不缓存，下次请求会重试。"""
         cache_key = token or ""
         now = time.time()
@@ -119,7 +120,7 @@ class LicenseClient:
             if hit is not None and hit[0] > now:
                 return hit[1]
 
-        result = self.validate()
+        result = await self.validate()
 
         if result.state != "unknown":
             ttl = _token_ttl(token)
@@ -128,10 +129,10 @@ class LicenseClient:
                     self._cache[cache_key] = (now + ttl, result)
         return result
 
-    def require_valid_license(self, token: str | None = None) -> None:
+    async def require_valid_license(self, token: str | None = None) -> None:
         """整机 license 校验门。invalid → 抛 LicenseCheckFailed；unknown（bo 不可
         达）→ 放行（fail-open，避免 bo 抖动全站瘫）。token 用于缓存计时。"""
-        result = self._validate_cached(token)
+        result = await self._validate_cached(token)
         if result.state == "unknown":
             return
         if not result.validate:

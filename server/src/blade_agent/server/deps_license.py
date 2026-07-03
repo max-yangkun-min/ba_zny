@@ -9,9 +9,9 @@ from fastapi import HTTPException
 from blade_agent.services.license_client import LicenseCheckFailed, get_license_client
 
 
-def enforce_license(token: str | None) -> None:
+async def enforce_license(token: str | None) -> None:
     """在已解析出身份后调用。invalid → 403；unknown（bo 不可达）→ 放行。"""
     try:
-        get_license_client().require_valid_license(token)
+        await get_license_client().require_valid_license(token)
     except LicenseCheckFailed as exc:
         raise HTTPException(403, f"证书校验失败: {exc}") from exc

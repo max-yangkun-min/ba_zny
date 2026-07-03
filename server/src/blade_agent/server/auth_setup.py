@@ -211,7 +211,7 @@ async def authenticate_request(
             else _resolve_downstream_token_for_api_key(request, api_key_user)
         )
         # 整机 license 门：证书无效即拦（含 API key 访问路径）。
-        enforce_license(downstream_token)
+        await enforce_license(downstream_token)
         return AuthenticatedUser(
             user_id=api_key_user.id,
             username=api_key_user.username,
@@ -237,7 +237,7 @@ async def authenticate_request(
         )
     user, claims, token = authenticated
     # 整机 license 门：证书无效即拦（cookie / header / query-token 全路径）。
-    enforce_license(token)
+    await enforce_license(token)
     return AuthenticatedUser(
         user_id=user.id,
         username=user.username,
