@@ -15,14 +15,48 @@ from ..deps import (
     get_background_sessions,
     get_engine,
     get_socketio_server,
+    get_user_db,
 )
 from ._agent_board_messages import (
     build_project_bootstrap_display_message,
     build_project_bootstrap_message,
 )
 from ._agent_board_uploads import copy_project_uploads_to_session
+from .config import get_models_config
 
 logger = logging.getLogger(__name__)
+
+# 与前端 use-model-preferences.ts 的 PREFERRED_MODEL_KEY 保持一致
+_PREFERRED_MODEL_KEY = "preferred_model"
+
+
+def resolve_bootstrap_model(user_id: str) -> str | None:
+    """解析项目初始化会话使用的模型：用户偏好优先，其次模型列表的默认项。
+
+    初始化会话由后端自动发起，没有前端模型选择器兜底；如果不显式指定，
+    会话会落到未经校验的服务端 MODEL_ID（如 auto 未被解析、模型已下架），
+    导致网关返回 404 model_not_found。
+    """
+    preferred = get_user_db().get_preference(user_id, _PREFERRED_MODEL_KEY)
+    if preferred and preferred.lower() == "auto":
+        # 历史故障窗口期可能把字面量 auto 存成偏好，它不是真实模型
+        preferred = None
+    try:
+        models = get_models_config()
+    except Exception:
+        logger.warning(
+            "[agent-board] 获取模型列表失败，bootstrap 模型回退到用户偏好: %s",
+            preferred,
+        )
+        return preferred or None
+    if models.default.lower() == "auto":
+        # MODEL_ID=auto 且网关模型发现失败时，get_models_config 不抛异常，
+        # 而是把未解析的字面量 auto 回显为默认值；它不是真实模型，不能下发
+        return preferred or None
+    available_ids = [option.id for option in models.models]
+    if preferred and preferred in available_ids:
+        return preferred
+    return models.default or None
 
 
 def start_project_bootstrap(
@@ -44,6 +78,7 @@ def start_project_bootstrap(
         user_id=user_id,
         solution_id=solution_id,
         biz_role_id=biz_role_id,
+        model=resolve_bootstrap_model(user_id),
         is_persistent=True,
         pre_init_hook=pre_init_hook,
     )

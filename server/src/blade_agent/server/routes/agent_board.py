@@ -28,7 +28,7 @@ from blade_agent.host.sessions import SessionStatus
 from blade_agent.server.auth import AuthenticatedUser, PLATFORM_USER_ID, UserDB
 from blade_agent.server.bridge import create_socket_bridge
 from blade_agent.services.sandbox_port_pool import SandboxPortPoolExhausted
-from ._agent_board_bootstrap import start_project_bootstrap
+from ._agent_board_bootstrap import resolve_bootstrap_model, start_project_bootstrap
 from ._agent_board_messages import (
     _gitea_clone_url,
     build_headless_message,
@@ -997,13 +997,12 @@ async def _maybe_auto_run_task(
         user_id=user_id,
         solution_id=solution_id,
         biz_role_id=biz_role_id,
+        model=resolve_bootstrap_model(user_id),
         is_persistent=True,
         is_headless=True,
         pre_init_hook=_allocate_sandbox_ports,
     )
-    logger.info(
-        "[agent-board] auto-run: task=%d session=%s headless=True", task.id, session_id
-    )
+    logger.info("[agent-board] auto-run: task=%d session=%s", task.id, session_id)
     store.update_task(
         task.id,
         project_id,
