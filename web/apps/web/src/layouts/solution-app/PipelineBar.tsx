@@ -26,8 +26,12 @@ const statusStyles: Record<PipelineStep["status"], { circle: string; icon: strin
   },
 }
 
-function StepIcon({ status }: { status: PipelineStep["status"] }) {
-  const style = statusStyles[status]
+function getStyle(status: string) {
+  return statusStyles[status as PipelineStep["status"]] ?? statusStyles.pending
+}
+
+function StepIcon({ status }: { status: string }) {
+  const style = getStyle(status)
   if (status === "done") {
     return (
       <svg aria-hidden="true" className={cn("h-3.5 w-3.5", style.icon)} fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -78,7 +82,7 @@ export function PipelineBar({
   return (
     <div className={cn("flex items-center gap-0", className)}>
       {steps.map((step, i) => {
-        const style = statusStyles[step.status]
+        const style = getStyle(step.status)
         const prevDone = i > 0 && steps[i - 1].status === "done"
         return (
           <div key={step.id} className="contents">
