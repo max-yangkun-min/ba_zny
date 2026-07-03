@@ -83,7 +83,7 @@ export function UnifiedHeader({ centerContent, sidebarCollapsed, onToggleSidebar
 
   return (
     <>
-      <header className="flex h-12 shrink-0 items-center justify-between border-b border-[hsl(var(--border))] bg-header-bg px-4">
+      <header className="flex h-12 shrink-0 items-center justify-between border-b border-[hsl(var(--border))] bg-header-bg px-2 sm:px-4">
         <div className="flex items-center gap-1">
           {onToggleSidebar && (
             <button
@@ -97,7 +97,7 @@ export function UnifiedHeader({ centerContent, sidebarCollapsed, onToggleSidebar
           )}
         </div>
 
-        <div className="flex min-w-0 flex-1 items-center justify-center gap-2 px-4">
+        <div className="flex min-w-0 flex-1 items-center justify-center gap-2 px-1 sm:px-4">
           {centerContent}
           <div
             className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2 font-mono text-[11px] ${connectionMeta.pillClass}`}
@@ -106,7 +106,7 @@ export function UnifiedHeader({ centerContent, sidebarCollapsed, onToggleSidebar
             <span
               className={`inline-block h-1.5 w-1.5 rounded-full ${connectionMeta.dotClass}`}
             />
-            <span className="hidden sm:inline">{connectionMeta.label}</span>
+            <span className="hidden md:inline">{connectionMeta.label}</span>
           </div>
         </div>
 

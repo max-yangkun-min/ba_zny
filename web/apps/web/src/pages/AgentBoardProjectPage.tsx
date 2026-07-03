@@ -6,6 +6,7 @@ import { HeaderActions } from "@/components/layout/HeaderActions"
 import { VersionBadge } from "@/components/layout/VersionBadge"
 import { AgentBoardPanel } from "@/components/agent-board/AgentBoardPanel"
 import { ProjectChangesPanel } from "@/components/agent-board/ProjectChangesPanel"
+import { useMediaQuery } from "@/hooks/use-media-query"
 import {
   sessionsApi,
   useAuthStore,
@@ -411,8 +412,8 @@ export function AgentBoardProjectPage() {
     return (
       <div className="flex h-screen overflow-hidden bg-[hsl(var(--card))] text-[hsl(var(--foreground))]">
         <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-[hsl(var(--card))]">
-          <div className="relative flex h-[60px] shrink-0 items-center gap-3 border-b border-[hsl(var(--border))] px-5">
-            <div className="flex min-w-0 shrink-0 items-center gap-2.5">
+          <div className="flex min-h-[60px] shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-[hsl(var(--border))] px-3 py-2 sm:px-5 lg:flex-nowrap">
+            <div className="order-1 flex min-w-0 shrink-0 items-center gap-2.5">
               <button
                 type="button"
                 className="shrink-0 rounded-md p-1 transition-opacity hover:opacity-80"
@@ -426,11 +427,10 @@ export function AgentBoardProjectPage() {
                 <VersionBadge className="mt-0.5 block" />
               </div>
             </div>
-            <h1 className="pointer-events-none absolute left-1/2 max-w-[42vw] -translate-x-1/2 truncate text-center text-[17px] font-semibold leading-tight">
+            <h1 className="order-2 min-w-0 flex-1 truncate text-center text-[16px] font-semibold leading-tight sm:text-[17px] lg:max-w-[30vw]">
               {project ? getProjectDisplayName(project) : "加载中..."}
             </h1>
-            <div className="flex-1" />
-            <nav className="flex min-w-0 items-center gap-1 overflow-x-auto">
+            <nav className="order-4 -mx-1 flex w-full min-w-0 items-center gap-1 overflow-x-auto px-1 pb-1 lg:order-3 lg:mx-0 lg:w-auto lg:max-w-[48vw] lg:px-0 lg:pb-0">
               {canonicalTabs.map((tab) => {
                 const Icon = tab.icon
                 const isActive = activeTab === tab.key
@@ -442,6 +442,15 @@ export function AgentBoardProjectPage() {
                       ? "项目文件"
                       : tab.key === "publish"
                         ? "预览与发布"
+                        : tab.label
+                const compactLabel = tab.key === "board"
+                  ? "任务"
+                  : tab.key === "git"
+                    ? "变更"
+                    : tab.key === "code"
+                      ? "文件"
+                      : tab.key === "publish"
+                        ? "发布"
                         : tab.label
                 return (
                   <button
@@ -457,25 +466,28 @@ export function AgentBoardProjectPage() {
                     onClick={() => navigate(getProjectTabPath(projectId, tab.key))}
                   >
                     <Icon size={13} />
-                    {label}
+                    <span className="hidden xl:inline">{label}</span>
+                    <span className="xl:hidden">{compactLabel}</span>
                   </button>
                 )
               })}
             </nav>
-            <a
-              href={`/p/${projectId}/agent_monitor`}
-              target="_blank"
-              rel="noreferrer"
-              className="shrink-0 rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-              title="文件写入监控"
-            >
-              <MonitorDot size={14} />
-            </a>
-            <HeaderActions
-              avatarUrl={user?.avatar_url}
-              displayName={user?.display_name || user?.username}
-              onLogout={logout}
-            />
+            <div className="order-3 ml-auto flex shrink-0 items-center gap-2 lg:order-4">
+              <a
+                href={`/p/${projectId}/agent_monitor`}
+                target="_blank"
+                rel="noreferrer"
+                className="shrink-0 rounded-md p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                title="文件写入监控"
+              >
+                <MonitorDot size={14} />
+              </a>
+              <HeaderActions
+                avatarUrl={user?.avatar_url}
+                displayName={user?.display_name || user?.username}
+                onLogout={logout}
+              />
+            </div>
           </div>
 
           <div className="min-h-0 flex-1 overflow-hidden">
@@ -688,11 +700,23 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
   const [activeSessionId, setActiveSessionIdRaw] = useState<string | null>(urlSessionId)
   const [showLeftPanel, setShowLeftPanel] = useState(true)
   const [showRightPanel, setShowRightPanel] = useState(true)
+  const isCompactScreen = useMediaQuery("(max-width: 900px)")
+  const effectiveShowLeftPanel = showLeftPanel && !isCompactScreen
+  const effectiveShowRightPanel = showRightPanel && !isCompactScreen
   useEffect(() => {
     if (urlSessionId) {
       setActiveSessionIdRaw(urlSessionId)
     }
   }, [urlSessionId])
+  useEffect(() => {
+    if (isCompactScreen) {
+      setShowLeftPanel(false)
+      setShowRightPanel(false)
+      return
+    }
+    setShowLeftPanel(true)
+    setShowRightPanel(true)
+  }, [isCompactScreen])
   const setActiveSessionId = useCallback(
     (sid: string | null) => {
       setActiveSessionIdRaw(sid)
@@ -853,7 +877,7 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
     return tabs
   }, [projectId, project])
 
-  const layoutControls = (
+  const layoutControls = isCompactScreen ? null : (
     <div className="flex items-center gap-0.5">
       <button
         type="button"
@@ -883,12 +907,52 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
   )
 
   return (
-    <PanelGroup
-      autoSaveId="agent-board-project-shell-v2"
-      direction="horizontal"
-      className="h-full overflow-hidden"
-    >
-      {showLeftPanel ? (
+    <div className="flex h-full min-w-0 flex-col overflow-hidden">
+      {isCompactScreen ? (
+        <div className="flex shrink-0 items-center gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
+          <div className="min-w-0 flex-1">
+            <label className="sr-only" htmlFor="project-compact-session-picker">
+              选择项目对话
+            </label>
+            <select
+              id="project-compact-session-picker"
+              value={activeSession?.session_id ?? ""}
+              disabled={sessionsQuery.isLoading || sessions.length === 0}
+              onChange={(event) => {
+                if (event.target.value) {
+                  setActiveSessionId(event.target.value)
+                }
+              }}
+              className="h-9 w-full min-w-0 truncate rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2.5 text-[13px] font-medium text-[hsl(var(--foreground))] outline-none focus:border-[hsl(var(--ring))]"
+            >
+              <option value="">
+                {sessionsQuery.isLoading ? "加载项目对话中..." : "还没有项目对话"}
+              </option>
+              {sessions.map((session) => (
+                <option key={session.session_id} value={session.session_id}>
+                  {getSessionTitle(session)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <button
+            type="button"
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 px-3 text-[13px] font-bold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary))]/20 disabled:opacity-60"
+            title="新建对话"
+            disabled={Boolean(creatingType)}
+            onClick={() => void createConversation()}
+          >
+            {creatingType ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
+            新建
+          </button>
+        </div>
+      ) : null}
+      <PanelGroup
+        autoSaveId="agent-board-project-shell-v2"
+        direction="horizontal"
+        className="min-h-0 flex-1 overflow-hidden"
+      >
+      {effectiveShowLeftPanel ? (
         <>
           <Panel id="project-chat-list" order={1} defaultSize={18} minSize={12} maxSize={24}>
           {/* Session list */}
@@ -968,13 +1032,13 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
         </>
       ) : null}
 
-      <Panel id="project-main-area" order={2} defaultSize={showLeftPanel ? 82 : 100} minSize={40}>
+      <Panel id="project-main-area" order={2} defaultSize={effectiveShowLeftPanel ? 82 : 100} minSize={isCompactScreen ? 70 : 40}>
         <PanelGroup
           autoSaveId="agent-board-project-main-v2"
           direction="horizontal"
           className="h-full overflow-hidden"
         >
-          <Panel id="project-session-preview" order={1} defaultSize={55} minSize={30}>
+          <Panel id="project-session-preview" order={1} defaultSize={effectiveShowRightPanel ? 55 : 100} minSize={isCompactScreen ? 70 : 30}>
           {/* Session preview */}
           {activeSession ? (
             <SessionPreview
@@ -1001,7 +1065,7 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
           )}
           </Panel>
 
-          {showRightPanel ? (
+          {effectiveShowRightPanel ? (
             <>
               <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
               <Panel id="project-right-panel" order={2} defaultSize={45} minSize={34} maxSize={52}>
@@ -1015,7 +1079,8 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
           ) : null}
         </PanelGroup>
       </Panel>
-    </PanelGroup>
+      </PanelGroup>
+    </div>
   )
 }
 

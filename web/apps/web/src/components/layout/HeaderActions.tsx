@@ -91,9 +91,9 @@ export function HeaderActions({
               {initial}
             </span>
           )}
-          <span className="max-w-24 truncate font-mono">{userDisplayName}</span>
+          <span className="max-w-24 truncate font-mono max-[520px]:hidden">{userDisplayName}</span>
           {roleLabel ? (
-            <span className="max-w-20 truncate rounded-full bg-[hsl(var(--accent))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
+            <span className="max-w-20 truncate rounded-full bg-[hsl(var(--accent))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))] max-[640px]:hidden">
               {roleLabel}
             </span>
           ) : null}

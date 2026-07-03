@@ -1,11 +1,13 @@
 import type { ReactNode } from "react"
-import { useCallback, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import {
   type ImperativePanelHandle,
   Panel,
   PanelGroup,
   PanelResizeHandle,
 } from "react-resizable-panels"
+import { PanelLeftClose, PanelLeftOpen } from "lucide-react"
+import { useMediaQuery } from "@/hooks/use-media-query"
 import { UnifiedHeader } from "./UnifiedHeader"
 import { UnifiedSidebar } from "./UnifiedSidebar"
 
@@ -24,6 +26,9 @@ export function UnifiedShell({
 }: UnifiedShellProps) {
   const sidebarRef = useRef<ImperativePanelHandle>(null)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const isCompactScreen = useMediaQuery("(max-width: 767px)")
+  const wasCompactScreenRef = useRef(false)
+  const desktopSidebarWasCollapsedRef = useRef(false)
 
   const toggleSidebar = useCallback(() => {
     const panel = sidebarRef.current
@@ -35,6 +40,20 @@ export function UnifiedShell({
     }
   }, [])
 
+  useEffect(() => {
+    const panel = sidebarRef.current
+    if (!panel) return
+    if (isCompactScreen) {
+      if (!wasCompactScreenRef.current) {
+        desktopSidebarWasCollapsedRef.current = panel.isCollapsed()
+      }
+      panel.collapse()
+    } else if (wasCompactScreenRef.current && !desktopSidebarWasCollapsedRef.current) {
+      panel.expand()
+    }
+    wasCompactScreenRef.current = isCompactScreen
+  }, [isCompactScreen])
+
   return (
     <div className="flex h-screen w-full overflow-hidden bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
       <PanelGroup direction="horizontal" autoSaveId={`unified-shell-${variant}-v1`}>
@@ -42,9 +61,9 @@ export function UnifiedShell({
           id="unified-shell-sidebar"
           order={1}
           ref={sidebarRef}
-          defaultSize={18}
-          minSize={14}
-          maxSize={34}
+          defaultSize={isCompactScreen ? 82 : 18}
+          minSize={isCompactScreen ? 72 : 14}
+          maxSize={isCompactScreen ? 90 : 34}
           collapsedSize={0}
           collapsible
           onCollapse={() => setSidebarCollapsed(true)}
@@ -53,7 +72,7 @@ export function UnifiedShell({
           <UnifiedSidebar variant={variant} />
         </Panel>
         <PanelResizeHandle className="w-px cursor-col-resize bg-sidebar-border transition-colors hover:bg-[hsl(var(--ring)/0.6)]" />
-        <Panel id="unified-shell-main" order={2} minSize={40}>
+        <Panel id="unified-shell-main" order={2} minSize={isCompactScreen ? 10 : 40}>
           <div className="flex h-full flex-col min-w-0">
             {showHeader && (
               <UnifiedHeader
@@ -66,6 +85,17 @@ export function UnifiedShell({
           </div>
         </Panel>
       </PanelGroup>
+      {(isCompactScreen || sidebarCollapsed) && (
+        <button
+          type="button"
+          className="fixed left-3 top-3 z-40 grid h-9 w-9 place-items-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))]/95 text-[hsl(var(--muted-foreground))] shadow-lg backdrop-blur transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+          title={sidebarCollapsed ? "显示左侧栏" : "隐藏左侧栏"}
+          aria-label={sidebarCollapsed ? "显示左侧栏" : "隐藏左侧栏"}
+          onClick={toggleSidebar}
+        >
+          {sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+        </button>
+      )}
     </div>
   )
 }

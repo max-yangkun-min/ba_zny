@@ -1,11 +1,12 @@
 import { useConfigStore } from "@/stores/config-store"
+import { useMediaQuery } from "@/hooks/use-media-query"
 import {
   type PreviewTarget,
   useChatStore,
   useSessionStore,
   useUiStore,
 } from "@blade-hq/agent-kit/react"
-import { useEffect, useMemo } from "react"
+import { useEffect, useMemo, useRef } from "react"
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
 import { CenterPanel } from "./CenterPanel"
 import { RightPanel } from "./RightPanel"
@@ -79,15 +80,31 @@ function FixedBrowserPreviewSync() {
 
 export function AppShell() {
   const rightCollapsed = useUiStore((s) => s.rightPanelCollapsed)
+  const setRightPanelCollapsed = useUiStore((s) => s.setRightPanelCollapsed)
+  const isCompactScreen = useMediaQuery("(max-width: 900px)")
+  const showRightPanel = !rightCollapsed && !isCompactScreen
+  const wasCompactScreenRef = useRef(false)
+
+  useEffect(() => {
+    if (isCompactScreen && !wasCompactScreenRef.current) {
+      setRightPanelCollapsed(true)
+    }
+    wasCompactScreenRef.current = isCompactScreen
+  }, [isCompactScreen, setRightPanelCollapsed])
 
   return (
     <UnifiedShell variant="inner" headerCenter={<SessionTitleBar />}>
       <FixedBrowserPreviewSync />
+      {isCompactScreen ? (
+        <div className="h-full min-w-0 overflow-hidden">
+          {rightCollapsed ? <CenterPanel /> : <RightPanel />}
+        </div>
+      ) : (
       <PanelGroup direction="horizontal" autoSaveId="chat-route-main-v1" className="h-full">
-        <Panel id="chat-route-center" order={1} defaultSize={55} minSize={28}>
+        <Panel id="chat-route-center" order={1} defaultSize={showRightPanel ? 55 : 100} minSize={35}>
           <CenterPanel />
         </Panel>
-        {!rightCollapsed && (
+        {showRightPanel && (
           <>
             <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
             <Panel id="chat-route-right" order={2} defaultSize={45} minSize={34} collapsible>
@@ -96,6 +113,7 @@ export function AppShell() {
           </>
         )}
       </PanelGroup>
+      )}
     </UnifiedShell>
   )
 }

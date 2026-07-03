@@ -90,15 +90,15 @@ export function SessionTitleBar() {
   }, [activeSessionId])
 
   return (
-    <div className="flex min-w-0 items-center gap-2 px-4">
+    <div className="flex min-w-0 items-center gap-2 px-2 sm:px-4">
       {activeSessionId && mode === "planning" && (
-        <span className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/12 px-3 font-mono text-[11px] text-amber-300">
+        <span className="hidden h-8 shrink-0 items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/12 px-3 font-mono text-[11px] text-amber-300 sm:inline-flex">
           <Lightbulb size={12} />
           规划模式
         </span>
       )}
       {activeSessionId && session && !session.is_persistent ? (
-        <span className="inline-flex h-8 shrink-0 items-center rounded-full border border-[hsl(var(--muted-foreground))/0.35] bg-[hsl(var(--muted-foreground))/0.12] px-3 font-mono text-[11px] text-[hsl(var(--muted-foreground))]">
+        <span className="hidden h-8 shrink-0 items-center rounded-full border border-[hsl(var(--muted-foreground))/0.35] bg-[hsl(var(--muted-foreground))/0.12] px-3 font-mono text-[11px] text-[hsl(var(--muted-foreground))] sm:inline-flex">
           临时会话
         </span>
       ) : null}
