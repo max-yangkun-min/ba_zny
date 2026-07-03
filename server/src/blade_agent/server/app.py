@@ -599,6 +599,10 @@ def create_app(
                 "auth_type": "casdoor",
                 "is_admin": is_admin,
             }
+        except HTTPException as exc:
+            # license 门等显式 HTTPException（如 403 证书无效）须原样透传，
+            # 否则被下面的兜底吞成 401，前端只见"未登录"而看不到证书提示。
+            return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
         except Exception:
             return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
 
