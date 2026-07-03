@@ -1,8 +1,7 @@
 """License gate —— 挂在鉴权入口 authenticate_request 上，覆盖每个已认证请求。
 
-历史教训：曾把校验只挂在 session 创建路由（76c92acc），建完 session 后的续聊
-不再校验，且整块被一次提交删除（4d579d01）。现改挂在统一鉴权入口，删它=删鉴权，
-且新增路由自动被覆盖。校验结果按 token 有效期缓存，每个登录会话约只打一次 bo。
+挂在统一鉴权入口而非各业务路由：新增路由自动被覆盖。校验结果按 token 有效期
+缓存，每个登录会话约只打一次 bo。
 """
 
 from fastapi import HTTPException
