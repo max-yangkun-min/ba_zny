@@ -55,35 +55,31 @@ class EngineSessionCreateMixin:
         # 草稿而返回 None,导致测试会话刚开起来就 unknown solution_id。
         if session_solution is not None and solution_id is None:
             solution_id = session_solution.id
-        if primary_skill_id is not None and solution_id is None and uses_default_template:
+        if session_solution is not None:
             template = None
+            solution = session_solution
+        elif primary_skill_id is not None and solution_id is None and uses_default_template:
+            template = None
+            solution = None
+        elif solution_id is None and uses_default_template:
+            template = DEFAULT_TEMPLATE
             solution = None
         else:
             solution_registry = self.reload_solution_registry()
-            if session_solution is not None:
-                # 调用方明确给了 solution 实例,直接信任(可能未在 registry 中)。
-                # 不要调 resolve_for_create —— 它的 solution_ids 参数只有
-                # registry 里的 id,默认草稿 id(my-solution 之类)不在 registry,
-                # resolve_for_create 会按 unknown 处理,导致测试会话 500。
-                # session_solution 一定是 Solution 实例(kind=solution,不是
-                # template),直接走 solution 分支。
-                template = None
-                solution = session_solution
-            else:
-                resolved_top_level = resolve_for_create(
-                    solution_id=solution_id,
-                    template_id=template_id_value,
-                    solution_ids=solution_registry.ids(),
+            resolved_top_level = resolve_for_create(
+                solution_id=solution_id,
+                template_id=template_id_value,
+                solution_ids=solution_registry.ids(),
+            )
+            if resolved_top_level.kind == "template":
+                template = (
+                    DEFAULT_TEMPLATE
+                    if resolved_top_level.id == TemplateId.DEFAULT.value
+                    else TEMPLATES[TemplateId(resolved_top_level.id)]
                 )
-                if resolved_top_level.kind == "template":
-                    template = (
-                        DEFAULT_TEMPLATE
-                        if resolved_top_level.id == TemplateId.DEFAULT.value
-                        else TEMPLATES[TemplateId(resolved_top_level.id)]
-                    )
-                else:
-                    template = None
-                solution = solution_registry.get(resolved_top_level.id) if resolved_top_level.kind == "solution" else None
+            else:
+                template = None
+            solution = solution_registry.get(resolved_top_level.id) if resolved_top_level.kind == "solution" else None
         resolved_biz_role_id: str | None = None
         if solution is not None:
             resolved_biz_role_id = self._resolve_solution_biz_role(solution, biz_role_id)

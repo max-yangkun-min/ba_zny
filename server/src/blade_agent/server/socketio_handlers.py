@@ -357,7 +357,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             return False
         # 透传给下游 Skill Registry 的令牌必须 user-scoped：优先取本地 key；若当前
         # 连接令牌可被 blade-oauth 接受，则用它现签一枚用户级 v3 PAT。
-        registry_token = get_registry_pat_for_user(user_id, bearer_token=token)
+        registry_token = await asyncio.to_thread(get_registry_pat_for_user, user_id, bearer_token=token)
         if registry_token is None and token.startswith(API_KEY_V3_PREFIX):
             registry_token = token
         access_host = extract_session_access_host(environ)
