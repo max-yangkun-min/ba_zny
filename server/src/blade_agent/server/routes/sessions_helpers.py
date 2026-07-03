@@ -54,6 +54,28 @@ MEDIA_MIME_BY_EXTENSION = {
 }
 MAX_DOWNLOAD_DIR_FILES = 10_000
 MAX_DOWNLOAD_DIR_SIZE = 512 * 1024 * 1024
+DOWNLOAD_DIR_IGNORED_DIR_NAMES = {
+    "__pycache__",
+    ".cache",
+    ".git",
+    ".mypy_cache",
+    ".next",
+    ".nuxt",
+    ".pnpm-store",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tox",
+    ".turbo",
+    ".venv",
+    ".vite",
+    ".yarn",
+    "build",
+    "coverage",
+    "dist",
+    "env",
+    "node_modules",
+    "venv",
+}
 DIRECTORY_OPEN_FLAGS = os.O_RDONLY
 if hasattr(os, "O_DIRECTORY"):
     DIRECTORY_OPEN_FLAGS |= os.O_DIRECTORY
@@ -463,8 +485,12 @@ def _collect_directory_files(root: Path) -> list[tuple[Path, Path]]:
         for entry in entries:
             relative_path = relative_dir / entry.name
             if entry.is_symlink():
+                if entry.name in DOWNLOAD_DIR_IGNORED_DIR_NAMES:
+                    continue
                 raise HTTPException(400, "Symbolic links are not supported")
             if entry.is_dir(follow_symlinks=False):
+                if entry.name in DOWNLOAD_DIR_IGNORED_DIR_NAMES:
+                    continue
                 pending.append((Path(entry.path), relative_path))
                 continue
             if not entry.is_file(follow_symlinks=False):

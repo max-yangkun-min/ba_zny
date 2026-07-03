@@ -479,6 +479,28 @@ def test_download_dir_returns_zip_archive(tmp_path: Path) -> None:
     assert archive.read("nested/notes.txt").decode("utf-8") == "notes"
 
 
+def test_download_dir_skips_dependency_and_build_dirs(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    session_id, sandbox = _create_session()
+    target_dir = sandbox / "app"
+    target_dir.mkdir()
+    (target_dir / "src").mkdir()
+    (target_dir / "src" / "main.ts").write_text("console.log('ok')", encoding="utf-8")
+    for ignored_name in ["node_modules", ".venv", ".git", ".next", "dist", "build", "__pycache__"]:
+        ignored_dir = target_dir / ignored_name
+        ignored_dir.mkdir()
+        (ignored_dir / "ignored.txt").write_text("ignored", encoding="utf-8")
+
+    response = client.get(
+        f"/api/sessions/{session_id}/download-dir/app",
+        headers=_auth(),
+    )
+
+    assert response.status_code == 200
+    archive = zipfile.ZipFile(io.BytesIO(response.content))
+    assert archive.namelist() == ["src/main.ts"]
+
+
 def test_download_dir_rejects_symbolic_links(tmp_path: Path) -> None:
     if not hasattr(os, "symlink"):
         pytest.skip("symlink not supported on this platform")
