@@ -60,6 +60,7 @@ interface AgentBoardBoardTask {
   solution_id: string | null
   biz_role_id: string | null
   session_status?: string
+  session_intent?: string
   runtime_description?: string
   runtime_state?: "running" | "success" | "error" | string
   runtime_err_msg?: string
@@ -177,6 +178,12 @@ function displayAssigneeName(name: string): string {
   if (name === "default") return "开发智能体"
   if (name === "默认智能体") return "开发智能体"
   return name
+}
+
+// 卡片标题优先展示智能体意图（session:updated 推送 + 列表接口的 session_intent），
+// 没有意图时回退到任务标题
+function taskDisplayTitle(task: AgentBoardBoardTask) {
+  return task.session_intent?.trim() || task.title
 }
 
 function displayTaskText(text: string) {
@@ -746,10 +753,27 @@ export function AgentBoardPanel({
       })
     }
 
+    // 智能体意图有专门的 session:updated 推送通道（比轮询便宜且及时），
+    // 收到后原地写进 board-tasks 缓存，卡片标题即时刷新
+    const applyIntentChange = (event: { session_id?: string; intent?: string }) => {
+      const sessionId = event.session_id
+      const intent = typeof event.intent === "string" ? event.intent.trim() : ""
+      if (!sessionId || !intent) return
+      queryClient.setQueryData<AgentBoardBoardTask[]>(queryKey, (current) => {
+        const tasks = current ?? []
+        if (!tasks.some((item) => item.session_id === sessionId)) return tasks
+        return tasks.map((item) =>
+          item.session_id === sessionId ? { ...item, session_intent: intent } : item,
+        )
+      })
+    }
+
     socket.subscribeAgentBoardProject(projectIdNumber)
     const off = socket.onAgentBoardTaskChanged(applyTaskChange)
+    const offIntent = socket.onSessionUpdated(applyIntentChange)
     return () => {
       off()
+      offIntent()
       socket.unsubscribeAgentBoardProject(projectIdNumber)
     }
   }, [projectId, queryClient])
@@ -984,7 +1008,7 @@ export function AgentBoardPanel({
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="line-clamp-2 text-[12.5px] font-semibold leading-5 text-[hsl(var(--foreground))]">
-                          {item.title}
+                          {taskDisplayTitle(item)}
                         </div>
                         {item.description ? (
                           <div className="mt-2 line-clamp-2 text-[11px] leading-5 text-[hsl(var(--muted-foreground))]">
@@ -1196,7 +1220,7 @@ export function AgentBoardPanel({
                                 <span className="shrink-0 rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 font-mono text-[10.5px] text-[hsl(var(--muted-foreground))]">
                                   #{item.id}
                                 </span>
-                                <span className="truncate text-[13px] font-medium text-[hsl(var(--foreground))]">{item.title}</span>
+                                <span className="truncate text-[13px] font-medium text-[hsl(var(--foreground))]">{taskDisplayTitle(item)}</span>
                               </div>
                               {item.description ? (
                                 <div className="mt-1 line-clamp-1 text-[11.5px] text-[hsl(var(--muted-foreground))]">
@@ -1319,7 +1343,7 @@ export function AgentBoardPanel({
                           className="flex w-full cursor-grab items-center gap-2 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1.5 text-xs active:cursor-grabbing"
                         >
                           <span className="shrink-0 font-mono text-[10.5px] text-[hsl(var(--muted-foreground))]">#{item.id}</span>
-                          <span className="min-w-0 flex-1 truncate text-[12px] text-[hsl(var(--muted-foreground))]">{item.title}</span>
+                          <span className="min-w-0 flex-1 truncate text-[12px] text-[hsl(var(--muted-foreground))]">{taskDisplayTitle(item)}</span>
                         </div>
                       )
                     }
@@ -1343,7 +1367,7 @@ export function AgentBoardPanel({
                             className="min-w-0 flex-1 text-left text-[13px] leading-snug text-[hsl(var(--foreground))] hover:text-[hsl(var(--primary))]"
                             onClick={() => void handleCardClick(item)}
                           >
-                            {item.title}
+                            {taskDisplayTitle(item)}
                           </button>
                           <span className="shrink-0 rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 font-mono text-[10.5px] text-[hsl(var(--muted-foreground))]">
                             #{item.id}

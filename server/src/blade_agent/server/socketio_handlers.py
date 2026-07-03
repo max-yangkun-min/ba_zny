@@ -899,6 +899,12 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                             "intent": new_intent,
                         }
                         await sio.emit("session:updated", intent_payload, room=session_id)
+                        # 看板等 status 订阅者也需要收到意图更新（卡片标题实时刷新）
+                        await sio.emit(
+                            "session:updated",
+                            intent_payload,
+                            room=status_room(session_id),
+                        )
                         current = engine.get_session(session_id)
                         if current is not None and current.shared:
                             await sio.emit(

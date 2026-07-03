@@ -39,6 +39,7 @@ from ._agent_board_project_fs import (
 )
 from ._agent_board_runtime import (
     HEADLESS_TASK_OUTPUT_SCHEMA,
+    session_display_fields,
     sync_repo_to_dir,
     sync_task_runtime_events,
     task_runtime_summary,
@@ -103,11 +104,7 @@ def _settle_session_from_submit_result(task: AgentBoardTask) -> None:
 
 def _task_payload(task: AgentBoardTask) -> dict[str, object]:
     payload = asdict(task)
-    session_status = ""
-    if task.session_id:
-        session = get_engine().session_manager.index.get(task.session_id)
-        session_status = session.status.value if session is not None else ""
-    payload["session_status"] = session_status
+    payload.update(session_display_fields(task.session_id))
     payload.update(task_runtime_summary(task))
     return payload
 

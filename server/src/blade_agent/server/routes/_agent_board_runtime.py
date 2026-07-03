@@ -137,6 +137,24 @@ def sync_task_runtime_events(task: Any) -> None:
     _synced_history_signatures[cache_key] = signature
 
 
+def session_display_fields(session_id: str | None) -> dict[str, str]:
+    """看板卡片展示用的会话字段：状态 + 智能体意图。"""
+    from ..deps import get_engine
+
+    session_status = ""
+    session_intent = ""
+    if session_id:
+        session = get_engine().session_manager.index.get(session_id)
+        if session is not None:
+            session_status = session.status.value
+            session_intent = (session.intent or "").strip()
+            # 创建任务会话时写入的占位意图（见 _maybe_auto_run_task），
+            # 对卡片展示没有信息量，置空让前端回退到任务标题
+            if session_intent.startswith("看板任务 - "):
+                session_intent = ""
+    return {"session_status": session_status, "session_intent": session_intent}
+
+
 def task_runtime_summary(task: Any) -> dict[str, str]:
     from ..deps import get_agent_board_store
 

@@ -1116,6 +1116,18 @@ export class AgentSocket {
     }
   }
 
+  /**
+   * 订阅 session:updated（智能体意图等会话属性变更）。全局 handler 只会
+   * patch 已在 useSessionStore 列表里的会话；看板任务这类不在列表里的
+   * 会话，由调用方通过本方法自行消费意图更新。
+   */
+  onSessionUpdated(handler: (data: { session_id?: string; intent?: string }) => void) {
+    this.socket.on("session:updated", handler)
+    return () => {
+      this.socket.off("session:updated", handler)
+    }
+  }
+
   unsubscribe() {
     const previousSessionId = this.subscribedSession
     if (previousSessionId) {

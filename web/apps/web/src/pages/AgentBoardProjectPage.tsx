@@ -104,6 +104,7 @@ interface AgentBoardBoardTask {
   session_id: string | null
   solution_id: string | null
   biz_role_id: string | null
+  session_intent?: string
   created_at: string
   updated_at: string
 }
@@ -772,7 +773,7 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
     (factorySession: AgentBoardSession) => {
       if (isWorkerTaskSession(factorySession)) {
         const task = taskBySessionId[factorySession.session_id]
-        return task?.title || factorySession.label || "卡片后台对话"
+        return task?.session_intent?.trim() || task?.title || factorySession.label || "卡片后台对话"
       }
       const storeSession = allStoreSessions.find((s) => s.id === factorySession.session_id)
       const intent = storeSession?.intent
