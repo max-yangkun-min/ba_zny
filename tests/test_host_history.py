@@ -496,3 +496,47 @@ def test_context_builder_records_image_indices_for_synthetic_tool_result(tmp_pat
 
     assert context[1]["role"] == "tool"
     assert context[1]["_image_part_indices"] == [1]
+
+
+def test_load_skips_corrupted_jsonl_lines(tmp_path: Path) -> None:
+    """单行损坏不影响其他行加载。"""
+    session_root = tmp_path / "session"
+    history_dir = session_root / ".blade" / "history"
+    history_dir.mkdir(parents=True)
+    session_file = history_dir / "session.jsonl"
+
+    good_entry = {"kind": "session_header", "id": "s1", "timestamp": "2026-01-01T00:00:00Z"}
+    corrupted_line = (
+        '{"kind": "message", "id": "m1", "message": {"role": "user", "content": "trunca'
+    )
+    good_message = {
+        "kind": "message",
+        "id": "m2",
+        "parent_id": None,
+        "timestamp": "2026-01-01T00:00:01Z",
+        "loop_name": "root",
+        "message": {"role": "user", "content": "hello"},
+    }
+
+    lines = [json.dumps(good_entry), corrupted_line, json.dumps(good_message)]
+    session_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    store = JsonlHistoryStore(session_root)
+    # load 成功，不抛异常
+    assert store.session_header() is not None
+    assert "m2" in store._by_id
+    assert "m1" not in store._by_id  # 损坏行被跳过
+
+
+def test_load_all_corrupted_returns_empty(tmp_path: Path) -> None:
+    """所有行都损坏时，load() 返回 True 但 entries 为空。"""
+    session_root = tmp_path / "session"
+    history_dir = session_root / ".blade" / "history"
+    history_dir.mkdir(parents=True)
+    session_file = history_dir / "session.jsonl"
+
+    session_file.write_text('{"broken\n{also broken}\n', encoding="utf-8")
+
+    store = JsonlHistoryStore(session_root)
+    assert store.entries() == []
+    assert store.session_header() is None

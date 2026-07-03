@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
 import tempfile
+import threading
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,6 +17,8 @@ from typing import Any
 from blade_agent.core.protocols.history import CheckpointGranularity, HistoryStore
 from blade_agent.core.runtime.types import Entry
 
+logger = logging.getLogger(__name__)
+
 TOOL_RESULT_THRESHOLD = 10 * 1024
 FILE_REF_PREFIX = "__FILE__:"
 MESSAGE_BEARING_KINDS = frozenset({"message", "planning_summary", "compaction"})
@@ -22,6 +26,18 @@ _SYSTEM_REMINDER_RE = re.compile(
     r"^\s*<system-reminder>\s*[\s\S]*?\s*</system-reminder>\s*$",
     re.IGNORECASE,
 )
+_path_locks: dict[str, threading.Lock] = {}
+_path_locks_guard = threading.Lock()
+
+
+def _get_path_lock(path: Path) -> threading.Lock:
+    path_key = str(path.resolve())
+    with _path_locks_guard:
+        lock = _path_locks.get(path_key)
+        if lock is None:
+            lock = threading.Lock()
+            _path_locks[path_key] = lock
+        return lock
 
 
 def _now_iso() -> str:
@@ -129,22 +145,35 @@ class JsonlHistoryStore(HistoryStore):
         self.append(payload)
 
     def load(self) -> bool:
-        if not self._session_file.exists():
-            return False
-        self._raw_entries = []
-        self._by_id = {}
-        self._ordered_ids = []
-        self._active_branch = None
-        self._deprecated_ids = set()
-        for line in self._session_file.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            raw = json.loads(line)
-            self._raw_entries.append(raw)
-            self._apply_loaded_entry(raw)
-        self._dir_ensured = True
-        return True
+        with _get_path_lock(self._session_file):
+            if not self._session_file.exists():
+                return False
+            self._raw_entries = []
+            self._by_id = {}
+            self._ordered_ids = []
+            self._active_branch = None
+            self._deprecated_ids = set()
+            for line_number, line in enumerate(
+                self._session_file.read_text(encoding="utf-8").splitlines(),
+                start=1,
+            ):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    raw = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    logger.warning(
+                        "skipping corrupted history entry in %s at line %s: %s",
+                        self._session_file,
+                        line_number,
+                        exc,
+                    )
+                    continue
+                self._raw_entries.append(raw)
+                self._apply_loaded_entry(raw)
+            self._dir_ensured = True
+            return True
 
     def append(self, entry: Entry, *, branch_tip: str | None = None) -> str:
         raw = self._normalize_entry(dict(entry), branch_tip=branch_tip)
@@ -389,28 +418,29 @@ class JsonlHistoryStore(HistoryStore):
         return removed_ids
 
     def _rewrite_session_file(self, raws: list[dict[str, Any]]) -> None:
-        self._session_file.parent.mkdir(parents=True, exist_ok=True)
-        self._dir_ensured = True
-        payload = "".join(json.dumps(raw, ensure_ascii=False) + "\n" for raw in raws)
-        tmp_path: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=self._session_file.parent,
-                prefix=f".{self._session_file.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp:
-                tmp_path = Path(tmp.name)
-                tmp.write(payload)
-                tmp.flush()
-                os.fsync(tmp.fileno())
-            os.replace(tmp_path, self._session_file)
-        except Exception:
-            if tmp_path is not None and tmp_path.exists():
-                tmp_path.unlink(missing_ok=True)
-            raise
+        with _get_path_lock(self._session_file):
+            self._session_file.parent.mkdir(parents=True, exist_ok=True)
+            self._dir_ensured = True
+            payload = "".join(json.dumps(raw, ensure_ascii=False) + "\n" for raw in raws)
+            tmp_path: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    dir=self._session_file.parent,
+                    prefix=f".{self._session_file.name}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as tmp:
+                    tmp_path = Path(tmp.name)
+                    tmp.write(payload)
+                    tmp.flush()
+                    os.fsync(tmp.fileno())
+                os.replace(tmp_path, self._session_file)
+            except Exception:
+                if tmp_path is not None and tmp_path.exists():
+                    tmp_path.unlink(missing_ok=True)
+                raise
 
     def checkpoint_branch_tip(
         self,
@@ -582,11 +612,12 @@ class JsonlHistoryStore(HistoryStore):
         return raw
 
     def _persist_raw(self, raw: dict[str, Any]) -> None:
-        if not self._dir_ensured:
-            self._session_file.parent.mkdir(parents=True, exist_ok=True)
-            self._dir_ensured = True
-        with self._session_file.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(raw, ensure_ascii=False) + "\n")
+        with _get_path_lock(self._session_file):
+            if not self._dir_ensured:
+                self._session_file.parent.mkdir(parents=True, exist_ok=True)
+                self._dir_ensured = True
+            with self._session_file.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(raw, ensure_ascii=False) + "\n")
 
     def _apply_loaded_entry(self, raw: dict[str, Any]) -> None:
         kind = raw.get("kind")
