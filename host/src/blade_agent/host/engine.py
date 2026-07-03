@@ -614,10 +614,9 @@ class Engine(
     def _cleanup_session_state(self, session_id: str) -> None:
         """清理 session 关联的内存状态（不涉及 runtime/sandbox）。"""
         self._chat_orchestrator.stop(session_id)
-        self._chat_orchestrator.cleanup_session(session_id)
-        self._plan_trackers.pop(session_id, None)
+        self._release_chat_transient_state(session_id)
         self._active_registry_tokens.pop(session_id, None)
-        self._pending_session_titles.pop(session_id, None)
+        self._session_local_solutions.pop(session_id, None)
         self._last_auto_titles.pop(session_id, None)
         self._pending_memory_extractions.pop(session_id, None)
         review_task = self._memory_review_tasks.pop(session_id, None)
@@ -628,9 +627,6 @@ class Engine(
             wakeup_task.cancel()
         self._session_event_handlers.pop(session_id, None)
         self._clear_fork_pause_states(session_id)
-        # session 关联的草稿 solution 释放;否则 process 长时间跑下来
-        # 这个 dict 会无限增长,泄露 session 引用的 prompt/source_dir。
-        self._session_local_solutions.pop(session_id, None)
 
     def _rollback_session(self, session_id: str) -> None:
         """Best-effort cleanup for create_session rollback in sync or async contexts."""
@@ -642,6 +638,7 @@ class Engine(
         return self._chat_orchestrator.stop(session_id)
 
     async def release_session_runtime_after_chat(self, session_id: str) -> None:
+        self._release_chat_transient_state(session_id)
         release = getattr(self._execution_runtime, "release_idle_runtime_async", None)
         if not callable(release):
             return
@@ -649,6 +646,12 @@ class Engine(
             await release(session_id)
         except Exception:
             pass
+
+    def _release_chat_transient_state(self, session_id: str) -> None:
+        """Release per-session state that is only needed during an active chat."""
+        self._chat_orchestrator.cleanup_session(session_id)
+        self._pending_session_titles.pop(session_id, None)
+        self._plan_trackers.pop(session_id, None)
 
     async def run_manual_compaction(
         self,

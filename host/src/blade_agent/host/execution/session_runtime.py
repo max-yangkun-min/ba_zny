@@ -237,13 +237,6 @@ class SessionExecutionRuntime(ExecutionRuntime):
                 except Exception:
                     logger.warning("background %s check failed", attr, exc_info=True)
                     return True
-        list_fn = getattr(manager, "list_tasks", None)
-        if callable(list_fn):
-            try:
-                if list_fn():
-                    return True
-            except Exception:
-                pass
         return False
 
     @staticmethod
