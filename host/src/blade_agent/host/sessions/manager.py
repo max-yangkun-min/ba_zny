@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import tempfile
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -72,6 +73,9 @@ class SessionManager:
         self._default_model = default_model
         # user_id → 用户文件目录的 host 路径（由 engine 注册，server 端路径解析使用）
         self._user_home_paths: dict[str, Path] = {}
+        # LRU cache: session_id → (JsonlHistoryStore, file_size_at_load)
+        self._history_cache: OrderedDict[str, tuple[JsonlHistoryStore, int]] = OrderedDict()
+        self._history_cache_max = 32
 
     @property
     def workspace(self) -> Path:
@@ -179,10 +183,35 @@ class SessionManager:
         return self.session_root(session_id)
 
     def history_store(self, session_id: str) -> JsonlHistoryStore:
-        return JsonlHistoryStore(
+        session_file = self.history_dir(session_id) / "session.jsonl"
+        try:
+            current_size = session_file.stat().st_size
+        except FileNotFoundError:
+            current_size = -1
+
+        cached = self._history_cache.get(session_id)
+        if cached is not None:
+            store, cached_size = cached
+            if cached_size == current_size:
+                self._history_cache.move_to_end(session_id)
+                return store
+
+        store = JsonlHistoryStore(
             self.session_root(session_id),
             history_dir=self.history_dir(session_id),
         )
+        try:
+            loaded_size = session_file.stat().st_size
+        except FileNotFoundError:
+            loaded_size = -1
+        self._history_cache[session_id] = (store, loaded_size)
+        self._history_cache.move_to_end(session_id)
+        while len(self._history_cache) > self._history_cache_max:
+            self._history_cache.popitem(last=False)
+        return store
+
+    def invalidate_history_cache(self, session_id: str) -> None:
+        self._history_cache.pop(session_id, None)
 
     def context_builder(self, session_id: str) -> ContextBuilder:
         return ContextBuilder(self.history_store(session_id))
@@ -498,6 +527,7 @@ class SessionManager:
             logger.warning("删除 %s 失败，保留残留文件: %s", label, path, exc_info=True)
 
     def delete_session(self, session_id: str) -> bool:
+        self.invalidate_history_cache(session_id)
         session = self._index.get(session_id)
         persistent_workspace = self._persistent_workspace_path(session_id, session)
         deleted = self._index.delete(session_id)

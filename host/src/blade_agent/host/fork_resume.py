@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from dataclasses import dataclass, replace
 from typing import Any
@@ -88,6 +89,7 @@ class ForkResumeMixin:
         activate = getattr(self._execution_runtime, "activate_session", None)
         ctx = activate(session_id) if activate is not None else contextlib.nullcontext()
         with ctx, self._scoped_registry_token(session_id, registry_token):
+            pre_chat_history = None
             if normalized_askuser_answer is not None:
                 tool_call_id = normalized_askuser_answer.get("tool_call_id")
                 pause_state = (
@@ -110,13 +112,15 @@ class ForkResumeMixin:
                         headless=headless,
                         output_schema=output_schema,
                     )
-                history = self._session_manager.history_store(session_id)
+                pre_chat_history = await asyncio.to_thread(
+                    self._session_manager.history_store, session_id
+                )
                 loop_name = (
                     self._lookup_loop_name_for_tool_call(session_id, str(tool_call_id))
                     if isinstance(tool_call_id, str) and tool_call_id
                     else None
                 ) or "root"
-                next_branch_tip = history.append(
+                next_branch_tip = pre_chat_history.append(
                     {
                         "kind": "ask_user_answer",
                         "loop_name": loop_name,
@@ -132,7 +136,11 @@ class ForkResumeMixin:
                     tool_call_id=str(normalized_askuser_answer.get("tool_call_id") or ""),
                 )
 
-            pre_history_entries = self._session_manager.history_store(session_id).entries(
+            if pre_chat_history is None:
+                pre_chat_history = await asyncio.to_thread(
+                    self._session_manager.history_store, session_id
+                )
+            pre_history_entries = pre_chat_history.entries(
                 branch_tip=next_branch_tip
             )
             interaction_start = len(pre_history_entries)
@@ -166,7 +174,7 @@ class ForkResumeMixin:
                 event_handler=event_handler,
             )
             if message is not None:
-                self._queue_post_chat_tasks(
+                await self._queue_post_chat_tasks(
                     session_id,
                     message=message,
                     interaction_start=interaction_start,

@@ -623,7 +623,8 @@ class ChatOrchestrator:
             # would have this new message as a child and look non-overwritable).
             # The append doesn't touch skill_data/, so the captured files match.
             self._maybe_snapshot_skill_files(
-                request.session_id, session_info, user_workspace, snapshot_prev_tip
+                request.session_id, session_info, user_workspace, snapshot_prev_tip,
+                history_store=history_store,
             )
             stored_user_message = dict(runtime_user_message or {})
             stored_user_message["_display_content"] = display_content
@@ -1005,7 +1006,8 @@ class ChatOrchestrator:
         # the failure paths. Add it there if turn_end-of-a-failed-leaf restore is
         # ever needed.
         self._maybe_snapshot_skill_files(
-            request.session_id, session_info, user_workspace, current_branch_tip_ref[0]
+            request.session_id, session_info, user_workspace, current_branch_tip_ref[0],
+            history_store=history_store,
         )
         if not paused and not headless_outcome.empty_output:
             async def _run_exit_auto_compaction() -> None:
@@ -1165,6 +1167,8 @@ class ChatOrchestrator:
         session_info: Any,
         user_workspace: Path,
         key: str | None,
+        *,
+        history_store: Any = None,
     ) -> None:
         """Best-effort snapshot of skill_data/ for skill_editor sessions.
 
@@ -1184,7 +1188,8 @@ class ChatOrchestrator:
         if getattr(session_info, "solution_id", None) != SKILL_EDITOR_SOLUTION_ID:
             return
         try:
-            history_store = self._session_manager.history_store(session_id)
+            if history_store is None:
+                history_store = self._session_manager.history_store(session_id)
             overwrite = not history_store.has_children(key)
             store = FileSnapshotStore(
                 self._session_manager.blade_meta_dir(session_id) / "file-snapshots"

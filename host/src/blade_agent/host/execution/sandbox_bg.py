@@ -263,6 +263,26 @@ class SandboxBgTracker:
                 task.on_complete(dict(status))
             except Exception:
                 logger.exception("Sandbox background completion callback failed for %s", bg_id)
+        self._schedule_prune(bg_id)
+
+    def _schedule_prune(self, bg_id: str, delay: float = 60.0) -> None:
+        async def _prune() -> None:
+            await asyncio.sleep(delay)
+            task = self._tasks.get(bg_id)
+            if task is None or not task.completed:
+                return
+            if bg_id in self._completed_queue and bg_id not in self._output_read:
+                self._schedule_prune(bg_id, delay=delay)
+                return
+            del self._tasks[bg_id]
+            self._output_read.discard(bg_id)
+
+        try:
+            asyncio.get_running_loop().create_task(
+                _prune(), name=f"sandbox-bg-prune:{bg_id}"
+            )
+        except RuntimeError:
+            pass
 
     def _read_status(self, bg_id: str) -> dict[str, Any] | None:
         provider = self._sandbox.provider

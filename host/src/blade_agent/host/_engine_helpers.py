@@ -729,7 +729,7 @@ class EngineHelperMixin:
             "preserved": len(preserved_dirs),
         }
 
-    def _queue_post_chat_tasks(
+    async def _queue_post_chat_tasks(
         self,
         session_id: str,
         *,
@@ -740,7 +740,9 @@ class EngineHelperMixin:
         interaction_messages: tuple[dict[str, Any], ...] | None = None,
         trace_context: dict[str, str] | None = None,
     ) -> None:
-        history = self._session_manager.history_store(session_id)
+        history = await asyncio.to_thread(
+            self._session_manager.history_store, session_id
+        )
         if interaction_messages is None:
             interaction_messages_list = [
                 _memory_visible_message(entry["message"])
