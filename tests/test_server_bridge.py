@@ -29,6 +29,12 @@ class _FakeProjectionBuilder:
     def on_event(self, event: Event) -> object:
         return self._result
 
+    def has_pending_deltas(self) -> bool:
+        return False
+
+    def flush_pending_deltas(self) -> list[object]:
+        return []
+
 
 def _turn_projection(turn_id: str, loop_id: str, *, sequence: int, status: str) -> TurnProjection:
     return TurnProjection(

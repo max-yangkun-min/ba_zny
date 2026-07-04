@@ -6,7 +6,11 @@ from tests.projection_fixtures import FakeHistoryStore, event, strip_turn
 
 
 def test_projection_builder_on_event_accumulates_blocks_and_sequences() -> None:
-    builder = ProjectionBuilder(lambda name: {"Bash": "执行命令"}.get(name, name))
+    # delta_flush_interval=0 关闭流式 delta 合并窗口，逐 delta 断言补丁序列
+    builder = ProjectionBuilder(
+        lambda name: {"Bash": "执行命令"}.get(name, name),
+        delta_flush_interval=0,
+    )
 
     outputs = [
         builder.on_event(event("loop:turn", seconds=0, payload={"loop_name": "root", "turn": 1, "model": "gpt-5"})),

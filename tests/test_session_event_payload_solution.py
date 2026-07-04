@@ -35,6 +35,12 @@ class _FakeProjectionBuilder:
             tool_calls=[],
         )
 
+    def has_pending_deltas(self) -> bool:
+        return False
+
+    def flush_pending_deltas(self) -> list[object]:
+        return []
+
 
 @pytest.mark.asyncio
 async def test_socket_turn_payload_includes_solution_and_template_ids() -> None:

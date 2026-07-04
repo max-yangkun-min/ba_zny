@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any, Callable
 
 from ._state import TurnState as _TurnState, tool_status_from_result as _tool_status_from_result
-from .types import ContentBlock, PatchEnvelope, ToolCallProjection, TurnProjection
+from .types import ContentBlock, ToolCallProjection, TurnProjection
 
 
 def projection_from_assistant_message(
@@ -210,17 +210,6 @@ def history_marker(
         model=None,
         usage=None,
         duration_ms=0,
-    )
-
-
-def sync_patch(state: _TurnState, *, sequence: int) -> PatchEnvelope:
-    turn = state.snapshot(sequence=sequence, status="streaming")
-    return PatchEnvelope(
-        sequence=sequence,
-        turn_id=state.turn_id,
-        loop_id=state.loop_id,
-        patch_type="sync",
-        data={"turn": turn.model_dump(mode="json")},
     )
 
 

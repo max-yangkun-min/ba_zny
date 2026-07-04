@@ -84,6 +84,8 @@ def bootstrap_builder_state(
     builder._loop_descriptions = {}
     builder._pending_child_pauses = {}
     builder._pending_memory_inject = {}
+    builder._stream_buffers = {}
+    builder._last_patch_at = {}
 
     turns = build_turns_from_history(builder, store, branch_tip)
     for turn in turns:

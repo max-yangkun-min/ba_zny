@@ -152,8 +152,11 @@ class TurnState:
             loop_id=self.loop_id,
             role=self.role,  # type: ignore[arg-type]
             status=status,  # type: ignore[arg-type]
-            blocks=[block.model_copy(deep=True) for block in self.blocks],
-            tool_calls=[tool_call.model_copy(deep=True) for tool_call in self.tool_calls],
+            # blocks / tool_calls 的元素一律按不可变对待（所有更新都通过
+            # model_copy 替换列表项），快照只需复制列表本身，深拷贝在流式
+            # 热路径上代价过高（#1142）。
+            blocks=list(self.blocks),
+            tool_calls=list(self.tool_calls),
             model=self.model,
             usage=None if self.usage is None else dict(self.usage),
             duration_ms=duration_ms,

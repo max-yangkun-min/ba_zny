@@ -13,6 +13,7 @@ import socketio
 
 from blade_agent.core.events import Event, EventHandler
 from blade_agent.host.projections import PatchEnvelope, ProjectionBuilder, TurnProjection
+from blade_agent.host.projections.builder import STREAM_DELTA_FLUSH_INTERVAL
 from blade_agent.host.projections.types import ContentBlock
 
 _FORWARDED_CONTROL_EVENTS = frozenset(
@@ -142,11 +143,15 @@ class SocketBridge(EventHandler):
         self.chat_started = False
         self.chat_ended = False
         self._agent_board_file_op_offsets: dict[str, int] = {}
-        self._agent_board_tool_call_arguments: dict[str, str] = {}
+        self._agent_board_tool_call_arguments: dict[str, list[str]] = {}
+        self._agent_board_partial_emit_at: dict[str, float] = {}
         # session_id -> (查询时间, project 或 None)。流式 tool call 的每个参数
         # delta 都会触发一次 agent-board 归属检查，必须缓存住（含 None 结果），
         # 否则高并发下事件循环会被 per-delta 的 SQLite 查询占满（#1132）。
         self._agent_board_project_cache: dict[str, tuple[float, Any]] = {}
+        # 流式 delta 节流后的尾部冲刷定时器（#1142）：窗口内被压下的最后一批
+        # delta 由它补发，保证 LLM 流式停顿时前端不停留在旧内容上。
+        self._stream_flush_handle: asyncio.TimerHandle | None = None
 
     def _emit_user_turn(self, entry_id: str, display_text: str) -> None:
         """Emit a completed user turn so the frontend displays the message immediately."""
@@ -208,27 +213,47 @@ class SocketBridge(EventHandler):
                 )
 
         projection = self._projection_builder.on_event(event)
-        if projection is None:
-            viewer_projection = None
-        else:
+        if projection is not None:
             self._emit_projection_result(
                 projection,
                 event,
                 room=self.session_id,
                 as_patch=event.type in _COMPACTION_EVENTS,
             )
-            viewer_projection = None
 
         if event.type in _VIEWER_PROJECTION_EVENTS:
             viewer_projection = self._viewer_projection_builder.on_event(event)
+            if viewer_projection is not None and self._is_session_shared(self.session_id):
+                self._emit_projection_result(
+                    viewer_projection,
+                    event,
+                    room=shared_viewer_room(self.session_id),
+                    as_patch=event.type in _COMPACTION_EVENTS,
+                )
 
-        if viewer_projection is not None and self._is_session_shared(self.session_id):
-            self._emit_projection_result(
-                viewer_projection,
-                event,
-                room=shared_viewer_room(self.session_id),
-                as_patch=event.type in _COMPACTION_EVENTS,
-            )
+        if self._projection_builder.has_pending_deltas():
+            self._schedule_stream_flush()
+
+    def _schedule_stream_flush(self) -> None:
+        if self._stream_flush_handle is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._stream_flush_handle = loop.call_later(
+            STREAM_DELTA_FLUSH_INTERVAL, self._flush_stream_patches
+        )
+
+    def _flush_stream_patches(self) -> None:
+        self._stream_flush_handle = None
+        for patch in self._projection_builder.flush_pending_deltas():
+            self._emit_patch_payload(patch, room=self.session_id)
+        if self._viewer_projection_builder.has_pending_deltas() and self._is_session_shared(
+            self.session_id
+        ):
+            for patch in self._viewer_projection_builder.flush_pending_deltas():
+                self._emit_patch_payload(patch, room=shared_viewer_room(self.session_id))
 
     def _get_agent_board_project(self, session_id: str) -> Any | None:
         now = time.monotonic()
@@ -275,19 +300,14 @@ class SocketBridge(EventHandler):
     def _agent_board_file_op_payloads_from_partial(
         self, event: Event, project: Any
     ) -> list[dict[str, Any]]:
+        raw_arguments = self._accumulated_partial_arguments(event)
+        if raw_arguments is None:
+            return []
         payload = _file_op_payload_from_event(
-            _event_with_accumulated_tool_arguments(
-                event,
-                self.session_id,
-                self._agent_board_tool_call_arguments,
-            ),
+            _event_with_tool_arguments(event, raw_arguments),
             self.session_id,
         )
         if payload is None:
-            return []
-        function = event.payload.get("function")
-        raw_arguments = function.get("arguments") if isinstance(function, dict) else None
-        if not isinstance(raw_arguments, str):
             return []
         action = str(payload.get("action") or "")
         partial_path = _extract_json_string_field_complete(raw_arguments, ("file_path", "path"))
@@ -309,6 +329,29 @@ class SocketBridge(EventHandler):
         payload["is_final"] = False
         return [payload]
 
+    def _accumulated_partial_arguments(self, event: Event) -> str | None:
+        """累积流式 tool call 参数 delta，按合并窗口返回完整参数串。
+
+        节流窗口内只做 O(1) 的分片累积并返回 None（跳过 JSON 解析和
+        partial 字段扫描），到点才拼接返回，供构建 file-op 预览。
+        非文件操作工具直接跳过，不浪费累积。
+        """
+        arguments_delta = event.payload.get("arguments_delta")
+        if not isinstance(arguments_delta, str):
+            return None
+        function = event.payload.get("function")
+        raw_name = str(function.get("name") or "") if isinstance(function, dict) else ""
+        if raw_name.split(":", 1)[-1] not in _FILE_OP_ACTIONS:
+            return None
+        key = _tool_call_delta_key(event.payload, event.session_id or self.session_id)
+        parts = self._agent_board_tool_call_arguments.setdefault(key, [])
+        parts.append(arguments_delta)
+        now = time.monotonic()
+        if now - self._agent_board_partial_emit_at.get(key, 0.0) < STREAM_DELTA_FLUSH_INTERVAL:
+            return None
+        self._agent_board_partial_emit_at[key] = now
+        return "".join(parts)
+
     def _agent_board_file_op_payloads_from_response(self, event: Event) -> list[dict[str, Any]]:
         payloads = _file_op_payloads_from_response(event, self.session_id, include_empty=True)
         final_payloads: list[dict[str, Any]] = []
@@ -322,12 +365,18 @@ class SocketBridge(EventHandler):
             payload["content_delta"] = previous_len > 0
             payload["is_final"] = True
             final_payloads.append(payload)
-        _clear_tool_call_argument_accumulators(
-            event,
-            self.session_id,
-            self._agent_board_tool_call_arguments,
-        )
+        self._clear_partial_argument_accumulators(event)
         return final_payloads
+
+    def _clear_partial_argument_accumulators(self, event: Event) -> None:
+        tool_calls = event.payload.get("tool_calls")
+        if not isinstance(tool_calls, list):
+            return
+        session_id = event.session_id or self.session_id
+        for index in range(len(tool_calls)):
+            key = f"{session_id}:{index}"
+            self._agent_board_tool_call_arguments.pop(key, None)
+            self._agent_board_partial_emit_at.pop(key, None)
 
     def _emit_projection_result(
         self,
@@ -350,9 +399,9 @@ class SocketBridge(EventHandler):
         as_patch: bool = False,
     ) -> None:
         if isinstance(projection, PatchEnvelope):
-            payload = projection.model_dump(mode="json")
-            payload["session_id"] = event.session_id or self.session_id
-            asyncio.create_task(self.sio.emit("turn:patch", payload, room=room))
+            self._emit_patch_payload(
+                projection, room=room, session_id=event.session_id or self.session_id
+            )
             return
 
         payload = projection.model_dump(mode="json")
@@ -378,6 +427,25 @@ class SocketBridge(EventHandler):
         channel = "turn:start" if projection.status == "streaming" else "turn:end"
         asyncio.create_task(self.sio.emit(channel, payload, room=room))
 
+    def _emit_patch_payload(
+        self,
+        patch: PatchEnvelope,
+        *,
+        room: str,
+        session_id: str | None = None,
+    ) -> None:
+        # 手工组 payload：patch.data 里的 turn 已经是 JSON 化的 dict，
+        # 再走一遍 model_dump(mode="json") 会重复遍历整个 turn 结构。
+        payload = {
+            "sequence": patch.sequence,
+            "turn_id": patch.turn_id,
+            "loop_id": patch.loop_id,
+            "patch_type": patch.patch_type,
+            "data": patch.data,
+            "session_id": session_id or self.session_id,
+        }
+        asyncio.create_task(self.sio.emit("turn:patch", payload, room=room))
+
 
 def _parse_tool_arguments(value: Any) -> dict[str, Any]:
     if isinstance(value, dict):
@@ -391,21 +459,11 @@ def _parse_tool_arguments(value: Any) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _event_with_accumulated_tool_arguments(
-    event: Event,
-    fallback_session_id: str,
-    accumulator: dict[str, str],
-) -> Event:
-    arguments_delta = event.payload.get("arguments_delta")
-    if not isinstance(arguments_delta, str):
-        return event
+def _event_with_tool_arguments(event: Event, arguments: str) -> Event:
     payload = dict(event.payload)
     function = payload.get("function")
     next_function = dict(function) if isinstance(function, dict) else {}
-    key = _tool_call_delta_key(payload, event.session_id or fallback_session_id)
-    full_arguments = f"{accumulator.get(key, '')}{arguments_delta}"
-    accumulator[key] = full_arguments
-    next_function["arguments"] = full_arguments
+    next_function["arguments"] = arguments
     payload["function"] = next_function
     return Event(
         type=event.type,
@@ -416,25 +474,10 @@ def _event_with_accumulated_tool_arguments(
 
 
 def _tool_call_delta_key(payload: dict[str, Any], session_id: str) -> str:
-    return ":".join(
-        [
-            session_id,
-            str(payload.get("index") or ""),
-        ]
-    )
-
-
-def _clear_tool_call_argument_accumulators(
-    event: Event,
-    fallback_session_id: str,
-    accumulator: dict[str, str],
-) -> None:
-    tool_calls = event.payload.get("tool_calls")
-    if not isinstance(tool_calls, list):
-        return
-    session_id = event.session_id or fallback_session_id
-    for index, _tool_call in enumerate(tool_calls):
-        accumulator.pop(f"{session_id}:{index}", None)
+    # 注意 index=0 是最常见的第一个 tool call，不能用 `or ""` 把它折叠成空串，
+    # 否则与 response:done 清理时的 f"{session_id}:{index}" 键对不上，累积器泄漏。
+    index = payload.get("index")
+    return f"{session_id}:{'' if index is None else index}"
 
 
 def _file_op_payload_from_event(event: Event, fallback_session_id: str) -> dict[str, Any] | None:

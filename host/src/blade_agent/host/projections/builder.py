@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, TypeAlias
 from uuid import uuid4
@@ -19,7 +20,6 @@ from ._builder_helpers import (
     history_marker as _history_marker_helper,
     projection_from_assistant_message as _projection_from_assistant_message,
     source_loop_for as _source_loop_for,
-    sync_patch as _sync_patch_helper,
 )
 from ._compaction import build_compaction_turn as _build_compaction_turn
 from ._child_pause import (
@@ -56,6 +56,21 @@ logger = logging.getLogger(__name__)
 ProjectionEventPayload: TypeAlias = PatchEnvelope | TurnProjection
 ProjectionEventResult: TypeAlias = ProjectionEventPayload | list[ProjectionEventPayload] | None
 
+# 流式 delta 的合并窗口：窗口内的 token / tool-call 参数 delta 只累积不构建投影，
+# 到点才做一次快照 + 广播。前端渲染是逐帧的，50ms 聚合肉眼无感，但能把
+# 投影构建和 Socket.IO emit 的次数砍 1~2 个数量级（#1142）。
+STREAM_DELTA_FLUSH_INTERVAL = 0.05
+
+
+@dataclass(slots=True)
+class _StreamBuffer:
+    """尚未合并进 TurnState 的连续同类 delta。"""
+
+    state: _TurnState
+    kind: str  # "thinking" | "text" | "tool_args"
+    tool_call_id: str = ""
+    parts: list[str] = field(default_factory=list)
+
 
 class ProjectionBuilder:
     """Build turn-level UI projections from runtime events or persisted history."""
@@ -65,6 +80,8 @@ class ProjectionBuilder:
         display_name_resolver: Callable[[str], str] | None = None,
         *,
         sequence_provider: Callable[[], int] | None = None,
+        delta_flush_interval: float = STREAM_DELTA_FLUSH_INTERVAL,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self._sequence_provider = sequence_provider or self._local_sequence_provider()
         self._active_turns: dict[str, _TurnState] = {}
@@ -76,7 +93,10 @@ class ProjectionBuilder:
         self._loop_descriptions: dict[str, str] = {}
         self._pending_child_pauses: dict[str, dict[str, str]] = {}
         self._pending_memory_inject: dict[str, tuple[str, list[MemoryRef]]] = {}
-        self._arg_delta_last_emit: dict[str, float] = {}
+        self._delta_flush_interval = delta_flush_interval
+        self._clock = clock or time.monotonic
+        self._stream_buffers: dict[str, _StreamBuffer] = {}
+        self._last_patch_at: dict[str, float] = {}
 
     def bootstrap(
         self,
@@ -89,6 +109,11 @@ class ProjectionBuilder:
         event_type = event.type
         payload = event.payload
         loop_id = str(payload.get("loop_name") or "root")
+
+        # 非 delta 事件到来时，先把该 loop 攒着的流式 delta 合并进 TurnState，
+        # 保证后续快照 / finalize 不丢内容、块顺序与事件到达顺序一致。
+        if not self._is_stream_delta_event(event_type, payload):
+            self._apply_stream_buffer(loop_id)
 
         if event_type == "memory:inject:done":
             refs = payload.get("memory_refs")
@@ -260,24 +285,17 @@ class ProjectionBuilder:
             return None
 
         if event_type == "llm:thinking:delta":
-            self._append_text_block(state, "thinking", payload.get("content", ""))
-            return self._sync_patch(state)
+            return self._buffer_stream_delta(state, "thinking", "", str(payload.get("content") or ""))
 
         if event_type == "llm:content:delta":
-            self._append_text_block(state, "text", payload.get("content", ""))
-            return self._sync_patch(state)
+            return self._buffer_stream_delta(state, "text", "", str(payload.get("content") or ""))
 
         if event_type == "llm:tool_call:created":
             if "arguments_delta" in payload:
                 delta = str(payload.get("arguments_delta") or "")
                 tool_call_id = str(payload.get("id") or "")
                 if delta and tool_call_id:
-                    self._append_tool_call_arguments(
-                        state, tool_call_id, delta,
-                    )
-                    return self._throttled_sync_patch(
-                        state, tool_call_id,
-                    )
+                    return self._buffer_stream_delta(state, "tool_args", tool_call_id, delta)
                 return None
             self._upsert_tool_call(
                 state,
@@ -640,6 +658,8 @@ class ProjectionBuilder:
         status: str,
         finished_at: datetime,
     ) -> TurnProjection | None:
+        self._apply_stream_buffer(loop_id)
+        self._last_patch_at.pop(loop_id, None)
         state = self._active_turns.pop(loop_id, None)
         projection = _finalize_turn(
             state,
@@ -698,7 +718,65 @@ class ProjectionBuilder:
             content["to"] = str(to_mode)
         return content
 
-    _ARG_DELTA_INTERVAL = 0.1
+    @staticmethod
+    def _is_stream_delta_event(event_type: str, payload: dict[str, Any]) -> bool:
+        if event_type in ("llm:thinking:delta", "llm:content:delta"):
+            return True
+        return event_type == "llm:tool_call:created" and "arguments_delta" in payload
+
+    def _buffer_stream_delta(
+        self,
+        state: _TurnState,
+        kind: str,
+        tool_call_id: str,
+        delta: str,
+    ) -> PatchEnvelope | None:
+        if not delta:
+            return None
+        buffer = self._stream_buffers.get(state.loop_id)
+        if buffer is not None and (
+            buffer.state is not state
+            or buffer.kind != kind
+            or buffer.tool_call_id != tool_call_id
+        ):
+            self._apply_stream_buffer(state.loop_id)
+            buffer = None
+        if buffer is None:
+            buffer = _StreamBuffer(state=state, kind=kind, tool_call_id=tool_call_id)
+            self._stream_buffers[state.loop_id] = buffer
+        buffer.parts.append(delta)
+        now = self._clock()
+        if now - self._last_patch_at.get(state.loop_id, 0.0) < self._delta_flush_interval:
+            return None
+        return self._sync_patch(state)
+
+    def _apply_stream_buffer(self, loop_id: str) -> None:
+        buffer = self._stream_buffers.pop(loop_id, None)
+        if buffer is None:
+            return
+        merged = "".join(buffer.parts)
+        if buffer.kind == "tool_args":
+            self._append_tool_call_arguments(buffer.state, buffer.tool_call_id, merged)
+        else:
+            self._append_text_block(buffer.state, buffer.kind, merged)
+
+    def has_pending_deltas(self) -> bool:
+        return bool(self._stream_buffers)
+
+    def flush_pending_deltas(self) -> list[PatchEnvelope]:
+        """把攒着的流式 delta 合并进 TurnState，并为仍在流式中的 turn 产出补丁。
+
+        供 bridge 的尾部冲刷定时器调用：节流窗口内被压下的最后一批 delta
+        由这里补发，避免流式停顿时前端停留在旧内容上。
+        """
+        patches: list[PatchEnvelope] = []
+        for loop_id in list(self._stream_buffers):
+            state = self._stream_buffers[loop_id].state
+            if self._active_turns.get(loop_id) is state:
+                patches.append(self._sync_patch(state))
+            else:
+                self._apply_stream_buffer(loop_id)
+        return patches
 
     def _append_tool_call_arguments(
         self,
@@ -723,30 +801,19 @@ class ProjectionBuilder:
                 )
                 break
 
-    def _throttled_sync_patch(
-        self,
-        state: _TurnState,
-        tool_call_id: str,
-    ) -> PatchEnvelope | None:
-        now = time.monotonic()
-        last = self._arg_delta_last_emit.get(tool_call_id, 0.0)
-        if now - last < self._ARG_DELTA_INTERVAL:
-            return None
-        self._arg_delta_last_emit[tool_call_id] = now
-        return self._sync_patch(state)
-
     def _sync_patch(self, state: _TurnState) -> PatchEnvelope:
+        self._apply_stream_buffer(state.loop_id)
+        self._last_patch_at[state.loop_id] = self._clock()
         sequence = self._next_sequence()
         projection = state.snapshot(sequence=sequence, status="streaming")
         self._latest_turns[state.loop_id] = projection
-        turn = _sync_patch_helper(state, sequence=sequence).data["turn"]
-        self._last_turn_ids[state.loop_id] = turn["turn_id"]
+        self._last_turn_ids[state.loop_id] = projection.turn_id
         return PatchEnvelope(
             sequence=sequence,
             turn_id=state.turn_id,
             loop_id=state.loop_id,
             patch_type="sync",
-            data={"turn": turn},
+            data={"turn": projection.model_dump(mode="json")},
         )
 
     def _workspace_changed_patch(
