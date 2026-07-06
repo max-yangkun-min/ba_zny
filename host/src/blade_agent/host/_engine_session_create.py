@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,8 @@ from ._engine_primary_skill import ensure_primary_skill_ready
 from .sessions import ModeId, TEMPLATES, TemplateId
 from .sessions.templates import DEFAULT_TEMPLATE
 from .solutions import resolve_for_create, run as run_solution_init, sync_solution_skills
+
+_SESSION_ID_CREATE_RETRIES = 5
 
 
 class EngineSessionCreateMixin:
@@ -89,7 +92,36 @@ class EngineSessionCreateMixin:
         # 创建半途再回滚（失败时调用方拿到的错误更清晰）。
         if primary_skill_id is not None and not self._skill_registry.has(primary_skill_id):
             raise ValueError(f"Primary skill '{primary_skill_id}' not found in registry")
-        session_id = short_session_id()
+        session_id: str | None = None
+        for attempt in range(_SESSION_ID_CREATE_RETRIES):
+            candidate_session_id = short_session_id()
+            try:
+                self._session_manager.create_session(
+                    candidate_session_id,
+                    intent,
+                    user_id=user_id,
+                    model=model,
+                    solution_id=solution.id if solution is not None else None,
+                    biz_role_id=resolved_biz_role_id,
+                    template_id=template.id.value if template is not None else None,
+                    primary_skill_id=primary_skill_id,
+                    memory_enabled=memory_enabled,
+                    is_persistent=is_persistent,
+                    is_headless=is_headless,
+                    session_env=session_env,
+                    workspace_id=workspace_id,
+                    disable_tools=disable_tools,
+                )
+            except sqlite3.IntegrityError as exc:
+                if not _is_session_id_unique_conflict(exc):
+                    raise
+                if attempt == _SESSION_ID_CREATE_RETRIES - 1:
+                    raise RuntimeError("failed to allocate a unique session id") from exc
+                continue
+            session_id = candidate_session_id
+            break
+        if session_id is None:
+            raise RuntimeError("failed to create session")
         # 草稿 solution 挂到 session-local 字典,后续 _run_chat /
         # _is_registry_allowed / fork 等路径都从 get_session_solution() 优先
         # 读这里,绕过 reload_solution_registry() 把草稿丢掉的问题。
@@ -97,22 +129,6 @@ class EngineSessionCreateMixin:
         # 走 registry 那条路,不会被这个 dict 重复覆盖。
         if session_solution is not None:
             self._session_local_solutions[session_id] = session_solution
-        self._session_manager.create_session(
-            session_id,
-            intent,
-            user_id=user_id,
-            model=model,
-            solution_id=solution.id if solution is not None else None,
-            biz_role_id=resolved_biz_role_id,
-            template_id=template.id.value if template is not None else None,
-            primary_skill_id=primary_skill_id,
-            memory_enabled=memory_enabled,
-            is_persistent=is_persistent,
-            is_headless=is_headless,
-            session_env=session_env,
-            workspace_id=workspace_id,
-            disable_tools=disable_tools,
-        )
         session = self._session_manager.index.get(session_id)
         resolve_user_home = getattr(self, "_resolve_user_home_host_path", None)
         if is_persistent and session is not None and callable(resolve_user_home):
@@ -274,3 +290,7 @@ class EngineSessionCreateMixin:
         thread.join()
         if error is not None:
             raise error
+
+
+def _is_session_id_unique_conflict(exc: sqlite3.IntegrityError) -> bool:
+    return "UNIQUE constraint failed: sessions.id" in str(exc)
