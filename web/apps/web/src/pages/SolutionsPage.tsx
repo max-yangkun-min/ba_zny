@@ -28,7 +28,7 @@ import { cn } from "@/lib/utils"
 export function SolutionsPage() {
   const [, navigate] = useLocation()
   const sessions = useSessionStore((state) => state.sessions)
-  const fetchSessions = useSessionStore((state) => state.fetchSessions)
+  const fetchAllSessions = useSessionStore((state) => state.fetchAllSessions)
   const registerCreatedSession = useSessionStore((state) => state.registerCreatedSession)
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
   const updateSessionIntent = useSessionStore((state) => state.updateSessionIntent)
@@ -43,8 +43,8 @@ export function SolutionsPage() {
   })
 
   useEffect(() => {
-    void fetchSessions().catch(() => {})
-  }, [fetchSessions])
+    void fetchAllSessions().catch(() => {})
+  }, [fetchAllSessions])
 
   useEffect(() => {
     if (selectedSolutionId || solutions.length === 0) return

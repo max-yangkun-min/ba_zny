@@ -43,7 +43,7 @@ type NavState =
 
 export function BladeCoaLayout({ sessionId, solution }: BladeCoaLayoutProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const fetchSessions = useSessionStore((state) => state.fetchSessions)
+  const fetchAllSessions = useSessionStore((state) => state.fetchAllSessions)
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
   const [navCollapsed, setNavCollapsed] = useState(false)
   const navPanelRef = useRef<ImperativePanelHandle>(null)
@@ -55,8 +55,8 @@ export function BladeCoaLayout({ sessionId, solution }: BladeCoaLayoutProps) {
   }, [activeSessionId, sessionId, setActiveSession])
 
   useEffect(() => {
-    void fetchSessions().catch(() => {})
-  }, [fetchSessions])
+    void fetchAllSessions().catch(() => {})
+  }, [fetchAllSessions])
 
   useEffect(() => {
     const panel = navPanelRef.current

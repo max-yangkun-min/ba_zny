@@ -72,10 +72,6 @@ function finishAuth(set: (partial: Partial<AuthState>) => void, payload: { token
     error: null,
   })
   agentSocket?.reconnect()
-  useSessionStore
-    .getState()
-    .fetchSessions()
-    .catch(() => {})
 }
 
 function finishCookieHydration(
@@ -90,10 +86,6 @@ function finishCookieHydration(
     error: null,
   })
   agentSocket?.reconnect()
-  useSessionStore
-    .getState()
-    .fetchSessions()
-    .catch(() => {})
 }
 
 function toUser(info: authApi.UserInfo): User {

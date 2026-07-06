@@ -23,7 +23,7 @@ export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
   const upsertSession = useSessionStore((state) => state.upsertSession)
-  const fetchSessions = useSessionStore((state) => state.fetchSessions)
+  const fetchAllSessions = useSessionStore((state) => state.fetchAllSessions)
   const pushArtifact = useUiStore((s) => s.pushArtifact)
   const artifacts = useUiStore((s) => s.artifacts)
   const activeArtifactIndex = useUiStore((s) => s.activeArtifactIndex)
@@ -57,8 +57,8 @@ export function SolutionAppWorkspace({ sessionId, session, solution }: Props) {
   }, [activeSessionId, session, sessionId, setActiveSession, upsertSession])
 
   useEffect(() => {
-    void fetchSessions().catch(() => {})
-  }, [fetchSessions])
+    void fetchAllSessions().catch(() => {})
+  }, [fetchAllSessions])
 
   const autoSentRef = useRef(false)
   useEffect(() => {

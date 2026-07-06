@@ -92,7 +92,7 @@ function GisRouteBridge({ sessionId }: GisRouteBridgeProps) {
 
       if (!hasSession) {
         try {
-          await sessionStore.fetchSessions()
+          await sessionStore.fetchAllSessions()
           hasSession = useSessionStore.getState().sessions.some((session) => session.id === sessionId)
         } catch {
           // 忽略列表同步失败，继续尝试直接读取会话详情。

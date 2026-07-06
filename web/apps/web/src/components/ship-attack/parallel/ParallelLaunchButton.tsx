@@ -118,7 +118,7 @@ export function ParallelLaunchButton({ variant = "parallel" }: Props = {}) {
     )
 
     // 并行创建完成后异步拉服务器最新列表，让可能的服务端字段（plan_summary 等）就位
-    sessionStore.fetchSessions().catch(() => {})
+    sessionStore.fetchAllSessions().catch(() => {})
   }
 
   const isSingle = variant === "single"
