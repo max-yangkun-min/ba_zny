@@ -47,7 +47,7 @@ from ._docker_reaper import reap_orphans as _reap_orphans
 from .docker_bg import DockerBackgroundMixin, read_last_active
 from .docker_container_create import DockerContainerCreateMixin
 from .docker_exec import DockerExecMixin
-from ._docker_stats import get_docker_client_stats, record_docker_client_call
+from ._docker_stats import get_docker_client_stats
 from .docker_utils import (
     PROXY_ENV_KEYS,
     apply_package_registry_env,
@@ -387,15 +387,10 @@ class DockerSandboxProvider(
                 ) from exc
 
             try:
-                self._record_docker_client_call("client.from_env")
                 self._docker_client = docker.from_env()
             except docker.errors.DockerException as exc:
                 raise SandboxCommError(f"无法连接 Docker daemon: {exc}") from exc
         return self._docker_client
-
-    @staticmethod
-    def _record_docker_client_call(operation: str, count: int = 1) -> None:
-        record_docker_client_call(operation, count=count)
 
     # ------------------------------------------------------------------
     # SandboxProvider Protocol
@@ -467,7 +462,6 @@ class DockerSandboxProvider(
     ) -> bytes:
         container = container or await self._ensure_container("default")
         try:
-            self._record_docker_client_call("containers.get_archive")
             bits, _stat = await _to_thread(container.get_archive, path)
             data = b"".join(bits)
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tar:
@@ -516,7 +510,6 @@ class DockerSandboxProvider(
             info.mtime = int(time.time())
             tar.addfile(info, io.BytesIO(data))
         buf.seek(0)
-        self._record_docker_client_call("containers.put_archive")
         await _to_thread(container.put_archive, parent, buf)
 
     async def list_directory(self, path: str = ".") -> list[LsEntry]:
@@ -577,7 +570,6 @@ class DockerSandboxProvider(
                         self._container_locks.pop(sandbox_type, None)
                         self._image_digests.pop(sandbox_type, None)
                         continue
-                    self._record_docker_client_call("containers.remove")
                     await _to_thread(container.remove, force=True)
                     logger.info(
                         "已停止容器: id=%s, session=%s, type=%s",
@@ -639,7 +631,6 @@ class DockerSandboxProvider(
                     old_id, self._session_id, sandbox_type,
                 )
                 try:
-                    self._record_docker_client_call("containers.remove")
                     await _to_thread(container.remove, force=True)
                 except Exception as exc:
                     import docker.errors
@@ -728,7 +719,6 @@ class DockerSandboxProvider(
             ],
         }
         try:
-            self._record_docker_client_call("containers.list")
             containers = await _to_thread(client.containers.list, all=True, filters=filters)
         except Exception:
             logger.debug(
@@ -757,7 +747,6 @@ class DockerSandboxProvider(
 
             client = self._get_client()
             try:
-                self._record_docker_client_call("containers.get")
                 container = await _to_thread(client.containers.get, name)
                 if persistent_container_mount_mismatch(self, container, sandbox_type, SandboxCreateError):
                     old_id = container.id or container.short_id or name
@@ -774,9 +763,7 @@ class DockerSandboxProvider(
                     container = await self._create_persistent_container_with_retry(sandbox_type, name)
                 if container.status != "running":
                     try:
-                        self._record_docker_client_call("containers.start")
                         await _to_thread(container.start)
-                        self._record_docker_client_call("containers.reload")
                         await _to_thread(container.reload)
                     except docker.errors.APIError as exc:
                         if not is_mount_start_error(exc):
@@ -831,7 +818,6 @@ class DockerSandboxProvider(
         import docker.errors
 
         try:
-            self._record_docker_client_call("containers.remove")
             await _to_thread(container.remove, force=True)
         except docker.errors.NotFound:
             logger.debug("持久沙盒容器 %s 已不存在，继续重建", container_id)
@@ -859,7 +845,6 @@ class DockerSandboxProvider(
         except SandboxCreateError as exc:
             cause = exc.__cause__
             if isinstance(cause, docker.errors.APIError) and "Conflict" in str(cause):
-                self._record_docker_client_call("containers.get")
                 return await _to_thread(client.containers.get, name)
             raise
 
@@ -876,7 +861,6 @@ class DockerSandboxProvider(
             tar.addfile(info, io.BytesIO(data))
         archive.seek(0)
         try:
-            self._record_docker_client_call("containers.put_archive")
             await _to_thread(container.put_archive, "/usr/local/bin", archive.getvalue())
         except Exception as exc:
             raise SandboxCreateError(f"安装 Blade CLI 到沙盒失败: {exc}") from exc
@@ -907,7 +891,6 @@ class DockerSandboxProvider(
 
     def _storage_quota_supported(self, client: Any) -> bool:
         try:
-            self._record_docker_client_call("client.info")
             info = client.info()
         except Exception:
             logger.warning("无法读取 Docker info，跳过容器磁盘配额")
@@ -971,7 +954,6 @@ class DockerSandboxProvider(
         import docker.errors
 
         try:
-            self._record_docker_client_call("containers.reload")
             await asyncio.wait_for(_to_thread(container.reload), timeout=10)
             return container.status == "running"
         except docker.errors.NotFound:
@@ -1016,13 +998,11 @@ class DockerSandboxProvider(
         import docker
 
         try:
-            record_docker_client_call("client.from_env")
             client = docker.from_env()
         except Exception as exc:
             logger.warning("sandbox session 扫描失败: %s", exc)
             return set()
         try:
-            record_docker_client_call("containers.list")
             containers = await _to_thread(
                 client.containers.list,
                 filters={"label": LABEL_SESSION},
@@ -1037,5 +1017,4 @@ class DockerSandboxProvider(
             logger.warning("sandbox session 扫描失败: %s", exc)
             return set()
         finally:
-            record_docker_client_call("client.close")
             await _to_thread(client.close)
