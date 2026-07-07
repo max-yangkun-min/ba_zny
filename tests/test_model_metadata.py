@@ -27,6 +27,38 @@ def test_extract_model_metadata_from_models_payload() -> None:
     assert models.supports_image("deepseek/deepseek-v4-pro") is False
 
 
+def test_model_metadata_resolves_unique_provider_prefixed_model_id() -> None:
+    models = extract_model_capabilities(
+        {
+            "data": [
+                {
+                    "id": "vllm-local/qwen3.5-122b-int4",
+                    "architecture": {"input_modalities": ["text", "image"]},
+                }
+            ]
+        }
+    )
+
+    assert models is not None
+    assert models.resolve_model_id("qwen3.5-122b-int4") == "vllm-local/qwen3.5-122b-int4"
+    assert models.supports_image("qwen3.5-122b-int4") is True
+
+
+def test_model_metadata_does_not_guess_ambiguous_short_model_id() -> None:
+    models = extract_model_capabilities(
+        {
+            "data": [
+                {"id": "provider-a/demo-model", "input_modalities": ["text", "image"]},
+                {"id": "provider-b/demo-model", "input_modalities": ["text"]},
+            ]
+        }
+    )
+
+    assert models is not None
+    assert models.resolve_model_id("demo-model") is None
+    assert models.supports_image("demo-model") is False
+
+
 def test_engine_config_uses_discovered_context_window(monkeypatch) -> None:
     models = extract_model_capabilities(
         {

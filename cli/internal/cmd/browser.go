@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,6 +19,7 @@ import (
 
 const browserWaitMaxSeconds = 30
 const bladeToolDescriptionEnv = "BLADE_TOOL_DESCRIPTION"
+const browserLastScreenshotMetadataPath = ".blade/browser-last-screenshot.json"
 
 type browserCommandRequest struct {
 	SessionID string         `json:"session_id"`
@@ -30,6 +32,14 @@ type browserCommandResp struct {
 	Data  map[string]any `json:"data"`
 	Error string         `json:"error"`
 	Code  string         `json:"code"`
+}
+
+type browserScreenshotMetadata struct {
+	ScreenshotWidth  float64 `json:"screenshot_width"`
+	ScreenshotHeight float64 `json:"screenshot_height"`
+	ViewportWidth    float64 `json:"viewport_width"`
+	ViewportHeight   float64 `json:"viewport_height"`
+	DevicePixelRatio float64 `json:"device_pixel_ratio,omitempty"`
 }
 
 type browserStatusResp struct {
@@ -401,7 +411,11 @@ func newBrowserScreenshotCmd() *cobra.Command {
 			if err := os.WriteFile(path, raw, 0o644); err != nil {
 				return fmt.Errorf("写入截图文件失败: %w", err)
 			}
+			if err := saveBrowserScreenshotMetadata(resp.Data); err != nil {
+				return err
+			}
 			fmt.Fprintf(os.Stdout, "截图已保存：%s\n用 Read 工具查看该图片。\n", path)
+			fmt.Fprint(os.Stdout, renderBrowserScreenshotCoordinateHint(resp.Data))
 			return nil
 		},
 	}
@@ -514,6 +528,9 @@ func renderBrowserRead(data any) string {
 			content += "\n"
 		}
 		b.WriteString(content)
+		if strings.Contains(content, "overlay_summary") {
+			b.WriteString("提示：浮层 ref 仅对当前页面状态有效；点击、输入、滚动或浮层刷新后请重新 read。\n")
+		}
 	} else {
 		fmt.Fprintf(&b, "%v\n", payload)
 	}
@@ -530,6 +547,14 @@ func renderBrowserReadSummary(summary map[string]any) string {
 	parts := []string{}
 	if count, ok := summary["interactive_count"]; ok {
 		parts = append(parts, fmt.Sprintf("可交互元素 %s 个", formatSummaryNumber(count)))
+	}
+	if overlayCount, ok := summary["overlay_count"]; ok && formatSummaryNumber(overlayCount) != "0" {
+		kind, _ := summary["active_overlay_kind"].(string)
+		if strings.TrimSpace(kind) != "" {
+			parts = append(parts, "检测到当前浮层："+strings.TrimSpace(kind))
+		} else {
+			parts = append(parts, "检测到当前浮层")
+		}
 	}
 	if hasDialog, _ := summary["has_dialog"].(bool); hasDialog {
 		dialogTitle := ""
@@ -600,6 +625,110 @@ func formatSummaryStringList(values []any, limit int) string {
 		}
 	}
 	return strings.Join(parts, " / ")
+}
+
+func renderBrowserScreenshotCoordinateHint(data map[string]any) string {
+	width := formatSummaryNumber(data["screenshot_width"])
+	height := formatSummaryNumber(data["screenshot_height"])
+	viewportWidth := formatSummaryNumber(data["viewport_width"])
+	viewportHeight := formatSummaryNumber(data["viewport_height"])
+	dpr := formatSummaryNumber(data["device_pixel_ratio"])
+	if width == "<nil>" || height == "<nil>" || viewportWidth == "<nil>" || viewportHeight == "<nil>" {
+		return ""
+	}
+	if dpr == "<nil>" {
+		dpr = "1"
+	}
+	return fmt.Sprintf(
+		"截图坐标：blade browser click --x/--y 使用网页 viewport CSS pixel。\n本次截图原始尺寸：%sx%s；viewport：%sx%s；devicePixelRatio：%s。\n如果后续 Read 工具显示图片被缩放，请先把缩放图坐标换算回本次截图原始尺寸，再按 screenshot 到 viewport 的比例换算成 viewport 坐标后再点击。\n",
+		width,
+		height,
+		viewportWidth,
+		viewportHeight,
+		dpr,
+	)
+}
+
+func saveBrowserScreenshotMetadata(data map[string]any) error {
+	meta, ok := browserScreenshotMetadataFromData(data)
+	if !ok {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(browserLastScreenshotMetadataPath), 0o755); err != nil {
+		return fmt.Errorf("保存截图坐标元数据失败: %w", err)
+	}
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		return fmt.Errorf("保存截图坐标元数据失败: %w", err)
+	}
+	if err := os.WriteFile(browserLastScreenshotMetadataPath, raw, 0o644); err != nil {
+		return fmt.Errorf("保存截图坐标元数据失败: %w", err)
+	}
+	return nil
+}
+
+func browserScreenshotMetadataFromData(data map[string]any) (browserScreenshotMetadata, bool) {
+	screenshotWidth, ok1 := browserNumber(data["screenshot_width"])
+	screenshotHeight, ok2 := browserNumber(data["screenshot_height"])
+	viewportWidth, ok3 := browserNumber(data["viewport_width"])
+	viewportHeight, ok4 := browserNumber(data["viewport_height"])
+	if !ok1 || !ok2 || !ok3 || !ok4 || screenshotWidth <= 0 || screenshotHeight <= 0 || viewportWidth <= 0 || viewportHeight <= 0 {
+		return browserScreenshotMetadata{}, false
+	}
+	dpr, _ := browserNumber(data["device_pixel_ratio"])
+	return browserScreenshotMetadata{
+		ScreenshotWidth:  screenshotWidth,
+		ScreenshotHeight: screenshotHeight,
+		ViewportWidth:    viewportWidth,
+		ViewportHeight:   viewportHeight,
+		DevicePixelRatio: dpr,
+	}, true
+}
+
+func browserNumber(value any) (float64, bool) {
+	switch typed := value.(type) {
+	case float64:
+		return typed, true
+	case float32:
+		return float64(typed), true
+	case int:
+		return float64(typed), true
+	case int64:
+		return float64(typed), true
+	case json.Number:
+		parsed, err := typed.Float64()
+		return parsed, err == nil
+	case string:
+		parsed, err := strconv.ParseFloat(strings.TrimSpace(typed), 64)
+		return parsed, err == nil
+	default:
+		return 0, false
+	}
+}
+
+func renderBrowserClick(data any) string {
+	payload, ok := data.(map[string]any)
+	if !ok {
+		return "已点击。用 read 或 screenshot 确认页面变化。\n"
+	}
+	hit, _ := payload["hit"].(map[string]any)
+	if len(hit) == 0 {
+		return "已点击。用 read 或 screenshot 确认页面变化。\n"
+	}
+	tag := strings.TrimSpace(fmt.Sprint(hit["tag"]))
+	if tag == "" || tag == "<nil>" {
+		tag = "element"
+	}
+	text := strings.TrimSpace(fmt.Sprint(hit["text"]))
+	rect := strings.TrimSpace(fmt.Sprint(hit["rect"]))
+	label := tag
+	if text != "" && text != "<nil>" {
+		label += fmt.Sprintf(" %q", text)
+	}
+	if rect != "" && rect != "<nil>" {
+		label += " rect=\"" + rect + "\""
+	}
+	return fmt.Sprintf("已点击。命中元素：%s。用 read 或 screenshot 确认页面变化。\n", label)
 }
 
 func addBrowserDescription(args map[string]any, description string) {
@@ -690,6 +819,10 @@ func defaultBrowserDescription(action string, args map[string]any) string {
 func newBrowserClickCmd() *cobra.Command {
 	var ref string
 	var x, y int
+	var fromImageWidth, fromImageHeight int
+	var expectedText string
+	var allowUnknownTarget bool
+	var viewportCoordinatesConfirmed bool
 	var description string
 	c := &cobra.Command{
 		Use:   "click",
@@ -700,26 +833,81 @@ func newBrowserClickCmd() *cobra.Command {
 			if ref != "" {
 				cmdArgs["ref"] = ref
 			} else if cmd.Flags().Changed("x") && cmd.Flags().Changed("y") {
-				cmdArgs["x"] = x
-				cmdArgs["y"] = y
+				if err := validateBrowserCoordinateClick(expectedText, allowUnknownTarget, viewportCoordinatesConfirmed, fromImageWidth, fromImageHeight); err != nil {
+					return err
+				}
+				clickX, clickY, err := browserClickCoordinatesFromFlags(x, y, fromImageWidth, fromImageHeight)
+				if err != nil {
+					return err
+				}
+				cmdArgs["x"] = clickX
+				cmdArgs["y"] = clickY
 			} else {
 				return client.NewInputError("click 需要 --ref，或同时提供 --x 和 --y")
+			}
+			if strings.TrimSpace(expectedText) != "" {
+				cmdArgs["expected_text"] = strings.TrimSpace(expectedText)
 			}
 			addBrowserDescription(cmdArgs, description)
 			resp, err := runBrowserCommand("click", cmdArgs)
 			if err != nil {
 				return err
 			}
-			return format.Render(os.Stdout, currentFormatOptions(), resp, func(any) string {
-				return "已点击。用 read 或 screenshot 确认页面变化。\n"
-			})
+			return format.Render(os.Stdout, currentFormatOptions(), resp.Data, renderBrowserClick)
 		},
 	}
 	c.Flags().StringVar(&ref, "ref", "", "元素引用（read 输出中的 ref_xxx）")
 	c.Flags().IntVar(&x, "x", 0, "点击横坐标")
 	c.Flags().IntVar(&y, "y", 0, "点击纵坐标")
+	c.Flags().IntVar(&fromImageWidth, "from-image-width", 0, "x/y 来自 Read 缩放图时，填写该图显示宽度，CLI 自动换算为 viewport 坐标")
+	c.Flags().IntVar(&fromImageHeight, "from-image-height", 0, "x/y 来自 Read 缩放图时，填写该图显示高度，CLI 自动换算为 viewport 坐标")
+	c.Flags().StringVar(&expectedText, "expect-text", "", "坐标点击前要求命中元素或最近可点击元素包含该文本")
+	c.Flags().BoolVar(&allowUnknownTarget, "allow-unknown-target", false, "显式允许没有目标文本的坐标点击；仅用于无法提供业务文本的低风险目标")
+	c.Flags().BoolVar(&viewportCoordinatesConfirmed, "viewport-coordinates-confirmed", false, "确认 x/y 已是 viewport CSS pixel；截图后使用裸坐标时必须显式声明")
 	c.Flags().StringVar(&description, "description", "", "展示在虚拟鼠标旁的本次动作意图")
 	return c
+}
+
+func validateBrowserCoordinateClick(expectedText string, allowUnknownTarget bool, viewportCoordinatesConfirmed bool, fromImageWidth, fromImageHeight int) error {
+	if strings.TrimSpace(expectedText) == "" && !allowUnknownTarget {
+		return client.NewInputError("坐标点击需要 --expect-text <目标文字>，让插件在点击前校验命中目标；如果确实没有可描述目标，才显式使用 --allow-unknown-target")
+	}
+	hasImageWidth := fromImageWidth > 0
+	hasImageHeight := fromImageHeight > 0
+	if hasImageWidth || hasImageHeight || viewportCoordinatesConfirmed {
+		return nil
+	}
+	if _, err := os.Stat(browserLastScreenshotMetadataPath); err == nil {
+		return client.NewInputError("检测到最近浏览器截图坐标元数据。若 x/y 来自 Read 缩放图，请使用 --from-image-width 和 --from-image-height 让 CLI 换算；若 x/y 已确认是 viewport CSS pixel，请加 --viewport-coordinates-confirmed")
+	}
+	return nil
+}
+
+func browserClickCoordinatesFromFlags(x, y, fromImageWidth, fromImageHeight int) (int, int, error) {
+	hasImageWidth := fromImageWidth > 0
+	hasImageHeight := fromImageHeight > 0
+	if hasImageWidth != hasImageHeight {
+		return 0, 0, client.NewInputError("--from-image-width 和 --from-image-height 必须同时提供")
+	}
+	if !hasImageWidth {
+		return x, y, nil
+	}
+	raw, err := os.ReadFile(browserLastScreenshotMetadataPath)
+	if err != nil {
+		return 0, 0, client.NewInputError("缺少最近截图坐标元数据；请先运行 blade browser screenshot，再用 --from-image-width/--from-image-height 换算缩放图坐标")
+	}
+	var meta browserScreenshotMetadata
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return 0, 0, client.NewInputError("最近截图坐标元数据不可读；请重新运行 blade browser screenshot")
+	}
+	if meta.ScreenshotWidth <= 0 || meta.ScreenshotHeight <= 0 || meta.ViewportWidth <= 0 || meta.ViewportHeight <= 0 {
+		return 0, 0, client.NewInputError("最近截图坐标元数据不完整；请重新运行 blade browser screenshot")
+	}
+	rawX := float64(x) * meta.ScreenshotWidth / float64(fromImageWidth)
+	rawY := float64(y) * meta.ScreenshotHeight / float64(fromImageHeight)
+	clickX := int(math.Round(rawX * meta.ViewportWidth / meta.ScreenshotWidth))
+	clickY := int(math.Round(rawY * meta.ViewportHeight / meta.ScreenshotHeight))
+	return clickX, clickY, nil
 }
 
 func newBrowserDragCmd() *cobra.Command {

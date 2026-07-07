@@ -275,6 +275,222 @@
     );
   }
 
+  function classifyOverlay(el) {
+    const role = el.getAttribute?.("role") || "";
+    const className = String(el.className || "");
+    const tag = el.tagName?.toLowerCase?.() || "";
+    if (tag === "dialog" || role === "dialog" || role === "alertdialog" || el.getAttribute?.("aria-modal") === "true" || /(modal|dialog|drawer|ant-modal|el-dialog)/i.test(className)) {
+      return "dialog";
+    }
+    if (role === "listbox" || el.querySelector?.("[role='option']") || /(select-dropdown|select__popper|autocomplete|suggestion)/i.test(className)) {
+      return "listbox";
+    }
+    if (role === "menu" || role === "menubar" || el.querySelector?.("[role='menuitem'],[role='menuitemcheckbox'],[role='menuitemradio']") || /(dropdown|menu|popover|popup|popper)/i.test(className)) {
+      return "menu";
+    }
+    return "";
+  }
+
+  function isVisibleOverlay(el) {
+    if (!el || !isVisible(el) || !isHitTestVisible(el)) return false;
+    if (el.closest?.("#pi-stop-container, #pi-stop-button, #pi-phantom-cursor, #pi-cursor, #pi-agent-intent-bubble")) return false;
+    const kind = classifyOverlay(el);
+    if (!kind) return false;
+    const rect = el.getBoundingClientRect();
+    const viewportArea = Math.max(1, window.innerWidth * window.innerHeight);
+    const area = rect.width * rect.height;
+    if (area > viewportArea * 0.75 && kind !== "dialog") return false;
+    if (rect.width < 24 || rect.height < 20) return false;
+    if (kind === "dialog") return visibleText(el, 400).length > 0;
+    return collectOverlayItems(el, kind).length > 0;
+  }
+
+  function overlayContainerFor(node) {
+    return node.closest?.(
+      "[role='menu'],[role='menubar'],[role='listbox'],[role='dialog'],[role='alertdialog'],[aria-modal='true'],dialog,.ant-dropdown,.ant-select-dropdown,.ant-modal,.ant-modal-wrap,.ant-popover,.el-select__popper,.el-dialog,.el-overlay,.el-popper,[data-radix-popper-content-wrapper],[data-radix-select-content],.radix-popover-content"
+    ) || node.parentElement || node;
+  }
+
+  function collectVisibleOverlays() {
+    const selector = [
+      "dialog",
+      "[role='dialog']",
+      "[role='alertdialog']",
+      "[aria-modal='true']",
+      "[role='menu']",
+      "[role='menubar']",
+      "[role='menuitem']",
+      "[role='menuitemcheckbox']",
+      "[role='menuitemradio']",
+      "[role='listbox']",
+      "[role='option']",
+      ".ant-modal",
+      ".ant-modal-wrap",
+      ".ant-dropdown",
+      ".ant-select-dropdown",
+      ".ant-popover",
+      ".el-dialog",
+      ".el-overlay",
+      ".el-select__popper",
+      ".el-popper",
+      "[data-radix-popper-content-wrapper]",
+      "[data-radix-select-content]",
+      ".radix-popover-content",
+    ].join(",");
+    const seen = new Set();
+    return Array.from(document.querySelectorAll(selector))
+      .map(overlayContainerFor)
+      .filter((node) => {
+        if (!node || seen.has(node)) return false;
+        seen.add(node);
+        return isVisibleOverlay(node);
+      })
+      .sort((a, b) => {
+        const az = Number.parseInt(getComputedStyle(a).zIndex || "0", 10) || 0;
+        const bz = Number.parseInt(getComputedStyle(b).zIndex || "0", 10) || 0;
+        return bz - az;
+      })
+      .slice(0, 8);
+  }
+
+  function nearestClickableOverlayItem(node, container) {
+    const clickable = node.closest?.("button,a,[role='menuitem'],[role='menuitemcheckbox'],[role='menuitemradio'],[role='option'],[role='button'],[tabindex]");
+    if (clickable && container.contains(clickable)) return clickable;
+    return node;
+  }
+
+  function collectOverlayItems(container, kind) {
+    const selector = kind === "dialog"
+      ? "button,a,input,select,textarea,[role='button'],[role='menuitem'],[role='option']"
+      : "button,a,[role='menuitem'],[role='menuitemcheckbox'],[role='menuitemradio'],[role='option'],[role='button'],li,[tabindex]";
+    const seen = new Set();
+    return Array.from(container.querySelectorAll(selector))
+      .map((node) => nearestClickableOverlayItem(node, container))
+      .filter((node) => {
+        if (!node || seen.has(node) || !isVisible(node)) return false;
+        seen.add(node);
+        if (node.closest?.("#pi-stop-container, #pi-stop-button, #pi-phantom-cursor, #pi-cursor, #pi-agent-intent-bubble")) return false;
+        const label = cleanText(getLabel(node) || directVisibleText(node, 120), 120);
+        if (!label) return false;
+        if (node === container && kind !== "dialog") return false;
+        return true;
+      })
+      .slice(0, kind === "dialog" ? 12 : 40);
+  }
+
+  function cardLabel(node) {
+    const explicit = cleanText(getLabel(node) || node.getAttribute?.("aria-label") || node.getAttribute?.("title"), 100);
+    if (explicit) return explicit;
+    const titleNode = node.querySelector?.(
+      "h1,h2,h3,h4,h5,h6,[role='heading'],[class*='title'],[class*='name'],[class*='Title'],[class*='Name']"
+    );
+    const title = cleanText(titleNode?.innerText || titleNode?.textContent, 100);
+    if (title) return title;
+    const rawLines = String(node.innerText || node.textContent || "")
+      .split(/\n+/)
+      .map((line) => cleanText(line, 100))
+      .filter(Boolean);
+    return rawLines.find((line) => line.length >= 2) || "";
+  }
+
+  function isLikelyDialogCard(node, container, actionNodes) {
+    if (!node || node === container || actionNodes.has(node) || !isVisible(node) || !isHitTestVisible(node)) return false;
+    if (node.closest?.("#pi-stop-container, #pi-stop-button, #pi-phantom-cursor, #pi-cursor, #pi-agent-intent-bubble")) return false;
+    if (node.closest?.("button,a,input,select,textarea,[role='button'],[role='menuitem'],[role='option']")) return false;
+    const rect = node.getBoundingClientRect();
+    const containerRect = container.getBoundingClientRect();
+    const viewportArea = Math.max(1, window.innerWidth * window.innerHeight);
+    const area = rect.width * rect.height;
+    if (rect.width < 96 || rect.height < 56) return false;
+    if (area < 6000 || area > viewportArea * 0.18) return false;
+    if (rect.width > containerRect.width * 0.6 || rect.height > containerRect.height * 0.55) return false;
+    const label = cardLabel(node);
+    if (!label || label.length > 80) return false;
+    const className = String(node.className || "");
+    const role = node.getAttribute?.("role") || "";
+    const style = getComputedStyle(node);
+    const hasCardSignal =
+      role === "listitem" ||
+      role === "article" ||
+      style.cursor === "pointer" ||
+      /(card|template|tpl|gallery|recommend|blank|cover|item|grid|tile)/i.test(className) ||
+      Boolean(node.querySelector?.("img,svg,canvas,[class*='cover'],[class*='icon'],[class*='Icon']"));
+    if (!hasCardSignal) return false;
+    return true;
+  }
+
+  function collectDialogCards(container, actionItems) {
+    const actionNodes = new Set(actionItems || []);
+    const seen = new Set();
+    const selector = [
+      "article",
+      "section",
+      "li",
+      "[role='listitem']",
+      "[class*='card']",
+      "[class*='Card']",
+      "[class*='template']",
+      "[class*='Template']",
+      "[class*='item']",
+      "[class*='Item']",
+      "[class*='tile']",
+      "[class*='Tile']",
+      "[class*='cover']",
+      "[class*='Cover']",
+      "div",
+    ].join(",");
+    return Array.from(container.querySelectorAll(selector))
+      .filter((node) => {
+        if (seen.has(node) || !isLikelyDialogCard(node, container, actionNodes)) return false;
+        seen.add(node);
+        return true;
+      })
+      .filter((node, _index, nodes) => !nodes.some((other) => other !== node && node.contains(other) && cardLabel(other) === cardLabel(node)))
+      .slice(0, 16);
+  }
+
+  function renderOverlaySummaries() {
+    return collectVisibleOverlays()
+      .map((overlay, index) => {
+        const kind = classifyOverlay(overlay) || "unknown_overlay";
+        const ref = assignRef(overlay);
+        const label = cleanText(popupTitle(overlay) || getLabel(overlay) || nearestContext(overlay) || kind, 80);
+        const lines = [
+          `overlay_summary ${index + 1}: kind="${kind}" [${ref}] label="${escapeAttr(label)}" rect="${rectSummary(overlay)}"`,
+        ];
+        const items = collectOverlayItems(overlay, kind);
+        items.forEach((item, itemIndex) => {
+          const itemRef = assignRef(item);
+          const itemLabel = cleanText(getLabel(item) || directVisibleText(item, 120), 120);
+          const role = getRole(item);
+          const prefix = kind === "dialog" ? "action" : kind === "listbox" ? "option" : "item";
+          const attrs = [
+            `label="${escapeAttr(itemLabel)}"`,
+            `role="${escapeAttr(role)}"`,
+            `rect="${rectSummary(item)}"`,
+          ];
+          if (kind === "listbox") {
+            attrs.push(`selected="${item.getAttribute("aria-selected") || "false"}"`);
+          }
+          lines.push(` ${prefix} ${itemIndex + 1}: [${itemRef}] ${attrs.join(" ")}`);
+        });
+        if (kind === "dialog") {
+          collectDialogCards(overlay, items).forEach((card, cardIndex) => {
+            const cardRef = assignRef(card);
+            const attrs = [
+              `label="${escapeAttr(cardLabel(card))}"`,
+              'role="card"',
+              'recommended_action="click"',
+              `rect="${rectSummary(card)}"`,
+            ];
+            lines.push(` card ${cardIndex + 1}: [${cardRef}] ${attrs.join(" ")}`);
+          });
+        }
+        return lines.join("\n");
+      })
+      .join("\n");
+  }
+
   function pageSummary(interactiveCount) {
     const active = document.activeElement;
     const activeRegion = active && active !== document.body
@@ -282,8 +498,11 @@
       : "";
     const conversation = conversationStateSummary();
     const popup = controlPopupSummary();
+    const overlays = collectVisibleOverlays();
     return {
       interactive_count: interactiveCount,
+      overlay_count: overlays.length,
+      active_overlay_kind: overlays.length > 0 ? classifyOverlay(overlays[0]) : "",
       has_dialog: popup.blockingDialogs.length > 0,
       has_control_popup: popup.hasControlPopup,
       active_popup_type: popup.type,
@@ -1139,10 +1358,16 @@
       }
     });
 
+    const looksLikeUploadText = (node) => {
+      const text = String(node?.innerText || node?.textContent || node?.getAttribute?.("aria-label") || "")
+        .replace(/\s+/g, " ")
+        .trim();
+      return /上传|附件|选择文件|选择附件|upload|file/i.test(text);
+    };
     const uploadNodes = [
       ...Array.from(document.querySelectorAll("input[type='file']")),
       ...Array.from(document.querySelectorAll(".el-upload,.ant-upload,[class*='upload']"))
-        .filter(isVisible),
+        .filter((node) => isVisible(node) && (node.querySelector?.("input[type='file']") || looksLikeUploadText(node))),
     ];
     const uploads = uploadNodes
       .filter((node, index, arr) => arr.indexOf(node) === index)
@@ -1299,7 +1524,7 @@
       }
 
       let output = lines.join("\n");
-      const summaries = !refId ? [tableSummaries(), businessStateSummaries(), complexControlSummaries()].filter(Boolean).join("\n\n") : "";
+      const summaries = !refId ? [renderOverlaySummaries(), tableSummaries(), businessStateSummaries(), complexControlSummaries()].filter(Boolean).join("\n\n") : "";
       if (summaries) {
         output = `${summaries}\n\n${output}`;
       }

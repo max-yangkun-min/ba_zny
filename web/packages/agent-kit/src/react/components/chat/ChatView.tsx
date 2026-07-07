@@ -12,7 +12,7 @@ import type { ChatViewCustomization } from "./customization"
 export interface ChatViewProps extends ChatViewCustomization {
   sessionId: string
   renderAttachments?: () => ReactNode
-  onBeforeSend?: (content: MessageContent) => MessageContent
+  onBeforeSend?: (content: MessageContent) => MessageContent | Promise<MessageContent>
   onCommand?: (commandId: string) => void | Promise<void>
   canShareSession?: boolean
   onResyncSkills?: () => void

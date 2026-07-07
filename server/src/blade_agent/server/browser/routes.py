@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import logging
+import re
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -188,9 +190,16 @@ async def _dispatch(
     elif kind == "register":
         bindings = message.get("bindings")
         if isinstance(bindings, list):
-            await manager.restore_bindings(
-                client, [b for b in bindings if _binding_allowed(client, b)]
-            )
+            allowed_bindings = [b for b in bindings if _binding_allowed(client, b)]
+            await manager.restore_bindings(client, allowed_bindings)
+            for item in allowed_bindings:
+                await client.send(
+                    {
+                        "type": "bound",
+                        "tab_id": item["tab_id"],
+                        "session_id": item["session_id"],
+                    }
+                )
     elif kind == "bind":
         if _binding_allowed(client, message):
             await manager.bind(
@@ -199,6 +208,13 @@ async def _dispatch(
                 session_id=message["session_id"],
                 url=message.get("url") if isinstance(message.get("url"), str) else None,
                 title=message.get("title") if isinstance(message.get("title"), str) else None,
+            )
+            await client.send(
+                {
+                    "type": "bound",
+                    "tab_id": message["tab_id"],
+                    "session_id": message["session_id"],
+                }
             )
     elif kind == "unbind":
         tab_id = message.get("tab_id")
@@ -282,6 +298,7 @@ async def get_browser_status(
 # ---------------------------------------------------------------------------
 
 _EXTENSION_IMAGE_DIR = Path("/app/browser-extension")  # release 镜像内的固定路径
+_CONFIG_JS_NAME = "config.js"
 
 
 def _extension_dir() -> Path | None:
@@ -296,18 +313,47 @@ def _extension_dir() -> Path | None:
 
 
 @router.get("/api/browser/extension.zip")
-async def download_extension(user_id: str = Depends(get_current_user_id)) -> Response:
+async def download_extension(
+    request: Request,
+    user_id: str = Depends(get_current_user_id),
+) -> Response:
     source = _extension_dir()
     if source is None:
         raise HTTPException(404, "插件目录不存在，请检查部署")
+    server_url = _public_server_url(request)
     # 目录很小，每次现场打包，不做缓存
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(source.rglob("*")):
             if path.is_file():
-                archive.write(path, f"blade-browser-extension/{path.relative_to(source)}")
+                relative_path = path.relative_to(source)
+                archive_path = f"blade-browser-extension/{relative_path}"
+                if relative_path.as_posix() == _CONFIG_JS_NAME:
+                    archive.writestr(archive_path, _packaged_extension_config(path, server_url))
+                else:
+                    archive.write(path, archive_path)
     return Response(
         content=buffer.getvalue(),
         media_type="application/zip",
         headers={"Content-Disposition": 'attachment; filename="blade-browser-extension.zip"'},
+    )
+
+
+def _public_server_url(request: Request) -> str:
+    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip()
+    forwarded_host = request.headers.get("x-forwarded-host", "").split(",", 1)[0].strip()
+    proto = forwarded_proto or request.url.scheme
+    host = forwarded_host or request.headers.get("host") or request.url.netloc
+    if proto in {"http", "https"} and host:
+        return f"{proto}://{host}".rstrip("/")
+    return str(request.base_url).rstrip("/")
+
+
+def _packaged_extension_config(config_path: Path, server_url: str) -> str:
+    source = config_path.read_text(encoding="utf-8")
+    return re.sub(
+        r'export const DEFAULT_BA_URL = ".*?";',
+        f"export const DEFAULT_BA_URL = {json.dumps(server_url)};",
+        source,
+        count=1,
     )

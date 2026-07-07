@@ -277,6 +277,9 @@ class _FakeEngine:
 
 @pytest.fixture()
 def harness(tmp_path: Path, monkeypatch):
+    from blade_agent.host.llm import config as llm_config
+
+    monkeypatch.setattr(llm_config, "verify_tool_call", lambda *_args, **_kwargs: True)
     workspace = tmp_path / "workspace"
     skills = tmp_path / "skills"
     workspace.mkdir()
@@ -409,8 +412,9 @@ def test_ws_auth_ok_and_status(harness) -> None:
         reply = _auth_ws(ws, harness.key)
         assert reply["type"] == "auth_ok"
         ws.send_json({"type": "bind", "tab_id": 7, "session_id": "sess-1"})
+        assert ws.receive_json() == {"type": "bound", "tab_id": 7, "session_id": "sess-1"}
         ws.send_json({"type": "ping"})
-        assert ws.receive_json() == {"type": "pong"}  # ping 回包，也保证 bind 已处理
+        assert ws.receive_json() == {"type": "pong"}
 
         resp = harness.client.get(
             "/api/browser/status",
@@ -421,6 +425,20 @@ def test_ws_auth_ok_and_status(harness) -> None:
         body = resp.json()
         assert body["online"] is True
         assert body["bound_tab"]["tab_id"] == 7
+
+
+def test_ws_register_restores_bindings_and_ack(harness) -> None:
+    with harness.client.websocket_connect("/api/browser/ws") as ws:
+        _auth_ws(ws, harness.key)
+        ws.send_json({"type": "register", "bindings": [{"tab_id": 7, "session_id": "sess-1"}]})
+        assert ws.receive_json() == {"type": "bound", "tab_id": 7, "session_id": "sess-1"}
+
+        resp = harness.client.get(
+            "/api/browser/status",
+            params={"session_id": "sess-1"},
+            headers={"Authorization": f"Bearer {harness.key}"},
+        )
+        assert resp.json()["bound_tab"]["tab_id"] == 7
 
 
 def test_ws_bind_rejected_for_foreign_session(harness) -> None:

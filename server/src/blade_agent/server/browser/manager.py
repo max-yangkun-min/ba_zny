@@ -226,12 +226,21 @@ class BrowserChannelManager:
     ) -> dict[str, Any]:
         """下发指令并等待插件回包。
 
-        ``open`` 路由到该用户最新连接的插件实例并在成功后建立绑定；
-        其余 action 必须已有绑定，路由到绑定所在的插件连接。
+        ``open`` 首次使用时路由到该用户最新连接的插件实例；如果会话已经绑定
+        tab，则从当前绑定 tab 发起 open，让插件能把新页面继承到同一浏览器助手
+        上下文。其余 action 必须已有绑定，路由到绑定所在的插件连接。
         """
         if action == "open":
-            client = self._latest_client(user_id)
-            tab_id = None
+            binding = self._bindings.get(session_id)
+            if binding is not None and binding.user_id == user_id:
+                client = self._clients.get(user_id, {}).get(binding.client_id)
+                if client is None:
+                    self._remove_binding(session_id)
+                    raise _offline_error()
+                tab_id = binding.tab_id
+            else:
+                client = self._latest_client(user_id)
+                tab_id = None
         else:
             binding = self._bindings.get(session_id)
             if binding is None or binding.user_id != user_id:

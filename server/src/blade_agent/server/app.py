@@ -52,6 +52,8 @@ from .routes import (
     api_keys,
     config,
     env,
+    extension_auth,
+    extension_chat,
     frontend_config,
     gis,
     health,
@@ -610,6 +612,8 @@ def create_app(
     app.include_router(config.router)
     app.include_router(health.router)
     app.include_router(auth.router, prefix="/api/auth")
+    app.include_router(extension_auth.router)
+    app.include_router(extension_chat.router)
     app.include_router(gis.router)
     app.include_router(skill_data.router)
     app.include_router(solution_name.router)

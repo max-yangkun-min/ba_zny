@@ -225,6 +225,35 @@ func TestBrowserReadRendersControlPopupSummary(t *testing.T) {
 	}
 }
 
+func TestBrowserReadRendersOverlaySummaryAsPrimaryHint(t *testing.T) {
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, map[string]any{
+			"ok": true,
+			"data": map[string]any{
+				"pageContent": strings.Join([]string{
+					`overlay_summary 1: kind="menu" [ref_201] label="新建" rect="311,137,344x491"`,
+					` item 1: [ref_202] label="文档" role="menuitem" rect="328,193,312x40"`,
+				}, "\n"),
+				"summary": map[string]any{
+					"interactive_count":   4,
+					"overlay_count":       1,
+					"active_overlay_kind": "menu",
+				},
+			},
+		})
+	})
+
+	out, err := runBrowserForTest(t, server.URL, "browser", "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"检测到当前浮层：menu", "overlay_summary 1", "文档", "浮层 ref 仅对当前页面状态有效"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
 func TestBrowserReadSendsScopeArgs(t *testing.T) {
 	var got browserCommandRequest
 	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -332,6 +361,223 @@ func TestBrowserClickSendsDescription(t *testing.T) {
 	}
 	if got.Action != "click" || got.Args["description"] != "点击客户" {
 		t.Fatalf("request = %#v", got)
+	}
+}
+
+func TestBrowserClickRendersCoordinateHit(t *testing.T) {
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, map[string]any{
+			"ok": true,
+			"data": map[string]any{
+				"hit": map[string]any{
+					"tag":  "button",
+					"text": "知识库",
+					"role": "button",
+					"rect": "8,179,280x36",
+				},
+			},
+		})
+	})
+
+	out, err := runBrowserForTest(t, server.URL, "browser", "click", "--x", "280", "--y", "180", "--expect-text", "知识库", "--viewport-coordinates-confirmed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"已点击", "命中元素：button \"知识库\"", "8,179,280x36"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestBrowserClickRejectsCoordinateWithoutExpectedText(t *testing.T) {
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("should not reach server")
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "click", "--x", "288", "--y", "308")
+	if err == nil || ExitCodeFor(err) != 2 {
+		t.Fatalf("expected input error, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "--expect-text") || !strings.Contains(err.Error(), "--allow-unknown-target") {
+		t.Fatalf("error should mention coordinate guard flags, got %v", err)
+	}
+}
+
+func TestBrowserClickSendsExpectedTextForCoordinateGuard(t *testing.T) {
+	var got browserCommandRequest
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		writeJSON(t, w, map[string]any{"ok": true, "data": map[string]any{"success": true}})
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "click", "--x", "60", "--y", "580", "--expect-text", "工作周报", "--viewport-coordinates-confirmed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Args["expected_text"] != "工作周报" {
+		t.Fatalf("expected_text args = %#v", got.Args)
+	}
+}
+
+func TestBrowserClickRejectsAmbiguousCoordinatesAfterScreenshot(t *testing.T) {
+	t.Chdir(t.TempDir())
+	payload := base64.StdEncoding.EncodeToString([]byte("fake-png-bytes"))
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var got browserCommandRequest
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		switch got.Action {
+		case "screenshot":
+			writeJSON(t, w, map[string]any{
+				"ok": true,
+				"data": map[string]any{
+					"image":             payload,
+					"format":            "png",
+					"screenshot_width":  1411,
+					"screenshot_height": 937,
+					"viewport_width":    1411,
+					"viewport_height":   937,
+				},
+			})
+		case "click":
+			t.Fatal("click command should not be sent")
+		default:
+			t.Fatalf("unexpected action %s", got.Action)
+		}
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "screenshot", "-o", filepath.Join(t.TempDir(), "shot.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = runBrowserForTest(t, server.URL, "browser", "click", "--x", "288", "--y", "308", "--expect-text", "Are you a robot?")
+	if err == nil || ExitCodeFor(err) != 2 {
+		t.Fatalf("expected input error, got %v", err)
+	}
+	for _, want := range []string{"--from-image-width", "--from-image-height", "--viewport-coordinates-confirmed"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error missing %q: %v", want, err)
+		}
+	}
+}
+
+func TestBrowserClickAllowsConfirmedViewportCoordinatesAfterScreenshot(t *testing.T) {
+	t.Chdir(t.TempDir())
+	payload := base64.StdEncoding.EncodeToString([]byte("fake-png-bytes"))
+	var clicked browserCommandRequest
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var got browserCommandRequest
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		switch got.Action {
+		case "screenshot":
+			writeJSON(t, w, map[string]any{
+				"ok": true,
+				"data": map[string]any{
+					"image":             payload,
+					"format":            "png",
+					"screenshot_width":  1411,
+					"screenshot_height": 937,
+					"viewport_width":    1411,
+					"viewport_height":   937,
+				},
+			})
+		case "click":
+			clicked = got
+			writeJSON(t, w, map[string]any{"ok": true, "data": map[string]any{"success": true}})
+		default:
+			t.Fatalf("unexpected action %s", got.Action)
+		}
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "screenshot", "-o", filepath.Join(t.TempDir(), "shot.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = runBrowserForTest(
+		t,
+		server.URL,
+		"browser",
+		"click",
+		"--x",
+		"408",
+		"--y",
+		"248",
+		"--expect-text",
+		"Are you a robot?",
+		"--viewport-coordinates-confirmed",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clicked.Args["x"] != float64(408) || clicked.Args["y"] != float64(248) {
+		t.Fatalf("click args = %#v", clicked.Args)
+	}
+	if clicked.Args["expected_text"] != "Are you a robot?" {
+		t.Fatalf("expected text args = %#v", clicked.Args)
+	}
+}
+
+func TestBrowserClickConvertsScaledImageCoordinatesUsingLastScreenshot(t *testing.T) {
+	t.Chdir(t.TempDir())
+	payload := base64.StdEncoding.EncodeToString([]byte("fake-png-bytes"))
+	var clicked browserCommandRequest
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var got browserCommandRequest
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		switch got.Action {
+		case "screenshot":
+			writeJSON(t, w, map[string]any{
+				"ok": true,
+				"data": map[string]any{
+					"image":             payload,
+					"format":            "png",
+					"screenshot_width":  1411,
+					"screenshot_height": 937,
+					"viewport_width":    1411,
+					"viewport_height":   937,
+				},
+			})
+		case "click":
+			clicked = got
+			writeJSON(t, w, map[string]any{"ok": true, "data": map[string]any{"success": true}})
+		default:
+			t.Fatalf("unexpected action %s", got.Action)
+		}
+	})
+
+	_, err := runBrowserForTest(t, server.URL, "browser", "screenshot", "-o", filepath.Join(t.TempDir(), "shot.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = runBrowserForTest(
+		t,
+		server.URL,
+		"browser",
+		"click",
+		"--x",
+		"370",
+		"--y",
+		"820",
+		"--from-image-width",
+		"1280",
+		"--from-image-height",
+		"850",
+		"--expect-text",
+		"Are you a robot?",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clicked.Args["x"] != float64(408) || clicked.Args["y"] != float64(904) {
+		t.Fatalf("converted click args = %#v", clicked.Args)
 	}
 }
 
@@ -892,6 +1138,40 @@ func TestBrowserScreenshotWritesFile(t *testing.T) {
 	}
 	if string(raw) != "fake-png-bytes" {
 		t.Fatalf("file content = %q", raw)
+	}
+}
+
+func TestBrowserScreenshotRendersCoordinateMetadata(t *testing.T) {
+	payload := base64.StdEncoding.EncodeToString([]byte("fake-png-bytes"))
+	server := browserServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, map[string]any{
+			"ok": true,
+			"data": map[string]any{
+				"image":              payload,
+				"format":             "png",
+				"screenshot_width":   2822,
+				"screenshot_height":  1762,
+				"viewport_width":     1411,
+				"viewport_height":    881,
+				"device_pixel_ratio": 2,
+				"coordinate_space":   "viewport_css_pixel",
+			},
+		})
+	})
+
+	outPath := filepath.Join(t.TempDir(), "shot.png")
+	out, err := runBrowserForTest(t, server.URL, "browser", "screenshot", "-o", outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"截图坐标：blade browser click --x/--y 使用网页 viewport CSS pixel",
+		"本次截图原始尺寸：2822x1762；viewport：1411x881；devicePixelRatio：2",
+		"如果后续 Read 工具显示图片被缩放",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
+		}
 	}
 }
 

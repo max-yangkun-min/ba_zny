@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process"
+import { execFileSync, execSync } from "node:child_process"
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -11,6 +11,7 @@ const restPath = resolve(typesDir, "rest.ts")
 const socketPath = resolve(typesDir, "socket-events.ts")
 const openApiSnapshotPath = resolve(packageDir, ".openapi-snapshot.json")
 const backendUrl = (process.env.BACKEND_URL ?? "http://localhost:8020").replace(/\/+$/, "")
+const pnpmBin = process.platform === "win32" ? "pnpm.cmd" : "pnpm"
 
 mkdirSync(typesDir, { recursive: true })
 
@@ -28,11 +29,18 @@ async function generateRestTypes() {
   const schema = await response.json()
   uniquifyOperationIds(schema)
   writeFileSync(openApiSnapshotPath, `${JSON.stringify(schema, null, 2)}\n`)
-  execFileSync(
-    "pnpm",
-    ["exec", "openapi-typescript", openApiSnapshotPath, "-o", restPath],
-    { cwd: packageDir, stdio: "inherit" },
-  )
+  if (process.platform === "win32") {
+    execSync(
+      `${pnpmBin} exec openapi-typescript "${openApiSnapshotPath}" -o "${restPath}"`,
+      { cwd: packageDir, stdio: "inherit" },
+    )
+  } else {
+    execFileSync(
+      pnpmBin,
+      ["exec", "openapi-typescript", openApiSnapshotPath, "-o", restPath],
+      { cwd: packageDir, stdio: "inherit" },
+    )
+  }
   rmSync(openApiSnapshotPath, { force: true })
 }
 

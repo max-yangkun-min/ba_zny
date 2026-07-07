@@ -114,7 +114,7 @@ interface Props {
   mode?: SessionMode
   onToggleMode?: () => void
   renderAttachments?: () => ReactNode
-  onBeforeSend?: (content: MessageContent) => MessageContent
+  onBeforeSend?: (content: MessageContent) => MessageContent | Promise<MessageContent>
   /**
    * Creates (or returns) a session to upload pending attachments into when
    * the composer has files but no active session yet. The returned id is
@@ -345,11 +345,11 @@ function isImageAttachment(
   return attachment.kind === "file" && attachment.mimeType.startsWith("image/")
 }
 
-export function buildSubmitPayload(
+export async function buildSubmitPayload(
   text: string,
   attachments: ComposerAttachment[],
   pendingContexts: { label: string; content: string; imageUrl?: string }[],
-  onBeforeSend?: (content: MessageContent) => MessageContent,
+  onBeforeSend?: (content: MessageContent) => MessageContent | Promise<MessageContent>,
 ) {
   const validAttachments = attachments.filter((attachment) => attachment.status !== "failed")
   const payload = buildMessageContent(text, validAttachments)
@@ -380,7 +380,7 @@ export function buildSubmitPayload(
           : contextParts
         : [...contextParts, ...payload]
 
-  return onBeforeSend ? onBeforeSend(mergedPayload) : mergedPayload
+  return onBeforeSend ? await onBeforeSend(mergedPayload) : mergedPayload
 }
 
 function estimateTokenCount(text: string): number {
@@ -1803,7 +1803,7 @@ export function ChatInput({
       }
 
       const activePendingContexts = pendingContexts ?? []
-      const nextPayload = buildSubmitPayload(
+      const nextPayload = await buildSubmitPayload(
         text,
         updatedAttachments,
         activePendingContexts,

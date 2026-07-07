@@ -43,6 +43,36 @@ def test_multimodal_policy_uses_request_model_capabilities(monkeypatch) -> None:
     assert policy.source == "remote"
 
 
+def test_multimodal_policy_uses_unique_provider_prefixed_model_capabilities(monkeypatch) -> None:
+    model_capabilities.clear_model_capabilities_cache_for_tests()
+    monkeypatch.setenv("MODEL_ID", "qwen3.5-122b-int4")
+    monkeypatch.setenv("BASE_URL", "http://model.test/v1")
+
+    monkeypatch.setattr(
+        model_capabilities.httpx,
+        "get",
+        lambda *args, **kwargs: httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "vllm-local/qwen3.5-122b-int4",
+                        "architecture": {"input_modalities": ["text", "image"]},
+                    }
+                ]
+            },
+        ),
+    )
+
+    policy = build_multimodal_policy(
+        profile=None,
+        llm_config=LLMRequestConfig(model="qwen3.5-122b-int4"),
+    )
+
+    assert policy.supports_image_input is True
+    assert policy.source == "remote"
+
+
 def test_multimodal_policy_falls_back_to_text_only_when_capability_unknown(monkeypatch) -> None:
     model_capabilities.clear_model_capabilities_cache_for_tests()
     monkeypatch.setenv("MODEL_ID", "unknown-model")

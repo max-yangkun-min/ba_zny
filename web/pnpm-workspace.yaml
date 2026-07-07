@@ -1,6 +1,7 @@
 packages:
   - packages/*
   - apps/*
+  - ../browser-extension
 
 onlyBuiltDependencies:
   - '@biomejs/biome'

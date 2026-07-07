@@ -39,7 +39,7 @@ def build_multimodal_policy(
         return MultimodalPolicy(model=model, supports_image_input=False, source="runtime")
 
     capabilities = fetch_model_capabilities(base_url=api_base, api_key=api_key)
-    if capabilities is not None and model in capabilities.input_modalities_by_id:
+    if capabilities is not None and capabilities.resolve_model_id(model) is not None:
         return MultimodalPolicy(
             model=model,
             supports_image_input=capabilities.supports_image(

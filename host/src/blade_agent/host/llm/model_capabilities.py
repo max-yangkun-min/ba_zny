@@ -24,17 +24,34 @@ class ExtractedModels:
     context_window_by_id: dict[str, int] = field(default_factory=dict)
     tokenizer_family_by_id: dict[str, str] = field(default_factory=dict)
 
+    def resolve_model_id(self, model: str) -> str | None:
+        model = model.strip()
+        if not model:
+            return None
+        if model in self.input_modalities_by_id:
+            return model
+
+        matches = [
+            model_id
+            for model_id in self.input_modalities_by_id
+            if model_id.rsplit("/", 1)[-1] == model
+        ]
+        return matches[0] if len(matches) == 1 else None
+
     def supports_image(self, model: str, *, supports_vision: bool = True) -> bool:
         if not supports_vision:
             return False
-        modalities = self.input_modalities_by_id.get(model)
+        resolved_model = self.resolve_model_id(model)
+        modalities = self.input_modalities_by_id.get(resolved_model or "")
         return bool(modalities and "image" in modalities)
 
     def context_window(self, model: str) -> int | None:
-        return self.context_window_by_id.get(model)
+        resolved_model = self.resolve_model_id(model)
+        return self.context_window_by_id.get(resolved_model or "")
 
     def tokenizer_family(self, model: str) -> str | None:
-        return self.tokenizer_family_by_id.get(model)
+        resolved_model = self.resolve_model_id(model)
+        return self.tokenizer_family_by_id.get(resolved_model or "")
 
 
 @dataclass

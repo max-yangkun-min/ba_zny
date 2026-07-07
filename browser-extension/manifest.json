@@ -2,6 +2,7 @@
   "manifest_version": 3,
   "name": "Blade 浏览器助手",
   "version": "0.1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAywt5TWgTlPmdJIVaL/my0T+39ajIxHWl8psNncCdK6lrOgzi/G0bsIAmxbAo2y2Q7nwwVZ94P6axOhAqY98vDm2VDfM5xs3dM6QeuypSRI7T+J+ac0aCgrbiaGL6QPlpFuYlq4U9SIg0RiBhdYU2d9Q7+TIDh6+Djyps7mm/IkCMR+FGJFLO9MNsJKPsiapgUp31Ho4twCuRNqqVHdMKJDajwQPnEQNduO/wy+yWYfvoGTWchOkfocSQgRV+Pa8wRXlwrI6sXqD41va8gA0QF4xC4d9F0570p7bJfgtyVWyQAZun+u4EkqFrt8hTnyP9NsiNVeExAQ6g11sw2bHVfQIDAQAB",
   "description": "连接 Blade 智能体，让它帮你操作网页",
 
   "permissions": [
@@ -11,7 +12,10 @@
     "activeTab",
     "storage",
     "alarms",
-    "tabGroups"
+    "tabGroups",
+    "sidePanel",
+    "identity",
+    "webNavigation"
   ],
 
   "host_permissions": ["<all_urls>"],
@@ -22,8 +26,11 @@
   },
 
   "action": {
-    "default_popup": "popup.html",
     "default_title": "Blade 浏览器助手"
+  },
+
+  "side_panel": {
+    "default_path": "dist/sidepanel.react.html"
   },
 
   "content_scripts": [

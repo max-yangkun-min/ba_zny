@@ -1,0 +1,704 @@
+import { useCallback, useEffect, useState } from "react"
+import { useChatStore, useSessionStore } from "@blade-hq/agent-kit/react"
+import { ChatInput, ChatView, type ChatViewProps } from "@blade-hq/agent-kit/chat"
+import {
+  bindCurrentTab,
+  createBrowserExtensionSession,
+  getCurrentGroupAssistantContext,
+  getCurrentPageContext,
+  getExtensionState,
+  loginToBA,
+  logoutFromBA,
+  sendBrowserExtensionMessage,
+  setExtensionServerUrl,
+  subscribeExtensionStateChanged,
+  updateCurrentGroupAssistantSession,
+  unbindSession,
+  type BrowserExtensionSession,
+  type BrowserMessageOptions,
+  type BrowserPageContext,
+  type ExtensionSidePanelState,
+  type GroupAssistantContext,
+} from "./extension-chat-adapter"
+
+interface SidePanelAppProps {
+  initialSessionId?: string | null
+}
+
+type MessageContent = Parameters<NonNullable<ChatViewProps["onBeforeSend"]>>[0]
+type BrowserSendOptions = BrowserMessageOptions
+
+export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
+  const [sessionId, setSessionId] = useState<string | null>(initialSessionId)
+  const [extensionState, setExtensionState] = useState<ExtensionSidePanelState | null>(null)
+  const [currentPage, setCurrentPage] = useState<BrowserPageContext | null>(null)
+  const [groupContext, setGroupContext] = useState<GroupAssistantContext | null>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [isSendingFirstMessage, setIsSendingFirstMessage] = useState(false)
+  const [isAuthBusy, setIsAuthBusy] = useState(false)
+  const registerCreatedSession = useSessionStore((state) => state.registerCreatedSession)
+  const upsertSession = useSessionStore((state) => state.upsertSession)
+  const setActiveSession = useSessionStore((state) => state.setActiveSession)
+  const addUserMessage = useChatStore((state) => state.addUserMessage)
+  const addErrorMessage = useChatStore((state) => state.addErrorMessage)
+  const markFailed = useChatStore((state) => state.markFailed)
+  const setStreaming = useChatStore((state) => state.setStreaming)
+
+  const refreshShellState = useCallback(async () => {
+    const [state, page, context] = await Promise.all([
+      getExtensionState(),
+      getCurrentPageContext(),
+      getCurrentGroupAssistantContext(),
+    ])
+    setExtensionState(state)
+    setCurrentPage(page)
+    setGroupContext(context)
+    if (context?.sessionId) {
+      const sessionState = useSessionStore.getState()
+      const existingSession = sessionState.sessions.find((item) => item.id === context.sessionId)
+      if (!existingSession) {
+        upsertSession(sessionFromGroupContext(context))
+      }
+      if (sessionState.activeSessionId !== context.sessionId) {
+        setActiveSession(context.sessionId)
+      }
+      setSessionId(context.sessionId)
+    } else if (context && sessionId && !context.tabIds.some((tabId) => state.bindings?.[String(tabId)] === sessionId)) {
+      setSessionId(null)
+    }
+    return { state, page, context }
+  }, [sessionId, setActiveSession, upsertSession])
+
+  useEffect(() => {
+    void refreshShellState().catch((error) => setNotice(error?.message || "加载插件状态失败"))
+    const unsubscribe = subscribeExtensionStateChanged(() => {
+      void refreshShellState().catch((error) => setNotice(error?.message || "刷新插件状态失败"))
+    })
+    const timer = window.setInterval(() => {
+      void refreshShellState().catch(() => {})
+    }, 1500)
+    return () => {
+      unsubscribe()
+      window.clearInterval(timer)
+    }
+  }, [refreshShellState])
+
+  const sendFirstMessage = useCallback(async (message: MessageContent, options: BrowserSendOptions = {}) => {
+    if (isSendingFirstMessage) return
+    if (isEmptyMessageContent(message)) return
+    setIsSendingFirstMessage(true)
+    let optimisticSessionId: string | null = null
+    try {
+      const context = groupContext || (await getCurrentGroupAssistantContext())
+      if (!context?.groupId || !context.activeTabId) {
+        throw new Error("请先在当前网页点击 Blade Agent 图标打开助手")
+      }
+      const page = {
+        tabId: context.activeTabId,
+        groupId: context.groupId,
+        title: context.title,
+        url: context.url,
+        domain: context.domain,
+      }
+      const session = await createBrowserExtensionSession(page, { model: options.model })
+      optimisticSessionId = session.id
+      registerCreatedSession(session, "executing")
+      addUserMessage(session.id, message)
+      setStreaming(session.id, true)
+      setActiveSession(session.id)
+      setSessionId(session.id)
+      setExtensionState((state) =>
+        state
+          ? {
+              ...state,
+              bindings: {
+                ...(state.bindings || {}),
+                [String(context.activeTabId)]: session.id,
+              },
+            }
+          : state,
+      )
+      setGroupContext((current) =>
+        current?.groupId === context.groupId ? { ...current, sessionId: session.id } : current,
+      )
+      await updateCurrentGroupAssistantSession(context.groupId, session.id)
+      await bindCurrentTab(session.id)
+      await sendBrowserExtensionMessage(session.id, message, { model: options.model })
+      await refreshShellState()
+      setNotice("已连接当前网页")
+    } catch (error) {
+      if (optimisticSessionId) {
+        setStreaming(optimisticSessionId, false)
+        markFailed(optimisticSessionId)
+        addErrorMessage(optimisticSessionId, error instanceof Error ? error.message : "发送失败")
+      }
+      setNotice(error instanceof Error ? error.message : "发送失败")
+    } finally {
+      setIsSendingFirstMessage(false)
+    }
+  }, [
+    addErrorMessage,
+    addUserMessage,
+    isSendingFirstMessage,
+    markFailed,
+    refreshShellState,
+    registerCreatedSession,
+    setActiveSession,
+    setStreaming,
+    groupContext,
+  ])
+
+  const beforeSend = useCallback(
+    async (content: Parameters<NonNullable<ChatViewProps["onBeforeSend"]>>[0]) => {
+      if (sessionId) {
+        await bindCurrentTab(sessionId)
+      }
+      return content
+    },
+    [sessionId],
+  )
+
+  const login = useCallback(async () => {
+    setIsAuthBusy(true)
+    try {
+      await loginToBA()
+      const restored = await refreshShellState()
+      const restoredSessionId = restored.context?.sessionId
+      if (
+        restoredSessionId &&
+        restored.page.tabId !== undefined &&
+        restored.context?.tabIds.includes(restored.page.tabId) &&
+        restored.state.bindings?.[String(restored.page.tabId)] !== restoredSessionId
+      ) {
+        await bindCurrentTab(restoredSessionId)
+        setExtensionState((state) =>
+          state
+            ? {
+                ...state,
+                bindings: {
+                  ...(state.bindings || {}),
+                  [String(restored.page.tabId)]: restoredSessionId,
+                },
+              }
+            : state,
+        )
+        setSessionId(restoredSessionId)
+      }
+      setSettingsOpen(false)
+      setNotice("已登录 Blade Agent")
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "登录失败")
+    } finally {
+      setIsAuthBusy(false)
+    }
+  }, [refreshShellState])
+
+  const logout = useCallback(async () => {
+    setIsAuthBusy(true)
+    try {
+      await logoutFromBA()
+      setSessionId(null)
+      setSettingsOpen(false)
+      await refreshShellState()
+      setNotice("已退出登录")
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "退出登录失败")
+    } finally {
+      setIsAuthBusy(false)
+    }
+  }, [refreshShellState])
+
+  const updateServerUrl = useCallback(
+    async (serverUrl: string) => {
+      const normalizedServerUrl = serverUrl.trim()
+      const currentServerUrl = (extensionState?.serverUrl || "").trim()
+      if (normalizedServerUrl === currentServerUrl) {
+        setNotice("连接地址未变更")
+        return
+      }
+      await setExtensionServerUrl(normalizedServerUrl)
+      setSessionId(null)
+      await refreshShellState()
+      setNotice("Blade Agent 地址已更新，请重新登录")
+    },
+    [extensionState?.serverUrl, refreshShellState],
+  )
+
+  const continueOnCurrentPage = useCallback(async () => {
+    if (!sessionId) return
+    await bindCurrentTab(sessionId)
+    await refreshShellState()
+    setNotice("已切换到当前页面继续")
+  }, [refreshShellState, sessionId])
+
+  const bindings = extensionState?.bindings || {}
+  const activeGroupContext =
+    currentPage?.tabId !== undefined && groupContext?.tabIds.includes(currentPage.tabId) ? groupContext : null
+  const boundTabIds = sessionId
+    ? Object.entries(bindings)
+        .filter(([, boundSessionId]) => boundSessionId === sessionId)
+        .map(([tabId]) => Number(tabId))
+    : []
+  const isCurrentPageBound =
+    Boolean(sessionId) &&
+    currentPage?.tabId !== undefined &&
+    boundTabIds.includes(currentPage.tabId)
+  const pendingGroupContext = activeGroupContext && !activeGroupContext.sessionId && !sessionId ? activeGroupContext : null
+  const hasTemporaryContext = Boolean(pendingGroupContext)
+  const selectedSession = groupContext?.sessionId ? sessionFromGroupContext(groupContext) : null
+  const shellTitle =
+    selectedSession?.intent ||
+    selectedSession?.source_page?.title ||
+    currentPage?.title ||
+    "浏览器助手"
+  const isLoggedIn = Boolean(extensionState?.hasAuth)
+  const shouldShowPageStatus = isLoggedIn && !(sessionId && isCurrentPageBound)
+
+  return (
+    <div className="blade-sidepanel relative flex h-screen min-w-0 flex-col bg-background text-foreground">
+      <header className="flex h-11 shrink-0 items-center justify-between border-b bg-background/95 px-3">
+        <div className="min-w-0">
+          <div className="truncate text-[13px] font-semibold" title={shellTitle}>
+            {shellTitle}
+          </div>
+          <div className="truncate text-[11px] text-muted-foreground">
+            {currentPage?.domain || "Blade Agent 浏览器助手"}
+          </div>
+        </div>
+        <div className="flex items-center gap-1">
+          <IconButton
+            id="settings-button"
+            aria-label="设置"
+            onClick={() => setSettingsOpen((v) => !v)}
+            icon="settings"
+          />
+        </div>
+      </header>
+      {notice && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b bg-primary/5 px-3 py-1.5 text-[11px] text-foreground">
+          <span className="min-w-0 truncate">{notice}</span>
+          <button
+            type="button"
+            className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-background hover:text-foreground"
+            onClick={() => setNotice(null)}
+          >
+            关闭
+          </button>
+        </div>
+      )}
+      {shouldShowPageStatus && (
+        <PageStatusBar
+          currentPage={currentPage}
+          isCurrentPageBound={isCurrentPageBound}
+          hasTemporaryContext={hasTemporaryContext}
+          hasSession={Boolean(sessionId)}
+          onContinue={() => void continueOnCurrentPage()}
+        />
+      )}
+      {settingsOpen && isLoggedIn && (
+        <SettingsPanel
+          state={extensionState}
+          isBusy={isAuthBusy}
+          onLogin={() => void login()}
+          onLogout={() => void logout()}
+          onClose={() => setSettingsOpen(false)}
+          onSaveServerUrl={(serverUrl) => void updateServerUrl(serverUrl)}
+        />
+      )}
+      {!isLoggedIn ? (
+        <LoginPanel
+          serverUrl={extensionState?.serverUrl || ""}
+          isBusy={isAuthBusy}
+          onLogin={() => void login()}
+          onSaveServerUrl={(serverUrl) => void updateServerUrl(serverUrl)}
+        />
+      ) : pendingGroupContext ? (
+        <PendingTabChat
+          page={pendingGroupContext}
+          isBusy={isSendingFirstMessage}
+          onSubmit={(message, options) => void sendFirstMessage(message, options)}
+        />
+      ) : sessionId && isCurrentPageBound ? (
+        <ChatView
+          sessionId={sessionId}
+          inputLabel="告诉 Blade Agent 在当前页面做什么"
+          onBeforeSend={beforeSend}
+          onCommand={(commandId) => {
+            if (commandId === "stop-control" && sessionId) void unbindSession(sessionId)
+          }}
+          classNames={{ root: "blade-sidepanel-chat", chatInputRoot: "blade-sidepanel-composer" }}
+          composerHint={<BrowserAssistantHint page={currentPage} />}
+        />
+      ) : sessionId ? (
+        <main className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 bg-muted/15 px-5 text-center text-sm text-muted-foreground">
+          <div className="grid max-w-[280px] gap-2 rounded-lg border bg-card px-4 py-4 shadow-sm">
+            <div className="text-sm font-semibold text-foreground">
+              {boundTabIds.length > 0 ? "这个对话正在另一页继续" : "当前网页还没有连接到这个对话"}
+            </div>
+            <div className="text-xs leading-5">为避免操作到错误网页，请确认后再在当前网页继续。</div>
+            <button
+              type="button"
+              className="mt-1 rounded-md bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+              onClick={() => void continueOnCurrentPage()}
+            >
+              在当前网页继续
+            </button>
+          </div>
+        </main>
+      ) : (
+        <main className="flex min-h-0 flex-1 flex-col items-center justify-center bg-muted/15 px-5 text-center text-sm text-muted-foreground">
+          <div className="grid max-w-[260px] gap-2 rounded-lg border bg-card px-4 py-4 shadow-sm">
+            <div className="text-sm font-semibold text-foreground">打开当前网页助手</div>
+            <div className="text-xs leading-5">
+              点击浏览器工具栏里的 Blade Agent 图标后，这里会接入当前网页。
+            </div>
+          </div>
+        </main>
+      )}
+    </div>
+  )
+}
+
+function IconButton({
+  id,
+  icon,
+  "aria-label": ariaLabel,
+  disabled = false,
+  onClick,
+}: {
+  id: string
+  icon: "history" | "plus" | "settings" | "loading"
+  "aria-label": string
+  disabled?: boolean
+  onClick: () => void
+}) {
+  return (
+    <button
+      id={id}
+      type="button"
+      aria-label={ariaLabel}
+      title={ariaLabel}
+      disabled={disabled}
+      className="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
+      onClick={onClick}
+    >
+      <Icon name={icon} />
+    </button>
+  )
+}
+
+function Icon({ name }: { name: "history" | "plus" | "settings" | "loading" }) {
+  if (name === "history") {
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        className="h-4 w-4"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        aria-hidden="true"
+      >
+        <path d="M3 12a9 9 0 1 0 3-6.7" />
+        <path d="M3 3v6h6" />
+        <path d="M12 7v5l3 2" />
+      </svg>
+    )
+  }
+  if (name === "settings") {
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        className="h-4 w-4"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        aria-hidden="true"
+      >
+        <path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" />
+        <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1A2 2 0 1 1 4.2 17l.1-.1A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.6-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7A2 2 0 1 1 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.6V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1A2 2 0 1 1 19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.1a2 2 0 1 1 0 4H21a1.7 1.7 0 0 0-1.6 1Z" />
+      </svg>
+    )
+  }
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className={`h-4 w-4 ${name === "loading" ? "animate-spin" : ""}`}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      aria-hidden="true"
+    >
+      <path d={name === "loading" ? "M21 12a9 9 0 1 1-6.2-8.6" : "M12 5v14M5 12h14"} />
+    </svg>
+  )
+}
+
+function PageStatusBar({
+  currentPage,
+  isCurrentPageBound,
+  hasTemporaryContext,
+  hasSession,
+  onContinue,
+}: {
+  currentPage: BrowserPageContext | null
+  isCurrentPageBound: boolean
+  hasTemporaryContext: boolean
+  hasSession: boolean
+  onContinue: () => void
+}) {
+  const title = currentPage?.title || currentPage?.domain || "当前页面"
+  const connected = isCurrentPageBound || hasTemporaryContext
+  return (
+    <div className="flex shrink-0 items-center gap-2 border-b bg-muted/35 px-3 py-1.5 text-[11px]">
+      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${connected ? "bg-emerald-500" : "bg-muted-foreground"}`} />
+      <span className="min-w-0 flex-1 truncate text-muted-foreground" title={title}>
+        {connected
+          ? "已连接当前网页"
+          : hasSession
+            ? "当前网页未连接这个对话"
+            : "请点击 Blade Agent 图标连接当前网页"}
+      </span>
+      {hasSession && !isCurrentPageBound && (
+        <button
+          type="button"
+          className="shrink-0 rounded-md border bg-background px-2 py-1 text-[11px] transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={onContinue}
+        >
+          继续
+        </button>
+      )}
+    </div>
+  )
+}
+
+function PendingTabChat({
+  page,
+  isBusy,
+  onSubmit,
+}: {
+  page: GroupAssistantContext
+  isBusy: boolean
+  onSubmit: (message: MessageContent, options?: BrowserSendOptions) => void
+}) {
+  const title = page.title || page.domain || "当前页面"
+  return (
+    <main className="blade-sidepanel-chat flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col justify-end px-3 py-3">
+        <div className="mb-3 rounded-lg border bg-card px-3 py-2.5 text-xs shadow-sm">
+          <div className="font-semibold text-foreground">当前页面已连接</div>
+          <div className="mt-1 truncate text-muted-foreground" title={title}>
+            {title}
+          </div>
+          <BrowserAssistantHint page={page} />
+        </div>
+      </div>
+      <ChatInput
+        onSend={(message, options) => onSubmit(message, options)}
+        onStop={() => undefined}
+        isStreaming={isBusy}
+        isStopping={false}
+        mode="executing"
+        inputLabel="告诉 Blade Agent 在当前页面做什么"
+        composerHint={<BrowserAssistantHint page={page} />}
+        className="blade-sidepanel-composer border-t"
+      />
+    </main>
+  )
+}
+
+function BrowserAssistantHint({ page }: { page: BrowserPageContext | GroupAssistantContext | null }) {
+  const label = page?.domain || page?.title || "当前网页"
+  return (
+    <div className="blade-browser-hint mt-2 rounded-md border border-primary/15 bg-primary/5 px-2.5 py-2 text-[11px] leading-4 text-foreground">
+      已连接 {label}，可让 Blade Agent 阅读、点击、填写，或在当前网页执行任务。
+    </div>
+  )
+}
+
+function isEmptyMessageContent(message: MessageContent): boolean {
+  if (typeof message === "string") return !message.trim()
+  return !message.some((part) => part.type !== "text" || part.text.trim())
+}
+
+function sessionFromGroupContext(context: GroupAssistantContext): BrowserExtensionSession {
+  const now = new Date().toISOString()
+  return {
+    id: context.sessionId || "",
+    intent: context.title ? `浏览器助手：${context.title}` : "浏览器助手",
+    status: "created",
+    created_at: context.openedAt || now,
+    updated_at: now,
+    source_page: {
+      title: context.title || "",
+      url: context.url || "",
+      domain: context.domain || "",
+      tab_id: context.activeTabId,
+    },
+  }
+}
+
+function LoginPanel({
+  serverUrl,
+  isBusy,
+  onLogin,
+  onSaveServerUrl,
+}: {
+  serverUrl: string
+  isBusy: boolean
+  onLogin: () => void
+  onSaveServerUrl: (serverUrl: string) => void
+}) {
+  return (
+    <main className="flex min-h-0 flex-1 flex-col justify-center bg-muted/15 px-5">
+      <div className="grid gap-4 rounded-lg border bg-card p-4 shadow-sm">
+        <div>
+          <div className="mb-2 text-xs font-semibold">连接地址</div>
+          <ServerUrlForm initialServerUrl={serverUrl} onSave={onSaveServerUrl} />
+        </div>
+        <div className="border-t pt-4">
+          <div className="text-sm font-semibold">继续使用浏览器助手</div>
+          <div className="mt-1 text-xs leading-5 text-muted-foreground">
+            登录 Blade Agent 后，可以回到当前网页的对话并继续处理任务。
+          </div>
+          <button
+            id="login-button"
+            type="button"
+            disabled={isBusy}
+            className="mt-4 w-full rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+            onClick={onLogin}
+          >
+            {isBusy ? "登录中..." : "登录 Blade Agent"}
+          </button>
+        </div>
+      </div>
+    </main>
+  )
+}
+
+function SettingsPanel({
+  state,
+  isBusy,
+  onLogin,
+  onLogout,
+  onClose,
+  onSaveServerUrl,
+}: {
+  state: ExtensionSidePanelState | null
+  isBusy: boolean
+  onLogin: () => void
+  onLogout: () => void
+  onClose: () => void
+  onSaveServerUrl: (serverUrl: string) => void
+}) {
+  return (
+    <div className="blade-settings-layer absolute inset-0 z-20 flex flex-col bg-background/55">
+      <button
+        type="button"
+        aria-label="关闭设置"
+        className="min-h-0 flex-1 cursor-default"
+        onClick={onClose}
+      />
+      <aside
+        aria-label="设置"
+        className="blade-settings-panel grid gap-3 border-t bg-card p-3 text-xs shadow-lg"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <div className="text-sm font-semibold">设置</div>
+            <div className="text-[11px] text-muted-foreground">账号、连接地址和当前网页权限</div>
+          </div>
+          <button
+            type="button"
+            className="rounded-md border bg-background px-2 py-1 text-[11px] transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={onClose}
+          >
+            关闭
+          </button>
+        </div>
+        <div className="grid gap-2 rounded-lg border bg-background px-3 py-2.5">
+          <div className="font-semibold">账号</div>
+          <div className="min-w-0 rounded-md bg-muted/45 px-2.5 py-2">
+            <div className="truncate text-foreground">{userLabel(state?.authUser) || "未登录"}</div>
+            <div className="mt-0.5 text-[11px] text-muted-foreground">
+              {state?.hasAuth ? "已登录 Blade Agent" : "登录后回到当前网页对话"}
+            </div>
+          </div>
+          <div className="flex gap-2">
+            {state?.hasAuth ? (
+              <button
+                type="button"
+                className="rounded-md border bg-background px-2.5 py-1.5 transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                disabled={isBusy}
+                onClick={onLogout}
+              >
+                退出登录
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="rounded-md bg-primary px-2.5 py-1.5 text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                disabled={isBusy}
+                onClick={onLogin}
+              >
+                登录 Blade Agent
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="grid gap-2 rounded-lg border bg-background px-3 py-2.5">
+          <div className="font-semibold">连接地址</div>
+          <ServerUrlForm initialServerUrl={state?.serverUrl || ""} onSave={onSaveServerUrl} />
+        </div>
+      </aside>
+    </div>
+  )
+}
+
+function ServerUrlForm({
+  initialServerUrl,
+  onSave,
+}: {
+  initialServerUrl: string
+  onSave: (serverUrl: string) => void
+}) {
+  const [value, setValue] = useState(initialServerUrl)
+
+  useEffect(() => {
+    setValue(initialServerUrl)
+  }, [initialServerUrl])
+
+  return (
+    <form
+      className="grid gap-1.5"
+      onSubmit={(event) => {
+        event.preventDefault()
+        onSave(value.trim())
+      }}
+    >
+      <label className="text-xs font-medium text-muted-foreground" htmlFor="server-url-input">
+        Blade Agent 地址
+      </label>
+      <div className="flex gap-2">
+        <input
+          id="server-url-input"
+          className="min-w-0 flex-1 rounded-md border bg-background px-2 py-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          value={value}
+          onChange={(event) => setValue(event.currentTarget.value)}
+        />
+        <button
+          type="submit"
+          className="shrink-0 rounded-md border bg-background px-2.5 py-1.5 text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          保存
+        </button>
+      </div>
+    </form>
+  )
+}
+
+function userLabel(user: unknown): string {
+  if (!user || typeof user !== "object") return ""
+  const record = user as Record<string, unknown>
+  return String(record.display_name || record.username || record.email || record.id || "")
+}

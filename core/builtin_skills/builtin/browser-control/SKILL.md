@@ -32,7 +32,7 @@ blade browser open <url> [--new]       # 开新页面并绑定到本会话；同
 blade browser navigate <url>           # 已绑定页面跳转
 blade browser read [--filter all] [--max-chars N] [--iframe frame_18] [--ref ref_12]   # 读页面结构
 blade browser screenshot [-o path] [--include-control-ui]     # 截图存为 PNG 文件，默认隐藏控制层
-blade browser click --ref ref_12       # 点击元素（或 --x/--y 坐标）
+blade browser click --ref ref_12       # 点击元素；坐标点击必须带目标文本，截图坐标需声明缩放尺寸或 viewport 坐标
 blade browser drag --from-x 100 --from-y 200 --to-x 100 --to-y 320  # 坐标拖拽，viewport CSS pixel
 blade browser intent --clear           # 任务结束时清空虚拟鼠标旁的意图气泡
 blade browser select --ref ref_12 --option "每天"     # 选择下拉框/组合框选项（或 --value / --index）
@@ -66,10 +66,16 @@ blade browser wait <秒数>              # 等待页面加载（≤30 秒）
   - 保存路径只能用 `--output <path>` 或 `-o <path>`。
   - 不支持 `--file`。
   - 默认隐藏 Blade 控制层（虚拟鼠标、意图气泡、停止按钮、发光边框），避免污染业务截图；需要展示操作过程时才用 `--include-control-ui`。
+  - 输出会包含本次截图原始尺寸、viewport 尺寸、DPR 和坐标空间；如果后续 Read 工具显示图片被缩放，必须先换算回截图原始尺寸，再按 screenshot 到 viewport 的比例换算成 viewport CSS pixel。
 - `click`：
   - 优先用 `--ref <ref>`。
   - 正确格式只能是 `blade browser click --ref ref_12`；禁止写成 `blade browser click ref_12`。
   - `--x <x> --y <y>` 只允许作为最后降级：当前页面没有稳定 ref、无法通过 `key`/`choose`/`select`/`fill` 完成、且有目标描述和 hit-test 匹配证据时才使用。
+  - 坐标点击默认必须加 `--expect-text "<目标文字>"`；如果点击前命中元素不包含该文字，插件会拒绝点击，避免误点相邻模板、导航或菜单项。
+  - 只有确实没有可描述目标、且风险可接受时，才显式加 `--allow-unknown-target` 绕过目标文本要求；不要把它用于按钮、菜单、卡片、验证码复选框等有可见语义的目标。
+  - 如果 x/y 来自 Read 工具展示的缩放截图，不要手算后再传；先确保刚运行过 `blade browser screenshot`，然后使用 `--from-image-width <Read显示宽度> --from-image-height <Read显示高度>`，CLI 会自动换算成 viewport 坐标。
+  - 如果最近运行过 `blade browser screenshot`，但 x/y 确认来自 `read` 输出的 `rect`、`drop_before_point` 等 viewport 坐标源，而不是截图图片坐标，必须加 `--viewport-coordinates-confirmed`。
+  - 坐标点击返回命中元素摘要；如果命中元素不是目标文本或目标区域，立刻停止复用该坐标，重新 `read` 或重新截图。
   - 同一目标坐标失败最多 2 次；之后必须 fresh `read`/重新截图或换 ref、键盘、drag 等策略。
   - 不能只提供一个坐标。
 - `drag`：
@@ -196,6 +202,7 @@ blade browser read
 - 读取表格时优先看输出顶部的 `table_summary`。它按表头组织行数据，比截图或普通 DOM 顺序更可靠。
   如果 `table_summary` 缺少关键列，不要猜测姓名、金额、日期等业务值；缩小范围重新 `read --ref` 或截图确认。
 - 多任务/复杂控件页面优先看输出顶部的业务摘要，而不是从普通 DOM 顺序猜：
+  - `overlay_summary`：当前可见菜单、候选列表、弹窗等浮层。优先使用其中的 item/option/action ref；浮层 ref 只对当前页面状态有效，点击、输入、滚动、浮层刷新后必须重新 `read`。
   - `filter_summary`：筛选字段 label/ref/value，确认条件是否填到正确字段。
   - `state_summary`：页面业务摘要文本，优先作为完成证据。
   - `choice_group_summary`：单选、分段、风险等级等选项组的 option ref 和 selected 状态。
@@ -216,6 +223,17 @@ blade browser read --ref frame_18:ref_3 --filter all
 - `screenshot`：需要确认视觉布局、图片内容、或 read 结果难以理解时使用。
   输出 PNG 文件路径，用 Read 工具查看
 - 截图命令只表示图片已保存，不代表你已经看过图片。只有实际用 Read 工具查看图片后，才能说“从截图看到”。
+- 从浏览器截图估坐标时，`blade browser click --x/--y` 默认接收网页 viewport CSS pixel，不是 Read 工具里缩放后的图片像素。
+- 如果 Read 显示“原始 1411x937, 缩放至 1280x850”，并且你在缩放图上估到目标点 `(370,820)`，必须执行：
+
+```bash
+blade browser click --x 370 --y 820 --from-image-width 1280 --from-image-height 850 --expect-text "工作周报"
+```
+
+  CLI 会读取最近一次 `screenshot` 保存的坐标元数据并自动换算；不要自己心算后再传。
+- 不知道 Read 缩放尺寸、没有最近截图元数据、页面已明显变化，或无法给出 `--expect-text` 时，不允许坐标点击，先重新 `read` 或重新截图。
+- 截图后直接写 `blade browser click --x 288 --y 308` 会被 CLI 拒绝，因为它既没有目标文本，也没有说明坐标来自缩放图还是 viewport。
+- 只有当坐标来自 `read` 输出的 viewport 坐标源时，才使用 `--viewport-coordinates-confirmed`，例如：`blade browser click --x 408 --y 248 --expect-text "Are you a robot?" --viewport-coordinates-confirmed`。
 - 如果当前模型或环境无法查看截图，必须降级使用 `read`、`read --ref`、状态摘要或页面业务文本验证；不能用不可查看的截图当完成证据。
 - ref 在页面变化（导航、刷新、大幅 DOM 更新）后会失效，**操作前用最近一次
   read 的 ref**，过时就重新 read
@@ -289,7 +307,7 @@ blade browser choose --ref ref_18 --option "上海"
 
 ## 级联、滑块和上传怎么操作
 
-- Cascader/级联选择器优先依据 `cascader_summary`、`visible_option_summary` 和可见路径逐级选择，不要用坐标或选项顺序猜。
+- Cascader/级联选择器优先依据 `overlay_summary`、`cascader_summary`、`visible_option_summary` 和可见路径逐级选择，不要用坐标或选项顺序猜。`visible_option_summary` 是兼容提示；如果同时存在 `overlay_summary`，优先使用 `overlay_summary` 中的 option ref。
 - 选择“华南 / 深圳 / 南山”这类路径时，每点一级都 `read` 一次，确认下一列出现目标选项。若组件库没有稳定暴露可见选项，说明该子任务不可稳定完成并继续后续任务。
 - Slider 出现频率较低，不使用专用命令。硬规则：优先 `click --ref <slider-ref>` 聚焦滑块，再用键盘调整，不要优先拖动。
 - 推荐流程：`read` 获取 `slider_summary` 当前值和 ref -> `click --ref <slider-ref>` 聚焦 -> 先用 `key PageUp/PageDown` 做大步调整，接近目标后再用 `key ArrowRight/ArrowLeft` 微调 -> 每次或每组按键后 `read` 验证 `slider_summary` 或业务标签里的数值。
@@ -322,6 +340,7 @@ blade browser read
 ## 复杂页面策略
 
 - 优先点击带明确业务文字的按钮、菜单和标签页。
+- 打开菜单、下拉框、候选列表、弹窗后，先看 `overlay_summary`；只要目标项有 ref，就用 `click --ref` / `choose --ref` / `select --ref` 等语义操作，不要转去截图坐标。
 - 业务弹窗出现后，后续操作优先在弹窗内完成；关闭或确认弹窗后再重新读取页面。
 - 关闭 Modal/Drawer/Popover 时，优先级固定为：点击 read 中明确的“关闭/取消/X”按钮 ref；其次按 `key Escape`；最后才考虑坐标。不要一开始用 `click --x --y` 关闭抽屉。
 - 日期选择器、下拉框、tooltip、popover 属于控件浮层，不要自动当作业务弹窗关闭；根据控件语义继续操作。

@@ -362,9 +362,7 @@ def _profile_supports_image_input(profile: LLMProfile) -> bool:
         base_url=profile.api_base,
         api_key=profile.api_key,
     )
-    if capabilities is None:
-        return False
-    if profile.model not in capabilities.input_modalities_by_id:
+    if capabilities is None or capabilities.resolve_model_id(profile.model) is None:
         return False
     return capabilities.supports_image(
         profile.model,

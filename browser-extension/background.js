@@ -8,9 +8,14 @@
 // 绑定模型：bindings = { tabId -> sessionId }，本地 chrome.storage.session 为
 // 事实来源（浏览器重启即清空）；重连后通过 register 消息向 server 恢复。
 
+import { DEFAULT_BA_URL, EXTENSION_AUTH_CLIENT_ID, FEATURE_FLAGS } from "./config.js";
+
 const HEARTBEAT_INTERVAL_MS = 20000;
 const RECONNECT_MIN_MS = 1000;
 const RECONNECT_MAX_MS = 60000;
+const PENDING_NAVIGATION_ACTION_TTL_MS = 10000;
+const SIDE_PANEL_UNKNOWN_TAB_GRACE_MS = 250;
+const BIND_ACK_TIMEOUT_MS = 10000;
 
 let ws = null;
 let wsState = "disconnected"; // disconnected | connecting | connected | auth_failed
@@ -20,20 +25,223 @@ let heartbeatTimer = null;
 let reconnectTimer = null;
 
 let bindings = {}; // tabId(number) -> sessionId(string)
-let tabGroupId = null;
+let groupAssistantContexts = {}; // groupId(number|string) -> { groupId, tabIds, activeTabId, url, title, openedAt, sessionId? }
+let tabToAssistantGroup = {}; // tabId(number) -> groupId(number|string)
 let debuggerAttached = new Set();
+let pendingNavigationActions = new Map(); // sourceTabId(number) -> pending agent action
+let pendingOpenedTabCandidates = new Map(); // openedTabId(number) -> sourceTabId(number)
+let pendingBindAcks = new Map(); // `${tabId}:${sessionId}` -> { resolve, reject, timeoutId }
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function notifySidePanelStateChanged() {
+  chrome.runtime.sendMessage({ type: "sidepanel:stateChanged" }).catch(() => null);
+}
+
+// ===== 侧边栏入口 =====
+
+if (FEATURE_FLAGS.sidePanel && chrome.sidePanel?.setPanelBehavior) {
+  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }).catch((error) => {
+    console.warn("[Blade] side panel behavior setup failed:", error);
+  });
+}
+
+if (FEATURE_FLAGS.sidePanel && chrome.action?.onClicked) {
+  chrome.action.onClicked.addListener(async (tab) => {
+    if (!tab?.id) return;
+    const contextPromise = ensureGroupAssistantContext(tab).catch((error) => {
+      console.warn("[Blade] group assistant context setup failed:", error);
+    });
+    const openPromise = chrome.sidePanel?.open
+      ? chrome.sidePanel.open({ windowId: tab.windowId }).catch((error) => {
+          console.warn("[Blade] side panel open failed:", error);
+        })
+      : Promise.resolve();
+    const optionsPromise = chrome.sidePanel?.setOptions
+      ? chrome.sidePanel.setOptions({
+          tabId: tab.id,
+          path: "dist/sidepanel.react.html",
+          enabled: true,
+        }).catch((error) => {
+          console.warn("[Blade] side panel options setup failed:", error);
+        })
+      : Promise.resolve();
+    await Promise.all([contextPromise, openPromise, optionsPromise]);
+  });
+}
+
+chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
+  await syncSidePanelForActiveTab(tabId, windowId);
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.status === "complete" || changeInfo.url) {
+    syncSidePanelForActiveTab(tabId).catch(() => null);
+    maybeAttachPendingOpenedTab(tabId, changeInfo.url).catch(() => null);
+  }
+});
+
+if (chrome.webNavigation?.onCreatedNavigationTarget) {
+  chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
+    maybeAttachAgentOpenedTab(details.sourceTabId, details.tabId, "webNavigation.onCreatedNavigationTarget", {
+      url: details.url,
+    }).catch((error) => {
+      console.warn("[Blade] agent-opened tab attach failed:", error);
+    });
+  });
+}
+
+chrome.tabs.onCreated.addListener((tab) => {
+  if (tab?.openerTabId === undefined || tab?.id === undefined) return;
+  maybeAttachAgentOpenedTab(tab.openerTabId, tab.id, "tabs.onCreated openerTabId", tab).catch((error) => {
+    console.warn("[Blade] opener tab attach failed:", error);
+  });
+});
 
 // ===== 配置与本地状态 =====
 
 async function getConfig() {
-  const data = await chrome.storage.local.get(["serverUrl", "apiKey", "clientId"]);
+  const data = await chrome.storage.local.get(["serverUrl", "apiKey", "clientId", "auth"]);
   if (!data.clientId) {
     data.clientId = "ext_" + crypto.randomUUID();
     await chrome.storage.local.set({ clientId: data.clientId });
   }
+  data.serverUrl = data.serverUrl || DEFAULT_BA_URL;
+  if (!data.apiKey && data.auth?.accessToken) {
+    data.apiKey = data.auth.accessToken;
+  }
   return data;
+}
+
+function apiUrl(serverUrl, path) {
+  const url = new URL(serverUrl);
+  url.pathname = url.pathname.replace(/\/$/, "") + path;
+  url.search = "";
+  url.hash = "";
+  return url.toString();
+}
+
+function authExpiresAt(expiresInSeconds) {
+  return Date.now() + Number(expiresInSeconds || 0) * 1000;
+}
+
+function normalizeAuthPayload(payload) {
+  const user = payload.user || {
+    id: payload.user_id,
+    username: payload.username,
+    display_name: payload.display_name,
+    avatar_url: payload.avatar_url,
+  };
+  return {
+    accessToken: payload.access_token,
+    refreshToken: payload.refresh_token,
+    expiresAt: authExpiresAt(payload.expires_in),
+    tokenType: payload.token_type || "Bearer",
+    user,
+  };
+}
+
+async function saveAuth(payload) {
+  const auth = normalizeAuthPayload(payload);
+  if (!auth.accessToken || !auth.refreshToken) {
+    throw new Error("Blade Agent 授权结果缺少 token");
+  }
+  await chrome.storage.local.set({ auth, apiKey: auth.accessToken });
+  return auth;
+}
+
+function launchWebAuthFlow(details) {
+  return new Promise((resolve, reject) => {
+    chrome.identity.launchWebAuthFlow(details, (redirectUrl) => {
+      const error = chrome.runtime.lastError;
+      if (error) {
+        reject(new Error(error.message));
+        return;
+      }
+      if (!redirectUrl) {
+        reject(new Error("Blade Agent 授权未完成"));
+        return;
+      }
+      resolve(redirectUrl);
+    });
+  });
+}
+
+async function loginWithBA() {
+  const config = await getConfig();
+  const redirectUri = chrome.identity.getRedirectURL("ba");
+  const state = crypto.randomUUID();
+  const url = new URL(apiUrl(config.serverUrl, "/api/auth/extension/authorize"));
+  url.searchParams.set("redirect_uri", redirectUri);
+  url.searchParams.set("client_id", EXTENSION_AUTH_CLIENT_ID);
+  url.searchParams.set("state", state);
+  const redirectUrl = await launchWebAuthFlow({ url: url.toString(), interactive: true });
+  const returned = new URL(redirectUrl);
+  const params = new URLSearchParams(returned.hash.replace(/^#/, "") || returned.search.replace(/^\?/, ""));
+  if (params.get("state") !== state) {
+    throw new Error("Blade Agent 授权状态校验失败");
+  }
+  const code = params.get("code");
+  if (!code) {
+    throw new Error("Blade Agent 授权结果缺少 code");
+  }
+  const response = await fetch(apiUrl(config.serverUrl, "/api/auth/extension/token"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code, client_id: EXTENSION_AUTH_CLIENT_ID }),
+  });
+  if (!response.ok) {
+    throw new Error("Blade Agent 授权换取 token 失败");
+  }
+  const auth = await saveAuth(await response.json());
+  disconnect();
+  reconnectDelay = RECONNECT_MIN_MS;
+  await connect();
+  notifySidePanelStateChanged();
+  return auth;
+}
+
+async function refreshAuth(force = false) {
+  const { serverUrl, auth } = await getConfig();
+  if (!auth?.refreshToken) return null;
+  const shouldRefresh = force || !auth.expiresAt || auth.expiresAt - Date.now() < 5 * 60 * 1000;
+  if (!shouldRefresh) return auth;
+  const response = await fetch(apiUrl(serverUrl, "/api/auth/extension/refresh"), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${auth.refreshToken}` },
+  });
+  if (!response.ok) {
+    await chrome.storage.local.remove(["apiKey", "auth"]);
+    disconnect();
+    throw new Error("BA 登录已失效，请重新登录");
+  }
+  const nextAuth = await saveAuth(await response.json());
+  disconnect();
+  reconnectDelay = RECONNECT_MIN_MS;
+  await connect();
+  notifySidePanelStateChanged();
+  return nextAuth;
+}
+
+async function logoutFromBA() {
+  const { serverUrl, auth } = await getConfig();
+  if (auth?.accessToken) {
+    fetch(apiUrl(serverUrl, "/api/auth/extension/revoke"), {
+      method: "POST",
+      headers: { Authorization: `Bearer ${auth.accessToken}` },
+    }).catch(() => null);
+  }
+  await chrome.storage.local.remove(["apiKey", "auth"]);
+  await loadGroupAssistantContexts();
+  await loadBindings();
+  for (const tabId of Object.keys(bindings)) {
+    try { await hideIndicators(Number(tabId)); } catch {}
+  }
+  bindings = {};
+  await saveBindings();
+  await saveGroupAssistantContexts();
+  disconnect();
+  notifySidePanelStateChanged();
 }
 
 async function loadBindings() {
@@ -43,6 +251,294 @@ async function loadBindings() {
 
 async function saveBindings() {
   await chrome.storage.session.set({ bindings });
+}
+
+async function loadGroupAssistantContexts() {
+  const data = await chrome.storage.session.get(["groupAssistantContexts", "tabToAssistantGroup", "tabAssistantContexts"]);
+  groupAssistantContexts = data.groupAssistantContexts || {};
+  tabToAssistantGroup = data.tabToAssistantGroup || {};
+  if (Object.keys(groupAssistantContexts).length === 0 && data.tabAssistantContexts) {
+    for (const context of Object.values(data.tabAssistantContexts)) {
+      if (!context?.tabId) continue;
+      const groupId = `legacy-${context.tabId}`;
+      tabToAssistantGroup[context.tabId] = groupId;
+      groupAssistantContexts[groupId] = {
+        groupId,
+        tabIds: [context.tabId],
+        activeTabId: context.tabId,
+        url: context.url || "",
+        title: context.title || "",
+        domain: context.domain || "",
+        openedAt: context.openedAt || new Date().toISOString(),
+        sessionId: context.sessionId,
+      };
+    }
+    await saveGroupAssistantContexts();
+  }
+}
+
+async function saveGroupAssistantContexts() {
+  await chrome.storage.session.set({ groupAssistantContexts, tabToAssistantGroup });
+}
+
+async function buildRegisterBindings() {
+  await loadBindings();
+  await loadGroupAssistantContexts();
+  const entries = [];
+  const registeredGroups = new Set();
+  const registeredTabs = new Set();
+
+  for (const [tabIdText, sessionId] of Object.entries(bindings)) {
+    const tabId = Number(tabIdText);
+    const groupId = tabToAssistantGroup[tabId];
+    const context = groupId !== undefined ? groupAssistantContexts[groupId] : null;
+    const groupKey = groupId !== undefined ? `group:${groupId}` : `tab:${tabId}`;
+    if (registeredGroups.has(groupKey)) continue;
+
+    let registerTabId = tabId;
+    const activeTabId = Number(context?.activeTabId);
+    if (Number.isFinite(activeTabId) && bindings[activeTabId] === sessionId) {
+      registerTabId = activeTabId;
+    }
+    if (registeredTabs.has(registerTabId)) {
+      registeredGroups.add(groupKey);
+      continue;
+    }
+
+    const entry = {
+      tab_id: registerTabId,
+      session_id: sessionId,
+      group_id: groupId,
+      tab_ids: context?.tabIds,
+      active_tab_id: registerTabId,
+    };
+    try {
+      const tab = await chrome.tabs.get(registerTabId);
+      entry.url = tab.url;
+      entry.title = tab.title;
+    } catch {}
+    entries.push(entry);
+    registeredTabs.add(registerTabId);
+    registeredGroups.add(groupKey);
+  }
+
+  return entries;
+}
+
+function contextForGroupTab(tab, existing = {}) {
+  let domain = existing.domain || "";
+  if (tab?.url) {
+    try {
+      domain = new URL(tab.url).hostname;
+    } catch {
+      domain = tab.url;
+    }
+  }
+  return {
+    ...existing,
+    activeTabId: tab.id,
+    url: tab.url || existing.url || "",
+    title: tab.title || existing.title || "",
+    domain,
+    openedAt: existing.openedAt || new Date().toISOString(),
+  };
+}
+
+async function ensureGroupAssistantContext(tab) {
+  if (!tab?.id) throw new Error("无法识别当前页面");
+  await loadGroupAssistantContexts();
+  let groupId = tabToAssistantGroup[tab.id];
+  let existing = groupId !== undefined ? groupAssistantContexts[groupId] : null;
+  if (!existing) {
+    groupId = await ensureTabGroup(tab.id);
+    existing = {
+      groupId,
+      tabIds: [],
+      openedAt: new Date().toISOString(),
+    };
+  }
+  const tabIds = Array.from(new Set([...(existing.tabIds || []), tab.id]));
+  const context = {
+    ...contextForGroupTab(tab, existing),
+    groupId,
+    tabIds,
+  };
+  groupAssistantContexts[groupId] = context;
+  for (const id of tabIds) tabToAssistantGroup[id] = groupId;
+  await saveGroupAssistantContexts();
+  await showStaticIndicator(tab.id);
+  await syncSidePanelForActiveTab(tab.id);
+  notifySidePanelStateChanged();
+  return context;
+}
+
+async function getCurrentGroupAssistantContext() {
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (!tab?.id) return null;
+  await loadGroupAssistantContexts();
+  const groupId = tabToAssistantGroup[tab.id];
+  const context = groupId !== undefined ? groupAssistantContexts[groupId] : null;
+  if (!context) return null;
+  const next = {
+    ...contextForGroupTab(tab, context),
+    groupId,
+    tabIds: Array.from(new Set([...(context.tabIds || []), tab.id])),
+  };
+  groupAssistantContexts[groupId] = next;
+  tabToAssistantGroup[tab.id] = groupId;
+  await saveGroupAssistantContexts();
+  return next;
+}
+
+async function getGroupAssistantContextForTab(tabId) {
+  await loadGroupAssistantContexts();
+  const groupId = tabToAssistantGroup[tabId];
+  return groupId !== undefined ? groupAssistantContexts[groupId] || null : null;
+}
+
+async function getSidePanelKeepOpenContext(tabId) {
+  const context = await getGroupAssistantContextForTab(tabId);
+  if (context) return context;
+  return await getPendingAgentOpenedTabContext(tabId);
+}
+
+async function syncSidePanelForActiveTab(tabId, windowId = undefined) {
+  if (!FEATURE_FLAGS.sidePanel || !chrome.sidePanel?.setOptions || !tabId) return;
+  let keepOpenContext = await getSidePanelKeepOpenContext(tabId);
+  if (keepOpenContext) {
+    await chrome.sidePanel.setOptions({
+      tabId,
+      path: "dist/sidepanel.react.html",
+      enabled: true,
+    }).catch((error) => {
+      console.warn("[Blade] side panel active-tab sync failed:", error);
+    });
+    notifySidePanelStateChanged();
+    return;
+  }
+  await sleep(SIDE_PANEL_UNKNOWN_TAB_GRACE_MS);
+  keepOpenContext = await getSidePanelKeepOpenContext(tabId);
+  if (keepOpenContext) {
+    await chrome.sidePanel.setOptions({
+      tabId,
+      path: "dist/sidepanel.react.html",
+      enabled: true,
+    }).catch((error) => {
+      console.warn("[Blade] side panel active-tab sync failed:", error);
+    });
+    notifySidePanelStateChanged();
+    return;
+  }
+  await chrome.sidePanel.setOptions({
+    tabId,
+    path: "dist/sidepanel.react.html",
+    enabled: false,
+  }).catch((error) => {
+    console.warn("[Blade] side panel active-tab sync failed:", error);
+  });
+  notifySidePanelStateChanged();
+  await closeSidePanelForWindow(tabId, windowId);
+}
+
+async function closeSidePanelForWindow(tabId, windowId = undefined) {
+  if (!chrome.sidePanel?.close) return;
+  try {
+    let targetWindowId = windowId;
+    if (targetWindowId === undefined) {
+      const tab = await chrome.tabs.get(tabId);
+      targetWindowId = tab?.windowId;
+    }
+    if (targetWindowId !== undefined) {
+      await chrome.sidePanel.close({ windowId: targetWindowId });
+    }
+  } catch (error) {
+    console.warn("[Blade] side panel close failed:", error);
+  }
+}
+
+async function openSidePanelForGroupTab(tabId) {
+  if (!FEATURE_FLAGS.sidePanel || !chrome.sidePanel?.setOptions || !tabId) return;
+  let tab = null;
+  try {
+    tab = await chrome.tabs.get(tabId);
+  } catch {}
+  await chrome.sidePanel.setOptions({
+    tabId,
+    path: "dist/sidepanel.react.html",
+    enabled: true,
+  }).catch((error) => {
+    console.warn("[Blade] side panel group-tab options failed:", error);
+  });
+  if (tab?.windowId !== undefined && chrome.sidePanel?.open) {
+    await chrome.sidePanel.open({ windowId: tab.windowId }).catch((error) => {
+      console.warn("[Blade] side panel group-tab open failed:", error);
+    });
+  }
+}
+
+async function updateGroupAssistantSession(groupId, sessionId) {
+  if (groupId === undefined || groupId === null || !sessionId) throw new Error("无法记录当前页面组会话");
+  await loadGroupAssistantContexts();
+  const context = groupAssistantContexts[groupId];
+  if (!context) throw new Error("当前页面组未打开助手");
+  const tabIds = context.tabIds || [];
+  groupAssistantContexts[groupId] = { ...context, sessionId };
+  for (const tabId of tabIds) {
+    bindings[tabId] = sessionId;
+    tabToAssistantGroup[tabId] = groupId;
+  }
+  await saveBindings();
+  await saveGroupAssistantContexts();
+  for (const tabId of tabIds) {
+    await showStaticIndicator(tabId);
+  }
+  notifySidePanelStateChanged();
+  return groupAssistantContexts[groupId];
+}
+
+async function findGroupAssistantContextBySession(sessionId) {
+  await loadGroupAssistantContexts();
+  const entry = Object.values(groupAssistantContexts).find((context) => context?.sessionId === sessionId);
+  return entry || null;
+}
+
+async function restoreSessionTab(sessionId) {
+  const context = await findGroupAssistantContextBySession(sessionId);
+  const tabId = context?.activeTabId || context?.tabIds?.[0];
+  if (!tabId) return { restored: false };
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (tab.windowId !== undefined && chrome.windows?.update) {
+      await chrome.windows.update(tab.windowId, { focused: true });
+    }
+    await chrome.tabs.update(tabId, { active: true });
+    return { restored: true, tabId, groupId: context.groupId, title: tab.title, url: tab.url };
+  } catch {
+    await removeTabFromAssistantGroup(tabId);
+    return { restored: false };
+  }
+}
+
+async function removeTabFromAssistantGroup(tabId) {
+  await loadGroupAssistantContexts();
+  const groupId = tabToAssistantGroup[tabId];
+  if (groupId === undefined) return;
+  const context = groupAssistantContexts[groupId];
+  delete tabToAssistantGroup[tabId];
+  if (context) {
+    const tabIds = (context.tabIds || []).filter((id) => Number(id) !== Number(tabId));
+    if (tabIds.length === 0) {
+      delete groupAssistantContexts[groupId];
+    } else {
+      groupAssistantContexts[groupId] = {
+        ...context,
+        tabIds,
+        activeTabId: Number(context.activeTabId) === Number(tabId) ? tabIds[0] : context.activeTabId,
+      };
+    }
+  }
+  await saveGroupAssistantContexts();
+  notifySidePanelStateChanged();
 }
 
 // ===== WebSocket 连接 =====
@@ -61,10 +557,58 @@ function send(message) {
   }
 }
 
+function bindAckKey(tabId, sessionId) {
+  return `${Number(tabId)}:${sessionId}`;
+}
+
+function waitForServerBinding(tabId, sessionId) {
+  const key = bindAckKey(tabId, sessionId);
+  const existing = pendingBindAcks.get(key);
+  if (existing) return existing.promise;
+  let resolveAck;
+  let rejectAck;
+  const promise = new Promise((resolve, reject) => {
+    resolveAck = resolve;
+    rejectAck = reject;
+  });
+  const timeoutId = setTimeout(() => {
+    pendingBindAcks.delete(key);
+    rejectAck(new Error("当前网页连接超时，请稍后重试"));
+  }, BIND_ACK_TIMEOUT_MS);
+  pendingBindAcks.set(key, { resolve: resolveAck, reject: rejectAck, timeoutId, promise });
+  return promise;
+}
+
+function resolveServerBinding(tabId, sessionId) {
+  const pending = pendingBindAcks.get(bindAckKey(tabId, sessionId));
+  if (!pending) return;
+  clearTimeout(pending.timeoutId);
+  pendingBindAcks.delete(bindAckKey(tabId, sessionId));
+  pending.resolve();
+}
+
+function rejectPendingBindAcks(error) {
+  for (const [key, pending] of pendingBindAcks.entries()) {
+    clearTimeout(pending.timeoutId);
+    pending.reject(error);
+    pendingBindAcks.delete(key);
+  }
+}
+
+function rejectPendingBindAcksForTab(tabId) {
+  for (const [key, pending] of pendingBindAcks.entries()) {
+    if (!key.startsWith(`${Number(tabId)}:`)) continue;
+    clearTimeout(pending.timeoutId);
+    pending.reject(new Error("当前网页连接已取消"));
+    pendingBindAcks.delete(key);
+  }
+}
+
 async function connect() {
   const config = await getConfig();
   if (!config.serverUrl || !config.apiKey) {
     wsState = "disconnected";
+    notifySidePanelStateChanged();
     return;
   }
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
@@ -72,12 +616,14 @@ async function connect() {
   }
   await loadBindings();
   wsState = "connecting";
+  notifySidePanelStateChanged();
   let socket;
   try {
     socket = new WebSocket(wsEndpoint(config.serverUrl));
   } catch (e) {
     console.warn("[Blade] WebSocket create failed:", e);
     wsState = "disconnected";
+    notifySidePanelStateChanged();
     scheduleReconnect();
     return;
   }
@@ -98,17 +644,8 @@ async function connect() {
       wsState = "connected";
       authedUser = message.user;
       reconnectDelay = RECONNECT_MIN_MS;
-      const entries = await Promise.all(
-        Object.entries(bindings).map(async ([tabId, sessionId]) => {
-          const entry = { tab_id: Number(tabId), session_id: sessionId };
-          try {
-            const tab = await chrome.tabs.get(Number(tabId));
-            entry.url = tab.url;
-            entry.title = tab.title;
-          } catch {}
-          return entry;
-        })
-      );
+      notifySidePanelStateChanged();
+      const entries = await buildRegisterBindings();
       socket.send(JSON.stringify({ type: "register", bindings: entries }));
       startHeartbeat();
       console.log("[Blade] connected as", authedUser);
@@ -116,7 +653,9 @@ async function connect() {
       await handleExecute(message);
     } else if (message.type === "bound") {
       await setLocalBinding(message.tab_id, message.session_id);
+      resolveServerBinding(message.tab_id, message.session_id);
     } else if (message.type === "unbound") {
+      rejectPendingBindAcksForTab(message.tab_id);
       await removeLocalBinding(message.tab_id);
     } else if (message.type === "ping") {
       send({ type: "pong" });
@@ -131,10 +670,13 @@ async function connect() {
       if (event.code === 1008) {
         // 鉴权失败（key 无效/已撤销）：不要静默重试，等用户重新配置
         wsState = "auth_failed";
+        rejectPendingBindAcks(new Error("Blade Agent 登录已失效，请重新登录"));
       } else {
         wsState = "disconnected";
+        rejectPendingBindAcks(new Error("浏览器助手连接已断开，请稍后重试"));
         scheduleReconnect();
       }
+      notifySidePanelStateChanged();
     }
   };
   socket.onerror = () => socket.close();
@@ -150,6 +692,8 @@ function disconnect() {
   }
   wsState = "disconnected";
   authedUser = null;
+  rejectPendingBindAcks(new Error("浏览器助手连接已断开"));
+  notifySidePanelStateChanged();
 }
 
 function scheduleReconnect() {
@@ -183,6 +727,7 @@ const ACTION_TO_TOOL = { open: "new_tab", read: "read_page" };
 async function handleExecute(message) {
   const { id, action, tab_id: tabId, args = {} } = message;
   let result;
+  let pendingAction = null;
   try {
     if (action !== "open" && tabId !== undefined && bindings[tabId] === undefined) {
       result = { error: "页面未绑定或已被用户停止" };
@@ -197,6 +742,9 @@ async function handleExecute(message) {
         toolArgs.ref_id = toolArgs.ref;
         delete toolArgs.ref;
       }
+      if (shouldRecordPendingNavigationAction(action, args) && tabId !== undefined) {
+        pendingAction = await recordPendingNavigationAction(tabId, action, args);
+      }
       result = await runCommand({ tool, args: toolArgs });
     }
   } catch (e) {
@@ -207,6 +755,16 @@ async function handleExecute(message) {
     await setAgentIntent(tabId, `${args.description}失败`, "error");
   }
   const data = ok ? normalizeResult(action, result) : {};
+  if (ok && action === "open" && tabId !== undefined && data.tab_id !== undefined) {
+    await attachOpenedTabToSessionGroup(tabId, data.tab_id, bindings[tabId]).catch((error) => {
+      console.warn("[Blade] attach opened tab to assistant group failed:", error);
+    });
+  }
+  if (!ok && pendingAction && tabId !== undefined) {
+    pendingNavigationActions.delete(Number(tabId));
+  } else if (ok && pendingAction) {
+    schedulePendingNavigationCleanup(pendingAction);
+  }
   send({
     type: "result",
     id,
@@ -233,14 +791,13 @@ function inferErrorCode(error) {
 // ===== 绑定管理 =====
 
 async function setLocalBinding(tabId, sessionId) {
-  // 一个会话同时只控制一个 tab：清掉同会话的旧绑定
-  for (const [existing, sid] of Object.entries(bindings)) {
-    if (sid === sessionId && Number(existing) !== tabId) {
-      await removeLocalBinding(Number(existing));
-    }
-  }
   bindings[tabId] = sessionId;
   await saveBindings();
+  await loadGroupAssistantContexts();
+  const groupId = tabToAssistantGroup[tabId];
+  if (groupId !== undefined && groupAssistantContexts[groupId]) {
+    await updateGroupAssistantSession(groupId, sessionId);
+  }
   await showStaticIndicator(tabId);
 }
 
@@ -254,8 +811,253 @@ async function removeLocalBinding(tabId) {
 }
 
 async function userUnbind(tabId) {
-  send({ type: "unbind", tab_id: tabId, reason: "stopped_by_user" });
-  await removeLocalBinding(tabId);
+  await loadGroupAssistantContexts();
+  const groupId = tabToAssistantGroup[tabId];
+  const context = groupId !== undefined ? groupAssistantContexts[groupId] : null;
+  const tabIds = context?.tabIds?.length ? context.tabIds : [tabId];
+  send({ type: "unbind", tab_id: tabId, group_id: groupId, reason: "stopped_by_user" });
+  for (const id of tabIds) {
+    await removeLocalBinding(id);
+    delete tabToAssistantGroup[id];
+  }
+  if (groupId !== undefined) {
+    delete groupAssistantContexts[groupId];
+    await saveGroupAssistantContexts();
+  }
+}
+
+async function bindSessionToTab(tabId, sessionId, tab = null) {
+  if (!tab) {
+    try { tab = await chrome.tabs.get(tabId); } catch {}
+  }
+  const context = await ensureGroupAssistantContext(tab || { id: tabId });
+  await updateGroupAssistantSession(context.groupId, sessionId);
+  const bindMsg = {
+    type: "bind",
+    tab_id: tabId,
+    group_id: context.groupId,
+    tab_ids: context.tabIds,
+    active_tab_id: context.activeTabId || tabId,
+    session_id: sessionId,
+  };
+  if (tab) {
+    bindMsg.url = tab.url;
+    bindMsg.title = tab.title;
+  } else {
+    try {
+      const current = await chrome.tabs.get(tabId);
+      bindMsg.url = current.url;
+      bindMsg.title = current.title;
+    } catch {}
+  }
+  if (wsState === "connected") {
+    const ack = waitForServerBinding(tabId, sessionId);
+    send(bindMsg);
+    await ack;
+  } else {
+    const ack = waitForServerBinding(tabId, sessionId);
+    reconnectDelay = RECONNECT_MIN_MS;
+    await connect();
+    await ack;
+  }
+  notifySidePanelStateChanged();
+}
+
+function shouldRecordPendingNavigationAction(action, args = {}) {
+  if (action === "click" || action === "choose" || action === "select") return true;
+  if (action === "key") {
+    const key = String(args.key || args.text || args.value || "").toLowerCase();
+    return key === "enter" || key === "return";
+  }
+  return false;
+}
+
+async function recordPendingNavigationAction(tabId, action, args = {}) {
+  const sessionId = bindings[tabId];
+  if (!sessionId) return null;
+  await loadGroupAssistantContexts();
+  const groupId = tabToAssistantGroup[tabId];
+  if (groupId === undefined || !groupAssistantContexts[groupId]) return null;
+  clearExpiredPendingNavigationActions();
+  const now = Date.now();
+  const pending = {
+    source_tab_id: Number(tabId),
+    session_id: sessionId,
+    group_id: groupId,
+    action,
+    started_at: now,
+    expires_at: now + PENDING_NAVIGATION_ACTION_TTL_MS,
+    description: args.description || "",
+  };
+  pendingNavigationActions.set(Number(tabId), pending);
+  return pending;
+}
+
+function clearExpiredPendingNavigationActions(now = Date.now()) {
+  for (const [sourceTabId, pending] of pendingNavigationActions.entries()) {
+    if (!pending?.expires_at || pending.expires_at < now) {
+      pendingNavigationActions.delete(sourceTabId);
+    }
+  }
+}
+
+function peekPendingNavigationAction(sourceTabId) {
+  clearExpiredPendingNavigationActions();
+  return pendingNavigationActions.get(Number(sourceTabId)) || null;
+}
+
+function consumePendingNavigationAction(sourceTabId) {
+  const pending = peekPendingNavigationAction(sourceTabId);
+  if (pending) pendingNavigationActions.delete(Number(sourceTabId));
+  return pending;
+}
+
+function hasPendingOpenedTabCandidate(sourceTabId) {
+  const numericSourceTabId = Number(sourceTabId);
+  for (const candidateSourceTabId of pendingOpenedTabCandidates.values()) {
+    if (Number(candidateSourceTabId) === numericSourceTabId) return true;
+  }
+  return false;
+}
+
+function schedulePendingNavigationCleanup(pending) {
+  setTimeout(() => {
+    const current = peekPendingNavigationAction(pending.source_tab_id);
+    if (current !== pending) return;
+    if (hasPendingOpenedTabCandidate(pending.source_tab_id)) return;
+    pendingNavigationActions.delete(Number(pending.source_tab_id));
+  }, SIDE_PANEL_UNKNOWN_TAB_GRACE_MS);
+}
+
+function isControllableUrl(url) {
+  if (!url) return false;
+  const lower = String(url).toLowerCase();
+  return !(
+    lower.startsWith("chrome://") ||
+    lower.startsWith("edge://") ||
+    lower.startsWith("about:") ||
+    lower.startsWith("chrome-extension://") ||
+    lower.startsWith("file://") ||
+    lower.startsWith("devtools://")
+  );
+}
+
+function isWaitingForFinalUrl(url) {
+  return !url || String(url).toLowerCase() === "about:blank";
+}
+
+async function getPendingAgentOpenedTabContext(tabId) {
+  clearExpiredPendingNavigationActions();
+  const candidateSourceTabId = pendingOpenedTabCandidates.get(Number(tabId));
+  if (candidateSourceTabId !== undefined) {
+    return peekPendingNavigationAction(candidateSourceTabId);
+  }
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (tab?.openerTabId !== undefined) {
+      return peekPendingNavigationAction(tab.openerTabId);
+    }
+  } catch {}
+  return null;
+}
+
+async function maybeAttachPendingOpenedTab(openedTabId, url = undefined) {
+  const sourceTabId = pendingOpenedTabCandidates.get(Number(openedTabId));
+  if (sourceTabId === undefined) return;
+  let currentUrl = url;
+  if (!currentUrl) {
+    try {
+      const tab = await chrome.tabs.get(openedTabId);
+      currentUrl = tab?.url || "";
+    } catch {}
+  }
+  if (currentUrl && isControllableUrl(currentUrl)) {
+    pendingOpenedTabCandidates.delete(Number(openedTabId));
+    await maybeAttachAgentOpenedTab(sourceTabId, openedTabId, "tabs.onUpdated candidate", { url: currentUrl });
+  }
+}
+
+async function attachOpenedTabToSessionGroup(sourceTabId, openedTabId, sessionId) {
+  if (!openedTabId || !sessionId) return null;
+  await loadGroupAssistantContexts();
+  const groupId = tabToAssistantGroup[sourceTabId];
+  const context = groupId !== undefined ? groupAssistantContexts[groupId] : null;
+  if (!context) return null;
+  try {
+    const numericGroupId = Number(groupId);
+    if (Number.isFinite(numericGroupId)) {
+      await chrome.tabs.group({ tabIds: openedTabId, groupId: numericGroupId });
+    }
+  } catch (error) {
+    console.warn("[Blade] tab group join failed:", error);
+  }
+  let openedTab = null;
+  try {
+    openedTab = await chrome.tabs.get(openedTabId);
+  } catch {}
+  const tabIds = Array.from(new Set([...(context.tabIds || []), openedTabId]));
+  groupAssistantContexts[groupId] = {
+    ...contextForGroupTab(openedTab || { id: openedTabId }, context),
+    groupId,
+    tabIds,
+    activeTabId: openedTabId,
+    sessionId,
+  };
+  for (const id of tabIds) {
+    tabToAssistantGroup[id] = groupId;
+    bindings[id] = sessionId;
+  }
+  await saveBindings();
+  await saveGroupAssistantContexts();
+  await showStaticIndicator(openedTabId);
+  await openSidePanelForGroupTab(openedTabId);
+  if (wsState === "connected") {
+    send({
+      type: "group_tabs_changed",
+      session_id: sessionId,
+      group_id: groupId,
+      tab_ids: tabIds,
+      active_tab_id: openedTabId,
+      url: openedTab?.url,
+      title: openedTab?.title,
+    });
+  }
+  notifySidePanelStateChanged();
+  return groupAssistantContexts[groupId];
+}
+
+async function maybeAttachAgentOpenedTab(sourceTabId, openedTabId, reason, tabLike = {}) {
+  if (sourceTabId === undefined || openedTabId === undefined) return null;
+  const pending = peekPendingNavigationAction(sourceTabId);
+  if (!pending) return null;
+  if (bindings[sourceTabId] !== pending.session_id) return null;
+
+  let openedTab = tabLike?.id ? tabLike : null;
+  if (!openedTab) {
+    try {
+      openedTab = await chrome.tabs.get(openedTabId);
+    } catch {}
+  }
+  const url = tabLike?.url || openedTab?.url || "";
+  if (!isControllableUrl(url)) {
+    if (isWaitingForFinalUrl(url)) {
+      pendingOpenedTabCandidates.set(Number(openedTabId), Number(sourceTabId));
+    }
+    return null;
+  }
+
+  const consumed = consumePendingNavigationAction(sourceTabId);
+  if (!consumed) return null;
+  pendingOpenedTabCandidates.delete(Number(openedTabId));
+  await attachOpenedTabToSessionGroup(sourceTabId, openedTabId, consumed.session_id);
+  await bindSessionToTab(openedTabId, consumed.session_id, openedTab || { id: openedTabId, url });
+  console.log("[Blade] attached agent-opened tab", {
+    reason,
+    sourceTabId,
+    openedTabId,
+    sessionId: consumed.session_id,
+  });
+  return { tabId: openedTabId, sessionId: consumed.session_id, reason };
 }
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
@@ -265,6 +1067,9 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
     delete bindings[tabId];
     await saveBindings();
   }
+  await removeTabFromAssistantGroup(tabId);
+  pendingNavigationActions.delete(Number(tabId));
+  pendingOpenedTabCandidates.delete(Number(tabId));
 });
 
 // ===== 来自内容脚本与 popup 的消息 =====
@@ -280,12 +1085,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     } else if (msg.type === "popup:getState") {
       const config = await getConfig();
       await loadBindings();
+      await loadGroupAssistantContexts();
       sendResponse({
         wsState,
         user: authedUser,
         serverUrl: config.serverUrl || "",
         hasApiKey: Boolean(config.apiKey),
+        hasAuth: Boolean(config.auth?.accessToken),
+        authUser: config.auth?.user || null,
+        authExpiresAt: config.auth?.expiresAt || null,
         bindings,
+        groupAssistantContexts,
+        tabToAssistantGroup,
       });
     } else if (msg.type === "popup:setConfig") {
       await chrome.storage.local.set({ serverUrl: msg.serverUrl, apiKey: msg.apiKey });
@@ -293,42 +1104,99 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       reconnectDelay = RECONNECT_MIN_MS;
       await connect();
       sendResponse({ success: true });
+    } else if (msg.type === "sidepanel:login") {
+      const auth = await loginWithBA();
+      sendResponse({ success: true, user: auth.user });
+    } else if (msg.type === "sidepanel:refreshAuth") {
+      const auth = await refreshAuth(false);
+      sendResponse({ success: true, user: auth?.user || null });
+    } else if (msg.type === "sidepanel:getAuthToken") {
+      const auth = await refreshAuth(Boolean(msg.forceRefresh));
+      const config = auth ? { auth } : await getConfig();
+      sendResponse({ success: true, accessToken: config.auth?.accessToken || null });
+    } else if (msg.type === "sidepanel:logout") {
+      await logoutFromBA();
+      sendResponse({ success: true });
+    } else if (msg.type === "sidepanel:bindCurrentTab") {
+      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      if (!tab?.id || !msg.sessionId) throw new Error("无法绑定当前页面");
+      await bindSessionToTab(tab.id, msg.sessionId, tab);
+      sendResponse({ success: true, tabId: tab.id, title: tab.title, url: tab.url, connected: wsState === "connected" });
+    } else if (msg.type === "sidepanel:getGroupAssistantContext") {
+      const context = await getCurrentGroupAssistantContext();
+      sendResponse({ success: true, context });
+    } else if (msg.type === "sidepanel:updateGroupAssistantSession") {
+      const context = await updateGroupAssistantSession(msg.groupId, msg.sessionId);
+      sendResponse({ success: true, context });
+    } else if (msg.type === "sidepanel:getTabAssistantContext") {
+      const context = await getCurrentGroupAssistantContext();
+      sendResponse({ success: true, context });
+    } else if (msg.type === "sidepanel:updateTabAssistantSession") {
+      const current = await getGroupAssistantContextForTab(msg.tabId);
+      const context = await updateGroupAssistantSession(current?.groupId, msg.sessionId);
+      sendResponse({ success: true, context });
+    } else if (msg.type === "sidepanel:restoreSessionTab") {
+      if (!msg.sessionId) throw new Error("缺少会话 ID");
+      const result = await restoreSessionTab(msg.sessionId);
+      sendResponse({ success: true, ...result });
+    } else if (msg.type === "sidepanel:unbindSession") {
+      const sessionId = msg.sessionId;
+      await loadBindings();
+      const tabIds = Object.entries(bindings)
+        .filter(([, boundSessionId]) => boundSessionId === sessionId)
+        .map(([tabId]) => Number(tabId));
+      for (const tabId of tabIds) {
+        await userUnbind(tabId);
+      }
+      sendResponse({ success: true, tabIds });
+    } else if (msg.type === "sidepanel:setServerUrl") {
+      await chrome.storage.local.set({ serverUrl: msg.serverUrl });
+      await chrome.storage.local.remove(["apiKey", "auth"]);
+      await chrome.storage.session.remove(["bindings", "tabAssistantContexts", "groupAssistantContexts", "tabToAssistantGroup"]);
+      bindings = {};
+      groupAssistantContexts = {};
+      tabToAssistantGroup = {};
+      disconnect();
+      reconnectDelay = RECONNECT_MIN_MS;
+      sendResponse({ success: true });
     } else if (msg.type === "popup:bindTab") {
-      const bindMsg = { type: "bind", tab_id: msg.tabId, session_id: msg.sessionId };
+      let tab = null;
       try {
-        const tab = await chrome.tabs.get(msg.tabId);
-        bindMsg.url = tab.url;
-        bindMsg.title = tab.title;
+        tab = await chrome.tabs.get(msg.tabId);
       } catch {}
-      send(bindMsg);
-      await setLocalBinding(msg.tabId, msg.sessionId);
+      await bindSessionToTab(msg.tabId, msg.sessionId, tab);
       sendResponse({ success: true });
     } else if (msg.type === "popup:unbindTab") {
       await userUnbind(msg.tabId);
       sendResponse({ success: true });
     }
-  })();
+  })().catch((error) => {
+    sendResponse({ success: false, error: error?.message || String(error) });
+  });
   return true; // 异步 sendResponse
 });
 
 // ===== 以下为沿用 pi-browser-agent 的执行层（CDP + 注入脚本） =====
 
-async function ensureTabGroup(tabId) {
+async function ensureTabGroup(tabId, existingGroupId = undefined) {
   try {
-    if (tabGroupId !== null) {
+    let targetGroupId = existingGroupId;
+    if (targetGroupId !== undefined && targetGroupId !== null) {
       try {
-        await chrome.tabGroups.get(tabGroupId);
+        await chrome.tabGroups.get(Number(targetGroupId));
       } catch {
-        tabGroupId = null;
+        targetGroupId = undefined;
       }
     }
-    const groupId = await chrome.tabs.group({ tabIds: tabId, groupId: tabGroupId ?? undefined });
-    if (tabGroupId === null) {
-      tabGroupId = groupId;
-      await chrome.tabGroups.update(groupId, { title: "🤖 Blade", color: "purple", collapsed: false });
-    }
+    const groupId = await chrome.tabs.group({
+      tabIds: tabId,
+      groupId: targetGroupId !== undefined ? Number(targetGroupId) : undefined,
+    });
+    await chrome.tabGroups.update(groupId, { title: "🤖 Blade", color: "purple", collapsed: false });
+    return groupId;
   } catch (e) {
     console.warn("Tab group error:", e);
+    return `fallback-${tabId}`;
   }
 }
 
@@ -411,7 +1279,20 @@ async function executeScreenshot(tabId, args = {}) {
       format: args.format || "png",
       quality: args.quality || 80,
     });
-    return { image: result.data, format: args.format || "png", viewport_metrics: viewportMetrics };
+    const dpr = Number(viewportMetrics.device_pixel_ratio || 1) || 1;
+    const viewportWidth = Number(viewportMetrics.viewport_width || viewportMetrics.visual_viewport_width || 0) || 0;
+    const viewportHeight = Number(viewportMetrics.viewport_height || viewportMetrics.visual_viewport_height || 0) || 0;
+    return {
+      image: result.data,
+      format: args.format || "png",
+      viewport_metrics: viewportMetrics,
+      screenshot_width: Math.round(viewportWidth * dpr),
+      screenshot_height: Math.round(viewportHeight * dpr),
+      viewport_width: viewportWidth,
+      viewport_height: viewportHeight,
+      device_pixel_ratio: dpr,
+      coordinate_space: "viewport_css_pixel",
+    };
   } finally {
     // 截图失败也要恢复视觉指示和停止按钮
     if (includeControlUi) await showAfterToolUse(tabId);
@@ -467,7 +1348,7 @@ async function executeReadPage(tabId, args = {}) {
       const first = results[0]?.result;
       if (first?.error) return first;
       if (frameId !== null) return { error: "Frame frame_" + frameId + " not found", code: "frame_not_found" };
-      return first || { error: "No result" };
+      return await fallbackReadPageSnapshot(tabId, args, results);
     }
 
     const main = readableResults.find((item) => item.frameId === 0) || readableResults[0];
@@ -503,6 +1384,94 @@ async function executeReadPage(tabId, args = {}) {
   }
 }
 
+async function fallbackReadPageSnapshot(tabId, args = {}, scriptResults = []) {
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: (maxChars) => {
+        const clean = (value) => String(value || "").replace(/\s+/g, " ").trim();
+        const visible = (node) => {
+          if (!node?.getBoundingClientRect) return false;
+          const rect = node.getBoundingClientRect();
+          const style = getComputedStyle(node);
+          return rect.width > 0 && rect.height > 0 &&
+            rect.bottom > 0 && rect.top < window.innerHeight &&
+            rect.right > 0 && rect.left < window.innerWidth &&
+            style.display !== "none" && style.visibility !== "hidden" && style.opacity !== "0";
+        };
+        const describe = (node) => {
+          const rect = node.getBoundingClientRect();
+          const tag = node.tagName?.toLowerCase() || "element";
+          const role = node.getAttribute?.("role") || "";
+          const label = clean(
+            node.getAttribute?.("aria-label") ||
+            node.getAttribute?.("placeholder") ||
+            node.innerText ||
+            node.textContent ||
+            node.value
+          ).slice(0, 100);
+          const ref = window.__assignPiRef ? window.__assignPiRef(node) : "";
+          const parts = [tag];
+          if (role) parts.push(`role="${role}"`);
+          if (label) parts.push(`"${label}"`);
+          if (ref) parts.push(`[${ref}]`);
+          parts.push(`rect="${Math.round(rect.left)},${Math.round(rect.top)},${Math.round(rect.width)}x${Math.round(rect.height)}"`);
+          return parts.join(" ");
+        };
+        const nodes = Array.from(document.querySelectorAll([
+          "button",
+          "a[href]",
+          "input",
+          "textarea",
+          "select",
+          "[role='button']",
+          "[role='link']",
+          "[role='menuitem']",
+          "[role='option']",
+          "[contenteditable='true']",
+          "h1",
+          "h2",
+          "h3",
+        ].join(","))).filter(visible);
+        let lines = nodes.map(describe).filter(Boolean).slice(0, 80);
+        if (lines.length === 0) {
+          const bodyText = clean(document.body?.innerText || document.body?.textContent || "").slice(0, 2000);
+          if (bodyText) lines = [`visible_text "${bodyText}"`];
+        }
+        let pageContent = lines.join("\n");
+        if (maxChars && pageContent.length > Number(maxChars)) {
+          pageContent = pageContent.slice(0, Number(maxChars));
+        }
+        return {
+          title: document.title || "",
+          url: location.href,
+          pageContent,
+          summary: {
+            read_fallback: true,
+            code: "read_page_no_accessibility_result",
+            interactive_count: lines.length,
+          },
+          hint: "页面结构读取失败，已返回可见内容兜底快照；能看到 ref 时优先使用 ref，无法确认目标时先截图或请用户确认。",
+          fallback_reason: "read_page_no_accessibility_result",
+        };
+      },
+      args: [args.maxChars || null],
+    });
+    return results[0]?.result || {
+      error: "No result",
+      code: "read_page_no_accessibility_result",
+      script_result_count: scriptResults.length,
+    };
+  } catch (e) {
+    return {
+      error: "No result",
+      code: "read_page_no_accessibility_result",
+      detail: e?.message || String(e),
+      script_result_count: scriptResults.length,
+    };
+  }
+}
+
 function rewriteFrameRefsInContent(content, frameId) {
   return String(content || "")
     .replace(/\[(ref_\d+)\]/g, `[frame_${frameId}:$1]`)
@@ -521,6 +1490,8 @@ function limitMergedPageContent(content, maxChars) {
 function mergeReadSummaries(summaries) {
   const merged = {};
   let interactiveCount = 0;
+  let overlayCount = 0;
+  let activeOverlayKind = "";
   const popupSummary = {
     blocking_dialogs: 0,
     control_popups: 0,
@@ -534,6 +1505,10 @@ function mergeReadSummaries(summaries) {
   for (const summary of summaries || []) {
     if (!summary) continue;
     interactiveCount += Number(summary.interactive_count || 0);
+    overlayCount += Number(summary.overlay_count || 0);
+    if (!activeOverlayKind && summary.active_overlay_kind) {
+      activeOverlayKind = summary.active_overlay_kind;
+    }
     merged.has_dialog = Boolean(merged.has_dialog || summary.has_dialog);
     merged.has_control_popup = Boolean(merged.has_control_popup || summary.has_control_popup);
     if (!merged.active_popup_type && summary.active_popup_type) {
@@ -574,6 +1549,10 @@ function mergeReadSummaries(summaries) {
     }
   }
   merged.interactive_count = interactiveCount;
+  if (overlayCount > 0) {
+    merged.overlay_count = overlayCount;
+    merged.active_overlay_kind = activeOverlayKind;
+  }
   if (
     popupSummary.blocking_dialogs ||
     popupSummary.control_popups ||
@@ -633,6 +1612,7 @@ async function executeClick(tabId, args) {
   }
   await hideForToolUse(tabId);
   let x, y;
+  let coordinateHit = null;
   try {
     await sleep(50);
     if (args.ref_id) {
@@ -671,11 +1651,9 @@ async function executeClick(tabId, args) {
                   .trim();
                 const cls = String(node.className || "");
                 const uploadRoot = node.closest?.(".ant-upload,.ant-upload-wrapper,.el-upload,[class*='upload']");
-                return Boolean(
-                  uploadRoot ||
-                  /上传|附件|选择文件|选择附件|upload|file/i.test(text) ||
-                  /upload/i.test(cls)
-                );
+                const hasFileInput = Boolean(node.matches?.("input[type='file']") || node.querySelector?.("input[type='file']"));
+                const uploadText = /上传|附件|选择文件|选择附件|upload|file/i.test(text);
+                return Boolean(hasFileInput || uploadText || (uploadRoot && uploadText) || (/upload/i.test(cls) && uploadText));
               };
               if (!el.matches?.("input[type='file']") && looksLikeUploadTrigger(el)) {
                 const uploadRoot = el.closest?.(".ant-upload,.ant-upload-wrapper,.el-upload,[class*='upload']") || el.parentElement;
@@ -774,6 +1752,9 @@ async function executeClick(tabId, args) {
       x = coords.x; y = coords.y;
     } else if (args.x !== undefined && args.y !== undefined) {
       x = args.x; y = args.y;
+      coordinateHit = await hitTestPoint(tabId, x, y);
+      const coordinateGuard = validateCoordinateClickTarget(coordinateHit, args.expected_text);
+      if (coordinateGuard) return coordinateGuard;
     } else {
       return { error: "click requires ref_id or x,y" };
     }
@@ -800,7 +1781,13 @@ async function executeClick(tabId, args) {
 
     // 等页面可能的导航完成
     await sleep(500);
-    return { success: true, x, y };
+    return {
+      success: true,
+      x,
+      y,
+      hit: coordinateHit?.clickable || coordinateHit?.hit || undefined,
+      hit_test: coordinateHit || undefined,
+    };
   } finally {
     await showAfterToolUse(tabId);
   }
@@ -1629,16 +2616,55 @@ async function hitTestPoint(tabId, x, y) {
       func: (x, y) => {
         const node = document.elementFromPoint(x, y);
         const control = node?.closest?.("#pi-stop-container, #pi-stop-button, #pi-phantom-cursor, #pi-cursor, #pi-agent-intent-bubble");
-        const clickable = node?.closest?.("button,a,input,textarea,select,[role='button'],[role='option'],[draggable='true'],[data-dnd-kit-draggable],[data-sortable-handle]");
+        const actionableSelector = [
+          "button",
+          "a",
+          "input",
+          "textarea",
+          "select",
+          "[role='button']",
+          "[role='menuitem']",
+          "[role='menuitemcheckbox']",
+          "[role='menuitemradio']",
+          "[role='option']",
+          "[onclick]",
+          "[tabindex]",
+          "[draggable='true']",
+          "[data-dnd-kit-draggable]",
+          "[data-sortable-handle]",
+        ].join(",");
+        const clickable = node?.closest?.(actionableSelector);
+        const clean = (value, limit = 120) => String(value || "").replace(/\s+/g, " ").trim().slice(0, limit);
+        const directText = (el) => {
+          if (!el) return "";
+          const childText = Array.from(el.children || [])
+            .map((child) => child.innerText || child.textContent || "")
+            .join(" ");
+          return clean((el.innerText || el.textContent || "").replace(childText, " "));
+        };
+        const isActionable = (el) => Boolean(el?.matches?.(actionableSelector));
+        const isLargeContainer = (rect) => {
+          const viewportArea = Math.max(1, window.innerWidth * window.innerHeight);
+          const area = rect.width * rect.height;
+          return area > viewportArea * 0.18 || rect.width > window.innerWidth * 0.55 || rect.height > window.innerHeight * 0.45;
+        };
         const describe = (el) => {
           if (!el) return null;
           const rect = el.getBoundingClientRect();
+          const ariaLabel = el.getAttribute?.("aria-label") || "";
+          const title = el.getAttribute?.("title") || "";
           return {
             tag: el.tagName?.toLowerCase() || "",
             role: el.getAttribute?.("role") || "",
-            text: ((el.innerText || el.textContent || el.getAttribute?.("aria-label") || "") + "").replace(/\s+/g, " ").trim().slice(0, 120),
+            text: clean(el.innerText || el.textContent || ariaLabel || title),
+            direct_text: directText(el),
+            aria_label: clean(ariaLabel),
+            title: clean(title),
             ref: window.__assignPiRef ? window.__assignPiRef(el) : "",
             rect: `${Math.round(rect.left)},${Math.round(rect.top)},${Math.round(rect.width)}x${Math.round(rect.height)}`,
+            rect_area: Math.round(rect.width * rect.height),
+            is_actionable: isActionable(el),
+            is_large_container: isLargeContainer(rect),
           };
         };
         return {
@@ -1655,6 +2681,56 @@ async function hitTestPoint(tabId, x, y) {
   } catch (e) {
     return { code: "hit_test_failed", error: e?.message || String(e) };
   }
+}
+
+function validateCoordinateClickTarget(hitTest, expected_text) {
+  const expectedText = String(expected_text || "").replace(/\s+/g, " ").trim();
+  if (!expectedText) return null;
+  const normalize = (value) => String(value || "").replace(/\s+/g, " ").trim();
+  const matches = (value) => {
+    const text = normalize(value);
+    return text && (text.includes(expectedText) || expectedText.includes(text));
+  };
+  const clickableCandidates = [
+    hitTest?.clickable?.aria_label,
+    hitTest?.clickable?.title,
+    hitTest?.clickable?.direct_text,
+    hitTest?.clickable?.text,
+    hitTest?.clickable?.role,
+  ];
+  if (hitTest?.clickable?.is_actionable && clickableCandidates.some(matches)) {
+    return null;
+  }
+  const hitCandidates = [
+    hitTest?.hit?.aria_label,
+    hitTest?.hit?.title,
+    hitTest?.hit?.direct_text,
+    hitTest?.hit?.text,
+    hitTest?.hit?.role,
+  ];
+  if (!hitTest?.clickable && hitTest?.hit && !hitTest.hit.is_large_container && hitCandidates.some(matches)) {
+    return null;
+  }
+  if ((hitTest?.clickable?.is_large_container || hitTest?.hit?.is_large_container) && [...clickableCandidates, ...hitCandidates].some(matches)) {
+    return {
+      error: `坐标点击命中了包含 "${expectedText}" 的大容器，无法确认具体目标，已取消点击。请重新 read、使用 ref，或重新换算截图坐标。`,
+      code: "coordinate_target_ambiguous",
+      expected_text: expectedText,
+      hit: hitTest?.clickable || hitTest?.hit || null,
+      hit_test: hitTest || null,
+    };
+  }
+  const candidates = [...clickableCandidates, ...hitCandidates].map(normalize).filter(Boolean);
+  const actual = candidates[0] || "";
+  return {
+    error: actual
+      ? `坐标点击命中 "${actual}"，不符合期望目标 "${expectedText}"，已取消点击。请重新 read 或使用缩放图坐标换算。`
+      : `坐标点击没有命中可确认元素，不符合期望目标 "${expectedText}"，已取消点击。请重新 read 或使用缩放图坐标换算。`,
+    code: "coordinate_target_mismatch",
+    expected_text: expectedText,
+    hit: hitTest?.clickable || hitTest?.hit || null,
+    hit_test: hitTest || null,
+  };
 }
 
 async function getDragOrderSignature(tabId, refId) {
@@ -3165,9 +4241,7 @@ async function executeNavigate(tabId, args) {
 
 async function executeNewTab(args) {
   const tab = await chrome.tabs.create({ url: args.url || "about:blank", active: true });
-  await ensureTabGroup(tab.id);
-  await sleep(1500);
-  await showStaticIndicator(tab.id);
+  await sleep(300);
   let url = args.url, title;
   try {
     const fresh = await chrome.tabs.get(tab.id);
@@ -3236,11 +4310,9 @@ async function getElementCoords(tabId, refId, options = {}) {
           .trim();
         const cls = String(node.className || "");
         const uploadRoot = node.closest?.(".ant-upload,.ant-upload-wrapper,.el-upload,[class*='upload']");
-        return Boolean(
-          uploadRoot ||
-          /上传|附件|选择文件|选择附件|upload|file/i.test(text) ||
-          /upload/i.test(cls)
-        );
+        const hasFileInput = Boolean(node.matches?.("input[type='file']") || node.querySelector?.("input[type='file']"));
+        const uploadText = /上传|附件|选择文件|选择附件|upload|file/i.test(text);
+        return Boolean(hasFileInput || uploadText || (uploadRoot && uploadText) || (/upload/i.test(cls) && uploadText));
       };
       if (!options.allowFileInput && !el.matches?.("input[type='file']") && looksLikeUploadTrigger(el)) {
         const uploadRoot = el.closest?.(".ant-upload,.ant-upload-wrapper,.el-upload,[class*='upload']") || el.parentElement;
