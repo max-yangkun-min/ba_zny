@@ -37,7 +37,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
         return true
       }
 
-      let existingSession = sessionStore.sessions.find((session) => session.id === sessionId)
+      const existingSession = sessionStore.sessions.find((session) => session.id === sessionId)
       if (routeSolutionSession(existingSession?.solution_id)) {
         return
       }
