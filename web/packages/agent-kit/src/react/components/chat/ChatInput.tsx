@@ -989,6 +989,64 @@ function showVoiceInputErrorToast(error: VoiceInputError) {
   })
 }
 
+function HelpPopover({
+  activeSessionId,
+  SkillStatusBarComponent,
+  onResyncSkills,
+  isResyncingSkills,
+  skillStatusBarClassName,
+  skillStatusBarInnerClassName,
+  composerHint,
+}: {
+  activeSessionId: string | null
+  SkillStatusBarComponent: ComponentType<SkillStatusBarComponentProps>
+  onResyncSkills?: () => void
+  isResyncingSkills: boolean
+  skillStatusBarClassName?: string
+  skillStatusBarInnerClassName?: string
+  composerHint?: ReactNode
+}) {
+  const [hovered, setHovered] = useState(false)
+
+  return (
+    <div
+      className="group/help relative"
+      onMouseEnter={() => setHovered(true)}
+      onFocusCapture={() => setHovered(true)}
+    >
+      <button
+        type="button"
+        aria-label="查看输入提示"
+        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+      >
+        <CircleHelp size={13} />
+      </button>
+      <div className="pointer-events-auto absolute bottom-full right-0 z-30 hidden pb-2 group-hover/help:block group-focus-within/help:block">
+        <div className="min-w-64 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-3 text-left text-[11px] leading-5 text-[hsl(var(--popover-foreground))] shadow-lg">
+          {activeSessionId && hovered ? (
+            <div className="mb-2 border-b border-[hsl(var(--border))] pb-2">
+              <SkillStatusBarComponent
+                sessionId={activeSessionId}
+                onResync={onResyncSkills}
+                isResyncing={isResyncingSkills}
+                vertical
+                className={skillStatusBarClassName}
+                innerClassName={skillStatusBarInnerClassName}
+              />
+            </div>
+          ) : null}
+          <div className="space-y-0.5">
+            <div>Shift+Enter 换行</div>
+            <div>/ 调用技能</div>
+            <div>@ 引用文件</div>
+            {composerHint && <div>{composerHint}</div>}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export function ChatInput({
   onSend,
   onAppend,
@@ -2216,37 +2274,15 @@ export function ChatInput({
                 </button>
               </div>
               <div className="flex items-center gap-1.5">
-                <div className="group/help relative">
-                  <button
-                    type="button"
-                    aria-label="查看输入提示"
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
-                  >
-                    <CircleHelp size={13} />
-                  </button>
-                  <div className="pointer-events-auto absolute bottom-full right-0 z-30 hidden pb-2 group-hover/help:block group-focus-within/help:block">
-                    <div className="min-w-64 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-3 text-left text-[11px] leading-5 text-[hsl(var(--popover-foreground))] shadow-lg">
-                      {activeSessionId ? (
-                        <div className="mb-2 border-b border-[hsl(var(--border))] pb-2">
-                          <SkillStatusBarComponent
-                            sessionId={activeSessionId}
-                            onResync={onResyncSkills}
-                            isResyncing={isResyncingSkills}
-                            vertical
-                            className={skillStatusBarClassName}
-                            innerClassName={skillStatusBarInnerClassName}
-                          />
-                        </div>
-                      ) : null}
-                      <div className="space-y-0.5">
-                        <div>Shift+Enter 换行</div>
-                        <div>/ 调用技能</div>
-                        <div>@ 引用文件</div>
-                        {composerHint && <div>{composerHint}</div>}
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                <HelpPopover
+                  activeSessionId={activeSessionId}
+                  SkillStatusBarComponent={SkillStatusBarComponent}
+                  onResyncSkills={onResyncSkills}
+                  isResyncingSkills={isResyncingSkills}
+                  skillStatusBarClassName={skillStatusBarClassName}
+                  skillStatusBarInnerClassName={skillStatusBarInnerClassName}
+                  composerHint={composerHint}
+                />
                 <button
                   type="button"
                   onClick={asrEnabled ? voice.toggle : handleMicDisabledClick}
