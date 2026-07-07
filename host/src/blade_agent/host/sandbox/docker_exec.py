@@ -20,6 +20,8 @@ from .protocol import SandboxExecChunk
 if TYPE_CHECKING:
     import docker.models.containers
 
+_HEARTBEAT_DEBOUNCE_SECS = 60.0
+
 
 class DockerExecMixin:
     _background_tasks: set[asyncio.Task[Any]]
@@ -255,7 +257,7 @@ class DockerExecMixin:
         container_id = container.id or container.short_id or ""
         now = time.monotonic()
         last_flushed_at = self._heartbeat_last_flushed_at.get(container_id, 0.0)
-        delay = 5.0 - (now - last_flushed_at)
+        delay = _HEARTBEAT_DEBOUNCE_SECS - (now - last_flushed_at)
         pending = self._heartbeat_pending_flushes.get(container_id)
         if delay > 0:
             if pending is None or pending.done():
