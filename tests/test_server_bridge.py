@@ -6,7 +6,7 @@ import pytest
 
 from blade_agent.core.events import Event
 from blade_agent.host.projections import TurnProjection
-from blade_agent.server.bridge import SocketBridge, shared_viewer_room
+from blade_agent.server.bridge import SocketBridge, shared_viewer_room, status_room
 
 
 class _FakeSocketServer:
@@ -154,6 +154,11 @@ async def test_socket_bridge_forwards_safe_control_events_to_shared_viewer_room(
         "chat:end",
         {"status": "completed", "session_id": "session-1"},
         shared_viewer_room("session-1"),
+    ) in sio.emitted
+    assert (
+        "chat:end",
+        {"status": "completed", "session_id": "session-1"},
+        status_room("session-1"),
     ) in sio.emitted
 
 

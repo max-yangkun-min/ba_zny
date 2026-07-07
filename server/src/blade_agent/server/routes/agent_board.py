@@ -26,7 +26,7 @@ from blade_agent.host.agent_board.models import (
 )
 from blade_agent.host.sessions import SessionStatus
 from blade_agent.server.auth import AuthenticatedUser, PLATFORM_USER_ID, UserDB
-from blade_agent.server.bridge import create_socket_bridge
+from blade_agent.server.bridge import create_socket_bridge, status_room
 from blade_agent.services.sandbox_port_pool import SandboxPortPoolExhausted
 from ._agent_board_bootstrap import resolve_bootstrap_model, start_project_bootstrap
 from ._agent_board_messages import (
@@ -916,6 +916,11 @@ async def _run_task_headless(
                     "chat:end",
                     {"session_id": session_id, "status": "failed"},
                     room=session_id,
+                )
+                await sio.emit(
+                    "chat:end",
+                    {"session_id": session_id, "status": "failed"},
+                    room=status_room(session_id),
                 )
         finally:
             get_background_sessions().pop(session_id, None)

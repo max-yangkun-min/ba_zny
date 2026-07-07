@@ -6,6 +6,7 @@ import { buildToolPreviewKey } from "../lib/tool-preview"
 import { isUiMeta } from "../lib/ui-meta"
 import type { MessageContent, ToolBridgeContent } from "../schemas/message"
 import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
+import type { SessionStatus } from "../schemas/session"
 import { useAuthStore } from "../stores/auth-store"
 import { useBackgroundStore } from "../stores/background-store"
 import { useCardStateStore } from "../stores/card-state-store"
@@ -661,6 +662,7 @@ export class AgentSocket {
       (data: {
         session_id?: string
         intent?: string
+        status?: SessionStatus
         model?: string | null
         bound_skill_id?: string | null
         replay_state?: Record<string, unknown> | null
@@ -669,11 +671,13 @@ export class AgentSocket {
         if (!sessionId) return
         const patch: {
           intent?: string
+          status?: SessionStatus
           model?: string | null
           bound_skill_id?: string | null
           replay_state?: Record<string, unknown> | null
         } = {}
         if (typeof data.intent === "string") patch.intent = data.intent
+        if (data.status) patch.status = data.status
         if ("model" in data) patch.model = data.model
         if ("bound_skill_id" in data) patch.bound_skill_id = data.bound_skill_id
         if ("replay_state" in data) patch.replay_state = data.replay_state
@@ -1117,11 +1121,11 @@ export class AgentSocket {
   }
 
   /**
-   * 订阅 session:updated（智能体意图等会话属性变更）。全局 handler 只会
+   * 订阅 session:updated（智能体意图、状态等会话属性变更）。全局 handler 只会
    * patch 已在 useSessionStore 列表里的会话；看板任务这类不在列表里的
-   * 会话，由调用方通过本方法自行消费意图更新。
+   * 会话，由调用方通过本方法自行消费属性更新。
    */
-  onSessionUpdated(handler: (data: { session_id?: string; intent?: string }) => void) {
+  onSessionUpdated(handler: (data: { session_id?: string; intent?: string; status?: string }) => void) {
     this.socket.on("session:updated", handler)
     return () => {
       this.socket.off("session:updated", handler)

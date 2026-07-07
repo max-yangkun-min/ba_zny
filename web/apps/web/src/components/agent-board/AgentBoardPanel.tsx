@@ -364,6 +364,13 @@ function isRunningSessionStatus(status: string | undefined) {
   return status === "running" || status === "streaming"
 }
 
+function sessionStatusFromChatEnd(status: string | undefined) {
+  if (status === "paused") return "waiting_for_input"
+  if (status === "interrupted") return "interrupted"
+  if (status === "failed") return "failed"
+  return "completed"
+}
+
 async function createBoardTask(
   projectId: string,
   payload: {
@@ -582,11 +589,11 @@ export function AgentBoardPanel({
       Array.from(
         new Set(
           tasks
-            .filter((item) => item.session_id && isRunningSessionStatus(sessionStatusById[item.session_id]))
+            .filter((item) => item.session_id)
             .map((item) => item.session_id as string),
         ),
       ),
-    [sessionStatusById, tasks],
+    [tasks],
   )
   const taskRuntimeBySession = useMemo(() => {
     const runtimeMap: Record<string, TaskRuntimeSummary> = {}
@@ -692,11 +699,9 @@ export function AgentBoardPanel({
   useEffect(() => {
     const socket = getSocket()
     for (const sessionId of taskSessionIds) {
-      if (isRunningSessionStatus(sessionStatusById[sessionId])) {
-        socket.attachSession(sessionId)
-      }
+      socket.attachSession(sessionId)
     }
-  }, [sessionStatusById, taskSessionIds])
+  }, [taskSessionIds])
 
   const createTaskMutation = useMutation({
     mutationFn: (payload: {
@@ -753,27 +758,52 @@ export function AgentBoardPanel({
       })
     }
 
-    // 智能体意图有专门的 session:updated 推送通道（比轮询便宜且及时），
-    // 收到后原地写进 board-tasks 缓存，卡片标题即时刷新
-    const applyIntentChange = (event: { session_id?: string; intent?: string }) => {
-      const sessionId = event.session_id
-      const intent = typeof event.intent === "string" ? event.intent.trim() : ""
-      if (!sessionId || !intent) return
+    const patchTaskSessionFields = (
+      sessionId: string | undefined,
+      patch: Pick<AgentBoardBoardTask, "session_intent" | "session_status">,
+    ) => {
+      if (!sessionId) return
       queryClient.setQueryData<AgentBoardBoardTask[]>(queryKey, (current) => {
         const tasks = current ?? []
         if (!tasks.some((item) => item.session_id === sessionId)) return tasks
         return tasks.map((item) =>
-          item.session_id === sessionId ? { ...item, session_intent: intent } : item,
+          item.session_id === sessionId ? { ...item, ...patch } : item,
         )
+      })
+    }
+
+    // 智能体意图和会话状态都有 WS 推送通道（比轮询便宜且及时），
+    // 收到后原地写进 board-tasks 缓存，卡片标题和运行状态即时刷新。
+    const applySessionUpdate = (event: { session_id?: string; intent?: string; status?: string }) => {
+      const patch: Pick<AgentBoardBoardTask, "session_intent" | "session_status"> = {}
+      if (typeof event.intent === "string" && event.intent.trim()) {
+        patch.session_intent = event.intent.trim()
+      }
+      if (typeof event.status === "string" && event.status.trim()) {
+        patch.session_status = event.status.trim()
+      }
+      if (Object.keys(patch).length === 0) return
+      patchTaskSessionFields(event.session_id, patch)
+    }
+    const applyChatStart = (event?: { session_id?: string }) => {
+      patchTaskSessionFields(event?.session_id, { session_status: "running" })
+    }
+    const applyChatEnd = (event?: { session_id?: string; status?: string }) => {
+      patchTaskSessionFields(event?.session_id, {
+        session_status: sessionStatusFromChatEnd(event?.status),
       })
     }
 
     socket.subscribeAgentBoardProject(projectIdNumber)
     const off = socket.onAgentBoardTaskChanged(applyTaskChange)
-    const offIntent = socket.onSessionUpdated(applyIntentChange)
+    const offSessionUpdated = socket.onSessionUpdated(applySessionUpdate)
+    socket.on("chat:start", applyChatStart)
+    socket.on("chat:end", applyChatEnd)
     return () => {
       off()
-      offIntent()
+      offSessionUpdated()
+      socket.off("chat:start", applyChatStart)
+      socket.off("chat:end", applyChatEnd)
       socket.unsubscribeAgentBoardProject(projectIdNumber)
     }
   }, [projectId, queryClient])
