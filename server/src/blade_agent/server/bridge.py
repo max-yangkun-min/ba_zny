@@ -15,6 +15,8 @@ from blade_agent.core.events import Event, EventHandler
 from blade_agent.host.projections import PatchEnvelope, ProjectionBuilder, TurnProjection
 from blade_agent.host.projections.builder import STREAM_DELTA_FLUSH_INTERVAL
 from blade_agent.host.projections.types import ContentBlock
+from blade_agent.host._tool_ui_meta import extract_tool_ui_payload as _extract_tool_ui_payload
+from blade_agent.host._tool_bridge_meta import extract_tool_bridge_payload as _extract_tool_bridge_payload
 
 _FORWARDED_CONTROL_EVENTS = frozenset(
     {
@@ -66,6 +68,22 @@ _VIEWER_PROJECTION_EVENTS = frozenset(
         *_COMPACTION_EVENTS,
     }
 )
+_RAW_FORWARDED_EVENTS = frozenset(
+    {
+        *_VIEWER_PROJECTION_EVENTS,
+        "workspace:changed",
+        "agent:start",
+        "agent:end",
+        "bg:started",
+        "bg:tasks_completed",
+        "user:message",
+        "loop:tool_ui",
+        "loop:tool_bridge",
+    }
+)
+_STREAM_DELTA_EVENTS = frozenset(
+    {"llm:thinking:delta", "llm:content:delta"}
+)
 _FILE_OP_ACTIONS = frozenset({"Write", "Edit", "MultiEdit"})
 _FILE_OP_CONTENT_PREVIEW_LIMIT = 200_000
 _AGENT_BOARD_FILE_OP_EVENTS = frozenset({"llm:tool_call:created", "llm:response:done"})
@@ -116,6 +134,7 @@ def create_socket_bridge(
         ),
         solution_id=getattr(session, "solution_id", None),
         template_id=getattr(session, "template_id", None),
+        display_name_resolver=engine.display_name_for_tool,
     )
 
 
@@ -132,6 +151,7 @@ class SocketBridge(EventHandler):
         is_session_shared: Callable[[str], bool] | None = None,
         solution_id: str | None = None,
         template_id: str | None = None,
+        display_name_resolver: Callable[[str], str] | None = None,
     ) -> None:
         self.sio = sio
         self.session_id = session_id
@@ -140,18 +160,19 @@ class SocketBridge(EventHandler):
         self._is_session_shared = is_session_shared or (lambda _session_id: False)
         self._solution_id = solution_id
         self._template_id = template_id
+        self._display_name_resolver = display_name_resolver or (lambda name: name)
         self.chat_started = False
         self.chat_ended = False
         self._agent_board_file_op_offsets: dict[str, int] = {}
         self._agent_board_tool_call_arguments: dict[str, list[str]] = {}
         self._agent_board_partial_emit_at: dict[str, float] = {}
-        # session_id -> (查询时间, project 或 None)。流式 tool call 的每个参数
-        # delta 都会触发一次 agent-board 归属检查，必须缓存住（含 None 结果），
-        # 否则高并发下事件循环会被 per-delta 的 SQLite 查询占满（#1132）。
         self._agent_board_project_cache: dict[str, tuple[float, Any]] = {}
-        # 流式 delta 节流后的尾部冲刷定时器（#1142）：窗口内被压下的最后一批
-        # delta 由它补发，保证 LLM 流式停顿时前端不停留在旧内容上。
+        # viewer room 仍用 projection builder，需要 delta 尾部冲刷
         self._stream_flush_handle: asyncio.TimerHandle | None = None
+        # raw event 通道：main room 直接转发原始事件，不走 projection builder
+        self._event_buffer: list[dict[str, Any]] = []
+        self._pending_raw_events: list[dict[str, Any]] = []
+        self._raw_event_flush_handle: asyncio.TimerHandle | None = None
 
     def _emit_user_turn(self, entry_id: str, display_text: str) -> None:
         """Emit a completed user turn so the frontend displays the message immediately."""
@@ -176,10 +197,14 @@ class SocketBridge(EventHandler):
 
     def on_event(self, event: Event) -> None:
         if event.type == "user:message":
-            self._emit_user_turn(
-                event.payload.get("entry_id", ""),
-                event.payload.get("display_content", ""),
-            )
+            # main room: forward as raw event
+            self._forward_raw_event(event)
+            # viewer room: keep legacy projection path
+            if self._is_session_shared(self.session_id):
+                self._emit_user_turn(
+                    event.payload.get("entry_id", ""),
+                    event.payload.get("display_content", ""),
+                )
             return
         if event.type == "chat:start":
             self.chat_started = True
@@ -212,15 +237,10 @@ class SocketBridge(EventHandler):
                     )
                 )
 
-        projection = self._projection_builder.on_event(event)
-        if projection is not None:
-            self._emit_projection_result(
-                projection,
-                event,
-                room=self.session_id,
-                as_patch=event.type in _COMPACTION_EVENTS,
-            )
+        # main room: 转发原始事件，不走 projection builder
+        self._forward_raw_event(event)
 
+        # viewer room: 仍用 projection builder
         if event.type in _VIEWER_PROJECTION_EVENTS:
             viewer_projection = self._viewer_projection_builder.on_event(event)
             if viewer_projection is not None and self._is_session_shared(self.session_id):
@@ -231,7 +251,7 @@ class SocketBridge(EventHandler):
                     as_patch=event.type in _COMPACTION_EVENTS,
                 )
 
-        if self._projection_builder.has_pending_deltas():
+        if self._viewer_projection_builder.has_pending_deltas():
             self._schedule_stream_flush()
 
     def _schedule_stream_flush(self) -> None:
@@ -246,14 +266,99 @@ class SocketBridge(EventHandler):
         )
 
     def _flush_stream_patches(self) -> None:
+        """Viewer room 的 delta 尾部冲刷（main room 已改用 raw event 通道）。"""
         self._stream_flush_handle = None
-        for patch in self._projection_builder.flush_pending_deltas():
-            self._emit_patch_payload(patch, room=self.session_id)
         if self._viewer_projection_builder.has_pending_deltas() and self._is_session_shared(
             self.session_id
         ):
             for patch in self._viewer_projection_builder.flush_pending_deltas():
                 self._emit_patch_payload(patch, room=shared_viewer_room(self.session_id))
+
+    # --- Raw event forwarding (main room) ---
+
+    def _forward_raw_event(self, event: Event) -> None:
+        if event.type not in _RAW_FORWARDED_EVENTS:
+            return
+        wire = self._to_wire_event(event)
+        self._event_buffer.append(wire)
+        self._pending_raw_events.append(wire)
+        if event.type in _STREAM_DELTA_EVENTS or (
+            event.type == "llm:tool_call:created" and "arguments_delta" in event.payload
+        ):
+            self._schedule_raw_event_flush()
+        else:
+            self._flush_raw_events()
+        if event.type == "chat:end":
+            self._event_buffer.clear()
+
+    def _to_wire_event(self, event: Event) -> dict[str, Any]:
+        if event.type in ("llm:tool_call:created", "tool:approval:required"):
+            payload = dict(event.payload)
+            tool_name = self._tool_name_from_event_payload(payload)
+            if tool_name:
+                payload["display_name"] = self._display_name_resolver(tool_name)
+            return {"type": event.type, "payload": payload}
+        if event.type == "llm:response:done":
+            payload = dict(event.payload)
+            tool_calls = payload.get("tool_calls")
+            if isinstance(tool_calls, list):
+                enriched: list[dict[str, Any]] = []
+                for tc in tool_calls:
+                    if not isinstance(tc, dict):
+                        enriched.append(tc)
+                        continue
+                    tc = dict(tc)
+                    fn = tc.get("function")
+                    name = str(fn.get("name") or "") if isinstance(fn, dict) else ""
+                    if name:
+                        tc["display_name"] = self._display_name_resolver(name)
+                    enriched.append(tc)
+                payload["tool_calls"] = enriched
+            return {"type": event.type, "payload": payload}
+        if event.type == "tool:result:done":
+            payload = dict(event.payload)
+            raw_content = payload.get("content", "")
+            if isinstance(raw_content, str):
+                sanitized, _ = _extract_tool_ui_payload(raw_content)
+                sanitized, _ = _extract_tool_bridge_payload(sanitized)
+                payload["content"] = sanitized
+            return {"type": event.type, "payload": payload}
+        return {"type": event.type, "payload": event.payload}
+
+    def _flush_raw_events(self) -> None:
+        if self._raw_event_flush_handle is not None:
+            self._raw_event_flush_handle.cancel()
+            self._raw_event_flush_handle = None
+        if not self._pending_raw_events:
+            return
+        payload = {
+            "session_id": self.session_id,
+            "events": self._pending_raw_events,
+        }
+        asyncio.create_task(self.sio.emit("turn:events", payload, room=self.session_id))
+        self._pending_raw_events = []
+
+    def _schedule_raw_event_flush(self) -> None:
+        if self._raw_event_flush_handle is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._raw_event_flush_handle = loop.call_later(
+            STREAM_DELTA_FLUSH_INTERVAL, self._flush_raw_events
+        )
+
+    def get_event_buffer(self) -> list[dict[str, Any]]:
+        """返回当前 streaming turn 的事件缓冲区，供 subscribe 时 replay。"""
+        return list(self._event_buffer)
+
+    @staticmethod
+    def _tool_name_from_event_payload(payload: dict[str, Any]) -> str:
+        function = payload.get("function")
+        if isinstance(function, dict):
+            return str(function.get("name") or "")
+        return str(payload.get("tool_name") or payload.get("name") or "")
 
     def _get_agent_board_project(self, session_id: str) -> Any | None:
         now = time.monotonic()

@@ -844,20 +844,17 @@ async def test_chat_send_api_starts_multiple_fork_agents_in_parallel(
     assert [item[0] for item in engine.started] == ["fork-frontend", "fork-backend"]
     assert abs(engine.started[0][1] - engine.started[1][1]) < 0.05
     assert elapsed < 0.35
-    agent_start_turns = []
+    # Main room now receives raw events via turn:events channel
+    agent_start_payloads = []
     for event, data in emitted:
-        blocks = data.get("blocks")
-        if event != "turn:end" or not isinstance(blocks, list) or not blocks:
+        if event != "turn:events":
             continue
-        first_block = blocks[0]
-        if not isinstance(first_block, dict):
-            continue
-        content = first_block.get("content")
-        if isinstance(content, dict) and content.get("notification_type") == "agent:start":
-            agent_start_turns.append(data)
+        for raw_event in data.get("events", []):
+            if raw_event.get("type") == "agent:start":
+                agent_start_payloads.append(raw_event["payload"])
     assert {
-        turn["blocks"][0]["content"]["metadata"]["parent_fork_tool_call_id"]
-        for turn in agent_start_turns
+        p["parent_fork_tool_call_id"]
+        for p in agent_start_payloads
     } == {"fork-frontend", "fork-backend"}
 
 

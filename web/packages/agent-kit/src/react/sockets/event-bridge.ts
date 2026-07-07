@@ -4,6 +4,7 @@ import { trackEvent } from "../lib/analytics"
 import { dispatchBladeBridge, postToParent } from "../lib/parent-bridge"
 import { buildToolPreviewKey } from "../lib/tool-preview"
 import { isUiMeta } from "../lib/ui-meta"
+import { ClientProjectionBuilder, type RawEvent } from "../projection"
 import type { MessageContent, ToolBridgeContent } from "../schemas/message"
 import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
 import type { SessionStatus } from "../schemas/session"
@@ -372,6 +373,7 @@ export class AgentSocket {
   private readonly boardProjectRefCounts = new Map<number, number>()
   private patchFlushHandle: number | ReturnType<typeof globalThis.setTimeout> | null = null
   private patchFlushCancel: (() => void) | null = null
+  private readonly projectionBuilder = new ClientProjectionBuilder()
 
   constructor(private client: BladeClient) {
     this.socket = client.socket()
@@ -519,6 +521,34 @@ export class AgentSocket {
       const sessionId = this._resolveSessionId(data)
       if (!sessionId) return
       applyTurn(sessionId, data)
+    })
+
+    s.on("turn:events", (data: { session_id?: string; events: RawEvent[] }) => {
+      const sessionId = this._resolveSessionId(data)
+      if (!sessionId || !data.events?.length) return
+      if (!useChatStore.getState().isStreaming[sessionId]) {
+        useSessionStore.getState().updateSessionStatus(sessionId, "running")
+        useChatStore.getState().setStreaming(sessionId, true)
+      }
+      const existingTurns = useChatStore.getState().turns[sessionId]
+      if (existingTurns?.length) {
+        this.projectionBuilder.seedSequence(
+          Math.max(...existingTurns.map((t) => t.sequence)),
+        )
+      }
+      const updates = this.projectionBuilder.processBatch(data.events)
+      for (const update of updates) {
+        if (update.kind === "upsert") {
+          useChatStore.getState().upsertTurn(sessionId, update.turn)
+          const mode = extractModeFromBlocks(update.turn.blocks)
+          if (mode === "planning" || mode === "executing") {
+            useSessionStore.getState().setMode(sessionId, mode)
+          }
+          this._applyProjectionSideEffects(sessionId, update.turn)
+        } else if (update.kind === "workspace_changed") {
+          notifyWorkspaceFilesChanged(sessionId)
+        }
+      }
     })
 
     s.on("chat:start", (data?: { session_id?: string }) => {
@@ -1078,6 +1108,7 @@ export class AgentSocket {
       this.deliveredBridgeKeys.clear()
       useUiStore.getState().clearArtifacts()
       useCardStateStore.getState().clearAllStates()
+      this.projectionBuilder.reset()
     }
     if (this.joinedSessions.has(sessionId)) {
       this._refreshRunningState(sessionId)

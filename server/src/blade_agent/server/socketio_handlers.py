@@ -294,6 +294,7 @@ _log_tasks: dict[str, asyncio.Task] = {}
 
 # sid -> (request_id, 当前语音识别会话)
 _asr_bridges: dict[str, tuple[str, AsrBridge]] = {}
+_active_socket_bridges: dict[str, SocketBridge] = {}
 
 _COMPOSE_FILE = ".vibe_coding.docker-compose.yaml"
 _DEPLOY_COMPOSE_FILE = "docker-compose.yaml"
@@ -510,6 +511,16 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             await workspace_watchers.subscribe(sid, session_id, workspace_path)
         bg = get_background_sessions()
         is_running = session_id in bg and not bg[session_id].done()
+        if is_running and access_level == "owner":
+            active_bridge = _active_socket_bridges.get(session_id)
+            if active_bridge is not None:
+                buffer = active_bridge.get_event_buffer()
+                if buffer:
+                    await sio.emit(
+                        "turn:events",
+                        {"session_id": session_id, "events": buffer},
+                        to=sid,
+                    )
         _socket_trace(
             "socket trace subscribe sid=%s session=%s mode=%s access=%s room=%s is_running=%s total_ms=%.3f",
             sid,
@@ -741,7 +752,9 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             ),
             solution_id=getattr(session, "solution_id", None),
             template_id=getattr(session, "template_id", None),
+            display_name_resolver=engine.display_name_for_tool,
         )
+        _active_socket_bridges[session_id] = bridge
 
         replay_state = dict(getattr(session, "replay_state", None) or {})
         if replay_state.get("status") == "replay" and replay_decision not in {
@@ -984,6 +997,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                     )
             finally:
                 bg.pop(session_id, None)
+                if _active_socket_bridges.get(session_id) is bridge:
+                    _active_socket_bridges.pop(session_id, None)
                 try:
                     new_intent = await engine.finalize_pending_session_title(
                         session_id, pending_title

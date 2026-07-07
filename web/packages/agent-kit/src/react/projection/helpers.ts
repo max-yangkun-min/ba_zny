@@ -1,0 +1,579 @@
+import type {
+  ContentBlock,
+  PendingQuestionRef,
+  ToolCallProjection,
+  TurnProjection,
+} from "../schemas/projection"
+import type { TurnState } from "./state"
+
+// --- Tool call upsert ---
+
+export function upsertToolCall(
+  state: TurnState,
+  toolCallId: string,
+  toolName: string,
+  displayName: string,
+  args: string,
+): void {
+  if (!toolCallId) return
+
+  let found = false
+  for (let i = 0; i < state.toolCalls.length; i++) {
+    if (state.toolCalls[i].id !== toolCallId) continue
+    const tc = state.toolCalls[i]
+    state.toolCalls[i] = {
+      ...tc,
+      tool_name: toolName || tc.tool_name,
+      display_name: displayName || tc.display_name,
+      arguments: args || tc.arguments,
+    }
+    found = true
+    break
+  }
+  if (!found) {
+    state.toolCalls.push({
+      id: toolCallId,
+      tool_name: toolName,
+      display_name: displayName,
+      arguments: args,
+      status: "pending",
+    })
+  }
+
+  let blockFound = false
+  for (let i = 0; i < state.blocks.length; i++) {
+    const b = state.blocks[i]
+    if (b.type !== "tool_use" || b.tool_call_id !== toolCallId) continue
+    state.blocks[i] = {
+      ...b,
+      content: args || b.content,
+      tool_name: toolName || b.tool_name,
+      display_name: displayName || b.display_name,
+    }
+    blockFound = true
+    break
+  }
+  if (!blockFound) {
+    state.blocks.push({
+      type: "tool_use",
+      content: args,
+      tool_call_id: toolCallId,
+      tool_name: toolName || null,
+      display_name: displayName || null,
+    })
+  }
+}
+
+// --- Tool result application ---
+
+export function applyToolResult(
+  state: TurnState,
+  toolCallId: string,
+  result: unknown,
+  status: ToolCallProjection["status"],
+  durationMs: number | null,
+  sourceLoop: { loop_name: string; description: string } | null,
+): void {
+  let toolName = ""
+  let displayName = ""
+  let finalResult = result
+
+  for (let i = 0; i < state.toolCalls.length; i++) {
+    const tc = state.toolCalls[i]
+    if (tc.id !== toolCallId) continue
+
+    if (typeof result === "string") {
+      finalResult = maybeEnrichAskUserResult(tc.tool_name, result, sourceLoop)
+    }
+
+    const update: Partial<ToolCallProjection> = { status, result: finalResult }
+    if (durationMs != null) update.duration_ms = durationMs
+    state.toolCalls[i] = { ...tc, ...update }
+    toolName = tc.tool_name
+    displayName = tc.display_name
+    break
+  }
+
+  state.blocks.push({
+    type: "tool_result",
+    content: finalResult,
+    tool_call_id: toolCallId,
+    tool_name: toolName || null,
+    display_name: displayName || null,
+  })
+}
+
+// --- Text block append ---
+
+export function appendTextBlock(
+  state: TurnState,
+  blockType: ContentBlock["type"],
+  content: unknown,
+): void {
+  if (content == null || content === "") return
+  const text = String(content)
+  const lastBlock = state.blocks[state.blocks.length - 1]
+  if (lastBlock && lastBlock.type === blockType && typeof lastBlock.content === "string") {
+    state.blocks[state.blocks.length - 1] = {
+      ...lastBlock,
+      content: lastBlock.content + text,
+    }
+    return
+  }
+  state.blocks.push({ type: blockType, content: text })
+}
+
+// --- Tool call arguments append ---
+
+export function appendToolCallArguments(
+  state: TurnState,
+  toolCallId: string,
+  delta: string,
+): void {
+  let newArgs = ""
+  for (let i = 0; i < state.toolCalls.length; i++) {
+    const tc = state.toolCalls[i]
+    if (tc.id === toolCallId) {
+      newArgs = tc.arguments + delta
+      state.toolCalls[i] = { ...tc, arguments: newArgs }
+      break
+    }
+  }
+  if (!newArgs) return
+
+  for (let i = 0; i < state.blocks.length; i++) {
+    const b = state.blocks[i]
+    if (b.type === "tool_use" && b.tool_call_id === toolCallId) {
+      state.blocks[i] = { ...b, content: newArgs }
+      break
+    }
+  }
+}
+
+// --- AskUserQuestion enrichment ---
+
+function maybeEnrichAskUserResult(
+  toolName: string,
+  result: string,
+  sourceLoop: { loop_name: string; description: string } | null,
+): string {
+  if (!sourceLoop) return result
+  const normalized = toolName.includes(":") ? toolName.split(":").pop()! : toolName
+  if (normalized !== "AskUserQuestion") return result
+  try {
+    const payload = JSON.parse(result)
+    if (typeof payload !== "object" || payload === null) return result
+    payload.source_loop = sourceLoop
+    return JSON.stringify(payload)
+  } catch {
+    return result
+  }
+}
+
+// --- System notification ---
+
+export function buildSystemNotificationTurn(
+  sequence: number,
+  turnId: string,
+  loopId: string,
+  notificationType: string,
+  status: string,
+  title: string,
+  detail: string | null,
+  metadata: Record<string, unknown>,
+): TurnProjection {
+  return {
+    id: turnId,
+    sequence,
+    turn_id: turnId,
+    loop_id: loopId,
+    kind: "message",
+    role: "system",
+    status: "completed",
+    blocks: [
+      {
+        type: "system_notification",
+        content: {
+          notification_type: notificationType,
+          status,
+          title,
+          detail,
+          metadata,
+        },
+      },
+    ],
+    tool_calls: [],
+    model: null,
+    usage: null,
+    duration_ms: 0,
+  }
+}
+
+export function buildSystemNotificationBlock(
+  notificationType: string,
+  status: string,
+  title: string,
+  detail: string | null,
+  metadata: Record<string, unknown>,
+): ContentBlock {
+  return {
+    type: "system_notification",
+    content: {
+      notification_type: notificationType,
+      status,
+      title,
+      detail,
+      metadata,
+    },
+  }
+}
+
+// --- Marker turn ---
+
+export function buildMarkerTurn(
+  sequence: number,
+  turnId: string,
+  loopId: string,
+  blockType: ContentBlock["type"],
+  content: unknown,
+): TurnProjection {
+  return {
+    id: turnId,
+    sequence,
+    turn_id: turnId,
+    loop_id: loopId,
+    kind: "message",
+    role: "assistant",
+    status: "completed",
+    blocks: [{ type: blockType, content }],
+    tool_calls: [],
+    model: null,
+    usage: null,
+    duration_ms: 0,
+  }
+}
+
+// --- Compaction turn ---
+
+export function buildCompactionTurn(
+  sequence: number,
+  compactionId: string,
+  loopId: string,
+  status: TurnProjection["status"],
+  data: Record<string, unknown>,
+): TurnProjection {
+  const tokensBefore = asInt(data.tokens_before)
+  const tokensAfter = asInt(data.tokens_after)
+  let savedRatio: number | null = null
+  if (tokensBefore && tokensBefore > 0 && tokensAfter != null) {
+    savedRatio = 1 - tokensAfter / tokensBefore
+  } else {
+    savedRatio = asFloat(data.saved_ratio)
+  }
+  let archivedCount = asInt(data.archived_count)
+  if (archivedCount == null && Array.isArray(data.archived_files)) {
+    archivedCount = data.archived_files.length
+  }
+
+  const content = data.content
+  const summaryFull = compactionSummaryFull(content)
+  const summaryPreview = summaryFull
+    ? summaryFull
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .join(" ")
+        .slice(0, 200)
+    : null
+
+  return {
+    id: `compaction:${compactionId}`,
+    sequence,
+    turn_id: `compaction:${compactionId}`,
+    loop_id: loopId,
+    kind: "compaction",
+    role: "system",
+    status,
+    blocks: [],
+    tool_calls: [],
+    model: null,
+    usage: null,
+    duration_ms: 0,
+    compaction_id: compactionId,
+    summary_preview: summaryPreview,
+    summary_full: summaryFull,
+    archived_count: archivedCount,
+    tokens_before: tokensBefore,
+    tokens_after: tokensAfter,
+    saved_ratio: savedRatio,
+    trigger: asTrigger(data.trigger),
+    failure_reason:
+      typeof data.reason === "string" && data.reason ? (data.reason as string) : null,
+    fallback_applied: typeof data.fallback_applied === "boolean" ? data.fallback_applied : null,
+  }
+}
+
+function compactionSummaryFull(content: unknown): string | null {
+  const text = String(content ?? "")
+  if (!text) return null
+  const cleaned = text
+    .replace("<compaction-summary>", "")
+    .replace("</compaction-summary>", "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .trim()
+  return cleaned || null
+}
+
+function asInt(value: unknown): number | null {
+  if (typeof value === "boolean") return null
+  if (typeof value === "number") return Math.trunc(value)
+  return null
+}
+
+function asFloat(value: unknown): number | null {
+  if (typeof value === "boolean") return null
+  if (typeof value === "number") return value
+  return null
+}
+
+function asTrigger(value: unknown): "auto" | "manual" | "forced_retry" | null {
+  if (value === "auto" || value === "manual" || value === "forced_retry") return value
+  return null
+}
+
+// --- Child pause helpers ---
+
+export interface ChildPauseInfo {
+  parentLoopName: string
+  parentToolCallId: string
+  childLoopName: string
+  childToolCallId: string
+  description: string
+}
+
+export function setToolCallStatus(
+  turn: TurnState | TurnProjection | null | undefined,
+  toolCallId: string,
+  status: ToolCallProjection["status"],
+  result: unknown,
+  pendingQuestionRef: PendingQuestionRef | null,
+): void {
+  if (!turn || !toolCallId) return
+  const toolCalls = "toolCalls" in turn ? turn.toolCalls : turn.tool_calls
+  for (let i = 0; i < toolCalls.length; i++) {
+    if (toolCalls[i].id !== toolCallId) continue
+    toolCalls[i] = {
+      ...toolCalls[i],
+      status,
+      result,
+      pending_question_ref: pendingQuestionRef,
+    }
+    return
+  }
+}
+
+export function applyAskUserPauseToTurn(
+  turn: TurnState | TurnProjection | null | undefined,
+  pauseToolData: Record<string, unknown>,
+  toolCallId: string,
+  childLoopName: string,
+  description: string,
+  displayNameResolver: (name: string) => string,
+): void {
+  if (!turn || !toolCallId) return
+
+  const sourceLoop = childLoopName
+    ? { loop_name: childLoopName, description }
+    : null
+  const toolName = String(pauseToolData.name ?? "AskUserQuestion")
+  const args = JSON.stringify(pauseToolData.arguments ?? {})
+  const result = askUserResultFromPausePayload(pauseToolData, sourceLoop)
+
+  const isTurnState = "toolCalls" in turn
+  const toolCalls = isTurnState ? turn.toolCalls : turn.tool_calls
+  const blocks = turn.blocks
+
+  // upsert tool call
+  const displayName = displayNameResolver(toolName)
+  let found = false
+  for (let i = 0; i < toolCalls.length; i++) {
+    if (toolCalls[i].id !== toolCallId) continue
+    toolCalls[i] = {
+      ...toolCalls[i],
+      tool_name: toolName || toolCalls[i].tool_name,
+      display_name: displayName || toolCalls[i].display_name,
+      arguments: args || toolCalls[i].arguments,
+    }
+    found = true
+    break
+  }
+  if (!found) {
+    toolCalls.push({
+      id: toolCallId,
+      tool_name: toolName,
+      display_name: displayName,
+      arguments: args,
+      status: "pending",
+    })
+  }
+
+  // upsert tool_use block
+  let blockFound = false
+  for (let i = 0; i < blocks.length; i++) {
+    if (blocks[i].type !== "tool_use" || blocks[i].tool_call_id !== toolCallId) continue
+    blocks[i] = { ...blocks[i], content: args, tool_name: toolName, display_name: displayName }
+    blockFound = true
+    break
+  }
+  if (!blockFound) {
+    blocks.push({
+      type: "tool_use",
+      content: args,
+      tool_call_id: toolCallId,
+      tool_name: toolName,
+      display_name: displayName,
+    })
+  }
+
+  // set status
+  setToolCallStatus(turn, toolCallId, "awaiting_answer", result, null)
+
+  // upsert tool_result block
+  let resultBlockFound = false
+  for (let i = 0; i < blocks.length; i++) {
+    if (blocks[i].type !== "tool_result" || blocks[i].tool_call_id !== toolCallId) continue
+    blocks[i] = { ...blocks[i], content: result }
+    resultBlockFound = true
+    break
+  }
+  if (!resultBlockFound) {
+    blocks.push({
+      type: "tool_result",
+      content: result,
+      tool_call_id: toolCallId,
+      tool_name: toolName,
+      display_name: displayName,
+    })
+  }
+}
+
+export function applyChildPauseToParent(
+  parentTurn: TurnState | TurnProjection | null | undefined,
+  parentToolCallId: string,
+  childLoopName: string,
+  childToolCallId: string,
+  description: string,
+  displayNameResolver: (name: string) => string,
+): void {
+  if (!parentTurn || !parentToolCallId) return
+
+  const toolCalls = "toolCalls" in parentTurn ? parentTurn.toolCalls : parentTurn.tool_calls
+  const blocks = parentTurn.blocks
+
+  const displayName = displayNameResolver("Agent")
+  let found = false
+  for (let i = 0; i < toolCalls.length; i++) {
+    if (toolCalls[i].id !== parentToolCallId) continue
+    toolCalls[i] = {
+      ...toolCalls[i],
+      tool_name: "Agent",
+      display_name: displayName || toolCalls[i].display_name,
+    }
+    found = true
+    break
+  }
+  if (!found) {
+    toolCalls.push({
+      id: parentToolCallId,
+      tool_name: "Agent",
+      display_name: displayName,
+      arguments: "",
+      status: "pending",
+    })
+  }
+
+  // upsert tool_use block
+  let blockFound = false
+  for (let i = 0; i < blocks.length; i++) {
+    if (blocks[i].type !== "tool_use" || blocks[i].tool_call_id !== parentToolCallId) continue
+    blockFound = true
+    break
+  }
+  if (!blockFound) {
+    blocks.push({
+      type: "tool_use",
+      content: "",
+      tool_call_id: parentToolCallId,
+      tool_name: "Agent",
+      display_name: displayName,
+    })
+  }
+
+  setToolCallStatus(parentTurn, parentToolCallId, "awaiting_answer", null, {
+    child_loop_name: childLoopName,
+    child_tool_call_id: childToolCallId,
+    description: description || null,
+  })
+}
+
+function askUserResultFromPausePayload(
+  pauseToolData: Record<string, unknown>,
+  sourceLoop: { loop_name: string; description: string } | null,
+): string {
+  const args =
+    typeof pauseToolData.arguments === "object" && pauseToolData.arguments !== null
+      ? (pauseToolData.arguments as Record<string, unknown>)
+      : {}
+  const payload: Record<string, unknown> = { questions: args.questions ?? [] }
+  if (sourceLoop) payload.source_loop = sourceLoop
+  return JSON.stringify(payload)
+}
+
+export function sourceLoopFor(
+  loopId: string,
+  loopDescriptions: Map<string, string>,
+): { loop_name: string; description: string } | null {
+  if (loopId === "root") return null
+  const description = loopDescriptions.get(loopId)
+  if (!description) return null
+  return { loop_name: loopId, description }
+}
+
+export function normalizeChildPause(
+  pausePayload: Record<string, unknown>,
+): {
+  pauseToolData: Record<string, unknown>
+  childLoopName: string
+  childToolCallId: string
+  description: string
+} {
+  const rawPtd = pausePayload.pause_tool_data
+  const pauseToolData: Record<string, unknown> =
+    typeof rawPtd === "object" && rawPtd !== null
+      ? { ...(rawPtd as Record<string, unknown>) }
+      : { ...pausePayload }
+
+  let sourceLoop = pauseToolData.source_loop as Record<string, unknown> | undefined
+  if (typeof sourceLoop !== "object" || sourceLoop === null) {
+    sourceLoop = pausePayload.source_loop as Record<string, unknown> | undefined
+  }
+
+  const childLoopName =
+    String(pausePayload.child_loop_name ?? "") ||
+    (typeof sourceLoop === "object" && sourceLoop ? String(sourceLoop.name ?? "") : "")
+
+  const childToolCallId =
+    String(
+      pausePayload.child_pause_tool_call_id ?? pauseToolData.tool_call_id ?? "",
+    )
+
+  const description =
+    typeof sourceLoop === "object" && sourceLoop ? String(sourceLoop.description ?? "") : ""
+
+  if (childLoopName && description) {
+    pauseToolData.source_loop = { name: childLoopName, description }
+  }
+
+  return { pauseToolData, childLoopName, childToolCallId, description }
+}

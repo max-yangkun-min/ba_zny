@@ -167,13 +167,21 @@ async def test_socket_bridge_trailing_flush_emits_suppressed_deltas() -> None:
     send("llm:content:delta", {"loop_name": "root", "content": "好"})
     await asyncio.sleep(0)
 
-    patches = [payload for name, payload, _room in sio.emitted if name == "turn:patch"]
-    assert patches[-1]["data"]["turn"]["blocks"][0]["content"] == "你"
+    # main room 现在通过 turn:events 转发原始事件（不走 projection builder）
+    batches = [payload for name, payload, _room in sio.emitted if name == "turn:events"]
+    assert len(batches) >= 1
+    # 第一个 batch 包含 loop:turn（非 delta 事件立即 flush）
+    first_events = batches[0]["events"]
+    assert any(e["type"] == "loop:turn" for e in first_events)
 
-    # 尾部冲刷定时器到点后，把窗口内被压下的 delta 补发出去
+    # 尾部冲刷定时器到点后，被压下的 delta 事件通过 turn:events 补发
     await asyncio.sleep(STREAM_DELTA_FLUSH_INTERVAL + 0.05)
-    patches = [payload for name, payload, _room in sio.emitted if name == "turn:patch"]
-    assert patches[-1]["data"]["turn"]["blocks"][0]["content"] == "你好"
+    batches = [payload for name, payload, _room in sio.emitted if name == "turn:events"]
+    all_events = [e for b in batches for e in b["events"]]
+    delta_events = [e for e in all_events if e["type"] == "llm:content:delta"]
+    assert len(delta_events) == 2
+    assert delta_events[0]["payload"]["content"] == "你"
+    assert delta_events[1]["payload"]["content"] == "好"
 
 
 def test_agent_board_partial_arguments_accumulate_with_throttle() -> None:

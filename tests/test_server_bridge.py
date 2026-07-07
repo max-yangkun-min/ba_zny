@@ -163,7 +163,7 @@ async def test_socket_bridge_forwards_safe_control_events_to_shared_viewer_room(
 
 
 @pytest.mark.asyncio
-async def test_socket_bridge_emits_compaction_events_as_turn_patches() -> None:
+async def test_socket_bridge_emits_compaction_events_as_raw_events() -> None:
     sio = _FakeSocketServer()
     bridge = SocketBridge(sio, "session-1")
 
@@ -196,35 +196,43 @@ async def test_socket_bridge_emits_compaction_events_as_turn_patches() -> None:
     )
     await asyncio.sleep(0)
 
-    assert [event for event, _, _ in sio.emitted] == ["turn:patch", "turn:patch"]
-    start_payload = sio.emitted[0][1]
-    end_payload = sio.emitted[1][1]
-    assert start_payload["data"]["turn"]["kind"] == "compaction"
-    assert start_payload["data"]["turn"]["status"] == "streaming"
-    assert end_payload["data"]["turn"]["status"] == "completed"
-    assert end_payload["data"]["turn"]["saved_ratio"] == 0.6
+    # Main room now receives raw events via turn:events, not turn:patch
+    turn_events_emissions = [
+        (event, payload, room) for event, payload, room in sio.emitted if event == "turn:events"
+    ]
+    assert len(turn_events_emissions) == 2
+    # Each turn:events batch includes session_id and a list of events
+    for _, payload, room in turn_events_emissions:
+        assert payload["session_id"] == "session-1"
+        assert room == "session-1"
+
+    start_events = turn_events_emissions[0][1]["events"]
+    end_events = turn_events_emissions[1][1]["events"]
+    assert start_events[0]["type"] == "compaction:start"
+    assert start_events[0]["payload"]["compaction_id"] == "cmp-1"
+    assert end_events[0]["type"] == "compaction:end"
+    assert end_events[0]["payload"]["saved_ratio"] == 0.6
 
 
 @pytest.mark.asyncio
-async def test_socket_bridge_emits_projection_lists() -> None:
+async def test_socket_bridge_emits_raw_events_for_ask_user_answer() -> None:
     sio = _FakeSocketServer()
-    bridge = SocketBridge(
-        sio,
-        "session-1",
-        projection_builder=_FakeProjectionBuilder(
-            [
-                _turn_projection("child-turn", "agent:child", sequence=1, status="completed"),
-                _turn_projection("root-turn", "root", sequence=2, status="completed"),
-            ]
-        ),
-    )
+    bridge = SocketBridge(sio, "session-1")
 
     bridge.on_event(Event(type="loop:ask_user_answer", session_id="session-1", payload={"loop_name": "agent:child"}))
     await asyncio.sleep(0)
 
-    assert [event for event, _, _ in sio.emitted] == ["turn:end", "turn:end"]
-    assert sio.emitted[0][1]["loop_id"] == "agent:child"
-    assert sio.emitted[1][1]["loop_id"] == "root"
+    # Main room now receives raw events via turn:events
+    turn_events_emissions = [
+        (event, payload, room) for event, payload, room in sio.emitted if event == "turn:events"
+    ]
+    assert len(turn_events_emissions) == 1
+    payload = turn_events_emissions[0][1]
+    assert payload["session_id"] == "session-1"
+    events = payload["events"]
+    assert len(events) == 1
+    assert events[0]["type"] == "loop:ask_user_answer"
+    assert events[0]["payload"]["loop_name"] == "agent:child"
 
 
 class _CountingAgentBoardStore:
