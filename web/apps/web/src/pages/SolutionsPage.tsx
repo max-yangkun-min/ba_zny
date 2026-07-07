@@ -7,7 +7,7 @@ import {
   type Solution,
   useSessionStore,
 } from "@blade-hq/agent-kit/react"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ArrowLeft,
   Check,
@@ -27,12 +27,9 @@ import { cn } from "@/lib/utils"
 
 export function SolutionsPage() {
   const [, navigate] = useLocation()
-  const sessions = useSessionStore((state) => state.sessions)
-  const fetchAllSessions = useSessionStore((state) => state.fetchAllSessions)
+  const queryClient = useQueryClient()
   const registerCreatedSession = useSessionStore((state) => state.registerCreatedSession)
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
-  const updateSessionIntent = useSessionStore((state) => state.updateSessionIntent)
-  const deleteSession = useSessionStore((state) => state.deleteSession)
   const [selectedSolutionId, setSelectedSolutionId] = useState<string | null>(null)
   const [creatingSolutionId, setCreatingSolutionId] = useState<string | null>(null)
   const [roleMenu, setRoleMenu] = useState<{ solution: Solution; roles: BizRole[] } | null>(null)
@@ -41,10 +38,6 @@ export function SolutionsPage() {
     queryKey: ["solutions", "list-page"],
     queryFn: () => solutionsApi.fetchSolutions(),
   })
-
-  useEffect(() => {
-    void fetchAllSessions().catch(() => {})
-  }, [fetchAllSessions])
 
   useEffect(() => {
     if (selectedSolutionId || solutions.length === 0) return
@@ -73,12 +66,16 @@ export function SolutionsPage() {
 
   const selectedSolution =
     solutions.find((solution) => solution.id === selectedSolutionId) ?? solutions[0] ?? null
-  const solutionSessions = useMemo(() => {
-    if (!selectedSolution) return []
-    return sessions
-      .filter((session) => session.solution_id === selectedSolution.id)
-      .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
-  }, [selectedSolution, sessions])
+  const sessionsQuery = useQuery({
+    queryKey: ["solutions", "sessions", selectedSolution?.id ?? null],
+    queryFn: () => loadAllSolutionSessions(selectedSolution!.id),
+    enabled: selectedSolution != null,
+  })
+  const solutionSessions = useMemo(
+    () =>
+      [...(sessionsQuery.data ?? [])].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at)),
+    [sessionsQuery.data],
+  )
 
   const createSolutionSession = async (solution: Solution, bizRoleId: string | null) => {
     setCreatingSolutionId(solution.id)
@@ -100,6 +97,7 @@ export function SolutionsPage() {
         solution,
       })
       setActiveSession(sessionId)
+      void queryClient.invalidateQueries({ queryKey: ["solutions", "sessions", solution.id] })
       navigate(`/sol/${solution.id}/sess/${sessionId}`)
     } finally {
       setCreatingSolutionId(null)
@@ -161,7 +159,7 @@ export function SolutionsPage() {
                     key={solution.id}
                     solution={solution}
                     active={solution.id === selectedSolution.id}
-                    sessionCount={sessions.filter((session) => session.solution_id === solution.id).length}
+                    sessionCount={solution.id === selectedSolution.id ? solutionSessions.length : undefined}
                     onSelect={() => {
                       if (solution.layout_type === LayoutType.SolutionApp) {
                         navigate(`/sol/${solution.id}`)
@@ -245,9 +243,20 @@ export function SolutionsPage() {
                         solution={selectedSolution}
                         onOpen={() => openSession(selectedSolution, session)}
                         onRename={(nextName) => {
-                          updateSessionIntent(session.id, nextName)
+                          queryClient.setQueryData<SessionInfo[]>(
+                            ["solutions", "sessions", selectedSolution.id],
+                            (current) =>
+                              current?.map((item) =>
+                                item.id === session.id ? { ...item, intent: nextName } : item,
+                              ) ?? current,
+                          )
                         }}
-                        onDelete={() => deleteSession(session.id)}
+                        onDelete={async () => {
+                          await sessionsApi.deleteSession(session.id)
+                          await queryClient.invalidateQueries({
+                            queryKey: ["solutions", "sessions", selectedSolution.id],
+                          })
+                        }}
                       />
                     ))}
                   </div>
@@ -284,7 +293,7 @@ function SolutionNavItem({
 }: {
   solution: Solution
   active: boolean
-  sessionCount: number
+  sessionCount?: number
   onSelect: () => void
 }) {
   return (
@@ -309,7 +318,7 @@ function SolutionNavItem({
           </span>
         ) : null}
       </span>
-      {sessionCount > 0 ? (
+      {typeof sessionCount === "number" && sessionCount > 0 ? (
         <span className="mt-0.5 rounded-full bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
           {sessionCount}
         </span>
@@ -562,4 +571,22 @@ function formatSessionTime(value: string) {
     hour: "2-digit",
     minute: "2-digit",
   }).format(date)
+}
+
+async function loadAllSolutionSessions(solutionId: string): Promise<SessionInfo[]> {
+  const sessions: SessionInfo[] = []
+  let offset = 0
+  const limit = 100
+  while (true) {
+    const page = await sessionsApi.listSessionsPaginated({
+      limit,
+      offset,
+      solution_id: solutionId,
+    })
+    sessions.push(...page.items)
+    if (sessions.length >= page.total || page.items.length === 0) {
+      return sessions
+    }
+    offset += page.items.length
+  }
 }

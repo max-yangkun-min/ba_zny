@@ -43,7 +43,6 @@ declare global {
 
 export function DynamicSolutionLayout({ session, sessionId, solution, manifestUrl }: DynamicSolutionLayoutProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const fetchAllSessions = useSessionStore((state) => state.fetchAllSessions)
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
   const upsertSession = useSessionStore((state) => state.upsertSession)
   const buildStreamUrl = React.useMemo(
@@ -58,10 +57,6 @@ export function DynamicSolutionLayout({ session, sessionId, solution, manifestUr
       setActiveSession(sessionId)
     }
   }, [activeSessionId, session, sessionId, setActiveSession, upsertSession])
-
-  React.useEffect(() => {
-    void fetchAllSessions().catch(() => {})
-  }, [fetchAllSessions])
 
   if (activeSessionId !== sessionId) {
     return <RouteLoading label="加载会话中..." />

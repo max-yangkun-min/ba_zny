@@ -24,7 +24,6 @@ type PreviewConfig = {
 
 export function ChatPreviewLayout({ session, sessionId, solution }: ChatPreviewLayoutProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const fetchAllSessions = useSessionStore((state) => state.fetchAllSessions)
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
   const upsertSession = useSessionStore((state) => state.upsertSession)
   const preview = useMemo(() => resolvePreviewConfig(solution), [solution])
@@ -35,10 +34,6 @@ export function ChatPreviewLayout({ session, sessionId, solution }: ChatPreviewL
       setActiveSession(sessionId)
     }
   }, [activeSessionId, session, sessionId, setActiveSession, upsertSession])
-
-  useEffect(() => {
-    void fetchAllSessions().catch(() => {})
-  }, [fetchAllSessions])
 
   if (activeSessionId !== sessionId) {
     return (
