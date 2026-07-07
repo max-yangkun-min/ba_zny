@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import logging
 import tarfile
 import time
 from collections.abc import AsyncIterator, Mapping
@@ -11,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from blade_agent.core.protocols.execution import ExecuteResult
 
+from ._daemon_client import SandboxDaemonError
 from .docker_bg import HEARTBEAT_FILE
 from .docker_utils import close_docker_stream, shell_quote, unwrap_exec_id
 from .protocol import SandboxExecChunk
@@ -23,6 +25,8 @@ class DockerExecMixin:
     _background_tasks: set[asyncio.Task[Any]]
     _max_output_bytes: int
     CONTAINER_SESSION_DIR: str
+    _heartbeat_last_flushed_at: dict[str, float]
+    _heartbeat_pending_flushes: dict[str, asyncio.Task[None]]
 
     def _comm_error(self, message: str) -> Exception:
         from .docker import SandboxCommError
@@ -41,6 +45,32 @@ class DockerExecMixin:
         env: Mapping[str, str] | None = None,
         sandbox_type: str = "default",
     ) -> ExecuteResult:
+        daemon_getter = getattr(self, "_maybe_get_daemon_client", None)
+        if callable(daemon_getter):
+            daemon = await daemon_getter()
+            if daemon is not None:
+                try:
+                    result = await daemon.execute_command(
+                        command,
+                        cwd=cwd,
+                        timeout=timeout,
+                        env=dict(env) if env else None,
+                    )
+                    return ExecuteResult(
+                        output=str(result.get("output") or ""),
+                        exit_code=(
+                            int(result["exit_code"])
+                            if result.get("exit_code") is not None
+                            else None
+                        ),
+                        truncated=False,
+                        timed_out=bool(result.get("timed_out")),
+                    )
+                except Exception:
+                    logging.getLogger(__name__).debug(
+                        "sandbox daemon execute_command failed, fallback to docker exec",
+                        exc_info=True,
+                    )
         parts: list[str] = []
         total_bytes = 0
         truncated = False
@@ -222,10 +252,46 @@ class DockerExecMixin:
     async def _persist_heartbeat(
         self, container: docker.models.containers.Container,
     ) -> None:
+        container_id = container.id or container.short_id or ""
+        now = time.monotonic()
+        last_flushed_at = self._heartbeat_last_flushed_at.get(container_id, 0.0)
+        delay = 5.0 - (now - last_flushed_at)
+        pending = self._heartbeat_pending_flushes.get(container_id)
+        if delay > 0:
+            if pending is None or pending.done():
+                async def delayed_flush() -> None:
+                    try:
+                        await asyncio.sleep(delay)
+                        await self._persist_heartbeat_now(container)
+                    finally:
+                        current = self._heartbeat_pending_flushes.get(container_id)
+                        if current is asyncio.current_task():
+                            self._heartbeat_pending_flushes.pop(container_id, None)
+
+                task = asyncio.create_task(delayed_flush())
+                self._heartbeat_pending_flushes[container_id] = task
+                self._background_tasks.add(task)
+                task.add_done_callback(self._background_tasks.discard)
+            return
+        await self._persist_heartbeat_now(container)
+
+    async def _persist_heartbeat_now(
+        self,
+        container: docker.models.containers.Container,
+    ) -> None:
         import io
-        import logging
 
         logger = logging.getLogger(__name__)
+        daemon_getter = getattr(self, "_maybe_get_daemon_client", None)
+        if callable(daemon_getter):
+            daemon = await daemon_getter(container=container)
+            if daemon is not None:
+                try:
+                    await daemon.write_file(HEARTBEAT_FILE, str(time.time()).encode("utf-8"))
+                    self._heartbeat_last_flushed_at[container.id or container.short_id or ""] = time.monotonic()
+                    return
+                except SandboxDaemonError:
+                    logger.debug("sandbox daemon heartbeat failed, fallback to put_archive", exc_info=True)
         wall_time = str(time.time())
         try:
             buf = io.BytesIO()
@@ -240,5 +306,6 @@ class DockerExecMixin:
                 HEARTBEAT_FILE.rsplit("/", 1)[0],
                 buf,
             )
+            self._heartbeat_last_flushed_at[container.id or container.short_id or ""] = time.monotonic()
         except Exception:
             logger.debug("写入心跳文件失败: container=%s", container.short_id)

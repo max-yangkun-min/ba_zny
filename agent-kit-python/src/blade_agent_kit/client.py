@@ -215,8 +215,8 @@ class BladeAgentClient:
     def subscribe(self, session_id: str) -> EventSubscription:
         return self._socket.subscribe(session_id)
 
-    async def stop(self, session_id: str) -> None:
-        await self._socket.stop(session_id)
+    async def stop(self, session_id: str) -> dict[str, Any]:
+        return await self._socket.stop(session_id)
 
 
 def _encode_ls_path(dir_path: str) -> str:

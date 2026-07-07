@@ -245,6 +245,7 @@ def build_sandbox_config(
         pip_index_url=configured_pip,
         npm_config_registry=configured_npm,
         max_pipe_capture_bytes=host_config.sandbox_max_pipe_capture_bytes,
+        daemon_enabled=getattr(host_config, "sandbox_daemon_enabled", False),
         temp_mem_limit=getattr(host_config, "sandbox_temp_mem_limit", "768m"),
         temp_cpu_shares=getattr(host_config, "sandbox_temp_cpu_shares", 512),
         temp_storage_size=getattr(host_config, "sandbox_temp_storage_size", "5G"),

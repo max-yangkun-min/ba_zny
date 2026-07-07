@@ -314,6 +314,14 @@ class EngineConfig(BaseSettings):
             "sandbox_max_pipe_capture_bytes",
         ),
     )
+    sandbox_daemon_enabled: bool = Field(
+        default=True,
+        description="是否启用基于 blade daemon 的沙盒常驻服务方案。",
+        validation_alias=AliasChoices(
+            "BLADE_SANDBOX_DAEMON_ENABLED",
+            "sandbox_daemon_enabled",
+        ),
+    )
     memory_config_path: str = Field(
         default="",
         validation_alias=AliasChoices("BLADE_MEMORY_CONFIG", "memory_config_path"),

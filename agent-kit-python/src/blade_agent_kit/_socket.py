@@ -106,9 +106,10 @@ class SocketClient:
     def chat(self, session_id: str, send_payload: ChatSendPayload) -> AsyncIterator[Event]:
         return EventSubscription(self, session_id, send_payload=send_payload)
 
-    async def stop(self, session_id: str) -> None:
+    async def stop(self, session_id: str) -> dict[str, Any]:
         sio = await self.connect()
-        await sio.emit("chat:stop", {"session_id": session_id})
+        response = await sio.call("chat:stop", {"session_id": session_id}, timeout=35)
+        return response if isinstance(response, dict) else {}
 
     def _track(self, stream: EventSubscription) -> None:
         self._subs.setdefault(stream.session_id, set()).add(stream)

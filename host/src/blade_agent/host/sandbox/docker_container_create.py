@@ -220,10 +220,10 @@ class DockerContainerCreateMixin:
         self._cache_image_digest(sandbox_type, container)
         await self._install_blade_cli_binary(container)
         await install_agent_home(container)
+        await self._ensure_daemon_started(container)
 
         logger.info(
             "容器已创建: id=%s, session=%s, type=%s, image=%s",
             container.short_id, self._session_id, sandbox_type, image,
         )
         return container
-

@@ -36,6 +36,7 @@ from ._docker_persistent import (
     upgrade_user_computer,
 )
 from ._docker_agent_home import install_agent_home
+from ._daemon_client import SandboxDaemonClient, SandboxDaemonError
 from ._docker_deps import DockerDepsMixin
 from ._docker_mount_validation import (
     CONTAINER_HOME,
@@ -47,7 +48,7 @@ from ._docker_reaper import reap_orphans as _reap_orphans
 from .docker_bg import DockerBackgroundMixin, read_last_active
 from .docker_container_create import DockerContainerCreateMixin
 from .docker_exec import DockerExecMixin
-from ._docker_stats import get_docker_client_stats
+from ._docker_stats import get_docker_client_stats, instrument_docker_client
 from .docker_utils import (
     PROXY_ENV_KEYS,
     apply_package_registry_env,
@@ -104,6 +105,8 @@ BAKED_AGENTS_MD_PATH = "/opt/blade/sandbox-meta/AGENTS.md"
 LABEL_SESSION = "blade.session_id"
 LABEL_TYPE = "blade.sandbox_type"
 LABEL_LAST_ACTIVE = "blade.last_active"
+DAEMON_SOCKET_RELATIVE_PATH = ".blade/run/blade-daemon.sock"
+DAEMON_LOG_RELATIVE_PATH = ".blade/run/blade-daemon.log"
 
 
 def _build_container_name(session_id: str, sandbox_type: str) -> str:
@@ -279,6 +282,7 @@ class SandboxConfig:
     orphan_grace_period_sec: int = 300
     pip_index_url: str = ""
     npm_config_registry: str = ""
+    daemon_enabled: bool = True
     temp_mem_limit: str = "768m"
     temp_cpu_shares: int = 512
     temp_storage_size: str = "5G"
@@ -371,6 +375,9 @@ class DockerSandboxProvider(
         self._cached_agents_md: str | None = None
         self._agents_md_lock = asyncio.Lock()
         self._agents_md_missing = False
+        self._daemon_ready_containers: set[str] = set()
+        self._heartbeat_last_flushed_at: dict[str, float] = {}
+        self._heartbeat_pending_flushes: dict[str, asyncio.Task[None]] = {}
 
     # ------------------------------------------------------------------
     # Docker client（延迟初始化）
@@ -387,7 +394,7 @@ class DockerSandboxProvider(
                 ) from exc
 
             try:
-                self._docker_client = docker.from_env()
+                self._docker_client = instrument_docker_client(docker.from_env())
             except docker.errors.DockerException as exc:
                 raise SandboxCommError(f"无法连接 Docker daemon: {exc}") from exc
         return self._docker_client
@@ -437,6 +444,12 @@ class DockerSandboxProvider(
             return self._cached_agents_md
 
     async def _cat_container_file(self, path: str) -> str:
+        daemon = await self._maybe_get_daemon_client()
+        if daemon is not None:
+            try:
+                return (await daemon.read_file(path)).decode("utf-8", errors="replace")
+            except Exception:
+                logger.debug("sandbox daemon read failed, fallback to docker exec", exc_info=True)
         result = await self.execute_command(
             f"cat {shell_quote(path)}",
             cwd=self.CONTAINER_SESSION_DIR,
@@ -461,6 +474,12 @@ class DockerSandboxProvider(
         container: docker.models.containers.Container | None = None,
     ) -> bytes:
         container = container or await self._ensure_container("default")
+        daemon = await self._maybe_get_daemon_client(container=container)
+        if daemon is not None:
+            try:
+                return await daemon.read_file(path)
+            except Exception:
+                logger.debug("sandbox daemon read bytes failed, fallback to get_archive", exc_info=True)
         try:
             bits, _stat = await _to_thread(container.get_archive, path)
             data = b"".join(bits)
@@ -495,6 +514,13 @@ class DockerSandboxProvider(
             raise IsADirectoryError(path)
         if not parent:
             parent = self.CONTAINER_SESSION_DIR
+        daemon = await self._maybe_get_daemon_client(container=container)
+        if daemon is not None:
+            try:
+                await daemon.write_file(normalized_path, content.encode("utf-8"))
+                return
+            except Exception:
+                logger.debug("sandbox daemon write failed, fallback to put_archive", exc_info=True)
         mkdir = await self.execute_command(
             f"mkdir -p {shell_quote(parent)}",
             cwd=self.CONTAINER_SESSION_DIR,
@@ -513,6 +539,12 @@ class DockerSandboxProvider(
         await _to_thread(container.put_archive, parent, buf)
 
     async def list_directory(self, path: str = ".") -> list[LsEntry]:
+        daemon = await self._maybe_get_daemon_client()
+        if daemon is not None:
+            try:
+                return await daemon.list_dir(path)
+            except Exception:
+                logger.debug("sandbox daemon list failed, fallback to docker exec", exc_info=True)
         command = (
             "python3 - <<'PY'\n"
             "import json, os, sys\n"
@@ -546,6 +578,89 @@ class DockerSandboxProvider(
             )
             for row in rows
         ]
+
+    def _host_daemon_socket_path(self) -> Path:
+        return self._root / DAEMON_SOCKET_RELATIVE_PATH
+
+    def _container_daemon_socket_path(self) -> str:
+        return f"{self.CONTAINER_SESSION_DIR}/{DAEMON_SOCKET_RELATIVE_PATH}"
+
+    def _container_daemon_log_path(self) -> str:
+        return f"{self.CONTAINER_SESSION_DIR}/{DAEMON_LOG_RELATIVE_PATH}"
+
+    async def _maybe_get_daemon_client(
+        self,
+        *,
+        container: docker.models.containers.Container | None = None,
+    ) -> SandboxDaemonClient | None:
+        if not self._config.daemon_enabled:
+            return None
+        try:
+            return await self._ensure_daemon(container=container)
+        except Exception:
+            logger.debug("sandbox daemon unavailable, use docker fallback", exc_info=True)
+            return None
+
+    async def _ensure_daemon(
+        self,
+        *,
+        container: docker.models.containers.Container | None = None,
+    ) -> SandboxDaemonClient:
+        container = container or await self._ensure_container("default")
+        container_id = container.id or container.short_id or ""
+        client = SandboxDaemonClient(self._host_daemon_socket_path())
+        if container_id in self._daemon_ready_containers:
+            try:
+                await asyncio.wait_for(client.ping(), timeout=1.0)
+                return client
+            except Exception:
+                self._daemon_ready_containers.discard(container_id)
+        await self._ensure_daemon_started(container)
+        for _ in range(20):
+            try:
+                await asyncio.wait_for(client.ping(), timeout=1.0)
+                self._daemon_ready_containers.add(container_id)
+                return client
+            except Exception:
+                await asyncio.sleep(0.25)
+        raise SandboxDaemonError("sandbox daemon did not become ready in time")
+
+    async def _start_daemon_process(self, container: docker.models.containers.Container) -> None:
+        sock_path = self._container_daemon_socket_path()
+        log_path = self._container_daemon_log_path()
+        command = (
+            f"mkdir -p {shell_quote(self.CONTAINER_SESSION_DIR + '/.blade/run')} && "
+            f"rm -f {shell_quote(sock_path)} && "
+            f"nohup /usr/local/bin/blade daemon "
+            f"--sock {shell_quote(sock_path)} "
+            f"--workspace {shell_quote(self.CONTAINER_SESSION_DIR)} "
+            f"--home {shell_quote(CONTAINER_AGENT_HOME)} "
+            f">{shell_quote(log_path)} 2>&1 </dev/null &"
+        )
+        result = await _to_thread(
+            container.exec_run,
+            cmd=["sh", "-lc", command],
+        )
+        exit_code = getattr(result, "exit_code", None)
+        if exit_code not in (0, None):
+            output = getattr(result, "output", b"")
+            raise SandboxDaemonError(
+                f"start sandbox daemon failed: exit_code={exit_code} output={output!r}"
+            )
+
+    async def _ensure_daemon_started(self, container: docker.models.containers.Container) -> None:
+        if not self._config.daemon_enabled:
+            return
+        if not hasattr(container, "exec_run"):
+            logger.debug("container has no exec_run, skip starting sandbox daemon")
+            return
+        container_id = container.id or container.short_id or ""
+        if container_id in self._daemon_ready_containers:
+            return
+        try:
+            await self._start_daemon_process(container)
+        except Exception:
+            logger.debug("failed to start sandbox daemon; keep docker fallback", exc_info=True)
 
     async def start(self) -> None:
         """Provider 级准备。不预创建容器，保持懒创建语义。"""
@@ -782,6 +897,7 @@ class DockerSandboxProvider(
             # 复用已存在的持久容器时也要刷新全局 agent home，否则旧容器或
             # 内置 skill 更新后 ~/.agents/skills 会过期/缺失（幂等，安全重跑）。
             await install_agent_home(container)
+            await self._ensure_daemon_started(container)
             container_id: str = container.id or container.short_id or ""
             self._containers[sandbox_type] = container
             self._container_ids[sandbox_type] = container_id
@@ -998,7 +1114,7 @@ class DockerSandboxProvider(
         import docker
 
         try:
-            client = docker.from_env()
+            client = instrument_docker_client(docker.from_env())
         except Exception as exc:
             logger.warning("sandbox session 扫描失败: %s", exc)
             return set()
