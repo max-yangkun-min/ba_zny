@@ -25,6 +25,7 @@ class ChatSend(BaseModel):
     mode: Literal["planning", "executing"] | None = None
     askuser_answer: dict[str, Any] | None = None
     model: str | None = None
+    thinking_override: bool | None = None
     headless: bool = False
     output_schema: dict[str, Any] | None = None
     whatif: WhatIfPayload | None = None

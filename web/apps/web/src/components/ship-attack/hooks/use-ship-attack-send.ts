@@ -1,4 +1,4 @@
-import { buildWhatIfPrompt, type MessageContent, sessionsApi, useChat, useSessionStore } from "@blade-hq/agent-kit/react"
+import { buildWhatIfPrompt, type ChatSendOptions, type MessageContent, sessionsApi, useChat, useSessionStore } from "@blade-hq/agent-kit/react"
 import { useCallback, useEffect, useState } from "react"
 import { DRAFT_PLACEHOLDER_KEY, useChatDraftStore } from "../chat-draft-store"
 
@@ -41,6 +41,10 @@ export interface WhatifExtras {
   from_step: number
   quotes: Array<Record<string, unknown>>
   deprecate_entry_ids: string[]
+}
+
+interface ShipAttackSendOptions extends ChatSendOptions {
+  whatif?: WhatifExtras
 }
 
 function buildWhatIfMessageContent(message: MessageContent, whatif: WhatifExtras): MessageContent {
@@ -158,9 +162,9 @@ export function useShipAttackSend() {
   const handleSend = useCallback(
     async (
       message: MessageContent,
-      targetSessionIdHint?: string,
-      whatif?: WhatifExtras,
+      options?: ShipAttackSendOptions,
     ) => {
+      const { targetSessionId: targetSessionIdHint, whatif, model, thinkingOverride } = options ?? {}
       const outboundMessage = whatif ? buildWhatIfMessageContent(message, whatif) : message
       // Prefer the session id ChatInput just uploaded attachments into.
       let targetId = targetSessionIdHint ?? useSessionStore.getState().activeSessionId ?? null
@@ -180,11 +184,10 @@ export function useShipAttackSend() {
           setCreating(false)
         }
       }
-      const extras = whatif ? { whatif } : undefined
-      if (targetId === sessionId && !extras) {
-        // useChat.send is the optimized in-process path; falls back to socket
-        // only when we need to thread extras (whatif) through.
-        send(outboundMessage, mode)
+      const hasExtras = !!model || typeof thinkingOverride === "boolean" || !!whatif
+      const extras = hasExtras ? { model: model || undefined, thinkingOverride, whatif } : undefined
+      if (targetId === sessionId && !whatif) {
+        send(outboundMessage, mode, undefined, extras)
       } else {
         const { getSocket } = await import("@blade-hq/agent-kit/react")
         getSocket().send(targetId, outboundMessage, mode, undefined, extras)

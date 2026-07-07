@@ -1,4 +1,4 @@
-import { deriveDeprecateEntryIds, type MessageContent, useChat, useSessionStore } from "@blade-hq/agent-kit/react"
+import { deriveDeprecateEntryIds, type ChatSendOptions, type MessageContent, useChat, useSessionStore } from "@blade-hq/agent-kit/react"
 import { ChatInput, type FileComposerAttachment } from "@blade-hq/agent-kit/chat"
 import { ArrowLeft, MessageSquare } from "lucide-react"
 import { useCallback } from "react"
@@ -66,21 +66,25 @@ export function FullscreenChatView({ onExit }: Props) {
   // R5 whatif wrapper（同 LeftPanel，保持两个入口行为一致）
   const markRerunning = useShipAttackStore((s) => s.markRerunning)
   const handleSendWithWhatif = useCallback(
-    async (message: MessageContent, targetSessionIdHint?: string) => {
+    async (message: MessageContent, options?: ChatSendOptions) => {
+      const targetSessionIdHint = options?.targetSessionId
       const sid = targetSessionIdHint ?? sessionId
       const quotes = sid ? useQuoteDraftStore.getState().drafts[sid] : undefined
       if (!quotes || quotes.length === 0) {
-        await handleSend(message, targetSessionIdHint)
+        await handleSend(message, options)
         return
       }
       const fromStep = Math.min(...quotes.map((q) => q.step_number))
       const lastStep = steps.length > 0 ? steps[steps.length - 1].stepNumber : fromStep
       const deprecateEntryIds = deriveDeprecateEntryIds(stepRanges, messages, fromStep)
       markRerunning(fromStep, lastStep)
-      await handleSend(message, targetSessionIdHint, {
-        from_step: fromStep,
-        quotes: quotes.map((q) => ({ ...q })),
-        deprecate_entry_ids: deprecateEntryIds,
+      await handleSend(message, {
+        ...options,
+        whatif: {
+          from_step: fromStep,
+          quotes: quotes.map((q) => ({ ...q })),
+          deprecate_entry_ids: deprecateEntryIds,
+        },
       })
       if (sid) useQuoteDraftStore.getState().clear(sid)
     },

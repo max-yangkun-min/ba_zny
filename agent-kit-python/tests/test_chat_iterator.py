@@ -69,6 +69,29 @@ async def test_chat_iterator_yields_until_chat_end() -> None:
 
 
 @pytest.mark.asyncio
+async def test_chat_iterator_sends_thinking_override() -> None:
+    fake = FakeSocket()
+    client = make_socket_client(fake)
+
+    async def collect() -> None:
+        async for _ in client.chat(
+            "s1",
+            {"session_id": "s1", "message": "hi", "thinking_override": False},
+        ):
+            pass
+
+    task = asyncio.create_task(collect())
+    await asyncio.sleep(0)
+    fake.trigger("chat:end", {"session_id": "s1", "status": "completed"})
+    await task
+
+    assert (
+        "chat:send",
+        {"session_id": "s1", "message": "hi", "thinking_override": False},
+    ) in fake.emits
+
+
+@pytest.mark.asyncio
 async def test_chat_iterator_raises_after_system_error() -> None:
     fake = FakeSocket()
     client = make_socket_client(fake)

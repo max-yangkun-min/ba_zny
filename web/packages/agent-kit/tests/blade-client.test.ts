@@ -93,6 +93,21 @@ describe("BladeClient", () => {
     })
   })
 
+  it("passes the session thinking preference when creating a session", async () => {
+    const fetchSpy = mockFetch(jsonResponse({ session_id: "sess-1" }))
+    const client = new BladeClient({ baseUrl: "http://x" })
+
+    await client.sessions.createSessionWithRequest({
+      intent: "对比不开启思考",
+      enable_thinking: false,
+    })
+
+    expect(getRequestJson(fetchSpy)).toMatchObject({
+      intent: "对比不开启思考",
+      enable_thinking: false,
+    })
+  })
+
   it("adds Bearer Authorization while keeping cookie credentials", async () => {
     const fetchSpy = mockFetch(jsonResponse({ ok: true }))
     const client = new BladeClient({ baseUrl: "http://x", token: "sk-blade-abc" })
@@ -617,6 +632,31 @@ describe("BladeClient", () => {
 
     await expect(agentSocket.stop("session-1")).resolves.toEqual({ status: "interrupted" })
     expect(socket.emits).toContainEqual(["chat:stop", { session_id: "session-1" }])
+  })
+
+  it("sends thinking override in chat payloads", () => {
+    const client = new BladeClient({ baseUrl: "http://x" })
+    const socket = new FakeSocket()
+    vi.spyOn(client, "socket").mockReturnValue(socket as never)
+
+    const agentSocket = new AgentSocket(client)
+    agentSocket.send("session-1", "这轮关闭思考", "executing", undefined, {
+      thinkingOverride: false,
+    })
+
+    expect(socket.emits).toContainEqual([
+      "chat:send",
+      {
+        session_id: "session-1",
+        message: "这轮关闭思考",
+        mode: "executing",
+        askuser_answer: undefined,
+        model: undefined,
+        thinking_override: false,
+        whatif: undefined,
+        replay_decision: undefined,
+      },
+    ])
   })
 })
 

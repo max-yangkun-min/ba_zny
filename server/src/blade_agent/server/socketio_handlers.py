@@ -578,6 +578,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         askuser_answer = data.get("askuser_answer")
         mode = data.get("mode")  # optional: "planning" | "executing"
         model = data.get("model")
+        thinking_override = data.get("thinking_override")
         headless = bool(data.get("headless", False))
         if headless:
             mode = None
@@ -883,16 +884,17 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                             pending_memory = engine.take_pending_memory_extraction(session_id)
                             return
 
-                await engine.chat(
-                    session_id,
-                    message,
-                    askuser_answer=askuser_answer if has_resume_payload else None,
-                    event_handler=bridge,
-                    model_override=model_override,
-                    registry_token=socket_session.get("registry_token") if socket_session else None,
-                    headless=headless,
-                    output_schema=output_schema if isinstance(output_schema, dict) else None,
-                )
+                chat_kwargs = {
+                    "askuser_answer": askuser_answer if has_resume_payload else None,
+                    "event_handler": bridge,
+                    "model_override": model_override,
+                    "registry_token": socket_session.get("registry_token") if socket_session else None,
+                    "headless": headless,
+                    "output_schema": output_schema if isinstance(output_schema, dict) else None,
+                }
+                if isinstance(thinking_override, bool):
+                    chat_kwargs["thinking_override"] = thinking_override
+                await engine.chat(session_id, message, **chat_kwargs)
                 pending_title = engine.take_pending_session_title(session_id)
                 pending_memory = engine.take_pending_memory_extraction(session_id)
             except asyncio.CancelledError:

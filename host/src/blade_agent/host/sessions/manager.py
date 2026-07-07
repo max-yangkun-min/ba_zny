@@ -266,6 +266,7 @@ class SessionManager:
         *,
         user_id: str | None = None,
         model: str | None = None,
+        enable_thinking: bool | None = None,
         solution_id: str | None = None,
         biz_role_id: str | None = None,
         template_id: str | None = None,
@@ -299,6 +300,7 @@ class SessionManager:
             session_id=session_id,
             model=model or self._default_model or None,
             intent=intent,
+            enable_thinking=enable_thinking,
         )
         return info, history
 

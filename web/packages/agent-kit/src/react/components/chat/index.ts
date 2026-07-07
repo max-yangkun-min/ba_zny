@@ -1,6 +1,7 @@
 export { ChatView, type ChatViewProps } from "./ChatView"
 export { AttachmentPreviewDialog } from "./AttachmentPreviewDialog"
-export { ChatInput, type FileComposerAttachment } from "./ChatInput"
+export { ChatInput, type ChatSendOptions, type FileComposerAttachment } from "./ChatInput"
+export { ThinkingToggle } from "./ThinkingToggle"
 export { FileSizeLimitDialog } from "./FileSizeLimitDialog"
 export { ImageLightbox } from "./ImageLightbox"
 export { CompactionCard } from "./CompactionCard"

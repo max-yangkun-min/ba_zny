@@ -219,6 +219,7 @@ def _session_to_dict(
         "workspace_id": getattr(session, "workspace_id", None),
         "template_id": session.template_id,
         "model": getattr(session, "model", None),
+        "enable_thinking": _session_enable_thinking(session.id),
         "shared": session.shared,
         "memory_enabled": bool(getattr(session, "memory_enabled", True)),
         "is_persistent": bool(getattr(session, "is_persistent", False)),
@@ -240,6 +241,13 @@ def _session_to_dict(
     if ports:
         d["ports"] = ports
     return d
+
+
+def _session_enable_thinking(session_id: str) -> bool | None:
+    try:
+        return get_engine().session_manager.get_session_config(session_id).enable_thinking
+    except Exception:
+        return None
 
 
 def _sandbox_ports_for_session(session_id: str) -> list[dict[str, int]]:

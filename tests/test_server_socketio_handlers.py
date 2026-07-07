@@ -67,6 +67,7 @@ class _FakeEngine:
         registry_token: str | None = None,
         event_handler=None,
         model_override: str | None = None,
+        thinking_override: bool | None = None,
         headless: bool = False,
         output_schema: dict[str, Any] | None = None,
     ) -> None:
@@ -80,6 +81,8 @@ class _FakeEngine:
         if headless:
             call["headless"] = headless
             call["output_schema"] = output_schema
+        if thinking_override is not None:
+            call["thinking_override"] = thinking_override
         self.chat_calls.append(call)
 
     def take_pending_session_title(self, session_id: str) -> None:
@@ -138,6 +141,7 @@ def test_chat_send_schema_accepts_headless_fields() -> None:
         "required": ["answer"],
     }
     assert ChatSend(session_id="session01", message="run").headless is False
+    assert ChatSend(session_id="session01", message="run", thinking_override=False).thinking_override is False
     assert ChatEnd(status="completed", result={"answer": "ok"}).result == {"answer": "ok"}
 
 
@@ -240,6 +244,60 @@ async def test_chat_send_allows_executing_resume_with_askuser_answer(
     assert engine.switch_mode_calls == [("session01", "executing")]
     assert engine.call_order[:2] == ["switch:executing", "chat"]
     assert not any(event == "system:error" for event, _ in emitted)
+
+
+@pytest.mark.asyncio
+async def test_chat_send_passes_thinking_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+
+    engine = _FakeEngine(mode="executing")
+    background_sessions: dict[str, object] = {}
+
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_background_sessions",
+        lambda: background_sessions,
+    )
+
+    async def fake_get_session(sid: str) -> dict[str, str]:
+        assert sid == "sid-1"
+        return {"user_id": "user-1"}
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del event, data, to, room
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    await sio.handlers["/"]["chat:send"](
+        "sid-1",
+        {
+            "session_id": "session01",
+            "message": "这轮关闭思考",
+            "thinking_override": False,
+        },
+    )
+
+    task = background_sessions["session01"]
+    await task
+
+    assert engine.chat_calls == [
+        {
+            "session_id": "session01",
+            "message": "这轮关闭思考",
+            "askuser_answer": None,
+            "thinking_override": False,
+        }
+    ]
 
 
 @pytest.mark.asyncio

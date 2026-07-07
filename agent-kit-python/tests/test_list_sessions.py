@@ -49,6 +49,31 @@ async def test_create_session_can_create_empty_session(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_create_session_can_disable_thinking(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    async def fake_post_json(path: str, *, json: dict) -> dict:
+        captured["path"] = path
+        captured["json"] = json
+        return {"session_id": "s1", "intent": json.get("intent", "")}
+
+    async def fake_get_session(session_id: str):
+        raise RuntimeError("force fallback")
+
+    client = BladeAgentClient("http://test", token="sk-blade-test")
+    monkeypatch.setattr(client._rest, "post_json", fake_post_json)
+    monkeypatch.setattr(client, "get_session", fake_get_session)
+
+    session = await client.create_session("对比不开启思考", enable_thinking=False)
+
+    assert session.id == "s1"
+    assert captured == {
+        "path": "/api/sessions",
+        "json": {"intent": "对比不开启思考", "enable_thinking": False},
+    }
+
+
+@pytest.mark.asyncio
 async def test_upload_session_skill_posts_json_payload(monkeypatch) -> None:
     captured: dict[str, object] = {}
 

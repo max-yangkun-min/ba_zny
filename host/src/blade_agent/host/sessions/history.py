@@ -131,6 +131,7 @@ class JsonlHistoryStore(HistoryStore):
         session_id: str,
         model: str | None = None,
         intent: str | None = None,
+        enable_thinking: bool | None = None,
         extra: dict[str, Any] | None = None,
     ) -> None:
         payload = {
@@ -140,6 +141,8 @@ class JsonlHistoryStore(HistoryStore):
             "model": model,
             "intent": intent,
         }
+        if enable_thinking is not None:
+            payload["enable_thinking"] = enable_thinking
         if extra:
             payload.update(extra)
         self.append(payload)

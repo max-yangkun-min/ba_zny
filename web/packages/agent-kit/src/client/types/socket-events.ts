@@ -12,6 +12,7 @@ export namespace ChatSendPayloadSchema {
   [k: string]: unknown
   } | null)
   export type Model = (string | null)
+  export type ThinkingOverride = (boolean | null)
   export type Headless = boolean
   export type OutputSchema = ({
   [k: string]: unknown
@@ -30,6 +31,7 @@ export namespace ChatSendPayloadSchema {
   mode?: Mode
   askuser_answer?: AskuserAnswer
   model?: Model
+  thinking_override?: ThinkingOverride
   headless?: Headless
   output_schema?: OutputSchema
   whatif?: (WhatIfPayload | null)

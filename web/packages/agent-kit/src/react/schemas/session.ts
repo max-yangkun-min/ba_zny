@@ -55,6 +55,7 @@ export const SessionInfo = type({
   "viewer_role?": "'owner' | 'viewer'",
   "template_id?": "string | null",
   "model?": "string | null",
+  "enable_thinking?": "boolean | null",
   "solution_id?": "string | null",
   "biz_role_id?": "string | null",
   "solution?": "unknown",
@@ -82,6 +83,7 @@ export type SessionInfo = Omit<
   viewer_role?: "owner" | "viewer"
   template_id?: TemplateId | null
   model?: string | null
+  enable_thinking?: boolean | null
   solution_id?: string | null
   biz_role_id?: string | null
   solution?: Solution | null

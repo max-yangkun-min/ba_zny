@@ -1,4 +1,4 @@
-import { deriveDeprecateEntryIds, type MessageContent, type RuntimeEvent, sessionsApi, useChat, useRuntimeStore, useSessionStore } from "@blade-hq/agent-kit/react"
+import { deriveDeprecateEntryIds, type ChatSendOptions, type MessageContent, type RuntimeEvent, sessionsApi, useChat, useRuntimeStore, useSessionStore } from "@blade-hq/agent-kit/react"
 import { ChatInput, type FileComposerAttachment } from "@blade-hq/agent-kit/chat"
 import { ChevronDown, ChevronUp, Clock, Maximize2, MessageSquare, Plus } from "lucide-react"
 import { useCallback, useState } from "react"
@@ -79,21 +79,25 @@ export function LeftPanel({ onEnterFullscreen }: LeftPanelProps = {}) {
   // 发送后清空 session 的 quote drafts。
   const markRerunning = useShipAttackStore((s) => s.markRerunning)
   const handleSendWithWhatif = useCallback(
-    async (message: MessageContent, targetSessionIdHint?: string) => {
+    async (message: MessageContent, options?: ChatSendOptions) => {
+      const targetSessionIdHint = options?.targetSessionId
       const sid = targetSessionIdHint ?? sessionId
       const quotes = sid ? useQuoteDraftStore.getState().drafts[sid] : undefined
       if (!quotes || quotes.length === 0) {
-        await handleSend(message, targetSessionIdHint)
+        await handleSend(message, options)
         return
       }
       const fromStep = Math.min(...quotes.map((q) => q.step_number))
       const lastStep = steps.length > 0 ? steps[steps.length - 1].stepNumber : fromStep
       const deprecateEntryIds = deriveDeprecateEntryIds(stepRanges, messages, fromStep)
       markRerunning(fromStep, lastStep)
-      await handleSend(message, targetSessionIdHint, {
-        from_step: fromStep,
-        quotes: quotes.map((q) => ({ ...q })),
-        deprecate_entry_ids: deprecateEntryIds,
+      await handleSend(message, {
+        ...options,
+        whatif: {
+          from_step: fromStep,
+          quotes: quotes.map((q) => ({ ...q })),
+          deprecate_entry_ids: deprecateEntryIds,
+        },
       })
       if (sid) useQuoteDraftStore.getState().clear(sid)
     },

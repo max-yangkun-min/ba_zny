@@ -19,6 +19,7 @@ import { useConfigStore } from "../stores/config-store"
 interface InternalCreateSessionRequest {
   intent: string
   model: string | null
+  enable_thinking?: boolean
   is_persistent: boolean
 }
 
@@ -84,6 +85,7 @@ export function HomePage() {
     isAppDevMode: boolean,
     selectedScenario: QuickScenario | null,
     model: string | null,
+    thinkingEnabled: boolean | undefined,
     onUploadProgress?: (progress: number) => void,
   ) => {
     const rawIntent = text.trim() || "新会话"
@@ -99,6 +101,7 @@ export function HomePage() {
           intent,
           solution_id: "app-dev",
           model,
+          enable_thinking: thinkingEnabled,
         })
         sessionId = result.session_id
         sessionPath = `/sol/app-dev/sess/${sessionId}`
@@ -111,6 +114,7 @@ export function HomePage() {
             created_at: now,
             updated_at: now,
             solution_id: "app-dev",
+            enable_thinking: thinkingEnabled,
           },
           mode,
         )
@@ -119,6 +123,7 @@ export function HomePage() {
           intent,
           model,
           is_persistent: persistentDefault,
+          enable_thinking: thinkingEnabled,
         })
         sessionId = result.session_id
         sessionPath = `/chat/${sessionId}`
@@ -131,6 +136,7 @@ export function HomePage() {
             created_at: now,
             updated_at: now,
             is_persistent: persistentDefault,
+            enable_thinking: thinkingEnabled,
           },
           mode,
         )
@@ -186,7 +192,10 @@ export function HomePage() {
       updateSessionIntent(sessionId, intent)
       setMode(sessionId, mode)
       navigate(sessionPath)
-      getSocket().send(sessionId, message, mode, undefined, { model: model || undefined })
+      getSocket().send(sessionId, message, mode, undefined, {
+        model: model || undefined,
+        thinkingOverride: thinkingEnabled,
+      })
     } catch (error) {
       console.error("[home] failed to create session", error)
       throw error

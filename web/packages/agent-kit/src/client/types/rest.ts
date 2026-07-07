@@ -5597,6 +5597,8 @@ export interface components {
             primary_skill_id?: string | null;
             /** Model */
             model?: string | null;
+            /** Enable Thinking */
+            enable_thinking?: boolean | null;
             /** Software Factory Id */
             software_factory_id?: number | null;
             /** Memory Enabled */

@@ -54,7 +54,7 @@ import { getAuthedUrl } from "../../api/client"
 import { getSessionTurns, listSessions, uploadFiles, writeFile } from "../../api/sessions"
 import { listSessionSkills, searchSkills } from "../../api/skills"
 import { useInputHistory } from "../../hooks/use-input-history"
-import { usePreferredModel } from "../../hooks/use-model-preferences"
+import { usePreferredModel, useThinkingPreference } from "../../hooks/use-model-preferences"
 import { useResolvedModel } from "../../hooks/use-resolved-model"
 import {
   ATTACHMENT_SIZE_LIMIT_BYTES,
@@ -94,12 +94,19 @@ import {
   type SkillSuggestionItem,
   skillMentionSuggestionKey,
 } from "./extensions/skill-mention"
+import { ThinkingToggle } from "./ThinkingToggle"
 
 /** Max gap between the two Escape presses that open the rewind gesture. */
 const DOUBLE_ESCAPE_MS = 450
 
+export interface ChatSendOptions {
+  targetSessionId?: string
+  model?: string | null
+  thinkingOverride?: boolean
+}
+
 interface Props {
-  onSend: (message: MessageContent, targetSessionId?: string, model?: string | null) => void
+  onSend: (message: MessageContent, options?: ChatSendOptions) => void
   onAppend?: (message: string) => void
   onStop: () => void | Promise<void>
   isStreaming: boolean
@@ -1083,7 +1090,13 @@ export function ChatInput({
   const [isEditorFocused, setIsEditorFocused] = useState(false)
   const [oversizedFiles, setOversizedFiles] = useState<OversizedFileInfo[]>([])
   const [selectedModel, setSelectedModel] = useState("")
+  const [thinkingOverride, setThinkingOverride] = useState<{ sid: string | null; val: boolean } | null>(null)
   const { setPreferredModel } = usePreferredModel()
+  const {
+    thinkingEnabled: preferredThinkingEnabled,
+    thinkingPreference,
+    setThinkingEnabled: setPreferredThinkingEnabled,
+  } = useThinkingPreference()
   const queryClient = useQueryClient()
   const actionMenuRef = useRef<HTMLDetailsElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -1802,7 +1815,14 @@ export function ChatInput({
       if (activeSessionId && activePendingContexts.length > 0) {
         consumePendingContexts(activeSessionId)
       }
-      onSend(nextPayload, uploadTargetSessionId, selectedModel || null)
+      onSend(nextPayload, {
+        targetSessionId: uploadTargetSessionId,
+        model: selectedModel || null,
+        thinkingOverride:
+          sessionThinking != null || thinkingPreference != null
+            ? thinkingEnabled
+            : undefined,
+      })
       if (text.trim()) {
         inputHistory.addEntry(text)
       }
@@ -1825,6 +1845,11 @@ export function ChatInput({
   const currentSession = useSessionStore((state) =>
     activeSessionId ? state.sessions.find((s) => s.id === activeSessionId) : undefined,
   )
+  const sessionThinking = currentSession?.enable_thinking
+  const thinkingEnabled =
+    thinkingOverride != null && thinkingOverride.sid === activeSessionId
+      ? thinkingOverride.val
+      : (sessionThinking ?? preferredThinkingEnabled)
   const isSkillEditor =
     currentSession?.solution_id === "skill_editor" ||
     currentSession?.template_id === "skill_editor"
@@ -2149,6 +2174,13 @@ export function ChatInput({
                         </button>
                       </>
                     ) : null}
+                    <ThinkingToggle
+                      enabled={thinkingEnabled}
+                      onChange={(next) => {
+                        setThinkingOverride({ sid: activeSessionId, val: next })
+                        setPreferredThinkingEnabled(next)
+                      }}
+                    />
                     <div className="flex items-center gap-2 px-3 py-2">
                       <Sparkles size={13} />
                       <span className="shrink-0">模型</span>

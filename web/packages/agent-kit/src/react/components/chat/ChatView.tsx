@@ -102,8 +102,11 @@ export function ChatView({
       />
       {!isViewer && (
         <ChatInput
-          onSend={(msg, _targetSessionId, model) =>
-            send(msg, mode, undefined, { model: model || undefined })
+          onSend={(msg, options) =>
+            send(msg, mode, undefined, {
+              model: options?.model || undefined,
+              thinkingOverride: options?.thinkingOverride,
+            })
           }
           onAppend={append}
           onStop={stop}

@@ -9,6 +9,7 @@ import pytest
 from fastapi import HTTPException
 
 from blade_agent.server.routes import sessions as sessions_routes
+from blade_agent.server.routes import sessions_helpers
 from blade_agent.server.routes.sessions import (
     _get_readable_session,
     _probe_local_host_port,
@@ -113,6 +114,37 @@ def test_session_to_dict_defaults_bound_skill_id_to_none() -> None:
 
     assert "bound_skill_id" in payload
     assert payload["bound_skill_id"] is None
+
+
+def test_session_to_dict_includes_enable_thinking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from blade_agent.host.sessions.manager import SessionConfig
+
+    session = _make_session()
+    fake_engine = SimpleNamespace(
+        session_manager=SimpleNamespace(
+            get_session_config=lambda session_id: SessionConfig(enable_thinking=False),
+        ),
+    )
+    monkeypatch.setattr(sessions_helpers, "get_engine", lambda: fake_engine)
+
+    payload = _session_to_dict(session, "user-1")
+
+    assert payload["enable_thinking"] is False
+
+
+def test_session_to_dict_ignores_missing_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _make_session()
+    monkeypatch.setattr(
+        sessions_helpers,
+        "get_engine",
+        lambda: (_ for _ in ()).throw(AssertionError("engine not initialized")),
+    )
+
+    payload = _session_to_dict(session, "user-1")
+
+    assert payload["enable_thinking"] is None
 
 
 def test_session_to_dict_bound_skill_id_visible_to_shared_viewer() -> None:

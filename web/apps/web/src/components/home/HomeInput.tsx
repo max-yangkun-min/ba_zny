@@ -2,6 +2,7 @@ import {
   ATTACHMENT_SIZE_LIMIT_BYTES,
   FileSizeLimitDialog,
   ModelSelector,
+  ThinkingToggle,
   SkillCompletionMenu,
   SkillMention,
   formatFileSize,
@@ -21,6 +22,7 @@ import {
   useModelConfig,
   usePreferredModel,
   useResolvedModel,
+  useThinkingPreference,
   type QuickScenario,
 } from "@blade-hq/agent-kit/react"
 import Placeholder from "@tiptap/extension-placeholder"
@@ -59,6 +61,7 @@ interface HomeInputProps {
     isAppDevMode: boolean,
     selectedScenario: QuickScenario | null,
     model: string | null,
+    thinkingEnabled?: boolean,
     onUploadProgress?: (progress: number) => void,
   ) => Promise<void> | void
   value?: string
@@ -215,6 +218,8 @@ export function HomeInput({
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
   const { isLoading: isModelLoading } = useModelConfig()
   const { setPreferredModel } = usePreferredModel()
+  const { thinkingEnabled, thinkingPreference, setThinkingEnabled } =
+    useThinkingPreference()
   const { resolvedModel: selectedModel, hasAvailableModel } = useResolvedModel()
   const persistentDefault = useConfigStore((state) => state.persistentDefault)
   const setPersistentDefault = useConfigStore((state) => state.setPersistentDefault)
@@ -533,6 +538,7 @@ export function HomeInput({
         isAppDevMode,
         selectedScenario,
         selectedModel || null,
+        thinkingPreference ?? undefined,
         (progress) => setUploadProgress(progress),
       )
       if (text) {
@@ -690,6 +696,11 @@ export function HomeInput({
                   <Lightbulb size={14} className="text-[#F97316]" aria-hidden="true" />
                   {isPlanningMode ? "关闭规划模式" : "开启规划模式"}
                 </button>
+                <ThinkingToggle
+                  enabled={thinkingEnabled}
+                  onChange={setThinkingEnabled}
+                  disabled={isSubmitting}
+                />
                 <button
                   type="button"
                   onClick={() => {

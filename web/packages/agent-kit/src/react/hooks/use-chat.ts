@@ -20,7 +20,7 @@ export function useChat(sessionId: string) {
       msg: MessageContent,
       mode?: string,
       askuserAnswer?: Record<string, unknown>,
-      options?: { model?: string },
+      options?: { model?: string; thinkingOverride?: boolean },
     ) => {
       const synthesizedAnswer =
         askuserAnswer ?? buildPendingAskUserAnswer(sessionId, msg)

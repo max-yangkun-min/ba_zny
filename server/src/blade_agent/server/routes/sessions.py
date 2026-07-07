@@ -104,6 +104,7 @@ class CreateSessionRequest(BaseModel):
     template_id: TemplateId | None = None
     primary_skill_id: str | None = None
     model: str | None = None
+    enable_thinking: bool | None = None
     software_factory_id: int | None = None
     memory_enabled: bool | None = None
     is_persistent: bool = False
@@ -391,9 +392,15 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
             if biz_role_id not in {role.id for role in available_roles}:
                 raise HTTPException(403, "BizRole is not available for this user")
         template_id = body.template_id
+        enable_thinking = body.enable_thinking
+        if enable_thinking is None:
+            pref = get_user_db().get_preference(user_id, "llm.enable_thinking")
+            if pref in {"true", "false"}:
+                enable_thinking = pref == "true"
         create_kwargs = {
             "user_id": user_id,
             "model": body.model,
+            "enable_thinking": enable_thinking,
             "solution_id": solution_id,
             "primary_skill_id": body.primary_skill_id,
             "is_persistent": body.is_persistent,

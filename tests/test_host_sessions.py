@@ -80,6 +80,18 @@ def test_engine_create_session_syncs_registered_skill_sources_and_manifest(tmp_p
     assert manifest["last_sync"].endswith("Z")
 
 
+def test_engine_create_session_persists_enable_thinking(tmp_path: Path) -> None:
+    engine = _make_engine(tmp_path)
+
+    session_id = engine.create_session("thinking preference", enable_thinking=False)
+
+    header = engine.session_manager.history_store(session_id).session_header()
+    config = engine.session_manager.get_session_config(session_id)
+    assert header is not None
+    assert header["enable_thinking"] is False
+    assert config.enable_thinking is False
+
+
 def test_session_index_migrates_entry_type_column(tmp_path: Path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()

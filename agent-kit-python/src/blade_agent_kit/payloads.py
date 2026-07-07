@@ -21,6 +21,7 @@ class ChatSendPayload(TypedDict):
     message: str | list[dict[str, Any]]
     mode: NotRequired[Literal["planning", "executing"]]
     model: NotRequired[str]
+    thinking_override: NotRequired[bool]
     headless: NotRequired[bool]
     output_schema: NotRequired[dict[str, Any] | None]
     askuser_answer: NotRequired[AskUserAnswerPayload]
@@ -36,6 +37,7 @@ class CreateSessionPayload(TypedDict, total=False):
     template_id: str
     primary_skill_id: str
     model: str
+    enable_thinking: bool
     software_factory_id: int
     memory_enabled: bool
     env: dict[str, str]
