@@ -13,6 +13,9 @@ from blade_agent.services.license_client import (
     LicenseClient,
 )
 
+# 本文件验证真实 license 门逻辑，禁用 conftest 的 bypass_license_gate stub。
+pytestmark = pytest.mark.real_license
+
 _KEY = "secret-key-at-least-32-bytes-long-xx"
 
 
@@ -96,7 +99,9 @@ class TestLicenseClient:
             await client.require_valid_license()
 
     @pytest.mark.asyncio
-    async def test_validate_500_fails_open(self, monkeypatch):
+    async def test_validate_500_maps_to_unknown(self, monkeypatch):
+        # validate() 层面 5xx = unknown（"暂不确定"）；是否放行由 require_valid_license
+        # 的 fail-close 策略决定（见 TestLicenseFailClose），不在此层。
         def handler(request):
             return httpx.Response(500)
 
@@ -161,6 +166,8 @@ class TestLicenseCache:
 
     @pytest.mark.asyncio
     async def test_unknown_not_cached(self, monkeypatch):
+        # unknown 从不缓存：每次都回源重试。fail-close 下无 valid 缓存则拒（见
+        # TestLicenseFailClose::test_unknown_new_session_denied），这里只验"不缓存"。
         calls = {"n": 0}
 
         def handler(request):
@@ -169,26 +176,100 @@ class TestLicenseCache:
 
         _patch_transport(monkeypatch, handler)
         client = LicenseClient("http://blade-oauth:19010", "bk-token")
-        await client.require_valid_license("tok")  # fail-open, no raise
-        await client.require_valid_license("tok")
+        with pytest.raises(LicenseCheckFailed):
+            await client.require_valid_license("tok")
+        with pytest.raises(LicenseCheckFailed):
+            await client.require_valid_license("tok")
         assert calls["n"] == 2
 
     @pytest.mark.asyncio
-    async def test_invalid_blocks_and_is_cached(self, monkeypatch):
-        calls = {"n": 0}
+    async def test_invalid_not_cached_recovers_immediately(self, monkeypatch):
+        # invalid 不缓存：证书恢复后下次请求立刻翻正，不被旧 invalid 挡住。
+        state = {"v": "invalid"}
 
         def handler(request):
-            calls["n"] += 1
-            return httpx.Response(200, json={"state": "invalid", "validate": False, "message": "过期"})
+            if state["v"] == "invalid":
+                return httpx.Response(200, json={"state": "invalid", "validate": False, "message": "过期"})
+            return httpx.Response(200, json={"state": "valid", "validate": True})
 
         _patch_transport(monkeypatch, handler)
         client = LicenseClient("http://blade-oauth:19010", "bk-token")
         token = _tok()
         with pytest.raises(LicenseCheckFailed):
             await client.require_valid_license(token)
+        # 证书恢复
+        state["v"] = "valid"
+        await client.require_valid_license(token)  # 立即放行，无需等缓存过期
+
+
+class TestLicenseFailClose:
+    """fail-close 策略（spec 260707-license-fail-close）：unknown 默认拒，
+    仅已在线（有 valid 缓存）会话在宽限窗内放行。"""
+
+    @pytest.mark.asyncio
+    async def test_unknown_new_session_denied(self, monkeypatch):
+        # bo 不可达 + 该 token 从没拿到过 valid → 新会话直接拒（fail-close）。
+        def handler(request):
+            raise httpx.ConnectError("refused")
+
+        _patch_transport(monkeypatch, handler)
+        client = LicenseClient("http://blade-oauth:19010", "bk-token")
+        with pytest.raises(LicenseCheckFailed, match="不可达"):
+            await client.require_valid_license(_tok(sub="new"))
+
+    @pytest.mark.asyncio
+    async def test_unknown_not_configured_denied(self, monkeypatch):
+        # 未配置 base_url → validate 返回 unknown → fail-close 拒。
+        client = LicenseClient("", "")
         with pytest.raises(LicenseCheckFailed):
+            await client.require_valid_license(_tok(sub="x"))
+
+    @pytest.mark.asyncio
+    async def test_online_session_graced_then_denied_after_expiry(self, monkeypatch):
+        # 已在线会话：先 valid（写缓存），bo 转不可达后，缓存有效期内宽限放行，
+        # 缓存过期后拒。用短 ttl 的 token 把宽限窗压到可测。
+        reachable = {"v": True}
+
+        def handler(request):
+            if not reachable["v"]:
+                raise httpx.ConnectError("refused")
+            return httpx.Response(200, json={"state": "valid", "validate": True})
+
+        _patch_transport(monkeypatch, handler)
+        client = LicenseClient("http://blade-oauth:19010", "bk-token")
+        token = _tok(ttl=1)  # valid 缓存最多存活 ~1s（min(exp, 300s)）
+
+        await client.require_valid_license(token)  # valid，写缓存
+        reachable["v"] = False
+        await client.require_valid_license(token)  # 宽限：命中未过期 valid 缓存，放行
+
+        # 让 valid 缓存过期
+        with client._lock:
+            k = token or ""
+            exp, res = client._cache[k]
+            client._cache[k] = (time.time() - 1, res)  # 强制过期
+
+        with pytest.raises(LicenseCheckFailed):  # 宽限窗后回源 unknown → 拒
             await client.require_valid_license(token)
-        assert calls["n"] == 1
+
+    @pytest.mark.asyncio
+    async def test_grace_is_per_token(self, monkeypatch):
+        # A 会话有 valid 缓存被宽限，不给 B（新 token）开口子。
+        reachable = {"v": True}
+
+        def handler(request):
+            if not reachable["v"]:
+                raise httpx.ConnectError("refused")
+            return httpx.Response(200, json={"state": "valid", "validate": True})
+
+        _patch_transport(monkeypatch, handler)
+        client = LicenseClient("http://blade-oauth:19010", "bk-token")
+        tok_a = _tok(sub="a")
+        await client.require_valid_license(tok_a)  # A valid，写缓存
+        reachable["v"] = False
+        await client.require_valid_license(tok_a)  # A 宽限放行
+        with pytest.raises(LicenseCheckFailed):     # B 无缓存 → 拒
+            await client.require_valid_license(_tok(sub="b"))
 
 
 class TestEnforceLicense:

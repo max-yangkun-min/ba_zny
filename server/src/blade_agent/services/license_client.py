@@ -8,6 +8,12 @@ blade-oauth ``/api/v1/license/validate`` 返回全局 state，与调用方无关
 有效期（封顶 ``_MAX_CACHE_TTL``）。语义上等于「每个登录会话校验一次」——
 license 中途过期时，存量会话凭缓存的 valid 用到自己 token 过期那一刻，下次
 校验拿到 invalid 即被拦（宽限到 token 过期）。
+
+**fail-close 策略（spec 260707-license-fail-close）**：``unknown``（bo 不可达 /
+5xx / 未配置）**默认拒**。唯一例外是"会话宽限"：若该 token 此前拿到过尚未过期的
+``valid`` 缓存，则在 ``unknown`` 时沿用该缓存放行——只保护**已在线**会话不被 bo
+抖动踢下线，**新会话**（无 valid 缓存）遇 ``unknown`` 直接拒。宽限上限即 valid
+缓存自身的过期时刻 ``min(token exp, 上次 valid + _MAX_CACHE_TTL)``。
 """
 
 from __future__ import annotations
@@ -93,16 +99,18 @@ class LicenseClient:
             async with httpx.AsyncClient(timeout=_TIMEOUT, trust_env=False) as client:
                 resp = await client.get(url, headers=headers)
         except httpx.HTTPError as exc:
-            logger.warning("license validate network error (fail-open): %s", exc)
-            return LicenseValidateResult(state="unknown", validate=False, message=str(exc))
+            logger.warning("license validate 网络错误（unknown，交由 fail-close 判定）: %s", exc)
+            return LicenseValidateResult(
+                state="unknown", validate=False, message=f"证书服务不可达: {exc}"
+            )
 
         if resp.status_code in (401, 403):
             logger.error("license validate auth failed (%d), check BLADE_AGENT_LICENSE_SERVICE_TOKEN", resp.status_code)
             return LicenseValidateResult(state="invalid", validate=False, message=f"证书服务鉴权失败 (HTTP {resp.status_code})，请检查 BLADE_AGENT_LICENSE_SERVICE_TOKEN")
 
         if resp.status_code >= 500:
-            logger.warning("license validate server error %d (fail-open)", resp.status_code)
-            return LicenseValidateResult(state="unknown", validate=False, message=f"HTTP {resp.status_code}")
+            logger.warning("license validate server error %d（unknown，交由 fail-close 判定）", resp.status_code)
+            return LicenseValidateResult(state="unknown", validate=False, message=f"证书服务异常 HTTP {resp.status_code}")
 
         if resp.status_code >= 400:
             logger.warning("license validate returned %d", resp.status_code)
@@ -115,20 +123,39 @@ class LicenseClient:
             message=data.get("message", ""),
         )
 
-    async def _validate_cached(self, token: str | None) -> LicenseValidateResult:
-        """带缓存的整机校验。unknown（fail-open）不缓存，下次请求会重试。"""
+    def _cached_valid(self, token: str | None) -> LicenseValidateResult | None:
+        """只读地取该 token 未过期的缓存结果（仅 valid 会被缓存，见下）。
+
+        返回非 None 即表示该会话此前拿到过 valid 且尚在有效期内——这是"会话宽限"
+        的凭据。不回源、不写缓存。
+        """
         cache_key = token or ""
         now = time.time()
         with self._lock:
             hit = self._cache.get(cache_key)
             if hit is not None and hit[0] > now:
                 return hit[1]
+        return None
+
+    async def _validate_cached(self, token: str | None) -> LicenseValidateResult:
+        """带缓存的整机校验。
+
+        缓存里只存 ``valid``：``unknown`` 从不缓存（下次请求会重试），``invalid``
+        也不缓存（证书恢复后要立刻放行，不能被旧 invalid 挡住）。因此缓存命中
+        必然是 valid，可直接作为宽限凭据。
+        """
+        cached = self._cached_valid(token)
+        if cached is not None:
+            return cached
 
         result = await self.validate()
 
-        if result.state != "unknown":
+        # 只缓存 valid：unknown 是"暂不确定"，invalid 要允许证书恢复后立刻翻正。
+        if result.state == "valid":
+            now = time.time()
             ttl = _token_ttl(token)
             if ttl > 0:
+                cache_key = token or ""
                 with self._lock:
                     # 顺手清理已过期条目：缓存 key 是轮换的登录 token，否则
                     # 长跑进程会为每个见过的 token 永久留一条（过期 secret 也驻留内存）。
@@ -139,13 +166,29 @@ class LicenseClient:
         return result
 
     async def require_valid_license(self, token: str | None = None) -> None:
-        """整机 license 校验门。invalid → 抛 LicenseCheckFailed；unknown（bo 不可
-        达）→ 放行（fail-open，避免 bo 抖动全站瘫）。token 用于缓存计时。"""
+        """整机 license 校验门（fail-close，spec 260707-license-fail-close）。
+
+        - ``valid`` → 放行；
+        - ``invalid`` → 抛 ``LicenseCheckFailed``；
+        - ``unknown``（bo 不可达 / 5xx / 未配置）→ **默认拒**。
+
+        会话宽限由缓存本身承载：``_validate_cached`` 只缓存 valid，故只要该 token 有
+        未过期的 valid 缓存，第一步就命中并返回 valid（放行），根本不会回源拿到
+        unknown。宽限窗 = valid 缓存的有效期 ``min(token exp, 上次 valid +
+        _MAX_CACHE_TTL)``。缓存过期后回源，bo 仍不可达 → unknown → 拒。即：已在线
+        会话被 bo 抖动短暂遮蔽时不掉线，新会话（无 valid 缓存）遇 bo 不可达直接拒。
+        """
         result = await self._validate_cached(token)
-        if result.state == "unknown":
+        if result.state == "valid" and result.validate:
             return
-        if not result.validate:
+        if result.state == "invalid":
             raise LicenseCheckFailed(result.message or "证书无效，服务不可用")
+        # state == unknown 且无 valid 缓存可命中（否则上面已 return）→ fail-close。
+        if result.state == "unknown":
+            logger.warning("license unknown 且无宽限凭据，fail-close 拒绝：%s", result.message)
+        raise LicenseCheckFailed(
+            result.message or "证书服务不可达，且无有效宽限凭据，拒绝访问"
+        )
 
 
 _default_client: LicenseClient | None = None

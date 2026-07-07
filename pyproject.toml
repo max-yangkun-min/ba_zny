@@ -48,6 +48,7 @@ markers = [
     "e2e: real network end-to-end tests",
     "process: tests requiring host subprocess, signal, or background-process semantics",
     "casdoor_real_flow: casdoor 登录重定向/回调流程测试，使用非 mock auth harness（mock:false）",
+    "real_license: 验证真实 license 门（fail-close/宽限）的测试，不走 conftest 的 bypass_license_gate stub",
 ]
 
 [tool.ruff]

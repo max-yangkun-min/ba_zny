@@ -219,8 +219,43 @@ def _prune_verify_provision_cache_locked(now: float) -> None:
         _verify_provision_cache.pop(key, None)
 
 
+def _is_production() -> bool:
+    return os.environ.get("BLADE_ENV", "").strip().lower() == "production"
+
+
+def _enforce_fail_close_startup_guards(config: AuthConfig) -> None:
+    """启动期硬失败守卫（spec 260707-license-fail-close）。
+
+    在生产环境把两类"能静默绕过 license 的部署形态"提前拦成启动失败，而不是等到
+    运行期才 fail-open 放行：
+      1. mock 模式：``oauth.mock`` 短路真实鉴权，生产禁止（dev/local 保留）。
+      2. license 门未配置：URL / service token 缺失会让运行期校验退化成 unknown，
+         生产必须配齐（配齐后运行期 fail-close 仍是第二道防线）。
+    """
+    if not _is_production():
+        return
+
+    if bool(getattr(config.oauth, "mock", False)):
+        raise RuntimeError(
+            "BLADE_ENV=production 下禁止 mock 模式（oauth.mock=true）——"
+            "mock 会短路真实鉴权与 license 校验。请在生产配置里设 oauth.mock=false。"
+        )
+
+    missing = [
+        name
+        for name in ("BLADE_OAUTH_URL", "BLADE_AGENT_LICENSE_SERVICE_TOKEN")
+        if not os.environ.get(name, "").strip()
+    ]
+    if missing:
+        raise RuntimeError(
+            f"BLADE_ENV=production 下 license 门必需的环境变量缺失: {', '.join(missing)}。"
+            "缺失会导致 license 校验退化为放行。请在部署环境配齐。"
+        )
+
+
 def _build_auth(user_db: UserDB) -> BladeAuth[User]:
     config = load_auth_config()
+    _enforce_fail_close_startup_guards(config)
     return BladeAuth(
         config,
         provisioner=BladeAgentProvisioner(
