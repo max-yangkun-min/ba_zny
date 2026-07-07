@@ -11,7 +11,6 @@ type ChatOnlyLayoutProps = {
 
 export function ChatOnlyLayout({ session, sessionId }: ChatOnlyLayoutProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
-  const fetchSessions = useSessionStore((state) => state.fetchSessions)
   const setActiveSession = useSessionStore((state) => state.setActiveSession)
   const upsertSession = useSessionStore((state) => state.upsertSession)
 
@@ -21,10 +20,6 @@ export function ChatOnlyLayout({ session, sessionId }: ChatOnlyLayoutProps) {
       setActiveSession(sessionId)
     }
   }, [activeSessionId, session, sessionId, setActiveSession, upsertSession])
-
-  useEffect(() => {
-    void fetchSessions().catch(() => {})
-  }, [fetchSessions])
 
   if (activeSessionId !== sessionId) {
     return (

@@ -47,6 +47,7 @@ from ._docker_reaper import reap_orphans as _reap_orphans
 from .docker_bg import DockerBackgroundMixin, read_last_active
 from .docker_container_create import DockerContainerCreateMixin
 from .docker_exec import DockerExecMixin
+from ._docker_stats import get_docker_client_stats
 from .docker_utils import (
     PROXY_ENV_KEYS,
     apply_package_registry_env,
@@ -79,6 +80,7 @@ __all__ = [
     "LABEL_USER_ID",
     "SKILLS_MOUNT_PATH",
     "current_container_id",
+    "get_docker_client_stats",
     "load_current_container_mounts",
     "resolve_mount_source",
     "safe_resolve_dir",

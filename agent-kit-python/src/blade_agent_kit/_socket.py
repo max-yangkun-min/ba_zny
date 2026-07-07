@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -15,6 +17,12 @@ from .events import ChatEnd, Event, SystemError, TurnEnd, TurnPatch, TurnStart
 from .payloads import ChatSendPayload
 
 logger = logging.getLogger(__name__)
+_SOCKET_TRACE_ENABLED = os.environ.get("BLADE_AGENT_SOCKET_TRACE", "1") not in {"0", "false", "False"}
+
+
+def _socket_trace(message: str, *args: object) -> None:
+    if _SOCKET_TRACE_ENABLED:
+        logger.info(message, *args)
 
 _EVENT_FACTORIES: dict[str, Callable[[dict[str, Any]], Event]] = {
     "turn:start": TurnStart.from_payload,
@@ -51,6 +59,9 @@ class SocketClient:
     def __init__(self, base_url: str, *, token: str) -> None:
         self._base_url = base_url
         self._token = token
+        self._connect_wait_timeout = float(
+            os.environ.get("BLADE_AGENT_SOCKET_WAIT_TIMEOUT_SECS", "10")
+        )
         self._sio: Any | None = None
         # session_id -> 该 session 上活跃的订阅集合
         self._subs: dict[str, set[EventSubscription]] = {}
@@ -59,13 +70,25 @@ class SocketClient:
 
     async def connect(self) -> Any:
         async with self._connect_lock:
+            started = time.monotonic()
             if self._sio is None:
                 self._sio = socketio.AsyncClient()
             if not self._handlers_registered:
                 self._register_dispatcher(self._sio)
                 self._handlers_registered = True
             if not self._sio.connected:
-                await self._sio.connect(self._base_url, auth={"token": self._token})
+                await self._sio.connect(
+                    self._base_url,
+                    auth={"token": self._token},
+                    wait=True,
+                    wait_timeout=self._connect_wait_timeout,
+                )
+                _socket_trace(
+                    "socket client connect base_url=%s connect_ms=%.3f timeout_secs=%s",
+                    self._base_url,
+                    (time.monotonic() - started) * 1000.0,
+                    self._connect_wait_timeout,
+                )
         return self._sio
 
     async def close(self) -> None:
@@ -245,15 +268,29 @@ class EventSubscription:
         if self._started:
             return
         self._started = True
+        started = time.monotonic()
         self._sio = await self._client.connect()
         # 注意：先 track 再发 subscribe，避免在 subscribe 与 track 之间漏掉事件。
         # 若 emit 抛异常（连接中途断开等），必须回滚 track，否则 SocketClient._subs
         # 会留下 orphan 订阅，污染后续路由和"活跃流数"统计。
         self._client._track(self)
         try:
+            subscribe_started = time.monotonic()
             await self._sio.emit("session:subscribe", {"session_id": self.session_id})
+            _socket_trace(
+                "socket client subscribe session=%s subscribe_ms=%.3f",
+                self.session_id,
+                (time.monotonic() - subscribe_started) * 1000.0,
+            )
             if self._send_payload is not None:
+                send_started = time.monotonic()
                 await self._sio.emit("chat:send", dict(self._send_payload))
+                _socket_trace(
+                    "socket client chat_send session=%s emit_ms=%.3f total_start_ms=%.3f",
+                    self.session_id,
+                    (time.monotonic() - send_started) * 1000.0,
+                    (time.monotonic() - started) * 1000.0,
+                )
         except Exception:
             self._client._untrack(self)
             self._closed = True

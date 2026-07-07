@@ -390,7 +390,7 @@ def prepare_sandbox_skill_mount(
 def short_session_id() -> str:
     chars = string.ascii_lowercase + string.digits
     now = datetime.now(timezone.utc)
-    rand = "".join(chars[b % len(chars)] for b in os.urandom(4))
+    rand = "".join(chars[b % len(chars)] for b in os.urandom(8))
     return f"{now.strftime('%Y-%m%d-%H%M')}-{rand}"
 
 

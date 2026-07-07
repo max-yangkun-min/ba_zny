@@ -24,7 +24,7 @@ interface SessionState extends ClientAwareState {
   /** Session IDs that were just created and haven't had their first history load yet */
   _freshSessions: Set<string>
 
-  fetchSessions: () => Promise<void>
+  fetchAllSessions: () => Promise<void>
   createSession: (intent?: string) => Promise<string>
   registerCreatedSession: (
     session: SessionInfo,
@@ -227,7 +227,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
   errorMessages: {},
   _freshSessions: new Set(),
 
-  fetchSessions: async () => {
+  fetchAllSessions: async () => {
     set({ loading: true })
     try {
       const currentState = get()
@@ -305,7 +305,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     get().setActiveSession(session_id)
     invalidateHomeSidebarSessions()
     get()
-      .fetchSessions()
+      .fetchAllSessions()
       .catch(() => {})
     return session_id
   },
@@ -399,7 +399,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     await sessionsApi.deleteSession(id)
     invalidateHomeSidebarSessions()
     const wasActive = get().activeSessionId === id
-    await get().fetchSessions()
+    await get().fetchAllSessions()
     if (!wasActive) {
       return
     }

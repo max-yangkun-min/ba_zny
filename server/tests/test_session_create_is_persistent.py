@@ -25,12 +25,21 @@ class DummyUserDB:
         return None
 
 
+class DummySandboxPortPool:
+    def allocate(self, session_id: str) -> None:
+        del session_id
+
+    def release(self, session_id: str) -> None:
+        del session_id
+
+
 def _client(engine: DummyEngine, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     app = FastAPI()
     app.include_router(sessions.router)
     app.dependency_overrides[deps.get_current_user_id] = lambda: "user-1"
     monkeypatch.setattr(sessions, "get_engine", lambda: engine)
     monkeypatch.setattr(sessions, "get_user_db", lambda: DummyUserDB())
+    monkeypatch.setattr(sessions, "get_sandbox_port_pool", lambda: DummySandboxPortPool())
     return TestClient(app)
 
 

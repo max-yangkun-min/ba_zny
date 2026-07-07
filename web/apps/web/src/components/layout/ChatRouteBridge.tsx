@@ -37,7 +37,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
         return true
       }
 
-      let existingSession = sessionStore.sessions.find((session) => session.id === sessionId)
+      const existingSession = sessionStore.sessions.find((session) => session.id === sessionId)
       if (routeSolutionSession(existingSession?.solution_id)) {
         return
       }
@@ -45,32 +45,19 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
 
       if (!hasSession) {
         try {
-          await sessionStore.fetchSessions()
-          existingSession = useSessionStore.getState().sessions.find((session) => session.id === sessionId)
-          if (routeSolutionSession(existingSession?.solution_id)) {
-            return
+          const sessionDetail = await sessionsApi.getSession(sessionId)
+          if (sessionDetail && !cancelled) {
+            if (routeSolutionSession(sessionDetail.solution_id)) {
+              return
+            }
+            useSessionStore.getState().registerCreatedSession(sessionDetail)
+            hasSession = true
           }
-          hasSession = Boolean(existingSession)
         } catch {
-          // 列表加载失败，继续尝试直接获取
-        }
-
-        if (!hasSession) {
-          try {
-            const sharedSession = await sessionsApi.getSession(sessionId)
-            if (sharedSession && !cancelled) {
-              if (routeSolutionSession(sharedSession.solution_id)) {
-                return
-              }
-              useSessionStore.getState().registerCreatedSession(sharedSession)
-              hasSession = true
-            }
-          } catch {
-            if (!cancelled) {
-              navigate("/chat")
-            }
-            return
+          if (!cancelled) {
+            navigate("/chat")
           }
+          return
         }
       }
 

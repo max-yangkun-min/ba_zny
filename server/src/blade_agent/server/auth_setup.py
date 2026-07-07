@@ -14,6 +14,7 @@ import logging
 import os
 import threading
 import time
+import asyncio
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,35 @@ _OAUTH_CONFIG_YAML_DEFAULT = "configs/oauth_config.yaml"
 _MOCK_AUTO_API_KEY_NAME = "系统自动创建（Mock 模式）"
 
 _auth: BladeAuth[User] | None = None
+_VERIFY_PROVISION_CACHE_FRESH_TTL_SECS = float(
+    os.environ.get("BLADE_AUTH_VERIFY_CACHE_FRESH_TTL_SECS", "60")
+)
+_VERIFY_PROVISION_CACHE_STALE_TTL_SECS = float(
+    os.environ.get("BLADE_AUTH_VERIFY_CACHE_STALE_TTL_SECS", "120")
+)
+_VERIFY_PROVISION_CACHE_MAX_ENTRIES = int(
+    os.environ.get("BLADE_AUTH_VERIFY_CACHE_MAX_ENTRIES", "8192")
+)
+
+
+class _VerifyProvisionCacheEntry:
+    def __init__(
+        self,
+        *,
+        user: User,
+        claims: CasdoorClaims,
+        fresh_until: float,
+        stale_until: float,
+    ) -> None:
+        self.user = user
+        self.claims = claims
+        self.fresh_until = fresh_until
+        self.stale_until = stale_until
+
+
+_verify_provision_cache: dict[str, _VerifyProvisionCacheEntry] = {}
+_verify_provision_inflight: dict[str, asyncio.Task[tuple[User, CasdoorClaims]]] = {}
+_verify_provision_cache_lock = threading.Lock()
 
 
 class BladeAgentProvisioner(LazyProvisioner[User]):
@@ -103,6 +133,90 @@ def get_auth() -> BladeAuth[User]:
     if _auth is None:
         raise RuntimeError("auth not initialized; call init_auth() at startup")
     return _auth
+
+
+async def verify_and_provision_cached(token: str) -> tuple[User, CasdoorClaims]:
+    """Verify/provision with process-local SWR cache.
+
+    Fresh window returns cached data directly.
+    Stale window returns cached data and kicks off at most one background refresh.
+    Hard-expired entries block on a singleflight refresh.
+    """
+    now = time.monotonic()
+    with _verify_provision_cache_lock:
+        cached = _verify_provision_cache.get(token)
+        if cached is not None:
+            if cached.fresh_until > now:
+                return cached.user, cached.claims
+            if cached.stale_until > now:
+                _ensure_refresh_task_locked(token)
+                return cached.user, cached.claims
+        inflight = _ensure_refresh_task_locked(token)
+    return await inflight
+
+
+async def _refresh_verify_and_provision(token: str) -> tuple[User, CasdoorClaims]:
+    auth = get_auth()
+    claims = await auth.verify(token)
+    user = await auth.provision(claims)
+
+    now = time.monotonic()
+    fresh_ttl = max(0.0, _VERIFY_PROVISION_CACHE_FRESH_TTL_SECS)
+    stale_ttl = max(fresh_ttl, _VERIFY_PROVISION_CACHE_STALE_TTL_SECS)
+    entry = _VerifyProvisionCacheEntry(
+        user=user,
+        claims=claims,
+        fresh_until=now + fresh_ttl,
+        stale_until=now + stale_ttl,
+    )
+    with _verify_provision_cache_lock:
+        _verify_provision_cache[token] = entry
+        _verify_provision_inflight.pop(token, None)
+        _prune_verify_provision_cache_locked(now)
+    return user, claims
+
+
+def _ensure_refresh_task_locked(token: str) -> asyncio.Task[tuple[User, CasdoorClaims]]:
+    inflight = _verify_provision_inflight.get(token)
+    if inflight is not None and not inflight.done():
+        return inflight
+    task = asyncio.create_task(_refresh_verify_and_provision(token))
+    task.add_done_callback(lambda done: _finalize_inflight_task(token, done))
+    _verify_provision_inflight[token] = task
+    return task
+
+
+def _finalize_inflight_task(
+    token: str,
+    task: asyncio.Task[tuple[User, CasdoorClaims]],
+) -> None:
+    try:
+        exc = task.exception()
+    except asyncio.CancelledError:
+        exc = None
+    if exc is not None:
+        logger.warning("verify/provision cache refresh failed", exc_info=exc)
+    with _verify_provision_cache_lock:
+        current = _verify_provision_inflight.get(token)
+        if current is task and task.done():
+            _verify_provision_inflight.pop(token, None)
+
+
+def _prune_verify_provision_cache_locked(now: float) -> None:
+    expired = [
+        key for key, entry in _verify_provision_cache.items() if entry.stale_until <= now
+    ]
+    for key in expired:
+        _verify_provision_cache.pop(key, None)
+    if len(_verify_provision_cache) <= _VERIFY_PROVISION_CACHE_MAX_ENTRIES:
+        return
+    overflow = len(_verify_provision_cache) - _VERIFY_PROVISION_CACHE_MAX_ENTRIES
+    oldest = sorted(
+        _verify_provision_cache.items(),
+        key=lambda item: item[1].stale_until,
+    )
+    for key, _entry in oldest[:overflow]:
+        _verify_provision_cache.pop(key, None)
 
 
 def _build_auth(user_db: UserDB) -> BladeAuth[User]:

@@ -819,27 +819,27 @@ async def test_connect_accepts_casdoor_token(
     )
     fake_claims = SimpleNamespace(sub="casdoor-user-1")
 
-    async def _verify(token: str):
-        assert token == "casdoor-token"
-        return fake_claims
-
-    async def _provision(claims):
-        assert claims is fake_claims
-        return provisioned_user
-
     monkeypatch.setattr(
         socketio_handlers,
         "get_auth",
         lambda: SimpleNamespace(
             config=SimpleNamespace(cookie=SimpleNamespace(name="blade_token")),
-            verify=_verify,
-            provision=_provision,
         ),
     )
     monkeypatch.setattr(
         socketio_handlers,
         "extract_socket_token",
         lambda environ, auth, cookie_name: "casdoor-token",
+    )
+    monkeypatch.setattr(
+        socketio_handlers,
+        "verify_and_provision_cached",
+        lambda token: _verify_and_provision(token, fake_claims, provisioned_user),
+    )
+    monkeypatch.setattr(
+        socketio_handlers,
+        "get_license_client",
+        lambda: SimpleNamespace(require_valid_license=_allow_license),
     )
 
     async def fake_save_session(sid: str, session_data: dict[str, str]) -> None:
@@ -854,18 +854,28 @@ async def test_connect_accepts_casdoor_token(
     )
 
     assert connected is None
-    assert saved_sessions == [
-        (
-            "sid-casdoor",
-                {
-                    "user_id": "casdoor-user-1",
-                    "username": "alice",
-                    "registry_token": None,
-                    "access_host": None,
-                    "auth_token": "casdoor-token",
-                },
-            )
-        ]
+    assert len(saved_sessions) == 1
+    sid, session_data = saved_sessions[0]
+    assert sid == "sid-casdoor"
+    assert session_data["user_id"] == "casdoor-user-1"
+    assert session_data["username"] == "alice"
+    assert session_data["registry_token"] is None
+    assert session_data["access_host"] is None
+    assert session_data["auth_token"] == "casdoor-token"
+    assert isinstance(session_data["connected_at_monotonic"], float)
+
+
+async def _verify_and_provision(
+    token: str,
+    expected_claims: SimpleNamespace,
+    provisioned_user: SimpleNamespace,
+) -> tuple[SimpleNamespace, SimpleNamespace]:
+    assert token == "casdoor-token"
+    return provisioned_user, expected_claims
+
+
+async def _allow_license(token: str) -> None:
+    assert token == "casdoor-token"
 
 
 @pytest.mark.asyncio

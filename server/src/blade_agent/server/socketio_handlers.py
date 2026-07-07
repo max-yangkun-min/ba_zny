@@ -6,7 +6,9 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
+import time
 import uuid
 from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
@@ -25,7 +27,7 @@ from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr
 from blade_agent.server.agent_board_socket import register_agent_board_socket_handlers
 from blade_agent.host import ContentBlock, ProjectionBuilder, TurnProjection
 from blade_agent.server.api_keys import KEY_PREFIX as API_KEY_PREFIX, KEY_V3_PREFIX as API_KEY_V3_PREFIX
-from blade_agent.server.auth_setup import extract_socket_token, get_auth
+from blade_agent.server.auth_setup import extract_socket_token, get_auth, verify_and_provision_cached
 from blade_agent.services.license_client import LicenseCheckFailed, get_license_client
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room, status_room
 from blade_agent.server.gis_analysis import (
@@ -64,6 +66,7 @@ from blade_agent.server.socket_schemas import (
 from blade_agent.server.workspace_watchers import WorkspaceWatcherRegistry
 
 log = logging.getLogger(__name__)
+_SOCKET_TRACE_ENABLED = os.environ.get("BLADE_SOCKETIO_TRACE", "1") not in {"0", "false", "False"}
 
 SocketPayloadT = TypeVar("SocketPayloadT", bound=BaseModel)
 
@@ -72,6 +75,11 @@ _SCENARIO_CONFIG_PATH = Path(".agent") / "scenario" / "config.json"
 _SCENARIO_INIT_STATE_PATH = Path(".agent") / "scenario" / "runtime_state.json"
 _INIT_SCRIPT_OUTPUT_LIMIT = 4000
 _SECRET_VALUE_RE = re.compile(r"\b(sk-[A-Za-z0-9_-]{8,}|pk-[A-Za-z0-9_-]{8,})\b")
+
+
+def _socket_trace(message: str, *args: object) -> None:
+    if _SOCKET_TRACE_ENABLED:
+        log.info(message, *args)
 
 async def _validate_socket_payload(
     sio: socketio.AsyncServer,
@@ -307,6 +315,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     @sio.event
     async def connect(sid: str, environ: dict, auth: dict | None = None) -> bool | None:
         """Authenticate on connect via shared auth token or auth cookie."""
+        started = time.monotonic()
         blade_auth = get_auth()
         token = extract_socket_token(environ, auth, blade_auth.config.cookie.name)
         if token is None:
@@ -317,8 +326,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             # v3 PAT：blade-oauth 中心化校验 + 即时 provision。验签后查吊销表：
             # 本地自助 key 被吊销则拒；blade-oauth 身份 PAT 不在库 → 放行。
             try:
-                claims = await blade_auth.verify(token)
-                auth_user = await blade_auth.provision(claims)
+                auth_user, claims = await verify_and_provision_cached(token)
             except Exception:
                 log.info("socketio connect rejected: v3 pat auth failed", exc_info=True)
                 return False
@@ -337,8 +345,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 return False
         else:
             try:
-                claims = await blade_auth.verify(token)
-                auth_user = await blade_auth.provision(claims)
+                auth_user, claims = await verify_and_provision_cached(token)
             except Exception:
                 # 过期/失效 token、JWKS 拉取失败、provisioner 抛错等都是"未认证"的
                 # 等价场景，不应抛到 socket 框架外产生噪声日志
@@ -371,12 +378,35 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 # 存连接令牌，供长连 socket 上的状态变更事件复查 license
                 # （证书中途过期时，缓存到期后即拦，不必等 socket 重连）。
                 "auth_token": token,
+                "connected_at_monotonic": started,
             },
         )
         log.info("authenticated user=%s sid=%s", username, sid)
+        _socket_trace(
+            "socket trace connect sid=%s user=%s auth_ms=%.3f",
+            sid,
+            username,
+            (time.monotonic() - started) * 1000.0,
+        )
 
     @sio.event
     async def disconnect(sid: str) -> None:
+        socket_session = await sio.get_session(sid)
+        connected_at = (
+            socket_session.get("connected_at_monotonic")
+            if isinstance(socket_session, dict)
+            else None
+        )
+        lifetime_ms = (
+            (time.monotonic() - float(connected_at)) * 1000.0
+            if isinstance(connected_at, (int, float))
+            else None
+        )
+        _socket_trace(
+            "socket trace disconnect sid=%s lifetime_ms=%s",
+            sid,
+            None if lifetime_ms is None else round(lifetime_ms, 3),
+        )
         # Clean up any running log stream for this connection
         _stop_log_task(sid)
         await workspace_watchers.disconnect(sid)
@@ -435,6 +465,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
     @sio.on("session:subscribe")  # type: ignore[misc]
     async def subscribe(sid: str, data: dict[str, Any]) -> dict[str, Any] | None:
+        started = time.monotonic()
         payload = await _validate_socket_payload(sio, sid, SessionSubscribe, data)
         if payload is None:
             return
@@ -455,6 +486,16 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             await sio.enter_room(sid, room)
             bg = get_background_sessions()
             is_running = session_id in bg and not bg[session_id].done()
+            _socket_trace(
+                "socket trace subscribe sid=%s session=%s mode=%s access=%s room=%s is_running=%s total_ms=%.3f",
+                sid,
+                session_id,
+                payload.mode,
+                access_level,
+                room,
+                is_running,
+                (time.monotonic() - started) * 1000.0,
+            )
             return {"ok": True, "session_id": session_id, "room": room, "is_running": is_running}
 
         room = session_id if access_level == "owner" else shared_viewer_room(session_id)
@@ -469,6 +510,16 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             await workspace_watchers.subscribe(sid, session_id, workspace_path)
         bg = get_background_sessions()
         is_running = session_id in bg and not bg[session_id].done()
+        _socket_trace(
+            "socket trace subscribe sid=%s session=%s mode=%s access=%s room=%s is_running=%s total_ms=%.3f",
+            sid,
+            session_id,
+            payload.mode,
+            access_level,
+            room,
+            is_running,
+            (time.monotonic() - started) * 1000.0,
+        )
         return {"ok": True, "session_id": session_id, "room": room, "is_running": is_running}
 
     @sio.on("session:subscribe_batch")  # type: ignore[misc]
@@ -517,6 +568,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
     @sio.on("chat:send")  # type: ignore[misc]
     async def chat_send(sid: str, data: dict[str, Any]) -> None:
+        started = time.monotonic()
         payload = await _validate_socket_payload(sio, sid, ChatSend, data)
         if payload is None:
             return
@@ -716,6 +768,16 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 store.set(session_id, cleaned_runtime_env)
             else:
                 store.clear(session_id)
+        _socket_trace(
+            "socket trace chat_send_accepted sid=%s session=%s message_type=%s headless=%s mode=%s model_override=%s setup_ms=%.3f",
+            sid,
+            session_id,
+            type(message).__name__,
+            headless,
+            mode,
+            model_override,
+            (time.monotonic() - started) * 1000.0,
+        )
 
         async def _emit_workspace_files_changed() -> None:
             payload = {"session_id": session_id}
