@@ -7,51 +7,51 @@
 ## 阶段一：blade-agent（主改动）
 
 ### T1.1 `license_client.py` — unknown 翻转 + 会话宽限窗（D-01/D-02）
-- [ ] 缓存条目改为携带 `state`（区分 valid / 其它），供宽限判断。
-- [ ] `require_valid_license`：`valid → 放行`；`invalid → raise`；`unknown` → 查该 token 是否有未过期的 valid 缓存，有则宽限放行（记 warning），无则 `raise`。
-- [ ] `unknown` 不覆盖已有 valid 缓存条目（保住宽限凭据）。
-- [ ] 宽限上限 `min(token exp, 上次 valid + 300s)`，不引入新参数（沿用 `_MAX_CACHE_TTL`）。
-- [ ] 保留 `_CACHE_PRUNE_THRESHOLD` 过期清理。
+- [x] 缓存条目改为携带 `state`（区分 valid / 其它），供宽限判断。
+- [x] `require_valid_license`：`valid → 放行`；`invalid → raise`；`unknown` → 查该 token 是否有未过期的 valid 缓存，有则宽限放行（记 warning），无则 `raise`。
+- [x] `unknown` 不覆盖已有 valid 缓存条目（保住宽限凭据）。
+- [x] 宽限上限 `min(token exp, 上次 valid + 300s)`，不引入新参数（沿用 `_MAX_CACHE_TTL`）。
+- [x] 保留 `_CACHE_PRUNE_THRESHOLD` 过期清理。
 - 覆盖 AC-3 / AC-8。
 
 ### T1.2 mock production 禁用（D-03）
-- [ ] `auth_setup.py`：`BLADE_ENV == "production"` 且 `config.oauth.mock` → 启动 `raise`，日志明确"production 禁止 mock"。
-- [ ] 非 production 保留 mock。
+- [x] `auth_setup.py`：`BLADE_ENV == "production"` 且 `config.oauth.mock` → 启动 `raise`，日志明确"production 禁止 mock"。
+- [x] 非 production 保留 mock。
 - 覆盖 AC-5。
 
 ### T1.3 启动期配置硬校验（D-04）
-- [ ] `init_auth` / app 构造期校验 `BLADE_OAUTH_URL`、`BLADE_AGENT_LICENSE_SERVICE_TOKEN` 非空，缺失即退出并指明缺哪个。
+- [x] `init_auth` / app 构造期校验 `BLADE_OAUTH_URL`、`BLADE_AGENT_LICENSE_SERVICE_TOKEN` 非空，缺失即退出并指明缺哪个。
 - 覆盖 AC-6。
 
 ### T1.4 ba 测试
-- [ ] 单测：valid/invalid/unknown 三态 × 有无宽限缓存 的判定矩阵。
-- [ ] 单测：mock production 启动失败；dev 保留。
-- [ ] 单测：配置缺失启动失败。
-- [ ] socketio 两处门（connect + `_license_ok`）宽限行为与 HTTP 一致（AC-9）。
+- [x] 单测：valid/invalid/unknown 三态 × 有无宽限缓存 的判定矩阵。
+- [x] 单测：mock production 启动失败；dev 保留。
+- [x] 单测：配置缺失启动失败。
+- [x] socketio 两处门（connect + `_license_ok`）宽限行为与 HTTP 一致（AC-9）。
 
 ## 阶段二：blade_hub（对称改造，D-05）
 
 ### T2.1 `blade_hub/auth/license.py` — 同 T1.1
-- [ ] 与 ba 对称改造 `require_valid_license` + 缓存宽限。
+- [x] 与 ba 对称改造 `require_valid_license` + 缓存宽限。
 
 ### T2.2 mock production 禁用 — 同 T1.2
-- [ ] `blade_hub/auth/setup.py`。
+- [x] `blade_hub/auth/setup.py`。
 
 ### T2.3 启动期硬校验 + 口径统一（D-04）
-- [ ] 校验 `license_url`（含 `bo_internal_url` 回退）与 `license_service_token` 非空。
-- [ ] 统一 `is_configured()` 判定口径与 ba 一致（ba 只看 base_url，bh 看两者——本 spec 统一为"URL/token 都必须有，缺则启动失败"，运行期不再靠 is_configured 静默 fail-open）。
+- [x] 校验 `license_url`（含 `bo_internal_url` 回退）与 `license_service_token` 非空。
+- [x] 统一 `is_configured()` 判定口径与 ba 一致（ba 只看 base_url，bh 看两者——本 spec 统一为"URL/token 都必须有，缺则启动失败"，运行期不再靠 is_configured 静默 fail-open）。
 
 ### T2.4 bh 测试
-- [ ] 对齐 T1.4 的测试矩阵。
+- [x] 对齐 T1.4 的测试矩阵。
 
 ## 阶段三：blade-service-deployer（准入护栏，D-08）
 
 ### T3.1 准入校验 `mock: false`
-- [ ] `scripts/admission-static.py` 新增：`configs/oauth-ba.yaml.template`、`configs/oauth-bh.yaml.template`（+ windows 变体）的 `oauth.mock` 必须为 `false`，否则静态准入失败。
-- [ ] 确认 ba/bh compose 的 `BLADE_*_LICENSE_SERVICE_TOKEN` 为 `${...:?}` 必填、`BLADE_OAUTH_URL` 为写死常量或必填。
+- [x] `scripts/admission-static.py` 新增：`configs/oauth-ba.yaml.template`、`configs/oauth-bh.yaml.template`（+ windows 变体）的 `oauth.mock` 必须为 `false`，否则静态准入失败。
+- [x] 确认 ba/bh compose 的 `BLADE_*_LICENSE_SERVICE_TOKEN` 为 `${...:?}` 必填、`BLADE_OAUTH_URL` 为写死常量或必填。
 
 ### T3.2 薄记录文档
-- [ ] 本仓 `docs/license-fail-close-admission.md`：说明这两条准入动因，反向链接本主 spec。
+- [x] 本仓 `docs/license-fail-close-admission.md`：说明这两条准入动因，反向链接本主 spec。
 
 ## 阶段四：联调与发布
 
