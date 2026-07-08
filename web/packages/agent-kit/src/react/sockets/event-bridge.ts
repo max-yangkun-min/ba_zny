@@ -338,6 +338,25 @@ function isGisResourceListPayload(value: unknown): value is { resources: unknown
   return isRecord(value) && Array.isArray(value.resources)
 }
 
+function sessionStatusFromChatEnd(
+  status: string | undefined,
+): SessionStatus {
+  if (status === "paused") return "waiting_for_input"
+  if (status === "interrupted") return "interrupted"
+  if (status === "failed") return "failed"
+  return "completed"
+}
+
+function extractTerminalChatEndStatus(events: RawEvent[]): string | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]
+    if (event?.type !== "chat:end") continue
+    const status = event.payload?.status
+    return typeof status === "string" ? status : "completed"
+  }
+  return null
+}
+
 function isGisTargetListPayload(value: unknown): value is { targets: unknown[] } {
   return isRecord(value) && Array.isArray(value.targets)
 }
@@ -526,7 +545,8 @@ export class AgentSocket {
     s.on("turn:events", (data: { session_id?: string; events: RawEvent[] }) => {
       const sessionId = this._resolveSessionId(data)
       if (!sessionId || !data.events?.length) return
-      if (!useChatStore.getState().isStreaming[sessionId]) {
+      const terminalChatEndStatus = extractTerminalChatEndStatus(data.events)
+      if (!terminalChatEndStatus && !useChatStore.getState().isStreaming[sessionId]) {
         useSessionStore.getState().updateSessionStatus(sessionId, "running")
         useChatStore.getState().setStreaming(sessionId, true)
       }
@@ -549,6 +569,18 @@ export class AgentSocket {
           notifyWorkspaceFilesChanged(sessionId)
         }
       }
+      if (terminalChatEndStatus) {
+        useSessionStore
+          .getState()
+          .updateSessionStatus(sessionId, sessionStatusFromChatEnd(terminalChatEndStatus))
+        if (terminalChatEndStatus === "interrupted") {
+          useChatStore.getState().markInterrupted(sessionId)
+        } else if (terminalChatEndStatus === "failed") {
+          useChatStore.getState().markFailed(sessionId)
+        }
+        useChatStore.getState().setStreaming(sessionId, false)
+        invalidateContextStats(sessionId)
+      }
     })
 
     s.on("chat:start", (data?: { session_id?: string }) => {
@@ -564,16 +596,9 @@ export class AgentSocket {
       if (sessionId) {
         this._flushPendingTurnPatches(sessionId)
         const status = data?.status ?? "completed"
-        useSessionStore.getState().updateSessionStatus(
-          sessionId,
-          status === "paused"
-            ? "waiting_for_input"
-            : status === "interrupted"
-              ? "interrupted"
-              : status === "failed"
-                ? "failed"
-                : "completed",
-        )
+        useSessionStore
+          .getState()
+          .updateSessionStatus(sessionId, sessionStatusFromChatEnd(status))
         if (status === "interrupted") {
           useChatStore.getState().markInterrupted(sessionId)
         } else if (status === "failed") {
