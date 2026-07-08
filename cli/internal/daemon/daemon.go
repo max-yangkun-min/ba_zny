@@ -103,12 +103,14 @@ func (s *Server) run(ctx context.Context) error {
 		return fmt.Errorf("listen unix socket: %w", err)
 	}
 	defer func() {
-		_ = ln.Close()
 		_ = os.Remove(s.sockPath)
 	}()
 	if err := os.Chmod(s.sockPath, 0o666); err != nil {
-		return fmt.Errorf("chmod socket: %w", err)
+		fmt.Fprintf(os.Stderr, "warning: chmod socket %s failed: %v\n", s.sockPath, err)
 	}
+	defer func() {
+		_ = ln.Close()
+	}()
 
 	stopCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
