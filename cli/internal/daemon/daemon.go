@@ -95,8 +95,11 @@ func Run(ctx context.Context, cfg Config) error {
 }
 
 func (s *Server) run(ctx context.Context) error {
-	if err := os.MkdirAll(filepath.Dir(s.sockPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(s.sockPath), 0o700); err != nil {
 		return fmt.Errorf("mkdir sock dir: %w", err)
+	}
+	if err := os.Chmod(filepath.Dir(s.sockPath), 0o700); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: chmod socket dir %s failed: %v\n", filepath.Dir(s.sockPath), err)
 	}
 	_ = os.Remove(s.sockPath)
 	ln, err := net.Listen("unix", s.sockPath)
@@ -106,7 +109,7 @@ func (s *Server) run(ctx context.Context) error {
 	defer func() {
 		_ = os.Remove(s.sockPath)
 	}()
-	if err := os.Chmod(s.sockPath, 0o666); err != nil {
+	if err := os.Chmod(s.sockPath, 0o600); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: chmod socket %s failed: %v\n", s.sockPath, err)
 	}
 	defer func() {

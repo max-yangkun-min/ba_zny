@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import logging
@@ -11,6 +12,7 @@ import platform
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
@@ -113,6 +115,7 @@ LABEL_LAST_ACTIVE = "blade.last_active"
 DAEMON_MOUNT_PATH = "/var/blade/daemon"
 DAEMON_SOCKET_FILENAME = "blade-daemon.sock"
 DAEMON_LOG_FILENAME = "blade-daemon.log"
+DAEMON_HOST_TMP_DIRNAME = "blade-agent-daemon"
 
 
 def _build_container_name(session_id: str, sandbox_type: str) -> str:
@@ -179,6 +182,12 @@ def _default_blade_cli_binary_path(*, build_if_missing: bool = False) -> Path | 
         if build_if_missing and (cli_dir / "go.mod").is_file():
             return _build_default_blade_cli_binary(cli_dir, candidate)
     return None
+
+
+def _daemon_run_root_for_session(session_id: str) -> Path:
+    session_hash = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:12]
+    uid = getattr(os, "getuid", lambda: 0)()
+    return Path(tempfile.gettempdir()) / DAEMON_HOST_TMP_DIRNAME / str(uid) / session_hash
 
 
 def _blade_cli_binary_is_stale(binary_path: Path, cli_dir: Path) -> bool:
@@ -384,8 +393,9 @@ class DockerSandboxProvider(
         self._daemon_ready_containers: set[str] = set()
         self._heartbeat_last_flushed_at: dict[str, float] = {}
         self._heartbeat_pending_flushes: dict[str, asyncio.Task[None]] = {}
-        self._daemon_run_root = (self._session_root / ".agent" / "daemon").resolve()
-        self._daemon_run_root.mkdir(parents=True, exist_ok=True)
+        self._daemon_run_root = _daemon_run_root_for_session(self._session_id)
+        self._daemon_run_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._daemon_run_root.chmod(0o700)
 
     # ------------------------------------------------------------------
     # Docker client（延迟初始化）

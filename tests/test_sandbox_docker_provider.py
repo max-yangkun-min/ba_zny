@@ -146,7 +146,7 @@ class _FakeClient:
         self.closed = True
 
 
-def _expected_extra_mounts(base: Path) -> dict[str, dict[str, str]]:
+def _expected_extra_mounts(base: Path, daemon_run_root: Path) -> dict[str, dict[str, str]]:
     return {
         str(base / ".blade" / "supervisor" / "supervisor.sh"): {
             "bind": SUPERVISOR_CONTAINER_PATH,
@@ -154,6 +154,10 @@ def _expected_extra_mounts(base: Path) -> dict[str, dict[str, str]]:
         },
         str(base / "workspace" / ".agent" / "bg_tasks"): {
             "bind": BACKGROUND_MOUNT_PATH,
+            "mode": "rw",
+        },
+        str(daemon_run_root): {
+            "bind": docker_module.DAEMON_MOUNT_PATH,
             "mode": "rw",
         },
     }
@@ -376,7 +380,7 @@ async def test_create_container_translates_workspace_bind_source(tmp_path: Path,
             "bind": _container_workspace("session-a"),
             "mode": "rw",
         },
-        **_expected_extra_mounts(host_workspace / "session-a"),
+        **_expected_extra_mounts(host_workspace / "session-a", provider._daemon_run_root),
         **_expected_temp_root_mount(host_workspace / "session-a" / "workspace"),
     }
     assert call["working_dir"] == _container_workspace("session-a")
@@ -420,7 +424,7 @@ async def test_create_container_translates_named_volume_mount_source(tmp_path: P
             "bind": _container_workspace("session-b"),
             "mode": "rw",
         },
-        **_expected_extra_mounts(volume_mountpoint / "session-b"),
+        **_expected_extra_mounts(volume_mountpoint / "session-b", provider._daemon_run_root),
         **_expected_temp_root_mount(volume_mountpoint / "session-b" / "workspace"),
     }
     assert call["working_dir"] == _container_workspace("session-b")
@@ -452,7 +456,7 @@ async def test_create_container_keeps_existing_path_when_not_running_in_containe
             "bind": _container_workspace("session-c"),
             "mode": "rw",
         },
-        **_expected_extra_mounts(user_workspace.resolve().parent),
+        **_expected_extra_mounts(user_workspace.resolve().parent, provider._daemon_run_root),
         **_expected_temp_root_mount(user_workspace.resolve()),
     }
 
@@ -695,10 +699,10 @@ async def test_create_container_keeps_single_workspace_volume_when_skills_dir_ex
             "bind": _container_workspace("session-e"),
             "mode": "rw",
         },
-        **_expected_extra_mounts(user_workspace.resolve().parent),
+        **_expected_extra_mounts(user_workspace.resolve().parent, provider._daemon_run_root),
         **_expected_temp_root_mount(user_workspace.resolve()),
     }
-    assert len(call["volumes"]) == 4
+    assert len(call["volumes"]) == 5
 
 
 @pytest.mark.asyncio
