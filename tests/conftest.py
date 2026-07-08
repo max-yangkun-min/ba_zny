@@ -223,6 +223,31 @@ def configure_test_auth(
 
 
 @pytest.fixture(autouse=True)
+def bypass_license_gate(request, monkeypatch: pytest.MonkeyPatch) -> None:
+    """默认放行 license 门（spec 260707-license-fail-close）。
+
+    改造后 license 门是 fail-close：未配置 / bo 不可达 → 拒。测试夹具默认不配
+    license（也没有真 bo），若不 stub，`require_valid_license` 会把每个走鉴权的
+    测试都拦成 403。这里把整机门 stub 成放行，让不关心 license 的测试维持原状。
+
+    license 行为本身的测试用 ``@pytest.mark.real_license`` 标记，本 fixture 见到
+    标记即不 stub，让它们直接验真实的 fail-close / 宽限逻辑。
+    """
+    if request.node.get_closest_marker("real_license") is not None:
+        return
+
+    from blade_agent.services import license_client as license_client_module
+
+    async def _allow(self, token=None):  # noqa: ANN001
+        return None
+
+    monkeypatch.setattr(
+        license_client_module.LicenseClient, "require_valid_license", _allow
+    )
+    license_client_module.reset_license_client()
+
+
+@pytest.fixture(autouse=True)
 def configure_test_memory_engine(monkeypatch: pytest.MonkeyPatch) -> None:
     import blade_agent.host.engine as engine_module
 
