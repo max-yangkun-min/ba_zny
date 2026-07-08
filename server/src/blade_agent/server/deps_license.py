@@ -10,7 +10,11 @@ from blade_agent.services.license_client import LicenseCheckFailed, get_license_
 
 
 async def enforce_license(token: str | None) -> None:
-    """在已解析出身份后调用。invalid → 403；unknown（bo 不可达）→ 放行。"""
+    """在已解析出身份后调用。invalid / unknown（bo 不可达）→ 403（fail-close）。
+
+    仅已拿到过 valid 缓存的会话在宽限窗内放行，详见
+    ``license_client.require_valid_license``（spec 260707-license-fail-close）。
+    """
     try:
         await get_license_client().require_valid_license(token)
     except LicenseCheckFailed as exc:
