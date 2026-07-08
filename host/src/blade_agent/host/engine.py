@@ -295,6 +295,10 @@ class Engine(
                 self._execution_runtime, "sandbox_skills_for_session", None
             ),
             session_access_host_resolver=self._resolve_session_access_host,
+            auto_skill_downloader=lambda sid, token: self.auto_download_installed_skills_for_session(
+                sid,
+                registry_token=token,
+            ),
         )
         self.chat = _ChatService(self)
         self._projection_builder_factory = lambda session_id: ProjectionBuilder(

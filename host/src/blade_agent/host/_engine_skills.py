@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import re
 import shutil
 from collections.abc import Iterator
@@ -14,6 +15,15 @@ from .skills import canonical_to_disk, resolve_skill_id
 
 if TYPE_CHECKING:
     from .skills import SkillMeta
+
+logger = logging.getLogger(__name__)
+
+_AUTO_DOWNLOAD_INSTALLED_SKILL_LIMIT = 5
+
+
+def _string_field(item: dict[str, object], key: str) -> str:
+    value = item.get(key)
+    return value.strip() if isinstance(value, str) else ""
 
 
 class EngineSkillMixin:
@@ -138,6 +148,62 @@ class EngineSkillMixin:
             "remote_connected": remote_connected,
             "installed_skill_count": installed_skill_count,
         }
+
+    def auto_download_installed_skills_for_session(
+        self,
+        session_id: str,
+        *,
+        registry_token: str | None = None,
+    ) -> list[str]:
+        """Best-effort preload for small personal skill sets.
+
+        ``blade skill use`` already downloads installed remote skills into the
+        session skill root via ``resolve_skill(..., installed_only=True)``.
+        This helper reuses that exact path when the user's installed set is
+        small enough that choosing/searching first only adds friction.
+        """
+        if not registry_token:
+            return []
+        installed = self._skill_registry.list_installed_skills(registry_token)
+        if not installed or len(installed) >= _AUTO_DOWNLOAD_INSTALLED_SKILL_LIMIT:
+            return []
+
+        session_skill_root = self._session_manager.sandbox_skill_root(session_id)
+        downloaded: list[str] = []
+        seen: set[str] = set()
+        for item in installed:
+            skill_id = self._installed_skill_id(item)
+            if not skill_id or skill_id in seen:
+                continue
+            seen.add(skill_id)
+            try:
+                meta = self._skill_registry.resolve_skill(
+                    skill_id,
+                    session_skill_root,
+                    registry_token=registry_token,
+                    installed_only=True,
+                )
+            except Exception:
+                logger.warning(
+                    "auto-download installed skill failed: session=%s skill=%s",
+                    session_id,
+                    skill_id,
+                    exc_info=True,
+                )
+                continue
+            if meta is not None and meta.skill_id:
+                downloaded.append(meta.skill_id)
+        return downloaded
+
+    @staticmethod
+    def _installed_skill_id(item: dict[str, object]) -> str:
+        skill_id = _string_field(item, "skill_id") or _string_field(item, "id")
+        if skill_id:
+            return skill_id
+        nested = item.get("skill")
+        if isinstance(nested, dict):
+            return _string_field(nested, "skill_id") or _string_field(nested, "id")
+        return ""
 
     async def list_session_skills(self, session_id: str) -> list[dict[str, Any]]:
         session_dir = self._session_manager.sandbox_skill_root(session_id)

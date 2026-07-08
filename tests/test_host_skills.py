@@ -3,10 +3,12 @@ from __future__ import annotations
 import io
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from blade_agent.host._engine_skills import EngineSkillMixin
 from blade_agent.host.skills import (
     SkillPathConflictError,
     SkillRegistry,
@@ -23,6 +25,71 @@ def _write_skill_doc(skills_dir: Path, dir_name: str | Path, title: str, descrip
         f"---\nname: {title}\ndescription: {description}\n---\nbody\n",
         encoding="utf-8",
     )
+
+
+class _AutoDownloadEngine(EngineSkillMixin):
+    def __init__(self, registry: Any, skill_root: Path) -> None:
+        self._skill_registry = registry
+        self._session_manager = SimpleNamespace(
+            sandbox_skill_root=lambda session_id: skill_root / session_id
+        )
+
+
+class _AutoDownloadRegistry:
+    def __init__(self, installed: list[dict[str, object]]) -> None:
+        self.installed = installed
+        self.calls: list[tuple[str, Path, str | None, bool]] = []
+
+    def list_installed_skills(self, token: str | None) -> list[dict[str, object]]:
+        assert token == "token"
+        return self.installed
+
+    def resolve_skill(
+        self,
+        skill_name: str,
+        dest_dir: Path,
+        *,
+        registry_token: str | None = None,
+        installed_only: bool = False,
+    ) -> Any:
+        self.calls.append((skill_name, dest_dir, registry_token, installed_only))
+        return SimpleNamespace(skill_id=skill_name)
+
+
+def test_auto_download_installed_skills_downloads_small_sets_to_session_root(tmp_path: Path) -> None:
+    registry = _AutoDownloadRegistry(
+        [
+            {"id": "org/skill-a", "name": "skill-a"},
+            {"skill": {"id": "org/skill-b"}},
+        ]
+    )
+    engine = _AutoDownloadEngine(registry, tmp_path / "workspace" / ".agents" / "skills")
+
+    downloaded = engine.auto_download_installed_skills_for_session(
+        "s1",
+        registry_token="token",
+    )
+
+    assert downloaded == ["org/skill-a", "org/skill-b"]
+    assert registry.calls == [
+        ("org/skill-a", tmp_path / "workspace" / ".agents" / "skills" / "s1", "token", True),
+        ("org/skill-b", tmp_path / "workspace" / ".agents" / "skills" / "s1", "token", True),
+    ]
+
+
+def test_auto_download_installed_skills_skips_five_or_more(tmp_path: Path) -> None:
+    registry = _AutoDownloadRegistry(
+        [{"id": f"org/skill-{i}", "name": f"skill-{i}"} for i in range(5)]
+    )
+    engine = _AutoDownloadEngine(registry, tmp_path / "skills")
+
+    downloaded = engine.auto_download_installed_skills_for_session(
+        "s1",
+        registry_token="token",
+    )
+
+    assert downloaded == []
+    assert registry.calls == []
 
 
 def test_skill_registry_search_prefers_session_then_builtin(tmp_path: Path) -> None:

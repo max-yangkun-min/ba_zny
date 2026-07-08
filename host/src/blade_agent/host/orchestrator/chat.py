@@ -147,6 +147,7 @@ class ChatOrchestrator:
         sandbox_agents_md_resolver: Callable[[str], Awaitable[str | None]] | None = None,
         sandbox_skills_resolver: Callable[[str], Awaitable[list]] | None = None,
         session_access_host_resolver: Callable[[str], Any | None] | None = None,
+        auto_skill_downloader: Callable[[str, str | None], list[str]] | None = None,
         profile: Any | None = None,
         session_solution_resolver: Callable[[str], Any | None] | None = None,
         session_llm_factory: Callable[[str], LLMClient] | None = None,
@@ -185,6 +186,8 @@ class ChatOrchestrator:
         self._sandbox_agents_md_resolver = sandbox_agents_md_resolver
         self._sandbox_skills_resolver = sandbox_skills_resolver
         self._session_access_host_resolver = session_access_host_resolver
+        self._auto_skill_downloader = auto_skill_downloader
+        self._auto_skill_preloaded_sessions: set[str] = set()
         self._port_allocator: Callable[[str], Any] | None = None
         self._running_tasks: dict[str, asyncio.Task[ChatResult]] = {}
         self._compaction_tasks: dict[str, CompactionTaskState] = {}
@@ -499,6 +502,30 @@ class ChatOrchestrator:
         # 技能记忆经 blade skill use 的 workspace_memory 返回，不再扫描历史归因
         current_skill: str | None = None
         memory_enabled = bool(getattr(session_info, "memory_enabled", True))
+        registry_allowed = solution.skill_tools_enabled if solution is not None else True
+        if (
+            self._auto_skill_downloader is not None
+            and registry_allowed
+            and request.session_id not in self._auto_skill_preloaded_sessions
+        ):
+            stage_started = time.monotonic()
+            auto_downloaded_skill_ids = await asyncio.to_thread(
+                self._auto_skill_downloader,
+                request.session_id,
+                request.registry_token,
+            )
+            self._auto_skill_preloaded_sessions.add(request.session_id)
+            prestart_timing["auto_download_skills_ms"] = (
+                time.monotonic() - stage_started
+            ) * 1000.0
+            if auto_downloaded_skill_ids:
+                emit(
+                    handler,
+                    "skills:changed",
+                    request.session_id,
+                    loop_name="root",
+                    skill_ids=auto_downloaded_skill_ids,
+                )
         sandbox_agents_md = (
             await self._sandbox_agents_md_resolver(session_info.id)
             if self._sandbox_agents_md_resolver is not None
@@ -526,7 +553,7 @@ class ChatOrchestrator:
             current_skill=current_skill,
             memory_enabled=memory_enabled,
             registry_token=request.registry_token,
-            registry_allowed=solution.skill_tools_enabled if solution is not None else True,
+            registry_allowed=registry_allowed,
             sandbox_agents_md=sandbox_agents_md,
             sandbox_skills=sandbox_skills,
             headless=request.headless,
