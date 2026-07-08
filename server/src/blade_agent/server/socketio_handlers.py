@@ -13,10 +13,9 @@ import uuid
 from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, TypeVar, cast
+from typing import Any, cast
 
 import socketio
-from pydantic import BaseModel, ValidationError
 
 from blade_agent.host.sessions import LegacySessionLayoutError, ModeId, SessionStatus
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
@@ -27,6 +26,11 @@ from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr
 from blade_agent.server.agent_board_socket import register_agent_board_socket_handlers
 from blade_agent.host import ContentBlock, ProjectionBuilder, TurnProjection
 from blade_agent.server.api_keys import KEY_PREFIX as API_KEY_PREFIX, KEY_V3_PREFIX as API_KEY_V3_PREFIX
+from blade_agent.server._socketio_chat_timing import (
+    log_chat_send_run_timing,
+    log_chat_send_setup_timing,
+)
+from blade_agent.server._socketio_common import socket_trace, validate_socket_payload
 from blade_agent.server.auth_setup import extract_socket_token, get_auth, verify_and_provision_cached
 from blade_agent.services.license_client import LicenseCheckFailed, get_license_client
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room, status_room
@@ -68,36 +72,11 @@ from blade_agent.server.workspace_watchers import WorkspaceWatcherRegistry
 log = logging.getLogger(__name__)
 _SOCKET_TRACE_ENABLED = os.environ.get("BLADE_SOCKETIO_TRACE", "1") not in {"0", "false", "False"}
 
-SocketPayloadT = TypeVar("SocketPayloadT", bound=BaseModel)
-
 _SESSION_ID_RE = re.compile(r"^[a-z0-9-]{8,64}$")
 _SCENARIO_CONFIG_PATH = Path(".agent") / "scenario" / "config.json"
 _SCENARIO_INIT_STATE_PATH = Path(".agent") / "scenario" / "runtime_state.json"
 _INIT_SCRIPT_OUTPUT_LIMIT = 4000
 _SECRET_VALUE_RE = re.compile(r"\b(sk-[A-Za-z0-9_-]{8,}|pk-[A-Za-z0-9_-]{8,})\b")
-
-
-def _socket_trace(message: str, *args: object) -> None:
-    if _SOCKET_TRACE_ENABLED:
-        log.info(message, *args)
-
-async def _validate_socket_payload(
-    sio: socketio.AsyncServer,
-    sid: str,
-    model: type[SocketPayloadT],
-    data: Any,
-) -> SocketPayloadT | None:
-    try:
-        return model.model_validate(data)
-    except ValidationError as exc:
-        first_error = exc.errors()[0] if exc.errors() else {}
-        message = first_error.get("msg") or "Invalid socket payload"
-        await sio.emit(
-            "system:error",
-            {"code": "invalid_payload", "message": str(message)},
-            to=sid,
-        )
-        return None
 
 def _coerce_runtime_env(value: Any) -> dict[str, str] | None:
     """校验 chat:send 的 runtime_env，必须是扁平的 str->str 对象。非法返回 None。"""
@@ -383,7 +362,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             },
         )
         log.info("authenticated user=%s sid=%s", username, sid)
-        _socket_trace(
+        socket_trace(
+            _SOCKET_TRACE_ENABLED,
             "socket trace connect sid=%s user=%s auth_ms=%.3f",
             sid,
             username,
@@ -403,7 +383,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             if isinstance(connected_at, (int, float))
             else None
         )
-        _socket_trace(
+        socket_trace(
+            _SOCKET_TRACE_ENABLED,
             "socket trace disconnect sid=%s lifetime_ms=%s",
             sid,
             None if lifetime_ms is None else round(lifetime_ms, 3),
@@ -467,7 +448,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     @sio.on("session:subscribe")  # type: ignore[misc]
     async def subscribe(sid: str, data: dict[str, Any]) -> dict[str, Any] | None:
         started = time.monotonic()
-        payload = await _validate_socket_payload(sio, sid, SessionSubscribe, data)
+        payload = await validate_socket_payload(sio, sid, SessionSubscribe, data)
         if payload is None:
             return
         session_id = payload.session_id
@@ -487,7 +468,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             await sio.enter_room(sid, room)
             bg = get_background_sessions()
             is_running = session_id in bg and not bg[session_id].done()
-            _socket_trace(
+            socket_trace(
+                _SOCKET_TRACE_ENABLED,
                 "socket trace subscribe sid=%s session=%s mode=%s access=%s room=%s is_running=%s total_ms=%.3f",
                 sid,
                 session_id,
@@ -521,7 +503,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                         {"session_id": session_id, "events": buffer},
                         to=sid,
                     )
-        _socket_trace(
+        socket_trace(
+            _SOCKET_TRACE_ENABLED,
             "socket trace subscribe sid=%s session=%s mode=%s access=%s room=%s is_running=%s total_ms=%.3f",
             sid,
             session_id,
@@ -535,7 +518,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
     @sio.on("session:subscribe_batch")  # type: ignore[misc]
     async def subscribe_batch(sid: str, data: dict[str, Any]) -> dict[str, Any] | None:
-        payload = await _validate_socket_payload(sio, sid, SessionSubscribeBatch, data)
+        payload = await validate_socket_payload(sio, sid, SessionSubscribeBatch, data)
         if payload is None:
             return
         bg = get_background_sessions()
@@ -564,7 +547,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
     @sio.on("session:unsubscribe")  # type: ignore[misc]
     async def unsubscribe(sid: str, data: dict[str, Any]) -> None:
-        payload = await _validate_socket_payload(sio, sid, SessionUnsubscribe, data)
+        payload = await validate_socket_payload(sio, sid, SessionUnsubscribe, data)
         if payload is None:
             return
         from blade_agent.server.bridge import status_room
@@ -575,12 +558,13 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         await sio.leave_room(sid, status_room(session_id))
         await workspace_watchers.unsubscribe(sid, session_id)
 
-    register_agent_board_socket_handlers(sio, _validate_socket_payload)
+    register_agent_board_socket_handlers(sio, validate_socket_payload)
 
     @sio.on("chat:send")  # type: ignore[misc]
     async def chat_send(sid: str, data: dict[str, Any]) -> None:
         started = time.monotonic()
-        payload = await _validate_socket_payload(sio, sid, ChatSend, data)
+        setup_timing: dict[str, float] = {}
+        payload = await validate_socket_payload(sio, sid, ChatSend, data)
         if payload is None:
             return
         data = payload.model_dump(mode="python", exclude_none=True)
@@ -738,9 +722,11 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         session_manager = getattr(engine, "session_manager", None)
         history_store_factory = getattr(session_manager, "history_store", None)
         if callable(history_store_factory):
+            bootstrap_started = time.monotonic()
             history_store = history_store_factory(session_id)
             projection_builder.bootstrap(history_store)
             viewer_projection_builder.bootstrap(history_store)
+            setup_timing["projection_bootstrap_ms"] = (time.monotonic() - bootstrap_started) * 1000.0
         # Set up event bridge for this session
         bridge = SocketBridge(
             sio,
@@ -782,7 +768,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 store.set(session_id, cleaned_runtime_env)
             else:
                 store.clear(session_id)
-        _socket_trace(
+        socket_trace(
+            _SOCKET_TRACE_ENABLED,
             "socket trace chat_send_accepted sid=%s session=%s message_type=%s headless=%s mode=%s model_override=%s setup_ms=%.3f",
             sid,
             session_id,
@@ -792,6 +779,12 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             model_override,
             (time.monotonic() - started) * 1000.0,
         )
+        if setup_timing:
+            log_chat_send_setup_timing(
+                session_id,
+                projection_bootstrap_ms=setup_timing.get("projection_bootstrap_ms", 0.0),
+                total_setup_ms=(time.monotonic() - started) * 1000.0,
+            )
 
         async def _emit_workspace_files_changed() -> None:
             payload = {"session_id": session_id}
@@ -808,11 +801,14 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             pending_memory: dict[str, Any] | None = None
             nonlocal message
             whatif_tx = None
+            run_prestep_timing: dict[str, float] = {}
+            run_started = time.monotonic()
             try:
                 get_session_sandbox = getattr(engine, "get_session_sandbox", None)
                 if callable(get_session_sandbox):
                     scenario_workspace = get_session_sandbox(session_id)
                     if isinstance(scenario_workspace, Path):
+                        scenario_started = time.monotonic()
                         try:
                             scenario_workspace_changed = await _ensure_scenario_init_script(
                                 session_id,
@@ -842,8 +838,13 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                         else:
                             if scenario_workspace_changed:
                                 await _emit_workspace_files_changed()
+                        finally:
+                            run_prestep_timing["scenario_init_ms"] = (
+                                time.monotonic() - scenario_started
+                            ) * 1000.0
 
                 if whatif_prepare is not None:
+                    whatif_started = time.monotonic()
                     whatif_service = WhatIfRerunService(
                         session_manager=engine.session_manager,
                     )
@@ -863,14 +864,26 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                         ]
                     else:
                         message = composed_prompt
+                    run_prestep_timing["whatif_plan_ms"] = (
+                        time.monotonic() - whatif_started
+                    ) * 1000.0
 
                 if mode in {ModeId.PLANNING.value, ModeId.EXECUTING.value} and current_mode != mode:
+                    switch_mode_started = time.monotonic()
                     await engine.switch_mode(session_id, ModeId(mode), event_handler=bridge)
+                    run_prestep_timing["switch_mode_ms"] = (
+                        time.monotonic() - switch_mode_started
+                    ) * 1000.0
 
                 if whatif_tx is not None:
+                    whatif_apply_started = time.monotonic()
                     whatif_tx.apply()
                     await _emit_workspace_files_changed()
+                    run_prestep_timing["whatif_apply_ms"] = (
+                        time.monotonic() - whatif_apply_started
+                    ) * 1000.0
 
+                replay_started = time.monotonic()
                 socket_session = await sio.get_session(sid)
                 latest_session = engine.get_session(session_id)
                 latest_replay_state = dict(getattr(latest_session, "replay_state", None) or {})
@@ -896,6 +909,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                             pending_title = engine.take_pending_session_title(session_id)
                             pending_memory = engine.take_pending_memory_extraction(session_id)
                             return
+                run_prestep_timing["replay_gate_ms"] = (time.monotonic() - replay_started) * 1000.0
 
                 chat_kwargs = {
                     "askuser_answer": askuser_answer if has_resume_payload else None,
@@ -907,6 +921,18 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 }
                 if isinstance(thinking_override, bool):
                     chat_kwargs["thinking_override"] = thinking_override
+                run_prestep_timing["before_engine_chat_ms"] = (
+                    time.monotonic() - run_started
+                ) * 1000.0
+                log_chat_send_run_timing(
+                    session_id,
+                    scenario_init_ms=run_prestep_timing.get("scenario_init_ms", 0.0),
+                    whatif_plan_ms=run_prestep_timing.get("whatif_plan_ms", 0.0),
+                    switch_mode_ms=run_prestep_timing.get("switch_mode_ms", 0.0),
+                    whatif_apply_ms=run_prestep_timing.get("whatif_apply_ms", 0.0),
+                    replay_gate_ms=run_prestep_timing.get("replay_gate_ms", 0.0),
+                    before_engine_chat_ms=run_prestep_timing["before_engine_chat_ms"],
+                )
                 await engine.chat(session_id, message, **chat_kwargs)
                 pending_title = engine.take_pending_session_title(session_id)
                 pending_memory = engine.take_pending_memory_extraction(session_id)
@@ -1038,7 +1064,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
     @sio.on("chat:append")  # type: ignore[misc]
     async def chat_append(sid: str, data: dict[str, Any]) -> None:
-        payload = await _validate_socket_payload(sio, sid, ChatAppend, data)
+        payload = await validate_socket_payload(sio, sid, ChatAppend, data)
         if payload is None:
             return
         sid_val, msg = payload.session_id, payload.message
@@ -1154,7 +1180,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
     @sio.on("chat:stop")  # type: ignore[misc]
     async def chat_stop(sid: str, data: dict) -> dict[str, Any] | None:
-        payload = await _validate_socket_payload(sio, sid, ChatStop, data)
+        payload = await validate_socket_payload(sio, sid, ChatStop, data)
         if payload is None:
             return {"status": "error", "message": "Invalid stop request"}
         session_id = payload.session_id
@@ -1186,7 +1212,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
     @sio.on("chat:compact")  # type: ignore[misc]
     async def chat_compact(sid: str, data: dict[str, Any]) -> dict[str, Any] | Any:
-        payload = await _validate_socket_payload(sio, sid, ChatCompact, data)
+        payload = await validate_socket_payload(sio, sid, ChatCompact, data)
         if payload is None:
             return None
         session_id = payload.session_id

@@ -6,6 +6,7 @@ import asyncio
 import contextvars
 import logging
 import threading
+import time
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -147,12 +148,31 @@ class SessionExecutionRuntime(ExecutionRuntime):
         # 用 runtime_for_session 惰性创建（而非只读缓存的 get），否则新会话/后端重启
         # 后的第一轮 prompt（最重要的一轮）会因 runtime 尚未创建而拿不到 AGENTS.md。
         # read_baked_agents_md 读取时本就会 ensure 容器，失败也只返回 None。
+        started = time.monotonic()
+        runtime_started = time.monotonic()
         runtime = self.runtime_for_session(session_id)
+        runtime_ms = (time.monotonic() - runtime_started) * 1000.0
         provider = runtime.sandbox.provider
         cached = provider.cached_agents_md()
         if cached is not None:
+            logger.info(
+                "sandbox_agents_md timing session=%s runtime_ms=%.3f read_ms=0.000 total_ms=%.3f cached=true",
+                session_id,
+                runtime_ms,
+                (time.monotonic() - started) * 1000.0,
+            )
             return cached
-        return await provider.read_baked_agents_md()
+        read_started = time.monotonic()
+        result = await provider.read_baked_agents_md()
+        read_ms = (time.monotonic() - read_started) * 1000.0
+        logger.info(
+            "sandbox_agents_md timing session=%s runtime_ms=%.3f read_ms=%.3f total_ms=%.3f cached=false",
+            session_id,
+            runtime_ms,
+            read_ms,
+            (time.monotonic() - started) * 1000.0,
+        )
+        return result
 
     async def sandbox_skills_for_session(self, session_id: str) -> list:
         """列举沙盒全局 ~/.agents/skills 下的 skill（内置 + npx -g 装的）。
@@ -163,8 +183,22 @@ class SessionExecutionRuntime(ExecutionRuntime):
         后端重启后第一轮 prompt 构建时 runtime 尚未创建，全局 skill 会漏掉。
         容器读取失败时 list_global_skills 内部已降级返回空。
         """
+        started = time.monotonic()
+        runtime_started = time.monotonic()
         runtime = self.runtime_for_session(session_id)
-        return await self._read_global_skills(runtime)
+        runtime_ms = (time.monotonic() - runtime_started) * 1000.0
+        read_started = time.monotonic()
+        result = await self._read_global_skills(runtime)
+        read_ms = (time.monotonic() - read_started) * 1000.0
+        logger.info(
+            "sandbox_skills timing session=%s runtime_ms=%.3f read_ms=%.3f total_ms=%.3f skill_count=%d",
+            session_id,
+            runtime_ms,
+            read_ms,
+            (time.monotonic() - started) * 1000.0,
+            len(result),
+        )
+        return result
 
     async def peek_sandbox_skills(self, session_id: str) -> list:
         """非创建版：仅当 runtime/容器已存在时读全局 skill，否则返回空。
@@ -181,7 +215,14 @@ class SessionExecutionRuntime(ExecutionRuntime):
         from ..skills.container_skill_source import list_global_skills
 
         async def _exec(cmd: str) -> tuple[int, str]:
+            exec_started = time.monotonic()
             res = await runtime.run_command(cmd, timeout=20)
+            logger.info(
+                "sandbox_skills exec timing timeout_sec=20 exit_code=%s elapsed_ms=%.3f output_chars=%d",
+                res.exit_code,
+                (time.monotonic() - exec_started) * 1000.0,
+                len(res.output or ""),
+            )
             return res.exit_code, res.output
 
         return await list_global_skills(_exec)

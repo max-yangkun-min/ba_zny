@@ -347,9 +347,13 @@ class ChatOrchestrator:
         handler = event_handler or self._event_handler
         # history_store() eagerly reads + json.loads()整个 session.jsonl，
         # 单 session 也可能几十毫秒；同步调用会卡住事件循环，影响其它并发 session。
+        prestart_timing: dict[str, float] = {}
+
+        stage_started = time.monotonic()
         history_store = await asyncio.to_thread(
             self._session_manager.history_store, request.session_id
         )
+        prestart_timing["history_store_ms"] = (time.monotonic() - stage_started) * 1000.0
         context_builder = ContextBuilder(history_store)
         # 持久 session 时容器挂的是 user 级共享 workspace，tool 的 cwd 必须用同一 resolver；
         # 否则 BashToolProvider 解析出来的默认 cwd 在 sandbox runtime root 外面，
@@ -435,9 +439,11 @@ class ChatOrchestrator:
             if request.branch_tip is not None
             else history_store.active_branch
         )
+        stage_started = time.monotonic()
         llm_history = await asyncio.to_thread(
             context_builder.build_llm_context, branch_tip=current_branch_tip
         )
+        prestart_timing["build_context_ms"] = (time.monotonic() - stage_started) * 1000.0
 
         effective_tool_filter = mode.tool_filter
         if request.headless:
@@ -473,6 +479,7 @@ class ChatOrchestrator:
             if self._compactor_factory is not None
             else None
         )
+        stage_started = time.monotonic()
         if compactor is not None:
             compacted_tip = await compact_history_before_turn(
                 compactor=compactor,
@@ -487,6 +494,7 @@ class ChatOrchestrator:
                 llm_history = await asyncio.to_thread(
                     context_builder.build_llm_context, branch_tip=current_branch_tip
                 )
+        prestart_timing["compaction_ms"] = (time.monotonic() - stage_started) * 1000.0
 
         # 技能记忆经 blade skill use 的 workspace_memory 返回，不再扫描历史归因
         current_skill: str | None = None
@@ -503,6 +511,7 @@ class ChatOrchestrator:
         )
         # _build_prompt 内部含 mem0 向量检索（embedding 推理 + Chroma 查询）、技能语义
         # 搜索、Jinja2 渲染，均为同步 CPU/IO 操作，包一层线程池避免卡住事件循环。
+        stage_started = time.monotonic()
         prompt, injection_result = await asyncio.to_thread(
             self._build_prompt,
             message=request.message,
@@ -522,6 +531,17 @@ class ChatOrchestrator:
             sandbox_skills=sandbox_skills,
             headless=request.headless,
             output_schema=request.output_schema,
+        )
+        prestart_timing["build_prompt_ms"] = (time.monotonic() - stage_started) * 1000.0
+        prestart_timing["total_pre_chat_start_ms"] = sum(prestart_timing.values())
+        logger.info(
+            "chat prestart timing session=%s history_store_ms=%.3f build_context_ms=%.3f compaction_ms=%.3f build_prompt_ms=%.3f total_pre_chat_start_ms=%.3f",
+            request.session_id,
+            prestart_timing["history_store_ms"],
+            prestart_timing["build_context_ms"],
+            prestart_timing["compaction_ms"],
+            prestart_timing["build_prompt_ms"],
+            prestart_timing["total_pre_chat_start_ms"],
         )
         llm_config = build_llm_config(
             request=request,

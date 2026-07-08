@@ -475,17 +475,14 @@ class DockerSandboxProvider(
                 record_docker_client_call("daemon.ping.cached_failed")
                 self._daemon_ready_containers.discard(container_id)
         await self._ensure_daemon_started(container)
-        for _ in range(20):
-            try:
-                await asyncio.wait_for(client.ping(), timeout=1.0)
-                self._daemon_ready_containers.add(container_id)
-                record_docker_client_call("daemon.ping.ready_after_start")
-                return client
-            except Exception:
-                record_docker_client_call("daemon.ping.retry_failed")
-                await asyncio.sleep(0.25)
-        record_docker_client_call("daemon.ping.timeout")
-        raise SandboxDaemonError("sandbox daemon did not become ready in time")
+        try:
+            await asyncio.wait_for(client.ping(), timeout=1.0)
+            self._daemon_ready_containers.add(container_id)
+            record_docker_client_call("daemon.ping.ready_after_start")
+            return client
+        except Exception as exc:
+            record_docker_client_call("daemon.ping.start_failed")
+            raise SandboxDaemonError("sandbox daemon did not become ready after start") from exc
 
     async def _start_daemon_process(self, container: docker.models.containers.Container) -> None:
         record_docker_client_call("daemon.start.attempt")
