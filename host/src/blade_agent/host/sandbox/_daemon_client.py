@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import struct
 import json
 import time
 from dataclasses import dataclass
@@ -88,7 +89,9 @@ class SandboxDaemonClient:
                 payload["params"] = params
             writer.write(json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n")
             await writer.drain()
-            raw = await reader.readline()
+            header = await reader.readexactly(4)
+            payload_size = struct.unpack(">I", header)[0]
+            raw = await reader.readexactly(payload_size)
             if not raw:
                 duration_ms = (time.perf_counter() - started) * 1000.0
                 record_docker_client_call(

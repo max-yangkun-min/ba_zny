@@ -3,6 +3,7 @@ package daemon
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -134,27 +135,35 @@ func (s *Server) run(ctx context.Context) error {
 func (s *Server) handleConn(conn net.Conn) {
 	defer conn.Close()
 	reader := bufio.NewReader(conn)
-	writer := bufio.NewWriter(conn)
 	dec := json.NewDecoder(reader)
-	enc := json.NewEncoder(writer)
 	for {
 		var req request
 		if err := dec.Decode(&req); err != nil {
 			if errors.Is(err, io.EOF) {
 				return
 			}
-			_ = enc.Encode(response{OK: false, Error: err.Error(), Code: "bad_request"})
-			_ = writer.Flush()
+			_ = writeResponse(conn, response{OK: false, Error: err.Error(), Code: "bad_request"})
 			return
 		}
 		resp := s.dispatch(req)
-		if err := enc.Encode(resp); err != nil {
-			return
-		}
-		if err := writer.Flush(); err != nil {
+		if err := writeResponse(conn, resp); err != nil {
 			return
 		}
 	}
+}
+
+func writeResponse(w io.Writer, resp response) error {
+	payload, err := json.Marshal(resp)
+	if err != nil {
+		return err
+	}
+	var header [4]byte
+	binary.BigEndian.PutUint32(header[:], uint32(len(payload)))
+	if _, err := w.Write(header[:]); err != nil {
+		return err
+	}
+	_, err = w.Write(payload)
+	return err
 }
 
 func (s *Server) dispatch(req request) response {

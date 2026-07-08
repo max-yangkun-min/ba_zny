@@ -288,7 +288,7 @@ class SandboxConfig:
     orphan_grace_period_sec: int = 300
     pip_index_url: str = ""
     npm_config_registry: str = ""
-    daemon_enabled: bool = True
+    daemon_enabled: bool = False
     temp_mem_limit: str = "768m"
     temp_cpu_shares: int = 512
     temp_storage_size: str = "5G"

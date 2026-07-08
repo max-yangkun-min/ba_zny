@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"bytes"
+	"encoding/binary"
 	"encoding/base64"
 	"encoding/json"
 	"os"
@@ -67,5 +69,34 @@ func TestResolvePathRejectsOutsideRoots(t *testing.T) {
 	}
 	if _, err := server.resolvePath("../../etc/passwd"); err == nil {
 		t.Fatal("expected resolvePath to reject outside path")
+	}
+}
+
+func TestWriteResponseFramesPayloadWithLengthPrefix(t *testing.T) {
+	var buf bytes.Buffer
+	resp := response{
+		OK:     true,
+		Result: map[string]string{"output": string(bytes.Repeat([]byte("x"), 70*1024))},
+	}
+
+	if err := writeResponse(&buf, resp); err != nil {
+		t.Fatal(err)
+	}
+	if buf.Len() < 5 {
+		t.Fatalf("expected framed payload, got %d bytes", buf.Len())
+	}
+
+	payloadSize := binary.BigEndian.Uint32(buf.Bytes()[:4])
+	payload := buf.Bytes()[4:]
+	if int(payloadSize) != len(payload) {
+		t.Fatalf("payload size mismatch: header=%d actual=%d", payloadSize, len(payload))
+	}
+
+	var decoded response
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !decoded.OK {
+		t.Fatalf("expected ok response, got %+v", decoded)
 	}
 }
