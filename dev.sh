@@ -45,15 +45,24 @@ if [ -z "${BLADE_SKILL_PATHS:-}" ]; then
   fi
 fi
 
-# ── license 门开发旁路（fail-close 配套，spec 260707-license-fail-close §5A） ──
-# 单独起 ba（无 bo）时 license 门对 unknown 默认拒，mock 身份也会被 403。
-# 源码环境存在 services/dev_license_unlock.py（镜像构建时剔除并断言），密串校验
-# 通过则旁路 license 门——不依赖任何启动脚本/端口，start_server.sh、IDE 直起
-# uvicorn export 同一 env 即可。要连真 bo 调试 license 行为时：启动前 export
-# BLADE_OAUTH_URL，旁路自动不启用（BLADE_ENV=production 下旁路也恒不生效）。
-if [ -z "${BLADE_OAUTH_URL:-}" ] && [ -z "${BLADE_DEV_LICENSE_UNLOCK:-}" ]; then
-  export BLADE_DEV_LICENSE_UNLOCK="bdlu-1adbb4e4162764e0c5e4e7106551c3e9601ab382da351e78"
-  echo "==> license 门开发旁路已启用（BLADE_DEV_LICENSE_UNLOCK，仅源码环境有效）"
+# ── 只把 license 旁路密串从 .env export 进环境 ──
+# license 门开发旁路 BLADE_DEV_LICENSE_UNLOCK（fail-close 配套，spec
+# 260707-license-fail-close §5A）：单独起 ba（无 bo）时 license 门对 unknown 默认拒，
+# mock 身份也会被 403。密串不入库、不写死在脚本——开发者在自己的 .env（gitignore）
+# 里填 BLADE_DEV_LICENSE_UNLOCK=<密串>，值向维护者索取；模板见 .env.example。
+# 只单独取这一行 export，不全量 source .env（避免把 .env 其它变量意外注入进程环境）。
+# 源码环境存在 services/dev_license_unlock.py（镜像构建时剔除并断言），密串校验通过
+# 才旁路。要连真 bo 调试 license 时改配 BLADE_OAUTH_URL；BLADE_ENV=production 下
+# 旁路恒不生效。
+if [ -z "${BLADE_DEV_LICENSE_UNLOCK:-}" ] && [ -f .env ]; then
+  _bdlu_line="$(grep -E '^[[:space:]]*BLADE_DEV_LICENSE_UNLOCK=' .env | tail -1 || true)"
+  if [ -n "$_bdlu_line" ]; then
+    export BLADE_DEV_LICENSE_UNLOCK="${_bdlu_line#*=}"
+  fi
+  unset _bdlu_line
+fi
+if [ -n "${BLADE_DEV_LICENSE_UNLOCK:-}" ] && [ -z "${BLADE_OAUTH_URL:-}" ]; then
+  echo "==> license 门开发旁路已启用（读自 .env 的 BLADE_DEV_LICENSE_UNLOCK，仅源码环境有效）"
 fi
 
 # ── 清理：只杀本脚本启动的进程树（负 PID = 整个进程组） ──
