@@ -60,6 +60,16 @@
 ### T4.2 发布同步
 - [ ] ba/bh 发版；deployer 走 `/release-bump` 同步新版本 + T3.1 准入，一并开 PR。
 
+## 阶段五：开发体验配套（改动 F / D-10，2026-07-08 增补）
+
+### T5.1 dev_license_unlock 旁路模块（ba + bh 对称）
+- [x] `services/dev_license_unlock.py`：三道互锁（模块存在 × 非 production × 密串哈希）。
+- [x] `require_valid_license` 开头接入（四道门唯一咽喉）；模块缺席 ImportError → 恒 fail-close。
+- [x] 两个 Dockerfile：COPY 后剔除 + 终态 import 断言（剔除回归 = 构建失败）。
+- [x] dev.sh 改用 `BLADE_DEV_LICENSE_UNLOCK`（替代首版 19009 端口 stub），任意启动方式可用。
+- [x] 测试：互锁逐条缺失 / 模块缺席（模拟镜像）/ production 拒活 / 缓存语义（real_license 真门）。
+- [x] bh 侧对称落地（blade_hub 同名模块 + Dockerfile 剔除断言）。
+
 ## 不做（本期）
 - bo 侧"旧镜像拒签"（绕过路径 #4）——二期评估（D-06）。
 - bos 任何代码改动（D-07）。

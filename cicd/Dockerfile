@@ -87,6 +87,9 @@ COPY coding_templates ./coding_templates
 COPY core ./core
 COPY host ./host
 COPY server ./server
+# license 开发旁路模块绝不进镜像（spec 260707-license-fail-close §5A.3）：COPY 后立即
+# 剔除，终态另有 import 断言兜底。
+RUN rm -f server/src/blade_agent/services/dev_license_unlock.py
 
 RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
     uv sync --frozen --no-dev
@@ -216,6 +219,12 @@ RUN MAIN_SP=$(.venv/bin/python -c "import site; print(site.getsitepackages()[0])
     echo "$TP_SP" > "$MAIN_SP/third-party.pth"
 
 RUN mkdir -p /app/data/frontend_config /app/workspace /app/agent_env/skills
+
+# 终态自校验（§5A.3）：先 sanity import 证明断言环境可用，再断言 license 开发旁路
+# 模块既无源文件也不可导入（剔除回归=构建失败）。
+RUN /app/.venv/bin/python -c "import blade_agent.services.license_client" && \
+    test ! -e /app/server/src/blade_agent/services/dev_license_unlock.py && \
+    ! /app/.venv/bin/python -c "import blade_agent.services.dev_license_unlock" 2>/dev/null
 
 # 镜像内置兜底 oauth yaml(mock 模式 + 静态登录页)。运维要换真 Casdoor:
 #   bind mount /app/oauth_config.yaml + 设 OAUTH_CONFIG_YAML_PATH 显式覆盖
