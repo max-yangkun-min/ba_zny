@@ -39,6 +39,7 @@ class DockerContainerCreateMixin:
 
         from . import docker as docker_module
         from .docker import (
+            DAEMON_MOUNT_PATH,
             LABEL_LAST_ACTIVE,
             LABEL_SESSION,
             LABEL_TYPE,
@@ -87,6 +88,7 @@ class DockerContainerCreateMixin:
                 current_mounts=current_mounts,
                 running_in_container=running_in_container,
             )): {"bind": BACKGROUND_MOUNT_PATH, "mode": "rw"},
+            str(self._daemon_run_root): {"bind": DAEMON_MOUNT_PATH, "mode": "rw"},
         }
         if not (self._is_persistent and self._user_home_host_path is not None):
             volumes[workspace_str] = {"bind": self.CONTAINER_SESSION_DIR, "mode": "rw"}
@@ -220,10 +222,10 @@ class DockerContainerCreateMixin:
         self._cache_image_digest(sandbox_type, container)
         await self._install_blade_cli_binary(container)
         await install_agent_home(container)
+        await self._ensure_daemon_started(container)
 
         logger.info(
             "容器已创建: id=%s, session=%s, type=%s, image=%s",
             container.short_id, self._session_id, sandbox_type, image,
         )
         return container
-

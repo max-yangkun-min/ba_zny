@@ -389,6 +389,7 @@ export class AgentSocket {
   private readonly joinedSessions = new Set<string>()
   private readonly requestedJoins = new Set<string>()
   private readonly pendingJoins = new Map<string, Promise<void>>()
+  private readonly recentChatEndAt = new Map<string, number>()
   private readonly boardProjectRefCounts = new Map<number, number>()
   private patchFlushHandle: number | ReturnType<typeof globalThis.setTimeout> | null = null
   private patchFlushCancel: (() => void) | null = null
@@ -605,6 +606,7 @@ export class AgentSocket {
           useChatStore.getState().markFailed(sessionId)
         }
         useChatStore.getState().setStreaming(sessionId, false)
+        this.recentChatEndAt.set(sessionId, Date.now())
         invalidateContextStats(sessionId)
         void this._syncSessionTurnsFromHistory(sessionId)
         useRuntimeStore.getState().addEvent(sessionId, {
@@ -651,6 +653,7 @@ export class AgentSocket {
         useSessionStore.getState().setErrorMessage(sessionId, message)
         useChatStore.getState().markFailed(sessionId)
         useChatStore.getState().setStreaming(sessionId, false)
+        this.recentChatEndAt.set(sessionId, Date.now())
         useRuntimeStore.getState().addEvent(sessionId, {
           type: "system:error",
           title: "Runtime error",
@@ -1295,7 +1298,7 @@ export class AgentSocket {
     )
   }
 
-  send(
+  async send(
     sessionId: string,
     message: MessageContent,
     mode?: string,
@@ -1312,6 +1315,15 @@ export class AgentSocket {
     },
   ) {
     this._ensureConnected()
+    if (useChatStore.getState().isStreaming[sessionId]) {
+      useChatStore.getState().addErrorMessage(sessionId, "当前回复尚未结束，请稍后再发送。")
+      return
+    }
+    await this._ensureSessionIdleBeforeSend(sessionId)
+    if (useChatStore.getState().isStreaming[sessionId]) {
+      useChatStore.getState().addErrorMessage(sessionId, "当前回复尚未结束，请稍后再发送。")
+      return
+    }
     if (!(askuserAnswer && typeof askuserAnswer.tool_call_id === "string")) {
       useChatStore.getState().addUserMessage(sessionId, message)
     }
@@ -1370,6 +1382,25 @@ export class AgentSocket {
         session_id: sessionId,
         skill_id: skillId,
       })
+    }
+  }
+
+  private async _ensureSessionIdleBeforeSend(sessionId: string) {
+    const lastEndedAt = this.recentChatEndAt.get(sessionId) ?? 0
+    if (Date.now() - lastEndedAt > 3000) {
+      return
+    }
+    const deadline = Date.now() + 3000
+    while (Date.now() < deadline) {
+      const response = await this.stop(sessionId)
+      const status = String(response.status ?? "")
+      if (status === "idle" || status === "done" || status === "interrupted") {
+        return
+      }
+      if (status !== "stopping") {
+        return
+      }
+      await new Promise((resolve) => globalThis.setTimeout(resolve, 150))
     }
   }
 

@@ -20,6 +20,7 @@ import tarfile
 import docker.models.containers
 
 from ..skills.builtin_source import iter_builtin_skill_dirs
+from ._docker_stats import docker_operation_source
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +68,8 @@ async def install_agent_home(container: docker.models.containers.Container) -> N
                 tar.add(str(skill_dir), arcname=skill_dir.name)
         archive.seek(0)
         try:
-            await _to_thread(container.put_archive, GLOBAL_SKILLS_DIR, archive.getvalue())
+            with docker_operation_source("containers.put_archive", "install_agent_home"):
+                await _to_thread(container.put_archive, GLOBAL_SKILLS_DIR, archive.getvalue())
         except Exception:
             logger.warning("铺设内置 skill 到 ~/.agents/skills 失败", exc_info=True)
             return

@@ -24,7 +24,7 @@ export function useChat(sessionId: string) {
     ) => {
       const synthesizedAnswer =
         askuserAnswer ?? buildPendingAskUserAnswer(sessionId, msg)
-      getSocket().send(sessionId, msg, mode, synthesizedAnswer, options)
+      void getSocket().send(sessionId, msg, mode, synthesizedAnswer, options)
     },
     [sessionId],
   )
