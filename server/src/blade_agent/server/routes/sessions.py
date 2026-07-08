@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, model_validator
 from starlette.background import BackgroundTask
@@ -58,6 +58,7 @@ from blade_agent.server.routes._session_office_preview import (
     convert_to_pdf_in_sandbox,
     get_cached_pdf,
 )
+from blade_agent.server.routes._session_preview_proxy import session_preview_proxy_response
 from blade_agent.server.routes.sessions_helpers import (
     EXCEL_EXTENSIONS,
     EXCEL_MIME_TYPES,
@@ -860,6 +861,44 @@ def probe_session_url(session_id: str, url: str, user_id: str = Depends(get_curr
     except Exception:
         reachable = False
     return {"reachable": reachable}
+
+
+def _proxy_session_preview(
+    session_id: str,
+    host_port: int,
+    proxy_path: str,
+    request: Request,
+    user_id: str,
+):
+    engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
+    if host_port not in _session_host_ports(session_id):
+        raise HTTPException(403, "只能预览当前会话的访问地址")
+    return session_preview_proxy_response(host_port, proxy_path, request)
+
+
+@router.get("/{session_id}/preview-proxy/{host_port}/{proxy_path:path}")
+def proxy_session_preview(
+    session_id: str,
+    host_port: int,
+    proxy_path: str,
+    request: Request,
+    user_id: str = Depends(get_current_user_id_with_query_token),
+):
+    """Serve a mapped preview app through Blade and inject selection support."""
+    return _proxy_session_preview(session_id, host_port, proxy_path, request, user_id)
+
+
+@router.head("/{session_id}/preview-proxy/{host_port}/{proxy_path:path}", include_in_schema=False)
+def head_proxy_session_preview(
+    session_id: str,
+    host_port: int,
+    proxy_path: str,
+    request: Request,
+    user_id: str = Depends(get_current_user_id_with_query_token),
+):
+    """Check a mapped preview app through Blade without adding a second OpenAPI operation."""
+    return _proxy_session_preview(session_id, host_port, proxy_path, request, user_id)
 
 
 @router.get("/{session_id}/ls")

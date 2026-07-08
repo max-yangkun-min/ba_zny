@@ -5,6 +5,7 @@ import {
 } from "@blade-hq/agent-kit/api/vibe-coding"
 import {
   buildHtmlElementSelectionContext,
+  getAuthedUrl,
   sessionsApi,
   useUiBridgeStore,
 } from "@blade-hq/agent-kit/react"
@@ -48,6 +49,14 @@ function isBladeBridgeMessage(value: unknown): value is {
     (value as { __bladeBridge?: unknown }).__bladeBridge === true &&
     typeof (value as { action?: unknown }).action === "string"
   )
+}
+
+function buildPreviewProxyUrl(sessionId: string, targetUrl: string) {
+  const url = new URL(targetUrl)
+  const path = url.pathname.split("/").map((segment) => encodeURIComponent(segment)).join("/")
+  const query = url.searchParams.toString()
+  const proxyPath = `/api/sessions/${sessionId}/preview-proxy/${url.port}${path || "/"}`
+  return getAuthedUrl(query ? `${proxyPath}?${query}` : proxyPath)
 }
 
 export function VibeCodingPreviewPanel({
@@ -184,6 +193,7 @@ function PreviewBrowser({
   const [fullscreen, setFullscreen] = useState(false)
   const [selecting, setSelecting] = useState(false)
   const [iframeReady, setIframeReady] = useState(false)
+  const [useProxyPreview, setUseProxyPreview] = useState(false)
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const requestIdRef = useRef<string | null>(null)
   const addPendingContext = useUiBridgeStore((state) => state.addPendingContext)
@@ -223,6 +233,9 @@ function PreviewBrowser({
 
       if (action === "blade:pageElementSelectionReady") {
         setIframeReady(true)
+        if (!requestId && selecting && requestIdRef.current) {
+          postToIframe("blade:startPageElementSelection", requestIdRef.current)
+        }
         return
       }
 
@@ -267,7 +280,7 @@ function PreviewBrowser({
 
     window.addEventListener("message", listener)
     return () => window.removeEventListener("message", listener)
-  }, [addPendingContext, iframeUrl, sessionId])
+  }, [addPendingContext, iframeUrl, postToIframe, selecting, sessionId])
 
   // 服务端代理探测，避免浏览器 CORS 限制
   const probeUrl = `${baseUrl}/`
@@ -282,6 +295,16 @@ function PreviewBrowser({
     retry: false,
   })
   const reachable = probeResult?.reachable
+  const iframeSrc = useProxyPreview ? buildPreviewProxyUrl(sessionId, iframeUrl) : iframeUrl
+
+  useEffect(() => {
+    if (!reachable || iframeReady || useProxyPreview) return
+    const timer = window.setTimeout(() => {
+      setUseProxyPreview(true)
+      setRefreshKey((k) => k + 1)
+    }, 1000)
+    return () => window.clearTimeout(timer)
+  }, [iframeReady, reachable, useProxyPreview])
 
   function navigate(path: string) {
     const normalizedPath = path.trim().startsWith("/") ? path.trim() : `/${path.trim()}`
@@ -290,6 +313,7 @@ function PreviewBrowser({
     setIframeUrl(target)
     setInputPath(normalizedPath)
     setIframeReady(false)
+    setUseProxyPreview(false)
     setRefreshKey((k) => k + 1)
   }
 
@@ -300,6 +324,7 @@ function PreviewBrowser({
   function handleRefresh() {
     cancelSelection()
     setIframeReady(false)
+    setUseProxyPreview(false)
     setRefreshKey((k) => k + 1)
   }
 
@@ -380,17 +405,11 @@ function PreviewBrowser({
         <iframe
           ref={iframeRef}
           key={refreshKey}
-          src={iframeUrl}
+          src={iframeSrc}
           title="页面预览"
           sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
           className="h-full border-0 transition-all"
           style={{ width: viewport === "mobile" ? "390px" : "100%" }}
-          onLoad={() => {
-            setIframeReady(true)
-            if (selecting && requestIdRef.current) {
-              postToIframe("blade:startPageElementSelection", requestIdRef.current)
-            }
-          }}
         />
       </div>
     </div>
