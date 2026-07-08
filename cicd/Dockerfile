@@ -2,6 +2,7 @@ ARG NODE_IMAGE=node:24-alpine
 ARG PYTHON_IMAGE=python:3.12-slim
 ARG DOCKER_CLI_IMAGE=docker:27-cli
 ARG GOLANG_IMAGE=golang:1.22-alpine
+ARG BASE_IMAGE=ghcr.io/blade-hq/blade-agent-base:1
 
 FROM ${NODE_IMAGE} AS web-build
 
@@ -69,8 +70,7 @@ WORKDIR /app
 RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
-        curl git pandoc \
-        g++ libgeos-dev libproj-dev && \
+        curl git pandoc g++ && \
     rm -rf /var/lib/apt/lists/*
 
 RUN pip install --no-cache-dir uv==0.11.11
@@ -123,50 +123,10 @@ RUN if [ "$ENCRYPT" = "true" ]; then \
     fi
 
 
-FROM ${PYTHON_IMAGE} AS third-party-build
-
-ARG TARGETARCH
-ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
-ARG UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
-ARG PYTHON_INDEX_TRUSTED_HOST=
-ENV PYTHONUNBUFFERED=1 \
-    UV_COMPILE_BYTECODE=1 \
-    UV_LOCK_TIMEOUT=1200 \
-    UV_INDEX_URL=${UV_INDEX_URL} \
-    UV_INSECURE_HOST=${PYTHON_INDEX_TRUSTED_HOST} \
-    PIP_INDEX_URL=${UV_INDEX_URL} \
-    PIP_TRUSTED_HOST=${PYTHON_INDEX_TRUSTED_HOST}
-
-WORKDIR /third-party
-
-RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources && \
-    apt-get update && \
-    apt-get install -y --no-install-recommends \
-        g++ libgeos-dev libproj-dev && \
-    rm -rf /var/lib/apt/lists/*
-
-RUN pip install --no-cache-dir uv==0.11.11
-
-COPY cicd/third-party/pyproject.toml ./
-
-# 逐包安装：单个包失败（如无 ARM wheel 且编译失败）只跳过，不阻塞整体
-RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
-    uv venv /third-party/.venv && \
-    python -c "\
-import tomllib, pathlib; \
-deps = tomllib.loads(pathlib.Path('pyproject.toml').read_text())['project']['dependencies']; \
-pathlib.Path('packages.txt').write_text('\n'.join(deps))" && \
-    while IFS= read -r pkg; do \
-        uv pip install --python /third-party/.venv/bin/python "$pkg" \
-            || echo "WARN: skipped $pkg"; \
-    done < packages.txt
-
-
 FROM ${DOCKER_CLI_IMAGE} AS docker-cli
 
-FROM ${PYTHON_IMAGE} AS runtime
+FROM ${BASE_IMAGE} AS runtime
 
-ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
 ARG BLADE_AGENT_VERSION=""
 ENV BLADE_AGENT_VERSION=${BLADE_AGENT_VERSION} \
     PATH="/app/.venv/bin:$PATH" \
@@ -177,46 +137,17 @@ ENV BLADE_AGENT_VERSION=${BLADE_AGENT_VERSION} \
     FRONTEND_CONFIG_DIR=/app/data/frontend_config \
     WORKSPACE_PATH=/app/workspace \
     SKILLS_PATH=/app/agent_env/skills \
-    THIRD_PARTY_VENV=/app/third-party/.venv \
     OAUTH_CONFIG_YAML_DEFAULT_PATH=/app/oauth_config.yaml \
     BLADE_OAUTH_URL="" \
     BLADE_AGENT_LICENSE_SERVICE_TOKEN=""
 
 WORKDIR /app
 
-RUN sed -i 's/^Components: main$/Components: main contrib/' /etc/apt/sources.list.d/debian.sources && \
-    sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources && \
-    apt-get update && \
-    echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true" \
-        | debconf-set-selections && \
-    apt-get install -y --no-install-recommends \
-        curl git pandoc \
-        libgeos-dev libproj-dev \
-        # .doc 文件文本提取
-        antiword \
-        # 数据源 CLI 客户端
-        default-mysql-client \
-        postgresql-client \
-        redis-tools \
-        sshpass \
-        # 字体（中文 + 西文）
-        fonts-wqy-microhei \
-        fonts-wqy-zenhei \
-        fonts-dejavu \
-        ttf-mscorefonts-installer \
-    && rm -rf /var/lib/apt/lists/*
-
 COPY --from=python-final /app /app
 COPY --from=blade-cli-build /out/ /app/cli/dist/
 COPY --from=web-build /app/web/apps/web/dist /app/web/apps/web/dist
-COPY --from=third-party-build /third-party/.venv /app/third-party/.venv
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
-
-# 将 third-party venv 的 site-packages 链入主 venv，使 skill 依赖（sympy 等）全局可用
-RUN MAIN_SP=$(.venv/bin/python -c "import site; print(site.getsitepackages()[0])") && \
-    TP_SP=$(find /app/third-party/.venv/lib -maxdepth 1 -name "python*" | head -1)/site-packages && \
-    echo "$TP_SP" > "$MAIN_SP/third-party.pth"
 
 RUN mkdir -p /app/data/frontend_config /app/workspace /app/agent_env/skills
 

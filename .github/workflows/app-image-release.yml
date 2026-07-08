@@ -121,7 +121,7 @@ jobs:
             runner: ubuntu-latest
             apt_mirror: deb.debian.org
             uv_index_url: https://pypi.org/simple
-            python_files_base_url: https://files.pythonhosted.org
+
             python_index_trusted_host: ""
             npm_registry: https://registry.npmjs.org
           # arm64 用 GitHub hosted ARM runner: 跨境推阿里云慢但稳定(实测 ~25min)。
@@ -131,7 +131,7 @@ jobs:
             runner: ubuntu-24.04-arm
             apt_mirror: deb.debian.org
             uv_index_url: https://pypi.org/simple
-            python_files_base_url: https://files.pythonhosted.org
+
             python_index_trusted_host: ""
             npm_registry: https://registry.npmjs.org
     runs-on: ${{ matrix.runner }}
@@ -212,8 +212,8 @@ jobs:
             BLADE_AGENT_VERSION=${{ needs.prepare.outputs.release_tag }}
             APT_MIRROR=${{ matrix.apt_mirror }}
             UV_INDEX_URL=${{ matrix.uv_index_url }}
-            PYTHON_FILES_BASE_URL=${{ matrix.python_files_base_url }}
             PYTHON_INDEX_TRUSTED_HOST=${{ matrix.python_index_trusted_host }}
+            BASE_IMAGE=ghcr.io/blade-hq/blade-agent-base:1
             PYTHON_IMAGE=python:3.12-slim
             DOCKER_CLI_IMAGE=docker:27-cli
             GOLANG_IMAGE=golang:1.22-alpine

@@ -167,6 +167,7 @@ jobs:
             --build-arg NPM_CONFIG_REGISTRY="${npm_registry}" \
             --build-arg NODE_IMAGE="${node_image}" \
             --build-arg PYTHON_IMAGE="${python_image}" \
+            --build-arg BASE_IMAGE="ghcr.io/blade-hq/blade-agent-base:1" \
             --build-arg DOCKER_CLI_IMAGE="${docker_cli_image}" \
             --build-arg GOLANG_IMAGE="${golang_image}" \
             -f cicd/Dockerfile \

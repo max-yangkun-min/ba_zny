@@ -1,6 +1,7 @@
 ARG PYTHON_IMAGE=python:3.12-slim
 ARG DOCKER_CLI_IMAGE=docker:27-cli
 ARG GOLANG_IMAGE=golang:1.22-alpine
+ARG BASE_IMAGE=ghcr.io/blade-hq/blade-agent-base:1
 
 FROM ${PYTHON_IMAGE} AS python-base
 
@@ -13,13 +14,11 @@ WORKDIR /app
 RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
-        curl git pandoc \
-        g++ libgeos-dev libproj-dev && \
+        curl git pandoc g++ && \
     rm -rf /var/lib/apt/lists/*
 
 ARG UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 ARG PYTHON_INDEX_TRUSTED_HOST=
-ARG PYTHON_FILES_BASE_URL=https://files.pythonhosted.org
 ENV PYTHONUNBUFFERED=1 \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -36,8 +35,6 @@ ENV PYTHONUNBUFFERED=1 \
 RUN pip install --no-cache-dir --timeout 600 --retries 5 uv==0.11.11
 
 COPY pyproject.toml uv.lock ./
-# uv.lock 里包含 files.pythonhosted.org 的直链；构建时改写到 raw Nexus proxy，避免绕过本地缓存。
-RUN sed -i "s|https://files.pythonhosted.org|${PYTHON_FILES_BASE_URL}|g" uv.lock
 COPY core/pyproject.toml core/pyproject.toml
 COPY host/pyproject.toml host/pyproject.toml
 COPY server/pyproject.toml server/pyproject.toml
@@ -134,63 +131,10 @@ FROM python-final AS python-final-slim
 RUN rm -rf /app/host/src/blade_agent/host/tokenize/data
 
 
-FROM ${PYTHON_IMAGE} AS third-party-build
-
-ARG TARGETARCH
-ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
-
-WORKDIR /third-party
-
-RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources && \
-    apt-get update && \
-    apt-get install -y --no-install-recommends \
-        g++ libgeos-dev libproj-dev && \
-    rm -rf /var/lib/apt/lists/*
-
-ARG UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
-ARG PYTHON_INDEX_TRUSTED_HOST=
-ENV PYTHONUNBUFFERED=1 \
-    UV_COMPILE_BYTECODE=1 \
-    UV_LINK_MODE=copy \
-    UV_LOCK_TIMEOUT=1200 \
-    UV_HTTP_TIMEOUT=600 \
-    UV_HTTP_RETRIES=10 \
-    UV_DEFAULT_INDEX=${UV_INDEX_URL} \
-    UV_INDEX_URL=${UV_INDEX_URL} \
-    UV_INSECURE_HOST=${PYTHON_INDEX_TRUSTED_HOST} \
-    PIP_INDEX_URL=${UV_INDEX_URL} \
-    PIP_TRUSTED_HOST=${PYTHON_INDEX_TRUSTED_HOST} \
-    PIP_DEFAULT_TIMEOUT=600
-
-RUN pip install --no-cache-dir --timeout 600 --retries 5 uv==0.11.11
-
-COPY cicd/third-party/pyproject.toml ./
-
-ARG SOURCE_DATE_EPOCH=1704067200
-
-# 逐包安装：单个包失败（如无 ARM wheel 且编译失败）只跳过，不阻塞整体。
-# 安装后做可复现处理：改用 hash-based pyc（不含 mtime 字段）+ 统一所有文件 mtime，
-# 使 COPY 进运行镜像的这层 .venv 在依赖版本不变时跨 build 产生相同 digest，可跨版本复用。
-RUN --mount=type=cache,id=blade-agent-uv-cache-${TARGETARCH},target=/root/.cache/uv,sharing=locked \
-    uv venv /third-party/.venv && \
-    python -c "\
-import tomllib, pathlib; \
-deps = tomllib.loads(pathlib.Path('pyproject.toml').read_text())['project']['dependencies']; \
-pathlib.Path('packages.txt').write_text('\n'.join(deps))" && \
-    while IFS= read -r pkg; do \
-        uv pip install --python /third-party/.venv/bin/python "$pkg" \
-            || echo "WARN: skipped $pkg"; \
-    done < packages.txt && \
-    find /third-party/.venv -name '__pycache__' -type d -prune -exec rm -rf {} + && \
-    { python -m compileall -q -f --invalidation-mode unchecked-hash /third-party/.venv || true; } && \
-    find /third-party/.venv -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +
-
-
 FROM ${DOCKER_CLI_IMAGE} AS docker-cli
 
-FROM ${PYTHON_IMAGE} AS runtime
+FROM ${BASE_IMAGE} AS runtime
 
-ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
 ARG BLADE_AGENT_VERSION=""
 ENV BLADE_AGENT_VERSION=${BLADE_AGENT_VERSION} \
     PATH="/app/.venv/bin:$PATH" \
@@ -201,31 +145,11 @@ ENV BLADE_AGENT_VERSION=${BLADE_AGENT_VERSION} \
     FRONTEND_CONFIG_DIR=/app/data/frontend_config \
     WORKSPACE_PATH=/app/workspace \
     SKILLS_PATH=/app/agent_env/skills \
-    THIRD_PARTY_VENV=/app/third-party/.venv \
     OAUTH_CONFIG_YAML_DEFAULT_PATH=/app/oauth_config.yaml \
     BLADE_OAUTH_URL="" \
     BLADE_AGENT_LICENSE_SERVICE_TOKEN=""
 
 WORKDIR /app
-
-RUN sed -i 's/^Components: main$/Components: main contrib/' /etc/apt/sources.list.d/debian.sources && \
-    sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources && \
-    apt-get update && \
-    echo "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true" \
-        | debconf-set-selections && \
-    apt-get install -y --no-install-recommends \
-        curl git pandoc \
-        libgeos-dev libproj-dev \
-        antiword \
-        default-mysql-client \
-        postgresql-client \
-        redis-tools \
-        sshpass \
-        fonts-wqy-microhei \
-        fonts-wqy-zenhei \
-        fonts-dejavu \
-        ttf-mscorefonts-installer \
-    && rm -rf /var/lib/apt/lists/*
 
 # ── 稳定层（依赖不变时跨版本完全复用） ──
 # 用 RUN --mount 替代 COPY --from：COPY --from 会为隐式创建的父目录写入构建时间戳，
@@ -236,19 +160,13 @@ ARG SOURCE_DATE_EPOCH=1704067200
 # 每个 RUN --mount 都需在末尾归零 /mnt 和 /etc（mount 操作会更新它们的 mtime）。
 # 各 artifact 独立一层，保留缓存粒度。
 
-# 层 1: Python 主 venv（第三方依赖，~400MB，最大最稳定）
+# 层 1: Python 主 venv（最大最稳定）
 RUN --mount=from=python-base,source=/app/.venv,target=/mnt/venv,readonly \
     cp -a /mnt/venv /app/.venv && \
     find /app -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} + && \
     for d in /mnt /etc; do touch -d "@${SOURCE_DATE_EPOCH}" "$d" 2>/dev/null || true; done
 
-# 层 2: 技能运行时第三方依赖（numpy/pandas 等，~100MB）
-RUN --mount=from=third-party-build,source=/third-party/.venv,target=/mnt/tp-venv,readonly \
-    mkdir -p /app/third-party && cp -a /mnt/tp-venv /app/third-party/.venv && \
-    find /app/third-party -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} + && \
-    for d in /app /mnt /etc; do touch -d "@${SOURCE_DATE_EPOCH}" "$d" 2>/dev/null || true; done
-
-# 层 3: Docker CLI + Compose（~50MB）
+# 层 2: Docker CLI + Compose（~50MB）
 RUN --mount=from=docker-cli,source=/usr/local/bin/docker,target=/mnt/docker,readonly \
     --mount=from=docker-cli,source=/usr/local/libexec/docker/cli-plugins/docker-compose,target=/mnt/docker-compose,readonly \
     install -m 755 /mnt/docker /usr/local/bin/docker && \
@@ -259,17 +177,16 @@ RUN --mount=from=docker-cli,source=/usr/local/bin/docker,target=/mnt/docker,read
     for d in /usr/local /usr/local/bin /usr/local/libexec /mnt /etc; do \
         touch -d "@${SOURCE_DATE_EPOCH}" "$d" 2>/dev/null || true; done
 
-# 层 4: Tokenizer 预热数据（~60MB）
+# 层 3: Tokenizer 预热数据（~60MB）
 RUN --mount=from=tokenizer-data,source=/app/host/src/blade_agent/host/tokenize/data,target=/mnt/tok-data,readonly \
     mkdir -p /app/host/src/blade_agent/host/tokenize && \
     cp -a /mnt/tok-data /app/host/src/blade_agent/host/tokenize/data && \
     find /app/host -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} + && \
     for d in /app /mnt /etc; do touch -d "@${SOURCE_DATE_EPOCH}" "$d" 2>/dev/null || true; done
 
-# 层 5: .pth 链接 + blade-agent 入口脚本（tiny）
+# 层 4: .pth 链接 + blade-agent 入口脚本（tiny）
 RUN MAIN_SP=$(PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -c "import site; print(site.getsitepackages()[0])") && \
-    TP_SP=$(find /app/third-party/.venv/lib -maxdepth 1 -name "python*" | head -1)/site-packages && \
-    printf '%s\n' /app/core/src /app/host/src /app/server/src "$TP_SP" \
+    printf '%s\n' /app/core/src /app/host/src /app/server/src \
         > "$MAIN_SP/blade-agent.pth" && \
     printf '%s\n' '#!/app/.venv/bin/python' \
         'from blade_agent.server.cli import main' \

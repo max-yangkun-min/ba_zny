@@ -1,0 +1,117 @@
+name: Build base image
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "镜像 tag（如 1, 2）"
+        required: true
+        default: "1"
+  push:
+    branches: [main]
+    paths:
+      - "cicd/Dockerfile.base"
+
+concurrency:
+  group: base-image
+  cancel-in-progress: true
+
+env:
+  ALIYUN_IMAGE: registry.cn-beijing.aliyuncs.com/bladeai/blade-agent-base
+  GHCR_IMAGE: ghcr.io/blade-hq/blade-agent-base
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login to Aliyun registry
+        shell: bash
+        env:
+          ALIYUN_REGISTRY: registry.cn-beijing.aliyuncs.com
+          ALIYUN_REGISTRY_USERNAME: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+          ALIYUN_REGISTRY_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+        run: |
+          printf '%s' "${ALIYUN_REGISTRY_PASSWORD}" | docker login "${ALIYUN_REGISTRY}" \
+            --username "${ALIYUN_REGISTRY_USERNAME}" \
+            --password-stdin
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Determine tag
+        id: tag
+        run: echo "tag=${{ github.event.inputs.tag || '1' }}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: cicd/Dockerfile.base
+          platforms: ${{ matrix.platform }}
+          push: true
+          tags: |
+            ${{ env.ALIYUN_IMAGE }}:${{ steps.tag.outputs.tag }}-${{ matrix.arch }}
+            ${{ env.GHCR_IMAGE }}:${{ steps.tag.outputs.tag }}-${{ matrix.arch }}
+
+  manifest:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login to Aliyun registry
+        shell: bash
+        env:
+          ALIYUN_REGISTRY: registry.cn-beijing.aliyuncs.com
+          ALIYUN_REGISTRY_USERNAME: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+          ALIYUN_REGISTRY_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+        run: |
+          printf '%s' "${ALIYUN_REGISTRY_PASSWORD}" | docker login "${ALIYUN_REGISTRY}" \
+            --username "${ALIYUN_REGISTRY_USERNAME}" \
+            --password-stdin
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Determine tag
+        id: tag
+        run: echo "tag=${{ github.event.inputs.tag || '1' }}" >> "$GITHUB_OUTPUT"
+
+      - name: Create multi-arch manifest
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          for image in "$ALIYUN_IMAGE" "$GHCR_IMAGE"; do
+            docker buildx imagetools create \
+              -t "${image}:${TAG}" \
+              "${image}:${TAG}-amd64" \
+              "${image}:${TAG}-arm64"
+          done
