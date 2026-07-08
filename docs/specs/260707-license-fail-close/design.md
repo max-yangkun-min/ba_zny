@@ -238,7 +238,7 @@ mock 是 `blade deploy` 等本地无 bo 场景的合法需求，删掉会破坏�
 |---|---|---|---|
 | 1 | **模块可 import**（`dev_license_unlock` 存在） | 只在源码环境成立——镜像构建时该文件被剔除（§5A.3） | 模块缺席 → `ImportError` → `_dev_unlocked()` 恒 False → fail-close 不变 |
 | 2 | **`BLADE_ENV != production`** | 与改动 B/C 守卫同口径；deployer 侧 compose 已钉死 `BLADE_ENV=production` 并入准入校验 | production 下即使模块和密串都在也拒活 |
-| 3 | **`BLADE_DEV_LICENSE_UNLOCK` 的 SHA-256 == 内置哈希** | 避免误设环境变量意外放行；代码只存哈希，不存明文 | 无 env / 密串错 → 不激活 |
+| 3 | **`BLADE_DEV_LICENSE_UNLOCK` 验签通过且未过期** | 密串 = license_server 私钥签名的 `{exp}` payload（`bdlu2.<payload>.<sig>`）；模块内置**公钥**验签 + 查 exp。避免误设/伪造/过期放行 | 无 env / 验签失败 / 已过期 → 不激活。密串由 license_server superadmin 签发，见 `license_server/docs/specs/dev-unlock-passphrase-signer` |
 
 接入点是 `require_valid_license` 开头——§1.2 已述四道门（HTTP×2 + socketio×2）汇聚于此，改一处即全覆盖。判定结果进程内缓存一次，首次激活记 warning（日志留痕，运维/开发都能看到"旁路已生效"）。
 
@@ -248,7 +248,7 @@ mock 是 `blade deploy` 等本地无 bo 场景的合法需求，删掉会破坏�
 
 - 两个 Dockerfile（`cicd/Dockerfile`、`cicd/Dockerfile.release`）在 `COPY server` 之后**立即 `rm` 掉 `dev_license_unlock.py`**；
 - 并在**最终镜像阶段加断言**：源文件必须不存在，且 `import blade_agent.services.dev_license_unlock` 必须失败——**剔除逻辑一旦回归（漏删 / 模块改名换路径），构建直接失败**，不依赖任何人记得这件事。断言前先做一次 sanity import（`import license_client` 必须成功），防止 python 环境本身坏掉时负断言假性通过。
-- 密串**明文只存在于仓库根的 dev.sh**，而 Dockerfile 不 COPY 仓库根文件——明文永不进镜像。代码里只有 SHA-256 哈希。
+- 密串是 license_server 私钥**签名**的串（自带过期时间），模块只内置**公钥**——泄漏公钥/源码/镜像也伪造不了密串、改不了过期时间（改任何字节验签即失败）。私钥只在 license_server，签发经 superadmin 专用页（见 `license_server/docs/specs/dev-unlock-passphrase-signer`）。明文密串由开发者放本地 `.env`（gitignore）。
 
 三层独立成立：镜像无代码路径（第 1 道恒失守）、production 拒活（第 2 道）、无明文可用（第 3 道）。即使前两层同时意外失效（模块泄漏进镜像 + 非 production），镜像里也没有明文来通过第 3 道。**"用户不知道这个配置项"只是第四层锦上添花，不是防线本身**——符合 §0.3 的非目标声明。
 
@@ -320,7 +320,7 @@ bo 侧对新登录的拦截已是 fail-close（`ErrLicenseLocked` 在 authorize/
 
 - **可用性风险**：fail-close 把"bo 故障"从"静默降级可用"变成"受控业务不可用"。宽限窗（改动 A）把这个影响限制在"bo 不可达且用户是新会话"这一窄面；已在线用户有 300s（可调）缓冲。**宽限窗时长是一个需要 review 拍板的参数**——太短则 bo 抖动踢人，太长则证书过期后拖尾放行。
 - **运维可见性**：改动 C 让配置错误在启动期暴露，比运行期 403 更易排查，是正向收益。
-- **开发旁路不扩大生产攻击面**：改动 F 的三道互锁彼此独立（镜像剔除 + 构建期断言 / production 硬拒 / 密串哈希且明文不进镜像）。最坏情况——剔除回归——被构建期断言直接拦成构建失败；退一步即便断言也失效，production 拒活与"镜像无明文"两道仍在。它面向的对手（能拿源码者）本就在 §0.3 边界之外，且比"自己注释掉门再编译"更受控。**风险敞口不大于现状，收益是开发体验回归。**
+- **开发旁路不扩大生产攻击面**：改动 F 的三道互锁彼此独立（镜像剔除 + 构建期断言 / production 硬拒 / 私钥签名密串+内置公钥验签，过期即失效）。最坏情况——剔除回归——被构建期断言直接拦成构建失败；退一步即便断言也失效，production 拒活与"镜像无明文"两道仍在。它面向的对手（能拿源码者）本就在 §0.3 边界之外，且比"自己注释掉门再编译"更受控。**风险敞口不大于现状，收益是开发体验回归。**
 - **纵深而非绝对**：本 spec 抬高绕过成本到"改源码 + 绕准入"，不声称防住能自编译镜像的对手。这是 license 软保护的固有边界，已在 §0.3 声明。
 
 ---
