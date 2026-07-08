@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 import blade_agent.host.sandbox.docker as docker_module
+import blade_agent.host.sandbox._docker_helpers as docker_helpers_module
 import blade_agent.host.sandbox.docker_runtime as docker_runtime_module
 from blade_agent.host.sandbox._docker_mount_validation import expected_persistent_mount_sources
 from blade_agent.host.sandbox._docker_persistent import resolve_newest_local_sandbox_image
@@ -181,7 +182,7 @@ def _persistent_mounts_for_provider(provider: DockerSandboxProvider) -> list[dic
 
 
 def _linux_elf_header_for_current_arch() -> bytes:
-    machine = 183 if docker_module.platform.machine().lower() in {"aarch64", "arm64"} else 62
+    machine = 183 if docker_helpers_module.platform.machine().lower() in {"aarch64", "arm64"} else 62
     return b"\x7fELF\x02\x01\x01" + (b"\x00" * 11) + machine.to_bytes(2, "little")
 
 
@@ -745,9 +746,9 @@ def test_default_blade_cli_binary_path_uses_local_linux_blade(
     blade_binary.parent.mkdir(parents=True)
     module_path.write_text("", encoding="utf-8")
     blade_binary.write_bytes(_linux_elf_header_for_current_arch() + b"blade\n")
-    monkeypatch.setattr(docker_module, "__file__", str(module_path))
+    monkeypatch.setattr(docker_helpers_module, "__file__", str(module_path))
 
-    assert docker_module._default_blade_cli_binary_path() == blade_binary
+    assert docker_helpers_module.default_blade_cli_binary_path() == blade_binary
 
 
 def test_default_blade_cli_binary_path_builds_missing_linux_blade(
@@ -761,15 +762,15 @@ def test_default_blade_cli_binary_path_builds_missing_linux_blade(
     cli_dir.mkdir(parents=True)
     module_path.write_text("", encoding="utf-8")
     (cli_dir / "go.mod").write_text("module example\n", encoding="utf-8")
-    monkeypatch.setattr(docker_module, "__file__", str(module_path))
+    monkeypatch.setattr(docker_helpers_module, "__file__", str(module_path))
 
     def _fake_run(*args: object, **kwargs: object) -> None:
         del args, kwargs
         blade_binary.write_bytes(_linux_elf_header_for_current_arch() + b"built\n")
 
-    monkeypatch.setattr(docker_module.subprocess, "run", _fake_run)
+    monkeypatch.setattr(docker_helpers_module.subprocess, "run", _fake_run)
 
-    assert docker_module._default_blade_cli_binary_path(build_if_missing=True) == blade_binary
+    assert docker_helpers_module.default_blade_cli_binary_path(build_if_missing=True) == blade_binary
 
 
 def test_resolve_go_binary_uses_explicit_env(
@@ -778,9 +779,9 @@ def test_resolve_go_binary_uses_explicit_env(
     go_binary = tmp_path / "go"
     go_binary.write_text("#!/bin/sh\n", encoding="utf-8")
     monkeypatch.setenv("BLADE_GO_BINARY", str(go_binary))
-    monkeypatch.setattr(docker_module.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(docker_helpers_module.shutil, "which", lambda _name: None)
 
-    assert docker_module._resolve_go_binary() == go_binary
+    assert docker_helpers_module.resolve_go_binary() == go_binary
 
 
 def test_default_blade_cli_binary_path_builds_with_explicit_go_binary(
@@ -796,18 +797,18 @@ def test_default_blade_cli_binary_path_builds_with_explicit_go_binary(
     go_binary.write_text("#!/bin/sh\n", encoding="utf-8")
     module_path.write_text("", encoding="utf-8")
     (cli_dir / "go.mod").write_text("module example\n", encoding="utf-8")
-    monkeypatch.setattr(docker_module, "__file__", str(module_path))
+    monkeypatch.setattr(docker_helpers_module, "__file__", str(module_path))
     monkeypatch.setenv("BLADE_GO_BINARY", str(go_binary))
-    monkeypatch.setattr(docker_module.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(docker_helpers_module.shutil, "which", lambda _name: None)
 
     def _fake_run(cmd: list[str], *args: object, **kwargs: object) -> None:
         del args, kwargs
         assert cmd[0] == str(go_binary)
         blade_binary.write_bytes(_linux_elf_header_for_current_arch() + b"built\n")
 
-    monkeypatch.setattr(docker_module.subprocess, "run", _fake_run)
+    monkeypatch.setattr(docker_helpers_module.subprocess, "run", _fake_run)
 
-    assert docker_module._default_blade_cli_binary_path(build_if_missing=True) == blade_binary
+    assert docker_helpers_module.default_blade_cli_binary_path(build_if_missing=True) == blade_binary
 
 
 def test_default_blade_cli_binary_path_ignores_host_platform_blade(
@@ -820,9 +821,9 @@ def test_default_blade_cli_binary_path_ignores_host_platform_blade(
     blade_binary.parent.mkdir(parents=True)
     module_path.write_text("", encoding="utf-8")
     blade_binary.write_bytes(b"\xcf\xfa\xed\xfe")
-    monkeypatch.setattr(docker_module, "__file__", str(module_path))
+    monkeypatch.setattr(docker_helpers_module, "__file__", str(module_path))
 
-    assert docker_module._default_blade_cli_binary_path() is None
+    assert docker_helpers_module.default_blade_cli_binary_path() is None
 
 
 @pytest.mark.asyncio

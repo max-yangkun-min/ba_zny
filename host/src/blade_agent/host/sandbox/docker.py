@@ -3,19 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import io
 import json
 import logging
-import os
-import platform
-import shutil
-import subprocess
 import tarfile
-import tempfile
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
@@ -27,15 +21,22 @@ from ._docker_persistent import (
     LABEL_USER_ID,
     ResetResult,
     UpgradeResult,
-    _build_persistent_container_name,
     _persistent_container_locks,
     _persistent_deps_installed,
     _persistent_lock_key,
-    _sanitize_container_name_part,
     read_persistent_container_version,
     resolve_newest_local_sandbox_image,
     reset_user_computer,
     upgrade_user_computer,
+)
+from ._docker_helpers import (
+    daemon_run_root_for_session,
+    normalize_port_bindings,
+)
+from ._docker_provider_utils import (
+    build_provider_container_name,
+    collect_provider_env,
+    resolve_blade_cli_binary,
 )
 from ._docker_agent_home import install_agent_home
 from ._daemon_client import SandboxDaemonClient, SandboxDaemonError
@@ -56,16 +57,10 @@ from ._docker_stats import (
 from .docker_bg import DockerBackgroundMixin, read_last_active
 from .docker_container_create import DockerContainerCreateMixin
 from .docker_exec import DockerExecMixin
-from .docker_utils import (
-    PROXY_ENV_KEYS,
-    apply_package_registry_env,
-    rewrite_loopback_proxy,
-    shell_quote,
-)
+from .docker_utils import shell_quote
 from .container_spec import CONTAINER_AGENT_HOME
 from ..container_paths import container_workspace_path
 from .docker_runtime import (
-    collect_container_env,
     current_container_id,
     load_current_container_mounts,
     resolve_container_user,
@@ -115,177 +110,6 @@ LABEL_LAST_ACTIVE = "blade.last_active"
 DAEMON_MOUNT_PATH = "/var/blade/daemon"
 DAEMON_SOCKET_FILENAME = "blade-daemon.sock"
 DAEMON_LOG_FILENAME = "blade-daemon.log"
-DAEMON_HOST_TMP_DIRNAME = "blade-agent-daemon"
-
-
-def _build_container_name(session_id: str, sandbox_type: str) -> str:
-    """生成 docker ps 一眼能定位的容器名：blade-{session}-{type}-{short}。
-
-    short 后缀让 backend 重启或并发 reap 时不会和遗留同名容器冲撞；运维仍可按
-    `docker ps --filter "name=blade-<session>-"` 精确锁到目标会话。
-    """
-    short = uuid.uuid4().hex[:6]
-    sanitized_session = _sanitize_container_name_part(session_id, "anon")
-    sanitized_type = _sanitize_container_name_part(sandbox_type, "default")
-    name = f"blade-{sanitized_session}-{sanitized_type}-{short}"
-    if not name[:1].isalnum():
-        name = f"b-{name}"
-    # docker name 上限 253，session_id 理论上不会超，截断兜底防御
-    return name[:253]
-
-
-def _normalize_port_bindings(
-    port_bindings: Sequence[Any] | Mapping[int, int] | None,
-) -> tuple[tuple[int, int], ...]:
-    """Normalize ``(host_port, container_port)`` pairs for docker-py ports."""
-    if not port_bindings:
-        return ()
-    items = port_bindings.items() if isinstance(port_bindings, Mapping) else port_bindings
-    normalized: list[tuple[int, int]] = []
-    for item in items:
-        if isinstance(item, tuple | list) and len(item) == 2:
-            host_port, container_port = item
-        else:
-            host_port = getattr(item, "host_port")
-            container_port = getattr(item, "container_port")
-        host = int(host_port)
-        container = int(container_port)
-        if host <= 0 or container <= 0:
-            raise ValueError("port bindings must use positive ports")
-        normalized.append((host, container))
-    return tuple(sorted(normalized, key=lambda item: (item[1], item[0])))
-
-
-async def _call_reap_callback(
-    callback: Callable[[str], int | None | Awaitable[int | None]] | None,
-    session_id: str,
-) -> None:
-    if callback is None:
-        return
-    try:
-        result = callback(session_id)
-        if hasattr(result, "__await__"):
-            await result
-    except Exception:
-        logger.warning("orphan 回收后释放 session 资源失败: session=%s", session_id, exc_info=True)
-
-
-def _default_blade_cli_binary_path(*, build_if_missing: bool = False) -> Path | None:
-    for parent in Path(__file__).resolve().parents:
-        cli_dir = parent / "cli"
-        dist_dir = cli_dir / "dist"
-        candidate = dist_dir / "blade"
-        if candidate.is_file() and _is_linux_elf_for_current_arch(candidate):
-            if build_if_missing and _blade_cli_binary_is_stale(candidate, cli_dir):
-                return _build_default_blade_cli_binary(cli_dir, candidate)
-            return candidate
-        if build_if_missing and (cli_dir / "go.mod").is_file():
-            return _build_default_blade_cli_binary(cli_dir, candidate)
-    return None
-
-
-def _daemon_run_root_for_session(session_id: str) -> Path:
-    session_hash = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:12]
-    uid = getattr(os, "getuid", lambda: 0)()
-    return Path(tempfile.gettempdir()) / DAEMON_HOST_TMP_DIRNAME / str(uid) / session_hash
-
-
-def _blade_cli_binary_is_stale(binary_path: Path, cli_dir: Path) -> bool:
-    try:
-        binary_mtime = binary_path.stat().st_mtime
-    except OSError:
-        return True
-
-    source_paths = list(cli_dir.rglob("*.go"))
-    source_paths.extend(cli_dir.rglob("*.md"))
-    for metadata_name in ("go.mod", "go.sum"):
-        metadata_path = cli_dir / metadata_name
-        if metadata_path.is_file():
-            source_paths.append(metadata_path)
-
-    for source_path in source_paths:
-        try:
-            if source_path.stat().st_mtime > binary_mtime:
-                return True
-        except OSError:
-            continue
-    return False
-
-
-def _build_default_blade_cli_binary(cli_dir: Path, output_path: Path) -> Path | None:
-    arch = platform.machine().lower()
-    goarch = "arm64" if arch in {"aarch64", "arm64"} else "amd64"
-    go_binary = _resolve_go_binary()
-    if go_binary is None:
-        logger.warning("构建 Blade CLI 失败，跳过注入: cli_dir=%s error=go not found", cli_dir)
-        return None
-    try:
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            [str(go_binary), "build", "-trimpath", "-ldflags", "-s -w", "-o", str(output_path), "."],
-            cwd=cli_dir,
-            env={**os.environ, "GOOS": "linux", "GOARCH": goarch, "CGO_ENABLED": "0"},
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-    except (OSError, subprocess.CalledProcessError) as exc:
-        logger.warning("构建 Blade CLI 失败，跳过注入: cli_dir=%s error=%s", cli_dir, exc)
-        return None
-    if output_path.is_file() and _is_linux_elf_for_current_arch(output_path):
-        return output_path
-    logger.warning("构建 Blade CLI 后未得到当前架构 Linux 产物，跳过注入: %s", output_path)
-    return None
-
-
-def _resolve_go_binary() -> Path | None:
-    """Find a usable Go binary even when services start with a narrow PATH."""
-    env_value = os.environ.get("BLADE_GO_BINARY", "").strip()
-    if env_value:
-        candidate = Path(env_value).expanduser()
-        if candidate.is_file():
-            return candidate
-
-    path_value = shutil.which("go")
-    if path_value:
-        return Path(path_value)
-
-    home = Path.home()
-    candidates = [
-        home / ".local" / "go" / "bin" / "go",
-        home / "go" / "bin" / "go",
-        *sorted((home / ".local").glob("go*/bin/go"), reverse=True),
-        Path("/usr/local/go/bin/go"),
-        Path("/opt/homebrew/bin/go"),
-        Path("/usr/bin/go"),
-    ]
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-    return None
-
-
-def _is_linux_elf_for_current_arch(path: Path) -> bool:
-    try:
-        header = path.read_bytes()[:20]
-    except OSError:
-        return False
-    if len(header) < 20 or header[:4] != b"\x7fELF":
-        return False
-
-    ei_data = header[5]
-    if ei_data == 1:
-        byteorder = "little"
-    elif ei_data == 2:
-        byteorder = "big"
-    else:
-        return False
-
-    machine = int.from_bytes(header[18:20], byteorder)
-    arch = platform.machine().lower()
-    expected_machine = 183 if arch in {"aarch64", "arm64"} else 62
-    return machine == expected_machine
-
 
 
 @dataclass
@@ -372,7 +196,7 @@ class DockerSandboxProvider(
         self._config = config or SandboxConfig(image=image)
         self._user_id = user_id
         self._is_persistent = is_persistent
-        self._port_bindings = _normalize_port_bindings(port_bindings)
+        self._port_bindings = normalize_port_bindings(port_bindings)
         self._id = f"docker-{uuid.uuid4().hex[:12]}"
 
         # 容器池
@@ -393,7 +217,7 @@ class DockerSandboxProvider(
         self._daemon_ready_containers: set[str] = set()
         self._heartbeat_last_flushed_at: dict[str, float] = {}
         self._heartbeat_pending_flushes: dict[str, asyncio.Task[None]] = {}
-        self._daemon_run_root = _daemon_run_root_for_session(self._session_id)
+        self._daemon_run_root = daemon_run_root_for_session(self._session_id)
         self._daemon_run_root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._daemon_run_root.chmod(0o700)
 
@@ -1028,14 +852,16 @@ class DockerSandboxProvider(
         logger.info("已安装最新 Blade CLI 到沙盒: source=%s", source)
 
     def _resolve_blade_cli_binary(self) -> Path | None:
-        default_path = _default_blade_cli_binary_path(build_if_missing=True)
+        default_path = resolve_blade_cli_binary()
         return default_path if default_path is not None and default_path.is_file() else None
 
     def _build_container_name(self, sandbox_type: str) -> str:
-        if self._is_persistent:
-            assert self._user_id is not None
-            return _build_persistent_container_name(self._user_id, sandbox_type, self._session_id)
-        return _build_container_name(self._session_id, sandbox_type)
+        return build_provider_container_name(
+            is_persistent=self._is_persistent,
+            user_id=self._user_id,
+            session_id=self._session_id,
+            sandbox_type=sandbox_type,
+        )
 
     def _resource_limits(self) -> tuple[str, int, str]:
         if self._is_persistent:
@@ -1086,19 +912,7 @@ class DockerSandboxProvider(
             self._image_digests[sandbox_type] = ""
 
     def _collect_env(self) -> dict[str, str]:
-        env = collect_container_env(
-            home=CONTAINER_AGENT_HOME,
-            prefixes=self._config.env_passthrough_prefixes,
-            environ=os.environ,
-            proxy_env_keys=set(PROXY_ENV_KEYS),
-            rewrite_proxy=rewrite_loopback_proxy,
-        )
-        apply_package_registry_env(
-            env,
-            pip_index_url=self._config.pip_index_url,
-            npm_config_registry=self._config.npm_config_registry,
-        )
-        return env
+        return collect_provider_env(self._config)
 
     def _resolve_container_user(self) -> str | None:
         return resolve_container_user()
@@ -1144,7 +958,7 @@ class DockerSandboxProvider(
         *,
         timeout_sec: int = 1800,
         grace_period_sec: int = 300,
-        on_reap: Callable[[str], int | None | Awaitable[int | None]] | None = None,
+        on_reap: Any = None,
     ) -> None:
         await _reap_orphans(
             timeout_sec=timeout_sec,
