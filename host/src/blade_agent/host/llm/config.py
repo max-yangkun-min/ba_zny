@@ -315,7 +315,7 @@ class EngineConfig(BaseSettings):
         ),
     )
     sandbox_daemon_enabled: bool = Field(
-        default=True,
+        default=False,
         description="是否启用基于 blade daemon 的沙盒常驻服务方案。",
         validation_alias=AliasChoices(
             "BLADE_SANDBOX_DAEMON_ENABLED",

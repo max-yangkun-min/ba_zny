@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from blade_agent.core.protocols.execution import ExecuteResult
 
 from ._daemon_client import SandboxDaemonError
+from ._docker_stats import docker_operation_source, record_docker_client_call
 from .docker_bg import HEARTBEAT_FILE
 from .docker_utils import close_docker_stream, shell_quote, unwrap_exec_id
 from .protocol import SandboxExecChunk
@@ -290,9 +291,11 @@ class DockerExecMixin:
             if daemon is not None:
                 try:
                     await daemon.write_file(HEARTBEAT_FILE, str(time.time()).encode("utf-8"))
+                    record_docker_client_call("daemon.write_file.heartbeat.ok")
                     self._heartbeat_last_flushed_at[container.id or container.short_id or ""] = time.monotonic()
                     return
                 except SandboxDaemonError:
+                    record_docker_client_call("daemon.write_file.heartbeat.failed")
                     logger.debug("sandbox daemon heartbeat failed, fallback to put_archive", exc_info=True)
         wall_time = str(time.time())
         try:
@@ -303,11 +306,12 @@ class DockerExecMixin:
                 info.size = len(data)
                 tar.addfile(info, io.BytesIO(data))
             buf.seek(0)
-            await asyncio.to_thread(
-                container.put_archive,
-                HEARTBEAT_FILE.rsplit("/", 1)[0],
-                buf,
-            )
+            with docker_operation_source("containers.put_archive", "heartbeat"):
+                await asyncio.to_thread(
+                    container.put_archive,
+                    HEARTBEAT_FILE.rsplit("/", 1)[0],
+                    buf,
+                )
             self._heartbeat_last_flushed_at[container.id or container.short_id or ""] = time.monotonic()
         except Exception:
             logger.debug("写入心跳文件失败: container=%s", container.short_id)

@@ -13,6 +13,7 @@ from ._docker_persistent import (
     _persistent_container_locks,
     _persistent_lock_key,
 )
+from ._docker_stats import instrument_docker_client
 from .docker_bg import read_last_active
 
 logger = logging.getLogger(__name__)
@@ -58,7 +59,7 @@ async def reap_orphans(
     import docker.errors
 
     try:
-        client = docker.from_env()
+        client = instrument_docker_client(docker.from_env())
     except Exception as exc:
         logger.warning("orphan 扫描失败: %s", exc)
         return

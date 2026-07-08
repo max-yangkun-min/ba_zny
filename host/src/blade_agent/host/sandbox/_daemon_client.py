@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from blade_agent.core.protocols.execution import LsEntry
+
+from ._docker_stats import record_docker_client_call
 
 
 class SandboxDaemonError(RuntimeError):
@@ -69,9 +72,15 @@ class SandboxDaemonClient:
         return result if isinstance(result, dict) else {}
 
     async def _call(self, method: str, params: dict[str, Any] | None = None) -> Any:
+        started = time.perf_counter()
         try:
             reader, writer = await asyncio.open_unix_connection(str(self.socket_path))
         except Exception as exc:
+            duration_ms = (time.perf_counter() - started) * 1000.0
+            record_docker_client_call(
+                f"daemon.rpc.{method}.connect_failed",
+                duration_ms=duration_ms,
+            )
             raise SandboxDaemonError(f"connect daemon failed: {exc}") from exc
         try:
             payload = {"method": method}
@@ -81,10 +90,22 @@ class SandboxDaemonClient:
             await writer.drain()
             raw = await reader.readline()
             if not raw:
+                duration_ms = (time.perf_counter() - started) * 1000.0
+                record_docker_client_call(
+                    f"daemon.rpc.{method}.empty_response",
+                    duration_ms=duration_ms,
+                )
                 raise SandboxDaemonError("daemon returned empty response")
             response = json.loads(raw.decode("utf-8"))
             if not bool(response.get("ok")):
+                duration_ms = (time.perf_counter() - started) * 1000.0
+                record_docker_client_call(
+                    f"daemon.rpc.{method}.response_failed",
+                    duration_ms=duration_ms,
+                )
                 raise SandboxDaemonError(str(response.get("error") or "daemon call failed"))
+            duration_ms = (time.perf_counter() - started) * 1000.0
+            record_docker_client_call(f"daemon.rpc.{method}.ok", duration_ms=duration_ms)
             return response.get("result")
         finally:
             writer.close()
