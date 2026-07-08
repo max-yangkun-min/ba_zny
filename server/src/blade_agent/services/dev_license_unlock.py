@@ -21,7 +21,7 @@ import logging
 import os
 import time
 
-from ecdsa import BadSignatureError, VerifyingKey
+from ecdsa import VerifyingKey
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +33,8 @@ VHTVItpcsN+W8rRSK09SWvgSWBekf4Tuh3I005bS0Q==
 
 _PREFIX = "bdlu2"
 
-_cached: bool | None = None
+# 缓存 (是否放行, 缓存有效到的 unix 秒)；放行结果只缓存到密串 exp，过期后重新验签。
+_cached: tuple[bool, float] | None = None
 
 
 def _canonical_payload(payload) -> bytes:
@@ -47,48 +48,63 @@ def _b64url_decode(s: str) -> bytes:
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
 
-def _verify_passphrase(raw: str) -> bool:
-    """验签 + 查过期。任何格式/签名/过期问题都返回 False（fail-close）。"""
+def _verify_passphrase(raw: str) -> float | None:
+    """验签成功且未过期 → 返回 exp（unix 秒）；任何格式/签名/过期/异常 → None（fail-close）。
+
+    fail-close 语义要求本函数**绝不向上抛异常**：坏 base64、非对象 JSON、意外类型等
+    一律兜住返回 None，否则会让受保护请求 500 而非干净 403。
+    """
     try:
         prefix, payload_b64, sig_b64 = raw.split(".")
     except ValueError:
         logger.warning("BLADE_DEV_LICENSE_UNLOCK 格式非法（应为 bdlu2.<payload>.<sig>）")
-        return False
+        return None
     if prefix != _PREFIX:
         logger.warning("BLADE_DEV_LICENSE_UNLOCK 前缀非 %s，拒绝", _PREFIX)
-        return False
+        return None
     try:
-        message = _b64url_decode(payload_b64)
-        payload = json.loads(message)
+        payload = json.loads(_b64url_decode(payload_b64))
         # 用 canonical 重算，防 payload 段被重排/加空格绕过（签名对 canonical 生效）
         VerifyingKey.from_pem(_PUBLIC_KEY_PEM).verify(
             _b64url_decode(sig_b64), _canonical_payload(payload)
         )
-    except (BadSignatureError, ValueError, KeyError, json.JSONDecodeError) as exc:
+    except Exception as exc:  # noqa: BLE001 — fail-close 兜底，任何解析/验签异常都不得冒泡
         logger.warning("BLADE_DEV_LICENSE_UNLOCK 验签失败：%s", exc)
-        return False
-    exp = payload.get("exp")
-    if not isinstance(exp, (int, float)) or exp <= time.time():
-        logger.warning("BLADE_DEV_LICENSE_UNLOCK 已过期（exp=%s），license 门保持 fail-close", exp)
-        return False
-    return True
+        return None
+    exp = payload.get("exp") if isinstance(payload, dict) else None
+    if not isinstance(exp, (int, float)) or isinstance(exp, bool) or exp <= time.time():
+        logger.warning("BLADE_DEV_LICENSE_UNLOCK 已过期或 exp 非法（exp=%s），保持 fail-close", exp)
+        return None
+    return float(exp)
 
 
 def is_dev_unlocked() -> bool:
-    """license 门是否被开发旁路激活（结果进程内缓存，首次判定记 warning）。"""
+    """license 门是否被开发旁路激活。
+
+    结果缓存到密串的 exp（不是永久缓存 bool）：进程跨过 exp 后自动重新验签，过期即
+    fail-close，不会因为长跑进程而一直放行（Codex review：exp 是安全属性，必须复查）。
+    """
     global _cached
+    now = time.time()
     if _cached is not None:
-        return _cached
+        unlocked, until = _cached
+        if not unlocked or until > now:
+            return unlocked
+        # 已过缓存的 exp → 丢弃缓存，重新判定
+        _cached = None
     if os.environ.get("BLADE_ENV", "").strip().lower() == "production":
-        _cached = False
+        _cached = (False, 0.0)
         return False
     supplied = os.environ.get("BLADE_DEV_LICENSE_UNLOCK", "")
     if not supplied:
-        _cached = False
+        _cached = (False, 0.0)
         return False
-    _cached = _verify_passphrase(supplied)
-    if _cached:
-        logger.warning(
-            "dev license unlock 生效——license 门旁路（仅存在于源码开发环境，镜像中无此代码路径）"
-        )
-    return _cached
+    exp = _verify_passphrase(supplied)
+    if exp is None:
+        _cached = (False, 0.0)
+        return False
+    _cached = (True, exp)
+    logger.warning(
+        "dev license unlock 生效——license 门旁路（仅存在于源码开发环境，镜像中无此代码路径）"
+    )
+    return True
