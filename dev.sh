@@ -2,6 +2,7 @@
 # 一站式本地开发启动脚本：安装依赖 → 构建前端包 → 启动后端 + 前端 dev server
 # 用法：./dev.sh
 # 停止：Ctrl-C（只回收本脚本启动的进程树，不按端口误杀他人进程）
+# license：无 bo 时自动启用开发旁路（见下方 BLADE_DEV_LICENSE_UNLOCK 段）
 
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -44,40 +45,15 @@ if [ -z "${BLADE_SKILL_PATHS:-}" ]; then
   fi
 fi
 
-# ── 本地 license stub（fail-close 配套，spec 260707-license-fail-close） ──
-# license 门对 unknown（bo 不可达/未配置）默认拒：单独起 ba 没有 bo 时，mock 身份
-# 也会在鉴权后被 403。这里起一个只应答 validate=valid 的本地 stub，把
-# BLADE_OAUTH_URL 指过去（该 env 在 ba 里只被 license client 消费）。
-# 要连真 bo 调试 license 行为时，启动前 export BLADE_OAUTH_URL 即可跳过 stub。
-STUB_PID=""
-LICENSE_STUB_PORT=19009
-if [ -z "${BLADE_OAUTH_URL:-}" ]; then
-  require_port_free "$LICENSE_STUB_PORT" "license stub"
-  python3 - "$LICENSE_STUB_PORT" <<'PYSTUB' &
-import json, sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
-
-class H(BaseHTTPRequestHandler):
-    def do_GET(self):
-        ok = self.path.startswith("/api/v1/license/validate")
-        body = json.dumps(
-            {"state": "valid", "validate": True, "message": "dev license stub"}
-            if ok else {"error": "not found"}
-        ).encode()
-        self.send_response(200 if ok else 404)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, *args):
-        pass
-
-HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
-PYSTUB
-  STUB_PID=$!
-  export BLADE_OAUTH_URL="http://127.0.0.1:$LICENSE_STUB_PORT"
-  echo "==> license stub on :$LICENSE_STUB_PORT (BLADE_OAUTH_URL 指向本地 stub，license 门恒 valid)"
+# ── license 门开发旁路（fail-close 配套，spec 260707-license-fail-close §5A） ──
+# 单独起 ba（无 bo）时 license 门对 unknown 默认拒，mock 身份也会被 403。
+# 源码环境存在 services/dev_license_unlock.py（镜像构建时剔除并断言），密串校验
+# 通过则旁路 license 门——不依赖任何启动脚本/端口，start_server.sh、IDE 直起
+# uvicorn export 同一 env 即可。要连真 bo 调试 license 行为时：启动前 export
+# BLADE_OAUTH_URL，旁路自动不启用（BLADE_ENV=production 下旁路也恒不生效）。
+if [ -z "${BLADE_OAUTH_URL:-}" ] && [ -z "${BLADE_DEV_LICENSE_UNLOCK:-}" ]; then
+  export BLADE_DEV_LICENSE_UNLOCK="bdlu-1adbb4e4162764e0c5e4e7106551c3e9601ab382da351e78"
+  echo "==> license 门开发旁路已启用（BLADE_DEV_LICENSE_UNLOCK，仅源码环境有效）"
 fi
 
 # ── 清理：只杀本脚本启动的进程树（负 PID = 整个进程组） ──
@@ -86,7 +62,7 @@ FRONTEND_PID=""
 cleanup() {
   echo ""
   echo "stopping..."
-  for _pid in ${BACKEND_PID:-} ${FRONTEND_PID:-} ${STUB_PID:-}; do
+  for _pid in ${BACKEND_PID:-} ${FRONTEND_PID:-}; do
     kill -- -"$_pid" 2>/dev/null || kill "$_pid" 2>/dev/null || true
   done
   wait 2>/dev/null || true

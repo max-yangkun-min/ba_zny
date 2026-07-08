@@ -35,6 +35,7 @@ license 证书本身用 secp256k1 非对称签名，私钥不在盒子里，bo �
 - **D-06 bo 本期零改动**：新登录拦截已 fail-close。"旧镜像拒签"（绕过路径 #4）本期不纳入，留待二期。
 - **D-07 bos 永久不受控**：始终可访问、可登录、可进证书管理。受控业务拦截完全由 ba/bh 业务门承担；bos 桌面跳去 ba/bh 的入口只是导航，由目标服务自己的门拦。bos 无代码改动。
 - **D-08 准入护栏（deployer）**：`admission-static.py` 新增校验 ba/bh 的 oauth 配置 `mock` 必须为 `false`；确认 license URL/token 为必填守卫。防止交付物混入绕过开关。
+- **D-10 开发环境旁路（改动 F，2026-07-08 增补）**：源码专属模块 `dev_license_unlock`（镜像构建剔除 + 终态 import 断言）+ `BLADE_ENV != production` + 密串哈希匹配，三道互锁旁路 license 门，解决 fail-close 后单独起 ba/bh 调试的 403。安全根基是"不进镜像"而非密串保密，不构成生产绕过面（design §5A）。
 - **D-09 license 门与身份缓存 TTL 隔离**：本 spec 的 license 宽限窗独立于同期 `260707-auth-verify-cache` 的身份缓存 TTL（`BLADE_AUTH_VERIFY_CACHE_*`），二者不复用、不耦合（design §3.6）。
 
 ## 验收标准
