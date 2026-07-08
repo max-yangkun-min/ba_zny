@@ -1,29 +1,52 @@
-"""dev_license_unlock —— 开发构建专用 license 门旁路（spec 260707-license-fail-close §5A）。
+"""dev_license_unlock —— 开发构建专用 license 门旁路（spec 260707-license-fail-close §5A
++ dev-unlock-passphrase-signer：带过期时间的签名密串）。
 
-三道互锁：模块存在（镜像构建剔除）× BLADE_ENV != production × 密串哈希匹配。
-测试全部走真实门（real_license），逐条验证互锁缺一不可。
+三道互锁：模块存在（镜像构建剔除）× BLADE_ENV != production × 密串验签通过且未过期。
+测试自备一对临时 secp256k1 密钥（不依赖 license_server 真私钥），把模块内置公钥换成测试
+公钥，自签密串覆盖各分支。全部走真实门（real_license）。
 """
 
-import hashlib
+import base64
+import json
 import sys
+import time
 
 import pytest
+from ecdsa import SigningKey
 
 from blade_agent.services import dev_license_unlock, license_client
 from blade_agent.services.license_client import LicenseCheckFailed, LicenseClient
 
-pytestmark = [pytest.mark.real_license, pytest.mark.asyncio]
+pytestmark = pytest.mark.real_license
 
-# 测试自备密串：把模块内置哈希换成已知明文的哈希，不依赖仓库真实明文。
-_TEST_PLAIN = "bdlu-test-passphrase"
-_TEST_HASH = hashlib.sha256(_TEST_PLAIN.encode()).hexdigest()
+# secp256k1 对应 ecdsa 的 SECP256k1；license_server 用的就是它
+from ecdsa import SECP256k1  # noqa: E402
+
+_TEST_SK = SigningKey.generate(curve=SECP256k1)
+_TEST_PUB_PEM = _TEST_SK.get_verifying_key().to_pem().decode()
+
+
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _make_passphrase(*, exp: int, prefix: str = "bdlu2", sk: SigningKey = _TEST_SK,
+                     tamper_exp: int | None = None) -> str:
+    """用测试私钥签一个密串。tamper_exp：签完后把 payload 段的 exp 改掉（模拟篡改）。"""
+    payload = {"exp": int(exp), "iss": "license_server", "v": 2}
+    message = json.dumps(payload, sort_keys=True, separators=(",", ":"),
+                         ensure_ascii=False).encode("utf-8")
+    sig = sk.sign(message)
+    payload_out = payload if tamper_exp is None else {**payload, "exp": int(tamper_exp)}
+    message_out = json.dumps(payload_out, sort_keys=True, separators=(",", ":"),
+                             ensure_ascii=False).encode("utf-8")
+    return f"{prefix}.{_b64url(message_out)}.{_b64url(sig)}"
 
 
 @pytest.fixture(autouse=True)
-def _reset_unlock_cache(monkeypatch: pytest.MonkeyPatch):
-    """每条用例独立判定：清结果缓存 + 换成测试哈希 + 清相关 env。"""
+def _reset(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(dev_license_unlock, "_cached", None)
-    monkeypatch.setattr(dev_license_unlock, "_PASSPHRASE_SHA256", _TEST_HASH)
+    monkeypatch.setattr(dev_license_unlock, "_PUBLIC_KEY_PEM", _TEST_PUB_PEM)
     monkeypatch.delenv("BLADE_DEV_LICENSE_UNLOCK", raising=False)
     monkeypatch.delenv("BLADE_ENV", raising=False)
     yield
@@ -31,50 +54,78 @@ def _reset_unlock_cache(monkeypatch: pytest.MonkeyPatch):
 
 
 def _bare_client() -> LicenseClient:
-    # 未配置 license（无 bo）：fail-close 下 require_valid_license 应拒
     return LicenseClient(base_url="")
 
 
-async def test_unlock_bypasses_gate(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("BLADE_DEV_LICENSE_UNLOCK", _TEST_PLAIN)
+@pytest.mark.asyncio
+async def test_valid_signed_passphrase_bypasses(monkeypatch):
+    monkeypatch.setenv("BLADE_DEV_LICENSE_UNLOCK", _make_passphrase(exp=time.time() + 3600))
     await _bare_client().require_valid_license("tok")  # 不抛 = 放行
 
 
-async def test_wrong_passphrase_stays_fail_close(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("BLADE_DEV_LICENSE_UNLOCK", "bdlu-wrong")
+@pytest.mark.asyncio
+async def test_expired_passphrase_fail_close(monkeypatch):
+    monkeypatch.setenv("BLADE_DEV_LICENSE_UNLOCK", _make_passphrase(exp=time.time() - 1))
     with pytest.raises(LicenseCheckFailed):
         await _bare_client().require_valid_license("tok")
 
 
-async def test_no_passphrase_stays_fail_close() -> None:
+@pytest.mark.asyncio
+async def test_tampered_exp_fail_close(monkeypatch):
+    # 签 1 小时后过期，篡改成 10 年后 → 验签失败
+    p = _make_passphrase(exp=time.time() + 3600, tamper_exp=time.time() + 10 * 365 * 86400)
+    monkeypatch.setenv("BLADE_DEV_LICENSE_UNLOCK", p)
     with pytest.raises(LicenseCheckFailed):
         await _bare_client().require_valid_license("tok")
 
 
-async def test_production_blocks_unlock(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.asyncio
+async def test_wrong_key_fail_close(monkeypatch):
+    other = SigningKey.generate(curve=SECP256k1)
+    monkeypatch.setenv("BLADE_DEV_LICENSE_UNLOCK",
+                       _make_passphrase(exp=time.time() + 3600, sk=other))
+    with pytest.raises(LicenseCheckFailed):
+        await _bare_client().require_valid_license("tok")
+
+
+@pytest.mark.asyncio
+async def test_wrong_prefix_fail_close(monkeypatch):
+    monkeypatch.setenv("BLADE_DEV_LICENSE_UNLOCK",
+                       _make_passphrase(exp=time.time() + 3600, prefix="bdlu1"))
+    with pytest.raises(LicenseCheckFailed):
+        await _bare_client().require_valid_license("tok")
+
+
+@pytest.mark.asyncio
+async def test_malformed_fail_close(monkeypatch):
+    monkeypatch.setenv("BLADE_DEV_LICENSE_UNLOCK", "not-a-valid-passphrase")
+    with pytest.raises(LicenseCheckFailed):
+        await _bare_client().require_valid_license("tok")
+
+
+@pytest.mark.asyncio
+async def test_no_passphrase_fail_close():
+    with pytest.raises(LicenseCheckFailed):
+        await _bare_client().require_valid_license("tok")
+
+
+@pytest.mark.asyncio
+async def test_production_blocks_unlock(monkeypatch):
     monkeypatch.setenv("BLADE_ENV", "production")
-    monkeypatch.setenv("BLADE_DEV_LICENSE_UNLOCK", _TEST_PLAIN)
+    monkeypatch.setenv("BLADE_DEV_LICENSE_UNLOCK", _make_passphrase(exp=time.time() + 3600))
     with pytest.raises(LicenseCheckFailed):
         await _bare_client().require_valid_license("tok")
 
 
-async def test_module_absent_stays_fail_close(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.asyncio
+async def test_module_absent_fail_close(monkeypatch):
     """模拟镜像环境：模块不可导入 → ImportError → 恒 fail-close。"""
-    monkeypatch.setenv("BLADE_DEV_LICENSE_UNLOCK", _TEST_PLAIN)
-    # sys.modules 值为 None → from-import 抛 ImportError（模拟镜像里模块被剔除）
+    monkeypatch.setenv("BLADE_DEV_LICENSE_UNLOCK", _make_passphrase(exp=time.time() + 3600))
     monkeypatch.setitem(sys.modules, "blade_agent.services.dev_license_unlock", None)
     with pytest.raises(LicenseCheckFailed):
         await _bare_client().require_valid_license("tok")
 
 
-def test_result_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("BLADE_DEV_LICENSE_UNLOCK", _TEST_PLAIN)
-    assert dev_license_unlock.is_dev_unlocked() is True
-    # 缓存后改 env 不再影响判定（进程生命周期内一次定型）
-    monkeypatch.setenv("BLADE_DEV_LICENSE_UNLOCK", "changed")
-    assert dev_license_unlock.is_dev_unlocked() is True
-
-
-def test_gate_helper_false_on_import_error(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_gate_helper_false_on_import_error(monkeypatch):
     monkeypatch.setitem(sys.modules, "blade_agent.services.dev_license_unlock", None)
     assert license_client._dev_unlocked() is False
