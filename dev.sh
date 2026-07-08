@@ -116,9 +116,11 @@ uv run uvicorn blade_agent.server.app:create_app --factory --port 8020 &
 BACKEND_PID=$!
 
 echo "==> waiting for backend to be ready..."
+BACKEND_READY=0
 for i in $(seq 1 60); do
   if curl --noproxy localhost -sf http://localhost:8020/api/health > /dev/null 2>&1; then
     echo "==> backend ready"
+    BACKEND_READY=1
     break
   fi
   if ! kill -0 "$BACKEND_PID" 2>/dev/null; then
@@ -127,6 +129,10 @@ for i in $(seq 1 60); do
   fi
   sleep 1
 done
+if [ "$BACKEND_READY" != "1" ]; then
+  echo "ERROR: backend 60s 内未就绪（进程活着但 /api/health 不通），不再继续起前端"
+  exit 1
+fi
 
 # ── 启动前端 dev server（后台） ──
 echo "==> starting frontend on :5927"
@@ -139,4 +145,14 @@ echo "✓ frontend: http://localhost:5927  (use this for development)"
 echo "  press Ctrl-C to stop both"
 echo ""
 
-wait
+# 任一进程先退出即结束整个脚本（EXIT trap 回收幸存者），不留半残的栈。
+# 不用 `wait -n`：macOS 自带 bash 3.2 不支持；Ctrl-C 由 SIGINT 中断 sleep → trap 清理。
+while kill -0 "$BACKEND_PID" 2>/dev/null && kill -0 "$FRONTEND_PID" 2>/dev/null; do
+  sleep 2
+done
+if ! kill -0 "$BACKEND_PID" 2>/dev/null; then
+  echo "ERROR: backend 已退出，回收前端后结束"
+else
+  echo "ERROR: frontend 已退出，回收后端后结束"
+fi
+exit 1
