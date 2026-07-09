@@ -115,11 +115,11 @@ def test_edit_tool_uses_replace_edits_schema() -> None:
     edit_spec = specs["Edit"]
     edit_properties = edit_spec.parameters["properties"]
 
-    assert edit_spec.parameters["required"] == ["description", "path", "edits"]
-    assert list(edit_properties)[:3] == ["description", "path", "edits"]
+    assert edit_spec.parameters["required"] == ["description", "file_path", "edits"]
+    assert list(edit_properties)[:3] == ["description", "file_path", "edits"]
     assert "追加、前置、按行插入、删除行、正则替换请使用 Bash/sed" in edit_spec.description
     assert "5-10 个汉字" in edit_properties["description"]["description"]
-    assert "path" in edit_properties
+    assert "file_path" in edit_properties
     assert "edits" in edit_properties
     assert "old_string" not in edit_properties
 
@@ -317,7 +317,7 @@ async def test_file_tool_provider_formats_read_and_edits_with_checksum(tmp_path:
     edit_result = await provider.call_tool(
         "Edit",
         {
-            "path": "edited.txt",
+            "file_path": "edited.txt",
             "edits": [{"old_text": "two", "new_text": "three"}],
             "expected_checksum": "sum-2",
         },

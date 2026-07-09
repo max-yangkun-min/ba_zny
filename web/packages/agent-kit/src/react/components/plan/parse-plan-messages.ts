@@ -18,6 +18,10 @@ function isPlanYamlPath(value: unknown): value is string {
   return typeof value === "string" && (value === "PLAN.yaml" || value.endsWith("/PLAN.yaml"))
 }
 
+function getToolPath(args: Record<string, unknown>): unknown {
+  return args.file_path ?? args.path
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
@@ -250,9 +254,10 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
       }
       if (READ_FILE_TOOLS.has(tc.name) && tc.arguments) {
         try {
-          const args = JSON.parse(tc.arguments)
-          if (typeof args.file_path === "string" && args.file_path) {
-            readFiles.push({ path: args.file_path, status: tc.status ?? "done" })
+          const args = JSON.parse(tc.arguments) as Record<string, unknown>
+          const path = getToolPath(args)
+          if (typeof path === "string" && path) {
+            readFiles.push({ path, status: tc.status ?? "done" })
           }
         } catch {}
       }
@@ -265,9 +270,10 @@ export function parsePlanMessages(allMessages: ChatMessage[]): PlanData {
         try {
           const args = JSON.parse(tc.arguments) as {
             file_path?: unknown
+            path?: unknown
             content?: unknown
           }
-          if (isPlanYamlPath(args.file_path) && typeof args.content === "string") {
+          if (isPlanYamlPath(getToolPath(args as Record<string, unknown>)) && typeof args.content === "string") {
             setPlanContent(args.content, 1)
           }
         } catch {}

@@ -177,12 +177,16 @@ def _replace_one_edit(content: str, edit: dict[str, Any]) -> tuple[str, int]:
 
 
 def _normalize_edit_arguments(arguments: dict[str, Any]) -> tuple[str, list[dict[str, Any]], str]:
-    path_value = arguments.get("path")
+    path_value = arguments.get("file_path") or arguments.get("path")
     file_path = str(path_value or "").strip()
     expected_checksum = str(arguments.get("expected_checksum", "")).strip()
     edits_value = arguments.get("edits")
     edits = [edit for edit in edits_value if isinstance(edit, dict)] if isinstance(edits_value, list) else []
     return file_path, edits, expected_checksum
+
+
+def _path_argument(arguments: dict[str, Any]) -> str:
+    return str(arguments.get("file_path") or arguments.get("path") or "").strip()
 
 
 def _log_document_read_strategy(document_path: Path, metadata: dict[str, Any]) -> None:
@@ -326,7 +330,7 @@ class FileToolProvider:
                             "type": "string",
                             "description": "编辑意图的中文简短说明，5-10 个汉字。示例：修复提交逻辑、调整页面样式",
                         },
-                        "path": {"type": "string", "description": "文件路径"},
+                        "file_path": {"type": "string", "description": "文件路径"},
                         "edits": {
                             "type": "array",
                             "description": "替换列表；按顺序应用到同一个文件",
@@ -351,7 +355,7 @@ class FileToolProvider:
                             },
                         },
                     },
-                    "required": ["description", "path", "edits"],
+                    "required": ["description", "file_path", "edits"],
                 },
             ),
             ToolSpec(
@@ -409,7 +413,7 @@ class FileToolProvider:
             return fixed
 
         if local_name == "Read":
-            file_path = _patch_path(str(arguments.get("file_path", "")).strip())
+            file_path = _patch_path(_path_argument(arguments))
             if not file_path:
                 return _json_error("file_path 参数必填")
             offset = int(arguments.get("offset") or 1)
@@ -635,7 +639,7 @@ class FileToolProvider:
             ))
 
         if local_name == "Write":
-            file_path = _patch_path(str(arguments.get("file_path", "")).strip())
+            file_path = _patch_path(_path_argument(arguments))
             content = arguments.get("content")
             file_tags = normalize_file_tags(arguments.get("tags"))
             if not file_path:
@@ -715,7 +719,7 @@ class FileToolProvider:
             file_path, edits, expected_checksum = _normalize_edit_arguments(arguments)
             file_path = _patch_path(file_path)
             if not file_path:
-                return _json_error("path 参数必填")
+                return _json_error("file_path 参数必填")
             if not edits:
                 return _json_error("edits 参数必填")
             try:
