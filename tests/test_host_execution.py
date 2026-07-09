@@ -14,8 +14,128 @@ from tests._helpers import make_skill_disk_path
 from tests._helpers.fake_sandbox import fake_runtime_provider
 
 
+def _global_skill_output(skill_id: str) -> str:
+    return (
+        f"{skill_id}\n"
+        "---\n"
+        f"name: {skill_id}\n"
+        "description: Blade CLI 用法\n"
+        "---\n"
+        "# Blade CLI\n"
+        "\0"
+    )
+
+
+class _CachedPromptProvider:
+    def __init__(
+        self,
+        root: Path,
+        counters: dict[str, int],
+        *,
+        agents_cache_key: str | None = "test-sandbox-image",
+    ) -> None:
+        self.root = root
+        self.CONTAINER_SESSION_DIR = str(root)
+        self._counters = counters
+        self._agents_cache_key = agents_cache_key
+
+    async def read_baked_agents_md(self) -> str | None:
+        self._counters["agents"] = self._counters.get("agents", 0) + 1
+        await asyncio.sleep(0.01)
+        return "baked AGENTS"
+
+    def cached_agents_md(self) -> str | None:
+        return None
+
+    def baked_agents_md_cache_key(self) -> str | None:
+        return self._agents_cache_key
+
+    async def execute_command(
+        self,
+        command: str,
+        *,
+        cwd: str,
+        timeout: float,
+        env: Mapping[str, str] | None = None,
+        sandbox_type: str = "default",
+    ) -> ExecuteResult:
+        del cwd, timeout, env, sandbox_type
+        if "for s in" in command:
+            self._counters["skills"] = self._counters.get("skills", 0) + 1
+            await asyncio.sleep(0.01)
+            return ExecuteResult(
+                output=_global_skill_output(f"skill-{self.root.name}"), exit_code=0
+            )
+        return ExecuteResult(output="", exit_code=0)
+
+    async def stop(self) -> None:
+        return None
+
+    async def disconnect(self) -> None:
+        return None
+
+    async def install_requirements(self, **kwargs: object) -> None:
+        del kwargs
+
+
+class _BlockingPromptProvider(_CachedPromptProvider):
+    def __init__(
+        self,
+        root: Path,
+        counters: dict[str, int],
+        started: asyncio.Event,
+        release: asyncio.Event,
+    ) -> None:
+        super().__init__(root, counters)
+        self._started = started
+        self._release = release
+
+    async def execute_command(
+        self,
+        command: str,
+        *,
+        cwd: str,
+        timeout: float,
+        env: Mapping[str, str] | None = None,
+        sandbox_type: str = "default",
+    ) -> ExecuteResult:
+        del cwd, timeout, env, sandbox_type
+        if "for s in" in command:
+            self._counters["skills"] = self._counters.get("skills", 0) + 1
+            self._started.set()
+            await self._release.wait()
+            return ExecuteResult(
+                output=_global_skill_output(f"skill-{self.root.name}"), exit_code=0
+            )
+        return ExecuteResult(output="", exit_code=0)
+
+
+class _BlockingAgentsProvider(_CachedPromptProvider):
+    def __init__(
+        self,
+        root: Path,
+        counters: dict[str, int],
+        started: asyncio.Event,
+        release: asyncio.Event,
+        *,
+        agents_cache_key: str | None,
+    ) -> None:
+        super().__init__(root, counters, agents_cache_key=agents_cache_key)
+        self._started = started
+        self._release = release
+
+    async def read_baked_agents_md(self) -> str | None:
+        self._counters["agents"] = self._counters.get("agents", 0) + 1
+        if self.root.name == "session-a":
+            self._started.set()
+            await self._release.wait()
+        return f"baked AGENTS {self.root.name}"
+
+
 @pytest.mark.asyncio
-async def test_local_execution_runtime_runs_commands_and_file_ops(tmp_path: Path) -> None:
+async def test_local_execution_runtime_runs_commands_and_file_ops(
+    tmp_path: Path,
+) -> None:
     runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
 
     result = await runtime.run_command("printf hello")
@@ -57,7 +177,9 @@ def add(a: int, b: int) -> int:
 
 
 @pytest.mark.asyncio
-async def test_local_execution_runtime_runs_package_style_skill_tool(tmp_path: Path) -> None:
+async def test_local_execution_runtime_runs_package_style_skill_tool(
+    tmp_path: Path,
+) -> None:
     runtime = LocalExecutionRuntime(tmp_path, provider=fake_runtime_provider(tmp_path))
     skill_dir = tmp_path / make_skill_disk_path("demo", "skill")
     tools_dir = skill_dir / "tools"
@@ -93,7 +215,9 @@ async def test_local_execution_runtime_rejects_background_cwd_outside_workspace(
 
 
 @pytest.mark.asyncio
-async def test_session_execution_runtime_isolates_workspace_per_session(tmp_path: Path) -> None:
+async def test_session_execution_runtime_isolates_workspace_per_session(
+    tmp_path: Path,
+) -> None:
     workspace = tmp_path / "workspace"
     session_a = workspace / "session-a"
     session_b = workspace / "session-b"
@@ -103,7 +227,7 @@ async def test_session_execution_runtime_isolates_workspace_per_session(tmp_path
     runtime = SessionExecutionRuntime(
         workspace,
         session_dir_resolver=lambda session_id: workspace / session_id,
-            sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
+        sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
     )
 
     await runtime.write_file(str(session_a / "notes.txt"), "alpha")
@@ -111,9 +235,187 @@ async def test_session_execution_runtime_isolates_workspace_per_session(tmp_path
 
     assert (session_a / "notes.txt").read_text(encoding="utf-8") == "alpha"
     assert (session_b / "notes.txt").read_text(encoding="utf-8") == "beta"
-    assert runtime.runtime_for_session("session-a").workspace_root == session_a.resolve()
-    assert runtime.runtime_for_session("session-b").workspace_root == session_b.resolve()
-    assert runtime.background_manager_for_session("session-a") is not runtime.background_manager_for_session("session-b")
+    assert (
+        runtime.runtime_for_session("session-a").workspace_root == session_a.resolve()
+    )
+    assert (
+        runtime.runtime_for_session("session-b").workspace_root == session_b.resolve()
+    )
+    assert runtime.background_manager_for_session(
+        "session-a"
+    ) is not runtime.background_manager_for_session("session-b")
+
+
+@pytest.mark.asyncio
+async def test_session_runtime_reuses_baked_agents_md_across_concurrent_sessions(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    counters: dict[str, int] = {}
+    runtime = SessionExecutionRuntime(
+        workspace,
+        session_dir_resolver=lambda session_id: workspace / session_id,
+        sandbox_provider_factory=lambda root, _sid: _CachedPromptProvider(
+            root, counters
+        ),
+    )
+
+    results = await asyncio.gather(
+        *[
+            runtime.sandbox_agents_md_for_session(f"session-{index}")
+            for index in range(12)
+        ]
+    )
+
+    assert results == ["baked AGENTS"] * 12
+    assert counters["agents"] == 1
+
+
+@pytest.mark.asyncio
+async def test_session_runtime_does_not_share_baked_agents_md_between_cache_keys(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    counters: dict[str, int] = {}
+    runtime = SessionExecutionRuntime(
+        workspace,
+        session_dir_resolver=lambda session_id: workspace / session_id,
+        sandbox_provider_factory=lambda root, sid: _CachedPromptProvider(
+            root,
+            counters,
+            agents_cache_key=f"image-{sid}",
+        ),
+    )
+
+    results = await asyncio.gather(
+        runtime.sandbox_agents_md_for_session("session-a"),
+        runtime.sandbox_agents_md_for_session("session-b"),
+    )
+
+    assert results == ["baked AGENTS", "baked AGENTS"]
+    assert counters["agents"] == 2
+
+
+@pytest.mark.asyncio
+async def test_session_runtime_agents_md_reads_different_keys_without_global_blocking(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    counters: dict[str, int] = {}
+    started = asyncio.Event()
+    release = asyncio.Event()
+    runtime = SessionExecutionRuntime(
+        workspace,
+        session_dir_resolver=lambda session_id: workspace / session_id,
+        sandbox_provider_factory=lambda root, sid: _BlockingAgentsProvider(
+            root,
+            counters,
+            started,
+            release,
+            agents_cache_key=f"image-{sid}",
+        ),
+    )
+
+    blocked = asyncio.create_task(runtime.sandbox_agents_md_for_session("session-a"))
+    await asyncio.wait_for(started.wait(), timeout=1)
+    other = await asyncio.wait_for(
+        runtime.sandbox_agents_md_for_session("session-b"),
+        timeout=1,
+    )
+    release.set()
+
+    assert other == "baked AGENTS session-b"
+    assert await asyncio.wait_for(blocked, timeout=1) == "baked AGENTS session-a"
+    assert counters["agents"] == 2
+
+
+@pytest.mark.asyncio
+async def test_session_runtime_reuses_prompt_skills_within_concurrent_session(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    counters: dict[str, int] = {}
+    runtime = SessionExecutionRuntime(
+        workspace,
+        session_dir_resolver=lambda session_id: workspace / session_id,
+        sandbox_provider_factory=lambda root, _sid: _CachedPromptProvider(
+            root, counters
+        ),
+    )
+
+    results = await asyncio.gather(
+        *[runtime.sandbox_skills_for_session("session-a") for _ in range(12)]
+    )
+
+    assert all(
+        [skill.skill_id for skill in result] == ["skill-session-a"]
+        for result in results
+    )
+    assert counters["skills"] == 1
+
+
+@pytest.mark.asyncio
+async def test_session_runtime_prompt_skills_inflight_survives_owner_cancellation(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    counters: dict[str, int] = {}
+    started = asyncio.Event()
+    release = asyncio.Event()
+    runtime = SessionExecutionRuntime(
+        workspace,
+        session_dir_resolver=lambda session_id: workspace / session_id,
+        sandbox_provider_factory=lambda root, _sid: _BlockingPromptProvider(
+            root,
+            counters,
+            started,
+            release,
+        ),
+    )
+
+    owner = asyncio.create_task(runtime.sandbox_skills_for_session("session-a"))
+    await asyncio.wait_for(started.wait(), timeout=1)
+    joiner = asyncio.create_task(runtime.sandbox_skills_for_session("session-a"))
+    await asyncio.sleep(0)
+    owner.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await owner
+    release.set()
+
+    result = await asyncio.wait_for(joiner, timeout=1)
+
+    assert [skill.skill_id for skill in result] == ["skill-session-a"]
+    assert counters["skills"] == 1
+
+
+@pytest.mark.asyncio
+async def test_session_runtime_does_not_share_prompt_skills_between_sessions(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    counters: dict[str, int] = {}
+    runtime = SessionExecutionRuntime(
+        workspace,
+        session_dir_resolver=lambda session_id: workspace / session_id,
+        sandbox_provider_factory=lambda root, _sid: _CachedPromptProvider(
+            root, counters
+        ),
+    )
+
+    result_a, result_b = await asyncio.gather(
+        runtime.sandbox_skills_for_session("session-a"),
+        runtime.sandbox_skills_for_session("session-b"),
+    )
+
+    assert [skill.skill_id for skill in result_a] == ["skill-session-a"]
+    assert [skill.skill_id for skill in result_b] == ["skill-session-b"]
+    assert counters["skills"] == 2
 
 
 @pytest.mark.asyncio
@@ -127,7 +429,7 @@ async def test_session_execution_runtime_drop_session_stops_background_tasks(
     runtime = SessionExecutionRuntime(
         workspace,
         session_dir_resolver=lambda session_id: workspace / session_id,
-            sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
+        sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
     )
     manager = runtime.background_manager_for_session("session-a")
 
@@ -161,7 +463,7 @@ async def test_session_execution_runtime_uses_session_local_background_ids(
     runtime = SessionExecutionRuntime(
         workspace,
         session_dir_resolver=lambda session_id: workspace / session_id,
-            sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
+        sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
     )
 
     task_a = await runtime.run_background(
@@ -202,7 +504,7 @@ async def test_session_execution_runtime_scopes_background_lookup_to_active_sess
     runtime = SessionExecutionRuntime(
         workspace,
         session_dir_resolver=lambda session_id: workspace / session_id,
-            sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
+        sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
     )
 
     task_a = await runtime.run_background(
@@ -227,7 +529,10 @@ async def test_session_execution_runtime_scopes_background_lookup_to_active_sess
         status_a_after_stop = manager_a.get_status("BG01")
         status_b_after_stop = manager_b.get_status("BG01")
         assert status_b is not None
-        assert status_b["command"] == f'"{sys.executable}" -c "import time; time.sleep(10)"'
+        assert (
+            status_b["command"]
+            == f'"{sys.executable}" -c "import time; time.sleep(10)"'
+        )
         assert "stopped" in stop_result
         assert status_a_after_stop is not None
         assert status_b_after_stop is not None
@@ -269,7 +574,9 @@ async def test_local_execution_runtime_random_bg_id(
     provider = fake_runtime_provider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
 
-    task_id = await runtime.run_background(f'"{sys.executable}" -c "import time; time.sleep(10)"')
+    task_id = await runtime.run_background(
+        f'"{sys.executable}" -c "import time; time.sleep(10)"'
+    )
 
     try:
         assert task_id.startswith("bg-")
@@ -290,7 +597,7 @@ def test_session_execution_runtime_concurrent_same_session_single_runtime(
     runtime = SessionExecutionRuntime(
         workspace,
         session_dir_resolver=lambda session_id: workspace / session_id,
-            sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
+        sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
     )
 
     results: list[LocalExecutionRuntime] = []
@@ -318,7 +625,7 @@ def test_session_execution_runtime_rejects_workspace_root_path_without_session_i
     runtime = SessionExecutionRuntime(
         workspace,
         session_dir_resolver=lambda session_id: workspace / session_id,
-            sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
+        sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
     )
 
     with pytest.raises(ValueError, match="session directory under workspace_root"):
@@ -357,17 +664,21 @@ class FakeDockerProvider:
         env: Mapping[str, str] | None = None,
         sandbox_type: str = "default",
     ) -> ExecuteResult:
-        self.execute_calls.append({
-            "command": command,
-            "cwd": cwd,
-            "sandbox_type": sandbox_type,
-        })
+        self.execute_calls.append(
+            {
+                "command": command,
+                "cwd": cwd,
+                "sandbox_type": sandbox_type,
+            }
+        )
         # Simulate what the runner does inside the container:
         # read request JSON, find the tool, invoke it, write result JSON.
         # We map container paths back to host paths and run the runner locally.
         parts = shlex.split(command)
         container_request = parts[-1]
-        host_request_path = self._root / container_request.removeprefix(f"{self.CONTAINER_SESSION_DIR}/")
+        host_request_path = self._root / container_request.removeprefix(
+            f"{self.CONTAINER_SESSION_DIR}/"
+        )
 
         # Rewrite tool_path in request to use host path for local execution
         request_data = json.loads(host_request_path.read_text(encoding="utf-8"))
@@ -379,9 +690,12 @@ class FakeDockerProvider:
         elif original_tool_path.startswith(f"{self.CONTAINER_SESSION_DIR}/"):
             rel = original_tool_path.removeprefix(f"{self.CONTAINER_SESSION_DIR}/")
             request_data["tool_path"] = str(self._root / rel)
-        host_request_path.write_text(json.dumps(request_data, ensure_ascii=False), encoding="utf-8")
+        host_request_path.write_text(
+            json.dumps(request_data, ensure_ascii=False), encoding="utf-8"
+        )
 
         import subprocess
+
         host_runner = self._root / ".agent" / "runner" / "langchain_runner.py"
         proc = subprocess.run(
             [sys.executable, str(host_runner), str(host_request_path)],
@@ -419,12 +733,14 @@ class FakeDockerProvider:
         pyproject_path: str | None = None,
         inline_packages: list[str] | None = None,
     ) -> None:
-        self.install_calls.append({
-            "cache_key": cache_key,
-            "sandbox_type": sandbox_type,
-            "requirements_path": requirements_path,
-            "pyproject_path": pyproject_path,
-        })
+        self.install_calls.append(
+            {
+                "cache_key": cache_key,
+                "sandbox_type": sandbox_type,
+                "requirements_path": requirements_path,
+                "pyproject_path": pyproject_path,
+            }
+        )
 
 
 # Verify protocol compliance
@@ -443,11 +759,11 @@ async def test_run_skill_tool_docker_mode(tmp_path: Path) -> None:
     skill_dir = tmp_path / make_skill_disk_path("demo", "skill")
     skill_dir.mkdir(parents=True)
     (skill_dir / "tools.py").write_text(
-        'from langchain_core.tools import tool\n\n'
-        '@tool\n'
-        'def add(a: int, b: int) -> int:\n'
+        "from langchain_core.tools import tool\n\n"
+        "@tool\n"
+        "def add(a: int, b: int) -> int:\n"
         '    """Add two integers."""\n'
-        '    return a + b\n',
+        "    return a + b\n",
         encoding="utf-8",
     )
 
@@ -465,7 +781,10 @@ async def test_run_skill_tool_docker_mode(tmp_path: Path) -> None:
     assert len(provider.execute_calls) == 1
     call = provider.execute_calls[0]
     assert "python3" in call["command"]
-    assert "/root/智能助手工作空间/test-session/.agent/runner/langchain_runner.py" in call["command"]
+    assert (
+        "/root/智能助手工作空间/test-session/.agent/runner/langchain_runner.py"
+        in call["command"]
+    )
     assert call["cwd"] == "/root/智能助手工作空间/test-session"
     assert call["sandbox_type"] == "default"
 
@@ -475,7 +794,9 @@ async def test_run_skill_tool_docker_mode(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_run_skill_tool_docker_container_tool_path_builtin(tmp_path: Path) -> None:
+async def test_run_skill_tool_docker_container_tool_path_builtin(
+    tmp_path: Path,
+) -> None:
     """Verify builtin skill gets /opt/blade/skills/<org>/<skill>/tools.py path."""
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
@@ -489,7 +810,9 @@ async def test_run_skill_tool_docker_container_tool_path_builtin(tmp_path: Path)
 
 
 @pytest.mark.asyncio
-async def test_run_skill_tool_docker_container_tool_path_package_entry(tmp_path: Path) -> None:
+async def test_run_skill_tool_docker_container_tool_path_package_entry(
+    tmp_path: Path,
+) -> None:
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
     skill_dir = tmp_path / make_skill_disk_path("my", "skill")
@@ -502,17 +825,24 @@ async def test_run_skill_tool_docker_container_tool_path_package_entry(tmp_path:
 
 
 @pytest.mark.asyncio
-async def test_run_skill_tool_docker_container_tool_path_session(tmp_path: Path) -> None:
+async def test_run_skill_tool_docker_container_tool_path_session(
+    tmp_path: Path,
+) -> None:
     """Verify session skill gets /root/智能助手工作空间/<session>/.agents/skills/<org>/<skill>/tools.py path."""
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
 
     # Create a session skill under workspace/.agents/skills/
-    session_skill_dir = tmp_path / ".agents" / "skills" / make_skill_disk_path("user", "skill")
+    session_skill_dir = (
+        tmp_path / ".agents" / "skills" / make_skill_disk_path("user", "skill")
+    )
     session_skill_dir.mkdir(parents=True)
 
     container_path = runtime._container_tool_path(session_skill_dir)
-    assert container_path == "/root/智能助手工作空间/test-session/.agents/skills/user/skill/tools.py"
+    assert (
+        container_path
+        == "/root/智能助手工作空间/test-session/.agents/skills/user/skill/tools.py"
+    )
 
 
 @pytest.mark.asyncio
@@ -524,9 +854,9 @@ async def test_run_skill_tool_docker_sandbox_type_routing(tmp_path: Path) -> Non
     skill_dir = tmp_path / "typed_skill"
     skill_dir.mkdir()
     (skill_dir / "tools.py").write_text(
-        'from langchain_core.tools import tool\n\n'
-        '@tool\n'
-        'def noop() -> str:\n'
+        "from langchain_core.tools import tool\n\n"
+        "@tool\n"
+        "def noop() -> str:\n"
         '    """No-op."""\n'
         '    return "ok"\n',
         encoding="utf-8",
@@ -669,7 +999,9 @@ async def test_release_idle_runtime_keeps_background_state(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
-async def test_release_idle_runtime_disconnects_without_stopping_sandbox(tmp_path: Path) -> None:
+async def test_release_idle_runtime_disconnects_without_stopping_sandbox(
+    tmp_path: Path,
+) -> None:
     workspace = tmp_path / "workspace"
     session_dir = workspace / "session-a"
     session_dir.mkdir(parents=True)
@@ -714,7 +1046,7 @@ async def test_drop_session_async_nonexistent_session_is_noop(tmp_path: Path) ->
     runtime = SessionExecutionRuntime(
         workspace,
         session_dir_resolver=lambda sid: workspace / sid,
-            sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
+        sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
     )
 
     # Should not raise
@@ -731,7 +1063,7 @@ async def test_drop_session_async_concurrent_delete_no_error(tmp_path: Path) -> 
     runtime = SessionExecutionRuntime(
         workspace,
         session_dir_resolver=lambda sid: workspace / sid,
-            sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
+        sandbox_provider_factory=lambda root, _sid: fake_runtime_provider(root),
     )
     runtime.runtime_for_session("session-a")
 

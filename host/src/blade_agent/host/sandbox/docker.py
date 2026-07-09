@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import io
-import json
 import logging
 import tarfile
-import time
+import time  # noqa: F401 - compatibility surface for tests monkeypatching docker.time
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
-from blade_agent.core.protocols.execution import LsEntry
-
+from ._docker_file_daemon import (
+    BAKED_AGENTS_MD_PATH,
+    DAEMON_LOG_FILENAME,
+    DAEMON_MOUNT_PATH,
+    DAEMON_READY_TTL_SECONDS,
+    DAEMON_SOCKET_FILENAME,
+    DockerFileDaemonMixin,
+)
 from ._docker_persistent import (
     LABEL_PERSISTENT,
     LABEL_USER_ID,
@@ -39,7 +44,7 @@ from ._docker_provider_utils import (
     resolve_blade_cli_binary,
 )
 from ._docker_agent_home import install_agent_home
-from ._daemon_client import SandboxDaemonClient, SandboxDaemonError
+from ._daemon_client import SandboxDaemonClient
 from ._docker_deps import DockerDepsMixin
 from ._docker_mount_validation import (
     CONTAINER_HOME,
@@ -52,13 +57,10 @@ from ._docker_stats import (
     docker_operation_source,
     get_docker_client_stats,
     instrument_docker_client,
-    record_docker_client_call,
 )
 from .docker_bg import DockerBackgroundMixin, read_last_active
 from .docker_container_create import DockerContainerCreateMixin
 from .docker_exec import DockerExecMixin
-from .docker_utils import shell_quote
-from .container_spec import CONTAINER_AGENT_HOME
 from ..container_paths import container_workspace_path
 from .docker_runtime import (
     current_container_id,
@@ -78,7 +80,12 @@ _to_thread = asyncio.to_thread
 
 __all__ = [
     "DockerSandboxProvider",
+    "BAKED_AGENTS_MD_PATH",
     "CONTAINER_HOME",
+    "DAEMON_LOG_FILENAME",
+    "DAEMON_MOUNT_PATH",
+    "DAEMON_READY_TTL_SECONDS",
+    "DAEMON_SOCKET_FILENAME",
     "LABEL_PERSISTENT",
     "LABEL_USER_ID",
     "SKILLS_MOUNT_PATH",
@@ -91,6 +98,7 @@ __all__ = [
     "SandboxCommError",
     "SandboxConfig",
     "SandboxCreateError",
+    "SandboxDaemonClient",
     "SandboxError",
     "UpgradeResult",
     "_persistent_deps_installed",
@@ -101,15 +109,9 @@ __all__ = [
     "upgrade_user_computer",
 ]
 
-# 沙盒环境描述烘焙在不被遮蔽的 /opt/blade（见 Dockerfile）。
-# 不能放 /root/.blade —— 持久化 user-home 卷会整体遮蔽 /root，文档读不到。
-BAKED_AGENTS_MD_PATH = "/opt/blade/sandbox-meta/AGENTS.md"
 LABEL_SESSION = "blade.session_id"
 LABEL_TYPE = "blade.sandbox_type"
 LABEL_LAST_ACTIVE = "blade.last_active"
-DAEMON_MOUNT_PATH = "/var/blade/daemon"
-DAEMON_SOCKET_FILENAME = "blade-daemon.sock"
-DAEMON_LOG_FILENAME = "blade-daemon.log"
 
 
 @dataclass
@@ -131,22 +133,36 @@ class SandboxConfig:
     pids_limit: int = 512
     #: 每条 PIPE 原始捕获字节上限（与 SANDBOX_MAX_PIPE_CAPTURE_BYTES 对齐）。
     max_pipe_capture_bytes: int = DEFAULT_MAX_PIPE_CAPTURE_BYTES
-    env_passthrough_prefixes: list[str] = field(default_factory=lambda: [
-        "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
-        "http_proxy", "https_proxy", "no_proxy",
-    ])
+    env_passthrough_prefixes: list[str] = field(
+        default_factory=lambda: [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "no_proxy",
+        ]
+    )
+
 
 class SandboxError(Exception):
     """沙盒错误基类。"""
 
+
 class SandboxCreateError(SandboxError):
     """容器创建失败。"""
+
 
 class SandboxCommError(SandboxError):
     """Docker daemon 通信失败。"""
 
+
 class DockerSandboxProvider(
-    DockerBackgroundMixin, DockerContainerCreateMixin, DockerDepsMixin, DockerExecMixin
+    DockerFileDaemonMixin,
+    DockerBackgroundMixin,
+    DockerContainerCreateMixin,
+    DockerDepsMixin,
+    DockerExecMixin,
 ):
     """Docker 容器沙盒 provider。"""
 
@@ -203,7 +219,9 @@ class DockerSandboxProvider(
         self._containers: dict[str, docker.models.containers.Container] = {}
         self._container_locks: dict[str, asyncio.Lock] = {}
         self._container_ids: dict[str, str] = {}  # sandbox_type → 当前容器 id
-        self._deps_installed: set[tuple[str, str, str, str]] = set()  # (container_id, image_digest, sandbox_type, cache_key)
+        self._deps_installed: set[tuple[str, str, str, str]] = (
+            set()
+        )  # (container_id, image_digest, sandbox_type, cache_key)
         self._image_digests: dict[str, str] = {}  # sandbox_type → image digest
         self._background_run_nonces: dict[str, str] = {}
         self._last_known_background_status: dict[str, dict[str, Any] | None] = {}
@@ -215,6 +233,8 @@ class DockerSandboxProvider(
         self._agents_md_lock = asyncio.Lock()
         self._agents_md_missing = False
         self._daemon_ready_containers: set[str] = set()
+        self._daemon_ready_until: dict[str, float] = {}
+        self._daemon_clients: dict[str, SandboxDaemonClient] = {}
         self._heartbeat_last_flushed_at: dict[str, float] = {}
         self._heartbeat_pending_flushes: dict[str, asyncio.Task[None]] = {}
         self._daemon_run_root = daemon_run_root_for_session(self._session_id)
@@ -253,280 +273,6 @@ class DockerSandboxProvider(
     def root(self) -> Path:
         return self._root
 
-    async def read_file(self, path: str) -> str:
-        container = await self._ensure_container("default")
-        data = await self.read_file_bytes(path, container=container)
-        return data.decode("utf-8", errors="replace")
-
-    async def read_baked_agents_md(self) -> str | None:
-        if self._cached_agents_md is not None:
-            return self._cached_agents_md
-        if self._agents_md_missing:
-            return None
-        async with self._agents_md_lock:
-            if self._cached_agents_md is not None:
-                return self._cached_agents_md
-            if self._agents_md_missing:
-                return None
-            try:
-                content = await self._cat_container_file(BAKED_AGENTS_MD_PATH)
-            except FileNotFoundError:
-                # 镜像必定烘焙了这份文档；读不到说明沙盒镜像与后端版本不一致，
-                # 明确报错而非静默注入空（否则智能体会丢失"已预装能力"上下文）。
-                logger.error(
-                    "沙盒环境描述缺失: %s 不存在，沙盒镜像可能与后端版本不一致",
-                    BAKED_AGENTS_MD_PATH,
-                )
-                self._agents_md_missing = True
-                return None
-            except Exception:
-                logger.warning("failed to read baked AGENTS.md from sandbox", exc_info=True)
-                return None
-            self._cached_agents_md = content
-            return self._cached_agents_md
-
-    async def _cat_container_file(self, path: str) -> str:
-        daemon = await self._maybe_get_daemon_client()
-        if daemon is not None:
-            try:
-                return (await daemon.read_file(path)).decode("utf-8", errors="replace")
-            except Exception:
-                logger.debug(
-                    "sandbox daemon read failed for path=%s, fallback to docker exec",
-                    path,
-                    exc_info=True,
-                )
-        result = await self.execute_command(
-            f"cat {shell_quote(path)}",
-            cwd=self.CONTAINER_SESSION_DIR,
-            timeout=5,
-        )
-        if result.exit_code == 0:
-            return result.output
-        logger.warning(
-            "failed to read file from sandbox: path=%s exit_code=%s output=%s",
-            path,
-            result.exit_code,
-            result.output.strip(),
-        )
-        if result.exit_code == 1:
-            raise FileNotFoundError(path)
-        raise OSError(f"cat exit_code={result.exit_code} for {path}")
-
-    async def read_file_bytes(
-        self,
-        path: str,
-        *,
-        container: docker.models.containers.Container | None = None,
-    ) -> bytes:
-        container = container or await self._ensure_container("default")
-        daemon = await self._maybe_get_daemon_client(container=container)
-        if daemon is not None:
-            try:
-                return await daemon.read_file(path)
-            except Exception:
-                logger.debug(
-                    "sandbox daemon read bytes failed for path=%s, fallback to get_archive",
-                    path,
-                    exc_info=True,
-                )
-        try:
-            bits, _stat = await _to_thread(container.get_archive, path)
-            data = b"".join(bits)
-            with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tar:
-                members = tar.getmembers()
-                if not members or not members[0].isfile():
-                    raise IsADirectoryError(path)
-                file_obj = tar.extractfile(members[0])
-                if file_obj is None:
-                    raise FileNotFoundError(path)
-                return file_obj.read()
-        except FileNotFoundError:
-            raise
-        except IsADirectoryError:
-            raise
-        except Exception as exc:
-            message = str(exc)
-            if "404" in message or "Could not find the file" in message:
-                raise FileNotFoundError(path) from exc
-            raise OSError(f"failed to read sandbox file {path}: {exc}") from exc
-
-    def cached_agents_md(self) -> str | None:
-        return self._cached_agents_md
-
-    async def write_file(self, path: str, content: str) -> None:
-        container = await self._ensure_container("default")
-        normalized_path = path.rstrip("/")
-        if normalized_path in {"", self.CONTAINER_SESSION_DIR, "/root"}:
-            raise IsADirectoryError(path)
-        parent, _, filename = normalized_path.rpartition("/")
-        if not filename:
-            raise IsADirectoryError(path)
-        if not parent:
-            parent = self.CONTAINER_SESSION_DIR
-        daemon = await self._maybe_get_daemon_client(container=container)
-        if daemon is not None:
-            try:
-                await daemon.write_file(normalized_path, content.encode("utf-8"))
-                record_docker_client_call("daemon.write_file.session.ok")
-                return
-            except Exception:
-                record_docker_client_call("daemon.write_file.session.failed")
-                logger.debug("sandbox daemon write failed, fallback to put_archive", exc_info=True)
-        mkdir = await self.execute_command(
-            f"mkdir -p {shell_quote(parent)}",
-            cwd=self.CONTAINER_SESSION_DIR,
-            timeout=10,
-        )
-        if mkdir.exit_code not in (0, None):
-            raise OSError(mkdir.output.strip() or f"failed to create directory {parent}")
-        buf = io.BytesIO()
-        data = content.encode("utf-8")
-        with tarfile.open(fileobj=buf, mode="w") as tar:
-            info = tarfile.TarInfo(name=filename)
-            info.size = len(data)
-            info.mtime = int(time.time())
-            tar.addfile(info, io.BytesIO(data))
-        buf.seek(0)
-        with docker_operation_source("containers.put_archive", "write_file_fallback"):
-            await _to_thread(container.put_archive, parent, buf)
-
-    async def list_directory(self, path: str = ".") -> list[LsEntry]:
-        daemon = await self._maybe_get_daemon_client()
-        if daemon is not None:
-            try:
-                return await daemon.list_dir(path)
-            except Exception:
-                logger.debug("sandbox daemon list failed, fallback to docker exec", exc_info=True)
-        command = (
-            "python3 - <<'PY'\n"
-            "import json, os, sys\n"
-            f"path = {path!r}\n"
-            "try:\n"
-            "    names = sorted(os.listdir(path))\n"
-            "except FileNotFoundError:\n"
-            "    raise SystemExit(2)\n"
-            "rows = []\n"
-            "for name in names:\n"
-            "    full = os.path.join(path, name)\n"
-            "    try:\n"
-            "        st = os.stat(full)\n"
-            "    except OSError:\n"
-            "        continue\n"
-            "    rows.append({'name': name, 'is_dir': os.path.isdir(full), 'size': st.st_size})\n"
-            "print(json.dumps(rows, ensure_ascii=False))\n"
-            "PY"
-        )
-        result = await self.execute_command(command, cwd=self.CONTAINER_SESSION_DIR, timeout=10)
-        if result.exit_code == 2:
-            raise FileNotFoundError(path)
-        if result.exit_code not in (0, None):
-            raise OSError(result.output.strip() or f"failed to list {path}")
-        rows = json.loads(result.output or "[]")
-        return [
-            LsEntry(
-                name=str(row["name"]),
-                is_dir=bool(row["is_dir"]),
-                size=int(row["size"]),
-            )
-            for row in rows
-        ]
-
-    def _host_daemon_socket_path(self) -> Path:
-        return self._daemon_run_root / DAEMON_SOCKET_FILENAME
-
-    def _container_daemon_socket_path(self) -> str:
-        return f"{DAEMON_MOUNT_PATH}/{DAEMON_SOCKET_FILENAME}"
-
-    def _container_daemon_log_path(self) -> str:
-        return f"{DAEMON_MOUNT_PATH}/{DAEMON_LOG_FILENAME}"
-
-    async def _maybe_get_daemon_client(
-        self,
-        *,
-        container: docker.models.containers.Container | None = None,
-    ) -> SandboxDaemonClient | None:
-        if not self._config.daemon_enabled:
-            record_docker_client_call("daemon.client.disabled")
-            return None
-        try:
-            client = await self._ensure_daemon(container=container)
-            record_docker_client_call("daemon.client.ready")
-            return client
-        except Exception:
-            record_docker_client_call("daemon.client.unavailable")
-            logger.debug("sandbox daemon unavailable, use docker fallback", exc_info=True)
-            return None
-
-    async def _ensure_daemon(
-        self,
-        *,
-        container: docker.models.containers.Container | None = None,
-    ) -> SandboxDaemonClient:
-        container = container or await self._ensure_container("default")
-        container_id = container.id or container.short_id or ""
-        client = SandboxDaemonClient(socket_path=self._host_daemon_socket_path())
-        if container_id in self._daemon_ready_containers:
-            try:
-                await asyncio.wait_for(client.ping(), timeout=1.0)
-                record_docker_client_call("daemon.ping.cached_ready")
-                return client
-            except Exception:
-                record_docker_client_call("daemon.ping.cached_failed")
-                self._daemon_ready_containers.discard(container_id)
-        await self._ensure_daemon_started(container)
-        try:
-            await asyncio.wait_for(client.ping(), timeout=1.0)
-            self._daemon_ready_containers.add(container_id)
-            record_docker_client_call("daemon.ping.ready_after_start")
-            return client
-        except Exception as exc:
-            record_docker_client_call("daemon.ping.start_failed")
-            raise SandboxDaemonError("sandbox daemon did not become ready after start") from exc
-
-    async def _start_daemon_process(self, container: docker.models.containers.Container) -> None:
-        record_docker_client_call("daemon.start.attempt")
-        sock_path = self._container_daemon_socket_path()
-        log_path = self._container_daemon_log_path()
-        command = (
-            f"mkdir -p {shell_quote(DAEMON_MOUNT_PATH)} && "
-            f"rm -f {shell_quote(sock_path)} && "
-            f"nohup /usr/local/bin/blade daemon "
-            f"--sock {shell_quote(sock_path)} "
-            f"--workspace {shell_quote(self.CONTAINER_SESSION_DIR)} "
-            f"--home {shell_quote(CONTAINER_AGENT_HOME)} "
-            f">{shell_quote(log_path)} 2>&1 </dev/null &"
-        )
-        result = await _to_thread(
-            container.exec_run,
-            cmd=["sh", "-lc", command],
-        )
-        exit_code = getattr(result, "exit_code", None)
-        if exit_code not in (0, None):
-            output = getattr(result, "output", b"")
-            record_docker_client_call("daemon.start.exit_nonzero")
-            raise SandboxDaemonError(
-                f"start sandbox daemon failed: exit_code={exit_code} output={output!r}"
-            )
-        record_docker_client_call("daemon.start.ok")
-
-    async def _ensure_daemon_started(self, container: docker.models.containers.Container) -> None:
-        if not self._config.daemon_enabled:
-            return
-        if not hasattr(container, "exec_run"):
-            record_docker_client_call("daemon.start.skipped_no_exec_run")
-            logger.debug("container has no exec_run, skip starting sandbox daemon")
-            return
-        container_id = container.id or container.short_id or ""
-        if container_id in self._daemon_ready_containers:
-            record_docker_client_call("daemon.start.skipped_already_ready")
-            return
-        try:
-            await self._start_daemon_process(container)
-        except Exception:
-            record_docker_client_call("daemon.start.failed")
-            logger.debug("failed to start sandbox daemon; keep docker fallback", exc_info=True)
-
     async def start(self) -> None:
         """Provider 级准备。不预创建容器，保持懒创建语义。"""
         # 懒创建：容器仅在首次 _ensure_container 时创建
@@ -553,23 +299,28 @@ class DockerSandboxProvider(
                     await _to_thread(container.remove, force=True)
                     logger.info(
                         "已停止容器: id=%s, session=%s, type=%s",
-                        container.short_id, self._session_id, sandbox_type,
+                        container.short_id,
+                        self._session_id,
+                        sandbox_type,
                     )
                     # 删除成功，清理该类型的状态
                     del self._containers[sandbox_type]
                     self._container_ids.pop(sandbox_type, None)
                     self._container_locks.pop(sandbox_type, None)
                     self._deps_installed = {
-                        entry for entry in self._deps_installed
+                        entry
+                        for entry in self._deps_installed
                         if entry[2] != sandbox_type
                     }
                     self._image_digests.pop(sandbox_type, None)
                 except Exception as exc:
                     logger.warning(
                         "停止容器 %s 失败，保留跟踪以便 reap_orphans 兜底: %s",
-                        container.short_id, exc,
+                        container.short_id,
+                        exc,
                     )
         finally:
+            await self._close_daemon_clients()
             if self._docker_client is not None:
                 try:
                     await _to_thread(self._docker_client.close)
@@ -579,6 +330,7 @@ class DockerSandboxProvider(
 
     async def disconnect(self) -> None:
         """Close the Docker client without stopping or removing containers."""
+        await self._close_daemon_clients()
         if self._docker_client is None:
             return
         try:
@@ -591,7 +343,8 @@ class DockerSandboxProvider(
     # ------------------------------------------------------------------
 
     async def _ensure_container(
-        self, sandbox_type: str = "default",
+        self,
+        sandbox_type: str = "default",
     ) -> docker.models.containers.Container:
         """获取或创建指定类型的容器。per-type asyncio.Lock 保护。"""
         if self._is_persistent:
@@ -608,7 +361,9 @@ class DockerSandboxProvider(
                 old_id = container.short_id
                 logger.warning(
                     "容器 %s (session=%s, type=%s) 不健康，重建",
-                    old_id, self._session_id, sandbox_type,
+                    old_id,
+                    self._session_id,
+                    sandbox_type,
                 )
                 try:
                     await _to_thread(container.remove, force=True)
@@ -621,7 +376,8 @@ class DockerSandboxProvider(
                         # reap_orphans 根据 label 扫描兜底回收。
                         logger.warning(
                             "移除不健康容器 %s 失败，保留跟踪状态: %s",
-                            old_id, exc,
+                            old_id,
+                            exc,
                         )
                         raise SandboxError(
                             f"容器 {old_id} 不健康且无法移除，sandbox_type={sandbox_type}"
@@ -636,18 +392,21 @@ class DockerSandboxProvider(
                 self._container_ids.pop(sandbox_type, None)
                 self._image_digests.pop(sandbox_type, None)
                 self._deps_installed = {
-                    entry for entry in self._deps_installed
-                    if entry[2] != sandbox_type
+                    entry for entry in self._deps_installed if entry[2] != sandbox_type
                 }
 
             existing = await self._find_existing_session_container(sandbox_type)
             if existing is not None and await self._is_healthy(existing):
                 logger.info(
                     "复用已存在容器: id=%s, session=%s, type=%s",
-                    existing.short_id, self._session_id, sandbox_type,
+                    existing.short_id,
+                    self._session_id,
+                    sandbox_type,
                 )
                 self._containers[sandbox_type] = existing
-                self._container_ids[sandbox_type] = existing.id or existing.short_id or ""
+                self._container_ids[sandbox_type] = (
+                    existing.id or existing.short_id or ""
+                )
                 return existing
 
             container = await self._create_container(
@@ -661,7 +420,8 @@ class DockerSandboxProvider(
             previous_id = self._container_ids.get(sandbox_type)
             if previous_id is not None and previous_id != container_id:
                 self._deps_installed = {
-                    entry for entry in self._deps_installed
+                    entry
+                    for entry in self._deps_installed
                     if not (entry[2] == sandbox_type and entry[0] != container_id)
                 }
             self._container_ids[sandbox_type] = container_id
@@ -699,11 +459,14 @@ class DockerSandboxProvider(
             ],
         }
         try:
-            containers = await _to_thread(client.containers.list, all=True, filters=filters)
+            containers = await _to_thread(
+                client.containers.list, all=True, filters=filters
+            )
         except Exception:
             logger.debug(
                 "查找已有容器失败: session=%s, type=%s",
-                self._session_id, sandbox_type,
+                self._session_id,
+                sandbox_type,
                 exc_info=True,
             )
             return None
@@ -713,13 +476,16 @@ class DockerSandboxProvider(
         return None
 
     async def _ensure_persistent_container(
-        self, sandbox_type: str,
+        self,
+        sandbox_type: str,
     ) -> docker.models.containers.Container:
         assert self._user_id is not None
         import docker.errors
 
         name = self._build_container_name(sandbox_type)
-        lock = _persistent_container_locks.setdefault(_persistent_lock_key(self._user_id, sandbox_type), asyncio.Lock())
+        lock = _persistent_container_locks.setdefault(
+            _persistent_lock_key(self._user_id, sandbox_type), asyncio.Lock()
+        )
         async with lock:
             container = self._containers.get(sandbox_type)
             if container is not None and await self._is_healthy(container):
@@ -728,7 +494,9 @@ class DockerSandboxProvider(
             client = self._get_client()
             try:
                 container = await _to_thread(client.containers.get, name)
-                if persistent_container_mount_mismatch(self, container, sandbox_type, SandboxCreateError):
+                if persistent_container_mount_mismatch(
+                    self, container, sandbox_type, SandboxCreateError
+                ):
                     old_id = container.id or container.short_id or name
                     if container.status == "running":
                         raise SandboxCreateError(
@@ -737,10 +505,16 @@ class DockerSandboxProvider(
                         )
                     logger.warning(
                         "持久沙盒容器 %s 的挂载已过期，移除后重建 (user=%s, type=%s)",
-                        old_id, self._user_id, sandbox_type,
+                        old_id,
+                        self._user_id,
+                        sandbox_type,
                     )
-                    await self._remove_stale_persistent_container(container, sandbox_type, old_id)
-                    container = await self._create_persistent_container_with_retry(sandbox_type, name)
+                    await self._remove_stale_persistent_container(
+                        container, sandbox_type, old_id
+                    )
+                    container = await self._create_persistent_container_with_retry(
+                        sandbox_type, name
+                    )
                 if container.status != "running":
                     try:
                         await _to_thread(container.start)
@@ -751,12 +525,21 @@ class DockerSandboxProvider(
                         old_id = container.id or container.short_id or name
                         logger.warning(
                             "持久沙盒容器 %s 启动时挂载失败，移除后重建 (user=%s, type=%s): %s",
-                            old_id, self._user_id, sandbox_type, exc,
+                            old_id,
+                            self._user_id,
+                            sandbox_type,
+                            exc,
                         )
-                        await self._remove_stale_persistent_container(container, sandbox_type, old_id)
-                        container = await self._create_persistent_container_with_retry(sandbox_type, name)
+                        await self._remove_stale_persistent_container(
+                            container, sandbox_type, old_id
+                        )
+                        container = await self._create_persistent_container_with_retry(
+                            sandbox_type, name
+                        )
             except docker.errors.NotFound:
-                container = await self._create_persistent_container_with_retry(sandbox_type, name)
+                container = await self._create_persistent_container_with_retry(
+                    sandbox_type, name
+                )
 
             await self._install_blade_cli_binary(container)
             # 复用已存在的持久容器时也要刷新全局 agent home，否则旧容器或
@@ -782,7 +565,9 @@ class DockerSandboxProvider(
             )
             return container
 
-    def _clear_persistent_container_state(self, sandbox_type: str, container_id: str) -> None:
+    def _clear_persistent_container_state(
+        self, sandbox_type: str, container_id: str
+    ) -> None:
         self._containers.pop(sandbox_type, None)
         self._container_ids.pop(sandbox_type, None)
         self._image_digests.pop(sandbox_type, None)
@@ -829,7 +614,9 @@ class DockerSandboxProvider(
                 return await _to_thread(client.containers.get, name)
             raise
 
-    async def _install_blade_cli_binary(self, container: docker.models.containers.Container) -> None:
+    async def _install_blade_cli_binary(
+        self, container: docker.models.containers.Container
+    ) -> None:
         source = self._resolve_blade_cli_binary()
         if source is None:
             return
@@ -843,14 +630,20 @@ class DockerSandboxProvider(
         archive.seek(0)
         try:
             with docker_operation_source("containers.put_archive", "install_blade_cli"):
-                await _to_thread(container.put_archive, "/usr/local/bin", archive.getvalue())
+                await _to_thread(
+                    container.put_archive, "/usr/local/bin", archive.getvalue()
+                )
         except Exception as exc:
             raise SandboxCreateError(f"安装 Blade CLI 到沙盒失败: {exc}") from exc
         logger.info("已安装最新 Blade CLI 到沙盒: source=%s", source)
 
     def _resolve_blade_cli_binary(self) -> Path | None:
         default_path = resolve_blade_cli_binary()
-        return default_path if default_path is not None and default_path.is_file() else None
+        return (
+            default_path
+            if default_path is not None and default_path.is_file()
+            else None
+        )
 
     def _build_container_name(self, sandbox_type: str) -> str:
         return build_provider_container_name(
@@ -915,7 +708,8 @@ class DockerSandboxProvider(
         return resolve_container_user()
 
     async def _is_healthy(
-        self, container: docker.models.containers.Container,
+        self,
+        container: docker.models.containers.Container,
     ) -> bool:
         """检查容器是否仍然健康（running）。
 

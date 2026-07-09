@@ -10,11 +10,20 @@ import pytest
 import blade_agent.host.sandbox.docker as docker_module
 import blade_agent.host.sandbox._docker_helpers as docker_helpers_module
 import blade_agent.host.sandbox.docker_runtime as docker_runtime_module
-from blade_agent.host.sandbox._docker_mount_validation import expected_persistent_mount_sources
-from blade_agent.host.sandbox._docker_persistent import resolve_newest_local_sandbox_image
-from blade_agent.host.sandbox._docker_persistent import read_persistent_container_version
+from blade_agent.host.sandbox._docker_mount_validation import (
+    expected_persistent_mount_sources,
+)
+from blade_agent.host.sandbox._docker_persistent import (
+    resolve_newest_local_sandbox_image,
+)
+from blade_agent.host.sandbox._docker_persistent import (
+    read_persistent_container_version,
+)
 from blade_agent.host.sandbox.docker import DockerSandboxProvider, SandboxConfig
-from blade_agent.host.sandbox.docker_bg import BACKGROUND_MOUNT_PATH, SUPERVISOR_CONTAINER_PATH
+from blade_agent.host.sandbox.docker_bg import (
+    BACKGROUND_MOUNT_PATH,
+    SUPERVISOR_CONTAINER_PATH,
+)
 from blade_agent.host.sandbox.docker_runtime import CurrentContainerMount
 
 
@@ -64,6 +73,31 @@ class _FakeContainer:
         return True
 
 
+class _FakeDaemonClient:
+    instances: list["_FakeDaemonClient"] = []
+
+    def __init__(self, socket_path: Path) -> None:
+        self.socket_path = socket_path
+        self.ping_calls = 0
+        self.closed = False
+        self.busy = False
+        self.__class__.instances.append(self)
+
+    @property
+    def is_closed(self) -> bool:
+        return self.closed
+
+    @property
+    def is_busy(self) -> bool:
+        return self.busy
+
+    async def ping(self) -> None:
+        self.ping_calls += 1
+
+    async def close(self) -> None:
+        self.closed = True
+
+
 class _ArchiveContainer:
     def __init__(self, members: list[tuple[str, bytes | None]]) -> None:
         self._members = members
@@ -107,7 +141,9 @@ class _FakeContainers:
     def get(self, name: str) -> _FakeContainer:
         return self.by_name[name]
 
-    def list(self, all: bool = False, filters: dict | None = None) -> list[_FakeContainer]:
+    def list(
+        self, all: bool = False, filters: dict | None = None
+    ) -> list[_FakeContainer]:
         del all
         containers = [*self.created, *self.by_name.values()]
         filters = filters or {}
@@ -130,7 +166,10 @@ class _FakeContainers:
                 continue
             if volume is not None:
                 mounts = getattr(container, "attrs", {}).get("Mounts", [])
-                if not any(mount.get("Name") == volume or mount.get("Source") == volume for mount in mounts):
+                if not any(
+                    mount.get("Name") == volume or mount.get("Source") == volume
+                    for mount in mounts
+                ):
                     continue
             result.append(container)
         return result
@@ -147,7 +186,9 @@ class _FakeClient:
         self.closed = True
 
 
-def _expected_extra_mounts(base: Path, daemon_run_root: Path) -> dict[str, dict[str, str]]:
+def _expected_extra_mounts(
+    base: Path, daemon_run_root: Path
+) -> dict[str, dict[str, str]]:
     return {
         str(base / ".blade" / "supervisor" / "supervisor.sh"): {
             "bind": SUPERVISOR_CONTAINER_PATH,
@@ -173,8 +214,12 @@ def _expected_temp_root_mount(workspace_source: Path) -> dict[str, dict[str, str
     }
 
 
-def _persistent_mounts_for_provider(provider: DockerSandboxProvider) -> list[dict[str, str]]:
-    sources = expected_persistent_mount_sources(provider, "default", docker_module.SandboxCreateError)
+def _persistent_mounts_for_provider(
+    provider: DockerSandboxProvider,
+) -> list[dict[str, str]]:
+    sources = expected_persistent_mount_sources(
+        provider, "default", docker_module.SandboxCreateError
+    )
     return [
         {"Source": source, "Destination": destination}
         for destination, source in sources.items()
@@ -182,14 +227,20 @@ def _persistent_mounts_for_provider(provider: DockerSandboxProvider) -> list[dic
 
 
 def _linux_elf_header_for_current_arch() -> bytes:
-    machine = 183 if docker_helpers_module.platform.machine().lower() in {"aarch64", "arm64"} else 62
+    machine = (
+        183
+        if docker_helpers_module.platform.machine().lower() in {"aarch64", "arm64"}
+        else 62
+    )
     return b"\x7fELF\x02\x01\x01" + (b"\x00" * 11) + machine.to_bytes(2, "little")
 
 
 def test_resolve_newest_local_sandbox_image_keeps_latest_tag() -> None:
-    image = _FakeImage([
-        "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v0.0.8",
-    ])
+    image = _FakeImage(
+        [
+            "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v0.0.8",
+        ]
+    )
     client = SimpleNamespace(images=SimpleNamespace(list=lambda name=None: [image]))
 
     result = resolve_newest_local_sandbox_image(
@@ -201,7 +252,9 @@ def test_resolve_newest_local_sandbox_image_keeps_latest_tag() -> None:
 
 
 @pytest.mark.asyncio
-async def test_disconnect_closes_docker_client_without_stopping_containers(tmp_path: Path) -> None:
+async def test_disconnect_closes_docker_client_without_stopping_containers(
+    tmp_path: Path,
+) -> None:
     provider = DockerSandboxProvider(
         root=tmp_path,
         image="blade-sandbox:default",
@@ -220,11 +273,202 @@ async def test_disconnect_closes_docker_client_without_stopping_containers(tmp_p
     assert fake_container.removed is False
 
 
+@pytest.mark.asyncio
+async def test_daemon_ready_cache_skips_ping_on_hot_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _FakeDaemonClient.instances = []
+    provider = DockerSandboxProvider(
+        root=tmp_path,
+        image="blade-sandbox:default",
+        session_id="session-daemon-cache",
+        config=SandboxConfig(image="blade-sandbox:default", daemon_enabled=True),
+    )
+    container = _FakeContainer()
+    start_calls = 0
+
+    async def _ensure_container(_sandbox_type: str = "default") -> _FakeContainer:
+        return container
+
+    async def _start_daemon_process(_container: _FakeContainer) -> None:
+        nonlocal start_calls
+        start_calls += 1
+
+    monkeypatch.setattr(docker_module, "SandboxDaemonClient", _FakeDaemonClient)
+    monkeypatch.setattr(provider, "_ensure_container", _ensure_container)
+    monkeypatch.setattr(provider, "_start_daemon_process", _start_daemon_process)
+
+    first = await provider._maybe_get_daemon_client()
+    second = await provider._maybe_get_daemon_client(container=container)
+
+    assert first is second
+    assert start_calls == 1
+    assert len(_FakeDaemonClient.instances) == 1
+    assert _FakeDaemonClient.instances[0].ping_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_daemon_cached_ping_failure_restores_recovered_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _FakeDaemonClient.instances = []
+    provider = DockerSandboxProvider(
+        root=tmp_path,
+        image="blade-sandbox:default",
+        session_id="session-daemon-recover",
+        config=SandboxConfig(image="blade-sandbox:default", daemon_enabled=True),
+    )
+    container = _FakeContainer()
+    provider._daemon_run_root.mkdir(parents=True, exist_ok=True)
+    for socket_path in provider._daemon_run_root.glob("blade-daemon*.sock"):
+        socket_path.unlink()
+    provider._host_daemon_socket_path(container.id).touch()
+    stale_client = _FakeDaemonClient(provider._host_daemon_socket_path(container.id))
+    provider._daemon_clients[container.id] = stale_client
+    provider._daemon_ready_containers.add(container.id)
+    provider._daemon_ready_until[container.id] = 0.0
+
+    async def _fail_cached_ping() -> None:
+        stale_client.ping_calls += 1
+        raise RuntimeError("stale socket")
+
+    stale_client.ping = _fail_cached_ping  # type: ignore[method-assign]
+
+    async def _ensure_container(_sandbox_type: str = "default") -> _FakeContainer:
+        return container
+
+    monkeypatch.setattr(docker_module, "SandboxDaemonClient", _FakeDaemonClient)
+    monkeypatch.setattr(provider, "_ensure_container", _ensure_container)
+
+    recovered = await provider._ensure_daemon(container=container)
+
+    assert stale_client.closed is True
+    assert recovered is not stale_client
+    assert provider._daemon_clients[container.id] is recovered
+    assert recovered.ping_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_daemon_existing_socket_is_scoped_to_requested_container(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _FakeDaemonClient.instances = []
+    provider = DockerSandboxProvider(
+        root=tmp_path,
+        image="blade-sandbox:default",
+        session_id="session-daemon-isolation",
+        config=SandboxConfig(image="blade-sandbox:default", daemon_enabled=True),
+    )
+    container_a = _FakeContainer()
+    container_a.id = "cid-a"
+    container_a.short_id = "cid-a"
+    container_b = _FakeContainer()
+    container_b.id = "cid-b"
+    container_b.short_id = "cid-b"
+    provider._daemon_run_root.mkdir(parents=True, exist_ok=True)
+    for socket_path in provider._daemon_run_root.glob("blade-daemon*.sock"):
+        socket_path.unlink()
+    provider._host_daemon_socket_path(container_b.id).touch()
+    start_calls: list[str] = []
+
+    async def _start_daemon_process(container: _FakeContainer) -> None:
+        start_calls.append(container.id)
+        provider._host_daemon_socket_path(container.id).touch()
+
+    monkeypatch.setattr(docker_module, "SandboxDaemonClient", _FakeDaemonClient)
+    monkeypatch.setattr(provider, "_start_daemon_process", _start_daemon_process)
+
+    recovered = await provider._ensure_daemon(container=container_a)
+
+    assert start_calls == ["cid-a"]
+    assert recovered.socket_path == provider._host_daemon_socket_path(container_a.id)
+    assert recovered.socket_path != provider._host_daemon_socket_path(container_b.id)
+    assert provider._daemon_clients[container_a.id] is recovered
+
+
+def test_daemon_socket_filename_uses_short_container_hash(tmp_path: Path) -> None:
+    provider = DockerSandboxProvider(
+        root=tmp_path,
+        image="blade-sandbox:default",
+        session_id="session-daemon-path-length",
+        config=SandboxConfig(image="blade-sandbox:default", daemon_enabled=True),
+    )
+    container_id = "a" * 64
+
+    path = provider._host_daemon_socket_path(container_id)
+
+    assert path.name.startswith("blade-daemon-")
+    assert path.name.endswith(".sock")
+    assert container_id not in path.name
+    assert len(path.name) == len("blade-daemon-000000000000.sock")
+
+
+def test_baked_agents_md_cache_key_tracks_container_generation(tmp_path: Path) -> None:
+    temp_provider = DockerSandboxProvider(
+        root=tmp_path / "temp",
+        image="blade-sandbox:v1",
+        session_id="session-agents-cache-temp",
+    )
+    persistent_provider = DockerSandboxProvider(
+        root=tmp_path / "persistent",
+        image="blade-sandbox:latest",
+        session_id="session-agents-cache-persistent",
+        user_id="user-1",
+        is_persistent=True,
+    )
+
+    assert temp_provider.baked_agents_md_cache_key() is None
+    assert persistent_provider.baked_agents_md_cache_key() is None
+
+    temp_provider._container_ids["default"] = "cid-1"
+    temp_provider._image_digests["default"] = "digest-1"
+    persistent_provider._container_ids["default"] = "cid-1"
+    persistent_provider._image_digests["default"] = "digest-1"
+
+    assert temp_provider.baked_agents_md_cache_key() == (
+        "image=blade-sandbox:v1|digest=digest-1|container=cid-1"
+    )
+    assert persistent_provider.baked_agents_md_cache_key() == (
+        "image=blade-sandbox:latest|digest=digest-1|container=cid-1"
+    )
+
+
+@pytest.mark.asyncio
+async def test_daemon_busy_client_uses_docker_fallback_without_ping_or_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _FakeDaemonClient.instances = []
+    provider = DockerSandboxProvider(
+        root=tmp_path,
+        image="blade-sandbox:default",
+        session_id="session-daemon-busy",
+        config=SandboxConfig(image="blade-sandbox:default", daemon_enabled=True),
+    )
+    container = _FakeContainer()
+    client = _FakeDaemonClient(provider._host_daemon_socket_path(container.id))
+    client.busy = True
+    provider._daemon_clients[container.id] = client
+    provider._daemon_ready_containers.add(container.id)
+    provider._daemon_ready_until[container.id] = 0.0
+
+    async def _ensure_container(_sandbox_type: str = "default") -> _FakeContainer:
+        return container
+
+    monkeypatch.setattr(provider, "_ensure_container", _ensure_container)
+
+    assert await provider._maybe_get_daemon_client() is None
+    assert client.ping_calls == 0
+    assert client.closed is False
+    assert provider._daemon_clients[container.id] is client
+
+
 def test_resolve_newest_local_sandbox_image_upgrades_semver_tag() -> None:
-    image = _FakeImage([
-        "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v0.0.8",
-        "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v0.0.9",
-    ])
+    image = _FakeImage(
+        [
+            "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v0.0.8",
+            "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v0.0.9",
+        ]
+    )
     client = SimpleNamespace(images=SimpleNamespace(list=lambda name=None: [image]))
 
     result = resolve_newest_local_sandbox_image(
@@ -232,7 +476,10 @@ def test_resolve_newest_local_sandbox_image_upgrades_semver_tag() -> None:
         "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v0.0.8",
     )
 
-    assert result == ("registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v0.0.9", (0, 0, 9))
+    assert result == (
+        "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:v0.0.9",
+        (0, 0, 9),
+    )
 
 
 def test_persistent_container_name_is_session_scoped(tmp_path: Path) -> None:
@@ -253,8 +500,12 @@ def test_persistent_container_name_is_session_scoped(tmp_path: Path) -> None:
         user_id="user-1",
     )
 
-    assert first._build_container_name("default") == "blade-user-user-1-default-session-a"
-    assert second._build_container_name("default") == "blade-user-user-1-default-session-b"
+    assert (
+        first._build_container_name("default") == "blade-user-user-1-default-session-a"
+    )
+    assert (
+        second._build_container_name("default") == "blade-user-user-1-default-session-b"
+    )
 
 
 def test_read_persistent_container_version_finds_session_scoped_container() -> None:
@@ -279,7 +530,9 @@ def test_read_persistent_container_version_finds_session_scoped_container() -> N
     assert version == "latest"
 
 
-def test_read_persistent_container_version_returns_oldest_session_scoped_version() -> None:
+def test_read_persistent_container_version_returns_oldest_session_scoped_version() -> (
+    None
+):
     client = _FakeClient()
     for session_id, tag in [("session-a", "v0.0.8"), ("session-b", "v0.0.9")]:
         container = _FakeContainer()
@@ -315,15 +568,19 @@ async def test_read_file_bytes_rejects_directory_archives(tmp_path: Path) -> Non
     with pytest.raises(IsADirectoryError):
         await provider.read_file_bytes(
             f"{_container_workspace('session-archive-dir')}/reports",
-            container=_ArchiveContainer([
-                ("reports", None),
-                ("reports/first.txt", b"wrong"),
-            ]),
+            container=_ArchiveContainer(
+                [
+                    ("reports", None),
+                    ("reports/first.txt", b"wrong"),
+                ]
+            ),
         )
 
 
 @pytest.mark.asyncio
-async def test_write_file_rejects_sandbox_root_targets(tmp_path: Path, monkeypatch) -> None:
+async def test_write_file_rejects_sandbox_root_targets(
+    tmp_path: Path, monkeypatch
+) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     provider = DockerSandboxProvider(
@@ -345,7 +602,9 @@ async def test_write_file_rejects_sandbox_root_targets(tmp_path: Path, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_create_container_translates_workspace_bind_source(tmp_path: Path, monkeypatch) -> None:
+async def test_create_container_translates_workspace_bind_source(
+    tmp_path: Path, monkeypatch
+) -> None:
     container_workspace = tmp_path / "container-workspace"
     user_workspace = container_workspace / "session-a" / "workspace"
     host_workspace = tmp_path / "host-workspace"
@@ -381,14 +640,18 @@ async def test_create_container_translates_workspace_bind_source(tmp_path: Path,
             "bind": _container_workspace("session-a"),
             "mode": "rw",
         },
-        **_expected_extra_mounts(host_workspace / "session-a", provider._daemon_run_root),
+        **_expected_extra_mounts(
+            host_workspace / "session-a", provider._daemon_run_root
+        ),
         **_expected_temp_root_mount(host_workspace / "session-a" / "workspace"),
     }
     assert call["working_dir"] == _container_workspace("session-a")
 
 
 @pytest.mark.asyncio
-async def test_create_container_translates_named_volume_mount_source(tmp_path: Path, monkeypatch) -> None:
+async def test_create_container_translates_named_volume_mount_source(
+    tmp_path: Path, monkeypatch
+) -> None:
     container_workspace = tmp_path / "container-workspace"
     user_workspace = container_workspace / "session-b" / "workspace"
     volume_mountpoint = tmp_path / "docker-volumes" / "agent-workspace"
@@ -425,7 +688,9 @@ async def test_create_container_translates_named_volume_mount_source(tmp_path: P
             "bind": _container_workspace("session-b"),
             "mode": "rw",
         },
-        **_expected_extra_mounts(volume_mountpoint / "session-b", provider._daemon_run_root),
+        **_expected_extra_mounts(
+            volume_mountpoint / "session-b", provider._daemon_run_root
+        ),
         **_expected_temp_root_mount(volume_mountpoint / "session-b" / "workspace"),
     }
     assert call["working_dir"] == _container_workspace("session-b")
@@ -447,7 +712,9 @@ async def test_create_container_keeps_existing_path_when_not_running_in_containe
     fake_client = _FakeClient()
     provider._docker_client = fake_client
     monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
-    monkeypatch.setattr(docker_module, "load_current_container_mounts", lambda _client: ())
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: ()
+    )
 
     await provider._create_container("default")
 
@@ -457,7 +724,9 @@ async def test_create_container_keeps_existing_path_when_not_running_in_containe
             "bind": _container_workspace("session-c"),
             "mode": "rw",
         },
-        **_expected_extra_mounts(user_workspace.resolve().parent, provider._daemon_run_root),
+        **_expected_extra_mounts(
+            user_workspace.resolve().parent, provider._daemon_run_root
+        ),
         **_expected_temp_root_mount(user_workspace.resolve()),
     }
 
@@ -477,7 +746,9 @@ async def test_create_container_fails_fast_when_mounts_do_not_cover_workspace(
     )
     provider._docker_client = _FakeClient()
     monkeypatch.setattr(docker_module, "current_container_id", lambda: "cid-current")
-    monkeypatch.setattr(docker_module, "load_current_container_mounts", lambda _client: ())
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: ()
+    )
 
     with pytest.raises(
         docker_module.SandboxCreateError,
@@ -515,7 +786,9 @@ async def test_create_container_fails_fast_when_mount_inspection_errors(
 
 
 @pytest.mark.asyncio
-async def test_create_container_uses_root_by_default(tmp_path: Path, monkeypatch) -> None:
+async def test_create_container_uses_root_by_default(
+    tmp_path: Path, monkeypatch
+) -> None:
     user_workspace = tmp_path / "workspace" / "session-d" / "workspace"
     user_workspace.mkdir(parents=True)
 
@@ -528,7 +801,9 @@ async def test_create_container_uses_root_by_default(tmp_path: Path, monkeypatch
     fake_client = _FakeClient()
     provider._docker_client = fake_client
     monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
-    monkeypatch.setattr(docker_module, "load_current_container_mounts", lambda _client: ())
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: ()
+    )
 
     await provider._create_container("default")
 
@@ -690,7 +965,9 @@ async def test_create_container_keeps_single_workspace_volume_when_skills_dir_ex
     fake_client = _FakeClient()
     provider._docker_client = fake_client
     monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
-    monkeypatch.setattr(docker_module, "load_current_container_mounts", lambda _client: ())
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: ()
+    )
 
     await provider._create_container("default")
 
@@ -700,7 +977,9 @@ async def test_create_container_keeps_single_workspace_volume_when_skills_dir_ex
             "bind": _container_workspace("session-e"),
             "mode": "rw",
         },
-        **_expected_extra_mounts(user_workspace.resolve().parent, provider._daemon_run_root),
+        **_expected_extra_mounts(
+            user_workspace.resolve().parent, provider._daemon_run_root
+        ),
         **_expected_temp_root_mount(user_workspace.resolve()),
     }
     assert len(call["volumes"]) == 5
@@ -725,7 +1004,9 @@ async def test_create_container_installs_blade_cli_binary(
     fake_client = _FakeClient()
     provider._docker_client = fake_client
     monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
-    monkeypatch.setattr(docker_module, "load_current_container_mounts", lambda _client: ())
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: ()
+    )
 
     await provider._create_container("default")
 
@@ -740,7 +1021,9 @@ def test_default_blade_cli_binary_path_uses_local_linux_blade(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     project_root = tmp_path / "repo"
-    module_path = project_root / "host" / "src" / "blade_agent" / "host" / "sandbox" / "docker.py"
+    module_path = (
+        project_root / "host" / "src" / "blade_agent" / "host" / "sandbox" / "docker.py"
+    )
     blade_binary = project_root / "cli" / "dist" / "blade"
     module_path.parent.mkdir(parents=True)
     blade_binary.parent.mkdir(parents=True)
@@ -755,7 +1038,9 @@ def test_default_blade_cli_binary_path_builds_missing_linux_blade(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     project_root = tmp_path / "repo"
-    module_path = project_root / "host" / "src" / "blade_agent" / "host" / "sandbox" / "docker.py"
+    module_path = (
+        project_root / "host" / "src" / "blade_agent" / "host" / "sandbox" / "docker.py"
+    )
     cli_dir = project_root / "cli"
     blade_binary = cli_dir / "dist" / "blade"
     module_path.parent.mkdir(parents=True)
@@ -770,7 +1055,10 @@ def test_default_blade_cli_binary_path_builds_missing_linux_blade(
 
     monkeypatch.setattr(docker_helpers_module.subprocess, "run", _fake_run)
 
-    assert docker_helpers_module.default_blade_cli_binary_path(build_if_missing=True) == blade_binary
+    assert (
+        docker_helpers_module.default_blade_cli_binary_path(build_if_missing=True)
+        == blade_binary
+    )
 
 
 def test_resolve_go_binary_uses_explicit_env(
@@ -788,7 +1076,9 @@ def test_default_blade_cli_binary_path_builds_with_explicit_go_binary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     project_root = tmp_path / "repo"
-    module_path = project_root / "host" / "src" / "blade_agent" / "host" / "sandbox" / "docker.py"
+    module_path = (
+        project_root / "host" / "src" / "blade_agent" / "host" / "sandbox" / "docker.py"
+    )
     cli_dir = project_root / "cli"
     blade_binary = cli_dir / "dist" / "blade"
     go_binary = tmp_path / "go"
@@ -808,14 +1098,19 @@ def test_default_blade_cli_binary_path_builds_with_explicit_go_binary(
 
     monkeypatch.setattr(docker_helpers_module.subprocess, "run", _fake_run)
 
-    assert docker_helpers_module.default_blade_cli_binary_path(build_if_missing=True) == blade_binary
+    assert (
+        docker_helpers_module.default_blade_cli_binary_path(build_if_missing=True)
+        == blade_binary
+    )
 
 
 def test_default_blade_cli_binary_path_ignores_host_platform_blade(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     project_root = tmp_path / "repo"
-    module_path = project_root / "host" / "src" / "blade_agent" / "host" / "sandbox" / "docker.py"
+    module_path = (
+        project_root / "host" / "src" / "blade_agent" / "host" / "sandbox" / "docker.py"
+    )
     blade_binary = project_root / "cli" / "dist" / "blade"
     module_path.parent.mkdir(parents=True)
     blade_binary.parent.mkdir(parents=True)
@@ -847,7 +1142,9 @@ async def test_ensure_persistent_container_installs_blade_cli_on_reused_containe
     fake_client = _FakeClient()
     container = _FakeContainer()
     container.attrs["Mounts"] = _persistent_mounts_for_provider(provider)
-    fake_client.containers.by_name[provider._build_container_name("default")] = container
+    fake_client.containers.by_name[provider._build_container_name("default")] = (
+        container
+    )
     provider._docker_client = fake_client
 
     async def _noop_heartbeat(_container: _FakeContainer) -> None:
@@ -886,7 +1183,9 @@ async def test_ensure_persistent_container_retries_blade_cli_install_after_failu
     container = _FakeContainer()
     container.attrs["Mounts"] = _persistent_mounts_for_provider(provider)
     container.fail_put_archive = True
-    fake_client.containers.by_name[provider._build_container_name("default")] = container
+    fake_client.containers.by_name[provider._build_container_name("default")] = (
+        container
+    )
     provider._docker_client = fake_client
 
     async def _noop_heartbeat(_container: _FakeContainer) -> None:
@@ -929,7 +1228,9 @@ async def test_ensure_persistent_container_recreates_stale_worktree_mounts(
     stale_container.status = "exited"
     stale_container.attrs["Mounts"] = [
         {
-            "Source": str(tmp_path / "old-worktree" / ".blade" / "supervisor" / "supervisor.sh"),
+            "Source": str(
+                tmp_path / "old-worktree" / ".blade" / "supervisor" / "supervisor.sh"
+            ),
             "Destination": SUPERVISOR_CONTAINER_PATH,
         },
         {
@@ -937,7 +1238,9 @@ async def test_ensure_persistent_container_recreates_stale_worktree_mounts(
             "Destination": provider.CONTAINER_SESSION_DIR,
         },
     ]
-    fake_client.containers.by_name[provider._build_container_name("default")] = stale_container
+    fake_client.containers.by_name[provider._build_container_name("default")] = (
+        stale_container
+    )
     provider._docker_client = fake_client
 
     async def _noop_heartbeat(_container: _FakeContainer) -> None:
@@ -975,7 +1278,9 @@ async def test_ensure_persistent_container_does_not_remove_running_mismatched_co
     running_container.status = "running"
     running_container.attrs["Mounts"] = [
         {
-            "Source": str(tmp_path / "other-session" / ".blade" / "supervisor" / "supervisor.sh"),
+            "Source": str(
+                tmp_path / "other-session" / ".blade" / "supervisor" / "supervisor.sh"
+            ),
             "Destination": SUPERVISOR_CONTAINER_PATH,
         },
         {
@@ -983,10 +1288,14 @@ async def test_ensure_persistent_container_does_not_remove_running_mismatched_co
             "Destination": provider.CONTAINER_SESSION_DIR,
         },
     ]
-    fake_client.containers.by_name[provider._build_container_name("default")] = running_container
+    fake_client.containers.by_name[provider._build_container_name("default")] = (
+        running_container
+    )
     provider._docker_client = fake_client
 
-    with pytest.raises(docker_module.SandboxCreateError, match="拒绝强制移除正在使用的容器"):
+    with pytest.raises(
+        docker_module.SandboxCreateError, match="拒绝强制移除正在使用的容器"
+    ):
         await provider._ensure_persistent_container("default")
 
     assert running_container.removed is False
@@ -1004,7 +1313,9 @@ def test_resolve_container_user_is_root() -> None:
     assert provider._resolve_container_user() == "0:0"
 
 
-def test_current_container_id_extracts_hex_from_systemd_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_current_container_id_extracts_hex_from_systemd_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     container_id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     monkeypatch.setenv("HOSTNAME", "")
 

@@ -46,7 +46,8 @@ class SessionExecutionRuntime(ExecutionRuntime):
     """
 
     _active_session: contextvars.ContextVar[str | None] = contextvars.ContextVar(
-        "_active_session", default=None,
+        "_active_session",
+        default=None,
     )
     # 这里保留类级 ContextVar：当前架构下 Engine 只持有一个
     # SessionExecutionRuntime 实例，工具执行链共享这一上下文语义。
@@ -77,6 +78,11 @@ class SessionExecutionRuntime(ExecutionRuntime):
         self._runtimes: dict[str, LocalExecutionRuntime] = {}
         self._session_locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()  # protects _session_locks
+        self._sandbox_agents_md_cache: dict[str, str] = {}
+        self._sandbox_agents_md_inflight: dict[str, asyncio.Task[str | None]] = {}
+        self._sandbox_agents_md_inflight_lock = asyncio.Lock()
+        self._sandbox_skills_prompt_inflight: dict[str, asyncio.Task[list]] = {}
+        self._sandbox_skills_prompt_inflight_lock = asyncio.Lock()
 
     @property
     def workspace_root(self) -> Path:
@@ -153,18 +159,138 @@ class SessionExecutionRuntime(ExecutionRuntime):
         runtime = self.runtime_for_session(session_id)
         runtime_ms = (time.monotonic() - runtime_started) * 1000.0
         provider = runtime.sandbox.provider
-        cached = provider.cached_agents_md()
-        if cached is not None:
+        cache_key = self._sandbox_agents_md_process_cache_key(provider)
+        if cache_key is not None and cache_key in self._sandbox_agents_md_cache:
             logger.info(
-                "sandbox_agents_md timing session=%s runtime_ms=%.3f read_ms=0.000 total_ms=%.3f cached=true",
+                "sandbox_agents_md timing session=%s runtime_ms=%.3f read_ms=0.000 "
+                "total_ms=%.3f cached=true cache_scope=process",
                 session_id,
                 runtime_ms,
                 (time.monotonic() - started) * 1000.0,
             )
+            return self._sandbox_agents_md_cache[cache_key]
+
+        if cache_key is None:
+            return await self._read_and_cache_sandbox_agents_md(
+                session_id,
+                started,
+                runtime_ms,
+                provider,
+                cache_key,
+            )
+
+        async with self._sandbox_agents_md_inflight_lock:
+            cache_key = self._sandbox_agents_md_process_cache_key(provider)
+            if cache_key is None:
+                task = None
+                owner = True
+            elif cache_key in self._sandbox_agents_md_cache:
+                logger.info(
+                    "sandbox_agents_md timing session=%s runtime_ms=%.3f read_ms=0.000 "
+                    "total_ms=%.3f cached=true cache_scope=process",
+                    session_id,
+                    runtime_ms,
+                    (time.monotonic() - started) * 1000.0,
+                )
+                return self._sandbox_agents_md_cache[cache_key]
+            else:
+                task = self._sandbox_agents_md_inflight.get(cache_key)
+                if task is None:
+                    task = asyncio.create_task(
+                        self._read_and_cache_sandbox_agents_md(
+                            session_id,
+                            started,
+                            runtime_ms,
+                            provider,
+                            cache_key,
+                        )
+                    )
+                    self._sandbox_agents_md_inflight[cache_key] = task
+                    task.add_done_callback(
+                        lambda completed, key=cache_key: (
+                            self._cleanup_sandbox_agents_md_inflight(key, completed)
+                        )
+                    )
+                    owner = True
+                else:
+                    owner = False
+
+        if task is None:
+            return await self._read_and_cache_sandbox_agents_md(
+                session_id,
+                started,
+                runtime_ms,
+                provider,
+                cache_key,
+            )
+
+        result = await asyncio.shield(task)
+        if owner:
+            return result
+        if result is not None:
+            logger.info(
+                "sandbox_agents_md timing session=%s runtime_ms=%.3f read_ms=0.000 "
+                "total_ms=%.3f cached=true cache_scope=process_inflight",
+                session_id,
+                runtime_ms,
+                (time.monotonic() - started) * 1000.0,
+            )
+        return result
+
+    def _cleanup_sandbox_agents_md_inflight(
+        self,
+        cache_key: str,
+        task: asyncio.Task[str | None],
+    ) -> None:
+        async def _remove() -> None:
+            async with self._sandbox_agents_md_inflight_lock:
+                if self._sandbox_agents_md_inflight.get(cache_key) is task:
+                    self._sandbox_agents_md_inflight.pop(cache_key, None)
+
+        try:
+            asyncio.get_running_loop().create_task(_remove())
+        except RuntimeError:
+            pass
+
+    def _sandbox_agents_md_process_cache_key(self, provider) -> str | None:
+        cache_key = getattr(provider, "baked_agents_md_cache_key", None)
+        if not callable(cache_key):
+            return None
+        try:
+            value = cache_key()
+        except Exception:
+            logger.debug("failed to compute sandbox AGENTS.md cache key", exc_info=True)
+            return None
+        return str(value) if value else None
+
+    async def _read_and_cache_sandbox_agents_md(
+        self,
+        session_id: str,
+        started: float,
+        runtime_ms: float,
+        provider,
+        cache_key: str | None,
+    ) -> str | None:
+        cached = provider.cached_agents_md()
+        if cached is not None:
+            logger.info(
+                "sandbox_agents_md timing session=%s runtime_ms=%.3f read_ms=0.000 "
+                "total_ms=%.3f cached=true cache_scope=provider",
+                session_id,
+                runtime_ms,
+                (time.monotonic() - started) * 1000.0,
+            )
+            store_key = cache_key or self._sandbox_agents_md_process_cache_key(provider)
+            if store_key is not None:
+                self._sandbox_agents_md_cache[store_key] = cached
             return cached
         read_started = time.monotonic()
         result = await provider.read_baked_agents_md()
         read_ms = (time.monotonic() - read_started) * 1000.0
+        if result is not None:
+            store_key = cache_key or self._sandbox_agents_md_process_cache_key(provider)
+            if store_key is not None:
+                self._sandbox_agents_md_cache[store_key] = result
         logger.info(
             "sandbox_agents_md timing session=%s runtime_ms=%.3f read_ms=%.3f total_ms=%.3f cached=false",
             session_id,
@@ -184,6 +310,53 @@ class SessionExecutionRuntime(ExecutionRuntime):
         容器读取失败时 list_global_skills 内部已降级返回空。
         """
         started = time.monotonic()
+        async with self._sandbox_skills_prompt_inflight_lock:
+            task = self._sandbox_skills_prompt_inflight.get(session_id)
+            if task is None:
+                task = asyncio.create_task(
+                    self._read_sandbox_skills(session_id, started)
+                )
+                self._sandbox_skills_prompt_inflight[session_id] = task
+                task.add_done_callback(
+                    lambda completed, sid=session_id: (
+                        self._cleanup_sandbox_skills_prompt_inflight(
+                            sid,
+                            completed,
+                        )
+                    )
+                )
+                owner = True
+            else:
+                owner = False
+
+        result = await asyncio.shield(task)
+        if owner:
+            return result
+        logger.info(
+            "sandbox_skills timing session=%s runtime_ms=0.000 read_ms=0.000 "
+            "total_ms=%.3f skill_count=%d cached=true cache_scope=session_inflight",
+            session_id,
+            (time.monotonic() - started) * 1000.0,
+            len(result),
+        )
+        return list(result)
+
+    def _cleanup_sandbox_skills_prompt_inflight(
+        self,
+        session_id: str,
+        task: asyncio.Task[list],
+    ) -> None:
+        async def _remove() -> None:
+            async with self._sandbox_skills_prompt_inflight_lock:
+                if self._sandbox_skills_prompt_inflight.get(session_id) is task:
+                    self._sandbox_skills_prompt_inflight.pop(session_id, None)
+
+        try:
+            asyncio.get_running_loop().create_task(_remove())
+        except RuntimeError:
+            pass
+
+    async def _read_sandbox_skills(self, session_id: str, started: float) -> list:
         runtime_started = time.monotonic()
         runtime = self.runtime_for_session(session_id)
         runtime_ms = (time.monotonic() - runtime_started) * 1000.0
@@ -191,7 +364,8 @@ class SessionExecutionRuntime(ExecutionRuntime):
         result = await self._read_global_skills(runtime)
         read_ms = (time.monotonic() - read_started) * 1000.0
         logger.info(
-            "sandbox_skills timing session=%s runtime_ms=%.3f read_ms=%.3f total_ms=%.3f skill_count=%d",
+            "sandbox_skills timing session=%s runtime_ms=%.3f read_ms=%.3f "
+            "total_ms=%.3f skill_count=%d cached=false",
             session_id,
             runtime_ms,
             read_ms,
@@ -290,7 +464,9 @@ class SessionExecutionRuntime(ExecutionRuntime):
             if hasattr(result, "__await__"):
                 await result
         except Exception:
-            logger.warning("sandbox Docker client disconnect 失败 (non-fatal)", exc_info=True)
+            logger.warning(
+                "sandbox Docker client disconnect 失败 (non-fatal)", exc_info=True
+            )
 
     def _schedule_sandbox_disconnect(self, runtime: LocalExecutionRuntime) -> None:
         try:
@@ -414,7 +590,9 @@ class SessionExecutionRuntime(ExecutionRuntime):
         offset: int = 0,
         limit: int | None = None,
     ) -> ReadResult:
-        return await self._runtime_for_path(path).read_file(path, offset=offset, limit=limit)
+        return await self._runtime_for_path(path).read_file(
+            path, offset=offset, limit=limit
+        )
 
     async def read_file_bytes(self, path: str) -> bytes:
         return await self._runtime_for_path(path).read_file_bytes(path)
@@ -435,7 +613,9 @@ class SessionExecutionRuntime(ExecutionRuntime):
         path: str = ".",
         include: str | None = None,
     ) -> list[GrepMatch]:
-        return await self._runtime_for_path(path).grep(pattern, path=path, include=include)
+        return await self._runtime_for_path(path).grep(
+            pattern, path=path, include=include
+        )
 
     async def run_skill_tool(
         self,
@@ -451,11 +631,19 @@ class SessionExecutionRuntime(ExecutionRuntime):
         active = self._active_session.get()
         if active is not None:
             return await self.runtime_for_session(active).run_skill_tool(
-                skill_dir, tool_name, arguments, injections=injections, env=env,
+                skill_dir,
+                tool_name,
+                arguments,
+                injections=injections,
+                env=env,
             )
-        session_dir = injections.get("session_dir") if isinstance(injections, dict) else None
+        session_dir = (
+            injections.get("session_dir") if isinstance(injections, dict) else None
+        )
         if not isinstance(session_dir, str) or not session_dir:
-            raise ValueError("run_skill_tool requires injections.session_dir or active session")
+            raise ValueError(
+                "run_skill_tool requires injections.session_dir or active session"
+            )
         return await self._runtime_for_path(session_dir).run_skill_tool(
             skill_dir,
             tool_name,

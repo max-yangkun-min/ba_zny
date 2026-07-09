@@ -2,8 +2,8 @@ package daemon
 
 import (
 	"bytes"
-	"encoding/binary"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -67,8 +67,26 @@ func TestResolvePathRejectsOutsideRoots(t *testing.T) {
 		workspace: workspace,
 		home:      filepath.Join(workspace, "home"),
 	}
-	if _, err := server.resolvePath("../../etc/passwd"); err == nil {
+	if _, err := server.resolvePath("../../etc/passwd", false); err == nil {
 		t.Fatal("expected resolvePath to reject outside path")
+	}
+}
+
+func TestResolvePathAllowsReadOnlyRootsForReadsOnly(t *testing.T) {
+	workspace := t.TempDir()
+	metaRoot := filepath.Join(t.TempDir(), "sandbox-meta")
+	server := &Server{
+		workspace:     workspace,
+		home:          filepath.Join(workspace, "home"),
+		readOnlyRoots: []string{metaRoot},
+	}
+	metaFile := filepath.Join(metaRoot, "AGENTS.md")
+
+	if got, err := server.resolvePath(metaFile, true); err != nil || got != metaFile {
+		t.Fatalf("expected read-only root to resolve for reads, got path=%q err=%v", got, err)
+	}
+	if _, err := server.resolvePath(metaFile, false); err == nil {
+		t.Fatal("expected read-only root to be rejected for writes/execute cwd")
 	}
 }
 

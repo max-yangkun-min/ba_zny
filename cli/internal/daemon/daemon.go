@@ -3,8 +3,8 @@ package daemon
 import (
 	"bufio"
 	"context"
-	"encoding/binary"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,10 +27,13 @@ type Config struct {
 }
 
 type Server struct {
-	sockPath  string
-	workspace string
-	home      string
+	sockPath      string
+	workspace     string
+	home          string
+	readOnlyRoots []string
 }
+
+const sandboxMetaRoot = "/opt/blade/sandbox-meta"
 
 type request struct {
 	Method string          `json:"method"`
@@ -90,6 +93,9 @@ func Run(ctx context.Context, cfg Config) error {
 		sockPath:  cfg.SockPath,
 		workspace: filepath.Clean(workspace),
 		home:      filepath.Clean(home),
+		readOnlyRoots: []string{
+			filepath.Clean(sandboxMetaRoot),
+		},
 	}
 	return server.run(ctx)
 }
@@ -223,7 +229,7 @@ func (s *Server) dispatch(req request) response {
 }
 
 func (s *Server) writeFile(params writeFileParams) error {
-	path, err := s.resolvePath(params.Path)
+	path, err := s.resolvePath(params.Path, false)
 	if err != nil {
 		return err
 	}
@@ -238,7 +244,7 @@ func (s *Server) writeFile(params writeFileParams) error {
 }
 
 func (s *Server) readFile(rawPath string) ([]byte, error) {
-	path, err := s.resolvePath(rawPath)
+	path, err := s.resolvePath(rawPath, true)
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +256,7 @@ func (s *Server) readFile(rawPath string) ([]byte, error) {
 }
 
 func (s *Server) listDir(rawPath string) ([]listDirEntry, error) {
-	path, err := s.resolvePath(rawPath)
+	path, err := s.resolvePath(rawPath, true)
 	if err != nil {
 		return nil, err
 	}
@@ -285,7 +291,7 @@ func (s *Server) executeCommand(params executeCommandParams) (map[string]any, er
 	if cwd == "" {
 		cwd = s.workspace
 	}
-	dir, err := s.resolvePath(cwd)
+	dir, err := s.resolvePath(cwd, false)
 	if err != nil {
 		return nil, err
 	}
@@ -322,7 +328,7 @@ func (s *Server) executeCommand(params executeCommandParams) (map[string]any, er
 	}, nil
 }
 
-func (s *Server) resolvePath(rawPath string) (string, error) {
+func (s *Server) resolvePath(rawPath string, includeReadOnly bool) (string, error) {
 	text := strings.TrimSpace(rawPath)
 	if text == "" {
 		text = "."
@@ -335,6 +341,13 @@ func (s *Server) resolvePath(rawPath string) (string, error) {
 	}
 	if under(full, s.workspace) || under(full, s.home) {
 		return full, nil
+	}
+	if includeReadOnly {
+		for _, root := range s.readOnlyRoots {
+			if under(full, root) {
+				return full, nil
+			}
+		}
 	}
 	return "", fmt.Errorf("path %q is outside allowed roots", rawPath)
 }
