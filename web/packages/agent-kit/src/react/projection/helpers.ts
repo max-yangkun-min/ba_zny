@@ -94,9 +94,61 @@ export function applyToolResult(
     break
   }
 
+  upsertToolResultBlock(state, toolCallId, finalResult, toolName, displayName)
+}
+
+export function appendToolResultDelta(
+  state: TurnState,
+  toolCallId: string,
+  delta: string,
+): void {
+  if (!toolCallId || !delta) return
+
+  let toolName = ""
+  let displayName = ""
+  let currentResult = ""
+
+  for (let i = 0; i < state.toolCalls.length; i++) {
+    const tc = state.toolCalls[i]
+    if (tc.id !== toolCallId) continue
+    toolName = tc.tool_name
+    displayName = tc.display_name
+    if (typeof tc.result === "string") currentResult = tc.result
+    state.toolCalls[i] = { ...tc, result: currentResult + delta }
+    break
+  }
+
+  for (const block of state.blocks) {
+    if (block.type !== "tool_result" || block.tool_call_id !== toolCallId) continue
+    if (typeof block.content === "string") currentResult = block.content
+    break
+  }
+
+  upsertToolResultBlock(state, toolCallId, currentResult + delta, toolName, displayName)
+}
+
+function upsertToolResultBlock(
+  state: TurnState,
+  toolCallId: string,
+  content: unknown,
+  toolName: string,
+  displayName: string,
+): void {
+  for (let i = 0; i < state.blocks.length; i++) {
+    const block = state.blocks[i]
+    if (block.type !== "tool_result" || block.tool_call_id !== toolCallId) continue
+    state.blocks[i] = {
+      ...block,
+      content,
+      tool_name: toolName || block.tool_name,
+      display_name: displayName || block.display_name,
+    }
+    return
+  }
+
   state.blocks.push({
     type: "tool_result",
-    content: finalResult,
+    content,
     tool_call_id: toolCallId,
     tool_name: toolName || null,
     display_name: displayName || null,

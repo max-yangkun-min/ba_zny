@@ -17,6 +17,7 @@ interface DiffLine {
 }
 
 const MAX_DIFF_LINES = 200
+const FILE_PATH_FIELDS = ["file_path", "path"] as const
 
 function computeDiff(oldText: string, newText: string): DiffLine[] {
   const oldLines = oldText.split("\n")
@@ -110,7 +111,7 @@ function buildWritePreview(content: string): DiffLine[] {
   }))
 }
 
-function buildEditPreview(args: Record<string, unknown> | null): DiffLine[] {
+function buildEditPreview(args: Record<string, unknown> | null, rawArguments: string): DiffLine[] {
   const edits = Array.isArray(args?.edits) ? args.edits : null
   if (edits) {
     return edits.flatMap((rawEdit, index) => {
@@ -131,7 +132,26 @@ function buildEditPreview(args: Record<string, unknown> | null): DiffLine[] {
 
   const oldString = getStringValue(args, "old_string") ?? ""
   const newString = getStringValue(args, "new_string") ?? ""
+  if (!oldString && !newString && !args) {
+    return buildPartialEditPreview(rawArguments)
+  }
   return computeDiff(oldString, newString)
+}
+
+function buildPartialEditPreview(rawArguments: string): DiffLine[] {
+  const oldValues = extractAllJsonStringFieldPartials(rawArguments, "old_text")
+  const newValues = extractAllJsonStringFieldPartials(rawArguments, "new_text")
+  if (!oldValues.length && !newValues.length) return []
+  const rows: DiffLine[] = []
+  for (let index = 0; index < Math.max(oldValues.length, newValues.length); index += 1) {
+    if (index > 0) {
+      rows.push({ type: "unchanged", value: "", oldLine: null, newLine: null })
+    }
+    const oldText = oldValues[index] ?? ""
+    const newText = newValues[index] ?? ""
+    rows.push(...computeDiff(oldText, newText))
+  }
+  return rows
 }
 
 function extractChecksum(result?: unknown): string | null {
@@ -140,19 +160,103 @@ function extractChecksum(result?: unknown): string | null {
   return match?.[1]?.trim() ?? null
 }
 
+function getRawStringValue(data: Record<string, unknown> | null, key: string): string | null {
+  const value = data?.[key]
+  return typeof value === "string" ? value : null
+}
+
+function extractJsonStringFieldPartial(raw: string, names: readonly string[]): string {
+  for (const name of names) {
+    const values = extractAllJsonStringFieldPartials(raw, name)
+    if (values.length > 0) return values[values.length - 1] ?? ""
+  }
+  return ""
+}
+
+function extractAllJsonStringFieldPartials(raw: string, name: string): string[] {
+  return extractAllJsonStringFields(raw, name, false)
+}
+
+function extractAllJsonStringFields(raw: string, name: string, requireClosed: boolean): string[] {
+  const marker = `"${name}"`
+  const values: string[] = []
+  let searchFrom = 0
+  while (true) {
+    const markerIndex = raw.indexOf(marker, searchFrom)
+    if (markerIndex < 0) return values
+    const colonIndex = raw.indexOf(":", markerIndex + marker.length)
+    if (colonIndex < 0) return values
+    const quoteIndex = raw.indexOf('"', colonIndex + 1)
+    if (quoteIndex < 0) return values
+    const { value, closed } = readJsonString(raw, quoteIndex + 1)
+    if (closed || !requireClosed) {
+      values.push(value)
+    }
+    searchFrom = quoteIndex + 1
+  }
+}
+
+function readJsonString(raw: string, start: number): { value: string; closed: boolean } {
+  const chars: string[] = []
+  let index = start
+  while (index < raw.length) {
+    const char = raw[index]
+    if (char === '"') {
+      return { value: chars.join(""), closed: true }
+    }
+    if (char !== "\\") {
+      chars.push(char)
+      index += 1
+      continue
+    }
+    if (index + 1 >= raw.length) {
+      return { value: chars.join(""), closed: false }
+    }
+    const escaped = raw[index + 1]
+    if (escaped === "n") {
+      chars.push("\n")
+    } else if (escaped === "r") {
+      chars.push("\r")
+    } else if (escaped === "t") {
+      chars.push("\t")
+    } else if (escaped === '"' || escaped === "\\" || escaped === "/") {
+      chars.push(escaped)
+    } else if (escaped === "u" && index + 5 < raw.length) {
+      const code = raw.slice(index + 2, index + 6)
+      const parsed = Number.parseInt(code, 16)
+      if (Number.isFinite(parsed)) {
+        chars.push(String.fromCharCode(parsed))
+      }
+      index += 4
+    } else {
+      chars.push(escaped ?? "")
+    }
+    index += 2
+  }
+  return { value: chars.join(""), closed: false }
+}
+
 export function FileEditRenderer({ toolCall }: ToolRendererProps) {
+  const rawArguments = toolCall.arguments ?? ""
   const argsValue = parseJsonValue(toolCall.arguments)
   const args = isPlainObject(argsValue) ? argsValue : null
   const normalizedName = formatToolName(toolCall.name)
-  const filePath = extractToolFilePath(toolCall)
+  const partialFilePath = extractJsonStringFieldPartial(rawArguments, FILE_PATH_FIELDS)
+  const filePath = extractToolFilePath(toolCall) ?? partialFilePath
   const fileName = getFileName(filePath)
   const errorMessage = extractErrorMessage(toolCall.result)
   const checksum = extractChecksum(toolCall.result)
-  const description = getStringValue(args, "description")
+  const description =
+    getStringValue(args, "description") ??
+    extractJsonStringFieldPartial(rawArguments, ["description"])
 
-  const writeContent = getStringValue(args, "content") ?? ""
+  const writeContent =
+    getRawStringValue(args, "content") ??
+    extractJsonStringFieldPartial(rawArguments, ["content"])
   const diffLines =
-    normalizedName === "Write" ? buildWritePreview(writeContent) : buildEditPreview(args)
+    normalizedName === "Write"
+      ? buildWritePreview(writeContent)
+      : buildEditPreview(args, rawArguments)
   const resultStr = typeof toolCall.result === "string" ? toolCall.result : null
   const summaryText = resultStr?.trim() && !errorMessage ? resultStr.trim() : null
 

@@ -22,6 +22,13 @@ export interface ToolResultDone {
   content: string
 }
 
+export interface ToolResultDelta {
+  tool_call_id: string
+  loop_name?: string
+  content: string
+  stream?: "stdout" | "stderr"
+}
+
 export interface LlmResponseDone {
   role: string
   content?: string | null

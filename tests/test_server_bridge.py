@@ -235,6 +235,44 @@ async def test_socket_bridge_emits_raw_events_for_ask_user_answer() -> None:
     assert events[0]["payload"]["loop_name"] == "agent:child"
 
 
+@pytest.mark.asyncio
+async def test_socket_bridge_forwards_tool_result_delta_as_raw_stream_event() -> None:
+    sio = _FakeSocketServer()
+    bridge = SocketBridge(sio, "session-1")
+
+    bridge.on_event(
+        Event(
+            type="tool:result:delta",
+            session_id="session-1",
+            payload={
+                "loop_name": "root",
+                "tool_call_id": "call-1",
+                "content": "hello",
+                "stream": "stdout",
+            },
+        )
+    )
+    bridge._flush_raw_events()
+    await asyncio.sleep(0)
+
+    turn_events = [item for item in sio.emitted if item[0] == "turn:events"]
+    assert len(turn_events) == 1
+    assert turn_events[0][2] == "session-1"
+    payload = turn_events[0][1]
+    assert payload["session_id"] == "session-1"
+    assert payload["events"] == [
+        {
+            "type": "tool:result:delta",
+            "payload": {
+                "loop_name": "root",
+                "tool_call_id": "call-1",
+                "content": "hello",
+                "stream": "stdout",
+            },
+        }
+    ]
+
+
 class _CountingAgentBoardStore:
     def __init__(self, project: object = None) -> None:
         self.calls = 0

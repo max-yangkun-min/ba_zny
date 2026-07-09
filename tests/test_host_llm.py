@@ -104,6 +104,30 @@ def _fake_chunk(
     )
 
 
+def _fake_tool_chunk(
+    *,
+    index: int = 0,
+    tool_call_id: str | None = None,
+    name: str | None = None,
+    arguments: str | None = None,
+    finish_reason: str | None = None,
+) -> Any:
+    delta = FakeDelta(
+        tool_calls=[
+            FakeToolCallDelta(
+                index=index,
+                id=tool_call_id,
+                type="function" if tool_call_id is not None else None,
+                function=FakeDump(name=name, arguments=arguments),
+            )
+        ]
+    )
+    return SimpleNamespace(
+        choices=[FakeChoice(delta=delta, finish_reason=finish_reason)],
+        usage=None,
+    )
+
+
 def _install_fake_openai(
     monkeypatch: pytest.MonkeyPatch,
     chunks: list[Any],
@@ -647,6 +671,72 @@ async def test_complete_does_not_store_reasoning_details(
     assert result["_reasoning"] == "think"
     assert "_reasoning_details" not in result
     assert result["_blocks"][0] == {"type": "thinking", "thinking": "think"}
+
+
+@pytest.mark.asyncio
+async def test_complete_streams_tool_call_argument_deltas(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create_calls: list[dict[str, Any]] = []
+    client_headers: list[dict[str, Any]] = []
+    observed_tool_events: list[Any] = []
+    _install_fake_openai(
+        monkeypatch,
+        [
+            _fake_tool_chunk(
+                tool_call_id="call-1",
+                name="Write",
+                arguments="{",
+            ),
+            _fake_tool_chunk(arguments='"file_path":"demo.py",'),
+            _fake_tool_chunk(arguments='"content":"print(1)"}'),
+            _fake_tool_chunk(arguments="", finish_reason="tool_calls"),
+        ],
+        create_calls,
+        client_headers,
+    )
+    _install_fake_async_client(monkeypatch)
+    monkeypatch.setattr(
+        llm_client,
+        "_profile_supports_image_input_async",
+        _fake_supports_image_input_async,
+    )
+
+    client = OpenAICompatLLMClient(
+        LLMProfile(
+            model="qwen3.5-122b-int4",
+            api_base="http://127.0.0.1:30001/v1",
+            api_key="k",
+        )
+    )
+
+    result = await client.complete(
+        [{"role": "user", "content": "write file"}],
+        on_tool_call_created=observed_tool_events.append,
+    )
+
+    assert result["_finish_reason"] == "tool_calls"
+    assert result["tool_calls"] == [
+        {
+            "id": "call-1",
+            "type": "function",
+            "function": {
+                "name": "Write",
+                "arguments": '{"file_path":"demo.py","content":"print(1)"}',
+            },
+        }
+    ]
+    assert result["_blocks"][-1] == {
+        "type": "tool_call",
+        "id": "call-1",
+        "name": "Write",
+        "arguments": '{"file_path":"demo.py","content":"print(1)"}',
+    }
+    assert len(observed_tool_events) == 4
+    assert observed_tool_events[0].function.name == "Write"
+    assert observed_tool_events[1]["arguments_delta"] == "{"
+    assert observed_tool_events[2]["arguments_delta"] == '"file_path":"demo.py",'
+    assert observed_tool_events[3]["arguments_delta"] == '"content":"print(1)"}'
 
 
 @pytest.mark.asyncio

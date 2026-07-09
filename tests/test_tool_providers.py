@@ -3,11 +3,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from blade_agent.core.protocols.execution import ExecChunk, ExecuteResult
 from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host.orchestrator.multimodal_policy import MultimodalPolicy
 from blade_agent.host.tool_host import file_ops
@@ -80,6 +82,60 @@ async def test_bash_tool_provider_runs_foreground_and_background(tmp_path: Path)
     await asyncio.sleep(0)
     assert [event.type for event in handler.events] == ["bg:started", "bg:tasks_completed"]
     assert handler.events[-1].payload["description"] == "运行任务"
+
+
+class StreamingCommandRunner(FakeCommandRunner):
+    async def run_command(
+        self,
+        command: str,
+        *,
+        cwd: str = ".",
+        timeout: float = 120,
+        env: dict[str, str] | None = None,
+    ) -> ExecuteResult:  # pragma: no cover - stream path should be used
+        raise AssertionError("streaming context should use run_command_stream")
+
+    async def run_command_stream(
+        self,
+        command: str,
+        *,
+        cwd: str = ".",
+        timeout: float = 120,
+        env: dict[str, str] | None = None,
+    ):
+        self.run_calls.append((command, cwd, timeout, env))
+        yield ExecChunk(kind="stdout", data="hello")
+        yield ExecChunk(kind="stderr", data=" warn")
+        yield ExecChunk(kind="stdout", data="\n")
+        yield ExecChunk(kind="end", exit_code=0, timed_out=False)
+
+
+@pytest.mark.asyncio
+async def test_bash_tool_provider_streams_foreground_tool_result(tmp_path: Path) -> None:
+    handler = CollectingHandler()
+    runner = StreamingCommandRunner()
+    provider = BashToolProvider(runner)
+    context = replace(_context(tmp_path, handler), tool_call_id="call-1")
+
+    result = await provider.call_tool(
+        "Bash",
+        {
+            "command": "printf hello",
+            "timeout": 5000,
+            "description": "打印问候",
+        },
+        context=context,
+    )
+
+    assert json.loads(result.output)["output"] == "hello warn\n"
+    assert result.is_error is False
+    assert [event.type for event in handler.events] == [
+        "tool:result:delta",
+        "tool:result:delta",
+        "tool:result:delta",
+    ]
+    assert [event.payload["content"] for event in handler.events] == ["hello", " warn", "\n"]
+    assert handler.events[1].payload["stream"] == "stderr"
 
 
 def test_bash_tool_description_schema_requires_chinese() -> None:

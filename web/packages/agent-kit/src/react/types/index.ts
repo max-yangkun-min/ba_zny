@@ -18,6 +18,7 @@ export type {
 export type {
   ContentDelta,
   ToolCallCreated,
+  ToolResultDelta,
   ToolResultDone,
   LlmResponseDone,
   ChatEnd,

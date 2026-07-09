@@ -67,6 +67,7 @@ _VIEWER_PROJECTION_EVENTS = frozenset(
         "llm:content:delta",
         "llm:tool_call:created",
         "llm:response:done",
+        "tool:result:delta",
         "tool:result:done",
         "tool:approval:required",
         "loop:child_pause",
@@ -89,7 +90,7 @@ _RAW_FORWARDED_EVENTS = frozenset(
     }
 )
 _STREAM_DELTA_EVENTS = frozenset(
-    {"llm:thinking:delta", "llm:content:delta"}
+    {"llm:thinking:delta", "llm:content:delta", "tool:result:delta"}
 )
 _FILE_OP_ACTIONS = frozenset({"Write", "Edit", "MultiEdit"})
 _FILE_OP_CONTENT_PREVIEW_LIMIT = 200_000

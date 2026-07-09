@@ -182,6 +182,10 @@ export function getToolDisplayLabel(toolCall: ToolCallInfo): string {
   if (normalized === "BgBash") {
     return description ? `后台执行：${description}` : "后台执行命令"
   }
+  if (normalized === "ReadSkill") {
+    const skillName = getStringArgValue(args, "skill") || getStringArgValue(args, "skill_name")
+    return skillName ? `${baseLabel}「${skillName}」` : baseLabel
+  }
   if (normalized === "FinishTask") {
     const title = args && typeof args.title === "string" ? args.title : ""
     return title ? `${baseLabel}：${title}` : baseLabel

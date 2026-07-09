@@ -81,6 +81,45 @@ class _ToolCapturingLLM(_FakeLLM):
         )
 
 
+class _StreamingToolCallLLM(_FakeLLM):
+    async def complete(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        config: Any = None,
+        on_delta: Any = None,
+        on_reasoning_delta: Any = None,
+        on_tool_call_created: Any = None,
+    ) -> dict[str, Any]:
+        del tools, config, on_delta, on_reasoning_delta
+        self.complete_calls.append([dict(item) for item in messages])
+        response = self._responses.pop(0)
+        if on_tool_call_created and response.get("tool_calls"):
+            tool_call = response["tool_calls"][0]
+            on_tool_call_created(
+                {
+                    "index": 0,
+                    "id": tool_call["id"],
+                    "type": "function",
+                    "function": {"name": tool_call["function"]["name"], "arguments": ""},
+                }
+            )
+            arguments = tool_call["function"]["arguments"]
+            for delta in (arguments[:1], arguments[1:22], arguments[22:]):
+                if delta:
+                    on_tool_call_created(
+                        {
+                            "index": 0,
+                            "id": tool_call["id"],
+                            "type": "function",
+                            "function": {"name": tool_call["function"]["name"]},
+                            "arguments_delta": delta,
+                        }
+                    )
+        return response
+
+
 def test_parse_arguments_extracts_json_from_wrapped_text() -> None:
     assert _parse_arguments(
         '这里是参数：\n{"text":"hello","count":1}\n以上是完整 JSON。',
@@ -218,6 +257,54 @@ async def test_agent_loop_executes_qwen35_inline_xml_tool_call() -> None:
     response_events = [event for event in recorder.events if event.type == "llm:response:done"]
     assert response_events[0].payload["content"] == ""
     assert response_events[0].payload["tool_calls"][0]["function"]["name"] == "Write"
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_emits_streaming_tool_call_argument_deltas() -> None:
+    recorder = _EventRecorder()
+    tool_caller = _ToolCaller(lambda _name, _arguments: ToolResult(output="written"))
+    tool_call = _tool_call(
+        "Write",
+        {"file_path": "demo.py", "content": "print(1)"},
+        tool_call_id="call-1",
+    )
+    arguments = tool_call["function"]["arguments"]
+    llm = _StreamingToolCallLLM(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [tool_call],
+                "_finish_reason": "tool_calls",
+            },
+            {"role": "assistant", "content": "完成"},
+        ]
+    )
+
+    result = await agent_loop(
+        llm=llm,
+        llm_config=LLMRequestConfig(model="qwen3.5"),
+        system_prompt="system",
+        history=[],
+        call_tool=tool_caller,
+        resolve_tool_name=lambda name: name,
+        context=_context(recorder),
+        max_turns=2,
+        event_handler=recorder,
+    )
+
+    assert result.output == "完成"
+    tool_events = [event for event in recorder.events if event.type == "llm:tool_call:created"]
+    assert tool_events[0].payload["id"] == "call-1"
+    assert tool_events[0].payload["function"]["name"] == "Write"
+    deltas = [
+        event.payload["arguments_delta"]
+        for event in tool_events
+        if "arguments_delta" in event.payload
+    ]
+    assert "".join(deltas) == arguments
+    response_event = next(event for event in recorder.events if event.type == "llm:response:done")
+    assert response_event.payload["finish_reason"] == "tool_calls"
 
 
 @pytest.mark.asyncio
