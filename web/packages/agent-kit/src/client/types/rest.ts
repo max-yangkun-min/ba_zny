@@ -1640,6 +1640,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/session-assets/solutions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Solution Asset
+         * @description Upload a solution zip as a temporary session asset.
+         */
+        post: operations["upload_solution_asset_api_session_assets_solutions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/upset_extra_info": {
         parameters: {
             query?: never;
@@ -5516,6 +5536,11 @@ export interface components {
             /** File */
             file: string;
         };
+        /** Body_upload_solution_asset_api_session_assets_solutions_post */
+        Body_upload_solution_asset_api_session_assets_solutions_post: {
+            /** File */
+            file: string;
+        };
         /** BrowserCommand */
         BrowserCommand: {
             /** Session Id */
@@ -5746,6 +5771,8 @@ export interface components {
             intent: string;
             /** Solution Id */
             solution_id?: string | null;
+            /** Session Solution Asset Id */
+            session_solution_asset_id?: string | null;
             /** Biz Role Id */
             biz_role_id?: string | null;
             template_id?: components["schemas"]["TemplateId"] | null;
@@ -5772,6 +5799,8 @@ export interface components {
             workspace_id?: string | null;
             /** Disable Tools */
             disable_tools?: string[] | null;
+            /** Compaction Ratio */
+            compaction_ratio?: number | null;
         };
         /** CreateSoftwareFactorySharedFileRequest */
         CreateSoftwareFactorySharedFileRequest: {
@@ -6836,6 +6865,17 @@ export interface components {
             removed_volume: boolean;
             /** Cleared Memo */
             cleared_memo: number;
+        };
+        /** UploadSolutionResponse */
+        UploadSolutionResponse: {
+            /** Asset Id */
+            asset_id: string;
+            /** Solution Id */
+            solution_id: string;
+            /** Roles */
+            roles: string[];
+            /** Expires At */
+            expires_at: string;
         };
         /** UserPreferenceValue */
         UserPreferenceValue: {
@@ -10121,6 +10161,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_solution_asset_api_session_assets_solutions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_solution_asset_api_session_assets_solutions_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadSolutionResponse"];
                 };
             };
             /** @description Validation Error */

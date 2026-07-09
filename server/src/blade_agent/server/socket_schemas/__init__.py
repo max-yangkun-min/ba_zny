@@ -31,6 +31,7 @@ class ChatSend(BaseModel):
     whatif: WhatIfPayload | None = None
     replay_decision: str | None = None
     runtime_env: dict[str, str] | None = None
+    compaction_ratio: float | None = Field(None, ge=0, lt=1)
 
 
 class ChatAppend(BaseModel):

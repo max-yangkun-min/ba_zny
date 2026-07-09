@@ -17,6 +17,15 @@ from blade_agent_kit.payloads import (
     SessionSkillFilePayload,
     SessionSkillUploadPayload,
 )
+from blade_agent_kit.types import (
+    ExistingSolutionRef,
+    PreparedSolution,
+    PreparedSolutionAsset,
+    RunOptions,
+    RunResult,
+    RunTrace,
+    SessionProfile,
+)
 
 __all__ = [
     "BladeAgentClient",
@@ -29,11 +38,18 @@ __all__ = [
     "CreateSessionPayload",
     "DirEntry",
     "Event",
+    "ExistingSolutionRef",
     "HeadlessError",
     "HeadlessRunner",
+    "PreparedSolution",
+    "PreparedSolutionAsset",
+    "RunOptions",
+    "RunResult",
+    "RunTrace",
     "Session",
     "SessionHistory",
     "SessionPage",
+    "SessionProfile",
     "SessionSkillFilePayload",
     "SessionSkillUploadPayload",
     "SessionSkillUploadResult",

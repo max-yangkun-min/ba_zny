@@ -15,13 +15,14 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 from starlette.background import BackgroundTask
 
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.host.example_sessions import ensure_user_examples_imported
 from blade_agent.host.sessions import TemplateId
 from blade_agent.host.orchestrator.replay import ReplayModeError, validate_replay_source
+from blade_agent.host.session_asset_store import SessionAssetError
 from blade_agent.host.solutions import SolutionNotFound
 from blade_agent.host.file_tags import read_file_tags, set_file_tags
 from blade_agent.server.auth import AuthenticatedUser
@@ -101,6 +102,7 @@ def _registry_token(auth: AuthenticatedUser) -> str | None:
 class CreateSessionRequest(BaseModel):
     intent: str = ""
     solution_id: str | None = None
+    session_solution_asset_id: str | None = None
     biz_role_id: str | None = None
     template_id: TemplateId | None = None
     primary_skill_id: str | None = None
@@ -112,6 +114,7 @@ class CreateSessionRequest(BaseModel):
     env: dict[str, str] | None = None
     workspace_id: str | None = None
     disable_tools: list[str] | None = None
+    compaction_ratio: float | None = Field(None, ge=0, lt=1)
 
     @model_validator(mode="after")
     def validate_top_level_ids(self) -> CreateSessionRequest:
@@ -119,8 +122,21 @@ class CreateSessionRequest(BaseModel):
             raise ValueError("solution_id and template_id are mutually exclusive")
         if self.solution_id and self.primary_skill_id:
             raise ValueError("solution_id and primary_skill_id are mutually exclusive")
-        if self.biz_role_id and not self.solution_id:
-            raise ValueError("biz_role_id requires solution_id")
+        if self.session_solution_asset_id:
+            if self.solution_id:
+                raise ValueError(
+                    "session_solution_asset_id and solution_id are mutually exclusive"
+                )
+            if self.template_id:
+                raise ValueError(
+                    "session_solution_asset_id and template_id are mutually exclusive"
+                )
+            if self.primary_skill_id:
+                raise ValueError(
+                    "session_solution_asset_id and primary_skill_id are mutually exclusive"
+                )
+        if self.biz_role_id and not (self.solution_id or self.session_solution_asset_id):
+            raise ValueError("biz_role_id requires solution_id or session_solution_asset_id")
         return self
 
 
@@ -371,10 +387,16 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
 
     try:
         solution_id = body.solution_id
+        session_solution = None
         biz_role_id = body.biz_role_id
         workspace_id = normalize_workspace_id(body.workspace_id)
         if workspace_id is not None and body.is_persistent:
             raise HTTPException(422, "workspace_id and is_persistent are mutually exclusive")
+        if body.session_solution_asset_id:
+            session_solution = engine.session_asset_store.load_solution(
+                user_id,
+                body.session_solution_asset_id,
+            )
         if solution_id:
             solution = engine.solution_registry.get(solution_id)
             roles = list(getattr(solution, "roles", ()))
@@ -392,6 +414,15 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
                 raise HTTPException(422, "biz_role_id is required for this solution")
             if biz_role_id not in {role.id for role in available_roles}:
                 raise HTTPException(403, "BizRole is not available for this user")
+        elif session_solution is not None:
+            roles = list(getattr(session_solution, "roles", ()))
+            available_role_ids = {role.id for role in roles}
+            if roles and biz_role_id is None and len(roles) == 1:
+                biz_role_id = roles[0].id
+            elif roles and biz_role_id is None:
+                raise HTTPException(422, "biz_role_id is required for this solution")
+            if biz_role_id is not None and available_role_ids and biz_role_id not in available_role_ids:
+                raise HTTPException(422, "BizRole does not exist in this solution")
         template_id = body.template_id
         enable_thinking = body.enable_thinking
         if enable_thinking is None:
@@ -408,7 +439,10 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
             "session_env": _validate_session_env(body.env) if body.env is not None else None,
             "workspace_id": workspace_id,
             "disable_tools": body.disable_tools,
+            "compaction_ratio": body.compaction_ratio,
         }
+        if session_solution is not None:
+            create_kwargs["session_solution"] = session_solution
         memory_enabled = body.memory_enabled
         if memory_enabled is None:
             pref = get_user_db().get_preference(user_id, "memory.enabled")
@@ -457,6 +491,10 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
         if "allocated_port_session_id" in locals() and allocated_port_session_id:
             get_sandbox_port_pool().release(allocated_port_session_id)
         raise HTTPException(422, str(exc)) from exc
+    except SessionAssetError as exc:
+        if "allocated_port_session_id" in locals() and allocated_port_session_id:
+            get_sandbox_port_pool().release(allocated_port_session_id)
+        raise HTTPException(getattr(exc, "status_code", 400), str(exc)) from exc
     except SandboxPortPoolExhausted as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:

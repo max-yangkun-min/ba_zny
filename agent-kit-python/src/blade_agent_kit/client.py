@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import mimetypes
 import os
+import tempfile
+import zipfile
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, cast
@@ -12,8 +16,9 @@ from urllib.parse import quote
 
 from ._rest import RestClient
 from ._socket import EventSubscription, SocketClient
-from .events import Event
-from .headless import HeadlessRunner
+from .errors import BladeChatError
+from .events import ChatEnd, Event, SystemError
+from .headless import HeadlessRunner, _schema_to_json_schema
 from .models import (
     Checkpoints,
     DirEntry,
@@ -24,6 +29,15 @@ from .models import (
     UploadResult,
 )
 from .payloads import ChatSendPayload, CreateSessionPayload, SessionSkillUploadPayload
+from .types import (
+    ExistingSolutionRef,
+    PreparedSolution,
+    PreparedSolutionAsset,
+    RunOptions,
+    RunResult,
+    RunTrace,
+    SessionProfile,
+)
 
 
 class BladeAgentClient:
@@ -110,6 +124,33 @@ class BladeAgentClient:
             raise TypeError(f"unexpected history response: {type(payload).__name__}")
         return SessionHistory.from_payload(payload)
 
+    async def prepare_solution(self, dir_path: str | Path) -> PreparedSolution:
+        source = Path(dir_path)
+        if not source.is_dir():
+            raise NotADirectoryError(str(source))
+        with tempfile.TemporaryFile() as fp:
+            with zipfile.ZipFile(fp, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                for path in sorted(item for item in source.rglob("*") if item.is_file()):
+                    archive.write(path, path.relative_to(source).as_posix())
+            fp.seek(0)
+            payload = await self._rest.post_multipart(
+                "/api/session-assets/solutions",
+                data={},
+                files=[("file", (f"{source.name}.zip", fp, "application/zip"))],
+            )
+        if not isinstance(payload, dict):
+            raise TypeError(f"unexpected prepare solution response: {type(payload).__name__}")
+        return _prepared_solution_from_payload(payload)
+
+    async def ensure_solution(self, registry_id: str) -> dict[str, Any]:
+        payload = await self._rest.post_json(
+            "/api/solutions/ensure-from-registry",
+            json={"registry_id": registry_id},
+        )
+        if not isinstance(payload, dict):
+            raise TypeError(f"unexpected ensure solution response: {type(payload).__name__}")
+        return payload
+
     async def create_session(
         self,
         intent: str = "",
@@ -129,6 +170,40 @@ class BladeAgentClient:
             fallback.setdefault("id", session_id)
             fallback.setdefault("intent", intent)
             return Session.from_payload(fallback)
+
+    async def create_session_with_profile(
+        self,
+        intent: str,
+        profile: SessionProfile,
+    ) -> Session:
+        payload: dict[str, Any] = {}
+        solution = profile.solution
+        if isinstance(solution, ExistingSolutionRef):
+            payload["solution_id"] = solution.solution_id
+            if solution.biz_role_id is not None:
+                payload["biz_role_id"] = solution.biz_role_id
+        elif isinstance(solution, PreparedSolutionAsset):
+            payload["session_solution_asset_id"] = solution.asset_id
+            if solution.biz_role_id is not None:
+                payload["biz_role_id"] = solution.biz_role_id
+        elif solution is not None:
+            raise TypeError(
+                "profile.solution must be ExistingSolutionRef, PreparedSolutionAsset, or None"
+            )
+        if profile.model is not None:
+            payload["model"] = profile.model
+        if profile.compaction_ratio is not None:
+            payload["compaction_ratio"] = profile.compaction_ratio
+        if profile.enable_thinking is not None:
+            payload["enable_thinking"] = profile.enable_thinking
+        if profile.memory_enabled is not None:
+            payload["memory_enabled"] = profile.memory_enabled
+        if profile.disable_tools is not None:
+            payload["disable_tools"] = profile.disable_tools
+        session = await self.create_session(intent, **cast(CreateSessionPayload, payload))
+        if profile.env:
+            return await self.set_session_env(session.id, profile.env)
+        return session
 
     async def delete_session(self, session_id: str) -> dict[str, Any]:
         payload = await self._rest.delete_json(f"/api/sessions/{session_id}")
@@ -212,6 +287,83 @@ class BladeAgentClient:
         payload.update(opts)
         return self._socket.chat(session_id, cast(ChatSendPayload, payload))
 
+    async def run(
+        self,
+        session_id: str,
+        message: str,
+        options: RunOptions | None = None,
+    ) -> RunResult:
+        opts = options or RunOptions()
+        output_schema = _schema_to_json_schema(opts.output_schema)
+        payload: dict[str, Any] = {
+            "session_id": session_id,
+            "message": message,
+            "headless": opts.headless,
+        }
+        if output_schema is not None:
+            payload["output_schema"] = output_schema
+        if opts.runtime_env is not None:
+            payload["runtime_env"] = opts.runtime_env
+        if opts.compaction_ratio is not None:
+            payload["compaction_ratio"] = opts.compaction_ratio
+        if opts.model is not None:
+            payload["model"] = opts.model
+        try:
+            return await asyncio.wait_for(
+                self._collect_run_result(session_id, cast(ChatSendPayload, payload)),
+                timeout=opts.timeout_secs,
+            )
+        except TimeoutError as exc:
+            with contextlib.suppress(Exception):
+                await self.stop(session_id)
+            raise TimeoutError(f"run timed out after {opts.timeout_secs:g}s") from exc
+
+    async def collect_trace(self, run: RunResult) -> RunTrace:
+        history = await self.get_history(run.session_id)
+        return RunTrace(
+            events=run.events,
+            history=history.nodes,
+            result=run.result,
+            config_snapshot=_config_snapshot_from_run(run),
+        )
+
+    async def _collect_run_result(
+        self,
+        session_id: str,
+        payload: ChatSendPayload,
+    ) -> RunResult:
+        events: list[dict[str, Any]] = []
+        chat_end: ChatEnd | None = None
+        system_error: SystemError | None = None
+        stream = self._socket.chat(session_id, payload)
+        try:
+            async for event in stream:
+                events.append(_event_to_payload(event))
+                if isinstance(event, ChatEnd):
+                    chat_end = event
+                    break
+                if isinstance(event, SystemError):
+                    system_error = event
+                    break
+        finally:
+            close = getattr(stream, "close", None)
+            if callable(close):
+                await close(send_stop=chat_end is None)
+        terminal = chat_end.raw if chat_end is not None else (system_error.raw if system_error else {})
+        if system_error is not None and chat_end is None:
+            raise BladeChatError(system_error.message)
+        if chat_end is not None and chat_end.status == "failed":
+            err_msg = None
+            if isinstance(chat_end.result, dict):
+                err_msg = chat_end.result.get("err_msg")
+            raise BladeChatError(err_msg or "run failed")
+        return RunResult(
+            session_id=session_id,
+            chat_run_id=_optional_str(terminal, "chat_run_id"),
+            result=chat_end.result if chat_end is not None else None,
+            events=events,
+        )
+
     def subscribe(self, session_id: str) -> EventSubscription:
         return self._socket.subscribe(session_id)
 
@@ -225,3 +377,49 @@ def _encode_ls_path(dir_path: str) -> str:
     if normalized == ".":
         return "%2E"
     return quote(normalized, safe="")
+
+
+def _prepared_solution_from_payload(data: dict[str, Any]) -> PreparedSolution:
+    raw_roles = data.get("roles", [])
+    return PreparedSolution(
+        asset_id=_str_field(data, "asset_id"),
+        solution_id=_str_field(data, "solution_id"),
+        roles=[role for role in raw_roles if isinstance(role, str)]
+        if isinstance(raw_roles, list)
+        else [],
+        expires_at=_str_field(data, "expires_at"),
+    )
+
+
+def _event_to_payload(event: Event) -> dict[str, Any]:
+    payload = dict(event.raw)
+    payload.setdefault("kind", event.kind)
+    return payload
+
+
+def _config_snapshot_from_run(run: RunResult) -> dict[str, Any]:
+    snapshot: dict[str, Any] = {
+        "session_id": run.session_id,
+        "chat_run_id": run.chat_run_id,
+    }
+    for event in reversed(run.events):
+        raw_snapshot = event.get("config_snapshot")
+        if isinstance(raw_snapshot, dict):
+            snapshot.update(raw_snapshot)
+            break
+        if event.get("kind") == "chat:end":
+            for key in ("status", "finish_reason", "duration_ms"):
+                if key in event:
+                    snapshot[key] = event[key]
+            break
+    return snapshot
+
+
+def _str_field(data: dict[str, Any], key: str, default: str = "") -> str:
+    value = data.get(key, default)
+    return value if isinstance(value, str) else default
+
+
+def _optional_str(data: dict[str, Any], key: str) -> str | None:
+    value = data.get(key)
+    return value if isinstance(value, str) else None

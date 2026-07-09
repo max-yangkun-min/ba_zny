@@ -38,6 +38,7 @@ class EngineSessionCreateMixin:
         is_persistent: bool = False,
         is_headless: bool = False,
         session_env: dict[str, str] | None = None,
+        compaction_ratio: float | None = None,
         workspace_id: str | None = None,
         disable_tools: tuple[str, ...] | list[str] | None = None,
         pre_workspace_hook: Callable[[str, Path], None] | None = None,
@@ -111,6 +112,7 @@ class EngineSessionCreateMixin:
                     is_persistent=is_persistent,
                     is_headless=is_headless,
                     session_env=session_env,
+                    compaction_ratio=compaction_ratio,
                     workspace_id=workspace_id,
                     disable_tools=disable_tools,
                 )

@@ -43,7 +43,8 @@ class SessionIndex:
         "id, intent, status, created_at, updated_at, plan_summary, user_id, "
         "solution_id, biz_role_id, template_id, model, shared, primary_skill_id, bound_skill_id, "
         "replay_state, is_pinned, pinned_at, is_example, memory_enabled, "
-        "is_persistent, is_headless, session_env, workspace_id, disable_tools_json"
+        "is_persistent, is_headless, session_env, compaction_ratio, workspace_id, "
+        "disable_tools_json"
     )
 
     def __init__(
@@ -108,6 +109,7 @@ class SessionIndex:
         self._ensure_column("is_persistent", "INTEGER DEFAULT 0")
         self._ensure_column("is_headless", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("session_env", "TEXT")
+        self._ensure_column("compaction_ratio", "REAL")
         self._ensure_column("workspace_id", "TEXT")
         self._ensure_column("disable_tools_json", "TEXT NOT NULL DEFAULT '[]'")
         self._ensure_share_schema()
@@ -231,6 +233,7 @@ class SessionIndex:
         is_persistent: bool = False,
         is_headless: bool = False,
         session_env: dict[str, str] | None = None,
+        compaction_ratio: float | None = None,
         workspace_id: str | None = None,
         disable_tools: tuple[str, ...] | list[str] | None = None,
     ) -> SessionInfo:
@@ -260,8 +263,9 @@ class SessionIndex:
                 "INSERT INTO sessions "
                 "(id, intent, status, created_at, updated_at, user_id, "
                 "solution_id, biz_role_id, template_id, model, primary_skill_id, "
-                "memory_enabled, is_persistent, is_headless, session_env, workspace_id, disable_tools_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "memory_enabled, is_persistent, is_headless, session_env, "
+                "compaction_ratio, workspace_id, disable_tools_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     session_id,
                     intent,
@@ -278,6 +282,7 @@ class SessionIndex:
                     int(is_persistent),
                     int(is_headless),
                     serialized_session_env,
+                    compaction_ratio,
                     workspace_id,
                     disable_tools_json,
                 ),
@@ -299,6 +304,7 @@ class SessionIndex:
             is_persistent=is_persistent,
             is_headless=is_headless,
             session_env=dict(session_env or {}),
+            compaction_ratio=compaction_ratio,
             workspace_id=workspace_id,
             disable_tools=tuple(
                 str(item).strip()

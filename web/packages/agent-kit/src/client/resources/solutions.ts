@@ -1,5 +1,6 @@
 import type { BizRole, Solution } from "../../react/types/solution"
 import type { BladeClient } from "../blade-client"
+import type { ExistingSolutionRef, PreparedSolution } from "../types/sdk-profile"
 
 export type ExportedSolutionFile = {
   blob: Blob
@@ -15,6 +16,23 @@ export class SolutionsResource {
       return payload
     }
     return Array.isArray(payload.items) ? payload.items : []
+  }
+
+  async prepareFromZip(file: File | Blob): Promise<PreparedSolution> {
+    const form = new FormData()
+    form.append("file", file)
+    const response = await this.client.formData("POST", "/api/session-assets/solutions", form)
+    const payload = await response.json()
+    return toPreparedSolution(payload)
+  }
+
+  async ensureFromRegistry(registryId: string): Promise<ExistingSolutionRef> {
+    const payload = await this.client.json<{ solution_id?: string; solutionId?: string }>(
+      "POST",
+      "/api/solutions/ensure-from-registry",
+      { registry_id: registryId },
+    )
+    return { kind: "existing", solutionId: payload.solutionId ?? payload.solution_id ?? "" }
   }
 
   fetchSolutionFile(solutionId: string, filePath: string): Promise<string> {
@@ -70,6 +88,29 @@ export class SolutionsResource {
       { org, name, overwrite },
     )
   }
+}
+
+function toPreparedSolution(payload: unknown): PreparedSolution {
+  const data = isRecord(payload) ? payload : {}
+  const roles = Array.isArray(data.roles)
+    ? data.roles.filter((role): role is string => typeof role === "string")
+    : []
+  return {
+    kind: "prepared",
+    assetId: stringField(data, "assetId") ?? stringField(data, "asset_id") ?? "",
+    solutionId: stringField(data, "solutionId") ?? stringField(data, "solution_id") ?? "",
+    roles,
+    expiresAt: stringField(data, "expiresAt") ?? stringField(data, "expires_at") ?? "",
+  }
+}
+
+function stringField(data: Record<string, unknown>, key: string): string | null {
+  const value = data[key]
+  return typeof value === "string" ? value : null
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
 function parseContentDispositionFilename(header: string | null): string | null {

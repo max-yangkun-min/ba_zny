@@ -26,6 +26,7 @@ from starlette.types import Receive, Scope, Send
 from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.host.sessions.payload_cleanup import cleanup_loop
 from blade_agent.host.memory import Mem0Client
+from blade_agent.host.session_asset_store import SessionAssetStore
 from blade_agent.host.skills.source_paths import resolve_skill_source_paths
 from blade_agent.host.sandbox import run_sandbox_preflight
 from blade_agent.host.tool_host._document_reader_config import describe_document_reader_config
@@ -74,6 +75,7 @@ from .routes import (
     agent_board_file_ops,
     agent_board_git,
     scenarios,
+    session_assets,
     session_extra_info,
     sessions,
     share,
@@ -115,6 +117,7 @@ _FRONTEND_STATIC_CACHE_CONTROL = "public, max-age=3600"
 _BUILTIN_STATIC_CACHE_CONTROL = "public, max-age=86400"
 SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7
 SANDBOX_ORPHAN_REAP_INTERVAL_SECONDS = 300.0
+SESSION_ASSET_CLEANUP_INTERVAL_SECONDS = 3600.0
 PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS = float(
     os.environ.get("PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS", "300")
 )
@@ -231,6 +234,22 @@ async def _run_sandbox_orphan_reaper(interval_seconds: float) -> None:
             await get_engine().reap_sandbox_orphans()
         except Exception:
             logger.debug("periodic orphan reap failed (non-fatal)", exc_info=True)
+
+
+async def _run_asset_cleanup(
+    store: SessionAssetStore,
+    interval_seconds: float = SESSION_ASSET_CLEANUP_INTERVAL_SECONDS,
+) -> None:
+    import asyncio
+
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            count = await store.cleanup_expired()
+            if count:
+                logger.info("cleaned up %d expired session assets", count)
+        except Exception:
+            logger.debug("asset cleanup failed (non-fatal)", exc_info=True)
 
 
 async def _run_published_app_reconciler(interval_seconds: float) -> None:
@@ -456,6 +475,9 @@ def create_app(
         sandbox_reap_task = asyncio.create_task(
             _run_sandbox_orphan_reaper(SANDBOX_ORPHAN_REAP_INTERVAL_SECONDS)
         )
+        asset_cleanup_task = asyncio.create_task(
+            _run_asset_cleanup(engine.session_asset_store)
+        )
         published_app_reconcile_task = asyncio.create_task(
             _run_published_app_reconciler(PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS)
         )
@@ -497,6 +519,11 @@ def create_app(
             published_app_reconcile_task.cancel()
             try:
                 await published_app_reconcile_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+            asset_cleanup_task.cancel()
+            try:
+                await asset_cleanup_task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
             await scheduler.shutdown()
@@ -618,6 +645,7 @@ def create_app(
     app.include_router(skill_data.router)
     app.include_router(solution_name.router)
     app.include_router(sessions.router)
+    app.include_router(session_assets.router)
     app.include_router(session_extra_info.router)
     app.include_router(user_preferences.router)
     app.include_router(user_env.router)

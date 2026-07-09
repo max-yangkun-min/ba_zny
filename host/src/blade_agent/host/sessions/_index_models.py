@@ -47,6 +47,7 @@ class SessionInfo:
     is_persistent: bool = False
     is_headless: bool = False
     session_env: dict[str, str] | None = None
+    compaction_ratio: float | None = None
     workspace_id: str | None = None
     disable_tools: tuple[str, ...] = ()
 

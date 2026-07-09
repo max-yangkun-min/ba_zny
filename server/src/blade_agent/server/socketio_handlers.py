@@ -578,6 +578,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if headless:
             mode = None
         output_schema = data.get("output_schema")
+        compaction_ratio = data.get("compaction_ratio")
         whatif = data.get("whatif")  # optional: {from_step, quotes, deprecate_entry_ids}
         replay_decision = data.get("replay_decision")
         runtime_env = data.get("runtime_env")  # optional: 会话级临时环境变量，如 {"SEAT_IP": "..."}
@@ -921,6 +922,8 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                 }
                 if isinstance(thinking_override, bool):
                     chat_kwargs["thinking_override"] = thinking_override
+                if compaction_ratio is not None:
+                    chat_kwargs["compaction_ratio"] = compaction_ratio
                 run_prestep_timing["before_engine_chat_ms"] = (
                     time.monotonic() - run_started
                 ) * 1000.0
