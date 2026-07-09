@@ -79,6 +79,7 @@ from .routes import (
     session_assets,
     session_extra_info,
     sessions,
+    sessions_files,
     share,
     skill_data,
     solution_layouts,
@@ -654,6 +655,7 @@ def create_app(
     app.include_router(skill_data.router)
     app.include_router(solution_name.router)
     app.include_router(sessions.router)
+    app.include_router(sessions_files.router)
     app.include_router(session_assets.router)
     app.include_router(session_extra_info.router)
     app.include_router(user_preferences.router)

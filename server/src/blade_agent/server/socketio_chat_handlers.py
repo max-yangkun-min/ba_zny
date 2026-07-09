@@ -1,0 +1,557 @@
+"""Socket.IO event handler: chat:send (message send + streaming chat run)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from pathlib import Path
+from typing import Any
+
+import socketio
+
+from blade_agent.host import ProjectionBuilder
+from blade_agent.host.sessions import LegacySessionLayoutError, ModeId, SessionStatus
+from blade_agent.host.orchestrator.whatif_rerun import WhatIfRerunService
+from blade_agent.server._socketio_chat_timing import (
+    log_chat_send_run_timing,
+    log_chat_send_setup_timing,
+)
+from blade_agent.server._socketio_common import socket_trace, validate_socket_payload
+from blade_agent.server.bridge import SocketBridge, shared_viewer_room, status_room
+from blade_agent.server.deps import get_runtime_env_store
+from blade_agent.server.model_options import validate_allowed_model
+from blade_agent.server.observability import observe_chat_send_accepted
+from blade_agent.server.socket_schemas import ChatSend
+from blade_agent.server import socketio_handlers
+from blade_agent.server.socketio_handlers import (
+    _SOCKET_TRACE_ENABLED,
+    _active_socket_bridges,
+    _coerce_runtime_env,
+    _emit_chat_failure_turn,
+    _ensure_scenario_init_script,
+    _extract_text_from_message,
+    _extract_whatif_user_text,
+    _license_ok,
+    _refresh_session_access_host,
+    _require_session_owner,
+)
+
+log = logging.getLogger(__name__)
+
+
+def register_chat_send_handler(sio: socketio.AsyncServer):
+    """Register the ``chat:send`` Socket.IO event handler.
+
+    Returns the handler function so callers (e.g. the ``chat:append``
+    fallback) can invoke it directly, matching the original in-module
+    nested-closure behavior.
+    """
+
+    @sio.on("chat:send")  # type: ignore[misc]
+    async def chat_send(sid: str, data: dict[str, Any]) -> None:
+        started = time.monotonic()
+        setup_timing: dict[str, float] = {}
+        payload = await validate_socket_payload(sio, sid, ChatSend, data)
+        if payload is None:
+            return
+        data = payload.model_dump(mode="python", exclude_none=True)
+        session_id = data.get("session_id", "")
+        message = data.get("message", "")
+        askuser_answer = data.get("askuser_answer")
+        mode = data.get("mode")  # optional: "planning" | "executing"
+        model = data.get("model")
+        thinking_override = data.get("thinking_override")
+        headless = bool(data.get("headless", False))
+        if headless:
+            mode = None
+        output_schema = data.get("output_schema")
+        compaction_ratio = data.get("compaction_ratio")
+        whatif = data.get("whatif")  # optional: {from_step, quotes, deprecate_entry_ids}
+        replay_decision = data.get("replay_decision")
+        runtime_env = data.get("runtime_env")  # optional: 会话级临时环境变量，如 {"SEAT_IP": "..."}
+        # chat:send 校验失败的 system:error 一律带上 session_id（即使是空串/非串原值），
+        # 让 SDK 端能按 session_id 精确路由到发起者，避免多流并发时归属不明被丢弃或广播。
+        err_sid = session_id if isinstance(session_id, str) else ""
+        if not session_id or message in ("", None, []):
+            await sio.emit(
+                "system:error",
+                {"message": "Missing session_id or message", "session_id": err_sid},
+                to=sid,
+            )
+            return
+        if not isinstance(session_id, str) or not await _require_session_owner(sio, sid, session_id):
+            await sio.emit(
+                "system:error",
+                {"message": "Access denied for session", "session_id": err_sid},
+                to=sid,
+            )
+            return
+        if not await _license_ok(sio, sid):
+            await sio.emit(
+                "system:error",
+                {"message": "证书校验失败：证书无效或已过期", "session_id": err_sid},
+                to=sid,
+            )
+            return
+        await _refresh_session_access_host(sio, sid, session_id)
+
+        # 仅校验 runtime_env，先不写入共享存储——避免一个被拒绝的 chat:send
+        # 篡改另一个正在运行的 chat 的环境变量。
+        cleaned_runtime_env: dict[str, str] = {}
+        if runtime_env is not None:
+            coerced = _coerce_runtime_env(runtime_env)
+            if coerced is None:
+                await sio.emit(
+                    "system:error",
+                    {
+                        "message": "Invalid runtime_env: expected a flat string-to-string object",
+                        "session_id": session_id,
+                    },
+                    to=sid,
+                )
+                return
+            cleaned_runtime_env = coerced
+
+        engine = socketio_handlers.get_engine()
+        bg = socketio_handlers.get_background_sessions()
+
+        # Check if session already has a running task
+        if session_id in bg and not bg[session_id].done():
+            await sio.emit(
+                "system:error",
+                {"message": "Session already has an active chat", "session_id": session_id},
+                to=sid,
+            )
+            return
+
+        session = engine.get_session(session_id)
+        if not session:
+            await sio.emit(
+                "system:error",
+                {"message": "Session not found", "session_id": session_id},
+                to=sid,
+            )
+            return
+        try:
+            validate_allowed_model(model if isinstance(model, str) else None)
+        except ValueError as exc:
+            await sio.emit(
+                "system:error",
+                {"message": str(exc), "session_id": session_id},
+                to=sid,
+            )
+            return
+
+        model_override = model.strip() if isinstance(model, str) and model.strip() else None
+        if model_override is not None and model_override != getattr(session, "model", None):
+            update_session_model = getattr(engine, "update_session_model", None)
+            if callable(update_session_model):
+                update_session_model(session_id, model_override)
+                await sio.emit(
+                    "session:updated",
+                    {"session_id": session_id, "model": model_override},
+                    room=session_id,
+                )
+                if session.shared:
+                    await sio.emit(
+                        "session:updated",
+                        {"session_id": session_id, "model": model_override},
+                        room=shared_viewer_room(session_id),
+                    )
+
+        try:  # 首次发送消息时将 not_started → in_progress
+            from blade_agent.server.deps import get_software_factory_store
+            get_software_factory_store().mark_in_progress_by_session(session_id)
+        except Exception: pass  # noqa: E701
+
+        current_mode = engine.get_mode(session_id)
+        has_resume_payload = isinstance(askuser_answer, dict) and bool(askuser_answer)
+        raw_user_text, _ = _extract_text_from_message(message)
+
+        # R5: 解析 whatif 入参。真正的 history/workspace 变更会延后到 _run()
+        # 内部、且在 switch_mode 成功之后才 apply；如果后续启动失败，再走
+        # rollback，避免留下"旧尾部已被作废/改名，但 rerun 没真正起来"的脏态。
+        whatif_prepare: dict[str, Any] | None = None
+        if isinstance(whatif, dict):
+            try:
+                from_step = int(whatif.get("from_step", 0))
+            except (TypeError, ValueError):
+                from_step = 0
+            quotes_raw = whatif.get("quotes")
+            quotes = list(quotes_raw) if isinstance(quotes_raw, list) else []
+            deprecate_ids_raw = whatif.get("deprecate_entry_ids")
+            deprecate_ids = (
+                [x for x in deprecate_ids_raw if isinstance(x, str)]
+                if isinstance(deprecate_ids_raw, list)
+                else []
+            )
+            user_text, carry_parts = _extract_text_from_message(message)
+            user_text = _extract_whatif_user_text(user_text)
+            if from_step >= 1:
+                whatif_prepare = {
+                    "from_step": from_step,
+                    "quotes": quotes,
+                    "user_text": user_text,
+                    "deprecate_ids": deprecate_ids,
+                    "carry_parts": carry_parts,
+                }
+
+        def sequence_provider() -> int:
+            return engine.session_manager.next_sequence(session_id)
+
+        projection_builder = ProjectionBuilder(
+            engine.display_name_for_tool,
+            sequence_provider=sequence_provider,
+        )
+        viewer_projection_builder = ProjectionBuilder(
+            engine.display_name_for_tool,
+            sequence_provider=sequence_provider,
+        )
+        session_manager = getattr(engine, "session_manager", None)
+        history_store_factory = getattr(session_manager, "history_store", None)
+        if callable(history_store_factory):
+            bootstrap_started = time.monotonic()
+            history_store = history_store_factory(session_id)
+            projection_builder.bootstrap(history_store)
+            viewer_projection_builder.bootstrap(history_store)
+            setup_timing["projection_bootstrap_ms"] = (time.monotonic() - bootstrap_started) * 1000.0
+        # Set up event bridge for this session
+        bridge = SocketBridge(
+            sio,
+            session_id,
+            projection_builder=projection_builder,
+            viewer_projection_builder=viewer_projection_builder,
+            is_session_shared=lambda sid: bool(
+                (shared_session := engine.get_session(sid)) and shared_session.shared
+            ),
+            solution_id=getattr(session, "solution_id", None),
+            template_id=getattr(session, "template_id", None),
+            display_name_resolver=engine.display_name_for_tool,
+        )
+        _active_socket_bridges[session_id] = bridge
+
+        replay_state = dict(getattr(session, "replay_state", None) or {})
+        if replay_state.get("status") == "replay" and replay_decision not in {
+            "keep_replay",
+            "continue_replay",
+        }:
+            mismatch_payload = engine.get_replay_mismatch_payload(
+                session_id,
+                raw_user_text,
+                user_message=message,
+            )
+            if mismatch_payload is not None:
+                await sio.emit("replay:input_mismatch", mismatch_payload, to=sid)
+                return
+
+        # 本次 chat:send 已通过所有入口校验（含 replay 不匹配门）、确认会启动 chat：
+        # runtime_env 按本条消息为准——带了就覆盖，没带就清空。放在所有 early-return
+        # 之后，确保任何被拒绝的请求都不会篡改会话级临时变量。
+        try:
+            store = get_runtime_env_store()
+        except AssertionError:
+            store = None
+        if store is not None:
+            if cleaned_runtime_env:
+                store.set(session_id, cleaned_runtime_env)
+            else:
+                store.clear(session_id)
+        socket_trace(
+            _SOCKET_TRACE_ENABLED,
+            "socket trace chat_send_accepted sid=%s session=%s message_type=%s headless=%s mode=%s model_override=%s setup_ms=%.3f",
+            sid,
+            session_id,
+            type(message).__name__,
+            headless,
+            mode,
+            model_override,
+            (time.monotonic() - started) * 1000.0,
+        )
+        observe_chat_send_accepted(session_id=session_id, source="sdk" if headless else "ui", setup_ms=(time.monotonic() - started) * 1000.0)
+        if setup_timing:
+            log_chat_send_setup_timing(
+                session_id,
+                projection_bootstrap_ms=setup_timing.get("projection_bootstrap_ms", 0.0),
+                total_setup_ms=(time.monotonic() - started) * 1000.0,
+            )
+
+        async def _emit_workspace_files_changed() -> None:
+            payload = {"session_id": session_id}
+            await sio.emit("workspace:files_changed", payload, room=session_id)
+            if session.shared:
+                await sio.emit(
+                    "workspace:files_changed",
+                    payload,
+                    room=shared_viewer_room(session_id),
+                )
+
+        async def _run() -> None:
+            pending_title: dict[str, Any] | None = None
+            pending_memory: dict[str, Any] | None = None
+            nonlocal message
+            whatif_tx = None
+            run_prestep_timing: dict[str, float] = {}
+            run_started = time.monotonic()
+            try:
+                get_session_sandbox = getattr(engine, "get_session_sandbox", None)
+                if callable(get_session_sandbox):
+                    scenario_workspace = get_session_sandbox(session_id)
+                    if isinstance(scenario_workspace, Path):
+                        scenario_started = time.monotonic()
+                        try:
+                            scenario_workspace_changed = await _ensure_scenario_init_script(
+                                session_id,
+                                scenario_workspace,
+                            )
+                        except Exception as exc:
+                            log.warning(
+                                "scenario init script failed for session %s: %s",
+                                session_id,
+                                exc,
+                                exc_info=True,
+                            )
+                            notification_payload = {
+                                "session_id": session_id,
+                                "notification_type": "scenario:init_script_failed",
+                                "title": "初始化脚本执行失败，已跳过",
+                                "detail": str(exc),
+                                "status": "error",
+                            }
+                            await sio.emit("system:notification", notification_payload, room=session_id)
+                            if session.shared:
+                                await sio.emit(
+                                    "system:notification",
+                                    notification_payload,
+                                    room=shared_viewer_room(session_id),
+                                )
+                        else:
+                            if scenario_workspace_changed:
+                                await _emit_workspace_files_changed()
+                        finally:
+                            run_prestep_timing["scenario_init_ms"] = (
+                                time.monotonic() - scenario_started
+                            ) * 1000.0
+
+                if whatif_prepare is not None:
+                    whatif_started = time.monotonic()
+                    whatif_service = WhatIfRerunService(
+                        session_manager=engine.session_manager,
+                    )
+                    whatif_tx = whatif_service.plan(
+                        session_id=session_id,
+                        from_step=whatif_prepare["from_step"],
+                        quotes=whatif_prepare["quotes"],
+                        user_text=whatif_prepare["user_text"],
+                        deprecate_entry_ids=whatif_prepare["deprecate_ids"],
+                    )
+                    composed_prompt = whatif_tx.prompt
+                    carry_parts = whatif_prepare["carry_parts"]
+                    if carry_parts:
+                        message = [
+                            {"type": "text", "text": composed_prompt},
+                            *carry_parts,
+                        ]
+                    else:
+                        message = composed_prompt
+                    run_prestep_timing["whatif_plan_ms"] = (
+                        time.monotonic() - whatif_started
+                    ) * 1000.0
+
+                if mode in {ModeId.PLANNING.value, ModeId.EXECUTING.value} and current_mode != mode:
+                    switch_mode_started = time.monotonic()
+                    await engine.switch_mode(session_id, ModeId(mode), event_handler=bridge)
+                    run_prestep_timing["switch_mode_ms"] = (
+                        time.monotonic() - switch_mode_started
+                    ) * 1000.0
+
+                if whatif_tx is not None:
+                    whatif_apply_started = time.monotonic()
+                    whatif_tx.apply()
+                    await _emit_workspace_files_changed()
+                    run_prestep_timing["whatif_apply_ms"] = (
+                        time.monotonic() - whatif_apply_started
+                    ) * 1000.0
+
+                replay_started = time.monotonic()
+                socket_session = await sio.get_session(sid)
+                latest_session = engine.get_session(session_id)
+                latest_replay_state = dict(getattr(latest_session, "replay_state", None) or {})
+                if latest_replay_state.get("status") == "replay":
+                    if replay_decision == "continue_replay":
+                        replay_state = engine.update_replay_session(
+                            session_id,
+                            status="autonomous",
+                            reason="mismatch",
+                        )
+                        await sio.emit(
+                            "session:updated",
+                            {"session_id": session_id, "replay_state": replay_state},
+                            room=session_id,
+                        )
+                    else:
+                        replay_state = await engine.run_replay_turn(
+                            session_id,
+                            message,
+                            event_handler=bridge,
+                        )
+                        if replay_state is not None:
+                            pending_title = engine.take_pending_session_title(session_id)
+                            pending_memory = engine.take_pending_memory_extraction(session_id)
+                            return
+                run_prestep_timing["replay_gate_ms"] = (time.monotonic() - replay_started) * 1000.0
+
+                chat_kwargs = {
+                    "askuser_answer": askuser_answer if has_resume_payload else None,
+                    "event_handler": bridge,
+                    "model_override": model_override,
+                    "registry_token": socket_session.get("registry_token") if socket_session else None,
+                    "headless": headless,
+                    "output_schema": output_schema if isinstance(output_schema, dict) else None,
+                }
+                if isinstance(thinking_override, bool):
+                    chat_kwargs["thinking_override"] = thinking_override
+                if compaction_ratio is not None:
+                    chat_kwargs["compaction_ratio"] = compaction_ratio
+                run_prestep_timing["before_engine_chat_ms"] = (
+                    time.monotonic() - run_started
+                ) * 1000.0
+                log_chat_send_run_timing(
+                    session_id,
+                    scenario_init_ms=run_prestep_timing.get("scenario_init_ms", 0.0),
+                    whatif_plan_ms=run_prestep_timing.get("whatif_plan_ms", 0.0),
+                    switch_mode_ms=run_prestep_timing.get("switch_mode_ms", 0.0),
+                    whatif_apply_ms=run_prestep_timing.get("whatif_apply_ms", 0.0),
+                    replay_gate_ms=run_prestep_timing.get("replay_gate_ms", 0.0),
+                    before_engine_chat_ms=run_prestep_timing["before_engine_chat_ms"],
+                )
+                await engine.chat(session_id, message, **chat_kwargs)
+                pending_title = engine.take_pending_session_title(session_id)
+                pending_memory = engine.take_pending_memory_extraction(session_id)
+            except asyncio.CancelledError:
+                engine.stop(session_id)
+                if not bridge.chat_ended:
+                    if whatif_tx is not None and whatif_tx.applied:
+                        try:
+                            rolled_back = whatif_tx.rollback()
+                        except Exception:
+                            log.exception("whatif rollback failed for session %s", session_id)
+                        else:
+                            if rolled_back:
+                                await _emit_workspace_files_changed()
+                    engine.session_manager.index.update_status(
+                        session_id, SessionStatus.INTERRUPTED
+                    )
+                    chat_end_payload = {"session_id": session_id, "status": "interrupted"}
+                    await sio.emit("chat:end", chat_end_payload, room=session_id)
+                    current_session = engine.get_session(session_id)
+                    if current_session is not None and current_session.shared:
+                        await sio.emit(
+                            "chat:end",
+                            chat_end_payload,
+                            room=shared_viewer_room(session_id),
+                        )
+                raise
+            except LegacySessionLayoutError:
+                log.warning("legacy session layout rejected for session %s", session_id)
+                if whatif_tx is not None and whatif_tx.applied:
+                    try:
+                        rolled_back = whatif_tx.rollback()
+                    except Exception:
+                        log.exception("whatif rollback failed for session %s", session_id)
+                    else:
+                        if rolled_back:
+                            await _emit_workspace_files_changed()
+                await sio.emit(
+                    "chat:error",
+                    {
+                        "message": "session uses a legacy layout and cannot be opened",
+                        "session_id": session_id,
+                        "code": "legacy_session_layout",
+                    },
+                    room=session_id,
+                )
+                chat_end_payload = {"session_id": session_id, "status": "failed"}
+                await sio.emit("chat:end", chat_end_payload, room=session_id)
+                current_session = engine.get_session(session_id)
+                if current_session is not None and current_session.shared:
+                    await sio.emit(
+                        "chat:end",
+                        chat_end_payload,
+                        room=shared_viewer_room(session_id),
+                    )
+            except Exception as e:
+                log.exception("engine.chat failed for session %s", session_id)
+                if whatif_tx is not None and whatif_tx.applied:
+                    try:
+                        rolled_back = whatif_tx.rollback()
+                    except Exception:
+                        log.exception("whatif rollback failed for session %s", session_id)
+                    else:
+                        if rolled_back:
+                            await _emit_workspace_files_changed()
+                if bridge.chat_ended:
+                    return
+                await _emit_chat_failure_turn(
+                    sio=sio,
+                    engine=engine,
+                    session_id=session_id,
+                    session=session,
+                    error=e,
+                )
+                await sio.emit(
+                    "system:error",
+                    {"message": str(e), "session_id": session_id},
+                    room=session_id,
+                )
+                chat_end_payload = {"session_id": session_id, "status": "failed"}
+                await sio.emit("chat:end", chat_end_payload, room=session_id)
+                current_session = engine.get_session(session_id)
+                if current_session is not None and current_session.shared:
+                    await sio.emit(
+                        "chat:end",
+                        chat_end_payload,
+                        room=shared_viewer_room(session_id),
+                    )
+            finally:
+                bg.pop(session_id, None)
+                if _active_socket_bridges.get(session_id) is bridge:
+                    _active_socket_bridges.pop(session_id, None)
+                try:
+                    new_intent = await engine.finalize_pending_session_title(
+                        session_id, pending_title
+                    )
+                    if isinstance(new_intent, str) and new_intent.strip():
+                        intent_payload = {
+                            "session_id": session_id,
+                            "intent": new_intent,
+                        }
+                        await sio.emit("session:updated", intent_payload, room=session_id)
+                        # 看板等 status 订阅者也需要收到意图更新（卡片标题实时刷新）
+                        await sio.emit(
+                            "session:updated",
+                            intent_payload,
+                            room=status_room(session_id),
+                        )
+                        current = engine.get_session(session_id)
+                        if current is not None and current.shared:
+                            await sio.emit(
+                                "session:updated",
+                                intent_payload,
+                                room=shared_viewer_room(session_id),
+                            )
+                except Exception:
+                    log.exception(
+                        "session title generation failed for session %s",
+                        session_id,
+                    )
+                try:
+                    await engine.finalize_pending_memory_extraction(session_id, pending_memory)
+                except Exception:
+                    log.exception("memory extraction failed for session %s", session_id)
+                await engine.release_session_runtime_after_chat(session_id) if hasattr(engine, "release_session_runtime_after_chat") else None
+
+        task = asyncio.create_task(_run())
+        bg[session_id] = task
+
+    return chat_send
