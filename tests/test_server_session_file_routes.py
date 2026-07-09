@@ -13,7 +13,8 @@ from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_engine, get_user_db
 from blade_agent.server.routes import _session_file_helpers
 from blade_agent.server.routes import sessions as session_routes
-from blade_agent.server.routes.sessions import _deduplicate_filename, _normalize_upload_relative_path
+from blade_agent.server.routes import sessions_files as session_file_routes
+from blade_agent.server.routes._session_file_helpers import _deduplicate_filename, _normalize_upload_relative_path
 from blade_agent.host.file_tags import read_file_tags
 from auth_test_utils import get_current_auth_harness
 
@@ -551,14 +552,14 @@ def test_read_file_serves_presentation_as_binary_download(
 ) -> None:
     client = _make_client(tmp_path)
     session_id, sandbox = _create_session()
-    original_guess_type = session_routes.mimetypes.guess_type
+    original_guess_type = session_file_routes.mimetypes.guess_type
 
     def guess_type_without_pptm(path: str) -> tuple[str | None, str | None]:
         if path.endswith(".pptm"):
             return None, None
         return original_guess_type(path)
 
-    monkeypatch.setattr(session_routes.mimetypes, "guess_type", guess_type_without_pptm)
+    monkeypatch.setattr(session_file_routes.mimetypes, "guess_type", guess_type_without_pptm)
     cases = [
         (
             "slides.pptx",
