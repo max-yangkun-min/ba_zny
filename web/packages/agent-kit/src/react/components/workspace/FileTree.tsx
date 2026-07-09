@@ -29,6 +29,7 @@ type ListDirFn = (sessionId: string, dirPath: string) => Promise<FileEntry[]>
 const ROOT_PATH = "."
 const TREE_ROW_CLASS =
   "group flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-muted/50"
+const FOLDER_PATH_MAX_LENGTH = 36
 
 interface FileTreeProps {
   sessionId: string | null
@@ -421,6 +422,7 @@ function FolderNode({
             >
               <FileTreeIcon>{getFolderIcon()}</FileTreeIcon>
               <FileTreeName className="min-w-0 flex-1">{entry.name}</FileTreeName>
+              <FolderPathHoverLabel path={getFolderPath(entry.path)} />
               {isCurrentSessionDir ? (
                 <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-[2px] text-[11px] font-medium leading-[14px] text-emerald-700">
                   当前对话
@@ -678,6 +680,7 @@ function FileNode({
       ) : (
         <div className="flex min-w-0 flex-1 items-center text-left">
           <FileTreeName className="min-w-0 flex-1">{entry.name}</FileTreeName>
+          <FolderPathHoverLabel path={getFolderPath(entry.path)} />
           <FileTagList tags={entry.tags} />
         </div>
       )}
@@ -909,6 +912,34 @@ function normalizeDisplayTags(tags?: string[]) {
       return [trimmed]
     }
   })
+}
+
+function getFolderPath(path: string) {
+  const normalizedPath = path.replace(/\/+$/, "")
+  const slashIndex = normalizedPath.lastIndexOf("/")
+  if (slashIndex <= 0) {
+    return slashIndex === 0 ? "/" : ""
+  }
+  return normalizedPath.slice(0, slashIndex)
+}
+
+function shortenFolderPath(path: string) {
+  if (path.length <= FOLDER_PATH_MAX_LENGTH) {
+    return path
+  }
+  return `...${path.slice(-FOLDER_PATH_MAX_LENGTH)}`
+}
+
+function FolderPathHoverLabel({ path }: { path: string }) {
+  if (!path) return null
+  return (
+    <span
+      className="ml-2 hidden min-w-0 max-w-[12rem] shrink truncate rounded bg-[hsl(var(--muted))] px-1.5 py-0.5 font-mono text-[10px] leading-4 text-[hsl(var(--muted-foreground))] group-hover:inline-block group-focus-within:inline-block"
+      title={path}
+    >
+      {shortenFolderPath(path)}
+    </span>
+  )
 }
 
 function TreeActionButton({
