@@ -1,63 +1,24 @@
-"""Workspace assistant session bindings."""
+"""Workspace assistant session bindings — SQLAlchemy ORM 版。"""
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-import sqlite3
-import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
-from blade_agent.host.sqlite_utils import connect_sqlite
+import sqlalchemy as sa
+from sqlalchemy.orm import Session
+
+from . import db
+from .db_models import ProdWorkspaceAssistantSession
 
 
 class WorkspaceAssistantSessionStore:
-    def __init__(self, db_path: Path, conn: sqlite3.Connection | None = None) -> None:
+    def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
-        self._external_conn = conn
-        self._conn_lock = threading.Lock()
-        with self._connection() as active_conn:
-            self._ensure_schema(active_conn)
+        self._sessionmaker = db.get_sessionmaker(db_path)
 
-    def _connect(self) -> sqlite3.Connection:
-        return connect_sqlite(
-            self._db_path,
-            pragmas=("PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"),
-        )
-
-    @contextmanager
-    def _connection(self):
-        if self._external_conn is not None:
-            with self._conn_lock:
-                yield self._external_conn
-            return
-        conn = self._connect()
-        try:
-            yield conn
-        finally:
-            conn.close()
-
-    def _ensure_schema(self, conn: sqlite3.Connection) -> None:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS prod_workspace_assistant_session (
-                user_id TEXT NOT NULL,
-                workspace_id TEXT NOT NULL,
-                biz_role_id TEXT NOT NULL,
-                session_id TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                PRIMARY KEY (user_id, workspace_id, biz_role_id)
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_prod_workspace_assistant_session_session
-            ON prod_workspace_assistant_session(session_id)
-            """
-        )
-        conn.commit()
+    def _session(self) -> Session:
+        return self._sessionmaker()
 
     def get_session(
         self,
@@ -66,32 +27,31 @@ class WorkspaceAssistantSessionStore:
         workspace_id: str,
         biz_role_id: str,
     ) -> dict[str, str | None]:
-        with self._connection() as conn:
-            row = conn.execute(
-                """
-                SELECT user_id, workspace_id, biz_role_id, session_id, created_at, updated_at
-                FROM prod_workspace_assistant_session
-                WHERE user_id = ? AND workspace_id = ? AND biz_role_id = ?
-                """,
-                (user_id, workspace_id, biz_role_id),
-            ).fetchone()
-        if row is None:
+        with self._session() as s:
+            row = s.execute(
+                sa.select(ProdWorkspaceAssistantSession).where(
+                    ProdWorkspaceAssistantSession.user_id == user_id,
+                    ProdWorkspaceAssistantSession.workspace_id == workspace_id,
+                    ProdWorkspaceAssistantSession.biz_role_id == biz_role_id,
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                return {
+                    "user_id": user_id,
+                    "workspace_id": workspace_id,
+                    "biz_role_id": biz_role_id,
+                    "session_id": None,
+                    "created_at": None,
+                    "updated_at": None,
+                }
             return {
-                "user_id": user_id,
-                "workspace_id": workspace_id,
-                "biz_role_id": biz_role_id,
-                "session_id": None,
-                "created_at": None,
-                "updated_at": None,
+                "user_id": str(row.user_id),
+                "workspace_id": str(row.workspace_id),
+                "biz_role_id": str(row.biz_role_id),
+                "session_id": str(row.session_id),
+                "created_at": str(row.created_at),
+                "updated_at": str(row.updated_at),
             }
-        return {
-            "user_id": str(row[0]),
-            "workspace_id": str(row[1]),
-            "biz_role_id": str(row[2]),
-            "session_id": str(row[3]),
-            "created_at": str(row[4]),
-            "updated_at": str(row[5]),
-        }
 
     def upsert_session(
         self,
@@ -102,17 +62,19 @@ class WorkspaceAssistantSessionStore:
         session_id: str,
     ) -> dict[str, str | None]:
         now = datetime.now(timezone.utc).isoformat()
-        with self._connection() as conn:
-            conn.execute(
-                """
-                INSERT INTO prod_workspace_assistant_session (
-                    user_id, workspace_id, biz_role_id, session_id, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(user_id, workspace_id, biz_role_id) DO UPDATE SET
-                    session_id = excluded.session_id,
-                    updated_at = excluded.updated_at
-                """,
-                (user_id, workspace_id, biz_role_id, session_id, now, now),
+        with self._session() as s:
+            stmt = db.dialect_insert(s)(ProdWorkspaceAssistantSession).values(
+                user_id=user_id,
+                workspace_id=workspace_id,
+                biz_role_id=biz_role_id,
+                session_id=session_id,
+                created_at=now,
+                updated_at=now,
             )
-            conn.commit()
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["user_id", "workspace_id", "biz_role_id"],
+                set_={"session_id": stmt.excluded.session_id, "updated_at": stmt.excluded.updated_at},
+            )
+            s.execute(stmt)
+            s.commit()
         return self.get_session(user_id=user_id, workspace_id=workspace_id, biz_role_id=biz_role_id)

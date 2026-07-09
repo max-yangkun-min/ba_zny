@@ -24,13 +24,18 @@ def _authorize_callback_flow(client) -> str:
 def test_create_oauth_user(user_db: UserDB) -> None:
     user = user_db.create_oauth_user("alice", "https://example.com/alice.png")
 
-    with user_db._connection() as conn:
-        row = conn.execute(
-            "SELECT username, password_hash, avatar_url FROM users WHERE id = ?",
-            (user.id,),
-        ).fetchone()
+    import sqlalchemy as sa
 
-    assert row == ("alice", "", "https://example.com/alice.png")
+    from blade_agent.server.db_models import AuthUser
+
+    with user_db._session() as s:
+        row = s.execute(
+            sa.select(AuthUser.username, AuthUser.password_hash, AuthUser.avatar_url).where(
+                AuthUser.id == user.id
+            )
+        ).first()
+
+    assert tuple(row) == ("alice", "", "https://example.com/alice.png")
     assert user.avatar_url == "https://example.com/alice.png"
 
 
@@ -46,21 +51,27 @@ def test_ensure_casdoor_user_reuses_same_subject(user_db: UserDB) -> None:
         "https://example.com/alice-new.png",
     )
 
-    with user_db._connection() as conn:
-        oauth_row = conn.execute(
-            """
-            SELECT provider, provider_user_id, provider_username, avatar_url
-            FROM oauth_accounts
-            WHERE provider = ? AND provider_user_id = ?
-            """,
-            ("casdoor", "casdoor-sub-1"),
-        ).fetchone()
+    import sqlalchemy as sa
+
+    from blade_agent.server.db_models import OAuthAccount
+
+    with user_db._session() as s:
+        oauth_row = s.execute(
+            sa.select(
+                OAuthAccount.provider,
+                OAuthAccount.provider_user_id,
+                OAuthAccount.provider_username,
+                OAuthAccount.avatar_url,
+            ).where(
+                OAuthAccount.provider == "casdoor", OAuthAccount.provider_user_id == "casdoor-sub-1"
+            )
+        ).first()
 
     assert first.id == "casdoor-sub-1"
     assert second.id == first.id
     assert second.username == "alice-renamed"
     assert second.avatar_url == "https://example.com/alice-new.png"
-    assert oauth_row == (
+    assert tuple(oauth_row) == (
         "casdoor",
         "casdoor-sub-1",
         "alice-renamed",

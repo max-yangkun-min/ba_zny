@@ -1,0 +1,278 @@
+"""server 平台数据的 ORM 模型——15 张表的唯一 schema 来源。
+
+覆盖范围见 docs/specs/260709-server-pg-migration/00-总体计划.md §3:
+auth(UserDB)7 张 + api_keys 共表 + scheduled_tasks 2 张 + prod_solution 3 张 +
+workspace_assistant 1 张 + multica 1 张。host 侧 store(sessions/memory/agent_board/
+software_factory/...)不在此列,继续走裸 sqlite3,不受影响。
+
+只用可移植列类型:Text/Integer/Boolean/TIMESTAMP。时间戳除 user_preferences/
+user_env_bucket 的 updated_at 外一律 Text(应用层 ISO 字符串写入,见各 store)。
+"""
+
+from __future__ import annotations
+
+import sqlalchemy as sa
+from sqlalchemy.orm import DeclarativeBase
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+# ---------------------------------------------------------------------------
+# auth.py / api_keys.py（工作包 02）
+# ---------------------------------------------------------------------------
+
+
+class AuthUser(Base):
+    __tablename__ = "users"
+
+    id = sa.Column(sa.Text, primary_key=True)
+    username = sa.Column(sa.Text, nullable=False, unique=True)
+    password_hash = sa.Column(sa.Text, nullable=False, server_default="")
+    created_at = sa.Column(sa.Text, nullable=False)
+    avatar_url = sa.Column(sa.Text, nullable=True)  # 历史 ALTER 补列
+
+
+class OAuthAccount(Base):
+    __tablename__ = "oauth_accounts"
+    __table_args__ = (
+        sa.UniqueConstraint("provider", "provider_user_id", name="uq_oauth_provider_sub"),
+        sa.Index("idx_oauth_accounts_user_id", "user_id"),
+        sa.Index("idx_oauth_accounts_union_id", "union_id"),
+    )
+
+    id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)  # 原 AUTOINCREMENT
+    user_id = sa.Column(sa.Text, nullable=False)
+    provider = sa.Column(sa.Text, nullable=False)
+    provider_user_id = sa.Column(sa.Text, nullable=False)
+    union_id = sa.Column(sa.Text, nullable=True)
+    provider_username = sa.Column(sa.Text, nullable=True)
+    avatar_url = sa.Column(sa.Text, nullable=True)
+    created_at = sa.Column(sa.Text, nullable=False)
+
+
+class UserPreference(Base):
+    __tablename__ = "user_preferences"
+
+    user_id = sa.Column(sa.Text, primary_key=True)
+    key = sa.Column(sa.Text, primary_key=True)
+    value = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.TIMESTAMP, server_default=sa.func.now())
+
+
+class UserEnvBucket(Base):
+    __tablename__ = "user_env_bucket"
+
+    user_id = sa.Column(sa.Text, primary_key=True)
+    bucket = sa.Column(sa.Text, primary_key=True)
+    env_json = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.TIMESTAMP, server_default=sa.func.now())
+
+
+class UserAdmin(Base):
+    __tablename__ = "user_admins"
+
+    user_id = sa.Column(sa.Text, primary_key=True)
+    source = sa.Column(sa.Text, nullable=False)
+    created_at = sa.Column(sa.Text, nullable=False)
+
+
+class UserBizRoleWhitelist(Base):
+    __tablename__ = "user_biz_role_whitelist"
+
+    user_id = sa.Column(sa.Text, primary_key=True)
+    solution_id = sa.Column(sa.Text, primary_key=True)
+    biz_role_id = sa.Column(sa.Text, primary_key=True)
+    created_at = sa.Column(sa.Text, nullable=False)
+
+
+class UserApiKey(Base):
+    __tablename__ = "user_api_keys"
+    __table_args__ = (
+        sa.Index("idx_user_api_keys_user", "user_id", "revoked_at"),
+        # 活跃 key 按 hash 查的 partial index —— 两个方言各给一次 where
+        sa.Index(
+            "idx_user_api_keys_hash_active",
+            "key_hash",
+            sqlite_where=sa.text("revoked_at IS NULL"),
+            postgresql_where=sa.text("revoked_at IS NULL"),
+        ),
+    )
+
+    id = sa.Column(sa.Text, primary_key=True)
+    user_id = sa.Column(sa.Text, nullable=False)
+    name = sa.Column(sa.Text, nullable=False)
+    key_hash = sa.Column(sa.Text, nullable=False, unique=True)  # 全表 UNIQUE(非 partial)
+    key_prefix = sa.Column(sa.Text, nullable=False)
+    key_suffix = sa.Column(sa.Text, nullable=False)
+    created_at = sa.Column(sa.Text, nullable=False)
+    last_used_at = sa.Column(sa.Text, nullable=True)
+    revoked_at = sa.Column(sa.Text, nullable=True)
+    plaintext = sa.Column(sa.Text, nullable=True)  # 历史 ALTER 补列;业务依赖,不能丢
+
+
+# ---------------------------------------------------------------------------
+# scheduled_tasks.py（工作包 03）
+# ---------------------------------------------------------------------------
+
+
+class ScheduledTaskRow(Base):
+    __tablename__ = "scheduled_tasks"
+    __table_args__ = (
+        sa.Index("idx_scheduled_tasks_user", "user_id"),
+        sa.Index("idx_scheduled_tasks_due", "enabled", "next_run_at"),  # 调度热路径
+    )
+
+    id = sa.Column(sa.Text, primary_key=True)  # 应用生成 uuid4 hex,无自增
+    user_id = sa.Column(sa.Text, nullable=False)
+    title = sa.Column(sa.Text, nullable=False)
+    prompt = sa.Column(sa.Text, nullable=False)
+    cron = sa.Column(sa.Text, nullable=False)
+    timezone = sa.Column(sa.Text, nullable=False)
+    enabled = sa.Column(sa.Boolean, nullable=False)
+    expires_at = sa.Column(sa.Text, nullable=True)
+    skip_confirmations = sa.Column(sa.Boolean, nullable=False)
+    model = sa.Column(sa.Text, nullable=True)
+    next_run_at = sa.Column(sa.Text, nullable=True)
+    last_run_at = sa.Column(sa.Text, nullable=True)
+    created_at = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.Text, nullable=False)
+
+
+class ScheduledTaskRunRow(Base):
+    __tablename__ = "scheduled_task_runs"
+    __table_args__ = (
+        sa.Index("idx_scheduled_task_runs_task", "task_id"),
+        sa.Index("idx_scheduled_task_runs_user", "user_id"),
+    )
+
+    id = sa.Column(sa.Text, primary_key=True)
+    task_id = sa.Column(
+        sa.Text, sa.ForeignKey("scheduled_tasks.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id = sa.Column(sa.Text, nullable=False)
+    session_id = sa.Column(sa.Text, nullable=True)
+    status = sa.Column(sa.Text, nullable=False)
+    error = sa.Column(sa.Text, nullable=True)
+    triggered_at = sa.Column(sa.Text, nullable=False)
+    finished_at = sa.Column(sa.Text, nullable=True)
+
+
+# ---------------------------------------------------------------------------
+# prod_solution_store.py（工作包 03）
+# ---------------------------------------------------------------------------
+
+
+class ProdSolutionRow(Base):
+    __tablename__ = "prod_solution"
+
+    id = sa.Column(sa.Text, primary_key=True)  # ps_{uuid4hex[:12]}
+    name = sa.Column(sa.Text, nullable=False)
+    description = sa.Column(sa.Text, nullable=True)
+    status = sa.Column(sa.Text, nullable=False, server_default="draft")  # draft/published
+    current_dag_version = sa.Column(sa.Integer, nullable=False, server_default=sa.text("0"))
+    current_architecture_version = sa.Column(
+        sa.Integer, nullable=False, server_default=sa.text("0")
+    )
+    created_by = sa.Column(sa.Text, nullable=False)
+    created_at = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.Text, nullable=False)
+    # —— 以下 6 列是历史 _ensure_column 补的(prod_solution_store.py:127-133) ——
+    session_id = sa.Column(sa.Text, nullable=True)  # legacy
+    ai_assist = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())  # legacy
+    flow_session_id = sa.Column(sa.Text, nullable=True)
+    flow_ai_assist = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
+    architecture_session_id = sa.Column(sa.Text, nullable=True)
+    architecture_ai_assist = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
+
+
+class ProdSolutionDag(Base):
+    __tablename__ = "prod_solution_dag"
+    __table_args__ = (
+        sa.UniqueConstraint("prod_solution_id", "version", name="uq_prod_solution_dag_version"),
+        sa.Index("idx_prod_solution_dag_solution_version", "prod_solution_id", "version"),
+    )
+
+    id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)  # 纯代理键,业务从不读
+    prod_solution_id = sa.Column(sa.Text, nullable=False)
+    version = sa.Column(sa.Integer, nullable=False)
+    nodes_json = sa.Column(sa.Text, nullable=False)
+    edges_json = sa.Column(sa.Text, nullable=False)  # 遗留,恒 '[]'
+    viewport_json = sa.Column(sa.Text, nullable=True)
+    change_message = sa.Column(sa.Text, nullable=True)
+    change_type = sa.Column(sa.Text, nullable=False)  # save/workspace/publish/rollback
+    rollback_from_version = sa.Column(sa.Integer, nullable=True)
+    is_published = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
+    created_by = sa.Column(sa.Text, nullable=False)
+    created_at = sa.Column(sa.Text, nullable=False)
+
+
+class ProdSolutionArchitecture(Base):
+    __tablename__ = "prod_solution_architecture"
+    __table_args__ = (
+        sa.UniqueConstraint(
+            "prod_solution_id", "version", name="uq_prod_solution_architecture_version"
+        ),
+        sa.Index(
+            "idx_prod_solution_architecture_solution_version", "prod_solution_id", "version"
+        ),
+    )
+
+    id = sa.Column(sa.Integer, primary_key=True, autoincrement=True)
+    prod_solution_id = sa.Column(sa.Text, nullable=False)
+    version = sa.Column(sa.Integer, nullable=False)
+    nodes_json = sa.Column(sa.Text, nullable=False)
+    edges_json = sa.Column(sa.Text, nullable=False)
+    viewport_json = sa.Column(sa.Text, nullable=True)
+    change_message = sa.Column(sa.Text, nullable=True)
+    change_type = sa.Column(sa.Text, nullable=False)
+    rollback_from_version = sa.Column(sa.Integer, nullable=True)
+    is_published = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
+    created_by = sa.Column(sa.Text, nullable=False)
+    created_at = sa.Column(sa.Text, nullable=False)
+
+
+# ---------------------------------------------------------------------------
+# workspace_assistant_store.py（工作包 03）
+# ---------------------------------------------------------------------------
+
+
+class ProdWorkspaceAssistantSession(Base):
+    __tablename__ = "prod_workspace_assistant_session"
+    __table_args__ = (
+        sa.Index("idx_prod_workspace_assistant_session_session", "session_id"),
+    )
+
+    user_id = sa.Column(sa.Text, primary_key=True)
+    workspace_id = sa.Column(sa.Text, primary_key=True)
+    biz_role_id = sa.Column(sa.Text, primary_key=True)
+    session_id = sa.Column(sa.Text, nullable=False)
+    created_at = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.Text, nullable=False)
+
+
+# ---------------------------------------------------------------------------
+# services/multica.py（工作包 03）
+# ---------------------------------------------------------------------------
+
+
+class MulticaUserTokenMap(Base):
+    __tablename__ = "multica_user_token_map"
+    __table_args__ = (
+        sa.Index("idx_multica_user_token_email", "email"),
+        sa.Index("idx_multica_user_token_identity", "email", "name"),
+    )
+
+    user_id = sa.Column(sa.Text, primary_key=True)
+    email = sa.Column(sa.Text, nullable=False, server_default="")
+    name = sa.Column(sa.Text, nullable=False, server_default="")
+    token = sa.Column(sa.Text, nullable=False, server_default="")
+    pat_id = sa.Column(sa.Text, nullable=False, server_default="")
+    token_prefix = sa.Column(sa.Text, nullable=False, server_default="")
+    token_hash = sa.Column(sa.Text, nullable=False, server_default="")
+    expires_at = sa.Column(sa.Text, nullable=True)
+    last_used_at = sa.Column(sa.Text, nullable=True)
+    last_verified_at = sa.Column(sa.Text, nullable=True)
+    created_at = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.Text, nullable=False)

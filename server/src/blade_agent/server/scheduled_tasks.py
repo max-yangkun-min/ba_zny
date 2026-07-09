@@ -1,19 +1,21 @@
-"""Scheduled task store backed by the shared sessions SQLite database."""
+"""Scheduled task store — SQLAlchemy ORM 版，共用 server 平台库。"""
 
 from __future__ import annotations
 
-import sqlite3
 import threading
 import uuid
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from blade_agent.host.sqlite_utils import connect_sqlite
+import sqlalchemy as sa
 from croniter import CroniterError, croniter
+from sqlalchemy.orm import Session
+
+from . import db
+from .db_models import ScheduledTaskRow, ScheduledTaskRunRow
 
 DEFAULT_TIMEZONE = "Asia/Shanghai"
 RUNNING_STATUS = "running"
@@ -84,39 +86,66 @@ def _parse_dt(raw: str | None) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
-def _bool(raw: Any) -> bool:
-    return bool(int(raw))
+# select 时按此顺序取列(positional row 读取，而非整实体 select)——整实体
+# select 在 declarative Column() 风格(非 Mapped[T])下，实例属性的静态类型仍是
+# Column[T] 而非 T，会被 pyright 判为类型不匹配；按显式列 select 规避。
+_TASK_COLUMNS = (
+    ScheduledTaskRow.id,
+    ScheduledTaskRow.user_id,
+    ScheduledTaskRow.title,
+    ScheduledTaskRow.prompt,
+    ScheduledTaskRow.cron,
+    ScheduledTaskRow.timezone,
+    ScheduledTaskRow.enabled,
+    ScheduledTaskRow.expires_at,
+    ScheduledTaskRow.skip_confirmations,
+    ScheduledTaskRow.model,
+    ScheduledTaskRow.next_run_at,
+    ScheduledTaskRow.last_run_at,
+    ScheduledTaskRow.created_at,
+    ScheduledTaskRow.updated_at,
+)
+_RUN_COLUMNS = (
+    ScheduledTaskRunRow.id,
+    ScheduledTaskRunRow.task_id,
+    ScheduledTaskRunRow.user_id,
+    ScheduledTaskRunRow.session_id,
+    ScheduledTaskRunRow.status,
+    ScheduledTaskRunRow.error,
+    ScheduledTaskRunRow.triggered_at,
+    ScheduledTaskRunRow.finished_at,
+)
 
 
-def _row_to_task(row: sqlite3.Row) -> ScheduledTask:
+def _row_to_task(row) -> ScheduledTask:  # noqa: ANN001
     return ScheduledTask(
-        id=str(row["id"]),
-        user_id=str(row["user_id"]),
-        title=str(row["title"]),
-        prompt=str(row["prompt"]),
-        cron=str(row["cron"]),
-        timezone=str(row["timezone"]),
-        enabled=_bool(row["enabled"]),
-        expires_at=_parse_dt(row["expires_at"]),
-        skip_confirmations=_bool(row["skip_confirmations"]),
-        model=row["model"],
-        next_run_at=_parse_dt(row["next_run_at"]),
-        last_run_at=_parse_dt(row["last_run_at"]),
-        created_at=_parse_dt(row["created_at"]) or _now(),
-        updated_at=_parse_dt(row["updated_at"]) or _now(),
+        id=str(row[0]),
+        user_id=str(row[1]),
+        title=str(row[2]),
+        prompt=str(row[3]),
+        cron=str(row[4]),
+        timezone=str(row[5]),
+        enabled=bool(row[6]),
+        expires_at=_parse_dt(row[7]),
+        skip_confirmations=bool(row[8]),
+        model=row[9],
+        next_run_at=_parse_dt(row[10]),
+        last_run_at=_parse_dt(row[11]),
+        created_at=_parse_dt(row[12]) or _now(),
+        updated_at=_parse_dt(row[13]) or _now(),
     )
 
 
-def _row_to_run(row: sqlite3.Row) -> ScheduledTaskRun:
+def _row_to_run(row) -> ScheduledTaskRun:  # noqa: ANN001
     return ScheduledTaskRun(
-        id=str(row["id"]),
-        task_id=str(row["task_id"]),
-        user_id=str(row["user_id"]),
-        session_id=row["session_id"],
-        status=str(row["status"]),
-        error=row["error"],
-        triggered_at=_parse_dt(row["triggered_at"]) or _now(),
-        finished_at=_parse_dt(row["finished_at"]),
+        id=str(row[0]),
+        task_id=str(row[1]),
+        user_id=str(row[2]),
+        session_id=row[3],
+        status=str(row[4]),
+        error=row[5],
+        triggered_at=_parse_dt(row[6]) or _now(),
+        finished_at=_parse_dt(row[7]),
     )
 
 
@@ -146,12 +175,12 @@ def _validate_update_text(name: str, value: Any) -> str:
     return cleaned
 
 
-def _validate_update_bool(name: str, value: Any) -> int:
+def _validate_update_bool(name: str, value: Any) -> bool:
     if value is None:
         raise ValueError(f"{name} must not be null")
     if not isinstance(value, bool):
         raise ValueError(f"{name} must be bool")
-    return int(value)
+    return bool(value)
 
 
 def _next_cron_run(cron: str, base: datetime) -> datetime:
@@ -172,88 +201,16 @@ def compute_next_run(cron: str, timezone_name: str, now: datetime | None = None)
     return next_local.astimezone(timezone.utc)
 
 
-_TASK_COLS = """
-id, user_id, title, prompt, cron, timezone, enabled, expires_at, skip_confirmations,
-model, next_run_at, last_run_at, created_at, updated_at
-"""
-_RUN_COLS = "id, task_id, user_id, session_id, status, error, triggered_at, finished_at"
-
-
 class ScheduledTaskStore:
     """Application wrapper for scheduled task tables."""
 
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
         self._lock = threading.Lock()
-        with self._connection() as conn:
-            self._ensure_schema(conn)
+        self._sessionmaker = db.get_sessionmaker(db_path)
 
-    @contextmanager
-    def _connection(self):
-        conn = connect_sqlite(
-            self._db_path,
-            row_factory=sqlite3.Row,
-            pragmas=(
-                "PRAGMA journal_mode=WAL",
-                "PRAGMA busy_timeout=5000",
-                "PRAGMA foreign_keys=ON",
-            ),
-        )
-        try:
-            yield conn
-        finally:
-            conn.close()
-
-    def _ensure_schema(self, conn: sqlite3.Connection) -> None:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS scheduled_tasks (
-              id TEXT PRIMARY KEY,
-              user_id TEXT NOT NULL,
-              title TEXT NOT NULL,
-              prompt TEXT NOT NULL,
-              cron TEXT NOT NULL,
-              timezone TEXT NOT NULL,
-              enabled INTEGER NOT NULL,
-              expires_at TEXT NULL,
-              skip_confirmations INTEGER NOT NULL,
-              model TEXT NULL,
-              next_run_at TEXT NULL,
-              last_run_at TEXT NULL,
-              created_at TEXT NOT NULL,
-              updated_at TEXT NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS scheduled_task_runs (
-              id TEXT PRIMARY KEY,
-              task_id TEXT NOT NULL,
-              user_id TEXT NOT NULL,
-              session_id TEXT NULL,
-              status TEXT NOT NULL,
-              error TEXT NULL,
-              triggered_at TEXT NOT NULL,
-              finished_at TEXT NULL,
-              FOREIGN KEY(task_id) REFERENCES scheduled_tasks(id) ON DELETE CASCADE
-            )
-            """
-        )
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_user ON scheduled_tasks(user_id)")
-        conn.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_due
-            ON scheduled_tasks(enabled, next_run_at)
-            """
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_scheduled_task_runs_task ON scheduled_task_runs(task_id)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_scheduled_task_runs_user ON scheduled_task_runs(user_id)"
-        )
-        conn.commit()
+    def _session(self) -> Session:
+        return self._sessionmaker()
 
     def create(
         self,
@@ -281,31 +238,26 @@ class ScheduledTaskStore:
         next_run_at = compute_next_run(cleaned_cron, cleaned_timezone, current) if enabled else None
         task_id = uuid.uuid4().hex
 
-        with self._lock, self._connection() as conn:
-            conn.execute(
-                """
-                INSERT INTO scheduled_tasks
-                  (id, user_id, title, prompt, cron, timezone, enabled, expires_at,
-                   skip_confirmations, model, next_run_at, last_run_at, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
-                """,
-                (
-                    task_id,
-                    user_id,
-                    cleaned_title,
-                    cleaned_prompt,
-                    cleaned_cron,
-                    cleaned_timezone,
-                    int(enabled),
-                    _iso(expires_at),
-                    int(skip_confirmations),
-                    model.strip() if model and model.strip() else None,
-                    _iso(next_run_at),
-                    _iso(current),
-                    _iso(current),
-                ),
+        with self._lock, self._session() as s:
+            s.execute(
+                sa.insert(ScheduledTaskRow).values(
+                    id=task_id,
+                    user_id=user_id,
+                    title=cleaned_title,
+                    prompt=cleaned_prompt,
+                    cron=cleaned_cron,
+                    timezone=cleaned_timezone,
+                    enabled=bool(enabled),
+                    expires_at=_iso(expires_at),
+                    skip_confirmations=bool(skip_confirmations),
+                    model=model.strip() if model and model.strip() else None,
+                    next_run_at=_iso(next_run_at),
+                    last_run_at=None,
+                    created_at=_iso(current),
+                    updated_at=_iso(current),
+                )
             )
-            conn.commit()
+            s.commit()
         task = self.get(user_id, task_id)
         assert task is not None
         return task
@@ -374,119 +326,115 @@ class ScheduledTaskStore:
             )
         values["updated_at"] = _iso(current)
 
-        assignments = ", ".join(f"{name} = ?" for name in values)
-        params = [*values.values(), task_id, user_id]
-        with self._lock, self._connection() as conn:
-            cursor = conn.execute(
-                f"UPDATE scheduled_tasks SET {assignments} WHERE id = ? AND user_id = ?",
-                params,
+        with self._lock, self._session() as s:
+            result = s.execute(
+                sa.update(ScheduledTaskRow)
+                .where(ScheduledTaskRow.id == task_id, ScheduledTaskRow.user_id == user_id)
+                .values(**values)
             )
-            conn.commit()
-            if cursor.rowcount == 0:
+            s.commit()
+            if db.rowcount(result) == 0:
                 raise ScheduledTaskNotFound(task_id)
         updated = self.get(user_id, task_id)
         assert updated is not None
         return updated
 
     def delete(self, user_id: str, task_id: str) -> None:
-        with self._lock, self._connection() as conn:
-            conn.execute(
-                "DELETE FROM scheduled_task_runs WHERE task_id = ? AND user_id = ?",
-                (task_id, user_id),
+        with self._lock, self._session() as s:
+            s.execute(
+                sa.delete(ScheduledTaskRunRow).where(
+                    ScheduledTaskRunRow.task_id == task_id, ScheduledTaskRunRow.user_id == user_id
+                )
             )
-            cursor = conn.execute(
-                "DELETE FROM scheduled_tasks WHERE id = ? AND user_id = ?",
-                (task_id, user_id),
+            result = s.execute(
+                sa.delete(ScheduledTaskRow).where(
+                    ScheduledTaskRow.id == task_id, ScheduledTaskRow.user_id == user_id
+                )
             )
-            conn.commit()
-            if cursor.rowcount == 0:
+            s.commit()
+            if db.rowcount(result) == 0:
                 raise ScheduledTaskNotFound(task_id)
 
     def get(self, user_id: str, task_id: str) -> ScheduledTask | None:
-        with self._connection() as conn:
-            row = conn.execute(
-                f"SELECT {_TASK_COLS} FROM scheduled_tasks WHERE id = ? AND user_id = ?",
-                (task_id, user_id),
-            ).fetchone()
+        with self._session() as s:
+            row = s.execute(
+                sa.select(*_TASK_COLUMNS).where(
+                    ScheduledTaskRow.id == task_id, ScheduledTaskRow.user_id == user_id
+                )
+            ).first()
         return None if row is None else _row_to_task(row)
 
     def list(self, user_id: str) -> list[ScheduledTask]:
-        with self._connection() as conn:
-            rows = conn.execute(
-                f"""
-                SELECT {_TASK_COLS} FROM scheduled_tasks
-                WHERE user_id = ?
-                ORDER BY created_at DESC
-                """,
-                (user_id,),
-            ).fetchall()
+        with self._session() as s:
+            rows = s.execute(
+                sa.select(*_TASK_COLUMNS)
+                .where(ScheduledTaskRow.user_id == user_id)
+                .order_by(ScheduledTaskRow.created_at.desc())
+            ).all()
         return [_row_to_task(row) for row in rows]
 
     def list_due(self, now: datetime | None = None) -> list[ScheduledTask]:
         current = _iso(now or _now())
-        with self._connection() as conn:
-            rows = conn.execute(
-                f"""
-                SELECT {_TASK_COLS} FROM scheduled_tasks
-                WHERE enabled = 1
-                  AND next_run_at IS NOT NULL
-                  AND next_run_at <= ?
-                  AND (expires_at IS NULL OR expires_at > ?)
-                ORDER BY next_run_at ASC
-                """,
-                (current, current),
-            ).fetchall()
+        with self._session() as s:
+            rows = s.execute(
+                sa.select(*_TASK_COLUMNS)
+                .where(
+                    ScheduledTaskRow.enabled.is_(True),
+                    ScheduledTaskRow.next_run_at.is_not(None),
+                    ScheduledTaskRow.next_run_at <= current,
+                    sa.or_(
+                        ScheduledTaskRow.expires_at.is_(None),
+                        ScheduledTaskRow.expires_at > current,
+                    ),
+                )
+                .order_by(ScheduledTaskRow.next_run_at.asc())
+            ).all()
         return [_row_to_task(row) for row in rows]
 
     def claim_due(self, task_id: str, now: datetime | None = None) -> ScheduledTask | None:
         current = now or _now()
-        with self._lock, self._connection() as conn:
-            row = conn.execute(
-                f"SELECT {_TASK_COLS} FROM scheduled_tasks WHERE id = ?",
-                (task_id,),
-            ).fetchone()
+        current_iso = _iso(current)
+        with self._lock, self._session() as s:
+            row = s.execute(
+                sa.select(*_TASK_COLUMNS).where(ScheduledTaskRow.id == task_id)
+            ).first()
             if row is None:
                 return None
             task = _row_to_task(row)
             next_run_at = compute_next_run(task.cron, task.timezone, current)
-            cursor = conn.execute(
-                """
-                UPDATE scheduled_tasks
-                SET next_run_at = ?, last_run_at = ?, updated_at = ?
-                WHERE id = ?
-                  AND enabled = 1
-                  AND next_run_at IS NOT NULL
-                  AND next_run_at <= ?
-                  AND (expires_at IS NULL OR expires_at > ?)
-                """,
-                (
-                    _iso(next_run_at),
-                    _iso(current),
-                    _iso(current),
-                    task_id,
-                    _iso(current),
-                    _iso(current),
-                ),
+            result = s.execute(
+                sa.update(ScheduledTaskRow)
+                .where(
+                    ScheduledTaskRow.id == task_id,
+                    ScheduledTaskRow.enabled.is_(True),
+                    ScheduledTaskRow.next_run_at.is_not(None),
+                    ScheduledTaskRow.next_run_at <= current_iso,
+                    sa.or_(
+                        ScheduledTaskRow.expires_at.is_(None),
+                        ScheduledTaskRow.expires_at > current_iso,
+                    ),
+                )
+                .values(next_run_at=_iso(next_run_at), last_run_at=current_iso, updated_at=current_iso)
             )
-            conn.commit()
-            if cursor.rowcount == 0:
+            s.commit()
+            if db.rowcount(result) == 0:
                 return None
-            claimed = conn.execute(
-                f"SELECT {_TASK_COLS} FROM scheduled_tasks WHERE id = ?",
-                (task_id,),
-            ).fetchone()
+            claimed = s.execute(
+                sa.select(*_TASK_COLUMNS).where(ScheduledTaskRow.id == task_id)
+            ).first()
         return None if claimed is None else _row_to_task(claimed)
 
     def has_running_run(self, task_id: str) -> bool:
-        with self._connection() as conn:
-            row = conn.execute(
-                """
-                SELECT 1 FROM scheduled_task_runs
-                WHERE task_id = ? AND status = ? AND finished_at IS NULL
-                LIMIT 1
-                """,
-                (task_id, RUNNING_STATUS),
-            ).fetchone()
+        with self._session() as s:
+            row = s.execute(
+                sa.select(sa.literal(1))
+                .where(
+                    ScheduledTaskRunRow.task_id == task_id,
+                    ScheduledTaskRunRow.status == RUNNING_STATUS,
+                    ScheduledTaskRunRow.finished_at.is_(None),
+                )
+                .limit(1)
+            ).first()
         return row is not None
 
     def create_run(
@@ -508,25 +456,20 @@ class ScheduledTaskStore:
         if status in TERMINAL_RUN_STATUSES and finish is None:
             finish = current
         truncated_error = error[:ERROR_MAX_LENGTH] if error else None
-        with self._lock, self._connection() as conn:
-            conn.execute(
-                """
-                INSERT INTO scheduled_task_runs
-                  (id, task_id, user_id, session_id, status, error, triggered_at, finished_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    run_id,
-                    task_id,
-                    user_id,
-                    session_id,
-                    status,
-                    truncated_error,
-                    _iso(current),
-                    _iso(finish),
-                ),
+        with self._lock, self._session() as s:
+            s.execute(
+                sa.insert(ScheduledTaskRunRow).values(
+                    id=run_id,
+                    task_id=task_id,
+                    user_id=user_id,
+                    session_id=session_id,
+                    status=status,
+                    error=truncated_error,
+                    triggered_at=_iso(current),
+                    finished_at=_iso(finish),
+                )
             )
-            conn.commit()
+            s.commit()
         run = self.get_run(user_id, run_id)
         assert run is not None
         return run
@@ -544,17 +487,14 @@ class ScheduledTaskStore:
             raise ValueError(f"run status must be terminal: {status}")
         finish = finished_at or _now()
         truncated_error = error[:ERROR_MAX_LENGTH] if error else None
-        with self._lock, self._connection() as conn:
-            cursor = conn.execute(
-                """
-                UPDATE scheduled_task_runs
-                SET status = ?, error = ?, finished_at = ?
-                WHERE id = ? AND user_id = ?
-                """,
-                (status, truncated_error, _iso(finish), run_id, user_id),
+        with self._lock, self._session() as s:
+            result = s.execute(
+                sa.update(ScheduledTaskRunRow)
+                .where(ScheduledTaskRunRow.id == run_id, ScheduledTaskRunRow.user_id == user_id)
+                .values(status=status, error=truncated_error, finished_at=_iso(finish))
             )
-            conn.commit()
-            if cursor.rowcount == 0:
+            s.commit()
+            if db.rowcount(result) == 0:
                 raise ScheduledTaskRunNotFound(run_id)
         run = self.get_run(user_id, run_id)
         assert run is not None
@@ -562,34 +502,32 @@ class ScheduledTaskStore:
 
     def mark_running_interrupted(self, finished_at: datetime | None = None) -> int:
         finish = finished_at or _now()
-        with self._lock, self._connection() as conn:
-            cursor = conn.execute(
-                """
-                UPDATE scheduled_task_runs
-                SET status = 'interrupted', finished_at = ?
-                WHERE status = ? AND finished_at IS NULL
-                """,
-                (_iso(finish), RUNNING_STATUS),
+        with self._lock, self._session() as s:
+            result = s.execute(
+                sa.update(ScheduledTaskRunRow)
+                .where(
+                    ScheduledTaskRunRow.status == RUNNING_STATUS,
+                    ScheduledTaskRunRow.finished_at.is_(None),
+                )
+                .values(status="interrupted", finished_at=_iso(finish))
             )
-            conn.commit()
-        return int(cursor.rowcount)
+            s.commit()
+        return db.rowcount(result)
 
     def get_run(self, user_id: str, run_id: str) -> ScheduledTaskRun | None:
-        with self._connection() as conn:
-            row = conn.execute(
-                f"SELECT {_RUN_COLS} FROM scheduled_task_runs WHERE id = ? AND user_id = ?",
-                (run_id, user_id),
-            ).fetchone()
+        with self._session() as s:
+            row = s.execute(
+                sa.select(*_RUN_COLUMNS).where(
+                    ScheduledTaskRunRow.id == run_id, ScheduledTaskRunRow.user_id == user_id
+                )
+            ).first()
         return None if row is None else _row_to_run(row)
 
     def list_runs(self, user_id: str, task_id: str) -> list[ScheduledTaskRun]:
-        with self._connection() as conn:
-            rows = conn.execute(
-                f"""
-                SELECT {_RUN_COLS} FROM scheduled_task_runs
-                WHERE user_id = ? AND task_id = ?
-                ORDER BY triggered_at DESC
-                """,
-                (user_id, task_id),
-            ).fetchall()
+        with self._session() as s:
+            rows = s.execute(
+                sa.select(*_RUN_COLUMNS)
+                .where(ScheduledTaskRunRow.user_id == user_id, ScheduledTaskRunRow.task_id == task_id)
+                .order_by(ScheduledTaskRunRow.triggered_at.desc())
+            ).all()
         return [_row_to_run(row) for row in rows]

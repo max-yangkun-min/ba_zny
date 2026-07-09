@@ -239,17 +239,22 @@ def test_delete_removes_runs(store: ScheduledTaskStore) -> None:
 
 
 def test_foreign_key_cascade_removes_runs(store: ScheduledTaskStore) -> None:
+    import sqlalchemy as sa
+
+    from blade_agent.server.db_models import ScheduledTaskRow, ScheduledTaskRunRow
+
     task = store.create("u1", title="A", prompt="run", cron="* * * * *", now=_now())
     store.create_run(task.id, "u1", session_id="s1", triggered_at=_now())
 
-    with store._connection() as conn:
-        conn.execute("DELETE FROM scheduled_tasks WHERE id = ?", (task.id,))
-        conn.commit()
+    with store._session() as s:
+        s.execute(sa.delete(ScheduledTaskRow).where(ScheduledTaskRow.id == task.id))
+        s.commit()
 
-    with store._connection() as conn:
-        row = conn.execute(
-            "SELECT COUNT(*) AS count FROM scheduled_task_runs WHERE task_id = ?",
-            (task.id,),
-        ).fetchone()
+    with store._session() as s:
+        count = s.execute(
+            sa.select(sa.func.count())
+            .select_from(ScheduledTaskRunRow)
+            .where(ScheduledTaskRunRow.task_id == task.id)
+        ).scalar_one()
 
-    assert row["count"] == 0
+    assert count == 0

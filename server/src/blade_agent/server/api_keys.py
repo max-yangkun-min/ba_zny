@@ -1,23 +1,25 @@
-"""Personal API key store backed by the same SQLite database as :class:`UserDB`.
-
-每个 ``ApiKeyStore`` 实例打开自己的连接（``check_same_thread=False`` + WAL），
-与 :mod:`auth` 中 ``UserDB`` 的连接管理风格一致。该模块只关心 ``user_api_keys``
-表的 CRUD 与 hash 校验，不直接处理 HTTP；middleware 与 REST 路由分别在
-:mod:`api_key_middleware` 与 :mod:`routes.api_keys` 中调用本模块。
+"""Personal API key store — SQLAlchemy ORM 版，共用 :class:`UserDB` 的
+``user_api_keys`` 表。该模块只关心 CRUD 与 hash 校验，不建表(schema 唯一来源是
+``db_models.UserApiKey``，UserDB 构造时已确保存在)；middleware 与 REST 路由
+分别在 :mod:`api_key_middleware` 与 :mod:`routes.api_keys` 中调用本模块。
 """
 
 from __future__ import annotations
 
 import hashlib
-import sqlite3
 import threading
 import uuid
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import cast
 
-from blade_agent.host.sqlite_utils import connect_sqlite
+import sqlalchemy as sa
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from . import db
+from .db_models import UserApiKey
 
 KEY_PREFIX = "sk-blade-"
 """所有合法 key 的固定前缀。Bearer 不以此前缀开头时 middleware 应当放行给 cookie 鉴权。"""
@@ -95,7 +97,21 @@ def _parse_dt(raw: str | None) -> datetime | None:
     return None if raw is None else datetime.fromisoformat(raw)
 
 
-def _row_to_record(row: tuple) -> ApiKeyRecord:
+# 与 _row_to_record 的位置一一对应，select 时必须按此顺序取列。
+_RECORD_COLUMNS = (
+    UserApiKey.id,
+    UserApiKey.user_id,
+    UserApiKey.name,
+    UserApiKey.key_prefix,
+    UserApiKey.key_suffix,
+    UserApiKey.created_at,
+    UserApiKey.last_used_at,
+    UserApiKey.revoked_at,
+    UserApiKey.plaintext,
+)
+
+
+def _row_to_record(row) -> ApiKeyRecord:  # noqa: ANN001
     return ApiKeyRecord(
         id=str(row[0]),
         user_id=str(row[1]),
@@ -109,30 +125,19 @@ def _row_to_record(row: tuple) -> ApiKeyRecord:
     )
 
 
-_RECORD_COLS = (
-    "id, user_id, name, key_prefix, key_suffix, created_at, "
-    "last_used_at, revoked_at, plaintext"
-)
 AUTO_CREATED_KEY_NAME = "系统自动创建"
 
 
 class ApiKeyStore:
-    """``user_api_keys`` 表的应用层封装。线程安全（连接级 lock + WAL）。"""
+    """``user_api_keys`` 表的应用层封装。线程安全（实例级 lock）。"""
 
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
+        self._sessionmaker = db.get_sessionmaker(db_path)
         self._lock = threading.Lock()
 
-    @contextmanager
-    def _connection(self):
-        conn = connect_sqlite(
-            self._db_path,
-            pragmas=("PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"),
-        )
-        try:
-            yield conn
-        finally:
-            conn.close()
+    def _session(self) -> Session:
+        return self._sessionmaker()
 
     # ---------- mutating ----------
 
@@ -161,11 +166,10 @@ class ApiKeyStore:
         record_id = uuid.uuid4().hex
         created_at = _now()
 
-        with self._lock, self._connection() as conn:
-            existing = conn.execute(
-                f"SELECT {_RECORD_COLS} FROM user_api_keys WHERE key_hash = ?",
-                (key_hash,),
-            ).fetchone()
+        with self._lock, self._session() as s:
+            existing = s.execute(
+                sa.select(*_RECORD_COLUMNS).where(UserApiKey.key_hash == key_hash)
+            ).first()
             if existing is not None:
                 record = _row_to_record(existing)
                 if record.revoked_at is None:
@@ -174,24 +178,20 @@ class ApiKeyStore:
                     )
                 if not restore_revoked or record.user_id != user_id:
                     raise ApiKeyAlreadyExists("api key already exists")
-                conn.execute(
-                    """
-                    UPDATE user_api_keys
-                    SET name = ?, key_prefix = ?, key_suffix = ?, created_at = ?,
-                        last_used_at = NULL, revoked_at = NULL, plaintext = ?
-                    WHERE id = ? AND user_id = ?
-                    """,
-                    (
-                        cleaned,
-                        key_prefix,
-                        key_suffix,
-                        created_at.isoformat(),
-                        plaintext,
-                        record.id,
-                        user_id,
-                    ),
+                s.execute(
+                    sa.update(UserApiKey)
+                    .where(UserApiKey.id == record.id, UserApiKey.user_id == user_id)
+                    .values(
+                        name=cleaned,
+                        key_prefix=key_prefix,
+                        key_suffix=key_suffix,
+                        created_at=created_at.isoformat(),
+                        last_used_at=None,
+                        revoked_at=None,
+                        plaintext=plaintext,
+                    )
                 )
-                conn.commit()
+                s.commit()
                 restored = ApiKeyRecord(
                     id=record.id,
                     user_id=user_id,
@@ -206,38 +206,35 @@ class ApiKeyStore:
                 return restored, plaintext
 
             if restore_revoked_by_user:
-                reusable = conn.execute(
-                    f"""
-                    SELECT {_RECORD_COLS} FROM user_api_keys
-                    WHERE user_id = ? AND revoked_at IS NOT NULL AND plaintext IS NOT NULL
-                    ORDER BY created_at DESC
-                    LIMIT 1
-                    """,
-                    (user_id,),
-                ).fetchone()
+                reusable = s.execute(
+                    sa.select(*_RECORD_COLUMNS)
+                    .where(
+                        UserApiKey.user_id == user_id,
+                        UserApiKey.revoked_at.is_not(None),
+                        UserApiKey.plaintext.is_not(None),
+                    )
+                    .order_by(UserApiKey.created_at.desc())
+                    .limit(1)
+                ).first()
                 if reusable is not None:
                     record = _row_to_record(reusable)
                     restored_plaintext = record.plaintext
                     if restored_plaintext:
                         restored_prefix = restored_plaintext[:MASK_PREFIX_LEN]
                         restored_suffix = restored_plaintext[-MASK_SUFFIX_LEN:]
-                        conn.execute(
-                            """
-                            UPDATE user_api_keys
-                            SET name = ?, key_prefix = ?, key_suffix = ?, created_at = ?,
-                                last_used_at = NULL, revoked_at = NULL
-                            WHERE id = ? AND user_id = ?
-                            """,
-                            (
-                                cleaned,
-                                restored_prefix,
-                                restored_suffix,
-                                created_at.isoformat(),
-                                record.id,
-                                user_id,
-                            ),
+                        s.execute(
+                            sa.update(UserApiKey)
+                            .where(UserApiKey.id == record.id, UserApiKey.user_id == user_id)
+                            .values(
+                                name=cleaned,
+                                key_prefix=restored_prefix,
+                                key_suffix=restored_suffix,
+                                created_at=created_at.isoformat(),
+                                last_used_at=None,
+                                revoked_at=None,
+                            )
                         )
-                        conn.commit()
+                        s.commit()
                         restored = ApiKeyRecord(
                             id=record.id,
                             user_id=user_id,
@@ -252,43 +249,43 @@ class ApiKeyStore:
                         return restored, restored_plaintext
 
             if revoke_legacy:
-                conn.execute(
-                    """
-                    UPDATE user_api_keys SET revoked_at = ?
-                    WHERE user_id = ? AND revoked_at IS NULL AND key_prefix != ?
-                    """,
-                    (created_at.isoformat(), user_id, KEY_V3_PREFIX),
+                s.execute(
+                    sa.update(UserApiKey)
+                    .where(
+                        UserApiKey.user_id == user_id,
+                        UserApiKey.revoked_at.is_(None),
+                        UserApiKey.key_prefix != KEY_V3_PREFIX,
+                    )
+                    .values(revoked_at=created_at.isoformat())
                 )
-            active = conn.execute(
-                "SELECT COUNT(*) FROM user_api_keys WHERE user_id = ? AND revoked_at IS NULL",
-                (user_id,),
-            ).fetchone()
-            if int(active[0]) >= MAX_KEYS_PER_USER:
+            active = s.execute(
+                sa.select(sa.func.count())
+                .select_from(UserApiKey)
+                .where(UserApiKey.user_id == user_id, UserApiKey.revoked_at.is_(None))
+            ).scalar_one()
+            if int(active) >= MAX_KEYS_PER_USER:
                 raise ApiKeyQuotaExceeded(
                     f"已达上限 {MAX_KEYS_PER_USER} 个，请删除不再使用的 key 后重试"
                 )
             try:
-                conn.execute(
-                    """
-                    INSERT INTO user_api_keys
-                      (id, user_id, name, key_hash, key_prefix, key_suffix, created_at,
-                       last_used_at, revoked_at, plaintext)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
-                    """,
-                    (
-                        record_id,
-                        user_id,
-                        cleaned,
-                        key_hash,
-                        key_prefix,
-                        key_suffix,
-                        created_at.isoformat(),
-                        plaintext,
-                    ),
+                s.execute(
+                    sa.insert(UserApiKey).values(
+                        id=record_id,
+                        user_id=user_id,
+                        name=cleaned,
+                        key_hash=key_hash,
+                        key_prefix=key_prefix,
+                        key_suffix=key_suffix,
+                        created_at=created_at.isoformat(),
+                        last_used_at=None,
+                        revoked_at=None,
+                        plaintext=plaintext,
+                    )
                 )
-            except sqlite3.IntegrityError as exc:
+            except IntegrityError as exc:
+                s.rollback()
                 raise ApiKeyAlreadyExists("api key already exists") from exc
-            conn.commit()
+            s.commit()
 
         record = ApiKeyRecord(
             id=record_id,
@@ -311,16 +308,18 @@ class ApiKeyStore:
         hash-only records use a different prefix, so this catches both.
         """
         now = _now().isoformat()
-        with self._lock, self._connection() as conn:
-            cursor = conn.execute(
-                """
-                UPDATE user_api_keys SET revoked_at = ?
-                WHERE user_id = ? AND revoked_at IS NULL AND key_prefix != ?
-                """,
-                (now, user_id, KEY_V3_PREFIX),
+        with self._lock, self._session() as s:
+            result = s.execute(
+                sa.update(UserApiKey)
+                .where(
+                    UserApiKey.user_id == user_id,
+                    UserApiKey.revoked_at.is_(None),
+                    UserApiKey.key_prefix != KEY_V3_PREFIX,
+                )
+                .values(revoked_at=now)
             )
-            conn.commit()
-            return int(cursor.rowcount)
+            s.commit()
+            return db.rowcount(result)
 
     def rename(self, user_id: str, key_id: str, new_name: str) -> ApiKeyRecord:
         cleaned = new_name.strip()
@@ -329,21 +328,20 @@ class ApiKeyStore:
         if len(cleaned) > 50:
             raise ValueError("name must not exceed 50 chars")
 
-        with self._lock, self._connection() as conn:
-            cursor = conn.execute(
-                """
-                UPDATE user_api_keys SET name = ?
-                WHERE id = ? AND user_id = ? AND revoked_at IS NULL
-                """,
-                (cleaned, key_id, user_id),
+        with self._lock, self._session() as s:
+            result = s.execute(
+                sa.update(UserApiKey)
+                .where(
+                    UserApiKey.id == key_id,
+                    UserApiKey.user_id == user_id,
+                    UserApiKey.revoked_at.is_(None),
+                )
+                .values(name=cleaned)
             )
-            conn.commit()
-            if cursor.rowcount == 0:
+            s.commit()
+            if db.rowcount(result) == 0:
                 raise ApiKeyNotFound(key_id)
-            row = conn.execute(
-                f"SELECT {_RECORD_COLS} FROM user_api_keys WHERE id = ?",
-                (key_id,),
-            ).fetchone()
+            row = s.execute(sa.select(*_RECORD_COLUMNS).where(UserApiKey.id == key_id)).first()
         assert row is not None  # 刚 update 成功
         return _row_to_record(row)
 
@@ -351,16 +349,18 @@ class ApiKeyStore:
         # 新模型下用户可合法地 0 个 key（身份令牌由 blade-oauth v3 PAT 提供），
         # 故允许吊销最后一个本地 key——否则泄露的唯一 key 无法吊销。
         now = _now().isoformat()
-        with self._lock, self._connection() as conn:
-            cursor = conn.execute(
-                """
-                UPDATE user_api_keys SET revoked_at = ?
-                WHERE id = ? AND user_id = ? AND revoked_at IS NULL
-                """,
-                (now, key_id, user_id),
+        with self._lock, self._session() as s:
+            result = s.execute(
+                sa.update(UserApiKey)
+                .where(
+                    UserApiKey.id == key_id,
+                    UserApiKey.user_id == user_id,
+                    UserApiKey.revoked_at.is_(None),
+                )
+                .values(revoked_at=now)
             )
-            conn.commit()
-            if cursor.rowcount == 0:
+            s.commit()
+            if db.rowcount(result) == 0:
                 raise ApiKeyNotFound(key_id)
 
     def revoke_active_v2_keys(self) -> int:
@@ -370,87 +370,96 @@ class ApiKeyStore:
         放行（绕过验签与过期校验）。启动时一次性吊销，杜绝该旁路。
         """
         now = _now().isoformat()
-        with self._lock, self._connection() as conn:
-            cursor = conn.execute(
-                "UPDATE user_api_keys SET revoked_at = ? WHERE revoked_at IS NULL AND key_prefix = ?",
-                (now, "sk-blade-v2-"),
+        with self._lock, self._session() as s:
+            result = s.execute(
+                sa.update(UserApiKey)
+                .where(UserApiKey.revoked_at.is_(None), UserApiKey.key_prefix == "sk-blade-v2-")
+                .values(revoked_at=now)
             )
-            conn.commit()
-            return int(cursor.rowcount)
+            s.commit()
+            return db.rowcount(result)
 
     def revoke_active_v3_keys(self) -> int:
         """吊销所有活跃 v3 key。仅供 revoke_stale_mock_keys 调用，详见其 docstring。"""
         now = _now().isoformat()
-        with self._lock, self._connection() as conn:
-            cursor = conn.execute(
-                "UPDATE user_api_keys SET revoked_at = ? WHERE revoked_at IS NULL AND key_prefix = ?",
-                (now, KEY_V3_PREFIX),
+        with self._lock, self._session() as s:
+            result = s.execute(
+                sa.update(UserApiKey)
+                .where(UserApiKey.revoked_at.is_(None), UserApiKey.key_prefix == KEY_V3_PREFIX)
+                .values(revoked_at=now)
             )
-            conn.commit()
-            return int(cursor.rowcount)
+            s.commit()
+            return db.rowcount(result)
 
     def touch_last_used(self, updates: dict[str, datetime]) -> None:
         """批量更新 ``last_used_at``。由 middleware 的 flush 协程调用。
 
-        ``updates`` 是 ``{key_id: latest_ts}``；本方法尽力写入并 swallow 单条失败，
-        因为它只更新统计字段，丢失个别样本不影响业务。
+        ``updates`` 是 ``{key_id: latest_ts}``；调用方(``flush_buffer_once``)负责
+        swallow 失败，因为它只更新统计字段，丢失个别样本不影响业务。
         """
         if not updates:
             return
-        rows = [(_iso(when), key_id) for key_id, when in updates.items()]
-        with self._lock, self._connection() as conn:
-            conn.executemany(
-                "UPDATE user_api_keys SET last_used_at = ? WHERE id = ?",
-                rows,
-            )
-            conn.commit()
+        # 批量(executemany 风格)传参在 ORM 映射类上会触发 SQLAlchemy 2.0 的
+        # "ORM Bulk UPDATE by Primary Key" 策略，要求每条参数都带完整主键、且
+        # 不接受 bindparam 形式的 WHERE——用底层 Table 对象绕开 ORM DML 解释，
+        # 退化成普通 Core UPDATE(executemany)，语义等价原 sqlite3.executemany。
+        # __table__ 的静态声明类型是宽泛的 FromClause;运行时实际是 Table,
+        # cast 一下让 sa.update() 的类型检查通过。
+        table = cast(sa.Table, UserApiKey.__table__)
+        stmt = (
+            sa.update(table)
+            .where(table.c.id == sa.bindparam("kid"))
+            .values(last_used_at=sa.bindparam("lu"))
+        )
+        with self._lock, self._session() as s:
+            s.execute(stmt, [{"kid": key_id, "lu": _iso(when)} for key_id, when in updates.items()])
+            s.commit()
 
     # ---------- reading ----------
 
     def list_active(self, user_id: str) -> list[ApiKeyRecord]:
-        with self._connection() as conn:
-            rows = conn.execute(
-                f"""
-                SELECT {_RECORD_COLS} FROM user_api_keys
-                WHERE user_id = ? AND revoked_at IS NULL
-                ORDER BY created_at DESC
-                """,
-                (user_id,),
-            ).fetchall()
+        with self._session() as s:
+            rows = s.execute(
+                sa.select(*_RECORD_COLUMNS)
+                .where(UserApiKey.user_id == user_id, UserApiKey.revoked_at.is_(None))
+                .order_by(UserApiKey.created_at.desc())
+            ).all()
         return [_row_to_record(row) for row in rows]
 
     def active_count(self, user_id: str) -> int:
-        with self._connection() as conn:
-            row = conn.execute(
-                "SELECT COUNT(*) FROM user_api_keys WHERE user_id = ? AND revoked_at IS NULL",
-                (user_id,),
-            ).fetchone()
+        with self._session() as s:
+            row = s.execute(
+                sa.select(sa.func.count())
+                .select_from(UserApiKey)
+                .where(UserApiKey.user_id == user_id, UserApiKey.revoked_at.is_(None))
+            ).first()
         return 0 if row is None else int(row[0])
 
     def get_active(self, user_id: str, key_id: str) -> ApiKeyRecord:
-        with self._connection() as conn:
-            row = conn.execute(
-                f"""
-                SELECT {_RECORD_COLS} FROM user_api_keys
-                WHERE id = ? AND user_id = ? AND revoked_at IS NULL
-                """,
-                (key_id, user_id),
-            ).fetchone()
+        with self._session() as s:
+            row = s.execute(
+                sa.select(*_RECORD_COLUMNS).where(
+                    UserApiKey.id == key_id,
+                    UserApiKey.user_id == user_id,
+                    UserApiKey.revoked_at.is_(None),
+                )
+            ).first()
         if row is None:
             raise ApiKeyNotFound(key_id)
         return _row_to_record(row)
 
     def first_active_plaintext(self, user_id: str) -> str | None:
-        with self._connection() as conn:
-            row = conn.execute(
-                """
-                SELECT plaintext FROM user_api_keys
-                WHERE user_id = ? AND revoked_at IS NULL AND plaintext IS NOT NULL
-                ORDER BY created_at ASC
-                LIMIT 1
-                """,
-                (user_id,),
-            ).fetchone()
+        with self._session() as s:
+            row = s.execute(
+                sa.select(UserApiKey.plaintext)
+                .where(
+                    UserApiKey.user_id == user_id,
+                    UserApiKey.revoked_at.is_(None),
+                    UserApiKey.plaintext.is_not(None),
+                )
+                .order_by(UserApiKey.created_at.asc())
+                .limit(1)
+            ).first()
         if row is None or row[0] is None:
             return None
         return str(row[0])
@@ -462,28 +471,28 @@ class ApiKeyStore:
         blade-oauth 身份 PAT 从不入本地表，这里恒为 False（纯无状态、不可本地吊销）。
         """
         key_hash = _hash_key(plaintext)
-        with self._connection() as conn:
-            row = conn.execute(
-                "SELECT 1 FROM user_api_keys WHERE key_hash = ? AND revoked_at IS NOT NULL",
-                (key_hash,),
-            ).fetchone()
+        with self._session() as s:
+            row = s.execute(
+                sa.select(sa.literal(1))
+                .where(UserApiKey.key_hash == key_hash, UserApiKey.revoked_at.is_not(None))
+                .limit(1)
+            ).first()
         return row is not None
 
     def first_active_v3_plaintext(self, user_id: str) -> str | None:
         """Return the oldest active v3 PAT plaintext for a user."""
-        with self._connection() as conn:
-            row = conn.execute(
-                """
-                SELECT plaintext FROM user_api_keys
-                WHERE user_id = ?
-                  AND revoked_at IS NULL
-                  AND plaintext IS NOT NULL
-                  AND key_prefix = ?
-                ORDER BY created_at ASC
-                LIMIT 1
-                """,
-                (user_id, KEY_V3_PREFIX),
-            ).fetchone()
+        with self._session() as s:
+            row = s.execute(
+                sa.select(UserApiKey.plaintext)
+                .where(
+                    UserApiKey.user_id == user_id,
+                    UserApiKey.revoked_at.is_(None),
+                    UserApiKey.plaintext.is_not(None),
+                    UserApiKey.key_prefix == KEY_V3_PREFIX,
+                )
+                .order_by(UserApiKey.created_at.asc())
+                .limit(1)
+            ).first()
         if row is None or row[0] is None:
             return None
         token = str(row[0])
@@ -494,21 +503,16 @@ class ApiKeyStore:
         if not plaintext_key or not plaintext_key.startswith(KEY_PREFIX):
             return None
         key_hash = _hash_key(plaintext_key)
-        with self._connection() as conn:
-            row = conn.execute(
-                f"""
-                SELECT {_RECORD_COLS} FROM user_api_keys
-                WHERE key_hash = ? AND revoked_at IS NULL
-                """,
-                (key_hash,),
-            ).fetchone()
+        with self._session() as s:
+            row = s.execute(
+                sa.select(*_RECORD_COLUMNS).where(
+                    UserApiKey.key_hash == key_hash, UserApiKey.revoked_at.is_(None)
+                )
+            ).first()
         return None if row is None else _row_to_record(row)
 
     def get_by_id(self, key_id: str) -> ApiKeyRecord | None:
         """无 user_id 校验地按 id 查询；仅用于测试断言或 admin 工具。"""
-        with self._connection() as conn:
-            row = conn.execute(
-                f"SELECT {_RECORD_COLS} FROM user_api_keys WHERE id = ?",
-                (key_id,),
-            ).fetchone()
+        with self._session() as s:
+            row = s.execute(sa.select(*_RECORD_COLUMNS).where(UserApiKey.id == key_id)).first()
         return None if row is None else _row_to_record(row)
