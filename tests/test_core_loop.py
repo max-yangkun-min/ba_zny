@@ -1202,8 +1202,10 @@ async def test_agent_loop_reports_tool_tracing_with_trace_context() -> None:
             "loop_name": "root",
             "tool_name": "Echo",
             "arguments": {"text": "hello"},
+            "tool_call_id": "tool-1",
         }
     ]
+    assert tracing_provider.tool_ends[0]["tool_call_id"] == "tool-1"
     assert tracing_provider.tool_ends[0]["result"] == "Echo:hello"
     assert tracing_provider.tool_ends[0]["is_error"] is False
     assert tracing_provider.tool_ends[0]["duration_ms"] >= 0

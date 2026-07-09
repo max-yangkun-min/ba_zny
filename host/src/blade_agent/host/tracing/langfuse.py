@@ -40,10 +40,18 @@ class LangfuseTracingProvider:
         self._trace_ids: dict[str, str] = {}
         self._turn_spans: dict[tuple[str, str], Any] = {}
         self._turn_counts: dict[tuple[str, str], int] = {}
-        self._generations: dict[tuple[str, str, int], Any] = {}
+        self._generations: dict[tuple[str, str, str], Any] = {}
         self._gen_counters: dict[tuple[str, str], int] = {}
         self._tool_spans: dict[tuple[str, str, str], Any] = {}
         self._chat_metadata: dict[str, dict[str, Any]] = {}
+
+    @staticmethod
+    def _generation_key(chat_run_id: str, loop_name: str, llm_request_id: str, gen_index: int = 0) -> tuple[str, str, str]:
+        return (chat_run_id, loop_name, llm_request_id or str(gen_index))
+
+    @staticmethod
+    def _tool_key(chat_run_id: str, loop_name: str, tool_call_id: str, tool_name: str) -> tuple[str, str, str]:
+        return (chat_run_id, loop_name, tool_call_id or tool_name)
 
     def _trace_id_for(self, chat_run_id: str) -> str:
         trace_id = self._trace_ids.get(chat_run_id)
@@ -201,6 +209,7 @@ class LangfuseTracingProvider:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None,
         model: str,
+        llm_request_id: str = "",
     ) -> None:
         try:
             del session_id
@@ -223,15 +232,25 @@ class LangfuseTracingProvider:
                 input={"messages": messages, "tools": tools or []},
                 metadata={"loop_name": loop_name, "gen_index": gen_index},
             )
-            self._generations[(chat_run_id, loop_name, gen_index)] = generation
+            self._generations[
+                self._generation_key(chat_run_id, loop_name, llm_request_id, gen_index)
+            ] = generation
         except Exception:
             logger.warning("Langfuse on_llm_request failed", exc_info=True)
 
-    def _pop_latest_generation(self, chat_run_id: str, loop_name: str) -> Any | None:
+    def _pop_generation(
+        self,
+        chat_run_id: str,
+        loop_name: str,
+        llm_request_id: str,
+    ) -> Any | None:
         gen_index = self._gen_counters.get((chat_run_id, loop_name), 0)
         if gen_index <= 0:
             return None
-        return self._generations.pop((chat_run_id, loop_name, gen_index), None)
+        return self._generations.pop(
+            self._generation_key(chat_run_id, loop_name, llm_request_id, gen_index),
+            None,
+        )
 
     def on_llm_response(
         self,
@@ -241,10 +260,11 @@ class LangfuseTracingProvider:
         loop_name: str,
         response: dict[str, Any],
         duration_ms: float,
+        llm_request_id: str = "",
     ) -> None:
         try:
             del session_id
-            generation = self._pop_latest_generation(chat_run_id, loop_name)
+            generation = self._pop_generation(chat_run_id, loop_name, llm_request_id)
             if generation is not None:
                 self._update_observation(
                     generation,
@@ -270,10 +290,11 @@ class LangfuseTracingProvider:
         loop_name: str,
         error: Exception,
         duration_ms: float,
+        llm_request_id: str = "",
     ) -> None:
         try:
             del session_id
-            generation = self._pop_latest_generation(chat_run_id, loop_name)
+            generation = self._pop_generation(chat_run_id, loop_name, llm_request_id)
             if generation is not None:
                 self._update_observation(
                     generation,
@@ -299,6 +320,7 @@ class LangfuseTracingProvider:
         loop_name: str,
         tool_name: str,
         arguments: dict[str, Any],
+        tool_call_id: str = "",
     ) -> None:
         try:
             del session_id
@@ -310,9 +332,13 @@ class LangfuseTracingProvider:
                 name=f"tool:{tool_name}",
                 as_type="span",
                 input=arguments,
-                metadata={"loop_name": loop_name, "tool_name": tool_name},
+                metadata={
+                    "loop_name": loop_name,
+                    "tool_call_id": tool_call_id,
+                    "tool_name": tool_name,
+                },
             )
-            self._tool_spans[(chat_run_id, loop_name, tool_name)] = span
+            self._tool_spans[self._tool_key(chat_run_id, loop_name, tool_call_id, tool_name)] = span
         except Exception:
             logger.warning("Langfuse on_tool_start failed", exc_info=True)
 
@@ -326,10 +352,14 @@ class LangfuseTracingProvider:
         result: str,
         is_error: bool,
         duration_ms: float,
+        tool_call_id: str = "",
     ) -> None:
         try:
             del session_id
-            span = self._tool_spans.pop((chat_run_id, loop_name, tool_name), None)
+            span = self._tool_spans.pop(
+                self._tool_key(chat_run_id, loop_name, tool_call_id, tool_name),
+                None,
+            )
             if span is not None:
                 self._update_observation(
                     span,
@@ -339,6 +369,7 @@ class LangfuseTracingProvider:
                     metadata={
                         "duration_ms": duration_ms,
                         "loop_name": loop_name,
+                        "tool_call_id": tool_call_id,
                         "tool_name": tool_name,
                     },
                 )

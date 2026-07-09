@@ -879,14 +879,25 @@ class ChatOrchestrator:
                 tracker_registered = True
 
             self._session_manager.index.update_status(request.session_id, SessionStatus.RUNNING)
-            emit(handler, "chat:start", request.session_id, message=message_preview(request.message))
+            emit(
+                handler,
+                "chat:start",
+                request.session_id,
+                message=message_preview(request.message),
+                chat_run_id=chat_run_id,
+                prestart_timing=prestart_timing,
+            )
             if self._tracing_provider is not None:
                 try:
                     self._tracing_provider.on_chat_start(
                         session_id=request.session_id,
                         chat_run_id=chat_run_id,
                         loop_name="root",
-                        metadata={"mode": mode.id.value, "model": llm_config.model},
+                        metadata={
+                            "mode": mode.id.value,
+                            "model": llm_config.model,
+                            **prestart_timing,
+                        },
                     )
                 except Exception:
                     pass

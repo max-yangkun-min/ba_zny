@@ -869,14 +869,15 @@ async def test_chat_orchestrator_injects_tracing_headers_and_callbacks(
     # trace_context contains only trace headers; extra_headers also includes eval headers
     for key in captured["context"].trace_context:
         assert captured["context"].trace_context[key] == captured["llm_config"].extra_headers[key]
-    assert tracing_provider.chat_starts == [
-        {
-            "session_id": "session-1",
-            "chat_run_id": captured["llm_config"].extra_headers["X-Trace-Chat-Run-Id"],
-            "loop_name": "root",
-            "metadata": {"mode": "executing", "model": "session-model"},
-        }
-    ]
+    assert len(tracing_provider.chat_starts) == 1
+    chat_start = tracing_provider.chat_starts[0]
+    assert chat_start["session_id"] == "session-1"
+    assert chat_start["chat_run_id"] == captured["llm_config"].extra_headers["X-Trace-Chat-Run-Id"]
+    assert chat_start["loop_name"] == "root"
+    assert chat_start["metadata"]["mode"] == "executing"
+    assert chat_start["metadata"]["model"] == "session-model"
+    assert chat_start["metadata"]["build_context_ms"] >= 0
+    assert chat_start["metadata"]["build_prompt_ms"] >= 0
     assert tracing_provider.chat_ends == [
         {
             "session_id": "session-1",

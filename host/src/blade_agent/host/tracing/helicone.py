@@ -46,9 +46,10 @@ class HeliconeTracingProvider:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None,
         model: str,
+        llm_request_id: str = "",
     ) -> None:
         try:
-            del session_id, chat_run_id, loop_name, messages, tools, model
+            del session_id, chat_run_id, loop_name, messages, tools, model, llm_request_id
         except Exception:
             pass
 
@@ -60,9 +61,10 @@ class HeliconeTracingProvider:
         loop_name: str,
         response: dict[str, Any],
         duration_ms: float,
+        llm_request_id: str = "",
     ) -> None:
         try:
-            del session_id, chat_run_id, loop_name, response, duration_ms
+            del session_id, chat_run_id, loop_name, response, duration_ms, llm_request_id
         except Exception:
             pass
 
@@ -74,9 +76,10 @@ class HeliconeTracingProvider:
         loop_name: str,
         error: Exception,
         duration_ms: float,
+        llm_request_id: str = "",
     ) -> None:
         try:
-            del session_id, chat_run_id, loop_name, error, duration_ms
+            del session_id, chat_run_id, loop_name, error, duration_ms, llm_request_id
         except Exception:
             pass
 
@@ -88,9 +91,10 @@ class HeliconeTracingProvider:
         loop_name: str,
         tool_name: str,
         arguments: dict[str, Any],
+        tool_call_id: str = "",
     ) -> None:
         try:
-            del session_id, chat_run_id, loop_name, tool_name, arguments
+            del session_id, chat_run_id, loop_name, tool_name, arguments, tool_call_id
         except Exception:
             pass
 
@@ -104,9 +108,10 @@ class HeliconeTracingProvider:
         result: str,
         is_error: bool,
         duration_ms: float,
+        tool_call_id: str = "",
     ) -> None:
         try:
-            del session_id, chat_run_id, loop_name, tool_name, result, is_error, duration_ms
+            del session_id, chat_run_id, loop_name, tool_name, result, is_error, duration_ms, tool_call_id
         except Exception:
             pass
 

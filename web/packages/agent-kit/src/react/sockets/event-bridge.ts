@@ -391,6 +391,7 @@ export class AgentSocket {
   private readonly pendingJoins = new Map<string, Promise<void>>()
   private readonly recentChatEndAt = new Map<string, number>()
   private readonly boardProjectRefCounts = new Map<number, number>()
+  private frontendTelemetryCounter = 0
   private patchFlushHandle: number | ReturnType<typeof globalThis.setTimeout> | null = null
   private patchFlushCancel: (() => void) | null = null
   private readonly projectionBuilder = new ClientProjectionBuilder()
@@ -429,6 +430,19 @@ export class AgentSocket {
 
   private _resolveSessionId(data?: { session_id?: string | null }): string | null {
     return data?.session_id ?? this.subscribedSession
+  }
+
+  private _reportFrontendTelemetry(event: string, latencyMs: number) {
+    this.frontendTelemetryCounter += 1
+    if (latencyMs < 16 && this.frontendTelemetryCounter % 20 !== 0) {
+      return
+    }
+    void this.client
+      .json("POST", "/api/observability/frontend", {
+        event,
+        latency_ms: latencyMs,
+      })
+      .catch(() => undefined)
   }
 
   private _queueTurnPatch(sessionId: string, patch: SessionPatchEnvelope) {
@@ -481,6 +495,7 @@ export class AgentSocket {
 
     for (const [targetSessionId, patchesByTurn] of sessions) {
       const patches = [...patchesByTurn.values()].sort((left, right) => left.sequence - right.sequence)
+      const startedAt = performance.now()
       for (const patch of patches) {
         useChatStore.getState().applyTurnPatch(targetSessionId, patch)
         const turn = patch.data.turn
@@ -491,6 +506,7 @@ export class AgentSocket {
         }
         this._applyProjectionSideEffects(targetSessionId, turn)
       }
+      this._reportFrontendTelemetry("turn_patch_apply", performance.now() - startedAt)
     }
 
     if (this.pendingTurnPatches.size === 0 && this.patchFlushCancel) {
@@ -557,6 +573,7 @@ export class AgentSocket {
           Math.max(...existingTurns.map((t) => t.sequence)),
         )
       }
+      const applyStartedAt = performance.now()
       const updates = this.projectionBuilder.processBatch(data.events)
       for (const update of updates) {
         if (update.kind === "upsert") {
@@ -570,6 +587,7 @@ export class AgentSocket {
           notifyWorkspaceFilesChanged(sessionId)
         }
       }
+      this._reportFrontendTelemetry("turn_events_apply", performance.now() - applyStartedAt)
       if (terminalChatEndStatus) {
         useSessionStore
           .getState()

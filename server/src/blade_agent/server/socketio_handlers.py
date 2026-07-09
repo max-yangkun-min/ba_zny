@@ -34,6 +34,7 @@ from blade_agent.server._socketio_common import socket_trace, validate_socket_pa
 from blade_agent.server.auth_setup import extract_socket_token, get_auth, verify_and_provision_cached
 from blade_agent.services.license_client import LicenseCheckFailed, get_license_client
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room, status_room
+from blade_agent.server.observability import observe_chat_send_accepted
 from blade_agent.server.gis_analysis import (
     gis_analysis_session_lock as _gis_analysis_session_lock,
     gis_analysis_user_message_from_payload as _gis_analysis_user_message_from_payload,
@@ -780,6 +781,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             model_override,
             (time.monotonic() - started) * 1000.0,
         )
+        observe_chat_send_accepted(session_id=session_id, source="sdk" if headless else "ui", setup_ms=(time.monotonic() - started) * 1000.0)
         if setup_timing:
             log_chat_send_setup_timing(
                 session_id,

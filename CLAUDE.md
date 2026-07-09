@@ -133,7 +133,7 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 - **发版/打标签前必须先阅读 [docs/branching-strategy.md](docs/branching-strategy.md)**：项目使用 `dev-*` tag + GitHub Release 两级发布策略，`v*` tag 只能通过 GitHub Release 创建，禁止手动 push
 - **`host/tool_host/` 下禁止直接 IO/进程调用**：禁止 `import subprocess`、调用内建 `open()`、`Path.read_*/write_*`、`asyncio.create_subprocess_*` 等。路径解析必须通过 `host/paths.py` 的 `resolve_tool_path()`（返回 `ResolvedWorkspacePath`），文件读写通过 `ctx.runtime.file_system`，命令执行通过 `ctx.runtime.command_runner`。`_document_readers.py` 因调用 LibreOffice/antiword 是临时例外，后续应迁移到 `command_runner`
 - **Headless 干活模式**是 `chat:send` 的请求级选项（`headless=true` + 可选 `output_schema`），正交于 mode/solution、复用 executing：host 在 `_run_chat` 统一装配——注入 per-request `submit_result` 工具（入参 = `output_schema` 合并强制的 `err_msg`，无 schema 时为 `result`+`err_msg`）、裁剪 `builtin:AskUserQuestion`/`fork:Agent`、自动审批、清空 `pause_on_tools`、追加提示词约束；智能体调用 `submit_result` 即终止（core 的 `terminal_tools`），最终结构化结果经 `chat:end.result` 下发。两端 SDK 用 `client.headless.run(prompt, schema?)`。注意：headless 会自动审批 Bash/File 等工具，只应对可信会话开放。
-- **禁止引入外部 CDN / 互联网依赖**：项目部署在离线断网环境，所有前端资源（字体、CSS 框架、JS 库）必须本地化。字体文件放在 `web/apps/web/public/fonts/`，Tailwind Play CDN 已替换为本地 `web/apps/web/public/tailwindcss.js`（供 `html_render.py` 的 iframe 预览使用）。新增任何 HTML/CSS 中的外部 URL 前务必确认有本地替代
+- **禁止引入外部 CDN / 互联网依赖**：项目部署在离线断网环境，所有前端资源（字体、CSS 框架、JS 库）必须本地化。字体文件放在 `web/apps/web/public/fonts/`，Tailwind Play CDN 已替换为本地 `web/apps/web/public/tailwindcss.js`（供 `html_render.py` 的 iframe 预览使用）。新增任何 HTML/CSS 中的外部 URL 前务必确认有本地替代。例外：如果生成的是研发内部查看的中间 HTML 文档（如调研报告、方案草稿、临时分析页），且不作为产品功能、离线交付产物或用户可访问页面发布，可以使用 CDN 以提高制作效率；正式交付或会进入仓库/产品运行路径的 HTML 仍必须使用本地资源。
 - 禁止直接推送到 main 分支，必须通过 PR 来更新 main 分支的代码
 
 ### Git 操作与提交信息

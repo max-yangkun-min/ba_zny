@@ -59,6 +59,7 @@ from .routes import (
     gis,
     health,
     memories,
+    observability,
     payload_logs,
     published_apps,
     prod_agents,
@@ -93,6 +94,7 @@ from .routes import (
 )
 from .browser import BrowserChannelManager
 from .browser import routes as browser_routes
+from .observability import run_event_loop_lag_monitor, start_pyroscope_from_env
 from .socketio_handlers import register_handlers
 
 logger = logging.getLogger(__name__)
@@ -372,6 +374,7 @@ def create_app(
     """Create and configure the FastAPI + Socket.IO application."""
     _configure_server_file_logging()
     logger.info("document reader config: %s", describe_document_reader_config())
+    start_pyroscope_from_env()
 
     if workspace is None:
         workspace = _resolve_repo_relative_path(
@@ -493,10 +496,16 @@ def create_app(
         pat_ensure_task = asyncio.create_task(
             _run_pat_ensure_loop(PAT_ENSURE_INTERVAL_SECONDS)
         )
+        event_loop_lag_task = asyncio.create_task(run_event_loop_lag_monitor())
 
         try:
             yield
         finally:
+            event_loop_lag_task.cancel()
+            try:
+                await event_loop_lag_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
             pat_ensure_task.cancel()
             try:
                 await pat_ensure_task
@@ -664,6 +673,7 @@ def create_app(
     app.include_router(memories.router)
     app.include_router(payload_logs.router)
     app.include_router(stats.router)
+    app.include_router(observability.router)
     app.include_router(published_apps.router)
     app.include_router(prod_solution.router)
     app.include_router(prod_agents.router)
