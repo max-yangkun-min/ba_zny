@@ -147,11 +147,17 @@ SANDBOX_IMAGE=my-sandbox:dev ./scripts/build_sandbox_images.sh default
 docker run --rm blade-sandbox:default bash -lc 'echo ok'
 docker run --rm blade-sandbox:default python3 -c 'import numpy; print(numpy.__name__)'
 docker run --rm blade-sandbox:default python3 -c 'import docx, openpyxl, reportlab, pptx; print("office-ok")'
+docker run --rm --network none blade-sandbox:default bash -lc 'cat >/tmp/hello.cpp <<EOF
+#include <bits/stdc++.h>
+int main(){ std::cout << "cpp-ok\n"; }
+EOF
+g++ -std=c++17 /tmp/hello.cpp -o /tmp/hello-cpp && /tmp/hello-cpp'
+docker run --rm --network none blade-sandbox:default bash -lc 'cargo new --bin /tmp/hello-rust >/dev/null && cd /tmp/hello-rust && cargo run --offline'
 ```
 
 说明：
 
-- `default`：统一的 Bash / Python / 数据分析执行环境
+- `default`：统一的 Bash / Python / C++ / Rust / 数据分析执行环境
 - 默认镜像也应满足 daily `Office文档生成` skill 的依赖与中文字体要求；详细要求可参考 `daily/docs/Office文档生成/sandbox-requirements.md`
 - 其中 `docx / xlsx / pptx` 会采用纯 Windows 常见中文字体顺序以提高普通办公电脑上的兼容性，`pdf` 则依赖镜像内可嵌入的 CJK 字体来保证跨机器显示稳定
 

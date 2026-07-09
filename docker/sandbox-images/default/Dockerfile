@@ -164,11 +164,10 @@ COPY docker/sandbox-images/default/requirements-ai.txt /tmp/requirements-ai.txt
 RUN --mount=type=cache,id=blade-sandbox-pip,target=/root/.cache/pip,sharing=locked \
     pip-install-timed /tmp/requirements-ai.txt requirements-ai
 
-# ---- 清掉构建期依赖,缩小镜像 -------------------------------------------
+# ---- 清理 apt 缓存 ------------------------------------------------------
 RUN set -e; \
     step_start="$(date +%s)"; \
     echo "sandbox build step start: apt cleanup $(date -Is)"; \
-    apt-get purge -y build-essential && \
     apt-get autoremove -y && \
     rm -rf /var/lib/apt/lists/*; \
     step_end="$(date +%s)"; \

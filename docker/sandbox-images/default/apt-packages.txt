@@ -93,8 +93,20 @@ default-mysql-client
 sqlite3
 redis-tools
 
-# ---- 构建期依赖(autoremove 时一起清掉) ----
+# ---- C / C++ / Rust 开发工具链(运行期保留,离线环境可直接编译) ----
 build-essential
+gcc
+g++
+make
+cmake
+pkg-config
+rustc
+cargo
+findutils
+grep
+gawk
+
+# ---- Python 地理包构建/运行依赖 ----
 libgeos-dev
 libproj-dev
 
