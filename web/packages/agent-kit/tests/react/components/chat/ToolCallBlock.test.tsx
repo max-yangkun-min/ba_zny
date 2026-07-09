@@ -39,4 +39,46 @@ describe("ToolCallBlock", () => {
 
     expect(html).toContain("读取技能「通用作战筹划」")
   })
+
+  it("auto-expands pending Write calls so streamed file content is visible", () => {
+    const html = renderToStaticMarkup(
+      <ToolCallBlock
+        toolCall={{
+          id: "write-1",
+          name: "Write",
+          arguments: JSON.stringify({
+            description: "写入示例文件",
+            file_path: "./stream_probe.py",
+            content: "print('streaming line 1')\nprint('streaming line 2')",
+          }),
+          status: "pending",
+        }}
+        sessionId="session-1"
+      />,
+    )
+
+    expect(html).toContain('aria-expanded="true"')
+    expect(html).toContain("stream_probe.py")
+    expect(html).toContain("streaming line 1")
+  })
+
+  it("renders partial Write arguments before the streamed JSON closes", () => {
+    const html = renderToStaticMarkup(
+      <ToolCallBlock
+        toolCall={{
+          id: "write-partial-1",
+          name: "Write",
+          arguments:
+            `{"description":"写入示例文件","file_path":"./stream_probe.py","content":"print('streaming line 1')\\nprint('streaming`,
+          status: "pending",
+        }}
+        sessionId="session-1"
+      />,
+    )
+
+    expect(html).toContain('aria-expanded="true"')
+    expect(html).toContain("stream_probe.py")
+    expect(html).toContain("streaming line 1")
+  })
+
 })

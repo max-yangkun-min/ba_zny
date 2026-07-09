@@ -20,6 +20,7 @@ class ChatRequest:
     tool_approval_override: ToolApproval | None = None
     headless: bool = False
     output_schema: dict[str, Any] | None = None
+    compaction_ratio: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

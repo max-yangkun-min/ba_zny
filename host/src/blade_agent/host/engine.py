@@ -56,6 +56,7 @@ from .orchestrator import (
 )
 from .projections import ProjectionBuilder
 
+from .session_asset_store import SessionAssetStore
 from .sessions import ModeId, PayloadLogStore, SessionInfo, SessionManager
 from .solutions import Solution, SolutionNotFound, SolutionRegistry
 from .skills import SkillRegistry
@@ -108,6 +109,9 @@ class Engine(
         self._config = config
         self._event_handler = event_handler
         self._workspace.mkdir(parents=True, exist_ok=True)
+        self._session_asset_store = SessionAssetStore(
+            self._workspace / "session-assets" / "solutions"
+        )
 
         profile = config.create_profile()
         self._profile = profile
@@ -286,7 +290,7 @@ class Engine(
                 event_handler=self._event_handler,
             ),
             session_llm_factory=self._get_session_llm,
-            compaction_enabled=config.compaction_ratio > 0,
+            compaction_ratio=config.compaction_ratio,
             env_resolver=self._resolve_tool_env,
             sandbox_agents_md_resolver=getattr(
                 self._execution_runtime, "sandbox_agents_md_for_session", None
@@ -316,6 +320,10 @@ class Engine(
     @property
     def session_manager(self) -> SessionManager:
         return self._session_manager
+
+    @property
+    def session_asset_store(self) -> SessionAssetStore:
+        return self._session_asset_store
 
     @property
     def memory_store(self) -> MemoryStore | None:

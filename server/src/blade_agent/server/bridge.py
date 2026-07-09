@@ -18,6 +18,13 @@ from blade_agent.host.projections.types import ContentBlock
 from blade_agent.host._tool_ui_meta import extract_tool_ui_payload as _extract_tool_ui_payload
 from blade_agent.host._tool_bridge_meta import extract_tool_bridge_payload as _extract_tool_bridge_payload
 
+from .observability import (
+    observe_chat_event,
+    observe_socket_emit,
+    observe_stage_duration_ms,
+    observe_stream_delta,
+)
+
 _FORWARDED_CONTROL_EVENTS = frozenset(
     {
         "artifact:created",
@@ -60,6 +67,7 @@ _VIEWER_PROJECTION_EVENTS = frozenset(
         "llm:content:delta",
         "llm:tool_call:created",
         "llm:response:done",
+        "tool:result:delta",
         "tool:result:done",
         "tool:approval:required",
         "loop:child_pause",
@@ -82,7 +90,7 @@ _RAW_FORWARDED_EVENTS = frozenset(
     }
 )
 _STREAM_DELTA_EVENTS = frozenset(
-    {"llm:thinking:delta", "llm:content:delta"}
+    {"llm:thinking:delta", "llm:content:delta", "tool:result:delta"}
 )
 _FILE_OP_ACTIONS = frozenset({"Write", "Edit", "MultiEdit"})
 _FILE_OP_CONTENT_PREVIEW_LIMIT = 200_000
@@ -196,6 +204,16 @@ class SocketBridge(EventHandler):
             )
 
     def on_event(self, event: Event) -> None:
+        session_id = event.session_id or self.session_id
+        observe_chat_event(event.type, session_id, event.payload)
+        if event.type == "chat:start":
+            timing = event.payload.get("prestart_timing")
+            if isinstance(timing, dict):
+                for key, value in timing.items():
+                    if key.endswith("_ms") and isinstance(value, int | float):
+                        observe_stage_duration_ms(key.removesuffix("_ms"), float(value))
+        if event.type == "llm:content:delta":
+            observe_stream_delta(session_id, event.payload)
         if event.type == "user:message":
             # main room: forward as raw event
             self._forward_raw_event(event)
@@ -335,6 +353,7 @@ class SocketBridge(EventHandler):
             "session_id": self.session_id,
             "events": self._pending_raw_events,
         }
+        observe_socket_emit("turn:events", payload)
         asyncio.create_task(self.sio.emit("turn:events", payload, room=self.session_id))
         self._pending_raw_events = []
 
@@ -514,22 +533,25 @@ class SocketBridge(EventHandler):
         payload["solution_id"] = self._solution_id
         payload["template_id"] = self._template_id
         if as_patch:
+            patch_payload = {
+                "sequence": projection.sequence,
+                "turn_id": projection.turn_id,
+                "loop_id": projection.loop_id,
+                "patch_type": "sync",
+                "data": {"turn": payload},
+                "session_id": payload["session_id"],
+            }
+            observe_socket_emit("turn:patch", patch_payload)
             asyncio.create_task(
                 self.sio.emit(
                     "turn:patch",
-                    {
-                        "sequence": projection.sequence,
-                        "turn_id": projection.turn_id,
-                        "loop_id": projection.loop_id,
-                        "patch_type": "sync",
-                        "data": {"turn": payload},
-                        "session_id": payload["session_id"],
-                    },
+                    patch_payload,
                     room=room,
                 )
             )
             return
         channel = "turn:start" if projection.status == "streaming" else "turn:end"
+        observe_socket_emit(channel, payload)
         asyncio.create_task(self.sio.emit(channel, payload, room=room))
 
     def _emit_patch_payload(
@@ -549,6 +571,7 @@ class SocketBridge(EventHandler):
             "data": patch.data,
             "session_id": session_id or self.session_id,
         }
+        observe_socket_emit("turn:patch", payload)
         asyncio.create_task(self.sio.emit("turn:patch", payload, room=room))
 
 

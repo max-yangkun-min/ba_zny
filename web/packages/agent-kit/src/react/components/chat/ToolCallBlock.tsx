@@ -1,5 +1,5 @@
 import { Check, ChevronRight, Loader2, MessageSquareMore, PanelRightOpen, X } from "lucide-react"
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { resolveSessionFilePreviewTarget } from "../../lib/session-file-preview"
 import { buildToolPreviewKey } from "../../lib/tool-preview"
 import { isUiMeta } from "../../lib/ui-meta"
@@ -61,6 +61,10 @@ function FilePathLink({ filePath, sessionId }: { filePath: string; sessionId?: s
   )
 }
 
+function isLivePreviewTool(toolName: string): boolean {
+  return toolName === "Write" || toolName === "Edit" || toolName === "MultiEdit"
+}
+
 interface Props {
   toolCall: ToolCallInfo
   onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
@@ -86,7 +90,10 @@ export function ToolCallBlock({
   reasoning,
   customization,
 }: Props) {
-  const [expanded, setExpanded] = useState(false)
+  const normalizedName = formatToolName(toolCall.name)
+  const shouldAutoExpandWhileStreaming =
+    toolCall.status === "pending" && isLivePreviewTool(normalizedName)
+  const [expanded, setExpanded] = useState(shouldAutoExpandWhileStreaming)
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
   const sessions = useSessionStore((s) => s.sessions)
   const pushArtifact = useUiStore((s) => s.pushArtifact)
@@ -97,7 +104,12 @@ export function ToolCallBlock({
   const answerCallback = useAnswerCallbackStore((s) =>
     resolvedSessionId ? s.callbacks[resolvedSessionId] : undefined,
   )
-  const normalizedName = formatToolName(toolCall.name)
+  useEffect(() => {
+    if (shouldAutoExpandWhileStreaming) {
+      setExpanded(true)
+    }
+  }, [shouldAutoExpandWhileStreaming])
+
   const resolvedSessionStatus =
     sessionStatus ??
     sessions.find((session) => session.id === resolvedSessionId)?.status

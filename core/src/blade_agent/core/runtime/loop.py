@@ -850,6 +850,7 @@ async def agent_loop(
                                     loop_name=trace_loop_name,
                                     tool_name=resolved_tool_name,
                                     arguments=exec_arguments,
+                                    tool_call_id=tool_call_id,
                                 )
                             except Exception:
                                 pass
@@ -895,6 +896,7 @@ async def agent_loop(
                                     result=tool_result.output,
                                     is_error=tool_result.is_error,
                                     duration_ms=tool_duration_ms,
+                                    tool_call_id=tool_call_id,
                                 )
                             except Exception:
                                 pass

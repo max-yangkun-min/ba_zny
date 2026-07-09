@@ -1640,6 +1640,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/session-assets/solutions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Solution Asset
+         * @description Upload a solution zip as a temporary session asset.
+         */
+        post: operations["upload_solution_asset_api_session_assets_solutions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/upset_extra_info": {
         parameters: {
             query?: never;
@@ -2537,6 +2557,40 @@ export interface paths {
         get: operations["get_cache_stats_api_stats_cache_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/observability/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Observability Status */
+        get: operations["get_observability_status_api_observability_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/observability/frontend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post Frontend Telemetry */
+        post: operations["post_frontend_telemetry_api_observability_frontend_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5516,6 +5570,11 @@ export interface components {
             /** File */
             file: string;
         };
+        /** Body_upload_solution_asset_api_session_assets_solutions_post */
+        Body_upload_solution_asset_api_session_assets_solutions_post: {
+            /** File */
+            file: string;
+        };
         /** BrowserCommand */
         BrowserCommand: {
             /** Session Id */
@@ -5746,6 +5805,8 @@ export interface components {
             intent: string;
             /** Solution Id */
             solution_id?: string | null;
+            /** Session Solution Asset Id */
+            session_solution_asset_id?: string | null;
             /** Biz Role Id */
             biz_role_id?: string | null;
             template_id?: components["schemas"]["TemplateId"] | null;
@@ -5772,6 +5833,8 @@ export interface components {
             workspace_id?: string | null;
             /** Disable Tools */
             disable_tools?: string[] | null;
+            /** Compaction Ratio */
+            compaction_ratio?: number | null;
         };
         /** CreateSoftwareFactorySharedFileRequest */
         CreateSoftwareFactorySharedFileRequest: {
@@ -5873,6 +5936,13 @@ export interface components {
             model?: string | null;
             /** Browser Safety Context */
             browser_safety_context?: string | null;
+        };
+        /** FrontendTelemetryPayload */
+        FrontendTelemetryPayload: {
+            /** Event */
+            event: string;
+            /** Latency Ms */
+            latency_ms?: number | null;
         };
         /** GisStateResponse */
         GisStateResponse: {
@@ -6836,6 +6906,17 @@ export interface components {
             removed_volume: boolean;
             /** Cleared Memo */
             cleared_memo: number;
+        };
+        /** UploadSolutionResponse */
+        UploadSolutionResponse: {
+            /** Asset Id */
+            asset_id: string;
+            /** Solution Id */
+            solution_id: string;
+            /** Roles */
+            roles: string[];
+            /** Expires At */
+            expires_at: string;
         };
         /** UserPreferenceValue */
         UserPreferenceValue: {
@@ -10134,6 +10215,39 @@ export interface operations {
             };
         };
     };
+    upload_solution_asset_api_session_assets_solutions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_solution_asset_api_session_assets_solutions_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadSolutionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     upset_session_extra_info_api_sessions__session_id__upset_extra_info_post: {
         parameters: {
             query?: never;
@@ -12214,6 +12328,63 @@ export interface operations {
                 content: {
                     "application/json": {
                         [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_observability_status_api_observability_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    post_frontend_telemetry_api_observability_frontend_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FrontendTelemetryPayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: boolean;
                     };
                 };
             };

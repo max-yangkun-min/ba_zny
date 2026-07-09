@@ -4,6 +4,7 @@ import {
   applyChildPauseToParent,
   appendTextBlock,
   appendToolCallArguments,
+  appendToolResultDelta,
   applyToolResult,
   buildCompactionTurn,
   buildMarkerTurn,
@@ -110,6 +111,8 @@ export class ClientProjectionBuilder {
         return this.onToolCallCreated(state, payload)
       case "llm:response:done":
         return this.onResponseDone(state, loopId, payload)
+      case "tool:result:delta":
+        return this.onToolResultDelta(state, payload)
       case "tool:result:done":
         return this.onToolResultDone(state, loopId, payload)
       case "loop:tool_ui":
@@ -462,6 +465,18 @@ export class ClientProjectionBuilder {
     if (this.shouldFinalizeAfterToolResults(state)) {
       return this.finalize(loopId, "completed")
     }
+    return this.syncPatch(state)
+  }
+
+  private onToolResultDelta(
+    state: TurnState,
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] | null {
+    appendToolResultDelta(
+      state,
+      String(payload.tool_call_id ?? ""),
+      String(payload.content ?? ""),
+    )
     return this.syncPatch(state)
   }
 

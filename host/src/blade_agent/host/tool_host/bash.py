@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from blade_agent.core.events import emit
-from blade_agent.core.protocols.execution import CommandRunner, EnvResolver
+from blade_agent.core.protocols.execution import CommandRunner, EnvResolver, ExecuteResult
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 from blade_agent.host.paths import ResolvedWorkspacePath, resolve_tool_path
 
@@ -28,6 +28,7 @@ _ENFORCE_NO_SPACE_PATHS = os.getenv("BLADE_ENFORCE_NO_SPACE_PATHS", "1").lower()
 }
 _MKDIR_SPACE_ERROR = "该平台禁止文件目录包含空格。"
 _SHELL_CONTROL_TOKENS = frozenset({";", "&&", "||", "|"})
+_MAX_STREAMED_RESULT_BYTES = 100 * 1024
 
 
 def _json_error(message: str) -> ToolResult:
@@ -156,6 +157,68 @@ def _tool_description_env(description: str) -> dict[str, str]:
     if not text:
         return {}
     return {BLADE_TOOL_DESCRIPTION_ENV: text}
+
+
+def _can_stream_tool_result(context: ToolCallContext) -> bool:
+    return context.event_handler is not None and bool(context.tool_call_id)
+
+
+async def _run_command_with_tool_result_stream(
+    command_runner: CommandRunner,
+    command: str,
+    *,
+    cwd: str,
+    timeout: float,
+    env: Mapping[str, str] | None,
+    context: ToolCallContext,
+) -> ExecuteResult:
+    """Run a foreground command and emit UI-only tool result deltas."""
+    parts: list[str] = []
+    total_bytes = 0
+    truncated = False
+    exit_code: int | None = None
+    timed_out = False
+
+    async for chunk in command_runner.run_command_stream(
+        command,
+        cwd=cwd,
+        timeout=timeout,
+        env=env,
+    ):
+        if chunk.kind in {"stdout", "stderr"}:
+            emit(
+                context.event_handler,
+                "tool:result:delta",
+                context.session_id,
+                loop_name=context.loop_name,
+                tool_call_id=context.tool_call_id,
+                content=chunk.data,
+                stream=chunk.kind,
+            )
+            encoded = chunk.data.encode("utf-8", errors="replace")
+            if not truncated:
+                remaining = _MAX_STREAMED_RESULT_BYTES - total_bytes
+                if len(encoded) > remaining:
+                    parts.append(encoded[:remaining].decode("utf-8", errors="replace"))
+                    truncated = True
+                else:
+                    parts.append(chunk.data)
+                total_bytes += len(encoded)
+        elif chunk.kind == "end":
+            exit_code = chunk.exit_code
+            timed_out = chunk.timed_out
+
+    output = "".join(parts)
+    if truncated:
+        output += "\n... (truncated)"
+    if timed_out and exit_code is None:
+        exit_code = -1
+    return ExecuteResult(
+        output=output,
+        exit_code=exit_code,
+        truncated=truncated,
+        timed_out=timed_out,
+    )
 
 
 class BashToolProvider:
@@ -324,12 +387,23 @@ class BashToolProvider:
             }
             try:
                 with activation_scope(self._command_runner, context.session_id):
-                    result = await self._command_runner.run_command(
-                        command,
-                        cwd=cwd.as_display(),
-                        timeout=_coerce_timeout_ms(arguments.get("timeout")),
-                        env=merged_env or None,
-                    )
+                    timeout = _coerce_timeout_ms(arguments.get("timeout"))
+                    if _can_stream_tool_result(context):
+                        result = await _run_command_with_tool_result_stream(
+                            self._command_runner,
+                            command,
+                            cwd=cwd.as_display(),
+                            timeout=timeout,
+                            env=merged_env or None,
+                            context=context,
+                        )
+                    else:
+                        result = await self._command_runner.run_command(
+                            command,
+                            cwd=cwd.as_display(),
+                            timeout=timeout,
+                            env=merged_env or None,
+                        )
             except Exception as exc:
                 logger.exception("Failed to execute foreground command: %s", command)
                 return _json_error(str(exc))

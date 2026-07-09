@@ -123,6 +123,7 @@ def row_to_info(
         is_persistent,
         is_headless,
         session_env,
+        compaction_ratio,
         workspace_id,
         disable_tools_json,
     ) = row
@@ -179,6 +180,7 @@ def row_to_info(
         is_persistent=bool(is_persistent) if is_persistent is not None else False,
         is_headless=bool(is_headless) if is_headless is not None else False,
         session_env=load_session_env(session_env),
+        compaction_ratio=None if compaction_ratio is None else float(compaction_ratio),
         workspace_id=None if workspace_id is None else str(workspace_id),
         disable_tools=tuple(
             item for item in load_string_list_json(disable_tools_json) if item.strip()

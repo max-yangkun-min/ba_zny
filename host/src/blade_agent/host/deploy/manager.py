@@ -39,6 +39,7 @@ LABEL_APP_ICON = "blade.app.icon"
 LABEL_APP_OPEN_IN = "blade.app.open_in"
 LABEL_APP_CREATED_AT = "blade.app.created_at"
 LABEL_APP_OS_APP_ID = "blade.app.os_app_id"
+LABEL_APP_USERNAME = "blade.app.username"
 
 APP_LABELS = {
     "deploy": LABEL_DEPLOY,
@@ -51,6 +52,7 @@ APP_LABELS = {
     "open_in": LABEL_APP_OPEN_IN,
     "created_at": LABEL_APP_CREATED_AT,
     "os_app_id": LABEL_APP_OS_APP_ID,
+    "username": LABEL_APP_USERNAME,
 }
 
 DeployStatus = Literal["running", "restarting", "exited"]
@@ -94,6 +96,10 @@ class DeployRecord:
     container_id: str
     container_name: str
     is_redeploy: bool = False
+    # blade-os 侧应用归属的用户名。reconcile 补登记桌面图标时必须带上它,否则
+    # blade-os 收到无 username 的 service-token 安装请求 → 落成 owner 为空的全局
+    # app,泄漏到所有用户桌面(见 reconcile)。旧容器无此 label 时为空串。
+    username: str = ""
 
 
 def _container_labels(container: Any) -> dict[str, str]:
@@ -196,6 +202,7 @@ class DeployManager:
         manifest: DeployAppSpec,
         release_dir: Path,
         os_app_id: str = "",
+        username: str = "",
     ) -> DeployRecord:
         async with self._lock:
             client = self._get_client()
@@ -216,6 +223,7 @@ class DeployManager:
                         release_dir=release_dir,
                         host_port=old_port,
                         os_app_id=os_app_id,
+                        username=username,
                     )
                 except Exception:
                     await self._start_containers(stopped, ignore_errors=True)
@@ -240,6 +248,7 @@ class DeployManager:
                         release_dir=release_dir,
                         host_port=host_port,
                         os_app_id=os_app_id,
+                        username=username,
                     )
                     return self._record_from_container(container, is_redeploy=False)
                 except Exception as exc:
@@ -374,6 +383,7 @@ class DeployManager:
         release_dir: Path,
         host_port: int,
         os_app_id: str,
+        username: str = "",
     ) -> Any:
         try:
             release_dir = resolve_host_bind_path(release_dir, client, "release_dir")
@@ -400,6 +410,7 @@ class DeployManager:
             LABEL_APP_OPEN_IN: manifest.open_in,
             LABEL_APP_CREATED_AT: str(time.time()),
             LABEL_APP_OS_APP_ID: os_app_id,
+            LABEL_APP_USERNAME: username,
         }
         mount_volumes: dict[str, dict[str, str]] = {
             str(release_dir): {"bind": spec.working_dir, "mode": "rw"},
@@ -597,6 +608,7 @@ class DeployManager:
             container_id=str(getattr(container, "id", "") or ""),
             container_name=str(getattr(container, "name", "") or ""),
             is_redeploy=is_redeploy,
+            username=labels.get(LABEL_APP_USERNAME, ""),
         )
 
     def _container_name(self, session_id: str) -> str:

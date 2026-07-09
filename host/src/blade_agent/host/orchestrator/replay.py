@@ -351,7 +351,14 @@ async def _replay_assistant_message(
     delay = max(0.0, 0.35 / max(speed, 1))
     if text:
         for chunk in _chunk_text(text):
-            emit(event_handler, "llm:content:delta", session_id, loop_name="root", content=chunk)
+            emit(
+                event_handler,
+                "llm:content:delta",
+                session_id,
+                loop_name="root",
+                content=chunk,
+                replayed=True,
+            )
             if delay:
                 await asyncio.sleep(delay)
     for tool_call in message.get("tool_calls") or []:

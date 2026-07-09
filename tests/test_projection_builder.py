@@ -124,6 +124,107 @@ def test_projection_builder_waits_for_pause_tool_until_chat_end() -> None:
     assert realized[3].tool_calls[0].status == "done"
 
 
+def test_projection_builder_streams_tool_result_delta_then_final_result() -> None:
+    builder = ProjectionBuilder(
+        lambda name: {"Bash": "执行命令"}.get(name, name),
+        delta_flush_interval=0,
+    )
+
+    builder.on_event(event("loop:turn", seconds=0, payload={"loop_name": "root"}))
+    builder.on_event(
+        event(
+            "llm:response:done",
+            seconds=1,
+            payload={
+                "loop_name": "root",
+                "tool_calls": [
+                    {"id": "call_1", "function": {"name": "Bash", "arguments": "{}"}}
+                ],
+            },
+        )
+    )
+    patch = builder.on_event(
+        event(
+            "tool:result:delta",
+            seconds=2,
+            payload={"loop_name": "root", "tool_call_id": "call_1", "content": "hel"},
+        )
+    )
+    assert isinstance(patch, PatchEnvelope)
+    turn = patch.data["turn"]
+    assert turn["tool_calls"][0]["result"] == "hel"
+    assert [block["type"] for block in turn["blocks"]] == ["tool_use", "tool_result"]
+    assert turn["blocks"][1]["content"] == "hel"
+
+    final = builder.on_event(
+        event(
+            "tool:result:done",
+            seconds=3,
+            payload={"loop_name": "root", "tool_call_id": "call_1", "content": "hello"},
+        )
+    )
+
+    assert isinstance(final, TurnProjection)
+    assert [block.type for block in final.blocks] == ["tool_use", "tool_result"]
+    assert final.blocks[1].content == "hello"
+    assert final.tool_calls[0].result == "hello"
+    assert final.tool_calls[0].status == "done"
+
+
+def test_projection_builder_streams_tool_call_argument_delta() -> None:
+    builder = ProjectionBuilder(
+        lambda name: {"Write": "写入文件"}.get(name, name),
+        delta_flush_interval=0,
+    )
+
+    builder.on_event(event("loop:turn", seconds=0, payload={"loop_name": "root"}))
+    patch = builder.on_event(
+        event(
+            "llm:tool_call:created",
+            seconds=1,
+            payload={
+                "loop_name": "root",
+                "id": "call_1",
+                "function": {"name": "Write", "arguments": ""},
+            },
+        )
+    )
+    assert isinstance(patch, PatchEnvelope)
+
+    patch = builder.on_event(
+        event(
+            "llm:tool_call:created",
+            seconds=2,
+            payload={
+                "loop_name": "root",
+                "id": "call_1",
+                "function": {"name": "Write"},
+                "arguments_delta": '{"file_path":"demo.py",',
+            },
+        )
+    )
+    assert isinstance(patch, PatchEnvelope)
+    patch = builder.on_event(
+        event(
+            "llm:tool_call:created",
+            seconds=3,
+            payload={
+                "loop_name": "root",
+                "id": "call_1",
+                "function": {"name": "Write"},
+                "arguments_delta": '"content":"print(1)"}',
+            },
+        )
+    )
+
+    assert isinstance(patch, PatchEnvelope)
+    turn = patch.data["turn"]
+    assert turn["tool_calls"][0]["display_name"] == "写入文件"
+    assert turn["tool_calls"][0]["arguments"] == '{"file_path":"demo.py","content":"print(1)"}'
+    assert turn["blocks"][0]["type"] == "tool_use"
+    assert turn["blocks"][0]["content"] == '{"file_path":"demo.py","content":"print(1)"}'
+
+
 def test_projection_builder_marks_last_turn_interrupted_on_chat_end() -> None:
     builder = ProjectionBuilder()
 

@@ -3,6 +3,7 @@ import type { TurnProjection } from "../../react/schemas/projection"
 import type { SessionDetail, SessionInfo, TemplateId } from "../../react/schemas/session"
 import type { Task } from "../../react/schemas/task"
 import type { BladeClient, UploadProgress } from "../blade-client"
+import type { SessionProfile } from "../types/sdk-profile"
 
 export interface CreateSessionRequest {
   intent?: string
@@ -18,6 +19,8 @@ export interface CreateSessionRequest {
   memory_enabled?: boolean | null
   env?: Record<string, string>
   disable_tools?: string[] | null
+  session_solution_asset_id?: string | null
+  compaction_ratio?: number | null
 }
 
 export interface CheckpointNode {
@@ -152,6 +155,8 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     software_factory_id: request.software_factory_id ?? null,
     env: request.env,
     disable_tools: request.disable_tools ?? null,
+    session_solution_asset_id: request.session_solution_asset_id ?? null,
+    compaction_ratio: request.compaction_ratio ?? null,
   }
 }
 
@@ -211,6 +216,17 @@ export class SessionsResource {
 
   createSessionWithRequest(request: CreateSessionRequest): Promise<{ session_id: string }> {
     return this.client.json("POST", "/api/sessions", toCreateSessionPayload(request))
+  }
+
+  createWithProfile(params: {
+    intent: string
+    profile: SessionProfile
+  }): Promise<{ session_id: string }> {
+    const { intent, profile } = params
+    return this.createSessionWithRequest({
+      intent,
+      ...profileToCreateSessionRequest(profile),
+    })
   }
 
   getSession(sessionId: string, init?: RequestInit): Promise<SessionDetail> {
@@ -472,5 +488,20 @@ export class SessionsResource {
     if (solutionId) form.append("solution_id", solutionId)
     const res = await this.client.formData("POST", "/api/sessions/import", form)
     return res.json()
+  }
+}
+
+function profileToCreateSessionRequest(profile: SessionProfile): CreateSessionRequest {
+  const solution = profile.solution
+  return {
+    solution_id: solution?.kind === "existing" ? solution.solutionId : undefined,
+    session_solution_asset_id: solution?.kind === "prepared" ? solution.assetId : undefined,
+    biz_role_id: solution?.bizRoleId ?? null,
+    model: profile.model ?? null,
+    compaction_ratio: profile.compactionRatio ?? null,
+    enable_thinking: profile.enableThinking ?? null,
+    memory_enabled: profile.memoryEnabled ?? null,
+    disable_tools: profile.disableTools ?? null,
+    env: profile.env,
   }
 }

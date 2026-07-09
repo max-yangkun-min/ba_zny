@@ -39,6 +39,7 @@ class TracingProvider(Protocol):
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None,
         model: str,
+        llm_request_id: str = "",
     ) -> None: ...
 
     def on_llm_response(
@@ -49,6 +50,7 @@ class TracingProvider(Protocol):
         loop_name: str,
         response: dict[str, Any],
         duration_ms: float,
+        llm_request_id: str = "",
     ) -> None: ...
 
     def on_llm_error(
@@ -59,6 +61,7 @@ class TracingProvider(Protocol):
         loop_name: str,
         error: Exception,
         duration_ms: float,
+        llm_request_id: str = "",
     ) -> None: ...
 
     def on_tool_start(
@@ -69,6 +72,7 @@ class TracingProvider(Protocol):
         loop_name: str,
         tool_name: str,
         arguments: dict[str, Any],
+        tool_call_id: str = "",
     ) -> None: ...
 
     def on_tool_end(
@@ -81,6 +85,7 @@ class TracingProvider(Protocol):
         result: str,
         is_error: bool,
         duration_ms: float,
+        tool_call_id: str = "",
     ) -> None: ...
 
     def get_extra_headers(
@@ -155,6 +160,7 @@ class CompositeTracingProvider:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None,
         model: str,
+        llm_request_id: str = "",
     ) -> None:
         for provider in self._providers:
             try:
@@ -162,6 +168,7 @@ class CompositeTracingProvider:
                     session_id=session_id,
                     chat_run_id=chat_run_id,
                     loop_name=loop_name,
+                    llm_request_id=llm_request_id,
                     messages=messages,
                     tools=tools,
                     model=model,
@@ -177,6 +184,7 @@ class CompositeTracingProvider:
         loop_name: str,
         response: dict[str, Any],
         duration_ms: float,
+        llm_request_id: str = "",
     ) -> None:
         for provider in self._providers:
             try:
@@ -184,6 +192,7 @@ class CompositeTracingProvider:
                     session_id=session_id,
                     chat_run_id=chat_run_id,
                     loop_name=loop_name,
+                    llm_request_id=llm_request_id,
                     response=response,
                     duration_ms=duration_ms,
                 )
@@ -198,6 +207,7 @@ class CompositeTracingProvider:
         loop_name: str,
         error: Exception,
         duration_ms: float,
+        llm_request_id: str = "",
     ) -> None:
         for provider in self._providers:
             try:
@@ -205,6 +215,7 @@ class CompositeTracingProvider:
                     session_id=session_id,
                     chat_run_id=chat_run_id,
                     loop_name=loop_name,
+                    llm_request_id=llm_request_id,
                     error=error,
                     duration_ms=duration_ms,
                 )
@@ -219,6 +230,7 @@ class CompositeTracingProvider:
         loop_name: str,
         tool_name: str,
         arguments: dict[str, Any],
+        tool_call_id: str = "",
     ) -> None:
         for provider in self._providers:
             try:
@@ -226,6 +238,7 @@ class CompositeTracingProvider:
                     session_id=session_id,
                     chat_run_id=chat_run_id,
                     loop_name=loop_name,
+                    tool_call_id=tool_call_id,
                     tool_name=tool_name,
                     arguments=arguments,
                 )
@@ -242,6 +255,7 @@ class CompositeTracingProvider:
         result: str,
         is_error: bool,
         duration_ms: float,
+        tool_call_id: str = "",
     ) -> None:
         for provider in self._providers:
             try:
@@ -249,6 +263,7 @@ class CompositeTracingProvider:
                     session_id=session_id,
                     chat_run_id=chat_run_id,
                     loop_name=loop_name,
+                    tool_call_id=tool_call_id,
                     tool_name=tool_name,
                     result=result,
                     is_error=is_error,

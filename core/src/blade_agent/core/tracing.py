@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+import uuid
 from collections.abc import Callable
 from typing import Any, Mapping
 
@@ -117,6 +118,7 @@ class TracingLLMClient:
             config = config.with_extra_headers(None)
 
         model = (config.model if config is not None else None) or self._inner.default_model
+        llm_request_id = uuid.uuid4().hex
         try:
             self._provider.on_llm_request(
                 session_id=session_id,
@@ -125,6 +127,7 @@ class TracingLLMClient:
                 messages=messages,
                 tools=tools,
                 model=model,
+                llm_request_id=llm_request_id,
             )
         except Exception:
             pass
@@ -148,6 +151,7 @@ class TracingLLMClient:
                     loop_name=loop_name,
                     error=exc,
                     duration_ms=duration_ms,
+                    llm_request_id=llm_request_id,
                 )
             except Exception:
                 pass
@@ -161,6 +165,7 @@ class TracingLLMClient:
                 loop_name=loop_name,
                 response=response,
                 duration_ms=duration_ms,
+                llm_request_id=llm_request_id,
             )
         except Exception:
             pass

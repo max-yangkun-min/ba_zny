@@ -11,7 +11,7 @@ from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
 
 from .eval_headers import build_eval_headers
 from .llm import LLMProfile
-from .sessions import SessionManager
+from .sessions import SessionInfo, SessionManager
 from .sessions.compaction import (
     CompactionConfig,
     Compactor,
@@ -42,6 +42,19 @@ def cleanup_orphan_archive_tmp_dirs(sessions_root: Path) -> None:
                 logger.warning("archive 临时目录清理失败，跳过: %s", path, exc_info=True)
 
 
+def resolve_compaction_ratio(
+    run_override: float | None,
+    session_info: SessionInfo | None,
+    global_ratio: float,
+) -> float:
+    if run_override is not None:
+        return run_override
+    session_ratio = getattr(session_info, "compaction_ratio", None)
+    if session_ratio is not None:
+        return session_ratio
+    return global_ratio
+
+
 def build_compactor_factory(
     *,
     session_manager: SessionManager,
@@ -59,9 +72,17 @@ def build_compactor_factory(
         history_store: Any | None = None,
         context_builder: Any | None = None,
         llm: LLMClientProtocol | None = None,
+        compaction_ratio_override: float | None = None,
     ) -> Compactor:
         effective_llm = llm or default_llm
         resolved_history_store = history_store or session_manager.history_store(session_id)
+        session_index = getattr(session_manager, "index", None)
+        session_info = session_index.get(session_id) if session_index is not None else None
+        effective_compaction_ratio = resolve_compaction_ratio(
+            compaction_ratio_override,
+            session_info,
+            compaction_ratio,
+        )
         session_config = session_manager.get_session_config(session_id)
         model = session_config.model or profile.model
         enable_thinking = (
@@ -75,7 +96,7 @@ def build_compactor_factory(
         )
         compaction_window = _resolve_compaction_context_window(profile, model=model)
         config = CompactionConfig(
-            ratio=compaction_ratio,
+            ratio=effective_compaction_ratio,
             context_window=compaction_window,
             supports_vision=profile.supports_vision,
         )

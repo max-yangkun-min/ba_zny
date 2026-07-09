@@ -14,6 +14,7 @@ from blade_agent.core.protocols.history import HistoryStore
 
 from ._builder_helpers import (
     apply_tool_result as _apply_tool_result,
+    append_tool_result_delta as _append_tool_result_delta,
     attach_tool_result_to_projection as _attach_tool_result_to_projection,
     emit_marker as _emit_marker_helper,
     finalize_turn as _finalize_turn,
@@ -67,7 +68,7 @@ class _StreamBuffer:
     """尚未合并进 TurnState 的连续同类 delta。"""
 
     state: _TurnState
-    kind: str  # "thinking" | "text" | "tool_args"
+    kind: str  # "thinking" | "text" | "tool_args" | "tool_result"
     tool_call_id: str = ""
     parts: list[str] = field(default_factory=list)
 
@@ -289,6 +290,14 @@ class ProjectionBuilder:
 
         if event_type == "llm:content:delta":
             return self._buffer_stream_delta(state, "text", "", str(payload.get("content") or ""))
+
+        if event_type == "tool:result:delta":
+            return self._buffer_stream_delta(
+                state,
+                "tool_result",
+                str(payload.get("tool_call_id") or ""),
+                str(payload.get("content") or ""),
+            )
 
         if event_type == "llm:tool_call:created":
             if "arguments_delta" in payload:
@@ -722,6 +731,8 @@ class ProjectionBuilder:
     def _is_stream_delta_event(event_type: str, payload: dict[str, Any]) -> bool:
         if event_type in ("llm:thinking:delta", "llm:content:delta"):
             return True
+        if event_type == "tool:result:delta":
+            return True
         return event_type == "llm:tool_call:created" and "arguments_delta" in payload
 
     def _buffer_stream_delta(
@@ -757,6 +768,8 @@ class ProjectionBuilder:
         merged = "".join(buffer.parts)
         if buffer.kind == "tool_args":
             self._append_tool_call_arguments(buffer.state, buffer.tool_call_id, merged)
+        elif buffer.kind == "tool_result":
+            _append_tool_result_delta(buffer.state, buffer.tool_call_id, merged)
         else:
             self._append_text_block(buffer.state, buffer.kind, merged)
 

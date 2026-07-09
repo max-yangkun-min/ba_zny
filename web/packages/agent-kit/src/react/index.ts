@@ -185,6 +185,7 @@ export type {
   SessionStatusEvent,
   SystemError,
   ToolCallCreated,
+  ToolResultDelta,
   ToolResultDone,
 } from "./schemas/event"
 export type {

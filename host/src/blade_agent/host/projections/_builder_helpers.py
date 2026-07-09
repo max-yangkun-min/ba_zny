@@ -82,14 +82,12 @@ def attach_tool_result_to_projection(
             tool_name = tool_call.tool_name
             display_name = tool_call.display_name
             break
-    projection.blocks.append(
-        ContentBlock(
-            type="tool_result",
-            content=result,
-            tool_call_id=tool_call_id,
-            tool_name=tool_name or None,
-            display_name=display_name or None,
-        )
+    _upsert_tool_result_block(
+        projection.blocks,
+        tool_call_id=tool_call_id,
+        content=result,
+        tool_name=tool_name,
+        display_name=display_name,
     )
 
 
@@ -120,10 +118,76 @@ def apply_tool_result(
         display_name = tool_call.display_name
         result = enriched_result
         break
-    state.blocks.append(
+    _upsert_tool_result_block(
+        state.blocks,
+        tool_call_id=tool_call_id,
+        content=result,
+        tool_name=tool_name,
+        display_name=display_name,
+    )
+
+
+def append_tool_result_delta(
+    state: _TurnState,
+    tool_call_id: str,
+    delta: str,
+) -> None:
+    if not tool_call_id or not delta:
+        return
+    tool_name = ""
+    display_name = ""
+    current_result = ""
+    for index, tool_call in enumerate(state.tool_calls):
+        if tool_call.id != tool_call_id:
+            continue
+        tool_name = tool_call.tool_name
+        display_name = tool_call.display_name
+        if isinstance(tool_call.result, str):
+            current_result = tool_call.result
+        state.tool_calls[index] = tool_call.model_copy(
+            update={"result": current_result + delta}
+        )
+        break
+
+    for block in state.blocks:
+        if block.type != "tool_result" or block.tool_call_id != tool_call_id:
+            continue
+        if isinstance(block.content, str):
+            current_result = block.content
+        break
+
+    _upsert_tool_result_block(
+        state.blocks,
+        tool_call_id=tool_call_id,
+        content=current_result + delta,
+        tool_name=tool_name,
+        display_name=display_name,
+    )
+
+
+def _upsert_tool_result_block(
+    blocks: list[ContentBlock],
+    *,
+    tool_call_id: str,
+    content: str | list,
+    tool_name: str,
+    display_name: str,
+) -> None:
+    for index, block in enumerate(blocks):
+        if block.type != "tool_result" or block.tool_call_id != tool_call_id:
+            continue
+        blocks[index] = block.model_copy(
+            update={
+                "content": content,
+                "tool_name": tool_name or block.tool_name,
+                "display_name": display_name or block.display_name,
+            }
+        )
+        return
+    blocks.append(
         ContentBlock(
             type="tool_result",
-            content=result,
+            content=content,
             tool_call_id=tool_call_id,
             tool_name=tool_name or None,
             display_name=display_name or None,

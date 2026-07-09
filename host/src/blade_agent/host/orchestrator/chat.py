@@ -33,6 +33,7 @@ from ..checkpoints import (
     FileSnapshotStore,
     is_file_checkpoints_enabled,
 )
+from .._engine_compaction import resolve_compaction_ratio
 from ..llm import ContextLengthExceeded, OpenAICompatLLMClient
 from ..memory import (
     InjectionResult,
@@ -141,8 +142,8 @@ class ChatOrchestrator:
         on_bg_complete: Callable[[str, dict[str, Any]], None] | None = None,
         set_plan_tracker: Callable[[str, Any | None], None] | None = None,
         tracing_provider: TracingProvider | None = None,
-        compactor_factory: Callable[[str], Any] | None = None,
-        compaction_enabled: bool = False,
+        compactor_factory: Callable[..., Any] | None = None,
+        compaction_ratio: float = 0.0,
         env_resolver: EnvResolver | None = None,
         sandbox_agents_md_resolver: Callable[[str], Awaitable[str | None]] | None = None,
         sandbox_skills_resolver: Callable[[str], Awaitable[list]] | None = None,
@@ -181,7 +182,7 @@ class ChatOrchestrator:
         # 不可达时会无限阻塞，限制为单线程可避免线程数无界增长。
         self._tracing_flush_lock = threading.Lock()
         self._compactor_factory = compactor_factory
-        self._compaction_enabled = compaction_enabled
+        self._global_compaction_ratio = float(compaction_ratio)
         self._env_resolver = env_resolver
         self._sandbox_agents_md_resolver = sandbox_agents_md_resolver
         self._sandbox_skills_resolver = sandbox_skills_resolver
@@ -340,6 +341,12 @@ class ChatOrchestrator:
         session_info = self._session_manager.index.get(request.session_id)
         if session_info is None:
             raise ValueError(f"Session '{request.session_id}' not found")
+        effective_compaction_ratio = resolve_compaction_ratio(
+            request.compaction_ratio,
+            session_info,
+            self._global_compaction_ratio,
+        )
+        compaction_enabled = effective_compaction_ratio > 0
 
         if self._port_allocator and not self._session_manager.read_sandbox_ports(request.session_id):
             try:
@@ -478,6 +485,7 @@ class ChatOrchestrator:
                 history_store=history_store,
                 context_builder=context_builder,
                 llm=session_llm,
+                compaction_ratio_override=request.compaction_ratio,
             )
             if self._compactor_factory is not None
             else None
@@ -558,6 +566,7 @@ class ChatOrchestrator:
             sandbox_skills=sandbox_skills,
             headless=request.headless,
             output_schema=request.output_schema,
+            compaction_enabled=compaction_enabled,
         )
         prestart_timing["build_prompt_ms"] = (time.monotonic() - stage_started) * 1000.0
         prestart_timing["total_pre_chat_start_ms"] = sum(prestart_timing.values())
@@ -870,14 +879,25 @@ class ChatOrchestrator:
                 tracker_registered = True
 
             self._session_manager.index.update_status(request.session_id, SessionStatus.RUNNING)
-            emit(handler, "chat:start", request.session_id, message=message_preview(request.message))
+            emit(
+                handler,
+                "chat:start",
+                request.session_id,
+                message=message_preview(request.message),
+                chat_run_id=chat_run_id,
+                prestart_timing=prestart_timing,
+            )
             if self._tracing_provider is not None:
                 try:
                     self._tracing_provider.on_chat_start(
                         session_id=request.session_id,
                         chat_run_id=chat_run_id,
                         loop_name="root",
-                        metadata={"mode": mode.id.value, "model": llm_config.model},
+                        metadata={
+                            "mode": mode.id.value,
+                            "model": llm_config.model,
+                            **prestart_timing,
+                        },
                     )
                 except Exception:
                     pass
@@ -1135,6 +1155,7 @@ class ChatOrchestrator:
         sandbox_skills: list | None = None,
         headless: bool = False,
         output_schema: dict[str, Any] | None = None,
+        compaction_enabled: bool = False,
     ) -> tuple[PromptBuildResult, InjectionResult | None]:
         memories_text = ""
         injection_result: InjectionResult | None = None
@@ -1199,7 +1220,7 @@ class ChatOrchestrator:
             cwd=cwd_display,
             user_workspace=Path(session_dir),
             workspace_tree=self._maybe_build_workspace_tree(session_id, session_dir),
-            compaction_enabled=self._compaction_enabled,
+            compaction_enabled=compaction_enabled,
             available_env_keys=available_env_keys,
             sandbox_agents_md=sandbox_agents_md,
             sandbox_ports=sandbox_ports,

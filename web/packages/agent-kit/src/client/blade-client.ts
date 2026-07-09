@@ -8,6 +8,7 @@ import { MemoriesResource } from "./resources/memories"
 import { ModelsResource } from "./resources/models"
 import { PublishedAppsResource } from "./resources/published-apps"
 import { RegistryResource } from "./resources/registry"
+import { RunsResource } from "./resources/runs"
 import { ScenariosResource } from "./resources/scenarios"
 import { SessionsResource } from "./resources/sessions"
 import { SkillsResource } from "./resources/skills"
@@ -41,6 +42,7 @@ export class BladeClient {
   readonly models: ModelsResource
   readonly publishedApps: PublishedAppsResource
   readonly registry: RegistryResource
+  readonly runs: RunsResource
   readonly scenarios: ScenariosResource
   readonly sessions: SessionsResource
   readonly skills: SkillsResource
@@ -63,6 +65,7 @@ export class BladeClient {
     this.models = new ModelsResource(this)
     this.publishedApps = new PublishedAppsResource(this)
     this.registry = new RegistryResource(this)
+    this.runs = new RunsResource(this)
     this.scenarios = new ScenariosResource(this)
     this.sessions = new SessionsResource(this)
     this.skills = new SkillsResource(this)

@@ -88,7 +88,7 @@ async def test_file_tool_provider_resolves_relative_paths_from_context_cwd(tmp_p
     await provider.call_tool(
         "Edit",
         {
-            "path": "nested/edited.txt",
+            "file_path": "nested/edited.txt",
             "edits": [{"old_text": "two", "new_text": "three"}],
             "expected_checksum": "sum-2",
         },
@@ -113,6 +113,24 @@ async def test_file_tool_provider_resolves_relative_paths_from_context_cwd(tmp_p
     assert file_system.edit_calls == []
     assert file_system.list_calls == [f"{DISPLAY_ROOT}/nested"]
     assert file_system.grep_calls == [("print", f"{DISPLAY_ROOT}/nested", None)]
+
+
+@pytest.mark.asyncio
+async def test_file_tool_provider_keeps_legacy_path_argument(tmp_path: Path) -> None:
+    file_system = _FakeFileSystem()
+    provider = FileToolProvider(file_system)
+    user_workspace = _user_workspace(tmp_path)
+    (user_workspace / "notes.txt").write_text("alpha\nbeta\n", encoding="utf-8")
+
+    await provider.call_tool("Read", {"path": "notes.txt"}, context=_context(user_workspace))
+    await provider.call_tool(
+        "Write",
+        {"path": "legacy.txt", "content": "hello"},
+        context=_context(user_workspace),
+    )
+
+    assert file_system.read_calls == [(f"{DISPLAY_ROOT}/notes.txt", 0, 2000)]
+    assert file_system.write_calls == [(f"{DISPLAY_ROOT}/legacy.txt", "hello")]
 
 
 @pytest.mark.asyncio

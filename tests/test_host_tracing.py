@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import sys
+import json
 from types import ModuleType
 from typing import Any
 
 from blade_agent.core.protocols.tracing import CompositeTracingProvider
 from blade_agent.host.tracing import create_tracing_provider
+from blade_agent.host.tracing.diagnostic_jsonl import DiagnosticJsonlTracingProvider
 from blade_agent.host.tracing.helicone import HeliconeTracingProvider
 from blade_agent.host.tracing.langfuse import LangfuseTracingProvider
+from blade_agent.host.tracing.opentelemetry import OpenTelemetryTracingProvider
 
 
 class _FakeGeneration:
@@ -26,14 +29,20 @@ class _FakeSpan:
     def __init__(self) -> None:
         self.update_calls: list[dict[str, Any]] = []
         self.end_calls = 0
+        self.end_kwargs: list[dict[str, Any]] = []
+        self.attributes: dict[str, Any] = {}
         self.spans: list[_FakeSpan] = []
         self.generations: list[_FakeGeneration] = []
 
     def update(self, **kwargs: Any) -> None:
         self.update_calls.append(kwargs)
 
-    def end(self) -> None:
+    def set_attribute(self, key: str, value: Any) -> None:
+        self.attributes[key] = value
+
+    def end(self, **kwargs: Any) -> None:
         self.end_calls += 1
+        self.end_kwargs.append(kwargs)
 
     def start_span(self, **kwargs: Any) -> _FakeSpan:
         span = _FakeSpan()
@@ -101,6 +110,9 @@ def test_create_tracing_provider_returns_none_when_env_empty(monkeypatch: Any) -
     monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
     monkeypatch.delenv("LANGFUSE_HOST", raising=False)
     monkeypatch.delenv("TRACING_BACKENDS", raising=False)
+    monkeypatch.delenv("BLADE_TRACE_JSONL_PATH", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", raising=False)
 
     assert create_tracing_provider() is None
 
@@ -111,6 +123,9 @@ def test_create_tracing_provider_builds_helicone_provider(monkeypatch: Any) -> N
     monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
     monkeypatch.delenv("LANGFUSE_HOST", raising=False)
     monkeypatch.delenv("TRACING_BACKENDS", raising=False)
+    monkeypatch.delenv("BLADE_TRACE_JSONL_PATH", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", raising=False)
 
     provider = create_tracing_provider()
 
@@ -132,6 +147,9 @@ def test_create_tracing_provider_builds_composite_provider(monkeypatch: Any) -> 
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf")
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf")
     monkeypatch.setenv("LANGFUSE_HOST", "http://langfuse.local")
+    monkeypatch.delenv("BLADE_TRACE_JSONL_PATH", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", raising=False)
     monkeypatch.delenv("TRACING_BACKENDS", raising=False)
 
     provider = create_tracing_provider()
@@ -148,11 +166,275 @@ def test_create_tracing_provider_respects_backend_allowlist(monkeypatch: Any) ->
     monkeypatch.setenv("HELICONE_API_KEY", "sk-helicone")
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf")
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf")
+    monkeypatch.delenv("BLADE_TRACE_JSONL_PATH", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", raising=False)
     monkeypatch.setenv("TRACING_BACKENDS", "helicone")
 
     provider = create_tracing_provider()
 
     assert isinstance(provider, HeliconeTracingProvider)
+
+
+def test_create_tracing_provider_builds_jsonl_provider(monkeypatch: Any, tmp_path: Any) -> None:
+    trace_path = tmp_path / "traces" / "spans.jsonl"
+    monkeypatch.delenv("HELICONE_API_KEY", raising=False)
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
+    monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", raising=False)
+    monkeypatch.setenv("BLADE_TRACE_JSONL_PATH", str(trace_path))
+    monkeypatch.setenv("TRACING_BACKENDS", "jsonl")
+
+    provider = create_tracing_provider()
+
+    assert isinstance(provider, DiagnosticJsonlTracingProvider)
+
+
+def test_create_tracing_provider_builds_otel_provider(monkeypatch: Any) -> None:
+    monkeypatch.delenv("HELICONE_API_KEY", raising=False)
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
+    monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
+    monkeypatch.delenv("BLADE_TRACE_JSONL_PATH", raising=False)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otel.local:4318")
+    monkeypatch.setenv("TRACING_BACKENDS", "otel")
+
+    provider = create_tracing_provider()
+
+    assert isinstance(provider, OpenTelemetryTracingProvider)
+
+
+def test_diagnostic_jsonl_tracing_provider_writes_lifecycle(tmp_path: Any) -> None:
+    trace_path = tmp_path / "spans.jsonl"
+    provider = DiagnosticJsonlTracingProvider(trace_path)
+
+    provider.on_chat_start(
+        session_id="session-1",
+        chat_run_id="chat-1",
+        loop_name="root",
+        metadata={"mode": "executing"},
+    )
+    provider.on_llm_request(
+        session_id="session-1",
+        chat_run_id="chat-1",
+        loop_name="root",
+        messages=[{"role": "user", "content": "hello"}],
+        tools=[{"name": "Search"}],
+        model="model-a",
+    )
+    provider.on_tool_end(
+        session_id="session-1",
+        chat_run_id="chat-1",
+        loop_name="root",
+        tool_name="Search",
+        result="done",
+        is_error=False,
+        duration_ms=5.0,
+    )
+
+    records = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
+
+    assert [record["event"] for record in records] == [
+        "chat.start",
+        "llm.request",
+        "tool.end",
+    ]
+    assert records[1]["message_count"] == 1
+    assert records[1]["messages"] == [
+        {"role": "user", "content_len": 5, "has_tool_calls": False}
+    ]
+    assert records[2]["duration_ms"] == 5.0
+
+
+def test_opentelemetry_tool_spans_keep_same_tool_calls_separate() -> None:
+    provider = OpenTelemetryTracingProvider.__new__(OpenTelemetryTracingProvider)
+    provider._tool_spans = {}
+    first = _FakeSpan()
+    second = _FakeSpan()
+    spans = [first, second]
+
+    def start_child(name: str, *, chat_run_id: str, attributes: dict[str, Any]) -> _FakeSpan:
+        del name, chat_run_id, attributes
+        return spans.pop(0)
+
+    provider._start_child = start_child
+
+    for _ in range(2):
+        provider.on_tool_start(
+            session_id="session-1",
+            chat_run_id="chat-1",
+            loop_name="root",
+            tool_name="fork:Agent",
+            arguments={"prompt": "run"},
+            tool_call_id=f"tool-{_}",
+        )
+
+    provider.on_tool_end(
+        session_id="session-1",
+        chat_run_id="chat-1",
+        loop_name="root",
+        tool_name="fork:Agent",
+        result="second",
+        is_error=False,
+        duration_ms=22.0,
+        tool_call_id="tool-1",
+    )
+    provider.on_tool_end(
+        session_id="session-1",
+        chat_run_id="chat-1",
+        loop_name="root",
+        tool_name="fork:Agent",
+        result="first",
+        is_error=False,
+        duration_ms=11.0,
+        tool_call_id="tool-0",
+    )
+
+    assert first.end_calls == 1
+    assert first.attributes["blade.duration_ms"] == 11.0
+    assert second.end_calls == 1
+    assert second.attributes["blade.duration_ms"] == 22.0
+    assert provider._tool_spans == {}
+
+
+def test_opentelemetry_chat_end_closes_unfinished_tool_span() -> None:
+    provider = OpenTelemetryTracingProvider.__new__(OpenTelemetryTracingProvider)
+    provider._llm_spans = {}
+    provider._tool_spans = {}
+    root = _FakeSpan()
+    tool = _FakeSpan()
+    provider._chat_spans = {"chat-1": root}
+
+    def start_child(name: str, *, chat_run_id: str, attributes: dict[str, Any]) -> _FakeSpan:
+        del name, chat_run_id, attributes
+        return tool
+
+    provider._start_child = start_child
+
+    provider.on_tool_start(
+        session_id="session-1",
+        chat_run_id="chat-1",
+        loop_name="root",
+        tool_name="bash:Bash",
+        arguments={"command": "sleep 10"},
+        tool_call_id="tool-1",
+    )
+    provider.on_chat_end(
+        session_id="session-1",
+        chat_run_id="chat-1",
+        loop_name="root",
+        metadata={"status": "cancelled", "duration_ms": 12.0},
+    )
+
+    assert tool.end_calls == 1
+    assert root.end_calls == 1
+    assert root.attributes["blade.status"] == "cancelled"
+    assert root.attributes["blade.duration_ms"] == 12.0
+    assert provider._tool_spans == {}
+    assert provider._chat_spans == {}
+
+
+def test_opentelemetry_pre_chat_stage_spans_use_recorded_duration() -> None:
+    class FakeTrace:
+        @staticmethod
+        def set_span_in_context(span: _FakeSpan) -> _FakeSpan:
+            return span
+
+    class FakeTracer:
+        def __init__(self) -> None:
+            self.spans: list[_FakeSpan] = []
+
+        def start_span(self, name: str, **kwargs: Any) -> _FakeSpan:
+            span = _FakeSpan()
+            span.name = name  # type: ignore[attr-defined]
+            span.start_time = kwargs.get("start_time")  # type: ignore[attr-defined]
+            self.spans.append(span)
+            return span
+
+    provider = OpenTelemetryTracingProvider.__new__(OpenTelemetryTracingProvider)
+    provider._chat_spans = {}
+    provider._trace = FakeTrace()
+    tracer = FakeTracer()
+    provider._tracer = tracer
+
+    provider.on_chat_start(
+        session_id="session-1",
+        chat_run_id="chat-1",
+        loop_name="root",
+        metadata={
+            "mode": "executing",
+            "model": "model-a",
+            "build_prompt_ms": 250.0,
+            "total_pre_chat_start_ms": 300.0,
+        },
+    )
+
+    root = next(span for span in tracer.spans if span.name == "chat.run")  # type: ignore[attr-defined]
+    build_prompt = next(
+        span for span in tracer.spans if span.name == "stage.build_prompt"  # type: ignore[attr-defined]
+    )
+    total_prestart = next(
+        span
+        for span in tracer.spans
+        if span.name == "stage.total_pre_chat_start"  # type: ignore[attr-defined]
+    )
+
+    assert root.start_time is not None  # type: ignore[attr-defined]
+    assert build_prompt.start_time is not None  # type: ignore[attr-defined]
+    assert build_prompt.end_kwargs[0]["end_time"] is not None
+    assert (build_prompt.end_kwargs[0]["end_time"] - build_prompt.start_time) / 1_000_000 == 250.0  # type: ignore[attr-defined]
+    assert (
+        total_prestart.end_kwargs[0]["end_time"] - total_prestart.start_time  # type: ignore[attr-defined]
+    ) / 1_000_000 == 300.0
+    assert root.start_time <= total_prestart.start_time  # type: ignore[attr-defined]
+
+
+def test_opentelemetry_llm_spans_keep_overlapping_requests_separate() -> None:
+    provider = OpenTelemetryTracingProvider.__new__(OpenTelemetryTracingProvider)
+    provider._llm_spans = {}
+    first = _FakeSpan()
+    second = _FakeSpan()
+    spans = [first, second]
+
+    def start_child(name: str, *, chat_run_id: str, attributes: dict[str, Any]) -> _FakeSpan:
+        del name, chat_run_id, attributes
+        return spans.pop(0)
+
+    provider._start_child = start_child
+
+    for request_id in ("llm-1", "llm-2"):
+        provider.on_llm_request(
+            session_id="session-1",
+            chat_run_id="chat-1",
+            loop_name="root",
+            messages=[{"role": "user", "content": "hello"}],
+            tools=[],
+            model="model-a",
+            llm_request_id=request_id,
+        )
+
+    provider.on_llm_response(
+        session_id="session-1",
+        chat_run_id="chat-1",
+        loop_name="root",
+        response={"content": "second"},
+        duration_ms=22.0,
+        llm_request_id="llm-2",
+    )
+    provider.on_llm_response(
+        session_id="session-1",
+        chat_run_id="chat-1",
+        loop_name="root",
+        response={"content": "first"},
+        duration_ms=11.0,
+        llm_request_id="llm-1",
+    )
+
+    assert first.end_calls == 1
+    assert first.attributes["blade.duration_ms"] == 11.0
+    assert second.end_calls == 1
+    assert second.attributes["blade.duration_ms"] == 22.0
+    assert provider._llm_spans == {}
 
 
 def test_langfuse_tracing_provider_records_lifecycle(monkeypatch: Any) -> None:
@@ -264,7 +546,7 @@ def test_langfuse_tracing_provider_records_lifecycle(monkeypatch: Any) -> None:
     assert turn_span.spans[0].kwargs == {  # type: ignore[attr-defined]
         "name": "tool:Search",
         "input": {"q": "hello"},
-        "metadata": {"loop_name": "root", "tool_name": "Search"},
+        "metadata": {"loop_name": "root", "tool_call_id": "", "tool_name": "Search"},
         "as_type": "span",
     }
     assert turn_span.spans[0].update_calls == [
@@ -275,6 +557,7 @@ def test_langfuse_tracing_provider_records_lifecycle(monkeypatch: Any) -> None:
             "metadata": {
                 "duration_ms": 8.1,
                 "loop_name": "root",
+                "tool_call_id": "",
                 "tool_name": "Search",
             },
         }

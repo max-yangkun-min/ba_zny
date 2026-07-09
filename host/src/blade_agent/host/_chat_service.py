@@ -39,6 +39,7 @@ class ChatService:
         tool_approval_override: "ToolApproval | None" = None,
         headless: bool = False,
         output_schema: dict[str, Any] | None = None,
+        compaction_ratio: float | None = None,
     ) -> ChatResult:
         return await self._engine._chat(
             session_id,
@@ -53,6 +54,7 @@ class ChatService:
             tool_approval_override=tool_approval_override,
             headless=headless,
             output_schema=output_schema,
+            compaction_ratio=compaction_ratio,
         )
 
     def emit_partner_skill_installed(

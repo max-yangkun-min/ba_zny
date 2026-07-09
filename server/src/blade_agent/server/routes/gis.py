@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from blade_agent.server.deps import get_current_user_id
-from blade_agent.server.routes.sessions import _require_session_sandbox
+from blade_agent.server.routes.sessions_helpers import _require_session_sandbox
 
 router = APIRouter(prefix="/api/gis", tags=["gis"])
 

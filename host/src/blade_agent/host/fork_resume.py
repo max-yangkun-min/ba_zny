@@ -50,6 +50,7 @@ class ForkResumeMixin:
         tool_approval_override: ToolApproval | None = None,
         headless: bool = False,
         output_schema: dict[str, Any] | None = None,
+        compaction_ratio: float | None = None,
     ) -> ChatResult:
         session = self._get_existing_modern_session(session_id)
         self._remember_session_event_handler(session_id, event_handler)
@@ -111,6 +112,7 @@ class ForkResumeMixin:
                         tool_approval_override=tool_approval_override,
                         headless=headless,
                         output_schema=output_schema,
+                        compaction_ratio=compaction_ratio,
                     )
                 pre_chat_history = await asyncio.to_thread(
                     self._session_manager.history_store, session_id
@@ -170,6 +172,7 @@ class ForkResumeMixin:
                     tool_approval_override=tool_approval_override,
                     headless=headless,
                     output_schema=output_schema,
+                    compaction_ratio=compaction_ratio,
                 ),
                 event_handler=event_handler,
             )
@@ -200,6 +203,7 @@ class ForkResumeMixin:
         tool_approval_override: ToolApproval | None = None,
         headless: bool = False,
         output_schema: dict[str, Any] | None = None,
+        compaction_ratio: float | None = None,
     ) -> ChatResult:
         if pause_state.session_id != session_id:
             raise RuntimeError("fork pause session mismatch")
@@ -398,6 +402,7 @@ class ForkResumeMixin:
                 tool_approval_override=tool_approval_override,
                 headless=headless,
                 output_schema=output_schema,
+                compaction_ratio=compaction_ratio,
             ),
             event_handler=event_handler,
         )

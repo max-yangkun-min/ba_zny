@@ -5,7 +5,7 @@ from io import BytesIO
 import pytest
 from starlette.datastructures import UploadFile
 
-from blade_agent.server.routes.sessions import _write_upload_to_target
+from blade_agent.server.routes.sessions_files import _write_upload_to_target
 
 
 @pytest.mark.asyncio

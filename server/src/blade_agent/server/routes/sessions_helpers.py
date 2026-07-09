@@ -219,6 +219,7 @@ def _session_to_dict(
         "workspace_id": getattr(session, "workspace_id", None),
         "template_id": session.template_id,
         "model": getattr(session, "model", None),
+        "compaction_ratio": getattr(session, "compaction_ratio", None),
         "enable_thinking": _session_enable_thinking(session.id),
         "shared": session.shared,
         "memory_enabled": bool(getattr(session, "memory_enabled", True)),
