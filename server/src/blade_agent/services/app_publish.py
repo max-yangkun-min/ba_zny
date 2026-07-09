@@ -387,6 +387,7 @@ class PublishService:
                     manifest=deploy_spec,
                     release_dir=release_dir,
                     os_app_id=os_app_id if configured else "",
+                    username=username or "",
                 )
             except DeployError as exc:
                 await asyncio.to_thread(shutil.rmtree, release_dir, True)
@@ -513,12 +514,23 @@ class PublishService:
                 for record in all_records:
                     if record.os_app_id not in unregistered:
                         continue
+                    # 必须带 username:blade-os 据此把 app 归到属主名下。缺了它,
+                    # service-token 安装会落成 owner 为空的全局 app,泄漏到**所有**
+                    # 用户桌面。旧容器无 username label 时跳过补登记(等重新发布补齐),
+                    # 绝不无归属地安装。
+                    if not record.username:
+                        logger.warning(
+                            "reconcile: skip app %s without owner username; redeploy to register",
+                            record.os_app_id,
+                        )
+                        continue
                     result = await self._blade_os_client.install(
                         os_app_id=record.os_app_id,
                         title=record.name,
                         icon=record.icon,
                         external_url=self._url(record.host_port),
                         open_in=record.open_in,
+                        username=record.username,
                     )
                     if result.ok:
                         registered.add(record.os_app_id)

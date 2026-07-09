@@ -484,6 +484,7 @@ class _FakeBladeOsClient:
         self.configured = configured
         self.install_ok = install_ok
         self.installed: list[str] = []
+        self.install_usernames: list[str | None] = []
         self.deleted: list[str] = []
         self.registry: set[str] = set()
 
@@ -491,8 +492,9 @@ class _FakeBladeOsClient:
         return self.configured
 
     async def install(self, *, os_app_id: str, title: str, icon: str, external_url: str, open_in: str, username: str | None = None):
-        del title, icon, external_url, open_in, username
+        del title, icon, external_url, open_in
         self.installed.append(os_app_id)
+        self.install_usernames.append(username)
         if self.install_ok:
             return BladeOsResult(ok=True)
         return BladeOsResult(ok=False, reason="鉴权失败", state="auth_failed")
@@ -676,3 +678,66 @@ async def test_reconcile_deletes_orphans_after_grace(tmp_path: Path) -> None:
     await service.reconcile()
 
     assert blade_os.deleted == ["blade-app-orphan"]
+
+
+def _deploy_record(os_app_id: str, *, username: str) -> DeployRecord:
+    return DeployRecord(
+        session_id="s1",
+        user_id="u1",
+        name="App",
+        app_port=3000,
+        host_port=25001,
+        icon="A",
+        open_in="newTab",
+        created_at=1,
+        os_app_id=os_app_id,
+        status="running",
+        container_id="cid",
+        container_name="name",
+        username=username,
+    )
+
+
+@pytest.mark.asyncio
+async def test_reconcile_registers_missing_app_for_its_owner(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    deploy_manager = _FakeDeployManager()
+    # 容器已部署,但 blade-os 侧尚未注册桌面图标 → reconcile 应补登记。
+    deploy_manager.records["s1"] = _deploy_record("blade-app-alive", username="alice")
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.registry = set()  # 未注册
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=deploy_manager,  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        reconcile_grace_seconds=0,
+    )
+
+    await service.reconcile()
+
+    # 必须带属主 username 安装,绝不落成 owner 为空的全局 app。
+    assert blade_os.installed == ["blade-app-alive"]
+    assert blade_os.install_usernames == ["alice"]
+
+
+@pytest.mark.asyncio
+async def test_reconcile_skips_app_without_owner_username(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    deploy_manager = _FakeDeployManager()
+    # 旧容器无 username label:reconcile 宁可不补图标,也不无归属地全局安装。
+    deploy_manager.records["s1"] = _deploy_record("blade-app-legacy", username="")
+    blade_os = _FakeBladeOsClient(configured=True)
+    blade_os.registry = set()
+    service = PublishService(
+        engine=_FakeEngine(tmp_path, workspace, _Session(id="s1", user_id="u1")),
+        deploy_manager=deploy_manager,  # type: ignore[arg-type]
+        blade_os_client=blade_os,  # type: ignore[arg-type]
+        reconcile_grace_seconds=0,
+    )
+
+    await service.reconcile()
+
+    assert blade_os.installed == []
+    assert blade_os.install_usernames == []
