@@ -1,68 +1,147 @@
-"""SQLite-backed store for software factory v2 projects."""
+"""Software factory v2 project store——SQLAlchemy ORM，双 SQLite/PG。
+
+行为变更（见 docs/specs/260710-host-pg-migration/03-六个业务store.md §3）：现网连接
+从未开 ``PRAGMA foreign_keys=ON``（旧 ``_connection()`` 只开 WAL），DDL 里声明的
+``ON DELETE CASCADE``/``SET NULL`` 从未真正生效；共享 engine 后 SQLite/PG 都会真正
+强制外键约束，``delete_for_user`` 删除 project 时子行（session/agent_config/task）
+会被数据库级联删除。
+"""
 
 from __future__ import annotations
 
 import sqlite3
 import threading
-from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator
+from typing import Any
 
-from blade_agent.host.sqlite_utils import connect_sqlite
+import sqlalchemy as sa
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
 
+from .. import db
+from ..db_models import Base
+from ..db_models import FactoryV2AgentConfig as AgentConfigRow
+from ..db_models import FactoryV2Project as ProjectRow
+from ..db_models import FactoryV2Session as SessionRow
+from ..db_models import FactoryV2Task as TaskRow
 from .models import FactoryV2AgentConfig, FactoryV2Project, FactoryV2Session, FactoryV2Task
-from .schema import ensure_v2_schema
 
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _row_to_project(row: sqlite3.Row) -> FactoryV2Project:
+_PROJECT_COLUMNS = (
+    ProjectRow.id,
+    ProjectRow.user_id,
+    ProjectRow.name,
+    ProjectRow.description,
+    ProjectRow.dir_path,
+    ProjectRow.create_mode,
+    ProjectRow.gitea_repo,
+    ProjectRow.status,
+    ProjectRow.created_at,
+    ProjectRow.updated_at,
+)
+
+_AGENT_CONFIG_COLUMNS = (
+    AgentConfigRow.id,
+    AgentConfigRow.project_id,
+    AgentConfigRow.agent_key,
+    AgentConfigRow.alias,
+    AgentConfigRow.solution_id,
+    AgentConfigRow.biz_role_id,
+    AgentConfigRow.sort_order,
+    AgentConfigRow.created_at,
+    AgentConfigRow.updated_at,
+)
+
+_TASK_COLUMNS = (
+    TaskRow.id,
+    TaskRow.project_id,
+    TaskRow.title,
+    TaskRow.description,
+    TaskRow.status,
+    TaskRow.assignee_type,
+    TaskRow.assignee_name,
+    TaskRow.agent_config_id,
+    TaskRow.session_id,
+    TaskRow.solution_id,
+    TaskRow.biz_role_id,
+    TaskRow.created_at,
+    TaskRow.updated_at,
+)
+
+_SESSION_COLUMNS = (
+    SessionRow.id,
+    SessionRow.project_id,
+    SessionRow.session_id,
+    SessionRow.session_type,
+    SessionRow.label,
+    SessionRow.solution_id,
+    SessionRow.biz_role_id,
+    SessionRow.created_at,
+)
+
+
+def _row_to_project(row: Any) -> FactoryV2Project:
     return FactoryV2Project(
-        id=row["id"],
-        user_id=row["user_id"],
-        name=row["name"],
-        description=row["description"],
-        dir_path=row["dir_path"],
-        create_mode=row["create_mode"],
-        gitea_repo=row["gitea_repo"],
-        status=row["status"],
-        created_at=row["created_at"],
-        updated_at=row["updated_at"],
+        id=int(row[0]),
+        user_id=str(row[1]),
+        name=str(row[2]),
+        description=str(row[3]),
+        dir_path=str(row[4]),
+        create_mode=str(row[5]),
+        gitea_repo=str(row[6]),
+        status=str(row[7]),
+        created_at=str(row[8]),
+        updated_at=str(row[9]),
     )
 
 
-def _row_to_agent_config(row: sqlite3.Row) -> FactoryV2AgentConfig:
+def _row_to_agent_config(row: Any) -> FactoryV2AgentConfig:
     return FactoryV2AgentConfig(
-        id=row["id"],
-        project_id=row["project_id"],
-        agent_key=row["agent_key"],
-        alias=row["alias"],
-        solution_id=row["solution_id"],
-        biz_role_id=row["biz_role_id"],
-        sort_order=row["sort_order"],
-        created_at=row["created_at"],
-        updated_at=row["updated_at"],
+        id=int(row[0]),
+        project_id=int(row[1]),
+        agent_key=str(row[2]),
+        alias=str(row[3]),
+        solution_id=str(row[4]),
+        biz_role_id=str(row[5]),
+        sort_order=int(row[6]),
+        created_at=str(row[7]),
+        updated_at=str(row[8]),
     )
 
 
-def _row_to_task(row: sqlite3.Row) -> FactoryV2Task:
+def _row_to_task(row: Any) -> FactoryV2Task:
     return FactoryV2Task(
-        id=row["id"],
-        project_id=row["project_id"],
-        title=row["title"],
-        description=row["description"],
-        status=row["status"],
-        assignee_type=row["assignee_type"],
-        assignee_name=row["assignee_name"],
-        agent_config_id=row["agent_config_id"],
-        session_id=row["session_id"],
-        solution_id=row["solution_id"],
-        biz_role_id=row["biz_role_id"],
-        created_at=row["created_at"],
-        updated_at=row["updated_at"],
+        id=int(row[0]),
+        project_id=int(row[1]),
+        title=str(row[2]),
+        description=str(row[3]),
+        status=str(row[4]),
+        assignee_type=str(row[5]),
+        assignee_name=str(row[6]),
+        agent_config_id=int(row[7]) if row[7] is not None else None,
+        session_id=str(row[8]) if row[8] is not None else None,
+        solution_id=str(row[9]) if row[9] is not None else None,
+        biz_role_id=str(row[10]) if row[10] is not None else None,
+        created_at=str(row[11]),
+        updated_at=str(row[12]),
+    )
+
+
+def _row_to_session(row: Any) -> FactoryV2Session:
+    return FactoryV2Session(
+        id=int(row[0]),
+        project_id=int(row[1]),
+        session_id=str(row[2]),
+        session_type=str(row[3]),
+        label=str(row[4]),
+        solution_id=str(row[5]),
+        biz_role_id=str(row[6]),
+        created_at=str(row[7]),
     )
 
 
@@ -76,61 +155,54 @@ _DEFAULT_AGENTS = [
 _UNSET = object()
 
 
-def _row_to_session(row: sqlite3.Row) -> FactoryV2Session:
-    return FactoryV2Session(
-        id=row["id"],
-        project_id=row["project_id"],
-        session_id=row["session_id"],
-        session_type=row["session_type"],
-        label=row["label"],
-        solution_id=row["solution_id"],
-        biz_role_id=row["biz_role_id"],
-        created_at=row["created_at"],
-    )
-
-
 class FactoryV2Store:
-    """SQLite-backed project store for factory v2."""
+    """SQLite/PG-backed project store for factory v2."""
 
     def __init__(self, db_path: Path, conn: sqlite3.Connection | None = None) -> None:
         self._db_path = db_path
-        self._external_conn = conn
         self._lock = threading.RLock()
-        with self._connection() as c:
-            ensure_v2_schema(c)
+        if conn is not None:
+            engine = sa.create_engine(
+                "sqlite://", creator=lambda: conn, poolclass=StaticPool, future=True
+            )
+            Base.metadata.create_all(engine, checkfirst=True)
+            self._sessionmaker = sessionmaker(
+                bind=engine, autoflush=False, expire_on_commit=False, future=True
+            )
+        else:
+            self._sessionmaker = db.get_sessionmaker(db_path)
+            if db.is_sqlite(db_path):
+                self._ensure_sqlite_legacy_columns()
 
-    @contextmanager
-    def _connection(self) -> Iterator[sqlite3.Connection]:
-        if self._external_conn is not None:
-            yield self._external_conn
-            return
-        conn = connect_sqlite(
-            self._db_path,
-            row_factory=sqlite3.Row,
-            pragmas=("PRAGMA journal_mode=WAL",),
-        )
-        try:
-            yield conn
-            conn.commit()
-        finally:
-            conn.close()
+    def _ensure_sqlite_legacy_columns(self) -> None:
+        engine = db.get_engine(self._db_path)
+        with engine.begin() as conn:
+            cols = {
+                row[1] for row in conn.exec_driver_sql("PRAGMA table_info(software_factory_v2_task)")
+            }
+            if "description" not in cols:
+                conn.exec_driver_sql(
+                    "ALTER TABLE software_factory_v2_task ADD COLUMN description TEXT NOT NULL DEFAULT ''"
+                )
 
     # ── CRUD ────────────────────────────────────────────────────────────────
 
     def list_for_user(self, user_id: str) -> list[FactoryV2Project]:
-        with self._lock, self._connection() as conn:
-            rows = conn.execute(
-                "SELECT * FROM software_factory_v2_project WHERE user_id = ? ORDER BY created_at DESC",
-                (user_id,),
-            ).fetchall()
+        with self._lock, self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(*_PROJECT_COLUMNS)
+                .where(ProjectRow.user_id == user_id)
+                .order_by(ProjectRow.created_at.desc())
+            ).all()
             return [_row_to_project(r) for r in rows]
 
     def get_for_user(self, project_id: int, user_id: str) -> FactoryV2Project | None:
-        with self._lock, self._connection() as conn:
-            row = conn.execute(
-                "SELECT * FROM software_factory_v2_project WHERE id = ? AND user_id = ?",
-                (project_id, user_id),
-            ).fetchone()
+        with self._lock, self._sessionmaker() as s:
+            row = s.execute(
+                sa.select(*_PROJECT_COLUMNS).where(
+                    ProjectRow.id == project_id, ProjectRow.user_id == user_id
+                )
+            ).first()
             return _row_to_project(row) if row else None
 
     def create(
@@ -143,23 +215,30 @@ class FactoryV2Store:
         gitea_repo: str = "",
     ) -> FactoryV2Project:
         now = _now_iso()
-        with self._lock, self._connection() as conn:
-            cur = conn.execute(
-                """
-                INSERT INTO software_factory_v2_project
-                    (user_id, name, description, dir_path, create_mode, gitea_repo, status, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)
-                """,
-                (user_id, name, description, dir_path, create_mode, gitea_repo, now, now),
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.insert(ProjectRow).values(
+                    user_id=user_id,
+                    name=name,
+                    description=description,
+                    dir_path=dir_path,
+                    create_mode=create_mode,
+                    gitea_repo=gitea_repo,
+                    status="pending",
+                    created_at=now,
+                    updated_at=now,
+                )
             )
-            project_id = cur.lastrowid
-            assert project_id is not None
-            self.seed_default_agents(project_id, conn)
-            row = conn.execute(
-                "SELECT * FROM software_factory_v2_project WHERE id = ? AND user_id = ?",
-                (project_id, user_id),
-            ).fetchone()
-            return _row_to_project(row)  # type: ignore[arg-type]
+            project_id = int(db.inserted_pk(result)[0])
+            self.seed_default_agents(project_id, s)
+            row = s.execute(
+                sa.select(*_PROJECT_COLUMNS).where(
+                    ProjectRow.id == project_id, ProjectRow.user_id == user_id
+                )
+            ).first()
+            s.commit()
+            assert row is not None
+            return _row_to_project(row)
 
     def update_for_user(
         self,
@@ -169,46 +248,45 @@ class FactoryV2Store:
         name: str | None = None,
         description: str | None = None,
     ) -> FactoryV2Project | None:
-        sets: list[str] = []
-        params: list[str | int] = []
+        values: dict[str, object] = {}
         if name is not None:
-            sets.append("name = ?")
-            params.append(name)
+            values["name"] = name
         if description is not None:
-            sets.append("description = ?")
-            params.append(description)
-        if not sets:
+            values["description"] = description
+        if not values:
             return self.get_for_user(project_id, user_id)
-        sets.append("updated_at = ?")
-        params.append(_now_iso())
-        params.extend([project_id, user_id])
-        with self._lock, self._connection() as conn:
-            conn.execute(
-                f"UPDATE software_factory_v2_project SET {', '.join(sets)} WHERE id = ? AND user_id = ?",
-                params,
+        values["updated_at"] = _now_iso()
+        with self._lock, self._sessionmaker() as s:
+            s.execute(
+                sa.update(ProjectRow)
+                .where(ProjectRow.id == project_id, ProjectRow.user_id == user_id)
+                .values(**values)
             )
-            row = conn.execute(
-                "SELECT * FROM software_factory_v2_project WHERE id = ? AND user_id = ?",
-                (project_id, user_id),
-            ).fetchone()
+            row = s.execute(
+                sa.select(*_PROJECT_COLUMNS).where(
+                    ProjectRow.id == project_id, ProjectRow.user_id == user_id
+                )
+            ).first()
+            s.commit()
             return _row_to_project(row) if row else None
 
     def delete_for_user(self, project_id: int, user_id: str) -> bool:
-        with self._lock, self._connection() as conn:
-            cur = conn.execute(
-                "DELETE FROM software_factory_v2_project WHERE id = ? AND user_id = ?",
-                (project_id, user_id),
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.delete(ProjectRow).where(ProjectRow.id == project_id, ProjectRow.user_id == user_id)
             )
-            return cur.rowcount > 0
+            s.commit()
+            return db.rowcount(result) > 0
 
     # ── Sessions ────────────────────────────────────────────────────────────
 
     def list_sessions(self, project_id: int) -> list[FactoryV2Session]:
-        with self._lock, self._connection() as conn:
-            rows = conn.execute(
-                "SELECT * FROM software_factory_v2_session WHERE project_id = ? ORDER BY created_at ASC",
-                (project_id,),
-            ).fetchall()
+        with self._lock, self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(*_SESSION_COLUMNS)
+                .where(SessionRow.project_id == project_id)
+                .order_by(SessionRow.created_at.asc())
+            ).all()
             return [_row_to_session(r) for r in rows]
 
     def add_session(
@@ -221,62 +299,74 @@ class FactoryV2Store:
         biz_role_id: str,
     ) -> FactoryV2Session:
         now = _now_iso()
-        with self._lock, self._connection() as conn:
-            cur = conn.execute(
-                """
-                INSERT INTO software_factory_v2_session
-                    (project_id, session_id, session_type, label, solution_id, biz_role_id, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (project_id, session_id, session_type, label, solution_id, biz_role_id, now),
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.insert(SessionRow).values(
+                    project_id=project_id,
+                    session_id=session_id,
+                    session_type=session_type,
+                    label=label,
+                    solution_id=solution_id,
+                    biz_role_id=biz_role_id,
+                    created_at=now,
+                )
             )
-            row = conn.execute(
-                "SELECT * FROM software_factory_v2_session WHERE id = ?",
-                (cur.lastrowid,),
-            ).fetchone()
-            return _row_to_session(row)  # type: ignore[arg-type]
+            row_id = int(db.inserted_pk(result)[0])
+            row = s.execute(sa.select(*_SESSION_COLUMNS).where(SessionRow.id == row_id)).first()
+            s.commit()
+            assert row is not None
+            return _row_to_session(row)
 
     def remove_session(self, project_id: int, session_id: str) -> bool:
-        with self._lock, self._connection() as conn:
-            cur = conn.execute(
-                "DELETE FROM software_factory_v2_session WHERE project_id = ? AND session_id = ?",
-                (project_id, session_id),
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.delete(SessionRow).where(
+                    SessionRow.project_id == project_id, SessionRow.session_id == session_id
+                )
             )
-            return cur.rowcount > 0
+            s.commit()
+            return db.rowcount(result) > 0
 
     # ── Agent Configs ──────────────────────────────────────────────────────
 
-    def seed_default_agents(self, project_id: int, conn: sqlite3.Connection) -> list[FactoryV2AgentConfig]:
+    def seed_default_agents(self, project_id: int, s: Session) -> list[FactoryV2AgentConfig]:
+        """在给定事务内种入默认 agent 配置。调用方负责 commit。"""
         now = _now_iso()
         configs: list[FactoryV2AgentConfig] = []
         for agent_key, alias, solution_id, biz_role_id, sort_order in _DEFAULT_AGENTS:
-            cur = conn.execute(
-                """
-                INSERT OR IGNORE INTO software_factory_v2_agent_config
-                    (project_id, agent_key, alias, solution_id, biz_role_id, sort_order, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (project_id, agent_key, alias, solution_id, biz_role_id, sort_order, now, now),
+            stmt = (
+                db.dialect_insert(s)(AgentConfigRow)
+                .values(
+                    project_id=project_id,
+                    agent_key=agent_key,
+                    alias=alias,
+                    solution_id=solution_id,
+                    biz_role_id=biz_role_id,
+                    sort_order=sort_order,
+                    created_at=now,
+                    updated_at=now,
+                )
+                .on_conflict_do_nothing(index_elements=["project_id", "agent_key"])
+                .returning(*_AGENT_CONFIG_COLUMNS)
             )
-            if cur.lastrowid:
-                row = conn.execute(
-                    "SELECT * FROM software_factory_v2_agent_config WHERE id = ?",
-                    (cur.lastrowid,),
-                ).fetchone()
-                if row:
-                    configs.append(_row_to_agent_config(row))
+            row = s.execute(stmt).first()
+            if row is not None:
+                configs.append(_row_to_agent_config(row))
         return configs
 
     def list_agent_configs(self, project_id: int) -> list[FactoryV2AgentConfig]:
-        with self._lock, self._connection() as conn:
-            rows = conn.execute(
-                "SELECT * FROM software_factory_v2_agent_config WHERE project_id = ? ORDER BY sort_order ASC, id ASC",
-                (project_id,),
-            ).fetchall()
+        # 读路径带懒种子写副作用（老项目补种默认 agent），保留锁 + 可写事务。
+        with self._lock, self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(*_AGENT_CONFIG_COLUMNS)
+                .where(AgentConfigRow.project_id == project_id)
+                .order_by(AgentConfigRow.sort_order.asc(), AgentConfigRow.id.asc())
+            ).all()
             if rows:
                 return [_row_to_agent_config(r) for r in rows]
-            # Lazy seed for existing projects
-            return self.seed_default_agents(project_id, conn)
+            configs = self.seed_default_agents(project_id, s)
+            s.commit()
+            return configs
 
     def add_agent_config(
         self,
@@ -288,20 +378,26 @@ class FactoryV2Store:
         sort_order: int = 0,
     ) -> FactoryV2AgentConfig:
         now = _now_iso()
-        with self._lock, self._connection() as conn:
-            cur = conn.execute(
-                """
-                INSERT INTO software_factory_v2_agent_config
-                    (project_id, agent_key, alias, solution_id, biz_role_id, sort_order, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (project_id, agent_key, alias, solution_id, biz_role_id, sort_order, now, now),
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.insert(AgentConfigRow).values(
+                    project_id=project_id,
+                    agent_key=agent_key,
+                    alias=alias,
+                    solution_id=solution_id,
+                    biz_role_id=biz_role_id,
+                    sort_order=sort_order,
+                    created_at=now,
+                    updated_at=now,
+                )
             )
-            row = conn.execute(
-                "SELECT * FROM software_factory_v2_agent_config WHERE id = ?",
-                (cur.lastrowid,),
-            ).fetchone()
-            return _row_to_agent_config(row)  # type: ignore[arg-type]
+            row_id = int(db.inserted_pk(result)[0])
+            row = s.execute(
+                sa.select(*_AGENT_CONFIG_COLUMNS).where(AgentConfigRow.id == row_id)
+            ).first()
+            s.commit()
+            assert row is not None
+            return _row_to_agent_config(row)
 
     def update_agent_config(
         self,
@@ -314,63 +410,62 @@ class FactoryV2Store:
         biz_role_id: str | None = None,
         sort_order: int | None = None,
     ) -> FactoryV2AgentConfig | None:
-        sets: list[str] = []
-        params: list[str | int] = []
+        values: dict[str, object] = {}
         if alias is not None:
-            sets.append("alias = ?")
-            params.append(alias)
+            values["alias"] = alias
         if agent_key is not None:
-            sets.append("agent_key = ?")
-            params.append(agent_key)
+            values["agent_key"] = agent_key
         if solution_id is not None:
-            sets.append("solution_id = ?")
-            params.append(solution_id)
+            values["solution_id"] = solution_id
         if biz_role_id is not None:
-            sets.append("biz_role_id = ?")
-            params.append(biz_role_id)
+            values["biz_role_id"] = biz_role_id
         if sort_order is not None:
-            sets.append("sort_order = ?")
-            params.append(sort_order)
-        if not sets:
+            values["sort_order"] = sort_order
+        if not values:
             return self.get_agent_config(config_id, project_id)
-        sets.append("updated_at = ?")
-        params.append(_now_iso())
-        params.extend([config_id, project_id])
-        with self._lock, self._connection() as conn:
-            conn.execute(
-                f"UPDATE software_factory_v2_agent_config SET {', '.join(sets)} WHERE id = ? AND project_id = ?",
-                params,
+        values["updated_at"] = _now_iso()
+        with self._lock, self._sessionmaker() as s:
+            s.execute(
+                sa.update(AgentConfigRow)
+                .where(AgentConfigRow.id == config_id, AgentConfigRow.project_id == project_id)
+                .values(**values)
             )
-            row = conn.execute(
-                "SELECT * FROM software_factory_v2_agent_config WHERE id = ? AND project_id = ?",
-                (config_id, project_id),
-            ).fetchone()
+            row = s.execute(
+                sa.select(*_AGENT_CONFIG_COLUMNS).where(
+                    AgentConfigRow.id == config_id, AgentConfigRow.project_id == project_id
+                )
+            ).first()
+            s.commit()
             return _row_to_agent_config(row) if row else None
 
     def get_agent_config(self, config_id: int, project_id: int) -> FactoryV2AgentConfig | None:
-        with self._lock, self._connection() as conn:
-            row = conn.execute(
-                "SELECT * FROM software_factory_v2_agent_config WHERE id = ? AND project_id = ?",
-                (config_id, project_id),
-            ).fetchone()
+        with self._lock, self._sessionmaker() as s:
+            row = s.execute(
+                sa.select(*_AGENT_CONFIG_COLUMNS).where(
+                    AgentConfigRow.id == config_id, AgentConfigRow.project_id == project_id
+                )
+            ).first()
             return _row_to_agent_config(row) if row else None
 
     def delete_agent_config(self, config_id: int, project_id: int) -> bool:
-        with self._lock, self._connection() as conn:
-            cur = conn.execute(
-                "DELETE FROM software_factory_v2_agent_config WHERE id = ? AND project_id = ?",
-                (config_id, project_id),
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.delete(AgentConfigRow).where(
+                    AgentConfigRow.id == config_id, AgentConfigRow.project_id == project_id
+                )
             )
-            return cur.rowcount > 0
+            s.commit()
+            return db.rowcount(result) > 0
 
     # ── Board Tasks ────────────────────────────────────────────────────────
 
     def list_tasks(self, project_id: int) -> list[FactoryV2Task]:
-        with self._lock, self._connection() as conn:
-            rows = conn.execute(
-                "SELECT * FROM software_factory_v2_task WHERE project_id = ? ORDER BY created_at ASC, id ASC",
-                (project_id,),
-            ).fetchall()
+        with self._lock, self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(*_TASK_COLUMNS)
+                .where(TaskRow.project_id == project_id)
+                .order_by(TaskRow.created_at.asc(), TaskRow.id.asc())
+            ).all()
             return [_row_to_task(r) for r in rows]
 
     def create_task(
@@ -388,30 +483,28 @@ class FactoryV2Store:
         biz_role_id: str | None = None,
     ) -> FactoryV2Task:
         now = _now_iso()
-        with self._lock, self._connection() as conn:
-            cur = conn.execute(
-                """
-                INSERT INTO software_factory_v2_task
-                    (project_id, title, description, status, assignee_type, assignee_name, agent_config_id, session_id, solution_id, biz_role_id, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    project_id,
-                    title,
-                    description,
-                    status,
-                    assignee_type,
-                    assignee_name,
-                    agent_config_id,
-                    session_id,
-                    solution_id,
-                    biz_role_id,
-                    now,
-                    now,
-                ),
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.insert(TaskRow).values(
+                    project_id=project_id,
+                    title=title,
+                    description=description,
+                    status=status,
+                    assignee_type=assignee_type,
+                    assignee_name=assignee_name,
+                    agent_config_id=agent_config_id,
+                    session_id=session_id,
+                    solution_id=solution_id,
+                    biz_role_id=biz_role_id,
+                    created_at=now,
+                    updated_at=now,
+                )
             )
-            row = conn.execute("SELECT * FROM software_factory_v2_task WHERE id = ?", (cur.lastrowid,)).fetchone()
-            return _row_to_task(row)  # type: ignore[arg-type]
+            row_id = int(db.inserted_pk(result)[0])
+            row = s.execute(sa.select(*_TASK_COLUMNS).where(TaskRow.id == row_id)).first()
+            s.commit()
+            assert row is not None
+            return _row_to_task(row)
 
     def update_task(
         self,
@@ -428,8 +521,7 @@ class FactoryV2Store:
         solution_id: str | None | object = _UNSET,
         biz_role_id: str | None | object = _UNSET,
     ) -> FactoryV2Task | None:
-        sets: list[str] = []
-        params: list[object] = []
+        values: dict[str, object] = {}
         for field, value in (
             ("title", title),
             ("description", description),
@@ -443,28 +535,25 @@ class FactoryV2Store:
         ):
             if value is _UNSET:
                 continue
-            sets.append(f"{field} = ?")
-            params.append(value)
-        if not sets:
+            values[field] = value
+        if not values:
             return self.get_task(task_id, project_id)
-        sets.append("updated_at = ?")
-        params.append(_now_iso())
-        params.extend([task_id, project_id])
-        with self._lock, self._connection() as conn:
-            conn.execute(
-                f"UPDATE software_factory_v2_task SET {', '.join(sets)} WHERE id = ? AND project_id = ?",
-                params,
+        values["updated_at"] = _now_iso()
+        with self._lock, self._sessionmaker() as s:
+            s.execute(
+                sa.update(TaskRow)
+                .where(TaskRow.id == task_id, TaskRow.project_id == project_id)
+                .values(**values)
             )
-            row = conn.execute(
-                "SELECT * FROM software_factory_v2_task WHERE id = ? AND project_id = ?",
-                (task_id, project_id),
-            ).fetchone()
+            row = s.execute(
+                sa.select(*_TASK_COLUMNS).where(TaskRow.id == task_id, TaskRow.project_id == project_id)
+            ).first()
+            s.commit()
             return _row_to_task(row) if row else None
 
     def get_task(self, task_id: int, project_id: int) -> FactoryV2Task | None:
-        with self._lock, self._connection() as conn:
-            row = conn.execute(
-                "SELECT * FROM software_factory_v2_task WHERE id = ? AND project_id = ?",
-                (task_id, project_id),
-            ).fetchone()
+        with self._lock, self._sessionmaker() as s:
+            row = s.execute(
+                sa.select(*_TASK_COLUMNS).where(TaskRow.id == task_id, TaskRow.project_id == project_id)
+            ).first()
             return _row_to_task(row) if row else None

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from .models import (
     SoftwareFactorySharedFile,
     SoftwareFactoryTopic,
@@ -7,7 +9,7 @@ from .models import (
 )
 
 
-def shared_row_to_record(row: tuple[object, ...]) -> SoftwareFactorySharedFile:
+def shared_row_to_record(row: Any) -> SoftwareFactorySharedFile:
     return SoftwareFactorySharedFile(
         id=int(row[0]),
         software_id=int(row[1]),
@@ -21,7 +23,7 @@ def shared_row_to_record(row: tuple[object, ...]) -> SoftwareFactorySharedFile:
     )
 
 
-def topic_row_to_record(row: tuple[object, ...]) -> SoftwareFactoryTopic:
+def topic_row_to_record(row: Any) -> SoftwareFactoryTopic:
     return SoftwareFactoryTopic(
         id=int(row[0]),
         software_id=int(row[1]),
@@ -34,7 +36,7 @@ def topic_row_to_record(row: tuple[object, ...]) -> SoftwareFactoryTopic:
     )
 
 
-def topic_module_row_to_record(row: tuple[object, ...]) -> SoftwareFactoryTopicModule:
+def topic_module_row_to_record(row: Any) -> SoftwareFactoryTopicModule:
     return SoftwareFactoryTopicModule(
         software_id=int(row[0]),
         topic_key=str(row[1]),
