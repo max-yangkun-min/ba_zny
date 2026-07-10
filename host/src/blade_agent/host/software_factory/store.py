@@ -25,7 +25,12 @@ from ..db_models import SoftwareFactorySharedFile as SharedFileRow
 from ..db_models import SoftwareFactorySoftware as SoftwareRow
 from ..db_models import SoftwareFactoryTopic as TopicRow
 from ..db_models import SoftwareFactoryTopicModule as TopicModuleRow
+from ._legacy_migration import ensure_sqlite_legacy_columns
+from .mappers import SHARED_FILE_COLUMNS as _SHARED_FILE_COLUMNS
+from .mappers import SOFTWARE_COLUMNS as _SOFTWARE_COLUMNS
+from .mappers import TOPIC_COLUMNS as _TOPIC_COLUMNS
 from .mappers import shared_row_to_record, topic_module_row_to_record, topic_row_to_record
+from .mappers import topic_module_join_stmt as _topic_module_join_stmt
 from .models import (
     _OUTPUT_STATUSES,
     _VALID_TRANSITIONS,
@@ -43,77 +48,6 @@ from .share_sync import sync_tree_from_share, sync_tree_into_share
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
-
-
-_SOFTWARE_COLUMNS = (
-    SoftwareRow.id,
-    SoftwareRow.user_id,
-    SoftwareRow.name,
-    SoftwareRow.description,
-    SoftwareRow.issue_session_id,
-    SoftwareRow.created_at,
-    SoftwareRow.updated_at,
-)
-
-_SHARED_FILE_COLUMNS = (
-    SharedFileRow.id,
-    SharedFileRow.software_id,
-    SharedFileRow.module_key,
-    SharedFileRow.module_name,
-    SharedFileRow.session_id,
-    SharedFileRow.file_path,
-    SharedFileRow.file_name,
-    SharedFileRow.created_at,
-    SharedFileRow.updated_at,
-)
-
-_TOPIC_COLUMNS = (
-    TopicRow.id,
-    TopicRow.software_id,
-    TopicRow.topic_key,
-    TopicRow.title,
-    TopicRow.description,
-    TopicRow.order_index,
-    TopicRow.created_at,
-    TopicRow.updated_at,
-)
-
-_TOPIC_MODULE_JOIN_COLUMNS = (
-    TopicModuleRow.software_id,
-    TopicModuleRow.topic_key,
-    TopicRow.title,
-    TopicRow.description,
-    TopicModuleRow.module_key,
-    TopicModuleRow.module_name,
-    TopicModuleRow.required,
-    TopicModuleRow.enabled,
-    TopicModuleRow.order_index,
-    TopicModuleRow.session_id,
-    TopicModuleRow.sub_key,
-    TopicModuleRow.label,
-    TopicModuleRow.opt,
-    TopicModuleRow.assignee_name,
-    TopicModuleRow.assignee_type,
-    TopicModuleRow.timeline_json,
-    TopicModuleRow.created_at,
-    TopicModuleRow.updated_at,
-)
-
-
-def _topic_module_join_stmt(software_id: int) -> sa.Select[Any]:
-    return (
-        sa.select(*_TOPIC_MODULE_JOIN_COLUMNS)
-        .select_from(TopicModuleRow)
-        .join(
-            TopicRow,
-            sa.and_(
-                TopicRow.software_id == TopicModuleRow.software_id,
-                TopicRow.topic_key == TopicModuleRow.topic_key,
-            ),
-        )
-        .where(TopicModuleRow.software_id == software_id)
-        .order_by(TopicRow.order_index.asc(), TopicModuleRow.order_index.asc())
-    )
 
 
 class SoftwareFactoryStore:
@@ -144,95 +78,7 @@ class SoftwareFactoryStore:
         else:
             self._sessionmaker = db.get_sessionmaker(db_path)
             if db.is_sqlite(db_path):
-                self._ensure_sqlite_legacy_columns()
-
-    def _ensure_sqlite_legacy_columns(self) -> None:
-        engine = db.get_engine(self._db_path)
-        with engine.begin() as conn:
-            software_cols = {
-                row[1] for row in conn.exec_driver_sql("PRAGMA table_info(software_factory_software)")
-            }
-            if "issue_session_id" not in software_cols:
-                conn.exec_driver_sql(
-                    "ALTER TABLE software_factory_software ADD COLUMN issue_session_id TEXT"
-                )
-            conn.exec_driver_sql("DROP TABLE IF EXISTS software_factory_module")
-
-            topic_cols = {
-                row[1] for row in conn.exec_driver_sql("PRAGMA table_info(software_factory_topic)")
-            }
-            if "description" not in topic_cols:
-                conn.exec_driver_sql(
-                    "ALTER TABLE software_factory_topic ADD COLUMN description TEXT NOT NULL DEFAULT ''"
-                )
-
-            module_cols = {
-                row[1]
-                for row in conn.exec_driver_sql("PRAGMA table_info(software_factory_topic_module)")
-            }
-            if "assignee_name" not in module_cols:
-                conn.exec_driver_sql(
-                    "ALTER TABLE software_factory_topic_module ADD COLUMN assignee_name TEXT"
-                )
-            if "assignee_type" not in module_cols:
-                conn.exec_driver_sql(
-                    "ALTER TABLE software_factory_topic_module ADD COLUMN assignee_type TEXT"
-                )
-            if "sub_key" not in module_cols:
-                # 老库整表重建：加 sub_key/label/opt 列（一次性迁移，PG 空库无此问题）。
-                conn.exec_driver_sql(
-                    """
-                    CREATE TABLE software_factory_topic_module_new (
-                        software_id   INTEGER NOT NULL,
-                        topic_key     TEXT NOT NULL,
-                        module_key    TEXT NOT NULL,
-                        module_name   TEXT NOT NULL,
-                        required      INTEGER NOT NULL DEFAULT 0,
-                        enabled       INTEGER NOT NULL DEFAULT 1,
-                        order_index   INTEGER NOT NULL DEFAULT 0,
-                        session_id    TEXT,
-                        sub_key       TEXT NOT NULL DEFAULT 'default',
-                        label         TEXT NOT NULL DEFAULT '',
-                        opt           TEXT NOT NULL DEFAULT '{}',
-                        assignee_name TEXT,
-                        assignee_type TEXT,
-                        timeline_json TEXT NOT NULL DEFAULT '[]',
-                        created_at    TEXT NOT NULL,
-                        updated_at    TEXT NOT NULL,
-                        PRIMARY KEY (software_id, topic_key, module_key, sub_key),
-                        FOREIGN KEY (software_id, topic_key)
-                            REFERENCES software_factory_topic(software_id, topic_key)
-                            ON DELETE CASCADE
-                    )
-                    """
-                )
-                conn.exec_driver_sql(
-                    """
-                    INSERT INTO software_factory_topic_module_new
-                        (software_id, topic_key, module_key, module_name, required, enabled,
-                         order_index, session_id, sub_key, label, opt, assignee_name, assignee_type,
-                         timeline_json, created_at, updated_at)
-                    SELECT software_id, topic_key, module_key, module_name, required, enabled,
-                           order_index, session_id, 'default', '', '{}', assignee_name, assignee_type,
-                           timeline_json, created_at, updated_at
-                    FROM software_factory_topic_module
-                    """
-                )
-                conn.exec_driver_sql("DROP TABLE software_factory_topic_module")
-                conn.exec_driver_sql(
-                    "ALTER TABLE software_factory_topic_module_new "
-                    "RENAME TO software_factory_topic_module"
-                )
-                conn.exec_driver_sql(
-                    "CREATE INDEX IF NOT EXISTS idx_software_factory_topic_module_order "
-                    "ON software_factory_topic_module(software_id, topic_key, order_index ASC)"
-                )
-            for blueprint in self._module_blueprints:
-                conn.exec_driver_sql(
-                    "UPDATE software_factory_topic_module SET module_name = ? "
-                    "WHERE module_key = ? AND module_name != ?",
-                    (blueprint.name, blueprint.key, blueprint.name),
-                )
+                ensure_sqlite_legacy_columns(db.get_engine(db_path), self._module_blueprints)
 
     @property
     def workspace_root(self) -> Path:
