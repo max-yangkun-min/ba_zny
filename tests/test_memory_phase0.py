@@ -1,6 +1,7 @@
 """Phase 0 regression tests for memory injection and extraction."""
 
 import sqlite3
+from pathlib import Path
 import threading
 
 import pytest
@@ -20,8 +21,8 @@ from blade_agent.host.memory import (
 def memory_store() -> MemoryStore:
     conn = sqlite3.connect(":memory:")
     conn.execute("PRAGMA journal_mode=WAL")
-    lock = threading.Lock()
-    return MemoryStore(conn, lock)
+    threading.Lock()
+    return MemoryStore(Path("test.db"), conn=conn)
 
 
 @pytest.fixture

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import threading
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -58,7 +58,7 @@ def _service(store: MemoryStore) -> MemoryService:
 
 
 def _store() -> MemoryStore:
-    return MemoryStore(sqlite3.connect(":memory:"), threading.Lock())
+    return MemoryStore(Path("test.db"), conn=sqlite3.connect(":memory:"))
 
 
 @pytest.mark.asyncio

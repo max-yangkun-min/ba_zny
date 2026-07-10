@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
-import threading
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -46,11 +46,16 @@ class FakeMem0Client:
 
 
 def _store() -> MemoryStore:
-    return MemoryStore(sqlite3.connect(":memory:"), threading.Lock())
+    return MemoryStore(Path("test.db"), conn=sqlite3.connect(":memory:"))
 
 
-def test_memory_store_migrates_anonymous_user_memory_owner_to_empty_string() -> None:
-    conn = sqlite3.connect(":memory:")
+def test_memory_store_migrates_anonymous_user_memory_owner_to_empty_string(
+    tmp_path: Path,
+) -> None:
+    # 走真实文件路径（非 conn= 注入）：legacy 补列/回填只在 db_path-only 分支跑
+    # （conn= 分支是"建全新 schema"的测试专用旁路，见 MemoryStore.__init__）。
+    db_path = tmp_path / ".sessions.db"
+    conn = sqlite3.connect(str(db_path))
     conn.execute(
         """
         CREATE TABLE memories (
@@ -71,8 +76,9 @@ def test_memory_store_migrates_anonymous_user_memory_owner_to_empty_string() -> 
         ("feedback", "匿名用户喜欢 PRD 先写背景。", "s1", None, None, "2026-05-21T00:00:00Z"),
     )
     conn.commit()
+    conn.close()
 
-    store = MemoryStore(conn, threading.Lock())
+    store = MemoryStore(db_path)
     row = store.get(1, user_id=None)
 
     assert row is not None

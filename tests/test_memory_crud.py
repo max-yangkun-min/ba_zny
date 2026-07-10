@@ -6,6 +6,7 @@ Covers:
 """
 
 import sqlite3
+from pathlib import Path
 import threading
 from typing import Any
 
@@ -23,8 +24,8 @@ from blade_agent.host.memory import MemoryStore
 def memory_store() -> MemoryStore:
     conn = sqlite3.connect(":memory:")
     conn.execute("PRAGMA journal_mode=WAL")
-    lock = threading.Lock()
-    return MemoryStore(conn, lock)
+    threading.Lock()
+    return MemoryStore(Path("test.db"), conn=conn)
 
 
 def _set_field(store: MemoryStore, mem_id: int, **kwargs: object) -> None:
@@ -50,8 +51,8 @@ class TestFinalizeWithDedupe:
     def memory_store(self) -> MemoryStore:
         conn = sqlite3.connect(":memory:")
         conn.execute("PRAGMA journal_mode=WAL")
-        lock = threading.Lock()
-        return MemoryStore(conn, lock)
+        threading.Lock()
+        return MemoryStore(Path("test.db"), conn=conn)
 
     @pytest.mark.asyncio
     async def test_duplicate_updates_existing(self, memory_store: MemoryStore):

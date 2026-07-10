@@ -98,7 +98,9 @@ def test_legacy_db_without_pinned_columns_migrates_on_open(tmp_path: Path) -> No
     conn.close()
 
     index = SessionIndex(workspace)
-    cols = {row[1] for row in index._conn.execute("PRAGMA table_info(sessions)").fetchall()}
+    raw = sqlite3.connect(str(db_path))
+    cols = {row[1] for row in raw.execute("PRAGMA table_info(sessions)").fetchall()}
+    raw.close()
     assert "is_pinned" in cols
     assert "pinned_at" in cols
 

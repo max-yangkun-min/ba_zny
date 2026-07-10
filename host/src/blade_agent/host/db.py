@@ -21,6 +21,7 @@ import logging
 import os
 import threading
 from pathlib import Path
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy import create_engine, event
@@ -209,3 +210,9 @@ def rowcount(result: sa.engine.Result) -> int:
     看不到 ``.rowcount``；DML(update/delete)语句在运行时总是 ``CursorResult``
     而带此属性。集中在这一处做类型收窄，调用点不必各自 ``# type: ignore``。"""
     return result.rowcount  # type: ignore[attr-defined]
+
+
+def inserted_pk(result: sa.engine.Result) -> Any:
+    """同 ``rowcount``：``insert()`` 语句执行结果在运行时是 ``CursorResult``，
+    带 ``inserted_primary_key``，但静态类型看不到。"""
+    return result.inserted_primary_key  # type: ignore[attr-defined]

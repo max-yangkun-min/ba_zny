@@ -1,18 +1,21 @@
-"""SQLite-backed session index for host-managed sessions."""
+"""会话索引——SQLAlchemy ORM，双 SQLite/PG。"""
 
 from __future__ import annotations
 
-import sqlite3
-import threading
-import secrets
 import json
+import secrets
+import threading
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from blade_agent.host.sqlite_utils import connect_sqlite
+import sqlalchemy as sa
+from sqlalchemy.exc import IntegrityError
 
+from .. import db
+from ..db_models import SessionExtraInfo as SessionExtraInfoRow
+from ..db_models import SessionExtraTaskIndex, SessionRow, SessionShare
 from . import _index_serialization
 from ._index_models import SessionExtraInfo, SessionInfo, SessionShareInfo, SessionStatus
 from ._index_serialization import (
@@ -35,17 +38,45 @@ _load_replay_state = _index_serialization.load_replay_state
 _load_session_env = _index_serialization.load_session_env
 _load_string_list_json = _index_serialization.load_string_list_json
 
+# _row_to_info/_row_to_share 按位置解包，列顺序必须与它们的解包顺序一致
+# （历史上就是 _SELECT_COLUMNS 字符串的顺序）。
+_SELECT_COLUMNS = (
+    SessionRow.id,
+    SessionRow.intent,
+    SessionRow.status,
+    SessionRow.created_at,
+    SessionRow.updated_at,
+    SessionRow.plan_summary,
+    SessionRow.user_id,
+    SessionRow.solution_id,
+    SessionRow.biz_role_id,
+    SessionRow.template_id,
+    SessionRow.model,
+    SessionRow.shared,
+    SessionRow.primary_skill_id,
+    SessionRow.bound_skill_id,
+    SessionRow.replay_state,
+    SessionRow.is_pinned,
+    SessionRow.pinned_at,
+    SessionRow.is_example,
+    SessionRow.memory_enabled,
+    SessionRow.is_persistent,
+    SessionRow.is_headless,
+    SessionRow.session_env,
+    SessionRow.compaction_ratio,
+    SessionRow.workspace_id,
+    SessionRow.disable_tools_json,
+)
+
+# 序号块大小：见 next_sequence 落库预留策略（02 §3）。
+_SEQUENCE_BLOCK_SIZE = 512
+
 
 class SessionIndex:
-    """SQLite session index stored at ``workspace/.sessions.db``."""
+    """Session index stored at ``workspace/.sessions.db``（SQLite）或共享 PG 库。"""
 
-    _SELECT_COLUMNS = (
-        "id, intent, status, created_at, updated_at, plan_summary, user_id, "
-        "solution_id, biz_role_id, template_id, model, shared, primary_skill_id, bound_skill_id, "
-        "replay_state, is_pinned, pinned_at, is_example, memory_enabled, "
-        "is_persistent, is_headless, session_env, compaction_ratio, workspace_id, "
-        "disable_tools_json"
-    )
+    _SELECT_COLUMNS = _SELECT_COLUMNS
+    _SEQUENCE_BLOCK_SIZE = _SEQUENCE_BLOCK_SIZE
 
     def __init__(
         self,
@@ -60,11 +91,9 @@ class SessionIndex:
         # session_id -> (下一个待发序号, 本区间上限)。见 next_sequence。
         self._sequence_blocks: dict[str, tuple[int, int]] = {}
         workspace.mkdir(parents=True, exist_ok=True)
-        self._conn = connect_sqlite(
-            self._db_path,
-            pragmas=("PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"),
-        )
-        self._ensure_schema()
+        self._sessionmaker = db.get_sessionmaker(self._db_path)
+        if db.is_sqlite(self._db_path):
+            self._ensure_sqlite_legacy_columns()
 
     def set_legacy_checker(
         self,
@@ -72,116 +101,67 @@ class SessionIndex:
     ) -> None:
         self._legacy_checker = checker
 
-    def _ensure_schema(self) -> None:
-        self._conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS sessions (
-                id TEXT PRIMARY KEY,
-                intent TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'created',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                plan_summary TEXT,
-                user_id TEXT,
-                solution_id TEXT,
-                biz_role_id TEXT,
-                template_id TEXT,
-                entry_type TEXT,
-                last_sequence INTEGER NOT NULL DEFAULT 0
+    # ------------------------------------------------------------------
+    # SQLite 存量库补列 / 数据迁移（PG 空库不需要，由 Alembic 全量建表）
+    # ------------------------------------------------------------------
+
+    def _ensure_sqlite_legacy_columns(self) -> None:
+        engine = db.get_engine(self._db_path)
+        with engine.begin() as conn:
+            cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(sessions)")}
+            for name, decl in (
+                ("user_id", "TEXT"),
+                ("solution_id", "TEXT"),
+                ("biz_role_id", "TEXT"),
+                ("template_id", "TEXT"),
+                ("model", "TEXT"),
+                ("entry_type", "TEXT"),
+                ("shared", "INTEGER NOT NULL DEFAULT 0"),
+                ("primary_skill_id", "TEXT"),
+                ("bound_skill_id", "TEXT"),
+                ("replay_state", "TEXT"),
+                ("last_sequence", "INTEGER NOT NULL DEFAULT 0"),
+                ("is_pinned", "INTEGER NOT NULL DEFAULT 0"),
+                ("pinned_at", "TEXT"),
+                ("is_example", "INTEGER NOT NULL DEFAULT 0"),
+                ("memory_enabled", "INTEGER NOT NULL DEFAULT 1"),
+                ("is_persistent", "INTEGER DEFAULT 0"),
+                ("is_headless", "INTEGER NOT NULL DEFAULT 0"),
+                ("session_env", "TEXT"),
+                ("compaction_ratio", "REAL"),
+                ("workspace_id", "TEXT"),
+                ("disable_tools_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ):
+                if name not in cols:
+                    conn.exec_driver_sql(f"ALTER TABLE sessions ADD COLUMN {name} {decl}")
+            self._migrate_entry_type_to_template_id(conn)
+            self._backfill_extra_task_index(conn)
+
+    def _migrate_entry_type_to_template_id(self, conn: sa.Connection) -> None:
+        needs_migration = conn.exec_driver_sql(
+            "SELECT COUNT(*) FROM sessions WHERE template_id IS NULL"
+        ).fetchone()
+        if needs_migration is None or int(needs_migration[0]) == 0:
+            return
+        for old_value, template_id in LEGACY_ENTRY_TYPE_TO_TEMPLATE_ID.items():
+            conn.exec_driver_sql(
+                "UPDATE sessions SET template_id=? "
+                "WHERE entry_type=? AND template_id IS NULL",
+                (template_id.value, old_value),
             )
-            """
-        )
-        self._ensure_column("user_id", "TEXT")
-        self._migrate_add_solution_id()
-        self._ensure_column("biz_role_id", "TEXT")
-        self._ensure_column("template_id", "TEXT")
-        self._ensure_column("model", "TEXT")
-        self._ensure_column("entry_type", "TEXT")
-        self._ensure_column("shared", "INTEGER NOT NULL DEFAULT 0")
-        self._ensure_column("primary_skill_id", "TEXT")
-        self._ensure_column("bound_skill_id", "TEXT")
-        self._ensure_column("replay_state", "TEXT")
-        self._ensure_column("last_sequence", "INTEGER NOT NULL DEFAULT 0")
-        self._ensure_column("is_pinned", "INTEGER NOT NULL DEFAULT 0")
-        self._ensure_column("pinned_at", "TEXT")
-        self._ensure_column("is_example", "INTEGER NOT NULL DEFAULT 0")
-        self._ensure_column("memory_enabled", "INTEGER NOT NULL DEFAULT 1")
-        self._ensure_column("is_persistent", "INTEGER DEFAULT 0")
-        self._ensure_column("is_headless", "INTEGER NOT NULL DEFAULT 0")
-        self._ensure_column("session_env", "TEXT")
-        self._ensure_column("compaction_ratio", "REAL")
-        self._ensure_column("workspace_id", "TEXT")
-        self._ensure_column("disable_tools_json", "TEXT NOT NULL DEFAULT '[]'")
-        self._ensure_share_schema()
-        self._ensure_extra_info_schema()
-        self._migrate_entry_type_to_template_id()
-        self._conn.commit()
-
-    def _migrate_add_solution_id(self) -> None:
-        self._ensure_column("solution_id", "TEXT")
-
-    def _ensure_column(self, name: str, definition: str) -> None:
-        cols = {
-            row[1]
-            for row in self._conn.execute("PRAGMA table_info(sessions)").fetchall()
-        }
-        if name not in cols:
-            self._conn.execute(f"ALTER TABLE sessions ADD COLUMN {name} {definition}")
-
-    def _ensure_share_schema(self) -> None:
-        self._conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS session_shares (
-                token TEXT PRIMARY KEY,
-                session_id TEXT NOT NULL,
-                created_by TEXT,
-                created_at TEXT NOT NULL,
-                expires_at TEXT,
-                revoked INTEGER NOT NULL DEFAULT 0
-            )
-            """
-        )
-        self._conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_session_shares_session "
-            "ON session_shares(session_id)"
+        conn.exec_driver_sql(
+            "UPDATE sessions SET template_id=? "
+            "WHERE template_id IS NULL AND (solution_id IS NULL OR solution_id='')",
+            (TemplateId.DEFAULT.value,),
         )
 
-    def _ensure_extra_info_schema(self) -> None:
-        self._conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS session_extra_info (
-                session_id TEXT PRIMARY KEY,
-                extra_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-            """
-        )
-        self._conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS session_extra_task_index (
-                task_id TEXT NOT NULL,
-                session_id TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                PRIMARY KEY (task_id, session_id)
-            )
-            """
-        )
-        self._conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_session_extra_task_task "
-            "ON session_extra_task_index(task_id)"
-        )
-        self._conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_session_extra_task_session "
-            "ON session_extra_task_index(session_id)"
-        )
-        indexed_count = self._conn.execute(
+    def _backfill_extra_task_index(self, conn: sa.Connection) -> None:
+        indexed_count = conn.exec_driver_sql(
             "SELECT COUNT(*) FROM session_extra_task_index"
         ).fetchone()
         if indexed_count is not None and int(indexed_count[0]) > 0:
             return
-        rows = self._conn.execute(
+        rows = conn.exec_driver_sql(
             "SELECT session_id, extra_json, created_at, updated_at FROM session_extra_info"
         ).fetchall()
         index_rows: list[tuple[str, str, str, str]] = []
@@ -191,33 +171,16 @@ class SessionIndex:
                 continue
             for task_id in sorted(_extract_task_ids(extra)):
                 index_rows.append((task_id, str(session_id), str(created_at), str(updated_at)))
-        self._conn.executemany(
-            """
-            INSERT OR IGNORE INTO session_extra_task_index
-                (task_id, session_id, created_at, updated_at)
-            VALUES (?, ?, ?, ?)
-            """,
-            index_rows,
-        )
-
-    def _migrate_entry_type_to_template_id(self) -> None:
-        self._ensure_column("template_id", "TEXT")
-        needs_migration = self._conn.execute(
-            "SELECT COUNT(*) FROM sessions WHERE template_id IS NULL"
-        ).fetchone()
-        if needs_migration is None or int(needs_migration[0]) == 0:
-            return
-        for old_value, template_id in LEGACY_ENTRY_TYPE_TO_TEMPLATE_ID.items():
-            self._conn.execute(
-                "UPDATE sessions SET template_id=? "
-                "WHERE entry_type=? AND template_id IS NULL",
-                (template_id.value, old_value),
+        if index_rows:
+            conn.exec_driver_sql(
+                "INSERT OR IGNORE INTO session_extra_task_index "
+                "(task_id, session_id, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                index_rows,
             )
-        self._conn.execute(
-            "UPDATE sessions SET template_id=? "
-            "WHERE template_id IS NULL AND (solution_id IS NULL OR solution_id='')",
-            (TemplateId.DEFAULT.value,),
-        )
+
+    # ------------------------------------------------------------------
+    # CRUD
+    # ------------------------------------------------------------------
 
     def create(
         self,
@@ -258,36 +221,30 @@ class SessionIndex:
             ensure_ascii=False,
         )
         serialized_session_env = _dump_session_env(session_env)
-        with self._lock:
-            self._conn.execute(
-                "INSERT INTO sessions "
-                "(id, intent, status, created_at, updated_at, user_id, "
-                "solution_id, biz_role_id, template_id, model, primary_skill_id, "
-                "memory_enabled, is_persistent, is_headless, session_env, "
-                "compaction_ratio, workspace_id, disable_tools_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    session_id,
-                    intent,
-                    SessionStatus.CREATED.value,
-                    now_str,
-                    now_str,
-                    user_id,
-                    solution_id,
-                    biz_role_id,
-                    template_id,
-                    model,
-                    primary_skill_id,
-                    int(memory_enabled),
-                    int(is_persistent),
-                    int(is_headless),
-                    serialized_session_env,
-                    compaction_ratio,
-                    workspace_id,
-                    disable_tools_json,
-                ),
+        with self._lock, self._sessionmaker() as s:
+            s.execute(
+                sa.insert(SessionRow).values(
+                    id=session_id,
+                    intent=intent,
+                    status=SessionStatus.CREATED.value,
+                    created_at=now_str,
+                    updated_at=now_str,
+                    user_id=user_id,
+                    solution_id=solution_id,
+                    biz_role_id=biz_role_id,
+                    template_id=template_id,
+                    model=model,
+                    primary_skill_id=primary_skill_id,
+                    memory_enabled=memory_enabled,
+                    is_persistent=is_persistent,
+                    is_headless=is_headless,
+                    session_env=serialized_session_env,
+                    compaction_ratio=compaction_ratio,
+                    workspace_id=workspace_id,
+                    disable_tools_json=disable_tools_json,
+                )
             )
-            self._conn.commit()
+            s.commit()
         return SessionInfo(
             id=session_id,
             intent=intent,
@@ -314,13 +271,14 @@ class SessionIndex:
         )
 
     def update_session_env(self, session_id: str, session_env: dict[str, str]) -> SessionInfo | None:
-        with self._lock:
-            cursor = self._conn.execute(
-                "UPDATE sessions SET session_env=?, updated_at=? WHERE id=?",
-                (_dump_session_env(session_env), _now().isoformat(), session_id),
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.update(SessionRow)
+                .where(SessionRow.id == session_id)
+                .values(session_env=_dump_session_env(session_env), updated_at=_now().isoformat())
             )
-            self._conn.commit()
-        if cursor.rowcount == 0:
+            s.commit()
+        if db.rowcount(result) == 0:
             return None
         return self.get(session_id)
 
@@ -334,12 +292,13 @@ class SessionIndex:
             if replay_state is not None
             else None
         )
-        with self._lock:
-            self._conn.execute(
-                "UPDATE sessions SET replay_state=?, updated_at=? WHERE id=?",
-                (serialized, _now().isoformat(), session_id),
+        with self._lock, self._sessionmaker() as s:
+            s.execute(
+                sa.update(SessionRow)
+                .where(SessionRow.id == session_id)
+                .values(replay_state=serialized, updated_at=_now().isoformat())
             )
-            self._conn.commit()
+            s.commit()
 
     def update_status(
         self,
@@ -349,42 +308,39 @@ class SessionIndex:
         plan_summary: str | None = None,
     ) -> None:
         now_str = _now().isoformat()
-        with self._lock:
-            if plan_summary is not None:
-                self._conn.execute(
-                    "UPDATE sessions SET status=?, updated_at=?, plan_summary=? WHERE id=?",
-                    (status.value, now_str, plan_summary, session_id),
-                )
-            else:
-                self._conn.execute(
-                    "UPDATE sessions SET status=?, updated_at=? WHERE id=?",
-                    (status.value, now_str, session_id),
-                )
-            self._conn.commit()
+        values: dict[str, Any] = {"status": status.value, "updated_at": now_str}
+        if plan_summary is not None:
+            values["plan_summary"] = plan_summary
+        with self._lock, self._sessionmaker() as s:
+            s.execute(sa.update(SessionRow).where(SessionRow.id == session_id).values(**values))
+            s.commit()
 
     def update_template_id(self, session_id: str, template_id: str) -> None:
-        with self._lock:
-            self._conn.execute(
-                "UPDATE sessions SET template_id=?, updated_at=? WHERE id=?",
-                (template_id, _now().isoformat(), session_id),
+        with self._lock, self._sessionmaker() as s:
+            s.execute(
+                sa.update(SessionRow)
+                .where(SessionRow.id == session_id)
+                .values(template_id=template_id, updated_at=_now().isoformat())
             )
-            self._conn.commit()
+            s.commit()
 
     def update_intent(self, session_id: str, intent: str) -> None:
-        with self._lock:
-            self._conn.execute(
-                "UPDATE sessions SET intent=?, updated_at=? WHERE id=?",
-                (intent, _now().isoformat(), session_id),
+        with self._lock, self._sessionmaker() as s:
+            s.execute(
+                sa.update(SessionRow)
+                .where(SessionRow.id == session_id)
+                .values(intent=intent, updated_at=_now().isoformat())
             )
-            self._conn.commit()
+            s.commit()
 
     def update_model(self, session_id: str, model: str) -> None:
-        with self._lock:
-            self._conn.execute(
-                "UPDATE sessions SET model=?, updated_at=? WHERE id=?",
-                (model, _now().isoformat(), session_id),
+        with self._lock, self._sessionmaker() as s:
+            s.execute(
+                sa.update(SessionRow)
+                .where(SessionRow.id == session_id)
+                .values(model=model, updated_at=_now().isoformat())
             )
-            self._conn.commit()
+            s.commit()
 
     def update_solution_binding(
         self,
@@ -401,19 +357,21 @@ class SessionIndex:
         """
         if solution_id is not None and template_id is not None:
             raise ValueError("solution_id and template_id are mutually exclusive")
-        with self._lock:
-            self._conn.execute(
-                "UPDATE sessions SET solution_id=?, biz_role_id=?, "
-                "template_id=COALESCE(?, template_id), updated_at=? WHERE id=?",
-                (
-                    _clean_optional(solution_id),
-                    _clean_optional(biz_role_id),
-                    _clean_optional(template_id),
-                    _now().isoformat(),
-                    session_id,
-                ),
+        clean_template_id = _clean_optional(template_id)
+        with self._lock, self._sessionmaker() as s:
+            s.execute(
+                sa.update(SessionRow)
+                .where(SessionRow.id == session_id)
+                .values(
+                    solution_id=_clean_optional(solution_id),
+                    biz_role_id=_clean_optional(biz_role_id),
+                    template_id=sa.func.coalesce(
+                        sa.literal(clean_template_id), SessionRow.template_id
+                    ),
+                    updated_at=_now().isoformat(),
+                )
             )
-            self._conn.commit()
+            s.commit()
 
     def set_pinned(self, session_id: str, pinned: bool) -> SessionInfo | None:
         """置顶或取消置顶。pinned=True 时记录 pinned_at；False 时清空。
@@ -421,35 +379,36 @@ class SessionIndex:
         不更新 updated_at，避免置顶/取消置顶导致会话在时间分组里跳来跳去。
         """
         pinned_at_str = _now().isoformat() if pinned else None
-        with self._lock:
-            cursor = self._conn.execute(
-                "UPDATE sessions SET is_pinned=?, pinned_at=? WHERE id=?",
-                (1 if pinned else 0, pinned_at_str, session_id),
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.update(SessionRow)
+                .where(SessionRow.id == session_id)
+                .values(is_pinned=pinned, pinned_at=pinned_at_str)
             )
-            self._conn.commit()
-        if cursor.rowcount == 0:
+            s.commit()
+        if db.rowcount(result) == 0:
             return None
         return self.get(session_id)
 
     def set_example(self, session_id: str, is_example: bool) -> SessionInfo | None:
-        with self._lock:
-            cursor = self._conn.execute(
-                "UPDATE sessions SET is_example=? WHERE id=?",
-                (1 if is_example else 0, session_id),
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.update(SessionRow).where(SessionRow.id == session_id).values(is_example=is_example)
             )
-            self._conn.commit()
-        if cursor.rowcount == 0:
+            s.commit()
+        if db.rowcount(result) == 0:
             return None
         return self.get(session_id)
 
     def set_intent(self, session_id: str, intent: str) -> SessionInfo | None:
-        with self._lock:
-            cursor = self._conn.execute(
-                "UPDATE sessions SET intent=?, updated_at=? WHERE id=?",
-                (intent, _now().isoformat(), session_id),
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.update(SessionRow)
+                .where(SessionRow.id == session_id)
+                .values(intent=intent, updated_at=_now().isoformat())
             )
-            self._conn.commit()
-        if cursor.rowcount == 0:
+            s.commit()
+        if db.rowcount(result) == 0:
             return None
         return self.get(session_id)
 
@@ -466,14 +425,14 @@ class SessionIndex:
         即绑定、绑定后不可变"语义。
         """
         now_str = _now().isoformat()
-        with self._lock:
-            cursor = self._conn.execute(
-                "UPDATE sessions SET bound_skill_id=?, intent=?, updated_at=? "
-                "WHERE id=? AND bound_skill_id IS NULL",
-                (skill_id, intent, now_str, session_id),
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.update(SessionRow)
+                .where(SessionRow.id == session_id, SessionRow.bound_skill_id.is_(None))
+                .values(bound_skill_id=skill_id, intent=intent, updated_at=now_str)
             )
-            self._conn.commit()
-        return cursor.rowcount > 0
+            s.commit()
+        return db.rowcount(result) > 0
 
     def release_bound_skill(
         self,
@@ -489,21 +448,26 @@ class SessionIndex:
         避免留下"DB 已绑定但 snapshot 缺失"的半完成状态。
         """
         now_str = _now().isoformat()
-        with self._lock:
-            cursor = self._conn.execute(
-                "UPDATE sessions SET bound_skill_id=NULL, intent=?, updated_at=? "
-                "WHERE id=? AND bound_skill_id=?",
-                (previous_intent, now_str, session_id, expected_skill_id),
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.update(SessionRow)
+                .where(SessionRow.id == session_id, SessionRow.bound_skill_id == expected_skill_id)
+                .values(bound_skill_id=None, intent=previous_intent, updated_at=now_str)
             )
-            self._conn.commit()
-        return cursor.rowcount > 0
+            s.commit()
+        return db.rowcount(result) > 0
+
+    def run_select(self, stmt: sa.Select[Any]) -> list[Any]:
+        """受控查询入口，供包内 ``_session_search.py`` 等兄弟模块复用连接/锁，
+        取代直接摸 ``_conn``/``_lock`` 私有句柄（ORM 化前的旧模式）。"""
+        with self._lock, self._sessionmaker() as s:
+            return list(s.execute(stmt).all())
 
     def get(self, session_id: str) -> SessionInfo | None:
-        with self._lock:
-            row = self._conn.execute(
-                f"SELECT {self._SELECT_COLUMNS} FROM sessions WHERE id=?",
-                (session_id,),
-            ).fetchone()
+        with self._lock, self._sessionmaker() as s:
+            row = s.execute(
+                sa.select(*_SELECT_COLUMNS).where(SessionRow.id == session_id)
+            ).first()
         return None if row is None else _row_to_info(row, legacy_checker=self._legacy_checker)
 
     @staticmethod
@@ -511,34 +475,35 @@ class SessionIndex:
         user_id: str | None = None,
         template_id_prefix: str | None = None,
         solution_id: str | None = None,
-    ) -> tuple[str, list[str]]:
-        conditions: list[str] = []
-        params: list[str] = []
+    ) -> list[Any]:
+        conditions: list[Any] = []
         if user_id is not None:
-            conditions.append("user_id=?")
-            params.append(user_id)
+            conditions.append(SessionRow.user_id == user_id)
         if solution_id is not None:
-            conditions.append("solution_id=?")
-            params.append(solution_id)
+            conditions.append(SessionRow.solution_id == solution_id)
         normalized_prefix = template_prefix_from_legacy(template_id_prefix)
         if normalized_prefix is not None:
             escaped_prefix = f"{_escape_like_prefix(normalized_prefix)}%"
             if normalized_prefix == TemplateId.DEFAULT.value:
                 conditions.append(
-                    r"(template_id LIKE ? ESCAPE '\' OR solution_id=? OR "
-                    r"(template_id IS NULL AND solution_id IS NULL))"
+                    sa.or_(
+                        SessionRow.template_id.like(escaped_prefix, escape="\\"),
+                        SessionRow.solution_id == normalized_prefix,
+                        sa.and_(
+                            SessionRow.template_id.is_(None), SessionRow.solution_id.is_(None)
+                        ),
+                    )
                 )
-                params.extend((escaped_prefix, normalized_prefix))
             elif normalized_prefix == TemplateId.SKILL_EDITOR.value:
                 conditions.append(
-                    r"(template_id LIKE ? ESCAPE '\' OR solution_id=?)"
+                    sa.or_(
+                        SessionRow.template_id.like(escaped_prefix, escape="\\"),
+                        SessionRow.solution_id == normalized_prefix,
+                    )
                 )
-                params.extend((escaped_prefix, normalized_prefix))
             else:
-                conditions.append(r"template_id LIKE ? ESCAPE '\'")
-                params.append(escaped_prefix)
-        where_clause = f" WHERE {' AND '.join(conditions)}" if conditions else ""
-        return where_clause, params
+                conditions.append(SessionRow.template_id.like(escaped_prefix, escape="\\"))
+        return conditions
 
     def list(
         self,
@@ -548,19 +513,17 @@ class SessionIndex:
         offset: int = 0,
         solution_id: str | None = None,
     ) -> list[SessionInfo]:
-        where_clause, filter_params = self._build_filters(
-            user_id,
-            template_id_prefix,
-            solution_id=solution_id,
+        conditions = self._build_filters(user_id, template_id_prefix, solution_id=solution_id)
+        stmt = sa.select(*_SELECT_COLUMNS)
+        if conditions:
+            stmt = stmt.where(sa.and_(*conditions))
+        stmt = stmt.order_by(
+            SessionRow.is_pinned.desc(), SessionRow.pinned_at.desc(), SessionRow.created_at.desc()
         )
-        query = f"SELECT {self._SELECT_COLUMNS} FROM sessions{where_clause}"
-        params: list[str | int] = list(filter_params)
-        query += " ORDER BY is_pinned DESC, pinned_at DESC, created_at DESC"
         if limit is not None:
-            query += " LIMIT ? OFFSET ?"
-            params.extend((limit, offset))
-        with self._lock:
-            rows = self._conn.execute(query, params).fetchall()
+            stmt = stmt.limit(limit).offset(offset)
+        with self._lock, self._sessionmaker() as s:
+            rows = s.execute(stmt).all()
         return [_row_to_info(row, legacy_checker=self._legacy_checker) for row in rows]
 
     def count(
@@ -569,15 +532,13 @@ class SessionIndex:
         template_id_prefix: str | None = None,
         solution_id: str | None = None,
     ) -> int:
-        where_clause, params = self._build_filters(
-            user_id,
-            template_id_prefix,
-            solution_id=solution_id,
-        )
-        query = f"SELECT COUNT(*) FROM sessions{where_clause}"
-        with self._lock:
-            row = self._conn.execute(query, params).fetchone()
-        return int(row[0]) if row is not None else 0
+        conditions = self._build_filters(user_id, template_id_prefix, solution_id=solution_id)
+        stmt = sa.select(sa.func.count()).select_from(SessionRow)
+        if conditions:
+            stmt = stmt.where(sa.and_(*conditions))
+        with self._lock, self._sessionmaker() as s:
+            value = s.execute(stmt).scalar_one()
+        return int(value)
 
     def list_all(
         self,
@@ -592,60 +553,68 @@ class SessionIndex:
         )
 
     def list_resumable(self) -> list[SessionInfo]:
-        with self._lock:
-            rows = self._conn.execute(
-                f"SELECT {self._SELECT_COLUMNS} FROM sessions "
-                "WHERE status IN (?, ?) ORDER BY updated_at DESC",
-                (SessionStatus.INTERRUPTED.value, SessionStatus.RUNNING.value),
-            ).fetchall()
+        with self._lock, self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(*_SELECT_COLUMNS)
+                .where(
+                    SessionRow.status.in_(
+                        (SessionStatus.INTERRUPTED.value, SessionStatus.RUNNING.value)
+                    )
+                )
+                .order_by(SessionRow.updated_at.desc())
+            ).all()
         return [_row_to_info(row, legacy_checker=self._legacy_checker) for row in rows]
 
     def list_active_persistent(self, user_id: str) -> list[SessionInfo]:
-        with self._lock:
-            rows = self._conn.execute(
-                f"SELECT {self._SELECT_COLUMNS} FROM sessions "
-                "WHERE user_id=? AND is_persistent=1 AND status IN (?, ?, ?) "
-                "ORDER BY updated_at DESC",
-                (
-                    user_id,
-                    SessionStatus.CREATED.value,
-                    SessionStatus.RUNNING.value,
-                    SessionStatus.WAITING_FOR_INPUT.value,
-                ),
-            ).fetchall()
+        with self._lock, self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(*_SELECT_COLUMNS)
+                .where(
+                    SessionRow.user_id == user_id,
+                    SessionRow.is_persistent.is_(True),
+                    SessionRow.status.in_(
+                        (
+                            SessionStatus.CREATED.value,
+                            SessionStatus.RUNNING.value,
+                            SessionStatus.WAITING_FOR_INPUT.value,
+                        )
+                    ),
+                )
+                .order_by(SessionRow.updated_at.desc())
+            ).all()
         return [_row_to_info(row, legacy_checker=self._legacy_checker) for row in rows]
 
     def find_stale_unpinned(self, cutoff: datetime) -> list[str]:
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT id FROM sessions WHERE is_pinned=0 AND updated_at < ?",
-                (cutoff.isoformat(),),
-            ).fetchall()
+        with self._lock, self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(SessionRow.id).where(
+                    SessionRow.is_pinned.is_(False), SessionRow.updated_at < cutoff.isoformat()
+                )
+            ).all()
         return [str(row[0]) for row in rows]
 
     def update_shared(self, session_id: str, shared: bool) -> None:
-        with self._lock:
-            self._conn.execute(
-                "UPDATE sessions SET shared=?, updated_at=? WHERE id=?",
-                (int(shared), _now().isoformat(), session_id),
+        with self._lock, self._sessionmaker() as s:
+            s.execute(
+                sa.update(SessionRow)
+                .where(SessionRow.id == session_id)
+                .values(shared=shared, updated_at=_now().isoformat())
             )
-            self._conn.commit()
+            s.commit()
 
     def update_memory_enabled(self, session_id: str, enabled: bool) -> None:
-        with self._lock:
-            self._conn.execute(
-                "UPDATE sessions SET memory_enabled=?, updated_at=? WHERE id=?",
-                (int(enabled), _now().isoformat(), session_id),
+        with self._lock, self._sessionmaker() as s:
+            s.execute(
+                sa.update(SessionRow)
+                .where(SessionRow.id == session_id)
+                .values(memory_enabled=enabled, updated_at=_now().isoformat())
             )
-            self._conn.commit()
+            s.commit()
 
     def mark_headless(self, session_id: str) -> None:
-        with self._lock:
-            self._conn.execute(
-                "UPDATE sessions SET is_headless=1 WHERE id=?",
-                (session_id,),
-            )
-            self._conn.commit()
+        with self._lock, self._sessionmaker() as s:
+            s.execute(sa.update(SessionRow).where(SessionRow.id == session_id).values(is_headless=True))
+            s.commit()
 
     def create_share(
         self,
@@ -659,46 +628,51 @@ class SessionIndex:
             if ttl_seconds is not None
             else None
         )
-        params = (
-            session_id,
-            user_id,
-            now.isoformat(),
-            expires_at.isoformat() if expires_at is not None else None,
-        )
-        with self._lock:
+        created_at_str = now.isoformat()
+        expires_at_str = expires_at.isoformat() if expires_at is not None else None
+        with self._lock, self._sessionmaker() as s:
             for _ in range(5):
                 token = secrets.token_urlsafe(32)
                 try:
-                    self._conn.execute(
-                        "INSERT INTO session_shares "
-                        "(token, session_id, created_by, created_at, expires_at) "
-                        "VALUES (?, ?, ?, ?, ?)",
-                        (token, *params),
+                    s.execute(
+                        sa.insert(SessionShare).values(
+                            token=token,
+                            session_id=session_id,
+                            created_by=user_id,
+                            created_at=created_at_str,
+                            expires_at=expires_at_str,
+                        )
                     )
-                except sqlite3.IntegrityError:
+                except IntegrityError:
+                    s.rollback()
                     continue
-                self._conn.commit()
+                s.commit()
                 return token
             raise RuntimeError("failed to allocate unique share token")
 
     def revoke_share(self, token: str, session_id: str | None = None) -> bool:
-        query = "UPDATE session_shares SET revoked=1 WHERE token=?"
-        params: list[str] = [token]
+        conditions: list[Any] = [SessionShare.token == token]
         if session_id is not None:
-            query += " AND session_id=?"
-            params.append(session_id)
-        with self._lock:
-            cursor = self._conn.execute(query, params)
-            self._conn.commit()
-        return cursor.rowcount > 0
+            conditions.append(SessionShare.session_id == session_id)
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.update(SessionShare).where(*conditions).values(revoked=True)
+            )
+            s.commit()
+        return db.rowcount(result) > 0
 
     def get_share(self, token: str) -> SessionShareInfo | None:
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT token, session_id, created_by, created_at, expires_at, revoked "
-                "FROM session_shares WHERE token=?",
-                (token,),
-            ).fetchone()
+        with self._lock, self._sessionmaker() as s:
+            row = s.execute(
+                sa.select(
+                    SessionShare.token,
+                    SessionShare.session_id,
+                    SessionShare.created_by,
+                    SessionShare.created_at,
+                    SessionShare.expires_at,
+                    SessionShare.revoked,
+                ).where(SessionShare.token == token)
+            ).first()
         return None if row is None else _row_to_share(row)
 
     def resolve_share(self, token: str) -> str | None:
@@ -710,12 +684,19 @@ class SessionIndex:
         return share.session_id
 
     def list_shares(self, session_id: str) -> list[SessionShareInfo]:
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT token, session_id, created_by, created_at, expires_at, revoked "
-                "FROM session_shares WHERE session_id=? ORDER BY created_at DESC",
-                (session_id,),
-            ).fetchall()
+        with self._lock, self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(
+                    SessionShare.token,
+                    SessionShare.session_id,
+                    SessionShare.created_by,
+                    SessionShare.created_at,
+                    SessionShare.expires_at,
+                    SessionShare.revoked,
+                )
+                .where(SessionShare.session_id == session_id)
+                .order_by(SessionShare.created_at.desc())
+            ).all()
         return [_row_to_share(row) for row in rows]
 
     def upsert_extra_info(
@@ -727,36 +708,43 @@ class SessionIndex:
         now_text = now.isoformat()
         extra_json = json.dumps(extra, ensure_ascii=False, sort_keys=True)
         task_ids = sorted(_extract_task_ids(extra))
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT created_at FROM session_extra_info WHERE session_id=?",
-                (session_id,),
-            ).fetchone()
-            created_at_text = str(row[0]) if row is not None else now_text
-            self._conn.execute(
-                """
-                INSERT INTO session_extra_info
-                    (session_id, extra_json, created_at, updated_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(session_id) DO UPDATE SET
-                    extra_json=excluded.extra_json,
-                    updated_at=excluded.updated_at
-                """,
-                (session_id, extra_json, created_at_text, now_text),
+        with self._lock, self._sessionmaker() as s:
+            existing = s.execute(
+                sa.select(SessionExtraInfoRow.created_at).where(
+                    SessionExtraInfoRow.session_id == session_id
+                )
+            ).first()
+            created_at_text = str(existing[0]) if existing is not None else now_text
+            stmt = db.dialect_insert(s)(SessionExtraInfoRow).values(
+                session_id=session_id,
+                extra_json=extra_json,
+                created_at=created_at_text,
+                updated_at=now_text,
             )
-            self._conn.execute(
-                "DELETE FROM session_extra_task_index WHERE session_id=?",
-                (session_id,),
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["session_id"],
+                set_={"extra_json": stmt.excluded.extra_json, "updated_at": stmt.excluded.updated_at},
             )
-            self._conn.executemany(
-                """
-                INSERT INTO session_extra_task_index
-                    (task_id, session_id, created_at, updated_at)
-                VALUES (?, ?, ?, ?)
-                """,
-                [(task_id, session_id, now_text, now_text) for task_id in task_ids],
+            s.execute(stmt)
+            s.execute(
+                sa.delete(SessionExtraTaskIndex).where(
+                    SessionExtraTaskIndex.session_id == session_id
+                )
             )
-            self._conn.commit()
+            if task_ids:
+                s.execute(
+                    sa.insert(SessionExtraTaskIndex),
+                    [
+                        {
+                            "task_id": task_id,
+                            "session_id": session_id,
+                            "created_at": now_text,
+                            "updated_at": now_text,
+                        }
+                        for task_id in task_ids
+                    ],
+                )
+            s.commit()
         return SessionExtraInfo(
             session_id=session_id,
             extra=extra,
@@ -765,12 +753,15 @@ class SessionIndex:
         )
 
     def get_extra_info(self, session_id: str) -> SessionExtraInfo | None:
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT session_id, extra_json, created_at, updated_at "
-                "FROM session_extra_info WHERE session_id=?",
-                (session_id,),
-            ).fetchone()
+        with self._lock, self._sessionmaker() as s:
+            row = s.execute(
+                sa.select(
+                    SessionExtraInfoRow.session_id,
+                    SessionExtraInfoRow.extra_json,
+                    SessionExtraInfoRow.created_at,
+                    SessionExtraInfoRow.updated_at,
+                ).where(SessionExtraInfoRow.session_id == session_id)
+            ).first()
         if row is None:
             return None
         extra = json.loads(str(row[1]))
@@ -784,14 +775,22 @@ class SessionIndex:
         )
 
     def find_extra_info_by_task_id(self, task_id: str) -> list[SessionExtraInfo]:
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT info.session_id, info.extra_json, info.created_at, info.updated_at "
-                "FROM session_extra_task_index idx "
-                "JOIN session_extra_info info ON info.session_id = idx.session_id "
-                "WHERE idx.task_id=? ORDER BY idx.updated_at DESC",
-                (task_id,),
-            ).fetchall()
+        with self._lock, self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(
+                    SessionExtraInfoRow.session_id,
+                    SessionExtraInfoRow.extra_json,
+                    SessionExtraInfoRow.created_at,
+                    SessionExtraInfoRow.updated_at,
+                )
+                .select_from(SessionExtraTaskIndex)
+                .join(
+                    SessionExtraInfoRow,
+                    SessionExtraInfoRow.session_id == SessionExtraTaskIndex.session_id,
+                )
+                .where(SessionExtraTaskIndex.task_id == task_id)
+                .order_by(SessionExtraTaskIndex.updated_at.desc())
+            ).all()
         result: list[SessionExtraInfo] = []
         for row in rows:
             extra = json.loads(str(row[1]))
@@ -807,11 +806,9 @@ class SessionIndex:
             )
         return result
 
-    # 每次落库预留的序号区间大小。序号只用于投影排序，要求单调递增、允许空洞，
-    # 因此可以一次 DB 提交预留一段、之后在内存中分发，把流式高频调用
-    #（每个 turn:patch 一次）的 SQLite 写放大降为 1/N。进程重启后从 DB 值
-    # 继续，最多跳过一个未用完的区间，不影响排序正确性。
-    _SEQUENCE_BLOCK_SIZE = 512
+    # ------------------------------------------------------------------
+    # 消息序号：进程内块缓存 + 落库预留改 RETURNING（用户已拍板，见 02 §3）
+    # ------------------------------------------------------------------
 
     def next_sequence(self, session_id: str) -> int:
         with self._lock:
@@ -824,21 +821,17 @@ class SessionIndex:
 
     def _reserve_sequence_block(self, session_id: str) -> tuple[int, int]:
         """从 DB 预留一段序号区间，返回 (区间起点, 区间上限)。调用方需持有锁。"""
-        cursor = self._conn.execute(
-            "UPDATE sessions SET last_sequence=last_sequence + ? WHERE id=?",
-            (self._SEQUENCE_BLOCK_SIZE, session_id),
-        )
-        if cursor.rowcount == 0:
-            self._conn.rollback()
-            raise KeyError(f"Session '{session_id}' not found")
-        row = self._conn.execute(
-            "SELECT last_sequence FROM sessions WHERE id=?",
-            (session_id,),
-        ).fetchone()
-        if row is None:
-            self._conn.rollback()
-            raise KeyError(f"Session '{session_id}' not found")
-        self._conn.commit()
+        with self._sessionmaker() as s:
+            row = s.execute(
+                sa.update(SessionRow)
+                .where(SessionRow.id == session_id)
+                .values(last_sequence=SessionRow.last_sequence + self._SEQUENCE_BLOCK_SIZE)
+                .returning(SessionRow.last_sequence)
+            ).first()
+            if row is None:
+                s.rollback()
+                raise KeyError(f"Session '{session_id}' not found")
+            s.commit()
         ceiling = int(row[0])
         return (ceiling - self._SEQUENCE_BLOCK_SIZE + 1, ceiling)
 
@@ -849,32 +842,29 @@ class SessionIndex:
                 # block[0] 是下一个待发序号，减一即最近发出的序号；
                 # 新预留而未分发时等于预留前的 DB 值。
                 return block[0] - 1
-            row = self._conn.execute(
-                "SELECT last_sequence FROM sessions WHERE id=?",
-                (session_id,),
-            ).fetchone()
+            with self._sessionmaker() as s:
+                row = s.execute(
+                    sa.select(SessionRow.last_sequence).where(SessionRow.id == session_id)
+                ).first()
         if row is None:
             raise KeyError(f"Session '{session_id}' not found")
         return int(row[0])
 
     def delete(self, session_id: str) -> bool:
-        with self._lock:
+        with self._lock, self._sessionmaker() as s:
             self._sequence_blocks.pop(session_id, None)
-            cursor = self._conn.execute("DELETE FROM sessions WHERE id=?", (session_id,))
-            self._conn.execute(
-                "DELETE FROM session_shares WHERE session_id=?",
-                (session_id,),
+            result = s.execute(sa.delete(SessionRow).where(SessionRow.id == session_id))
+            s.execute(sa.delete(SessionShare).where(SessionShare.session_id == session_id))
+            s.execute(
+                sa.delete(SessionExtraInfoRow).where(SessionExtraInfoRow.session_id == session_id)
             )
-            self._conn.execute(
-                "DELETE FROM session_extra_info WHERE session_id=?",
-                (session_id,),
+            s.execute(
+                sa.delete(SessionExtraTaskIndex).where(
+                    SessionExtraTaskIndex.session_id == session_id
+                )
             )
-            self._conn.execute(
-                "DELETE FROM session_extra_task_index WHERE session_id=?",
-                (session_id,),
-            )
-            self._conn.commit()
-        return cursor.rowcount > 0
+            s.commit()
+        return db.rowcount(result) > 0
 
     def close(self) -> None:
-        self._conn.close()
+        """兼容旧调用点的 no-op：连接生命周期由共享 engine 注册表管理。"""

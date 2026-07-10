@@ -128,10 +128,9 @@ def test_session_index_migrates_entry_type_column(tmp_path: Path):
     conn.close()
 
     index = SessionIndex(workspace)
-    cols = {
-        row[1]
-        for row in index._conn.execute("PRAGMA table_info(sessions)").fetchall()
-    }
+    raw = sqlite3.connect(str(db_path))
+    cols = {row[1] for row in raw.execute("PRAGMA table_info(sessions)").fetchall()}
+    raw.close()
 
     assert "user_id" in cols
     assert "template_id" in cols
@@ -189,11 +188,13 @@ def test_session_index_migration_keeps_solution_rows_template_free(tmp_path: Pat
     conn.commit()
     conn.close()
 
-    index = SessionIndex(workspace)
-    row = index._conn.execute(
+    _index = SessionIndex(workspace)  # 构造的迁移副作用才是本测试的断言对象
+    raw = sqlite3.connect(str(db_path))
+    row = raw.execute(
         "SELECT solution_id, template_id FROM sessions WHERE id=?",
         ("solution-session",),
     ).fetchone()
+    raw.close()
 
     assert row == ("skill_editor", None)
 
@@ -227,9 +228,11 @@ def test_session_index_sequence_reserves_blocks(tmp_path: Path) -> None:
     # 区间内连续无空洞，跨区间仍严格递增
     assert values == list(range(1, block_size + 2))
     # 第一个区间预留后 DB 水位为 block_size，用尽后再预留翻倍
-    row = index._conn.execute(
+    raw = sqlite3.connect(str(workspace / ".sessions.db"))
+    row = raw.execute(
         "SELECT last_sequence FROM sessions WHERE id=?", ("session-1",)
     ).fetchone()
+    raw.close()
     assert int(row[0]) == block_size * 2
 
 
@@ -372,7 +375,8 @@ def test_session_index_list_filters_by_user_and_template_id_prefix(tmp_path: Pat
         solution_id=TemplateId.DEFAULT.value,
     )
     now = "2099-04-08T00:00:00+00:00"
-    index._conn.execute(
+    raw = sqlite3.connect(str(workspace / ".sessions.db"))
+    raw.execute(
         """
         INSERT INTO sessions (id, intent, status, created_at, updated_at, user_id, template_id, entry_type)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -388,7 +392,7 @@ def test_session_index_list_filters_by_user_and_template_id_prefix(tmp_path: Pat
             "skill_editor:extract_from_history",
         ),
     )
-    index._conn.execute(
+    raw.execute(
         """
         INSERT INTO sessions (id, intent, status, created_at, updated_at, user_id, template_id, entry_type)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -404,7 +408,8 @@ def test_session_index_list_filters_by_user_and_template_id_prefix(tmp_path: Pat
             "skill_editor:import_document",
         ),
     )
-    index._conn.commit()
+    raw.commit()
+    raw.close()
 
     sessions = index.list_all(user_id="user-1", template_id_prefix="skill_editor")
 
@@ -455,7 +460,9 @@ def test_session_index_persists_shared_flag(tmp_path: Path) -> None:
     assert shared is not None
     assert shared.shared is True
 
-    row = index._conn.execute("SELECT shared FROM sessions WHERE id=?", ("session-1",)).fetchone()
+    raw = sqlite3.connect(str(workspace / ".sessions.db"))
+    row = raw.execute("SELECT shared FROM sessions WHERE id=?", ("session-1",)).fetchone()
+    raw.close()
     assert row == (1,)
 
     index.update_shared("session-1", False)
@@ -515,10 +522,12 @@ def test_session_index_does_not_persist_legacy_entry_type_for_unified_template_s
         template_id=TemplateId.SKILL_EDITOR,
     )
 
-    row = index._conn.execute(
+    raw = sqlite3.connect(str(workspace / ".sessions.db"))
+    row = raw.execute(
         "SELECT template_id, entry_type FROM sessions WHERE id=?",
         ("skill-1",),
     ).fetchone()
+    raw.close()
 
     assert row == (
         TemplateId.SKILL_EDITOR.value,
@@ -635,7 +644,8 @@ def test_session_index_normalizes_and_escapes_template_id_prefix(tmp_path: Path)
         user_id="user-1",
         template_id=TemplateId.SKILL_EDITOR,
     )
-    index._conn.execute(
+    raw = sqlite3.connect(str(workspace / ".sessions.db"))
+    raw.execute(
         """
         INSERT INTO sessions (id, intent, status, created_at, updated_at, user_id, template_id, entry_type)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -651,7 +661,8 @@ def test_session_index_normalizes_and_escapes_template_id_prefix(tmp_path: Path)
             "skill_editor:import_document",
         ),
     )
-    index._conn.commit()
+    raw.commit()
+    raw.close()
 
     assert [session.id for session in index.list_all(user_id="user-1", template_id_prefix="skill_editor:")] == [
         "skill-2",
@@ -702,10 +713,9 @@ def test_session_index_adds_bound_skill_id_column_on_old_schema(tmp_path: Path) 
     conn.close()
 
     index = SessionIndex(workspace)
-    cols = {
-        row[1]
-        for row in index._conn.execute("PRAGMA table_info(sessions)").fetchall()
-    }
+    raw = sqlite3.connect(str(db_path))
+    cols = {row[1] for row in raw.execute("PRAGMA table_info(sessions)").fetchall()}
+    raw.close()
     assert "bound_skill_id" in cols
 
     legacy = index.get("legacy-session")
@@ -957,11 +967,13 @@ def test_engine_set_bound_skill_loser_does_not_delete_winner_snapshot(
     def _racey_bind_skill_once(session_id: str, skill_id: str, intent: str) -> bool:
         # 模拟 winner 先写了 DB 和文件（在本 loser 尚未落盘之前）
         # 这里我们直接改 DB 让 "WHERE bound_skill_id IS NULL" 条件不再成立
-        engine._session_manager.index._conn.execute(
+        raw = sqlite3.connect(str(engine._session_manager.index._db_path))
+        raw.execute(
             "UPDATE sessions SET bound_skill_id=?, intent=? WHERE id=?",
             ("winner/skill", "winner display", session_id),
         )
-        engine._session_manager.index._conn.commit()
+        raw.commit()
+        raw.close()
         # 模拟 winner 落盘的文件（代表赢方的真实 snapshot）
         snapshot_path.parent.mkdir(parents=True, exist_ok=True)
         snapshot_path.write_text(

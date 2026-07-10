@@ -45,23 +45,25 @@ def _create_sessions_table(
     pinned: set[str] | None = None,
     sequences: dict[str, int] | None = None,
 ) -> None:
-    """在测试库中创建 sessions 表并插入指定会话。"""
+    """往(已由 SandboxPortPool 构造时经共享 ORM 建好的)sessions 表插入测试会话。
+
+    sessions 是全字段 NOT NULL 的真实 schema(intent/created_at/updated_at 无
+    默认值)，不能再像迁移前那样用一张自建的 3 列小表糊弄——否则 INSERT OR
+    IGNORE 会因 NOT NULL 违反而静默丢行(SQLite 对 IGNORE 的语义同时吞
+    NOT NULL/UNIQUE/PK 冲突)。
+    """
     pinned = pinned or set()
     sequences = sequences or {}
     conn = sqlite3.connect(str(db_path))
     try:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS sessions (
-                id TEXT PRIMARY KEY,
-                is_pinned INTEGER NOT NULL DEFAULT 0,
-                last_sequence INTEGER NOT NULL DEFAULT 0
-            )
-            """
-        )
         for sid in session_ids:
             conn.execute(
-                "INSERT OR IGNORE INTO sessions (id, is_pinned, last_sequence) VALUES (?, ?, ?)",
+                """
+                INSERT OR IGNORE INTO sessions
+                    (id, intent, status, created_at, updated_at, is_pinned, last_sequence)
+                VALUES (?, '', 'created', '2026-01-01T00:00:00+00:00',
+                        '2026-01-01T00:00:00+00:00', ?, ?)
+                """,
                 (sid, 1 if sid in pinned else 0, sequences.get(sid, 0)),
             )
         conn.commit()

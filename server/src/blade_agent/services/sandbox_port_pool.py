@@ -1,22 +1,43 @@
-"""SQLite-backed sandbox host port pool."""
+"""sandbox 主机端口池——SQLAlchemy ORM，双 SQLite/PG。
+
+端口是宿主机物理资源（分配时对本机做真实 bind() 探测），用户已拍板进 PG 并按
+``host_id`` 分区（多实例部署时各机互不可见；单机部署 host_id 恒定，等价于原语义）。
+见 docs/specs/260710-host-pg-migration/04-payload日志与端口池.md §2。
+"""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
-from contextlib import contextmanager
-from dataclasses import dataclass
-from pathlib import Path
-import sqlite3
+import os
 import socket
+import sqlite3
 import threading
 import time
+from dataclasses import dataclass
+from pathlib import Path
 
-from blade_agent.host.sqlite_utils import connect_sqlite
+import sqlalchemy as sa
+from sqlalchemy import exc as sa_exc
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from blade_agent.host import db
+from blade_agent.host.db_models import (
+    Base,
+    SandboxPortChangeNotification,
+    SandboxPortPoolRow,
+    SessionRow,
+)
 
 HOST_PORT_START = 21000
 HOST_PORT_END = 25000
 DEFAULT_ALLOCATION_COUNT = 3
+
+
+def get_host_id() -> str:
+    """本机标识——多实例部署时每台宿主机必须配唯一且稳定的
+    ``BLADE_AGENT_HOST_ID``；单机部署留空即用 hostname，行为等价于迁移前。"""
+    return (os.environ.get("BLADE_AGENT_HOST_ID") or "").strip() or socket.gethostname()
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,66 +74,74 @@ class SandboxPortPool:
         if host_port_end < host_port_start:
             raise ValueError("host_port_end must be greater than or equal to host_port_start")
         self._db_path = db_path
-        self._external_conn = conn
-        self._lock = threading.Lock()
         self._host_port_start = host_port_start
         self._host_port_end = host_port_end
-        with self._connection() as active_conn:
-            self._ensure_schema(active_conn)
+        self._host_id = get_host_id()
+        self._lock = threading.Lock()  # 进程内序列化 allocate/reclaim（单进程部署已充分）
 
-    def _connect(self) -> sqlite3.Connection:
-        return connect_sqlite(
-            self._db_path,
-            pragmas=("PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"),
-        )
-
-    @contextmanager
-    def _connection(self) -> Iterator[sqlite3.Connection]:
-        if self._external_conn is not None:
-            with self._lock:
-                yield self._external_conn
-            return
-        self._db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = self._connect()
-        try:
-            yield conn
-        finally:
-            conn.close()
-
-    def _ensure_schema(self, conn: sqlite3.Connection) -> None:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS sandbox_port_pool (
-                host_port INTEGER PRIMARY KEY,
-                session_id TEXT,
-                container_port INTEGER,
-                allocated_at REAL,
-                released_at REAL
+        if conn is not None:
+            engine = sa.create_engine(
+                "sqlite://", creator=lambda: conn, poolclass=StaticPool, future=True
             )
-            """
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_sandbox_port_session "
-            "ON sandbox_port_pool(session_id)"
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS sandbox_port_change_notifications (
-                session_id TEXT PRIMARY KEY,
-                old_ports TEXT NOT NULL,
-                created_at REAL NOT NULL
+            Base.metadata.create_all(engine, checkfirst=True)
+            self._sessionmaker = sessionmaker(
+                bind=engine, autoflush=False, expire_on_commit=False, future=True
             )
-            """
-        )
-        rows = [
-            (port,)
-            for port in range(self._host_port_start, self._host_port_end + 1)
-        ]
-        conn.executemany(
-            "INSERT OR IGNORE INTO sandbox_port_pool (host_port) VALUES (?)",
-            rows,
-        )
-        conn.commit()
+        else:
+            self._sessionmaker = db.get_sessionmaker(db_path)
+            if db.is_sqlite(db_path):
+                self._ensure_sqlite_legacy_columns()
+
+        self._ensure_prefilled()
+
+    # ------------------------------------------------------------------
+    # Schema / prefill
+    # ------------------------------------------------------------------
+
+    def _ensure_sqlite_legacy_columns(self) -> None:
+        """老库无 host_id 列（单机语义等价，PK 不改，仅补列+回填本机）。"""
+        engine = db.get_engine(self._db_path)
+        with engine.begin() as conn:
+            for table in ("sandbox_port_pool", "sandbox_port_change_notifications"):
+                cols = {row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({table})")}
+                if "host_id" not in cols:
+                    try:
+                        conn.exec_driver_sql(
+                            f"ALTER TABLE {table} ADD COLUMN host_id TEXT NOT NULL DEFAULT ''"
+                        )
+                    except Exception:  # noqa: BLE001 — 表本次由 create_all 新建，已带该列
+                        continue
+                    conn.exec_driver_sql(
+                        f"UPDATE {table} SET host_id=? WHERE host_id=''", (self._host_id,)
+                    )
+
+    def _ensure_prefilled(self) -> None:
+        """本 host_id 首次出现时，把端口段预填成 host_id 下的全量空槽。"""
+        with self._sessionmaker() as s:
+            count = s.execute(
+                sa.select(sa.func.count())
+                .select_from(SandboxPortPoolRow)
+                .where(SandboxPortPoolRow.host_id == self._host_id)
+            ).scalar_one()
+            if count > 0:
+                return
+            rows = [
+                {"host_id": self._host_id, "host_port": port}
+                for port in range(self._host_port_start, self._host_port_end + 1)
+            ]
+            stmt = db.dialect_insert(s)(SandboxPortPoolRow).on_conflict_do_nothing(
+                index_elements=["host_id", "host_port"]
+            )
+            s.execute(stmt, rows)
+            s.commit()
+
+    # ------------------------------------------------------------------
+    # Allocation
+    # ------------------------------------------------------------------
+
+    def _lock_pool(self, s: Session) -> None:
+        if db.is_postgresql(s):
+            s.execute(sa.text("SELECT pg_advisory_xact_lock(:k)"), {"k": db.PG_PORT_POOL_LOCK_KEY})
 
     def allocate(
         self,
@@ -126,55 +155,27 @@ class SandboxPortPool:
         if count < 1:
             raise ValueError("count must be greater than zero")
 
-        with self._connection() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            existing = self._active_bindings(conn, session_id)
+        with self._lock, self._sessionmaker() as s:
+            self._lock_pool(s)
+            existing = self._active_bindings(s, session_id)
             if existing:
                 if len(existing) != count:
-                    conn.rollback()
+                    s.rollback()
                     raise SandboxPortPoolError(
                         f"session {session_id!r} already has {len(existing)} ports allocated"
                     )
-                conn.commit()
+                s.commit()
                 return existing
 
-            candidates = [
-                int(row[0])
-                for row in conn.execute(
-                    """
-                    SELECT host_port
-                    FROM sandbox_port_pool
-                    WHERE session_id IS NULL
-                      AND host_port BETWEEN ? AND ?
-                    ORDER BY host_port
-                    """,
-                    (self._host_port_start, self._host_port_end),
-                ).fetchall()
-            ]
-            unavailable = (
-                unavailable_host_ports
-                if unavailable_host_ports is not None
-                else set()
-            )
+            candidates = self._free_candidates(s)
+            unavailable = unavailable_host_ports if unavailable_host_ports is not None else set()
             ports = _first_contiguous_block_with_probe(candidates, count, unavailable)
             if ports is None:
-                self._reclaim_within_txn(conn, count)
-                candidates = [
-                    int(row[0])
-                    for row in conn.execute(
-                        """
-                        SELECT host_port
-                        FROM sandbox_port_pool
-                        WHERE session_id IS NULL
-                          AND host_port BETWEEN ? AND ?
-                        ORDER BY host_port
-                        """,
-                        (self._host_port_start, self._host_port_end),
-                    ).fetchall()
-                ]
+                self._reclaim_within_txn(s, count)
+                candidates = self._free_candidates(s)
                 ports = _first_contiguous_block_with_probe(candidates, count, unavailable)
             if ports is None:
-                conn.rollback()
+                s.rollback()
                 raise SandboxPortPoolExhausted(
                     f"端口池已耗尽，无法为会话分配连续 {count} 个端口"
                 )
@@ -182,104 +183,112 @@ class SandboxPortPool:
             now = time.time()
             bindings: list[PortBinding] = []
             for host_port in ports:
-                conn.execute(
-                    """
-                    UPDATE sandbox_port_pool
-                    SET session_id=?, container_port=?, allocated_at=?, released_at=NULL
-                    WHERE host_port=? AND session_id IS NULL
-                    """,
-                    (session_id, host_port, now, host_port),
+                s.execute(
+                    sa.update(SandboxPortPoolRow)
+                    .where(
+                        SandboxPortPoolRow.host_id == self._host_id,
+                        SandboxPortPoolRow.host_port == host_port,
+                        SandboxPortPoolRow.session_id.is_(None),
+                    )
+                    .values(
+                        session_id=session_id,
+                        container_port=host_port,
+                        allocated_at=now,
+                        released_at=None,
+                    )
                 )
                 bindings.append(PortBinding(host_port, host_port))
-            conn.commit()
+            s.commit()
             return bindings
+
+    def _free_candidates(self, s: Session) -> list[int]:
+        rows = s.execute(
+            sa.select(SandboxPortPoolRow.host_port)
+            .where(
+                SandboxPortPoolRow.host_id == self._host_id,
+                SandboxPortPoolRow.session_id.is_(None),
+                SandboxPortPoolRow.host_port.between(self._host_port_start, self._host_port_end),
+            )
+            .order_by(SandboxPortPoolRow.host_port)
+        ).all()
+        return [int(row[0]) for row in rows]
 
     def release(self, session_id: str) -> int:
         session_id = session_id.strip()
         if not session_id:
             return 0
-        with self._connection() as conn:
+        with self._sessionmaker() as s:
             now = time.time()
-            cursor = conn.execute(
-                """
-                UPDATE sandbox_port_pool
-                SET session_id=NULL,
-                    container_port=NULL,
-                    allocated_at=NULL,
-                    released_at=?
-                WHERE session_id=?
-                """,
-                (now, session_id),
+            result = s.execute(
+                sa.update(SandboxPortPoolRow)
+                .where(
+                    SandboxPortPoolRow.host_id == self._host_id,
+                    SandboxPortPoolRow.session_id == session_id,
+                )
+                .values(session_id=None, container_port=None, allocated_at=None, released_at=now)
             )
-            conn.commit()
-            return int(cursor.rowcount)
+            s.commit()
+            return db.rowcount(result)
 
     def list_by_session(self, session_id: str) -> list[PortBinding]:
         session_id = session_id.strip()
         if not session_id:
             return []
-        with self._connection() as conn:
-            return self._active_bindings(conn, session_id)
+        with self._sessionmaker() as s:
+            return self._active_bindings(s, session_id)
 
     def allocated_session_ids(self) -> set[str]:
-        with self._connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT DISTINCT session_id
-                FROM sandbox_port_pool
-                WHERE session_id IS NOT NULL
-                """
-            ).fetchall()
+        with self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(sa.distinct(SandboxPortPoolRow.session_id)).where(
+                    SandboxPortPoolRow.host_id == self._host_id,
+                    SandboxPortPoolRow.session_id.isnot(None),
+                )
+            ).all()
         return {str(row[0]) for row in rows if row[0]}
 
     def reconcile(self) -> int:
-        """释放 sessions 表中已不存在的会话所占端口。"""
-        with self._connection() as conn:
+        """释放 sessions 表中已不存在的会话所占端口（本机分区内）。"""
+        with self._sessionmaker() as s:
             now = time.time()
-            cursor = conn.execute(
-                """
-                UPDATE sandbox_port_pool
-                SET session_id=NULL,
-                    container_port=NULL,
-                    allocated_at=NULL,
-                    released_at=?
-                WHERE session_id IS NOT NULL
-                  AND session_id NOT IN (SELECT id FROM sessions)
-                """,
-                (now,),
+            result = s.execute(
+                sa.update(SandboxPortPoolRow)
+                .where(
+                    SandboxPortPoolRow.host_id == self._host_id,
+                    SandboxPortPoolRow.session_id.isnot(None),
+                    ~SandboxPortPoolRow.session_id.in_(sa.select(SessionRow.id)),
+                )
+                .values(session_id=None, container_port=None, allocated_at=None, released_at=now)
             )
-            conn.commit()
-            return int(cursor.rowcount)
+            s.commit()
+            return db.rowcount(result)
 
     def reclaim_ports(self, needed_count: int) -> list[PortReclaimed]:
-        """回收未置顶会话的端口，按 last_sequence ASC 排序。"""
-        with self._connection() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        """回收未置顶会话的端口，按 last_sequence ASC 排序（本机分区内）。"""
+        with self._lock, self._sessionmaker() as s:
+            self._lock_pool(s)
             try:
-                reclaimed = self._reclaim_within_txn(conn, needed_count)
+                reclaimed = self._reclaim_within_txn(s, needed_count)
             except Exception:
-                conn.rollback()
+                s.rollback()
                 raise
-            conn.commit()
+            s.commit()
             return reclaimed
 
-    def _reclaim_within_txn(
-        self,
-        conn: sqlite3.Connection,
-        needed_count: int,
-    ) -> list[PortReclaimed]:
+    def _reclaim_within_txn(self, s: Session, needed_count: int) -> list[PortReclaimed]:
         try:
-            candidates = conn.execute(
-            """
-            SELECT DISTINCT sp.session_id
-            FROM sandbox_port_pool sp
-            JOIN sessions s ON sp.session_id = s.id
-            WHERE sp.session_id IS NOT NULL
-              AND s.is_pinned = 0
-            ORDER BY s.last_sequence ASC
-            """,
-        ).fetchall()
-        except sqlite3.OperationalError:
+            candidates = s.execute(
+                sa.select(sa.distinct(SandboxPortPoolRow.session_id))
+                .select_from(SandboxPortPoolRow)
+                .join(SessionRow, SandboxPortPoolRow.session_id == SessionRow.id)
+                .where(
+                    SandboxPortPoolRow.host_id == self._host_id,
+                    SandboxPortPoolRow.session_id.isnot(None),
+                    SessionRow.is_pinned.is_(False),
+                )
+                .order_by(SessionRow.last_sequence.asc())
+            ).all()
+        except sa_exc.DBAPIError:
             return []
         reclaimed: list[PortReclaimed] = []
         freed = 0
@@ -288,71 +297,70 @@ class SandboxPortPool:
             if freed >= needed_count:
                 break
             old_ports = [
-                int(r[0])
-                for r in conn.execute(
-                    "SELECT host_port FROM sandbox_port_pool "
-                    "WHERE session_id=? ORDER BY host_port",
-                    (sid,),
-                ).fetchall()
+                int(row[0])
+                for row in s.execute(
+                    sa.select(SandboxPortPoolRow.host_port)
+                    .where(
+                        SandboxPortPoolRow.host_id == self._host_id,
+                        SandboxPortPoolRow.session_id == sid,
+                    )
+                    .order_by(SandboxPortPoolRow.host_port)
+                ).all()
             ]
             if not old_ports:
                 continue
-            cursor = conn.execute(
-                """
-                UPDATE sandbox_port_pool
-                SET session_id=NULL, container_port=NULL,
-                    allocated_at=NULL, released_at=?
-                WHERE session_id=?
-                """,
-                (now, sid),
+            result = s.execute(
+                sa.update(SandboxPortPoolRow)
+                .where(
+                    SandboxPortPoolRow.host_id == self._host_id,
+                    SandboxPortPoolRow.session_id == sid,
+                )
+                .values(session_id=None, container_port=None, allocated_at=None, released_at=now)
             )
-            freed += cursor.rowcount
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO sandbox_port_change_notifications
-                (session_id, old_ports, created_at) VALUES (?, ?, ?)
-                """,
-                (sid, json.dumps(old_ports), now),
+            freed += db.rowcount(result)
+            stmt = db.dialect_insert(s)(SandboxPortChangeNotification).values(
+                host_id=self._host_id, session_id=sid, old_ports=json.dumps(old_ports), created_at=now
             )
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["host_id", "session_id"],
+                set_={"old_ports": stmt.excluded.old_ports, "created_at": stmt.excluded.created_at},
+            )
+            s.execute(stmt)
             reclaimed.append(PortReclaimed(session_id=sid, old_ports=old_ports))
         return reclaimed
 
-    def consume_port_change_notification(
-        self,
-        session_id: str,
-    ) -> list[int] | None:
+    def consume_port_change_notification(self, session_id: str) -> list[int] | None:
         """读取并删除端口变更通知，返回旧端口列表。"""
         session_id = session_id.strip()
         if not session_id:
             return None
-        with self._connection() as conn:
-            row = conn.execute(
-                "SELECT old_ports FROM sandbox_port_change_notifications WHERE session_id=?",
-                (session_id,),
-            ).fetchone()
+        with self._sessionmaker() as s:
+            row = s.execute(
+                sa.select(SandboxPortChangeNotification.old_ports).where(
+                    SandboxPortChangeNotification.host_id == self._host_id,
+                    SandboxPortChangeNotification.session_id == session_id,
+                )
+            ).first()
             if row is None:
                 return None
-            conn.execute(
-                "DELETE FROM sandbox_port_change_notifications WHERE session_id=?",
-                (session_id,),
+            s.execute(
+                sa.delete(SandboxPortChangeNotification).where(
+                    SandboxPortChangeNotification.host_id == self._host_id,
+                    SandboxPortChangeNotification.session_id == session_id,
+                )
             )
-            conn.commit()
+            s.commit()
             return json.loads(row[0])
 
-    def _active_bindings(
-        self,
-        conn: sqlite3.Connection,
-        session_id: str,
-    ) -> list[PortBinding]:
-        rows = conn.execute(
-            """
-            SELECT host_port, container_port
-            FROM sandbox_port_pool
-            WHERE session_id=?
-            ORDER BY host_port
-            """,
-            (session_id,),
-        ).fetchall()
+    def _active_bindings(self, s: Session, session_id: str) -> list[PortBinding]:
+        rows = s.execute(
+            sa.select(SandboxPortPoolRow.host_port, SandboxPortPoolRow.container_port)
+            .where(
+                SandboxPortPoolRow.host_id == self._host_id,
+                SandboxPortPoolRow.session_id == session_id,
+            )
+            .order_by(SandboxPortPoolRow.host_port)
+        ).all()
         return [PortBinding(int(row[0]), int(row[1])) for row in rows]
 
 

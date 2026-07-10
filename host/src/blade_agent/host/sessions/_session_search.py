@@ -18,6 +18,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+import sqlalchemy as sa
+
+from ..db_models import SessionRow
 from ._index_serialization import row_to_info as _row_to_info
 from .history import MESSAGE_BEARING_KINDS, _extract_text
 from .index import SessionIndex, SessionInfo, _escape_like_prefix
@@ -133,28 +136,23 @@ def _title_match_query(
     limit: int | None,
     offset: int,
 ) -> list[SessionInfo]:
-    """阶段 1：直接走 SQLite，对 ``intent`` 做 LIKE 大小写不敏感匹配。"""
-    where_clause, params = SessionIndex._build_filters(  # type: ignore[attr-defined]
+    """阶段 1：对 ``intent`` 做 LIKE 大小写不敏感匹配（廉价）。"""
+    conditions = SessionIndex._build_filters(  # type: ignore[attr-defined]
         user_id, template_id_prefix
     )
     like_pattern = f"%{_escape_like_prefix(q_lower)}%"
-    title_condition = r"LOWER(intent) LIKE ? ESCAPE '\'"
-    if where_clause:
-        where_clause = f"{where_clause} AND {title_condition}"
-    else:
-        where_clause = f" WHERE {title_condition}"
-    params = list(params) + [like_pattern]
+    conditions.append(sa.func.lower(SessionRow.intent).like(like_pattern, escape="\\"))
 
-    query = (
-        f"SELECT {SessionIndex._SELECT_COLUMNS} FROM sessions{where_clause}"  # type: ignore[attr-defined]
-        " ORDER BY is_pinned DESC, pinned_at DESC, created_at DESC"
+    stmt = (
+        sa.select(*SessionIndex._SELECT_COLUMNS)  # type: ignore[attr-defined]
+        .where(sa.and_(*conditions))
+        .order_by(
+            SessionRow.is_pinned.desc(), SessionRow.pinned_at.desc(), SessionRow.created_at.desc()
+        )
     )
-    sql_params: list[object] = list(params)
     if limit is not None:
-        query += " LIMIT ? OFFSET ?"
-        sql_params.extend((limit, offset))
-    with index._lock:  # type: ignore[attr-defined]
-        rows = index._conn.execute(query, sql_params).fetchall()  # type: ignore[attr-defined]
+        stmt = stmt.limit(limit).offset(offset)
+    rows = index.run_select(stmt)
     return [_row_to_info(row, legacy_checker=index._legacy_checker) for row in rows]  # type: ignore[attr-defined]
 
 
@@ -165,21 +163,14 @@ def _title_match_count(
     template_id_prefix: str | None,
     q_lower: str,
 ) -> int:
-    where_clause, params = SessionIndex._build_filters(  # type: ignore[attr-defined]
+    conditions = SessionIndex._build_filters(  # type: ignore[attr-defined]
         user_id, template_id_prefix
     )
     like_pattern = f"%{_escape_like_prefix(q_lower)}%"
-    title_condition = r"LOWER(intent) LIKE ? ESCAPE '\'"
-    if where_clause:
-        where_clause = f"{where_clause} AND {title_condition}"
-    else:
-        where_clause = f" WHERE {title_condition}"
-    params = list(params) + [like_pattern]
-    with index._lock:  # type: ignore[attr-defined]
-        row = index._conn.execute(  # type: ignore[attr-defined]
-            f"SELECT COUNT(*) FROM sessions{where_clause}", params
-        ).fetchone()
-    return int(row[0]) if row is not None else 0
+    conditions.append(sa.func.lower(SessionRow.intent).like(like_pattern, escape="\\"))
+    stmt = sa.select(sa.func.count()).select_from(SessionRow).where(sa.and_(*conditions))
+    rows = index.run_select(stmt)
+    return int(rows[0][0]) if rows else 0
 
 
 def _content_scan_candidates(
@@ -191,23 +182,18 @@ def _content_scan_candidates(
     cap: int,
 ) -> list[SessionInfo]:
     """阶段 2 候选：未在阶段 1 命中标题、按 updated_at DESC 取的最近若干会话。"""
-    where_clause, params = SessionIndex._build_filters(  # type: ignore[attr-defined]
+    conditions = SessionIndex._build_filters(  # type: ignore[attr-defined]
         user_id, template_id_prefix
     )
     like_pattern = f"%{_escape_like_prefix(q_lower)}%"
-    not_title_condition = r"LOWER(intent) NOT LIKE ? ESCAPE '\'"
-    if where_clause:
-        where_clause = f"{where_clause} AND {not_title_condition}"
-    else:
-        where_clause = f" WHERE {not_title_condition}"
-    params = list(params) + [like_pattern]
-    query = (
-        f"SELECT {SessionIndex._SELECT_COLUMNS} FROM sessions{where_clause}"  # type: ignore[attr-defined]
-        " ORDER BY updated_at DESC LIMIT ?"
+    conditions.append(~sa.func.lower(SessionRow.intent).like(like_pattern, escape="\\"))
+    stmt = (
+        sa.select(*SessionIndex._SELECT_COLUMNS)  # type: ignore[attr-defined]
+        .where(sa.and_(*conditions))
+        .order_by(SessionRow.updated_at.desc())
+        .limit(cap + 1)
     )
-    sql_params = list(params) + [cap + 1]
-    with index._lock:  # type: ignore[attr-defined]
-        rows = index._conn.execute(query, sql_params).fetchall()  # type: ignore[attr-defined]
+    rows = index.run_select(stmt)
     return [_row_to_info(row, legacy_checker=index._legacy_checker) for row in rows]  # type: ignore[attr-defined]
 
 
