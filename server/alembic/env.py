@@ -16,7 +16,10 @@ from sqlalchemy import engine_from_config, pool
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # disable_existing_loggers 默认 True：会把 alembic.ini [loggers] 没列出的全部
+    # logger（含 blade_agent.* 应用日志）永久 disabled——PG 模式下 alembic upgrade
+    # 在进程启动早期跑一次，之后整个进程的应用日志就此静默，且无法恢复。
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # 两个 import 都要有：server 14 张 + host 27 张表模型都要注册进同一个 Base.metadata
 # （二者共用 blade_agent.host.db_models.Base）。只 import 一个会导致 autogenerate

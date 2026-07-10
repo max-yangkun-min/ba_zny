@@ -16,7 +16,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import sqlalchemy as sa
-from sqlalchemy import exc as sa_exc
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -270,24 +269,26 @@ class SandboxPortPool:
             return reclaimed
 
     def _reclaim_within_txn(self, s: Session, needed_count: int) -> list[PortReclaimed]:
-        try:
-            candidates = s.execute(
-                sa.select(sa.distinct(SandboxPortPoolRow.session_id))
-                .select_from(SandboxPortPoolRow)
-                .join(SessionRow, SandboxPortPoolRow.session_id == SessionRow.id)
-                .where(
-                    SandboxPortPoolRow.host_id == self._host_id,
-                    SandboxPortPoolRow.session_id.isnot(None),
-                    SessionRow.is_pinned.is_(False),
-                )
-                .order_by(SessionRow.last_sequence.asc())
-            ).all()
-        except sa_exc.DBAPIError:
-            return []
+        # SELECT DISTINCT session_id 但 ORDER BY last_sequence：PG 要求 DISTINCT
+        # 的列集合覆盖 ORDER BY 引用的列，SQLite 不检查、PG 直接报
+        # InvalidColumnReference。把 last_sequence 一起放进 DISTINCT 的列里
+        # （同一 session_id 经 JOIN 只会对应唯一一个 last_sequence，不改变去重
+        # 结果），两个方言都合法。
+        candidates = s.execute(
+            sa.select(sa.distinct(SandboxPortPoolRow.session_id), SessionRow.last_sequence)
+            .select_from(SandboxPortPoolRow)
+            .join(SessionRow, SandboxPortPoolRow.session_id == SessionRow.id)
+            .where(
+                SandboxPortPoolRow.host_id == self._host_id,
+                SandboxPortPoolRow.session_id.isnot(None),
+                SessionRow.is_pinned.is_(False),
+            )
+            .order_by(SessionRow.last_sequence.asc())
+        ).all()
         reclaimed: list[PortReclaimed] = []
         freed = 0
         now = time.time()
-        for (sid,) in candidates:
+        for sid, _last_sequence in candidates:
             if freed >= needed_count:
                 break
             old_ports = [
