@@ -1,13 +1,15 @@
-"""Multica service: system API + local token mapping."""
+"""Multica service: system API + local token mapping。
+
+本地 token 映射（``multica_user_token_map``）走 SQLAlchemy ORM(见
+``blade_agent.server.db``)；HTTP / subprocess 调用外部 multica 服务的方法不变。
+"""
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import hashlib
 import json
 import os
 import shutil
-import sqlite3
 import subprocess
 import threading
 from dataclasses import dataclass
@@ -16,8 +18,12 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from blade_agent.host.sqlite_utils import connect_sqlite
+import sqlalchemy as sa
 from fastapi import HTTPException
+from sqlalchemy.orm import Session
+
+from blade_agent.server import db
+from blade_agent.server.db_models import MulticaUserTokenMap
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,64 +42,47 @@ class MulticaUserTokenRecord:
     updated_at: str
 
 
+_TOKEN_COLUMNS = (
+    MulticaUserTokenMap.user_id,
+    MulticaUserTokenMap.email,
+    MulticaUserTokenMap.name,
+    MulticaUserTokenMap.token,
+    MulticaUserTokenMap.pat_id,
+    MulticaUserTokenMap.token_prefix,
+    MulticaUserTokenMap.expires_at,
+    MulticaUserTokenMap.token_hash,
+    MulticaUserTokenMap.last_used_at,
+    MulticaUserTokenMap.last_verified_at,
+    MulticaUserTokenMap.created_at,
+    MulticaUserTokenMap.updated_at,
+)
+
+
 class AgentPlatformService:
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
         self._lock = threading.RLock()
-        with self._connection() as conn:
-            self._ensure_schema(conn)
+        self._sessionmaker = db.get_sessionmaker(db_path)
+        if db.is_sqlite(db_path):
+            self._ensure_sqlite_legacy_columns()
 
-    @contextmanager
-    def _connection(self):
-        conn = connect_sqlite(
-            self._db_path,
-            pragmas=("PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"),
-        )
-        try:
-            yield conn
-        finally:
-            conn.close()
+    def _session(self) -> Session:
+        return self._sessionmaker()
 
-    def _ensure_schema(self, conn: sqlite3.Connection) -> None:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS multica_user_token_map (
-                user_id TEXT PRIMARY KEY,
-                email TEXT NOT NULL DEFAULT '',
-                name TEXT NOT NULL DEFAULT '',
-                token TEXT NOT NULL DEFAULT '',
-                pat_id TEXT NOT NULL DEFAULT '',
-                token_prefix TEXT NOT NULL DEFAULT '',
-                token_hash TEXT NOT NULL DEFAULT '',
-                expires_at TEXT,
-                last_used_at TEXT,
-                last_verified_at TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-            """
-        )
-        self._ensure_column(conn, "multica_user_token_map", "token_hash", "TEXT NOT NULL DEFAULT ''")
-        self._ensure_column(conn, "multica_user_token_map", "last_verified_at", "TEXT")
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_multica_user_token_email "
-            "ON multica_user_token_map(email)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_multica_user_token_identity "
-            "ON multica_user_token_map(email, name)"
-        )
-        conn.commit()
-
-    def _ensure_column(self, conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
-        columns = {
-            str(row[1]).strip()
-            for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
-            if len(row) > 1
-        }
-        if column in columns:
-            return
-        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+    def _ensure_sqlite_legacy_columns(self) -> None:
+        """给存量 SQLite 库补历史 ALTER 加的列。"""
+        engine = db.get_engine(self._db_path)
+        with engine.begin() as conn:
+            for column, decl in (
+                ("token_hash", "TEXT NOT NULL DEFAULT ''"),
+                ("last_verified_at", "TEXT"),
+            ):
+                try:
+                    conn.exec_driver_sql(
+                        f"ALTER TABLE multica_user_token_map ADD COLUMN {column} {decl}"
+                    )
+                except Exception:  # noqa: BLE001 — duplicate column：已存在，忽略
+                    pass
 
     @staticmethod
     def _server_url() -> str:
@@ -221,32 +210,21 @@ class AgentPlatformService:
 
     def _get_cached_by_user_id(self, user_id: str) -> MulticaUserTokenRecord | None:
         with self._lock:
-            with self._connection() as conn:
-                row = conn.execute(
-                    """
-                    SELECT user_id, email, name, token, pat_id, token_prefix, expires_at,
-                           token_hash, last_used_at, last_verified_at, created_at, updated_at
-                    FROM multica_user_token_map
-                    WHERE user_id = ?
-                    """,
-                    (user_id,),
-                ).fetchone()
+            with self._session() as s:
+                row = s.execute(
+                    sa.select(*_TOKEN_COLUMNS).where(MulticaUserTokenMap.user_id == user_id)
+                ).first()
         return self._row_to_record(row)
 
     def _get_cached_by_email(self, email: str) -> MulticaUserTokenRecord | None:
         with self._lock:
-            with self._connection() as conn:
-                row = conn.execute(
-                    """
-                    SELECT user_id, email, name, token, pat_id, token_prefix, expires_at,
-                           token_hash, last_used_at, last_verified_at, created_at, updated_at
-                    FROM multica_user_token_map
-                    WHERE email = ?
-                    ORDER BY updated_at DESC
-                    LIMIT 1
-                    """,
-                    (email,),
-                ).fetchone()
+            with self._session() as s:
+                row = s.execute(
+                    sa.select(*_TOKEN_COLUMNS)
+                    .where(MulticaUserTokenMap.email == email)
+                    .order_by(MulticaUserTokenMap.updated_at.desc())
+                    .limit(1)
+                ).first()
         return self._row_to_record(row)
 
     @staticmethod
@@ -284,47 +262,62 @@ class AgentPlatformService:
     ) -> MulticaUserTokenRecord:
         now = datetime.now(timezone.utc).isoformat()
         with self._lock:
-            with self._connection() as conn:
-                existing = conn.execute(
-                    """
-                    SELECT created_at FROM multica_user_token_map
-                    WHERE user_id = ? OR (email = ? AND name = ?)
-                    ORDER BY CASE WHEN user_id = ? THEN 0 ELSE 1 END, updated_at DESC
-                    LIMIT 1
-                    """,
-                    (user_id, email, name, user_id),
-                ).fetchone()
+            with self._session() as s:
+                existing = s.execute(
+                    sa.select(MulticaUserTokenMap.created_at)
+                    .where(
+                        sa.or_(
+                            MulticaUserTokenMap.user_id == user_id,
+                            sa.and_(
+                                MulticaUserTokenMap.email == email, MulticaUserTokenMap.name == name
+                            ),
+                        )
+                    )
+                    .order_by(
+                        sa.case((MulticaUserTokenMap.user_id == user_id, 0), else_=1),
+                        MulticaUserTokenMap.updated_at.desc(),
+                    )
+                    .limit(1)
+                ).first()
                 created_at = str(existing[0]) if existing else now
-                conn.execute(
-                    """
-                    DELETE FROM multica_user_token_map
-                    WHERE user_id != ? AND email = ?
-                    """,
-                    (user_id, email),
+                s.execute(
+                    sa.delete(MulticaUserTokenMap).where(
+                        MulticaUserTokenMap.user_id != user_id, MulticaUserTokenMap.email == email
+                    )
                 )
-                conn.execute(
-                    """
-                    INSERT OR REPLACE INTO multica_user_token_map (
-                        user_id, email, name, token, pat_id, token_prefix, token_hash, expires_at,
-                        last_used_at, last_verified_at, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        user_id,
-                        email,
-                        name,
-                        token,
-                        pat_id,
-                        token_prefix,
-                        token_hash,
-                        expires_at,
-                        last_used_at,
-                        last_verified_at,
-                        created_at,
-                        now,
-                    ),
+                # 原 INSERT OR REPLACE：整行覆盖，无 FK，DO UPDATE 全列 set 语义等价。
+                stmt = db.dialect_insert(s)(MulticaUserTokenMap).values(
+                    user_id=user_id,
+                    email=email,
+                    name=name,
+                    token=token,
+                    pat_id=pat_id,
+                    token_prefix=token_prefix,
+                    token_hash=token_hash,
+                    expires_at=expires_at,
+                    last_used_at=last_used_at,
+                    last_verified_at=last_verified_at,
+                    created_at=created_at,
+                    updated_at=now,
                 )
-                conn.commit()
+                stmt = stmt.on_conflict_do_update(
+                    index_elements=["user_id"],
+                    set_={
+                        "email": stmt.excluded.email,
+                        "name": stmt.excluded.name,
+                        "token": stmt.excluded.token,
+                        "pat_id": stmt.excluded.pat_id,
+                        "token_prefix": stmt.excluded.token_prefix,
+                        "token_hash": stmt.excluded.token_hash,
+                        "expires_at": stmt.excluded.expires_at,
+                        "last_used_at": stmt.excluded.last_used_at,
+                        "last_verified_at": stmt.excluded.last_verified_at,
+                        "created_at": stmt.excluded.created_at,
+                        "updated_at": stmt.excluded.updated_at,
+                    },
+                )
+                s.execute(stmt)
+                s.commit()
         return MulticaUserTokenRecord(
             user_id=user_id,
             email=email,

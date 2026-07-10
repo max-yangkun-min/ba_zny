@@ -555,6 +555,14 @@ def create_app(
                 flush_buffer_once(api_key_store, api_key_buffer)
             except Exception:
                 logger.debug("final api key flush failed", exc_info=True)
+            # 释放 auth/api_keys/scheduled_tasks/prod_solution/workspace_assistant/multica
+            # 这 6 个 ORM store 共享的连接池(PG 模式下必须显式 dispose,否则连接不释放)。
+            try:
+                from .db import dispose_all as dispose_db_engines
+
+                dispose_db_engines()
+            except Exception:
+                logger.debug("db engine dispose failed", exc_info=True)
 
     # FastAPI app — disable default /docs (CDN); use routes/swagger + local /static
     app = FastAPI(title="Agent Server", docs_url=None, redoc_url=None, lifespan=_lifespan)

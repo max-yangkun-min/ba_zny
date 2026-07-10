@@ -22,6 +22,10 @@ dependencies = [
     "sentry-sdk[fastapi]>=2.0.0",
     "docker>=7.0.0",
     "python-on-whales>=0.70.0",
+    "sqlalchemy>=2.0",
+    "alembic>=1.13",
+    # PG 驱动(同步)。server store 是同步调用,psycopg v3 即可;SQLite 仍是默认。
+    "psycopg[binary]>=3.1",
     "prometheus-client>=0.25.0",
     "pyroscope-io>=1.1.0; sys_platform != 'win32'",
     "py-spy>=0.4.2",

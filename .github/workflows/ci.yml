@@ -93,6 +93,42 @@ jobs:
       - name: Pytest fast gate
         run: uv run --no-sync pytest -q --timeout=30 --durations=20
 
+  # 双库矩阵的 PG 侧：起 postgres service，只跑 server 平台数据(auth/api_keys/
+  # scheduled_tasks/prod_solution/workspace_assistant/multica)的 PG 可移植性
+  # 冒烟。其余测试在 test-python 里走 SQLite；SQLite 绿灯 ≠ PG 行为正确。
+  test-python-pg:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: pw
+          POSTGRES_DB: ba
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      BLADE_AGENT_TEST_PG_URL: postgresql://postgres:pw@localhost:5432/ba
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install dependencies
+        run: |
+          rm -rf .venv
+          uv sync --frozen --group dev
+
+      - name: PG portability tests
+        run: uv run --no-sync pytest tests/test_pg_portability.py -q --timeout=60
+
   validate-web:
     needs: changes
     if: needs.changes.outputs.web == 'true'
@@ -165,6 +201,7 @@ jobs:
       - changes
       - validate-python
       - test-python
+      - test-python-pg
       - validate-web
     if: always()
     runs-on: ubuntu-latest
@@ -175,11 +212,12 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           PYTHON_RESULT: ${{ needs.validate-python.result }}
           PYTHON_TEST_RESULT: ${{ needs.test-python.result }}
+          PYTHON_TEST_PG_RESULT: ${{ needs.test-python-pg.result }}
           WEB_RESULT: ${{ needs.validate-web.result }}
         run: |
           set -euo pipefail
 
-          for result in "${CHANGES_RESULT}" "${PYTHON_RESULT}" "${PYTHON_TEST_RESULT}" "${WEB_RESULT}"; do
+          for result in "${CHANGES_RESULT}" "${PYTHON_RESULT}" "${PYTHON_TEST_RESULT}" "${PYTHON_TEST_PG_RESULT}" "${WEB_RESULT}"; do
             if [ "${result}" = "failure" ] || [ "${result}" = "cancelled" ]; then
               echo "CI gate failed because one dependency ended with ${result}."
               exit 1

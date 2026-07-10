@@ -1,24 +1,29 @@
-"""SQLite store for Studio prod_solution and DAG versions."""
+"""Studio prod_solution and DAG version store — SQLAlchemy ORM 版。"""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from contextlib import contextmanager
 import json
 import sqlite3
 import threading
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from blade_agent.host.sqlite_utils import connect_sqlite
+import sqlalchemy as sa
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from . import db
+from .db_models import Base, ProdSolutionArchitecture, ProdSolutionDag, ProdSolutionRow
 
 
 @dataclass(frozen=True)
 class DagDocument:
     """DSL 格式文档：steps 扁平列表，edges 为前端遗留字段（不再使用）。"""
+
     steps: list[dict[str, Any]]
     viewport: dict[str, Any] | None
 
@@ -26,166 +31,119 @@ class DagDocument:
 @dataclass(frozen=True)
 class ArchitectureDocument:
     """架构文档：节点保存主上级和虚线汇报上级。"""
+
     nodes: list[dict[str, Any]]
     viewport: dict[str, Any] | None
+
+
+_PROD_SOLUTION_COLUMNS = (
+    ProdSolutionRow.id,
+    ProdSolutionRow.name,
+    ProdSolutionRow.description,
+    ProdSolutionRow.status,
+    ProdSolutionRow.current_dag_version,
+    ProdSolutionRow.created_by,
+    ProdSolutionRow.created_at,
+    ProdSolutionRow.updated_at,
+    ProdSolutionRow.session_id,
+    ProdSolutionRow.ai_assist,
+    ProdSolutionRow.flow_session_id,
+    ProdSolutionRow.flow_ai_assist,
+    ProdSolutionRow.architecture_session_id,
+    ProdSolutionRow.architecture_ai_assist,
+    ProdSolutionRow.current_architecture_version,
+)
 
 
 class ProdSolutionStore:
     def __init__(self, db_path: Path, conn: sqlite3.Connection | None = None) -> None:
         self._db_path = db_path
-        self._external_conn = conn
-        self._conn_lock = threading.Lock()
-        with self._connection() as active_conn:
-            self._ensure_schema(active_conn)
-
-    def _connect(self) -> sqlite3.Connection:
-        return connect_sqlite(
-            self._db_path,
-            pragmas=("PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"),
-        )
-
-    @contextmanager
-    def _connection(self):
-        if self._external_conn is not None:
-            with self._conn_lock:
-                yield self._external_conn
-            return
-        conn = self._connect()
-        try:
-            yield conn
-        finally:
-            conn.close()
-
-    def _ensure_schema(self, conn: sqlite3.Connection) -> None:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS prod_solution (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                description TEXT,
-                status TEXT NOT NULL DEFAULT 'draft',
-                current_dag_version INTEGER NOT NULL DEFAULT 0,
-                current_architecture_version INTEGER NOT NULL DEFAULT 0,
-                created_by TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+        self._write_lock = threading.Lock()
+        if conn is not None:
+            # 测试专用路径：独立连接注入，与共享 engine 缓存隔离（同 auth.UserDB）。
+            engine = sa.create_engine(
+                "sqlite://", creator=lambda: conn, poolclass=StaticPool, future=True
             )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS prod_solution_dag (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                prod_solution_id TEXT NOT NULL,
-                version INTEGER NOT NULL,
-                nodes_json TEXT NOT NULL,
-                edges_json TEXT NOT NULL,
-                viewport_json TEXT,
-                change_message TEXT,
-                change_type TEXT NOT NULL,
-                rollback_from_version INTEGER,
-                is_published INTEGER NOT NULL DEFAULT 0,
-                created_by TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                UNIQUE(prod_solution_id, version)
+            Base.metadata.create_all(engine, checkfirst=True)
+            self._sessionmaker = sessionmaker(
+                bind=engine, autoflush=False, expire_on_commit=False, future=True
             )
-            """
-        )
-        conn.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_prod_solution_dag_solution_version
-            ON prod_solution_dag(prod_solution_id, version DESC)
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS prod_solution_architecture (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                prod_solution_id TEXT NOT NULL,
-                version INTEGER NOT NULL,
-                nodes_json TEXT NOT NULL,
-                edges_json TEXT NOT NULL,
-                viewport_json TEXT,
-                change_message TEXT,
-                change_type TEXT NOT NULL,
-                rollback_from_version INTEGER,
-                is_published INTEGER NOT NULL DEFAULT 0,
-                created_by TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                UNIQUE(prod_solution_id, version)
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_prod_solution_architecture_solution_version
-            ON prod_solution_architecture(prod_solution_id, version DESC)
-            """
-        )
-        conn.execute("DROP TABLE IF EXISTS prod_solution_agent_binding_item")
-        conn.execute("DROP TABLE IF EXISTS prod_solution_agent_binding")
-        self._ensure_column(conn, "prod_solution", "session_id", "TEXT")
-        self._ensure_column(conn, "prod_solution", "ai_assist", "INTEGER NOT NULL DEFAULT 0")
-        self._ensure_column(conn, "prod_solution", "flow_session_id", "TEXT")
-        self._ensure_column(conn, "prod_solution", "flow_ai_assist", "INTEGER NOT NULL DEFAULT 0")
-        self._ensure_column(conn, "prod_solution", "architecture_session_id", "TEXT")
-        self._ensure_column(conn, "prod_solution", "architecture_ai_assist", "INTEGER NOT NULL DEFAULT 0")
-        self._ensure_column(conn, "prod_solution", "current_architecture_version", "INTEGER NOT NULL DEFAULT 0")
-        conn.execute(
-            """
-            UPDATE prod_solution
-            SET flow_session_id = COALESCE(flow_session_id, session_id),
-                flow_ai_assist = CASE
-                    WHEN flow_ai_assist = 0 AND ai_assist = 1 THEN 1
-                    ELSE flow_ai_assist
-                END
-            """
-        )
-        default_architecture_nodes = json.dumps(
-            [{"id": "root", "name": "组织", "parent_id": None, "dashed_parent_ids": []}],
-            ensure_ascii=False,
-        )
-        default_viewport = json.dumps({"x": 0, "y": 0, "zoom": 1}, ensure_ascii=False)
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO prod_solution_architecture (
-                prod_solution_id, version, nodes_json, edges_json, viewport_json,
-                change_message, change_type, rollback_from_version, is_published, created_by, created_at
-            )
-            SELECT id, 1, ?, '[]', ?, '初始化架构', 'save', NULL, 0, created_by, created_at
-            FROM prod_solution
-            WHERE current_architecture_version = 0
-            """,
-            (default_architecture_nodes, default_viewport),
-        )
-        conn.execute(
-            """
-            UPDATE prod_solution
-            SET current_architecture_version = 1
-            WHERE current_architecture_version = 0
-            """
-        )
-        conn.commit()
+        else:
+            self._sessionmaker = db.get_sessionmaker(db_path)
+            if db.is_sqlite(db_path):
+                self._ensure_sqlite_legacy_columns_and_backfill()
 
-    @staticmethod
-    def _ensure_column(conn: sqlite3.Connection, table: str, name: str, definition: str) -> None:
-        cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
-        if name not in cols:
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+    def _session(self) -> Session:
+        return self._sessionmaker()
+
+    def _lock_solution_row(self, s: Session, solution_id: str) -> None:
+        """PG 下用 SELECT FOR UPDATE 锁住该行，串行化并发的读-改-写（原
+        BEGIN IMMEDIATE 在 SQLite 上的作用）；SQLite 靠 self._write_lock(进程内)
+        + UNIQUE(prod_solution_id, version) 兜底，不支持 FOR UPDATE 语法。"""
+        if db.is_postgresql(s):
+            s.execute(
+                sa.select(ProdSolutionRow.id).where(ProdSolutionRow.id == solution_id).with_for_update()
+            )
+
+    def _ensure_sqlite_legacy_columns_and_backfill(self) -> None:
+        """老 SQLite 库：补历史 ALTER 加的列 + 一次性数据回填。仅 SQLite 分支跑；
+        PG 是全新库，Alembic baseline 已含全部列，无需回填。"""
+        engine = db.get_engine(self._db_path)
+        with engine.begin() as conn:
+            conn.exec_driver_sql("DROP TABLE IF EXISTS prod_solution_agent_binding_item")
+            conn.exec_driver_sql("DROP TABLE IF EXISTS prod_solution_agent_binding")
+            for column, decl in (
+                ("session_id", "TEXT"),
+                ("ai_assist", "INTEGER NOT NULL DEFAULT 0"),
+                ("flow_session_id", "TEXT"),
+                ("flow_ai_assist", "INTEGER NOT NULL DEFAULT 0"),
+                ("architecture_session_id", "TEXT"),
+                ("architecture_ai_assist", "INTEGER NOT NULL DEFAULT 0"),
+                ("current_architecture_version", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                try:
+                    conn.exec_driver_sql(f"ALTER TABLE prod_solution ADD COLUMN {column} {decl}")
+                except Exception:  # noqa: BLE001 — duplicate column：已存在，忽略
+                    pass
+            conn.exec_driver_sql(
+                """
+                UPDATE prod_solution
+                SET flow_session_id = COALESCE(flow_session_id, session_id),
+                    flow_ai_assist = CASE
+                        WHEN flow_ai_assist = 0 AND ai_assist = 1 THEN 1
+                        ELSE flow_ai_assist
+                    END
+                """
+            )
+            default_architecture_nodes = json.dumps(
+                [{"id": "root", "name": "组织", "parent_id": None, "dashed_parent_ids": []}],
+                ensure_ascii=False,
+            )
+            default_viewport = json.dumps({"x": 0, "y": 0, "zoom": 1}, ensure_ascii=False)
+            conn.exec_driver_sql(
+                """
+                INSERT OR IGNORE INTO prod_solution_architecture (
+                    prod_solution_id, version, nodes_json, edges_json, viewport_json,
+                    change_message, change_type, rollback_from_version, is_published, created_by, created_at
+                )
+                SELECT id, 1, ?, '[]', ?, '初始化架构', 'save', NULL, 0, created_by, created_at
+                FROM prod_solution
+                WHERE current_architecture_version = 0
+                """,
+                (default_architecture_nodes, default_viewport),
+            )
+            conn.exec_driver_sql(
+                "UPDATE prod_solution SET current_architecture_version = 1"
+                " WHERE current_architecture_version = 0"
+            )
 
     def list_prod_solutions(self, *, user_id: str) -> list[dict[str, Any]]:
-        with self._connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT id, name, description, status, current_dag_version, created_by, created_at, updated_at,
-                       session_id, ai_assist, flow_session_id, flow_ai_assist,
-                       architecture_session_id, architecture_ai_assist, current_architecture_version
-                FROM prod_solution
-                WHERE created_by = ?
-                ORDER BY updated_at DESC
-                """,
-                (user_id,),
-            ).fetchall()
+        with self._session() as s:
+            rows = s.execute(
+                sa.select(*_PROD_SOLUTION_COLUMNS)
+                .where(ProdSolutionRow.created_by == user_id)
+                .order_by(ProdSolutionRow.updated_at.desc())
+            ).all()
         return [self._row_to_prod_solution(row) for row in rows]
 
     def create_prod_solution(
@@ -205,100 +163,85 @@ class ProdSolutionStore:
         solution_id = f"ps_{uuid.uuid4().hex[:12]}"
         effective_flow_session_id = flow_session_id or session_id
         effective_flow_ai_assist = ai_assist if flow_ai_assist is None else flow_ai_assist
-        with self._connection() as conn:
-            conn.execute(
-                """
-                INSERT INTO prod_solution (
-                    id, name, description, status, current_dag_version, current_architecture_version,
-                    created_by, created_at, updated_at, session_id, ai_assist,
-                    flow_session_id, flow_ai_assist, architecture_session_id, architecture_ai_assist
+        with self._session() as s:
+            s.execute(
+                sa.insert(ProdSolutionRow).values(
+                    id=solution_id,
+                    name=name.strip(),
+                    description=(description or "").strip() or None,
+                    status="draft",
+                    current_dag_version=0,
+                    current_architecture_version=0,
+                    created_by=user_id,
+                    created_at=now,
+                    updated_at=now,
+                    session_id=effective_flow_session_id,
+                    ai_assist=bool(effective_flow_ai_assist),
+                    flow_session_id=effective_flow_session_id,
+                    flow_ai_assist=bool(effective_flow_ai_assist),
+                    architecture_session_id=architecture_session_id,
+                    architecture_ai_assist=bool(architecture_ai_assist),
                 )
-                VALUES (?, ?, ?, 'draft', 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    solution_id,
-                    name.strip(),
-                    (description or "").strip() or None,
-                    user_id,
-                    now,
-                    now,
-                    effective_flow_session_id,
-                    1 if effective_flow_ai_assist else 0,
-                    effective_flow_session_id,
-                    1 if effective_flow_ai_assist else 0,
-                    architecture_session_id,
-                    1 if architecture_ai_assist else 0,
-                ),
             )
-            conn.execute(
-                """
-                INSERT INTO prod_solution_dag (
-                    prod_solution_id, version, nodes_json, edges_json, viewport_json,
-                    change_message, change_type, rollback_from_version, is_published, created_by, created_at
-                ) VALUES (?, 1, ?, ?, ?, ?, 'save', NULL, 0, ?, ?)
-                """,
-                (
-                    solution_id,
-                    json.dumps([
-                        {"id": "start", "type": "start", "name": "开始", "next": ["step1"]},
-                        {"id": "step1", "type": "task", "name": "步骤 1", "next": ["end"]},
-                        {"id": "end", "type": "end", "name": "结束"},
-                    ], ensure_ascii=False),
-                    json.dumps([], ensure_ascii=False),
-                    json.dumps({"x": 0, "y": 0, "zoom": 1}, ensure_ascii=False),
-                    "初始化方案",
-                    user_id,
-                    now,
-                ),
+            s.execute(
+                sa.insert(ProdSolutionDag).values(
+                    prod_solution_id=solution_id,
+                    version=1,
+                    nodes_json=json.dumps(
+                        [
+                            {"id": "start", "type": "start", "name": "开始", "next": ["step1"]},
+                            {"id": "step1", "type": "task", "name": "步骤 1", "next": ["end"]},
+                            {"id": "end", "type": "end", "name": "结束"},
+                        ],
+                        ensure_ascii=False,
+                    ),
+                    edges_json=json.dumps([], ensure_ascii=False),
+                    viewport_json=json.dumps({"x": 0, "y": 0, "zoom": 1}, ensure_ascii=False),
+                    change_message="初始化方案",
+                    change_type="save",
+                    rollback_from_version=None,
+                    is_published=False,
+                    created_by=user_id,
+                    created_at=now,
+                )
             )
-            conn.execute(
-                "UPDATE prod_solution SET current_dag_version = 1 WHERE id = ?",
-                (solution_id,),
+            s.execute(
+                sa.update(ProdSolutionRow)
+                .where(ProdSolutionRow.id == solution_id)
+                .values(current_dag_version=1)
             )
-            conn.execute(
-                """
-                INSERT INTO prod_solution_architecture (
-                    prod_solution_id, version, nodes_json, edges_json, viewport_json,
-                    change_message, change_type, rollback_from_version, is_published, created_by, created_at
-                ) VALUES (?, 1, ?, ?, ?, ?, 'save', NULL, 0, ?, ?)
-                """,
-                (
-                    solution_id,
-                    json.dumps(
+            s.execute(
+                sa.insert(ProdSolutionArchitecture).values(
+                    prod_solution_id=solution_id,
+                    version=1,
+                    nodes_json=json.dumps(
                         [{"id": "root", "name": "组织", "parent_id": None, "dashed_parent_ids": []}],
                         ensure_ascii=False,
                     ),
-                    json.dumps([], ensure_ascii=False),
-                    json.dumps({"x": 0, "y": 0, "zoom": 1}, ensure_ascii=False),
-                    "初始化架构",
-                    user_id,
-                    now,
-                ),
+                    edges_json=json.dumps([], ensure_ascii=False),
+                    viewport_json=json.dumps({"x": 0, "y": 0, "zoom": 1}, ensure_ascii=False),
+                    change_message="初始化架构",
+                    change_type="save",
+                    rollback_from_version=None,
+                    is_published=False,
+                    created_by=user_id,
+                    created_at=now,
+                )
             )
-            conn.execute(
-                "UPDATE prod_solution SET current_architecture_version = 1 WHERE id = ?",
-                (solution_id,),
+            s.execute(
+                sa.update(ProdSolutionRow)
+                .where(ProdSolutionRow.id == solution_id)
+                .values(current_architecture_version=1)
             )
-            conn.commit()
+            s.commit()
         return self.get_prod_solution(solution_id)
 
     def get_prod_solution(self, solution_id: str, *, user_id: str | None = None) -> dict[str, Any]:
-        where_clause = "WHERE id = ?"
-        values: tuple[Any, ...] = (solution_id,)
+        stmt = sa.select(*_PROD_SOLUTION_COLUMNS).where(ProdSolutionRow.id == solution_id)
         if user_id is not None:
-            where_clause = "WHERE id = ? AND created_by = ?"
-            values = (solution_id, user_id)
-        with self._connection() as conn:
-            row = conn.execute(
-                f"""
-                SELECT id, name, description, status, current_dag_version, created_by, created_at, updated_at,
-                       session_id, ai_assist, flow_session_id, flow_ai_assist,
-                       architecture_session_id, architecture_ai_assist, current_architecture_version
-                FROM prod_solution
-                {where_clause}
-                """,
-                values,
-            ).fetchone()
+            stmt = stmt.where(ProdSolutionRow.created_by == user_id)
+        with self._session() as s:
+            row = s.execute(stmt).first()
         if row is None:
             raise KeyError(solution_id)
         return self._row_to_prod_solution(row)
@@ -312,52 +255,47 @@ class ProdSolutionStore:
         description: str | None,
         status: str | None,
     ) -> dict[str, Any]:
-        fields: list[str] = []
-        values: list[Any] = []
+        values: dict[str, Any] = {}
         if name is not None:
-            fields.append("name = ?")
-            values.append(name.strip())
+            values["name"] = name.strip()
         if description is not None:
-            fields.append("description = ?")
-            values.append(description.strip() or None)
+            values["description"] = description.strip() or None
         if status is not None:
-            fields.append("status = ?")
-            values.append(status.strip())
-        if not fields:
+            values["status"] = status.strip()
+        if not values:
             return self.get_prod_solution(solution_id, user_id=user_id)
-        fields.append("updated_at = ?")
-        values.append(datetime.now(timezone.utc).isoformat())
-        values.append(solution_id)
-        values.append(user_id)
-        with self._connection() as conn:
-            cursor = conn.execute(
-                f"UPDATE prod_solution SET {', '.join(fields)} WHERE id = ? AND created_by = ?",
-                values,
+        values["updated_at"] = datetime.now(timezone.utc).isoformat()
+        with self._session() as s:
+            result = s.execute(
+                sa.update(ProdSolutionRow)
+                .where(ProdSolutionRow.id == solution_id, ProdSolutionRow.created_by == user_id)
+                .values(**values)
             )
-            conn.commit()
-        if cursor.rowcount == 0:
+            s.commit()
+        if db.rowcount(result) == 0:
             raise KeyError(solution_id)
         return self.get_prod_solution(solution_id, user_id=user_id)
 
     def delete_prod_solution(self, solution_id: str, *, user_id: str) -> None:
-        with self._connection() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            cursor = conn.execute(
-                "DELETE FROM prod_solution WHERE id = ? AND created_by = ?",
-                (solution_id, user_id),
+        with self._write_lock, self._session() as s:
+            self._lock_solution_row(s, solution_id)
+            result = s.execute(
+                sa.delete(ProdSolutionRow).where(
+                    ProdSolutionRow.id == solution_id, ProdSolutionRow.created_by == user_id
+                )
             )
-            if cursor.rowcount == 0:
-                conn.rollback()
+            if db.rowcount(result) == 0:
+                s.rollback()
                 raise KeyError(solution_id)
-            conn.execute(
-                "DELETE FROM prod_solution_dag WHERE prod_solution_id = ?",
-                (solution_id,),
+            s.execute(
+                sa.delete(ProdSolutionDag).where(ProdSolutionDag.prod_solution_id == solution_id)
             )
-            conn.execute(
-                "DELETE FROM prod_solution_architecture WHERE prod_solution_id = ?",
-                (solution_id,),
+            s.execute(
+                sa.delete(ProdSolutionArchitecture).where(
+                    ProdSolutionArchitecture.prod_solution_id == solution_id
+                )
             )
-            conn.commit()
+            s.commit()
 
     def get_current_dag(self, solution_id: str) -> dict[str, Any]:
         solution = self.get_prod_solution(solution_id)
@@ -379,59 +317,69 @@ class ProdSolutionStore:
         nodes_json = json.dumps(document.steps, ensure_ascii=False)
         edges_json = json.dumps([], ensure_ascii=False)
         viewport_json = json.dumps(document.viewport, ensure_ascii=False)
-        with self._connection() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT current_dag_version FROM prod_solution WHERE id = ?",
-                (solution_id,),
-            ).fetchone()
+        with self._write_lock, self._session() as s:
+            self._lock_solution_row(s, solution_id)
+            row = s.execute(
+                sa.select(ProdSolutionRow.current_dag_version).where(ProdSolutionRow.id == solution_id)
+            ).first()
             if row is None:
-                conn.commit()
+                s.commit()
                 raise KeyError(solution_id)
             current_version = int(row[0])
             if base_version != current_version:
-                conn.commit()
+                s.commit()
                 raise ValueError("version_conflict")
-            # 检查最新版本是否为 workspace 类型 → 原地更新
-            latest = conn.execute(
-                "SELECT version, change_type FROM prod_solution_dag "
-                "WHERE prod_solution_id = ? AND version = ?",
-                (solution_id, current_version),
-            ).fetchone()
+            latest = s.execute(
+                sa.select(ProdSolutionDag.version, ProdSolutionDag.change_type).where(
+                    ProdSolutionDag.prod_solution_id == solution_id,
+                    ProdSolutionDag.version == current_version,
+                )
+            ).first()
             if latest is not None and str(latest[1]) == "workspace":
-                conn.execute(
-                    """
-                    UPDATE prod_solution_dag
-                    SET nodes_json = ?, edges_json = ?, viewport_json = ?,
-                        change_message = ?, created_by = ?, created_at = ?
-                    WHERE prod_solution_id = ? AND version = ?
-                    """,
-                    (nodes_json, edges_json, viewport_json, message, user_id, now,
-                     solution_id, current_version),
+                s.execute(
+                    sa.update(ProdSolutionDag)
+                    .where(
+                        ProdSolutionDag.prod_solution_id == solution_id,
+                        ProdSolutionDag.version == current_version,
+                    )
+                    .values(
+                        nodes_json=nodes_json,
+                        edges_json=edges_json,
+                        viewport_json=viewport_json,
+                        change_message=message,
+                        created_by=user_id,
+                        created_at=now,
+                    )
                 )
-                conn.execute(
-                    "UPDATE prod_solution SET updated_at = ? WHERE id = ?",
-                    (now, solution_id),
+                s.execute(
+                    sa.update(ProdSolutionRow)
+                    .where(ProdSolutionRow.id == solution_id)
+                    .values(updated_at=now)
                 )
-                conn.commit()
+                s.commit()
                 return self.get_dag_version(solution_id, current_version)
-            # 否则新建 workspace 版本
             next_version = current_version + 1
-            conn.execute(
-                """
-                INSERT INTO prod_solution_dag (
-                    prod_solution_id, version, nodes_json, edges_json, viewport_json,
-                    change_message, change_type, rollback_from_version, is_published, created_by, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'workspace', NULL, 0, ?, ?)
-                """,
-                (solution_id, next_version, nodes_json, edges_json, viewport_json,
-                 message, user_id, now),
+            s.execute(
+                sa.insert(ProdSolutionDag).values(
+                    prod_solution_id=solution_id,
+                    version=next_version,
+                    nodes_json=nodes_json,
+                    edges_json=edges_json,
+                    viewport_json=viewport_json,
+                    change_message=message,
+                    change_type="workspace",
+                    rollback_from_version=None,
+                    is_published=False,
+                    created_by=user_id,
+                    created_at=now,
+                )
             )
-            conn.execute(
-                "UPDATE prod_solution SET current_dag_version = ?, updated_at = ? WHERE id = ?",
-                (next_version, now, solution_id),
+            s.execute(
+                sa.update(ProdSolutionRow)
+                .where(ProdSolutionRow.id == solution_id)
+                .values(current_dag_version=next_version, updated_at=now)
             )
-            conn.commit()
+            s.commit()
         return self.get_dag_version(solution_id, next_version)
 
     def publish_dag(
@@ -447,9 +395,8 @@ class ProdSolutionStore:
         if document is not None:
             self._validate_document(document)
         now = datetime.now(timezone.utc).isoformat()
-        with self._connection() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            # 确定内容来源
+        with self._write_lock, self._session() as s:
+            self._lock_solution_row(s, solution_id)
             if document is not None:
                 nodes_json = json.dumps(document.steps, ensure_ascii=False)
                 edges_json = json.dumps([], ensure_ascii=False)
@@ -457,50 +404,62 @@ class ProdSolutionStore:
             else:
                 target_version = version
                 if target_version is None:
-                    row = conn.execute(
-                        "SELECT current_dag_version FROM prod_solution WHERE id = ?",
-                        (solution_id,),
-                    ).fetchone()
+                    row = s.execute(
+                        sa.select(ProdSolutionRow.current_dag_version).where(
+                            ProdSolutionRow.id == solution_id
+                        )
+                    ).first()
                     if row is None:
-                        conn.commit()
+                        s.commit()
                         raise KeyError(solution_id)
                     target_version = int(row[0])
-                source = conn.execute(
-                    "SELECT nodes_json, edges_json, viewport_json FROM prod_solution_dag "
-                    "WHERE prod_solution_id = ? AND version = ?",
-                    (solution_id, target_version),
-                ).fetchone()
+                source = s.execute(
+                    sa.select(
+                        ProdSolutionDag.nodes_json,
+                        ProdSolutionDag.edges_json,
+                        ProdSolutionDag.viewport_json,
+                    ).where(
+                        ProdSolutionDag.prod_solution_id == solution_id,
+                        ProdSolutionDag.version == target_version,
+                    )
+                ).first()
                 if source is None:
-                    conn.commit()
+                    s.commit()
                     raise KeyError(f"{solution_id}:{target_version}")
                 nodes_json, edges_json, viewport_json = str(source[0]), str(source[1]), str(source[2])
-            current_row = conn.execute(
-                "SELECT current_dag_version FROM prod_solution WHERE id = ?",
-                (solution_id,),
-            ).fetchone()
+            current_row = s.execute(
+                sa.select(ProdSolutionRow.current_dag_version).where(ProdSolutionRow.id == solution_id)
+            ).first()
             if current_row is None:
-                conn.commit()
+                s.commit()
                 raise KeyError(solution_id)
             next_version = int(current_row[0]) + 1
-            conn.execute(
-                "UPDATE prod_solution_dag SET is_published = 0 WHERE prod_solution_id = ?",
-                (solution_id,),
+            s.execute(
+                sa.update(ProdSolutionDag)
+                .where(ProdSolutionDag.prod_solution_id == solution_id)
+                .values(is_published=False)
             )
-            conn.execute(
-                """
-                INSERT INTO prod_solution_dag (
-                    prod_solution_id, version, nodes_json, edges_json, viewport_json,
-                    change_message, change_type, rollback_from_version, is_published, created_by, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'publish', NULL, 1, ?, ?)
-                """,
-                (solution_id, next_version, nodes_json, edges_json, viewport_json,
-                 message or "发布", user_id, now),
+            s.execute(
+                sa.insert(ProdSolutionDag).values(
+                    prod_solution_id=solution_id,
+                    version=next_version,
+                    nodes_json=nodes_json,
+                    edges_json=edges_json,
+                    viewport_json=viewport_json,
+                    change_message=message or "发布",
+                    change_type="publish",
+                    rollback_from_version=None,
+                    is_published=True,
+                    created_by=user_id,
+                    created_at=now,
+                )
             )
-            conn.execute(
-                "UPDATE prod_solution SET current_dag_version = ?, updated_at = ?, status = 'published' WHERE id = ?",
-                (next_version, now, solution_id),
+            s.execute(
+                sa.update(ProdSolutionRow)
+                .where(ProdSolutionRow.id == solution_id)
+                .values(current_dag_version=next_version, updated_at=now, status="published")
             )
-            conn.commit()
+            s.commit()
         return self.get_dag_version(solution_id, next_version)
 
     def validate_dag(self, document: DagDocument) -> dict[str, Any]:
@@ -508,18 +467,15 @@ class ProdSolutionStore:
         return {"ok": not errors, "errors": errors}
 
     def list_versions(self, solution_id: str) -> list[dict[str, Any]]:
-        return self._list_document_versions(solution_id, table="prod_solution_dag")
+        return self._list_document_versions(solution_id, model=ProdSolutionDag)
 
     def delete_dag_version(self, solution_id: str, version: int) -> None:
         self._delete_document_version(
-            solution_id,
-            version,
-            table="prod_solution_dag",
-            current_key="current_dag_version",
+            solution_id, version, model=ProdSolutionDag, current_key="current_dag_version"
         )
 
     def get_dag_version(self, solution_id: str, version: int) -> dict[str, Any]:
-        row = self._get_document_version_row(solution_id, version, table="prod_solution_dag")
+        row = self._get_document_version_row(solution_id, version, model=ProdSolutionDag)
         return {
             "solution_id": solution_id,
             "version": int(row[0]),
@@ -546,7 +502,7 @@ class ProdSolutionStore:
             from_version=from_version,
             message=message or f"回滚自版本 {from_version}",
             user_id=user_id,
-            table="prod_solution_dag",
+            model=ProdSolutionDag,
             current_column="current_dag_version",
         )
         return self.get_dag_version(solution_id, next_version)
@@ -567,76 +523,76 @@ class ProdSolutionStore:
     ) -> dict[str, Any]:
         self._validate_architecture_document(document)
         now = datetime.now(timezone.utc).isoformat()
-        nodes_json = json.dumps(self._normalize_architecture_nodes(document.nodes, []), ensure_ascii=False)
+        nodes_json = json.dumps(
+            self._normalize_architecture_nodes(document.nodes, []), ensure_ascii=False
+        )
         edges_json = json.dumps([], ensure_ascii=False)
         viewport_json = json.dumps(document.viewport, ensure_ascii=False)
-        with self._connection() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT current_architecture_version FROM prod_solution WHERE id = ?",
-                (solution_id,),
-            ).fetchone()
+        with self._write_lock, self._session() as s:
+            self._lock_solution_row(s, solution_id)
+            row = s.execute(
+                sa.select(ProdSolutionRow.current_architecture_version).where(
+                    ProdSolutionRow.id == solution_id
+                )
+            ).first()
             if row is None:
-                conn.commit()
+                s.commit()
                 raise KeyError(solution_id)
             current_version = int(row[0])
             if base_version != current_version:
-                conn.commit()
+                s.commit()
                 raise ValueError("version_conflict")
-            latest = conn.execute(
-                "SELECT version, change_type FROM prod_solution_architecture "
-                "WHERE prod_solution_id = ? AND version = ?",
-                (solution_id, current_version),
-            ).fetchone()
+            latest = s.execute(
+                sa.select(ProdSolutionArchitecture.version, ProdSolutionArchitecture.change_type).where(
+                    ProdSolutionArchitecture.prod_solution_id == solution_id,
+                    ProdSolutionArchitecture.version == current_version,
+                )
+            ).first()
             if latest is not None and str(latest[1]) == "workspace":
-                conn.execute(
-                    """
-                    UPDATE prod_solution_architecture
-                    SET nodes_json = ?, edges_json = ?, viewport_json = ?,
-                        change_message = ?, created_by = ?, created_at = ?
-                    WHERE prod_solution_id = ? AND version = ?
-                    """,
-                    (
-                        nodes_json,
-                        edges_json,
-                        viewport_json,
-                        message,
-                        user_id,
-                        now,
-                        solution_id,
-                        current_version,
-                    ),
+                s.execute(
+                    sa.update(ProdSolutionArchitecture)
+                    .where(
+                        ProdSolutionArchitecture.prod_solution_id == solution_id,
+                        ProdSolutionArchitecture.version == current_version,
+                    )
+                    .values(
+                        nodes_json=nodes_json,
+                        edges_json=edges_json,
+                        viewport_json=viewport_json,
+                        change_message=message,
+                        created_by=user_id,
+                        created_at=now,
+                    )
                 )
-                conn.execute(
-                    "UPDATE prod_solution SET updated_at = ? WHERE id = ?",
-                    (now, solution_id),
+                s.execute(
+                    sa.update(ProdSolutionRow)
+                    .where(ProdSolutionRow.id == solution_id)
+                    .values(updated_at=now)
                 )
-                conn.commit()
+                s.commit()
                 return self.get_architecture_version(solution_id, current_version)
             next_version = current_version + 1
-            conn.execute(
-                """
-                INSERT INTO prod_solution_architecture (
-                    prod_solution_id, version, nodes_json, edges_json, viewport_json,
-                    change_message, change_type, rollback_from_version, is_published, created_by, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'workspace', NULL, 0, ?, ?)
-                """,
-                (
-                    solution_id,
-                    next_version,
-                    nodes_json,
-                    edges_json,
-                    viewport_json,
-                    message,
-                    user_id,
-                    now,
-                ),
+            s.execute(
+                sa.insert(ProdSolutionArchitecture).values(
+                    prod_solution_id=solution_id,
+                    version=next_version,
+                    nodes_json=nodes_json,
+                    edges_json=edges_json,
+                    viewport_json=viewport_json,
+                    change_message=message,
+                    change_type="workspace",
+                    rollback_from_version=None,
+                    is_published=False,
+                    created_by=user_id,
+                    created_at=now,
+                )
             )
-            conn.execute(
-                "UPDATE prod_solution SET current_architecture_version = ?, updated_at = ? WHERE id = ?",
-                (next_version, now, solution_id),
+            s.execute(
+                sa.update(ProdSolutionRow)
+                .where(ProdSolutionRow.id == solution_id)
+                .values(current_architecture_version=next_version, updated_at=now)
             )
-            conn.commit()
+            s.commit()
         return self.get_architecture_version(solution_id, next_version)
 
     def publish_architecture(
@@ -651,67 +607,75 @@ class ProdSolutionStore:
         if document is not None:
             self._validate_architecture_document(document)
         now = datetime.now(timezone.utc).isoformat()
-        with self._connection() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_lock, self._session() as s:
+            self._lock_solution_row(s, solution_id)
             if document is not None:
-                nodes_json = json.dumps(self._normalize_architecture_nodes(document.nodes, []), ensure_ascii=False)
+                nodes_json = json.dumps(
+                    self._normalize_architecture_nodes(document.nodes, []), ensure_ascii=False
+                )
                 edges_json = json.dumps([], ensure_ascii=False)
                 viewport_json = json.dumps(document.viewport, ensure_ascii=False)
             else:
                 target_version = version
                 if target_version is None:
-                    row = conn.execute(
-                        "SELECT current_architecture_version FROM prod_solution WHERE id = ?",
-                        (solution_id,),
-                    ).fetchone()
+                    row = s.execute(
+                        sa.select(ProdSolutionRow.current_architecture_version).where(
+                            ProdSolutionRow.id == solution_id
+                        )
+                    ).first()
                     if row is None:
-                        conn.commit()
+                        s.commit()
                         raise KeyError(solution_id)
                     target_version = int(row[0])
-                source = conn.execute(
-                    "SELECT nodes_json, edges_json, viewport_json FROM prod_solution_architecture "
-                    "WHERE prod_solution_id = ? AND version = ?",
-                    (solution_id, target_version),
-                ).fetchone()
+                source = s.execute(
+                    sa.select(
+                        ProdSolutionArchitecture.nodes_json,
+                        ProdSolutionArchitecture.edges_json,
+                        ProdSolutionArchitecture.viewport_json,
+                    ).where(
+                        ProdSolutionArchitecture.prod_solution_id == solution_id,
+                        ProdSolutionArchitecture.version == target_version,
+                    )
+                ).first()
                 if source is None:
-                    conn.commit()
+                    s.commit()
                     raise KeyError(f"{solution_id}:{target_version}")
                 nodes_json, edges_json, viewport_json = str(source[0]), str(source[1]), str(source[2])
-            current_row = conn.execute(
-                "SELECT current_architecture_version FROM prod_solution WHERE id = ?",
-                (solution_id,),
-            ).fetchone()
+            current_row = s.execute(
+                sa.select(ProdSolutionRow.current_architecture_version).where(
+                    ProdSolutionRow.id == solution_id
+                )
+            ).first()
             if current_row is None:
-                conn.commit()
+                s.commit()
                 raise KeyError(solution_id)
             next_version = int(current_row[0]) + 1
-            conn.execute(
-                "UPDATE prod_solution_architecture SET is_published = 0 WHERE prod_solution_id = ?",
-                (solution_id,),
+            s.execute(
+                sa.update(ProdSolutionArchitecture)
+                .where(ProdSolutionArchitecture.prod_solution_id == solution_id)
+                .values(is_published=False)
             )
-            conn.execute(
-                """
-                INSERT INTO prod_solution_architecture (
-                    prod_solution_id, version, nodes_json, edges_json, viewport_json,
-                    change_message, change_type, rollback_from_version, is_published, created_by, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'publish', NULL, 1, ?, ?)
-                """,
-                (
-                    solution_id,
-                    next_version,
-                    nodes_json,
-                    edges_json,
-                    viewport_json,
-                    message or "发布架构",
-                    user_id,
-                    now,
-                ),
+            s.execute(
+                sa.insert(ProdSolutionArchitecture).values(
+                    prod_solution_id=solution_id,
+                    version=next_version,
+                    nodes_json=nodes_json,
+                    edges_json=edges_json,
+                    viewport_json=viewport_json,
+                    change_message=message or "发布架构",
+                    change_type="publish",
+                    rollback_from_version=None,
+                    is_published=True,
+                    created_by=user_id,
+                    created_at=now,
+                )
             )
-            conn.execute(
-                "UPDATE prod_solution SET current_architecture_version = ?, updated_at = ?, status = 'published' WHERE id = ?",
-                (next_version, now, solution_id),
+            s.execute(
+                sa.update(ProdSolutionRow)
+                .where(ProdSolutionRow.id == solution_id)
+                .values(current_architecture_version=next_version, updated_at=now, status="published")
             )
-            conn.commit()
+            s.commit()
         return self.get_architecture_version(solution_id, next_version)
 
     def validate_architecture(self, document: ArchitectureDocument) -> dict[str, Any]:
@@ -719,14 +683,10 @@ class ProdSolutionStore:
         return {"ok": not errors, "errors": errors}
 
     def list_architecture_versions(self, solution_id: str) -> list[dict[str, Any]]:
-        return self._list_document_versions(solution_id, table="prod_solution_architecture")
+        return self._list_document_versions(solution_id, model=ProdSolutionArchitecture)
 
     def get_architecture_version(self, solution_id: str, version: int) -> dict[str, Any]:
-        row = self._get_document_version_row(
-            solution_id,
-            version,
-            table="prod_solution_architecture",
-        )
+        row = self._get_document_version_row(solution_id, version, model=ProdSolutionArchitecture)
         nodes = self._normalize_architecture_nodes(
             json.loads(str(row[1])),
             json.loads(str(row[2])) if row[2] else [],
@@ -748,7 +708,7 @@ class ProdSolutionStore:
         self._delete_document_version(
             solution_id,
             version,
-            table="prod_solution_architecture",
+            model=ProdSolutionArchitecture,
             current_key="current_architecture_version",
         )
 
@@ -765,23 +725,27 @@ class ProdSolutionStore:
             from_version=from_version,
             message=message or f"回滚架构自版本 {from_version}",
             user_id=user_id,
-            table="prod_solution_architecture",
+            model=ProdSolutionArchitecture,
             current_column="current_architecture_version",
         )
         return self.get_architecture_version(solution_id, next_version)
 
-    def _list_document_versions(self, solution_id: str, *, table: str) -> list[dict[str, Any]]:
+    def _list_document_versions(self, solution_id: str, *, model: type) -> list[dict[str, Any]]:
         self.get_prod_solution(solution_id)
-        with self._connection() as conn:
-            rows = conn.execute(
-                f"""
-                SELECT version, created_at, created_by, change_message, change_type, rollback_from_version, is_published
-                FROM {table}
-                WHERE prod_solution_id = ?
-                ORDER BY version DESC
-                """,
-                (solution_id,),
-            ).fetchall()
+        with self._session() as s:
+            rows = s.execute(
+                sa.select(
+                    model.version,
+                    model.created_at,
+                    model.created_by,
+                    model.change_message,
+                    model.change_type,
+                    model.rollback_from_version,
+                    model.is_published,
+                )
+                .where(model.prod_solution_id == solution_id)
+                .order_by(model.version.desc())
+            ).all()
         return [
             {
                 "version": int(row[0]),
@@ -800,19 +764,24 @@ class ProdSolutionStore:
         solution_id: str,
         version: int,
         *,
-        table: str,
+        model: type,
     ) -> Sequence[Any]:
         self.get_prod_solution(solution_id)
-        with self._connection() as conn:
-            row = conn.execute(
-                f"""
-                SELECT version, nodes_json, edges_json, viewport_json, created_at, created_by,
-                       change_message, change_type, rollback_from_version, is_published
-                FROM {table}
-                WHERE prod_solution_id = ? AND version = ?
-                """,
-                (solution_id, version),
-            ).fetchone()
+        with self._session() as s:
+            row = s.execute(
+                sa.select(
+                    model.version,
+                    model.nodes_json,
+                    model.edges_json,
+                    model.viewport_json,
+                    model.created_at,
+                    model.created_by,
+                    model.change_message,
+                    model.change_type,
+                    model.rollback_from_version,
+                    model.is_published,
+                ).where(model.prod_solution_id == solution_id, model.version == version)
+            ).first()
         if row is None:
             raise KeyError(f"{solution_id}:{version}")
         return row
@@ -822,20 +791,20 @@ class ProdSolutionStore:
         solution_id: str,
         version: int,
         *,
-        table: str,
+        model: type,
         current_key: str,
     ) -> None:
         solution = self.get_prod_solution(solution_id)
         if int(solution[current_key]) == version:
             raise ValueError("不能删除当前版本")
-        with self._connection() as conn:
-            cursor = conn.execute(
-                f"DELETE FROM {table} WHERE prod_solution_id = ? AND version = ?",
-                (solution_id, version),
+        with self._session() as s:
+            result = s.execute(
+                sa.delete(model).where(model.prod_solution_id == solution_id, model.version == version)
             )
-            if cursor.rowcount == 0:
+            if db.rowcount(result) == 0:
+                s.rollback()
                 raise KeyError(f"{solution_id}:{version}")
-            conn.commit()
+            s.commit()
 
     def _rollback_document_version(
         self,
@@ -844,55 +813,49 @@ class ProdSolutionStore:
         from_version: int,
         message: str,
         user_id: str,
-        table: str,
+        model: type,
         current_column: str,
     ) -> int:
         now = datetime.now(timezone.utc).isoformat()
-        with self._connection() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            source = conn.execute(
-                f"""
-                SELECT nodes_json, edges_json, viewport_json
-                FROM {table}
-                WHERE prod_solution_id = ? AND version = ?
-                """,
-                (solution_id, from_version),
-            ).fetchone()
+        with self._write_lock, self._session() as s:
+            self._lock_solution_row(s, solution_id)
+            source = s.execute(
+                sa.select(model.nodes_json, model.edges_json, model.viewport_json).where(
+                    model.prod_solution_id == solution_id, model.version == from_version
+                )
+            ).first()
             if source is None:
-                conn.commit()
+                s.commit()
                 raise KeyError(f"{solution_id}:{from_version}")
-            row = conn.execute(
-                f"SELECT {current_column} FROM prod_solution WHERE id = ?",
-                (solution_id,),
-            ).fetchone()
+            current_col = getattr(ProdSolutionRow, current_column)
+            row = s.execute(
+                sa.select(current_col).where(ProdSolutionRow.id == solution_id)
+            ).first()
             if row is None:
-                conn.commit()
+                s.commit()
                 raise KeyError(solution_id)
             next_version = int(row[0]) + 1
-            conn.execute(
-                f"""
-                INSERT INTO {table} (
-                    prod_solution_id, version, nodes_json, edges_json, viewport_json,
-                    change_message, change_type, rollback_from_version, is_published, created_by, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'rollback', ?, 0, ?, ?)
-                """,
-                (
-                    solution_id,
-                    next_version,
-                    str(source[0]),
-                    str(source[1]),
-                    str(source[2]),
-                    message,
-                    from_version,
-                    user_id,
-                    now,
-                ),
+            s.execute(
+                sa.insert(model).values(
+                    prod_solution_id=solution_id,
+                    version=next_version,
+                    nodes_json=str(source[0]),
+                    edges_json=str(source[1]),
+                    viewport_json=str(source[2]),
+                    change_message=message,
+                    change_type="rollback",
+                    rollback_from_version=from_version,
+                    is_published=False,
+                    created_by=user_id,
+                    created_at=now,
+                )
             )
-            conn.execute(
-                f"UPDATE prod_solution SET {current_column} = ?, updated_at = ? WHERE id = ?",
-                (next_version, now, solution_id),
+            s.execute(
+                sa.update(ProdSolutionRow)
+                .where(ProdSolutionRow.id == solution_id)
+                .values(**{current_column: next_version, "updated_at": now})
             )
-            conn.commit()
+            s.commit()
         return next_version
 
     @staticmethod
@@ -903,8 +866,7 @@ class ProdSolutionStore:
         normalized = [dict(node) for node in nodes]
         by_id = {str(node.get("id", "")): node for node in normalized}
         has_relation_fields = any(
-            "parent_id" in node or "dashed_parent_ids" in node
-            for node in normalized
+            "parent_id" in node or "dashed_parent_ids" in node for node in normalized
         )
         if not has_relation_fields and legacy_edges:
             for edge in legacy_edges:
@@ -927,18 +889,16 @@ class ProdSolutionStore:
         return normalized
 
     def update_session_id(self, solution_id: str, session_id: str, *, user_id: str) -> None:
-        with self._connection() as conn:
-            cursor = conn.execute(
-                """
-                UPDATE prod_solution
-                SET session_id = ?, updated_at = ?
-                WHERE id = ? AND created_by = ?
-                """,
-                (session_id, datetime.now(timezone.utc).isoformat(), solution_id, user_id),
+        with self._session() as s:
+            result = s.execute(
+                sa.update(ProdSolutionRow)
+                .where(ProdSolutionRow.id == solution_id, ProdSolutionRow.created_by == user_id)
+                .values(session_id=session_id, updated_at=datetime.now(timezone.utc).isoformat())
             )
-            if cursor.rowcount == 0:
+            if db.rowcount(result) == 0:
+                s.rollback()
                 raise KeyError(solution_id)
-            conn.commit()
+            s.commit()
 
     def _row_to_prod_solution(self, row: Sequence[Any]) -> dict[str, Any]:
         flow_session_id = str(row[10]) if len(row) > 10 and row[10] is not None else None
@@ -993,7 +953,12 @@ class ProdSolutionStore:
             # 检查 next 引用
             for ref_id in step.get("next", []):
                 if str(ref_id) not in id_set:
-                    errors.append({"code": "ref_missing", "message": f"步骤 {step.get('id')} 的 next 引用了不存在的 ID: {ref_id}"})
+                    errors.append(
+                        {
+                            "code": "ref_missing",
+                            "message": f"步骤 {step.get('id')} 的 next 引用了不存在的 ID: {ref_id}",
+                        }
+                    )
 
         return errors
 
@@ -1033,20 +998,37 @@ class ProdSolutionStore:
             if dashed_parent_ids is None:
                 dashed_parent_ids = []
             if not isinstance(dashed_parent_ids, list):
-                errors.append({"code": "invalid_dashed_parent_ids", "message": f"节点 {node_id} 的虚线汇报上级必须是数组"})
+                errors.append(
+                    {
+                        "code": "invalid_dashed_parent_ids",
+                        "message": f"节点 {node_id} 的虚线汇报上级必须是数组",
+                    }
+                )
                 continue
             for ref_id_raw in dashed_parent_ids:
                 ref_id = str(ref_id_raw)
                 if ref_id not in id_set:
-                    errors.append({"code": "dashed_parent_missing", "message": f"节点 {node_id} 的虚线汇报上级不存在"})
+                    errors.append(
+                        {"code": "dashed_parent_missing", "message": f"节点 {node_id} 的虚线汇报上级不存在"}
+                    )
                 if ref_id == node_id:
                     errors.append({"code": "self_dashed_parent", "message": "节点不能虚线汇报给自己"})
                 if ref_id == parent_id:
-                    errors.append({"code": "dashed_parent_is_direct_parent", "message": f"节点 {node_id} 的虚线汇报上级不能是直属上级"})
+                    errors.append(
+                        {
+                            "code": "dashed_parent_is_direct_parent",
+                            "message": f"节点 {node_id} 的虚线汇报上级不能是直属上级",
+                        }
+                    )
 
         roots = [str(node.get("id", "")) for node in document.nodes if node.get("parent_id") in (None, "")]
         if len(roots) != 1:
-            errors.append({"code": "invalid_root_count", "message": f"实线主树必须有且仅有一个根节点，当前有 {len(roots)} 个"})
+            errors.append(
+                {
+                    "code": "invalid_root_count",
+                    "message": f"实线主树必须有且仅有一个根节点，当前有 {len(roots)} 个",
+                }
+            )
         if self._has_solid_cycle(node_ids, solid_children):
             errors.append({"code": "solid_cycle", "message": "实线主树不能形成环"})
         return errors

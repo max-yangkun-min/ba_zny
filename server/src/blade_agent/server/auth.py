@@ -1,8 +1,12 @@
-"""SQLite-backed user store and authenticated user model."""
+"""User store and authenticated user model — SQLAlchemy ORM 版。
+
+SQLite 默认(与旧行为一致);配 ``BLADE_AGENT_DATABASE_URL`` 后可切 PostgreSQL，
+schema 由 Alembic(``server/alembic/``)管理。对外方法签名与旧的裸 sqlite3 版本
+保持一致，调用方(deps.py / auth_setup.py 等)零改动。
+"""
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import json
 import secrets
 import sqlite3
@@ -13,11 +17,23 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from blade_agent.host.sqlite_utils import connect_sqlite
+import sqlalchemy as sa
 from pydantic import BaseModel
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
 
+from . import db
+from .db_models import (
+    AuthUser,
+    Base,
+    OAuthAccount,
+    UserAdmin,
+    UserBizRoleWhitelist,
+    UserEnvBucket,
+    UserPreference,
+)
 from .oauth.models import OAuthUserInfo
-
 
 # 哨兵 user_id：平台级环境变量桶的归属（所有真实 user_id 为 UUID，不会撞）。
 # 平台桶在合并优先级中位于最低，能被用户 global / skill 桶 / runtime_env 等覆盖。
@@ -48,142 +64,47 @@ class OAuthProvisionResult:
 
 
 class UserDB:
-    """SQLite-backed user store. Uses the same DB as sessions."""
+    """SQLite/PostgreSQL 通用的用户存储（ORM）。与 sessions 共用同一个物理库。"""
 
     def __init__(self, db_path: Path, conn: sqlite3.Connection | None = None) -> None:
         self._db_path = db_path
-        self._external_conn = conn
-        self._conn_lock = threading.Lock()
-        with self._connection() as active_conn:
-            self._ensure_schema(active_conn)
+        self._admin_bootstrap_lock = threading.Lock()
+        if conn is not None:
+            # 测试专用路径：调用方注入了独立连接（通常是 ``:memory:``），与共享
+            # engine 缓存完全隔离——db_path 在这个分支只作展示用，不参与 URL
+            # 解析（多个测试可共用同一个 db_path 常量而互不串数据）。
+            engine = sa.create_engine(
+                "sqlite://", creator=lambda: conn, poolclass=StaticPool, future=True
+            )
+            Base.metadata.create_all(engine, checkfirst=True)
+            self._sessionmaker = sessionmaker(
+                bind=engine, autoflush=False, expire_on_commit=False, future=True
+            )
+        else:
+            self._sessionmaker = db.get_sessionmaker(db_path)
+            if db.is_sqlite(db_path):
+                self._ensure_sqlite_legacy_columns()
 
-    def _connect(self) -> sqlite3.Connection:
-        return connect_sqlite(
-            self._db_path,
-            pragmas=("PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"),
-        )
+    def _session(self) -> Session:
+        return self._sessionmaker()
 
-    @contextmanager
-    def _connection(self):
-        if self._external_conn is not None:
-            with self._conn_lock:
-                yield self._external_conn
-            return
-        conn = self._connect()
-        try:
-            yield conn
-        finally:
-            conn.close()
+    def _ensure_sqlite_legacy_columns(self) -> None:
+        """给存量 SQLite 库补历史 ALTER 加的列。``create_all`` 不会给已存在的
+        表加列——老库若缺这两列，首次读写会报 ``no such column``。"""
+        engine = db.get_engine(self._db_path)
+        with engine.begin() as conn:
+            for table, column, decl in (
+                ("users", "avatar_url", "TEXT"),
+                ("user_api_keys", "plaintext", "TEXT"),
+            ):
+                try:
+                    conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+                except Exception:  # noqa: BLE001 — duplicate column：已存在，忽略
+                    pass
 
-    def _ensure_schema(self, conn: sqlite3.Connection) -> None:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS users (
-                id TEXT PRIMARY KEY,
-                username TEXT UNIQUE NOT NULL,
-                password_hash TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL
-            )
-            """
-        )
-        try:
-            conn.execute("ALTER TABLE users ADD COLUMN avatar_url TEXT")
-        except sqlite3.OperationalError as exc:
-            if "duplicate column name" not in str(exc).lower():
-                raise
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS oauth_accounts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id TEXT NOT NULL,
-                provider TEXT NOT NULL,
-                provider_user_id TEXT NOT NULL,
-                union_id TEXT,
-                provider_username TEXT,
-                avatar_url TEXT,
-                created_at TEXT NOT NULL,
-                UNIQUE(provider, provider_user_id)
-            )
-            """
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_oauth_accounts_user_id ON oauth_accounts(user_id)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_oauth_accounts_union_id ON oauth_accounts(union_id)"
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS user_preferences (
-                user_id TEXT NOT NULL,
-                key TEXT NOT NULL,
-                value TEXT NOT NULL,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (user_id, key)
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS user_env_bucket (
-                user_id TEXT NOT NULL,
-                bucket TEXT NOT NULL,
-                env_json TEXT NOT NULL,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (user_id, bucket)
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS user_admins (
-                user_id TEXT PRIMARY KEY,
-                source TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS user_biz_role_whitelist (
-                user_id TEXT NOT NULL,
-                solution_id TEXT NOT NULL,
-                biz_role_id TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                PRIMARY KEY (user_id, solution_id, biz_role_id)
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS user_api_keys (
-                id           TEXT PRIMARY KEY,
-                user_id      TEXT NOT NULL,
-                name         TEXT NOT NULL,
-                key_hash     TEXT NOT NULL UNIQUE,
-                key_prefix   TEXT NOT NULL,
-                key_suffix   TEXT NOT NULL,
-                created_at   TEXT NOT NULL,
-                last_used_at TEXT,
-                revoked_at   TEXT,
-                plaintext    TEXT
-            )
-            """
-        )
-        try:
-            conn.execute("ALTER TABLE user_api_keys ADD COLUMN plaintext TEXT")
-        except sqlite3.OperationalError as exc:
-            if "duplicate column name" not in str(exc).lower():
-                raise
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_user_api_keys_user "
-            "ON user_api_keys(user_id, revoked_at)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_user_api_keys_hash_active "
-            "ON user_api_keys(key_hash) WHERE revoked_at IS NULL"
-        )
-        conn.commit()
+    # ------------------------------------------------------------------
+    # Admin
+    # ------------------------------------------------------------------
 
     def ensure_admin_from_env_or_bootstrap(
         self,
@@ -198,107 +119,142 @@ class UserDB:
             admin_emails if admin_emails is not None else _env_set("BLADE_ADMIN_EMAILS", lower=True)
         )
         normalized_email = (email or "").strip().lower()
-        with self._connection() as conn:
-            if user_id in configured_ids or (normalized_email and normalized_email in configured_emails):
-                self._grant_admin_with_conn(conn, user_id, "env")
-                conn.commit()
-                return True
-            conn.execute("BEGIN IMMEDIATE")
-            if self._is_admin_with_conn(conn, user_id):
-                conn.commit()
-                return True
-            if self._admin_count_with_conn(conn) == 0:
-                self._grant_admin_with_conn(conn, user_id, "bootstrap")
-                conn.commit()
-                return True
-            conn.commit()
-            return False
+        if user_id in configured_ids or (normalized_email and normalized_email in configured_emails):
+            with self._session() as s:
+                self._grant_admin(s, user_id, "env")
+                s.commit()
+            return True
+
+        # 原 BEGIN IMMEDIATE 保护的是从这里开始的"判断 admin_count==0 + 写入"——
+        # 单进程用 Lock 序列化；PG 下额外拿 advisory lock 防跨进程 bootstrap 竞态。
+        with self._admin_bootstrap_lock:
+            with self._session() as s:
+                if db.is_postgresql(s):
+                    s.execute(
+                        sa.text("SELECT pg_advisory_xact_lock(:k)"),
+                        {"k": db.PG_ADMIN_BOOTSTRAP_LOCK_KEY},
+                    )
+                if self._is_admin(s, user_id):
+                    s.commit()
+                    return True
+                if self._admin_count(s) == 0:
+                    self._grant_admin(s, user_id, "bootstrap")
+                    s.commit()
+                    return True
+                s.commit()
+                return False
 
     def is_admin(self, user_id: str) -> bool:
-        with self._connection() as conn:
-            return self._is_admin_with_conn(conn, user_id)
+        with self._session() as s:
+            return self._is_admin(s, user_id)
 
     def grant_admin(self, user_id: str, *, source: str = "manual") -> None:
-        with self._connection() as conn:
-            self._grant_admin_with_conn(conn, user_id, source)
-            conn.commit()
+        with self._session() as s:
+            self._grant_admin(s, user_id, source)
+            s.commit()
 
     def revoke_admin(self, user_id: str) -> None:
-        with self._connection() as conn:
-            if self._admin_count_with_conn(conn) <= 1 and self._is_admin_with_conn(conn, user_id):
+        with self._session() as s:
+            if self._admin_count(s) <= 1 and self._is_admin(s, user_id):
                 raise ValueError("cannot revoke the last admin")
-            conn.execute("DELETE FROM user_admins WHERE user_id = ?", (user_id,))
-            conn.commit()
+            s.execute(sa.delete(UserAdmin).where(UserAdmin.user_id == user_id))
+            s.commit()
 
     def list_admins(self) -> list[dict[str, str]]:
-        with self._connection() as conn:
-            rows = conn.execute(
-                "SELECT user_id, source, created_at FROM user_admins ORDER BY created_at ASC"
-            ).fetchall()
-        return [{"user_id": str(row[0]), "source": str(row[1]), "created_at": str(row[2])} for row in rows]
+        with self._session() as s:
+            rows = s.execute(
+                sa.select(UserAdmin.user_id, UserAdmin.source, UserAdmin.created_at).order_by(
+                    UserAdmin.created_at.asc()
+                )
+            ).all()
+        return [{"user_id": str(r[0]), "source": str(r[1]), "created_at": str(r[2])} for r in rows]
+
+    def _grant_admin(self, s: Session, user_id: str, source: str) -> None:
+        stmt = db.dialect_insert(s)(UserAdmin).values(
+            user_id=user_id, source=source, created_at=datetime.now(timezone.utc).isoformat()
+        )
+        stmt = stmt.on_conflict_do_nothing(index_elements=["user_id"])
+        s.execute(stmt)
+
+    def _is_admin(self, s: Session, user_id: str) -> bool:
+        return s.get(UserAdmin, user_id) is not None
+
+    def _admin_count(self, s: Session) -> int:
+        return int(s.execute(sa.select(sa.func.count()).select_from(UserAdmin)).scalar_one())
+
+    # ------------------------------------------------------------------
+    # Biz role whitelist
+    # ------------------------------------------------------------------
 
     def get_biz_role_whitelist(self, user_id: str, solution_id: str) -> list[str] | None:
-        with self._connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT biz_role_id FROM user_biz_role_whitelist
-                WHERE user_id = ? AND solution_id = ?
-                ORDER BY biz_role_id ASC
-                """,
-                (user_id, solution_id),
-            ).fetchall()
-        return None if not rows else [str(row[0]) for row in rows]
+        with self._session() as s:
+            rows = s.execute(
+                sa.select(UserBizRoleWhitelist.biz_role_id)
+                .where(
+                    UserBizRoleWhitelist.user_id == user_id,
+                    UserBizRoleWhitelist.solution_id == solution_id,
+                )
+                .order_by(UserBizRoleWhitelist.biz_role_id.asc())
+            ).all()
+        return None if not rows else [str(r[0]) for r in rows]
 
-    def set_biz_role_whitelist(
-        self,
-        user_id: str,
-        solution_id: str,
-        biz_role_ids: list[str],
-    ) -> None:
+    def set_biz_role_whitelist(self, user_id: str, solution_id: str, biz_role_ids: list[str]) -> None:
         now = datetime.now(timezone.utc).isoformat()
         unique_ids = sorted({role_id.strip() for role_id in biz_role_ids if role_id.strip()})
-        with self._connection() as conn:
-            conn.execute(
-                "DELETE FROM user_biz_role_whitelist WHERE user_id = ? AND solution_id = ?",
-                (user_id, solution_id),
+        with self._session() as s:
+            s.execute(
+                sa.delete(UserBizRoleWhitelist).where(
+                    UserBizRoleWhitelist.user_id == user_id,
+                    UserBizRoleWhitelist.solution_id == solution_id,
+                )
             )
-            conn.executemany(
-                """
-                INSERT INTO user_biz_role_whitelist (user_id, solution_id, biz_role_id, created_at)
-                VALUES (?, ?, ?, ?)
-                """,
-                [(user_id, solution_id, role_id, now) for role_id in unique_ids],
-            )
-            conn.commit()
+            if unique_ids:
+                s.execute(
+                    sa.insert(UserBizRoleWhitelist),
+                    [
+                        {
+                            "user_id": user_id,
+                            "solution_id": solution_id,
+                            "biz_role_id": role_id,
+                            "created_at": now,
+                        }
+                        for role_id in unique_ids
+                    ],
+                )
+            s.commit()
+
+    # ------------------------------------------------------------------
+    # Preferences / env buckets
+    # ------------------------------------------------------------------
 
     def get_preference(self, user_id: str, key: str) -> str | None:
-        with self._connection() as conn:
-            row = conn.execute(
-                "SELECT value FROM user_preferences WHERE user_id = ? AND key = ?",
-                (user_id, key),
-            ).fetchone()
-            return None if row is None else str(row[0])
+        with self._session() as s:
+            row = s.execute(
+                sa.select(UserPreference.value).where(
+                    UserPreference.user_id == user_id, UserPreference.key == key
+                )
+            ).first()
+        return None if row is None else str(row[0])
 
     def set_preference(self, user_id: str, key: str, value: str) -> None:
-        with self._connection() as conn:
-            conn.execute(
-                """
-                INSERT INTO user_preferences (user_id, key, value, updated_at)
-                VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-                ON CONFLICT(user_id, key) DO UPDATE SET
-                    value = excluded.value,
-                    updated_at = CURRENT_TIMESTAMP
-                """,
-                (user_id, key, value),
+        with self._session() as s:
+            stmt = db.dialect_insert(s)(UserPreference).values(
+                user_id=user_id, key=key, value=value, updated_at=sa.func.now()
             )
-            conn.commit()
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["user_id", "key"],
+                set_={"value": stmt.excluded.value, "updated_at": sa.func.now()},
+            )
+            s.execute(stmt)
+            s.commit()
 
     def get_env_bucket(self, user_id: str, bucket: str) -> dict[str, str]:
-        with self._connection() as conn:
-            row = conn.execute(
-                "SELECT env_json FROM user_env_bucket WHERE user_id = ? AND bucket = ?",
-                (user_id, bucket),
-            ).fetchone()
+        with self._session() as s:
+            row = s.execute(
+                sa.select(UserEnvBucket.env_json).where(
+                    UserEnvBucket.user_id == user_id, UserEnvBucket.bucket == bucket
+                )
+            ).first()
         if row is None:
             return {}
         try:
@@ -311,25 +267,24 @@ class UserDB:
 
     def set_env_bucket(self, user_id: str, bucket: str, env: dict[str, str]) -> None:
         env_json = json.dumps({str(k): str(v) for k, v in env.items()}, ensure_ascii=False)
-        with self._connection() as conn:
-            conn.execute(
-                """
-                INSERT INTO user_env_bucket (user_id, bucket, env_json, updated_at)
-                VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-                ON CONFLICT(user_id, bucket) DO UPDATE SET
-                    env_json = excluded.env_json,
-                    updated_at = CURRENT_TIMESTAMP
-                """,
-                (user_id, bucket, env_json),
+        with self._session() as s:
+            stmt = db.dialect_insert(s)(UserEnvBucket).values(
+                user_id=user_id, bucket=bucket, env_json=env_json, updated_at=sa.func.now()
             )
-            conn.commit()
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["user_id", "bucket"],
+                set_={"env_json": stmt.excluded.env_json, "updated_at": sa.func.now()},
+            )
+            s.execute(stmt)
+            s.commit()
 
     def list_env_buckets(self, user_id: str) -> dict[str, dict[str, str]]:
-        with self._connection() as conn:
-            rows = conn.execute(
-                "SELECT bucket, env_json FROM user_env_bucket WHERE user_id = ? ORDER BY bucket ASC",
-                (user_id,),
-            ).fetchall()
+        with self._session() as s:
+            rows = s.execute(
+                sa.select(UserEnvBucket.bucket, UserEnvBucket.env_json)
+                .where(UserEnvBucket.user_id == user_id)
+                .order_by(UserEnvBucket.bucket.asc())
+            ).all()
         result: dict[str, dict[str, str]] = {}
         for bucket, env_json in rows:
             try:
@@ -341,54 +296,48 @@ class UserDB:
         return result
 
     def delete_env_bucket(self, user_id: str, bucket: str) -> None:
-        with self._connection() as conn:
-            conn.execute(
-                "DELETE FROM user_env_bucket WHERE user_id = ? AND bucket = ?",
-                (user_id, bucket),
+        with self._session() as s:
+            s.execute(
+                sa.delete(UserEnvBucket).where(
+                    UserEnvBucket.user_id == user_id, UserEnvBucket.bucket == bucket
+                )
             )
-            conn.commit()
+            s.commit()
+
+    # ------------------------------------------------------------------
+    # Users / OAuth
+    # ------------------------------------------------------------------
 
     def get_by_id(self, user_id: str) -> User | None:
-        with self._connection() as conn:
-            return self._get_by_id_with_conn(conn, user_id)
+        with self._session() as s:
+            return self._get_by_id(s, user_id)
 
     def list_user_ids(self) -> list[str]:
-        with self._connection() as conn:
-            rows = conn.execute("SELECT id FROM users ORDER BY created_at ASC").fetchall()
-        return [str(row[0]) for row in rows if row and row[0] is not None]
+        with self._session() as s:
+            rows = s.execute(sa.select(AuthUser.id).order_by(AuthUser.created_at.asc())).all()
+        return [str(r[0]) for r in rows if r and r[0] is not None]
 
-    def _get_by_id_with_conn(self, conn: sqlite3.Connection, user_id: str) -> User | None:
-        row = conn.execute(
-            "SELECT id, username, avatar_url, created_at FROM users WHERE id = ?",
-            (user_id,),
-        ).fetchone()
+    def _get_by_id(self, s: Session, user_id: str) -> User | None:
+        row = s.execute(
+            sa.select(AuthUser.id, AuthUser.username, AuthUser.avatar_url, AuthUser.created_at).where(
+                AuthUser.id == user_id
+            )
+        ).first()
         if not row:
             return None
         return User(
-            id=row[0],
-            username=row[1],
-            avatar_url=row[2],
-            created_at=datetime.fromisoformat(row[3]),
+            id=row[0], username=row[1], avatar_url=row[2], created_at=datetime.fromisoformat(row[3])
         )
 
     def create_oauth_user(
-        self,
-        username: str,
-        avatar_url: str | None = None,
-        *,
-        user_id: str | None = None,
+        self, username: str, avatar_url: str | None = None, *, user_id: str | None = None
     ) -> User:
-        with self._connection() as conn:
-            return self._create_oauth_user_with_conn(
-                conn,
-                username,
-                avatar_url,
-                user_id=user_id,
-            )
+        with self._session() as s:
+            return self._create_oauth_user(s, username, avatar_url, user_id=user_id)
 
-    def _create_oauth_user_with_conn(
+    def _create_oauth_user(
         self,
-        conn: sqlite3.Connection,
+        s: Session,
         username: str,
         avatar_url: str | None = None,
         *,
@@ -397,15 +346,18 @@ class UserDB:
         resolved_user_id = user_id or uuid.uuid4().hex[:12]
         now = datetime.now(timezone.utc).isoformat()
         try:
-            conn.execute(
-                """
-                INSERT INTO users (id, username, password_hash, avatar_url, created_at)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (resolved_user_id, username, "", avatar_url, now),
+            s.execute(
+                sa.insert(AuthUser).values(
+                    id=resolved_user_id,
+                    username=username,
+                    password_hash="",
+                    avatar_url=avatar_url,
+                    created_at=now,
+                )
             )
-            conn.commit()
-        except sqlite3.IntegrityError as exc:
+            s.commit()
+        except IntegrityError as exc:
+            s.rollback()
             raise ValueError(f"Username '{username}' already exists") from exc
         return User(
             id=resolved_user_id,
@@ -418,221 +370,146 @@ class UserDB:
         return self.find_or_create_oauth_user_with_result(provider, info).user
 
     def find_or_create_oauth_user_with_result(
-        self,
-        provider: str,
-        info: OAuthUserInfo,
+        self, provider: str, info: OAuthUserInfo
     ) -> OAuthProvisionResult:
-        with self._connection() as conn:
-            row = conn.execute(
-                """
-                SELECT user_id
-                FROM oauth_accounts
-                WHERE provider = ? AND provider_user_id = ?
-                """,
-                (provider, info.provider_user_id),
-            ).fetchone()
+        with self._session() as s:
+            row = s.execute(
+                sa.select(OAuthAccount.user_id).where(
+                    OAuthAccount.provider == provider,
+                    OAuthAccount.provider_user_id == info.provider_user_id,
+                )
+            ).first()
             if row:
                 existing_user_id = str(row[0])
-                user = self._get_by_id_with_conn(conn, existing_user_id)
+                user = self._get_by_id(s, existing_user_id)
                 if user is None:
-                    user = self._create_oauth_user_with_conn(
-                        conn,
-                        self._ensure_unique_username_with_conn(conn, info.username),
+                    user = self._create_oauth_user(
+                        s,
+                        self._ensure_unique_username(s, info.username),
                         info.avatar_url,
                         user_id=existing_user_id,
                     )
-                self._link_oauth_with_conn(conn, existing_user_id, provider, info)
-                synced = self._sync_user_profile_with_conn(
-                    conn,
-                    existing_user_id,
-                    username=info.username,
-                    avatar_url=info.avatar_url,
+                self._link_oauth(s, existing_user_id, provider, info)
+                synced = self._sync_user_profile(
+                    s, existing_user_id, username=info.username, avatar_url=info.avatar_url
                 )
                 return OAuthProvisionResult(synced or user, False)
 
             preferred_user_id: str | None = None
-            if provider == "casdoor" and self._get_by_id_with_conn(conn, info.provider_user_id) is None:
+            if provider == "casdoor" and self._get_by_id(s, info.provider_user_id) is None:
                 preferred_user_id = info.provider_user_id
 
-            user = self._create_oauth_user_with_conn(
-                conn,
-                self._ensure_unique_username_with_conn(conn, info.username),
+            user = self._create_oauth_user(
+                s,
+                self._ensure_unique_username(s, info.username),
                 info.avatar_url,
                 user_id=preferred_user_id,
             )
-            self._link_oauth_with_conn(conn, user.id, provider, info)
-            synced = self._sync_user_profile_with_conn(
-                conn,
-                user.id,
-                username=info.username,
-                avatar_url=info.avatar_url,
+            self._link_oauth(s, user.id, provider, info)
+            synced = self._sync_user_profile(
+                s, user.id, username=info.username, avatar_url=info.avatar_url
             )
             return OAuthProvisionResult(synced or user, True)
 
     def ensure_casdoor_user(
-        self,
-        casdoor_sub: str,
-        username: str,
-        avatar_url: str | None = None,
+        self, casdoor_sub: str, username: str, avatar_url: str | None = None
     ) -> User:
         return self.ensure_casdoor_user_with_result(casdoor_sub, username, avatar_url).user
 
     def ensure_casdoor_user_with_result(
-        self,
-        casdoor_sub: str,
-        username: str,
-        avatar_url: str | None = None,
+        self, casdoor_sub: str, username: str, avatar_url: str | None = None
     ) -> OAuthProvisionResult:
         return self.find_or_create_oauth_user_with_result(
             "casdoor",
-            OAuthUserInfo(
-                provider_user_id=casdoor_sub,
-                username=username,
-                avatar_url=avatar_url,
-            ),
+            OAuthUserInfo(provider_user_id=casdoor_sub, username=username, avatar_url=avatar_url),
         )
 
     def get_casdoor_subject_for_user(self, user_id: str) -> str | None:
         """Return the Casdoor subject currently bound to a local user."""
-        with self._connection() as conn:
-            row = conn.execute(
-                """
-                SELECT provider_user_id
-                FROM oauth_accounts
-                WHERE provider = 'casdoor' AND user_id = ?
-                ORDER BY id ASC
-                LIMIT 1
-                """,
-                (user_id,),
-            ).fetchone()
+        with self._session() as s:
+            row = s.execute(
+                sa.select(OAuthAccount.provider_user_id)
+                .where(OAuthAccount.provider == "casdoor", OAuthAccount.user_id == user_id)
+                .order_by(OAuthAccount.id.asc())
+                .limit(1)
+            ).first()
         if row is None or row[0] is None:
             return None
         return str(row[0])
 
     def update_avatar(self, user_id: str, avatar_url: str | None) -> None:
-        with self._connection() as conn:
-            conn.execute(
-                "UPDATE users SET avatar_url = ? WHERE id = ?",
-                (avatar_url, user_id),
-            )
-            conn.commit()
+        with self._session() as s:
+            s.execute(sa.update(AuthUser).where(AuthUser.id == user_id).values(avatar_url=avatar_url))
+            s.commit()
 
-    def ensure_unique_username(
-        self,
-        base_name: str,
-        *,
-        exclude_user_id: str | None = None,
-    ) -> str:
-        with self._connection() as conn:
-            return self._ensure_unique_username_with_conn(
-                conn,
-                base_name,
-                exclude_user_id=exclude_user_id,
-            )
+    def ensure_unique_username(self, base_name: str, *, exclude_user_id: str | None = None) -> str:
+        with self._session() as s:
+            return self._ensure_unique_username(s, base_name, exclude_user_id=exclude_user_id)
 
-    def _ensure_unique_username_with_conn(
-        self,
-        conn: sqlite3.Connection,
-        base_name: str,
-        *,
-        exclude_user_id: str | None = None,
+    def _ensure_unique_username(
+        self, s: Session, base_name: str, *, exclude_user_id: str | None = None
     ) -> str:
         base = base_name.strip() or "user"
         candidate = base
-        if not self._username_exists_with_conn(conn, candidate, exclude_user_id=exclude_user_id):
+        if not self._username_exists(s, candidate, exclude_user_id=exclude_user_id):
             return candidate
         while True:
             candidate = f"{base}_{secrets.token_hex(2)}"
-            if not self._username_exists_with_conn(conn, candidate, exclude_user_id=exclude_user_id):
+            if not self._username_exists(s, candidate, exclude_user_id=exclude_user_id):
                 return candidate
 
-    def _link_oauth_with_conn(
-        self,
-        conn: sqlite3.Connection,
-        user_id: str,
-        provider: str,
-        info: OAuthUserInfo,
-    ) -> None:
-        existing = conn.execute(
-            """
-            SELECT user_id
-            FROM oauth_accounts
-            WHERE provider = ? AND provider_user_id = ?
-            """,
-            (provider, info.provider_user_id),
-        ).fetchone()
-        if existing:
-            conn.execute(
-                """
-                UPDATE oauth_accounts
-                SET user_id = ?,
-                    union_id = ?,
-                    provider_username = ?,
-                    avatar_url = ?
-                WHERE provider = ? AND provider_user_id = ?
-                """,
-                (
-                    user_id,
-                    info.union_id,
-                    info.username,
-                    info.avatar_url,
-                    provider,
-                    info.provider_user_id,
-                ),
+    def _link_oauth(self, s: Session, user_id: str, provider: str, info: OAuthUserInfo) -> None:
+        existing = s.execute(
+            sa.select(OAuthAccount.user_id).where(
+                OAuthAccount.provider == provider, OAuthAccount.provider_user_id == info.provider_user_id
             )
-            conn.commit()
+        ).first()
+        if existing:
+            s.execute(
+                sa.update(OAuthAccount)
+                .where(
+                    OAuthAccount.provider == provider,
+                    OAuthAccount.provider_user_id == info.provider_user_id,
+                )
+                .values(
+                    user_id=user_id,
+                    union_id=info.union_id,
+                    provider_username=info.username,
+                    avatar_url=info.avatar_url,
+                )
+            )
+            s.commit()
             return
 
         now = datetime.now(timezone.utc).isoformat()
-        conn.execute(
-            """
-            INSERT INTO oauth_accounts (
-                user_id,
-                provider,
-                provider_user_id,
-                union_id,
-                provider_username,
-                avatar_url,
-                created_at
+        s.execute(
+            sa.insert(OAuthAccount).values(
+                user_id=user_id,
+                provider=provider,
+                provider_user_id=info.provider_user_id,
+                union_id=info.union_id,
+                provider_username=info.username,
+                avatar_url=info.avatar_url,
+                created_at=now,
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                user_id,
-                provider,
-                info.provider_user_id,
-                info.union_id,
-                info.username,
-                info.avatar_url,
-                now,
-            ),
         )
-        conn.commit()
+        s.commit()
 
     def sync_user_profile(
-        self,
-        user_id: str,
-        *,
-        username: str | None = None,
-        avatar_url: str | None = None,
+        self, user_id: str, *, username: str | None = None, avatar_url: str | None = None
     ) -> User | None:
-        with self._connection() as conn:
-            return self._sync_user_profile_with_conn(
-                conn,
-                user_id,
-                username=username,
-                avatar_url=avatar_url,
-            )
+        with self._session() as s:
+            return self._sync_user_profile(s, user_id, username=username, avatar_url=avatar_url)
 
-    def _sync_user_profile_with_conn(
+    def _sync_user_profile(
         self,
-        conn: sqlite3.Connection,
+        s: Session,
         user_id: str,
         *,
         username: str | None = None,
         avatar_url: str | None = None,
     ) -> User | None:
-        current = self._get_by_id_with_conn(conn, user_id)
+        current = self._get_by_id(s, user_id)
         if current is None:
             return None
 
@@ -643,59 +520,27 @@ class UserDB:
                 f"{desired}_"
             )
             if not already_using_desired_base:
-                next_username = self._ensure_unique_username_with_conn(
-                    conn,
-                    desired,
-                    exclude_user_id=user_id,
-                )
+                next_username = self._ensure_unique_username(s, desired, exclude_user_id=user_id)
 
         next_avatar = avatar_url if avatar_url is not None else current.avatar_url
         if next_username == current.username and next_avatar == current.avatar_url:
             return current
 
-        conn.execute(
-            "UPDATE users SET username = ?, avatar_url = ? WHERE id = ?",
-            (next_username, next_avatar, user_id),
+        s.execute(
+            sa.update(AuthUser)
+            .where(AuthUser.id == user_id)
+            .values(username=next_username, avatar_url=next_avatar)
         )
-        conn.commit()
-        return self._get_by_id_with_conn(conn, user_id)
+        s.commit()
+        return self._get_by_id(s, user_id)
 
-    def _username_exists_with_conn(
-        self,
-        conn: sqlite3.Connection,
-        username: str,
-        *,
-        exclude_user_id: str | None = None,
+    def _username_exists(
+        self, s: Session, username: str, *, exclude_user_id: str | None = None
     ) -> bool:
-        if exclude_user_id is None:
-            row = conn.execute(
-                "SELECT 1 FROM users WHERE username = ?",
-                (username,),
-            ).fetchone()
-        else:
-            row = conn.execute(
-                "SELECT 1 FROM users WHERE username = ? AND id != ?",
-                (username, exclude_user_id),
-            ).fetchone()
-        return row is not None
-
-    def _grant_admin_with_conn(self, conn: sqlite3.Connection, user_id: str, source: str) -> None:
-        conn.execute(
-            """
-            INSERT INTO user_admins (user_id, source, created_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT(user_id) DO NOTHING
-            """,
-            (user_id, source, datetime.now(timezone.utc).isoformat()),
-        )
-
-    def _is_admin_with_conn(self, conn: sqlite3.Connection, user_id: str) -> bool:
-        row = conn.execute("SELECT 1 FROM user_admins WHERE user_id = ?", (user_id,)).fetchone()
-        return row is not None
-
-    def _admin_count_with_conn(self, conn: sqlite3.Connection) -> int:
-        row = conn.execute("SELECT COUNT(*) FROM user_admins").fetchone()
-        return int(row[0]) if row is not None else 0
+        stmt = sa.select(sa.literal(1)).where(AuthUser.username == username)
+        if exclude_user_id is not None:
+            stmt = stmt.where(AuthUser.id != exclude_user_id)
+        return s.execute(stmt.limit(1)).first() is not None
 
 
 def _env_set(name: str, *, lower: bool = False) -> set[str]:
