@@ -1,8 +1,7 @@
-"""SQLite store for prod agent biz-role templates."""
+"""Agent biz-role template store——SQLAlchemy ORM，双 SQLite/PG。"""
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import json
 import sqlite3
 import threading
@@ -12,7 +11,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from blade_agent.host.sqlite_utils import connect_sqlite
+import sqlalchemy as sa
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from .. import db
+from ..db_models import AgentBizRole, AgentBizRoleSolution, Base
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,130 +47,86 @@ class AgentBizRoleRecord:
     updated_at: str
 
 
+_ROLE_COLUMNS = (
+    AgentBizRole.id,
+    AgentBizRole.user_id,
+    AgentBizRole.name,
+    AgentBizRole.icon,
+    AgentBizRole.agent_id,
+    AgentBizRole.solution_id,
+    AgentBizRole.biz_role_id,
+    AgentBizRole.agent_template,
+    AgentBizRole.initial_mode,
+    AgentBizRole.skills_json,
+    AgentBizRole.skills_data_json,
+    AgentBizRole.skills_data_raw_json,
+    AgentBizRole.init_script,
+    AgentBizRole.layout_type,
+    AgentBizRole.preview_urls_json,
+    AgentBizRole.runtime_provider,
+    AgentBizRole.visibility,
+    AgentBizRole.instructions,
+    AgentBizRole.instantiated,
+    AgentBizRole.instantiated_agent_id,
+    AgentBizRole.instantiated_at,
+    AgentBizRole.instantiate_error,
+    AgentBizRole.created_at,
+    AgentBizRole.updated_at,
+)
+
+
 class AgentBizRoleStore:
     def __init__(self, db_path: Path, conn: sqlite3.Connection | None = None) -> None:
         self._db_path = db_path
-        self._external_conn = conn
         self._lock = threading.RLock()
-        with self._connection() as active_conn:
-            self._ensure_schema(active_conn)
-
-    def _connect(self) -> sqlite3.Connection:
-        return connect_sqlite(
-            self._db_path,
-            pragmas=("PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"),
-        )
-
-    @contextmanager
-    def _connection(self):
-        if self._external_conn is not None:
-            with self._lock:
-                yield self._external_conn
-            return
-        conn = self._connect()
-        try:
-            yield conn
-        finally:
-            conn.close()
-
-    def _ensure_schema(self, conn: sqlite3.Connection) -> None:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS agent_biz_role (
-                id TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                icon TEXT NOT NULL DEFAULT '',
-                agent_id TEXT NOT NULL,
-                solution_id TEXT NOT NULL,
-                biz_role_id TEXT NOT NULL,
-                agent_template TEXT NOT NULL DEFAULT '',
-                initial_mode TEXT,
-                skills_json TEXT NOT NULL DEFAULT '[]',
-                skills_data_json TEXT NOT NULL DEFAULT '{}',
-                skills_data_raw_json TEXT NOT NULL DEFAULT '{}',
-                init_script TEXT NOT NULL DEFAULT '',
-                layout_type TEXT NOT NULL DEFAULT 'default',
-                preview_urls_json TEXT NOT NULL DEFAULT '[]',
-                runtime_provider TEXT NOT NULL DEFAULT '',
-                visibility TEXT NOT NULL DEFAULT 'workspace',
-                instructions TEXT NOT NULL DEFAULT '',
-                instantiated INTEGER NOT NULL DEFAULT 0,
-                instantiated_agent_id TEXT,
-                instantiated_at TEXT,
-                instantiate_error TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+        if conn is not None:
+            engine = sa.create_engine(
+                "sqlite://", creator=lambda: conn, poolclass=StaticPool, future=True
             )
-            """
-        )
-        self._ensure_column(conn, "agent_biz_role", "runtime_provider", "TEXT NOT NULL DEFAULT ''")
-        self._ensure_column(conn, "agent_biz_role", "icon", "TEXT NOT NULL DEFAULT ''")
-        self._ensure_column(conn, "agent_biz_role", "instantiated", "INTEGER NOT NULL DEFAULT 0")
-        self._ensure_column(conn, "agent_biz_role", "instantiated_agent_id", "TEXT")
-        self._ensure_column(conn, "agent_biz_role", "instantiated_at", "TEXT")
-        self._ensure_column(conn, "agent_biz_role", "instantiate_error", "TEXT")
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS agent_biz_role_solution (
-                solution_id TEXT PRIMARY KEY,
-                solution_name TEXT NOT NULL,
-                layout_type TEXT NOT NULL,
-                initial_mode TEXT,
-                role_ids_json TEXT NOT NULL DEFAULT '[]',
-                synced_at TEXT NOT NULL
+            Base.metadata.create_all(engine, checkfirst=True)
+            self._sessionmaker = sessionmaker(
+                bind=engine, autoflush=False, expire_on_commit=False, future=True
             )
-            """
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_agent_biz_role_user_created "
-            "ON agent_biz_role(user_id, created_at DESC)"
-        )
-        conn.commit()
+        else:
+            self._sessionmaker = db.get_sessionmaker(db_path)
+            if db.is_sqlite(db_path):
+                self._ensure_sqlite_legacy_columns()
 
-    def _ensure_column(self, conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
-        columns = {
-            str(row[1]).strip()
-            for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
-            if len(row) > 1
-        }
-        if column in columns:
-            return
-        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+    def _ensure_sqlite_legacy_columns(self) -> None:
+        engine = db.get_engine(self._db_path)
+        with engine.begin() as conn:
+            cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(agent_biz_role)")}
+            for name, decl in (
+                ("runtime_provider", "TEXT NOT NULL DEFAULT ''"),
+                ("icon", "TEXT NOT NULL DEFAULT ''"),
+                ("instantiated", "INTEGER NOT NULL DEFAULT 0"),
+                ("instantiated_agent_id", "TEXT"),
+                ("instantiated_at", "TEXT"),
+                ("instantiate_error", "TEXT"),
+            ):
+                if name not in cols:
+                    conn.exec_driver_sql(f"ALTER TABLE agent_biz_role ADD COLUMN {name} {decl}")
 
     def sync_builtin_solutions(self, items: list[dict[str, Any]]) -> int:
         now = datetime.now(timezone.utc).isoformat()
         synced = 0
-        with self._lock:
-            with self._connection() as conn:
-                for item in items:
-                    solution_id = str(item.get("solution_id") or "").strip()
-                    if not solution_id:
-                        continue
-                    exists = conn.execute(
-                        "SELECT 1 FROM agent_biz_role_solution WHERE solution_id = ?",
-                        (solution_id,),
-                    ).fetchone()
-                    if exists is not None:
-                        continue
-                    conn.execute(
-                        """
-                        INSERT INTO agent_biz_role_solution (
-                            solution_id, solution_name, layout_type, initial_mode, role_ids_json, synced_at
-                        ) VALUES (?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            solution_id,
-                            str(item.get("solution_name") or solution_id),
-                            str(item.get("layout_type") or "default"),
-                            str(item.get("initial_mode") or "") or None,
-                            json.dumps(item.get("role_ids") or [], ensure_ascii=False),
-                            now,
-                        ),
-                    )
-                    synced += 1
-                conn.commit()
-        return synced
+        with self._lock, self._sessionmaker() as s:
+            for item in items:
+                solution_id = str(item.get("solution_id") or "").strip()
+                if not solution_id:
+                    continue
+                stmt = db.dialect_insert(s)(AgentBizRoleSolution).values(
+                    solution_id=solution_id,
+                    solution_name=str(item.get("solution_name") or solution_id),
+                    layout_type=str(item.get("layout_type") or "default"),
+                    initial_mode=str(item.get("initial_mode") or "") or None,
+                    role_ids_json=json.dumps(item.get("role_ids") or [], ensure_ascii=False),
+                    synced_at=now,
+                ).on_conflict_do_nothing(index_elements=["solution_id"])
+                result = s.execute(stmt)
+                synced += db.rowcount(result)
+            s.commit()
+            return synced
 
     def create(
         self,
@@ -192,27 +152,36 @@ class AgentBizRoleStore:
         now = datetime.now(timezone.utc).isoformat()
         record_id = f"abr_{uuid.uuid4().hex[:12]}"
         resolved_agent_id = (agent_id or "").strip() or f"agent_{uuid.uuid4().hex[:12]}"
-        with self._lock:
-            with self._connection() as conn:
-                conn.execute(
-                    """
-                    INSERT INTO agent_biz_role (
-                        id, user_id, name, icon, agent_id, solution_id, biz_role_id, agent_template, initial_mode,
-                        skills_json, skills_data_json, skills_data_raw_json, init_script, layout_type,
-                        preview_urls_json, runtime_provider, visibility, instructions, instantiated,
-                        instantiated_agent_id, instantiated_at, instantiate_error, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        record_id, user_id, name, icon, resolved_agent_id, solution_id, biz_role_id, agent_template,
-                        initial_mode, json.dumps(skills, ensure_ascii=False),
-                        json.dumps(skills_data, ensure_ascii=False),
-                        json.dumps(skills_data_raw, ensure_ascii=False),
-                        init_script, layout_type, json.dumps(preview_urls, ensure_ascii=False),
-                        runtime_provider, visibility, instructions, 0, None, None, None, now, now,
-                    ),
+        with self._lock, self._sessionmaker() as s:
+            s.execute(
+                sa.insert(AgentBizRole).values(
+                    id=record_id,
+                    user_id=user_id,
+                    name=name,
+                    icon=icon,
+                    agent_id=resolved_agent_id,
+                    solution_id=solution_id,
+                    biz_role_id=biz_role_id,
+                    agent_template=agent_template,
+                    initial_mode=initial_mode,
+                    skills_json=json.dumps(skills, ensure_ascii=False),
+                    skills_data_json=json.dumps(skills_data, ensure_ascii=False),
+                    skills_data_raw_json=json.dumps(skills_data_raw, ensure_ascii=False),
+                    init_script=init_script,
+                    layout_type=layout_type,
+                    preview_urls_json=json.dumps(preview_urls, ensure_ascii=False),
+                    runtime_provider=runtime_provider,
+                    visibility=visibility,
+                    instructions=instructions,
+                    instantiated=False,
+                    instantiated_agent_id=None,
+                    instantiated_at=None,
+                    instantiate_error=None,
+                    created_at=now,
+                    updated_at=now,
                 )
-                conn.commit()
+            )
+            s.commit()
         return self.get(record_id, user_id=user_id)
 
     def set_instantiation_result(
@@ -225,28 +194,22 @@ class AgentBizRoleStore:
         instantiate_error: str | None,
     ) -> AgentBizRoleRecord:
         now = datetime.now(timezone.utc).isoformat()
-        with self._lock:
-            with self._connection() as conn:
-                result = conn.execute(
-                    """
-                    UPDATE agent_biz_role
-                    SET instantiated = ?, instantiated_agent_id = ?, instantiated_at = ?, instantiate_error = ?,
-                        updated_at = ?
-                    WHERE id = ? AND user_id = ?
-                    """,
-                    (
-                        1 if instantiated else 0,
-                        (instantiated_agent_id or "").strip() or None,
-                        now if instantiated else None,
-                        (instantiate_error or "").strip() or None,
-                        now,
-                        record_id,
-                        user_id,
-                    ),
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.update(AgentBizRole)
+                .where(AgentBizRole.id == record_id, AgentBizRole.user_id == user_id)
+                .values(
+                    instantiated=instantiated,
+                    instantiated_agent_id=(instantiated_agent_id or "").strip() or None,
+                    instantiated_at=now if instantiated else None,
+                    instantiate_error=(instantiate_error or "").strip() or None,
+                    updated_at=now,
                 )
-                if result.rowcount == 0:
-                    raise KeyError(record_id)
-                conn.commit()
+            )
+            if db.rowcount(result) == 0:
+                s.rollback()
+                raise KeyError(record_id)
+            s.commit()
         return self.get(record_id, user_id=user_id)
 
     def update(
@@ -269,85 +232,66 @@ class AgentBizRoleStore:
         runtime_provider: str,
     ) -> AgentBizRoleRecord:
         now = datetime.now(timezone.utc).isoformat()
-        with self._lock:
-            with self._connection() as conn:
-                result = conn.execute(
-                    """
-                    UPDATE agent_biz_role
-                    SET name = ?, icon = ?, solution_id = ?, biz_role_id = ?, agent_template = ?, initial_mode = ?,
-                        skills_json = ?, skills_data_json = ?, skills_data_raw_json = ?, init_script = ?,
-                        layout_type = ?, preview_urls_json = ?, runtime_provider = ?, updated_at = ?
-                    WHERE id = ? AND user_id = ?
-                    """,
-                    (
-                        name,
-                        icon,
-                        solution_id,
-                        biz_role_id,
-                        agent_template,
-                        initial_mode,
-                        json.dumps(skills, ensure_ascii=False),
-                        json.dumps(skills_data, ensure_ascii=False),
-                        json.dumps(skills_data_raw, ensure_ascii=False),
-                        init_script,
-                        layout_type,
-                        json.dumps(preview_urls, ensure_ascii=False),
-                        runtime_provider,
-                        now,
-                        record_id,
-                        user_id,
-                    ),
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.update(AgentBizRole)
+                .where(AgentBizRole.id == record_id, AgentBizRole.user_id == user_id)
+                .values(
+                    name=name,
+                    icon=icon,
+                    solution_id=solution_id,
+                    biz_role_id=biz_role_id,
+                    agent_template=agent_template,
+                    initial_mode=initial_mode,
+                    skills_json=json.dumps(skills, ensure_ascii=False),
+                    skills_data_json=json.dumps(skills_data, ensure_ascii=False),
+                    skills_data_raw_json=json.dumps(skills_data_raw, ensure_ascii=False),
+                    init_script=init_script,
+                    layout_type=layout_type,
+                    preview_urls_json=json.dumps(preview_urls, ensure_ascii=False),
+                    runtime_provider=runtime_provider,
+                    updated_at=now,
                 )
-                if result.rowcount == 0:
-                    raise KeyError(record_id)
-                conn.commit()
+            )
+            if db.rowcount(result) == 0:
+                s.rollback()
+                raise KeyError(record_id)
+            s.commit()
         return self.get(record_id, user_id=user_id)
 
     def delete(self, record_id: str, *, user_id: str) -> None:
-        with self._lock:
-            with self._connection() as conn:
-                result = conn.execute(
-                    "DELETE FROM agent_biz_role WHERE id = ? AND user_id = ?",
-                    (record_id, user_id),
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.delete(AgentBizRole).where(
+                    AgentBizRole.id == record_id, AgentBizRole.user_id == user_id
                 )
-                if result.rowcount == 0:
-                    raise KeyError(record_id)
-                conn.commit()
+            )
+            if db.rowcount(result) == 0:
+                s.rollback()
+                raise KeyError(record_id)
+            s.commit()
 
     def list_for_user(self, user_id: str) -> list[AgentBizRoleRecord]:
-        with self._connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT id, user_id, name, icon, agent_id, solution_id, biz_role_id, agent_template, initial_mode,
-                       skills_json, skills_data_json, skills_data_raw_json, init_script, layout_type,
-                       preview_urls_json, runtime_provider, visibility, instructions, instantiated,
-                       instantiated_agent_id, instantiated_at, instantiate_error, created_at, updated_at
-                FROM agent_biz_role
-                WHERE user_id = ?
-                ORDER BY created_at DESC, id DESC
-                """,
-                (user_id,),
-            ).fetchall()
+        with self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(*_ROLE_COLUMNS)
+                .where(AgentBizRole.user_id == user_id)
+                .order_by(AgentBizRole.created_at.desc(), AgentBizRole.id.desc())
+            ).all()
         return [self._row_to_record(row) for row in rows]
 
     def get(self, record_id: str, *, user_id: str) -> AgentBizRoleRecord:
-        with self._connection() as conn:
-            row = conn.execute(
-                """
-                SELECT id, user_id, name, icon, agent_id, solution_id, biz_role_id, agent_template, initial_mode,
-                       skills_json, skills_data_json, skills_data_raw_json, init_script, layout_type,
-                       preview_urls_json, runtime_provider, visibility, instructions, instantiated,
-                       instantiated_agent_id, instantiated_at, instantiate_error, created_at, updated_at
-                FROM agent_biz_role
-                WHERE id = ? AND user_id = ?
-                """,
-                (record_id, user_id),
-            ).fetchone()
+        with self._sessionmaker() as s:
+            row = s.execute(
+                sa.select(*_ROLE_COLUMNS).where(
+                    AgentBizRole.id == record_id, AgentBizRole.user_id == user_id
+                )
+            ).first()
         if row is None:
             raise KeyError(record_id)
         return self._row_to_record(row)
 
-    def _row_to_record(self, row: tuple[object, ...]) -> AgentBizRoleRecord:
+    def _row_to_record(self, row: Any) -> AgentBizRoleRecord:
         def _decode_list(value: object) -> list[Any]:
             if not isinstance(value, str):
                 return []
@@ -399,7 +343,7 @@ class AgentBizRoleStore:
             runtime_provider=str(row[15]),
             visibility=str(row[16]),
             instructions=str(row[17]),
-            instantiated=bool(int(row[18] or 0)),
+            instantiated=bool(row[18]),
             instantiated_agent_id=str(row[19]) if row[19] is not None else None,
             instantiated_at=str(row[20]) if row[20] is not None else None,
             instantiate_error=str(row[21]) if row[21] is not None else None,
