@@ -216,13 +216,14 @@ COPY web/apps/web/dist /app/web/apps/web/dist
 COPY browser-extension /app/browser-extension
 COPY cluster_mode /app/cluster_mode
 
+RUN mkdir -p /app/data/frontend_config /app/workspace /app/agent_env/skills && \
+    cp /app/cluster_mode/nginx/ba-nginx.conf /etc/nginx/conf.d/default.conf
+
 # 终态自校验（§5A.3）：先 sanity import 证明断言环境可用，再断言 license 开发旁路
 # 模块既无源文件也不可导入。剔除逻辑回归（漏 rm / 改名换路径）= 构建直接失败。
 RUN /app/.venv/bin/python -c "import blade_agent.services.license_client" && \
     test ! -e /app/server/src/blade_agent/services/dev_license_unlock.py && \
     ! /app/.venv/bin/python -c "import blade_agent.services.dev_license_unlock" 2>/dev/null
-
-RUN mkdir -p /app/data/frontend_config /app/workspace /app/agent_env/skills
 
 # 镜像内置兜底 oauth yaml(mock 模式 + 静态登录页)。运维要换真 Casdoor:
 #   bind mount /app/oauth_config.yaml + 设 OAUTH_CONFIG_YAML_PATH 显式覆盖
