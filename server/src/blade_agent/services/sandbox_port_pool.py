@@ -91,33 +91,58 @@ class SandboxPortPool:
     # Schema / prefill
     # ------------------------------------------------------------------
 
+    # (表名, 老单列 PK, 复合 PK 之外的数据列 DDL, 数据列名)。老库 PK 是单列
+    # （host_port / session_id），必须整表重建成 (host_id, ...) 复合 PK——新代码
+    # 的 on_conflict_do_*(index_elements=[...]) 冲突目标要求存在完全匹配的唯一
+    # 约束，仅 ADD COLUMN 不改 PK 的话，升级后第一次 upsert 就报
+    # "ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint"。
+    _LEGACY_REBUILDS = (
+        (
+            "sandbox_port_pool",
+            "host_port INTEGER NOT NULL",
+            "session_id TEXT, container_port INTEGER, allocated_at REAL, released_at REAL",
+            ("session_id", "container_port", "allocated_at", "released_at"),
+        ),
+        (
+            "sandbox_port_change_notifications",
+            "session_id TEXT NOT NULL",
+            "old_ports TEXT NOT NULL, created_at REAL NOT NULL",
+            ("old_ports", "created_at"),
+        ),
+    )
+
     def _ensure_sqlite_legacy_columns(self) -> None:
-        """老库无 host_id 列（单机语义等价，PK 不改，仅补列+回填本机）。"""
+        """老库（无 host_id 列、单列 PK）整表重建为复合 PK，数据回填本机 host_id。"""
         engine = db.get_engine(self._db_path)
         with engine.begin() as conn:
-            for table in ("sandbox_port_pool", "sandbox_port_change_notifications"):
+            for table, old_pk_ddl, data_cols_ddl, data_cols in self._LEGACY_REBUILDS:
                 cols = {row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({table})")}
-                if "host_id" not in cols:
-                    try:
-                        conn.exec_driver_sql(
-                            f"ALTER TABLE {table} ADD COLUMN host_id TEXT NOT NULL DEFAULT ''"
-                        )
-                    except Exception:  # noqa: BLE001 — 表本次由 create_all 新建，已带该列
-                        continue
-                    conn.exec_driver_sql(
-                        f"UPDATE {table} SET host_id=? WHERE host_id=''", (self._host_id,)
-                    )
+                if "host_id" in cols:
+                    continue  # 新建库或已重建过
+                old_pk = old_pk_ddl.split()[0]
+                data_col_list = ", ".join(data_cols)
+                conn.exec_driver_sql(
+                    f"CREATE TABLE {table}_new (host_id TEXT NOT NULL, {old_pk_ddl}, "
+                    f"{data_cols_ddl}, PRIMARY KEY (host_id, {old_pk}))"
+                )
+                conn.exec_driver_sql(
+                    f"INSERT INTO {table}_new (host_id, {old_pk}, {data_col_list}) "
+                    f"SELECT ?, {old_pk}, {data_col_list} FROM {table}",
+                    (self._host_id,),
+                )
+                conn.exec_driver_sql(f"DROP TABLE {table}")
+                conn.exec_driver_sql(f"ALTER TABLE {table}_new RENAME TO {table}")
+            conn.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS idx_sandbox_port_session "
+                "ON sandbox_port_pool(host_id, session_id)"
+            )
 
     def _ensure_prefilled(self) -> None:
-        """本 host_id 首次出现时，把端口段预填成 host_id 下的全量空槽。"""
+        """把配置端口段补齐成本 host_id 下的空槽（幂等，已有行原样保留）。
+        不能按 count>0 提前返回——端口段扩容/换段重启后，新增端口必须补进
+        池子，否则 _free_candidates 只看得到旧行、误报耗尽（老代码每次 init
+        都 INSERT OR IGNORE 全段，语义保持一致）。"""
         with self._sessionmaker() as s:
-            count = s.execute(
-                sa.select(sa.func.count())
-                .select_from(SandboxPortPoolRow)
-                .where(SandboxPortPoolRow.host_id == self._host_id)
-            ).scalar_one()
-            if count > 0:
-                return
             rows = [
                 {"host_id": self._host_id, "host_port": port}
                 for port in range(self._host_port_start, self._host_port_end + 1)
