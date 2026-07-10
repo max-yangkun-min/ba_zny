@@ -247,6 +247,16 @@ def _get_or_init(db_path: str | Path) -> tuple[Engine, sessionmaker[Session], st
             if url.startswith("sqlite"):
                 _ensure_sqlite_schema(engine, url)
             elif url not in _PG_MIGRATED:
+                if Path(db_path).exists():
+                    # 配了 PG 但老的 .sessions.db 还在——host 数据不会自动搬迁，
+                    # PG 是全新库起步，旧文件里的会话/记忆/看板等数据会变得
+                    # "看不见"（不是丢，只是这次进程不再读它）。只在每个 URL
+                    # 首次建 engine 时提醒一次，避免每个 store 构造都刷屏。
+                    logger.warning(
+                        "检测到 %s 已存在，但当前配置了 PostgreSQL(BLADE_AGENT_DATABASE_URL)——"
+                        "该文件不会被自动迁移，PG 是全新库起步，旧数据需要另行手动迁移。",
+                        db_path,
+                    )
                 _run_alembic_upgrade(url)
                 _PG_MIGRATED.add(url)
             _SESSIONMAKERS[url] = sessionmaker(
