@@ -2,6 +2,22 @@
 
 from __future__ import annotations
 
+import os
+
+DEFAULT_PORT = 8020
+PORT_ENV_VAR = "BLADE_AGNENT_PORT"
+
+
+def _server_port() -> int:
+    value = os.environ.get(PORT_ENV_VAR, "").strip()
+    if not value:
+        return DEFAULT_PORT
+    try:
+        return int(value)
+    except ValueError:
+        return DEFAULT_PORT
+
+
 def main() -> None:
     from blade_agent.host.asyncio_windows import configure_windows_subprocess_asyncio
 
@@ -13,7 +29,7 @@ def main() -> None:
         "blade_agent.server.app:create_app",
         factory=True,
         host="0.0.0.0",
-        port=8020,
+        port=_server_port(),
         reload=False,
     )
 
