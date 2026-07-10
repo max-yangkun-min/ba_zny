@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 
 DEFAULT_PORT = 8020
-PORT_ENV_VAR = "BLADE_AGNENT_PORT"
+PORT_ENV_VAR = "BLADE_AGENT_PORT"
 
 
 def _server_port() -> int:

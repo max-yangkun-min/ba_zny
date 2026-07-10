@@ -26,7 +26,7 @@ def test_cli_uses_port_from_environment(monkeypatch) -> None:
         called["kwargs"] = kwargs
 
     monkeypatch.setattr("uvicorn.run", fake_run)
-    monkeypatch.setenv("BLADE_AGNENT_PORT", "8031")
+    monkeypatch.setenv("BLADE_AGENT_PORT", "8031")
 
     cli.main()
 
@@ -40,7 +40,7 @@ def test_cli_uses_default_port_for_invalid_environment(monkeypatch) -> None:
         called["kwargs"] = kwargs
 
     monkeypatch.setattr("uvicorn.run", fake_run)
-    monkeypatch.setenv("BLADE_AGNENT_PORT", "invalid")
+    monkeypatch.setenv("BLADE_AGENT_PORT", "invalid")
 
     cli.main()
 
