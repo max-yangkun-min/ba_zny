@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 import blade_agent.host.sandbox.docker as docker_module
+import blade_agent.host.sandbox._docker_file_daemon as docker_file_daemon_module
 import blade_agent.host.sandbox._docker_helpers as docker_helpers_module
 import blade_agent.host.sandbox.docker_runtime as docker_runtime_module
 from blade_agent.host.sandbox._docker_mount_validation import (
@@ -96,6 +97,12 @@ class _FakeDaemonClient:
 
     async def close(self) -> None:
         self.closed = True
+
+
+class _FailingDaemonClient(_FakeDaemonClient):
+    async def ping(self) -> None:
+        self.ping_calls += 1
+        raise RuntimeError("daemon not ready")
 
 
 class _ArchiveContainer:
@@ -294,6 +301,7 @@ async def test_daemon_ready_cache_skips_ping_on_hot_path(
         nonlocal start_calls
         start_calls += 1
 
+    monkeypatch.setattr(docker_file_daemon_module.sys, "platform", "linux")
     monkeypatch.setattr(docker_module, "SandboxDaemonClient", _FakeDaemonClient)
     monkeypatch.setattr(provider, "_ensure_container", _ensure_container)
     monkeypatch.setattr(provider, "_start_daemon_process", _start_daemon_process)
@@ -454,6 +462,7 @@ async def test_daemon_busy_client_uses_docker_fallback_without_ping_or_close(
     async def _ensure_container(_sandbox_type: str = "default") -> _FakeContainer:
         return container
 
+    monkeypatch.setattr(docker_file_daemon_module.sys, "platform", "linux")
     monkeypatch.setattr(provider, "_ensure_container", _ensure_container)
 
     assert await provider._maybe_get_daemon_client() is None
@@ -824,6 +833,52 @@ def test_background_paths_reject_path_traversal(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="invalid background task id"):
         provider._background_dir("../escape")
+
+
+@pytest.mark.asyncio
+async def test_maybe_get_daemon_client_skips_non_linux(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = DockerSandboxProvider(
+        root=tmp_path,
+        image="blade-sandbox:default",
+        session_id="session-non-linux",
+        config=SandboxConfig(image="blade-sandbox:default", daemon_enabled=True),
+    )
+    called = {"ensure": 0}
+
+    async def _ensure_container(_sandbox_type: str = "default") -> _FakeContainer:
+        called["ensure"] += 1
+        return _FakeContainer()
+
+    monkeypatch.setattr(provider, "_ensure_container", _ensure_container)
+    monkeypatch.setattr(docker_file_daemon_module.sys, "platform", "darwin")
+
+    assert await provider._maybe_get_daemon_client() is None
+    assert called["ensure"] == 0
+
+
+@pytest.mark.asyncio
+async def test_ping_daemon_until_ready_defaults_to_three_attempts(
+    tmp_path: Path,
+) -> None:
+    provider = DockerSandboxProvider(
+        root=tmp_path,
+        image="blade-sandbox:default",
+        session_id="session-daemon-retry",
+        config=SandboxConfig(image="blade-sandbox:default", daemon_enabled=True),
+    )
+    client = _FailingDaemonClient(provider._host_daemon_socket_path("cid-retry"))
+
+    with pytest.raises(RuntimeError, match="daemon not ready"):
+        await provider._ping_daemon_until_ready(
+            "cid-retry",
+            client,
+            success_operation="daemon.ping.test",
+            delay_seconds=0,
+        )
+
+    assert client.ping_calls == 3
 
 
 @pytest.mark.asyncio

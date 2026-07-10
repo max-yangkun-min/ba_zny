@@ -8,6 +8,7 @@ import importlib
 import io
 import json
 import logging
+import sys
 import tarfile
 import time
 from pathlib import Path
@@ -264,6 +265,9 @@ class DockerFileDaemonMixin:
         *,
         container: docker.models.containers.Container | None = None,
     ) -> SandboxDaemonClient | None:
+        if sys.platform != "linux":
+            record_docker_client_call("daemon.client.skipped_non_linux")
+            return None
         if not self._config.daemon_enabled:
             record_docker_client_call("daemon.client.disabled")
             return None
@@ -362,7 +366,7 @@ class DockerFileDaemonMixin:
         client: SandboxDaemonClient,
         *,
         success_operation: str,
-        attempts: int = 10,
+        attempts: int = 3,
         delay_seconds: float = 0.1,
     ) -> SandboxDaemonClient:
         last_exc: Exception | None = None
