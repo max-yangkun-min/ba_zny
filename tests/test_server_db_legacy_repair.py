@@ -147,3 +147,126 @@ def test_multica_repairs_missing_token_hash_and_last_verified_at(tmp_path: Path)
     cached = svc._get_cached_by_user_id("u1")
     assert cached is not None and cached.last_verified_at == "2026-01-01T00:00:00+00:00"
     _reset_db_cache()
+
+
+def test_factory_v2_orphan_child_rows_cleaned_up_on_fk_enable(tmp_path: Path) -> None:
+    # 老库从未开 PRAGMA foreign_keys=ON，可能带孤儿子行（project 已删但 task 还在）；
+    # 共享 engine 首次为该库开 FK 前必须先做一次性孤儿清理，否则后续 DELETE/INSERT
+    # 直接撞 FK 报错（见 01-基础设施与模型.md §6）。
+    _reset_db_cache()
+    db_path = tmp_path / "old-factory-v2.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "CREATE TABLE software_factory_v2_project (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " user_id TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',"
+        " dir_path TEXT NOT NULL DEFAULT '', create_mode TEXT NOT NULL DEFAULT 'blank',"
+        " gitea_repo TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',"
+        " created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "CREATE TABLE software_factory_v2_task (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " project_id INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '',"
+        " status TEXT NOT NULL DEFAULT 'unassigned', assignee_type TEXT NOT NULL DEFAULT 'user',"
+        " assignee_name TEXT NOT NULL DEFAULT '', agent_config_id INTEGER,"
+        " session_id TEXT, solution_id TEXT, biz_role_id TEXT,"
+        " created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+        # 老库缺 description 列，顺带验证补列分支也在同一条构造路径上跑过
+    )
+    conn.execute(
+        "INSERT INTO software_factory_v2_project (id, user_id, name, created_at, updated_at)"
+        " VALUES (1, 'u1', 'kept', 't0', 't0')"
+    )
+    conn.execute(
+        "INSERT INTO software_factory_v2_task (id, project_id, title, created_at, updated_at)"
+        " VALUES (100, 1, 'kept task', 't0', 't0')"
+    )
+    conn.execute(
+        "INSERT INTO software_factory_v2_task (id, project_id, title, created_at, updated_at)"
+        " VALUES (101, 999, 'orphan task', 't0', 't0')"  # project_id=999 不存在
+    )
+    conn.commit()
+    conn.close()
+
+    from blade_agent.host.software_factory_v2.store import FactoryV2Store
+
+    FactoryV2Store(db_path)  # 构造时应清孤儿 + 补 description 列，且不崩
+    with sqlite3.connect(str(db_path)) as raw:
+        ids = {row[0] for row in raw.execute("SELECT id FROM software_factory_v2_task")}
+    assert ids == {100}  # 孤儿 task(101) 被清，正常 task(100) 保留
+    _reset_db_cache()
+
+
+def test_sandbox_port_pool_backfills_missing_host_id_column(tmp_path: Path) -> None:
+    _reset_db_cache()
+    db_path = tmp_path / "old-ports.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "CREATE TABLE sandbox_port_pool (host_port INTEGER PRIMARY KEY, session_id TEXT,"
+        " container_port INTEGER, allocated_at REAL, released_at REAL)"
+    )
+    conn.execute(
+        "INSERT INTO sandbox_port_pool (host_port, session_id, container_port, allocated_at)"
+        " VALUES (40000, 'sess-old', 8080, 1.0)"
+    )
+    conn.commit()
+    conn.close()
+
+    from blade_agent.services.sandbox_port_pool import SandboxPortPool
+    from blade_agent.host.db import get_host_id
+
+    pool = SandboxPortPool(db_path, host_port_start=40000, host_port_end=40010)
+    with sqlite3.connect(str(db_path)) as raw:
+        row = raw.execute(
+            "SELECT host_id, session_id FROM sandbox_port_pool WHERE host_port=40000"
+        ).fetchone()
+    assert row == (get_host_id(), "sess-old")  # 单机语义等价：老行回填成本机 host_id
+    assert pool.allocated_session_ids() == {"sess-old"}
+    _reset_db_cache()
+
+
+def test_payload_annotations_not_null_anchor_columns_relaxed(tmp_path: Path) -> None:
+    # 老库 anchor_offset/anchor_length 曾是 NOT NULL；SQLite 不支持
+    # ALTER COLUMN DROP NOT NULL，只能整表重建。这里验证重建后能写入 NULL
+    # 且旧数据保留。
+    _reset_db_cache()
+    db_path = tmp_path / "old-payload.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "CREATE TABLE llm_payloads (id TEXT PRIMARY KEY, session_id TEXT NOT NULL,"
+        " chat_run_id TEXT, seq INTEGER NOT NULL, model TEXT NOT NULL,"
+        " request_body_json TEXT NOT NULL, response_summary_json TEXT, started_at TEXT NOT NULL,"
+        " finished_at TEXT, duration_ms INTEGER, error TEXT, source TEXT DEFAULT 'ui',"
+        " prompt_tokens INTEGER, completion_tokens INTEGER, cached_tokens INTEGER)"
+    )
+    conn.execute(
+        "CREATE TABLE payload_annotations (id TEXT PRIMARY KEY,"
+        " payload_id TEXT NOT NULL REFERENCES llm_payloads(id) ON DELETE CASCADE,"
+        " session_id TEXT NOT NULL, message_index INTEGER, anchor_text TEXT NOT NULL,"
+        " anchor_offset INTEGER NOT NULL, anchor_length INTEGER NOT NULL,"
+        " comment TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO llm_payloads (id, session_id, seq, model, request_body_json, started_at)"
+        " VALUES ('p1', 's1', 1, 'm', '{}', 't0')"
+    )
+    conn.execute(
+        "INSERT INTO payload_annotations (id, payload_id, session_id, anchor_text,"
+        " anchor_offset, anchor_length, comment, created_at, updated_at)"
+        " VALUES ('a1', 'p1', 's1', 'old text', 0, 8, 'old comment', 't0', 't0')"
+    )
+    conn.commit()
+    conn.close()
+
+    from blade_agent.host.sessions.payload_log_store import PayloadLogStore
+
+    store = PayloadLogStore(db_path)  # 应整表重建，旧数据保留，NOT NULL 放开
+    new_annotation = store.create_annotation(
+        "p1", anchor_text="new text", anchor_offset=None, anchor_length=None, comment="new"
+    )
+    assert new_annotation is not None  # 写 NULL 不再报 NOT NULL 违例
+    with sqlite3.connect(str(db_path)) as raw:
+        old_row = raw.execute(
+            "SELECT anchor_text, anchor_offset FROM payload_annotations WHERE id='a1'"
+        ).fetchone()
+    assert old_row == ("old text", 0)  # 旧数据整表重建后原样保留
+    _reset_db_cache()

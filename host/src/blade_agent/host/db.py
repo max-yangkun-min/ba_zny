@@ -119,7 +119,85 @@ def _ensure_sqlite_schema(engine: Engine, url: str) -> None:
     if url in _SQLITE_SCHEMA_READY:
         return
     db_models.Base.metadata.create_all(engine, checkfirst=True)
+    _cleanup_sqlite_fk_orphans(engine)
     _SQLITE_SCHEMA_READY.add(url)
+
+
+# (child_table, fk_column, parent_table, parent_pk_column, action)。按依赖顺序排列——
+# project/software 级联子表先清，再清依赖那些子表自身 PK 的孙表（task_event 依赖
+# task，topic_module 依赖 topic）。"delete" 对应 DDL 的 ON DELETE CASCADE 语义，
+# "set_null" 对应 ON DELETE SET NULL（agent_config_id 等可空外键）。
+_SQLITE_FK_ORPHAN_CLEANUPS: tuple[tuple[str, str, str, str, str], ...] = (
+    ("agent_board_session", "project_id", "agent_board_project", "id", "delete"),
+    ("agent_board_agent_config", "project_id", "agent_board_project", "id", "delete"),
+    ("agent_board_task", "project_id", "agent_board_project", "id", "delete"),
+    ("agent_board_task", "agent_config_id", "agent_board_agent_config", "id", "set_null"),
+    ("agent_board_task_event", "project_id", "agent_board_project", "id", "delete"),
+    ("agent_board_task_event", "task_id", "agent_board_task", "id", "delete"),
+    ("software_factory_v2_session", "project_id", "software_factory_v2_project", "id", "delete"),
+    (
+        "software_factory_v2_agent_config",
+        "project_id",
+        "software_factory_v2_project",
+        "id",
+        "delete",
+    ),
+    ("software_factory_v2_task", "project_id", "software_factory_v2_project", "id", "delete"),
+    (
+        "software_factory_v2_task",
+        "agent_config_id",
+        "software_factory_v2_agent_config",
+        "id",
+        "set_null",
+    ),
+    ("software_factory_shared_file", "software_id", "software_factory_software", "id", "delete"),
+    ("software_factory_topic", "software_id", "software_factory_software", "id", "delete"),
+    ("vibe_coding_deploy", "session_id", "vibe_coding_config", "session_id", "delete"),
+    ("payload_annotations", "payload_id", "llm_payloads", "id", "delete"),
+)
+
+
+def _cleanup_sqlite_fk_orphans(engine: Engine) -> None:
+    """共享 engine 首次对 sqlite 连接打开 ``PRAGMA foreign_keys=ON`` 后，
+    FactoryV2/SoftwareFactory/VibeCoding/AgentBoard 等历来未开过 FK 的存量库
+    可能带孤儿子行——不清理的话老盒子升级后首次 DELETE/INSERT 就会撞 FK 报错。
+    一次性、幂等（0 行孤儿时纯 SELECT），见 docs/specs/260710-host-pg-migration/
+    01-基础设施与模型.md §6。"""
+    with engine.begin() as conn:
+        for child, fk_col, parent, parent_pk, action in _SQLITE_FK_ORPHAN_CLEANUPS:
+            if action == "delete":
+                result = conn.exec_driver_sql(
+                    f"DELETE FROM {child} WHERE {fk_col} IS NOT NULL "
+                    f"AND {fk_col} NOT IN (SELECT {parent_pk} FROM {parent})"
+                )
+            else:
+                result = conn.exec_driver_sql(
+                    f"UPDATE {child} SET {fk_col} = NULL WHERE {fk_col} IS NOT NULL "
+                    f"AND {fk_col} NOT IN (SELECT {parent_pk} FROM {parent})"
+                )
+            if result.rowcount:
+                logger.info(
+                    "sqlite FK 孤儿清理: %s.%s -> %s.%s 处理 %d 行 (%s)",
+                    child,
+                    fk_col,
+                    parent,
+                    parent_pk,
+                    result.rowcount,
+                    action,
+                )
+        # software_factory_topic_module 是复合外键 (software_id, topic_key)，
+        # 上面单列模式套不进去，单独处理；必须放在 software_factory_topic 的
+        # 清理之后——否则清 topic 时删掉的孤儿行不会连带清掉 topic_module。
+        result = conn.exec_driver_sql(
+            "DELETE FROM software_factory_topic_module WHERE (software_id, topic_key) NOT IN "
+            "(SELECT software_id, topic_key FROM software_factory_topic)"
+        )
+        if result.rowcount:
+            logger.info(
+                "sqlite FK 孤儿清理: software_factory_topic_module -> software_factory_topic "
+                "处理 %d 行 (delete)",
+                result.rowcount,
+            )
 
 
 def _alembic_dir() -> Path:
