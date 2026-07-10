@@ -585,6 +585,24 @@ def test_engine_create_session_rejects_workspace_id_with_persistent(tmp_path: Pa
         )
 
 
+def test_engine_create_session_retries_on_session_id_collision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # SessionIndex.create() 现在经 SQLAlchemy 抛 sqlalchemy.exc.IntegrityError（而非
+    # 裸 sqlite3.IntegrityError）；这里验证 _engine_session_create.py 的重试分支
+    # 确实能捕获到新异常类型并重试，而不是让它originally未被捕获直接冒泡。
+    engine = _make_engine(tmp_path)
+    existing_id = "dup-session-id"
+    engine.create_session("first", user_id="user-1")
+    engine._session_manager.index.create(existing_id, "collides")
+
+    ids = iter([existing_id, "fresh-session-id"])
+    monkeypatch.setattr(session_create_module, "short_session_id", lambda: next(ids))
+
+    session_id = engine.create_session("second", user_id="user-1")
+    assert session_id == "fresh-session-id"
+
+
 def test_engine_create_session_rolls_back_when_solution_init_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

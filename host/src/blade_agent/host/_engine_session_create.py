@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+from sqlalchemy.exc import IntegrityError
 
 from ._engine_helpers import (
     short_session_id,
@@ -116,9 +117,10 @@ class EngineSessionCreateMixin:
                     workspace_id=workspace_id,
                     disable_tools=disable_tools,
                 )
-            except sqlite3.IntegrityError as exc:
-                if not _is_session_id_unique_conflict(exc):
-                    raise
+            except IntegrityError as exc:
+                # sessions 表除 id 主键外无其它约束，这里的 IntegrityError
+                # 只可能是 session_id 撞车——按 dialect 拼消息不可移植，
+                # 直接当唯一冲突重试即可。
                 if attempt == _SESSION_ID_CREATE_RETRIES - 1:
                     raise RuntimeError("failed to allocate a unique session id") from exc
                 continue
@@ -294,7 +296,3 @@ class EngineSessionCreateMixin:
         thread.join()
         if error is not None:
             raise error
-
-
-def _is_session_id_unique_conflict(exc: sqlite3.IntegrityError) -> bool:
-    return "UNIQUE constraint failed: sessions.id" in str(exc)
