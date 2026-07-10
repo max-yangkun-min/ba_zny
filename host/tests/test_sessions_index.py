@@ -51,10 +51,9 @@ def test_existing_table_is_altered_with_is_persistent(tmp_path: Path) -> None:
     conn.close()
 
     index = SessionIndex(tmp_path)
-    columns = {
-        row[1]
-        for row in index._conn.execute("PRAGMA table_info(sessions)").fetchall()
-    }
+    raw = sqlite3.connect(tmp_path / ".sessions.db")
+    columns = {row[1] for row in raw.execute("PRAGMA table_info(sessions)").fetchall()}
+    raw.close()
 
     assert "is_persistent" in columns
     legacy = index.get("legacy-session")

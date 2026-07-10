@@ -175,10 +175,7 @@ class Engine(
         self._tool_registry = tool_registry or ToolRegistry()
         self._memory_store = memory_store
         if self._memory_store is None:
-            self._memory_store = MemoryStore(
-                self._session_manager.index._conn,
-                self._session_manager.index._lock,
-            )
+            self._memory_store = MemoryStore(self._workspace / ".sessions.db")
         self._memory_service = memory_service
         if self._memory_service is None:
             if memory_client is None:

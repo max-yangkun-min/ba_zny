@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from pathlib import Path
 import threading
 from datetime import datetime, timezone, timedelta
 from unittest.mock import AsyncMock
@@ -21,8 +22,8 @@ from blade_agent.host.memory.store import _parse_dedupe_response
 def memory_store() -> MemoryStore:
     conn = sqlite3.connect(":memory:")
     conn.execute("PRAGMA journal_mode=WAL")
-    lock = threading.Lock()
-    return MemoryStore(conn, lock)
+    threading.Lock()
+    return MemoryStore(Path("test.db"), conn=conn)
 
 
 def _set_field(store: MemoryStore, mem_id: int, **kwargs: object) -> None:
@@ -69,7 +70,7 @@ class TestDatabaseMigration:
         """Data written before migration columns exist is still readable."""
         conn = sqlite3.connect(":memory:")
         conn.execute("PRAGMA journal_mode=WAL")
-        lock = threading.Lock()
+        threading.Lock()
         # Create table WITHOUT new columns (simulating old schema)
         conn.execute(
             """
@@ -92,7 +93,7 @@ class TestDatabaseMigration:
         conn.commit()
 
         # Now init MemoryStore which runs migrations
-        store = MemoryStore(conn, lock)
+        store = MemoryStore(Path("test.db"), conn=conn)
         memories = store.list_recent(user_id="u1")
         assert len(memories) == 1
         assert memories[0]["content"] == "old data"
@@ -101,11 +102,11 @@ class TestDatabaseMigration:
         """Running MemoryStore init twice (re-migration) does not raise."""
         conn = sqlite3.connect(":memory:")
         conn.execute("PRAGMA journal_mode=WAL")
-        lock = threading.Lock()
-        store1 = MemoryStore(conn, lock)
+        threading.Lock()
+        store1 = MemoryStore(Path("test.db"), conn=conn)
         store1.add("feedback", "data", "s1")
         # Second init on same connection — should not raise
-        store2 = MemoryStore(conn, lock)
+        store2 = MemoryStore(Path("test.db"), conn=conn)
         assert store2.count() == 1
 
 

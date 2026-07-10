@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
-import threading
+from pathlib import Path
 
 from blade_agent.host.memory import MemoryInjectionCoordinator, MemoryStore
 from blade_agent.host.memory.lexical import LexicalMemoryService
@@ -17,7 +17,7 @@ class FakeSearchService:
 
 
 def test_skill_comment_injection_can_exclude_general_memory() -> None:
-    store = MemoryStore(sqlite3.connect(":memory:"), threading.Lock())
+    store = MemoryStore(Path("test.db"), conn=sqlite3.connect(":memory:"))
     store.add("feedback", "通用偏好", "s1", user_id="u1")
     store.add("feedback", "这个 skill 的评论", "s1", user_id="u1", skill_name="skill/a")
 
@@ -33,7 +33,7 @@ def test_skill_comment_injection_can_exclude_general_memory() -> None:
 
 
 def test_top_level_memory_injection_does_not_include_skill_comments() -> None:
-    store = MemoryStore(sqlite3.connect(":memory:"), threading.Lock())
+    store = MemoryStore(Path("test.db"), conn=sqlite3.connect(":memory:"))
     store.add("feedback", "通用偏好", "s1", user_id="u1")
     store.add("feedback", "这个 skill 的评论", "s1", user_id="u1", skill_name="skill/a")
 
@@ -47,7 +47,7 @@ def test_top_level_memory_injection_does_not_include_skill_comments() -> None:
 
 
 def test_store_maps_skill_name_to_skill_comment_record_type() -> None:
-    store = MemoryStore(sqlite3.connect(":memory:"), threading.Lock())
+    store = MemoryStore(Path("test.db"), conn=sqlite3.connect(":memory:"))
 
     comment_id = store.add(
         "feedback",
@@ -72,7 +72,7 @@ def test_store_maps_skill_name_to_skill_comment_record_type() -> None:
 
 
 def test_chat_memory_injection_uses_query_for_user_and_biz_role_memory() -> None:
-    store = MemoryStore(sqlite3.connect(":memory:"), threading.Lock())
+    store = MemoryStore(Path("test.db"), conn=sqlite3.connect(":memory:"))
     user_id = store.add(
         "feedback",
         "用户希望 PRD 先写业务背景。",
@@ -114,7 +114,7 @@ def test_chat_memory_injection_uses_query_for_user_and_biz_role_memory() -> None
 
 
 def test_chat_memory_injection_supports_anonymous_user_memory() -> None:
-    store = MemoryStore(sqlite3.connect(":memory:"), threading.Lock())
+    store = MemoryStore(Path("test.db"), conn=sqlite3.connect(":memory:"))
     memory_id = store.add(
         "feedback",
         "本地用户希望 PRD 先写业务背景。",
@@ -137,7 +137,7 @@ def test_chat_memory_injection_supports_anonymous_user_memory() -> None:
 
 
 def test_chat_memory_injection_accepts_lexical_memory_ids() -> None:
-    store = MemoryStore(sqlite3.connect(":memory:"), threading.Lock())
+    store = MemoryStore(Path("test.db"), conn=sqlite3.connect(":memory:"))
     memory_id = store.add(
         "feedback",
         "用户希望 PRD 先写业务背景。",

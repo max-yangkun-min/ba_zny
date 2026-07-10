@@ -278,6 +278,7 @@ name = "blade-agent-host"
 version = "0.1.0"
 source = { editable = "host" }
 dependencies = [
+    { name = "alembic" },
     { name = "blade-agent-core" },
     { name = "chromadb" },
     { name = "docker" },
@@ -294,18 +295,21 @@ dependencies = [
     { name = "openai" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "opentelemetry-sdk" },
+    { name = "psycopg", extra = ["binary"] },
     { name = "pydantic-settings" },
     { name = "python-calamine" },
     { name = "python-docx" },
     { name = "python-dotenv" },
     { name = "pywin32", marker = "sys_platform == 'win32'" },
     { name = "pyyaml" },
+    { name = "sqlalchemy" },
     { name = "tokenizers" },
     { name = "uvicorn" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "alembic", specifier = ">=1.13" },
     { name = "blade-agent-core", editable = "core" },
     { name = "chromadb", specifier = ">=1.5.9" },
     { name = "docker", specifier = ">=7.0.0" },
@@ -322,12 +326,14 @@ requires-dist = [
     { name = "openai", specifier = ">=1.109.1" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.41.1" },
     { name = "opentelemetry-sdk", specifier = ">=1.41.1" },
+    { name = "psycopg", extras = ["binary"], specifier = ">=3.1" },
     { name = "pydantic-settings", specifier = ">=2.11.0" },
     { name = "python-calamine", specifier = ">=0.3.0" },
     { name = "python-docx", specifier = ">=1.2.0" },
     { name = "python-dotenv", specifier = ">=1.1.1" },
     { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=308" },
     { name = "pyyaml", specifier = ">=6.0.2" },
+    { name = "sqlalchemy", specifier = ">=2.0" },
     { name = "tokenizers", specifier = ">=0.20.0" },
     { name = "uvicorn", specifier = ">=0.34.0" },
 ]

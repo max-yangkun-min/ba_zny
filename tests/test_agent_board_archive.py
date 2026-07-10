@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -61,11 +62,18 @@ def test_agent_board_done_tasks_auto_archive_after_two_days(tmp_path: Path) -> N
         assignee_name="default",
     )
     old_done_time = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
-    with store._connection() as conn:
-        conn.execute(
+    # store 不再暴露私有连接（迁 PG 后连接由共享 engine 注册表管理）；直接开一个
+    # 指向同一个真实文件路径的独立 sqlite3 连接做断言态数据篡改。
+    db_path = tmp_path / "workspace" / ".sessions.db"
+    raw = sqlite3.connect(str(db_path))
+    try:
+        raw.execute(
             "UPDATE agent_board_task SET updated_at = ? WHERE id = ?",
             (old_done_time, task.id),
         )
+        raw.commit()
+    finally:
+        raw.close()
 
     response = client.get(
         f"/api/agent-board/projects/{project_id}/board-tasks", headers=_auth()

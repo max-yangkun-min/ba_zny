@@ -184,19 +184,17 @@ async def test_spawn_fork_agent_renders_sandbox_port_access_urls(
     session_manager = SessionManager(tmp_path / "workspace", default_model="session-model")
     session_id = "session-1"
     session_manager.create_session(session_id, "intent")
-    # 直接写 SQLite 模拟端口分配（同号映射）
+    # 直接写 SQLite 模拟端口分配（同号映射）。表已由 create_session 触发的共享
+    # engine 建好（含 host_id 分区列），这里只需按当前 host_id 写一行。
     import sqlite3 as _sqlite3
+
+    from blade_agent.host.db import get_host_id
 
     _db = _sqlite3.connect(str(tmp_path / "workspace" / ".sessions.db"))
     _db.execute(
-        "CREATE TABLE IF NOT EXISTS sandbox_port_pool "
-        "(host_port INTEGER PRIMARY KEY, session_id TEXT, container_port INTEGER, "
-        "allocated_at REAL, released_at REAL)"
-    )
-    _db.execute(
-        "INSERT INTO sandbox_port_pool (host_port, session_id, container_port, allocated_at) "
-        "VALUES (21000, ?, 21000, 0)",
-        (session_id,),
+        "INSERT INTO sandbox_port_pool (host_id, host_port, session_id, container_port, allocated_at) "
+        "VALUES (?, 21000, ?, 21000, 0)",
+        (get_host_id(), session_id),
     )
     _db.commit()
     _db.close()

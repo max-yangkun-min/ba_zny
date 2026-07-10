@@ -10,25 +10,24 @@ from blade_agent.host.solutions import CorruptedSessionError
 
 
 def test_add_solution_id_migration_is_idempotent(tmp_path: Path) -> None:
-    index = SessionIndex(tmp_path)
-    index._migrate_add_solution_id()
-    index._migrate_add_solution_id()
+    # 补列逻辑现在挂在构造期（_ensure_sqlite_legacy_columns），"幂等"改成
+    # 验证反复打开同一个库不报错、solution_id 列始终都在。
+    SessionIndex(tmp_path)
+    SessionIndex(tmp_path)
 
-    columns = {
-        row[1]
-        for row in index._conn.execute("PRAGMA table_info(sessions)").fetchall()
-    }
+    raw = sqlite3.connect(tmp_path / ".sessions.db")
+    columns = {row[1] for row in raw.execute("PRAGMA table_info(sessions)").fetchall()}
+    raw.close()
 
     assert "solution_id" in columns
 
 
 def test_create_table_contains_solution_id(tmp_path: Path) -> None:
-    index = SessionIndex(tmp_path)
+    SessionIndex(tmp_path)
 
-    columns = {
-        row[1]
-        for row in index._conn.execute("PRAGMA table_info(sessions)").fetchall()
-    }
+    raw = sqlite3.connect(tmp_path / ".sessions.db")
+    columns = {row[1] for row in raw.execute("PRAGMA table_info(sessions)").fetchall()}
+    raw.close()
 
     assert {"solution_id", "template_id"} <= columns
 
@@ -52,13 +51,15 @@ def test_create_writes_solution_id_and_rejects_mutual_ids(tmp_path: Path) -> Non
 def test_row_with_both_ids_is_corrupted(tmp_path: Path) -> None:
     index = SessionIndex(tmp_path)
     now = "2026-05-06T00:00:00+00:00"
-    index._conn.execute(
+    raw = sqlite3.connect(tmp_path / ".sessions.db")
+    raw.execute(
         "INSERT INTO sessions "
         "(id, intent, status, created_at, updated_at, solution_id, template_id) "
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
         ("bad", "intent", "created", now, now, "default", "vibe_coding"),
     )
-    index._conn.commit()
+    raw.commit()
+    raw.close()
 
     with pytest.raises(CorruptedSessionError):
         index.get("bad")
@@ -80,10 +81,9 @@ def test_existing_table_is_altered_with_solution_id(tmp_path: Path) -> None:
     conn.commit()
     conn.close()
 
-    index = SessionIndex(tmp_path)
-    columns = {
-        row[1]
-        for row in index._conn.execute("PRAGMA table_info(sessions)").fetchall()
-    }
+    SessionIndex(tmp_path)
+    raw = sqlite3.connect(tmp_path / ".sessions.db")
+    columns = {row[1] for row in raw.execute("PRAGMA table_info(sessions)").fetchall()}
+    raw.close()
 
     assert "solution_id" in columns

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -144,16 +145,17 @@ def test_session_index_finds_stale_unpinned_sessions(tmp_path: Path) -> None:
     pinned = index.create("pinned", "pinned", user_id="u1")
     fresh = index.create("fresh", "fresh", user_id="u1")
     index.set_pinned(pinned.id, True)
-    with index._lock:
-        index._conn.execute(
-            "UPDATE sessions SET updated_at=? WHERE id IN (?, ?)",
-            ("2026-05-20T00:00:00+00:00", old.id, pinned.id),
-        )
-        index._conn.execute(
-            "UPDATE sessions SET updated_at=? WHERE id=?",
-            ("2026-05-27T00:00:00+00:00", fresh.id),
-        )
-        index._conn.commit()
+    raw = sqlite3.connect(str(tmp_path / ".sessions.db"))
+    raw.execute(
+        "UPDATE sessions SET updated_at=? WHERE id IN (?, ?)",
+        ("2026-05-20T00:00:00+00:00", old.id, pinned.id),
+    )
+    raw.execute(
+        "UPDATE sessions SET updated_at=? WHERE id=?",
+        ("2026-05-27T00:00:00+00:00", fresh.id),
+    )
+    raw.commit()
+    raw.close()
 
     stale = index.find_stale_unpinned(
         old.updated_at.replace(year=2026, month=5, day=25)

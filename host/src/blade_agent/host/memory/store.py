@@ -1,4 +1,4 @@
-"""Workspace-level learning memory."""
+"""Workspace-level learning memory——SQLAlchemy ORM，双 SQLite/PG。"""
 
 from __future__ import annotations
 
@@ -8,12 +8,19 @@ import re
 import sqlite3
 import threading
 from datetime import datetime, timezone
-from typing import Any
+from pathlib import Path
+from typing import Any, cast
+
+import sqlalchemy as sa
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from blade_agent.core.protocols.llm import LLMClient
 from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.core.tracing import build_trace_headers, extract_trace_context
 
+from .. import db
+from ..db_models import Base, MemoryRow
 from ..llm import LLMProfile, OpenAICompatLLMClient
 
 logger = logging.getLogger(__name__)
@@ -41,64 +48,136 @@ _EXTRACTION_SYSTEM_PROMPT = """\
 - 最多提取 5 条
 """
 
+_ALL_COLUMNS = (
+    MemoryRow.id,
+    MemoryRow.type,
+    MemoryRow.content,
+    MemoryRow.source_session,
+    MemoryRow.user_id,
+    MemoryRow.skill_name,
+    MemoryRow.created_at,
+    MemoryRow.hit_count,
+    MemoryRow.last_hit_at,
+    MemoryRow.updated_at,
+    MemoryRow.disabled,
+    MemoryRow.record_type,
+    MemoryRow.scope,
+    MemoryRow.owner,
+    MemoryRow.topic,
+    MemoryRow.mem0_id,
+    MemoryRow.superseded_by,
+    MemoryRow.write_reason,
+)
+
+
+def _row_to_dict(row: Any) -> dict[str, Any]:
+    return {
+        "id": row[0],
+        "type": row[1],
+        "content": row[2],
+        "source_session": row[3],
+        "user_id": row[4],
+        "skill_name": row[5],
+        "created_at": row[6],
+        "hit_count": row[7],
+        "last_hit_at": row[8],
+        "updated_at": row[9],
+        "disabled": row[10],
+        "record_type": row[11],
+        "scope": row[12],
+        "owner": row[13],
+        "topic": row[14],
+        "mem0_id": row[15],
+        "superseded_by": row[16],
+        "write_reason": row[17],
+    }
+
+
+def _score(hit_count: int | None, last_hit_at: str | None, created_at: str) -> float:
+    """打分公式与原 SQL 片段 ``_SCORE_SQL`` 等价（原用 SQLite 的
+    ``julianday()``/标量 ``MIN`` 不可移植，改 Python 侧计算，见 02 §5.2）。"""
+    now = datetime.now(timezone.utc)
+    hit_component = min(hit_count or 0, 5) / 5.0 * 0.4
+    created_dt = datetime.fromisoformat(str(created_at))
+    age_days = (now - created_dt).total_seconds() / 86400.0
+    if last_hit_at is not None:
+        last_hit_dt = datetime.fromisoformat(str(last_hit_at))
+        recency_days = (now - last_hit_dt).total_seconds() / 86400.0
+        recency_component = (1.0 - min(recency_days, 30.0) / 30.0) * 0.35
+        age_component = (1.0 - min(age_days, 90.0) / 90.0) * 0.25
+        return hit_component + recency_component + age_component
+    age_component = (1.0 - min(age_days, 90.0) / 90.0) * 0.6
+    return hit_component + age_component
+
 
 class MemoryStore:
-    """SQLite-backed memory store."""
+    """SQLite/PG-backed memory store."""
 
-    def __init__(self, conn: sqlite3.Connection, lock: threading.Lock) -> None:
-        self._conn = conn
-        self._lock = lock
-        self._conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS memories (
-                id             INTEGER PRIMARY KEY AUTOINCREMENT,
-                type           TEXT NOT NULL,
-                content        TEXT NOT NULL,
-                source_session TEXT NOT NULL,
-                user_id        TEXT,
-                skill_name     TEXT,
-                created_at     TEXT NOT NULL,
-                hit_count      INTEGER DEFAULT 0
+    def __init__(self, db_path: Path, conn: sqlite3.Connection | None = None) -> None:
+        self._db_path = db_path
+        self._lock = threading.Lock()
+        if conn is not None:
+            # 兼容旧测试直接摸 store._conn/_lock 做原始 SQL 断言：StaticPool 的
+            # creator 每次都返回同一个 conn 对象，跟 ORM session 操作的是同一条
+            # 连接/同一份事务状态，二者读写一致。
+            self._conn = conn
+            engine = sa.create_engine(
+                "sqlite://", creator=lambda: conn, poolclass=StaticPool, future=True
             )
-            """
-        )
-        for stmt in (
-            "ALTER TABLE memories ADD COLUMN skill_name TEXT",
-            "ALTER TABLE memories ADD COLUMN last_hit_at TEXT",
-            "ALTER TABLE memories ADD COLUMN updated_at TEXT",
-            "ALTER TABLE memories ADD COLUMN disabled INTEGER DEFAULT 0",
-            "ALTER TABLE memories ADD COLUMN record_type TEXT DEFAULT 'memory'",
-            "ALTER TABLE memories ADD COLUMN scope TEXT",
-            "ALTER TABLE memories ADD COLUMN owner TEXT",
-            "ALTER TABLE memories ADD COLUMN topic TEXT",
-            "ALTER TABLE memories ADD COLUMN mem0_id TEXT",
-            "ALTER TABLE memories ADD COLUMN superseded_by INTEGER",
-            "ALTER TABLE memories ADD COLUMN write_reason TEXT",
-        ):
-            try:
-                self._conn.execute(stmt)
-            except sqlite3.OperationalError:
-                pass
-        self._conn.execute(
-            """
-            UPDATE memories
-            SET
-                record_type = CASE
-                    WHEN skill_name IS NOT NULL THEN 'skill_comment'
-                    ELSE COALESCE(record_type, 'memory')
-                END,
-                scope = CASE
-                    WHEN skill_name IS NOT NULL THEN 'skill_comment'
-                    ELSE COALESCE(scope, 'user')
-                END,
-                owner = CASE
-                    WHEN skill_name IS NOT NULL THEN COALESCE(owner, skill_name)
-                    ELSE COALESCE(owner, user_id, '')
-                END
-            WHERE record_type IS NULL OR scope IS NULL OR owner IS NULL
-            """
-        )
-        self._conn.commit()
+            Base.metadata.create_all(engine, checkfirst=True)
+            self._sessionmaker = sessionmaker(
+                bind=engine, autoflush=False, expire_on_commit=False, future=True
+            )
+        else:
+            self._sessionmaker = db.get_sessionmaker(db_path)
+            if db.is_sqlite(db_path):
+                self._ensure_sqlite_legacy_columns()
+
+    def _ensure_sqlite_legacy_columns(self) -> None:
+        engine = db.get_engine(self._db_path)
+        with engine.begin() as conn:
+            cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(memories)")}
+            for name, decl in (
+                ("skill_name", "TEXT"),
+                ("last_hit_at", "TEXT"),
+                ("updated_at", "TEXT"),
+                ("disabled", "INTEGER DEFAULT 0"),
+                ("record_type", "TEXT DEFAULT 'memory'"),
+                ("scope", "TEXT"),
+                ("owner", "TEXT"),
+                ("topic", "TEXT"),
+                ("mem0_id", "TEXT"),
+                ("superseded_by", "INTEGER"),
+                ("write_reason", "TEXT"),
+            ):
+                if name not in cols:
+                    conn.exec_driver_sql(f"ALTER TABLE memories ADD COLUMN {name} {decl}")
+            needs_backfill = conn.exec_driver_sql(
+                "SELECT COUNT(*) FROM memories "
+                "WHERE record_type IS NULL OR scope IS NULL OR owner IS NULL"
+            ).fetchone()
+            if needs_backfill is not None and int(needs_backfill[0]) > 0:
+                conn.exec_driver_sql(
+                    """
+                    UPDATE memories
+                    SET
+                        record_type = CASE
+                            WHEN skill_name IS NOT NULL THEN 'skill_comment'
+                            ELSE COALESCE(record_type, 'memory')
+                        END,
+                        scope = CASE
+                            WHEN skill_name IS NOT NULL THEN 'skill_comment'
+                            ELSE COALESCE(scope, 'user')
+                        END,
+                        owner = CASE
+                            WHEN skill_name IS NOT NULL THEN COALESCE(owner, skill_name)
+                            ELSE COALESCE(owner, user_id, '')
+                        END
+                    WHERE record_type IS NULL OR scope IS NULL OR owner IS NULL
+                    """
+                )
+
+    # ------------------------------------------------------------------
 
     def add(
         self,
@@ -118,29 +197,26 @@ class MemoryStore:
         effective_record_type = record_type or ("skill_comment" if skill_name else "memory")
         effective_scope = scope or ("skill_comment" if skill_name else "user")
         effective_owner = owner if owner is not None else skill_name or user_id or ""
-        with self._lock:
-            cursor = self._conn.execute(
-                "INSERT INTO memories (type, content, source_session, user_id, skill_name,"
-                " created_at, record_type, scope, owner, topic, mem0_id, write_reason)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    type,
-                    content,
-                    source_session,
-                    user_id,
-                    skill_name,
-                    now,
-                    effective_record_type,
-                    effective_scope,
-                    effective_owner,
-                    topic,
-                    mem0_id,
-                    write_reason,
-                ),
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.insert(MemoryRow).values(
+                    type=type,
+                    content=content,
+                    source_session=source_session,
+                    user_id=user_id,
+                    skill_name=skill_name,
+                    created_at=now,
+                    record_type=effective_record_type,
+                    scope=effective_scope,
+                    owner=effective_owner,
+                    topic=topic,
+                    mem0_id=mem0_id,
+                    write_reason=write_reason,
+                )
             )
-            self._conn.commit()
-            row_id = int(cursor.lastrowid)
-            self._evict_locked(user_id)
+            s.commit()
+            row_id = int(db.inserted_pk(result)[0])
+            self._evict_locked(s, user_id)
         return row_id
 
     def list_recent(
@@ -159,28 +235,37 @@ class MemoryStore:
                 Default False preserves the legacy behavior of including both
                 skill-scoped and general memories.
         """
-        with self._lock:
-            if user_id:
-                user_clause = "(user_id = ? OR user_id IS NULL)"
-                user_params: tuple[object, ...] = (user_id,)
+        conditions: list[Any] = []
+        if user_id:
+            conditions.append(sa.or_(MemoryRow.user_id == user_id, MemoryRow.user_id.is_(None)))
+        else:
+            conditions.append(MemoryRow.user_id.is_(None))
+        if skill_name:
+            if skill_only:
+                conditions.append(MemoryRow.skill_name == skill_name)
             else:
-                user_clause = "user_id IS NULL"
-                user_params = ()
-            if skill_name:
-                if skill_only:
-                    skill_clause = "skill_name = ?"
-                else:
-                    skill_clause = "(skill_name = ? OR skill_name IS NULL)"
-                skill_params: tuple[object, ...] = (skill_name,)
-            else:
-                skill_clause = "skill_name IS NULL"
-                skill_params = ()
-            rows = self._conn.execute(
-                "SELECT id, type, content, source_session, user_id, skill_name, created_at, hit_count "
-                f"FROM memories WHERE {user_clause} AND {skill_clause} "
-                "ORDER BY created_at DESC LIMIT ?",
-                (*user_params, *skill_params, limit),
-            ).fetchall()
+                conditions.append(
+                    sa.or_(MemoryRow.skill_name == skill_name, MemoryRow.skill_name.is_(None))
+                )
+        else:
+            conditions.append(MemoryRow.skill_name.is_(None))
+        cols = (
+            MemoryRow.id,
+            MemoryRow.type,
+            MemoryRow.content,
+            MemoryRow.source_session,
+            MemoryRow.user_id,
+            MemoryRow.skill_name,
+            MemoryRow.created_at,
+            MemoryRow.hit_count,
+        )
+        with self._lock, self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(*cols)
+                .where(*conditions)
+                .order_by(MemoryRow.created_at.desc())
+                .limit(limit)
+            ).all()
         return [
             {
                 "id": row[0],
@@ -194,60 +279,59 @@ class MemoryStore:
             }
             for row in rows
         ]
-
-    # ------------------------------------------------------------------
-    # Scoring SQL fragment shared by list_for_injection and evict
-    # ------------------------------------------------------------------
-    _SCORE_SQL = """
-        CASE
-            WHEN last_hit_at IS NOT NULL THEN
-                (MIN(hit_count, 5) / 5.0) * 0.4
-                + (1.0 - MIN((julianday('now') - julianday(last_hit_at)), 30) / 30.0) * 0.35
-                + (1.0 - MIN((julianday('now') - julianday(created_at)), 90) / 90.0) * 0.25
-            ELSE
-                (MIN(hit_count, 5) / 5.0) * 0.4
-                + (1.0 - MIN((julianday('now') - julianday(created_at)), 90) / 90.0) * 0.6
-        END
-    """
 
     def _query_with_score(
         self,
+        s: Session,
         *,
-        user_clause: str,
-        user_params: tuple[object, ...],
-        skill_clause: str,
-        skill_params: tuple[object, ...],
+        user_condition: Any,
+        skill_condition: Any,
         limit: int,
     ) -> list[dict[str, Any]]:
-        """Run a scored query and return dicts with all fields."""
-        sql = (
-            "SELECT id, type, content, source_session, user_id, skill_name,"
-            " created_at, hit_count, last_hit_at, updated_at, disabled,"
-            f" ({self._SCORE_SQL}) AS score"
-            f" FROM memories WHERE {user_clause} AND {skill_clause}"
-            " AND disabled = 0"
-            " ORDER BY score DESC LIMIT ?"
+        """取候选行后在 Python 侧算分排序（原 SQL 打分片段见 ``_score``）。"""
+        cols = (
+            MemoryRow.id,
+            MemoryRow.type,
+            MemoryRow.content,
+            MemoryRow.source_session,
+            MemoryRow.user_id,
+            MemoryRow.skill_name,
+            MemoryRow.created_at,
+            MemoryRow.hit_count,
+            MemoryRow.last_hit_at,
+            MemoryRow.updated_at,
+            MemoryRow.disabled,
         )
-        rows = self._conn.execute(
-            sql, (*user_params, *skill_params, limit)
-        ).fetchall()
-        return [
-            {
-                "id": row[0],
-                "type": row[1],
-                "content": row[2],
-                "source_session": row[3],
-                "user_id": row[4],
-                "skill_name": row[5],
-                "created_at": row[6],
-                "hit_count": row[7],
-                "last_hit_at": row[8],
-                "updated_at": row[9],
-                "disabled": row[10],
-                "score": row[11],
-            }
+        rows = s.execute(
+            sa.select(*cols).where(
+                user_condition, skill_condition, MemoryRow.disabled.is_(False)
+            )
+        ).all()
+        scored = [
+            (
+                _score(row[7], row[8], row[6]),
+                {
+                    "id": row[0],
+                    "type": row[1],
+                    "content": row[2],
+                    "source_session": row[3],
+                    "user_id": row[4],
+                    "skill_name": row[5],
+                    "created_at": row[6],
+                    "hit_count": row[7],
+                    "last_hit_at": row[8],
+                    "updated_at": row[9],
+                    "disabled": row[10],
+                },
+            )
             for row in rows
         ]
+        scored.sort(key=lambda item: item[0], reverse=True)
+        result = []
+        for score, item in scored[:limit]:
+            item["score"] = score
+            result.append(item)
+        return result
 
     def list_for_injection(
         self,
@@ -262,21 +346,18 @@ class MemoryStore:
         general memories cannot crowd out skill memories via LIMIT.  Each
         set is internally sorted by the composite relevance score.
         """
-        with self._lock:
-            if user_id:
-                user_clause = "(user_id = ? OR user_id IS NULL)"
-                user_params: tuple[object, ...] = (user_id,)
-            else:
-                user_clause = "user_id IS NULL"
-                user_params = ()
+        if user_id:
+            user_condition = sa.or_(MemoryRow.user_id == user_id, MemoryRow.user_id.is_(None))
+        else:
+            user_condition = MemoryRow.user_id.is_(None)
 
+        with self._lock, self._sessionmaker() as s:
             skill_memories: list[dict[str, Any]] = []
             if skill_name:
                 skill_memories = self._query_with_score(
-                    user_clause=user_clause,
-                    user_params=user_params,
-                    skill_clause="skill_name = ?",
-                    skill_params=(skill_name,),
+                    s,
+                    user_condition=user_condition,
+                    skill_condition=MemoryRow.skill_name == skill_name,
                     limit=limit,
                 )
 
@@ -284,10 +365,9 @@ class MemoryStore:
             general_memories: list[dict[str, Any]] = []
             if remaining > 0:
                 general_memories = self._query_with_score(
-                    user_clause=user_clause,
-                    user_params=user_params,
-                    skill_clause="skill_name IS NULL",
-                    skill_params=(),
+                    s,
+                    user_condition=user_condition,
+                    skill_condition=MemoryRow.skill_name.is_(None),
                     limit=remaining,
                 )
 
@@ -297,19 +377,18 @@ class MemoryStore:
         if not ids:
             return
         now = datetime.now(timezone.utc).isoformat()
-        placeholders = ",".join("?" for _ in ids)
-        with self._lock:
-            self._conn.execute(
-                f"UPDATE memories SET hit_count = hit_count + 1, last_hit_at = ?"
-                f" WHERE id IN ({placeholders})",
-                [now, *ids],
+        with self._lock, self._sessionmaker() as s:
+            s.execute(
+                sa.update(cast(sa.Table, MemoryRow.__table__))
+                .where(MemoryRow.id.in_(ids))
+                .values(hit_count=MemoryRow.hit_count + 1, last_hit_at=now)
             )
-            self._conn.commit()
+            s.commit()
 
     def count(self) -> int:
-        with self._lock:
-            row = self._conn.execute("SELECT COUNT(*) FROM memories").fetchone()
-        return int(row[0]) if row else 0
+        with self._lock, self._sessionmaker() as s:
+            value = s.execute(sa.select(sa.func.count()).select_from(MemoryRow)).scalar_one()
+        return int(value)
 
     def find_dedupe_candidates(
         self,
@@ -326,29 +405,33 @@ class MemoryStore:
         ``created_at DESC`` — no scoring involved, keeping this query
         decoupled from the injection ranking.
         """
-        with self._lock:
-            if user_id is not None:
-                user_clause = "user_id = ?"
-                user_params: tuple[object, ...] = (user_id,)
-            else:
-                user_clause = "user_id IS NULL"
-                user_params = ()
-
-            if skill_name is not None:
-                skill_clause = "skill_name = ?"
-                skill_params: tuple[object, ...] = (skill_name,)
-            else:
-                skill_clause = "skill_name IS NULL"
-                skill_params = ()
-
-            rows = self._conn.execute(
-                "SELECT id, type, content, source_session, user_id, skill_name,"
-                " created_at, hit_count, last_hit_at, updated_at, disabled"
-                f" FROM memories WHERE {user_clause} AND {skill_clause}"
-                " AND type = ? AND disabled = 0"
-                " ORDER BY created_at DESC LIMIT ?",
-                (*user_params, *skill_params, type, limit),
-            ).fetchall()
+        conditions: list[Any] = []
+        conditions.append(MemoryRow.user_id == user_id if user_id is not None else MemoryRow.user_id.is_(None))
+        conditions.append(
+            MemoryRow.skill_name == skill_name if skill_name is not None else MemoryRow.skill_name.is_(None)
+        )
+        conditions.append(MemoryRow.type == type)
+        conditions.append(MemoryRow.disabled.is_(False))
+        cols = (
+            MemoryRow.id,
+            MemoryRow.type,
+            MemoryRow.content,
+            MemoryRow.source_session,
+            MemoryRow.user_id,
+            MemoryRow.skill_name,
+            MemoryRow.created_at,
+            MemoryRow.hit_count,
+            MemoryRow.last_hit_at,
+            MemoryRow.updated_at,
+            MemoryRow.disabled,
+        )
+        with self._lock, self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(*cols)
+                .where(*conditions)
+                .order_by(MemoryRow.created_at.desc())
+                .limit(limit)
+            ).all()
 
         return [
             {
@@ -370,13 +453,12 @@ class MemoryStore:
     def update_content(self, id: int, content: str) -> bool:
         """Update content and set updated_at. Preserves created_at, hit_count, last_hit_at."""
         now = datetime.now(timezone.utc).isoformat()
-        with self._lock:
-            cursor = self._conn.execute(
-                "UPDATE memories SET content = ?, updated_at = ? WHERE id = ?",
-                (content, now, id),
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.update(MemoryRow).where(MemoryRow.id == id).values(content=content, updated_at=now)
             )
-            self._conn.commit()
-            return cursor.rowcount > 0
+            s.commit()
+            return db.rowcount(result) > 0
 
     def supersede(
         self,
@@ -388,81 +470,45 @@ class MemoryStore:
     ) -> bool:
         """Disable a memory row and mark which new row superseded it."""
         now = datetime.now(timezone.utc).isoformat()
-        if include_all_users:
-            user_clause = "1 = 1"
-            params: tuple[object, ...] = (id,)
-        elif user_id is not None:
-            user_clause = "user_id = ?"
-            params: tuple[object, ...] = (id, user_id)
-        else:
-            user_clause = "user_id IS NULL"
-            params = (id,)
-        with self._lock:
-            cursor = self._conn.execute(
-                "UPDATE memories SET disabled = 1, superseded_by = ?, updated_at = ?"
-                f" WHERE id = ? AND {user_clause}",
-                (superseded_by, now, *params),
+        conditions: list[Any] = [MemoryRow.id == id]
+        if not include_all_users:
+            conditions.append(
+                MemoryRow.user_id == user_id if user_id is not None else MemoryRow.user_id.is_(None)
             )
-            self._conn.commit()
-            return cursor.rowcount > 0
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.update(MemoryRow)
+                .where(*conditions)
+                .values(disabled=True, superseded_by=superseded_by, updated_at=now)
+            )
+            s.commit()
+            return db.rowcount(result) > 0
 
     # ------------------------------------------------------------------
     # CRUD for user-facing management
     # ------------------------------------------------------------------
 
-    _ALL_COLUMNS = (
-        "id, type, content, source_session, user_id, skill_name,"
-        " created_at, hit_count, last_hit_at, updated_at, disabled,"
-        " record_type, scope, owner, topic, mem0_id, superseded_by, write_reason"
-    )
-
-    def _row_to_dict(self, row: tuple[Any, ...]) -> dict[str, Any]:
-        return {
-            "id": row[0],
-            "type": row[1],
-            "content": row[2],
-            "source_session": row[3],
-            "user_id": row[4],
-            "skill_name": row[5],
-            "created_at": row[6],
-            "hit_count": row[7],
-            "last_hit_at": row[8],
-            "updated_at": row[9],
-            "disabled": row[10],
-            "record_type": row[11],
-            "scope": row[12],
-            "owner": row[13],
-            "topic": row[14],
-            "mem0_id": row[15],
-            "superseded_by": row[16],
-            "write_reason": row[17],
-        }
-
     def get(self, id: int, *, user_id: str | None) -> dict[str, Any] | None:
         """Get a single memory by id, scoped to user_id."""
-        if user_id is None:
-            user_clause = "user_id IS NULL"
-            params: tuple[object, ...] = (id,)
-        else:
-            user_clause = "user_id = ?"
-            params = (id, user_id)
-        with self._lock:
-            row = self._conn.execute(
-                f"SELECT {self._ALL_COLUMNS} FROM memories"
-                f" WHERE id = ? AND {user_clause}",
-                params,
-            ).fetchone()
-        return self._row_to_dict(row) if row else None
+        user_condition = MemoryRow.user_id == user_id if user_id is not None else MemoryRow.user_id.is_(None)
+        with self._lock, self._sessionmaker() as s:
+            row = s.execute(
+                sa.select(*_ALL_COLUMNS).where(MemoryRow.id == id, user_condition)
+            ).first()
+        return _row_to_dict(row) if row else None
 
     def get_by_scope_owner(self, id: int, *, scope: str, owner: str) -> dict[str, Any] | None:
         """Get a memory by id only when it belongs to the expected shared bucket."""
-        with self._lock:
-            row = self._conn.execute(
-                f"SELECT {self._ALL_COLUMNS} FROM memories"
-                " WHERE id = ? AND record_type = 'memory' AND scope = ? AND owner = ?",
-                (id, scope, owner),
-            ).fetchone()
-        return self._row_to_dict(row) if row else None
+        with self._lock, self._sessionmaker() as s:
+            row = s.execute(
+                sa.select(*_ALL_COLUMNS).where(
+                    MemoryRow.id == id,
+                    MemoryRow.record_type == "memory",
+                    MemoryRow.scope == scope,
+                    MemoryRow.owner == owner,
+                )
+            ).first()
+        return _row_to_dict(row) if row else None
 
     def update(
         self,
@@ -485,20 +531,15 @@ class MemoryStore:
         Only provided (non-None / non-sentinel) fields are updated.
         Always refreshes updated_at.
         """
-        sets: list[str] = []
-        vals: list[object] = []
+        values: dict[str, Any] = {}
         if content is not None:
-            sets.append("content = ?")
-            vals.append(content)
+            values["content"] = content
         if type is not None:
-            sets.append("type = ?")
-            vals.append(type)
+            values["type"] = type
         if not isinstance(skill_name, _Sentinel):
-            sets.append("skill_name = ?")
-            vals.append(skill_name)
+            values["skill_name"] = skill_name
         if disabled is not None:
-            sets.append("disabled = ?")
-            vals.append(disabled)
+            values["disabled"] = bool(disabled)
         for field, value in (
             ("record_type", record_type),
             ("scope", scope),
@@ -507,52 +548,39 @@ class MemoryStore:
             ("write_reason", write_reason),
         ):
             if value is not None:
-                sets.append(f"{field} = ?")
-                vals.append(value)
+                values[field] = value
         if not isinstance(mem0_id, _Sentinel):
-            sets.append("mem0_id = ?")
-            vals.append(mem0_id)
-        if not sets:
+            values["mem0_id"] = mem0_id
+        if not values:
             return False
-        sets.append("updated_at = ?")
-        vals.append(datetime.now(timezone.utc).isoformat())
-        vals.append(id)
-        if user_id is None:
-            user_clause = "user_id IS NULL"
-        else:
-            user_clause = "user_id = ?"
-            vals.append(user_id)
-        with self._lock:
-            cursor = self._conn.execute(
-                f"UPDATE memories SET {', '.join(sets)}"
-                f" WHERE id = ? AND {user_clause}",
-                vals,
+        values["updated_at"] = datetime.now(timezone.utc).isoformat()
+        user_condition = MemoryRow.user_id == user_id if user_id is not None else MemoryRow.user_id.is_(None)
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.update(MemoryRow).where(MemoryRow.id == id, user_condition).values(**values)
             )
-            self._conn.commit()
-            return cursor.rowcount > 0
+            s.commit()
+            return db.rowcount(result) > 0
 
     def delete(self, id: int, *, user_id: str) -> bool:
         """Delete a single memory, scoped to user_id."""
-        with self._lock:
-            cursor = self._conn.execute(
-                "DELETE FROM memories WHERE id = ? AND user_id = ?",
-                (id, user_id),
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.delete(MemoryRow).where(MemoryRow.id == id, MemoryRow.user_id == user_id)
             )
-            self._conn.commit()
-            return cursor.rowcount > 0
+            s.commit()
+            return db.rowcount(result) > 0
 
     def batch_delete(self, ids: list[int], *, user_id: str) -> int:
         """Delete multiple memories, scoped to user_id. Returns deleted count."""
         if not ids:
             return 0
-        placeholders = ",".join("?" for _ in ids)
-        with self._lock:
-            cursor = self._conn.execute(
-                f"DELETE FROM memories WHERE id IN ({placeholders}) AND user_id = ?",
-                [*ids, user_id],
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.delete(MemoryRow).where(MemoryRow.id.in_(ids), MemoryRow.user_id == user_id)
             )
-            self._conn.commit()
-            return cursor.rowcount
+            s.commit()
+            return db.rowcount(result)
 
     def batch_update_disabled(
         self, ids: list[int], *, user_id: str, disabled: int,
@@ -561,15 +589,14 @@ class MemoryStore:
         if not ids:
             return 0
         now = datetime.now(timezone.utc).isoformat()
-        placeholders = ",".join("?" for _ in ids)
-        with self._lock:
-            cursor = self._conn.execute(
-                f"UPDATE memories SET disabled = ?, updated_at = ?"
-                f" WHERE id IN ({placeholders}) AND user_id = ?",
-                [disabled, now, *ids, user_id],
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.update(cast(sa.Table, MemoryRow.__table__))
+                .where(MemoryRow.id.in_(ids), MemoryRow.user_id == user_id)
+                .values(disabled=bool(disabled), updated_at=now)
             )
-            self._conn.commit()
-            return cursor.rowcount
+            s.commit()
+            return db.rowcount(result)
 
     def list_page(
         self,
@@ -594,59 +621,46 @@ class MemoryStore:
                 pass a string to match that skill. Omit (sentinel) for all.
             status: 'active' (disabled=0), 'disabled' (disabled=1), or None (all).
         """
-        clauses: list[str] = []
-        params: list[object] = []
+        conditions: list[Any] = []
         if not include_all_users:
-            if user_id is None:
-                clauses.append("user_id IS NULL")
-            else:
-                clauses.append("user_id = ?")
-                params.append(user_id)
-
+            conditions.append(
+                MemoryRow.user_id.is_(None) if user_id is None else MemoryRow.user_id == user_id
+            )
         if not isinstance(skill_name, _Sentinel):
-            if skill_name is None:
-                clauses.append("skill_name IS NULL")
-            else:
-                clauses.append("skill_name = ?")
-                params.append(skill_name)
+            conditions.append(
+                MemoryRow.skill_name.is_(None) if skill_name is None else MemoryRow.skill_name == skill_name
+            )
         if type is not None:
-            clauses.append("type = ?")
-            params.append(type)
+            conditions.append(MemoryRow.type == type)
         if record_type is not None:
-            clauses.append("record_type = ?")
-            params.append(record_type)
+            conditions.append(MemoryRow.record_type == record_type)
         if scope is not None:
-            clauses.append("scope = ?")
-            params.append(scope)
+            conditions.append(MemoryRow.scope == scope)
         if owner is not None:
-            clauses.append("owner = ?")
-            params.append(owner)
+            conditions.append(MemoryRow.owner == owner)
         if topic is not None:
-            clauses.append("topic = ?")
-            params.append(topic)
+            conditions.append(MemoryRow.topic == topic)
         if keyword:
-            clauses.append("content LIKE ? ESCAPE '\\'")
-            params.append(f"%{_escape_like(keyword)}%")
+            conditions.append(MemoryRow.content.like(f"%{_escape_like(keyword)}%", escape="\\"))
         if status == "active":
-            clauses.append("disabled = 0")
+            conditions.append(MemoryRow.disabled.is_(False))
         elif status == "disabled":
-            clauses.append("disabled = 1")
+            conditions.append(MemoryRow.disabled.is_(True))
 
-        where = " AND ".join(clauses) if clauses else "1 = 1"
+        with self._lock, self._sessionmaker() as s:
+            total = s.execute(
+                sa.select(sa.func.count()).select_from(MemoryRow).where(*conditions)
+            ).scalar_one()
 
-        with self._lock:
-            total_row = self._conn.execute(
-                f"SELECT COUNT(*) FROM memories WHERE {where}", params,
-            ).fetchone()
-            total = int(total_row[0]) if total_row else 0
+            rows = s.execute(
+                sa.select(*_ALL_COLUMNS)
+                .where(*conditions)
+                .order_by(MemoryRow.created_at.desc())
+                .limit(limit)
+                .offset(offset)
+            ).all()
 
-            rows = self._conn.execute(
-                f"SELECT {self._ALL_COLUMNS} FROM memories WHERE {where}"
-                " ORDER BY created_at DESC LIMIT ? OFFSET ?",
-                [*params, limit, offset],
-            ).fetchall()
-
-        return [self._row_to_dict(r) for r in rows], total
+        return [_row_to_dict(r) for r in rows], int(total)
 
     def list_active_memory_candidates(
         self,
@@ -656,72 +670,67 @@ class MemoryStore:
         owner: str,
         limit: int,
     ) -> list[dict[str, Any]]:
-        clauses = [
-            "record_type = 'memory'",
-            "scope = ?",
-            "owner = ?",
-            "disabled = 0",
+        conditions: list[Any] = [
+            MemoryRow.record_type == "memory",
+            MemoryRow.scope == scope,
+            MemoryRow.owner == owner,
+            MemoryRow.disabled.is_(False),
         ]
-        params: list[object] = [scope, owner]
         if scope == "user":
-            if user_id is None:
-                clauses.append("user_id IS NULL")
-            else:
-                clauses.append("user_id = ?")
-                params.append(user_id)
-        with self._lock:
-            rows = self._conn.execute(
-                f"SELECT {self._ALL_COLUMNS} FROM memories WHERE {' AND '.join(clauses)}"
-                " ORDER BY created_at DESC LIMIT ?",
-                [*params, limit],
-            ).fetchall()
-        return [self._row_to_dict(r) for r in rows]
+            conditions.append(
+                MemoryRow.user_id.is_(None) if user_id is None else MemoryRow.user_id == user_id
+            )
+        with self._lock, self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(*_ALL_COLUMNS)
+                .where(*conditions)
+                .order_by(MemoryRow.created_at.desc())
+                .limit(limit)
+            ).all()
+        return [_row_to_dict(r) for r in rows]
 
     _EVICTION_LIMIT = 100
 
     def evict(self, user_id: str | None) -> int:
-        with self._lock:
-            return self._evict_locked(user_id)
+        with self._lock, self._sessionmaker() as s:
+            return self._evict_locked(s, user_id)
 
-    def _evict_locked(self, user_id: str | None) -> int:
+    def _evict_locked(self, s: Session, user_id: str | None) -> int:
         """Evict low-scoring active memories exceeding the per-bucket limit.
 
         Only ``disabled = 0`` memories participate in eviction. Disabled
         memories are preserved unconditionally.
 
-        Returns the number of deleted rows.
+        Returns the number of deleted rows. 调用方需持有 ``self._lock``。
         """
-        if user_id is not None:
-            user_clause = "user_id = ?"
-            user_params: tuple[object, ...] = (user_id,)
-        else:
-            user_clause = "user_id IS NULL"
-            user_params = ()
+        user_condition = MemoryRow.user_id == user_id if user_id is not None else MemoryRow.user_id.is_(None)
 
-        count_row = self._conn.execute(
-            f"SELECT COUNT(*) FROM memories WHERE {user_clause} AND disabled = 0",
-            user_params,
-        ).fetchone()
-        total = int(count_row[0]) if count_row else 0
+        total = s.execute(
+            sa.select(sa.func.count())
+            .select_from(MemoryRow)
+            .where(user_condition, MemoryRow.disabled.is_(False))
+        ).scalar_one()
 
         if total <= self._EVICTION_LIMIT:
             return 0
 
-        keep_rows = self._conn.execute(
-            f"SELECT id FROM memories WHERE {user_clause} AND disabled = 0"
-            f" ORDER BY ({self._SCORE_SQL}) DESC LIMIT ?",
-            (*user_params, self._EVICTION_LIMIT),
-        ).fetchall()
-        keep_ids = {row[0] for row in keep_rows}
-
-        keep_placeholders = ",".join("?" for _ in keep_ids)
-        cursor = self._conn.execute(
-            f"DELETE FROM memories WHERE {user_clause} AND disabled = 0"
-            f" AND id NOT IN ({keep_placeholders})",
-            (*user_params, *keep_ids),
+        candidates = s.execute(
+            sa.select(MemoryRow.id, MemoryRow.hit_count, MemoryRow.last_hit_at, MemoryRow.created_at).where(
+                user_condition, MemoryRow.disabled.is_(False)
+            )
+        ).all()
+        scored = sorted(
+            candidates, key=lambda row: _score(row[1], row[2], row[3]), reverse=True
         )
-        self._conn.commit()
-        deleted = cursor.rowcount
+        keep_ids = {row[0] for row in scored[: self._EVICTION_LIMIT]}
+
+        result = s.execute(
+            sa.delete(MemoryRow).where(
+                user_condition, MemoryRow.disabled.is_(False), MemoryRow.id.notin_(keep_ids)
+            )
+        )
+        s.commit()
+        deleted = db.rowcount(result)
         if deleted:
             logger.info(
                 "[Memory:淘汰] user=%s 淘汰 %d 条（保留 %d）",

@@ -1,16 +1,21 @@
-"""SQLite-backed store for home quick scenarios."""
+"""Quick scenario store——SQLAlchemy ORM，双 SQLite/PG。"""
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import json
 import sqlite3
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
-from blade_agent.host.sqlite_utils import connect_sqlite
+import sqlalchemy as sa
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from .. import db
+from ..db_models import Base, QuickScenario as QuickScenarioRow
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,78 +33,51 @@ class QuickScenario:
 
 
 class QuickScenarioStore:
-    """SQLite-backed quick scenario store. Uses the same DB as sessions."""
+    """SQLite/PG-backed quick scenario store. Uses the same DB as sessions."""
 
     def __init__(self, db_path: Path, conn: sqlite3.Connection | None = None) -> None:
         self._db_path = db_path
-        self._external_conn = conn
         self._lock = threading.RLock()
-        with self._connection() as active_conn:
-            self._ensure_schema(active_conn)
-
-    def _connect(self) -> sqlite3.Connection:
-        return connect_sqlite(
-            self._db_path,
-            pragmas=("PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"),
-        )
-
-    @contextmanager
-    def _connection(self):
-        if self._external_conn is not None:
-            with self._lock:
-                yield self._external_conn
-            return
-        conn = self._connect()
-        try:
-            yield conn
-        finally:
-            conn.close()
-
-    def _ensure_schema(self, conn: sqlite3.Connection) -> None:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS quick_scenarios (
-                id              INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id         TEXT NOT NULL,
-                name            TEXT NOT NULL,
-                prompt_template TEXT NOT NULL,
-                skills_json     TEXT NOT NULL DEFAULT '[]',
-                preview_urls_json TEXT NOT NULL DEFAULT '[]',
-                init_script     TEXT NOT NULL DEFAULT '',
-                icon            TEXT NOT NULL DEFAULT '✨',
-                created_at      TEXT NOT NULL,
-                updated_at      TEXT NOT NULL
+        if conn is not None:
+            engine = sa.create_engine(
+                "sqlite://", creator=lambda: conn, poolclass=StaticPool, future=True
             )
-            """
-        )
-        columns = {
-            row[1]
-            for row in conn.execute(
-                "PRAGMA table_info(quick_scenarios)"
-            ).fetchall()
-        }
-        if "preview_urls_json" not in columns:
-            conn.execute(
-                "ALTER TABLE quick_scenarios ADD COLUMN preview_urls_json TEXT NOT NULL DEFAULT '[]'"
+            Base.metadata.create_all(engine, checkfirst=True)
+            self._sessionmaker = sessionmaker(
+                bind=engine, autoflush=False, expire_on_commit=False, future=True
             )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_quick_scenarios_user_created "
-            "ON quick_scenarios(user_id, created_at DESC)"
-        )
-        conn.commit()
+        else:
+            self._sessionmaker = db.get_sessionmaker(db_path)
+            if db.is_sqlite(db_path):
+                self._ensure_sqlite_legacy_columns()
+
+    def _ensure_sqlite_legacy_columns(self) -> None:
+        engine = db.get_engine(self._db_path)
+        with engine.begin() as conn:
+            cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(quick_scenarios)")}
+            if "preview_urls_json" not in cols:
+                conn.exec_driver_sql(
+                    "ALTER TABLE quick_scenarios ADD COLUMN preview_urls_json TEXT NOT NULL DEFAULT '[]'"
+                )
 
     def list_for_user(self, user_id: str) -> list[QuickScenario]:
-        with self._connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT id, user_id, name, prompt_template, skills_json, preview_urls_json, init_script,
-                       icon, created_at, updated_at
-                FROM quick_scenarios
-                WHERE user_id = ?
-                ORDER BY created_at DESC, id DESC
-                """,
-                (user_id,),
-            ).fetchall()
+        with self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(
+                    QuickScenarioRow.id,
+                    QuickScenarioRow.user_id,
+                    QuickScenarioRow.name,
+                    QuickScenarioRow.prompt_template,
+                    QuickScenarioRow.skills_json,
+                    QuickScenarioRow.preview_urls_json,
+                    QuickScenarioRow.init_script,
+                    QuickScenarioRow.icon,
+                    QuickScenarioRow.created_at,
+                    QuickScenarioRow.updated_at,
+                )
+                .where(QuickScenarioRow.user_id == user_id)
+                .order_by(QuickScenarioRow.created_at.desc(), QuickScenarioRow.id.desc())
+            ).all()
         return [self._row_to_record(row) for row in rows]
 
     def create(
@@ -116,18 +94,22 @@ class QuickScenarioStore:
         now = datetime.now(timezone.utc).isoformat()
         skills_json = json.dumps(skills, ensure_ascii=False)
         preview_urls_json = json.dumps(preview_urls, ensure_ascii=False)
-        with self._lock:
-            with self._connection() as conn:
-                cursor = conn.execute(
-                    """
-                    INSERT INTO quick_scenarios (
-                        user_id, name, prompt_template, skills_json, preview_urls_json, init_script, icon, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (user_id, name, prompt_template, skills_json, preview_urls_json, init_script, icon, now, now),
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.insert(QuickScenarioRow).values(
+                    user_id=user_id,
+                    name=name,
+                    prompt_template=prompt_template,
+                    skills_json=skills_json,
+                    preview_urls_json=preview_urls_json,
+                    init_script=init_script,
+                    icon=icon,
+                    created_at=now,
+                    updated_at=now,
                 )
-                conn.commit()
-                row_id = int(cursor.lastrowid)
+            )
+            s.commit()
+            row_id = int(db.inserted_pk(result)[0])
         return QuickScenario(
             id=row_id,
             user_id=user_id,
@@ -142,14 +124,14 @@ class QuickScenarioStore:
         )
 
     def delete(self, scenario_id: int, *, user_id: str) -> bool:
-        with self._lock:
-            with self._connection() as conn:
-                cursor = conn.execute(
-                    "DELETE FROM quick_scenarios WHERE id = ? AND user_id = ?",
-                    (scenario_id, user_id),
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.delete(QuickScenarioRow).where(
+                    QuickScenarioRow.id == scenario_id, QuickScenarioRow.user_id == user_id
                 )
-                conn.commit()
-                return cursor.rowcount > 0
+            )
+            s.commit()
+            return db.rowcount(result) > 0
 
     def update(
         self,
@@ -166,49 +148,44 @@ class QuickScenarioStore:
         now = datetime.now(timezone.utc).isoformat()
         skills_json = json.dumps(skills, ensure_ascii=False)
         preview_urls_json = json.dumps(preview_urls, ensure_ascii=False)
-        with self._lock:
-            with self._connection() as conn:
-                cursor = conn.execute(
-                    """
-                    UPDATE quick_scenarios
-                    SET name = ?,
-                        prompt_template = ?,
-                        skills_json = ?,
-                        preview_urls_json = ?,
-                        init_script = ?,
-                        icon = ?,
-                        updated_at = ?
-                    WHERE id = ? AND user_id = ?
-                    """,
-                    (
-                        name,
-                        prompt_template,
-                        skills_json,
-                        preview_urls_json,
-                        init_script,
-                        icon,
-                        now,
-                        scenario_id,
-                        user_id,
-                    ),
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.update(QuickScenarioRow)
+                .where(QuickScenarioRow.id == scenario_id, QuickScenarioRow.user_id == user_id)
+                .values(
+                    name=name,
+                    prompt_template=prompt_template,
+                    skills_json=skills_json,
+                    preview_urls_json=preview_urls_json,
+                    init_script=init_script,
+                    icon=icon,
+                    updated_at=now,
                 )
-                conn.commit()
-                if cursor.rowcount <= 0:
-                    return None
-                row = conn.execute(
-                    """
-                    SELECT id, user_id, name, prompt_template, skills_json, preview_urls_json, init_script,
-                           icon, created_at, updated_at
-                    FROM quick_scenarios
-                    WHERE id = ? AND user_id = ?
-                    """,
-                    (scenario_id, user_id),
-                ).fetchone()
+            )
+            if db.rowcount(result) <= 0:
+                s.commit()
+                return None
+            row = s.execute(
+                sa.select(
+                    QuickScenarioRow.id,
+                    QuickScenarioRow.user_id,
+                    QuickScenarioRow.name,
+                    QuickScenarioRow.prompt_template,
+                    QuickScenarioRow.skills_json,
+                    QuickScenarioRow.preview_urls_json,
+                    QuickScenarioRow.init_script,
+                    QuickScenarioRow.icon,
+                    QuickScenarioRow.created_at,
+                    QuickScenarioRow.updated_at,
+                )
+                .where(QuickScenarioRow.id == scenario_id, QuickScenarioRow.user_id == user_id)
+            ).first()
+            s.commit()
         if row is None:
             return None
         return self._row_to_record(row)
 
-    def _row_to_record(self, row: tuple[object, ...]) -> QuickScenario:
+    def _row_to_record(self, row: Any) -> QuickScenario:
         raw_skills = row[4]
         raw_preview_urls = row[5]
         skills: list[str] = []

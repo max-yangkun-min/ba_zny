@@ -1,9 +1,10 @@
-"""server 平台数据的 ORM 模型——15 张表的唯一 schema 来源。
+"""server 平台数据的 ORM 模型——14 张表的唯一 schema 来源。
 
 覆盖范围见 docs/specs/260709-server-pg-migration/00-总体计划.md §3:
 auth(UserDB)7 张 + api_keys 共表 + scheduled_tasks 2 张 + prod_solution 3 张 +
-workspace_assistant 1 张 + multica 1 张。host 侧 store(sessions/memory/agent_board/
-software_factory/...)不在此列,继续走裸 sqlite3,不受影响。
+workspace_assistant 1 张 + multica 1 张。host 侧 27 张表的模型见
+``blade_agent.host.db_models``（docs/specs/260710-host-pg-migration/）——
+两者共用同一个 ``Base``/metadata、同一条 Alembic 版本链。
 
 只用可移植列类型:Text/Integer/Boolean/TIMESTAMP。时间戳除 user_preferences/
 user_env_bucket 的 updated_at 外一律 Text(应用层 ISO 字符串写入,见各 store)。
@@ -12,11 +13,8 @@ user_env_bucket 的 updated_at 外一律 Text(应用层 ISO 字符串写入,见�
 from __future__ import annotations
 
 import sqlalchemy as sa
-from sqlalchemy.orm import DeclarativeBase
 
-
-class Base(DeclarativeBase):
-    pass
+from blade_agent.host.db_models import Base
 
 
 # ---------------------------------------------------------------------------

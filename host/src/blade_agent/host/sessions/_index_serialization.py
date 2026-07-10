@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 import json
+from typing import Any
 
 from ..solutions import CorruptedSessionError, resolve_for_db
 from ._index_models import SessionInfo, SessionShareInfo, SessionStatus
@@ -79,7 +80,7 @@ def load_string_list_json(value: object) -> list[str]:
     return [str(item) for item in data if isinstance(item, (str, int, float))]
 
 
-def row_to_share(row: tuple[object, ...]) -> SessionShareInfo:
+def row_to_share(row: Sequence[Any]) -> SessionShareInfo:
     token, session_id, created_by, created_at, expires_at, revoked = row
     return SessionShareInfo(
         token=str(token),
@@ -96,7 +97,7 @@ def row_to_share(row: tuple[object, ...]) -> SessionShareInfo:
 
 
 def row_to_info(
-    row: tuple[object, ...],
+    row: Sequence[Any],
     *,
     legacy_checker: Callable[[str], bool] | None,
 ) -> SessionInfo:
