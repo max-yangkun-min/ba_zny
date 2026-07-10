@@ -1,7 +1,7 @@
 """Alembic 环境。
 
 只在 PostgreSQL(BLADE_AGENT_DATABASE_URL 非 sqlite)时被调用——见
-server/src/blade_agent/server/db.py::_run_alembic_upgrade。SQLite 走
+blade_agent.host.db::_run_alembic_upgrade。SQLite 走
 db_models.Base.metadata.create_all,不经过这里。
 """
 
@@ -18,9 +18,14 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-from blade_agent.server import db_models  # noqa: E402
+# 两个 import 都要有：server 14 张 + host 27 张表模型都要注册进同一个 Base.metadata
+# （二者共用 blade_agent.host.db_models.Base）。只 import 一个会导致 autogenerate
+# 把另一半表当成"数据库里有、模型里没有"而生成 DROP。
+from blade_agent.host import db_models as host_db_models  # noqa: E402
+from blade_agent.server import db_models as server_db_models  # noqa: E402
 
-target_metadata = db_models.Base.metadata
+assert host_db_models.Base is server_db_models.Base, "host/server 必须共用同一个 Base"
+target_metadata = host_db_models.Base.metadata
 
 
 def _get_url() -> str:
