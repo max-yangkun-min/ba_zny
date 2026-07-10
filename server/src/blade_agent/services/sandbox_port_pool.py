@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import json
-import os
 import socket
 import sqlite3
 import threading
@@ -22,6 +21,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from blade_agent.host import db
+from blade_agent.host.db import get_host_id  # noqa: F401 — re-export，见 host/db.py 的说明
 from blade_agent.host.db_models import (
     Base,
     SandboxPortChangeNotification,
@@ -32,12 +32,6 @@ from blade_agent.host.db_models import (
 HOST_PORT_START = 21000
 HOST_PORT_END = 25000
 DEFAULT_ALLOCATION_COUNT = 3
-
-
-def get_host_id() -> str:
-    """本机标识——多实例部署时每台宿主机必须配唯一且稳定的
-    ``BLADE_AGENT_HOST_ID``；单机部署留空即用 hostname，行为等价于迁移前。"""
-    return (os.environ.get("BLADE_AGENT_HOST_ID") or "").strip() or socket.gethostname()
 
 
 @dataclass(frozen=True, slots=True)

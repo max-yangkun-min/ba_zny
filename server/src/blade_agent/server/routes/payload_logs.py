@@ -37,19 +37,11 @@ def _check_session_owner(session_id: str, user_id: str) -> None:
 
 
 def _check_payload_owner(store: PayloadLogStore, payload_id: str, user_id: str) -> str:
-    for item in _payload_sessions(store, payload_id):
-        _check_session_owner(item, user_id)
-        return item
-    raise HTTPException(status_code=404, detail="Payload not found")
-
-
-def _payload_sessions(store: PayloadLogStore, payload_id: str) -> list[str]:
-    with store._connect() as conn:  # noqa: SLF001
-        rows = conn.execute(
-            "SELECT session_id FROM llm_payloads WHERE id=?",
-            (payload_id,),
-        ).fetchall()
-    return [str(row[0]) for row in rows]
+    session_id = store.session_id_for_payload(payload_id)
+    if session_id is None:
+        raise HTTPException(status_code=404, detail="Payload not found")
+    _check_session_owner(session_id, user_id)
+    return session_id
 
 
 def _format_annotation_line(index: int, annotation: dict[str, Any]) -> str:

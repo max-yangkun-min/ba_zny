@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import os
+import socket
 import threading
 from pathlib import Path
 from typing import Any
@@ -49,6 +50,16 @@ PG_ADMIN_BOOTSTRAP_LOCK_KEY = 728314
 PG_PORT_POOL_LOCK_KEY = 728315
 # vibe_coding 部署端口分配段用它做跨进程串行化（03-六个业务store.md §4）。
 PG_VIBE_PORT_LOCK_KEY = 728316
+
+
+def get_host_id() -> str:
+    """本机标识——sandbox_port_pool 等按 host_id 分区的表用它区分宿主机。
+    多实例部署时每台宿主机必须配唯一且稳定的 ``BLADE_AGENT_HOST_ID``；单机部署
+    留空即用 hostname，行为等价于迁移前。放在 host 侧（而非 server/services/
+    sandbox_port_pool.py）是因为 host/sessions/manager.py 的 read_sandbox_ports
+    也要用它按 host_id 过滤，host 不能 import server（依赖方向 server -> host）。
+    """
+    return (os.environ.get("BLADE_AGENT_HOST_ID") or "").strip() or socket.gethostname()
 
 
 def resolve_database_url(db_path: str | Path) -> str:

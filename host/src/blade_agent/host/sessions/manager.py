@@ -12,11 +12,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import sqlalchemy as sa
+from sqlalchemy import exc as sa_exc
+
 from .context import ContextBuilder
 from .history import JsonlHistoryStore
 from .index import SessionIndex, SessionInfo
 from .modes import ModeManager
+from .. import db
 from ..container_paths import AGENT_WORKSPACE_DIR_NAME
+from ..db_models import SandboxPortPoolRow
 
 
 CURRENT_WORKSPACE_VERSION = 1
@@ -310,27 +315,21 @@ class SessionManager:
         return self.blade_meta_dir(session_id) / "session-setup.json"
 
     def read_sandbox_ports(self, session_id: str) -> list[dict[str, int]]:
-        """从 SQLite sandbox_port_pool 表读取会话端口映射。"""
-        import sqlite3
-
+        """读取会话的端口映射（本机 host_id 分区内，见 SandboxPortPool）。"""
         db_path = self._workspace / ".sessions.db"
-        if not db_path.exists():
+        if db.is_sqlite(db_path) and not db_path.exists():
             return []
         try:
-            conn = sqlite3.connect(str(db_path))
-            try:
-                rows = conn.execute(
-                    """
-                    SELECT host_port, container_port
-                    FROM sandbox_port_pool
-                    WHERE session_id = ?
-                    ORDER BY host_port
-                    """,
-                    (session_id,),
-                ).fetchall()
-            finally:
-                conn.close()
-        except (sqlite3.OperationalError, sqlite3.DatabaseError):
+            with db.get_sessionmaker(db_path)() as s:
+                rows = s.execute(
+                    sa.select(SandboxPortPoolRow.host_port, SandboxPortPoolRow.container_port)
+                    .where(
+                        SandboxPortPoolRow.host_id == db.get_host_id(),
+                        SandboxPortPoolRow.session_id == session_id,
+                    )
+                    .order_by(SandboxPortPoolRow.host_port)
+                ).all()
+        except sa_exc.DBAPIError:
             return []
         return [
             {"host_port": int(row[0]), "container_port": int(row[1])}

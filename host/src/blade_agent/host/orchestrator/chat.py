@@ -802,14 +802,15 @@ class ChatOrchestrator:
                 )
             _workspace = getattr(self._session_manager, "_workspace", None)
             if _workspace is not None:
-                _db = _workspace / ".sessions.db"
-                if _db.exists():
-                    llm_request_hooks.append(
-                        PortChangeNotificationHook(
-                            session_id=request.session_id,
-                            db_path=_db,
-                        )
+                # PG 模式下 .sessions.db 不存在，端口表在共享 PG 库里——不能再用
+                # "文件是否存在"做挂钩子的判据，直接挂（db.get_sessionmaker 对
+                # SQLite/PG 都能透明处理）。
+                llm_request_hooks.append(
+                    PortChangeNotificationHook(
+                        session_id=request.session_id,
+                        db_path=_workspace / ".sessions.db",
                     )
+                )
             hook_runner = (
                 HookRunner([], llm_request_hooks=llm_request_hooks)
                 if llm_request_hooks

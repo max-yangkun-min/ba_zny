@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 import logging
 from typing import Any
+
+import sqlalchemy as sa
 
 from blade_agent.core.events import EventHandler
 from blade_agent.core.hooks import (
@@ -16,6 +17,8 @@ from blade_agent.core.hooks import (
     copy_messages,
 )
 
+from .. import db
+from ..db_models import SandboxPortChangeNotification, SandboxPortPoolRow
 from ..sessions.compaction import CompactionSkipped
 from .chat_compaction import _bind_event_handler
 
@@ -147,33 +150,39 @@ class PortChangeNotificationHook:
         )
 
     def _check_notification(self) -> tuple[list[int] | None, list[int]]:
-        conn = sqlite3.connect(str(self.db_path))
-        try:
-            row = conn.execute(
-                "SELECT old_ports FROM sandbox_port_change_notifications WHERE session_id=?",
-                (self.session_id,),
-            ).fetchone()
+        import json
+
+        host_id = db.get_host_id()
+        with db.get_sessionmaker(self.db_path)() as s:
+            row = s.execute(
+                sa.select(SandboxPortChangeNotification.old_ports).where(
+                    SandboxPortChangeNotification.host_id == host_id,
+                    SandboxPortChangeNotification.session_id == self.session_id,
+                )
+            ).first()
             if row is None:
                 return None, []
-            import json
             old_ports: list[int] = json.loads(row[0])
             new_ports = [
                 int(r[0])
-                for r in conn.execute(
-                    "SELECT host_port FROM sandbox_port_pool "
-                    "WHERE session_id=? ORDER BY host_port",
-                    (self.session_id,),
-                ).fetchall()
+                for r in s.execute(
+                    sa.select(SandboxPortPoolRow.host_port)
+                    .where(
+                        SandboxPortPoolRow.host_id == host_id,
+                        SandboxPortPoolRow.session_id == self.session_id,
+                    )
+                    .order_by(SandboxPortPoolRow.host_port)
+                ).all()
             ]
             if new_ports:
-                conn.execute(
-                    "DELETE FROM sandbox_port_change_notifications WHERE session_id=?",
-                    (self.session_id,),
+                s.execute(
+                    sa.delete(SandboxPortChangeNotification).where(
+                        SandboxPortChangeNotification.host_id == host_id,
+                        SandboxPortChangeNotification.session_id == self.session_id,
+                    )
                 )
-                conn.commit()
+                s.commit()
             return old_ports, new_ports
-        finally:
-            conn.close()
 
 
 async def compact_history_before_turn(
