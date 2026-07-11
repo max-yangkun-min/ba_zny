@@ -68,10 +68,13 @@ class FileWatcher:
         if self._task is not None:
             return
 
-        self._last_snapshot = await asyncio.to_thread(
-            self._take_snapshot,
-            self.workspace_path,
-        )
+        if self._visible_root_is_empty(self.workspace_path):
+            self._last_snapshot = {}
+        else:
+            self._last_snapshot = await asyncio.to_thread(
+                self._take_snapshot,
+                self.workspace_path,
+            )
         self._running = True
         self._task = asyncio.create_task(self._monitor_loop())
         logger.info(
@@ -136,6 +139,25 @@ class FileWatcher:
                 "Error checking changes for session %s",
                 self.session_id,
             )
+
+    @staticmethod
+    def _visible_root_is_empty(dir_path: Path) -> bool:
+        """Return true when a full snapshot is provably empty from root entries."""
+        try:
+            for entry in dir_path.iterdir():
+                name = entry.name
+                if name == ".ui":
+                    return False
+                if name.startswith("."):
+                    continue
+                if entry.is_dir():
+                    return False
+                if any(fnmatch(name, pattern) for pattern in SKIP_FILE_PATTERNS):
+                    continue
+                return False
+        except (OSError, PermissionError):
+            return False
+        return True
 
     @staticmethod
     def _take_snapshot(dir_path: Path) -> dict[str, int]:

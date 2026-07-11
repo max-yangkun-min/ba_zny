@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -168,6 +169,27 @@ def test_repeated_allocate_for_same_session_is_idempotent(tmp_path: Path) -> Non
         (21001, "session-a", 21001),
         (21002, "session-a", 21002),
     ]
+
+
+def test_concurrent_allocation_serializes_writes_within_pool(tmp_path: Path) -> None:
+    session_count = 120
+    pool = _pool(
+        tmp_path,
+        host_start=21000,
+        host_end=21000 + session_count * 3 - 1,
+    )
+
+    with ThreadPoolExecutor(max_workers=32) as executor:
+        allocations = list(
+            executor.map(
+                lambda index: _allocate(pool, f"session-{index}", count=3),
+                range(session_count),
+            )
+        )
+
+    allocated_ports = [binding.host_port for bindings in allocations for binding in bindings]
+    assert len(allocated_ports) == session_count * 3
+    assert len(set(allocated_ports)) == len(allocated_ports)
 
 
 def test_allocate_raises_when_pool_is_exhausted(tmp_path: Path) -> None:

@@ -43,7 +43,7 @@ from ._docker_provider_utils import (
     collect_provider_env,
     resolve_blade_cli_binary,
 )
-from ._docker_agent_home import install_agent_home
+from ._docker_agent_home import install_agent_home, prepare_temp_agent_home
 from ._daemon_client import SandboxDaemonClient
 from ._docker_deps import DockerDepsMixin
 from ._docker_mount_validation import (
@@ -232,6 +232,8 @@ class DockerSandboxProvider(
         self._cached_agents_md: str | None = None
         self._agents_md_lock = asyncio.Lock()
         self._agents_md_missing = False
+        self._temp_agent_home_ready = False
+        self._temp_agent_home_lock = asyncio.Lock()
         self._daemon_ready_containers: set[str] = set()
         self._daemon_ready_until: dict[str, float] = {}
         self._daemon_clients: dict[str, SandboxDaemonClient] = {}
@@ -240,6 +242,21 @@ class DockerSandboxProvider(
         self._daemon_run_root = daemon_run_root_for_session(self._session_id)
         self._daemon_run_root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._daemon_run_root.chmod(0o700)
+
+    async def prepare_prompt_agent_home(self) -> Path | None:
+        """预置临时 home，并返回与容器 global skills 相同的宿主目录。"""
+        if self._is_persistent:
+            return None
+        async with self._temp_agent_home_lock:
+            if not self._temp_agent_home_ready:
+                self._temp_agent_home_ready = await _to_thread(
+                    prepare_temp_agent_home,
+                    self._root / ".root",
+                    self._resolve_blade_cli_binary(),
+                )
+            if not self._temp_agent_home_ready:
+                return None
+            return self._root / ".root" / ".agents" / "skills"
 
     # ------------------------------------------------------------------
     # Docker client（延迟初始化）

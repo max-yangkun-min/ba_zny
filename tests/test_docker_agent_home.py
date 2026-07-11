@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import io
 import tarfile
+from pathlib import Path
 
 import pytest
 
 from blade_agent.host.sandbox import _docker_agent_home
-from blade_agent.host.sandbox._docker_agent_home import install_agent_home
+from blade_agent.host.sandbox._docker_agent_home import (
+    install_agent_home,
+    prepare_temp_agent_home,
+)
 
 
 class _FakeExecResult:
@@ -113,3 +117,51 @@ async def test_install_agent_home_reconciles_removed_builtin(tmp_path, monkeypat
     assert any("old-builtin" in t for t in container.rm_targets)
     assert not any("blade-cli" in t for t in container.rm_targets)
     assert not any("agent-browser" in t for t in container.rm_targets)
+
+
+@pytest.mark.asyncio
+async def test_install_agent_home_skips_prepared_content() -> None:
+    container = _FakeContainer()
+
+    await install_agent_home(container, content_prepared=True)
+
+    assert len(container.exec_calls) == 1
+    assert container.put_calls == []
+
+
+def test_prepare_temp_agent_home_preserves_user_skills_and_generates_cli(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    builtin = tmp_path / "sources" / "builtin-now"
+    builtin.mkdir(parents=True)
+    (builtin / "SKILL.md").write_text("blade_builtin: true\nnew", encoding="utf-8")
+    home = tmp_path / "home"
+    skills = home / ".agents" / "skills"
+    old_builtin = skills / "builtin-old"
+    user_skill = skills / "user-skill"
+    old_builtin.mkdir(parents=True)
+    user_skill.mkdir(parents=True)
+    (old_builtin / "SKILL.md").write_text("blade_builtin: true\n", encoding="utf-8")
+    (user_skill / "SKILL.md").write_text("name: user-skill\n", encoding="utf-8")
+    cli = tmp_path / "blade"
+    cli.write_text("binary", encoding="utf-8")
+    _docker_agent_home._blade_cli_skill_cache.clear()
+    calls = 0
+
+    def generate(*args, **kwargs):  # noqa: ANN002, ANN003
+        nonlocal calls
+        calls += 1
+        return type("Result", (), {"stdout": "# blade cli\n"})()
+
+    monkeypatch.setattr(_docker_agent_home, "iter_builtin_skill_dirs", lambda: [builtin])
+    monkeypatch.setattr(_docker_agent_home.subprocess, "run", generate)
+
+    assert prepare_temp_agent_home(home, cli) is True
+    assert prepare_temp_agent_home(home, cli) is True
+
+    assert not old_builtin.exists()
+    assert (user_skill / "SKILL.md").is_file()
+    assert (skills / "builtin-now" / "SKILL.md").read_text(encoding="utf-8").endswith("new")
+    assert (skills / "blade-cli" / "SKILL.md").read_text(encoding="utf-8") == "# blade cli\n"
+    assert calls == 1

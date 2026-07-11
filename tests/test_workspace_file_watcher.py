@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import threading
+
+import pytest
+
 from blade_agent.host.workspace.file_watcher import FileWatcher
 
 
@@ -52,3 +58,37 @@ def test_file_watcher_snapshot_skips_hidden_entries(tmp_path):
     snapshot = FileWatcher._take_snapshot(workspace)
 
     assert snapshot == {}
+
+
+@pytest.mark.asyncio
+async def test_empty_workspace_start_does_not_wait_for_default_executor(tmp_path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    hidden_dir = workspace / ".agents"
+    hidden_dir.mkdir()
+    (hidden_dir / "ignored.txt").write_text("ignored", encoding="utf-8")
+    loop = asyncio.get_running_loop()
+    default_executor = ThreadPoolExecutor(max_workers=1)
+    loop.set_default_executor(default_executor)
+    release_default_worker = threading.Event()
+    blocked = loop.run_in_executor(None, release_default_worker.wait)
+    watcher = FileWatcher("session-1", workspace, lambda _session_id: asyncio.sleep(0))
+
+    try:
+        await asyncio.wait_for(watcher.start(), timeout=1)
+        assert watcher._last_snapshot == {}
+    finally:
+        await watcher.stop()
+        release_default_worker.set()
+        await blocked
+        default_executor.shutdown(wait=True)
+
+
+def test_visible_root_detection_requires_snapshot_for_visible_entries(tmp_path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    assert FileWatcher._visible_root_is_empty(workspace)
+
+    (workspace / "README.md").write_text("visible", encoding="utf-8")
+
+    assert not FileWatcher._visible_root_is_empty(workspace)

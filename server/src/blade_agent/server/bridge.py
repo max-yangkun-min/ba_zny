@@ -157,6 +157,7 @@ class SocketBridge(EventHandler):
         projection_builder: ProjectionBuilder | None = None,
         viewer_projection_builder: ProjectionBuilder | None = None,
         is_session_shared: Callable[[str], bool] | None = None,
+        session_shared: bool | None = None,
         solution_id: str | None = None,
         template_id: str | None = None,
         display_name_resolver: Callable[[str], str] | None = None,
@@ -166,6 +167,7 @@ class SocketBridge(EventHandler):
         self._projection_builder = projection_builder or ProjectionBuilder()
         self._viewer_projection_builder = viewer_projection_builder or ProjectionBuilder()
         self._is_session_shared = is_session_shared or (lambda _session_id: False)
+        self._session_shared = session_shared
         self._solution_id = solution_id
         self._template_id = template_id
         self._display_name_resolver = display_name_resolver or (lambda name: name)
@@ -181,6 +183,15 @@ class SocketBridge(EventHandler):
         self._event_buffer: list[dict[str, Any]] = []
         self._pending_raw_events: list[dict[str, Any]] = []
         self._raw_event_flush_handle: asyncio.TimerHandle | None = None
+
+    def update_session_shared(self, shared: bool) -> None:
+        """Keep the active bridge in sync with the session sharing setting."""
+        self._session_shared = shared
+
+    def _session_is_shared(self) -> bool:
+        if self._session_shared is not None:
+            return self._session_shared
+        return self._is_session_shared(self.session_id)
 
     def _emit_user_turn(self, entry_id: str, display_text: str) -> None:
         """Emit a completed user turn so the frontend displays the message immediately."""
@@ -198,7 +209,7 @@ class SocketBridge(EventHandler):
         payload["solution_id"] = self._solution_id
         payload["template_id"] = self._template_id
         asyncio.create_task(self.sio.emit("turn:end", payload, room=self.session_id))
-        if self._is_session_shared(self.session_id):
+        if self._session_is_shared():
             asyncio.create_task(
                 self.sio.emit("turn:end", payload, room=shared_viewer_room(self.session_id))
             )
@@ -218,7 +229,7 @@ class SocketBridge(EventHandler):
             # main room: forward as raw event
             self._forward_raw_event(event)
             # viewer room: keep legacy projection path
-            if self._is_session_shared(self.session_id):
+            if self._session_is_shared():
                 self._emit_user_turn(
                     event.payload.get("entry_id", ""),
                     event.payload.get("display_content", ""),
@@ -238,7 +249,7 @@ class SocketBridge(EventHandler):
                 else dict(event.payload)
             )
             asyncio.create_task(self.sio.emit(event.type, payload, room=self.session_id))
-            if event.type in _VIEWER_CONTROL_EVENTS and self._is_session_shared(self.session_id):
+            if event.type in _VIEWER_CONTROL_EVENTS and self._session_is_shared():
                 asyncio.create_task(
                     self.sio.emit(
                         event.type,
@@ -261,7 +272,7 @@ class SocketBridge(EventHandler):
         # viewer room: 仍用 projection builder
         if event.type in _VIEWER_PROJECTION_EVENTS:
             viewer_projection = self._viewer_projection_builder.on_event(event)
-            if viewer_projection is not None and self._is_session_shared(self.session_id):
+            if viewer_projection is not None and self._session_is_shared():
                 self._emit_projection_result(
                     viewer_projection,
                     event,
@@ -286,9 +297,7 @@ class SocketBridge(EventHandler):
     def _flush_stream_patches(self) -> None:
         """Viewer room 的 delta 尾部冲刷（main room 已改用 raw event 通道）。"""
         self._stream_flush_handle = None
-        if self._viewer_projection_builder.has_pending_deltas() and self._is_session_shared(
-            self.session_id
-        ):
+        if self._viewer_projection_builder.has_pending_deltas() and self._session_is_shared():
             for patch in self._viewer_projection_builder.flush_pending_deltas():
                 self._emit_patch_payload(patch, room=shared_viewer_room(self.session_id))
 

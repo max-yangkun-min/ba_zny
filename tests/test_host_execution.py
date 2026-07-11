@@ -78,6 +78,17 @@ class _CachedPromptProvider:
         del kwargs
 
 
+class _HostBindPromptProvider(_CachedPromptProvider):
+    async def prepare_prompt_agent_home(self) -> Path:
+        skills_root = self.root / ".root" / ".agents" / "skills"
+        skill_dir = skills_root / "host-skill"
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: host-skill\ndescription: Host bind skill\n---\n",
+            encoding="utf-8",
+        )
+        return skills_root
+
 class _BlockingPromptProvider(_CachedPromptProvider):
     def __init__(
         self,
@@ -330,6 +341,27 @@ async def test_session_runtime_agents_md_reads_different_keys_without_global_blo
     assert other == "baked AGENTS session-b"
     assert await asyncio.wait_for(blocked, timeout=1) == "baked AGENTS session-a"
     assert counters["agents"] == 2
+
+
+@pytest.mark.asyncio
+async def test_session_runtime_reads_prompt_skills_from_host_bind_source(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    counters: dict[str, int] = {}
+    runtime = SessionExecutionRuntime(
+        workspace,
+        session_dir_resolver=lambda session_id: workspace / session_id,
+        sandbox_provider_factory=lambda root, _sid: _HostBindPromptProvider(
+            root, counters
+        ),
+    )
+
+    result = await runtime.sandbox_skills_for_session("session-a")
+
+    assert [skill.skill_id for skill in result] == ["host-skill"]
+    assert "skills" not in counters
 
 
 @pytest.mark.asyncio

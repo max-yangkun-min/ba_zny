@@ -11,6 +11,7 @@ provider 提供），本模块不直接依赖 docker。
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Awaitable, Callable
 
 from .frontmatter import extract_skill_attrs_from_content
@@ -57,6 +58,24 @@ async def list_global_skills(exec_fn: ExecFn) -> list[SkillMeta]:
         if not name or not md.strip():
             continue
         metas.append(_meta_from_md(name, md))
+    return metas
+
+
+def list_global_skills_from_directory(skills_root: Path) -> list[SkillMeta]:
+    """从容器 ``/root`` 的宿主 bind source 读取同一份 global skills。"""
+    if not skills_root.is_dir():
+        return []
+    metas: list[SkillMeta] = []
+    for skill_dir in sorted(skills_root.iterdir(), key=lambda item: item.name):
+        if not skill_dir.is_dir():
+            continue
+        skill_md = skill_dir / "SKILL.md"
+        try:
+            content = skill_md.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if content.strip():
+            metas.append(_meta_from_md(skill_dir.name, content))
     return metas
 
 

@@ -163,6 +163,41 @@ async def test_socket_bridge_forwards_safe_control_events_to_shared_viewer_room(
 
 
 @pytest.mark.asyncio
+async def test_socket_bridge_cached_sharing_state_updates_without_hot_path_lookup() -> None:
+    sio = _FakeSocketServer()
+    lookups = 0
+
+    def is_session_shared(_session_id: str) -> bool:
+        nonlocal lookups
+        lookups += 1
+        return False
+
+    bridge = SocketBridge(
+        sio,
+        "session-1",
+        is_session_shared=is_session_shared,
+        session_shared=False,
+    )
+    event = Event(
+        type="chat:end",
+        session_id="session-1",
+        payload={"status": "completed"},
+    )
+
+    bridge.on_event(event)
+    bridge.update_session_shared(True)
+    bridge.on_event(event)
+    await asyncio.sleep(0)
+
+    assert lookups == 0
+    assert (
+        "chat:end",
+        {"status": "completed", "session_id": "session-1"},
+        shared_viewer_room("session-1"),
+    ) in sio.emitted
+
+
+@pytest.mark.asyncio
 async def test_socket_bridge_emits_compaction_events_as_raw_events() -> None:
     sio = _FakeSocketServer()
     bridge = SocketBridge(sio, "session-1")

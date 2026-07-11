@@ -14,8 +14,12 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import shutil
 import shlex
+import subprocess
 import tarfile
+import threading
+from pathlib import Path
 
 import docker.models.containers
 
@@ -31,9 +35,81 @@ GLOBAL_SKILLS_DIR = "/root/.agents/skills"
 GLOBAL_AGENTS_MD = "/root/.agents/AGENTS.md"
 BAKED_AGENTS_MD_SOURCE = "/opt/blade/sandbox-meta/AGENTS.md"
 GENERATED_BLADE_CLI_SKILL = "blade-cli"
+_blade_cli_skill_cache: dict[tuple[str, int, int], str] = {}
+_blade_cli_skill_cache_lock = threading.Lock()
 
 
-async def install_agent_home(container: docker.models.containers.Container) -> None:
+def _generate_blade_cli_skill(blade_cli: Path) -> str:
+    stat = blade_cli.stat()
+    key = (str(blade_cli.resolve()), stat.st_mtime_ns, stat.st_size)
+    with _blade_cli_skill_cache_lock:
+        cached = _blade_cli_skill_cache.get(key)
+        if cached is not None:
+            return cached
+        generated = subprocess.run(
+            [str(blade_cli), "docs", "gen-skill"],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        ).stdout
+        if generated.strip():
+            _blade_cli_skill_cache.clear()
+            _blade_cli_skill_cache[key] = generated
+        return generated
+
+
+def prepare_temp_agent_home(home_root: Path, blade_cli: Path | None) -> bool:
+    """在临时容器的宿主 bind source 中预置 agent home。
+
+    只管理带 ``blade_builtin`` 标记的内置目录；用户安装目录保持不动。
+    返回 False 时调用方应回退到容器内完整铺设。
+    """
+    if blade_cli is None or not blade_cli.is_file():
+        return False
+    try:
+        skills_root = home_root / ".agents" / "skills"
+        skills_root.mkdir(parents=True, exist_ok=True)
+        builtin_dirs = iter_builtin_skill_dirs()
+        current_names = {item.name for item in builtin_dirs}
+        current_names.add(GENERATED_BLADE_CLI_SKILL)
+
+        for existing in skills_root.iterdir():
+            if not existing.is_dir() or existing.name in current_names:
+                continue
+            skill_md = existing / "SKILL.md"
+            try:
+                is_builtin = any(
+                    line.startswith("blade_builtin:")
+                    for line in skill_md.read_text(encoding="utf-8").splitlines()
+                )
+            except OSError:
+                is_builtin = False
+            if is_builtin:
+                shutil.rmtree(existing)
+
+        for source in builtin_dirs:
+            shutil.copytree(source, skills_root / source.name, dirs_exist_ok=True)
+
+        generated = _generate_blade_cli_skill(blade_cli)
+        if not generated.strip():
+            return False
+        target_dir = skills_root / GENERATED_BLADE_CLI_SKILL
+        target_dir.mkdir(parents=True, exist_ok=True)
+        temporary = target_dir / "SKILL.md.tmp"
+        temporary.write_text(generated, encoding="utf-8")
+        temporary.replace(target_dir / "SKILL.md")
+        return True
+    except Exception:
+        logger.warning("宿主侧预置临时 agent home 失败，回退容器内铺设", exc_info=True)
+        return False
+
+
+async def install_agent_home(
+    container: docker.models.containers.Container,
+    *,
+    content_prepared: bool = False,
+) -> None:
     """铺设 ``~/.agents``：建目录、复制 AGENTS.md、平铺内置 skill。
 
     复用持久容器时也会刷新：本次不再发布的旧内置 skill 会被删除（防止发版移除/
@@ -54,6 +130,9 @@ async def install_agent_home(container: docker.models.containers.Container) -> N
         f'echo "agent-home: baked AGENTS.md missing" >&2)'
     )
     if not await _exec(container, setup, "mkdir/cp"):
+        return
+
+    if content_prepared:
         return
 
     # 2) reconcile：读上次的内置清单，删掉本次已不再发布的旧内置目录；

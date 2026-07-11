@@ -7,12 +7,13 @@ import base64
 import io
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
 from PIL import Image
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, AsyncStream
 from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletionMessage
 from openai.types.chat.chat_completion_chunk import (
@@ -32,6 +33,39 @@ from .model_capabilities import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class _DictChatCompletionStream(AsyncStream[dict[str, Any]]):
+    """OpenAI SSE stream without per-chunk Pydantic model construction."""
+
+
+@asynccontextmanager
+async def _chat_completion_stream(
+    client: AsyncOpenAI,
+    kwargs: dict[str, Any],
+    request_options: dict[str, Any],
+) -> AsyncIterator[Any]:
+    completions = client.chat.completions
+    streaming_response = getattr(completions, "with_streaming_response", None)
+    if streaming_response is None:
+        # Lightweight test doubles and third-party SDK shims may expose only create().
+        yield await completions.create(
+            **kwargs,
+            extra_body=request_options.get("extra_body"),
+        )
+        return
+
+    async with streaming_response.create(
+        **kwargs,
+        extra_body=request_options.get("extra_body"),
+    ) as response:
+        yield await response.parse(to=_DictChatCompletionStream)
+
+
+def _stream_field(value: Any, field: str, default: Any = None) -> Any:
+    if isinstance(value, dict):
+        return value.get(field, default)
+    return getattr(value, field, default)
 
 
 class EmptyResponseError(RuntimeError):
@@ -71,9 +105,9 @@ def _raise_if_image_input_unsupported(exc: Exception, profile: LLMProfile) -> No
 
 def _extract_reasoning(delta: Any, compat: OpenAICompat) -> str | None:
     for field in compat.reasoning_fields:
-        if text := getattr(delta, field, None):
+        if text := _stream_field(delta, field):
             return str(text)
-    extra = getattr(delta, "model_extra", None) or {}
+    extra = _stream_field(delta, "model_extra", {}) or {}
     for field in compat.reasoning_fields:
         if text := extra.get(field):
             return str(text)
@@ -596,37 +630,39 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                 http_client=http_client,
             )
             try:
-                stream = await client.chat.completions.create(
-                    **kwargs,
-                    extra_body=request_options.get("extra_body"),
-                )
-                async for chunk in stream:
-                    chunk_usage = getattr(chunk, "usage", None)
-                    if chunk_usage:
-                        usage = chunk_usage
+                async with _chat_completion_stream(client, kwargs, request_options) as stream:
+                    async for chunk in stream:
+                        chunk_usage = _stream_field(chunk, "usage")
+                        if chunk_usage:
+                            usage = chunk_usage
 
-                    if not chunk.choices:
-                        continue
+                        choices = _stream_field(chunk, "choices", [])
+                        if not choices:
+                            continue
 
-                    choice = chunk.choices[0]
-                    delta = choice.delta
-                    if choice.finish_reason:
-                        finish_reason = choice.finish_reason
+                        choice = choices[0]
+                        delta = _stream_field(choice, "delta", {})
+                        choice_finish_reason = _stream_field(choice, "finish_reason")
+                        if choice_finish_reason:
+                            finish_reason = str(choice_finish_reason)
 
-                    reasoning_text = _extract_reasoning(delta, compat)
-                    if reasoning_text:
-                        reasoning_parts.append(reasoning_text)
-                        if on_reasoning_delta:
-                            on_reasoning_delta(reasoning_text)
+                        reasoning_text = _extract_reasoning(delta, compat)
+                        if reasoning_text:
+                            reasoning_parts.append(reasoning_text)
+                            if on_reasoning_delta:
+                                on_reasoning_delta(reasoning_text)
 
-                    if delta.content:
-                        content_parts.append(delta.content)
-                        if on_delta:
-                            on_delta(delta)
+                        content = _stream_field(delta, "content")
+                        if content:
+                            content_parts.append(str(content))
+                            if on_delta:
+                                on_delta(delta)
 
-                    if delta.tool_calls:
-                        for tool_call_delta in delta.tool_calls:
-                            index = tool_call_delta.index
+                        tool_calls = _stream_field(delta, "tool_calls", [])
+                        if not tool_calls:
+                            continue
+                        for tool_call_delta in tool_calls:
+                            index = _stream_field(tool_call_delta, "index")
                             if index not in tool_calls_acc:
                                 tool_calls_acc[index] = {
                                     "id": "",
@@ -634,11 +670,14 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                                     "arguments": "",
                                 }
                             acc = tool_calls_acc[index]
-                            if tool_call_delta.id:
-                                acc["id"] = tool_call_delta.id
-                            if tool_call_delta.function:
-                                if tool_call_delta.function.name:
-                                    acc["name"] = tool_call_delta.function.name
+                            tool_call_id = _stream_field(tool_call_delta, "id")
+                            if tool_call_id:
+                                acc["id"] = str(tool_call_id)
+                            function = _stream_field(tool_call_delta, "function")
+                            if function:
+                                function_name = _stream_field(function, "name")
+                                if function_name:
+                                    acc["name"] = str(function_name)
                                     if on_tool_call_created:
                                         on_tool_call_created(
                                             ChoiceDeltaToolCall(
@@ -651,8 +690,9 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                                                 ),
                                             )
                                         )
-                                if tool_call_delta.function.arguments:
-                                    arguments_delta = tool_call_delta.function.arguments
+                                function_arguments = _stream_field(function, "arguments")
+                                if function_arguments:
+                                    arguments_delta = str(function_arguments)
                                     acc["arguments"] += arguments_delta
                                     if on_tool_call_created:
                                         on_tool_call_created(
@@ -727,7 +767,9 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                 )
             result["_blocks"] = blocks
         if usage:
-            result["_usage"] = usage.model_dump(exclude_none=True)
+            result["_usage"] = (
+                usage if isinstance(usage, dict) else usage.model_dump(exclude_none=True)
+            )
         if finish_reason:
             result["_finish_reason"] = finish_reason
         return result

@@ -63,7 +63,7 @@ async def test_chat_iterator_yields_until_chat_end() -> None:
     # 共享 dispatcher 常驻；订阅完成后只需从路由表移除即可
     assert "s1" not in client._subs
     assert set(fake.handlers["/"]) == {
-        "turn:start", "turn:patch", "turn:end", "chat:end",
+        "turn:start", "turn:patch", "turn:end", "turn:events", "chat:end",
         "system:error", "disconnect", "connect_error",
     }
 
@@ -313,3 +313,51 @@ async def test_concurrent_streams_route_by_session_id() -> None:
     await asyncio.gather(task_a, task_b)
     assert events_a == ["turn:start", "chat:end"]
     assert events_b == ["turn:start", "chat:end"]
+
+
+@pytest.mark.asyncio
+async def test_batched_raw_events_preserve_order_and_session_routing() -> None:
+    fake = FakeSocket()
+    client = make_socket_client(fake)
+    events_a: list[tuple[str, dict[str, Any]]] = []
+    events_b: list[tuple[str, dict[str, Any]]] = []
+
+    async def collect(session_id: str, sink: list[tuple[str, dict[str, Any]]]) -> None:
+        async for event in client.chat(session_id, {"session_id": session_id, "message": "hi"}):
+            payload = getattr(event, "payload", {})
+            sink.append((event.kind, payload))
+
+    task_a = asyncio.create_task(collect("a", events_a))
+    task_b = asyncio.create_task(collect("b", events_b))
+    await asyncio.sleep(0)
+
+    fake.trigger(
+        "turn:events",
+        {
+            "session_id": "a",
+            "events": [
+                {"type": "chat:start", "payload": {"sequence": 1}},
+                {"type": "llm:response:delta", "payload": {"content": "hi"}},
+            ],
+        },
+    )
+    fake.trigger(
+        "turn:events",
+        {
+            "session_id": "b",
+            "events": [{"type": "tool:result:done", "payload": {"content": "ok"}}],
+        },
+    )
+    fake.trigger("chat:end", {"session_id": "a", "status": "completed"})
+    fake.trigger("chat:end", {"session_id": "b", "status": "completed"})
+
+    await asyncio.gather(task_a, task_b)
+    assert events_a == [
+        ("chat:start", {"sequence": 1}),
+        ("llm:response:delta", {"content": "hi"}),
+        ("chat:end", {}),
+    ]
+    assert events_b == [
+        ("tool:result:done", {"content": "ok"}),
+        ("chat:end", {}),
+    ]

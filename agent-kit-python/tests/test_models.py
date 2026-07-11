@@ -1,6 +1,6 @@
 """Dataclass payload parsing."""
 
-from blade_agent_kit.events import ChatEnd, TurnPatch
+from blade_agent_kit.events import ChatEnd, RawEvent, TurnPatch
 from blade_agent_kit.models import Checkpoints, DirEntry, Session, SessionPage
 
 
@@ -65,3 +65,11 @@ def test_event_payloads() -> None:
     assert done.kind == "chat:end"
     assert done.result == {"answer": "ok"}
     assert done.finish_reason == "terminal_tool"
+
+    raw = RawEvent.from_wire(
+        "s1",
+        {"type": "llm:response:delta", "payload": {"content": "hi"}},
+    )
+    assert raw is not None
+    assert raw.kind == "llm:response:delta"
+    assert raw.payload == {"content": "hi"}

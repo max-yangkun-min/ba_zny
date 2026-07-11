@@ -222,9 +222,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             session_id,
             projection_builder=projection_builder,
             viewer_projection_builder=viewer_projection_builder,
-            is_session_shared=lambda sid: bool(
-                (shared_session := engine.get_session(sid)) and shared_session.shared
-            ),
+            session_shared=bool(session and session.shared),
             solution_id=getattr(session, "solution_id", None),
             template_id=getattr(session, "template_id", None),
             display_name_resolver=engine.display_name_for_tool,

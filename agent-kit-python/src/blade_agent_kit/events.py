@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
-EventKind = Literal["turn:start", "turn:patch", "turn:end", "chat:end", "system:error"]
+EventKind = str
 
 
 def _raw(data: dict[str, Any]) -> dict[str, Any]:
@@ -103,4 +103,27 @@ class SystemError:
         )
 
 
-Event = TurnStart | TurnPatch | TurnEnd | ChatEnd | SystemError
+@dataclass(frozen=True, kw_only=True)
+class RawEvent:
+    """An event carried by the server's batched ``turn:events`` channel."""
+
+    session_id: str
+    kind: str
+    payload: dict[str, Any]
+    raw: dict[str, Any]
+
+    @classmethod
+    def from_wire(cls, session_id: str, data: dict[str, Any]) -> RawEvent | None:
+        kind = data.get("type")
+        payload = data.get("payload")
+        if not isinstance(kind, str) or not isinstance(payload, dict):
+            return None
+        return cls(
+            session_id=session_id,
+            kind=kind,
+            payload=dict(payload),
+            raw=_raw(data),
+        )
+
+
+Event = TurnStart | TurnPatch | TurnEnd | ChatEnd | SystemError | RawEvent

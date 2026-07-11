@@ -266,6 +266,12 @@ _log_tasks: dict[str, asyncio.Task] = {}
 _asr_bridges: dict[str, tuple[str, AsrBridge]] = {}
 _active_socket_bridges: dict[str, SocketBridge] = {}
 
+
+def update_active_bridge_shared(session_id: str, shared: bool) -> None:
+    bridge = _active_socket_bridges.get(session_id)
+    if bridge is not None:
+        bridge.update_session_shared(shared)
+
 _COMPOSE_FILE = ".vibe_coding.docker-compose.yaml"
 _DEPLOY_COMPOSE_FILE = "docker-compose.yaml"
 

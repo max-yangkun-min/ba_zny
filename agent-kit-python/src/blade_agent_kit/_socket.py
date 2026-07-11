@@ -13,7 +13,7 @@ from typing import Any
 import socketio  # type: ignore[import-untyped]
 
 from .errors import BladeChatError
-from .events import ChatEnd, Event, SystemError, TurnEnd, TurnPatch, TurnStart
+from .events import ChatEnd, Event, RawEvent, SystemError, TurnEnd, TurnPatch, TurnStart
 from .payloads import ChatSendPayload
 
 logger = logging.getLogger(__name__)
@@ -125,6 +125,7 @@ class SocketClient:
     def _register_dispatcher(self, sio: Any) -> None:
         for event_name, factory in _EVENT_FACTORIES.items():
             sio.on(event_name, self._make_dispatcher(event_name, factory))
+        sio.on("turn:events", self._dispatch_raw_events)
         sio.on("system:error", self._dispatch_error)
         # 传输层断开（server 重启、网络中断等）必须唤醒所有挂在 queue.get() 上的
         # 迭代器，否则 async for 会永久阻塞——server 不会再发任何 chat:end，
@@ -154,6 +155,26 @@ class SocketClient:
                 stream._enqueue(event)
 
         return dispatch
+
+    def _dispatch_raw_events(self, data: Any) -> None:
+        if not isinstance(data, dict):
+            return
+        session_id = data.get("session_id")
+        raw_events = data.get("events")
+        if not isinstance(session_id, str) or not isinstance(raw_events, list):
+            return
+        bucket = self._subs.get(session_id)
+        if not bucket:
+            return
+        events = [
+            event
+            for item in raw_events
+            if isinstance(item, dict)
+            if (event := RawEvent.from_wire(session_id, item)) is not None
+        ]
+        for stream in bucket:
+            for event in events:
+                stream._enqueue(event)
 
     def _dispatch_error(self, data: Any) -> None:
         if not isinstance(data, dict):
@@ -259,7 +280,7 @@ class EventSubscription:
                     yield item.event
                     raise BladeChatError(item.event.message)
                 yield item
-                if item.kind == "chat:end":
+                if isinstance(item, ChatEnd):
                     self._finished = True
                     return
         finally:

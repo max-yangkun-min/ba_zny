@@ -751,6 +751,9 @@ def update_sharing(
     if body.shared and bool(getattr(session, "is_persistent", False)):
         raise HTTPException(400, "持久会话不支持分享")
     engine.update_session_shared(session_id, body.shared)
+    from blade_agent.server.socketio_handlers import update_active_bridge_shared
+
+    update_active_bridge_shared(session_id, body.shared)
     return {"shared": body.shared}
 
 
@@ -894,5 +897,4 @@ def head_proxy_session_preview(
 ):
     """Check a mapped preview app through Blade without adding a second OpenAPI operation."""
     return _proxy_session_preview(session_id, host_port, proxy_path, request, user_id)
-
 

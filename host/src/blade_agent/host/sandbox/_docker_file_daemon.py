@@ -148,7 +148,7 @@ class DockerFileDaemonMixin:
         container_id = self._container_ids.get("default", "")
         if digest or container_id:
             return f"image={self._image}|digest={digest}|container={container_id}"
-        return None
+        return f"image={self._image}" if self._image else None
 
     async def write_file(self, path: str, content: str) -> None:
         container = await self._ensure_container("default")

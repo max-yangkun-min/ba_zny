@@ -740,6 +740,88 @@ async def test_complete_streams_tool_call_argument_deltas(
 
 
 @pytest.mark.asyncio
+async def test_complete_consumes_dict_stream_without_model_construction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chunks = [
+        {
+            "choices": [
+                {
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call-fast",
+                                "function": {"name": "Write", "arguments": "{\"path\":"},
+                            }
+                        ]
+                    },
+                    "finish_reason": None,
+                }
+            ],
+            "usage": None,
+        },
+        {
+            "choices": [
+                {
+                    "delta": {
+                        "tool_calls": [
+                            {"index": 0, "function": {"arguments": "\"demo.py\"}"}}
+                        ]
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ],
+            "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5},
+        },
+    ]
+    parsed_types: list[Any] = []
+
+    class FakeResponse:
+        async def parse(self, *, to: Any) -> FakeStream:
+            parsed_types.append(to)
+            return FakeStream(chunks)
+
+    class FakeResponseContext:
+        async def __aenter__(self) -> FakeResponse:
+            return FakeResponse()
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            return None
+
+    class FakeStreamingResponse:
+        def create(self, **kwargs: Any) -> FakeResponseContext:
+            return FakeResponseContext()
+
+    class FakeCompletions:
+        with_streaming_response = FakeStreamingResponse()
+
+    class FakeChat:
+        completions = FakeCompletions()
+
+    class FakeAsyncOpenAI:
+        def __init__(self, **kwargs: Any) -> None:
+            self.chat = FakeChat()
+
+    monkeypatch.setattr("blade_agent.host.llm.client.AsyncOpenAI", FakeAsyncOpenAI)
+    _install_fake_async_client(monkeypatch)
+    monkeypatch.setattr(
+        llm_client,
+        "_profile_supports_image_input_async",
+        _fake_supports_image_input_async,
+    )
+
+    client = OpenAICompatLLMClient(
+        LLMProfile(model="mock", api_base="http://mock/v1", api_key="k")
+    )
+    result = await client.complete([{"role": "user", "content": "write"}])
+
+    assert parsed_types == [llm_client._DictChatCompletionStream]
+    assert result["tool_calls"][0]["function"]["arguments"] == '{"path":"demo.py"}'
+    assert result["_usage"] == {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}
+
+
+@pytest.mark.asyncio
 async def test_complete_raises_when_stream_ends_without_finish_reason(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

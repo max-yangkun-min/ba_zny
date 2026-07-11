@@ -361,16 +361,31 @@ class SessionExecutionRuntime(ExecutionRuntime):
         runtime = self.runtime_for_session(session_id)
         runtime_ms = (time.monotonic() - runtime_started) * 1000.0
         read_started = time.monotonic()
-        result = await self._read_global_skills(runtime)
+        provider = runtime.sandbox.provider
+        prepare_home = getattr(provider, "prepare_prompt_agent_home", None)
+        skills_root = await prepare_home() if callable(prepare_home) else None
+        if isinstance(skills_root, Path):
+            from ..skills.container_skill_source import (
+                list_global_skills_from_directory,
+            )
+
+            result = await asyncio.to_thread(
+                list_global_skills_from_directory, skills_root
+            )
+            source = "host_bind"
+        else:
+            result = await self._read_global_skills(runtime)
+            source = "container"
         read_ms = (time.monotonic() - read_started) * 1000.0
         logger.info(
             "sandbox_skills timing session=%s runtime_ms=%.3f read_ms=%.3f "
-            "total_ms=%.3f skill_count=%d cached=false",
+            "total_ms=%.3f skill_count=%d cached=false source=%s",
             session_id,
             runtime_ms,
             read_ms,
             (time.monotonic() - started) * 1000.0,
             len(result),
+            source,
         )
         return result
 

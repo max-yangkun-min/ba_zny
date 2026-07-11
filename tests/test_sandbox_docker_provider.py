@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import io
 import tarfile
 from pathlib import Path
@@ -11,6 +12,7 @@ import blade_agent.host.sandbox.docker as docker_module
 import blade_agent.host.sandbox._docker_file_daemon as docker_file_daemon_module
 import blade_agent.host.sandbox._docker_helpers as docker_helpers_module
 import blade_agent.host.sandbox.docker_runtime as docker_runtime_module
+import blade_agent.host.sandbox.docker_container_create as docker_create_module
 from blade_agent.host.sandbox._docker_mount_validation import (
     expected_persistent_mount_sources,
 )
@@ -54,9 +56,10 @@ class _FakeContainer:
         self.attrs = {"Mounts": []}
         self.removed = False
         self.started = False
+        self.reload_calls = 0
 
     def reload(self) -> None:
-        return None
+        self.reload_calls += 1
 
     def start(self) -> None:
         self.started = True
@@ -425,8 +428,8 @@ def test_baked_agents_md_cache_key_tracks_container_generation(tmp_path: Path) -
         is_persistent=True,
     )
 
-    assert temp_provider.baked_agents_md_cache_key() is None
-    assert persistent_provider.baked_agents_md_cache_key() is None
+    assert temp_provider.baked_agents_md_cache_key() == "image=blade-sandbox:v1"
+    assert persistent_provider.baked_agents_md_cache_key() == "image=blade-sandbox:latest"
 
     temp_provider._container_ids["default"] = "cid-1"
     temp_provider._image_digests["default"] = "digest-1"
@@ -644,6 +647,7 @@ async def test_create_container_translates_workspace_bind_source(
     await provider._create_container("default")
 
     call = fake_client.containers.run_calls[0]
+    assert fake_client.containers.created[0].reload_calls == 0
     assert call["volumes"] == {
         str(host_workspace / "session-a" / "workspace"): {
             "bind": _container_workspace("session-a"),
@@ -655,6 +659,57 @@ async def test_create_container_translates_workspace_bind_source(
         **_expected_temp_root_mount(host_workspace / "session-a" / "workspace"),
     }
     assert call["working_dir"] == _container_workspace("session-a")
+
+
+@pytest.mark.asyncio
+async def test_create_temp_container_runs_prepared_initializers_concurrently(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "session-init" / "workspace"
+    workspace.mkdir(parents=True)
+    provider = DockerSandboxProvider(
+        root=workspace,
+        image="blade-sandbox:default",
+        session_id="session-init",
+        config=SandboxConfig(image="blade-sandbox:default"),
+    )
+    fake_client = _FakeClient()
+    provider._docker_client = fake_client
+    started: set[str] = set()
+    release = asyncio.Event()
+
+    async def wait_for_peers(name: str) -> None:
+        started.add(name)
+        await release.wait()
+
+    async def install_cli(_container) -> None:  # noqa: ANN001
+        await wait_for_peers("cli")
+
+    async def install_home(_container, *, content_prepared: bool = False) -> None:  # noqa: ANN001
+        assert content_prepared is True
+        await wait_for_peers("home")
+
+    async def start_daemon(_container) -> None:  # noqa: ANN001
+        await wait_for_peers("daemon")
+
+    monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
+    async def prepare_home() -> Path:
+        return workspace / ".root" / ".agents" / "skills"
+
+    monkeypatch.setattr(provider, "prepare_prompt_agent_home", prepare_home)
+    monkeypatch.setattr(docker_create_module, "install_agent_home", install_home)
+    monkeypatch.setattr(provider, "_install_blade_cli_binary", install_cli)
+    monkeypatch.setattr(provider, "_ensure_daemon_started", start_daemon)
+
+    task = asyncio.create_task(provider._create_container("default"))
+    for _ in range(100):
+        if started == {"cli", "home", "daemon"}:
+            break
+        await asyncio.sleep(0.01)
+    assert started == {"cli", "home", "daemon"}
+    release.set()
+    await task
 
 
 @pytest.mark.asyncio

@@ -7,7 +7,11 @@ from pathlib import Path
 import pytest
 
 from blade_agent.host.skills import SkillRegistry
-from blade_agent.host.skills.container_skill_source import GLOBAL_SKILLS_DIR, list_global_skills
+from blade_agent.host.skills.container_skill_source import (
+    GLOBAL_SKILLS_DIR,
+    list_global_skills,
+    list_global_skills_from_directory,
+)
 from blade_agent.host.skills.use_service import SkillUseService
 
 _BLADE_MD = "---\nname: blade-cli\ndescription: Blade CLI 用法\n---\n# Blade CLI\n正文"
@@ -59,6 +63,21 @@ async def test_list_global_skills_parses_metas():
 
     metas = await list_global_skills(exec_fn)
     by_id = {m.skill_id: m for m in metas}
+    assert set(by_id) == {"blade-cli", "mcp2cli"}
+    assert by_id["blade-cli"].source_kind == "container"
+    assert by_id["blade-cli"].description == "Blade CLI 用法"
+    assert by_id["blade-cli"].md_path == f"{GLOBAL_SKILLS_DIR}/blade-cli/SKILL.md"
+
+
+def test_list_global_skills_from_bind_source_matches_container_output(tmp_path: Path):
+    for directory, content in (("blade-cli", _BLADE_MD), ("mcp2cli", _MCP_MD)):
+        skill_dir = tmp_path / directory
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(content, encoding="utf-8")
+
+    metas = list_global_skills_from_directory(tmp_path)
+
+    by_id = {meta.skill_id: meta for meta in metas}
     assert set(by_id) == {"blade-cli", "mcp2cli"}
     assert by_id["blade-cli"].source_kind == "container"
     assert by_id["blade-cli"].description == "Blade CLI 用法"
