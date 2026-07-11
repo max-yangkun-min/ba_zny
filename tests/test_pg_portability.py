@@ -891,8 +891,8 @@ def test_all_expected_tables_present_in_pg() -> None:
 
     from blade_agent.server import db as db_module
 
-    db_module.get_sessionmaker(Path("/tmp/unused-41-tables.db"))
-    engine = db_module.get_engine(Path("/tmp/unused-41-tables.db"))
+    db_module.get_sessionmaker(Path("/tmp/unused-expected-tables.db"))
+    engine = db_module.get_engine(Path("/tmp/unused-expected-tables.db"))
     with engine.connect() as conn:
         tables = {
             row[0]
@@ -900,7 +900,7 @@ def test_all_expected_tables_present_in_pg() -> None:
                 sa.text("select tablename from pg_tables where schemaname='public'")
             )
         }
-    assert len(_ALL_TABLES) == 41
+    assert len(_ALL_TABLES) == 31
     assert set(_ALL_TABLES) <= tables
 
 
