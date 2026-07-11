@@ -140,6 +140,10 @@ class SessionIndex:
             "AND template_id IS NOT NULL AND template_id NOT IN (?, ?)",
             supported,
         )
+        conn.exec_driver_sql(
+            "DELETE FROM sessions WHERE solution_id IN (?, ?)",
+            ("software_factory", "vibe-coding-v2"),
+        )
 
     def _backfill_extra_task_index(self, conn: sa.Connection) -> None:
         indexed_count = conn.exec_driver_sql(

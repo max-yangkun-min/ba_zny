@@ -87,3 +87,16 @@ def test_existing_table_is_altered_with_solution_id(tmp_path: Path) -> None:
     raw.close()
 
     assert "solution_id" in columns
+
+
+def test_startup_removes_sessions_for_retired_solutions(tmp_path: Path) -> None:
+    index = SessionIndex(tmp_path)
+    index.create("old-vibe", "intent", solution_id="vibe-coding-v2")
+    index.create("old-factory", "intent", solution_id="software_factory")
+    index.create("active", "intent", solution_id="app-dev")
+
+    reopened = SessionIndex(tmp_path)
+
+    assert reopened.get("old-vibe") is None
+    assert reopened.get("old-factory") is None
+    assert reopened.get("active") is not None
