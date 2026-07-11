@@ -9,7 +9,7 @@ from blade_agent.host.network_env import NetworkEnv
 from blade_agent.host.orchestrator import PromptBuilder
 from blade_agent.host.sessions import MODES, ModeId
 from blade_agent.host.sessions.templates import SessionTemplate, TemplateId
-from blade_agent.host.solutions import Solution, SolutionRegistry, compile_template
+from blade_agent.host.solutions import Solution, compile_template
 
 
 def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
@@ -127,34 +127,6 @@ def test_prompt_builder_renders_sandbox_port_access_url() -> None:
     assert "$HOME/智能助手工作空间/session-1" in result.system_prompt
     assert "21000" in result.system_prompt
 
-
-def test_vibe_coding_v2_prompt_renders_skill_guidance_and_ports() -> None:
-    builder = PromptBuilder()
-    solution = SolutionRegistry.scan_builtin().get("vibe-coding-v2")
-
-    result = builder.build_prompt(
-        solution=solution,
-        mode=MODES[ModeId.EXECUTING],
-        sandbox_ports=[
-            {
-                "container_port": 21000,
-                "host_port": 21000,
-                "access_url": "http://app.local:21000",
-            },
-            {
-                "container_port": 21001,
-                "host_port": 21001,
-                "access_url": "http://app.local:21001",
-            },
-        ],
-    )
-
-    prompt = result.system_prompt
-    assert "做任何事之前，先用 `blade skill use` 阅读对应技能" in prompt
-    assert "`blade skill use template_guide`" in prompt
-    assert "`blade skill use git_guide`" in prompt
-    assert "`blade skill use sandbox_dev_guide`" in prompt
-    assert "`blade skill use deploy_guide`" in prompt
 
 
 def test_prompt_builder_tool_guidance_uses_llm_visible_tool_names() -> None:

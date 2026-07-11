@@ -149,54 +149,7 @@ def test_multica_repairs_missing_token_hash_and_last_verified_at(tmp_path: Path)
     _reset_db_cache()
 
 
-def test_factory_v2_orphan_child_rows_cleaned_up_on_fk_enable(tmp_path: Path) -> None:
-    # 老库从未开 PRAGMA foreign_keys=ON，可能带孤儿子行（project 已删但 task 还在）；
-    # 共享 engine 首次为该库开 FK 前必须先做一次性孤儿清理，否则后续 DELETE/INSERT
-    # 直接撞 FK 报错（见 01-基础设施与模型.md §6）。
-    _reset_db_cache()
-    db_path = tmp_path / "old-factory-v2.db"
-    conn = sqlite3.connect(str(db_path))
-    conn.execute(
-        "CREATE TABLE software_factory_v2_project (id INTEGER PRIMARY KEY AUTOINCREMENT,"
-        " user_id TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',"
-        " dir_path TEXT NOT NULL DEFAULT '', create_mode TEXT NOT NULL DEFAULT 'blank',"
-        " gitea_repo TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',"
-        " created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
-    )
-    conn.execute(
-        "CREATE TABLE software_factory_v2_task (id INTEGER PRIMARY KEY AUTOINCREMENT,"
-        " project_id INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '',"
-        " status TEXT NOT NULL DEFAULT 'unassigned', assignee_type TEXT NOT NULL DEFAULT 'user',"
-        " assignee_name TEXT NOT NULL DEFAULT '', agent_config_id INTEGER,"
-        " session_id TEXT, solution_id TEXT, biz_role_id TEXT,"
-        " created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
-        # 老库缺 description 列，顺带验证补列分支也在同一条构造路径上跑过
-    )
-    conn.execute(
-        "INSERT INTO software_factory_v2_project (id, user_id, name, created_at, updated_at)"
-        " VALUES (1, 'u1', 'kept', 't0', 't0')"
-    )
-    conn.execute(
-        "INSERT INTO software_factory_v2_task (id, project_id, title, created_at, updated_at)"
-        " VALUES (100, 1, 'kept task', 't0', 't0')"
-    )
-    conn.execute(
-        "INSERT INTO software_factory_v2_task (id, project_id, title, created_at, updated_at)"
-        " VALUES (101, 999, 'orphan task', 't0', 't0')"  # project_id=999 不存在
-    )
-    conn.commit()
-    conn.close()
 
-    from blade_agent.host.software_factory_v2.store import FactoryV2Store
-
-    FactoryV2Store(db_path)  # 构造时应清孤儿 + 补 description 列，且不崩
-    with sqlite3.connect(str(db_path)) as raw:
-        ids = {row[0] for row in raw.execute("SELECT id FROM software_factory_v2_task")}
-    assert ids == {100}  # 孤儿 task(101) 被清，正常 task(100) 保留
-    _reset_db_cache()
-
-
-@pytest.mark.skip(reason="old per-session port reservations are intentionally released")
 def test_sandbox_port_pool_rebuilds_legacy_tables_with_composite_pk(tmp_path: Path) -> None:
     # 老库两张表 PK 是单列（host_port / session_id）——新代码的
     # on_conflict_do_*(index_elements=["host_id", ...]) 要求存在完全匹配的复合
@@ -232,14 +185,16 @@ def test_sandbox_port_pool_rebuilds_legacy_tables_with_composite_pk(tmp_path: Pa
         row = raw.execute(
             "SELECT host_id, session_id FROM sandbox_port_pool WHERE host_port=40000"
         ).fetchone()
-        assert row == (get_host_id(), "sess-old")  # 老行回填成本机 host_id
+        # 旧 session 独占租约在迁移到用户端口块时释放，避免把不存在的
+        # session 永久占用为新 lease。
+        assert row == (get_host_id(), None)
         for table in ("sandbox_port_pool", "sandbox_port_change_notifications"):
             pk_cols = [r[1] for r in raw.execute(f"PRAGMA table_info({table})") if r[5] > 0]
             assert pk_cols[0] == "host_id", (table, pk_cols)  # 复合 PK 重建成功
         # prefill 的 upsert 在重建后的复合 PK 上正常工作，全段补齐
         n = raw.execute("SELECT COUNT(*) FROM sandbox_port_pool").fetchone()[0]
         assert n == 11
-    assert pool.allocated_session_ids() == {"sess-old"}
+    assert pool.allocated_session_ids() == set()
     assert pool.consume_port_change_notification("sess-old") == [40000]  # 通知数据保留
     _reset_db_cache()
 

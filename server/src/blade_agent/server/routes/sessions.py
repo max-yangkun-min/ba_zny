@@ -21,7 +21,7 @@ from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import (
     get_current_auth, get_current_user_id, get_current_user_id_with_query_token,
     get_engine, get_registry_pat_for_user, get_runtime_env_store,
-    get_sandbox_port_pool, get_software_factory_store, get_user_db,
+    get_sandbox_port_pool, get_user_db,
 )
 from blade_agent.server.env_validation import coerce_runtime_env
 from blade_agent.server.model_options import validate_allowed_model
@@ -62,7 +62,6 @@ class CreateSessionRequest(BaseModel):
     primary_skill_id: str | None = None
     model: str | None = None
     enable_thinking: bool | None = None
-    software_factory_id: int | None = None
     memory_enabled: bool | None = None
     env: dict[str, str] | None = None
     disable_tools: list[str] | None = None
@@ -178,62 +177,6 @@ class SessionMemoryRequest(BaseModel):
     memory_enabled: bool
 
 
-_VIBE_CODING_V2_ID = "vibe-coding-v2"
-_VIBE_CODING_V2_RUNNING_TASK_STATUSES = {"queued", "starting", "running"}
-_VIBE_CODING_V2_FRONTEND_PORT = 5000
-_VIBE_CODING_V2_BACKEND_PORT = 5001
-
-
-def _require_vibe_coding_v2_session(engine: Any, session_id: str, user_id: str) -> Any:
-    session = _get_owned_session(engine, session_id, user_id)
-    if getattr(session, "solution_id", None) != _VIBE_CODING_V2_ID:
-        raise HTTPException(404, "Not a Vibe Coding V2 session")
-    return session
-
-
-def _find_vibe_coding_v2_project(workspace: Path, requested_path: str | None = None) -> Path:
-    workspace = workspace.resolve()
-    if requested_path:
-        raw = Path(requested_path)
-        if raw.is_absolute():
-            raise HTTPException(400, "项目目录必须是工作区内的相对路径")
-        candidate = (workspace / raw).resolve()
-        try:
-            candidate.relative_to(workspace)
-        except ValueError as exc:
-            raise HTTPException(400, "项目目录必须位于工作区内") from exc
-        candidates = [candidate]
-    else:
-        candidates = [workspace]
-        candidates.extend(
-            sorted(
-                (
-                    child.resolve()
-                    for child in workspace.iterdir()
-                    if child.is_dir() and not child.name.startswith(".")
-                ),
-                key=lambda item: item.name,
-            )
-        )
-
-    for candidate in candidates:
-        frontend_package = candidate / "frontend" / "package.json"
-        backend_app = candidate / "backend" / "app.py"
-        if frontend_package.is_file() and backend_app.is_file():
-            return candidate
-    raise HTTPException(400, "未找到可启动的应用项目，请先让智能体创建 React + FastAPI 项目")
-
-
-def _task_status_is_running(task: dict[str, Any]) -> bool:
-    return str(task.get("status") or "") in _VIBE_CODING_V2_RUNNING_TASK_STATUSES
-
-
-def _is_vibe_coding_v2_task(task: dict[str, Any], port: int) -> bool:
-    description = str(task.get("description") or "")
-    command = str(task.get("command") or "")
-    return f"应用调试服务:{port}" in description or f"--port {port}" in command
-
-
 def _session_host_ports(session_id: str) -> set[int]:
     ports: set[int] = set()
     for host_port in _session_host_port_map(session_id).values():
@@ -263,18 +206,6 @@ def _probe_local_host_port(host_port: int, path: str = "/") -> bool:
                 return resp.status < 500
         except Exception:
             return False
-
-
-def _vibe_coding_v2_debug_ports_reachable(session_id: str) -> bool:
-    host_ports = _session_host_port_map(session_id)
-    frontend_host_port = host_ports.get(_VIBE_CODING_V2_FRONTEND_PORT)
-    backend_host_port = host_ports.get(_VIBE_CODING_V2_BACKEND_PORT)
-    if frontend_host_port is None or backend_host_port is None:
-        return False
-    return _probe_local_host_port(frontend_host_port) and _probe_local_host_port(
-        backend_host_port,
-        "/health",
-    )
 
 
 @router.get("")
@@ -409,15 +340,6 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
             allocated_port_session_id = sid
 
         pre_init_hooks.append(_allocate_sandbox_ports)
-
-        if body.software_factory_id is not None:
-            sf_store = get_software_factory_store()
-            sf_id = body.software_factory_id
-
-            def _pre_init_hook(sid: str, workspace: Path) -> None:
-                sf_store.ensure_session_share_link(sf_id, workspace)
-
-            pre_init_hooks.append(_pre_init_hook)
 
         if pre_init_hooks:
 

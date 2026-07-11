@@ -1,9 +1,0 @@
-id: sf_module_sperate
-name: 模块拆分
-version: 0.3.0
-description: 理解软件需求并拆分业务功能模块
-layout_type: default
-initial_mode: executing
-local_skills:
-  - sf_module_sperate_guide
-imported_skills: []

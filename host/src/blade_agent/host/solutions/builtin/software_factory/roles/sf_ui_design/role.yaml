@@ -1,9 +1,0 @@
-id: sf_ui_design
-name: UI 设计师
-version: 0.3.0
-description: 根据需求和参考资料产出 UI 设计方案
-layout_type: default
-initial_mode: executing
-local_skills:
-  - sf_ui_design_guide
-imported_skills: []

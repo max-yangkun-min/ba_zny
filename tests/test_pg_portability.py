@@ -4,7 +4,7 @@
 postgres 才运行。CI 的 pg job 起 postgres service 并设该 env，只跑这个文件——
 其余测试仍在 SQLite 上跑，形成 SQLite + PG 双库矩阵。
 
-两批表共 41 张，共用同一个 ``Base.metadata``/Alembic 版本链：
+server 与 host 两批表共用同一个 ``Base.metadata``/Alembic 版本链：
 
 - server 侧 14 张平台表（PR #1206）：Alembic 建表（含布尔默认、partial index）、
   UserDB 的 admin bootstrap 并发（advisory lock）、ApiKeyStore 与 UserDB 共表
@@ -12,11 +12,10 @@ postgres 才运行。CI 的 pg job 起 postgres service 并设该 env，只跑�
   ProdSolutionStore 的 BEGIN IMMEDIATE→FOR UPDATE 替换（save/publish/rollback
   版本链）、WorkspaceAssistantSessionStore 与 AgentPlatformService 的 UPSERT
   分派（sqlite insert → postgresql insert）。
-- host 侧 27 张表（docs/specs/260710-host-pg-migration/）：sessions/memory 的
-  RETURNING 序号预留、bind_skill_once 竞态、create_share 撞车重试；六个业务
-  store（agent_board/software_factory v1+v2/vibe_coding/quick_scenarios/
-  agent_biz_role）的 upsert 语义与（新生效的）FK CASCADE；payload 停写迁移
-  与端口池的 host_id 分区。
+- host 侧表（docs/specs/260710-host-pg-migration/）：sessions/memory 的
+  RETURNING 序号预留、bind_skill_once 竞态、create_share 撞车重试；
+  agent_board、quick_scenarios、agent_biz_role 的 upsert 语义与 FK CASCADE；
+  payload 停写迁移与端口池的 host_id 分区。
 """
 
 from __future__ import annotations
@@ -53,7 +52,7 @@ _ALL_TABLES = (
     "prod_solution",
     "prod_workspace_assistant_session",
     "multica_user_token_map",
-    # host 侧 27 张表（本次迁移，docs/specs/260710-host-pg-migration/）
+    # host 侧表（docs/specs/260710-host-pg-migration/）
     "sessions",
     "session_shares",
     "session_extra_info",
@@ -64,21 +63,11 @@ _ALL_TABLES = (
     "quick_scenarios",
     "agent_biz_role",
     "agent_biz_role_solution",
-    "vibe_coding_config",
-    "vibe_coding_deploy",
     "agent_board_project",
     "agent_board_session",
     "agent_board_agent_config",
     "agent_board_task",
     "agent_board_task_event",
-    "software_factory_software",
-    "software_factory_shared_file",
-    "software_factory_topic",
-    "software_factory_topic_module",
-    "software_factory_v2_project",
-    "software_factory_v2_session",
-    "software_factory_v2_agent_config",
-    "software_factory_v2_task",
     "sandbox_port_pool",
     "sandbox_port_change_notifications",
 )
@@ -642,142 +631,6 @@ def test_agent_board_project_cascade_delete_clears_children(tmp_path: Path) -> N
 
 
 # ---------------------------------------------------------------------------
-# host 侧：software_factory v1 —— replace_topics_for_user 终态一致性（高风险方法）
-# ---------------------------------------------------------------------------
-
-
-def test_software_factory_replace_topics_preserves_module_state_across_move(
-    tmp_path: Path,
-) -> None:
-    from blade_agent.host.software_factory.store import SoftwareFactoryStore
-
-    store = SoftwareFactoryStore(tmp_path / "factory.db")
-    software = store.create(user_id="u1", name="sw", description="d")
-
-    # 初始 3 个 topic，每个 topic 自动种出 5 个默认模块（MODULE_BLUEPRINTS）。
-    store.replace_topics_for_user(
-        software.id,
-        user_id="u1",
-        topics=[("t1", "T1", "D1"), ("t2", "T2", "D2"), ("t3", "T3", "D3")],
-    )
-
-    # 给 t1 的 coding 模块绑一个 session：写入 session_id/label/timeline。
-    bound = store.bind_topic_module_session(
-        software.id,
-        user_id="u1",
-        topic_key="t1",
-        module_key="coding",
-        session_id="sess-1",
-        label="L1",
-    )
-    assert bound is not None
-
-    # 一次 replace 调用里同时做：重命名 t1(内容不变、key 变 → 触发"迁移"路径)、
-    # 调整顺序(t2 排到最前 = move)、删除 t3、新增 t4。
-    result = store.replace_topics_for_user(
-        software.id,
-        user_id="u1",
-        topics=[("t2", "T2", "D2"), ("t1x", "T1", "D1"), ("t4", "T4", "D4")],
-    )
-
-    assert [t.topic_key for t in result] == ["t2", "t1x", "t4"]  # 顺序即 move 的结果
-
-    modules = store.list_topic_modules_for_user(software.id, user_id="u1")
-    by_topic: dict[str, list[Any]] = {}
-    for m in modules:
-        by_topic.setdefault(m.topic_key, []).append(m)
-
-    assert "t3" not in by_topic  # 删除的 t3 一个模块都不剩
-    assert "t1" not in by_topic  # 旧 key 已被迁走（内容匹配触发 rename/move）
-
-    assert len(by_topic["t4"]) == 5  # 新增的 t4 拿到全新的默认模块
-    assert all(m.session_id is None for m in by_topic["t4"])
-
-    assert len(by_topic["t2"]) == 5  # 未参与迁移的 t2 模块原样保留
-
-    t1x_coding = next(m for m in by_topic["t1x"] if m.module_key == "coding")
-    assert t1x_coding.session_id == "sess-1"  # 迁移后 session_id 幸存
-    assert t1x_coding.label == "L1"  # label 幸存
-    assert "in_progress" in t1x_coding.timeline_json  # timeline 幸存
-    assert len(by_topic["t1x"]) == 5
-
-
-# ---------------------------------------------------------------------------
-# host 侧：software_factory v2 —— PRAGMA foreign_keys=ON 后首次真正生效的级联删
-# ---------------------------------------------------------------------------
-
-
-def test_software_factory_v2_cascade_delete_project_clears_children(tmp_path: Path) -> None:
-    from blade_agent.host.software_factory_v2.store import FactoryV2Store
-
-    store = FactoryV2Store(tmp_path / "factory-v2.db")
-    project = store.create("u1", "proj", "desc", "/tmp/x", "blank")
-    store.add_session(project.id, "s1", "main", "L1", "sol1", "role1")
-    task = store.create_task(
-        project.id,
-        title="t1",
-        status="unassigned",
-        assignee_type="agent",
-        assignee_name="a1",
-    )
-    assert task.project_id == project.id
-    assert _raw_count("software_factory_v2_agent_config", project_id=project.id) > 0
-
-    assert store.delete_for_user(project.id, "u1") is True
-
-    # 现网连接曾经从未开 foreign_keys=ON，DDL 里的 ON DELETE CASCADE 从未真正生效；
-    # 共享 engine 后必须真的级联——这是本次迁移新生效的行为，显式确认（03 §3）。
-    assert store.list_sessions(project.id) == []
-    assert store.list_tasks(project.id) == []
-    assert _raw_count("software_factory_v2_session", project_id=project.id) == 0
-    assert _raw_count("software_factory_v2_task", project_id=project.id) == 0
-    assert _raw_count("software_factory_v2_agent_config", project_id=project.id) == 0
-
-
-# ---------------------------------------------------------------------------
-# host 侧：vibe_coding —— JOIN sessions 的 list_for_user；部署版本 UNIQUE 冲突语义
-# ---------------------------------------------------------------------------
-
-
-def test_vibe_coding_list_for_user_joins_sessions(tmp_path: Path) -> None:
-    from blade_agent.host.sessions.index import SessionIndex
-    from blade_agent.host.vibe_coding.store import VibeCodingConfigStore
-
-    idx = SessionIndex(tmp_path / "vibe-ws")
-    idx.create("s1", "intent", user_id="u1")
-    idx.create("s2", "intent", user_id="u2")
-
-    store = VibeCodingConfigStore(tmp_path / "vibe.db")
-    store.create("s1", "cfg1", "template-a", test_port=None)
-    store.create("s2", "cfg2", "template-a", test_port=None)
-
-    assert [c.session_id for c in store.list_for_user("u1")] == ["s1"]
-    assert [c.session_id for c in store.list_for_user("u2")] == ["s2"]
-    assert store.list_for_user("u3") == []
-
-
-def test_vibe_coding_deploy_version_conflict_raises(tmp_path: Path) -> None:
-    from blade_agent.host.vibe_coding.store import VibeCodingConfigStore
-
-    store = VibeCodingConfigStore(tmp_path / "vibe2.db")
-    store.create("s1", "cfg1", "template-a", test_port=None)
-    store.create_deploy_record("s1", "v1", "/releases/v1", note="first")
-
-    with pytest.raises(RuntimeError, match="already exists"):
-        store.create_deploy_record("s1", "v1", "/releases/v1-again", note="dup")
-
-    # 冲突后（IntegrityError 被捕获并 rollback）后续操作不受污染的事务残留影响
-    records = store.list_deploy_records("s1")
-    assert len(records) == 1
-    assert records[0].version == "v1"
-    store.create_deploy_record("s1", "v2", "/releases/v2")
-    assert len(store.list_deploy_records("s1")) == 2
-
-
-# ---------------------------------------------------------------------------
-# host 侧：quick_scenarios / agent_biz_role —— 核心往返
-# ---------------------------------------------------------------------------
-
 
 def test_quick_scenarios_roundtrip(tmp_path: Path) -> None:
     from blade_agent.host.quick_scenarios.store import QuickScenarioStore
@@ -1029,11 +882,11 @@ def test_port_pool_session_release_reuses_user_block_on_postgresql(
 
 
 # ---------------------------------------------------------------------------
-# infra —— Alembic 二次 autogenerate 空 diff；41 张表齐全
+# infra —— Alembic 二次 autogenerate 空 diff；预期表齐全
 # ---------------------------------------------------------------------------
 
 
-def test_all_41_tables_present_in_pg() -> None:
+def test_all_expected_tables_present_in_pg() -> None:
     import sqlalchemy as sa
 
     from blade_agent.server import db as db_module

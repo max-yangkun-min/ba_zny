@@ -23,9 +23,6 @@ from blade_agent.host.memory import Mem0Client
 from blade_agent.host.sandbox.docker_utils import rewrite_loopback_proxy
 from blade_agent.host.skills.source_paths import SkillSourceConfig
 from blade_agent.host.quick_scenarios import QuickScenarioStore
-from blade_agent.host.software_factory import ModuleBlueprint, SoftwareFactoryStore
-from blade_agent.host.software_factory_v2 import FactoryV2Store
-from blade_agent.host.vibe_coding import VibeCodingConfigStore
 from blade_agent.host.agent_board import AgentBoardStore
 from blade_agent.services.app_publish import PublishService
 from blade_agent.services.blade_os_client import BladeOsClient
@@ -51,10 +48,7 @@ _DEFAULT_LOOPBACK_API_URL = "http://127.0.0.1:8020"
 
 _engine: Engine | None = None
 _user_db: UserDB | None = None
-_vibe_coding_store: VibeCodingConfigStore | None = None
 _quick_scenario_store: QuickScenarioStore | None = None
-_software_factory_store: SoftwareFactoryStore | None = None
-_factory_v2_store: FactoryV2Store | None = None
 _agent_board_store: AgentBoardStore | None = None
 _api_key_store: ApiKeyStore | None = None
 _api_key_last_used_buffer: LastUsedBuffer | None = None
@@ -139,7 +133,7 @@ def init_deps(
     *,
     memory_client: Mem0Client | None = None,
 ) -> None:
-    global _engine, _user_db, _vibe_coding_store, _quick_scenario_store, _software_factory_store, _factory_v2_store, _agent_board_store
+    global _engine, _user_db, _quick_scenario_store, _agent_board_store
     global _runtime_env_store, _session_access_host_store
     global _prod_solution_store
     global _api_key_store, _api_key_last_used_buffer, _scheduled_task_store, _scheduler
@@ -163,13 +157,7 @@ def init_deps(
     _user_db = user_db
     _runtime_env_store = runtime_env_store
     _session_access_host_store = session_access_host_store
-    _vibe_coding_store = VibeCodingConfigStore(workspace / ".sessions.db")
     _quick_scenario_store = QuickScenarioStore(workspace / ".sessions.db")
-    _software_factory_store = SoftwareFactoryStore(
-        workspace / ".sessions.db",
-        module_blueprints=_software_factory_module_blueprints(engine),
-    )
-    _factory_v2_store = FactoryV2Store(workspace / ".sessions.db")
     _agent_board_store = AgentBoardStore(workspace / ".sessions.db")
     _prod_solution_store = ProdSolutionStore(workspace / ".sessions.db")
     _agent_biz_role_store = AgentBizRoleStore(workspace / ".sessions.db")
@@ -193,8 +181,6 @@ def init_deps(
         ),
         blade_os_client=BladeOsClient(),
     )
-    from blade_agent.services.vibe_coding import set_network_env_getter
-    set_network_env_getter(lambda: engine._network_monitor.current)
     init_auth(user_db)
     engine.set_env_resolver(_make_env_resolver(user_db, runtime_env_store, engine))
     if config.gateway_mode:
@@ -211,50 +197,6 @@ def init_deps(
     engine.chat_orchestrator.set_port_allocator(_allocate_and_refresh_runtime)
 
 
-def _software_factory_module_blueprints(engine: Engine) -> tuple[ModuleBlueprint, ...]:
-    registry = engine.solution_registry
-    matches: list[tuple[ModuleBlueprint, ...]] = []
-    for solution in registry.list_all():
-        software_factory_data = (solution.data or {}).get("software_factory")
-        if not isinstance(software_factory_data, dict):
-            continue
-        blueprints = software_factory_data.get("module_blueprints")
-        if not isinstance(blueprints, list):
-            continue
-        parsed: list[ModuleBlueprint] = []
-        for item in blueprints:
-            if not isinstance(item, dict):
-                continue
-            key = item.get("key")
-            name = item.get("name")
-            required = item.get("required")
-            order_index = item.get("order_index")
-            if (
-                isinstance(key, str)
-                and key.strip()
-                and isinstance(name, str)
-                and name.strip()
-                and isinstance(required, bool)
-                and isinstance(order_index, int)
-                and not isinstance(order_index, bool)
-            ):
-                parsed.append(
-                    ModuleBlueprint(
-                        key=key.strip(),
-                        name=name.strip(),
-                        required=required,
-                        order_index=order_index,
-                    )
-                )
-        if parsed:
-            matches.append(tuple(parsed))
-    if len(matches) == 1:
-        return matches[0]
-    if len(matches) > 1:
-        raise RuntimeError("Multiple software factory module blueprint setups are available")
-    raise RuntimeError("Software factory module blueprint setup is not available")
-
-
 def get_engine() -> Engine:
     assert _engine is not None, "Engine not initialized"
     return _engine
@@ -265,24 +207,9 @@ def get_user_db() -> UserDB:
     return _user_db
 
 
-def get_vibe_coding_store() -> VibeCodingConfigStore:
-    assert _vibe_coding_store is not None, "VibeCodingConfigStore not initialized"
-    return _vibe_coding_store
-
-
 def get_quick_scenario_store() -> QuickScenarioStore:
     assert _quick_scenario_store is not None, "QuickScenarioStore not initialized"
     return _quick_scenario_store
-
-
-def get_software_factory_store() -> SoftwareFactoryStore:
-    assert _software_factory_store is not None, "SoftwareFactoryStore not initialized"
-    return _software_factory_store
-
-
-def get_factory_v2_store() -> FactoryV2Store:
-    assert _factory_v2_store is not None, "FactoryV2Store not initialized"
-    return _factory_v2_store
 
 
 def get_agent_board_store() -> AgentBoardStore:

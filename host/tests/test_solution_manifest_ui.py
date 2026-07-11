@@ -13,8 +13,11 @@ def test_solution_manifest_accepts_blade_coa_layout_and_data(tmp_path: Path) -> 
             [
                 "id: blade_coa",
                 "name: Blade COA",
+                "manifest_version: 3",
                 "version: 0.1.0",
                 "layout_type: blade-coa",
+                "roles:",
+                "  - default",
                 "data:",
                 "  navigation:",
                 "    source: solution",
@@ -24,6 +27,12 @@ def test_solution_manifest_accepts_blade_coa_layout_and_data(tmp_path: Path) -> 
                 "      base_url: http://localhost:3200/",
             ]
         ),
+        encoding="utf-8",
+    )
+    role_dir = solution_dir / "roles" / "default"
+    role_dir.mkdir(parents=True)
+    role_dir.joinpath("role.yaml").write_text(
+        "id: default\nname: Default\nversion: 0.1.0\n",
         encoding="utf-8",
     )
 

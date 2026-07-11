@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import logging
-
 import pytest
 
 from blade_agent.host.solutions.legacy_resolver import (
@@ -23,26 +21,10 @@ def test_resolve_for_db_rejects_both_ids() -> None:
         resolve_for_db(solution_id="default", template_id="vibe_coding")
 
 
-def test_resolve_for_db_maps_legacy_solution_templates() -> None:
-    assert resolve_for_db(solution_id=None, template_id="skill_editor") == ResolvedTopLevel(
-        "solution", "skill_editor"
-    )
-
-
-def test_resolve_for_db_keeps_existing_template_path() -> None:
-    assert resolve_for_db(solution_id=None, template_id="vibe_coding") == ResolvedTopLevel(
-        "template", "vibe_coding"
-    )
-
-
-def test_resolve_for_db_falls_back_for_unknown_template(caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.WARNING)
-
-    assert resolve_for_db(solution_id=None, template_id="unknown") == ResolvedTopLevel(
-        "template", "default"
-    )
-
-    assert "unknown template_id=unknown" in caplog.text
+@pytest.mark.parametrize("template_id", ["skill_editor", "vibe_coding", "unknown"])
+def test_resolve_for_db_rejects_retired_or_unknown_templates(template_id: str) -> None:
+    with pytest.raises(CorruptedSessionError, match="unknown template_id"):
+        resolve_for_db(solution_id=None, template_id=template_id)
 
 
 def test_resolve_for_db_defaults_to_plain_chat() -> None:
@@ -66,14 +48,6 @@ def test_resolve_for_create_requires_known_solution() -> None:
             template_id=None,
             solution_ids=frozenset({"default"}),
         )
-
-
-def test_resolve_for_create_maps_legacy_template_to_solution() -> None:
-    assert resolve_for_create(
-        solution_id=None,
-        template_id="skill_editor",
-        solution_ids=frozenset({"default", "skill_editor"}),
-    ) == ResolvedTopLevel("solution", "skill_editor")
 
 
 def test_resolve_for_create_rejects_unknown_template_without_fallback() -> None:

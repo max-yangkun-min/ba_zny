@@ -17,7 +17,6 @@ from pydantic_core import PydanticUndefined
 from pydantic_settings import BaseSettings
 
 from blade_agent.host.llm.config import EngineConfig
-from blade_agent.host.vibe_coding import VibeCodingSettings
 from blade_agent.services.env_checks import CHECK_ORDER, CHECK_SPECS, make_runners
 from blade_agent.services.env_checks import check_context_window
 
@@ -65,7 +64,6 @@ def get_env_config(
 
     groups: list[_EnvGroup] = [
         _introspect_settings(engine._config, "引擎配置"),
-        _introspect_settings(VibeCodingSettings(), "Vibe Coding"),
         _build_server_env_group(),
     ]
     return groups
@@ -187,7 +185,7 @@ def _update(
     return _sse(payload)
 
 
-async def _run_checks(cfg: EngineConfig, vibe: VibeCodingSettings) -> AsyncIterator[str]:
+async def _run_checks(cfg: EngineConfig) -> AsyncIterator[str]:
     """执行环境检查：模型项串行，其他项并行，结果按完成顺序返回。"""
     yield _build_init_event()
 
@@ -203,7 +201,7 @@ async def _run_checks(cfg: EngineConfig, vibe: VibeCodingSettings) -> AsyncItera
     async def _run_one(check_id: str) -> tuple[str, str, str, dict[str, object], str]:
         runner = runners[check_id]
         try:
-            status, message, config, rec = await runner(cfg, vibe)
+            status, message, config, rec = await runner(cfg)
             return (check_id, status, message, config, rec)
         except Exception as exc:
             logger.exception("env check unexpected error: %s", check_id)
@@ -294,9 +292,8 @@ async def check_env() -> StreamingResponse:
     """SSE 逐条返回环境检查结果。"""
     engine = get_engine()
     cfg: EngineConfig = engine._config
-    vibe = VibeCodingSettings()
     return StreamingResponse(
-        _run_checks(cfg, vibe),
+        _run_checks(cfg),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -320,9 +317,8 @@ async def recheck_single(check_id: str) -> dict | StreamingResponse:
     if runner is None:
         return {"id": check_id, "status": "fail", "message": f"未知检查项: {check_id}"}
 
-    vibe = VibeCodingSettings()
     try:
-        status, message, config, rec = await runner(cfg, vibe)
+        status, message, config, rec = await runner(cfg)
         result: dict[str, object] = {
             "id": check_id,
             "status": status,

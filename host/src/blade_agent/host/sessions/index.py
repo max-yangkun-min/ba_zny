@@ -27,12 +27,7 @@ from ._index_serialization import (
     row_to_info as _row_to_info,
     row_to_share as _row_to_share,
 )
-from .templates import (
-    LEGACY_ENTRY_TYPE_TO_TEMPLATE_ID,
-    TemplateId,
-    coerce_template_id,
-    template_prefix_from_legacy,
-)
+from .templates import TemplateId, coerce_template_id, normalize_template_prefix
 
 _load_replay_state = _index_serialization.load_replay_state
 _load_session_env = _index_serialization.load_session_env
@@ -134,25 +129,16 @@ class SessionIndex:
             ):
                 if name not in cols:
                     conn.exec_driver_sql(f"ALTER TABLE sessions ADD COLUMN {name} {decl}")
-            self._migrate_entry_type_to_template_id(conn)
+            self._remove_retired_template_sessions(conn)
             self._backfill_extra_task_index(conn)
 
-    def _migrate_entry_type_to_template_id(self, conn: sa.Connection) -> None:
-        needs_migration = conn.exec_driver_sql(
-            "SELECT COUNT(*) FROM sessions WHERE template_id IS NULL"
-        ).fetchone()
-        if needs_migration is None or int(needs_migration[0]) == 0:
-            return
-        for old_value, template_id in LEGACY_ENTRY_TYPE_TO_TEMPLATE_ID.items():
-            conn.exec_driver_sql(
-                "UPDATE sessions SET template_id=? "
-                "WHERE entry_type=? AND template_id IS NULL",
-                (template_id.value, old_value),
-            )
+    @staticmethod
+    def _remove_retired_template_sessions(conn: sa.Connection) -> None:
+        supported = (TemplateId.DEFAULT.value, TemplateId.SHIP_ATTACK.value)
         conn.exec_driver_sql(
-            "UPDATE sessions SET template_id=? "
-            "WHERE template_id IS NULL AND (solution_id IS NULL OR solution_id='')",
-            (TemplateId.DEFAULT.value,),
+            "DELETE FROM sessions WHERE (solution_id IS NULL OR solution_id='') "
+            "AND template_id IS NOT NULL AND template_id NOT IN (?, ?)",
+            supported,
         )
 
     def _backfill_extra_task_index(self, conn: sa.Connection) -> None:
@@ -481,7 +467,7 @@ class SessionIndex:
             conditions.append(SessionRow.user_id == user_id)
         if solution_id is not None:
             conditions.append(SessionRow.solution_id == solution_id)
-        normalized_prefix = template_prefix_from_legacy(template_id_prefix)
+        normalized_prefix = normalize_template_prefix(template_id_prefix)
         if normalized_prefix is not None:
             escaped_prefix = f"{_escape_like_prefix(normalized_prefix)}%"
             if normalized_prefix == TemplateId.DEFAULT.value:

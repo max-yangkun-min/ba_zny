@@ -9,7 +9,6 @@ import shutil
 import urllib.parse
 import zipfile
 from collections.abc import Iterator
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -17,8 +16,6 @@ from fastapi import HTTPException, UploadFile
 from starlette.responses import StreamingResponse
 
 from blade_agent.host.sessions import TemplateId
-from blade_agent.services import vibe_coding as vibe_svc
-from blade_agent.server.deps import get_vibe_coding_store
 
 _EXPORT_IGNORED_DIRS = {"node_modules", ".venv", "__pycache__"}
 _SKILL_FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---", re.DOTALL)
@@ -123,12 +120,6 @@ def build_session_export_response(engine, session_id: str) -> StreamingResponse:
         metadata["template_id"] = session_info.template_id
         metadata["solution_id"] = session_info.solution_id
         metadata["biz_role_id"] = getattr(session_info, "biz_role_id", None)
-    if session_info and session_info.template_id == TemplateId.VIBE_CODING:
-        vibe_config = get_vibe_coding_store().get(session_id)
-        if vibe_config:
-            cfg = asdict(vibe_config)
-            cfg.pop("session_id", None)
-            metadata["vibe_coding_config"] = cfg
 
     raw_name = (session_info.intent if session_info else None) or session_id
     safe_name = raw_name.encode("ascii", "replace").decode("ascii") + ".zip"
@@ -282,32 +273,6 @@ def _import_session_zip_file(
         raise HTTPException(500, f"解压失败: {exc}") from exc
     finally:
         zf.close()
-
-    vibe_cfg = metadata.get("vibe_coding_config")
-    if template_id == TemplateId.VIBE_CODING and isinstance(vibe_cfg, dict):
-        try:
-            coding_template = vibe_cfg.get("coding_template", "")
-            debug_service = f"{vibe_svc.DEBUG_SERVICE_PREFIX}-{session_id}"
-            config = get_vibe_coding_store().create(
-                session_id=session_id,
-                name=vibe_cfg.get("name", ""),
-                coding_template=coding_template,
-                test_port=None,
-                deploy_port=vibe_cfg.get("deploy_port"),
-                deploy_version=vibe_cfg.get("deploy_version"),
-                max_version=vibe_cfg.get("max_version"),
-                test_service=debug_service,
-                deploy_service=vibe_cfg.get("deploy_service"),
-            )
-            compose_content = vibe_svc.generate_debug_compose_content(
-                debug_service,
-                config.test_port,
-                session_id,
-                coding_template,
-            )
-            (session_root / vibe_svc.COMPOSE_FILE).write_text(compose_content, encoding="utf-8")
-        except Exception:
-            pass
 
     return {"session_id": session_id}
 

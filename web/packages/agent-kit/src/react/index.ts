@@ -69,7 +69,6 @@ export * as userPreferencesApi from "./api/user-preferences"
 export * as solutionsApi from "./api/solutions"
 export * as scenariosApi from "./api/scenarios"
 export * as scheduledTasksApi from "./api/scheduled-tasks"
-export * as softwareFactoryApi from "./api/software-factory"
 export { uploadFiles } from "./api/sessions"
 export * as skillsApi from "./api/skills"
 export type { GlobalSkillStats, InstalledRegistrySkill } from "./api/skills"
@@ -254,12 +253,6 @@ export type {
   QuickScenario,
   UpdateQuickScenarioPayload,
 } from "./api/scenarios"
-export type {
-  CreateSoftwareFactorySoftwarePayload,
-  CreateSoftwareFactorySharedFilePayload,
-  SoftwareFactorySharedFile,
-  SoftwareFactorySoftware,
-} from "./api/software-factory"
 export type {
   ScheduledTaskCreatePayload,
   ScheduledTaskUpdatePayload,

@@ -137,16 +137,6 @@ def test_create_session_rejects_model_outside_allowlist(monkeypatch) -> None:
     assert engine.calls == []
 
 
-def test_create_session_accepts_template_path_without_solution(monkeypatch) -> None:
-    engine = _FakeEngine()
-
-    with _client(engine, monkeypatch) as client:
-        response = client.post("/api/sessions", json={"template_id": "vibe_coding"})
-
-    assert response.status_code == 200
-    assert engine.calls[0]["solution_id"] is None
-    assert str(engine.calls[0]["template_id"]) == "vibe_coding"
-
 
 def test_create_session_rejects_solution_and_template(monkeypatch) -> None:
     engine = _FakeEngine()

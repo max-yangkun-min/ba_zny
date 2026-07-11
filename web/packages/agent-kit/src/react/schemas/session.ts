@@ -9,7 +9,6 @@ export type SessionStatus = typeof SessionStatus.infer
 export type TemplateId =
   | "default"
   | "skill_editor"
-  | "vibe_coding"
   // ship-attack v2：用户从 ship-attack 页面点"新建 session"创建的会话。
   // 后端 _maybe_bind_first_skill 只对此模板触发首次绑定。
   | "ship_attack"

@@ -44,7 +44,7 @@ def test_create_writes_solution_id_and_rejects_mutual_ids(tmp_path: Path) -> Non
             "sess-2",
             "intent",
             solution_id="default",
-            template_id="vibe_coding",
+            template_id="ship_attack",
         )
 
 
@@ -56,7 +56,7 @@ def test_row_with_both_ids_is_corrupted(tmp_path: Path) -> None:
         "INSERT INTO sessions "
         "(id, intent, status, created_at, updated_at, solution_id, template_id) "
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        ("bad", "intent", "created", now, now, "default", "vibe_coding"),
+        ("bad", "intent", "created", now, now, "default", "ship_attack"),
     )
     raw.commit()
     raw.close()

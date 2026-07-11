@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from blade_agent.host.vibe_coding import VibeCodingSettings
+from blade_agent.host.llm.config import EngineConfig
 
 from ._common import CheckResult, new_client
 
 
-async def run(vibe: VibeCodingSettings) -> CheckResult:
-    pip_url = vibe.sandbox_pip_index_url
-    npm_url = vibe.sandbox_npm_config_registry
+async def run(config: EngineConfig) -> CheckResult:
+    pip_url = config.sandbox_pip_index_url
+    npm_url = config.sandbox_npm_config_registry
     config: dict[str, object] = {
         "SANDBOX_PIP_INDEX_URL": pip_url or "",
         "SANDBOX_NPM_CONFIG_REGISTRY": npm_url or "",

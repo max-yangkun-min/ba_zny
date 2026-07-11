@@ -140,7 +140,7 @@ imported_skills: []
 | type | 什么样 | 界面/代码 | 专项子文档（**必读**） |
 |------|--------|-----------|----------|
 | **embedded**（内嵌，默认） | 复用平台页面，不自带前端 | 纯对话/轻量用 `layout_type: default`/`chat-only` 直接就行；要「项目列表 + 创建表单」的应用式界面用 `layout_type: solution-app` + `ui.json` | **[`embedded.md`](embedded.md)**（`ui.json` 怎么写） |
-| **custom**（自定义） | 自带前端/服务，自己写代码，用到 blade-agent 能力 | 用 **vibe-coding-v2** 模板 + `@blade-hq/agent-kit` SDK 自建 app，打包 `source_codes/` + `deploy/` | **[`custom.md`](custom.md)**（SDK 怎么用、用哪个模板、怎么打包发布） |
+| **custom**（自定义） | 自带前端/服务，自己写代码，用到 blade-agent 能力 | 用 **app-dev** 模板 + `@blade-hq/agent-kit` SDK 自建 app，打包 `source_codes/` + `deploy/` | **[`custom.md`](custom.md)**（SDK 怎么用、用哪个模板、怎么打包发布） |
 
 > 选好类型后，先读对应子文档再动手（同本技能目录下）：
 > - embedded 界面（ui.json）→ 读 [`embedded.md`](embedded.md)：`cat .agents/skills/solution_dev_guide/embedded.md`

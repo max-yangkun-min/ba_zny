@@ -199,43 +199,9 @@ def upgrade() -> None:
     sa.Column('disable_tools_json', sa.Text(), server_default='[]', nullable=False),
     sa.PrimaryKeyConstraint('id')
     )
-    op.create_table('software_factory_software',
-    sa.Column('id', sa.Integer(), autoincrement=True, nullable=False),
-    sa.Column('user_id', sa.Text(), nullable=False),
-    sa.Column('name', sa.Text(), nullable=False),
-    sa.Column('description', sa.Text(), server_default='', nullable=False),
-    sa.Column('issue_session_id', sa.Text(), nullable=True),
-    sa.Column('created_at', sa.Text(), nullable=False),
-    sa.Column('updated_at', sa.Text(), nullable=False),
-    sa.PrimaryKeyConstraint('id')
-    )
-    op.create_index('idx_software_factory_software_user_created', 'software_factory_software', ['user_id', 'created_at'], unique=False)
-    op.create_table('software_factory_v2_project',
-    sa.Column('id', sa.Integer(), autoincrement=True, nullable=False),
-    sa.Column('user_id', sa.Text(), nullable=False),
-    sa.Column('name', sa.Text(), nullable=False),
-    sa.Column('description', sa.Text(), server_default='', nullable=False),
-    sa.Column('dir_path', sa.Text(), server_default='', nullable=False),
-    sa.Column('create_mode', sa.Text(), server_default='blank', nullable=False),
-    sa.Column('gitea_repo', sa.Text(), server_default='', nullable=False),
-    sa.Column('status', sa.Text(), server_default='pending', nullable=False),
-    sa.Column('created_at', sa.Text(), nullable=False),
-    sa.Column('updated_at', sa.Text(), nullable=False),
-    sa.PrimaryKeyConstraint('id')
-    )
-    op.create_index('idx_sfv2_project_user_created', 'software_factory_v2_project', ['user_id', 'created_at'], unique=False)
-    op.create_table('vibe_coding_config',
-    sa.Column('session_id', sa.Text(), nullable=False),
-    sa.Column('name', sa.Text(), nullable=True),
-    sa.Column('coding_template', sa.Text(), nullable=True),
-    sa.Column('test_port', sa.Integer(), nullable=True),
-    sa.Column('deploy_port', sa.Integer(), nullable=True),
-    sa.Column('deploy_version', sa.Text(), nullable=True),
-    sa.Column('max_version', sa.Text(), nullable=True),
-    sa.Column('test_service', sa.Text(), nullable=True),
-    sa.Column('deploy_service', sa.Text(), nullable=True),
-    sa.PrimaryKeyConstraint('session_id')
-    )
+
+
+
     op.create_table('agent_board_agent_config',
     sa.Column('id', sa.Integer(), autoincrement=True, nullable=False),
     sa.Column('project_id', sa.Integer(), nullable=False),
@@ -280,75 +246,10 @@ def upgrade() -> None:
     )
     op.create_index('idx_annotations_payload', 'payload_annotations', ['payload_id'], unique=False)
     op.create_index('idx_annotations_session', 'payload_annotations', ['session_id'], unique=False)
-    op.create_table('software_factory_shared_file',
-    sa.Column('id', sa.Integer(), autoincrement=True, nullable=False),
-    sa.Column('software_id', sa.Integer(), nullable=False),
-    sa.Column('module_key', sa.Text(), nullable=False),
-    sa.Column('module_name', sa.Text(), nullable=False),
-    sa.Column('session_id', sa.Text(), nullable=False),
-    sa.Column('file_path', sa.Text(), nullable=False),
-    sa.Column('file_name', sa.Text(), nullable=False),
-    sa.Column('created_at', sa.Text(), nullable=False),
-    sa.Column('updated_at', sa.Text(), nullable=False),
-    sa.ForeignKeyConstraint(['software_id'], ['software_factory_software.id'], ondelete='CASCADE'),
-    sa.PrimaryKeyConstraint('id'),
-    sa.UniqueConstraint('software_id', 'module_key', 'file_path', name='idx_software_factory_shared_unique')
-    )
-    op.create_index('idx_software_factory_shared_updated', 'software_factory_shared_file', ['software_id', 'updated_at'], unique=False)
-    op.create_table('software_factory_topic',
-    sa.Column('id', sa.Integer(), autoincrement=True, nullable=False),
-    sa.Column('software_id', sa.Integer(), nullable=False),
-    sa.Column('topic_key', sa.Text(), nullable=False),
-    sa.Column('title', sa.Text(), nullable=False),
-    sa.Column('description', sa.Text(), server_default='', nullable=False),
-    sa.Column('order_index', sa.Integer(), server_default=sa.text('0'), nullable=False),
-    sa.Column('created_at', sa.Text(), nullable=False),
-    sa.Column('updated_at', sa.Text(), nullable=False),
-    sa.ForeignKeyConstraint(['software_id'], ['software_factory_software.id'], ondelete='CASCADE'),
-    sa.PrimaryKeyConstraint('id'),
-    sa.UniqueConstraint('software_id', 'topic_key', name='idx_software_factory_topic_unique')
-    )
-    op.create_index('idx_software_factory_topic_order', 'software_factory_topic', ['software_id', 'order_index', 'id'], unique=False)
-    op.create_table('software_factory_v2_agent_config',
-    sa.Column('id', sa.Integer(), autoincrement=True, nullable=False),
-    sa.Column('project_id', sa.Integer(), nullable=False),
-    sa.Column('agent_key', sa.Text(), nullable=False),
-    sa.Column('alias', sa.Text(), server_default='', nullable=False),
-    sa.Column('solution_id', sa.Text(), server_default='', nullable=False),
-    sa.Column('biz_role_id', sa.Text(), server_default='', nullable=False),
-    sa.Column('sort_order', sa.Integer(), server_default=sa.text('0'), nullable=False),
-    sa.Column('created_at', sa.Text(), nullable=False),
-    sa.Column('updated_at', sa.Text(), nullable=False),
-    sa.ForeignKeyConstraint(['project_id'], ['software_factory_v2_project.id'], ondelete='CASCADE'),
-    sa.PrimaryKeyConstraint('id'),
-    sa.UniqueConstraint('project_id', 'agent_key', name='idx_sfv2_agent_config_project_key')
-    )
-    op.create_table('software_factory_v2_session',
-    sa.Column('id', sa.Integer(), autoincrement=True, nullable=False),
-    sa.Column('project_id', sa.Integer(), nullable=False),
-    sa.Column('session_id', sa.Text(), nullable=False),
-    sa.Column('session_type', sa.Text(), server_default='', nullable=False),
-    sa.Column('label', sa.Text(), server_default='', nullable=False),
-    sa.Column('solution_id', sa.Text(), server_default='', nullable=False),
-    sa.Column('biz_role_id', sa.Text(), server_default='', nullable=False),
-    sa.Column('created_at', sa.Text(), nullable=False),
-    sa.ForeignKeyConstraint(['project_id'], ['software_factory_v2_project.id'], ondelete='CASCADE'),
-    sa.PrimaryKeyConstraint('id'),
-    sa.UniqueConstraint('session_id', name='idx_sfv2_session_sid')
-    )
-    op.create_index('idx_sfv2_session_project', 'software_factory_v2_session', ['project_id', 'created_at'], unique=False)
-    op.create_table('vibe_coding_deploy',
-    sa.Column('id', sa.Integer(), autoincrement=True, nullable=False),
-    sa.Column('session_id', sa.Text(), nullable=False),
-    sa.Column('version', sa.Text(), nullable=False),
-    sa.Column('release_path', sa.Text(), nullable=False),
-    sa.Column('note', sa.Text(), nullable=True),
-    sa.Column('created_at', sa.Text(), nullable=False),
-    sa.ForeignKeyConstraint(['session_id'], ['vibe_coding_config.session_id'], ondelete='CASCADE'),
-    sa.PrimaryKeyConstraint('id'),
-    sa.UniqueConstraint('session_id', 'version', name='uq_vibe_coding_deploy_version')
-    )
-    op.create_index('idx_vibe_coding_deploy_session_id', 'vibe_coding_deploy', ['session_id'], unique=False)
+
+
+
+
     op.create_table('agent_board_task',
     sa.Column('id', sa.Integer(), autoincrement=True, nullable=False),
     sa.Column('project_id', sa.Integer(), nullable=False),
@@ -369,46 +270,8 @@ def upgrade() -> None:
     sa.PrimaryKeyConstraint('id')
     )
     op.create_index('idx_agent_board_task_project_status', 'agent_board_task', ['project_id', 'status', 'created_at'], unique=False)
-    op.create_table('software_factory_topic_module',
-    sa.Column('software_id', sa.Integer(), nullable=False),
-    sa.Column('topic_key', sa.Text(), nullable=False),
-    sa.Column('module_key', sa.Text(), nullable=False),
-    sa.Column('sub_key', sa.Text(), server_default='default', nullable=False),
-    sa.Column('module_name', sa.Text(), nullable=False),
-    sa.Column('required', sa.Boolean(), server_default=sa.text('false'), nullable=False),
-    sa.Column('enabled', sa.Boolean(), server_default=sa.text('true'), nullable=False),
-    sa.Column('order_index', sa.Integer(), server_default=sa.text('0'), nullable=False),
-    sa.Column('session_id', sa.Text(), nullable=True),
-    sa.Column('label', sa.Text(), server_default='', nullable=False),
-    sa.Column('opt', sa.Text(), server_default='{}', nullable=False),
-    sa.Column('assignee_name', sa.Text(), nullable=True),
-    sa.Column('assignee_type', sa.Text(), nullable=True),
-    sa.Column('timeline_json', sa.Text(), server_default='[]', nullable=False),
-    sa.Column('created_at', sa.Text(), nullable=False),
-    sa.Column('updated_at', sa.Text(), nullable=False),
-    sa.ForeignKeyConstraint(['software_id', 'topic_key'], ['software_factory_topic.software_id', 'software_factory_topic.topic_key'], ondelete='CASCADE'),
-    sa.PrimaryKeyConstraint('software_id', 'topic_key', 'module_key', 'sub_key')
-    )
-    op.create_index('idx_software_factory_topic_module_order', 'software_factory_topic_module', ['software_id', 'topic_key', 'order_index'], unique=False)
-    op.create_table('software_factory_v2_task',
-    sa.Column('id', sa.Integer(), autoincrement=True, nullable=False),
-    sa.Column('project_id', sa.Integer(), nullable=False),
-    sa.Column('title', sa.Text(), server_default='', nullable=False),
-    sa.Column('description', sa.Text(), server_default='', nullable=False),
-    sa.Column('status', sa.Text(), server_default='unassigned', nullable=False),
-    sa.Column('assignee_type', sa.Text(), server_default='user', nullable=False),
-    sa.Column('assignee_name', sa.Text(), server_default='', nullable=False),
-    sa.Column('agent_config_id', sa.Integer(), nullable=True),
-    sa.Column('session_id', sa.Text(), nullable=True),
-    sa.Column('solution_id', sa.Text(), nullable=True),
-    sa.Column('biz_role_id', sa.Text(), nullable=True),
-    sa.Column('created_at', sa.Text(), nullable=False),
-    sa.Column('updated_at', sa.Text(), nullable=False),
-    sa.ForeignKeyConstraint(['agent_config_id'], ['software_factory_v2_agent_config.id'], ondelete='SET NULL'),
-    sa.ForeignKeyConstraint(['project_id'], ['software_factory_v2_project.id'], ondelete='CASCADE'),
-    sa.PrimaryKeyConstraint('id')
-    )
-    op.create_index('idx_sfv2_task_project_status', 'software_factory_v2_task', ['project_id', 'status', 'created_at'], unique=False)
+
+
     op.create_table('agent_board_task_event',
     sa.Column('id', sa.Integer(), autoincrement=True, nullable=False),
     sa.Column('project_id', sa.Integer(), nullable=False),
@@ -434,32 +297,14 @@ def downgrade() -> None:
     # ### commands auto generated by Alembic - please adjust! ###
     op.drop_index('idx_agent_board_task_event_task_created', table_name='agent_board_task_event')
     op.drop_table('agent_board_task_event')
-    op.drop_index('idx_sfv2_task_project_status', table_name='software_factory_v2_task')
-    op.drop_table('software_factory_v2_task')
-    op.drop_index('idx_software_factory_topic_module_order', table_name='software_factory_topic_module')
-    op.drop_table('software_factory_topic_module')
     op.drop_index('idx_agent_board_task_project_status', table_name='agent_board_task')
     op.drop_table('agent_board_task')
-    op.drop_index('idx_vibe_coding_deploy_session_id', table_name='vibe_coding_deploy')
-    op.drop_table('vibe_coding_deploy')
-    op.drop_index('idx_sfv2_session_project', table_name='software_factory_v2_session')
-    op.drop_table('software_factory_v2_session')
-    op.drop_table('software_factory_v2_agent_config')
-    op.drop_index('idx_software_factory_topic_order', table_name='software_factory_topic')
-    op.drop_table('software_factory_topic')
-    op.drop_index('idx_software_factory_shared_updated', table_name='software_factory_shared_file')
-    op.drop_table('software_factory_shared_file')
     op.drop_index('idx_annotations_session', table_name='payload_annotations')
     op.drop_index('idx_annotations_payload', table_name='payload_annotations')
     op.drop_table('payload_annotations')
     op.drop_index('idx_agent_board_session_project', table_name='agent_board_session')
     op.drop_table('agent_board_session')
     op.drop_table('agent_board_agent_config')
-    op.drop_table('vibe_coding_config')
-    op.drop_index('idx_sfv2_project_user_created', table_name='software_factory_v2_project')
-    op.drop_table('software_factory_v2_project')
-    op.drop_index('idx_software_factory_software_user_created', table_name='software_factory_software')
-    op.drop_table('software_factory_software')
     op.drop_table('sessions')
     op.drop_index('idx_session_shares_session', table_name='session_shares')
     op.drop_table('session_shares')

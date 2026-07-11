@@ -6,11 +6,11 @@
 
 ## 1. 全流程三步
 
-1. **建 app**：用 vibe-coding-v2 模板搭骨架（§2）。
+1. **建 app**：用 app-dev 项目模板搭骨架（§2）。
 2. **接 blade-agent 能力**：用 `@blade-hq/agent-kit` SDK 连 BA、建会话、发消息、读产物（§3）。
 3. **打包成 custom solution 发布**：`source_codes/` + `deploy/` + `type: custom`（§4）。
 
-## 2. 用哪个模板（vibe-coding-v2）
+## 2. 用哪个 app-dev 模板
 
 先 `blade skill use template_guide` 看怎么选模板、怎么拷进项目、怎么读项目内 `开发规范.md`。两个模板：
 
@@ -19,7 +19,7 @@
 | `react-fastapi` | 普通 React + FastAPI 全栈业务应用（分层后端 + Radix UI 前端） | 否 |
 | **`agent-native-app`** | **接入 blade-agent 智能体的原生应用**：前端用 SDK 连 BA、自带 `ba_skills/`、典型「人机协作工作台」 | **是** |
 
-**要用到 blade-agent 能力，就用 `agent-native-app`。** 模板的具体位置和拷贝命令**以 `template_guide` 为准**（不同会话里模板暂存路径可能不同，别硬编码 `.agent/solution/_templates/…` 之类路径——那在 app-dev 会话里不一定存在，直接 `cp` 会报 `cannot stat`）。拷好后**必须先读项目内 `开发规范.md`** 再改（约定：后端 5001、前端 5000、不改 `main.tsx`、接口走相对路径经 Vite proxy）。
+**要用到 blade-agent 能力，就用 `agent-native-app`。** 模板的具体位置和拷贝命令**以 `template_guide` 为准**。app-dev 会话会把实体模板暂存到 `.agent/solution/_templates/`；拷好后**必须先读项目内 `开发规范.md`** 再改（约定：后端 5001、前端 5000、不改 `main.tsx`、接口走相对路径经 Vite proxy）。
 
 ## 3. 用 SDK 接 blade-agent（`@blade-hq/agent-kit`）
 

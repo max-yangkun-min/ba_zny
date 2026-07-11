@@ -13,7 +13,6 @@ export interface CreateSessionRequest {
   primary_skill_id?: string | null
   model?: string | null
   enable_thinking?: boolean | null
-  software_factory_id?: number | null
   memory_enabled?: boolean | null
   env?: Record<string, string>
   disable_tools?: string[] | null
@@ -148,7 +147,6 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     enable_thinking: request.enable_thinking ?? null,
     memory_enabled: request.memory_enabled ?? null,
     primary_skill_id: request.primary_skill_id ?? null,
-    software_factory_id: request.software_factory_id ?? null,
     env: request.env,
     disable_tools: request.disable_tools ?? null,
     session_solution_asset_id: request.session_solution_asset_id ?? null,

@@ -6,9 +6,7 @@ The user-facing layout produced by ``solution_generate`` puts
 ``solution.yaml`` directly under ``solution_name/``, with id such as
 ``my-solution`` — so strict loading fails and falls back to this lenient path.
 
-Used by:
-- ``server/routes/skill_data.py::_load_user_solution_lenient`` (legacy)
-- ``host/solutions/registry.py::get_or_load_from_session`` (chat fallback)
+Used by the Solution editor preview and session-local Solution fallback.
 
 The behaviour is: trust whatever the user wrote, build the Solution dataclass
 directly without re-validating skill references, manifest layout, or directory
@@ -46,6 +44,9 @@ def load_user_solution_lenient(solution_dir: Path) -> Solution | None:
         )
         return None
     if not isinstance(raw, dict):
+        return None
+    if raw.get("manifest_version") != 3:
+        logger.warning("user-solution: %s must use manifest_version 3", manifest_path)
         return None
 
     solution_id = str(raw.get("id") or solution_dir.name or "user-solution")
@@ -89,7 +90,6 @@ def load_user_solution_lenient(solution_dir: Path) -> Solution | None:
         role_manifests = []
     roles: list[BizRole] = []
     for role_manifest in role_manifests:
-        # 兼容两种写法：roles: [default, foo] 或 roles: [{id: default, ...}, ...]
         if isinstance(role_manifest, str):
             role_id = role_manifest.strip()
             role_dict: dict[str, Any] = {}
@@ -112,9 +112,6 @@ def load_user_solution_lenient(solution_dir: Path) -> Solution | None:
                 except Exception:
                     # 解析失败不阻塞 lenient load,跟主 manifest 的策略一致
                     pass
-        elif isinstance(role_manifest, dict):
-            role_id = str(role_manifest.get("id") or "").strip()
-            role_dict = role_manifest
         else:
             continue
         if not role_id:
