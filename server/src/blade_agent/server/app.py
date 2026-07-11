@@ -69,8 +69,6 @@ from .routes import (
     registry,
     scheduled_tasks,
     self_test,
-    software_factory,
-    factory_v2,
     agent_board,
     agent_board_changes,
     agent_board_file_ops,
@@ -91,7 +89,6 @@ from .routes import (
     system_info,
     user_env,
     user_preferences,
-    vide_coding,
 )
 from .browser import BrowserChannelManager
 from .browser import routes as browser_routes
@@ -694,8 +691,6 @@ def create_app(
     app.include_router(prod_users.router)
     app.include_router(prod_workspaces.router)
     app.include_router(scenarios.router)
-    app.include_router(software_factory.router)
-    app.include_router(factory_v2.router)
     app.include_router(agent_board.router)
     app.include_router(agent_board_changes.router)
     app.include_router(agent_board_file_ops.router)
@@ -704,7 +699,6 @@ def create_app(
     app.include_router(swagger.router)
     app.include_router(self_test.router)
     app.include_router(frontend_config.router)
-    app.include_router(vide_coding.router)
     app.include_router(env.router)
     app.include_router(system_info.router)
     app.include_router(browser_routes.router)

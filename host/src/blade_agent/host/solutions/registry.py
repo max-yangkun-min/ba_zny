@@ -294,7 +294,7 @@ class SolutionRegistry:
                 f"{solution_dir / 'solution.yaml'} id {manifest.id!r} must match directory name"
             )
         _validate_imported_skills(manifest.imported_skills, skill_registry)
-        roles = _load_roles(solution_dir, manifest.roles, manifest_version=manifest.manifest_version)
+        roles = _load_roles(solution_dir, manifest.roles)
         for role in roles:
             _validate_imported_skills(role.imported_skills, skill_registry)
         _validate_local_skill_refs(solution_dir, roles, manifest_version=manifest.manifest_version)
@@ -354,22 +354,7 @@ def _safe_read_prompt(prompt_path: Path, solution_dir: Path) -> str:
 def _load_roles(
     solution_dir: Path,
     role_manifests: tuple[Any, ...],
-    *,
-    manifest_version: int,
 ) -> tuple[BizRole, ...]:
-    if not role_manifests:
-        prompt_path = solution_dir / "AGENTS.md.j2"
-        prompt_source = _safe_read_prompt(prompt_path, solution_dir)
-        return (
-            BizRole(
-                id="default",
-                name="默认角色",
-                version="",
-                setup_dir=solution_dir.resolve(),
-                compiled_template=compile_template(prompt_source, name=str(prompt_path)),
-            ),
-        )
-
     roles: list[BizRole] = []
     for role_manifest in role_manifests:
         setup_dir = (solution_dir / "roles" / role_manifest.id).resolve()
@@ -378,14 +363,13 @@ def _load_roles(
                 f"{solution_dir / 'solution.yaml'} role {role_manifest.id!r} "
                 f"requires directory roles/{role_manifest.id}"
             )
-        if manifest_version >= 3:
-            loaded_manifest = load_role_manifest(setup_dir)
-            if loaded_manifest.id != role_manifest.id:
-                raise SolutionLoadError(
-                    f"{setup_dir / 'role.yaml'} id {loaded_manifest.id!r} "
-                    f"must match roles entry {role_manifest.id!r}"
-                )
-            role_manifest = loaded_manifest
+        loaded_manifest = load_role_manifest(setup_dir)
+        if loaded_manifest.id != role_manifest.id:
+            raise SolutionLoadError(
+                f"{setup_dir / 'role.yaml'} id {loaded_manifest.id!r} "
+                f"must match roles entry {role_manifest.id!r}"
+            )
+        role_manifest = loaded_manifest
         prompt_path = setup_dir / "AGENTS.md.j2"
         prompt_source = _safe_read_prompt(prompt_path, solution_dir)
         roles.append(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -243,12 +244,20 @@ class EngineSessionCreateMixin:
 
     def _run_solution_init(self, session_id: str, solution: Any, biz_role_id: str | None) -> None:
         role = solution.role(biz_role_id)
+        workspace_dir = self._session_manager.sandbox_workspace_for_session(session_id)
+        templates_dir = solution.source_dir / "_templates"
+        if templates_dir.is_dir():
+            staged_templates_dir = workspace_dir / ".agent" / "solution" / "_templates"
+            if staged_templates_dir.exists():
+                shutil.rmtree(staged_templates_dir)
+            staged_templates_dir.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(templates_dir, staged_templates_dir)
+
         init_script = role.setup_dir / "init" / "run.sh"
         if not init_script.is_file():
             return
 
         runtime = self._execution_runtime
-        workspace_dir = self._session_manager.sandbox_workspace_for_session(session_id)
         session = self._session_manager.index.get(session_id)
         init_cwd: str | None = None
         if session is not None and getattr(session, "workspace_id", None):
@@ -264,7 +273,7 @@ class EngineSessionCreateMixin:
                 await run_solution_init(
                     init_script=init_script,
                     workspace_dir=workspace_dir,
-                    solution_dir=role.setup_dir,
+                    solution_dir=solution.source_dir,
                     command_runner=runtime,
                     cwd=init_cwd,
                 )

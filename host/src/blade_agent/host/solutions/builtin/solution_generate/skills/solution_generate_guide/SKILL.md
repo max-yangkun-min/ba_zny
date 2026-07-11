@@ -138,7 +138,10 @@ imported_skills: []
 
 ## `solution.yaml` 最小结构
 
+`manifest_version` 是必填字段，当前固定写 `3`。
+
 ```yaml
+manifest_version: 3
 id: my-solution
 name: 我的解决方案
 version: 0.1.0
@@ -152,6 +155,7 @@ roles:
 ## `solution.yaml` 完整结构
 
 ```yaml
+manifest_version: 3
 id: my-solution
 name: 我的解决方案
 version: 0.1.0

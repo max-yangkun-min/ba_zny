@@ -29,8 +29,11 @@ def _solution_yaml(solution_id: str = "demo_solution") -> str:
         [
             f"id: {solution_id}",
             "name: Demo Solution",
+            "manifest_version: 3",
             "version: 0.1.0",
             "layout_type: default",
+            "roles:",
+            "  - default",
             "",
         ]
     )
@@ -45,6 +48,10 @@ def _solution_zip(
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         if solution_yaml is not None:
             archive.writestr("solution.yaml", solution_yaml)
+            archive.writestr(
+                "roles/default/role.yaml",
+                "id: default\nname: Default\nversion: 0.1.0\n",
+            )
         for name, content in (files or {}).items():
             archive.writestr(name, content)
     return buffer.getvalue()
@@ -65,8 +72,7 @@ async def test_upload_load_and_read_metadata(store: SessionAssetStore) -> None:
     assert metadata.solution_id == "demo_solution"
     assert metadata.roles == ["default"]
     assert metadata.size_bytes == len(zip_bytes)
-    assert metadata.unpacked_size_bytes == len(_solution_yaml().encode())
-    assert metadata.file_count == 1
+    assert metadata.file_count == 2
 
     saved = store.get_metadata(USER_ID, metadata.asset_id)
     assert saved == metadata

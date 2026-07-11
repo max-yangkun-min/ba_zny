@@ -2,20 +2,20 @@
 
 from __future__ import annotations
 
-from blade_agent.host.vibe_coding import VibeCodingSettings
+from blade_agent.host.llm.config import EngineConfig
 
 from ._common import CheckResult, new_client
 
 
-async def run(vibe: VibeCodingSettings) -> CheckResult:
-    pip_url = vibe.sandbox_pip_index_url
-    npm_url = vibe.sandbox_npm_config_registry
-    config: dict[str, object] = {
+async def run(config: EngineConfig) -> CheckResult:
+    pip_url = config.sandbox_pip_index_url
+    npm_url = config.sandbox_npm_config_registry
+    check_config: dict[str, object] = {
         "SANDBOX_PIP_INDEX_URL": pip_url or "",
         "SANDBOX_NPM_CONFIG_REGISTRY": npm_url or "",
     }
     if not pip_url and not npm_url:
-        return ("skip", "未配置自定义包源，跳过检查", config, "")
+        return ("skip", "未配置自定义包源，跳过检查", check_config, "")
 
     errors: list[str] = []
     async with new_client(timeout=5, verify=False) as client:
@@ -34,11 +34,11 @@ async def run(vibe: VibeCodingSettings) -> CheckResult:
             except Exception as exc:
                 errors.append(f"NPM 源 ({npm_url}) 不可达: {exc}")
     if errors:
-        return ("fail", "; ".join(errors), config, "检查设置的包源地址是否可用")
+        return ("fail", "; ".join(errors), check_config, "检查设置的包源地址是否可用")
 
     passed = []
     if pip_url:
         passed.append("PIP 源")
     if npm_url:
         passed.append("NPM 源")
-    return ("pass", f"{'、'.join(passed)}可达", config, "")
+    return ("pass", f"{'、'.join(passed)}可达", check_config, "")

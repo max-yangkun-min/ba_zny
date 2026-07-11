@@ -281,7 +281,7 @@ class SessionAssetStore:
 
     def _load_solution(self, solution_dir: Path) -> Solution:
         manifest = load_manifest(solution_dir)
-        roles = _load_roles(solution_dir, manifest.roles, manifest_version=manifest.manifest_version)
+        roles = _load_roles(solution_dir, manifest.roles)
         _validate_local_skill_refs(solution_dir, roles, manifest_version=manifest.manifest_version)
         _validate_skill_collisions(solution_dir, manifest.imported_skills, roles)
 

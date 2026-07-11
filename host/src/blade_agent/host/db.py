@@ -48,7 +48,6 @@ _PG_ALEMBIC_LOCK_KEY = 728313
 PG_ADMIN_BOOTSTRAP_LOCK_KEY = 728314
 # sandbox_port_pool 分配段用它做跨进程串行化（04-payload日志与端口池.md §2）。
 PG_PORT_POOL_LOCK_KEY = 728315
-# vibe_coding 部署端口分配段用它做跨进程串行化（03-六个业务store.md §4）。
 PG_VIBE_PORT_LOCK_KEY = 728316
 
 
@@ -90,7 +89,7 @@ def _sqlite_pragmas_listener(dbapi_connection, _connection_record) -> None:  # n
         cur.execute("PRAGMA journal_mode=WAL")
         cur.execute("PRAGMA busy_timeout=5000")
         cur.execute("PRAGMA synchronous=NORMAL")
-        # host 侧多张表的 FK（factory_v2/agent_board/software_factory/vibe_coding/
+        # host 侧多张表的 FK（agent_board/
         # payload_annotations 等）依赖它；SQLite 默认关闭外键约束。存量库首次开启
         # 后可能暴露孤儿行，由各 store 的 legacy 补列逻辑一次性清理（见 01 §6）。
         cur.execute("PRAGMA foreign_keys=ON")
@@ -134,32 +133,13 @@ _SQLITE_FK_ORPHAN_CLEANUPS: tuple[tuple[str, str, str, str, str], ...] = (
     ("agent_board_task", "agent_config_id", "agent_board_agent_config", "id", "set_null"),
     ("agent_board_task_event", "project_id", "agent_board_project", "id", "delete"),
     ("agent_board_task_event", "task_id", "agent_board_task", "id", "delete"),
-    ("software_factory_v2_session", "project_id", "software_factory_v2_project", "id", "delete"),
-    (
-        "software_factory_v2_agent_config",
-        "project_id",
-        "software_factory_v2_project",
-        "id",
-        "delete",
-    ),
-    ("software_factory_v2_task", "project_id", "software_factory_v2_project", "id", "delete"),
-    (
-        "software_factory_v2_task",
-        "agent_config_id",
-        "software_factory_v2_agent_config",
-        "id",
-        "set_null",
-    ),
-    ("software_factory_shared_file", "software_id", "software_factory_software", "id", "delete"),
-    ("software_factory_topic", "software_id", "software_factory_software", "id", "delete"),
-    ("vibe_coding_deploy", "session_id", "vibe_coding_config", "session_id", "delete"),
     ("payload_annotations", "payload_id", "llm_payloads", "id", "delete"),
 )
 
 
 def _cleanup_sqlite_fk_orphans(engine: Engine) -> None:
     """共享 engine 首次对 sqlite 连接打开 ``PRAGMA foreign_keys=ON`` 后，
-    FactoryV2/SoftwareFactory/VibeCoding/AgentBoard 等历来未开过 FK 的存量库
+    AgentBoard 等历来未开过 FK 的存量库
     可能带孤儿子行——不清理的话老盒子升级后首次 DELETE/INSERT 就会撞 FK 报错。
     一次性、幂等（0 行孤儿时纯 SELECT），见 docs/specs/260710-host-pg-migration/
     01-基础设施与模型.md §6。"""
@@ -185,19 +165,6 @@ def _cleanup_sqlite_fk_orphans(engine: Engine) -> None:
                     result.rowcount,
                     action,
                 )
-        # software_factory_topic_module 是复合外键 (software_id, topic_key)，
-        # 上面单列模式套不进去，单独处理；必须放在 software_factory_topic 的
-        # 清理之后——否则清 topic 时删掉的孤儿行不会连带清掉 topic_module。
-        result = conn.exec_driver_sql(
-            "DELETE FROM software_factory_topic_module WHERE (software_id, topic_key) NOT IN "
-            "(SELECT software_id, topic_key FROM software_factory_topic)"
-        )
-        if result.rowcount:
-            logger.info(
-                "sqlite FK 孤儿清理: software_factory_topic_module -> software_factory_topic "
-                "处理 %d 行 (delete)",
-                result.rowcount,
-            )
 
 
 def _alembic_dir() -> Path:

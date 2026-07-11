@@ -2,18 +2,10 @@
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass
 from typing import Literal
 
 from blade_agent.host.sessions.templates import TEMPLATES, TemplateId, coerce_template_id
-
-logger = logging.getLogger(__name__)
-
-LEGACY_TEMPLATE_TO_SOLUTION: dict[str, str] = {
-    "skill_editor": "skill_editor",
-}
-
 
 class CorruptedSessionError(ValueError):
     """Raised when persisted session top-level identifiers are inconsistent."""
@@ -32,8 +24,7 @@ def resolve_for_db(*, solution_id: str | None, template_id: str | None) -> Resol
         try:
             template_id = coerce_template_id(template_id).value
         except ValueError:
-            logger.warning("unknown template_id=%s, falling back to default chat", template_id)
-            return ResolvedTopLevel("template", TemplateId.DEFAULT.value)
+            raise CorruptedSessionError(f"session has unknown template_id={template_id!r}")
     if solution_id and template_id:
         raise CorruptedSessionError(
             f"session has both solution_id={solution_id!r} and template_id={template_id!r}"
@@ -43,13 +34,9 @@ def resolve_for_db(*, solution_id: str | None, template_id: str | None) -> Resol
             return ResolvedTopLevel("template", TemplateId.DEFAULT.value)
         return ResolvedTopLevel("solution", solution_id)
     if template_id:
-        mapped = LEGACY_TEMPLATE_TO_SOLUTION.get(template_id)
-        if mapped is not None:
-            return ResolvedTopLevel("solution", mapped)
         if _template_exists(template_id):
             return ResolvedTopLevel("template", template_id)
-        logger.warning("unknown template_id=%s, falling back to default chat", template_id)
-        return ResolvedTopLevel("template", TemplateId.DEFAULT.value)
+        raise CorruptedSessionError(f"session has unknown template_id={template_id!r}")
     return ResolvedTopLevel("template", TemplateId.DEFAULT.value)
 
 
@@ -75,11 +62,6 @@ def resolve_for_create(
             raise ValueError(f"unknown solution_id: {solution_id}")
         return ResolvedTopLevel("solution", solution_id)
     if template_id:
-        mapped = LEGACY_TEMPLATE_TO_SOLUTION.get(template_id)
-        if mapped is not None:
-            if mapped not in solution_ids:
-                raise ValueError(f"unknown solution_id: {mapped}")
-            return ResolvedTopLevel("solution", mapped)
         if _template_exists(template_id):
             return ResolvedTopLevel("template", template_id)
         raise ValueError(f"unknown template_id: {template_id}")

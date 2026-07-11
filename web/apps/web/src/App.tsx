@@ -65,10 +65,6 @@ const ProdWorkspacePage = lazyNamed(
   () => import("./components/studio/prod-workspace/ProdWorkspacePage"),
   "ProdWorkspacePage",
 )
-const VibeCodingPage = lazyNamed(
-  () => import("./components/studio/vibe-coding/VibeCodingPage"),
-  "VibeCodingPage",
-)
 const AppDevPage = lazyNamed(
   () => import("./components/studio/app-dev/AppDevPage"),
   "AppDevPage",
@@ -92,24 +88,7 @@ const ScheduledTasksPage = lazyNamed(
 )
 const SkillTestPage = lazyNamed(() => import("./pages/SkillTestPage"), "SkillTestPage")
 const EnvPage = lazyNamed(() => import("./pages/EnvPage"), "EnvPage")
-const SoftwareFactoryPage = lazyNamed(
-  () => import("./pages/SoftwareFactoryPage"),
-  "SoftwareFactoryPage",
-)
-const SoftwareFactoryDetailPage = lazyNamed(
-  () => import("./pages/SoftwareFactoryDetailPage"),
-  "SoftwareFactoryDetailPage",
-)
-const SoftwareFactoryBoardPage = lazyNamed(
-  () => import("./pages/SoftwareFactoryBoardPage"),
-  "SoftwareFactoryBoardPage",
-)
 const isSharePath = location.pathname.startsWith("/share/")
-const FactoryV2Page = lazyNamed(() => import("./pages/FactoryV2Page"), "FactoryV2Page")
-const FactoryV2ProjectPage = lazyNamed(
-  () => import("./pages/FactoryV2ProjectPage"),
-  "FactoryV2ProjectPage",
-)
 const AgentBoardPage = lazyNamed(() => import("./pages/AgentBoardPage"), "AgentBoardPage")
 const AgentBoardProjectPage = lazyNamed(
   () => import("./pages/AgentBoardProjectPage"),
@@ -201,7 +180,6 @@ function MainApp() {
       <Route path="/studio/prod_users" component={ProdUserPage} />
       <Route path="/studio/prod_solution/:prodSolutionId" component={ProdSolutionPage} />
       <Route path="/studio/prod_solution" component={ProdSolutionPage} />
-      <Route path="/studio/vibe-coding" component={VibeCodingPage} />
       <Route path="/studio/app-dev" component={AppDevPage} />
       <Route path="/settings/llm-obs" component={LLMObservationPage} />
       <Route path="/studio">
@@ -213,22 +191,6 @@ function MainApp() {
       <Route path="/ship-attack" component={ShipAttackPage} />
       <Route path="/skill_test" component={SkillTestPage} />
       <Route path="/env" component={EnvPage} />
-      <Route
-        path="/factory/:softwareId/board/:topicKey/:sessionId"
-        component={SoftwareFactoryBoardPage}
-      />
-      <Route path="/factory/:softwareId/board" component={SoftwareFactoryBoardPage} />
-      <Route
-        path="/factory/:softwareId/topic/:topicKey/:sessionId"
-        component={SoftwareFactoryDetailPage}
-      />
-      <Route path="/factory/:softwareId/topic/:topicKey" component={SoftwareFactoryDetailPage} />
-      <Route path="/factory/:softwareId" component={SoftwareFactoryBoardPage} />
-      <Route path="/factory" component={SoftwareFactoryPage} />
-      <Route path="/factory-v2/:projectId/chat/:sessionId" component={FactoryV2ProjectPage} />
-      <Route path="/factory-v2/:projectId/:tab" component={FactoryV2ProjectPage} />
-      <Route path="/factory-v2/:projectId" component={FactoryV2ProjectPage} />
-      <Route path="/factory-v2" component={FactoryV2Page} />
       <Route path="/projects/new" component={AppDevPage} />
       <Route path="/projects" component={AppDevPage} />
       <Route path="/p/:projectId/tasks/:taskId" component={AgentBoardProjectPage} />

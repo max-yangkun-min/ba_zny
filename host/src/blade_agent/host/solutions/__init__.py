@@ -2,7 +2,6 @@
 
 from .init_runner import SolutionInitFailed, run
 from .legacy_resolver import (
-    LEGACY_TEMPLATE_TO_SOLUTION,
     CorruptedSessionError,
     ResolvedTopLevel,
     resolve_for_create,
@@ -15,7 +14,6 @@ from .registry import SolutionCollisionError, SolutionNotFound, SolutionRegistry
 from .skill_sync import sync_solution_skills
 
 __all__ = [
-    "LEGACY_TEMPLATE_TO_SOLUTION",
     "CorruptedSessionError",
     "ResolvedTopLevel",
     "BizRole",

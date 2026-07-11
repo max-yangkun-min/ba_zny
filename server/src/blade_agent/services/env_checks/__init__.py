@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 
 from blade_agent.host.llm.config import EngineConfig
-from blade_agent.host.vibe_coding import VibeCodingSettings
 
 from ._common import CheckResult
 from . import (
@@ -48,18 +47,18 @@ CHECK_ORDER = [
     "sandbox_registries",
 ]
 
-CheckRunner = Callable[[EngineConfig, VibeCodingSettings], Awaitable[CheckResult]]
+CheckRunner = Callable[[EngineConfig], Awaitable[CheckResult]]
 
 
 def make_runners() -> dict[str, CheckRunner]:
-    """返回 check_id → runner 映射。runner 签名统一为 (cfg, vibe) -> CheckResult。"""
+    """返回 check_id → runner 映射。"""
     return {
-        "model_api": lambda c, _v: check_model_api.run(c),
-        "tool_call": lambda c, _v: check_tool_call.run(c),
-        "tool_call_stream": lambda c, _v: check_tool_call_stream.run(c),
-        "vision": lambda c, _v: check_vision.run(c),
-        "image_mode": lambda c, _v: check_image_mode.run(c),
-        "context_window": lambda c, _v: check_context_window.run(c),
-        "sandbox_image": lambda c, _v: check_sandbox_image.run(c),
-        "sandbox_registries": lambda _c, v: check_sandbox_registries.run(v),
+        "model_api": check_model_api.run,
+        "tool_call": check_tool_call.run,
+        "tool_call_stream": check_tool_call_stream.run,
+        "vision": check_vision.run,
+        "image_mode": check_image_mode.run,
+        "context_window": check_context_window.run,
+        "sandbox_image": check_sandbox_image.run,
+        "sandbox_registries": check_sandbox_registries.run,
     }

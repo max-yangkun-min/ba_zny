@@ -14,13 +14,21 @@ from blade_agent.host.solutions import (
 
 def _write_manifest(solution_dir: Path, extra: str = "") -> None:
     solution_dir.mkdir(parents=True)
+    role_dir = solution_dir / "roles" / "default"
+    role_dir.mkdir(parents=True)
+    role_dir.joinpath("role.yaml").write_text(
+        "id: default\nname: Default\nversion: 0.1.0\n",
+        encoding="utf-8",
+    )
     (solution_dir / "solution.yaml").write_text(
         "\n".join(
             [
                 "id: demo",
                 "name: 演示方案",
+                *([] if "manifest_version:" in extra else ["manifest_version: 3"]),
                 "version: 0.1.0",
                 "layout_type: default",
+                *([] if "roles:" in extra else ["roles:", "  - default"]),
                 extra,
             ]
         ),
@@ -66,18 +74,7 @@ def test_solution_manifest_loads_preview(tmp_path: Path) -> None:
 
 def test_solution_manifest_allows_chat_only_layout(tmp_path: Path) -> None:
     solution_dir = tmp_path / "demo"
-    solution_dir.mkdir(parents=True)
-    (solution_dir / "solution.yaml").write_text(
-        "\n".join(
-            [
-                "id: demo",
-                "name: 演示方案",
-                "version: 0.1.0",
-                "layout_type: chat-only",
-            ]
-        ),
-        encoding="utf-8",
-    )
+    _write_manifest(solution_dir, "layout_type: chat-only")
 
     manifest = load_manifest(solution_dir)
 
@@ -224,6 +221,7 @@ def test_solution_registry_scan_extra_roots_uses_lenient_loader(tmp_path: Path) 
             [
                 "id: personal-solution",
                 "name: 个人方案",
+                "manifest_version: 3",
                 "version: 0.1.0",
                 "layout_type: default",
                 "roles:",
@@ -234,6 +232,10 @@ def test_solution_registry_scan_extra_roots_uses_lenient_loader(tmp_path: Path) 
     )
     (solution_dir / "roles" / "default" / "AGENTS.md.j2").write_text(
         "你是个人方案助手。",
+        encoding="utf-8",
+    )
+    (solution_dir / "roles" / "default" / "role.yaml").write_text(
+        "id: default\nname: Default\nversion: 0.1.0\n",
         encoding="utf-8",
     )
 

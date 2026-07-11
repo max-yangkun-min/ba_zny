@@ -1,0 +1,9 @@
+id: multica_assistant
+name: Multica 助手
+version: 0.1.0
+description: 使用 multica 命令协助用户管理工作区、智能体、任务和运行时
+layout_type: default
+initial_mode: executing
+local_skills:
+  - multica_cli
+imported_skills: []

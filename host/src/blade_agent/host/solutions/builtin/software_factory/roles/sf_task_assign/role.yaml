@@ -1,9 +1,0 @@
-id: sf_task_assign
-name: 任务分工
-version: 0.3.0
-description: 根据需求与 UI 资料拆分可执行任务包
-layout_type: default
-initial_mode: executing
-local_skills:
-  - sf_task_assign_guide
-imported_skills: []

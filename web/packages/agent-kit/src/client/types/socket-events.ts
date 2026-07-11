@@ -432,28 +432,6 @@ export namespace AsrErrorPayloadSchema {
 }
 export type AsrErrorPayload = AsrErrorPayloadSchema.AsrErrorPayload
 
-export namespace VibeLogsLinePayloadSchema {
-  export type SessionId = string
-  export type Line = string
-
-  export interface VibeLogsLinePayload {
-  session_id: SessionId
-  line: Line
-  [k: string]: unknown
-  }
-}
-export type VibeLogsLinePayload = VibeLogsLinePayloadSchema.VibeLogsLinePayload
-
-export namespace VibeLogsEndPayloadSchema {
-  export type SessionId = string
-
-  export interface VibeLogsEndPayload {
-  session_id: SessionId
-  [k: string]: unknown
-  }
-}
-export type VibeLogsEndPayload = VibeLogsEndPayloadSchema.VibeLogsEndPayload
-
 export namespace AgentBoardBoardTaskChangedPayloadSchema {
   export type ProjectId = number
   export type Action = ("created" | "updated" | "deleted")
@@ -541,8 +519,6 @@ export interface ClientToServerEvents {
   "asr:start": (payload: unknown) => void
   "asr:audio": (payload: AsrAudioPayload) => void
   "asr:stop": (payload: unknown) => void
-  "vibe:logs:start": (payload: unknown) => void
-  "vibe:logs:stop": (payload: unknown) => void
   "gis.event.analysis.request": (payload: unknown, ack: (response: unknown) => void) => void
 }
 
@@ -570,8 +546,6 @@ export interface ServerToClientEvents {
   "asr:final": (payload: AsrTextPayload) => void
   "asr:closed": (payload: AsrClosedPayload) => void
   "asr:error": (payload: AsrErrorPayload) => void
-  "vibe:logs:line": (payload: VibeLogsLinePayload) => void
-  "vibe:logs:end": (payload: VibeLogsEndPayload) => void
   "replay:input_mismatch": (payload: unknown) => void
   "agent-board:board-task:changed": (payload: AgentBoardBoardTaskChangedPayload) => void
   "agent-board:file-op": (payload: AgentBoardFileOpPayload) => void

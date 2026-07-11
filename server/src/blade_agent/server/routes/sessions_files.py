@@ -18,7 +18,7 @@ from starlette.background import BackgroundTask
 from blade_agent.host.file_tags import read_file_tags, set_file_tags
 from blade_agent.server.deps import (
     get_current_user_id, get_current_user_id_with_query_token,
-    get_engine, get_software_factory_store,
+    get_engine,
 )
 from blade_agent.server.routes._session_file_helpers import (
     _build_copy_path,
@@ -431,23 +431,6 @@ def share_file(
     except OSError as exc:
         raise HTTPException(500, f"Failed to copy shared content: {exc}") from exc
 
-    sf_store = get_software_factory_store()
-    sf_store.mark_first_output_by_session(session_id)
-
-    # 将共享内容同步到 factory .share
-    software_id = sf_store.find_software_id_by_session(session_id)
-    if software_id is not None:
-        factory_share = sf_store.ensure_factory_share_dir(software_id)
-        rel = target_link.relative_to(share_dir)
-        factory_target = factory_share / rel
-        if source.is_dir():
-            if factory_target.exists():
-                shutil.rmtree(factory_target)
-            _share_copy_tree(target_link, factory_target)
-        else:
-            factory_target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(target_link, factory_target, follow_symlinks=False)
-
     return {
         "path": _to_sandbox_path(ctx.sandbox, target_link, user_home=ctx.user_home),
         "target": _to_sandbox_path(ctx.sandbox, source, user_home=ctx.user_home),
@@ -497,7 +480,7 @@ def export_session(
     session_id: str,
     user_id: str = Depends(get_current_user_id_with_query_token),
 ):
-    """将 session 根目录打包为 zip 导出（与 vibe-coding export 同层级）。"""
+    """将 session 根目录打包为 zip 导出。"""
     engine = get_engine()
     _get_readable_session(engine, session_id, user_id)
     return build_session_export_response(engine, session_id)

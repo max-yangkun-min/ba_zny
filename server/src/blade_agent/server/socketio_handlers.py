@@ -46,7 +46,6 @@ from blade_agent.server.deps import (
     get_sandbox_port_pool,
     get_session_access_host_store,
     get_user_db,
-    get_vibe_coding_store,
 )
 from blade_agent.server.env_validation import coerce_runtime_env
 from blade_agent.server.session_access import extract_session_access_host
@@ -260,9 +259,6 @@ async def _ensure_scenario_init_script(session_id: str, workspace: Path) -> bool
 
     return True
 
-# sid -> asyncio.Task for running log streams
-_log_tasks: dict[str, asyncio.Task] = {}
-
 # sid -> (request_id, 当前语音识别会话)
 _asr_bridges: dict[str, tuple[str, AsrBridge]] = {}
 _active_socket_bridges: dict[str, SocketBridge] = {}
@@ -272,14 +268,6 @@ def update_active_bridge_shared(session_id: str, shared: bool) -> None:
     bridge = _active_socket_bridges.get(session_id)
     if bridge is not None:
         bridge.update_session_shared(shared)
-
-_COMPOSE_FILE = ".vibe_coding.docker-compose.yaml"
-_DEPLOY_COMPOSE_FILE = "docker-compose.yaml"
-
-def _stop_log_task(sid: str) -> None:
-    task = _log_tasks.pop(sid, None)
-    if task and not task.done():
-        task.cancel()
 
 async def _resolve_session_access_level(sio: socketio.AsyncServer, sid: str, session_id: str) -> str | None:
     if not isinstance(session_id, str) or not _SESSION_ID_RE.fullmatch(session_id):
@@ -445,8 +433,6 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             sid,
             None if lifetime_ms is None else round(lifetime_ms, 3),
         )
-        # Clean up any running log stream for this connection
-        _stop_log_task(sid)
         await workspace_watchers.disconnect(sid)
         entry = _asr_bridges.pop(sid, None)
         if entry is not None:
@@ -771,110 +757,6 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             return {"status": "skipped", "message": f"无需整理：{exc}"}
         except ManualCompactionConflictError as exc:
             return {"status": "error", "message": str(exc), "code": exc.status_code}
-
-    @sio.on("vibe:logs:start")  # type: ignore[misc]
-    async def vibe_logs_start(sid: str, data: dict[str, Any]) -> None:
-        session_id = data.get("session_id", "")
-        if not await _require_session_owner(sio, sid, session_id):
-            await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
-            return
-
-        store = get_vibe_coding_store()
-        if store.get(session_id) is None:
-            await sio.emit("system:error", {"message": "Not a vibe coding session"}, to=sid)
-            return
-
-        engine = get_engine()
-        session_dir: Path = engine.get_session_sandbox(session_id)
-        compose_file = _COMPOSE_FILE
-        log_dir = session_dir
-        kind = data.get("kind")
-        if kind == "deploy":
-            config = store.get(session_id)
-            if config is None:
-                await sio.emit("system:error", {"message": "No vibe coding session config"}, to=sid)
-                return
-            version = data.get("version")
-            if not isinstance(version, str) or not version:
-                version = config.deploy_version
-            if not version:
-                await sio.emit(
-                    "system:error",
-                    {"message": "No deploy version is running"},
-                    to=sid,
-                )
-                return
-            record = store.get_deploy_record(session_id, version)
-            if record is None:
-                await sio.emit(
-                    "system:error",
-                    {"message": f"Deploy release not found: {version}"},
-                    to=sid,
-                )
-                return
-            log_dir = Path(record.release_path)
-            compose_file = _DEPLOY_COMPOSE_FILE
-
-        # Stop any existing log stream for this connection
-        _stop_log_task(sid)
-
-        async def _stream() -> None:
-            compose_path = log_dir / compose_file
-            if not compose_path.is_file():
-                await sio.emit(
-                    "system:error",
-                    {"message": f"Compose file not found: {compose_file}"},
-                    to=sid,
-                )
-                _log_tasks.pop(sid, None)
-                return
-            cmd = [
-                "docker",
-                "compose",
-                "-f",
-                compose_file,
-                "logs",
-                "-f",
-                "--no-color",
-                "--tail",
-                "200",
-            ]
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    cwd=log_dir,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.STDOUT,
-                )
-                assert proc.stdout is not None
-                while True:
-                    line = await proc.stdout.readline()
-                    if not line:
-                        break
-                    await sio.emit(
-                        "vibe:logs:line",
-                        {"session_id": session_id, "line": line.decode("utf-8", errors="replace")},
-                        to=sid,
-                    )
-            except asyncio.CancelledError:
-                pass
-            except Exception as exc:
-                log.warning("vibe log stream error sid=%s: %s", sid, exc)
-            finally:
-                try:
-                    proc.terminate()  # type: ignore[possibly-undefined]
-                    await asyncio.wait_for(proc.wait(), timeout=5)  # type: ignore[possibly-undefined]
-                except Exception:
-                    pass
-                _log_tasks.pop(sid, None)
-                await sio.emit("vibe:logs:end", {"session_id": session_id}, to=sid)
-
-        task = asyncio.create_task(_stream())
-        _log_tasks[sid] = task
-
-    @sio.on("vibe:logs:stop")  # type: ignore[misc]
-    async def vibe_logs_stop(sid: str, data: dict[str, Any]) -> None:
-        _stop_log_task(sid)
 
     # ---- 语音识别（豆包 Seed-ASR）流式桥接 ----
 

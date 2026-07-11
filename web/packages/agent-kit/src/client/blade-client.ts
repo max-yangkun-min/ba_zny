@@ -12,10 +12,8 @@ import { RunsResource } from "./resources/runs"
 import { ScenariosResource } from "./resources/scenarios"
 import { SessionsResource } from "./resources/sessions"
 import { SkillsResource } from "./resources/skills"
-import { SoftwareFactoryResource } from "./resources/software-factory"
 import { SolutionsResource } from "./resources/solutions"
 import { UserPreferencesResource } from "./resources/user-preferences"
-import { VibeCodingResource } from "./resources/vibe-coding"
 import { createSocket, type TypedSocket } from "./socket"
 
 export interface BladeClientOptions {
@@ -46,10 +44,8 @@ export class BladeClient {
   readonly scenarios: ScenariosResource
   readonly sessions: SessionsResource
   readonly skills: SkillsResource
-  readonly softwareFactory: SoftwareFactoryResource
   readonly solutions: SolutionsResource
   readonly userPreferences: UserPreferencesResource
-  readonly vibeCoding: VibeCodingResource
 
   constructor(options: BladeClientOptions) {
     this.options = {
@@ -69,10 +65,8 @@ export class BladeClient {
     this.scenarios = new ScenariosResource(this)
     this.sessions = new SessionsResource(this)
     this.skills = new SkillsResource(this)
-    this.softwareFactory = new SoftwareFactoryResource(this)
     this.solutions = new SolutionsResource(this)
     this.userPreferences = new UserPreferencesResource(this)
-    this.vibeCoding = new VibeCodingResource(this)
   }
 
   _attachStoreRestTokenResolver(fn: () => string | null | undefined): void {

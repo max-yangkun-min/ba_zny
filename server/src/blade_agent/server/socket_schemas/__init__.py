@@ -169,15 +169,6 @@ class AsrClosed(_AllowExtraModel):
     request_id: str
 
 
-class VibeLogsLine(_AllowExtraModel):
-    session_id: str
-    line: str
-
-
-class VibeLogsEnd(_AllowExtraModel):
-    session_id: str
-
-
 class FactoryProjectCreated(_AllowExtraModel):
     project_name: str
     gitea_repo: str = ""
@@ -198,8 +189,6 @@ CLIENT_TO_SERVER: dict[str, type[BaseModel] | None] = {
     "asr:start": None,
     "asr:audio": None,
     "asr:stop": None,
-    "vibe:logs:start": None,
-    "vibe:logs:stop": None,
     "gis.event.analysis.request": None,
 }
 
@@ -228,8 +217,6 @@ SERVER_TO_CLIENT: dict[str, type[BaseModel] | None] = {
     "asr:final": AsrText,
     "asr:closed": AsrClosed,
     "asr:error": AsrError,
-    "vibe:logs:line": VibeLogsLine,
-    "vibe:logs:end": VibeLogsEnd,
     "replay:input_mismatch": None,
     "agent-board:board-task:changed": AgentBoardBoardTaskChanged,
     "agent-board:file-op": AgentBoardFileOp,
@@ -266,8 +253,6 @@ __all__ = [
     "SystemError",
     "SystemNotification",
     "TurnProjectionPayload",
-    "VibeLogsEnd",
-    "VibeLogsLine",
     "WhatIfPayload",
     "WorkspaceFilesChanged",
     "FactoryProjectCreated",

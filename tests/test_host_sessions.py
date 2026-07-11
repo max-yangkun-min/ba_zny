@@ -9,7 +9,7 @@ import pytest
 import blade_agent.host._engine_session_create as session_create_module
 from blade_agent.host import Engine, EngineConfig
 from blade_agent.host.sessions import SessionIndex, SessionManager, TemplateId
-from blade_agent.host.sessions.templates import coerce_template_id, template_prefix_from_legacy
+from blade_agent.host.sessions.templates import normalize_template_prefix
 from blade_agent.services.sandbox_port_pool import DEFAULT_USER_BLOCK_SIZE, SandboxPortPool
 from tests._helpers import make_skill_disk_path
 
@@ -39,6 +39,22 @@ def _make_engine(tmp_path: Path) -> Engine:
     )
 
 
+def test_engine_stages_app_dev_templates_without_running_a_sandbox(tmp_path: Path) -> None:
+    engine = _make_engine(tmp_path)
+
+    session_id = engine.create_session("build an app", user_id="user-1", solution_id="app-dev")
+    staged_templates = (
+        engine.session_manager.sandbox_workspace_for_session(session_id)
+        / ".agent"
+        / "solution"
+        / "_templates"
+    )
+
+    assert (staged_templates / "react-fastapi").is_dir()
+    assert (staged_templates / "agent-native-app").is_dir()
+    assert not any(path.is_symlink() for path in staged_templates.rglob("*"))
+
+
 def test_engine_create_session_syncs_registered_skill_sources_and_manifest(tmp_path: Path) -> None:
     source_a = tmp_path / "skills-a"
     source_b = tmp_path / "skills-b"
@@ -65,7 +81,7 @@ def test_engine_create_session_syncs_registered_skill_sources_and_manifest(tmp_p
         download_cache_path=source_a,
     )
 
-    session_id = engine.create_session("demo", user_id="user-1", template_id=TemplateId.VIBE_CODING)
+    session_id = engine.create_session("demo", user_id="user-1", template_id=TemplateId.SHIP_ATTACK)
     skill_root = engine.session_manager.sandbox_skill_root(session_id)
 
     assert (skill_root / make_skill_disk_path("finance", "close-books") / "SKILL.md").is_file()
@@ -94,70 +110,6 @@ def test_engine_create_session_persists_enable_thinking(tmp_path: Path) -> None:
     assert header["enable_thinking"] is False
     assert config.enable_thinking is False
 
-
-def test_session_index_migrates_entry_type_column(tmp_path: Path):
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    db_path = workspace / ".sessions.db"
-
-    conn = sqlite3.connect(str(db_path))
-    conn.execute(
-        """
-        CREATE TABLE sessions (
-            id TEXT PRIMARY KEY,
-            intent TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'created',
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            plan_summary TEXT
-        )
-        """
-    )
-    conn.execute(
-        """
-        INSERT INTO sessions (id, intent, status, created_at, updated_at, plan_summary)
-        VALUES (?, ?, ?, ?, ?, ?)
-        """,
-        (
-            "legacy-session",
-            "legacy intent",
-            "created",
-            "2026-04-05T00:00:00+00:00",
-            "2026-04-05T00:00:00+00:00",
-            None,
-        ),
-    )
-    conn.commit()
-    conn.close()
-
-    index = SessionIndex(workspace)
-    raw = sqlite3.connect(str(db_path))
-    cols = {row[1] for row in raw.execute("PRAGMA table_info(sessions)").fetchall()}
-    raw.close()
-
-    assert "user_id" in cols
-    assert "template_id" in cols
-    assert "last_sequence" in cols
-
-    legacy = index.get("legacy-session")
-    assert legacy is not None
-    assert legacy.solution_id is None
-    assert legacy.template_id is None
-    assert index.current_sequence("legacy-session") == 0
-
-    created = index.create(
-        "new-session",
-        "new intent",
-        user_id="user-1",
-        template_id=TemplateId.SKILL_EDITOR_CREATE_SCRATCH,
-    )
-    fetched = index.get("new-session")
-
-    assert created.template_id == TemplateId.SKILL_EDITOR.value
-    assert fetched is not None
-    assert fetched.user_id == "user-1"
-    assert fetched.solution_id == TemplateId.SKILL_EDITOR.value
-    assert fetched.template_id is None
 
 
 def test_session_index_migration_keeps_solution_rows_template_free(tmp_path: Path) -> None:
@@ -376,81 +328,6 @@ def test_persistent_sandbox_provider_mounts_local_user_home(tmp_path: Path) -> N
     )
 
 
-def test_session_index_list_filters_by_user_and_template_id_prefix(tmp_path: Path):
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    index = SessionIndex(workspace)
-
-    index.create(
-        "skill-1",
-        "skill intent 1",
-        user_id="user-1",
-        template_id=TemplateId.SKILL_EDITOR,
-    )
-    index.create(
-        "chat-1",
-        "chat intent",
-        user_id="user-1",
-        template_id=TemplateId.DEFAULT,
-    )
-    index.create(
-        "default-solution-1",
-        "default solution intent",
-        user_id="user-1",
-        solution_id=TemplateId.DEFAULT.value,
-    )
-    now = "2099-04-08T00:00:00+00:00"
-    raw = sqlite3.connect(str(workspace / ".sessions.db"))
-    raw.execute(
-        """
-        INSERT INTO sessions (id, intent, status, created_at, updated_at, user_id, template_id, entry_type)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            "skill-2",
-            "legacy skill intent",
-            "created",
-            now,
-            now,
-            "user-1",
-            TemplateId.SKILL_EDITOR_EXTRACT_HISTORY.value,
-            "skill_editor:extract_from_history",
-        ),
-    )
-    raw.execute(
-        """
-        INSERT INTO sessions (id, intent, status, created_at, updated_at, user_id, template_id, entry_type)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            "skill-3",
-            "other user skill",
-            "created",
-            now,
-            now,
-            "user-2",
-            TemplateId.SKILL_EDITOR_IMPORT_DOCUMENT.value,
-            "skill_editor:import_document",
-        ),
-    )
-    raw.commit()
-    raw.close()
-
-    sessions = index.list_all(user_id="user-1", template_id_prefix="skill_editor")
-
-    assert [session.id for session in sessions] == ["skill-2", "skill-1"]
-    assert [session.solution_id for session in sessions] == [
-        TemplateId.SKILL_EDITOR.value,
-        TemplateId.SKILL_EDITOR.value,
-    ]
-    assert [session.template_id for session in sessions] == [None, None]
-
-    default_sessions = index.list_all(user_id="user-1", template_id_prefix="default")
-
-    assert [session.id for session in default_sessions] == ["default-solution-1", "chat-1"]
-    assert [session.solution_id for session in default_sessions] == [None, None]
-    assert [session.template_id for session in default_sessions] == [None, None]
-
 
 def test_session_index_list_supports_pagination_and_count(tmp_path: Path):
     workspace = tmp_path / "workspace"
@@ -533,32 +410,6 @@ def test_engine_create_session_initializes_skill_data_for_skill_editor_solution(
     assert "init_skill_structure" not in guide_content
 
 
-def test_session_index_does_not_persist_legacy_entry_type_for_unified_template_sessions(
-    tmp_path: Path,
-) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    index = SessionIndex(workspace)
-
-    index.create(
-        "skill-1",
-        "skill intent",
-        user_id="user-1",
-        template_id=TemplateId.SKILL_EDITOR,
-    )
-
-    raw = sqlite3.connect(str(workspace / ".sessions.db"))
-    row = raw.execute(
-        "SELECT template_id, entry_type FROM sessions WHERE id=?",
-        ("skill-1",),
-    ).fetchone()
-    raw.close()
-
-    assert row == (
-        TemplateId.SKILL_EDITOR.value,
-        None,
-    )
-
 
 def test_engine_create_session_rejects_unknown_template_id(tmp_path: Path):
     engine = _make_engine(tmp_path)
@@ -576,7 +427,7 @@ def test_engine_create_session_rejects_solution_and_non_default_template(tmp_pat
         engine.create_session(
             "skill editor",
             solution_id=TemplateId.SKILL_EDITOR.value,
-            template_id=TemplateId.VIBE_CODING,
+            template_id=TemplateId.SHIP_ATTACK,
         )
 
 
@@ -620,73 +471,11 @@ def test_engine_create_session_rolls_back_when_solution_init_fails(
     assert not (engine.get_session_sandbox(session_id)).exists()
 
 
-@pytest.mark.parametrize(
-    "value",
-    [
-        TemplateId.SKILL_EDITOR_IMPORT_DELIVERABLES,
-        TemplateId.SKILL_EDITOR_IMPORT_DOCUMENT,
-        TemplateId.SKILL_EDITOR_EXTRACT_HISTORY,
-        TemplateId.SKILL_EDITOR_CREATE_SCRATCH,
-        TemplateId.SKILL_EDITOR_IMPORT_DELIVERABLES.value,
-        TemplateId.SKILL_EDITOR_IMPORT_DOCUMENT.value,
-        TemplateId.SKILL_EDITOR_EXTRACT_HISTORY.value,
-        TemplateId.SKILL_EDITOR_CREATE_SCRATCH.value,
-        "skill_editor:import_deliverables",
-        "skill_editor:import_document",
-        "skill_editor:extract_from_history",
-        "skill_editor:create_from_scratch",
-    ],
-)
-def test_coerce_template_id_normalizes_legacy_skill_editor_values(value: TemplateId | str) -> None:
-    assert coerce_template_id(value) == TemplateId.SKILL_EDITOR
 
+def test_normalize_template_prefix_only_trims_values() -> None:
+    assert normalize_template_prefix(" skill_editor ") == "skill_editor"
+    assert normalize_template_prefix("") is None
 
-def test_template_prefix_from_legacy_skill_editor_prefixes_use_unified_value() -> None:
-    assert template_prefix_from_legacy("skill_editor:") == "skill_editor"
-    assert template_prefix_from_legacy("skill_editor_") == "skill_editor"
-    assert template_prefix_from_legacy("skill_editor:create_from_scratch") == "skill_editor"
-    assert template_prefix_from_legacy(TemplateId.SKILL_EDITOR_IMPORT_DOCUMENT.value) == "skill_editor"
-
-
-def test_session_index_normalizes_and_escapes_template_id_prefix(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    index = SessionIndex(workspace)
-
-    index.create(
-        "skill-1",
-        "skill intent",
-        user_id="user-1",
-        template_id=TemplateId.SKILL_EDITOR,
-    )
-    raw = sqlite3.connect(str(workspace / ".sessions.db"))
-    raw.execute(
-        """
-        INSERT INTO sessions (id, intent, status, created_at, updated_at, user_id, template_id, entry_type)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            "skill-2",
-            "legacy skill intent",
-            "created",
-            "2099-04-08T00:00:00+00:00",
-            "2099-04-08T00:00:00+00:00",
-            "user-1",
-            TemplateId.SKILL_EDITOR_IMPORT_DOCUMENT.value,
-            "skill_editor:import_document",
-        ),
-    )
-    raw.commit()
-    raw.close()
-
-    assert [session.id for session in index.list_all(user_id="user-1", template_id_prefix="skill_editor:")] == [
-        "skill-2",
-        "skill-1",
-    ]
-    assert [session.id for session in index.list_all(user_id="user-1", template_id_prefix="skill_editor_")] == [
-        "skill-2",
-        "skill-1",
-    ]
 
 
 # ---------------------------------------------------------------------------

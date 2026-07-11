@@ -105,13 +105,10 @@ class SystemInfo(BaseModel):
 def get_system_info(
     _user_id: str = Depends(get_current_user_id),
 ) -> SystemInfo:
-    from blade_agent.host.vibe_coding import VibeCodingSettings
-
     engine = get_engine()
 
     env_groups: list[_EnvGroup] = [
         _introspect_settings(engine._config, "引擎配置"),
-        _introspect_settings(VibeCodingSettings(), "Vibe Coding"),
         _build_server_env_group(),
     ]
     for group in env_groups:

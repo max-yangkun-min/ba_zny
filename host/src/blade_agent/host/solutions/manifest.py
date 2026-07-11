@@ -116,8 +116,8 @@ def _parse_manifest(
         manifest_path,
         default=True,
     )
-    roles = _parse_roles(raw.get("roles"), manifest_path, manifest_version=manifest_version)
-    if manifest_version >= 3 and not roles:
+    roles = _parse_roles(raw.get("roles"), manifest_path)
+    if not roles:
         raise SolutionLoadError(f"{manifest_path} field roles is required for manifest_version 3")
     data = _optional_mapping(raw.get("data"), "data", manifest_path)
     preview = _optional_preview(raw.get("preview"), manifest_path)
@@ -140,55 +140,24 @@ def _parse_manifest(
 
 
 def _manifest_version(value: object, manifest_path: Path) -> int:
-    if value is None:
-        return 1
     if not isinstance(value, int) or isinstance(value, bool):
         raise SolutionLoadError(f"{manifest_path} field manifest_version must be an integer")
-    if value not in (1, 2, 3):
-        raise SolutionLoadError(f"{manifest_path} has unsupported manifest_version={value!r}")
+    if value != 3:
+        raise SolutionLoadError(
+            f"{manifest_path} has unsupported manifest_version={value!r}; expected 3"
+        )
     return value
 
 
 def _parse_roles(
     value: object,
     manifest_path: Path,
-    *,
-    manifest_version: int,
 ) -> tuple[BizRoleManifest, ...]:
     if value is None:
         return ()
     if not isinstance(value, list):
         raise SolutionLoadError(f"{manifest_path} field roles must be a list")
-    if manifest_version >= 3:
-        return _parse_v3_role_refs(value, manifest_path)
-    roles: list[BizRoleManifest] = []
-    seen: set[str] = set()
-    for index, item in enumerate(value):
-        if not isinstance(item, Mapping):
-            raise SolutionLoadError(f"{manifest_path} roles[{index}] must be a mapping")
-        if "path" in item:
-            raise SolutionLoadError(
-                f"{manifest_path} roles[{index}] must not use path; "
-                "RoleSetup directory is roles/<biz_role_id>"
-            )
-        missing = [key for key in ("id", "name") if not _non_empty_str(item.get(key))]
-        if missing:
-            raise SolutionLoadError(
-                f"{manifest_path} roles[{index}] missing required field(s): "
-                f"{', '.join(missing)}"
-            )
-        role_id = str(item["id"]).strip()
-        if role_id in seen:
-            raise SolutionLoadError(f"{manifest_path} has duplicate role id {role_id!r}")
-        seen.add(role_id)
-        roles.append(
-            BizRoleManifest(
-                id=role_id,
-                name=str(item["name"]).strip(),
-                description=_optional_str(item.get("description"), "description", manifest_path) or "",
-            )
-        )
-    return tuple(roles)
+    return _parse_v3_role_refs(value, manifest_path)
 
 
 def load_role_manifest(role_dir: Path) -> BizRoleManifest:
