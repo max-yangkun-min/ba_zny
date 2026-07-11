@@ -25,10 +25,6 @@ from blade_agent.server.deps import (
 )
 from blade_agent.server.env_validation import coerce_runtime_env
 from blade_agent.server.model_options import validate_allowed_model
-from blade_agent.server.routes._session_workspace_helpers import (
-    link_session_workspace_to_group,
-    normalize_workspace_id,
-)
 from blade_agent.server.routes._session_import_export import (
     import_session_zip,
     _resolve_import_target as _session_import_target,
@@ -57,6 +53,7 @@ def _registry_token(auth: AuthenticatedUser) -> str | None:
 
 
 class CreateSessionRequest(BaseModel):
+    model_config = {"extra": "forbid"}
     intent: str = ""
     solution_id: str | None = None
     session_solution_asset_id: str | None = None
@@ -67,9 +64,7 @@ class CreateSessionRequest(BaseModel):
     enable_thinking: bool | None = None
     software_factory_id: int | None = None
     memory_enabled: bool | None = None
-    is_persistent: bool = False
     env: dict[str, str] | None = None
-    workspace_id: str | None = None
     disable_tools: list[str] | None = None
     compaction_ratio: float | None = Field(None, ge=0, lt=1)
 
@@ -346,9 +341,6 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
         solution_id = body.solution_id
         session_solution = None
         biz_role_id = body.biz_role_id
-        workspace_id = normalize_workspace_id(body.workspace_id)
-        if workspace_id is not None and body.is_persistent:
-            raise HTTPException(422, "workspace_id and is_persistent are mutually exclusive")
         if body.session_solution_asset_id:
             session_solution = engine.session_asset_store.load_solution(
                 user_id,
@@ -392,9 +384,7 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
             "enable_thinking": enable_thinking,
             "solution_id": solution_id,
             "primary_skill_id": body.primary_skill_id,
-            "is_persistent": body.is_persistent,
             "session_env": _validate_session_env(body.env) if body.env is not None else None,
-            "workspace_id": workspace_id,
             "disable_tools": body.disable_tools,
             "compaction_ratio": body.compaction_ratio,
         }
@@ -409,13 +399,6 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
             create_kwargs["biz_role_id"] = biz_role_id
         if template_id is not None:
             create_kwargs["template_id"] = template_id
-        if workspace_id is not None:
-
-            def _pre_workspace_hook(sid: str, workspace: Path) -> None:
-                del sid
-                link_session_workspace_to_group(workspace, workspace_id)
-
-            create_kwargs["pre_workspace_hook"] = _pre_workspace_hook
         pre_init_hooks = []
         allocated_port_session_id: str | None = None
         port_pool = get_sandbox_port_pool()
@@ -536,12 +519,11 @@ async def delete_session(session_id: str, user_id: str = Depends(get_current_use
         raise HTTPException(403, "Access denied")
     # 清理会话级临时环境变量，避免已删除会话的 runtime_env（可能含敏感值）长期驻留内存。
     get_runtime_env_store().clear(session_id)
-    is_persistent = bool(getattr(session, "is_persistent", False))
     deleted = await engine.delete_session_async(session_id)
     # 持久会话的 docker 容器不随 delete_session_async 移除（仍在运行、宿主端口仍被占用）。
     # 此时若立刻释放端口池行，后续会话可能分配到同一宿主端口，导致 docker 启动新沙盒时端口冲突。
     # 因此保留端口池行，待容器被 reaper 回收 / reset 后，由 reconcile（按 sessions 表存在性）兜底释放。
-    if deleted and not is_persistent:
+    if deleted:
         get_sandbox_port_pool().release(session_id)
     return {"deleted": deleted}
 
@@ -747,9 +729,7 @@ def update_sharing(
     user_id: str = Depends(get_current_user_id),
 ):
     engine = get_engine()
-    session = _get_owned_session(engine, session_id, user_id)
-    if body.shared and bool(getattr(session, "is_persistent", False)):
-        raise HTTPException(400, "持久会话不支持分享")
+    _get_owned_session(engine, session_id, user_id)
     engine.update_session_shared(session_id, body.shared)
     from blade_agent.server.socketio_handlers import update_active_bridge_shared
 
@@ -897,4 +877,3 @@ def head_proxy_session_preview(
 ):
     """Check a mapped preview app through Blade without adding a second OpenAPI operation."""
     return _proxy_session_preview(session_id, host_port, proxy_path, request, user_id)
-

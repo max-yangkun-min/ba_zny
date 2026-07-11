@@ -116,6 +116,22 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
         engine = socketio_handlers.get_engine()
         bg = socketio_handlers.get_background_sessions()
 
+        async def _warmup() -> None:
+            try:
+                session_data = await sio.get_session(sid)
+                user_id = session_data.get("user_id") if isinstance(session_data, dict) else None
+                if isinstance(user_id, str):
+                    from blade_agent.server.deps import get_sandbox_port_pool
+
+                    bindings = get_sandbox_port_pool().ensure_user_block(user_id)
+                    await engine.warmup_user_sandbox(
+                        user_id, source="chat:send", port_bindings=bindings
+                    )
+            except Exception:
+                log.warning("sandbox warmup failed: session=%s source=chat:send", session_id, exc_info=True)
+
+        asyncio.create_task(_warmup())
+
         # Check if session already has a running task
         if session_id in bg and not bg[session_id].done():
             await sio.emit(

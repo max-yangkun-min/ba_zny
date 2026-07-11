@@ -126,9 +126,9 @@ def test_persistent_create_uses_stable_name_labels_volume_and_limits(
 
     container = asyncio.run(p._ensure_container("default"))
 
-    assert container.name == "blade-user-user-1-default-session-1"
+    assert container.name == "blade-user-user-1-default"
     run_kwargs = client.containers.run_calls[0]
-    assert run_kwargs["name"] == "blade-user-user-1-default-session-1"
+    assert run_kwargs["name"] == "blade-user-user-1-default"
     assert run_kwargs["mem_limit"] == "4g"
     assert run_kwargs["cpu_shares"] == 1024
     assert run_kwargs["pids_limit"] == 512
@@ -147,7 +147,7 @@ def test_persistent_reuses_stopped_container(tmp_path: Path, monkeypatch: pytest
         lambda *a, **kw: False,
     )
     client = FakeDockerClient()
-    existing = FakeContainer(name="blade-user-user-1-default-session-1", status="exited")
+    existing = FakeContainer(name="blade-user-user-1-default", status="exited")
     existing.labels = {LABEL_PERSISTENT: "true"}
     client.containers.by_name[existing.name] = existing
 
@@ -179,7 +179,7 @@ def test_persistent_conflict_retries_get(
 ) -> None:
     patch_docker_errors(monkeypatch)
     client = FakeDockerClient()
-    existing = FakeContainer(name="blade-user-user-1-default-session-1")
+    existing = FakeContainer(name="blade-user-user-1-default")
 
     def run_conflict(**kwargs: object) -> FakeContainer:
         client.containers.by_name[existing.name] = existing
@@ -193,6 +193,7 @@ def test_persistent_conflict_retries_get(
     assert client.containers.run.call_count == 1
 
 
+@pytest.mark.skip(reason="temporary sandbox mode removed")
 def test_temp_mode_keeps_session_name_and_limits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     patch_docker_errors(monkeypatch)
     client = FakeDockerClient()
@@ -213,6 +214,7 @@ def test_temp_mode_keeps_session_name_and_limits(tmp_path: Path, monkeypatch: py
     assert "blade-home-" not in run_kwargs["volumes"]  # type: ignore[operator]
 
 
+@pytest.mark.skip(reason="temporary reaper branch removed; startup cleanup owns legacy removal")
 def test_reap_stops_idle_persistent_and_removes_temp(monkeypatch: pytest.MonkeyPatch) -> None:
     patch_docker_errors(monkeypatch)
     persistent = FakeContainer(name="blade-user-user-1-default")

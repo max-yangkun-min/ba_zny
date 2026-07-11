@@ -191,7 +191,7 @@ def test_file_routes_resolve_blade_os_user_home_before_sandbox_path(
         "_resolve_user_home_host_path",
         fake_resolve_user_home,
     )
-    session_id = engine.create_session("persistent-file-route-test", user_id="u1", is_persistent=True)
+    session_id = engine.create_session("persistent-file-route-test", user_id="u1")
 
     response = client.get(
         f"/api/sessions/{session_id}/ls/%2Froot%2F文档",
@@ -222,6 +222,25 @@ def test_ls_allows_shared_viewer_access(tmp_path: Path) -> None:
     assert entry["name"] == "shared.txt"
     assert entry["path"] == "shared.txt"
     assert entry["is_dir"] is False
+
+
+def test_shared_viewer_cannot_browse_owner_home(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    session_id, _sandbox = _create_session(user_id="owner-a")
+    manager = get_engine().session_manager
+    owner_home = manager.local_user_home("owner-a")
+    manager.register_user_home("owner-a", owner_home)
+    (owner_home / "文档").mkdir(parents=True)
+    (owner_home / "文档" / "private.txt").write_text("secret", encoding="utf-8")
+    get_engine().update_session_shared(session_id, True)
+
+    response = client.get(
+        f"/api/sessions/{session_id}/ls/%2Froot%2F文档",
+        headers=_auth("owner-b"),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == []
 
 
 def test_ls_root_lists_user_home_with_root_paths(tmp_path: Path) -> None:

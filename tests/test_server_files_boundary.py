@@ -43,7 +43,7 @@ def _create_session(user_id: str = "u1") -> tuple[str, Path]:
     _ensure_user(user_id)
     engine = get_engine()
     session_id = engine.create_session("file-boundary-test", user_id=user_id)
-    user_workspace = engine.session_manager.user_workspace(session_id)
+    user_workspace = engine.session_manager.sandbox_workspace_for_session(session_id)
     return session_id, user_workspace
 
 

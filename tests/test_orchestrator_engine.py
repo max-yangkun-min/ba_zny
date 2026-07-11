@@ -448,7 +448,7 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     assert pending_refresh.get("is_refresh") is True
 
     assert pending_memory is not None
-    assert pending_memory["user_id"] is None
+    assert pending_memory["user_id"] == "-1"
     assert pending_memory["skill_name"] is None
 
     await engine.finalize_pending_session_title(session_id, pending_refresh)
@@ -460,7 +460,7 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     assert captured["memory_manager_llm"] is engine._llm
     manager_context = captured["memory_manager_context"]
     assert manager_context.session_id == session_id
-    assert manager_context.user_id is None
+    assert manager_context.user_id == "-1"
     assert manager_context.biz_role_owner is None
     assert manager_context.skill_names == ()
     assert list(manager_context.messages) == pending_memory["messages"]
@@ -572,7 +572,7 @@ async def test_engine_exit_planning_mode_emits_task_sync_and_persists_plan_statu
         event_handler=handler,
     )
     session_id = engine.create_session("intent")
-    user_workspace = engine.session_manager.user_workspace(session_id)
+    user_workspace = engine.session_manager.sandbox_workspace_for_session(session_id)
     user_workspace.mkdir(parents=True, exist_ok=True)
     (user_workspace / "PLAN.yaml").write_text(
         "title: demo\nobjective: ship it\nsteps:\n  - label: first step\n",
@@ -818,7 +818,7 @@ async def test_engine_skill_stats_and_session_skills_use_skill_id(
     )
     session_id = engine.create_session("intent")
     session_skill_path = (
-        engine.session_manager.user_workspace(session_id)
+        engine.session_manager.sandbox_workspace_for_session(session_id)
         / ".agents"
         / "skills"
         / make_skill_disk_path("builtin", "skill-registry")
@@ -881,4 +881,3 @@ def test_resolve_builtin_skills_dir_from_git_root(
     monkeypatch.setattr(helpers_module, "__file__", str(helpers_file))
 
     assert helpers_module.resolve_builtin_skills_dir() == builtin_dir
-

@@ -585,7 +585,6 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
             intent: "",
             solution_id: agentConfig.solution_id || null,
             biz_role_id: agentConfig.biz_role_id || null,
-            is_persistent: true,
           }),
         })
         await markTaskSessionForAutoTitle(sessionId, createdTask.id)

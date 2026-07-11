@@ -41,7 +41,6 @@ class DockerContainerCreateMixin:
         from .docker import (
             DAEMON_MOUNT_PATH,
             LABEL_LAST_ACTIVE,
-            LABEL_SESSION,
             LABEL_TYPE,
             SandboxCreateError,
         )
@@ -67,8 +66,6 @@ class DockerContainerCreateMixin:
         try:
             workspace_resolved = docker_module.safe_resolve_dir(self._root, "workspace")
             agent_home_prepared = False
-            if not self._is_persistent:
-                agent_home_prepared = await self.prepare_prompt_agent_home() is not None
             # 优先使用 BLADE_AGENT_HOST_DIR 显式映射
             host_remapped = self._remap_to_host(workspace_resolved)
             if host_remapped is not None:
@@ -93,8 +90,14 @@ class DockerContainerCreateMixin:
             )): {"bind": BACKGROUND_MOUNT_PATH, "mode": "rw"},
             str(self._daemon_run_root): {"bind": DAEMON_MOUNT_PATH, "mode": "rw"},
         }
-        if not (self._is_persistent and self._user_home_host_path is not None):
-            volumes[workspace_str] = {"bind": self.CONTAINER_SESSION_DIR, "mode": "rw"}
+        if self._user_home_host_path is None:
+            # Fallback deployments keep the user workspace tree on the host
+            # while HOME itself remains a named volume. Mount the whole tree so
+            # every session can use its own child cwd in the shared container.
+            volumes[str(Path(workspace_str).parent)] = {
+                "bind": str(Path(self.CONTAINER_SESSION_DIR).parent),
+                "mode": "rw",
+            }
         if self._skills_root is not None:
             try:
                 skills_resolved = docker_module.safe_resolve_dir(self._skills_root, "skills_root")
@@ -144,10 +147,9 @@ class DockerContainerCreateMixin:
             "working_dir": spec.working_dir,
             "environment": env,
             "labels": {
-                LABEL_SESSION: self._session_id,
                 LABEL_TYPE: sandbox_type,
                 LABEL_LAST_ACTIVE: str(time.time()),
-                LABEL_PERSISTENT: "true" if self._is_persistent else "false",
+                LABEL_PERSISTENT: "true",
                 LABEL_USER_ID: self._user_id or "",
             },
             "command": "sleep infinity",
@@ -222,18 +224,9 @@ class DockerContainerCreateMixin:
                     f"容器创建后状态刷新失败 (image={image}): {exc}"
                 ) from exc
             self._cache_image_digest(sandbox_type, container)
-        # Docker SDK run(detach=True) 已同步 create + start。临时容器不跨代
-        # 复用，后续 CLI/home/daemon 操作会直接验证可用性，无需额外 inspect。
-        if not self._is_persistent and agent_home_prepared:
-            await asyncio.gather(
-                self._install_blade_cli_binary(container),
-                install_agent_home(container, content_prepared=True),
-                self._ensure_daemon_started(container),
-            )
-        else:
-            await self._install_blade_cli_binary(container)
-            await install_agent_home(container, content_prepared=agent_home_prepared)
-            await self._ensure_daemon_started(container)
+        await self._install_blade_cli_binary(container)
+        await install_agent_home(container, content_prepared=agent_home_prepared)
+        await self._ensure_daemon_started(container)
 
         logger.info(
             "容器已创建: id=%s, session=%s, type=%s, image=%s",

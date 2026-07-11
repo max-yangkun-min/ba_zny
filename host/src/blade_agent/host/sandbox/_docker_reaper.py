@@ -12,6 +12,7 @@ from ._docker_persistent import (
     LABEL_USER_ID,
     _persistent_container_locks,
     _persistent_lock_key,
+    _build_persistent_container_name,
 )
 from ._docker_stats import instrument_docker_client
 from .docker_bg import read_last_active
@@ -70,7 +71,7 @@ async def reap_orphans(
         try:
             containers = await asyncio.to_thread(
                 client.containers.list,
-                filters={"label": LABEL_SESSION},
+                filters={"label": LABEL_TYPE},
                 all=True,
             )
         except Exception as exc:
@@ -84,6 +85,38 @@ async def reap_orphans(
             read_last_active_func=read_last_active_func,
             on_reap=on_reap,
         )
+    finally:
+        await asyncio.to_thread(client.close)
+
+
+async def cleanup_legacy_containers() -> int:
+    """Remove pre-single-track and old session-scoped persistent containers."""
+    import docker
+
+    client = instrument_docker_client(docker.from_env())
+    removed = 0
+    try:
+        containers = await asyncio.to_thread(
+            client.containers.list, all=True, filters={"label": LABEL_TYPE}
+        )
+        for container in containers:
+            labels = container.labels or {}
+            if labels.get(LABEL_DEPLOY) == "true":
+                continue
+            user_id = labels.get(LABEL_USER_ID) or ""
+            sandbox_type = labels.get(LABEL_TYPE) or "default"
+            expected = (
+                _build_persistent_container_name(user_id, sandbox_type)
+                if user_id and labels.get(LABEL_PERSISTENT) == "true"
+                else None
+            )
+            if expected is not None and container.name == expected:
+                continue
+            await asyncio.to_thread(container.remove, force=True)
+            removed += 1
+        if removed:
+            logger.info("removed %d legacy sandbox container(s)", removed)
+        return removed
     finally:
         await asyncio.to_thread(client.close)
 
@@ -155,13 +188,8 @@ async def _reap_containers(
                 skipped += 1
                 continue
 
-            await asyncio.to_thread(container.remove, force=True)
-            await _call_on_reap(on_reap, sid)
-            reaped += 1
-            logger.info(
-                "已回收无主容器: id=%s, session=%s, type=%s, idle=%.0fs",
-                container.short_id, sid, stype, idle_sec,
-            )
+            # 非持久容器只可能来自升级前版本，由启动清扫统一删除。
+            skipped += 1
         except Exception as exc:
             logger.warning(
                 "回收容器 %s 失败: %s", container.short_id, exc,

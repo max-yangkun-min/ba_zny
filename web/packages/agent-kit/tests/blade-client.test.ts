@@ -50,47 +50,16 @@ describe("BladeClient", () => {
     expect(fetchSpy.mock.calls[0]?.[0]).toBe("https://example.com/blade/api/sessions")
   })
 
-  it("creates temporary sessions by default", async () => {
+  it("creates sessions without exposing sandbox lifecycle flags", async () => {
     const fetchSpy = mockFetch(jsonResponse({ session_id: "sess-1" }))
     const client = new BladeClient({ baseUrl: "http://x" })
 
     await client.sessions.createSession()
 
     expect(fetchSpy.mock.calls[0]?.[0]).toBe("http://x/api/sessions")
-    expect(getRequestJson(fetchSpy)).toMatchObject({
-      intent: "",
-      is_persistent: false,
-    })
-  })
-
-  it("keeps explicit temporary session creation", async () => {
-    const fetchSpy = mockFetch(jsonResponse({ session_id: "sess-1" }))
-    const client = new BladeClient({ baseUrl: "http://x" })
-
-    await client.sessions.createSessionWithRequest({
-      intent: "临时分析",
-      is_persistent: false,
-    })
-
-    expect(getRequestJson(fetchSpy)).toMatchObject({
-      intent: "临时分析",
-      is_persistent: false,
-    })
-  })
-
-  it("keeps explicit persistent session creation", async () => {
-    const fetchSpy = mockFetch(jsonResponse({ session_id: "sess-1" }))
-    const client = new BladeClient({ baseUrl: "http://x" })
-
-    await client.sessions.createSessionWithRequest({
-      intent: "普通对话",
-      is_persistent: true,
-    })
-
-    expect(getRequestJson(fetchSpy)).toMatchObject({
-      intent: "普通对话",
-      is_persistent: true,
-    })
+    expect(getRequestJson(fetchSpy)).toMatchObject({ intent: "" })
+    expect(getRequestJson(fetchSpy)).not.toHaveProperty("is_persistent")
+    expect(getRequestJson(fetchSpy)).not.toHaveProperty("workspace_id")
   })
 
   it("passes the session thinking preference when creating a session", async () => {

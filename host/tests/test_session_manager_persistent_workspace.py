@@ -5,7 +5,7 @@ from pathlib import Path
 from blade_agent.host.sessions.manager import SessionManager
 
 
-def test_temp_session_uses_session_scoped_workspace(tmp_path: Path) -> None:
+def test_legacy_temp_session_uses_user_workspace_under_single_track(tmp_path: Path) -> None:
     mgr = SessionManager(tmp_path)
     mgr.index.create(
         session_id="sess-a",
@@ -15,7 +15,7 @@ def test_temp_session_uses_session_scoped_workspace(tmp_path: Path) -> None:
     )
 
     workspace = mgr.sandbox_workspace_for_session("sess-a")
-    assert workspace == tmp_path / "sess-a" / "workspace"
+    assert workspace == tmp_path / "users" / "user-1" / "智能助手工作空间" / "sess-a"
 
 
 def test_persistent_session_uses_per_session_workspace_under_user_home(tmp_path: Path) -> None:

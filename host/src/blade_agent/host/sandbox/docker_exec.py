@@ -149,6 +149,12 @@ class DockerExecMixin:
         wrapped_cmd = f"timeout {timeout_sec} bash -c {shell_quote(command)}"
         exec_env = dict(env) if env else None
 
+        async def _heartbeat_loop() -> None:
+            while True:
+                await asyncio.sleep(_HEARTBEAT_DEBOUNCE_SECS)
+                await self._persist_heartbeat(container)
+
+        await self._persist_heartbeat(container)
         try:
             resp = await asyncio.to_thread(
                 api.exec_create,
@@ -169,6 +175,8 @@ class DockerExecMixin:
             )
         except Exception as exc:
             raise self._comm_error(f"启动流式执行失败: {exc}") from exc
+
+        heartbeat_task = asyncio.create_task(_heartbeat_loop())
 
         chunk_queue: asyncio.Queue[SandboxExecChunk | None] = asyncio.Queue()
         loop = asyncio.get_running_loop()
@@ -222,6 +230,12 @@ class DockerExecMixin:
                 yield chunk
         finally:
             cancelled = True
+            if heartbeat_task is not None:
+                heartbeat_task.cancel()
+                try:
+                    await heartbeat_task
+                except asyncio.CancelledError:
+                    pass
             close_docker_stream(output_gen)
             try:
                 await asyncio.wait_for(asyncio.shield(consume_future), timeout=5.0)

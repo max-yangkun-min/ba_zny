@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from ._docker_helpers import build_container_name, default_blade_cli_binary_path
+from ._docker_helpers import default_blade_cli_binary_path
 from ._docker_persistent import _build_persistent_container_name
 from .container_spec import CONTAINER_AGENT_HOME
 from .docker_runtime import collect_container_env
@@ -21,10 +21,9 @@ def build_provider_container_name(
     session_id: str,
     sandbox_type: str,
 ) -> str:
-    if is_persistent:
-        assert user_id is not None
-        return _build_persistent_container_name(user_id, sandbox_type, session_id)
-    return build_container_name(session_id, sandbox_type)
+    del is_persistent, session_id
+    assert user_id is not None
+    return _build_persistent_container_name(user_id, sandbox_type)
 
 
 def collect_provider_env(config: Any) -> dict[str, str]:

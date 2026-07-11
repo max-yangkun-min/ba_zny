@@ -43,6 +43,7 @@ from blade_agent.server.deps import (
     get_background_sessions,
     get_engine,
     get_registry_pat_for_user,
+    get_sandbox_port_pool,
     get_session_access_host_store,
     get_user_db,
     get_vibe_coding_store,
@@ -414,6 +415,16 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             username,
             (time.monotonic() - started) * 1000.0,
         )
+        async def _warmup() -> None:
+            try:
+                bindings = get_sandbox_port_pool().ensure_user_block(user_id)
+                await get_engine().warmup_user_sandbox(
+                    user_id, source="connect", port_bindings=bindings
+                )
+            except Exception:
+                log.warning("sandbox warmup failed: user=%s source=connect", user_id, exc_info=True)
+
+        asyncio.create_task(_warmup())
 
     @sio.event
     async def disconnect(sid: str) -> None:

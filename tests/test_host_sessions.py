@@ -10,6 +10,7 @@ import blade_agent.host._engine_session_create as session_create_module
 from blade_agent.host import Engine, EngineConfig
 from blade_agent.host.sessions import SessionIndex, SessionManager, TemplateId
 from blade_agent.host.sessions.templates import coerce_template_id, template_prefix_from_legacy
+from blade_agent.services.sandbox_port_pool import DEFAULT_USER_BLOCK_SIZE, SandboxPortPool
 from tests._helpers import make_skill_disk_path
 
 
@@ -64,8 +65,8 @@ def test_engine_create_session_syncs_registered_skill_sources_and_manifest(tmp_p
         download_cache_path=source_a,
     )
 
-    session_id = engine.create_session("demo", template_id=TemplateId.VIBE_CODING)
-    skill_root = engine.session_manager.skill_root(session_id)
+    session_id = engine.create_session("demo", user_id="user-1", template_id=TemplateId.VIBE_CODING)
+    skill_root = engine.session_manager.sandbox_skill_root(session_id)
 
     assert (skill_root / make_skill_disk_path("finance", "close-books") / "SKILL.md").is_file()
     assert (skill_root / make_skill_disk_path("legal", "review") / "SKILL.md").is_file()
@@ -83,7 +84,9 @@ def test_engine_create_session_syncs_registered_skill_sources_and_manifest(tmp_p
 def test_engine_create_session_persists_enable_thinking(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
 
-    session_id = engine.create_session("thinking preference", enable_thinking=False)
+    session_id = engine.create_session(
+        "thinking preference", user_id="user-1", enable_thinking=False
+    )
 
     header = engine.session_manager.history_store(session_id).session_header()
     config = engine.session_manager.get_session_config(session_id)
@@ -249,7 +252,7 @@ def test_persistent_session_uses_local_user_home_when_no_registered_home(
     tmp_path: Path,
 ) -> None:
     manager = SessionManager(tmp_path / "workspace")
-    manager.create_session("session-1", "intent", user_id="-1", is_persistent=True)
+    manager.create_session("session-1", "intent", user_id="-1")
 
     assert manager.sandbox_workspace_for_session("session-1") == (
         tmp_path / "workspace" / "users" / "-1" / "智能助手工作空间" / "session-1"
@@ -259,12 +262,34 @@ def test_persistent_session_uses_local_user_home_when_no_registered_home(
 def test_persistent_session_uses_registered_user_home(tmp_path: Path) -> None:
     manager = SessionManager(tmp_path / "workspace")
     user_home = tmp_path / "users" / "-1"
-    manager.create_session("session-1", "intent", user_id="-1", is_persistent=True)
+    manager.create_session("session-1", "intent", user_id="-1")
     manager.register_user_home("-1", user_home)
 
     assert manager.sandbox_workspace_for_session("session-1") == (
         user_home / "智能助手工作空间" / "session-1"
     )
+
+
+def test_sandbox_port_readers_separate_session_lease_from_user_block(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    manager = SessionManager(workspace)
+    manager.create_session("session-1", "intent", user_id="user-1")
+    manager.create_session("session-2", "intent", user_id="user-1")
+    pool = SandboxPortPool(
+        workspace / ".sessions.db",
+        host_port_start=21000,
+        host_port_end=21000 + DEFAULT_USER_BLOCK_SIZE - 1,
+    )
+    first = pool.allocate("session-1", unavailable_host_ports=set())
+    second = pool.allocate("session-2", unavailable_host_ports=set())
+
+    assert [port["host_port"] for port in manager.read_sandbox_ports("session-2")] == [
+        port.host_port for port in second
+    ]
+    assert [
+        port["host_port"] for port in manager.read_user_sandbox_ports("session-2")
+    ] == [port.host_port for port in pool.list_user_block("user-1")]
+    assert set(first).isdisjoint(second)
 
 
 def test_delete_session_recovers_readonly_workspace_permissions(tmp_path: Path) -> None:
@@ -307,7 +332,7 @@ def test_delete_session_keeps_index_deleted_when_workspace_cleanup_fails(
 
 def test_delete_session_removes_local_persistent_workspace(tmp_path: Path) -> None:
     manager = SessionManager(tmp_path / "workspace")
-    manager.create_session("session-1", "intent", user_id="-1", is_persistent=True)
+    manager.create_session("session-1", "intent", user_id="-1")
     persistent_workspace = manager.sandbox_workspace_for_session("session-1")
     (persistent_workspace / "report.txt").write_text("keep until delete", encoding="utf-8")
 
@@ -323,8 +348,8 @@ def test_delete_session_removes_only_matching_registered_persistent_workspace(
 ) -> None:
     manager = SessionManager(tmp_path / "workspace")
     user_home = tmp_path / "users" / "-1"
-    manager.create_session("session-1", "intent", user_id="-1", is_persistent=True)
-    manager.create_session("session-2", "intent", user_id="-1", is_persistent=True)
+    manager.create_session("session-1", "intent", user_id="-1")
+    manager.create_session("session-2", "intent", user_id="-1")
     manager.register_user_home("-1", user_home)
     deleted_workspace = manager.sandbox_workspace_for_session("session-1")
     remaining_workspace = manager.sandbox_workspace_for_session("session-2")
@@ -341,7 +366,7 @@ def test_delete_session_removes_only_matching_registered_persistent_workspace(
 
 def test_persistent_sandbox_provider_mounts_local_user_home(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
-    session_id = engine.create_session("intent", user_id="-1", is_persistent=True)
+    session_id = engine.create_session("intent", user_id="-1")
 
     provider = engine._create_sandbox_provider(session_id=session_id)
 
@@ -539,7 +564,9 @@ def test_engine_create_session_rejects_unknown_template_id(tmp_path: Path):
     engine = _make_engine(tmp_path)
 
     with pytest.raises(ValueError, match="skill_editor_unknown"):
-        engine.create_session("unknown skill editor", template_id="skill_editor_unknown")
+        engine.create_session(
+            "unknown skill editor", user_id="user-1", template_id="skill_editor_unknown"
+        )
 
 
 def test_engine_create_session_rejects_solution_and_non_default_template(tmp_path: Path) -> None:
@@ -550,38 +577,6 @@ def test_engine_create_session_rejects_solution_and_non_default_template(tmp_pat
             "skill editor",
             solution_id=TemplateId.SKILL_EDITOR.value,
             template_id=TemplateId.VIBE_CODING,
-        )
-
-
-def test_engine_solution_init_uses_real_workspace_cwd_for_workspace_id(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    engine = _make_engine(tmp_path)
-    captured: dict[str, str | None] = {"cwd": None}
-
-    async def _fake_run_solution_init(**kwargs):
-        captured["cwd"] = kwargs.get("cwd")
-
-    monkeypatch.setattr(session_create_module, "run_solution_init", _fake_run_solution_init)
-    session_id = engine.create_session(
-        "skill editor",
-        solution_id=TemplateId.SKILL_EDITOR.value,
-        workspace_id="b5a456c8e838652bc14a1d9ef5aed90",
-    )
-    expected = str(engine.session_manager.user_workspace(session_id))
-    assert captured["cwd"] == expected
-    assert captured["cwd"] != "."
-
-
-def test_engine_create_session_rejects_workspace_id_with_persistent(tmp_path: Path) -> None:
-    engine = _make_engine(tmp_path)
-
-    with pytest.raises(ValueError, match="workspace_id and is_persistent are mutually exclusive"):
-        engine.create_session(
-            "workspace persistent",
-            user_id="user-1",
-            workspace_id="workspace-1",
-            is_persistent=True,
         )
 
 
@@ -617,7 +612,9 @@ def test_engine_create_session_rolls_back_when_solution_init_fails(
     monkeypatch.setattr(engine, "_run_solution_init", _raise_on_init)
 
     with pytest.raises(RuntimeError, match="boom"):
-        engine.create_session("skill editor", solution_id=TemplateId.SKILL_EDITOR.value)
+        engine.create_session(
+            "skill editor", user_id="user-1", solution_id=TemplateId.SKILL_EDITOR.value
+        )
 
     assert engine.get_session(session_id) is None
     assert not (engine.get_session_sandbox(session_id)).exists()

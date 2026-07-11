@@ -79,7 +79,6 @@ def start_project_bootstrap(
         solution_id=solution_id,
         biz_role_id=biz_role_id,
         model=resolve_bootstrap_model(user_id),
-        is_persistent=True,
         pre_init_hook=pre_init_hook,
     )
     store.add_session(

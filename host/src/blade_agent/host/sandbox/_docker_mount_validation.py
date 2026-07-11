@@ -100,8 +100,10 @@ def expected_persistent_mount_sources(
             running_in_container=running_in_container,
         )),
     }
-    if not (provider._is_persistent and provider._user_home_host_path is not None):
-        expected[container_workspace_path(provider._session_id)] = workspace_str
+    if provider._user_home_host_path is None:
+        expected[str(Path(container_workspace_path(provider._session_id)).parent)] = str(
+            Path(workspace_str).parent
+        )
     if provider._skills_root is not None:
         try:
             skills_resolved = safe_resolve_dir(provider._skills_root, "skills_root")

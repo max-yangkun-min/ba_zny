@@ -110,7 +110,7 @@ def _resolve_sandbox_path(
 
     if candidate.is_absolute():
         posix_candidate = PurePosixPath(candidate.as_posix())
-        workspace_root = PurePosixPath("/root") / AGENT_WORKSPACE_DIR_NAME / session_root.name
+        workspace_root = PurePosixPath("/root") / AGENT_WORKSPACE_DIR_NAME / sandbox.name
         if _posix_is_within(posix_candidate, workspace_root):
             rel = posix_candidate.relative_to(workspace_root)
             target = sandbox / rel

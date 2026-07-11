@@ -5820,17 +5820,10 @@ export interface components {
             software_factory_id?: number | null;
             /** Memory Enabled */
             memory_enabled?: boolean | null;
-            /**
-             * Is Persistent
-             * @default false
-             */
-            is_persistent: boolean;
             /** Env */
             env?: {
                 [key: string]: string;
             } | null;
-            /** Workspace Id */
-            workspace_id?: string | null;
             /** Disable Tools */
             disable_tools?: string[] | null;
             /** Compaction Ratio */

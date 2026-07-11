@@ -71,7 +71,7 @@ async def test_reap_sandbox_orphans_swallows_exception(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_delete_session_async_calls_drop_session_async(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
-    session_id = engine.create_session("intent")
+    session_id = engine.create_session("intent", user_id="user-1")
 
     drop_mock = AsyncMock()
     engine._execution_runtime.drop_session_async = drop_mock  # type: ignore[assignment]
@@ -85,7 +85,7 @@ async def test_delete_session_async_calls_drop_session_async(tmp_path: Path) -> 
 @pytest.mark.asyncio
 async def test_delete_session_async_concurrent_same_session(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
-    session_id = engine.create_session("intent")
+    session_id = engine.create_session("intent", user_id="user-1")
 
     # Both should succeed without error
     results = await asyncio.gather(
@@ -111,7 +111,7 @@ async def test_create_session_rollback_works_under_event_loop(tmp_path: Path) ->
         side_effect=RuntimeError("init failed"),
     ):
         with pytest.raises(RuntimeError, match="init failed"):
-            engine.create_session("will-fail")
+            engine.create_session("will-fail", user_id="user-1")
 
     # The partially created session should have been cleaned up
     # (no leftover session in session manager)
@@ -121,7 +121,7 @@ async def test_create_session_rollback_works_under_event_loop(tmp_path: Path) ->
 
 def test_delete_session_sync_delegates_to_async_cleanup(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
-    session_id = engine.create_session("intent")
+    session_id = engine.create_session("intent", user_id="user-1")
 
     with patch.object(engine, "delete_session_async", new_callable=AsyncMock) as mock_delete_async:
         mock_delete_async.return_value = True

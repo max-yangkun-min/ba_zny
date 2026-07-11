@@ -1000,7 +1000,6 @@ async def _maybe_auto_run_task(
         solution_id=solution_id,
         biz_role_id=biz_role_id,
         model=resolve_bootstrap_model(user_id),
-        is_persistent=True,
         is_headless=True,
         pre_init_hook=_allocate_sandbox_ports,
     )

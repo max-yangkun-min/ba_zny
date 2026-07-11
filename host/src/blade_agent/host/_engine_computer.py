@@ -36,6 +36,9 @@ def _version_str(v: tuple[int, int, int]) -> str:
 
 
 class EngineComputerMixin:
+    async def cleanup_legacy_sandbox_containers(self) -> int:
+        return await DockerSandboxProvider.cleanup_legacy_containers()
+
     async def reap_sandbox_orphans(
         self,
         *,

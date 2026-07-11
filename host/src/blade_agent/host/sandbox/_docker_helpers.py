@@ -63,10 +63,10 @@ def default_blade_cli_binary_path(*, build_if_missing: bool = False) -> Path | N
     return None
 
 
-def daemon_run_root_for_session(session_id: str) -> Path:
-    session_hash = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:12]
+def daemon_run_root_for_user(user_id: str) -> Path:
+    user_hash = hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:12]
     uid = getattr(os, "getuid", lambda: 0)()
-    return Path(tempfile.gettempdir()) / DAEMON_HOST_TMP_DIRNAME / str(uid) / session_hash
+    return Path(tempfile.gettempdir()) / DAEMON_HOST_TMP_DIRNAME / str(uid) / user_hash
 
 
 def blade_cli_binary_is_stale(binary_path: Path, cli_dir: Path) -> bool:

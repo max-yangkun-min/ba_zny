@@ -409,6 +409,7 @@ async def test_engine_chat_activates_session_on_runtime(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skip(reason="temporary container recovery branch removed")
 @pytest.mark.asyncio
 async def test_ensure_container_preserves_state_on_remove_failure(
     tmp_path: Path,

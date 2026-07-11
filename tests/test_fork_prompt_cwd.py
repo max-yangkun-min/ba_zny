@@ -48,7 +48,7 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
 ) -> None:
     session_manager = SessionManager(tmp_path / "workspace", default_model="session-model")
     session_id = "session-1"
-    session_manager.create_session(session_id, "intent")
+    session_manager.create_session(session_id, "intent", user_id="user-1")
     user_workspace = session_manager.user_workspace(session_id)
     prompt_builder = _RecordingPromptBuilder()
     tool_registry = _ToolRegistryStub()
@@ -93,7 +93,7 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
     assert "Docker 沙盒" in captured["system_prompt"]
 
     child_context = captured["context"]
-    assert child_context.cwd == str(user_workspace)
+    assert child_context.cwd == str(session_manager.sandbox_workspace_for_session(session_id))
     assert child_context.max_turns == 7
 
 
@@ -183,7 +183,7 @@ async def test_spawn_fork_agent_renders_sandbox_port_access_urls(
 ) -> None:
     session_manager = SessionManager(tmp_path / "workspace", default_model="session-model")
     session_id = "session-1"
-    session_manager.create_session(session_id, "intent")
+    session_manager.create_session(session_id, "intent", user_id="user-1")
     # 直接写 SQLite 模拟端口分配（同号映射）。表已由 create_session 触发的共享
     # engine 建好（含 host_id 分区列），这里只需按当前 host_id 写一行。
     import sqlite3 as _sqlite3
@@ -192,9 +192,10 @@ async def test_spawn_fork_agent_renders_sandbox_port_access_urls(
 
     _db = _sqlite3.connect(str(tmp_path / "workspace" / ".sessions.db"))
     _db.execute(
-        "INSERT INTO sandbox_port_pool (host_id, host_port, session_id, container_port, allocated_at) "
-        "VALUES (?, 21000, ?, 21000, 0)",
-        (get_host_id(), session_id),
+        "INSERT INTO sandbox_port_pool "
+        "(host_id, host_port, session_id, user_id, lease_session_id, container_port, allocated_at) "
+        "VALUES (?, 21000, ?, 'user-1', ?, 21000, 0)",
+        (get_host_id(), session_id, session_id),
     )
     _db.commit()
     _db.close()

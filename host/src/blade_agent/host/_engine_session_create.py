@@ -36,11 +36,9 @@ class EngineSessionCreateMixin:
         biz_role_id: str | None = None,
         primary_skill_id: str | None = None,
         memory_enabled: bool = True,
-        is_persistent: bool = False,
         is_headless: bool = False,
         session_env: dict[str, str] | None = None,
         compaction_ratio: float | None = None,
-        workspace_id: str | None = None,
         disable_tools: tuple[str, ...] | list[str] | None = None,
         pre_workspace_hook: Callable[[str, Path], None] | None = None,
         pre_init_hook: Callable[[str, Path], None] | None = None,
@@ -48,10 +46,9 @@ class EngineSessionCreateMixin:
     ) -> str:
         if solution_id is not None and template_id not in (None, TemplateId.DEFAULT, TemplateId.DEFAULT.value, ""):
             raise ValueError("solution_id and template_id are mutually exclusive")
-        if workspace_id is not None and is_persistent:
-            raise ValueError("workspace_id and is_persistent are mutually exclusive")
-        if is_persistent and not user_id:
-            raise ValueError("user_id is required for persistent sessions")
+        # HTTP/SDK callers always provide the authenticated user. A stable
+        # local owner keeps direct Engine embedding and unit tests usable.
+        user_id = user_id or "-1"
         uses_default_template = template_id in (None, TemplateId.DEFAULT, TemplateId.DEFAULT.value, "")
         template_id_value = None if solution_id is not None or uses_default_template else str(template_id)
         # session_solution 是调用方已经加载好的 Solution 实例(例如 solution
@@ -110,11 +107,9 @@ class EngineSessionCreateMixin:
                     template_id=template.id.value if template is not None else None,
                     primary_skill_id=primary_skill_id,
                     memory_enabled=memory_enabled,
-                    is_persistent=is_persistent,
                     is_headless=is_headless,
                     session_env=session_env,
                     compaction_ratio=compaction_ratio,
-                    workspace_id=workspace_id,
                     disable_tools=disable_tools,
                 )
             except IntegrityError as exc:
@@ -137,7 +132,7 @@ class EngineSessionCreateMixin:
             self._session_local_solutions[session_id] = session_solution
         session = self._session_manager.index.get(session_id)
         resolve_user_home = getattr(self, "_resolve_user_home_host_path", None)
-        if is_persistent and session is not None and callable(resolve_user_home):
+        if session is not None and callable(resolve_user_home):
             user_home = resolve_user_home(session)
             if user_home is not None and user_id:
                 self._session_manager.register_user_home(user_id, user_home)

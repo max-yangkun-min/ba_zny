@@ -35,7 +35,7 @@ from ._docker_persistent import (
     upgrade_user_computer,
 )
 from ._docker_helpers import (
-    daemon_run_root_for_session,
+    daemon_run_root_for_user,
     normalize_port_bindings,
 )
 from ._docker_provider_utils import (
@@ -43,7 +43,7 @@ from ._docker_provider_utils import (
     collect_provider_env,
     resolve_blade_cli_binary,
 )
-from ._docker_agent_home import install_agent_home, prepare_temp_agent_home
+from ._docker_agent_home import install_agent_home
 from ._daemon_client import SandboxDaemonClient
 from ._docker_deps import DockerDepsMixin
 from ._docker_mount_validation import (
@@ -52,7 +52,7 @@ from ._docker_mount_validation import (
     is_mount_start_error,
     persistent_container_mount_mismatch,
 )
-from ._docker_reaper import reap_orphans as _reap_orphans
+from ._docker_reaper import cleanup_legacy_containers, reap_orphans as _reap_orphans
 from ._docker_stats import (
     docker_operation_source,
     get_docker_client_stats,
@@ -180,17 +180,12 @@ class DockerSandboxProvider(
         max_output_bytes: int = 100 * 1024,
         config: SandboxConfig | None = None,
         user_id: str | None = None,
-        is_persistent: bool = False,
+        is_persistent: bool = True,
         port_bindings: Sequence[Any] | Mapping[int, int] | None = None,
         user_home_host_path: Path | None = None,
     ) -> None:
-        if is_persistent and not user_id:
-            raise ValueError("user_id is required for persistent Docker sandbox")
         self._root = root.resolve()
         self._root.mkdir(parents=True, exist_ok=True)
-        if not is_persistent:
-            temp_root = self._root / ".root"
-            temp_root.mkdir(parents=True, exist_ok=True)
         self._user_home_host_path = user_home_host_path
         if is_persistent and user_home_host_path is not None:
             self._session_root = user_home_host_path
@@ -210,8 +205,14 @@ class DockerSandboxProvider(
         self.CONTAINER_SESSION_DIR = container_workspace_path(self._session_id)
         self._max_output_bytes = max_output_bytes
         self._config = config or SandboxConfig(image=image)
-        self._user_id = user_id
-        self._is_persistent = is_persistent
+        # Engine/session APIs require a real user_id. Keep a deterministic
+        # low-level fallback for isolated provider tests and embedders that
+        # construct the provider directly.
+        self._user_id = user_id or f"session-{self._session_id}"
+        # ``is_persistent`` is retained as a temporary internal compatibility
+        # attribute while callers migrate; all containers now use one durable
+        # per-user lifecycle.
+        self._is_persistent = True
         self._port_bindings = normalize_port_bindings(port_bindings)
         self._id = f"docker-{uuid.uuid4().hex[:12]}"
 
@@ -239,24 +240,13 @@ class DockerSandboxProvider(
         self._daemon_clients: dict[str, SandboxDaemonClient] = {}
         self._heartbeat_last_flushed_at: dict[str, float] = {}
         self._heartbeat_pending_flushes: dict[str, asyncio.Task[None]] = {}
-        self._daemon_run_root = daemon_run_root_for_session(self._session_id)
+        self._daemon_run_root = daemon_run_root_for_user(self._user_id)
         self._daemon_run_root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._daemon_run_root.chmod(0o700)
 
     async def prepare_prompt_agent_home(self) -> Path | None:
-        """预置临时 home，并返回与容器 global skills 相同的宿主目录。"""
-        if self._is_persistent:
-            return None
-        async with self._temp_agent_home_lock:
-            if not self._temp_agent_home_ready:
-                self._temp_agent_home_ready = await _to_thread(
-                    prepare_temp_agent_home,
-                    self._root / ".root",
-                    self._resolve_blade_cli_binary(),
-                )
-            if not self._temp_agent_home_ready:
-                return None
-            return self._root / ".root" / ".agents" / "skills"
+        """临时 HOME 已移除；全局 skill 由持久 HOME 的幂等铺设负责。"""
+        return None
 
     # ------------------------------------------------------------------
     # Docker client（延迟初始化）
@@ -364,96 +354,7 @@ class DockerSandboxProvider(
         sandbox_type: str = "default",
     ) -> docker.models.containers.Container:
         """获取或创建指定类型的容器。per-type asyncio.Lock 保护。"""
-        if self._is_persistent:
-            return await self._ensure_persistent_container(sandbox_type)
-
-        lock = self._container_locks.setdefault(sandbox_type, asyncio.Lock())
-        async with lock:
-            container = self._containers.get(sandbox_type)
-            if container is not None and await self._is_healthy(container):
-                return container
-
-            if container is not None:
-                # 容器不健康，尝试移除后重建
-                old_id = container.short_id
-                logger.warning(
-                    "容器 %s (session=%s, type=%s) 不健康，重建",
-                    old_id,
-                    self._session_id,
-                    sandbox_type,
-                )
-                try:
-                    await _to_thread(container.remove, force=True)
-                except Exception as exc:
-                    import docker.errors
-
-                    if not isinstance(exc, docker.errors.NotFound):
-                        # 移除失败（非 NotFound）：保留跟踪状态，
-                        # 避免旧容器变成未跟踪的幽灵容器。
-                        # reap_orphans 根据 label 扫描兜底回收。
-                        logger.warning(
-                            "移除不健康容器 %s 失败，保留跟踪状态: %s",
-                            old_id,
-                            exc,
-                        )
-                        raise SandboxError(
-                            f"容器 {old_id} 不健康且无法移除，sandbox_type={sandbox_type}"
-                        ) from exc
-                    # NotFound → 容器已不存在，视为移除成功
-                    logger.debug("容器 %s 已不存在 (NotFound)，继续重建", old_id)
-
-                # 旧容器已移除，先清除跟踪状态再创建新容器。
-                # 这样即使 _create_container 失败，下次重试时
-                # _containers 中不会残留已删除的容器引用。
-                self._containers.pop(sandbox_type, None)
-                self._container_ids.pop(sandbox_type, None)
-                self._image_digests.pop(sandbox_type, None)
-                self._deps_installed = {
-                    entry for entry in self._deps_installed if entry[2] != sandbox_type
-                }
-
-            existing = await self._find_existing_session_container(sandbox_type)
-            if existing is not None and await self._is_healthy(existing):
-                logger.info(
-                    "复用已存在容器: id=%s, session=%s, type=%s",
-                    existing.short_id,
-                    self._session_id,
-                    sandbox_type,
-                )
-                self._containers[sandbox_type] = existing
-                self._container_ids[sandbox_type] = (
-                    existing.id or existing.short_id or ""
-                )
-                return existing
-
-            container = await self._create_container(
-                sandbox_type,
-                port_bindings=self._port_bindings,
-            )
-            self._containers[sandbox_type] = container
-
-            # 容器代际变化检测 → 清除旧依赖缓存
-            container_id: str = container.id or container.short_id or ""
-            previous_id = self._container_ids.get(sandbox_type)
-            if previous_id is not None and previous_id != container_id:
-                self._deps_installed = {
-                    entry
-                    for entry in self._deps_installed
-                    if not (entry[2] == sandbox_type and entry[0] != container_id)
-                }
-            self._container_ids[sandbox_type] = container_id
-
-            from blade_agent.core.events import emit
-
-            emit(
-                self.event_handler,
-                "sandbox:created",
-                self._session_id,
-                container_id=container.short_id,
-                sandbox_type=sandbox_type,
-                image=self._image,
-            )
-            return container
+        return await self._ensure_persistent_container(sandbox_type)
 
     async def _find_existing_session_container(
         self,
@@ -774,6 +675,10 @@ class DockerSandboxProvider(
             read_last_active_func=read_last_active,
             on_reap=on_reap,
         )
+
+    @staticmethod
+    async def cleanup_legacy_containers() -> int:
+        return await cleanup_legacy_containers()
 
     @staticmethod
     async def list_alive_session_ids() -> set[str]:

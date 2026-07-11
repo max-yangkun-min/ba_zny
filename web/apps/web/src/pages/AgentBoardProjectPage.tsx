@@ -797,7 +797,6 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
             intent: "",
             solution_id: solutionId,
             biz_role_id: bizRoleId,
-            is_persistent: true,
           }),
         })
         if (!resp.ok) throw new Error("创建会话失败")

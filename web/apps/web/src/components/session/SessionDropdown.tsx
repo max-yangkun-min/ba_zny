@@ -1,5 +1,4 @@
 import { cn } from "@/lib/utils"
-import { useConfigStore } from "@/stores/config-store"
 import { BizRoleSelectDialog } from "./BizRoleSelectDialog"
 import {
   type BizRole,
@@ -58,7 +57,6 @@ export function SessionDropdown({
   menuPlacement = "bottom",
 }: SessionDropdownProps) {
   const { sessions, activeSessionId, loading, deleteSession } = useSession()
-  const persistentDefault = useConfigStore((state) => state.persistentDefault)
   const queryClient = useQueryClient()
   const patchSession = useSessionStore((state) => state.patchSession)
   const pinSession = useSessionStore((state) => state.pinSession)
@@ -205,7 +203,6 @@ export function SessionDropdown({
     try {
       if (!currentSolutionId) {
         const { session_id: sessionId } = await sessionsApi.createSessionWithRequest({
-          is_persistent: persistentDefault,
         })
         const now = new Date().toISOString()
         useSessionStore.getState().registerCreatedSession({
@@ -214,7 +211,6 @@ export function SessionDropdown({
           status: "created",
           created_at: now,
           updated_at: now,
-          is_persistent: persistentDefault,
         })
         useSessionStore.getState().setActiveSession(sessionId)
         await queryClient.invalidateQueries({ queryKey: ["sessions"] })

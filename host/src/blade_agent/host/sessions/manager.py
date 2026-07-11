@@ -21,7 +21,7 @@ from .index import SessionIndex, SessionInfo
 from .modes import ModeManager
 from .. import db
 from ..container_paths import AGENT_WORKSPACE_DIR_NAME
-from ..db_models import SandboxPortPoolRow
+from ..db_models import SandboxPortPoolRow, SessionRow
 
 
 CURRENT_WORKSPACE_VERSION = 1
@@ -140,7 +140,7 @@ class SessionManager:
         让文件在 blade-os 文件管理器中可见。临时会话始终 fallback 到本地 workspace 目录。
         """
         session = self._index.get(session_id) if session_id else None
-        if session is not None and session.is_persistent and session.user_id:
+        if session is not None and session.user_id:
             user_home = self._user_home_paths.get(session.user_id)
             if user_home is not None:
                 path = user_home / AGENT_WORKSPACE_DIR_NAME / session_id
@@ -158,8 +158,8 @@ class SessionManager:
         return self.session_root(session_id) / ".blade"
 
     def skill_root(self, session_id: str) -> Path:
-        # skill 源目录用社区标准 .agents/skills（与内部元目录 .agent/ 平级）。
-        return self.user_workspace(session_id) / ".agents" / "skills"
+        # Session skills live in the same workspace visible inside the shared container.
+        return self.sandbox_workspace_for_session(session_id) / ".agents" / "skills"
 
     def sandbox_skill_root(self, session_id: str) -> Path:
         """容器内 session 工作目录 .agents/skills 对应的 host 路径。
@@ -277,11 +277,9 @@ class SessionManager:
         template_id: str | None = None,
         primary_skill_id: str | None = None,
         memory_enabled: bool = True,
-        is_persistent: bool = False,
         is_headless: bool = False,
         session_env: dict[str, str] | None = None,
         compaction_ratio: float | None = None,
-        workspace_id: str | None = None,
         disable_tools: tuple[str, ...] | list[str] | None = None,
     ) -> tuple[SessionInfo, JsonlHistoryStore]:
         self.heal_session_layout(session_id)
@@ -295,11 +293,10 @@ class SessionManager:
             model=model or self._default_model or None,
             primary_skill_id=primary_skill_id,
             memory_enabled=memory_enabled,
-            is_persistent=is_persistent,
+            is_persistent=True,
             is_headless=is_headless,
             session_env=session_env,
             compaction_ratio=compaction_ratio,
-            workspace_id=workspace_id,
             disable_tools=disable_tools,
         )
         history = self.history_store(session_id)
@@ -315,26 +312,42 @@ class SessionManager:
         return self.blade_meta_dir(session_id) / "session-setup.json"
 
     def read_sandbox_ports(self, session_id: str) -> list[dict[str, int]]:
-        """读取会话的端口映射（本机 host_id 分区内，见 SandboxPortPool）。"""
+        """读取当前会话实际租用的端口。"""
+        return self._read_sandbox_ports(session_id, user_block=False)
+
+    def read_user_sandbox_ports(self, session_id: str) -> list[dict[str, int]]:
+        """读取用户端口块，供 per-user 容器在创建时一次性 publish。"""
+        return self._read_sandbox_ports(session_id, user_block=True)
+
+    def _read_sandbox_ports(
+        self, session_id: str, *, user_block: bool
+    ) -> list[dict[str, int]]:
         db_path = self._workspace / ".sessions.db"
         if db.is_sqlite(db_path) and not db_path.exists():
             return []
         try:
             with db.get_sessionmaker(db_path)() as s:
+                user_id = s.execute(
+                    sa.select(SessionRow.user_id).where(SessionRow.id == session_id)
+                ).scalar_one_or_none()
+                if not user_id:
+                    return []
+                condition = (
+                    SandboxPortPoolRow.user_id == user_id
+                    if user_block
+                    else SandboxPortPoolRow.lease_session_id == session_id
+                )
                 rows = s.execute(
-                    sa.select(SandboxPortPoolRow.host_port, SandboxPortPoolRow.container_port)
-                    .where(
-                        SandboxPortPoolRow.host_id == db.get_host_id(),
-                        SandboxPortPoolRow.session_id == session_id,
-                    )
+                    sa.select(SandboxPortPoolRow.host_port)
+                    .where(SandboxPortPoolRow.host_id == db.get_host_id(), condition)
                     .order_by(SandboxPortPoolRow.host_port)
                 ).all()
         except sa_exc.DBAPIError:
             return []
         return [
-            {"host_port": int(row[0]), "container_port": int(row[1])}
+            {"host_port": int(row[0]), "container_port": int(row[0])}
             for row in rows
-            if row[0] is not None and row[1] is not None
+            if row[0] is not None
         ]
 
     def write_session_setup_snapshot(
@@ -488,7 +501,7 @@ class SessionManager:
         session_id: str,
         session: SessionInfo | None,
     ) -> Path | None:
-        if session is None or not session.is_persistent or not session.user_id:
+        if session is None or not session.user_id:
             return None
         user_home = self._user_home_paths.get(session.user_id)
         if user_home is None:

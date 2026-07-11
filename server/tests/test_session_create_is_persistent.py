@@ -51,7 +51,7 @@ def _client(
     return TestClient(app)
 
 
-def test_create_session_defaults_to_temporary(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_create_session_hides_sandbox_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
     engine = DummyEngine()
     client = _client(engine, monkeypatch)
 
@@ -59,18 +59,17 @@ def test_create_session_defaults_to_temporary(monkeypatch: pytest.MonkeyPatch) -
 
     assert response.status_code == 200
     assert response.json() == {"session_id": "session-1"}
-    assert engine.calls[0]["is_persistent"] is False
+    assert "is_persistent" not in engine.calls[0]
 
 
-def test_create_session_accepts_is_persistent(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_create_session_rejects_is_persistent(monkeypatch: pytest.MonkeyPatch) -> None:
     engine = DummyEngine()
     client = _client(engine, monkeypatch)
 
     response = client.post("/api/sessions", json={"intent": "hello", "is_persistent": True})
 
-    assert response.status_code == 200
-    assert response.json() == {"session_id": "session-1"}
-    assert engine.calls[0]["is_persistent"] is True
+    assert response.status_code == 422
+    assert engine.calls == []
 
 
 def test_create_session_accepts_enable_thinking(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -924,9 +924,16 @@ def test_payload_should_log_write_path_still_disabled() -> None:
 
 
 def test_port_pool_same_host_allocate_release_reuse(tmp_path: Path) -> None:
+    from blade_agent.host.sessions.index import SessionIndex
     from blade_agent.services.sandbox_port_pool import SandboxPortPool
 
-    pool = SandboxPortPool(tmp_path / "pool.db", host_port_start=21000, host_port_end=21004)
+    workspace = tmp_path / "same-host"
+    index = SessionIndex(workspace)
+    index.create("s1", "", user_id="u1")
+    index.create("s2", "", user_id="u1")
+    pool = SandboxPortPool(
+        workspace / ".sessions.db", host_port_start=21000, host_port_end=21059
+    )
     bound = pool.allocate("s1", count=2)
     assert len(bound) == 2
 
@@ -943,12 +950,21 @@ def test_port_pool_same_host_allocate_release_reuse(tmp_path: Path) -> None:
 
 
 def test_port_pool_cross_host_isolation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from blade_agent.host.sessions.index import SessionIndex
     from blade_agent.services.sandbox_port_pool import SandboxPortPool
 
     monkeypatch.setenv("BLADE_AGENT_HOST_ID", "host-a")
-    pool_a = SandboxPortPool(tmp_path / "pool-a.db", host_port_start=21000, host_port_end=21004)
+    workspace_a = tmp_path / "pool-a"
+    SessionIndex(workspace_a).create("sess-a", "", user_id="user-a")
+    pool_a = SandboxPortPool(
+        workspace_a / ".sessions.db", host_port_start=21000, host_port_end=21059
+    )
     monkeypatch.setenv("BLADE_AGENT_HOST_ID", "host-b")
-    pool_b = SandboxPortPool(tmp_path / "pool-b.db", host_port_start=21000, host_port_end=21004)
+    workspace_b = tmp_path / "pool-b"
+    SessionIndex(workspace_b).create("sess-b", "", user_id="user-b")
+    pool_b = SandboxPortPool(
+        workspace_b / ".sessions.db", host_port_start=21000, host_port_end=21059
+    )
 
     pool_a.allocate("sess-a", count=2)
     pool_b.allocate("sess-b", count=2)
@@ -991,42 +1007,25 @@ def test_port_pool_consume_port_change_notification(
     assert pool.consume_port_change_notification("s1") is None  # 消费后不可重复读
 
 
-def test_port_pool_reclaim_on_exhaustion_works_on_postgresql(
+def test_port_pool_session_release_reuses_user_block_on_postgresql(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """回归：``SandboxPortPool._reclaim_within_txn`` 原先执行
-    ``SELECT DISTINCT session_id ... ORDER BY sessions.last_sequence ASC``，
-    在 PostgreSQL 上不合法（DISTINCT 查询的 ORDER BY 列必须出现在 SELECT
-    列表里，SQLite 对此宽松放行但 PG 会报
-    ``psycopg.errors.InvalidColumnReference``），且原来的
-    ``except sa_exc.DBAPIError: return []`` 吞错但不 rollback，导致
-    ``reclaim_ports()`` 静默返回 ``[]``、``allocate()`` 内部自动重试炸出裸
-    ``DBAPIError``（04-payload日志与端口池.md §2.3 要求的"耗尽→回收→重试"
-    路径在 PG 上完全不可用）。修复：把 ``last_sequence`` 一并纳入 DISTINCT
-    的列集合（同一 session 经 JOIN 只对应唯一一个 last_sequence，不改变去重
-    结果），移除吞错分支。这里验证修复后的正确行为。
-    """
+    """Session release only returns its lease; the user's publish block stays stable."""
     from blade_agent.host.sessions.index import SessionIndex
     from blade_agent.services.sandbox_port_pool import SandboxPortPool
 
     monkeypatch.setenv("BLADE_AGENT_HOST_ID", "host-reclaim-fixed")
     idx = SessionIndex(tmp_path / "ws")
-    idx.create("s-old", "intent-old")  # 未置顶——按语义本应可被回收
-    idx.create("s-old2", "intent-old2")
+    idx.create("s-old", "intent-old", user_id="user-1")
+    idx.create("s-new", "intent-new", user_id="user-1")
 
-    pool = SandboxPortPool(tmp_path / "ws" / ".sessions.db", host_port_start=21000, host_port_end=21002)
-    pool.allocate("s-old", count=3)  # 占满 3 个端口的池子
-
-    # 1) 独立调用 reclaim_ports()：应真正回收 s-old 的 3 个端口。
-    reclaimed = pool.reclaim_ports(3)
-    assert len(reclaimed) == 1 and reclaimed[0].session_id == "s-old"
-    assert pool.list_by_session("s-old") == []  # 端口已释放
-
-    # 2) 重新占满后，allocate() 内部触发的自动回收+重试应顺利拿到新端口，
-    #    而不是抛出裸 DBAPIError。
-    pool.allocate("s-old2", count=3)
-    bindings = pool.allocate("s-new", count=3)
-    assert len(bindings) == 3
+    pool = SandboxPortPool(
+        tmp_path / "ws" / ".sessions.db", host_port_start=21000, host_port_end=21029
+    )
+    old_bindings = pool.allocate("s-old", count=3)
+    assert pool.release("s-old") == 3
+    assert pool.allocate("s-new", count=3) == old_bindings
+    assert len(pool.list_user_block("user-1")) == 30
 
 
 # ---------------------------------------------------------------------------

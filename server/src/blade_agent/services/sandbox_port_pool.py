@@ -31,6 +31,7 @@ from blade_agent.host.db_models import (
 HOST_PORT_START = 21000
 HOST_PORT_END = 25000
 DEFAULT_ALLOCATION_COUNT = 3
+DEFAULT_USER_BLOCK_SIZE = 30
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +133,22 @@ class SandboxPortPool:
                 )
                 conn.exec_driver_sql(f"DROP TABLE {table}")
                 conn.exec_driver_sql(f"ALTER TABLE {table}_new RENAME TO {table}")
+            port_cols = {
+                row[1] for row in conn.exec_driver_sql("PRAGMA table_info(sandbox_port_pool)")
+            }
+            if "user_id" not in port_cols:
+                conn.exec_driver_sql("ALTER TABLE sandbox_port_pool ADD COLUMN user_id TEXT")
+            if "lease_session_id" not in port_cols:
+                conn.exec_driver_sql(
+                    "ALTER TABLE sandbox_port_pool ADD COLUMN lease_session_id TEXT"
+                )
+            # Old per-session reservations cannot describe a user block. The
+            # startup legacy-container cleanup makes them safe to release.
+            conn.exec_driver_sql(
+                "UPDATE sandbox_port_pool SET session_id = NULL, container_port = NULL, "
+                "allocated_at = NULL, user_id = NULL, lease_session_id = NULL "
+                "WHERE user_id IS NULL AND session_id IS NOT NULL"
+            )
             conn.exec_driver_sql(
                 "CREATE INDEX IF NOT EXISTS idx_sandbox_port_session "
                 "ON sandbox_port_pool(host_id, session_id)"
@@ -185,17 +202,49 @@ class SandboxPortPool:
                 s.commit()
                 return existing
 
-            candidates = self._free_candidates(s)
+            user_id = s.execute(
+                sa.select(SessionRow.user_id).where(SessionRow.id == session_id)
+            ).scalar_one_or_none()
+            if not user_id:
+                raise SandboxPortPoolError(f"session {session_id!r} has no user_id")
+            block = self._user_block(s, str(user_id))
             unavailable = unavailable_host_ports if unavailable_host_ports is not None else set()
-            ports = _first_contiguous_block_with_probe(candidates, count, unavailable)
-            if ports is None:
-                self._reclaim_within_txn(s, count)
+            if not block:
                 candidates = self._free_candidates(s)
-                ports = _first_contiguous_block_with_probe(candidates, count, unavailable)
-            if ports is None:
+                ports = _first_contiguous_block_with_probe(
+                    candidates, DEFAULT_USER_BLOCK_SIZE, unavailable
+                )
+                if ports is None:
+                    s.rollback()
+                    raise SandboxPortPoolExhausted(
+                        f"端口池已耗尽，无法为用户分配连续 {DEFAULT_USER_BLOCK_SIZE} 个端口"
+                    )
+                now = time.time()
+                for host_port in ports:
+                    s.execute(
+                        sa.update(SandboxPortPoolRow)
+                        .where(
+                            SandboxPortPoolRow.host_id == self._host_id,
+                            SandboxPortPoolRow.host_port == host_port,
+                            SandboxPortPoolRow.user_id.is_(None),
+                        )
+                        .values(user_id=str(user_id), allocated_at=now, released_at=None)
+                    )
+                block = ports
+            leased = set(
+                s.execute(
+                    sa.select(SandboxPortPoolRow.host_port).where(
+                        SandboxPortPoolRow.host_id == self._host_id,
+                        SandboxPortPoolRow.user_id == str(user_id),
+                        SandboxPortPoolRow.lease_session_id.isnot(None),
+                    )
+                ).scalars()
+            )
+            ports = [port for port in block if port not in leased][:count]
+            if len(ports) != count:
                 s.rollback()
                 raise SandboxPortPoolExhausted(
-                    f"端口池已耗尽，无法为会话分配连续 {count} 个端口"
+                    f"用户端口块已耗尽，无法为会话分配 {count} 个端口"
                 )
 
             now = time.time()
@@ -206,10 +255,11 @@ class SandboxPortPool:
                     .where(
                         SandboxPortPoolRow.host_id == self._host_id,
                         SandboxPortPoolRow.host_port == host_port,
-                        SandboxPortPoolRow.session_id.is_(None),
+                        SandboxPortPoolRow.lease_session_id.is_(None),
                     )
                     .values(
                         session_id=session_id,
+                        lease_session_id=session_id,
                         container_port=host_port,
                         allocated_at=now,
                         released_at=None,
@@ -219,12 +269,50 @@ class SandboxPortPool:
             s.commit()
             return bindings
 
+    def ensure_user_block(
+        self,
+        user_id: str,
+        unavailable_host_ports: set[int] | None = None,
+    ) -> list[PortBinding]:
+        """Reserve the immutable publish block before a user sandbox is created."""
+        user_id = user_id.strip()
+        if not user_id:
+            raise ValueError("user_id is required")
+        with self._lock, self._sessionmaker() as s:
+            self._lock_pool(s)
+            block = self._user_block(s, user_id)
+            if not block:
+                unavailable = unavailable_host_ports if unavailable_host_ports is not None else set()
+                ports = _first_contiguous_block_with_probe(
+                    self._free_candidates(s), DEFAULT_USER_BLOCK_SIZE, unavailable
+                )
+                if ports is None:
+                    raise SandboxPortPoolExhausted(
+                        f"端口池已耗尽，无法为用户分配连续 {DEFAULT_USER_BLOCK_SIZE} 个端口"
+                    )
+                now = time.time()
+                for host_port in ports:
+                    s.execute(
+                        sa.update(SandboxPortPoolRow)
+                        .where(
+                            SandboxPortPoolRow.host_id == self._host_id,
+                            SandboxPortPoolRow.host_port == host_port,
+                            SandboxPortPoolRow.user_id.is_(None),
+                        )
+                        .values(user_id=user_id, allocated_at=now, released_at=None)
+                    )
+                s.commit()
+                block = ports
+            else:
+                s.commit()
+            return [PortBinding(port, port) for port in block]
+
     def _free_candidates(self, s: Session) -> list[int]:
         rows = s.execute(
             sa.select(SandboxPortPoolRow.host_port)
             .where(
                 SandboxPortPoolRow.host_id == self._host_id,
-                SandboxPortPoolRow.session_id.is_(None),
+                SandboxPortPoolRow.user_id.is_(None),
                 SandboxPortPoolRow.host_port.between(self._host_port_start, self._host_port_end),
             )
             .order_by(SandboxPortPoolRow.host_port)
@@ -241,9 +329,9 @@ class SandboxPortPool:
                 sa.update(SandboxPortPoolRow)
                 .where(
                     SandboxPortPoolRow.host_id == self._host_id,
-                    SandboxPortPoolRow.session_id == session_id,
+                    SandboxPortPoolRow.lease_session_id == session_id,
                 )
-                .values(session_id=None, container_port=None, allocated_at=None, released_at=now)
+                .values(session_id=None, lease_session_id=None, container_port=None, released_at=now)
             )
             s.commit()
             return db.rowcount(result)
@@ -254,6 +342,27 @@ class SandboxPortPool:
             return []
         with self._sessionmaker() as s:
             return self._active_bindings(s, session_id)
+
+    def list_user_block(self, user_id: str) -> list[PortBinding]:
+        """Return the whole immutable Docker publish block for a user."""
+        with self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(SandboxPortPoolRow.host_port).where(
+                    SandboxPortPoolRow.host_id == self._host_id,
+                    SandboxPortPoolRow.user_id == user_id,
+                ).order_by(SandboxPortPoolRow.host_port)
+            ).scalars()
+            return [PortBinding(int(port), int(port)) for port in rows]
+
+    def _user_block(self, s: Session, user_id: str) -> list[int]:
+        return [
+            int(port) for port in s.execute(
+                sa.select(SandboxPortPoolRow.host_port).where(
+                    SandboxPortPoolRow.host_id == self._host_id,
+                    SandboxPortPoolRow.user_id == user_id,
+                ).order_by(SandboxPortPoolRow.host_port)
+            ).scalars()
+        ]
 
     def allocated_session_ids(self) -> set[str]:
         with self._sessionmaker() as s:
@@ -273,10 +382,15 @@ class SandboxPortPool:
                 sa.update(SandboxPortPoolRow)
                 .where(
                     SandboxPortPoolRow.host_id == self._host_id,
-                    SandboxPortPoolRow.session_id.isnot(None),
-                    ~SandboxPortPoolRow.session_id.in_(sa.select(SessionRow.id)),
+                    SandboxPortPoolRow.lease_session_id.isnot(None),
+                    ~SandboxPortPoolRow.lease_session_id.in_(sa.select(SessionRow.id)),
                 )
-                .values(session_id=None, container_port=None, allocated_at=None, released_at=now)
+                .values(
+                    session_id=None,
+                    lease_session_id=None,
+                    container_port=None,
+                    released_at=now,
+                )
             )
             s.commit()
             return db.rowcount(result)
@@ -377,7 +491,7 @@ class SandboxPortPool:
             sa.select(SandboxPortPoolRow.host_port, SandboxPortPoolRow.container_port)
             .where(
                 SandboxPortPoolRow.host_id == self._host_id,
-                SandboxPortPoolRow.session_id == session_id,
+                SandboxPortPoolRow.lease_session_id == session_id,
             )
             .order_by(SandboxPortPoolRow.host_port)
         ).all()

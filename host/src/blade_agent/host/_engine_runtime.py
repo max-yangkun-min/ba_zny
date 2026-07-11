@@ -5,8 +5,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
+from types import SimpleNamespace
 from pathlib import Path
 from typing import Any
+from collections.abc import Sequence
 
 from blade_agent.core.events import EventHandler
 from blade_agent.core.protocols.execution import CommandRunner, FileSystem, SkillRunner
@@ -65,6 +68,78 @@ def _resolve_user_home_host_path(session: Any | None) -> Path | None:
 
 
 class EngineRuntimeMixin:
+
+    async def warmup_user_sandbox(
+        self,
+        user_id: str,
+        *,
+        sandbox_type: str = "default",
+        source: str = "unknown",
+        port_bindings: Sequence[Any] | None = None,
+    ) -> None:
+        """Best-effort, singleflight user sandbox warmup with a short ready cache."""
+        if not user_id:
+            return
+        now = time.monotonic()
+        ready_until = getattr(self, "_sandbox_warmup_ready_until", None)
+        if ready_until is None:
+            ready_until = self._sandbox_warmup_ready_until = {}
+        key = (user_id, sandbox_type)
+        if ready_until.get(key, 0.0) > now:
+            logger.debug("sandbox warmup ready-cache hit: user=%s source=%s", user_id, source)
+            return
+
+        tasks = getattr(self, "_sandbox_warmup_tasks", None)
+        if tasks is None:
+            tasks = self._sandbox_warmup_tasks = {}
+        existing = tasks.get(key)
+        if existing is not None:
+            logger.debug("sandbox warmup singleflight hit: user=%s source=%s", user_id, source)
+            await existing
+            return
+
+        async def _run() -> None:
+            started = time.monotonic()
+            session = SimpleNamespace(user_id=user_id)
+            user_home = self._resolve_user_home_host_path(session)
+            if user_home is None:
+                user_home = self._session_manager.local_user_home(user_id)
+            self._session_manager.register_user_home(user_id, user_home)
+            workspace = user_home / "智能助手工作空间" / ".warmup"
+            workspace.mkdir(parents=True, exist_ok=True)
+            provider = DockerSandboxProvider(
+                workspace,
+                skills_root=self._sandbox_skills_root,
+                image=self._config.sandbox_image,
+                session_id=".warmup",
+                config=build_sandbox_config(
+                    self._config,
+                    network_env=self._network_monitor.current,
+                ),
+                user_id=user_id,
+                user_home_host_path=user_home,
+                port_bindings=port_bindings,
+            )
+            try:
+                await provider._ensure_container(sandbox_type)
+                ready_until[key] = time.monotonic() + 60.0
+                logger.info(
+                    "sandbox warmup ready: user=%s type=%s source=%s elapsed_ms=%.1f",
+                    user_id,
+                    sandbox_type,
+                    source,
+                    (time.monotonic() - started) * 1000,
+                )
+            finally:
+                await provider.disconnect()
+
+        task = asyncio.create_task(_run())
+        tasks[key] = task
+        try:
+            await task
+        finally:
+            if tasks.get(key) is task:
+                tasks.pop(key, None)
 
     def set_session_api_key_resolver(self, resolver: Any) -> None:
         self._session_api_key_resolver = resolver
@@ -155,13 +230,13 @@ class EngineRuntimeMixin:
         sandbox_ports = (
             [
                 (int(port["host_port"]), int(port["container_port"]))
-                for port in self._session_manager.read_sandbox_ports(session_id)
+                for port in self._session_manager.read_user_sandbox_ports(session_id)
             ]
             if session_id
             else []
         )
         user_home_host_path = self._resolve_user_home_host_path(session)
-        if user_home_host_path is None and session is not None and session.is_persistent and session.user_id:
+        if user_home_host_path is None and session is not None and session.user_id:
             user_home_host_path = self._session_manager.local_user_home(session.user_id)
         if user_home_host_path is not None and session is not None and session.user_id:
             self._session_manager.register_user_home(session.user_id, user_home_host_path)
@@ -180,7 +255,7 @@ class EngineRuntimeMixin:
             session_id=session_id,
             config=build_sandbox_config(self._config, network_env=self._network_monitor.current),
             user_id=session.user_id if session is not None else None,
-            is_persistent=session.is_persistent if session is not None else False,
+            is_persistent=True,
             port_bindings=sandbox_ports,
             user_home_host_path=user_home_host_path,
         )

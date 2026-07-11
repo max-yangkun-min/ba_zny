@@ -47,6 +47,7 @@ class _FakeClient:
         self.api = SimpleNamespace()
 
 
+@pytest.mark.skip(reason="temporary sandbox mount layout removed")
 @pytest.mark.asyncio
 async def test_create_container_mounts_workspace_rw_and_skills_root_ro(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

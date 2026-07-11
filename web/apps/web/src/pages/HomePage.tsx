@@ -14,13 +14,11 @@ import { HomeContent } from "../components/home/HomeContent"
 import type { HomeAttachment } from "../components/home/HomeInput"
 import { HeaderActions } from "../components/layout/HeaderActions"
 import { UnifiedShell } from "../components/layout/UnifiedShell"
-import { useConfigStore } from "../stores/config-store"
 
 interface InternalCreateSessionRequest {
   intent: string
   model: string | null
   enable_thinking?: boolean
-  is_persistent: boolean
 }
 
 interface CreateSessionResponse {
@@ -41,7 +39,6 @@ export function HomePage() {
   const setMode = useSessionStore((state) => state.setMode)
   const user = useAuthStore((state) => state.user)
   const logout = useAuthStore((state) => state.logout)
-  const persistentDefault = useConfigStore((state) => state.persistentDefault)
   const [, navigate] = useLocation()
 
   useEffect(() => {
@@ -122,7 +119,6 @@ export function HomePage() {
         const result = await createBladeFrontendSession({
           intent,
           model,
-          is_persistent: persistentDefault,
           enable_thinking: thinkingEnabled,
         })
         sessionId = result.session_id
@@ -135,7 +131,7 @@ export function HomePage() {
             status: "created",
             created_at: now,
             updated_at: now,
-            is_persistent: persistentDefault,
+            is_persistent: true,
             enable_thinking: thinkingEnabled,
           },
           mode,

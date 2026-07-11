@@ -369,11 +369,13 @@ def ensure_session_user_home(engine: Any, session: Any) -> Path | None:
 def _require_session_sandbox(session_id: str, user_id: str) -> SandboxContext:
     engine = get_engine()
     session = _get_readable_session(engine, session_id, user_id)
-    if bool(getattr(session, "is_persistent", False)) and session.user_id != user_id:
-        raise HTTPException(403, "Access denied")  # 持久会话已禁止分享，防御性兜底
     engine.session_manager.assert_modern_layout(session_id)
     user_home = ensure_session_user_home(engine, session)
     sandbox = engine.session_manager.sandbox_workspace_for_session(session_id).resolve()
+    if session.user_id != user_id:
+        # Shared viewers may access the shared session workspace, never the
+        # owner's persistent HOME or sibling session workspaces.
+        user_home = None
     if user_home is None:
         user_home = sandbox / ".root"
     return SandboxContext(sandbox, user_home)

@@ -431,6 +431,10 @@ def create_app(
 
         port_pool = get_sandbox_port_pool()
         try:
+            await engine.cleanup_legacy_sandbox_containers()
+        except Exception:
+            logger.debug("legacy sandbox cleanup at startup failed (non-fatal)", exc_info=True)
+        try:
             await engine.reap_sandbox_orphans()
         except Exception:
             logger.debug("orphan reap at startup failed (non-fatal)", exc_info=True)
