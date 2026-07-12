@@ -9,6 +9,8 @@ const backendUrl = process.env.VITE_BACKEND_URL || "http://localhost:8020"
 export default defineConfig({
   plugins: [react(), tailwindcss(), webdavDevPlugin()],
   build: {
+    target: "chrome103",
+    cssTarget: "chrome103",
     rollupOptions: {
       output: {
         manualChunks(id) {

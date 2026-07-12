@@ -8,6 +8,8 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   root: ".",
   build: {
+    target: "chrome103",
+    cssTarget: "chrome103",
     outDir: "dist",
     emptyOutDir: true,
     rollupOptions: {
