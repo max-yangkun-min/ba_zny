@@ -6,6 +6,7 @@ import { compile } from "json-schema-to-typescript"
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const repoRoot = resolve(packageDir, "../../..")
+const webRoot = resolve(packageDir, "../..")
 const typesDir = resolve(packageDir, "src/client/types")
 const restPath = resolve(typesDir, "rest.ts")
 const socketPath = resolve(typesDir, "socket-events.ts")
@@ -32,13 +33,13 @@ async function generateRestTypes() {
   if (process.platform === "win32") {
     execSync(
       `${pnpmBin} exec openapi-typescript "${openApiSnapshotPath}" -o "${restPath}"`,
-      { cwd: packageDir, stdio: "inherit" },
+      { cwd: webRoot, stdio: "inherit" },
     )
   } else {
     execFileSync(
       pnpmBin,
       ["exec", "openapi-typescript", openApiSnapshotPath, "-o", restPath],
-      { cwd: packageDir, stdio: "inherit" },
+      { cwd: webRoot, stdio: "inherit" },
     )
   }
   rmSync(openApiSnapshotPath, { force: true })

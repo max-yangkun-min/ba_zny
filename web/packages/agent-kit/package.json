@@ -60,7 +60,7 @@
     "build:css": "tailwindcss -i src/react/style.css -o dist/style.css --minify",
     "gen:types": "node scripts/gen-types.mjs",
     "gen:types:check": "node scripts/gen-types.mjs && git diff --exit-code src/client/types/",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node node_modules/typescript-native/bin/tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
@@ -113,13 +113,13 @@
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "json-schema-to-typescript": "^15.0.4",
-    "openapi-typescript": "^7.10.1",
     "sonner": "^2.0.7",
     "@tailwindcss/cli": "^4.0.0",
     "@tailwindcss/typography": "^0.5.19",
     "tailwindcss": "^4.0.0",
     "tsup": "^8.5.1",
     "typescript": "^5.7.0",
+    "typescript-native": "npm:typescript@^7.0.2",
     "vitest": "^3.2.4"
   }
 }
