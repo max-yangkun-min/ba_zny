@@ -4,6 +4,7 @@ import { useAuthStore } from "../../src/react/stores/auth-store"
 
 type SocketOptions = {
   auth?: (callback: (payload: unknown) => void) => void
+  query?: Record<string, string>
 }
 
 const socketIoMock = vi.hoisted(() => ({
@@ -101,6 +102,7 @@ describe("bootstrapBladeClient", () => {
     const socketOptions = socketIoMock.io.mock.calls[0]?.[1] as SocketOptions | undefined
     const socketAuth = socketOptions?.auth
     expect(socketAuth).toEqual(expect.any(Function))
+    expect(socketOptions?.query).toEqual({ token: "jwt-x" })
     if (!socketAuth) {
       throw new Error("Socket auth callback was not configured")
     }

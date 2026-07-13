@@ -49,6 +49,8 @@ class TokenAuthenticator:
     async def from_request(self, request: Request) -> AuthenticatedIdentity:
         token = _extract_bearer(request.headers.get("authorization"))
         if token is None:
+            token = request.query_params.get("token")
+        if token is None:
             token = request.cookies.get(getattr(self._auth.config.cookie, "name", "blade_token"))
         if not token:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Unauthorized")

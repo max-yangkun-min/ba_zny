@@ -19,6 +19,7 @@ from ._docker_persistent import (
 )
 from .container_spec import build_sandbox_container_spec
 from .docker_bg import BACKGROUND_MOUNT_PATH, SUPERVISOR_CONTAINER_PATH
+from .docker_runtime import resolve_host_bind_path
 
 if TYPE_CHECKING:
     import docker.models.containers
@@ -117,7 +118,15 @@ class DockerContainerCreateMixin:
                 raise SandboxCreateError(str(exc)) from exc
             volumes[skills_str] = {"bind": docker_module.SKILLS_MOUNT_PATH, "mode": "ro"}
         if self._user_home_host_path is not None:
-            volumes[str(self._user_home_host_path)] = {
+            try:
+                user_home_source = resolve_host_bind_path(
+                    self._user_home_host_path,
+                    client,
+                    "user_home_host_path",
+                )
+            except ValueError as exc:
+                raise SandboxCreateError(str(exc)) from exc
+            volumes[str(user_home_source)] = {
                 "bind": docker_module.CONTAINER_HOME,
                 "mode": "rw",
             }
