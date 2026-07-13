@@ -72,9 +72,10 @@ def build_project_bootstrap_display_message(
         else ""
     )
     include_note = "- 已导入项目文件，将随仓库初始化一并提交\n" if has_include else ""
-    if (project.description or "").strip():
+    # 与角色提示词「软件工厂项目初始化会话」的需求判定保持一致：描述或上传资料都算需求
+    if (project.description or "").strip() or formatted_uploads:
         plan_note = (
-            "我会先完成项目仓库初始化，然后根据项目描述拆分开发任务，"
+            "我会先完成项目仓库初始化，然后根据项目描述和上传资料拆分开发任务，"
             "并逐个启动后台智能体并行开发。完成后会汇报代码仓库和任务清单。"
         )
     else:
