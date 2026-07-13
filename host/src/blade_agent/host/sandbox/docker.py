@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import os
 import tarfile
+import tempfile
 import time  # noqa: F401 - compatibility surface for tests monkeypatching docker.time
 import uuid
 from collections.abc import Sequence
@@ -77,6 +79,35 @@ if TYPE_CHECKING:
     from blade_agent.core.events import EventHandler
 logger = logging.getLogger(__name__)
 _to_thread = asyncio.to_thread
+
+
+def _fallback_daemon_run_root(preferred: Path) -> Path:
+    uid = getattr(os, "getuid", lambda: 0)()
+    fallback_root = Path(tempfile.gettempdir()) / f"blade-agent-daemon-fallback-{uid}"
+    fallback_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fallback_root.chmod(0o700)
+    fallback = fallback_root / preferred.name
+    fallback.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fallback.chmod(0o700)
+    return fallback
+
+
+def _prepare_daemon_run_root(user_id: str) -> Path:
+    preferred = daemon_run_root_for_user(user_id)
+    try:
+        preferred.mkdir(parents=True, exist_ok=True, mode=0o700)
+        preferred.chmod(0o700)
+        return preferred
+    except OSError as exc:
+        fallback = _fallback_daemon_run_root(preferred)
+        logger.warning(
+            "daemon 运行目录不可用，改用安全临时目录: preferred=%s fallback=%s error=%s",
+            preferred,
+            fallback,
+            exc,
+        )
+        return fallback
+
 
 __all__ = [
     "DockerSandboxProvider",
@@ -240,9 +271,7 @@ class DockerSandboxProvider(
         self._daemon_clients: dict[str, SandboxDaemonClient] = {}
         self._heartbeat_last_flushed_at: dict[str, float] = {}
         self._heartbeat_pending_flushes: dict[str, asyncio.Task[None]] = {}
-        self._daemon_run_root = daemon_run_root_for_user(self._user_id)
-        self._daemon_run_root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self._daemon_run_root.chmod(0o700)
+        self._daemon_run_root = _prepare_daemon_run_root(self._user_id)
 
     async def prepare_prompt_agent_home(self) -> Path | None:
         """临时 HOME 已移除；全局 skill 由持久 HOME 的幂等铺设负责。"""

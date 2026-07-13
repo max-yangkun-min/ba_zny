@@ -603,13 +603,13 @@ describe("BladeClient", () => {
     expect(socket.emits).toContainEqual(["chat:stop", { session_id: "session-1" }])
   })
 
-  it("sends thinking override in chat payloads", () => {
+  it("sends thinking override in chat payloads", async () => {
     const client = new BladeClient({ baseUrl: "http://x" })
     const socket = new FakeSocket()
     vi.spyOn(client, "socket").mockReturnValue(socket as never)
 
     const agentSocket = new AgentSocket(client)
-    agentSocket.send("session-1", "这轮关闭思考", "executing", undefined, {
+    await agentSocket.send("session-1", "这轮关闭思考", "executing", undefined, {
       thinkingOverride: false,
     })
 

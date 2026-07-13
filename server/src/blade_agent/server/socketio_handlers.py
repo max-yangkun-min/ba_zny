@@ -18,6 +18,8 @@ from typing import Any, cast
 import socketio
 
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
+from blade_agent.host.sandbox import SandboxError
+from blade_agent.host.sandbox._daemon_client import SandboxDaemonError
 from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.server.asr import AsrBridge, AsrCallbacks, build_asr_bridge
 from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr_provider
@@ -134,6 +136,10 @@ def _extract_error_output(stdout: bytes, stderr: bytes) -> str:
 def _safe_error_message(error: Exception) -> str:
     detail = str(error).strip() or error.__class__.__name__
     detail = _SECRET_VALUE_RE.sub("[redacted]", detail)
+    if isinstance(error, SandboxError | SandboxDaemonError) or (
+        isinstance(error, PermissionError) and "blade-agent-daemon" in detail
+    ):
+        return f"沙盒运行环境暂时不可用，请稍后重试。\n\n错误详情：{detail}"
     return f"模型服务暂时不可用，请检查模型配置后重试。\n\n错误详情：{detail}"
 
 async def _emit_chat_failure_turn(
