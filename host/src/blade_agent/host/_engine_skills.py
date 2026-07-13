@@ -6,6 +6,8 @@ import contextlib
 import logging
 import re
 import shutil
+import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -19,6 +21,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _AUTO_DOWNLOAD_INSTALLED_SKILL_LIMIT = 5
+_AUTO_DOWNLOAD_USER_CACHE_TTL_SECONDS = 60.0
 
 
 def _string_field(item: dict[str, object], key: str) -> str:
@@ -164,36 +167,75 @@ class EngineSkillMixin:
         """
         if not registry_token:
             return []
-        installed = self._skill_registry.list_installed_skills(registry_token)
-        if not installed or len(installed) >= _AUTO_DOWNLOAD_INSTALLED_SKILL_LIMIT:
-            return []
-
         session_skill_root = self._session_manager.sandbox_skill_root(session_id)
-        downloaded: list[str] = []
-        seen: set[str] = set()
-        for item in installed:
-            skill_id = self._installed_skill_id(item)
-            if not skill_id or skill_id in seen:
-                continue
-            seen.add(skill_id)
-            try:
-                meta = self._skill_registry.resolve_skill(
-                    skill_id,
+        get_session = getattr(self, "get_session", None)
+        session = get_session(session_id) if callable(get_session) else None
+        user_id = str(getattr(session, "user_id", "") or session_id)
+        locks_guard = getattr(self, "_auto_skill_user_locks_guard", None)
+        if locks_guard is None:
+            self._auto_skill_user_locks = {}
+            self._auto_skill_user_cache = {}
+            locks_guard = self._auto_skill_user_locks_guard = threading.Lock()
+        with locks_guard:
+            lock = self._auto_skill_user_locks.setdefault(user_id, threading.Lock())
+
+        with lock:
+            cached = self._auto_skill_user_cache.get(user_id)
+            if cached is not None:
+                expires_at, skill_ids, source_root = cached
+                if expires_at > time.monotonic() and all(
+                    (source_root / canonical_to_disk(skill_id)).is_dir()
+                    for skill_id in skill_ids
+                ):
+                    session_skill_root.mkdir(parents=True, exist_ok=True)
+                    for skill_id in skill_ids:
+                        disk_name = canonical_to_disk(skill_id)
+                        shutil.copytree(
+                            source_root / disk_name,
+                            session_skill_root / disk_name,
+                            dirs_exist_ok=True,
+                        )
+                    return list(skill_ids)
+
+            installed = self._skill_registry.list_installed_skills(registry_token)
+            if not installed or len(installed) >= _AUTO_DOWNLOAD_INSTALLED_SKILL_LIMIT:
+                self._auto_skill_user_cache[user_id] = (
+                    time.monotonic() + _AUTO_DOWNLOAD_USER_CACHE_TTL_SECONDS,
+                    (),
                     session_skill_root,
-                    registry_token=registry_token,
-                    installed_only=True,
                 )
-            except Exception:
-                logger.warning(
-                    "auto-download installed skill failed: session=%s skill=%s",
-                    session_id,
-                    skill_id,
-                    exc_info=True,
-                )
-                continue
-            if meta is not None and meta.skill_id:
-                downloaded.append(meta.skill_id)
-        return downloaded
+                return []
+
+            downloaded: list[str] = []
+            seen: set[str] = set()
+            for item in installed:
+                skill_id = self._installed_skill_id(item)
+                if not skill_id or skill_id in seen:
+                    continue
+                seen.add(skill_id)
+                try:
+                    meta = self._skill_registry.resolve_skill(
+                        skill_id,
+                        session_skill_root,
+                        registry_token=registry_token,
+                        installed_only=True,
+                    )
+                except Exception:
+                    logger.warning(
+                        "auto-download installed skill failed: session=%s skill=%s",
+                        session_id,
+                        skill_id,
+                        exc_info=True,
+                    )
+                    continue
+                if meta is not None and meta.skill_id:
+                    downloaded.append(meta.skill_id)
+            self._auto_skill_user_cache[user_id] = (
+                time.monotonic() + _AUTO_DOWNLOAD_USER_CACHE_TTL_SECONDS,
+                tuple(downloaded),
+                session_skill_root,
+            )
+            return downloaded
 
     @staticmethod
     def _installed_skill_id(item: dict[str, object]) -> str:

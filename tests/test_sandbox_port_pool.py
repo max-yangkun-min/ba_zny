@@ -51,6 +51,29 @@ def test_sessions_of_same_user_lease_distinct_ports_from_one_block(tmp_path: Pat
     assert second == pool.list_by_session("s2")
 
 
+def test_user_block_skips_an_occupied_port(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from blade_agent.services import sandbox_port_pool
+
+    start = 21000
+    occupied = start + 5
+    monkeypatch.setattr(
+        sandbox_port_pool,
+        "_can_bind_port",
+        lambda port, _family: port != occupied,
+    )
+    pool = SandboxPortPool(
+        tmp_path / "sessions.db",
+        host_port_start=start,
+        host_port_end=start + DEFAULT_USER_BLOCK_SIZE * 2 - 1,
+    )
+
+    block = pool.ensure_user_block("u1")
+
+    assert [binding.host_port for binding in block] == list(
+        range(occupied + 1, occupied + 1 + DEFAULT_USER_BLOCK_SIZE)
+    )
+
+
 def test_warmup_can_reserve_user_block_before_first_session(tmp_path: Path) -> None:
     pool = _pool(tmp_path)
     first = pool.ensure_user_block("u1", unavailable_host_ports=set())
@@ -58,6 +81,21 @@ def test_warmup_can_reserve_user_block_before_first_session(tmp_path: Path) -> N
 
     assert first == second
     assert len(first) == DEFAULT_USER_BLOCK_SIZE
+
+
+def test_warmup_reuses_cached_user_block_without_opening_database(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    pool = _pool(tmp_path)
+    first = pool.ensure_user_block("u1", unavailable_host_ports=set())
+
+    def fail_sessionmaker():
+        raise AssertionError("cached block should not open a database session")
+
+    monkeypatch.setattr(pool, "_sessionmaker", fail_sessionmaker)
+
+    assert pool.ensure_user_block("u1") == first
 
 
 def test_release_returns_only_session_lease_to_same_user_block(tmp_path: Path) -> None:

@@ -165,17 +165,16 @@ async def test_socket_bridge_trailing_flush_emits_suppressed_deltas() -> None:
     send("loop:turn", {"loop_name": "root", "turn": 1})
     send("llm:content:delta", {"loop_name": "root", "content": "你"})
     send("llm:content:delta", {"loop_name": "root", "content": "好"})
-    await asyncio.sleep(0)
+    await asyncio.sleep(STREAM_DELTA_FLUSH_INTERVAL + 0.05)
 
     # main room 现在通过 turn:events 转发原始事件（不走 projection builder）
     batches = [payload for name, payload, _room in sio.emitted if name == "turn:events"]
     assert len(batches) >= 1
-    # 第一个 batch 包含 loop:turn（非 delta 事件立即 flush）
+    # loop:turn 与紧随其后的 delta 合并为一个短批次。
     first_events = batches[0]["events"]
     assert any(e["type"] == "loop:turn" for e in first_events)
 
-    # 尾部冲刷定时器到点后，被压下的 delta 事件通过 turn:events 补发
-    await asyncio.sleep(STREAM_DELTA_FLUSH_INTERVAL + 0.05)
+    # 尾部冲刷后，所有 delta 都已通过 turn:events 发出。
     batches = [payload for name, payload, _room in sio.emitted if name == "turn:events"]
     all_events = [e for b in batches for e in b["events"]]
     delta_events = [e for e in all_events if e["type"] == "llm:content:delta"]

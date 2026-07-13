@@ -27,7 +27,7 @@ from blade_agent.server.bridge import (
 )
 from blade_agent.server.deps import get_runtime_env_store
 from blade_agent.server.model_options import validate_allowed_model
-from blade_agent.server.observability import observe_chat_send_accepted
+from blade_agent.server.observability import observe_chat_send_accepted, observe_stage
 from blade_agent.server.socket_schemas import ChatSend
 from blade_agent.server import socketio_handlers
 from blade_agent.server.socketio_handlers import (
@@ -131,10 +131,14 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 if isinstance(user_id, str):
                     from blade_agent.server.deps import get_sandbox_port_pool
 
-                    bindings = get_sandbox_port_pool().ensure_user_block(user_id)
-                    await engine.warmup_user_sandbox(
-                        user_id, source="chat:send", port_bindings=bindings
-                    )
+                    with observe_stage("sandbox_port_block"):
+                        bindings = await asyncio.to_thread(
+                            get_sandbox_port_pool().ensure_user_block, user_id
+                        )
+                    with observe_stage("sandbox_warmup_total"):
+                        await engine.warmup_user_sandbox(
+                            user_id, source="chat:send", port_bindings=bindings
+                        )
             except Exception:
                 log.warning("sandbox warmup failed: session=%s source=chat:send", session_id, exc_info=True)
 

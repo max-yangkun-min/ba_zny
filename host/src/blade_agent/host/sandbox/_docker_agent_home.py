@@ -37,6 +37,8 @@ BAKED_AGENTS_MD_SOURCE = "/opt/blade/sandbox-meta/AGENTS.md"
 GENERATED_BLADE_CLI_SKILL = "blade-cli"
 _blade_cli_skill_cache: dict[tuple[str, int, int], str] = {}
 _blade_cli_skill_cache_lock = threading.Lock()
+_builtin_skills_archive_cache: dict[tuple[str, ...], bytes] = {}
+_builtin_skills_archive_lock = threading.Lock()
 
 
 def _generate_blade_cli_skill(blade_cli: Path) -> str:
@@ -141,14 +143,10 @@ async def install_agent_home(
 
     if builtin_dirs:
         # 3) 平铺内置 skill 到 ~/.agents/skills（tar 顶层 entry 为 <name>/...）。
-        archive = io.BytesIO()
-        with tarfile.open(fileobj=archive, mode="w") as tar:
-            for skill_dir in builtin_dirs:
-                tar.add(str(skill_dir), arcname=skill_dir.name)
-        archive.seek(0)
+        archive_data = _cached_builtin_skills_archive(builtin_dirs)
         try:
             with docker_operation_source("containers.put_archive", "install_agent_home"):
-                await _to_thread(container.put_archive, GLOBAL_SKILLS_DIR, archive.getvalue())
+                await _to_thread(container.put_archive, GLOBAL_SKILLS_DIR, archive_data)
         except Exception:
             logger.warning("铺设内置 skill 到 ~/.agents/skills 失败", exc_info=True)
             return
@@ -169,6 +167,24 @@ async def install_agent_home(
         f"{{ rm -f {tmp_path}; exit 1; }}"
     )
     await _exec(container, gen_cmd, "gen blade-cli skill")
+
+
+def _cached_builtin_skills_archive(builtin_dirs: list[Path]) -> bytes:
+    """同一 BA 进程内复用不可变内置 skill 包，避免逐用户重复扫描和打包。"""
+    key = tuple(str(path.resolve()) for path in builtin_dirs)
+    with _builtin_skills_archive_lock:
+        cached = _builtin_skills_archive_cache.get(key)
+        if cached is not None:
+            return cached
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode="w") as tar:
+            for skill_dir in builtin_dirs:
+                tar.add(str(skill_dir), arcname=skill_dir.name)
+        data = archive.getvalue()
+        # 内置 skill 路径在进程生命周期内不变；保留单版本避免开发热更新时积累。
+        _builtin_skills_archive_cache.clear()
+        _builtin_skills_archive_cache[key] = data
+        return data
 
 
 async def _reconcile_builtin_skills(

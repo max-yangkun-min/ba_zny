@@ -99,8 +99,6 @@ _AGENT_BOARD_FILE_OP_EVENTS = frozenset({"llm:tool_call:created", "llm:response:
 # session -> agent-board project 的归属在会话生命周期内基本不变，但存在
 # 会话运行中被挂到项目上的场景，所以缓存带 TTL 而不是永久缓存。
 _AGENT_BOARD_PROJECT_CACHE_TTL_SECONDS = 30.0
-
-
 def shared_viewer_room(session_id: str) -> str:
     return f"{session_id}:shared"
 
@@ -342,20 +340,26 @@ class SocketBridge(EventHandler):
                     as_patch=event.type in _COMPACTION_EVENTS,
                 )
 
-        # viewer room: 仍用 projection builder
+        # viewer room 只服务共享会话。非共享会话已经通过 raw event 通道投递，
+        # 再构建一份无人消费的 projection 会在流式高并发下产生显著 CPU 空耗。
+        viewer_enabled = self._session_is_shared()
         if event.type in _VIEWER_PROJECTION_EVENTS:
-            viewer_projection = self._viewer_projection_builder.on_event(event)
-            if viewer_projection is not None and self._session_is_shared():
-                self._emit_projection_result(
-                    viewer_projection,
-                    event,
-                    room=shared_viewer_room(self.session_id),
-                    as_patch=event.type in _COMPACTION_EVENTS,
-                )
+            if viewer_enabled:
+                viewer_projection = self._viewer_projection_builder.on_event(event)
+                if viewer_projection is not None:
+                    self._emit_projection_result(
+                        viewer_projection,
+                        event,
+                        room=shared_viewer_room(self.session_id),
+                        as_patch=event.type in _COMPACTION_EVENTS,
+                    )
 
         if (
-            self._projection_builder.has_pending_deltas()
-            or self._viewer_projection_builder.has_pending_deltas()
+            self._projection_stream_enabled()
+            and self._projection_builder.has_pending_deltas()
+        ) or (
+            viewer_enabled
+            and self._viewer_projection_builder.has_pending_deltas()
         ):
             self._schedule_stream_flush()
 
@@ -389,12 +393,12 @@ class SocketBridge(EventHandler):
         wire = self._to_wire_event(event)
         self._event_buffer.append(wire)
         self._pending_raw_events.append(wire)
-        if event.type in _STREAM_DELTA_EVENTS or (
-            event.type == "llm:tool_call:created" and "arguments_delta" in event.payload
-        ):
-            self._schedule_raw_event_flush()
-        else:
+        # 除 chat:end 外统一进入 50ms 小批次。过去非 delta 事件会立即冲刷，
+        # 高频 tool-call 参数片段因此退化为“一事件一 emit”。
+        if event.type == "chat:end":
             self._flush_raw_events()
+        else:
+            self._schedule_raw_event_flush()
         if event.type == "chat:end":
             self._event_buffer.clear()
 

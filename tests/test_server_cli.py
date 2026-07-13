@@ -16,6 +16,7 @@ def test_cli_uses_fixed_host_and_port(monkeypatch) -> None:
 
     assert called["kwargs"]["host"] == "0.0.0.0"
     assert called["kwargs"]["port"] == 8020
+    assert called["kwargs"]["backlog"] == 2048
     assert called["kwargs"].get("reload") in (None, False)
 
 

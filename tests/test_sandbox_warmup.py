@@ -100,3 +100,46 @@ async def test_warmup_failure_is_not_ready_cached(
     with pytest.raises(RuntimeError, match="docker unavailable"):
         await engine.warmup_user_sandbox("u1")
     assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_warmup_limits_concurrent_docker_initialization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    active = 0
+    max_active = 0
+    all_started = asyncio.Event()
+    release = asyncio.Event()
+
+    class _Provider:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        async def _ensure_container(self, sandbox_type: str) -> None:
+            nonlocal active, max_active
+            del sandbox_type
+            active += 1
+            max_active = max(max_active, active)
+            if active == 2:
+                all_started.set()
+            await release.wait()
+            active -= 1
+
+        async def disconnect(self) -> None:
+            pass
+
+    monkeypatch.setattr(runtime_module, "DockerSandboxProvider", _Provider)
+    monkeypatch.setattr(runtime_module, "build_sandbox_config", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(runtime_module, "_SANDBOX_WARMUP_CONCURRENCY", 2)
+    engine = _WarmupEngine(tmp_path)
+
+    tasks = [
+        asyncio.create_task(engine.warmup_user_sandbox(f"u{index}"))
+        for index in range(5)
+    ]
+    await all_started.wait()
+    await asyncio.sleep(0)
+
+    assert max_active == 2
+    release.set()
+    await asyncio.gather(*tasks)

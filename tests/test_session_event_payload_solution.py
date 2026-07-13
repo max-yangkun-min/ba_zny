@@ -5,6 +5,7 @@ import asyncio
 import pytest
 
 from blade_agent.core.events import Event
+from blade_agent.host.projections.builder import STREAM_DELTA_FLUSH_INTERVAL
 from blade_agent.server.bridge import SocketBridge
 
 
@@ -33,7 +34,7 @@ async def test_socket_turn_events_payload_includes_session_id() -> None:
     )
 
     bridge.on_event(Event(type="loop:turn", session_id="session-1", payload={}))
-    await asyncio.sleep(0)
+    await asyncio.sleep(STREAM_DELTA_FLUSH_INTERVAL + 0.05)
 
     # Main room gets turn:events (raw event forwarding), not turn:start
     turn_events_emissions = [

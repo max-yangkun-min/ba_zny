@@ -18,4 +18,5 @@ fi
 # 自动重载监听到这些写入会重启进程并断开 WebSocket。
 exec uv run uvicorn blade_agent.server.app:create_app \
   --factory \
-  --port 8020
+  --port 8020 \
+  --backlog 2048

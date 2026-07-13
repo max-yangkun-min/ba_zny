@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 import httpx
@@ -116,6 +117,24 @@ class TestLicenseClient:
 
 
 class TestLicenseCache:
+    @pytest.mark.asyncio
+    async def test_concurrent_tokens_share_one_machine_validation(self, monkeypatch):
+        calls = {"n": 0}
+
+        async def handler(request):
+            calls["n"] += 1
+            await asyncio.sleep(0.01)
+            return httpx.Response(200, json={"state": "valid", "validate": True})
+
+        _patch_transport(monkeypatch, handler)
+        client = LicenseClient("http://blade-oauth:19010", "bk-token")
+        tokens = [_tok(sub=f"user-{index}") for index in range(100)]
+
+        await asyncio.gather(*(client.require_valid_license(token) for token in tokens))
+
+        assert calls["n"] == 1
+        assert len(client._cache) == len(tokens)
+
     @pytest.mark.asyncio
     async def test_result_cached_within_token_ttl(self, monkeypatch):
         calls = {"n": 0}

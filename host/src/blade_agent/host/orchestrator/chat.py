@@ -511,17 +511,31 @@ class ChatOrchestrator:
         current_skill: str | None = None
         memory_enabled = bool(getattr(session_info, "memory_enabled", True))
         registry_allowed = solution.skill_tools_enabled if solution is not None else True
+        agents_md_task = (
+            asyncio.create_task(self._sandbox_agents_md_resolver(session_info.id))
+            if self._sandbox_agents_md_resolver is not None
+            else None
+        )
         if (
             self._auto_skill_downloader is not None
             and registry_allowed
             and request.session_id not in self._auto_skill_preloaded_sessions
         ):
             stage_started = time.monotonic()
-            auto_downloaded_skill_ids = await asyncio.to_thread(
-                self._auto_skill_downloader,
-                request.session_id,
-                request.registry_token,
+            auto_download_task = asyncio.create_task(
+                asyncio.to_thread(
+                    self._auto_skill_downloader,
+                    request.session_id,
+                    request.registry_token,
+                )
             )
+            if agents_md_task is not None:
+                auto_downloaded_skill_ids, sandbox_agents_md = await asyncio.gather(
+                    auto_download_task, agents_md_task
+                )
+            else:
+                auto_downloaded_skill_ids = await auto_download_task
+                sandbox_agents_md = None
             self._auto_skill_preloaded_sessions.add(request.session_id)
             prestart_timing["auto_download_skills_ms"] = (
                 time.monotonic() - stage_started
@@ -534,11 +548,8 @@ class ChatOrchestrator:
                     loop_name="root",
                     skill_ids=auto_downloaded_skill_ids,
                 )
-        sandbox_agents_md = (
-            await self._sandbox_agents_md_resolver(session_info.id)
-            if self._sandbox_agents_md_resolver is not None
-            else None
-        )
+        else:
+            sandbox_agents_md = await agents_md_task if agents_md_task is not None else None
         sandbox_skills = (
             await self._sandbox_skills_resolver(session_info.id)
             if self._sandbox_skills_resolver is not None

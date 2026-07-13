@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import math
 import logging
+import math
 import tarfile
 import time
 from collections.abc import AsyncIterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
 from blade_agent.core.protocols.execution import ExecuteResult
@@ -22,6 +23,11 @@ if TYPE_CHECKING:
     import docker.models.containers
 
 _HEARTBEAT_DEBOUNCE_SECS = 60.0
+_DEFAULT_DOCKER_STREAM_MAX_WORKERS = 200
+_DOCKER_STREAM_EXECUTOR = ThreadPoolExecutor(
+    max_workers=_DEFAULT_DOCKER_STREAM_MAX_WORKERS,
+    thread_name_prefix="blade-docker-stream",
+)
 
 
 class DockerExecMixin:
@@ -213,7 +219,13 @@ class DockerExecMixin:
             finally:
                 loop.call_soon_threadsafe(chunk_queue.put_nowait, None)
 
-        consume_future = loop.run_in_executor(None, _consume_stream)
+        # Do not consume Docker's blocking stream in asyncio's default pool.
+        # A long-running/silent command would otherwise occupy one of the
+        # workers shared by every other `asyncio.to_thread` Docker operation.
+        consume_future = loop.run_in_executor(
+            _DOCKER_STREAM_EXECUTOR,
+            _consume_stream,
+        )
 
         try:
             while True:

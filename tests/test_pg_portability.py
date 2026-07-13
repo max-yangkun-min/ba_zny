@@ -865,7 +865,7 @@ def test_port_pool_session_release_reuses_user_block_on_postgresql(
 ) -> None:
     """Session release only returns its lease; the user's publish block stays stable."""
     from blade_agent.host.sessions.index import SessionIndex
-    from blade_agent.services.sandbox_port_pool import SandboxPortPool
+    from blade_agent.services.sandbox_port_pool import DEFAULT_USER_BLOCK_SIZE, SandboxPortPool
 
     monkeypatch.setenv("BLADE_AGENT_HOST_ID", "host-reclaim-fixed")
     idx = SessionIndex(tmp_path / "ws")
@@ -878,7 +878,7 @@ def test_port_pool_session_release_reuses_user_block_on_postgresql(
     old_bindings = pool.allocate("s-old", count=3)
     assert pool.release("s-old") == 3
     assert pool.allocate("s-new", count=3) == old_bindings
-    assert len(pool.list_user_block("user-1")) == 30
+    assert len(pool.list_user_block("user-1")) == DEFAULT_USER_BLOCK_SIZE
 
 
 # ---------------------------------------------------------------------------

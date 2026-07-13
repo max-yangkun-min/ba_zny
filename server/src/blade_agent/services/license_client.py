@@ -18,6 +18,7 @@ license 中途过期时，存量会话凭缓存的 valid 用到自己 token 过�
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import threading
@@ -30,6 +31,11 @@ import jwt
 logger = logging.getLogger(__name__)
 
 _TIMEOUT = 5.0
+_HTTP_LIMITS = httpx.Limits(
+    max_connections=50,
+    max_keepalive_connections=20,
+    keepalive_expiry=30.0,
+)
 # 无法从 token 解析出 exp 时的兜底缓存时长，也作为所有缓存的上限，
 # 保证 license 状态变化最迟这么久后被下游感知。
 _MAX_CACHE_TTL = 300.0
@@ -80,6 +86,13 @@ class LicenseClient:
         # 缓存整机 license 校验结果；key 用登录 token（不同 token 各自计时）。
         self._lock = threading.Lock()
         self._cache: dict[str, tuple[float, LicenseValidateResult]] = {}
+        self._http_client = httpx.AsyncClient(
+            timeout=_TIMEOUT,
+            trust_env=False,
+            limits=_HTTP_LIMITS,
+        )
+        self._validate_inflight: asyncio.Task[LicenseValidateResult] | None = None
+        self._validate_inflight_lock = threading.Lock()
 
     def is_configured(self) -> bool:
         return bool(self._base_url)
@@ -96,8 +109,7 @@ class LicenseClient:
         try:
             # trust_env=False：带 service token 的内部 bo 调用，别被部署/开发 shell 里的
             # HTTP(S)_PROXY 劫持去走代理——否则代理不可达会吞成 unknown 而 fail-open 放行。
-            async with httpx.AsyncClient(timeout=_TIMEOUT, trust_env=False) as client:
-                resp = await client.get(url, headers=headers)
+            resp = await self._http_client.get(url, headers=headers)
         except httpx.HTTPError as exc:
             logger.warning("license validate 网络错误（unknown，交由 fail-close 判定）: %s", exc)
             return LicenseValidateResult(
@@ -122,6 +134,24 @@ class LicenseClient:
             validate=data.get("validate", False),
             message=data.get("message", ""),
         )
+
+    async def aclose(self) -> None:
+        await self._http_client.aclose()
+
+    async def _validate_singleflight(self) -> LicenseValidateResult:
+        """合并同一时刻的整机 license 回源，不改变各 token 的缓存期限。"""
+        with self._validate_inflight_lock:
+            task = self._validate_inflight
+            if task is None or task.done():
+                task = asyncio.create_task(self.validate())
+                self._validate_inflight = task
+        try:
+            return await asyncio.shield(task)
+        finally:
+            if task.done():
+                with self._validate_inflight_lock:
+                    if self._validate_inflight is task:
+                        self._validate_inflight = None
 
     def _cached_valid(self, token: str | None) -> LicenseValidateResult | None:
         """只读地取该 token 未过期的缓存结果（仅 valid 会被缓存，见下）。
@@ -148,7 +178,7 @@ class LicenseClient:
         if cached is not None:
             return cached
 
-        result = await self.validate()
+        result = await self._validate_singleflight()
 
         # 只缓存 valid：unknown 是"暂不确定"，invalid 要允许证书恢复后立刻翻正。
         if result.state == "valid":
@@ -219,3 +249,11 @@ def get_license_client() -> LicenseClient:
 def reset_license_client() -> None:
     global _default_client
     _default_client = None
+
+
+async def close_license_client() -> None:
+    global _default_client
+    client = _default_client
+    _default_client = None
+    if client is not None:
+        await client.aclose()

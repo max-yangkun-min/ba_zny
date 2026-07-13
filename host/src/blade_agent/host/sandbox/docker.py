@@ -274,8 +274,17 @@ class DockerSandboxProvider(
         self._daemon_run_root = _prepare_daemon_run_root(self._user_id)
 
     async def prepare_prompt_agent_home(self) -> Path | None:
-        """临时 HOME 已移除；全局 skill 由持久 HOME 的幂等铺设负责。"""
-        return None
+        """Return the host-visible global skill directory when HOME is bind-mounted.
+
+        Box deployments mount the user's host directory directly at ``/root``.
+        Reading its skill manifests on the host avoids one Docker exec per chat
+        while preserving live visibility of skills installed by the user.
+        Named-volume deployments have no host-visible path and keep the
+        container-read fallback.
+        """
+        if self._user_home_host_path is None:
+            return None
+        return self._user_home_host_path / ".agents" / "skills"
 
     # ------------------------------------------------------------------
     # Docker client（延迟初始化）
@@ -434,6 +443,7 @@ class DockerSandboxProvider(
             _persistent_lock_key(self._user_id, sandbox_type), asyncio.Lock()
         )
         async with lock:
+            created_and_initialized = False
             container = self._containers.get(sandbox_type)
             if container is not None and await self._is_healthy(container):
                 return container
@@ -459,7 +469,7 @@ class DockerSandboxProvider(
                     await self._remove_stale_persistent_container(
                         container, sandbox_type, old_id
                     )
-                    container = await self._create_persistent_container_with_retry(
+                    container, created_and_initialized = await self._create_persistent_container_with_retry(
                         sandbox_type, name
                     )
                 if container.status != "running":
@@ -480,19 +490,20 @@ class DockerSandboxProvider(
                         await self._remove_stale_persistent_container(
                             container, sandbox_type, old_id
                         )
-                        container = await self._create_persistent_container_with_retry(
+                        container, created_and_initialized = await self._create_persistent_container_with_retry(
                             sandbox_type, name
                         )
             except docker.errors.NotFound:
-                container = await self._create_persistent_container_with_retry(
+                container, created_and_initialized = await self._create_persistent_container_with_retry(
                     sandbox_type, name
                 )
 
-            await self._install_blade_cli_binary(container)
-            # 复用已存在的持久容器时也要刷新全局 agent home，否则旧容器或
-            # 内置 skill 更新后 ~/.agents/skills 会过期/缺失（幂等，安全重跑）。
-            await install_agent_home(container)
-            await self._ensure_daemon_started(container)
+            if not created_and_initialized:
+                await self._install_blade_cli_binary(container)
+                # 复用已存在的持久容器时刷新全局 agent home；新建路径已在
+                # _create_container 中完成全部初始化，不再重复 put_archive/exec。
+                await install_agent_home(container)
+                await self._ensure_daemon_started(container)
             container_id: str = container.id or container.short_id or ""
             self._containers[sandbox_type] = container
             self._container_ids[sandbox_type] = container_id
@@ -540,7 +551,7 @@ class DockerSandboxProvider(
         self,
         sandbox_type: str,
         name: str,
-    ) -> docker.models.containers.Container:
+    ) -> tuple[docker.models.containers.Container, bool]:
         """创建持久容器；遇到 name Conflict（并发竞态）时回退到 get(name) 复用。
 
         Docker name conflict 表示同名容器已存在（多 server 实例 / 进程重启同时
@@ -551,14 +562,17 @@ class DockerSandboxProvider(
 
         client = self._get_client()
         try:
-            return await self._create_container(
-                sandbox_type,
-                port_bindings=self._port_bindings,
+            return (
+                await self._create_container(
+                    sandbox_type,
+                    port_bindings=self._port_bindings,
+                ),
+                True,
             )
         except SandboxCreateError as exc:
             cause = exc.__cause__
             if isinstance(cause, docker.errors.APIError) and "Conflict" in str(cause):
-                return await _to_thread(client.containers.get, name)
+                return await _to_thread(client.containers.get, name), False
             raise
 
     async def _install_blade_cli_binary(

@@ -6,6 +6,7 @@ import pytest
 
 from blade_agent.core.events import Event
 from blade_agent.host.projections import TurnProjection
+from blade_agent.host.projections.builder import STREAM_DELTA_FLUSH_INTERVAL
 from blade_agent.server.bridge import (
     SocketBridge,
     projection_room,
@@ -30,8 +31,10 @@ class _FakeSocketServer:
 class _FakeProjectionBuilder:
     def __init__(self, result: object) -> None:
         self._result = result
+        self.events: list[Event] = []
 
     def on_event(self, event: Event) -> object:
+        self.events.append(event)
         return self._result
 
     def has_pending_deltas(self) -> bool:
@@ -69,7 +72,7 @@ async def test_socket_bridge_emits_legacy_projection_only_for_explicit_subscribe
     bridge.on_event(Event(type="loop:turn", session_id="session-1", payload={}))
     connected = False
     bridge.on_event(Event(type="llm:response:done", session_id="session-1", payload={}))
-    await asyncio.sleep(0)
+    await asyncio.sleep(STREAM_DELTA_FLUSH_INTERVAL + 0.01)
 
     assert any(
         event == "turn:start" and room == projection_room("session-1")
@@ -85,6 +88,42 @@ async def test_socket_bridge_emits_legacy_projection_only_for_explicit_subscribe
     assert buffered[0][1]["stream_sequence"] == 1
     assert buffered[1][1]["stream_sequence"] == 2
     assert bridge.get_projection_event_buffer(after_sequence=1) == [buffered[1]]
+
+
+@pytest.mark.asyncio
+async def test_socket_bridge_skips_unshared_viewer_projection() -> None:
+    sio = _FakeSocketServer()
+    viewer_builder = _FakeProjectionBuilder(None)
+    bridge = SocketBridge(
+        sio,
+        "session-1",
+        viewer_projection_builder=viewer_builder,
+        is_session_shared=lambda _session_id: False,
+    )
+
+    bridge.on_event(Event(type="loop:turn", session_id="session-1", payload={}))
+    await asyncio.sleep(0)
+
+    assert viewer_builder.events == []
+
+
+@pytest.mark.asyncio
+async def test_socket_bridge_keeps_shared_viewer_projection() -> None:
+    sio = _FakeSocketServer()
+    projection = _turn_projection("turn-1", "root", sequence=1, status="completed")
+    viewer_builder = _FakeProjectionBuilder(projection)
+    bridge = SocketBridge(
+        sio,
+        "session-1",
+        viewer_projection_builder=viewer_builder,
+        is_session_shared=lambda _session_id: True,
+    )
+
+    bridge.on_event(Event(type="loop:turn", session_id="session-1", payload={}))
+    await asyncio.sleep(0)
+
+    assert [event.type for event in viewer_builder.events] == ["loop:turn"]
+    assert any(room == shared_viewer_room("session-1") for _, _, room in sio.emitted)
 
 
 @pytest.mark.asyncio
@@ -267,24 +306,21 @@ async def test_socket_bridge_emits_compaction_events_as_raw_events() -> None:
             },
         )
     )
+    bridge._flush_raw_events()
     await asyncio.sleep(0)
 
     # Main room now receives raw events via turn:events, not turn:patch
     turn_events_emissions = [
         (event, payload, room) for event, payload, room in sio.emitted if event == "turn:events"
     ]
-    assert len(turn_events_emissions) == 2
-    # Each turn:events batch includes session_id and a list of events
-    for _, payload, room in turn_events_emissions:
-        assert payload["session_id"] == "session-1"
-        assert room == "session-1"
-
-    start_events = turn_events_emissions[0][1]["events"]
-    end_events = turn_events_emissions[1][1]["events"]
-    assert start_events[0]["type"] == "compaction:start"
-    assert start_events[0]["payload"]["compaction_id"] == "cmp-1"
-    assert end_events[0]["type"] == "compaction:end"
-    assert end_events[0]["payload"]["saved_ratio"] == 0.6
+    assert len(turn_events_emissions) == 1
+    _, payload, room = turn_events_emissions[0]
+    assert payload["session_id"] == "session-1"
+    assert room == "session-1"
+    events = payload["events"]
+    assert [event["type"] for event in events] == ["compaction:start", "compaction:end"]
+    assert events[0]["payload"]["compaction_id"] == "cmp-1"
+    assert events[1]["payload"]["saved_ratio"] == 0.6
 
 
 @pytest.mark.asyncio
@@ -293,6 +329,7 @@ async def test_socket_bridge_emits_raw_events_for_ask_user_answer() -> None:
     bridge = SocketBridge(sio, "session-1")
 
     bridge.on_event(Event(type="loop:ask_user_answer", session_id="session-1", payload={"loop_name": "agent:child"}))
+    bridge._flush_raw_events()
     await asyncio.sleep(0)
 
     # Main room now receives raw events via turn:events

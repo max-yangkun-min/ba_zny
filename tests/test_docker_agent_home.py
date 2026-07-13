@@ -68,6 +68,30 @@ async def test_install_agent_home_lays_builtin_flat(tmp_path, monkeypatch):
     assert not any(n.startswith("blade-cli/blade-cli") for n in names)
 
 
+@pytest.mark.asyncio
+async def test_install_agent_home_reuses_builtin_archive(tmp_path, monkeypatch):
+    builtin = tmp_path / "builtin"
+    builtin.mkdir()
+    (builtin / "SKILL.md").write_text("# builtin\n", encoding="utf-8")
+    monkeypatch.setattr(_docker_agent_home, "iter_builtin_skill_dirs", lambda: [builtin])
+    _docker_agent_home._builtin_skills_archive_cache.clear()
+    real_open = _docker_agent_home.tarfile.open
+    builds = 0
+
+    def counting_open(*args, **kwargs):  # noqa: ANN002, ANN003
+        nonlocal builds
+        if kwargs.get("mode") == "w":
+            builds += 1
+        return real_open(*args, **kwargs)
+
+    monkeypatch.setattr(_docker_agent_home.tarfile, "open", counting_open)
+
+    await install_agent_home(_FakeContainer())
+    await install_agent_home(_FakeContainer())
+
+    assert builds == 1
+
+
 class _ReconcileContainer:
     """模拟容器：ls 返回现有目录；grep blade_builtin 对 builtin_flagged 返回 0。"""
 

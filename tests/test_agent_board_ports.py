@@ -19,7 +19,12 @@ from blade_agent.server.deps import (
     get_user_db,
 )
 from blade_agent.server.routes import agent_board as agent_board_routes
-from blade_agent.services.sandbox_port_pool import PortBinding, SandboxPortPoolExhausted
+from blade_agent.services.sandbox_port_pool import (
+    HOST_PORT_END,
+    HOST_PORT_START,
+    PortBinding,
+    SandboxPortPoolExhausted,
+)
 from auth_test_utils import get_current_auth_harness
 
 
@@ -55,7 +60,7 @@ class _ExhaustedPortPool:
 def _assert_default_port_bindings(bindings: list[PortBinding]) -> None:
     assert len(bindings) == 3
     assert all(binding.host_port == binding.container_port for binding in bindings)
-    assert all(21000 <= binding.host_port <= 25000 for binding in bindings)
+    assert all(HOST_PORT_START <= binding.host_port <= HOST_PORT_END for binding in bindings)
 
 
 @pytest.mark.asyncio

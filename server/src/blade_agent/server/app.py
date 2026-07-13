@@ -30,9 +30,10 @@ from blade_agent.host.session_asset_store import SessionAssetStore
 from blade_agent.host.skills.source_paths import resolve_skill_source_paths
 from blade_agent.host.sandbox import run_sandbox_preflight
 from blade_agent.host.tool_host._document_reader_config import describe_document_reader_config
+from blade_agent.services.license_client import close_license_client
 
 from .api_key_middleware import ApiKeyAuthMiddleware, run_flush_loop
-from .auth_setup import get_auth, load_auth_config, resolve_session_secret
+from .auth_setup import close_auth, get_auth, load_auth_config, resolve_session_secret
 from .deps import (
     ensure_all_users_have_pat,
     ensure_user_pat,
@@ -548,6 +549,8 @@ def create_app(
                 await flush_task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
+            await close_license_client()
+            await close_auth()
             engine._network_monitor.stop()
             # 关停前最后 flush 一次，避免丢失最近 5 秒内的 last_used 更新
             try:

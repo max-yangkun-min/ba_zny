@@ -1381,6 +1381,7 @@ async def test_ensure_persistent_container_recreates_stale_worktree_mounts(
     assert len(fake_client.containers.created) == 1
     assert recreated.put_archive_calls
     assert b"echo fresh" in recreated.put_archive_calls[-1][1]
+    assert sum(b"echo fresh" in archive for _, archive in recreated.put_archive_calls) == 1
 
 
 @pytest.mark.asyncio

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import dataclass
 from datetime import date
 from itertools import islice
@@ -23,6 +24,9 @@ if TYPE_CHECKING:
     from ..skills import SkillMeta
 
 logger = logging.getLogger(__name__)
+
+_tool_guidance_cache: dict[tuple[tuple[str, str], ...], str] = {}
+_tool_guidance_cache_lock = threading.Lock()
 
 
 DEFAULT_BASE_PROMPT_COMMON = """\
@@ -391,6 +395,21 @@ class PromptBuilder:
     def _build_tool_guidance(tools: Sequence[ToolSpec | dict[str, Any]]) -> str:
         if not tools:
             return ""
+        cache_key = tuple(
+            (
+                tool.name if isinstance(tool, ToolSpec) else str(tool.get("name", "")),
+                (
+                    tool.description
+                    if isinstance(tool, ToolSpec)
+                    else str(tool.get("description", ""))
+                ),
+            )
+            for tool in tools
+        )
+        with _tool_guidance_cache_lock:
+            cached = _tool_guidance_cache.get(cache_key)
+        if cached is not None:
+            return cached
         llm_visible_names: set[str] = set()
         lines = [
             "<tool-guidance>",
@@ -449,7 +468,12 @@ class PromptBuilder:
                 ]
             )
         lines.append("</tool-guidance>")
-        return "\n".join(lines)
+        result = "\n".join(lines)
+        with _tool_guidance_cache_lock:
+            if len(_tool_guidance_cache) >= 64:
+                _tool_guidance_cache.clear()
+            _tool_guidance_cache[cache_key] = result
+        return result
 
     @staticmethod
     def build_tool_guidance(tools: Sequence[ToolSpec | dict[str, Any]]) -> str:

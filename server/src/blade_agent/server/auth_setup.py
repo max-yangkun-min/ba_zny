@@ -35,8 +35,15 @@ logger = logging.getLogger(__name__)
 
 _OAUTH_CONFIG_YAML_DEFAULT = "configs/oauth_config.yaml"
 _MOCK_AUTO_API_KEY_NAME = "系统自动创建（Mock 模式）"
+_OAUTH_HTTP_TIMEOUT = httpx.Timeout(60.0)
+_OAUTH_HTTP_LIMITS = httpx.Limits(
+    max_connections=20,
+    max_keepalive_connections=20,
+    keepalive_expiry=30.0,
+)
 
 _auth: BladeAuth[User] | None = None
+_auth_http_client: httpx.AsyncClient | None = None
 _VERIFY_PROVISION_CACHE_FRESH_TTL_SECS = float(
     os.environ.get("BLADE_AUTH_VERIFY_CACHE_FRESH_TTL_SECS", "60")
 )
@@ -127,6 +134,16 @@ class BladeAgentProvisioner(LazyProvisioner[User]):
 def init_auth(user_db: UserDB) -> None:
     """app 启动时 eager 构造 BladeAuth。``app.py`` 的 create_app 里调一次。"""
     globals()["_auth"] = _build_auth(user_db)
+
+
+async def close_auth() -> None:
+    """关闭 OAuth 共享连接池；由应用 lifespan 在退出时调用。"""
+    global _auth, _auth_http_client
+    client = _auth_http_client
+    _auth = None
+    _auth_http_client = None
+    if client is not None and not client.is_closed:
+        await client.aclose()
 
 
 def get_auth() -> BladeAuth[User]:
@@ -263,7 +280,18 @@ def _build_auth(user_db: UserDB) -> BladeAuth[User]:
             is_mock_mode=bool(getattr(config.oauth, "mock", False)),
         ),
         me_serializer=_build_me_serializer(user_db),
+        http_client=_get_auth_http_client(),
     )
+
+
+def _get_auth_http_client() -> httpx.AsyncClient:
+    global _auth_http_client
+    if _auth_http_client is None or _auth_http_client.is_closed:
+        _auth_http_client = httpx.AsyncClient(
+            timeout=_OAUTH_HTTP_TIMEOUT,
+            limits=_OAUTH_HTTP_LIMITS,
+        )
+    return _auth_http_client
 
 
 def _build_me_serializer(user_db: UserDB):

@@ -31,7 +31,7 @@ from blade_agent.host.db_models import (
 HOST_PORT_START = 21000
 HOST_PORT_END = 25000
 DEFAULT_ALLOCATION_COUNT = 3
-DEFAULT_USER_BLOCK_SIZE = 30
+DEFAULT_USER_BLOCK_SIZE = 10
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +72,10 @@ class SandboxPortPool:
         self._host_port_end = host_port_end
         self._host_id = get_host_id()
         self._lock = threading.Lock()  # 进程内序列化 allocate/reclaim（单进程部署已充分）
+        # A user's Docker publish block is immutable for the life of this
+        # service. Cache it after the first lookup so chat fallbacks do not
+        # serialize repeated database reads behind the global pool lock.
+        self._user_block_cache: dict[str, tuple[PortBinding, ...]] = {}
 
         if conn is not None:
             engine = sa.create_engine(
@@ -278,34 +282,49 @@ class SandboxPortPool:
         user_id = user_id.strip()
         if not user_id:
             raise ValueError("user_id is required")
-        with self._lock, self._sessionmaker() as s:
-            self._lock_pool(s)
-            block = self._user_block(s, user_id)
-            if not block:
-                unavailable = unavailable_host_ports if unavailable_host_ports is not None else set()
-                ports = _first_contiguous_block_with_probe(
-                    self._free_candidates(s), DEFAULT_USER_BLOCK_SIZE, unavailable
-                )
-                if ports is None:
-                    raise SandboxPortPoolExhausted(
-                        f"端口池已耗尽，无法为用户分配连续 {DEFAULT_USER_BLOCK_SIZE} 个端口"
+        with self._lock:
+            cached = self._user_block_cache.get(user_id)
+            if cached is not None:
+                return list(cached)
+            with self._sessionmaker() as s:
+                self._lock_pool(s)
+                block = self._user_block(s, user_id)
+                if not block:
+                    unavailable = (
+                        unavailable_host_ports
+                        if unavailable_host_ports is not None
+                        else set()
                     )
-                now = time.time()
-                for host_port in ports:
-                    s.execute(
-                        sa.update(SandboxPortPoolRow)
-                        .where(
-                            SandboxPortPoolRow.host_id == self._host_id,
-                            SandboxPortPoolRow.host_port == host_port,
-                            SandboxPortPoolRow.user_id.is_(None),
+                    ports = _first_contiguous_block_with_probe(
+                        self._free_candidates(s), DEFAULT_USER_BLOCK_SIZE, unavailable
+                    )
+                    if ports is None:
+                        raise SandboxPortPoolExhausted(
+                            "端口池已耗尽，无法为用户分配连续 "
+                            f"{DEFAULT_USER_BLOCK_SIZE} 个端口"
                         )
-                        .values(user_id=user_id, allocated_at=now, released_at=None)
-                    )
-                s.commit()
-                block = ports
-            else:
-                s.commit()
-            return [PortBinding(port, port) for port in block]
+                    now = time.time()
+                    for host_port in ports:
+                        s.execute(
+                            sa.update(SandboxPortPoolRow)
+                            .where(
+                                SandboxPortPoolRow.host_id == self._host_id,
+                                SandboxPortPoolRow.host_port == host_port,
+                                SandboxPortPoolRow.user_id.is_(None),
+                            )
+                            .values(
+                                user_id=user_id,
+                                allocated_at=now,
+                                released_at=None,
+                            )
+                        )
+                    s.commit()
+                    block = ports
+                else:
+                    s.commit()
+            bindings = tuple(PortBinding(port, port) for port in block)
+            self._user_block_cache[user_id] = bindings
+            return list(bindings)
 
     def _free_candidates(self, s: Session) -> list[int]:
         rows = s.execute(

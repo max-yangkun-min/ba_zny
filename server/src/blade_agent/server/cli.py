@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 
 DEFAULT_PORT = 8020
+DEFAULT_BACKLOG = 2048
 PORT_ENV_VAR = "BLADE_AGENT_PORT"
 
 
@@ -30,6 +31,7 @@ def main() -> None:
         factory=True,
         host="0.0.0.0",
         port=_server_port(),
+        backlog=DEFAULT_BACKLOG,
         reload=False,
     )
 

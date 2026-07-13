@@ -28,11 +28,16 @@ def _write_skill_doc(skills_dir: Path, dir_name: str | Path, title: str, descrip
 
 
 class _AutoDownloadEngine(EngineSkillMixin):
-    def __init__(self, registry: Any, skill_root: Path) -> None:
+    def __init__(self, registry: Any, skill_root: Path, *, user_id: str | None = None) -> None:
         self._skill_registry = registry
+        self._user_id = user_id
         self._session_manager = SimpleNamespace(
             sandbox_skill_root=lambda session_id: skill_root / session_id
         )
+
+    def get_session(self, session_id: str) -> Any:
+        del session_id
+        return SimpleNamespace(user_id=self._user_id) if self._user_id else None
 
 
 class _AutoDownloadRegistry:
@@ -53,6 +58,9 @@ class _AutoDownloadRegistry:
         installed_only: bool = False,
     ) -> Any:
         self.calls.append((skill_name, dest_dir, registry_token, installed_only))
+        skill_dir = dest_dir / canonical_to_disk(skill_name)
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        (skill_dir / "SKILL.md").write_text(f"# {skill_name}\n", encoding="utf-8")
         return SimpleNamespace(skill_id=skill_name)
 
 
@@ -90,6 +98,23 @@ def test_auto_download_installed_skills_skips_five_or_more(tmp_path: Path) -> No
 
     assert downloaded == []
     assert registry.calls == []
+
+
+def test_auto_download_reuses_same_user_download_across_sessions(tmp_path: Path) -> None:
+    registry = _AutoDownloadRegistry([{"id": "org/skill-a"}])
+    root = tmp_path / "skills"
+    engine = _AutoDownloadEngine(registry, root, user_id="user-1")
+
+    assert engine.auto_download_installed_skills_for_session(
+        "s1", registry_token="token"
+    ) == ["org/skill-a"]
+    assert engine.auto_download_installed_skills_for_session(
+        "s2", registry_token="token"
+    ) == ["org/skill-a"]
+
+    assert len(registry.calls) == 1
+    copied = root / "s2" / canonical_to_disk("org/skill-a") / "SKILL.md"
+    assert copied.read_text(encoding="utf-8") == "# org/skill-a\n"
 
 
 def test_skill_registry_search_prefers_session_then_builtin(tmp_path: Path) -> None:

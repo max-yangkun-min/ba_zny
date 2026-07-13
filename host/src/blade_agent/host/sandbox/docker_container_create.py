@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ._docker_agent_home import install_agent_home
+from ._docker_stats import docker_operation_source
 from ._docker_persistent import (
     LABEL_PERSISTENT,
     LABEL_USER_ID,
@@ -167,10 +168,11 @@ class DockerContainerCreateMixin:
                 for host_port, container_port in port_bindings
             }
         try:
-            container = await _to_thread(
-                client.containers.run,
-                **run_kwargs,
-            )
+            with docker_operation_source("containers.run", "sandbox_create"):
+                container = await _to_thread(
+                    client.containers.run,
+                    **run_kwargs,
+                )
         except docker.errors.APIError as exc:
             if "storage_opt" in run_kwargs and "storage-opt" in str(exc).lower():
                 logger.warning(
@@ -179,10 +181,11 @@ class DockerContainerCreateMixin:
                 )
                 run_kwargs.pop("storage_opt")
                 try:
-                    container = await _to_thread(
-                        client.containers.run,
-                        **run_kwargs,
-                    )
+                    with docker_operation_source("containers.run", "sandbox_create_retry"):
+                        container = await _to_thread(
+                            client.containers.run,
+                            **run_kwargs,
+                        )
                 except docker.errors.ImageNotFound:
                     raise SandboxCreateError(
                         f"沙盒镜像 '{image}' 不存在，请先构建: docker build -t {image} <dockerfile-path>"

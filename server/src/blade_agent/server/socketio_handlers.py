@@ -57,6 +57,7 @@ from blade_agent.server.deps import (
 )
 from blade_agent.server.env_validation import coerce_runtime_env
 from blade_agent.server.session_access import extract_session_access_host
+from blade_agent.server.observability import observe_stage
 from blade_agent.server.routes.sessions_helpers import ensure_session_user_home
 from blade_agent.server.socket_schemas import (
     ChatAppend,
@@ -424,10 +425,14 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         )
         async def _warmup() -> None:
             try:
-                bindings = get_sandbox_port_pool().ensure_user_block(user_id)
-                await get_engine().warmup_user_sandbox(
-                    user_id, source="connect", port_bindings=bindings
-                )
+                with observe_stage("sandbox_port_block"):
+                    bindings = await asyncio.to_thread(
+                        get_sandbox_port_pool().ensure_user_block, user_id
+                    )
+                with observe_stage("sandbox_warmup_total"):
+                    await get_engine().warmup_user_sandbox(
+                        user_id, source="connect", port_bindings=bindings
+                    )
             except Exception:
                 log.warning("sandbox warmup failed: user=%s source=connect", user_id, exc_info=True)
 

@@ -31,6 +31,8 @@ from .tool_host import (
 logger = logging.getLogger(__name__)
 
 _DEFAULT_USER_FILES_ROOT = "/opt/box/files/users"
+_SANDBOX_WARMUP_CONCURRENCY = 8
+_SANDBOX_WARMUP_READY_TTL_SECONDS = 600.0
 
 
 def _resolve_user_home_host_path(session: Any | None) -> Path | None:
@@ -99,39 +101,56 @@ class EngineRuntimeMixin:
             return
 
         async def _run() -> None:
-            started = time.monotonic()
-            session = SimpleNamespace(user_id=user_id)
-            user_home = self._resolve_user_home_host_path(session)
-            if user_home is None:
-                user_home = self._session_manager.local_user_home(user_id)
-            self._session_manager.register_user_home(user_id, user_home)
-            workspace = user_home / "智能助手工作空间" / ".warmup"
-            workspace.mkdir(parents=True, exist_ok=True)
-            provider = DockerSandboxProvider(
-                workspace,
-                skills_root=self._sandbox_skills_root,
-                image=self._config.sandbox_image,
-                session_id=".warmup",
-                config=build_sandbox_config(
-                    self._config,
-                    network_env=self._network_monitor.current,
-                ),
-                user_id=user_id,
-                user_home_host_path=user_home,
-                port_bindings=port_bindings,
-            )
-            try:
-                await provider._ensure_container(sandbox_type)
-                ready_until[key] = time.monotonic() + 60.0
-                logger.info(
-                    "sandbox warmup ready: user=%s type=%s source=%s elapsed_ms=%.1f",
-                    user_id,
-                    sandbox_type,
-                    source,
-                    (time.monotonic() - started) * 1000,
+            queued_at = time.monotonic()
+            semaphore = getattr(self, "_sandbox_warmup_semaphore", None)
+            if semaphore is None:
+                semaphore = self._sandbox_warmup_semaphore = asyncio.Semaphore(
+                    _SANDBOX_WARMUP_CONCURRENCY
                 )
-            finally:
-                await provider.disconnect()
+            async with semaphore:
+                started = time.monotonic()
+                queue_ms = (started - queued_at) * 1000
+                session = SimpleNamespace(user_id=user_id)
+                user_home = self._resolve_user_home_host_path(session)
+                if user_home is None:
+                    user_home = self._session_manager.local_user_home(user_id)
+                self._session_manager.register_user_home(user_id, user_home)
+                workspace = user_home / "智能助手工作空间" / ".warmup"
+                workspace.mkdir(parents=True, exist_ok=True)
+                provider = DockerSandboxProvider(
+                    workspace,
+                    skills_root=self._sandbox_skills_root,
+                    image=self._config.sandbox_image,
+                    session_id=".warmup",
+                    config=build_sandbox_config(
+                        self._config,
+                        network_env=self._network_monitor.current,
+                    ),
+                    user_id=user_id,
+                    user_home_host_path=user_home,
+                    port_bindings=port_bindings,
+                )
+                try:
+                    await provider._ensure_container(sandbox_type)
+                    # Connection warmup must remain valid through the normal
+                    # pre-chat idle window. Tool execution still performs its
+                    # own strong ensure, so this only suppresses duplicate
+                    # best-effort warmups from reconnect/chat fallbacks.
+                    ready_until[key] = (
+                        time.monotonic() + _SANDBOX_WARMUP_READY_TTL_SECONDS
+                    )
+                    logger.info(
+                        "sandbox warmup ready: user=%s type=%s source=%s "
+                        "queue_ms=%.1f run_ms=%.1f total_ms=%.1f",
+                        user_id,
+                        sandbox_type,
+                        source,
+                        queue_ms,
+                        (time.monotonic() - started) * 1000,
+                        (time.monotonic() - queued_at) * 1000,
+                    )
+                finally:
+                    await provider.disconnect()
 
         task = asyncio.create_task(_run())
         tasks[key] = task
