@@ -140,6 +140,31 @@ def test_persistent_create_uses_stable_name_labels_volume_and_limits(
     assert labels[LABEL_TYPE] == "default"  # type: ignore[index]
 
 
+def test_persistent_create_remaps_user_home_to_host_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_docker_errors(monkeypatch)
+    app_root = tmp_path / "app"
+    user_home = app_root / "workspace" / "users" / "user-1"
+    session_root = user_home / "智能助手工作空间" / "session-1"
+    app_root.mkdir()
+    monkeypatch.chdir(app_root)
+    monkeypatch.setenv("BLADE_AGENT_HOST_DIR", "/host/box-stack")
+
+    client = FakeDockerClient()
+    p = provider(session_root, client, user_home_host_path=user_home)
+
+    asyncio.run(p._ensure_container("default"))
+
+    run_kwargs = client.containers.run_calls[0]
+    assert run_kwargs["volumes"]["/host/box-stack/workspace/users/user-1"] == {  # type: ignore[index]
+        "bind": "/root",
+        "mode": "rw",
+    }
+    assert "/app/workspace/users/user-1" not in run_kwargs["volumes"]  # type: ignore[operator]
+
+
 def test_persistent_reuses_stopped_container(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     patch_docker_errors(monkeypatch)
     monkeypatch.setattr(

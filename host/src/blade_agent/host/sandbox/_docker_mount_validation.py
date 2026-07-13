@@ -12,6 +12,7 @@ from .docker_bg import BACKGROUND_MOUNT_PATH, SUPERVISOR_CONTAINER_PATH
 from .docker_runtime import (
     current_container_id,
     load_current_container_mounts,
+    resolve_host_bind_path,
     resolve_mount_source,
     safe_resolve_dir,
 )
@@ -124,5 +125,13 @@ def expected_persistent_mount_sources(
             raise create_error_cls(str(exc)) from exc
         expected[SKILLS_MOUNT_PATH] = skills_str
     if provider._user_home_host_path is not None:
-        expected[CONTAINER_HOME] = str(Path(provider._user_home_host_path))
+        try:
+            user_home_source = resolve_host_bind_path(
+                Path(provider._user_home_host_path),
+                provider._get_client(),
+                "user_home_host_path",
+            )
+        except ValueError as exc:
+            raise create_error_cls(str(exc)) from exc
+        expected[CONTAINER_HOME] = str(user_home_source)
     return expected
