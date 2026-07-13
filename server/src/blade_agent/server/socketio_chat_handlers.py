@@ -41,6 +41,8 @@ from blade_agent.server.socketio_handlers import (
     _is_session_owned_by_current_service,
     _recent_raw_terminal_events,
     remember_raw_terminal_event,
+    get_socket_session_route_proxy,
+    log_socket_session_route,
 )
 
 log = logging.getLogger(__name__)
@@ -88,19 +90,58 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             return
         owned_here, owner_service_url = _is_session_owned_by_current_service(session_id)
         if not owned_here:
-            await sio.emit(
-                "system:error",
-                {
-                    "message": "Session belongs to another Blade Agent service",
-                    "session_id": err_sid,
-                    "route": {
-                        "session_id": session_id,
-                        "service_url": owner_service_url,
-                    },
-                },
-                to=sid,
+            log_socket_session_route(
+                event="chat:send",
+                session_id=session_id,
+                owner_service_url=owner_service_url,
+                action="proxy",
+                sid=sid,
             )
+            if owner_service_url is None:
+                await sio.emit(
+                    "system:error",
+                    {
+                        "message": "Session route owner is unknown",
+                        "session_id": err_sid,
+                        "route": {"session_id": session_id, "service_url": owner_service_url},
+                    },
+                    to=sid,
+                )
+                return
+            try:
+                await get_socket_session_route_proxy().chat_send(
+                    sio=sio,
+                    sid=sid,
+                    payload=data,
+                    session_id=session_id,
+                    service_url=owner_service_url,
+                )
+            except Exception as exc:
+                log.warning(
+                    "socket session route chat_send failed: sid=%s session=%s owner=%s error=%s",
+                    sid,
+                    session_id,
+                    owner_service_url,
+                    exc,
+                    exc_info=True,
+                )
+                await sio.emit(
+                    "system:error",
+                    {
+                        "message": "Session owner service unavailable",
+                        "session_id": err_sid,
+                        "route": {"session_id": session_id, "service_url": owner_service_url},
+                    },
+                    to=sid,
+                )
             return
+        log_socket_session_route(
+            event="chat:send",
+            session_id=session_id,
+            owner_service_url=owner_service_url,
+            action="local",
+            sid=sid,
+        )
         if not isinstance(session_id, str) or not await _require_session_owner(sio, sid, session_id):
             await sio.emit(
                 "system:error",

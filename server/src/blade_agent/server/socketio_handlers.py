@@ -56,6 +56,7 @@ from blade_agent.server.env_validation import coerce_runtime_env
 from blade_agent.server.session_access import extract_session_access_host
 from blade_agent.server.observability import observe_stage
 from blade_agent.server.session_service_routes import current_service_url_from_env
+from blade_agent.server.socket_session_route_proxy import SocketSessionRouteProxy
 from blade_agent.server.routes.sessions_helpers import ensure_session_user_home
 from blade_agent.server.socket_schemas import (
     ChatAppend,
@@ -283,6 +284,20 @@ def remember_raw_terminal_event(session_id: str, payload: dict[str, Any]) -> Non
         _recent_raw_terminal_events.popitem(last=False)
 
 
+_socket_session_route_proxy = SocketSessionRouteProxy()
+# 会话结束后短暂保留最近 N 个 session 的 projection 终态重放缓存，覆盖
+# 「断线期间刚好结束」——重连订阅带 after_sequence 时可补发 chat:end 等
+# 终态事件。有界 LRU，避免无限增长。
+_recent_projection_replays: OrderedDict[
+    str, list[tuple[str, dict[str, Any]]]
+] = OrderedDict()
+_RECENT_PROJECTION_REPLAY_LIMIT = 32
+
+
+def get_socket_session_route_proxy() -> SocketSessionRouteProxy:
+    return _socket_session_route_proxy
+
+
 def update_active_bridge_shared(session_id: str, shared: bool) -> None:
     bridge = _active_socket_bridges.get(session_id)
     if bridge is not None:
@@ -351,6 +366,29 @@ def _is_session_owned_by_current_service(session_id: str) -> tuple[bool, str | N
     if target is None or target.rstrip("/") == current.rstrip("/"):
         return True, target
     return False, target
+
+
+def log_socket_session_route(
+    *,
+    event: str,
+    session_id: str,
+    owner_service_url: str | None,
+    action: str,
+    sid: str,
+) -> None:
+    current_service_url = current_service_url_from_env()
+    if current_service_url is None:
+        return
+    log.info(
+        "socket session route event=%s first_hop=%s owner=%s action=%s session=%s sid=%s",
+        event,
+        current_service_url,
+        owner_service_url or "-",
+        action,
+        session_id,
+        sid,
+    )
+
 
 def register_handlers(sio: socketio.AsyncServer) -> None:
     """Register all Socket.IO event handlers."""
@@ -474,6 +512,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             sid,
             None if lifetime_ms is None else round(lifetime_ms, 3),
         )
+        await _socket_session_route_proxy.disconnect(sid)
         await workspace_watchers.disconnect(sid)
         entry = _asr_bridges.pop(sid, None)
         if entry is not None:
@@ -491,14 +530,48 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         session_id = payload.session_id
         owned_here, owner_service_url = _is_session_owned_by_current_service(session_id)
         if not owned_here:
-            return {
-                "ok": False,
-                "message": "Session belongs to another Blade Agent service",
-                "route": {
-                    "session_id": session_id,
-                    "service_url": owner_service_url,
-                },
-            }
+            log_socket_session_route(
+                event="session:subscribe",
+                session_id=session_id,
+                owner_service_url=owner_service_url,
+                action="proxy",
+                sid=sid,
+            )
+            if owner_service_url is None:
+                return {
+                    "ok": False,
+                    "message": "Session route owner is unknown",
+                    "route": {"session_id": session_id, "service_url": owner_service_url},
+                }
+            try:
+                return await _socket_session_route_proxy.subscribe(
+                    sio=sio,
+                    sid=sid,
+                    payload=payload.model_dump(mode="python", exclude_none=True),
+                    session_id=session_id,
+                    service_url=owner_service_url,
+                )
+            except Exception as exc:
+                log.warning(
+                    "socket session route subscribe failed: sid=%s session=%s owner=%s error=%s",
+                    sid,
+                    session_id,
+                    owner_service_url,
+                    exc,
+                    exc_info=True,
+                )
+                return {
+                    "ok": False,
+                    "message": "Session owner service unavailable",
+                    "route": {"session_id": session_id, "service_url": owner_service_url},
+                }
+        log_socket_session_route(
+            event="session:subscribe",
+            session_id=session_id,
+            owner_service_url=owner_service_url,
+            action="local",
+            sid=sid,
+        )
         access_level = await _resolve_session_access_level(sio, sid, session_id)
         if access_level is None:
             await sio.emit(
@@ -576,6 +649,58 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         results: list[dict[str, Any]] = []
         for item in payload.sessions:
             session_id = item.session_id
+            owned_here, owner_service_url = _is_session_owned_by_current_service(session_id)
+            if not owned_here:
+                log_socket_session_route(
+                    event="session:subscribe_batch",
+                    session_id=session_id,
+                    owner_service_url=owner_service_url,
+                    action="proxy",
+                    sid=sid,
+                )
+                if owner_service_url is None:
+                    results.append(
+                        {
+                            "session_id": session_id,
+                            "ok": False,
+                            "message": "Session route owner is unknown",
+                        }
+                    )
+                    continue
+                try:
+                    result = await _socket_session_route_proxy.subscribe(
+                        sio=sio,
+                        sid=sid,
+                        payload=item.model_dump(mode="python", exclude_none=True),
+                        session_id=session_id,
+                        service_url=owner_service_url,
+                    )
+                except Exception as exc:
+                    log.warning(
+                        "socket session route subscribe_batch failed: sid=%s session=%s owner=%s error=%s",
+                        sid,
+                        session_id,
+                        owner_service_url,
+                        exc,
+                        exc_info=True,
+                    )
+                    results.append(
+                        {
+                            "session_id": session_id,
+                            "ok": False,
+                            "message": "Session owner service unavailable",
+                        }
+                    )
+                else:
+                    results.append(result if isinstance(result, dict) else {"session_id": session_id, "ok": True})
+                continue
+            log_socket_session_route(
+                event="session:subscribe_batch",
+                session_id=session_id,
+                owner_service_url=owner_service_url,
+                action="local",
+                sid=sid,
+            )
             access_level = await _resolve_session_access_level(sio, sid, session_id)
             if access_level is None:
                 results.append({"session_id": session_id, "ok": False, "message": "Access denied"})
@@ -607,6 +732,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         await sio.leave_room(sid, session_id)
         await sio.leave_room(sid, shared_viewer_room(session_id))
         await sio.leave_room(sid, status_room(session_id))
+        await _socket_session_route_proxy.unsubscribe(sid=sid, session_id=session_id)
         await workspace_watchers.unsubscribe(sid, session_id)
 
     register_agent_board_socket_handlers(sio, validate_socket_payload)
@@ -734,7 +860,52 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if payload is None:
             return {"status": "error", "message": "Invalid stop request"}
         session_id = payload.session_id
-        if not isinstance(session_id, str) or not await _require_session_owner(sio, sid, session_id):
+        if not isinstance(session_id, str):
+            await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
+            return {"status": "error", "message": "Access denied for session"}
+        owned_here, owner_service_url = _is_session_owned_by_current_service(session_id)
+        if not owned_here:
+            log_socket_session_route(
+                event="chat:stop",
+                session_id=session_id,
+                owner_service_url=owner_service_url,
+                action="proxy",
+                sid=sid,
+            )
+            if owner_service_url is None:
+                await sio.emit("system:error", {"message": "Session route owner is unknown"}, to=sid)
+                return {"status": "error", "message": "Session route owner is unknown"}
+            try:
+                return await _socket_session_route_proxy.chat_stop(
+                    sio=sio,
+                    sid=sid,
+                    payload=payload.model_dump(mode="python", exclude_none=True),
+                    session_id=session_id,
+                    service_url=owner_service_url,
+                )
+            except Exception as exc:
+                log.warning(
+                    "socket session route stop failed: sid=%s session=%s owner=%s error=%s",
+                    sid,
+                    session_id,
+                    owner_service_url,
+                    exc,
+                    exc_info=True,
+                )
+                await sio.emit(
+                    "system:error",
+                    {"message": "Session owner service unavailable"},
+                    to=sid,
+                )
+                return {"status": "error", "message": "Session owner service unavailable"}
+        log_socket_session_route(
+            event="chat:stop",
+            session_id=session_id,
+            owner_service_url=owner_service_url,
+            action="local",
+            sid=sid,
+        )
+        if not await _require_session_owner(sio, sid, session_id):
             await sio.emit("system:error", {"message": "Access denied for session"}, to=sid)
             return {"status": "error", "message": "Access denied for session"}
         bg = get_background_sessions()

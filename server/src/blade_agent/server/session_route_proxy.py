@@ -8,7 +8,7 @@ from urllib.parse import urljoin
 
 import httpx
 from starlette.datastructures import Headers
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 
@@ -22,9 +22,11 @@ logger = logging.getLogger(__name__)
 
 HOP_BY_HOP_HEADERS = {
     "connection",
+    "date",
     "keep-alive",
     "proxy-authenticate",
     "proxy-authorization",
+    "server",
     "te",
     "trailer",
     "transfer-encoding",
@@ -66,7 +68,23 @@ class SessionRouteProxy:
             return await call_next(request)
         target = self._store.target_for_session(session_id)
         if target is None or _same_service(target.service_url, self._current_service_url):
+            logger.info(
+                "session route first_hop=%s owner=%s action=local session=%s method=%s path=%s",
+                self._current_service_url,
+                target.service_url if target is not None else "-",
+                session_id,
+                request.method,
+                request.url.path,
+            )
             return await call_next(request)
+        logger.info(
+            "session route first_hop=%s owner=%s action=proxy session=%s method=%s path=%s",
+            self._current_service_url,
+            target.service_url,
+            session_id,
+            request.method,
+            request.url.path,
+        )
         return await self._proxy(request, target.service_url, session_id)
 
     async def _proxy(self, request: Request, service_url: str, session_id: str) -> Response:
@@ -77,13 +95,23 @@ class SessionRouteProxy:
         headers["x-blade-agent-routed-session"] = session_id
         headers["x-blade-agent-route-from"] = self._current_service_url or ""
         try:
+            body = await request.body()
             req = self._client.build_request(
                 request.method,
                 target_url,
                 headers=headers,
-                content=request.stream(),
+                content=body,
             )
             resp = await self._client.send(req, stream=True)
+        except ClientDisconnect:
+            logger.debug(
+                "session route proxy client disconnected: session=%s target=%s method=%s path=%s",
+                session_id,
+                service_url,
+                request.method,
+                request.url.path,
+            )
+            return Response("client disconnected", status_code=499)
         except httpx.HTTPError as exc:
             logger.warning(
                 "session route proxy failed: session=%s target=%s method=%s path=%s error=%s",
