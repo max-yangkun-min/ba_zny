@@ -35,13 +35,11 @@ type AuthApiMock = {
 async function loadAuthStore(options: {
   authApi?: Partial<AuthApiMock>
   reconnect?: ReturnType<typeof vi.fn>
-  fetchSessions?: ReturnType<typeof vi.fn>
   resetSessions?: ReturnType<typeof vi.fn>
 }) {
   vi.resetModules()
 
   const reconnect = options.reconnect ?? vi.fn()
-  const fetchSessions = options.fetchSessions ?? vi.fn().mockResolvedValue(undefined)
   const resetSessions = options.resetSessions ?? vi.fn()
   const authApi: AuthApiMock = {
     getMe: options.authApi?.getMe ?? vi.fn(),
@@ -55,14 +53,13 @@ async function loadAuthStore(options: {
   vi.doMock("../../../src/react/stores/./session-store", () => ({
     useSessionStore: {
       getState: () => ({
-        fetchSessions,
         reset: resetSessions,
       }),
     },
   }))
 
   const module = await import("../../../src/react/stores/./auth-store")
-  return { useAuthStore: module.useAuthStore, authApi, reconnect, fetchSessions, resetSessions }
+  return { useAuthStore: module.useAuthStore, authApi, reconnect, resetSessions }
 }
 
 describe("auth store", () => {
@@ -86,7 +83,7 @@ describe("auth store", () => {
   })
 
   it("keeps cookie hydration out of persisted storage", async () => {
-    const { useAuthStore, authApi, reconnect, fetchSessions } = await loadAuthStore({})
+    const { useAuthStore, authApi, reconnect } = await loadAuthStore({})
     authApi.getMe.mockResolvedValue({
       id: "cookie-user-id",
       username: "cookie-user",
@@ -105,7 +102,6 @@ describe("auth store", () => {
     })
     expect(globalThis.localStorage.getItem("agent-auth")).toBeNull()
     expect(reconnect).toHaveBeenCalledTimes(1)
-    expect(fetchSessions).toHaveBeenCalledTimes(1)
   })
 
   it("keeps persisted bearer state valid via checkAuth", async () => {

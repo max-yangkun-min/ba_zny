@@ -37,16 +37,46 @@
         "import": "./dist/react/index.js"
       },
       "./style.css": "./dist/style.css",
-      "./chat": "./dist/react/components/chat/index.js",
-      "./plan": "./dist/react/components/plan/index.js",
-      "./session": "./dist/react/components/session/index.js",
-      "./workspace": "./dist/react/components/workspace/index.js",
-      "./api/sessions": "./dist/react/api/sessions.js",
-      "./api/published-apps": "./dist/react/api/published-apps.js",
-      "./cards/register": "./dist/react/cards/register.js",
-      "./devtools/bridge-devtools": "./dist/react/devtools/bridge-devtools/index.js",
-      "./components/session": "./dist/react/components/session/index.js",
-      "./components/workspace": "./dist/react/components/workspace/index.js"
+      "./chat": {
+        "types": "./dist/react/components/chat/index.d.ts",
+        "import": "./dist/react/components/chat/index.js"
+      },
+      "./plan": {
+        "types": "./dist/react/components/plan/index.d.ts",
+        "import": "./dist/react/components/plan/index.js"
+      },
+      "./session": {
+        "types": "./dist/react/components/session/index.d.ts",
+        "import": "./dist/react/components/session/index.js"
+      },
+      "./workspace": {
+        "types": "./dist/react/components/workspace/index.d.ts",
+        "import": "./dist/react/components/workspace/index.js"
+      },
+      "./api/sessions": {
+        "types": "./dist/react/api/sessions.d.ts",
+        "import": "./dist/react/api/sessions.js"
+      },
+      "./api/published-apps": {
+        "types": "./dist/react/api/published-apps.d.ts",
+        "import": "./dist/react/api/published-apps.js"
+      },
+      "./cards/register": {
+        "types": "./dist/react/cards/register.d.ts",
+        "import": "./dist/react/cards/register.js"
+      },
+      "./devtools/bridge-devtools": {
+        "types": "./dist/react/devtools/bridge-devtools/index.d.ts",
+        "import": "./dist/react/devtools/bridge-devtools/index.js"
+      },
+      "./components/session": {
+        "types": "./dist/react/components/session/index.d.ts",
+        "import": "./dist/react/components/session/index.js"
+      },
+      "./components/workspace": {
+        "types": "./dist/react/components/workspace/index.d.ts",
+        "import": "./dist/react/components/workspace/index.js"
+      }
     }
   },
   "files": [
@@ -56,8 +86,9 @@
     "README.md"
   ],
   "scripts": {
-    "build": "tsup && cp -R src/react/assets dist/react/assets && pnpm run build:css",
+    "build": "tsup && pnpm run build:dts && cp -R src/react/assets dist/react/assets && pnpm run build:css",
     "build:css": "tailwindcss -i src/react/style.css -o dist/style.css --minify",
+    "build:dts": "node node_modules/typescript-native/bin/tsc --project tsconfig.build.json && node scripts/rewrite-dts-imports.mjs",
     "gen:types": "node scripts/gen-types.mjs",
     "gen:types:check": "node scripts/gen-types.mjs && git diff --exit-code src/client/types/",
     "typecheck": "node node_modules/typescript-native/bin/tsc --noEmit",
