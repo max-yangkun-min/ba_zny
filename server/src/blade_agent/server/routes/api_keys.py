@@ -71,10 +71,13 @@ def _to_public(record: ApiKeyRecord) -> ApiKeyPublic:
 
 
 @router.get("/", response_model=list[ApiKeyPublic])
-def list_api_keys(
-    user_id: str = Depends(deps.get_current_user_id),
+async def list_api_keys(
+    current_auth: AuthenticatedUser = Depends(deps.get_current_auth),
     store: ApiKeyStore = Depends(deps.get_api_key_store),
 ) -> list[ApiKeyPublic]:
+    user_id = current_auth.user_id
+    if not get_auth().config.oauth.mock:
+        deps.ensure_user_pat(user_id, bearer_token=current_auth.token)
     items = [_to_public(item) for item in store.list_active(user_id)]
     # 注：Gitea PAT 不再作为虚拟 GIT_ACCESS_TOKEN 行混进 API Keys 列表——它是 bo 经纪人
     # 托管的 git 凭证，统一在「环境变量」面板以 GITEA_URL/GITEA_TOKEN 露出、并由 deps
