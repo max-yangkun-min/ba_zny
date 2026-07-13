@@ -375,14 +375,14 @@ async def test_daemon_cached_ping_failure_restores_recovered_client(
 
 
 @pytest.mark.asyncio
-async def test_daemon_existing_socket_is_scoped_to_requested_container(
+async def test_daemon_socket_is_shared_in_user_sandbox(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _FakeDaemonClient.instances = []
     provider = DockerSandboxProvider(
         root=tmp_path,
         image="blade-sandbox:default",
-        session_id="session-daemon-isolation",
+        session_id="session-daemon-shared",
         config=SandboxConfig(image="blade-sandbox:default", daemon_enabled=True),
     )
     container_a = _FakeContainer()
@@ -406,13 +406,13 @@ async def test_daemon_existing_socket_is_scoped_to_requested_container(
 
     recovered = await provider._ensure_daemon(container=container_a)
 
-    assert start_calls == ["cid-a"]
+    assert start_calls == []
     assert recovered.socket_path == provider._host_daemon_socket_path(container_a.id)
-    assert recovered.socket_path != provider._host_daemon_socket_path(container_b.id)
+    assert recovered.socket_path == provider._host_daemon_socket_path(container_b.id)
     assert provider._daemon_clients[container_a.id] is recovered
 
 
-def test_daemon_socket_filename_uses_short_container_hash(tmp_path: Path) -> None:
+def test_daemon_socket_filename_is_stable_for_user_sandbox(tmp_path: Path) -> None:
     provider = DockerSandboxProvider(
         root=tmp_path,
         image="blade-sandbox:default",
@@ -423,10 +423,8 @@ def test_daemon_socket_filename_uses_short_container_hash(tmp_path: Path) -> Non
 
     path = provider._host_daemon_socket_path(container_id)
 
-    assert path.name.startswith("blade-daemon-")
-    assert path.name.endswith(".sock")
+    assert path.name == "blade-daemon.sock"
     assert container_id not in path.name
-    assert len(path.name) == len("blade-daemon-000000000000.sock")
 
 
 def test_baked_agents_md_cache_key_tracks_container_generation(tmp_path: Path) -> None:

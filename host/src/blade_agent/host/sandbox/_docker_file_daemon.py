@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import importlib
 import io
 import json
@@ -16,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from blade_agent.core.protocols.execution import LsEntry
 
+from ..container_paths import WORKSPACE_PARENT_PATH
 from ._daemon_client import SandboxDaemonClient, SandboxDaemonError
 from ._docker_stats import (
     docker_operation_source,
@@ -36,6 +36,8 @@ BAKED_AGENTS_MD_PATH = "/opt/blade/sandbox-meta/AGENTS.md"
 DAEMON_MOUNT_PATH = "/var/blade/daemon"
 DAEMON_SOCKET_FILENAME = "blade-daemon.sock"
 DAEMON_LOG_FILENAME = "blade-daemon.log"
+DAEMON_PID_FILENAME = "blade-daemon.pid"
+DAEMON_LOCK_DIRNAME = "blade-daemon.lock"
 DAEMON_READY_TTL_SECONDS = 30.0
 
 
@@ -238,27 +240,28 @@ class DockerFileDaemonMixin:
         ]
 
     def _daemon_file_suffix(self, container_id: str | None) -> str:
-        if not container_id:
-            return ""
-        digest = hashlib.sha256(container_id.encode("utf-8")).hexdigest()[:12]
-        return f"-{digest}"
+        del container_id
+        return ""
 
     def _host_daemon_socket_path(self, container_id: str | None = None) -> Path:
-        return self._daemon_run_root / (
-            f"blade-daemon{self._daemon_file_suffix(container_id)}.sock"
-        )
+        del container_id
+        return self._daemon_run_root / DAEMON_SOCKET_FILENAME
 
     def _container_daemon_socket_path(self, container_id: str | None = None) -> str:
-        return (
-            f"{DAEMON_MOUNT_PATH}/"
-            f"blade-daemon{self._daemon_file_suffix(container_id)}.sock"
-        )
+        del container_id
+        return f"{DAEMON_MOUNT_PATH}/{DAEMON_SOCKET_FILENAME}"
 
     def _container_daemon_log_path(self, container_id: str | None = None) -> str:
-        return (
-            f"{DAEMON_MOUNT_PATH}/"
-            f"blade-daemon{self._daemon_file_suffix(container_id)}.log"
-        )
+        del container_id
+        return f"{DAEMON_MOUNT_PATH}/{DAEMON_LOG_FILENAME}"
+
+    def _container_daemon_pid_path(self, container_id: str | None = None) -> str:
+        del container_id
+        return f"{DAEMON_MOUNT_PATH}/{DAEMON_PID_FILENAME}"
+
+    def _container_daemon_lock_path(self, container_id: str | None = None) -> str:
+        del container_id
+        return f"{DAEMON_MOUNT_PATH}/{DAEMON_LOCK_DIRNAME}"
 
     async def _maybe_get_daemon_client(
         self,
@@ -417,14 +420,38 @@ class DockerFileDaemonMixin:
         container_id = container.id or container.short_id or ""
         sock_path = self._container_daemon_socket_path(container_id)
         log_path = self._container_daemon_log_path(container_id)
+        pid_path = self._container_daemon_pid_path(container_id)
+        lock_path = self._container_daemon_lock_path(container_id)
         command = (
             f"mkdir -p {shell_quote(DAEMON_MOUNT_PATH)} && "
-            f"rm -f {shell_quote(sock_path)} && "
-            f"nohup /usr/local/bin/blade daemon "
+            "locked= && "
+            "for i in 1 2 3 4 5; do "
+            f"if mkdir {shell_quote(lock_path)} 2>/dev/null; then locked=1; break; fi; "
+            f"if [ -S {shell_quote(sock_path)} ]; then exit 0; fi; "
+            "sleep 0.1; "
+            "done && "
+            "[ -n \"$locked\" ] || exit 0; "
+            f"trap 'rmdir {shell_quote(lock_path)} 2>/dev/null || true' EXIT; "
+            "if [ -s "
+            f"{shell_quote(pid_path)}"
+            " ]; then "
+            f"old_pid=$(cat {shell_quote(pid_path)} 2>/dev/null || true); "
+            "if [ -n \"$old_pid\" ] && kill -0 \"$old_pid\" 2>/dev/null; then "
+            "kill \"$old_pid\" 2>/dev/null || true; "
+            "sleep 0.2; "
+            "kill -9 \"$old_pid\" 2>/dev/null || true; "
+            "fi; "
+            "fi && "
+            "pkill -TERM -f '/[u]sr/local/bin/blade daemon' 2>/dev/null || true && "
+            "sleep 0.2 && "
+            "pkill -KILL -f '/[u]sr/local/bin/blade daemon' 2>/dev/null || true && "
+            f"rm -f {shell_quote(sock_path)} {shell_quote(pid_path)} && "
+            "(nohup /usr/local/bin/blade daemon "
             f"--sock {shell_quote(sock_path)} "
-            f"--workspace {shell_quote(self.CONTAINER_SESSION_DIR)} "
+            f"--workspace {shell_quote(WORKSPACE_PARENT_PATH)} "
             f"--home {shell_quote(CONTAINER_AGENT_HOME)} "
-            f">{shell_quote(log_path)} 2>&1 </dev/null &"
+            f">{shell_quote(log_path)} 2>&1 </dev/null & "
+            f"echo $! > {shell_quote(pid_path)})"
         )
         result = await _to_thread(
             container.exec_run,
