@@ -19,6 +19,9 @@ cli/dist/**
 !browser-extension/
 !browser-extension/**
 
+!cluster_mode/
+!cluster_mode/**
+
 !cicd/
 !cicd/third-party/
 !cicd/third-party/pyproject.toml
