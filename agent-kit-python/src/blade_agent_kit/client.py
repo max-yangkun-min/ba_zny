@@ -47,6 +47,7 @@ class BladeAgentClient:
         *,
         token: str | None = None,
         timeout: float = 60.0,
+        reconnect_grace_seconds: float | None = None,
     ) -> None:
         resolved_token = token or os.environ.get("BLADE_AGENT_TOKEN")
         if not resolved_token:
@@ -55,7 +56,11 @@ class BladeAgentClient:
         self._token = resolved_token
         self._timeout = timeout
         self._rest = RestClient(self._base_url, token=self._token, timeout=timeout)
-        self._socket = SocketClient(self._base_url, token=self._token)
+        self._socket = SocketClient(
+            self._base_url,
+            token=self._token,
+            reconnect_grace_seconds=reconnect_grace_seconds,
+        )
         self.headless = HeadlessRunner(self)
 
     async def __aenter__(self) -> BladeAgentClient:

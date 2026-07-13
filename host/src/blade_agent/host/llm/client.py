@@ -524,6 +524,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                 backend="",
                 context_window=profile.context_window,
                 supports_vision=profile.supports_vision,
+                request_timeout_seconds=profile.request_timeout_seconds,
             )
         return profile
 
@@ -621,7 +622,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
 
         async with httpx.AsyncClient(
             verify=get_ssl_verify(),
-            timeout=httpx.Timeout(300, connect=10),
+            timeout=httpx.Timeout(profile.request_timeout_seconds, connect=10),
         ) as http_client:
             client = AsyncOpenAI(
                 api_key=profile.api_key or "EMPTY",

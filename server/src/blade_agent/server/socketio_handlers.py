@@ -10,6 +10,7 @@ import os
 import re
 import time
 import uuid
+from collections import OrderedDict
 from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,7 +30,12 @@ from blade_agent.server.api_keys import KEY_PREFIX as API_KEY_PREFIX, KEY_V3_PRE
 from blade_agent.server._socketio_common import socket_trace, validate_socket_payload
 from blade_agent.server.auth_setup import extract_socket_token, get_auth, verify_and_provision_cached
 from blade_agent.services.license_client import LicenseCheckFailed, get_license_client
-from blade_agent.server.bridge import SocketBridge, shared_viewer_room, status_room
+from blade_agent.server.bridge import (
+    SocketBridge,
+    projection_room,
+    shared_viewer_room,
+    status_room,
+)
 from blade_agent.server.gis_analysis import (
     gis_analysis_session_lock as _gis_analysis_session_lock,
     gis_analysis_user_message_from_payload as _gis_analysis_user_message_from_payload,
@@ -268,6 +274,13 @@ async def _ensure_scenario_init_script(session_id: str, workspace: Path) -> bool
 # sid -> (request_id, 当前语音识别会话)
 _asr_bridges: dict[str, tuple[str, AsrBridge]] = {}
 _active_socket_bridges: dict[str, SocketBridge] = {}
+# 会话结束后短暂保留最近 N 个 session 的 projection 终态重放缓存，覆盖
+# 「断线期间刚好结束」——重连订阅带 after_sequence 时可补发 chat:end 等
+# 终态事件。有界 LRU，避免无限增长。
+_recent_projection_replays: OrderedDict[
+    str, list[tuple[str, dict[str, Any]]]
+] = OrderedDict()
+_RECENT_PROJECTION_REPLAY_LIMIT = 32
 
 
 def update_active_bridge_shared(session_id: str, shared: bool) -> None:
@@ -485,6 +498,13 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
         room = session_id if access_level == "owner" else shared_viewer_room(session_id)
         await sio.enter_room(sid, room)
+        # owner 按订阅格式加入/退出 projection room：只有 projection 订阅者存在时
+        # 服务端才构建旧投影（turn:*），raw 订阅者直接收原始 turn:events。
+        if access_level == "owner":
+            if payload.event_format == "projection":
+                await sio.enter_room(sid, projection_room(session_id))
+            else:
+                await sio.leave_room(sid, projection_room(session_id))
         await _refresh_session_access_host(sio, sid, session_id)
         engine = get_engine()
         session = engine.get_session(session_id)
@@ -495,7 +515,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             await workspace_watchers.subscribe(sid, session_id, workspace_path)
         bg = get_background_sessions()
         is_running = session_id in bg and not bg[session_id].done()
-        if is_running and access_level == "owner":
+        if is_running and access_level == "owner" and payload.event_format == "raw":
             active_bridge = _active_socket_bridges.get(session_id)
             if active_bridge is not None:
                 buffer = active_bridge.get_event_buffer()
@@ -505,6 +525,26 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                         {"session_id": session_id, "events": buffer},
                         to=sid,
                     )
+        if access_level == "owner" and payload.event_format == "projection":
+            # projection 订阅：重连时按 after_sequence 补发未收到的投影事件。
+            # 优先用运行中 bridge 的缓冲；session 已结束则用终态重放缓存。
+            active_bridge = _active_socket_bridges.get(session_id)
+            if active_bridge is not None:
+                active_bridge.enable_projection_stream()
+            replay = (
+                active_bridge.get_projection_event_buffer(payload.after_sequence)
+                if active_bridge is not None
+                else [
+                    (event_name, dict(event_payload))
+                    for event_name, event_payload in _recent_projection_replays.get(
+                        session_id, []
+                    )
+                    if int(event_payload.get("stream_sequence", 0))
+                    > payload.after_sequence
+                ]
+            )
+            for event_name, event_payload in replay:
+                await sio.emit(event_name, event_payload, to=sid)
         socket_trace(
             _SOCKET_TRACE_ENABLED,
             "socket trace subscribe sid=%s session=%s mode=%s access=%s room=%s is_running=%s total_ms=%.3f",
@@ -542,6 +582,11 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             else:
                 room = session_id if access_level == "owner" else shared_viewer_room(session_id)
                 await sio.enter_room(sid, room)
+                if access_level == "owner":
+                    if item.event_format == "projection":
+                        await sio.enter_room(sid, projection_room(session_id))
+                    else:
+                        await sio.leave_room(sid, projection_room(session_id))
                 await _refresh_session_access_host(sio, sid, session_id)
                 is_running = session_id in bg and not bg[session_id].done()
                 results.append({"session_id": session_id, "ok": True, "room": room, "is_running": is_running})
@@ -556,6 +601,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
         session_id = payload.session_id
         await sio.leave_room(sid, session_id)
+        await sio.leave_room(sid, projection_room(session_id))
         await sio.leave_room(sid, shared_viewer_room(session_id))
         await sio.leave_room(sid, status_room(session_id))
         await workspace_watchers.unsubscribe(sid, session_id)

@@ -1259,7 +1259,7 @@ export class AgentSocket {
     const join = new Promise<void>((resolve, reject) => {
       this.socket.timeout(5_000).emit(
         "session:subscribe",
-        { session_id: sessionId },
+        { session_id: sessionId, event_format: "raw" },
         (err: Error | null, response?: { ok?: boolean; message?: string; is_running?: boolean }) => {
           if (err) {
             reject(err)
@@ -1293,7 +1293,7 @@ export class AgentSocket {
   private _refreshRunningState(sessionId: string) {
     this.socket.timeout(5_000).emit(
       "session:subscribe",
-      { session_id: sessionId },
+      { session_id: sessionId, event_format: "raw" },
       (err: Error | null, response?: { ok?: boolean; is_running?: boolean }) => {
         if (err || !response) return
         if (response.is_running) {

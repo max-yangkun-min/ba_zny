@@ -88,10 +88,14 @@ export type ChatCompactPayload = ChatCompactPayloadSchema.ChatCompactPayload
 export namespace SessionSubscribePayloadSchema {
   export type SessionId = string
   export type Mode = string
+  export type EventFormat = ("raw" | "projection")
+  export type AfterSequence = number
 
   export interface SessionSubscribePayload {
   session_id: SessionId
   mode?: Mode
+  event_format?: EventFormat
+  after_sequence?: AfterSequence
   [k: string]: unknown
   }
 }
@@ -105,6 +109,8 @@ export namespace SessionSubscribeBatchPayloadSchema {
   export type Sessions = [SessionSubscribe, ...(SessionSubscribe)[]]
   export type SessionId = string
   export type Mode = string
+  export type EventFormat = ("raw" | "projection")
+  export type AfterSequence = number
 
   export interface SessionSubscribeBatchPayload {
   sessions: Sessions
@@ -113,6 +119,8 @@ export namespace SessionSubscribeBatchPayloadSchema {
   export interface SessionSubscribe {
   session_id: SessionId
   mode?: Mode
+  event_format?: EventFormat
+  after_sequence?: AfterSequence
   [k: string]: unknown
   }
 }

@@ -959,3 +959,11 @@ def test_engine_config_reads_agent_max_turns(monkeypatch: pytest.MonkeyPatch) ->
     config = EngineConfig(model="openai/gpt-5")
 
     assert config.max_turns == 42
+
+
+def test_llm_request_timeout_is_independent_config(monkeypatch) -> None:
+    monkeypatch.setenv("LLM_REQUEST_TIMEOUT_SECONDS", "42")
+
+    profile = EngineConfig(model="test-model").create_profile()
+
+    assert profile.request_timeout_seconds == 42

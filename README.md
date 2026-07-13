@@ -216,6 +216,7 @@ git config core.hooksPath .githooks
 | `API_KEY` | LLM provider API key |
 | `BASE_URL` | LLM API 地址 (默认 OpenRouter) |
 | `MODEL_ID` | 模型 ID |
+| `LLM_REQUEST_TIMEOUT_SECONDS` | 单轮 LLM 流式请求超时，默认 `300` 秒；不等同于上层 Agent 总运行时限 |
 | `SSL_VERIFY` | 是否校验 HTTPS 证书，默认 `false` |
 | `LANGFUSE_*` | Langfuse 可观测性配置 |
 | `HELICONE_API_KEY` | Helicone 可观测性配置 |

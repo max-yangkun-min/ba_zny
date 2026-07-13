@@ -211,6 +211,7 @@ class LLMProfile:
     context_window_source: str = ""
     supports_vision: bool = True
     tool_result_image_mode: str = "user_message"
+    request_timeout_seconds: float = 300.0
 
     def with_request(self, config: LLMRequestConfig | None = None) -> LLMProfile:
         if config is None:
@@ -266,6 +267,14 @@ class EngineConfig(BaseSettings):
     max_turns: int = Field(
         default=300,
         validation_alias=AliasChoices("AGENT_MAX_TURNS", "MAX_TURNS", "max_turns"),
+    )
+    llm_request_timeout_seconds: float = Field(
+        default=300.0,
+        gt=0,
+        description="单轮 LLM 流式请求超时秒数，与 Agent 总运行时限无关。",
+        validation_alias=AliasChoices(
+            "LLM_REQUEST_TIMEOUT_SECONDS", "llm_request_timeout_seconds"
+        ),
     )
     enable_thinking: bool = Field(
         default=True,
@@ -471,6 +480,7 @@ class EngineConfig(BaseSettings):
             context_window_source=context_window_source,
             supports_vision=self.supports_vision,
             tool_result_image_mode=self.tool_result_image_mode,
+            request_timeout_seconds=self.llm_request_timeout_seconds,
         )
 
     def fast_profile(self) -> LLMProfile:
@@ -499,6 +509,7 @@ class EngineConfig(BaseSettings):
             context_window_source=context_window_source,
             supports_vision=self.supports_vision,
             tool_result_image_mode=self.tool_result_image_mode,
+            request_timeout_seconds=self.llm_request_timeout_seconds,
         )
 
     def _resolve_context_window_source(self, resolved_context_window: int) -> str:

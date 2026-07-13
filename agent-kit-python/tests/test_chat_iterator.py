@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from blade_agent_kit._socket import SocketClient
+from blade_agent_kit.client import BladeAgentClient
 from blade_agent_kit.errors import BladeChatError
 
 
@@ -37,6 +38,7 @@ class FakeSocket:
 def make_socket_client(fake: FakeSocket) -> SocketClient:
     client = SocketClient("http://test", token="sk-blade-test")
     client._sio = fake
+    client._reconnect_grace_seconds = 0
     return client
 
 
@@ -57,14 +59,17 @@ async def test_chat_iterator_yields_until_chat_end() -> None:
     await task
 
     assert [event.kind for event in events] == ["turn:start", "chat:end"]
-    assert ("session:subscribe", {"session_id": "s1"}) in fake.emits
+    assert (
+        "session:subscribe",
+        {"session_id": "s1", "event_format": "projection", "after_sequence": 0},
+    ) in fake.emits
     assert ("chat:send", {"session_id": "s1", "message": "hi"}) in fake.emits
     assert ("chat:stop", {"session_id": "s1"}) not in fake.emits
     # 共享 dispatcher 常驻；订阅完成后只需从路由表移除即可
     assert "s1" not in client._subs
     assert set(fake.handlers["/"]) == {
         "turn:start", "turn:patch", "turn:end", "turn:events", "chat:end",
-        "system:error", "disconnect", "connect_error",
+        "system:error", "disconnect", "connect_error", "connect",
     }
 
 
@@ -185,6 +190,62 @@ async def test_transport_disconnect_wakes_all_streams() -> None:
     msg_a, msg_b = await asyncio.gather(task_a, task_b)
     assert "socket disconnected" in msg_a
     assert "socket disconnected" in msg_b
+
+
+@pytest.mark.asyncio
+async def test_transport_reconnect_resubscribes_and_deduplicates_replay() -> None:
+    fake = FakeSocket()
+    client = make_socket_client(fake)
+    client._reconnect_grace_seconds = 1
+    kinds: list[str] = []
+
+    async def collect() -> None:
+        async for event in client.chat("s1", {"session_id": "s1", "message": "hi"}):
+            kinds.append(event.kind)
+
+    task = asyncio.create_task(collect())
+    await asyncio.sleep(0)
+    fake.trigger(
+        "turn:start",
+        {"session_id": "s1", "turn_id": "t1", "stream_sequence": 1},
+    )
+
+    fake.connected = False
+    fake.trigger("disconnect", {})
+    fake.connected = True
+    fake.trigger("connect", {})
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    assert (
+        "session:subscribe",
+        {"session_id": "s1", "event_format": "projection", "after_sequence": 1},
+    ) in fake.emits
+
+    # Server replay may overlap the last delivered event. The SDK must drop it.
+    fake.trigger(
+        "turn:start",
+        {"session_id": "s1", "turn_id": "t1", "stream_sequence": 1},
+    )
+    fake.trigger(
+        "turn:patch",
+        {
+            "session_id": "s1",
+            "turn_id": "t1",
+            "sequence": 1,
+            "stream_sequence": 2,
+            "patch_type": "append_blocks",
+            "data": {},
+        },
+    )
+    fake.trigger(
+        "chat:end",
+        {"session_id": "s1", "status": "completed", "stream_sequence": 3},
+    )
+    await task
+
+    assert kinds == ["turn:start", "turn:patch", "chat:end"]
+    assert ("chat:stop", {"session_id": "s1"}) not in fake.emits
 
 
 @pytest.mark.asyncio
@@ -313,6 +374,26 @@ async def test_concurrent_streams_route_by_session_id() -> None:
     await asyncio.gather(task_a, task_b)
     assert events_a == ["turn:start", "chat:end"]
     assert events_b == ["turn:start", "chat:end"]
+
+
+def test_socket_reconnect_grace_can_be_configured_explicitly(monkeypatch) -> None:
+    monkeypatch.setenv("BLADE_AGENT_SOCKET_RECONNECT_GRACE_SECS", "99")
+
+    explicit = SocketClient(
+        "http://test", token="sk-blade-test", reconnect_grace_seconds=12
+    )
+    from_env = SocketClient("http://test", token="sk-blade-test")
+
+    assert explicit._reconnect_grace_seconds == 12
+    assert from_env._reconnect_grace_seconds == 99
+
+
+def test_public_client_forwards_reconnect_grace() -> None:
+    client = BladeAgentClient(
+        "http://test", token="sk-blade-test", reconnect_grace_seconds=17
+    )
+
+    assert client._socket._reconnect_grace_seconds == 17
 
 
 @pytest.mark.asyncio

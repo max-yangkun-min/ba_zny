@@ -132,7 +132,7 @@ export class RunsResource {
       socket.on("turn:end", onTurnEnd)
       socket.on("chat:end", onChatEnd)
       socket.on("system:error", onSystemError)
-      socket.emit("session:subscribe", { session_id: sessionId })
+      socket.emit("session:subscribe", { session_id: sessionId, event_format: "projection" })
       socket.emit("chat:send", buildChatSendPayload(sessionId, message, options))
     })
   }

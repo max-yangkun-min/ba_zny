@@ -50,6 +50,8 @@ class ChatCompact(BaseModel):
 class SessionSubscribe(BaseModel):
     session_id: str = Field(min_length=1)
     mode: str = "full"
+    event_format: Literal["raw", "projection"] = "projection"
+    after_sequence: int = Field(default=0, ge=0)
 
 
 class SessionSubscribeBatch(BaseModel):

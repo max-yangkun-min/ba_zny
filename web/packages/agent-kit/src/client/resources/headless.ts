@@ -186,7 +186,7 @@ export class HeadlessResource {
       socket.on("chat:start", onChatStart)
       socket.on("chat:end", onChatEnd)
       socket.on("system:error", onSystemError)
-      socket.emit("session:subscribe", { session_id })
+      socket.emit("session:subscribe", { session_id, event_format: "raw" })
       socket.emit("chat:send", {
         session_id,
         message: prompt as unknown as ChatSendPayload["message"],

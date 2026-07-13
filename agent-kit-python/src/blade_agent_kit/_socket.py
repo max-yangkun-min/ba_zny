@@ -56,7 +56,13 @@ class SocketClient:
     自独立工作。
     """
 
-    def __init__(self, base_url: str, *, token: str) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        token: str,
+        reconnect_grace_seconds: float | None = None,
+    ) -> None:
         self._base_url = base_url
         self._token = token
         self._connect_wait_timeout = float(
@@ -67,6 +73,12 @@ class SocketClient:
         self._subs: dict[str, set[EventSubscription]] = {}
         self._connect_lock = asyncio.Lock()
         self._handlers_registered = False
+        self._reconnect_grace_seconds = (
+            float(reconnect_grace_seconds)
+            if reconnect_grace_seconds is not None
+            else float(os.environ.get("BLADE_AGENT_SOCKET_RECONNECT_GRACE_SECS", "30"))
+        )
+        self._disconnect_task: asyncio.Task[None] | None = None
 
     async def connect(self) -> Any:
         async with self._connect_lock:
@@ -97,6 +109,9 @@ class SocketClient:
         for subs in list(self._subs.values()):
             for stream in list(subs):
                 await stream.close(send_stop=True)
+        if self._disconnect_task is not None:
+            self._disconnect_task.cancel()
+            self._disconnect_task = None
         if self._sio is not None and self._sio.connected:
             await self._sio.disconnect()
 
@@ -132,11 +147,41 @@ class SocketClient:
         # routing 表里的订阅也不会自然消化。
         sio.on("disconnect", self._dispatch_disconnect)
         sio.on("connect_error", self._dispatch_disconnect)
+        sio.on("connect", self._dispatch_connect)
 
     def _dispatch_disconnect(self, *_args: Any) -> None:
-        for subs in list(self._subs.values()):
-            for stream in list(subs):
-                stream._enqueue_disconnect()
+        if not self._subs or self._disconnect_task is not None:
+            return
+        self._disconnect_task = asyncio.create_task(self._fail_after_reconnect_grace())
+
+    def _dispatch_connect(self, *_args: Any) -> None:
+        if self._subs:
+            asyncio.create_task(self._restore_subscriptions())
+
+    async def _restore_subscriptions(self) -> None:
+        if self._sio is None or not self._sio.connected:
+            return
+        try:
+            for subs in list(self._subs.values()):
+                for stream in list(subs):
+                    await self._sio.emit("session:subscribe", stream._subscribe_payload())
+        except Exception:
+            logger.warning("socket reconnect subscription restore failed", exc_info=True)
+            return
+        if self._disconnect_task is not None:
+            self._disconnect_task.cancel()
+            self._disconnect_task = None
+
+    async def _fail_after_reconnect_grace(self) -> None:
+        try:
+            await asyncio.sleep(self._reconnect_grace_seconds)
+            for subs in list(self._subs.values()):
+                for stream in list(subs):
+                    stream._enqueue_disconnect()
+        except asyncio.CancelledError:
+            return
+        finally:
+            self._disconnect_task = None
 
     def _make_dispatcher(
         self, event_name: str, factory: Callable[[dict[str, Any]], Event]
@@ -221,6 +266,14 @@ class EventSubscription:
         # 正在跑的 chat 杀掉。
         self._rejected = False
         self._sio: Any | None = None
+        self._last_stream_sequence = 0
+
+    def _subscribe_payload(self) -> dict[str, Any]:
+        return {
+            "session_id": self.session_id,
+            "event_format": "projection",
+            "after_sequence": self._last_stream_sequence,
+        }
 
     async def __aenter__(self) -> EventSubscription:
         await self._start()
@@ -298,7 +351,10 @@ class EventSubscription:
         self._client._track(self)
         try:
             subscribe_started = time.monotonic()
-            await self._sio.emit("session:subscribe", {"session_id": self.session_id})
+            await self._sio.emit(
+                "session:subscribe",
+                self._subscribe_payload(),
+            )
             _socket_trace(
                 "socket client subscribe session=%s subscribe_ms=%.3f",
                 self.session_id,
@@ -321,6 +377,11 @@ class EventSubscription:
     def _enqueue(self, event: Event) -> None:
         if self._closed:
             return
+        stream_sequence = event.raw.get("stream_sequence")
+        if isinstance(stream_sequence, int):
+            if stream_sequence <= self._last_stream_sequence:
+                return
+            self._last_stream_sequence = stream_sequence
         self._queue.put_nowait(event)
 
     def _enqueue_error(self, event: SystemError) -> None:

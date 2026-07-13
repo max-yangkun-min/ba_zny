@@ -15,6 +15,7 @@ import pytest
 import socketio
 import uvicorn
 
+from blade_agent_kit import BladeAgentClient
 from blade_agent.server.app import create_app
 from blade_agent.server import socketio_handlers
 from blade_agent.server.deps import get_background_sessions, get_engine
@@ -476,6 +477,26 @@ async def test_workspace_files_changed_emits_when_subscribed_workspace_changes(
 
 @pytest.mark.asyncio
 @pytest.mark.timeout(120)
+async def test_python_sdk_receives_projection_stream_from_current_server(tmp_path: Path) -> None:
+    async with _run_server(tmp_path) as base_url:
+        token = await _register_user(base_url, username="python-sdk-contract")
+        async with BladeAgentClient(base_url, token=token) as client:
+            session = await client.create_session(intent="python-sdk-projection-contract")
+            try:
+                kinds = [
+                    event.kind
+                    async for event in client.chat(session.id, message="say hello", headless=True)
+                ]
+            finally:
+                await client.delete_session(session.id)
+
+    assert "turn:start" in kinds
+    assert "turn:end" in kinds
+    assert kinds[-1] == "chat:end"
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(120)
 async def test_server_rest_socket_projection_e2e(tmp_path: Path) -> None:
     async with _run_server(tmp_path) as base_url:
         token = await _register_user(base_url)
@@ -486,7 +507,10 @@ async def test_server_rest_socket_projection_e2e(tmp_path: Path) -> None:
         collector.bind(sio)
         await sio.connect(base_url, auth={"token": token}, socketio_path="/socket.io")
         try:
-            await sio.emit("session:subscribe", {"session_id": session_id})
+            await sio.emit(
+                "session:subscribe",
+                {"session_id": session_id, "event_format": "projection"},
+            )
 
             await sio.emit("chat:send", {"session_id": session_id, "message": "say hello"})
             hello_end = await collector.wait_for(

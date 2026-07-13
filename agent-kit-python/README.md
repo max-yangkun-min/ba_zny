@@ -51,3 +51,7 @@ asyncio.run(main())
 ```
 
 The complete README entry example is `examples/python/scripts/quickstart.py`.
+
+For long-running chats, `BladeAgentClient(..., reconnect_grace_seconds=30)` controls
+how long an active subscription waits for Socket.IO reconnection before surfacing a
+disconnect error. It is independent of the REST `timeout` argument.

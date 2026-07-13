@@ -6,7 +6,12 @@ import pytest
 
 from blade_agent.core.events import Event
 from blade_agent.host.projections import TurnProjection
-from blade_agent.server.bridge import SocketBridge, shared_viewer_room, status_room
+from blade_agent.server.bridge import (
+    SocketBridge,
+    projection_room,
+    shared_viewer_room,
+    status_room,
+)
 
 
 class _FakeSocketServer:
@@ -47,6 +52,39 @@ def _turn_projection(turn_id: str, loop_id: str, *, sequence: int, status: str) 
         blocks=[],
         tool_calls=[],
     )
+
+
+@pytest.mark.asyncio
+async def test_socket_bridge_emits_legacy_projection_only_for_explicit_subscribers() -> None:
+    sio = _FakeSocketServer()
+    projection = _turn_projection("turn-1", "root", sequence=1, status="streaming")
+    connected = True
+    bridge = SocketBridge(
+        sio,
+        "session-1",
+        projection_builder=_FakeProjectionBuilder(projection),
+        has_projection_subscribers=lambda: connected,
+    )
+
+    bridge.on_event(Event(type="loop:turn", session_id="session-1", payload={}))
+    connected = False
+    bridge.on_event(Event(type="llm:response:done", session_id="session-1", payload={}))
+    await asyncio.sleep(0)
+
+    assert any(
+        event == "turn:start" and room == projection_room("session-1")
+        for event, _payload, room in sio.emitted
+    )
+    assert any(
+        event == "turn:events" and room == "session-1"
+        for event, _payload, room in sio.emitted
+    )
+    buffered = bridge.get_projection_event_buffer()
+    assert len(buffered) == 2
+    assert buffered[0][0] == "turn:start"
+    assert buffered[0][1]["stream_sequence"] == 1
+    assert buffered[1][1]["stream_sequence"] == 2
+    assert bridge.get_projection_event_buffer(after_sequence=1) == [buffered[1]]
 
 
 @pytest.mark.asyncio
