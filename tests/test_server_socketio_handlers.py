@@ -17,6 +17,21 @@ from blade_agent.server.socket_schemas import ChatEnd, ChatSend
 from _core_loop_helpers import _FakeLLM, _tool_call
 
 
+def test_safe_error_message_distinguishes_sandbox_daemon_permission_error() -> None:
+    message = socketio_handlers._safe_error_message(
+        PermissionError("[Errno 13] Permission denied: '/tmp/blade-agent-daemon/1000/session'")
+    )
+
+    assert message.startswith("沙盒运行环境暂时不可用")
+    assert "模型配置" not in message
+
+
+def test_safe_error_message_keeps_model_guidance_for_other_errors() -> None:
+    message = socketio_handlers._safe_error_message(RuntimeError("upstream unavailable"))
+
+    assert message.startswith("模型服务暂时不可用")
+
+
 class _FakeEngine:
     def __init__(self, *, mode: str = "planning") -> None:
         self._mode = mode

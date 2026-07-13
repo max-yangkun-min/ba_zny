@@ -115,7 +115,11 @@ func (s *Server) run(ctx context.Context) error {
 	defer func() {
 		_ = os.Remove(s.sockPath)
 	}()
-	if err := os.Chmod(s.sockPath, 0o600); err != nil {
+	// The daemon runs as root in the sandbox container, while the host backend
+	// connects through the bind-mounted socket as an unprivileged user. The
+	// containing host-owned directory is 0700, so this does not expose the
+	// socket to other host users.
+	if err := os.Chmod(s.sockPath, 0o666); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: chmod socket %s failed: %v\n", s.sockPath, err)
 	}
 	defer func() {
