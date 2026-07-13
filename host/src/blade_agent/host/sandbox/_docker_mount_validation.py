@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from ..container_paths import container_workspace_path
+from ._docker_file_daemon import DAEMON_MOUNT_PATH
 from .docker_bg import BACKGROUND_MOUNT_PATH, SUPERVISOR_CONTAINER_PATH
 from .docker_runtime import (
     current_container_id,
@@ -91,6 +92,7 @@ def expected_persistent_mount_sources(
         raise create_error_cls(str(exc)) from exc
 
     expected = {
+        DAEMON_MOUNT_PATH: str(provider._daemon_run_root),
         SUPERVISOR_CONTAINER_PATH: str(provider._supervisor_mount_source(
             current_mounts=current_mounts,
             running_in_container=running_in_container,
