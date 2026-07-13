@@ -5,9 +5,9 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import os
 import tarfile
 import tempfile
-import threading
 import time  # noqa: F401 - compatibility surface for tests monkeypatching docker.time
 import uuid
 from collections.abc import Sequence
@@ -79,20 +79,17 @@ if TYPE_CHECKING:
     from blade_agent.core.events import EventHandler
 logger = logging.getLogger(__name__)
 _to_thread = asyncio.to_thread
-_daemon_fallback_lock = threading.Lock()
-_daemon_fallback_root: Path | None = None
 
 
 def _fallback_daemon_run_root(preferred: Path) -> Path:
-    global _daemon_fallback_root
-    with _daemon_fallback_lock:
-        if _daemon_fallback_root is None:
-            _daemon_fallback_root = Path(tempfile.mkdtemp(prefix="blade-agent-daemon-"))
-            _daemon_fallback_root.chmod(0o700)
-        fallback = _daemon_fallback_root / preferred.name
-        fallback.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fallback.chmod(0o700)
-        return fallback
+    uid = getattr(os, "getuid", lambda: 0)()
+    fallback_root = Path(tempfile.gettempdir()) / f"blade-agent-daemon-fallback-{uid}"
+    fallback_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fallback_root.chmod(0o700)
+    fallback = fallback_root / preferred.name
+    fallback.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fallback.chmod(0o700)
+    return fallback
 
 
 def _prepare_daemon_run_root(user_id: str) -> Path:
@@ -110,6 +107,7 @@ def _prepare_daemon_run_root(user_id: str) -> Path:
             exc,
         )
         return fallback
+
 
 __all__ = [
     "DockerSandboxProvider",

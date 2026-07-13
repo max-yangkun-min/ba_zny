@@ -24,7 +24,10 @@ def test_daemon_run_root_falls_back_when_preferred_path_is_unusable(
             raise PermissionError("root-owned daemon directory")
         original_mkdir(path, *args, **kwargs)
 
-    monkeypatch.setattr(docker_module, "daemon_run_root_for_user", lambda _user_id: preferred)
+    monkeypatch.setattr(
+        docker_module, "daemon_run_root_for_user", lambda _user_id: preferred
+    )
+    monkeypatch.setattr(docker_module.tempfile, "gettempdir", lambda: str(tmp_path))
     monkeypatch.setattr(Path, "mkdir", fail_preferred_mkdir)
 
     provider = DockerSandboxProvider(
@@ -32,8 +35,28 @@ def test_daemon_run_root_falls_back_when_preferred_path_is_unusable(
     )
 
     assert provider._daemon_run_root != preferred
-    assert provider._daemon_run_root.parent.name.startswith("blade-agent-daemon-")
+    assert provider._daemon_run_root.parent.name.startswith(
+        "blade-agent-daemon-fallback-"
+    )
     assert provider._daemon_run_root.stat().st_mode & 0o777 == 0o700
+
+
+def test_daemon_fallback_path_is_stable_across_processes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(docker_module.tempfile, "gettempdir", lambda: str(tmp_path))
+    preferred = tmp_path / "unusable" / "user-hash"
+
+    first = docker_module._fallback_daemon_run_root(preferred)
+    second = docker_module._fallback_daemon_run_root(preferred)
+
+    assert first == second
+    assert (
+        first
+        == tmp_path
+        / f"blade-agent-daemon-fallback-{docker_module.os.getuid()}"
+        / "user-hash"
+    )
 
 
 def test_persistent_container_is_recreated_when_daemon_mount_changes(
@@ -50,9 +73,9 @@ def test_persistent_container_is_recreated_when_daemon_mount_changes(
         {"Destination": destination, "Source": source}
         for destination, source in sources.items()
     ]
-    next(
-        mount for mount in mounts if mount["Destination"] == DAEMON_MOUNT_PATH
-    )["Source"] = str(tmp_path / "old-daemon-root")
+    next(mount for mount in mounts if mount["Destination"] == DAEMON_MOUNT_PATH)[
+        "Source"
+    ] = str(tmp_path / "old-daemon-root")
     container = SimpleNamespace(attrs={"Mounts": mounts})
 
     assert persistent_container_mount_mismatch(
