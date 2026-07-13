@@ -28,6 +28,9 @@ class ExtensionChatSendRequest(BaseModel):
     mode: str | None = "executing"
     model: str | None = None
     browser_safety_context: str | None = None
+    # 网页内直接回答 AskUserQuestion（高风险确认/澄清）时携带，语义与 Socket.IO chat:send
+    # 的 askuser_answer 完全一致：{tool_call_id, selections, custom}，由 engine.chat 续答挂起的问题。
+    askuser_answer: dict[str, Any] | None = None
 
 
 def _is_browser_extension_session(session: Any) -> bool:
@@ -117,7 +120,9 @@ async def list_extension_sessions(
 async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, request: Request) -> JSONResponse:
     auth = await authenticate_request(request, allow_query_token=True)
     message = body.message
-    if message in ("", None, []):
+    has_resume = isinstance(body.askuser_answer, dict) and bool(body.askuser_answer)
+    # 续答时消息可为空（答案本身由 askuser_answer 承载），非续答时仍要求非空消息。
+    if not has_resume and message in ("", None, []):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="message is required")
 
     engine = get_engine()
@@ -146,9 +151,17 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
 
     sio = get_socketio_server()
     registry_token = get_registry_pat_for_user(auth.user_id, bearer_token=auth.token) or auth.token
+    # 续答不再前置运行协议（那是首条任务用的现场约束）；这里发送的是用户对挂起问题的回答。
     runtime_message = message
-    if isinstance(message, str) and isinstance(body.browser_safety_context, str) and body.browser_safety_context.strip():
+    if (
+        not has_resume
+        and isinstance(message, str)
+        and isinstance(body.browser_safety_context, str)
+        and body.browser_safety_context.strip()
+    ):
         runtime_message = f"{body.browser_safety_context.strip()}\n\n{message}"
+
+    resume_answer = body.askuser_answer if has_resume else None
 
     async def _run() -> None:
         bridge = create_socket_bridge(sio, engine, session_id)
@@ -160,6 +173,7 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
                 display_message=message,
                 event_handler=bridge,
                 registry_token=registry_token,
+                askuser_answer=resume_answer,
             )
         except asyncio.CancelledError:
             engine.stop(session_id)

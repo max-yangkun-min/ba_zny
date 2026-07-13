@@ -1,0 +1,143 @@
+# 实施计划
+
+## 阶段原则
+
+- 每个阶段都必须形成可独立验收的闭环，完成后可以暂停、测试、评审，再进入下一阶段。
+- 每个阶段都优先复用 1.0 已有登录、连接、tab/session 绑定、新 tab 接管、虚拟鼠标、意图气泡和 side panel 能力。
+- 第一阶段实现主流程，不做站点级永久隐藏、皮肤系统、复杂主动推荐或完整网页内聊天历史。
+- 每个阶段完成后都需要更新本文件对应 checkbox 状态，并记录未覆盖风险。
+- 出现描述与离线原型（`悬浮助手原型.dc.html`）冲突时，以原型为准。已知校正：早期任务文案写作"右下角收起 bot"，实际按原型实现为——未连接时收起态是**右侧边缘中部的贴边机器人头（mini dock）**（悬停向左展开标签、点击连接当前页）；连接成功后是**右下角常驻悬浮机器人 + 可展开收起的轻量面板**。二者是不同视觉，不要混为一个"右下角收起 bot"。
+
+- [x] 1. 阶段一：确认 1.0 基线和 2.0 接入边界
+  - 目标：在不改产品行为的前提下，确认 2.0 只替换入口和视觉层，不新增第二套连接系统。
+  - 梳理 `browser-extension/background.js` 中插件图标打开 side panel、side panel 登录、`ensureGroupAssistantContext()`、`bindSessionToTab()`、`maybeAttachAgentOpenedTab()`、`attachOpenedTabToSessionGroup()` 的现有链路。
+  - 梳理 `browser-extension/visual-indicator.js` 中虚拟鼠标、意图气泡、静态连接提示、停止控制、控制层隐藏/恢复的现有消息。
+  - 对照 `docs/specs/260708-browser-assistant-pet-v2/悬浮助手原型-可离线打开.html`，标记可迁移的机器人外观、轻量面板、气泡、贴边收起和动画片段。
+  - 明确第一轮实现方式：在现有 `visual-indicator.js` 内演进，或拆出 `browser-extension/src/ba-overlay/` 后由内容脚本装配。
+  - 验收闭环：输出一份简短实现备注，列出复用的 1.0 函数、消息和原型片段；确认没有计划新增第二套 `bindings`、group context 或 pending navigation 状态。
+  - 验证方式：运行 `git diff --check`，并人工复核实现备注。
+  - 实现备注：已记录在 `phase-1-baseline-notes.md`；阶段一只确认接入边界，没有新增第二套 `bindings`、group context 或 pending navigation 状态。
+  - _需求：2, 5, 12, 13_
+
+- [x] 2. 阶段二：首次登录后显示收起 bot 入口
+  - 目标：用户安装插件后第一次点击插件图标，仍打开现有 side panel 登录；登录成功后，可连接页面出现右下角收起 bot。
+  - 保持插件图标点击行为：未登录时打开现有 side panel 并展示登录入口。
+  - 登录流程继续由 side panel 承载，不在网页内 bot 中重做登录。
+  - 登录成功后，如果当前页面可连接，则在右下角显示收起 bot；如果当前页面不可连接，则隐藏可操作 bot 或展示不可用状态。
+  - 已登录用户再次点击插件图标时，仍打开现有 side panel 作为完整助手入口。
+  - 收起 bot 默认不触发页面连接，不打开 side panel，不读取页面内容。
+  - 验收闭环：安装或清空登录状态后，点击插件图标能完成登录；登录成功后普通网页出现收起 bot；`chrome://`、扩展页、`about:`、`devtools://` 等不可连接页面不出现可操作 bot。
+  - 验证方式：人工验证未登录、登录成功、不可连接页面、普通网页四种状态；运行扩展脚本语法检查和 `git diff --check`。
+  - 进度备注：已完成 background 到 content script 的登录状态/可连接性同步、网页内收起 bot 入口渲染，以及 `bot-overlay-stage2.test.mjs` 自动化契约测试；真实 Chrome 扩展手工验收尚未执行。
+  - _需求：0, 1, 10, 11_
+
+- [x] 3. 阶段三：点击 bot 复用 1.0 连接当前页面
+  - 目标：把 1.0 “点击插件连接页面”的入口替换为“点击 bot 连接页面”，底层连接逻辑不复制、不重写。
+  - 新增 `bot:connectCurrentTab` 消息，由 content script 请求 background 触发 1.0 当前页面连接流程。
+  - background 复用现有页面连接、tab/group/session 绑定、服务端注册和断线恢复逻辑。
+  - 用户手动打开新 tab 时保持 1.0 行为，不因为 bot 常驻入口而自动连接。
+  - 助手点击、跳转或新建页面导致的新 tab 继续复用 1.0 的新 tab 接管逻辑。
+  - 连接中、连接成功、连接失败、权限不足分别反馈给 bot 状态层。
+  - 连接成功后展示轻量面板入口或已连接状态，但不默认打开 side panel。
+  - 验收闭环：在普通网页点击收起 bot 后能完成当前页连接；side panel 不自动打开；用户手动新 tab 不自动连接；助手打开的新 tab 仍按 1.0 规则接管。
+  - 验证方式：人工验证连接前、连接中、连接成功、连接失败和新 tab 行为；检查 `bindings` 和 group context 仍来自 1.0 逻辑；运行 `git diff --check`。
+  - 进度备注：已新增 `bot:connectCurrentTab` content script → background 消息，background 复用 `ensureGroupAssistantContext(tab)` 完成当前页连接状态建立，并同步 bot 状态；收起 bot 样式已改回离线原型的 mini edge dock（30x26 peeking head + 5px rail），未引入第二套 `bindings`、group context 或 pending navigation 状态；真实 Chrome 扩展手工验收尚未执行。
+  - _需求：2, 4, 5, 11_
+
+- [x] 4. 阶段四：迁移机器人外观和轻量快速任务面板
+  - 目标：连接成功后，用户可以通过 bot 轻量面板输入任务或选择建议，并可进入完整助手。
+  - 从离线原型中抽取机器人头部、身体、眼睛状态、天线、贴边收起、轻量输入区、快捷任务按钮、状态气泡和低动效降级代码。
+  - 去除原型中的模拟业务应用、模拟任务数据、演示流程、日志面板和打包壳。
+  - 快速任务面板展示自然语言输入框和 3 到 4 个页面感知建议。
+  - 第一轮页面建议使用轻量规则，根据页面标题、URL、可见标题、表单/按钮摘要判断页面类型。
+  - 提供“展开完整助手”入口，复用现有 `chrome.sidePanel.setOptions()` 和 `chrome.sidePanel.open()`。
+  - 若网页内直接提交任务链路暂不稳定，则先实现打开完整助手并带入任务草稿的兜底闭环。
+  - 验收闭环：连接成功后能看到机器人和轻量面板；建议文案随页面类型变化；点击“展开完整助手”打开现有 side panel，消息列表和历史保持原样。
+  - 验证方式：分别在文档页、后台列表页、开发协作页和普通网页验证建议；验证没有外部 CDN、外链字体或网络图片；运行构建或脚本语法检查。
+  - 进度备注：已迁移离线原型的轻量 console panel 骨架（344px 面板、header 状态、快捷任务、输入框和“展开完整助手”按钮），并新增基于 `document.title`、`location.href`、表单元素的第一轮页面建议；“展开完整助手”通过 `bot:openFullAssistant` 复用 `openSidePanelForGroupTab(tab.id)`。
+  - 补齐：原缺失的悬浮机器人本体（`#blade-bot-robot`：head/天线/眨眼视眼/bot-float 浮动/意图气泡壳）已从原型迁入 `visual-indicator.js`；状态模型由“已连接=弹面板/未连接=mini dock”的二态改为“未连接=mini 贴边邀请连接 / 已连接=常驻悬浮机器人（右下角）+ 可展开收起的轻量面板”，点击机器人本体切换面板、面板“-”回落到机器人、支持拖拽移动、连接成功一次性问候气泡；`hideAllControlLayer`/`showAllControlLayer` 恢复时尊重用户展开/收起态。`bot-overlay-stage2.test.mjs` 增加机器人契约断言。
+  - “展开完整助手”兜底：`bot:openFullAssistant` 修复了 `chrome.sidePanel.open()` 的用户手势约束（改为在 handler 内、任何 await 之前用 `sender.tab.windowId` 先 open 再 setOptions），现可正常打开 side panel。网页内直接提交任务改由阶段 5.5 落地。
+  - 未做（留阶段五）：机器人跟随 `UPDATE_PHANTOM_CURSOR` 锚点移动、`SET_AGENT_INTENT` 驱动机器人意图气泡、viewing/found/ready 等工作态姿势（眼睛/天线/lean 变化）。
+  - 真实 Chrome 页面类型手工验收尚未执行。
+  - _需求：3, 4, 7, 10, 12, 13_
+
+- [x] 5. 阶段五：bot 跟随 1.0 虚拟鼠标和意图气泡
+  - 目标：智能体执行页面操作时，bot 跟随 1.0 虚拟鼠标的操作锚点移动，并用 bot 风格气泡表达意图。
+  - 将 `SHOW_AGENT_INDICATORS`、`HIDE_AGENT_INDICATORS`、`UPDATE_PHANTOM_CURSOR`、`SET_CURSOR_DRAGGING`、`SET_AGENT_INTENT`、`CLEAR_AGENT_INTENT` 映射为 bot 状态输入。
+  - 将现有虚拟鼠标尖端作为 bot 操作锚点，bot 身体保持稳定相对位置。
+  - bot 不监听用户真实鼠标移动，用户移动鼠标不影响 bot 位置。
+  - `SET_CURSOR_DRAGGING` 时展示轻量按压、拖拽或工作状态。
+  - 意图气泡锚定在 bot 附近，靠近 viewport 边缘时自动翻转和限位。
+  - 操作结束后 bot 回到快速面板、停靠位置或收起状态。
+  - 验收闭环：执行点击、输入、选择、滚动时，bot 跟随虚拟鼠标而不跟随用户鼠标；意图气泡展示在 bot 附近；页面边缘不出界；操作结束后状态回落。
+  - 验证方式：用已有浏览器控制动作手工验证点击、输入、选择、滚动；移动真实鼠标确认 bot 不跟随；运行 `git diff --check`。
+  - 进度备注：`SHOW_AGENT_INDICATORS`（`activate`）进入工作态——收起面板、机器人常驻，并把机器人锚到最近一次虚拟鼠标位置；`UPDATE_PHANTOM_CURSOR` 同时驱动 1.0 箭头和机器人（`anchorBotRobotToCursor`：head 悬于尖端右上方并做 viewport 限位），机器人只消费该消息、不监听真实鼠标（`onBotRobotMove` 仅用于用户显式拖拽，契约测试断言其不调用 anchor）；`SET_AGENT_INTENT` 在工作态改由机器人自带气泡承载并按靠边方向自动翻转，非工作态回退到 1.0 光标气泡；`SET_CURSOR_DRAGGING` 触发机器人 head 轻量按压；`HIDE_AGENT_INDICATORS`（`deactivate`）清理气泡、机器人回落右下角停靠位并按用户此前展开态恢复面板。工作态姿势（viewing/found/ready 的眼睛/天线/lean 差异）留后续打磨。真实 Chrome 操作态手工验收待做。
+  - _需求：5, 6, 7, 8, 12_
+
+- [x] 5.5 阶段 5.5：网页内直接发起任务（复用 1.0 侧边栏后端链路，呈现在网页）
+  - 目标：连接后用户在 bot 轻量面板输入任务或点建议即可**在当前网页内直接发起任务**，不必打开 side panel；后端走的是和 side panel 完全相同的链路（同一 `engine.chat`、同一 session、同一份历史）。做完任务后展开 side panel 能看到与之前一致的完整过程与复杂输出；不关心过程的用户只看桌宠工作即可。相当于给 1.0 助手“套了个网页内皮”，内部不变。
+  - 确认的实现路径（全部在浏览器扩展侧，零服务端 / 零 React 侧边栏改动）：
+    - 复用现成后端：`POST /api/browser-extension/sessions/{id}/send`（`server/routes/extension_chat.py`）内部即 `engine.chat(...)`，与 Socket.IO `chat:send` 等价，仅多注入 `browser_safety_context`。
+    - 复用现成客户端：`browser-extension/ba-client.js` 已封装 `createBrowserExtensionSession` / `chat.send` / `chat.stop` / `chat.subscribe`（轮询 `/messages`，无需 Socket.IO）。
+    - 复用 1.0 懒建配方（`sidepanel.js: ensureSessionForCurrentPage`）：**首条消息时**才 `createBrowserExtensionSession` → `bindSessionToTab`（写入 group context 的 sessionId + 发 WS `bind`）→ `chat.send(mode="executing", browserSafetyContext=BROWSER_SAFETY_CONTEXT)`。
+  - 分工：content script（`visual-indicator.js`）`发送`/回车 → `bot:submitTask{task}` → background；background 懒建 session + 绑定 + REST 发送 + 轮询 `/messages`，把状态/结果摘要经 `BOT_TASK_UPDATE` 回传给桌宠渲染；执行过程的机器人跟随/意图气泡沿用阶段五的浏览器控制 WS 驱动，不另起数据源。
+  - 一致性保证：网页内发起与 side panel 用**同一个 sessionId**，且已写入 group context / tab 绑定；“展开完整助手”打开 React 侧边栏即同一会话、同一历史（需求 4.6/4.7、5.11 满足）。
+  - 验收闭环：连接后在面板输入任务点发送 → 桌宠开始工作、跟随虚拟鼠标；完成后桌宠给出结果摘要；点“展开完整助手”看到同一会话的完整消息/输出；side panel 不被自动打开。
+  - 验证方式：扩展脚本语法检查 + 契约测试（`bot:submitTask` → 懒建 + `chat.send`；不新增第二套 session/绑定）+ 真实 Chrome 手工验收；`git diff --check`。
+  - 进度备注：`bot:submitTask` 懒建 session + 绑定 + `chat.send`（executing）+ 轮询结果已落地。**修正**：运行协议 context 之前误用了旧 vanilla sidepanel.js 的短 `BROWSER_SAFETY_CONTEXT`（只有安全边界），已改为移植 React 侧边栏的 `buildBrowserRuntimeContext(sessionId)`（完整"[浏览器助手运行协议]"：默认工作现场是当前网页、先跑 `blade skill use browser-control` / `blade browser status/read` 启动协议），否则智能体不知道要在网页里操作。机器人跟随的进入条件由 `connected` 放宽为 `hasAuth && connectable`（侧边栏发起、智能体新开 tab 等场景也跟随），操作结束按是否常驻回落到停靠/mini dock；anchor 偏移调到尖端右上（+20,-56）贴近原型。
+  - 待办（已由阶段 6 方案 B 落地）：网页内任务进入 `waiting_for_input` 时，bot 侧检测该状态并在网页内直接以确认气泡回答（同一 session、`askuser_answer` 续答），不再需要引导展开 side panel。详见阶段 6。
+  - _需求：2, 3, 4, 5, 7, 11_
+
+- [x] 6. 阶段六：停止控制、隐藏恢复和高风险确认
+  - 目标：bot 视觉层接入 1.0 的停止、隐藏恢复和确认机制，确保操作可靠性不倒退。
+  - 保留 `HIDE_CONTROL_LAYER`、`SHOW_CONTROL_LAYER`、`HIDE_FOR_TOOL_USE`、`SHOW_AFTER_TOOL_USE` 的隐藏和恢复语义，避免页面读取或截图被 bot UI 污染。
+  - 停止控制继续复用现有 `STOP_AGENT` 和 `userUnbind()`。
+  - 若 1.0 已有确认事件，则以 bot 确认气泡承载“确认”和“取消”动作。
+  - 若 1.0 尚无统一确认事件，则本阶段只补齐最小确认消息协议，再接入 bot 样式，不新增风险判断来源。
+  - 确认气泡说明操作对象和可能后果，用户未确认时不继续执行高风险操作。
+  - 验收闭环：截图或页面读取时 bot 控制层能隐藏并恢复；点击停止可以结束控制；高风险确认必须等待用户确认或取消。
+  - 验证方式：手工验证读取/截图隐藏恢复、停止控制、确认/取消路径；运行脚本语法检查和 `git diff --check`。
+  - 进度备注（隐藏恢复 + 停止已做，纯扩展侧）：
+    - 隐藏恢复：截图默认走 `HIDE_CONTROL_LAYER`，`hideAllControlLayer` 已连同 bot（robot/panel/mini dock）一起隐藏、`showAllControlLayer` 按连接/展开态恢复；页面读取污染由 `accessibility-tree.js` 修复——把 `#blade-bot-robot`、`#blade-bot-mini-dock`、`#blade-bot-console-panel` 加进与 1.0 覆盖层同一套跳过选择器，读页不再抓到 bot DOM。`HIDE_FOR_TOOL_USE` 维持只藏停止控件语义（每次动作都触发，藏 bot 会闪烁）。
+    - 停止控制：现有停止按钮仍发 `STOP_AGENT`；background `STOP_AGENT` 在 `userUnbind()` 之前先调 `stopBotTask(tabId)`——停结果轮询 + 调 `ba-client.chat.stop`（`/api/browser-extension/sessions/{id}/stop` → `engine.stop` + 取消任务），确保网页内发起的任务能真正结束。
+    - `bot-overlay-stage2.test.mjs` 增加读页排除 + STOP 停 bot 任务的契约断言。
+  - 高风险确认气泡（**已定方案 B：网页内直接确认，服务端驱动**，已落地）：
+    - 服务端（`extension_chat.py` `/send`）：新增 `askuser_answer` 入参，续答时允许空 message 且不前置运行协议，透传给 `engine.chat(..., askuser_answer=...)`——与 Socket.IO `chat:send` 的续答语义完全一致（同一 session、同一 `engine.chat`，无第二套 resume 实现）。
+    - 扩展轮询（`background.js`）：`startBotTaskPolling` 每拍读 `getSession().status`，命中 `waiting_for_input` 即用 `findLastBotAskUser(messages)` 从投影里取出挂起的 `AskUserQuestion`（`tool_call_id` + `questions`），经 `BOT_TASK_UPDATE{phase:"askuser"}` 交给桌宠，并暂停“完成”判定、顺延超时等用户回答。
+    - 扩展回答（`background.js` `bot:answerTask`）：桌宠回答 → 复用 `ba-client.chat.send(sessionId, answerText, { askuserAnswer })` 续答同一 session，**不打开 side panel**。
+    - 桌宠渲染（`visual-indicator.js`）：迁移原型确认气泡为 `#blade-bot-askuser`（`需要你确认一下` + 逐题选项 + 其他输入 + 确认/取消）；确认提交所选答案，取消对每个问题回“取消，请不要执行这个操作”让智能体中止高风险动作（需求 9.3/9.4/9.5/9.6）；答过的 `tool_call_id` 去重避免续答期 stale 重弹。
+    - 隐藏恢复：确认气泡纳入 `hideAllControlLayer`/`showAllControlLayer`（截图/读页隐藏、仍挂起则恢复），并把 `#blade-bot-askuser` 加进 `accessibility-tree.js` 的 4 处 skip 选择器，读页不污染。
+    - 契约测试：`bot-overlay-stage2.test.mjs` 增阶段 6 方案 B 断言；新增 `tests/test_extension_chat_resume.py` 覆盖续答透传/空消息放行/首条前置协议/非续答空消息 422。
+  - 当前限制：任务运行但尚未触发页面动作（智能体思考中）或纯文本回答时，停止按钮尚未出现，无法中途停止（需求 5 的停止入口仅在有虚拟鼠标操作时出现）。确认气泡为网页内承载，真实 Chrome 手工验收尚未执行。
+  - UX 收口（260710，两轮：原型对齐优化 + 真机验收 7 项修复，均纯扩展侧）：
+    - 气泡与位置对齐原型：意图气泡默认在机器人**右侧**（`anchorBotRobotToCursor` 镜像原型边缘翻转，靠右边缘才翻到左）；机器人锚点收紧到光标 `+(8,-34)`，虚拟光标落在头部**左下角**，读起来像 bot 左手在操作鼠标。
+    - 轻量面板去建议 + 结果卡：删除常驻页面感知建议（`buildBotQuickTasks`/`refreshBotQuickTasks`/`textFromPage`），面板只留“状态头 +（完成后）结果卡 + 输入框 + 展开完整助手”；结果卡（`#blade-bot-result` `blade-bot-result-text/复制摘要/查看全文`）在任务 `done` 时由 `setBotTaskResult(msg.text)` 填入最终摘要，用户点开面板查看、查看全文→展开完整助手。文件下载按钮留作快速跟进。
+    - 结束收尾语替代残留动作描述：任务完成的权威信号是轮询 `done`（`HIDE_AGENT_INDICATORS` 只在解绑触发），`done` 时用 `retractBotFromWork(wrapUpBubbleText)` 退出工作态、用一句收尾语替换最后一个动作 `description`。
+    - #7 气泡文案（方案 A，纯扩展侧）：任务运行中不再把 assistant 原始叙述（读起来像 `blade browser read…` 工具日志）放进桌宠气泡；无具体动作时显示“正在处理这一页…”，有浏览器动作时由 `SET_AGENT_INTENT` 覆盖；完整叙述留侧边栏。
+    - **完成判定改用权威会话状态（修复 #1/#2/#3 同一根因）**：原“连续 N 拍无消息变化即 done”的启发式会在中途空档（长读页 / 模型思考 >6s）误判完成并停轮询，导致后续 `AskUserQuestion` 不再转发桌宠、最终结果没抓到、结果卡停在中间那句。改为读 `getSession().status`——`completed/failed/interrupted` 才 `done`，`running/waiting_for_input` 继续；用 `sawActivity` 防上一个任务遗留的终态瞬间误判；删除 `stableTicks`。
+    - #4 结束清理与回收：任务结束清掉残留的 1.0 虚拟光标/辉光/停止按钮（抽出 `hideAgentWorkingLayer()` 供解绑与完成复用），桌宠回右下角停靠、面板收起（结果在结果卡里、点开可看）。
+    - #1/#2/#3 连接态同步：内容脚本上线主动发 `bot:syncState` 拉一次连接态，补掉“后台推送早于内容脚本就绪”的竞态（localhost:5927/chat、百度搜索等慢 SPA 页现在能出收起 bot）；`SHOW_STATIC_INDICATOR` 不再渲染 1.0 静态 pill，改为拉桌宠态——2.0 里桌宠本身即连接指示；agent 新开 tab 也走这条，不再冒出 1.0 气泡/pill。
+    - 契约测试：`bot-overlay-stage2.test.mjs` 增补去建议/结果卡/收尾语/气泡右侧/`bot:syncState`/抑制静态 pill/轮询种子基线/权威终态完成/结束清理等断言。
+    - 未决：任务结束后是否进一步缩回右侧边缘 mini dock（当前 mini=未连接语义，已连接不缩边）；侧边栏发起的任务无桌宠轮询，收尾语/结果卡只覆盖网页内 `bot:submitTask` 发起的任务。
+  - _需求：5, 8, 9, 10, 11_
+
+- [x] 7. 阶段七：端到端验收和第一阶段收口
+  - 目标：把前面阶段串成完整用户路径，确认 bot 2.0 第一阶段可作为可用版本继续迭代。
+  - 验证未登录路径：安装插件或清空登录状态后，点击插件图标打开 side panel，完成登录。
+  - 验证日常路径：登录后普通网页出现收起 bot，点击 bot 连接当前页面，连接成功后展示轻量面板。
+  - 验证完整助手路径：点击“展开完整助手”打开现有 side panel，消息列表、历史和任务详情不被 2.0 改写。
+  - 验证操作路径：智能体点击、输入、选择、滚动时 bot 跟随虚拟鼠标，意图气泡正确展示。
+  - 验证边界路径：不可连接页面不展示可操作 bot；用户手动新 tab 不自动连接；助手打开的新 tab 按 1.0 规则接管。
+  - 验证低干扰路径：bot 默认不拦截页面点击，只在输入框、按钮、确认操作等明确交互元素开启点击。
+  - 记录第一阶段未完成能力：站点级永久隐藏、模型生成建议、更多皮肤、复杂主动推荐和统一确认协议增强。
+  - 验收闭环：形成一份手工验收记录，包含通过项、失败项、后续 issue；构建和基础检查通过后，第一阶段可以进入评审。
+  - 验证方式：运行 browser extension 构建或仓库现有前端检查命令；运行新增脚本测试；运行 `git diff --check`。
+  - 收口记录（自动化/静态验收，`feat/browser-assistant-pet-v2`）：
+    - 扩展脚本语法检查：`node --check` 通过（`background.js` / `visual-indicator.js` / `ba-client.js` / `accessibility-tree.js`）。
+    - 契约测试：`node browser-extension/tests/bot-overlay-stage2.test.mjs` 全绿——覆盖阶段 2 入口、3 连接、4 机器人+面板、5 跟随虚拟鼠标、5.5 网页内发起、6 隐藏恢复/停止/方案 B 确认全链路。
+    - 服务端测试：`uv run pytest tests/test_extension_chat_resume.py tests/test_browser_channel.py` 36 passed；`ruff check` 通过；`git diff --check` 无空白问题。
+    - 用户路径静态串检：未登录→插件图标开 side panel 登录（阶段 2）；登录后可连接页出 mini dock、点击复用 1.0 连接（阶段 2/3，`bot:connectCurrentTab` 不开 side panel）；连接后轻量面板+页面感知建议、`bot:openFullAssistant` 复用 `openSidePanelForGroupTab`（阶段 4）；执行时机器人跟随 `UPDATE_PHANTOM_CURSOR` 不跟真实鼠标（阶段 5 契约断言）；网页内 `bot:submitTask` 懒建同一 session（阶段 5.5）；截图/读页隐藏 bot 且 `accessibility-tree` 跳过 bot DOM、`STOP_AGENT` 先停 bot 任务、方案 B 网页内确认（阶段 6）。
+    - 边界：不可连接页（`chrome://` 等）由 `isControllableUrl` 拦截、不出可操作 bot；用户手动新 tab 不自动连接、助手新 tab 沿用 1.0 接管（未新增第二套 bindings/group context/pending navigation）。
+  - 待办（需真实 Chrome 手工验收，不阻塞代码收口）：四种用户路径 + 操作/确认/停止/隐藏恢复在真实扩展中的端到端手工走查；建议以 issue 跟踪。
+  - 第一阶段未完成能力（如期留到后续）：站点级永久隐藏、模型生成页面建议、更多皮肤/角色、复杂主动推荐；确认协议增强（当前复用智能体自判风险 + AskUserQuestion，尚无 server 端统一风险事件覆盖提交/删除/授权/发布/付款分类）；纯思考态/纯文本回答态的中途停止入口。
+  - _需求：0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13_

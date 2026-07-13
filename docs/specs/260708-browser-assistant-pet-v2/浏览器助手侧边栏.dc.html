@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif; color: #1f2330; }
+  a { color: #4f46e5; text-decoration: none; }
+  a:hover { color: #3b34c2; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb { background: #d8dde8; border-radius: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  @keyframes ba-pulse { 0%,100%{ opacity:.55; } 50%{ opacity:1; } }
+  @keyframes ba-rise { from { transform: translateY(6px); opacity:0; } to { transform: translateY(0); opacity:1; } }
+</style>
+</helmet>
+
+<div style="position:relative; width:1200px; height:820px; background:#e9ebf0; overflow:hidden; user-select:none;">
+
+  <!-- state switcher (prototype chrome) -->
+  <div style="position:absolute; top:12px; left:16px; z-index:200; display:flex; gap:3px; padding:4px; background:#fff; border:1px solid #e3e6ef; border-radius:12px; box-shadow:0 8px 22px rgba(15,23,42,.12);">
+    <sc-for list="{{ tabs }}" as="tab" hint-placeholder-count="4">
+      <button onClick="{{ tab.onClick }}" style="height:30px; padding:0 13px; border:0; border-radius:9px; font:inherit; font-size:12.5px; font-weight:600; cursor:pointer; background:{{ tab.bg }}; color:{{ tab.fg }};">{{ tab.label }}</button>
+    </sc-for>
+  </div>
+
+  <!-- browser (page layer) -->
+  <div style="position:absolute; inset:0;">
+      <!-- page area — the webpage, full-bleed underneath the panel -->
+      <div style="position:absolute; inset:0; background:#f7f8fa; overflow:hidden;">
+        <div style="height:52px; display:flex; align-items:center; gap:10px; padding:0 452px 0 300px; background:#fff; border-bottom:1px solid #eef0f4;">
+          <span style="width:18px;height:18px;border-radius:5px;background:#3370ff;color:#fff;font-size:10px;display:grid;place-items:center;font-weight:700;">飞</span>
+          <span style="font-size:13px; font-weight:600; color:#2c3040;">工作周报</span>
+          <span style="font-size:12px; color:#9aa3b2;">· da8nsjf46u4.feishu.cn</span>
+          <span style="flex:1;"></span>
+          <span style="font-size:12.5px; color:#6b7280;">分享</span>
+        </div>
+        <div style="position:absolute; left:0; top:52px; right:420px; bottom:0; overflow:auto;">
+        <div style="max-width:600px; margin:0 auto; padding:40px 40px;">
+          <div style="font-size:26px; font-weight:700; letter-spacing:-.01em; margin-bottom:6px;">工作周报</div>
+          <div style="font-size:12px; color:#9aa3b2; margin-bottom:26px;">飞书云文档 · 已保存到云端</div>
+          <sc-for list="{{ docBlocks }}" as="b" hint-placeholder-count="5">
+            <div style="margin-bottom:20px;">
+              <div style="font-size:15px; font-weight:600; color:#2c3040; margin-bottom:8px;">{{ b.h }}</div>
+              <div style="height:11px; border-radius:6px; background:#e7e9ef; width:100%; margin-bottom:7px;"></div>
+              <div style="height:11px; border-radius:6px; background:#e7e9ef; width:{{ b.w }};"></div>
+            </div>
+          </sc-for>
+        </div>
+        </div>
+        <!-- ===== CONNECT / authorize page ===== -->
+        <div style="position:absolute; inset:0; z-index:20; display:{{ connectDisplay }}; align-items:flex-start; justify-content:center; background:linear-gradient(180deg,#eef2fb 0%,#e7ebf5 100%); padding-top:64px;">
+          <div style="width:540px; max-width:calc(100% - 40px); background:#fff; border:1px solid #e6e8f1; border-radius:22px; box-shadow:0 30px 70px rgba(15,23,42,.16); overflow:hidden; animation:ba-rise .28s ease;">
+            <div style="padding:24px 26px 22px; background:linear-gradient(160deg,#f4f6ff,#ffffff);">
+              <div style="display:flex; align-items:center; gap:10px; margin-bottom:16px;">
+                <span style="width:30px;height:30px;border-radius:9px;background:#4f46e5;color:#fff;display:grid;place-items:center;font-weight:700;font-size:14px;">B</span>
+                <span style="font-size:14px; font-weight:700; color:#4338ca;">Blade Agent</span>
+              </div>
+              <div style="font-size:24px; font-weight:750; letter-spacing:-.02em; margin-bottom:7px;">连接浏览器助手</div>
+              <div style="font-size:14px; color:#6b7280;">让 Blade Agent 在当前网页帮你阅读、填写和操作。</div>
+            </div>
+            <div style="padding:20px 26px 24px;">
+              <div style="display:flex; align-items:center; justify-content:space-between; padding:13px 15px; border:1px solid #e6e8f1; border-radius:12px; background:#fbfbfd; margin-bottom:20px;">
+                <span style="font-size:13px; color:#6b7280;">当前账号</span>
+                <span style="font-size:13.5px; font-weight:650; color:#1f2330;">Local Dev</span>
+              </div>
+              <div style="display:flex; flex-direction:column; gap:16px; margin-bottom:20px;">
+                <sc-for list="{{ perms }}" as="p" hint-placeholder-count="3">
+                  <div style="display:flex; gap:11px; align-items:flex-start;">
+                    <span style="flex:0 0 auto; margin-top:5px; width:8px; height:8px; border-radius:50%; background:#16a34a;"></span>
+                    <div><div style="font-size:14px; font-weight:650; color:#1f2330;">{{ p.t }}</div><div style="font-size:12.5px; color:#8a90a0; margin-top:2px;">{{ p.d }}</div></div>
+                  </div>
+                </sc-for>
+              </div>
+              <div style="font-size:12px; line-height:1.6; color:#9aa3b2; margin-bottom:20px;">不会读取全部浏览器历史，也不会在未打开助手的网页上自动操作。</div>
+              <button onClick="{{ doAllow }}" style="width:100%; height:50px; border:0; border-radius:13px; background:#4f46e5; color:#fff; font:inherit; font-size:15px; font-weight:700; cursor:pointer; box-shadow:0 14px 30px rgba(79,70,229,.3);" style-hover="background:#3f38c9;">允许并返回插件</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ============ SIDEBAR — floating panel layer ============ -->
+      <div style="position:absolute; top:0; right:0; bottom:0; width:420px; z-index:50; background:#fff; border-left:1px solid #e6e8f1; display:flex; flex-direction:column; box-shadow:-28px 0 70px rgba(15,23,42,.20), -1px 0 0 rgba(15,23,42,.04);">
+
+        <!-- header -->
+        <div style="flex:0 0 auto; padding:13px 15px; border-bottom:1px solid #eceef4;">
+          <div style="display:flex; align-items:center; gap:10px;">
+            <span style="width:28px;height:28px;border-radius:8px;background:#1f2330;color:#fff;display:grid;place-items:center;font-weight:700;font-size:13px;">B</span>
+            <div style="flex:1; min-width:0; font-size:14.5px; font-weight:650; letter-spacing:-.01em;">Blade 浏览器助手</div>
+            <button title="固定" style="width:28px;height:28px;border:1px solid #e9ebf1;border-radius:8px;background:#fff;color:#9aa3b2;cursor:pointer;display:grid;place-items:center;" style-hover="background:#f5f6f8;color:#6b7280;">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"></path><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path></svg>
+            </button>
+            <button title="关闭" style="width:28px;height:28px;border:1px solid #e9ebf1;border-radius:8px;background:#fff;color:#9aa3b2;cursor:pointer;display:grid;place-items:center;font-size:16px;line-height:1;" style-hover="background:#f5f6f8;color:#6b7280;">×</button>
+          </div>
+          <!-- context strip -->
+          <div style="display:flex; align-items:center; gap:10px; margin-top:11px; padding:8px 11px; border:1px solid #e6e8f1; border-radius:11px; background:#fbfbfd;">
+            <span style="width:8px;height:8px;flex:0 0 auto;border-radius:50%;background:#16a34a;box-shadow:0 0 0 3px rgba(22,163,74,.14); animation:ba-pulse 1.8s ease-in-out infinite;"></span>
+            <div style="flex:1; min-width:0;">
+              <div style="font-size:12.5px; font-weight:600; color:#1f2330; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">工作周报 · 飞书云文档</div>
+              <div style="font-size:11px; color:#9aa3b2; margin-top:1px;">已连接当前网页 · da8nsjf46u4.feishu.cn</div>
+            </div>
+            <button onClick="{{ openSettings }}" title="设置" style="width:28px;height:28px;flex:0 0 auto;border:1px solid #e6e8f1;border-radius:8px;background:#fff;color:#8a90a0;cursor:pointer;display:grid;place-items:center;" style-hover="background:#f2f3ff;color:#4f46e5;border-color:#c7ccf5;">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+            </button>
+          </div>
+        </div>
+
+        <div style="position:relative; flex:1; min-height:0; display:flex; flex-direction:column;">
+        <!-- chat scroll -->
+        <div style="flex:1; min-height:0; overflow-y:auto; padding:16px 15px 18px; display:flex; flex-direction:column; gap:14px; opacity:{{ chatOpacity }}; transition:opacity .25s ease; pointer-events:{{ chatPointer }};">
+
+          <!-- user message -->
+          <div style="align-self:flex-end; max-width:84%; padding:11px 13px; border-radius:15px 15px 5px 15px; background:#f1f2f6; font-size:13px; line-height:1.6; color:#1f2330;">
+            关于需要确认的问题，用户的回答如下：
+            <div style="display:flex; gap:7px; margin-top:6px; color:#4b5162;"><span style="color:#9aa3b2;">·</span><span>你希望周报模板创建在哪里？ → <b style="font-weight:600;">当前飞书文档</b></span></div>
+          </div>
+
+          <!-- assistant block -->
+          <div style="display:flex; flex-direction:column; gap:11px; animation:ba-rise .2s ease;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+              <span style="display:inline-flex; align-items:center; gap:6px; padding:5px 10px; border:1px solid #c7ccf5; border-radius:999px; background:#eef2ff; color:#4338ca; font-size:11.5px; font-weight:600; cursor:pointer;">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"></path></svg>
+                参考了历史经验 (1)
+                <span style="color:#8a90d8; font-size:12px;">›</span>
+              </span>
+              <a href="#" style="font-size:12px; color:#9aa3b2; display:inline-flex; align-items:center; gap:2px;" style-hover="color:#4f46e5;">详细 <span style="font-size:11px;">›</span></a>
+            </div>
+
+            <div style="font-size:13.5px; line-height:1.7; color:#2c3040;">太好了！周报模板已经成功创建在飞书文档中。从页面读取结果可以看到：</div>
+
+            <!-- success callout -->
+            <div style="border:1px solid #a7e6bd; border-radius:13px; overflow:hidden; background:#f4fcf7; box-shadow:0 4px 14px rgba(22,163,74,.07);">
+              <div style="display:flex; align-items:center; gap:9px; padding:11px 13px; border-bottom:1px solid #d6f0e0;">
+                <span style="width:22px;height:22px;flex:0 0 auto;border-radius:7px;background:#16a34a;color:#fff;display:grid;place-items:center;font-size:12px;font-weight:700;">✓</span>
+                <span style="font-size:13px; font-weight:650; color:#15803d;">已成功创建周报模板</span>
+              </div>
+              <div style="padding:11px 13px; display:flex; flex-direction:column; gap:9px;">
+                <sc-for list="{{ structure }}" as="it" hint-placeholder-count="5">
+                  <div style="display:flex; gap:9px; align-items:flex-start;">
+                    <span style="flex:0 0 auto; margin-top:6px; width:5px; height:5px; border-radius:50%; background:#16a34a;"></span>
+                    <span style="font-size:12.5px; line-height:1.55; color:#3a4150;"><b style="font-weight:650; color:#1f2330;">{{ it.k }}</b>{{ it.v }}</span>
+                  </div>
+                </sc-for>
+              </div>
+            </div>
+
+            <!-- doc artifact card -->
+            <div style="display:flex; align-items:center; gap:11px; padding:11px 12px; border:1px solid #e3e6ef; border-radius:12px; background:#fff; box-shadow:0 3px 12px rgba(49,46,129,.06);">
+              <span style="width:34px;height:38px;flex:0 0 auto;border-radius:7px;background:#eaf1ff;color:#3370ff;display:grid;place-items:center;font-size:11px;font-weight:700;">飞书</span>
+              <div style="flex:1; min-width:0;">
+                <div style="font-size:12.5px; font-weight:600; color:#1f2330; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">工作周报（模板）</div>
+                <div style="font-size:11px; color:#16a34a; margin-top:2px; display:flex; align-items:center; gap:5px;"><span style="width:5px;height:5px;border-radius:50%;background:#16a34a;"></span>已保存到云端</div>
+              </div>
+              <button style="height:31px; padding:0 14px; flex:0 0 auto; border:0; border-radius:9px; background:#4f46e5; color:#fff; font:inherit; font-size:12px; font-weight:600; cursor:pointer;" style-hover="background:#3f38c9;">打开</button>
+            </div>
+
+            <div style="font-size:13.5px; line-height:1.7; color:#2c3040;">文档已自动保存到云端，你现在可以直接在飞书文档里填写具体内容了。需要调整模板格式或添加字段，随时告诉我。</div>
+
+            <span style="align-self:flex-start; display:inline-flex; align-items:center; gap:6px; padding:5px 11px; border:1px solid #e3e6ef; border-radius:999px; background:#fbfbfd; color:#6b7280; font-size:11.5px; font-weight:500; cursor:pointer;" style-hover="border-color:#c7ccf5; background:#f5f6ff; color:#4f46e5;">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2A2.5 2.5 0 0 1 12 4.5v15a2.5 2.5 0 0 1-4.96.44 2.5 2.5 0 0 1-2.96-3.08 3 3 0 0 1-.34-5.58 2.5 2.5 0 0 1 1.32-4.24 2.5 2.5 0 0 1 1.98-3A2.5 2.5 0 0 1 9.5 2Z"></path></svg>
+              思考详情
+            </span>
+          </div>
+        </div>
+
+        <!-- composer -->
+        <div style="flex:0 0 auto; padding:10px 13px 13px; border-top:1px solid #eceef4;">
+          <div style="border:1px solid #d8dde8; border-radius:15px; background:#fff; padding:9px 11px 8px; display:flex; flex-direction:column; gap:9px;">
+            <input value="{{ composer }}" onChange="{{ onComposer }}" placeholder="输入消息…" style="border:0; outline:none; font:inherit; font-size:13.5px; background:transparent; color:#1f2330; padding:2px 0;">
+            <div style="display:flex; align-items:center; justify-content:space-between;">
+              <div style="display:flex; gap:6px;">
+                <button title="添加" style="width:30px;height:30px;border:1px solid #e9ebf1;border-radius:9px;background:#fff;color:#6b7280;cursor:pointer;display:grid;place-items:center;font-size:17px;line-height:1;" style-hover="background:#f5f6f8;">+</button>
+                <button title="快捷指令" style="width:30px;height:30px;border:1px solid #e9ebf1;border-radius:9px;background:#fff;color:#6b7280;cursor:pointer;display:grid;place-items:center;" style-hover="background:#f5f6f8;">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"></path><path d="M10 22h4"></path><path d="M12 2a7 7 0 0 0-4 12.7c.5.4.8 1 .8 1.6V17h6.4v-.7c0-.6.3-1.2.8-1.6A7 7 0 0 0 12 2Z"></path></svg>
+                </button>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px; color:#9aa3b2;">
+                <span title="帮助" style="cursor:pointer; display:grid; place-items:center;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><path d="M12 17h.01"></path></svg></span>
+                <span title="语音" style="cursor:pointer; display:grid; place-items:center;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><path d="M12 19v3"></path></svg></span>
+                <button title="发送" style="width:32px;height:32px;border:0;border-radius:10px;background:#4f46e5;color:#fff;cursor:pointer;display:grid;place-items:center;" style-hover="background:#3f38c9;">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ===== SETTINGS bottom-sheet ===== -->
+        <div style="position:absolute; inset:0; z-index:40; display:{{ settingsDisplay }}; flex-direction:column; justify-content:flex-end;">
+          <div onClick="{{ closeSettings }}" style="position:absolute; inset:0; background:rgba(15,23,42,.18);"></div>
+          <div style="position:relative; background:#fff; border-top:1px solid #e3e6ef; border-radius:20px 20px 0 0; box-shadow:0 -20px 50px rgba(15,23,42,.16); padding:16px 16px 18px; animation:ba-rise .26s ease; max-height:82%; overflow-y:auto;">
+            <div style="display:flex; align-items:flex-start; justify-content:space-between; margin-bottom:15px;">
+              <div>
+                <div style="font-size:15.5px; font-weight:700;">设置</div>
+                <div style="font-size:11.5px; color:#9aa3b2; margin-top:2px;">账号、连接地址和当前网页权限</div>
+              </div>
+              <button onClick="{{ closeSettings }}" style="height:30px; padding:0 13px; border:1px solid #e3e6ef; border-radius:9px; background:#fff; color:#6b7280; font:inherit; font-size:12.5px; font-weight:600; cursor:pointer;" style-hover="background:#f5f6f8;">关闭</button>
+            </div>
+
+            <div style="display:flex; flex-direction:column; gap:12px;">
+              <!-- account -->
+              <div style="border:1px solid #e6e8f1; border-radius:13px; padding:13px 14px;">
+                <div style="font-size:11px; letter-spacing:.03em; color:#9aa3b2; text-transform:uppercase; margin-bottom:11px;">账号</div>
+                <div style="display:flex; align-items:center; gap:11px; margin-bottom:12px;">
+                  <span style="width:34px;height:34px;flex:0 0 auto;border-radius:9px;background:#1f2330;color:#fff;display:grid;place-items:center;font-weight:700;font-size:14px;">L</span>
+                  <div style="flex:1; min-width:0;">
+                    <div style="font-size:13.5px; font-weight:600;">Local Dev</div>
+                    <div style="font-size:11.5px; color:#16a34a; margin-top:2px; display:flex; align-items:center; gap:5px;"><span style="width:6px;height:6px;border-radius:50%;background:#16a34a;"></span>已登录 Blade Agent</div>
+                  </div>
+                </div>
+                <button onClick="{{ doLogout }}" style="height:34px; padding:0 15px; border:1px solid #e3e6ef; border-radius:9px; background:#fff; color:#1f2330; font:inherit; font-size:12.5px; font-weight:600; cursor:pointer;" style-hover="border-color:#f3b4b4; color:#dc2626; background:#fff5f5;">退出登录</button>
+              </div>
+
+              <!-- connection -->
+              <div style="border:1px solid #e6e8f1; border-radius:13px; padding:13px 14px;">
+                <div style="font-size:11px; letter-spacing:.03em; color:#9aa3b2; text-transform:uppercase; margin-bottom:5px;">连接地址</div>
+                <div style="font-size:12px; color:#6b7280; margin-bottom:9px;">Blade Agent 地址</div>
+                <div style="display:grid; grid-template-columns:1fr auto; gap:8px;">
+                  <input value="http://localhost:8020" readonly="" style="height:36px; padding:0 12px; border:1px solid #d8dde8; border-radius:9px; font:inherit; font-size:13px; background:#fbfbfd; color:#1f2330; outline:none;">
+                  <button style="height:36px; padding:0 16px; border:1px solid #d8dde8; border-radius:9px; background:#fff; color:#1f2330; font:inherit; font-size:12.5px; font-weight:600; cursor:pointer;" style-hover="border-color:#c7ccf5; color:#4f46e5;">保存</button>
+                </div>
+              </div>
+
+              <!-- permissions -->
+              <div style="border:1px solid #e6e8f1; border-radius:13px; padding:13px 14px;">
+                <div style="font-size:11px; letter-spacing:.03em; color:#9aa3b2; text-transform:uppercase; margin-bottom:11px;">当前网页权限</div>
+                <div style="display:flex; flex-direction:column; gap:11px;">
+                  <sc-for list="{{ perms }}" as="p" hint-placeholder-count="3">
+                    <div style="display:flex; gap:9px; align-items:flex-start;">
+                      <span style="flex:0 0 auto; margin-top:5px; width:7px; height:7px; border-radius:50%; background:#16a34a;"></span>
+                      <div><div style="font-size:13px; font-weight:600; color:#1f2330;">{{ p.t }}</div><div style="font-size:11.5px; color:#8a90a0; margin-top:1px;">{{ p.d }}</div></div>
+                    </div>
+                  </sc-for>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ===== LOGIN (logged-out) ===== -->
+        <div style="position:absolute; inset:0; z-index:35; display:{{ loginDisplay }}; flex-direction:column; align-items:center; justify-content:center; padding:0 22px;">
+          <div style="position:absolute; top:0; left:0; right:0; display:flex; align-items:center; justify-content:space-between; padding:9px 15px; background:#f5f6ff; border-bottom:1px solid #e6e8f5;">
+            <span style="font-size:11.5px; color:#6b7280;">已退出登录</span>
+            <span style="font-size:11.5px; color:#9aa3b2; cursor:pointer;">关闭</span>
+          </div>
+          <div style="width:100%; background:#fff; border:1px solid #e6e8f1; border-radius:16px; box-shadow:0 20px 50px rgba(15,23,42,.14); padding:18px;">
+            <div style="font-size:11px; letter-spacing:.03em; color:#9aa3b2; text-transform:uppercase; margin-bottom:6px;">连接地址</div>
+            <div style="font-size:12px; color:#6b7280; margin-bottom:9px;">Blade Agent 地址</div>
+            <div style="display:grid; grid-template-columns:1fr auto; gap:8px; margin-bottom:17px;">
+              <input value="http://localhost:8020" readonly="" style="height:38px; padding:0 12px; border:1px solid #d8dde8; border-radius:10px; font:inherit; font-size:13px; background:#fbfbfd; color:#1f2330; outline:none;">
+              <button style="height:38px; padding:0 16px; border:1px solid #d8dde8; border-radius:10px; background:#fff; color:#1f2330; font:inherit; font-size:12.5px; font-weight:600; cursor:pointer;" style-hover="border-color:#c7ccf5; color:#4f46e5;">保存</button>
+            </div>
+            <div style="height:1px; background:#eceef4; margin:0 -18px 16px;"></div>
+            <div style="font-size:13.5px; font-weight:650; margin-bottom:4px;">继续使用浏览器助手</div>
+            <div style="font-size:12.5px; line-height:1.6; color:#6b7280; margin-bottom:15px;">登录 Blade Agent 后，可以回到当前网页的对话并继续处理任务。</div>
+            <button onClick="{{ goConnect }}" style="width:100%; height:44px; border:0; border-radius:11px; background:#4f46e5; color:#fff; font:inherit; font-size:14px; font-weight:650; cursor:pointer; box-shadow:0 10px 24px rgba(79,70,229,.28);" style-hover="background:#3f38c9;">登录 Blade Agent</button>
+          </div>
+        </div>
+        </div>
+      </div>
+  </div>
+</div>
+<template id="__bundler_thumbnail">
+<svg viewBox="0 0 240 240" xmlns="http://www.w3.org/2000/svg">
+  <rect width="240" height="240" rx="32" fill="#eef1fb"/>
+  <rect x="70" y="52" width="100" height="136" rx="16" fill="#ffffff" stroke="#dfe3f2" stroke-width="3"/>
+  <rect x="84" y="70" width="26" height="26" rx="7" fill="#1f2330"/>
+  <rect x="84" y="112" width="72" height="12" rx="6" fill="#eef2ff"/>
+  <rect x="84" y="132" width="52" height="12" rx="6" fill="#e7e9ef"/>
+  <rect x="84" y="160" width="72" height="16" rx="8" fill="#4f46e5"/>
+</svg>
+</template>
+</x-dc>
+<script type="text/x-dc" data-dc-script>
+class Component extends DCLogic {
+  state = { view: "chat", composer: "", settingsOpen: false };
+
+  setView = (v) => this.setState({ view: v, settingsOpen: false });
+  openSettings = () => this.setState({ settingsOpen: true });
+  closeSettings = () => this.setState(s => ({ settingsOpen: false, view: s.view === "settings" ? "chat" : s.view }));
+  doLogin = () => this.setState({ view: "chat", settingsOpen: false });
+  doAllow = () => this.setState({ view: "chat", settingsOpen: false });
+  doLogout = () => this.setState({ view: "login", settingsOpen: false });
+  goConnect = () => this.setState({ view: "connect", settingsOpen: false });
+  onComposer = (e) => this.setState({ composer: e.target.value });
+
+  renderVals() {
+    const s = this.state;
+    const tabs = [["chat", "对话"], ["settings", "设置"], ["login", "未登录"], ["connect", "授权页"]].map(([k, l]) => ({
+      key: k, label: l,
+      bg: s.view === k ? "#1f2330" : "transparent",
+      fg: s.view === k ? "#fff" : "#6b7280",
+      onClick: () => this.setView(k),
+    }));
+
+    const structure = [
+      { k: "本周工作总结", v: " — 填写本周完成的主要工作" },
+      { k: "下周工作计划", v: " — 列出下周的重点工作安排" },
+      { k: "问题与建议", v: " — 记录遇到的问题和改进建议" },
+      { k: "其他备注", v: " — 其他需要说明的事项" },
+    ];
+    const docBlocks = [
+      { h: "本周工作总结", w: "78%" },
+      { h: "下周工作计划", w: "64%" },
+      { h: "问题与建议", w: "82%" },
+      { h: "其他备注", w: "48%" },
+    ];
+
+    const loginOverlay = s.view === "login" || s.view === "connect";
+    const settingsOpen = s.view === "settings" || s.settingsOpen;
+    const connectOverlay = s.view === "connect";
+
+    const perms = [
+      { t: "阅读当前网页", d: "理解页面内容和你的任务。" },
+      { t: "操作当前网页", d: "点击、输入、跳转；提交或删除前会先问你。" },
+      { t: "保存对话记录", d: "方便稍后回到这项网页任务。" },
+    ];
+
+    return {
+      tabs, structure, docBlocks, perms,
+      composer: s.composer, onComposer: this.onComposer,
+      openSettings: this.openSettings, closeSettings: this.closeSettings,
+      doLogin: this.doLogin, doAllow: this.doAllow, doLogout: this.doLogout, goConnect: this.goConnect,
+      chatOpacity: loginOverlay ? 0.32 : 1,
+      chatPointer: loginOverlay ? "none" : "auto",
+      settingsDisplay: settingsOpen ? "flex" : "none",
+      loginDisplay: loginOverlay ? "flex" : "none",
+      connectDisplay: connectOverlay ? "flex" : "none",
+    };
+  }
+}
+</script>
+</body>
+</html>

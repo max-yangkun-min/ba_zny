@@ -120,6 +120,8 @@ export function createExtensionBaClient({ serverUrl, tokenProvider, fetchImpl = 
             mode: options.mode || "executing",
             model: options.model || null,
             browser_safety_context: options.browserSafetyContext || null,
+            // 网页内回答挂起的 AskUserQuestion（确认/澄清）时携带，触发 engine.chat 续答。
+            askuser_answer: options.askuserAnswer || null,
           }),
         });
       },

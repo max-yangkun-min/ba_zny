@@ -1,8 +1,6 @@
 import {
-  attachClientToStores,
   BladeClientProvider,
   bootstrapBladeClient,
-  getSocket,
   useRuntimeFeaturesStore,
 } from "@blade-hq/agent-kit/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
@@ -33,8 +31,17 @@ async function boot() {
   })
   ;(globalThis as { __agentQueryClient?: QueryClient }).__agentQueryClient = queryClient
 
+  // socket 的连接/重连/重订阅/is_running 自愈完全由 agent-kit 的 AgentSocket 自管。
+  // 这里只在地址变化时切 baseUrl、并保持 token 缓存新鲜；绝不主动 reconnect()——那会
+  // 强制 disconnect+connect，任务/绑定期间状态频繁广播时反复掐断连接，导致流式中断、
+  // "发送中"丢失、错过 chat:end 而卡在"运行中 + 停止按钮"。（回归自 43b0c16f 的行为）
   subscribeExtensionStateChanged(() => {
-    void syncBladeClientConnection(client)
+    void getExtensionState().then((nextState) => {
+      if (nextState.serverUrl !== client.options.baseUrl) {
+        client.setBaseUrl(nextState.serverUrl)
+      }
+      void refreshExtensionAccessToken(false).catch(() => null)
+    })
   })
 
   useRuntimeFeaturesStore.getState().setFeatures({
@@ -55,22 +62,6 @@ async function boot() {
       </BladeClientProvider>
     </StrictMode>,
   )
-}
-
-async function syncBladeClientConnection(client: ReturnType<typeof bootstrapBladeClient>) {
-  const state = await getExtensionState()
-  if (state.serverUrl !== client.options.baseUrl) {
-    client.setBaseUrl(state.serverUrl)
-    attachClientToStores(client)
-  }
-  const token = state.hasAuth ? await refreshExtensionAccessToken(false).catch(() => null) : null
-  try {
-    if (token) {
-      getSocket().reconnect()
-    } else {
-      getSocket().disconnect()
-    }
-  } catch {}
 }
 
 boot().catch((error) => {
