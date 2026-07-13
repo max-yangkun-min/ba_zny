@@ -49,11 +49,13 @@ from blade_agent.server.deps import (
     get_registry_pat_for_user,
     get_sandbox_port_pool,
     get_session_access_host_store,
+    get_session_service_route_store,
     get_user_db,
 )
 from blade_agent.server.env_validation import coerce_runtime_env
 from blade_agent.server.session_access import extract_session_access_host
 from blade_agent.server.observability import observe_stage
+from blade_agent.server.session_service_routes import current_service_url_from_env
 from blade_agent.server.routes.sessions_helpers import ensure_session_user_home
 from blade_agent.server.socket_schemas import (
     ChatAppend,
@@ -332,6 +334,24 @@ async def _refresh_session_access_host(sio: socketio.AsyncServer, sid: str, sess
     if access_host is not None:
         get_session_access_host_store().set(session_id, access_host)
 
+
+def _session_owner_service_url(session_id: str) -> str | None:
+    store = get_session_service_route_store()
+    if store is None:
+        return None
+    target = store.target_for_session(session_id)
+    return target.service_url if target is not None else None
+
+
+def _is_session_owned_by_current_service(session_id: str) -> tuple[bool, str | None]:
+    current = current_service_url_from_env()
+    if current is None:
+        return True, None
+    target = _session_owner_service_url(session_id)
+    if target is None or target.rstrip("/") == current.rstrip("/"):
+        return True, target
+    return False, target
+
 def register_handlers(sio: socketio.AsyncServer) -> None:
     """Register all Socket.IO event handlers."""
     from blade_agent.server.socketio_chat_handlers import register_chat_send_handler
@@ -469,6 +489,16 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if payload is None:
             return
         session_id = payload.session_id
+        owned_here, owner_service_url = _is_session_owned_by_current_service(session_id)
+        if not owned_here:
+            return {
+                "ok": False,
+                "message": "Session belongs to another Blade Agent service",
+                "route": {
+                    "session_id": session_id,
+                    "service_url": owner_service_url,
+                },
+            }
         access_level = await _resolve_session_access_level(sio, sid, session_id)
         if access_level is None:
             await sio.emit(

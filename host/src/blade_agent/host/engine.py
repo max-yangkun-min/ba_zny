@@ -221,6 +221,7 @@ class Engine(
         self._env_resolver: EnvResolver | None = None
         self._session_api_key_resolver: Callable[[str], str | None] | None = None
         self._session_access_host_resolver: Callable[[str], Any | None] | None = None
+        self._session_create_callback: Callable[[str, str | None], None] | None = None
         if tool_registry is None:
             self._register_builtin_providers(self._execution_runtime)
         self._skill_use_service: SkillUseService | None = None
@@ -486,6 +487,11 @@ class Engine(
         self._chat_orchestrator.set_session_access_host_resolver(
             self._resolve_session_access_host
         )
+
+    def set_session_create_callback(
+        self, callback: Callable[[str, str | None], None] | None
+    ) -> None:
+        self._session_create_callback = callback
 
     def _resolve_session_access_host(self, session_id: str) -> Any | None:
         if self._session_access_host_resolver is None:

@@ -37,6 +37,10 @@ from .scheduled_tasks import ScheduledTaskStore
 from .scheduler import SchedulerService
 from .prod_solution_store import ProdSolutionStore
 from .session_access import SessionAccessHostStore
+from .session_service_routes import (
+    SessionServiceRouteStore,
+    current_service_url_from_env,
+)
 from .workspace_assistant_store import WorkspaceAssistantSessionStore
 from .runtime_model_config import RuntimeModelConfigStore
 
@@ -65,6 +69,7 @@ _background_sessions: dict[str, asyncio.Task] = {}
 _pending_user_messages: dict[str, list[str]] = {}
 _runtime_env_store: "RuntimeEnvStore | None" = None
 _session_access_host_store: SessionAccessHostStore | None = None
+_session_service_route_store: SessionServiceRouteStore | None = None
 _socketio_server: "socketio.AsyncServer | None" = None
 _runtime_model_config_store: RuntimeModelConfigStore | None = None
 
@@ -150,7 +155,7 @@ def init_deps(
     memory_client: Mem0Client | None = None,
 ) -> None:
     global _engine, _user_db, _quick_scenario_store, _agent_board_store
-    global _runtime_env_store, _session_access_host_store
+    global _runtime_env_store, _session_access_host_store, _session_service_route_store
     global _prod_solution_store
     global _api_key_store, _api_key_last_used_buffer, _scheduled_task_store, _scheduler
     global _sandbox_port_pool, _publish_service
@@ -176,10 +181,12 @@ def init_deps(
     engine._pending_user_message_drainer = lambda sid: lambda: drain_pending_user_messages(sid)
     runtime_env_store = RuntimeEnvStore()
     session_access_host_store = SessionAccessHostStore()
+    session_service_route_store = SessionServiceRouteStore(workspace / ".sessions.db")
     _engine = engine
     _user_db = user_db
     _runtime_env_store = runtime_env_store
     _session_access_host_store = session_access_host_store
+    _session_service_route_store = session_service_route_store
     _quick_scenario_store = QuickScenarioStore(workspace / ".sessions.db")
     _agent_board_store = AgentBoardStore(workspace / ".sessions.db")
     _prod_solution_store = ProdSolutionStore(workspace / ".sessions.db")
@@ -213,6 +220,14 @@ def init_deps(
     else:
         logger.info("LLM 鉴权模式: 直连（使用平台模型服务 API Key）")
     engine.set_session_access_host_resolver(session_access_host_store.get)
+    current_service_url = current_service_url_from_env()
+    if current_service_url:
+        engine.set_session_create_callback(
+            lambda sid, _user_id: session_service_route_store.bind(
+                sid, current_service_url
+            )
+        )
+        logger.info("session service routing enabled: current_service=%s", current_service_url)
 
     def _ensure_ports_and_refresh_runtime(sid: str) -> None:
         _ensure_session_user_ports(engine, get_sandbox_port_pool(), sid)
@@ -299,6 +314,10 @@ def get_runtime_env_store() -> RuntimeEnvStore:
 def get_session_access_host_store() -> SessionAccessHostStore:
     assert _session_access_host_store is not None, "SessionAccessHostStore not initialized"
     return _session_access_host_store
+
+
+def get_session_service_route_store() -> SessionServiceRouteStore | None:
+    return _session_service_route_store
 
 
 def set_socketio_server(sio: "socketio.AsyncServer") -> None:
@@ -771,7 +790,8 @@ def ensure_user_pat(user_id: str, *, bearer_token: str | None = None) -> bool:
         store.create_with_plaintext(user_id, AUTO_CREATED_KEY_NAME, plaintext)
         logger.info("auto-created PAT for user %s", user_id)
         return True
-    except (ApiKeyQuotaExceeded, ApiKeyAlreadyExists):
+    except (ApiKeyQuotaExceeded, ApiKeyAlreadyExists) as exc:
+        logger.warning("ensure_user_pat skipped for user %s: %s", user_id, exc)
         return False
     except Exception:
         logger.warning("ensure_user_pat failed for user %s", user_id, exc_info=True)

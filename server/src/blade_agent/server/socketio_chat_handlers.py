@@ -38,6 +38,7 @@ from blade_agent.server.socketio_handlers import (
     _license_ok,
     _refresh_session_access_host,
     _require_session_owner,
+    _is_session_owned_by_current_service,
     _recent_raw_terminal_events,
     remember_raw_terminal_event,
 )
@@ -82,6 +83,21 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
             await sio.emit(
                 "system:error",
                 {"message": "Missing session_id or message", "session_id": err_sid},
+                to=sid,
+            )
+            return
+        owned_here, owner_service_url = _is_session_owned_by_current_service(session_id)
+        if not owned_here:
+            await sio.emit(
+                "system:error",
+                {
+                    "message": "Session belongs to another Blade Agent service",
+                    "session_id": err_sid,
+                    "route": {
+                        "session_id": session_id,
+                        "service_url": owner_service_url,
+                    },
+                },
                 to=sid,
             )
             return
