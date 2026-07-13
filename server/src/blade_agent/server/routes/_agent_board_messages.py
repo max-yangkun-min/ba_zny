@@ -26,8 +26,8 @@ def build_project_bootstrap_message(
         upload_note = (
             "\n用户创建项目时上传的文件已保存在项目目录，并已复制到本初始化会话工作区：\n"
             f"{formatted_uploads}\n"
-            "如果后续用户要求查看或处理这些资料，优先使用上述工作区相对路径。"
-            "本次初始化仍只执行仓库 bootstrap，不要读取这些文件。\n\n"
+            "这些资料是项目需求的一部分；bootstrap 阶段不要读取，"
+            "仓库初始化完成后、拆分任务前再阅读它们。\n\n"
         )
     include_flag = ""
     if has_include:
@@ -37,12 +37,17 @@ def build_project_bootstrap_message(
             f"\n用户导入了项目文件，已解压到 `{include_dir}`。"
             "bootstrap 脚本需要带上 `--include` 参数，将这些文件提交到仓库初始 commit。\n\n"
         )
+    next_steps = (
+        "仓库初始化成功后，按角色提示词「软件工厂项目初始化会话」的约定继续："
+        "项目有需求（描述或上传资料）就直接拆分需求并启动后台卡片，"
+        "没有就先询问用户这个项目要做什么。\n"
+    )
     return (
         "本项目刚刚创建。当前会话已使用 app-dev/default 角色启动，"
         "本地 agent_board skill 已可用。\n\n"
         f"- project_id: {project.id}\n"
         f"- 项目名称: {project.name}\n"
-        f"- 项目描述: {project.description or '未填写'}\n"
+        f"- 项目描述: {(project.description or '').strip() or '未填写'}\n"
         f"- 当前 Gitea repo: {project.gitea_repo or '未配置'}\n\n"
         f"{upload_note}"
         "第一步必须直接执行 `blade skill use agent_board`；不要先执行 `blade skill search`、"
@@ -50,10 +55,8 @@ def build_project_bootstrap_message(
         "项目初始化说明执行。\n\n"
         "项目仓库初始化必须使用一条命令完成："
         f"`bash .agents/skills/agent_board/scripts/bootstrap_project.sh --project-id {project.id}{include_flag}`。"
-        "该脚本会创建或确认 Gitea 仓库、保护主分支并写回项目记录。"
-        "命令成功后，本初始化会话的任务就完成了。不要创建、编辑或读取项目文件，"
-        "不要实现应用代码，不要启动服务，也不要创建看板卡片；只用一句话报告项目已就绪"
-        "以及最终 Gitea repo。\n"
+        "该脚本会创建或确认 Gitea 仓库、保护主分支并写回项目记录。\n\n"
+        f"{next_steps}"
     )
 
 
@@ -69,16 +72,25 @@ def build_project_bootstrap_display_message(
         else ""
     )
     include_note = "- 已导入项目文件，将随仓库初始化一并提交\n" if has_include else ""
+    if (project.description or "").strip():
+        plan_note = (
+            "我会先完成项目仓库初始化，然后根据项目描述拆分开发任务，"
+            "并逐个启动后台智能体并行开发。完成后会汇报代码仓库和任务清单。"
+        )
+    else:
+        plan_note = (
+            "我会先完成项目仓库初始化：创建或确认代码仓库、保护主分支，并把结果写回项目记录。"
+            "完成后会和您确认这个项目要做什么，再拆分任务、启动开发。"
+        )
     return (
         "本项目刚刚创建，已进入应用开发工作台。\n\n"
         f"- 项目 ID：{project.id}\n"
         f"- 项目名称：{project.name}\n"
-        f"- 项目描述：{project.description or '未填写'}\n"
+        f"- 项目描述：{(project.description or '').strip() or '未填写'}\n"
         f"- 代码仓库：{project.gitea_repo or '正在初始化'}\n\n"
         f"{upload_note}"
         f"{include_note}"
-        "我会先完成项目仓库初始化：创建或确认代码仓库、保护主分支，并把结果写回项目记录。"
-        "完成后会报告项目已就绪以及最终代码仓库。"
+        f"{plan_note}"
     )
 
 

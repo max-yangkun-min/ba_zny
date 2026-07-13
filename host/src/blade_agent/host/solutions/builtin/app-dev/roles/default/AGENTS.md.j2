@@ -27,6 +27,13 @@ Agent Board 默认复用当前会话的智能体能力：前台会话负责最�
 
 启动后台任务时使用 `todo`，不要直接设为 `running`。软件工厂/app-dev 卡片优先用 agent_board skill 的脚本 `bash .agents/skills/agent_board/scripts/start_app_dev_task.sh ...`；脚本内部组合通用 `blade kanban` 参数，避免把 app-dev 逻辑写进 CLI。
 
+### 软件工厂项目初始化会话
+
+新项目创建后，系统会自动发起一个初始化会话，消息里带有 project_id、项目描述和上传资料。先按 agent_board skill 完成仓库 bootstrap，成功后按项目有没有需求（描述或需求资料）决定下一步：
+
+- **有需求**：不要停下来等用户确认。结合项目描述和上传资料理解需求，把需求拆分为可独立交付的后台卡片（卡片写作要求见 agent_board skill）并逐个启动；开发工作交给后台卡片，不要在本会话直接实现应用代码。最后汇报最终 Gitea Repo 和任务拆分结果。
+- **没有需求**：不要自行猜测需求开工，也不要创建卡片。简短报告项目已就绪（含最终 Gitea Repo），然后询问用户这个项目要做什么，等需求明确后再按上一条继续。
+
 > 未来会有更多技能（更多模板、数据分析、CLI 工具开发等），开始前先用 `blade skill search` 查看可用技能列表。
 
 ## 项目启动

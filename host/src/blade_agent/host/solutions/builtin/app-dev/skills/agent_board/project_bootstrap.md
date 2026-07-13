@@ -39,11 +39,9 @@ blade kanban project current
 
 ## 成功标准
 
-项目只有在 bootstrap 脚本成功且输出包含非空 `Gitea Repo` 时，才算可交给后台卡片执行。
+项目只有在 bootstrap 脚本成功且输出包含非空 `Gitea Repo` 时，才算可交给后台卡片执行。bootstrap 成功后做什么（继续拆分需求还是先询问用户），以角色提示词和会话上下文的约定为准，本文档只负责仓库初始化机制。
 
-如果当前会话只负责项目初始化，bootstrap 脚本成功后立即停止：不要创建/编辑/读取项目文件，不要实现应用代码，不要启动服务，不要创建卡片。只用一句话回复项目已就绪，并包含最终 Gitea Repo。
-
-普通 app-dev 对话中，bootstrap 脚本后用 skill 脚本一条命令创建并启动后台卡片；不要让 `blade kanban` 自身耦合 app-dev：
+需要启动后台卡片时，用 skill 脚本一条命令创建并启动；不要让 `blade kanban` 自身耦合 app-dev：
 
 ```bash
 bash .agents/skills/agent_board/scripts/start_app_dev_task.sh create --project-id <project_id> --title "<title>" --description "<self-contained task>"
