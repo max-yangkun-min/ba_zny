@@ -1,0 +1,57 @@
+services:
+  blade-agent-gateway:
+    image: registry.cn-beijing.aliyuncs.com/bladeai/blade-agent:cluster-dev
+    network_mode: host
+    restart: unless-stopped
+    command:
+      - /app/.venv/bin/python
+      - -m
+      - uvicorn
+      - blade_agent_gateway.app:create_app
+      - --factory
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8021"
+      - --loop
+      - uvloop
+      - --http
+      - httptools
+      - --ws
+      - websockets
+    environment:
+      BLADE_AGENT_GATEWAY_DB: /app/data/gateway.db
+      BLADE_AGENT_UPSTREAMS_CONFIG: /app/configs/upstreams.json
+      OAUTH_CONFIG_YAML_PATH: /app/oauth_config.yaml
+    volumes:
+      - ./gateway-data:/app/data
+      - ./configs.rendered/ba-gateway-upstreams.json:/app/configs/upstreams.json:ro
+      - ./configs.rendered/oauth-ba.yaml:/app/oauth_config.yaml:ro
+
+  ba-nginx:
+    image: registry.cn-beijing.aliyuncs.com/bladeai/blade-agent:cluster-dev
+    restart: unless-stopped
+    depends_on:
+      - blade-agent-gateway
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    command:
+      - sh
+      - -c
+      - |
+        cp /app/cluster_mode/nginx/ba-nginx.conf /etc/nginx/conf.d/default.conf
+        exec nginx -g 'daemon off;'
+    ports:
+      - "8020:80"
+
+  ba-a:
+    image: registry.cn-beijing.aliyuncs.com/bladeai/blade-agent:cluster-dev
+    network_mode: host
+    restart: unless-stopped
+    command: ["uvicorn", "blade_agent.server.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8022"]
+    environment:
+      OAUTH_CONFIG_YAML_PATH: /app/oauth_config.yaml
+      BLADE_AGENT_PORT: "8022"
+    volumes:
+      - ./configs.rendered/oauth-ba.yaml:/app/oauth_config.yaml:ro
+      - ./workspace-a:/app/workspace
