@@ -253,117 +253,124 @@ export function SidePanelApp({ initialSessionId = null }: SidePanelAppProps) {
     currentPage?.title ||
     "浏览器助手"
   const isLoggedIn = Boolean(extensionState?.hasAuth)
+  const shouldShowPageStatus = isLoggedIn && !(sessionId && isCurrentPageBound)
 
   return (
-    // Chrome's native side-panel bar (icon + name + pin + close) is the top chrome; we don't repeat
-    // it. Our content floats below it as a rounded canvas card — the float comes from a soft shadow
-    // on a clean (non-tinted) base, not a gray frame.
-    <div className="blade-sidepanel relative flex h-screen min-w-0 flex-col p-2 text-foreground">
-      <div className="blade-sidepanel-canvas relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-background">
-        {notice && (
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b bg-primary/5 px-3 py-1.5 text-[11px] text-foreground">
-            <span className="min-w-0 truncate">{notice}</span>
+    <div className="blade-sidepanel relative flex h-screen min-w-0 flex-col bg-background text-foreground">
+      <header className="flex h-11 shrink-0 items-center justify-between border-b bg-background/95 px-3">
+        <div className="min-w-0">
+          <div className="truncate text-[13px] font-semibold" title={shellTitle}>
+            {shellTitle}
+          </div>
+          <div className="truncate text-[11px] text-muted-foreground">
+            {currentPage?.domain || "Blade Agent 浏览器助手"}
+          </div>
+        </div>
+        <div className="flex items-center gap-1">
+          <IconButton
+            id="settings-button"
+            aria-label="设置"
+            onClick={() => setSettingsOpen((v) => !v)}
+            icon="settings"
+          />
+        </div>
+      </header>
+      {notice && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b bg-primary/5 px-3 py-1.5 text-[11px] text-foreground">
+          <span className="min-w-0 truncate">{notice}</span>
+          <button
+            type="button"
+            className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-background hover:text-foreground"
+            onClick={() => setNotice(null)}
+          >
+            关闭
+          </button>
+        </div>
+      )}
+      {shouldShowPageStatus && (
+        <PageStatusBar
+          currentPage={currentPage}
+          isCurrentPageBound={isCurrentPageBound}
+          hasTemporaryContext={hasTemporaryContext}
+          hasSession={Boolean(sessionId)}
+          onContinue={() => void continueOnCurrentPage()}
+        />
+      )}
+      {settingsOpen && isLoggedIn && (
+        <SettingsPanel
+          state={extensionState}
+          isBusy={isAuthBusy}
+          onLogin={() => void login()}
+          onLogout={() => void logout()}
+          onClose={() => setSettingsOpen(false)}
+          onSaveServerUrl={(serverUrl) => void updateServerUrl(serverUrl)}
+        />
+      )}
+      {!isLoggedIn ? (
+        <LoginPanel
+          serverUrl={extensionState?.serverUrl || ""}
+          isBusy={isAuthBusy}
+          onLogin={() => void login()}
+          onSaveServerUrl={(serverUrl) => void updateServerUrl(serverUrl)}
+        />
+      ) : pendingGroupContext ? (
+        <PendingTabChat
+          page={pendingGroupContext}
+          isBusy={isSendingFirstMessage}
+          onSubmit={(message, options) => void sendFirstMessage(message, options)}
+        />
+      ) : sessionId && isCurrentPageBound ? (
+        <ChatView
+          sessionId={sessionId}
+          inputLabel="告诉 Blade Agent 在当前页面做什么"
+          onBeforeSend={beforeSend}
+          onCommand={(commandId) => {
+            if (commandId === "stop-control" && sessionId) void unbindSession(sessionId)
+          }}
+          classNames={{ root: "blade-sidepanel-chat", chatInputRoot: "blade-sidepanel-composer" }}
+          composerHint={<BrowserAssistantHint page={currentPage} />}
+        />
+      ) : sessionId ? (
+        <main className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 bg-muted/15 px-5 text-center text-sm text-muted-foreground">
+          <div className="grid max-w-[280px] gap-2 rounded-lg border bg-card px-4 py-4 shadow-sm">
+            <div className="text-sm font-semibold text-foreground">
+              {boundTabIds.length > 0 ? "这个对话正在另一页继续" : "当前网页还没有连接到这个对话"}
+            </div>
+            <div className="text-xs leading-5">为避免操作到错误网页，请确认后再在当前网页继续。</div>
             <button
               type="button"
-              className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
-              onClick={() => setNotice(null)}
+              className="mt-1 rounded-md bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+              onClick={() => void continueOnCurrentPage()}
             >
-              关闭
+              在当前网页继续
             </button>
           </div>
-        )}
-        {isLoggedIn && (
-          <PageStatusBar
-            currentPage={currentPage}
-            shellTitle={shellTitle}
-            isCurrentPageBound={isCurrentPageBound}
-            hasTemporaryContext={hasTemporaryContext}
-            hasSession={Boolean(sessionId)}
-            onContinue={() => void continueOnCurrentPage()}
-            onOpenSettings={() => setSettingsOpen((v) => !v)}
-          />
-        )}
-        {!isLoggedIn ? (
-          <LoginPanel
-            serverUrl={extensionState?.serverUrl || ""}
-            isBusy={isAuthBusy}
-            onLogin={() => void login()}
-            onSaveServerUrl={(serverUrl) => void updateServerUrl(serverUrl)}
-          />
-        ) : pendingGroupContext ? (
-          <PendingTabChat
-            page={pendingGroupContext}
-            isBusy={isSendingFirstMessage}
-            onSubmit={(message, options) => void sendFirstMessage(message, options)}
-          />
-        ) : sessionId && isCurrentPageBound ? (
-          <ChatView
-            sessionId={sessionId}
-            inputLabel="告诉 Blade Agent 在当前页面做什么"
-            onBeforeSend={beforeSend}
-            onCommand={(commandId) => {
-              if (commandId === "stop-control" && sessionId) void unbindSession(sessionId)
-            }}
-            classNames={{ root: "blade-sidepanel-chat", chatInputRoot: "blade-sidepanel-composer" }}
-          />
-        ) : sessionId ? (
-          <main className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 bg-muted/15 px-5 text-center text-sm text-muted-foreground">
-            <div className="grid max-w-[280px] gap-2 rounded-lg border bg-card px-4 py-4 shadow-sm">
-              <div className="text-sm font-semibold text-foreground">
-                {boundTabIds.length > 0 ? "这个对话正在另一页继续" : "当前网页还没有连接到这个对话"}
-              </div>
-              <div className="text-xs leading-5">为避免操作到错误网页，请确认后再在当前网页继续。</div>
-              <button
-                type="button"
-                className="mt-1 rounded-md bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90"
-                onClick={() => void continueOnCurrentPage()}
-              >
-                在当前网页继续
-              </button>
+        </main>
+      ) : (
+        <main className="flex min-h-0 flex-1 flex-col items-center justify-center bg-muted/15 px-5 text-center text-sm text-muted-foreground">
+          <div className="grid max-w-[260px] gap-2 rounded-lg border bg-card px-4 py-4 shadow-sm">
+            <div className="text-sm font-semibold text-foreground">打开当前网页助手</div>
+            <div className="text-xs leading-5">
+              点击浏览器工具栏里的 Blade Agent 图标后，这里会接入当前网页。
             </div>
-          </main>
-        ) : (
-          <main className="flex min-h-0 flex-1 flex-col items-center justify-center bg-muted/15 px-5 text-center text-sm text-muted-foreground">
-            <div className="grid max-w-[260px] gap-2 rounded-lg border bg-card px-4 py-4 shadow-sm">
-              <div className="text-sm font-semibold text-foreground">打开当前网页助手</div>
-              <div className="text-xs leading-5">
-                点击浏览器工具栏里的 Blade Agent 图标后，这里会接入当前网页。
-              </div>
-            </div>
-          </main>
-        )}
-        {settingsOpen && isLoggedIn && (
-          <SettingsPanel
-            state={extensionState}
-            isBusy={isAuthBusy}
-            onLogin={() => void login()}
-            onLogout={() => void logout()}
-            onClose={() => setSettingsOpen(false)}
-            onSaveServerUrl={(serverUrl) => void updateServerUrl(serverUrl)}
-          />
-        )}
-      </div>
+          </div>
+        </main>
+      )}
     </div>
   )
 }
-
-type IconName = "history" | "plus" | "settings" | "loading" | "pin" | "close"
 
 function IconButton({
   id,
   icon,
   "aria-label": ariaLabel,
   disabled = false,
-  active = false,
-  compact = false,
   onClick,
 }: {
   id: string
-  icon: IconName
+  icon: "history" | "plus" | "settings" | "loading"
   "aria-label": string
   disabled?: boolean
-  active?: boolean
-  compact?: boolean
   onClick: () => void
 }) {
   return (
@@ -372,13 +379,8 @@ function IconButton({
       type="button"
       aria-label={ariaLabel}
       title={ariaLabel}
-      aria-pressed={active}
       disabled={disabled}
-      className={`inline-flex ${compact ? "h-7 w-7" : "h-8 w-8"} items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40 ${
-        active
-          ? "border-primary/30 bg-primary/10 text-primary"
-          : "border-transparent text-muted-foreground hover:border-border hover:bg-muted hover:text-foreground"
-      }`}
+      className="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
       onClick={onClick}
     >
       <Icon name={icon} />
@@ -386,23 +388,7 @@ function IconButton({
   )
 }
 
-function Icon({ name }: { name: IconName }) {
-  if (name === "pin") {
-    return (
-      <svg viewBox="0 0 24 24" className="h-[15px] w-[15px]" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M12 17v5" />
-        <path d="M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.7l-1.8-.9A2 2 0 0 1 15 10.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
-      </svg>
-    )
-  }
-  if (name === "close") {
-    return (
-      <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M18 6 6 18" />
-        <path d="m6 6 12 12" />
-      </svg>
-    )
-  }
+function Icon({ name }: { name: "history" | "plus" | "settings" | "loading" }) {
   if (name === "history") {
     return (
       <svg
@@ -450,65 +436,38 @@ function Icon({ name }: { name: IconName }) {
 
 function PageStatusBar({
   currentPage,
-  shellTitle,
   isCurrentPageBound,
   hasTemporaryContext,
   hasSession,
   onContinue,
-  onOpenSettings,
 }: {
   currentPage: BrowserPageContext | null
-  shellTitle: string
   isCurrentPageBound: boolean
   hasTemporaryContext: boolean
   hasSession: boolean
   onContinue: () => void
-  onOpenSettings: () => void
 }) {
-  const title = shellTitle || currentPage?.title || currentPage?.domain || "当前页面"
-  const domain = currentPage?.domain || "Blade Agent 浏览器助手"
+  const title = currentPage?.title || currentPage?.domain || "当前页面"
   const connected = isCurrentPageBound || hasTemporaryContext
-  const status = connected
-    ? "已连接当前网页"
-    : hasSession
-      ? "当前网页未连接这个对话"
-      : "请点击 Blade Agent 图标连接当前网页"
   return (
-    <div className="shrink-0 border-b p-1.5">
-      <div className="flex items-center gap-2 rounded-lg border bg-muted/30 px-2 py-1">
-        <span className="relative flex h-1.5 w-1.5 shrink-0">
-          {connected && (
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500/60" />
-          )}
-          <span
-            className={`relative inline-flex h-1.5 w-1.5 rounded-full ${connected ? "bg-emerald-500" : "bg-muted-foreground"}`}
-          />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-[12px] font-semibold text-foreground" title={title}>
-            {title}
-          </div>
-          <div className="truncate text-[10.5px] text-muted-foreground" title={domain}>
-            {status} · {domain}
-          </div>
-        </div>
-        {hasSession && !isCurrentPageBound && (
-          <button
-            type="button"
-            className="shrink-0 rounded-md border bg-background px-2 py-0.5 text-[11px] font-medium transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            onClick={onContinue}
-          >
-            继续
-          </button>
-        )}
-        <IconButton
-          id="settings-button"
-          aria-label="设置"
-          icon="settings"
-          compact
-          onClick={onOpenSettings}
-        />
-      </div>
+    <div className="flex shrink-0 items-center gap-2 border-b bg-muted/35 px-3 py-1.5 text-[11px]">
+      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${connected ? "bg-emerald-500" : "bg-muted-foreground"}`} />
+      <span className="min-w-0 flex-1 truncate text-muted-foreground" title={title}>
+        {connected
+          ? "已连接当前网页"
+          : hasSession
+            ? "当前网页未连接这个对话"
+            : "请点击 Blade Agent 图标连接当前网页"}
+      </span>
+      {hasSession && !isCurrentPageBound && (
+        <button
+          type="button"
+          className="shrink-0 rounded-md border bg-background px-2 py-1 text-[11px] transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={onContinue}
+        >
+          继续
+        </button>
+      )}
     </div>
   )
 }
@@ -522,13 +481,16 @@ function PendingTabChat({
   isBusy: boolean
   onSubmit: (message: MessageContent, options?: BrowserSendOptions) => void
 }) {
-  const label = page.domain || page.title || "当前网页"
+  const title = page.title || page.domain || "当前页面"
   return (
     <main className="blade-sidepanel-chat flex min-h-0 flex-1 flex-col">
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-5 text-center text-muted-foreground">
-        <div className="text-[13px]">让 Blade Agent 帮你处理这个页面</div>
-        <div className="mt-1 max-w-[240px] truncate text-[11px]" title={label}>
-          {label}
+      <div className="flex min-h-0 flex-1 flex-col justify-end px-3 py-3">
+        <div className="mb-3 rounded-lg border bg-card px-3 py-2.5 text-xs shadow-sm">
+          <div className="font-semibold text-foreground">当前页面已连接</div>
+          <div className="mt-1 truncate text-muted-foreground" title={title}>
+            {title}
+          </div>
+          <BrowserAssistantHint page={page} />
         </div>
       </div>
       <ChatInput
@@ -538,9 +500,19 @@ function PendingTabChat({
         isStopping={false}
         mode="executing"
         inputLabel="告诉 Blade Agent 在当前页面做什么"
+        composerHint={<BrowserAssistantHint page={page} />}
         className="blade-sidepanel-composer border-t"
       />
     </main>
+  )
+}
+
+function BrowserAssistantHint({ page }: { page: BrowserPageContext | GroupAssistantContext | null }) {
+  const label = page?.domain || page?.title || "当前网页"
+  return (
+    <div className="blade-browser-hint mt-2 rounded-md border border-primary/15 bg-primary/5 px-2.5 py-2 text-[11px] leading-4 text-foreground">
+      已连接 {label}，可让 Blade Agent 阅读、点击、填写，或在当前网页执行任务。
+    </div>
   )
 }
 

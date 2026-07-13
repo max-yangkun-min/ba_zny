@@ -4899,10 +4899,6 @@ export interface components {
             model?: string | null;
             /** Browser Safety Context */
             browser_safety_context?: string | null;
-            /** Askuser Answer */
-            askuser_answer?: {
-                [key: string]: unknown;
-            } | null;
         };
         /** FrontendTelemetryPayload */
         FrontendTelemetryPayload: {
