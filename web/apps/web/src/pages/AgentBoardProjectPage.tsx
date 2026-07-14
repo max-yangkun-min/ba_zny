@@ -2529,15 +2529,16 @@ export function ServicePanel({ projectId }: { projectId: string }) {
       ? storeSession.intent
       : fs.label || typeLabel || "对话"
     const runningTasks = tasks.filter((t) => t.status === "running" || t.status === "done" || t.status === "succeeded")
-    return ports.map((port) => {
+    return ports.flatMap((port) => {
       const matchedTask = runningTasks.find((t) => t.command?.includes(String(port.container_port)))
+      if (!matchedTask) return []
       return {
         sessionId: fs.session_id,
         sessionTitle: title,
         typeLabel,
         containerPort: port.container_port,
         hostPort: port.host_port,
-        taskId: matchedTask?.id ?? null,
+        taskId: matchedTask.id,
       }
     })
   })
