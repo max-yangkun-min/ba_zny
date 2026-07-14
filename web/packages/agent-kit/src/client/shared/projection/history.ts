@@ -4,7 +4,12 @@ import type {
   TurnProjection,
 } from "../../../react/schemas/projection"
 import { inferToolStatus } from "../../../react/schemas/message"
-import { buildCompactionTurn } from "./helpers"
+import {
+  applyAskUserPauseToTurn,
+  applyChildPauseToParent,
+  buildCompactionTurn,
+  setToolCallStatus,
+} from "./helpers"
 
 export interface RawHistoryEntry {
   id?: string
@@ -20,6 +25,11 @@ export interface RawHistoryEntry {
 export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
   const turns: TurnProjection[] = []
   const toolOwners = new Map<string, TurnProjection>()
+  const latestAssistantByLoop = new Map<string, TurnProjection>()
+  const pendingChildPauses = new Map<
+    string,
+    { childLoopId: string; parentLoopId: string; parentToolCallId: string }
+  >()
   let sequence = 0
 
   for (const entry of entries) {
@@ -66,6 +76,7 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
         started_at: typeof entry.timestamp === "string" ? entry.timestamp : undefined,
       }
       turns.push(turn)
+      if (role === "assistant") latestAssistantByLoop.set(loopId, turn)
       for (const toolCall of toolCalls) toolOwners.set(toolCall.id, turn)
       continue
     }
@@ -105,6 +116,64 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
           ...data,
           content,
         }),
+      )
+    } else if (kind === "child_pause") {
+      const data = entry.data ?? {}
+      const sourceLoop = isRecord(data.source_loop) ? data.source_loop : {}
+      const childLoopId = String(data.child_loop_name ?? sourceLoop.name ?? "")
+      const childToolCallId = String(data.child_pause_tool_call_id ?? "")
+      const parentToolCallId = String(data.parent_fork_tool_call_id ?? "")
+      const pauseToolData = isRecord(data.pause_tool_data) ? data.pause_tool_data : {}
+      const description = String(sourceLoop.description ?? "")
+      applyAskUserPauseToTurn(
+        latestAssistantByLoop.get(childLoopId),
+        pauseToolData,
+        childToolCallId,
+        childLoopId,
+        description,
+        (name) => name,
+      )
+      applyChildPauseToParent(
+        latestAssistantByLoop.get(loopId),
+        parentToolCallId,
+        childLoopId,
+        childToolCallId,
+        description,
+        (name) => name,
+      )
+      if (childToolCallId) {
+        pendingChildPauses.set(childToolCallId, {
+          childLoopId,
+          parentLoopId: loopId,
+          parentToolCallId,
+        })
+      }
+    } else if (kind === "ask_user_answer") {
+      const data = entry.data ?? {}
+      const toolCallId = String(data.tool_call_id ?? "")
+      const pending = pendingChildPauses.get(toolCallId)
+      if (pending) {
+        setToolCallStatus(latestAssistantByLoop.get(pending.childLoopId), toolCallId, "done", null, null)
+        setToolCallStatus(
+          latestAssistantByLoop.get(pending.parentLoopId),
+          pending.parentToolCallId,
+          "done",
+          null,
+          null,
+        )
+        pendingChildPauses.delete(toolCallId)
+      } else {
+        setToolCallStatus(latestAssistantByLoop.get(loopId), toolCallId, "done", null, null)
+      }
+      turns.push(
+        markerTurn(
+          id,
+          ++sequence,
+          loopId,
+          "ask_user_answer",
+          data,
+          toolCallId || null,
+        ),
       )
     }
   }
@@ -157,8 +226,9 @@ function markerTurn(
   id: string,
   sequence: number,
   loopId: string,
-  type: "mode_change" | "plan_status",
+  type: "mode_change" | "plan_status" | "ask_user_answer",
   content: Record<string, unknown>,
+  toolCallId: string | null = null,
 ): TurnProjection {
   return {
     id,
@@ -168,7 +238,7 @@ function markerTurn(
     kind: type as TurnProjection["kind"],
     role: "system",
     status: "completed",
-    blocks: [{ type, content }],
+    blocks: [{ type, content, tool_call_id: toolCallId }],
     tool_calls: [],
     model: null,
     usage: null,

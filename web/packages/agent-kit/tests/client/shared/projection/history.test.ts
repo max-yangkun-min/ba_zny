@@ -98,4 +98,59 @@ describe("projectHistory", () => {
       archived_count: 2,
     })
   })
+
+  it("preserves and clears child ask-user pause state", () => {
+    const history = [
+      {
+        id: "parent",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          tool_calls: [{ id: "fork-1", function: { name: "fork:Agent", arguments: "{}" } }],
+        },
+      },
+      {
+        id: "child",
+        kind: "message",
+        loop_name: "agent:child",
+        message: {
+          role: "assistant",
+          tool_calls: [{ id: "ask-1", function: { name: "AskUserQuestion", arguments: "{}" } }],
+        },
+      },
+      {
+        id: "pause",
+        kind: "child_pause",
+        loop_name: "root",
+        data: {
+          child_loop_name: "agent:child",
+          child_pause_tool_call_id: "ask-1",
+          parent_fork_tool_call_id: "fork-1",
+          source_loop: { name: "agent:child", description: "check" },
+          pause_tool_data: { name: "AskUserQuestion", arguments: { questions: [] } },
+        },
+      },
+    ]
+
+    const paused = projectHistory(history)
+    expect(paused[0]?.tool_calls[0]).toMatchObject({ status: "awaiting_answer" })
+    expect(paused[1]?.tool_calls[0]).toMatchObject({ status: "awaiting_answer" })
+
+    const answered = projectHistory([
+      ...history,
+      {
+        id: "answer",
+        kind: "ask_user_answer",
+        loop_name: "agent:child",
+        data: { tool_call_id: "ask-1", answer: "A-001" },
+      },
+    ])
+    expect(answered[0]?.tool_calls[0]).toMatchObject({ status: "done" })
+    expect(answered[1]?.tool_calls[0]).toMatchObject({ status: "done" })
+    expect(answered[2]?.blocks[0]).toMatchObject({
+      type: "ask_user_answer",
+      tool_call_id: "ask-1",
+    })
+  })
 })

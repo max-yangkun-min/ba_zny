@@ -166,6 +166,7 @@ class DockerExecMixin:
                 await self._persist_heartbeat(container)
 
         await self._persist_heartbeat(container)
+        async_heartbeat_task = asyncio.create_task(_heartbeat_loop())
         try:
             async with AsyncDockerExec() as async_exec:
                 await async_exec.create(
@@ -194,6 +195,12 @@ class DockerExecMixin:
             return
         except AsyncDockerExecError as exc:
             raise self._comm_error(f"异步 Docker 执行失败: {exc}") from exc
+        finally:
+            async_heartbeat_task.cancel()
+            try:
+                await async_heartbeat_task
+            except asyncio.CancelledError:
+                pass
 
         try:
             resp = await asyncio.to_thread(
