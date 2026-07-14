@@ -898,6 +898,23 @@ export interface paths {
         patch: operations["update_session_api_sessions__session_id__patch"];
         trace?: never;
     };
+    "/api/sessions/{session_id}/preview-url": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Register Session Preview */
+        post: operations["register_session_preview_api_sessions__session_id__preview_url_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/env": {
         parameters: {
             query?: never;
@@ -5115,6 +5132,11 @@ export interface components {
             /** Updated At */
             updated_at: string;
         };
+        /** RegisterSessionPreviewRequest */
+        RegisterSessionPreviewRequest: {
+            /** Url */
+            url: string;
+        };
         /** RegisterSessionRequest */
         RegisterSessionRequest: {
             /** Session Id */
@@ -7456,6 +7478,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["blade_agent__server__routes__sessions__UpdateSessionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    register_session_preview_api_sessions__session_id__preview_url_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegisterSessionPreviewRequest"];
             };
         };
         responses: {
