@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from blade_agent.core.runtime.types import ToolResult, ToolSpec
+from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 
 HTML_RENDER_TOOL_NAME = "RenderHtml"
 
@@ -42,7 +43,7 @@ def make_html_render_tool_spec() -> ToolSpec:
             "properties": {
                 "description": {
                     "type": "string",
-                    "description": "渲染意图的中文简短说明，5-10 个汉字。示例：展示销售报表、生成数据看板",
+                    "description": TOOL_INTENT_DESCRIPTION,
                 },
                 "html": {
                     "type": "string",

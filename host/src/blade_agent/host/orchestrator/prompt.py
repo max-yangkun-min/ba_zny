@@ -18,6 +18,8 @@ from blade_agent.host.network_env import NetworkEnv, ServiceInfo
 from blade_agent.host.sessions.modes import ModeSpec
 from blade_agent.host.sessions.templates import SessionTemplate
 from blade_agent.host.solutions import PortMapping, Solution, SolutionRenderContext, render
+from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
+from blade_agent.host.tool_host.headless import HEADLESS_RESULT_DESCRIPTION
 from blade_agent.host.tool_host.registry import llm_visible_tool_name
 
 if TYPE_CHECKING:
@@ -416,8 +418,8 @@ class PromptBuilder:
             "- 只在真正需要信息或执行动作时调用工具",
             "- 如果一个工具足够，就不要连续试探多个等价工具",
             (
-                "- 所有工具参数中名为 `description` 的字段都必须用中文填写，"
-                "用业务语言概括本次工具调用的用途；严禁填写英文短语、英文命令名或拼音。"
+                "- 对用于表达调用意图的 `description` 字段"
+                f"（不包括 `submit_result.description` 等结果摘要字段）：{TOOL_INTENT_DESCRIPTION}"
             ),
         ]
         for tool in tools:
@@ -719,7 +721,7 @@ class PromptBuilder:
             "- 禁止向用户提问，禁止产出面向用户的对话式回复。\n"
             "- 禁止派生子智能体。\n"
             "- 完成任务或确认无法完成时，必须调用 submit_result 工具交付最终结果。\n"
-            "- submit_result.description 必须填写 5-10 个字的最终结论，复用最近的进度描述风格，例如：克隆成功、测试失败。\n"
+            f"- submit_result.description：{HEADLESS_RESULT_DESCRIPTION}\n"
             "- 成功时填写业务字段并将 err_msg 设为空字符串；失败或无法完成时，将原因写入 err_msg。"
             f"{schema_hint}\n"
             "</headless-mode>"

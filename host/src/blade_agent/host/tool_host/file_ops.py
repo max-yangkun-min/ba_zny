@@ -20,6 +20,7 @@ from blade_agent.host.paths import (
     ResolvedWorkspacePath,
     resolve_tool_path,
 )
+from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 
 from ._artifact_helpers import (
     infer_content_type,
@@ -266,7 +267,7 @@ class FileToolProvider:
                     "properties": {
                         "description": {
                             "type": "string",
-                            "description": "读取意图的中文简短说明，5-10 个汉字。示例：查看配置文件、确认接口定义",
+                            "description": TOOL_INTENT_DESCRIPTION,
                         },
                         "file_path": {"type": "string", "description": "文件路径"},
                         "offset": {"type": "integer", "description": "起始行号，从 1 开始。读取图片时不要传此参数。"},
@@ -301,7 +302,7 @@ class FileToolProvider:
                     "properties": {
                         "description": {
                             "type": "string",
-                            "description": "写入意图的中文简短说明，5-10 个汉字。示例：创建首页组件、更新接口配置",
+                            "description": TOOL_INTENT_DESCRIPTION,
                         },
                         "file_path": {"type": "string", "description": "文件路径"},
                         "content": {"type": "string", "description": "完整文件内容"},
@@ -328,7 +329,7 @@ class FileToolProvider:
                     "properties": {
                         "description": {
                             "type": "string",
-                            "description": "编辑意图的中文简短说明，5-10 个汉字。示例：修复提交逻辑、调整页面样式",
+                            "description": TOOL_INTENT_DESCRIPTION,
                         },
                         "file_path": {"type": "string", "description": "文件路径"},
                         "edits": {
@@ -367,7 +368,7 @@ class FileToolProvider:
                     "properties": {
                         "description": {
                             "type": "string",
-                            "description": "列目录意图的中文简短说明，5-10 个汉字。示例：查看项目结构、确认文件位置",
+                            "description": TOOL_INTENT_DESCRIPTION,
                         },
                         "path": {"type": "string", "description": "目录路径"},
                     },
@@ -383,7 +384,7 @@ class FileToolProvider:
                     "properties": {
                         "description": {
                             "type": "string",
-                            "description": "搜索意图的中文简短说明，5-10 个汉字。示例：查找接口定义、定位错误来源",
+                            "description": TOOL_INTENT_DESCRIPTION,
                         },
                         "pattern": {"type": "string", "description": "搜索模式"},
                         "path": {"type": "string", "description": "搜索路径"},

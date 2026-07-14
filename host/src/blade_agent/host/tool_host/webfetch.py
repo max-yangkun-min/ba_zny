@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
+from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 
 from .search import _json_error
 
@@ -36,7 +37,7 @@ class JinaWebFetchProvider:
                     "properties": {
                         "description": {
                             "type": "string",
-                            "description": "读取意图的中文简短说明，5-10 个汉字。示例：查看接口文档、获取使用说明",
+                            "description": TOOL_INTENT_DESCRIPTION,
                         },
                         "url": {"type": "string", "description": "要读取的网页 URL"},
                         "prompt": {

@@ -12,8 +12,21 @@ import pytest
 from blade_agent.core.protocols.execution import ExecChunk, ExecuteResult
 from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host.orchestrator.multimodal_policy import MultimodalPolicy
+from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 from blade_agent.host.tool_host import file_ops
-from blade_agent.host.tool_host import BashToolProvider, FileToolProvider
+from blade_agent.host.tool_host import (
+    BashToolProvider,
+    BuiltinToolProvider,
+    FileToolProvider,
+    ForkToolProvider,
+    JinaWebFetchProvider,
+    SearchToolProvider,
+    SkillReadToolProvider,
+)
+from blade_agent.host.tool_host.headless import (
+    HEADLESS_RESULT_DESCRIPTION,
+    SubmitResultToolProvider,
+)
 
 from ._tool_providers_helpers import (
     CollectingHandler,
@@ -138,7 +151,7 @@ async def test_bash_tool_provider_streams_foreground_tool_result(tmp_path: Path)
     assert handler.events[1].payload["stream"] == "stderr"
 
 
-def test_bash_tool_description_schema_requires_chinese() -> None:
+def test_bash_tool_description_schema_uses_shared_intent_copy() -> None:
     provider = BashToolProvider(FakeCommandRunner())
     specs = {tool.name: tool for tool in provider.list_tools()}
 
@@ -151,14 +164,10 @@ def test_bash_tool_description_schema_requires_chinese() -> None:
     assert specs["Bash"].parameters["required"] == ["description", "command"]
     assert list(specs["BgBash"].parameters["properties"])[:2] == ["description", "command"]
     assert specs["BgBash"].parameters["required"] == ["description", "command"]
-    assert "必须使用中文" in bash_description
-    assert "run tests" in bash_description
-    assert "5-10 个汉字" in bash_description
+    assert bash_description == TOOL_INTENT_DESCRIPTION
     assert "禁止使用 shell 后台操作符 &" in bash_command
     assert "必须改用 BgBash" in bash_command
-    assert "必须使用中文" in bg_description
-    assert "run server" in bg_description
-    assert "5-10 个汉字" in bg_description
+    assert bg_description == TOOL_INTENT_DESCRIPTION
     assert "task_id" not in specs["BgBash"].parameters["properties"]
     assert "不要在命令末尾添加 &" in bg_command
     assert "追踪状态和日志" in bg_command
@@ -174,7 +183,7 @@ def test_edit_tool_uses_replace_edits_schema() -> None:
     assert edit_spec.parameters["required"] == ["description", "file_path", "edits"]
     assert list(edit_properties)[:3] == ["description", "file_path", "edits"]
     assert "追加、前置、按行插入、删除行、正则替换请使用 Bash/sed" in edit_spec.description
-    assert "5-10 个汉字" in edit_properties["description"]["description"]
+    assert edit_properties["description"]["description"] == TOOL_INTENT_DESCRIPTION
     assert "file_path" in edit_properties
     assert "edits" in edit_properties
     assert "old_string" not in edit_properties
@@ -186,7 +195,10 @@ def test_file_tools_put_description_first_in_schema() -> None:
 
     assert list(specs["Read"].parameters["properties"])[:2] == ["description", "file_path"]
     assert specs["Read"].parameters["required"] == ["description", "file_path"]
-    assert "5-10 个汉字" in specs["Read"].parameters["properties"]["description"]["description"]
+    assert (
+        specs["Read"].parameters["properties"]["description"]["description"]
+        == TOOL_INTENT_DESCRIPTION
+    )
 
     assert list(specs["Write"].parameters["properties"])[:3] == [
         "description",
@@ -194,7 +206,37 @@ def test_file_tools_put_description_first_in_schema() -> None:
         "content",
     ]
     assert specs["Write"].parameters["required"] == ["description", "file_path", "content"]
-    assert "5-10 个汉字" in specs["Write"].parameters["properties"]["description"]["description"]
+    assert (
+        specs["Write"].parameters["properties"]["description"]["description"]
+        == TOOL_INTENT_DESCRIPTION
+    )
+
+
+def test_all_builtin_tool_descriptions_use_shared_intent_copy() -> None:
+    providers = [
+        BashToolProvider(FakeCommandRunner()),
+        FileToolProvider(FakeFileSystem()),
+        BuiltinToolProvider(enable_html_render_tool=True),
+        ForkToolProvider(lambda _: ""),
+        SearchToolProvider(api_key="search-key"),
+        SkillReadToolProvider(lambda: None),
+        JinaWebFetchProvider(api_key="webfetch-key"),
+    ]
+
+    specs = [spec for provider in providers for spec in provider.list_tools()]
+
+    assert len(specs) == 14
+    for spec in specs:
+        description_schema = spec.parameters["properties"]["description"]
+        assert description_schema["description"] == TOOL_INTENT_DESCRIPTION, spec.name
+
+
+def test_submit_result_description_explains_final_task_summary() -> None:
+    spec = SubmitResultToolProvider().list_tools()[0]
+
+    description_schema = spec.parameters["properties"]["description"]
+    assert description_schema["description"] == HEADLESS_RESULT_DESCRIPTION
+    assert description_schema["description"] != TOOL_INTENT_DESCRIPTION
 
 
 @pytest.mark.asyncio
