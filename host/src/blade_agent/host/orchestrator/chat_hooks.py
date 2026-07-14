@@ -26,6 +26,17 @@ logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
+class _LoopEventHandler:
+    """Forward worker-thread events onto the chat event loop."""
+
+    loop: asyncio.AbstractEventLoop
+    target: EventHandler
+
+    def on_event(self, event: Any) -> None:
+        self.loop.call_soon_threadsafe(self.target.on_event, event)
+
+
+@dataclass(slots=True)
 class CompressLlmRequestHook:
     compactor: Any
     session_id: str
@@ -54,13 +65,12 @@ class CompressLlmRequestHook:
         if not current_turn_entries:
             return None
         try:
-            _bind_event_handler(self.compactor, request.context._event_handler)
-            # 注意：不能丢线程池执行——命中归档时会经 emit() 触发
-            # event_handler.on_event()，生产环境的 SocketBridge 内部用
-            # asyncio.create_task 广播，worker 线程没有运行中的事件循环，
-            # 会抛 RuntimeError 并被下面的 except Exception 静默吞掉，
-            # 导致归档在最需要它的场景（真的有大结果要归档时）悄悄失效。
-            result = archive_large_tool_results(
+            event_handler = request.context._event_handler
+            if event_handler is not None:
+                event_handler = _LoopEventHandler(asyncio.get_running_loop(), event_handler)
+            _bind_event_handler(self.compactor, event_handler)
+            result = await asyncio.to_thread(
+                archive_large_tool_results,
                 session_id=self.session_id,
                 branch_tip=branch_tip,
                 context_entries=current_turn_entries,

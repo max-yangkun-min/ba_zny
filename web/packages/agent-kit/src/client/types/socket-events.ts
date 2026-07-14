@@ -88,14 +88,16 @@ export type ChatCompactPayload = ChatCompactPayloadSchema.ChatCompactPayload
 export namespace SessionSubscribePayloadSchema {
   export type SessionId = string
   export type Mode = string
-  export type EventFormat = ("raw" | "projection")
+  export type EventFormat = "raw"
   export type AfterSequence = number
+  export type Resume = boolean
 
   export interface SessionSubscribePayload {
   session_id: SessionId
   mode?: Mode
   event_format?: EventFormat
   after_sequence?: AfterSequence
+  resume?: Resume
   [k: string]: unknown
   }
 }
@@ -109,8 +111,9 @@ export namespace SessionSubscribeBatchPayloadSchema {
   export type Sessions = [SessionSubscribe, ...(SessionSubscribe)[]]
   export type SessionId = string
   export type Mode = string
-  export type EventFormat = ("raw" | "projection")
+  export type EventFormat = "raw"
   export type AfterSequence = number
+  export type Resume = boolean
 
   export interface SessionSubscribeBatchPayload {
   sessions: Sessions
@@ -121,6 +124,7 @@ export namespace SessionSubscribeBatchPayloadSchema {
   mode?: Mode
   event_format?: EventFormat
   after_sequence?: AfterSequence
+  resume?: Resume
   [k: string]: unknown
   }
 }
@@ -253,146 +257,28 @@ export namespace SystemNotificationPayloadSchema {
 }
 export type SystemNotificationPayload = SystemNotificationPayloadSchema.SystemNotificationPayload
 
-export namespace TurnProjectionPayloadSchema {
-  export type Id = string
-  export type Sequence = number
-  export type TurnId = string
-  export type LoopId = string
-  export type TurnKind = ("message" | "compaction")
-  export type Role = ("user" | "assistant" | "system")
-  export type Status = ("streaming" | "completed" | "paused" | "failed" | "interrupted")
-  export type Type = ("text" | "thinking" | "tool_use" | "tool_result" | "tool_ui" | "tool_bridge" | "system_notification" | "mode_change" | "plan_status" | "ask_user_answer")
-  export type Content = string
-  export type ToolCallId = (string | null)
-  export type ToolName = (string | null)
-  export type DisplayName = (string | null)
-  export type Blocks = ContentBlock[]
-  export type Id1 = string
-  export type ToolName1 = string
-  export type DisplayName1 = string
-  export type Arguments = string
-  export type Status1 = ("pending" | "done" | "error" | "cancelled" | "awaiting_answer")
-  export type DurationMs = (number | null)
-  export type ChildLoopName = string
-  export type ChildToolCallId = string
-  export type Description = (string | null)
-  export type ToolCalls = ToolCallProjection[]
-  export type Model = (string | null)
-  export type Usage = ({
-  [k: string]: unknown
-  } | null)
-  export type DurationMs1 = number
-  export type StartedAt = (string | null)
-  export type ContextWindow = number
-  export type MemoryRefs = (MemoryRef[] | null)
-  export type Id2 = number
-  export type ContentPreview = string
-  export type SkillName = (string | null)
-  export type ParentForkToolCallId = (string | null)
-  export type CompactionId = (string | null)
-  export type SummaryPreview = (string | null)
-  export type SummaryFull = (string | null)
-  export type ArchivedCount = (number | null)
-  export type TokensBefore = (number | null)
-  export type TokensAfter = (number | null)
-  export type SavedRatio = (number | null)
-  export type Trigger = (("auto" | "manual" | "forced_retry") | null)
-  export type FailureReason = (string | null)
-  export type FallbackApplied = (boolean | null)
+export namespace TurnEventsPayloadSchema {
   export type SessionId = string
-  export type SolutionId = (string | null)
-  export type TemplateId = (string | null)
+  export type Type = string
+  export type StreamSequence = (number | null)
+  export type Events = RawWireEvent[]
 
-  export interface TurnProjectionPayload {
-  id: Id
-  sequence: Sequence
-  turn_id: TurnId
-  loop_id: LoopId
-  kind?: TurnKind
-  role: Role
-  status: Status
-  blocks?: Blocks
-  tool_calls?: ToolCalls
-  model?: Model
-  usage?: Usage
-  duration_ms?: DurationMs1
-  started_at?: StartedAt
-  context_window?: ContextWindow
-  memory_refs?: MemoryRefs
-  parent_fork_tool_call_id?: ParentForkToolCallId
-  compaction_id?: CompactionId
-  summary_preview?: SummaryPreview
-  summary_full?: SummaryFull
-  archived_count?: ArchivedCount
-  tokens_before?: TokensBefore
-  tokens_after?: TokensAfter
-  saved_ratio?: SavedRatio
-  trigger?: Trigger
-  failure_reason?: FailureReason
-  fallback_applied?: FallbackApplied
+  export interface TurnEventsPayload {
   session_id: SessionId
-  solution_id?: SolutionId
-  template_id?: TemplateId
+  events: Events
   [k: string]: unknown
   }
-  export interface ContentBlock {
+  export interface RawWireEvent {
   type: Type
-  content?: Content
-  tool_call_id?: ToolCallId
-  tool_name?: ToolName
-  display_name?: DisplayName
+  payload: Payload
+  stream_sequence?: StreamSequence
   [k: string]: unknown
   }
-  export interface ToolCallProjection {
-  id: Id1
-  tool_name: ToolName1
-  display_name: DisplayName1
-  arguments?: Arguments
-  status?: Status1
-  result?: Result
-  duration_ms?: DurationMs
-  pending_question_ref?: (PendingQuestionRef | null)
-  [k: string]: unknown
-  }
-  export interface Result {
-  [k: string]: unknown
-  }
-  export interface PendingQuestionRef {
-  child_loop_name: ChildLoopName
-  child_tool_call_id: ChildToolCallId
-  description?: Description
-  [k: string]: unknown
-  }
-  export interface MemoryRef {
-  id: Id2
-  content_preview: ContentPreview
-  skill_name?: SkillName
+  export interface Payload {
   [k: string]: unknown
   }
 }
-export type TurnProjectionPayload = TurnProjectionPayloadSchema.TurnProjectionPayload
-
-export namespace PatchEnvelopePayloadSchema {
-  export type Sequence = number
-  export type TurnId = string
-  export type LoopId = string
-  export type PatchType = string
-  export type SessionId = string
-
-  export interface PatchEnvelopePayload {
-  sequence: Sequence
-  turn_id: TurnId
-  loop_id: LoopId
-  patch_type: PatchType
-  data?: Data
-  session_id: SessionId
-  [k: string]: unknown
-  }
-  export interface Data {
-  [k: string]: unknown
-  }
-}
-export type PatchEnvelopePayload = PatchEnvelopePayloadSchema.PatchEnvelopePayload
+export type TurnEventsPayload = TurnEventsPayloadSchema.TurnEventsPayload
 
 export namespace AsrReadyPayloadSchema {
   export type RequestId = string
@@ -538,9 +424,7 @@ export interface ServerToClientEvents {
   "workspace:files_changed": (payload: WorkspaceFilesChangedPayload) => void
   "system:error": (payload: SystemErrorPayload) => void
   "system:notification": (payload: SystemNotificationPayload) => void
-  "turn:start": (payload: TurnProjectionPayload) => void
-  "turn:patch": (payload: PatchEnvelopePayload) => void
-  "turn:end": (payload: TurnProjectionPayload) => void
+  "turn:events": (payload: TurnEventsPayload) => void
   "task:updated": (payload: unknown) => void
   "task:synced": (payload: unknown) => void
   "artifact:created": (payload: unknown) => void

@@ -339,7 +339,10 @@ describe("BladeClient", () => {
       }),
     ).resolves.toEqual({ answer: "ok" })
 
-    expect(socket.emits).toContainEqual(["session:subscribe", { session_id: "session-1" }])
+    expect(socket.emits).toContainEqual([
+      "session:subscribe",
+      { session_id: "session-1", event_format: "raw" },
+    ])
     expect(socket.emits).toContainEqual([
       "chat:send",
       {
@@ -386,7 +389,10 @@ describe("BladeClient", () => {
     await expect(client.headless.runInSession("session-existing", "run")).resolves.toBe("done")
 
     expect(fetchSpy).not.toHaveBeenCalled()
-    expect(socket.emits).toContainEqual(["session:subscribe", { session_id: "session-existing" }])
+    expect(socket.emits).toContainEqual([
+      "session:subscribe",
+      { session_id: "session-existing", event_format: "raw" },
+    ])
     expect(socket.emits).toContainEqual([
       "chat:send",
       {

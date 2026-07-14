@@ -6,7 +6,6 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from blade_agent.host.projections import PatchEnvelope, TurnProjection
 
 
 class _AllowExtraModel(BaseModel):
@@ -50,8 +49,9 @@ class ChatCompact(BaseModel):
 class SessionSubscribe(BaseModel):
     session_id: str = Field(min_length=1)
     mode: str = "full"
-    event_format: Literal["raw", "projection"] = "projection"
+    event_format: Literal["raw"] = "raw"
     after_sequence: int = Field(default=0, ge=0)
+    resume: bool = False
 
 
 class SessionSubscribeBatch(BaseModel):
@@ -130,14 +130,15 @@ class SystemNotification(_AllowExtraModel):
     metadata: dict[str, Any] | None = None
 
 
-class TurnProjectionPayload(TurnProjection):
-    session_id: str
-    solution_id: str | None = None
-    template_id: str | None = None
+class RawWireEvent(_AllowExtraModel):
+    type: str
+    payload: dict[str, Any]
+    stream_sequence: int | None = None
 
 
-class PatchEnvelopePayload(PatchEnvelope):
+class TurnEvents(BaseModel):
     session_id: str
+    events: list[RawWireEvent]
 
 
 class ChatCompactAck(_AllowExtraModel):
@@ -203,9 +204,7 @@ SERVER_TO_CLIENT: dict[str, type[BaseModel] | None] = {
     "workspace:files_changed": WorkspaceFilesChanged,
     "system:error": SystemError,
     "system:notification": SystemNotification,
-    "turn:start": TurnProjectionPayload,
-    "turn:patch": PatchEnvelopePayload,
-    "turn:end": TurnProjectionPayload,
+    "turn:events": TurnEvents,
     "task:updated": None,
     "task:synced": None,
     "artifact:created": None,
@@ -247,14 +246,12 @@ __all__ = [
     "AsrError",
     "AsrReady",
     "AsrText",
-    "PatchEnvelopePayload",
     "SessionSubscribe",
     "SessionSubscribeBatch",
     "SessionUnsubscribe",
     "SessionUpdated",
     "SystemError",
     "SystemNotification",
-    "TurnProjectionPayload",
     "WhatIfPayload",
     "WorkspaceFilesChanged",
     "FactoryProjectCreated",

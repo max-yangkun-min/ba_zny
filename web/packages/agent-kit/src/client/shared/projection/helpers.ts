@@ -3,7 +3,7 @@ import type {
   PendingQuestionRef,
   ToolCallProjection,
   TurnProjection,
-} from "../schemas/projection"
+} from "../../../react/schemas/projection"
 import type { TurnState } from "./state"
 
 // --- Tool call upsert ---

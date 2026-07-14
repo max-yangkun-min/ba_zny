@@ -45,6 +45,31 @@ async def _chat_completion_stream(
     kwargs: dict[str, Any],
     request_options: dict[str, Any],
 ) -> AsyncIterator[Any]:
+    direct_post = getattr(client, "post", None)
+    if callable(direct_post):
+        # ``chat.completions.create`` recursively transforms the complete
+        # messages/tools tree against OpenAI's TypedDict schema on every turn.
+        # BA already builds a provider-compatible JSON body, so that traversal
+        # is pure duplicate work and becomes an event-loop hotspot as history
+        # grows.  Keep the SDK transport/error/SSE implementation, but post the
+        # prepared body directly.
+        body = dict(kwargs)
+        extra_body = request_options.get("extra_body")
+        if isinstance(extra_body, dict):
+            body.update(extra_body)
+        stream = await direct_post(
+            "/chat/completions",
+            cast_to=dict,
+            body=body,
+            stream=True,
+            stream_cls=_DictChatCompletionStream,
+        )
+        try:
+            yield stream
+        finally:
+            await stream.close()
+        return
+
     completions = client.chat.completions
     streaming_response = getattr(completions, "with_streaming_response", None)
     if streaming_response is None:
@@ -633,6 +658,11 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             try:
                 async with _chat_completion_stream(client, kwargs, request_options) as stream:
                     async for chunk in stream:
+                        # A buffered SSE stream may satisfy ``__anext__`` without
+                        # suspending.  Explicitly re-queue this chat task so health,
+                        # Socket.IO and other concurrent chats are not starved by a
+                        # long run of immediately available chunks.
+                        await asyncio.sleep(0)
                         chunk_usage = _stream_field(chunk, "usage")
                         if chunk_usage:
                             usage = chunk_usage

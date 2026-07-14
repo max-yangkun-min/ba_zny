@@ -4,6 +4,7 @@ import type { SessionDetail, SessionInfo, TemplateId } from "../../react/schemas
 import type { Task } from "../../react/schemas/task"
 import type { BladeClient, UploadProgress } from "../blade-client"
 import type { SessionProfile } from "../types/sdk-profile"
+import { projectHistory, type RawHistoryEntry } from "../shared/projection"
 
 export interface CreateSessionRequest {
   intent?: string
@@ -268,19 +269,24 @@ export class SessionsResource {
     return this.client.json("DELETE", `/api/sessions/${sessionId}/share/${encodeURIComponent(token)}`)
   }
 
-  getSharedSession(token: string): Promise<TurnProjection[]> {
-    return this.client.jsonFromInit(`/api/share/${encodeURIComponent(token)}`, {
+  async getSharedSession(token: string): Promise<TurnProjection[]> {
+    const entries = await this.client.jsonFromInit<RawHistoryEntry[]>(`/api/share/${encodeURIComponent(token)}`, {
       credentials: "omit",
       headers: { Accept: "application/json" },
     })
+    return projectHistory(entries)
   }
 
   getSessionTasks(sessionId: string): Promise<Task[]> {
     return this.client.json("GET", `/api/sessions/${sessionId}/tasks`)
   }
 
-  getSessionTurns(sessionId: string): Promise<TurnProjection[]> {
-    return this.client.json("GET", `/api/sessions/${sessionId}/messages`)
+  async getSessionTurns(sessionId: string): Promise<TurnProjection[]> {
+    const entries = await this.client.json<RawHistoryEntry[]>(
+      "GET",
+      `/api/sessions/${sessionId}/messages`,
+    )
+    return projectHistory(entries)
   }
 
   getSessionContextStats(sessionId: string, init?: RequestInit): Promise<SessionContextStats> {

@@ -5,17 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections import deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import socketio
 
 from blade_agent.core.events import Event, EventHandler
-from blade_agent.host.projections import PatchEnvelope, ProjectionBuilder, TurnProjection
 from blade_agent.host.projections.builder import STREAM_DELTA_FLUSH_INTERVAL
-from blade_agent.host.projections.types import ContentBlock
 from blade_agent.host._tool_ui_meta import extract_tool_ui_payload as _extract_tool_ui_payload
 from blade_agent.host._tool_bridge_meta import extract_tool_bridge_payload as _extract_tool_bridge_payload
 
@@ -79,7 +76,7 @@ _VIEWER_PROJECTION_EVENTS = frozenset(
 )
 _RAW_FORWARDED_EVENTS = frozenset(
     {
-        *_VIEWER_PROJECTION_EVENTS,
+        *(_VIEWER_PROJECTION_EVENTS - {"chat:end"}),
         "workspace:changed",
         "agent:start",
         "agent:end",
@@ -96,6 +93,9 @@ _STREAM_DELTA_EVENTS = frozenset(
 _FILE_OP_ACTIONS = frozenset({"Write", "Edit", "MultiEdit"})
 _FILE_OP_CONTENT_PREVIEW_LIMIT = 200_000
 _AGENT_BOARD_FILE_OP_EVENTS = frozenset({"llm:tool_call:created", "llm:response:done"})
+# Five visible updates per second keep text perceptibly streaming while avoiding
+# tiny Socket.IO packets that dominate event-loop scheduling under concurrency.
+_RAW_EVENT_FLUSH_INTERVAL = 0.2
 # session -> agent-board project 的归属在会话生命周期内基本不变，但存在
 # 会话运行中被挂到项目上的场景，所以缓存带 TTL 而不是永久缓存。
 _AGENT_BOARD_PROJECT_CACHE_TTL_SECONDS = 30.0
@@ -107,57 +107,22 @@ def status_room(session_id: str) -> str:
     return f"{session_id}:status"
 
 
-def projection_room(session_id: str) -> str:
-    return f"{session_id}:projection"
-
-
-def room_has_participants(sio: socketio.AsyncServer, room: str) -> bool:
-    manager = getattr(sio, "manager", None)
-    get_participants = getattr(manager, "get_participants", None)
-    if not callable(get_participants):
-        return False
-    result = get_participants("/", room)
-    return bool(result) and any(cast(Iterable[object], result))
-
-
 def create_socket_bridge(
     sio: socketio.AsyncServer,
     engine: Any,
     session_id: str,
 ) -> "SocketBridge":
-    """Create the standard Socket.IO projection bridge for a session run."""
-    def sequence_provider() -> int:
-        return engine.session_manager.next_sequence(session_id)
-
-    projection_builder = ProjectionBuilder(
-        engine.display_name_for_tool,
-        sequence_provider=sequence_provider,
-    )
-    viewer_projection_builder = ProjectionBuilder(
-        engine.display_name_for_tool,
-        sequence_provider=sequence_provider,
-    )
-    session_manager = getattr(engine, "session_manager", None)
-    history_store_factory = getattr(session_manager, "history_store", None)
-    if callable(history_store_factory):
-        history_store = history_store_factory(session_id)
-        projection_builder.bootstrap(history_store)  # type: ignore[arg-type]
-        viewer_projection_builder.bootstrap(history_store)  # type: ignore[arg-type]
+    """Create the raw-event Socket.IO bridge for a session run."""
     session = engine.get_session(session_id)
     return SocketBridge(
         sio,
         session_id,
-        projection_builder=projection_builder,
-        viewer_projection_builder=viewer_projection_builder,
         is_session_shared=lambda sid: bool(
             (shared_session := engine.get_session(sid)) and shared_session.shared
         ),
         solution_id=getattr(session, "solution_id", None),
         template_id=getattr(session, "template_id", None),
         display_name_resolver=engine.display_name_for_tool,
-        has_projection_subscribers=lambda: room_has_participants(
-            sio, projection_room(session_id)
-        ),
     )
 
 
@@ -169,72 +134,31 @@ class SocketBridge(EventHandler):
         sio: socketio.AsyncServer,
         session_id: str,
         *,
-        projection_builder: ProjectionBuilder | None = None,
-        viewer_projection_builder: ProjectionBuilder | None = None,
         is_session_shared: Callable[[str], bool] | None = None,
         session_shared: bool | None = None,
         solution_id: str | None = None,
         template_id: str | None = None,
         display_name_resolver: Callable[[str], str] | None = None,
-        has_projection_subscribers: Callable[[], bool] | None = None,
     ) -> None:
         self.sio = sio
         self.session_id = session_id
-        self._projection_builder = projection_builder or ProjectionBuilder()
-        self._viewer_projection_builder = viewer_projection_builder or ProjectionBuilder()
         self._is_session_shared = is_session_shared or (lambda _session_id: False)
         self._session_shared = session_shared
         self._solution_id = solution_id
         self._template_id = template_id
         self._display_name_resolver = display_name_resolver or (lambda name: name)
-        self._projection_stream_latched = bool(
-            has_projection_subscribers and has_projection_subscribers()
-        )
         self.chat_started = False
         self.chat_ended = False
+        self.last_chat_end_payload: dict[str, Any] | None = None
         self._agent_board_file_op_offsets: dict[str, int] = {}
         self._agent_board_tool_call_arguments: dict[str, list[str]] = {}
         self._agent_board_partial_emit_at: dict[str, float] = {}
         self._agent_board_project_cache: dict[str, tuple[float, Any]] = {}
-        # viewer room 仍用 projection builder，需要 delta 尾部冲刷
-        self._stream_flush_handle: asyncio.TimerHandle | None = None
         # raw event 通道：main room 直接转发原始事件，不走 projection builder
         self._event_buffer: list[dict[str, Any]] = []
         self._pending_raw_events: list[dict[str, Any]] = []
         self._raw_event_flush_handle: asyncio.TimerHandle | None = None
-        self._projection_stream_sequence = 0
-        self._projection_event_buffer: deque[tuple[str, dict[str, Any]]] = deque(maxlen=10_000)
-
-    def _projection_stream_enabled(self) -> bool:
-        # Once a legacy/Python subscriber starts a chat, keep building projections
-        # through transient disconnects so the missed interval can be replayed.
-        return self._projection_stream_latched
-
-    def enable_projection_stream(self) -> None:
-        self._projection_stream_latched = True
-
-    def _buffer_projection_event(
-        self, event_name: str, payload: dict[str, Any]
-    ) -> dict[str, Any]:
-        self._projection_stream_sequence += 1
-        buffered = {**payload, "stream_sequence": self._projection_stream_sequence}
-        self._projection_event_buffer.append((event_name, buffered))
-        return buffered
-
-    def get_projection_event_buffer(
-        self, after_sequence: int = 0
-    ) -> list[tuple[str, dict[str, Any]]]:
-        return [
-            (event_name, dict(payload))
-            for event_name, payload in self._projection_event_buffer
-            if int(payload.get("stream_sequence", 0)) > after_sequence
-        ]
-
-    def buffer_projection_control_event(
-        self, event_name: str, payload: dict[str, Any]
-    ) -> None:
-        if self._projection_stream_enabled():
-            self._buffer_projection_event(event_name, payload)
+        self._raw_stream_sequence = 0
 
     def update_session_shared(self, shared: bool) -> None:
         """Keep the active bridge in sync with the session sharing setting."""
@@ -245,32 +169,9 @@ class SocketBridge(EventHandler):
             return self._session_shared
         return self._is_session_shared(self.session_id)
 
-    def _emit_user_turn(self, entry_id: str, display_text: str) -> None:
-        """Emit a completed user turn so the frontend displays the message immediately."""
-        projection = TurnProjection(
-            id=entry_id,
-            sequence=self._projection_builder._next_sequence(),
-            turn_id=entry_id,
-            loop_id="root",
-            role="user",
-            status="completed",
-            blocks=[ContentBlock(type="text", content=display_text)] if display_text else [],
-        )
-        payload = projection.model_dump(mode="json")
-        payload["session_id"] = self.session_id
-        payload["solution_id"] = self._solution_id
-        payload["template_id"] = self._template_id
-        if self._projection_stream_enabled():
-            payload = self._buffer_projection_event("turn:end", payload)
-            asyncio.create_task(
-                self.sio.emit("turn:end", payload, room=projection_room(self.session_id))
-            )
-        if self._session_is_shared():
-            asyncio.create_task(
-                self.sio.emit("turn:end", payload, room=shared_viewer_room(self.session_id))
-            )
-
     def on_event(self, event: Event) -> None:
+        if event.type == "chat:end" and self.chat_ended:
+            return
         session_id = event.session_id or self.session_id
         observe_chat_event(event.type, session_id, event.payload)
         if event.type == "chat:start":
@@ -284,17 +185,15 @@ class SocketBridge(EventHandler):
         if event.type == "user:message":
             # main room: forward as raw event
             self._forward_raw_event(event)
-            # projection subscribers and shared viewers keep the legacy path
-            if self._projection_stream_enabled() or self._session_is_shared():
-                self._emit_user_turn(
-                    event.payload.get("entry_id", ""),
-                    event.payload.get("display_content", ""),
-                )
             return
         if event.type == "chat:start":
             self.chat_started = True
         elif event.type == "chat:end":
             self.chat_ended = True
+            self.last_chat_end_payload = {
+                **event.payload,
+                "session_id": event.session_id or self.session_id,
+            }
 
         self._maybe_emit_agent_board_file_op(event)
 
@@ -304,17 +203,20 @@ class SocketBridge(EventHandler):
                 if event.session_id
                 else dict(event.payload)
             )
-            if event.type == "chat:end" and self._projection_stream_enabled():
-                payload = self._buffer_projection_event("chat:end", payload)
-            asyncio.create_task(self.sio.emit(event.type, payload, room=self.session_id))
+            # raw subscribers must receive the final event batch before the typed
+            # chat:end that closes their iterator.  The raw flush task is created
+            # below, then the terminal task is scheduled immediately afterwards.
+            if event.type != "chat:end":
+                asyncio.create_task(self.sio.emit(event.type, payload, room=self.session_id))
             if event.type in _VIEWER_CONTROL_EVENTS and self._session_is_shared():
-                asyncio.create_task(
-                    self.sio.emit(
-                        event.type,
-                        payload,
-                        room=shared_viewer_room(self.session_id),
+                if event.type != "chat:end":
+                    asyncio.create_task(
+                        self.sio.emit(
+                            event.type,
+                            payload,
+                            room=shared_viewer_room(self.session_id),
+                        )
                     )
-                )
             if event.type in _STATUS_ROOM_EVENTS:
                 asyncio.create_task(
                     self.sio.emit(
@@ -326,64 +228,9 @@ class SocketBridge(EventHandler):
 
         # main room: 转发原始事件，不走 projection builder
         self._forward_raw_event(event)
-
-        # Python SDK / legacy clients explicitly subscribe to the projection room.
-        # Keep this path dormant when there are no such subscribers so the normal
-        # Web raw-event path does not pay the server-side projection cost.
-        if self._projection_stream_enabled() and event.type in _VIEWER_PROJECTION_EVENTS:
-            projection = self._projection_builder.on_event(event)
-            if projection is not None:
-                self._emit_projection_result(
-                    projection,
-                    event,
-                    room=projection_room(self.session_id),
-                    as_patch=event.type in _COMPACTION_EVENTS,
-                )
-
-        # viewer room 只服务共享会话。非共享会话已经通过 raw event 通道投递，
-        # 再构建一份无人消费的 projection 会在流式高并发下产生显著 CPU 空耗。
-        viewer_enabled = self._session_is_shared()
-        if event.type in _VIEWER_PROJECTION_EVENTS:
-            if viewer_enabled:
-                viewer_projection = self._viewer_projection_builder.on_event(event)
-                if viewer_projection is not None:
-                    self._emit_projection_result(
-                        viewer_projection,
-                        event,
-                        room=shared_viewer_room(self.session_id),
-                        as_patch=event.type in _COMPACTION_EVENTS,
-                    )
-
-        if (
-            self._projection_stream_enabled()
-            and self._projection_builder.has_pending_deltas()
-        ) or (
-            viewer_enabled
-            and self._viewer_projection_builder.has_pending_deltas()
-        ):
-            self._schedule_stream_flush()
-
-    def _schedule_stream_flush(self) -> None:
-        if self._stream_flush_handle is not None:
-            return
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        self._stream_flush_handle = loop.call_later(
-            STREAM_DELTA_FLUSH_INTERVAL, self._flush_stream_patches
-        )
-
-    def _flush_stream_patches(self) -> None:
-        """Viewer room 的 delta 尾部冲刷（main room 已改用 raw event 通道）。"""
-        self._stream_flush_handle = None
-        if self._projection_builder.has_pending_deltas():
-            patches = self._projection_builder.flush_pending_deltas()
-            for patch in patches if self._projection_stream_enabled() else []:
-                self._emit_patch_payload(patch, room=projection_room(self.session_id))
-        if self._viewer_projection_builder.has_pending_deltas() and self._session_is_shared():
-            for patch in self._viewer_projection_builder.flush_pending_deltas():
-                self._emit_patch_payload(patch, room=shared_viewer_room(self.session_id))
+        if event.type == "chat:end":
+            self._flush_raw_events_then_chat_end(payload)
+            self._event_buffer.clear()
 
     # --- Raw event forwarding (main room) ---
 
@@ -391,18 +238,24 @@ class SocketBridge(EventHandler):
         if event.type not in _RAW_FORWARDED_EVENTS:
             return
         wire = self._to_wire_event(event)
+        self._raw_stream_sequence += 1
+        wire["stream_sequence"] = self._raw_stream_sequence
         self._event_buffer.append(wire)
         self._pending_raw_events.append(wire)
-        # 除 chat:end 外统一进入 50ms 小批次。过去非 delta 事件会立即冲刷，
+        # 原始事件统一进入短批次。过去非 delta 事件会立即冲刷，
         # 高频 tool-call 参数片段因此退化为“一事件一 emit”。
-        if event.type == "chat:end":
-            self._flush_raw_events()
-        else:
-            self._schedule_raw_event_flush()
-        if event.type == "chat:end":
-            self._event_buffer.clear()
+        self._schedule_raw_event_flush()
 
     def _to_wire_event(self, event: Event) -> dict[str, Any]:
+        if event.type == "llm:content:delta":
+            # Keep the BA-side observation clock beside the exact text delivered
+            # to SDK consumers.  Durations (rather than absolute timestamps) are
+            # compared, so the load-test container does not need a synchronized
+            # monotonic clock.  A private field avoids presenting this as product
+            # data while still making per-chat stream fidelity measurable.
+            payload = dict(event.payload)
+            payload["_ba_observed_monotonic_ns"] = time.monotonic_ns()
+            return {"type": event.type, "payload": payload}
         if event.type in ("llm:tool_call:created", "tool:approval:required"):
             payload = dict(event.payload)
             tool_name = self._tool_name_from_event_payload(payload)
@@ -448,7 +301,45 @@ class SocketBridge(EventHandler):
         }
         observe_socket_emit("turn:events", payload)
         asyncio.create_task(self.sio.emit("turn:events", payload, room=self.session_id))
+        if self._session_is_shared():
+            asyncio.create_task(
+                self.sio.emit(
+                    "turn:events",
+                    payload,
+                    room=shared_viewer_room(self.session_id),
+                )
+            )
         self._pending_raw_events = []
+
+    def _flush_raw_events_then_chat_end(self, terminal: dict[str, Any]) -> None:
+        """Emit the final raw batch before the terminal control event."""
+        if self._raw_event_flush_handle is not None:
+            self._raw_event_flush_handle.cancel()
+            self._raw_event_flush_handle = None
+        pending = self._pending_raw_events
+        self._pending_raw_events = []
+        raw_payload = {"session_id": self.session_id, "events": pending}
+        shared = self._session_is_shared()
+
+        async def emit_ordered() -> None:
+            if pending:
+                observe_socket_emit("turn:events", raw_payload)
+                await self.sio.emit("turn:events", raw_payload, room=self.session_id)
+                if shared:
+                    await self.sio.emit(
+                        "turn:events",
+                        raw_payload,
+                        room=shared_viewer_room(self.session_id),
+                    )
+            await self.sio.emit("chat:end", terminal, room=self.session_id)
+            if shared:
+                await self.sio.emit(
+                    "chat:end",
+                    terminal,
+                    room=shared_viewer_room(self.session_id),
+                )
+
+        asyncio.create_task(emit_ordered())
 
     def _schedule_raw_event_flush(self) -> None:
         if self._raw_event_flush_handle is not None:
@@ -458,7 +349,7 @@ class SocketBridge(EventHandler):
         except RuntimeError:
             return
         self._raw_event_flush_handle = loop.call_later(
-            STREAM_DELTA_FLUSH_INTERVAL, self._flush_raw_events
+            _RAW_EVENT_FLUSH_INTERVAL, self._flush_raw_events
         )
 
     def get_event_buffer(self) -> list[dict[str, Any]]:
@@ -594,85 +485,6 @@ class SocketBridge(EventHandler):
             key = f"{session_id}:{index}"
             self._agent_board_tool_call_arguments.pop(key, None)
             self._agent_board_partial_emit_at.pop(key, None)
-
-    def _emit_projection_result(
-        self,
-        projection: PatchEnvelope | TurnProjection | list[PatchEnvelope | TurnProjection],
-        event: Event,
-        *,
-        room: str,
-        as_patch: bool = False,
-    ) -> None:
-        projections = projection if isinstance(projection, list) else [projection]
-        for item in projections:
-            self._emit_projection(item, event, room=room, as_patch=as_patch)
-
-    def _emit_projection(
-        self,
-        projection: PatchEnvelope | TurnProjection,
-        event: Event,
-        *,
-        room: str,
-        as_patch: bool = False,
-    ) -> None:
-        if isinstance(projection, PatchEnvelope):
-            self._emit_patch_payload(
-                projection, room=room, session_id=event.session_id or self.session_id
-            )
-            return
-
-        payload = projection.model_dump(mode="json")
-        payload["session_id"] = event.session_id or self.session_id
-        payload["solution_id"] = self._solution_id
-        payload["template_id"] = self._template_id
-        if as_patch:
-            patch_payload = {
-                "sequence": projection.sequence,
-                "turn_id": projection.turn_id,
-                "loop_id": projection.loop_id,
-                "patch_type": "sync",
-                "data": {"turn": payload},
-                "session_id": payload["session_id"],
-            }
-            if room == projection_room(self.session_id):
-                patch_payload = self._buffer_projection_event("turn:patch", patch_payload)
-            observe_socket_emit("turn:patch", patch_payload)
-            asyncio.create_task(
-                self.sio.emit(
-                    "turn:patch",
-                    patch_payload,
-                    room=room,
-                )
-            )
-            return
-        channel = "turn:start" if projection.status == "streaming" else "turn:end"
-        if room == projection_room(self.session_id):
-            payload = self._buffer_projection_event(channel, payload)
-        observe_socket_emit(channel, payload)
-        asyncio.create_task(self.sio.emit(channel, payload, room=room))
-
-    def _emit_patch_payload(
-        self,
-        patch: PatchEnvelope,
-        *,
-        room: str,
-        session_id: str | None = None,
-    ) -> None:
-        # 手工组 payload：patch.data 里的 turn 已经是 JSON 化的 dict，
-        # 再走一遍 model_dump(mode="json") 会重复遍历整个 turn 结构。
-        payload = {
-            "sequence": patch.sequence,
-            "turn_id": patch.turn_id,
-            "loop_id": patch.loop_id,
-            "patch_type": patch.patch_type,
-            "data": patch.data,
-            "session_id": session_id or self.session_id,
-        }
-        if room == projection_room(self.session_id):
-            payload = self._buffer_projection_event("turn:patch", payload)
-        observe_socket_emit("turn:patch", payload)
-        asyncio.create_task(self.sio.emit("turn:patch", payload, room=room))
-
 
 def _parse_tool_arguments(value: Any) -> dict[str, Any]:
     if isinstance(value, dict):

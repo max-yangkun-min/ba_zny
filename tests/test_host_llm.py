@@ -13,6 +13,7 @@ from blade_agent.host.llm import model_capabilities
 from blade_agent.host.llm.client import (
     ImageInputUnsupported,
     _build_request_kwargs,
+    _chat_completion_stream,
     _prepare_messages_for_request,
 )
 from blade_agent.host.llm.compat import OpenAICompat, resolve_compat
@@ -168,6 +169,48 @@ def _install_fake_async_client(monkeypatch: pytest.MonkeyPatch) -> None:
 async def _fake_supports_image_input_async(profile: LLMProfile) -> bool:
     del profile
     return True
+
+
+@pytest.mark.asyncio
+async def test_chat_completion_stream_posts_prepared_body_directly() -> None:
+    class DirectStream(FakeStream):
+        def __init__(self) -> None:
+            super().__init__([{"choices": []}])
+            self.closed = False
+
+        async def close(self) -> None:
+            self.closed = True
+
+    stream = DirectStream()
+    calls: list[dict[str, Any]] = []
+
+    class DirectClient:
+        async def post(self, path: str, **options: Any) -> DirectStream:
+            calls.append({"path": path, **options})
+            return stream
+
+    async with _chat_completion_stream(
+        DirectClient(),  # type: ignore[arg-type]
+        {"model": "mock", "messages": [{"role": "user", "content": "hi"}]},
+        {"extra_body": {"thinking": {"type": "disabled"}}},
+    ) as response:
+        assert [chunk async for chunk in response] == [{"choices": []}]
+        assert stream.closed is False
+
+    assert stream.closed is True
+    assert calls == [
+        {
+            "path": "/chat/completions",
+            "cast_to": dict,
+            "body": {
+                "model": "mock",
+                "messages": [{"role": "user", "content": "hi"}],
+                "thinking": {"type": "disabled"},
+            },
+            "stream": True,
+            "stream_cls": llm_client._DictChatCompletionStream,
+        }
+    ]
 
 
 def test_prepare_messages_openrouter_replays_reasoning_content_with_tool_calls() -> None:
@@ -776,6 +819,10 @@ async def test_complete_consumes_dict_stream_without_model_construction(
         },
     ]
     parsed_types: list[Any] = []
+    fairness_yields: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        fairness_yields.append(delay)
 
     class FakeResponse:
         async def parse(self, *, to: Any) -> FakeStream:
@@ -804,6 +851,7 @@ async def test_complete_consumes_dict_stream_without_model_construction(
             self.chat = FakeChat()
 
     monkeypatch.setattr("blade_agent.host.llm.client.AsyncOpenAI", FakeAsyncOpenAI)
+    monkeypatch.setattr("blade_agent.host.llm.client.asyncio.sleep", fake_sleep)
     _install_fake_async_client(monkeypatch)
     monkeypatch.setattr(
         llm_client,
@@ -817,6 +865,7 @@ async def test_complete_consumes_dict_stream_without_model_construction(
     result = await client.complete([{"role": "user", "content": "write"}])
 
     assert parsed_types == [llm_client._DictChatCompletionStream]
+    assert fairness_yields == [0, 0]
     assert result["tool_calls"][0]["function"]["arguments"] == '{"path":"demo.py"}'
     assert result["_usage"] == {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}
 

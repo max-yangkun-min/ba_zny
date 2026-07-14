@@ -5,11 +5,9 @@ import asyncio
 import pytest
 
 from blade_agent.core.events import Event
-from blade_agent.host.projections import TurnProjection
-from blade_agent.host.projections.builder import STREAM_DELTA_FLUSH_INTERVAL
 from blade_agent.server.bridge import (
     SocketBridge,
-    projection_room,
+    _RAW_EVENT_FLUSH_INTERVAL,
     shared_viewer_room,
     status_room,
 )
@@ -28,102 +26,55 @@ class _FakeSocketServer:
         self.emitted.append((event, payload, room))
 
 
-class _FakeProjectionBuilder:
-    def __init__(self, result: object) -> None:
-        self._result = result
-        self.events: list[Event] = []
-
-    def on_event(self, event: Event) -> object:
-        self.events.append(event)
-        return self._result
-
-    def has_pending_deltas(self) -> bool:
-        return False
-
-    def flush_pending_deltas(self) -> list[object]:
-        return []
-
-
-def _turn_projection(turn_id: str, loop_id: str, *, sequence: int, status: str) -> TurnProjection:
-    return TurnProjection(
-        id=turn_id,
-        sequence=sequence,
-        turn_id=turn_id,
-        loop_id=loop_id,
-        role="assistant",
-        status=status,
-        blocks=[],
-        tool_calls=[],
-    )
-
-
 @pytest.mark.asyncio
-async def test_socket_bridge_emits_legacy_projection_only_for_explicit_subscribers() -> None:
+async def test_socket_bridge_emits_only_raw_turn_events() -> None:
     sio = _FakeSocketServer()
-    projection = _turn_projection("turn-1", "root", sequence=1, status="streaming")
-    connected = True
-    bridge = SocketBridge(
-        sio,
-        "session-1",
-        projection_builder=_FakeProjectionBuilder(projection),
-        has_projection_subscribers=lambda: connected,
-    )
+    bridge = SocketBridge(sio, "session-1")
 
     bridge.on_event(Event(type="loop:turn", session_id="session-1", payload={}))
-    connected = False
     bridge.on_event(Event(type="llm:response:done", session_id="session-1", payload={}))
-    await asyncio.sleep(STREAM_DELTA_FLUSH_INTERVAL + 0.01)
+    await asyncio.sleep(_RAW_EVENT_FLUSH_INTERVAL + 0.01)
 
-    assert any(
-        event == "turn:start" and room == projection_room("session-1")
-        for event, _payload, room in sio.emitted
-    )
     assert any(
         event == "turn:events" and room == "session-1"
         for event, _payload, room in sio.emitted
     )
-    buffered = bridge.get_projection_event_buffer()
-    assert len(buffered) == 2
-    assert buffered[0][0] == "turn:start"
-    assert buffered[0][1]["stream_sequence"] == 1
-    assert buffered[1][1]["stream_sequence"] == 2
-    assert bridge.get_projection_event_buffer(after_sequence=1) == [buffered[1]]
+    assert not any(event.startswith("turn:") and event != "turn:events" for event, _, _ in sio.emitted)
 
 
 @pytest.mark.asyncio
-async def test_socket_bridge_skips_unshared_viewer_projection() -> None:
+async def test_socket_bridge_does_not_forward_raw_events_to_unshared_viewer() -> None:
     sio = _FakeSocketServer()
-    viewer_builder = _FakeProjectionBuilder(None)
     bridge = SocketBridge(
         sio,
         "session-1",
-        viewer_projection_builder=viewer_builder,
         is_session_shared=lambda _session_id: False,
     )
 
     bridge.on_event(Event(type="loop:turn", session_id="session-1", payload={}))
+    bridge._flush_raw_events()
     await asyncio.sleep(0)
 
-    assert viewer_builder.events == []
+    assert not any(room == shared_viewer_room("session-1") for _, _, room in sio.emitted)
 
 
 @pytest.mark.asyncio
-async def test_socket_bridge_keeps_shared_viewer_projection() -> None:
+async def test_socket_bridge_forwards_raw_events_to_shared_viewer() -> None:
     sio = _FakeSocketServer()
-    projection = _turn_projection("turn-1", "root", sequence=1, status="completed")
-    viewer_builder = _FakeProjectionBuilder(projection)
     bridge = SocketBridge(
         sio,
         "session-1",
-        viewer_projection_builder=viewer_builder,
         is_session_shared=lambda _session_id: True,
     )
 
     bridge.on_event(Event(type="loop:turn", session_id="session-1", payload={}))
+    bridge._flush_raw_events()
     await asyncio.sleep(0)
 
-    assert [event.type for event in viewer_builder.events] == ["loop:turn"]
-    assert any(room == shared_viewer_room("session-1") for _, _, room in sio.emitted)
+    assert any(
+        event == "turn:events" and room == shared_viewer_room("session-1")
+        for event, _, room in sio.emitted
+    )
 
 
 @pytest.mark.asyncio
@@ -232,6 +183,27 @@ async def test_socket_bridge_forwards_safe_control_events_to_shared_viewer_room(
         {"status": "completed", "session_id": "session-1"},
         shared_viewer_room("session-1"),
     ) in sio.emitted
+
+
+@pytest.mark.asyncio
+async def test_socket_bridge_emits_final_raw_batch_before_chat_end() -> None:
+    sio = _FakeSocketServer()
+    bridge = SocketBridge(sio, "session-1")
+
+    bridge.on_event(
+        Event(
+            type="llm:content:delta",
+            session_id="session-1",
+            payload={"content": "final"},
+        )
+    )
+    bridge.on_event(
+        Event(type="chat:end", session_id="session-1", payload={"status": "completed"})
+    )
+    await asyncio.sleep(0)
+
+    relevant = [name for name, _, room in sio.emitted if room == "session-1"]
+    assert relevant[-2:] == ["turn:events", "chat:end"]
     assert (
         "chat:end",
         {"status": "completed", "session_id": "session-1"},
@@ -261,8 +233,8 @@ async def test_socket_bridge_cached_sharing_state_updates_without_hot_path_looku
         payload={"status": "completed"},
     )
 
-    bridge.on_event(event)
     bridge.update_session_shared(True)
+    bridge.on_event(event)
     bridge.on_event(event)
     await asyncio.sleep(0)
 
@@ -272,6 +244,7 @@ async def test_socket_bridge_cached_sharing_state_updates_without_hot_path_looku
         {"status": "completed", "session_id": "session-1"},
         shared_viewer_room("session-1"),
     ) in sio.emitted
+    assert sum(name == "chat:end" and room == "session-1" for name, _payload, room in sio.emitted) == 1
 
 
 @pytest.mark.asyncio
@@ -379,6 +352,7 @@ async def test_socket_bridge_forwards_tool_result_delta_as_raw_stream_event() ->
                 "content": "hello",
                 "stream": "stdout",
             },
+            "stream_sequence": 1,
         }
     ]
 

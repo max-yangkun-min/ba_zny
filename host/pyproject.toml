@@ -5,6 +5,7 @@ description = "Host implementations for Blade Agent"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "blade-agent-core",
+    "aiohttp>=3.13",
     "httpx[socks]>=0.28.1",
     "jinja2>=3.1",
     "jieba>=0.42",

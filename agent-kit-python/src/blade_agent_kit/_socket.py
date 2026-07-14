@@ -13,7 +13,7 @@ from typing import Any
 import socketio  # type: ignore[import-untyped]
 
 from .errors import BladeChatError
-from .events import ChatEnd, Event, RawEvent, SystemError, TurnEnd, TurnPatch, TurnStart
+from .events import ChatEnd, Event, RawEvent, SystemError
 from .payloads import ChatSendPayload
 
 logger = logging.getLogger(__name__)
@@ -25,9 +25,6 @@ def _socket_trace(message: str, *args: object) -> None:
         logger.info(message, *args)
 
 _EVENT_FACTORIES: dict[str, Callable[[dict[str, Any]], Event]] = {
-    "turn:start": TurnStart.from_payload,
-    "turn:patch": TurnPatch.from_payload,
-    "turn:end": TurnEnd.from_payload,
     "chat:end": ChatEnd.from_payload,
 }
 
@@ -164,7 +161,9 @@ class SocketClient:
         try:
             for subs in list(self._subs.values()):
                 for stream in list(subs):
-                    await self._sio.emit("session:subscribe", stream._subscribe_payload())
+                    await self._sio.emit(
+                        "session:subscribe", stream._subscribe_payload(resume=True)
+                    )
         except Exception:
             logger.warning("socket reconnect subscription restore failed", exc_info=True)
             return
@@ -268,12 +267,15 @@ class EventSubscription:
         self._sio: Any | None = None
         self._last_stream_sequence = 0
 
-    def _subscribe_payload(self) -> dict[str, Any]:
-        return {
+    def _subscribe_payload(self, *, resume: bool = False) -> dict[str, Any]:
+        payload = {
             "session_id": self.session_id,
-            "event_format": "projection",
+            "event_format": "raw",
             "after_sequence": self._last_stream_sequence,
         }
+        if resume:
+            payload["resume"] = True
+        return payload
 
     async def __aenter__(self) -> EventSubscription:
         await self._start()

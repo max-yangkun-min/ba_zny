@@ -54,21 +54,21 @@ async def test_chat_iterator_yields_until_chat_end() -> None:
 
     task = asyncio.create_task(collect())
     await asyncio.sleep(0)
-    fake.trigger("turn:start", {"session_id": "s1", "turn_id": "t1"})
+    fake.trigger("turn:events", {"session_id": "s1", "events": [{"type": "loop:turn", "payload": {}}]})
     fake.trigger("chat:end", {"session_id": "s1", "status": "completed"})
     await task
 
-    assert [event.kind for event in events] == ["turn:start", "chat:end"]
+    assert [event.kind for event in events] == ["loop:turn", "chat:end"]
     assert (
         "session:subscribe",
-        {"session_id": "s1", "event_format": "projection", "after_sequence": 0},
+        {"session_id": "s1", "event_format": "raw", "after_sequence": 0},
     ) in fake.emits
     assert ("chat:send", {"session_id": "s1", "message": "hi"}) in fake.emits
     assert ("chat:stop", {"session_id": "s1"}) not in fake.emits
     # 共享 dispatcher 常驻；订阅完成后只需从路由表移除即可
     assert "s1" not in client._subs
     assert set(fake.handlers["/"]) == {
-        "turn:start", "turn:patch", "turn:end", "turn:events", "chat:end",
+        "turn:events", "chat:end",
         "system:error", "disconnect", "connect_error", "connect",
     }
 
@@ -205,10 +205,7 @@ async def test_transport_reconnect_resubscribes_and_deduplicates_replay() -> Non
 
     task = asyncio.create_task(collect())
     await asyncio.sleep(0)
-    fake.trigger(
-        "turn:start",
-        {"session_id": "s1", "turn_id": "t1", "stream_sequence": 1},
-    )
+    fake.trigger("turn:events", {"session_id": "s1", "events": [{"type": "loop:turn", "payload": {}, "stream_sequence": 1}]})
 
     fake.connected = False
     fake.trigger("disconnect", {})
@@ -219,32 +216,26 @@ async def test_transport_reconnect_resubscribes_and_deduplicates_replay() -> Non
 
     assert (
         "session:subscribe",
-        {"session_id": "s1", "event_format": "projection", "after_sequence": 1},
+        {
+            "session_id": "s1",
+            "event_format": "raw",
+            "after_sequence": 1,
+            "resume": True,
+        },
     ) in fake.emits
 
     # Server replay may overlap the last delivered event. The SDK must drop it.
-    fake.trigger(
-        "turn:start",
-        {"session_id": "s1", "turn_id": "t1", "stream_sequence": 1},
-    )
-    fake.trigger(
-        "turn:patch",
-        {
-            "session_id": "s1",
-            "turn_id": "t1",
-            "sequence": 1,
-            "stream_sequence": 2,
-            "patch_type": "append_blocks",
-            "data": {},
-        },
-    )
+    fake.trigger("turn:events", {"session_id": "s1", "events": [
+        {"type": "loop:turn", "payload": {}, "stream_sequence": 1},
+        {"type": "llm:content:delta", "payload": {"content": "hi"}, "stream_sequence": 2},
+    ]})
     fake.trigger(
         "chat:end",
         {"session_id": "s1", "status": "completed", "stream_sequence": 3},
     )
     await task
 
-    assert kinds == ["turn:start", "turn:patch", "chat:end"]
+    assert kinds == ["loop:turn", "llm:content:delta", "chat:end"]
     assert ("chat:stop", {"session_id": "s1"}) not in fake.emits
 
 
@@ -366,14 +357,14 @@ async def test_concurrent_streams_route_by_session_id() -> None:
     task_b = asyncio.create_task(collect("b", events_b))
     await asyncio.sleep(0)
 
-    fake.trigger("turn:start", {"session_id": "a", "turn_id": "t-a"})
-    fake.trigger("turn:start", {"session_id": "b", "turn_id": "t-b"})
+    fake.trigger("turn:events", {"session_id": "a", "events": [{"type": "loop:turn", "payload": {}}]})
+    fake.trigger("turn:events", {"session_id": "b", "events": [{"type": "loop:turn", "payload": {}}]})
     fake.trigger("chat:end", {"session_id": "a", "status": "completed"})
     fake.trigger("chat:end", {"session_id": "b", "status": "completed"})
 
     await asyncio.gather(task_a, task_b)
-    assert events_a == ["turn:start", "chat:end"]
-    assert events_b == ["turn:start", "chat:end"]
+    assert events_a == ["loop:turn", "chat:end"]
+    assert events_b == ["loop:turn", "chat:end"]
 
 
 def test_socket_reconnect_grace_can_be_configured_explicitly(monkeypatch) -> None:
@@ -442,3 +433,41 @@ async def test_batched_raw_events_preserve_order_and_session_routing() -> None:
         ("tool:result:done", {"content": "ok"}),
         ("chat:end", {}),
     ]
+
+
+@pytest.mark.asyncio
+async def test_batched_raw_events_deduplicate_replayed_stream_sequence() -> None:
+    fake = FakeSocket()
+    client = make_socket_client(fake)
+    kinds: list[str] = []
+
+    async def collect() -> None:
+        async for event in client.chat("s1", {"session_id": "s1", "message": "hi"}):
+            kinds.append(event.kind)
+
+    task = asyncio.create_task(collect())
+    await asyncio.sleep(0)
+    first = {
+        "type": "loop:turn",
+        "payload": {"loop_name": "root", "turn": 1},
+        "stream_sequence": 1,
+    }
+    fake.trigger("turn:events", {"session_id": "s1", "events": [first]})
+    fake.trigger(
+        "turn:events",
+        {
+            "session_id": "s1",
+            "events": [
+                first,
+                {
+                    "type": "llm:content:delta",
+                    "payload": {"loop_name": "root", "content": "hi"},
+                    "stream_sequence": 2,
+                },
+            ],
+        },
+    )
+    fake.trigger("chat:end", {"session_id": "s1", "status": "completed"})
+    await task
+
+    assert kinds == ["loop:turn", "llm:content:delta", "chat:end"]

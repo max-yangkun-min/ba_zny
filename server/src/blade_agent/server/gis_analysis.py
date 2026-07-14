@@ -11,7 +11,6 @@ from typing import Any
 import socketio
 
 from blade_agent.host.sessions import LegacySessionLayoutError, SessionStatus
-from blade_agent.host import ProjectionBuilder
 from blade_agent.server.bridge import SocketBridge, shared_viewer_room
 from blade_agent.server.deps import get_background_sessions, get_engine
 
@@ -107,28 +106,9 @@ async def run_gis_analysis_chat_background(
         bg.pop(session_id, None)
         return
 
-    def sequence_provider() -> int:
-        return engine.session_manager.next_sequence(session_id)
-
-    projection_builder = ProjectionBuilder(
-        engine.display_name_for_tool,
-        sequence_provider=sequence_provider,
-    )
-    viewer_projection_builder = ProjectionBuilder(
-        engine.display_name_for_tool,
-        sequence_provider=sequence_provider,
-    )
-    session_manager = getattr(engine, "session_manager", None)
-    history_store_factory = getattr(session_manager, "history_store", None)
-    if callable(history_store_factory):
-        history_store = history_store_factory(session_id)
-        projection_builder.bootstrap(history_store)
-        viewer_projection_builder.bootstrap(history_store)
     bridge = SocketBridge(
         sio,
         session_id,
-        projection_builder=projection_builder,
-        viewer_projection_builder=viewer_projection_builder,
         is_session_shared=lambda sid: bool(
             (shared_session := engine.get_session(sid)) and shared_session.shared
         ),

@@ -14,6 +14,11 @@ from typing import TYPE_CHECKING, Any
 from blade_agent.core.protocols.execution import ExecuteResult
 
 from ._daemon_client import SandboxDaemonError
+from ._docker_async_exec import (
+    AsyncDockerExec,
+    AsyncDockerExecError,
+    AsyncDockerExecUnavailable,
+)
 from ._docker_stats import docker_operation_source, record_docker_client_call
 from .docker_bg import HEARTBEAT_FILE
 from .docker_utils import close_docker_stream, shell_quote, unwrap_exec_id
@@ -161,6 +166,35 @@ class DockerExecMixin:
                 await self._persist_heartbeat(container)
 
         await self._persist_heartbeat(container)
+        try:
+            async with AsyncDockerExec() as async_exec:
+                await async_exec.create(
+                    container.id,
+                    command=["bash", "-c", wrapped_cmd],
+                    workdir=workdir,
+                    env=exec_env,
+                )
+                async with asyncio.timeout(timeout_sec + 5):
+                    async for output in async_exec.stream():
+                        yield SandboxExecChunk(
+                            kind=output.stream,
+                            data=output.data.decode("utf-8", errors="replace"),
+                        )
+                exit_code = await async_exec.inspect_exit_code()
+            timed_out = exit_code == 124
+            await self._persist_heartbeat(container)
+            yield SandboxExecChunk(
+                kind="end", exit_code=exit_code, timed_out=timed_out
+            )
+            return
+        except AsyncDockerExecUnavailable:
+            logger.debug("async Docker exec unavailable, use SDK fallback", exc_info=True)
+        except asyncio.TimeoutError:
+            yield SandboxExecChunk(kind="end", exit_code=-1, timed_out=True)
+            return
+        except AsyncDockerExecError as exc:
+            raise self._comm_error(f"异步 Docker 执行失败: {exc}") from exc
+
         try:
             resp = await asyncio.to_thread(
                 api.exec_create,

@@ -95,8 +95,8 @@ def test_create_and_read_share_without_auth(tmp_path: Path, monkeypatch) -> None
     public_response = client.get(f"/api/share/{payload['token']}")
 
     assert public_response.status_code == 200
-    turns = public_response.json()
-    assert [turn["role"] for turn in turns] == ["user", "assistant"]
+    entries = public_response.json()
+    assert [entry["message"]["role"] for entry in entries] == ["user", "assistant"]
     raw_response = public_response.text
     assert "workspace secret" not in raw_response
     assert "secret.txt" not in raw_response

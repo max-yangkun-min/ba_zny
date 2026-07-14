@@ -7,7 +7,6 @@ import type {
   SessionUpdatedPayload,
   SystemErrorPayload,
   SystemNotificationPayload,
-  TurnProjectionPayload,
 } from "./socket-events"
 
 export type RestPaths = paths
@@ -28,5 +27,4 @@ export type {
   SessionUpdatedPayload,
   SystemErrorPayload,
   SystemNotificationPayload,
-  TurnProjectionPayload,
 }

@@ -1,4 +1,4 @@
-import type { MemoryRef, TurnProjection } from "../schemas/projection"
+import type { MemoryRef, TurnProjection } from "../../../react/schemas/projection"
 import {
   applyAskUserPauseToTurn,
   applyChildPauseToParent,

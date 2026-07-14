@@ -9,7 +9,7 @@ import pytest
 from blade_agent.core.events import Event
 from blade_agent.host.projections import PatchEnvelope, ProjectionBuilder, TurnProjection
 from blade_agent.host.projections.builder import STREAM_DELTA_FLUSH_INTERVAL
-from blade_agent.server.bridge import SocketBridge
+from blade_agent.server.bridge import SocketBridge, _RAW_EVENT_FLUSH_INTERVAL
 
 from tests.projection_fixtures import event
 
@@ -165,7 +165,7 @@ async def test_socket_bridge_trailing_flush_emits_suppressed_deltas() -> None:
     send("loop:turn", {"loop_name": "root", "turn": 1})
     send("llm:content:delta", {"loop_name": "root", "content": "你"})
     send("llm:content:delta", {"loop_name": "root", "content": "好"})
-    await asyncio.sleep(STREAM_DELTA_FLUSH_INTERVAL + 0.05)
+    await asyncio.sleep(_RAW_EVENT_FLUSH_INTERVAL + 0.05)
 
     # main room 现在通过 turn:events 转发原始事件（不走 projection builder）
     batches = [payload for name, payload, _room in sio.emitted if name == "turn:events"]
@@ -181,6 +181,28 @@ async def test_socket_bridge_trailing_flush_emits_suppressed_deltas() -> None:
     assert len(delta_events) == 2
     assert delta_events[0]["payload"]["content"] == "你"
     assert delta_events[1]["payload"]["content"] == "好"
+    assert isinstance(delta_events[0]["payload"]["_ba_observed_monotonic_ns"], int)
+    assert isinstance(delta_events[1]["payload"]["_ba_observed_monotonic_ns"], int)
+    assert (
+        delta_events[1]["payload"]["_ba_observed_monotonic_ns"]
+        >= delta_events[0]["payload"]["_ba_observed_monotonic_ns"]
+    )
+
+
+def test_content_delta_wire_timing_does_not_mutate_engine_event() -> None:
+    class _FakeSocketServer:
+        async def emit(self, *args: object, **kwargs: object) -> None:
+            return None
+
+    bridge = SocketBridge(_FakeSocketServer(), "session-1")
+    payload: dict[str, object] = {"loop_name": "root", "content": "hello"}
+    wire = bridge._to_wire_event(
+        Event(type="llm:content:delta", session_id="session-1", payload=payload)
+    )
+
+    assert wire["payload"]["content"] == "hello"
+    assert isinstance(wire["payload"]["_ba_observed_monotonic_ns"], int)
+    assert "_ba_observed_monotonic_ns" not in payload
 
 
 def test_agent_board_partial_arguments_accumulate_with_throttle() -> None:

@@ -1,10 +1,10 @@
-import { inferToolStatus } from "../schemas/message"
+import { inferToolStatus } from "../../../react/schemas/message"
 import type {
   ContentBlock,
   MemoryRef,
   ToolCallProjection,
   TurnProjection,
-} from "../schemas/projection"
+} from "../../../react/schemas/projection"
 
 export interface TurnState {
   turnId: string

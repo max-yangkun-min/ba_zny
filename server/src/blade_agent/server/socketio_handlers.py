@@ -14,28 +14,24 @@ from collections import OrderedDict
 from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import socketio
 
+from blade_agent.core.events import Event
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.host.sandbox import SandboxError
 from blade_agent.host.sandbox._daemon_client import SandboxDaemonError
+from blade_agent.host.sessions import SessionStatus
 from blade_agent.host.sessions.compaction import CompactionSkipped
 from blade_agent.server.asr import AsrBridge, AsrCallbacks, build_asr_bridge
 from blade_agent.server.asr.factory import AsrProviderNotConfigured, resolve_asr_provider
 from blade_agent.server.agent_board_socket import register_agent_board_socket_handlers
-from blade_agent.host import ContentBlock, ProjectionBuilder, TurnProjection
 from blade_agent.server.api_keys import KEY_PREFIX as API_KEY_PREFIX, KEY_V3_PREFIX as API_KEY_V3_PREFIX
 from blade_agent.server._socketio_common import socket_trace, validate_socket_payload
 from blade_agent.server.auth_setup import extract_socket_token, get_auth, verify_and_provision_cached
 from blade_agent.services.license_client import LicenseCheckFailed, get_license_client
-from blade_agent.server.bridge import (
-    SocketBridge,
-    projection_room,
-    shared_viewer_room,
-    status_room,
-)
+from blade_agent.server.bridge import SocketBridge, shared_viewer_room, status_room
 from blade_agent.server.gis_analysis import (
     gis_analysis_session_lock as _gis_analysis_session_lock,
     gis_analysis_user_message_from_payload as _gis_analysis_user_message_from_payload,
@@ -156,6 +152,7 @@ async def _emit_chat_failure_turn(
     session_id: str,
     session: Any,
     error: Exception,
+    bridge: SocketBridge,
 ) -> None:
     message = _safe_error_message(error)
     entry_id = uuid.uuid4().hex
@@ -182,30 +179,28 @@ async def _emit_chat_failure_turn(
         except Exception:
             log.exception("failed to persist chat failure turn for session %s", session_id)
 
-    sequence = 0
-    next_sequence = getattr(session_manager, "next_sequence", None)
-    if callable(next_sequence):
-        try:
-            sequence = int(cast(Any, next_sequence(session_id)))
-        except Exception:
-            log.exception("failed to allocate failure turn sequence for session %s", session_id)
-
-    payload = TurnProjection(
-        id=entry_id,
-        sequence=sequence,
-        turn_id=entry_id,
-        loop_id="root",
-        role="assistant",
-        status="failed",
-        blocks=[ContentBlock(type="text", content=message)],
-        tool_calls=[],
-    ).model_dump(mode="json")
-    payload["session_id"] = session_id
-    payload["solution_id"] = getattr(session, "solution_id", None)
-    payload["template_id"] = getattr(session, "template_id", None)
-    await sio.emit("turn:end", payload, room=session_id)
-    if bool(getattr(session, "shared", False)):
-        await sio.emit("turn:end", payload, room=shared_viewer_room(session_id))
+    bridge.on_event(
+        Event(
+            type="loop:turn",
+            session_id=session_id,
+            payload={"loop_name": "root", "turn_id": entry_id},
+        )
+    )
+    bridge.on_event(
+        Event(
+            type="llm:content:delta",
+            session_id=session_id,
+            payload={"loop_name": "root", "content": message},
+        )
+    )
+    bridge.on_event(
+        Event(
+            type="llm:response:done",
+            session_id=session_id,
+            payload={"loop_name": "root", "status": "failed", "error": True},
+        )
+    )
+    bridge._flush_raw_events()
 
 async def _run_scenario_init_script(
     script: str,
@@ -275,13 +270,15 @@ async def _ensure_scenario_init_script(session_id: str, workspace: Path) -> bool
 # sid -> (request_id, 当前语音识别会话)
 _asr_bridges: dict[str, tuple[str, AsrBridge]] = {}
 _active_socket_bridges: dict[str, SocketBridge] = {}
-# 会话结束后短暂保留最近 N 个 session 的 projection 终态重放缓存，覆盖
-# 「断线期间刚好结束」——重连订阅带 after_sequence 时可补发 chat:end 等
-# 终态事件。有界 LRU，避免无限增长。
-_recent_projection_replays: OrderedDict[
-    str, list[tuple[str, dict[str, Any]]]
-] = OrderedDict()
-_RECENT_PROJECTION_REPLAY_LIMIT = 32
+_recent_raw_terminal_events: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_RECENT_RAW_TERMINAL_LIMIT = 32
+
+
+def remember_raw_terminal_event(session_id: str, payload: dict[str, Any]) -> None:
+    _recent_raw_terminal_events[session_id] = dict(payload)
+    _recent_raw_terminal_events.move_to_end(session_id)
+    while len(_recent_raw_terminal_events) > _RECENT_RAW_TERMINAL_LIMIT:
+        _recent_raw_terminal_events.popitem(last=False)
 
 
 def update_active_bridge_shared(session_id: str, shared: bool) -> None:
@@ -503,13 +500,6 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
         room = session_id if access_level == "owner" else shared_viewer_room(session_id)
         await sio.enter_room(sid, room)
-        # owner 按订阅格式加入/退出 projection room：只有 projection 订阅者存在时
-        # 服务端才构建旧投影（turn:*），raw 订阅者直接收原始 turn:events。
-        if access_level == "owner":
-            if payload.event_format == "projection":
-                await sio.enter_room(sid, projection_room(session_id))
-            else:
-                await sio.leave_room(sid, projection_room(session_id))
         await _refresh_session_access_host(sio, sid, session_id)
         engine = get_engine()
         session = engine.get_session(session_id)
@@ -520,7 +510,7 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             await workspace_watchers.subscribe(sid, session_id, workspace_path)
         bg = get_background_sessions()
         is_running = session_id in bg and not bg[session_id].done()
-        if is_running and access_level == "owner" and payload.event_format == "raw":
+        if is_running and access_level == "owner":
             active_bridge = _active_socket_bridges.get(session_id)
             if active_bridge is not None:
                 buffer = active_bridge.get_event_buffer()
@@ -530,26 +520,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
                         {"session_id": session_id, "events": buffer},
                         to=sid,
                     )
-        if access_level == "owner" and payload.event_format == "projection":
-            # projection 订阅：重连时按 after_sequence 补发未收到的投影事件。
-            # 优先用运行中 bridge 的缓冲；session 已结束则用终态重放缓存。
-            active_bridge = _active_socket_bridges.get(session_id)
-            if active_bridge is not None:
-                active_bridge.enable_projection_stream()
-            replay = (
-                active_bridge.get_projection_event_buffer(payload.after_sequence)
-                if active_bridge is not None
-                else [
-                    (event_name, dict(event_payload))
-                    for event_name, event_payload in _recent_projection_replays.get(
-                        session_id, []
-                    )
-                    if int(event_payload.get("stream_sequence", 0))
-                    > payload.after_sequence
-                ]
-            )
-            for event_name, event_payload in replay:
-                await sio.emit(event_name, event_payload, to=sid)
+        elif payload.resume:
+            terminal = _recent_raw_terminal_events.get(session_id)
+            if terminal is not None:
+                await sio.emit("chat:end", terminal, to=sid)
         socket_trace(
             _SOCKET_TRACE_ENABLED,
             "socket trace subscribe sid=%s session=%s mode=%s access=%s room=%s is_running=%s total_ms=%.3f",
@@ -587,11 +561,6 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             else:
                 room = session_id if access_level == "owner" else shared_viewer_room(session_id)
                 await sio.enter_room(sid, room)
-                if access_level == "owner":
-                    if item.event_format == "projection":
-                        await sio.enter_room(sid, projection_room(session_id))
-                    else:
-                        await sio.leave_room(sid, projection_room(session_id))
                 await _refresh_session_access_host(sio, sid, session_id)
                 is_running = session_id in bg and not bg[session_id].done()
                 results.append({"session_id": session_id, "ok": True, "room": room, "is_running": is_running})
@@ -606,7 +575,6 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
 
         session_id = payload.session_id
         await sio.leave_room(sid, session_id)
-        await sio.leave_room(sid, projection_room(session_id))
         await sio.leave_room(sid, shared_viewer_room(session_id))
         await sio.leave_room(sid, status_room(session_id))
         await workspace_watchers.unsubscribe(sid, session_id)
@@ -747,6 +715,12 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             return {"status": "done"}
         engine = get_engine()
         engine.stop(session_id)
+        active_bridge = _active_socket_bridges.get(session_id)
+        if active_bridge is not None and not active_bridge.chat_ended:
+            engine.session_manager.index.update_status(session_id, SessionStatus.INTERRUPTED)
+            active_bridge.on_event(
+                Event(type="chat:end", session_id=session_id, payload={"status": "interrupted"})
+            )
         task.cancel()
         try:
             await asyncio.wait_for(asyncio.shield(task), timeout=30)
@@ -777,29 +751,10 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
             return {"status": "error", "message": msg}
         engine = get_engine()
 
-        def sequence_provider() -> int:
-            return engine.session_manager.next_sequence(session_id)
-
-        projection_builder = ProjectionBuilder(
-            engine.display_name_for_tool,
-            sequence_provider=sequence_provider,
-        )
-        viewer_projection_builder = ProjectionBuilder(
-            engine.display_name_for_tool,
-            sequence_provider=sequence_provider,
-        )
-        session_manager = getattr(engine, "session_manager", None)
-        history_store_factory = getattr(session_manager, "history_store", None)
-        if callable(history_store_factory):
-            history_store = history_store_factory(session_id)
-            projection_builder.bootstrap(history_store)
-            viewer_projection_builder.bootstrap(history_store)
         session = engine.get_session(session_id)
         bridge = SocketBridge(
             sio,
             session_id,
-            projection_builder=projection_builder,
-            viewer_projection_builder=viewer_projection_builder,
             is_session_shared=lambda sid: bool((shared_session := engine.get_session(sid)) and shared_session.shared),
             solution_id=getattr(session, "solution_id", None),
             template_id=getattr(session, "template_id", None),

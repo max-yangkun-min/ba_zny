@@ -3,11 +3,10 @@ import type {
   ChatEndPayload,
   ChatSendPayload,
   ChatStartPayload,
-  PatchEnvelopePayload,
   SystemErrorPayload,
-  TurnProjectionPayload,
 } from "../types/socket-events"
 import type { RunOptions, RunResult, RunTrace } from "../types/sdk-profile"
+import { ClientProjectionBuilder, type RawEvent } from "../shared/projection"
 
 const SYSTEM_ERROR_CHAT_END_GRACE_MS = 1_000
 
@@ -26,6 +25,7 @@ export class RunsResource {
       let started = false
       let chatRunId: string | undefined
       let systemErrorTimeout: ReturnType<typeof setTimeout> | null = null
+      const projectionBuilder = new ClientProjectionBuilder()
       const timeout = setTimeout(() => {
         fail(new Error(`run timed out after ${timeoutMs}ms`))
       }, timeoutMs)
@@ -37,9 +37,7 @@ export class RunsResource {
           systemErrorTimeout = null
         }
         socket.off("chat:start", onChatStart)
-        socket.off("turn:start", onTurnStart)
-        socket.off("turn:patch", onTurnPatch)
-        socket.off("turn:end", onTurnEnd)
+        socket.off("turn:events", onTurnEvents)
         socket.off("chat:end", onChatEnd)
         socket.off("system:error", onSystemError)
         if (sendStop && !stopSent) {
@@ -83,19 +81,13 @@ export class RunsResource {
         events.push({ type: "chat:start", payload })
       }
 
-      function onTurnStart(payload: TurnProjectionPayload) {
-        if (!isSessionEvent(payload, sessionId)) return
-        events.push({ type: "turn:start", payload })
-      }
-
-      function onTurnPatch(payload: PatchEnvelopePayload) {
-        if (!isSessionEvent(payload, sessionId)) return
-        events.push({ type: "turn:patch", payload })
-      }
-
-      function onTurnEnd(payload: TurnProjectionPayload) {
-        if (!isSessionEvent(payload, sessionId)) return
-        events.push({ type: "turn:end", payload })
+      function onTurnEvents(payload: { session_id?: string; events?: RawEvent[] }) {
+        if (!isSessionEvent(payload, sessionId) || !payload.events?.length) return
+        for (const update of projectionBuilder.processBatch(payload.events)) {
+          if (update.kind === "upsert") {
+            events.push({ type: "turn:end", payload: { ...update.turn, session_id: sessionId } })
+          }
+        }
       }
 
       function onSystemError(payload: SystemErrorPayload) {
@@ -127,12 +119,10 @@ export class RunsResource {
       }
 
       socket.on("chat:start", onChatStart)
-      socket.on("turn:start", onTurnStart)
-      socket.on("turn:patch", onTurnPatch)
-      socket.on("turn:end", onTurnEnd)
+      socket.on("turn:events", onTurnEvents)
       socket.on("chat:end", onChatEnd)
       socket.on("system:error", onSystemError)
-      socket.emit("session:subscribe", { session_id: sessionId, event_format: "projection" })
+      socket.emit("session:subscribe", { session_id: sessionId, event_format: "raw" })
       socket.emit("chat:send", buildChatSendPayload(sessionId, message, options))
     })
   }

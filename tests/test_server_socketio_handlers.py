@@ -702,11 +702,12 @@ async def test_chat_send_engine_error_emits_failed_assistant_turn(
     )
     await background_sessions["session01"]
 
-    failed_turn = next(data for event, data, _room in emitted if event == "turn:end")
-    assert failed_turn["role"] == "assistant"
-    assert failed_turn["status"] == "failed"
-    assert failed_turn["blocks"][0]["content"].startswith("模型服务暂时不可用")
-    assert "sk-test-secret" not in failed_turn["blocks"][0]["content"]
+    raw_batches = [data for event, data, _room in emitted if event == "turn:events"]
+    raw_events = [item for batch in raw_batches for item in batch["events"]]
+    content_event = next(item for item in raw_events if item["type"] == "llm:content:delta")
+    assert content_event["payload"]["content"].startswith("模型服务暂时不可用")
+    assert "sk-test-secret" not in content_event["payload"]["content"]
+    assert not any(event in {"turn:start", "turn:patch", "turn:end"} for event, _, _ in emitted)
     assert any(event == "system:error" for event, _data, _room in emitted)
     assert any(event == "chat:end" for event, _data, _room in emitted)
     stored_message = engine.history_store.entries()[-1]["message"]
@@ -1183,11 +1184,10 @@ async def test_unsubscribe_leaves_owner_and_shared_rooms() -> None:
         {"session_id": "session01"},
     )
 
-    from blade_agent.server.bridge import projection_room, status_room
+    from blade_agent.server.bridge import status_room
 
     assert left_rooms == [
         ("sid-viewer", "session01"),
-        ("sid-viewer", projection_room("session01")),
         ("sid-viewer", shared_viewer_room("session01")),
         ("sid-viewer", status_room("session01")),
     ]

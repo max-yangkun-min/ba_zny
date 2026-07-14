@@ -10,7 +10,6 @@ from typing import Any
 
 import socketio
 
-from blade_agent.host import ProjectionBuilder
 from blade_agent.host.sessions import LegacySessionLayoutError, ModeId, SessionStatus
 from blade_agent.host.orchestrator.whatif_rerun import WhatIfRerunService
 from blade_agent.server._socketio_chat_timing import (
@@ -20,8 +19,6 @@ from blade_agent.server._socketio_chat_timing import (
 from blade_agent.server._socketio_common import socket_trace, validate_socket_payload
 from blade_agent.server.bridge import (
     SocketBridge,
-    projection_room,
-    room_has_participants,
     shared_viewer_room,
     status_room,
 )
@@ -31,7 +28,6 @@ from blade_agent.server.observability import observe_chat_send_accepted, observe
 from blade_agent.server.socket_schemas import ChatSend
 from blade_agent.server import socketio_handlers
 from blade_agent.server.socketio_handlers import (
-    _RECENT_PROJECTION_REPLAY_LIMIT,
     _SOCKET_TRACE_ENABLED,
     _active_socket_bridges,
     _coerce_runtime_env,
@@ -40,9 +36,10 @@ from blade_agent.server.socketio_handlers import (
     _extract_text_from_message,
     _extract_whatif_user_text,
     _license_ok,
-    _recent_projection_replays,
     _refresh_session_access_host,
     _require_session_owner,
+    _recent_raw_terminal_events,
+    remember_raw_terminal_event,
 )
 
 log = logging.getLogger(__name__)
@@ -220,40 +217,16 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     "carry_parts": carry_parts,
                 }
 
-        def sequence_provider() -> int:
-            return engine.session_manager.next_sequence(session_id)
-
-        projection_builder = ProjectionBuilder(
-            engine.display_name_for_tool,
-            sequence_provider=sequence_provider,
-        )
-        viewer_projection_builder = ProjectionBuilder(
-            engine.display_name_for_tool,
-            sequence_provider=sequence_provider,
-        )
-        session_manager = getattr(engine, "session_manager", None)
-        history_store_factory = getattr(session_manager, "history_store", None)
-        if callable(history_store_factory):
-            bootstrap_started = time.monotonic()
-            history_store = history_store_factory(session_id)
-            projection_builder.bootstrap(history_store)
-            viewer_projection_builder.bootstrap(history_store)
-            setup_timing["projection_bootstrap_ms"] = (time.monotonic() - bootstrap_started) * 1000.0
         # Set up event bridge for this session
         bridge = SocketBridge(
             sio,
             session_id,
-            projection_builder=projection_builder,
-            viewer_projection_builder=viewer_projection_builder,
             session_shared=bool(session and session.shared),
             solution_id=getattr(session, "solution_id", None),
             template_id=getattr(session, "template_id", None),
             display_name_resolver=engine.display_name_for_tool,
-            has_projection_subscribers=lambda: room_has_participants(
-                sio, projection_room(session_id)
-            ),
         )
-        _recent_projection_replays.pop(session_id, None)
+        _recent_raw_terminal_events.pop(session_id, None)
         _active_socket_bridges[session_id] = bridge
 
         replay_state = dict(getattr(session, "replay_state", None) or {})
@@ -314,11 +287,11 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
         async def _run() -> None:
             pending_title: dict[str, Any] | None = None
             pending_memory: dict[str, Any] | None = None
-            terminal_replay_payload: dict[str, Any] | None = None
             nonlocal message
             whatif_tx = None
             run_prestep_timing: dict[str, float] = {}
             run_started = time.monotonic()
+            explicit_terminal_payload: dict[str, Any] | None = None
             try:
                 get_session_sandbox = getattr(engine, "get_session_sandbox", None)
                 if callable(get_session_sandbox):
@@ -469,7 +442,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                         session_id, SessionStatus.INTERRUPTED
                     )
                     chat_end_payload = {"session_id": session_id, "status": "interrupted"}
-                    terminal_replay_payload = chat_end_payload
+                    explicit_terminal_payload = chat_end_payload
                     await sio.emit("chat:end", chat_end_payload, room=session_id)
                     current_session = engine.get_session(session_id)
                     if current_session is not None and current_session.shared:
@@ -499,7 +472,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     room=session_id,
                 )
                 chat_end_payload = {"session_id": session_id, "status": "failed"}
-                terminal_replay_payload = chat_end_payload
+                explicit_terminal_payload = chat_end_payload
                 await sio.emit("chat:end", chat_end_payload, room=session_id)
                 current_session = engine.get_session(session_id)
                 if current_session is not None and current_session.shared:
@@ -526,6 +499,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     session_id=session_id,
                     session=session,
                     error=e,
+                    bridge=bridge,
                 )
                 await sio.emit(
                     "system:error",
@@ -533,7 +507,7 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     room=session_id,
                 )
                 chat_end_payload = {"session_id": session_id, "status": "failed"}
-                terminal_replay_payload = chat_end_payload
+                explicit_terminal_payload = chat_end_payload
                 await sio.emit("chat:end", chat_end_payload, room=session_id)
                 current_session = engine.get_session(session_id)
                 if current_session is not None and current_session.shared:
@@ -544,18 +518,9 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                     )
             finally:
                 bg.pop(session_id, None)
-                # 会话结束时把 projection 终态事件缓存起来，供断线期间恰好结束
-                # 的客户端重连后按 after_sequence 补发 chat:end 等。
-                if terminal_replay_payload is not None:
-                    bridge.buffer_projection_control_event(
-                        "chat:end", terminal_replay_payload
-                    )
-                projection_replay = bridge.get_projection_event_buffer()
-                if projection_replay:
-                    _recent_projection_replays[session_id] = projection_replay
-                    _recent_projection_replays.move_to_end(session_id)
-                    while len(_recent_projection_replays) > _RECENT_PROJECTION_REPLAY_LIMIT:
-                        _recent_projection_replays.popitem(last=False)
+                terminal_payload = bridge.last_chat_end_payload or explicit_terminal_payload
+                if terminal_payload is not None:
+                    remember_raw_terminal_event(session_id, terminal_payload)
                 if _active_socket_bridges.get(session_id) is bridge:
                     _active_socket_bridges.pop(session_id, None)
                 try:

@@ -313,12 +313,8 @@ def test_install_skill_api_writes_files_and_persists_tool_bridge(tmp_path: Path)
 
     messages = engine.get_messages(session_id)
     assert len(messages) == 1
-    assert messages[0]["role"] == "assistant"
-    tool_bridge_blocks = [block for block in messages[0]["blocks"] if block["type"] == "tool_bridge"]
-    assert len(tool_bridge_blocks) == 1
-    assert tool_bridge_blocks[0]["type"] == "tool_bridge"
-    assert tool_bridge_blocks[0]["tool_call_id"] is None
-    assert tool_bridge_blocks[0]["content"] == {
+    assert messages[0]["kind"] == "tool_bridge"
+    assert messages[0]["data"]["bridge"] == {
         "action": "installSkill",
         "payload": {"name": "partner/demo", "file_count": 2},
     }
