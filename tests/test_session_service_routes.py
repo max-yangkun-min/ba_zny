@@ -91,6 +91,21 @@ async def test_session_route_proxy_handles_client_disconnect(monkeypatch, tmp_pa
     store.bind("session-1", "http://ba-2:8020")
     proxy = SessionRouteProxy(store)
 
+    class FakeClient:
+        def build_request(self, method: str, target_url: str, **kwargs: Any) -> Any:
+            return SimpleNamespace(method=method, target_url=target_url, **kwargs)
+
+        async def send(self, req: Any, *, stream: bool) -> Any:
+            assert stream is True
+            async for _chunk in req.content:
+                pass
+            raise AssertionError("request stream should raise ClientDisconnect")
+
+        async def aclose(self) -> None:
+            return None
+
+    proxy._client = FakeClient()  # type: ignore[assignment]
+
     scope = {
         "type": "http",
         "method": "POST",
