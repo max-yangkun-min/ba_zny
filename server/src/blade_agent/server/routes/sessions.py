@@ -177,6 +177,10 @@ class SessionMemoryRequest(BaseModel):
     memory_enabled: bool
 
 
+class RegisterSessionPreviewRequest(BaseModel):
+    url: str
+
+
 def _session_host_ports(session_id: str) -> set[int]:
     ports: set[int] = set()
     for host_port in _session_host_port_map(session_id).values():
@@ -368,9 +372,39 @@ def get_session(session_id: str, user_id: str = Depends(get_current_user_id)):
     )
     if detail["viewer_role"] == "owner":
         detail["session_setup"] = engine.session_manager.read_session_setup_snapshot(session_id)
+        detail["preview_url"] = engine.session_manager.read_preview_url(session_id)
     else:
         detail["session_setup"] = None
+        detail["preview_url"] = None
     return detail
+
+
+@router.post("/{session_id}/preview-url")
+def register_session_preview(
+    session_id: str,
+    body: RegisterSessionPreviewRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
+    preview_url = body.url.strip()
+    parsed = urlparse(preview_url)
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise HTTPException(400, "无效的预览地址") from exc
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname or port is None:
+        raise HTTPException(400, "预览地址必须包含 http(s) 协议和端口")
+    if parsed.username is not None or parsed.password is not None or parsed.fragment:
+        raise HTTPException(400, "预览地址不能包含账号信息或页面片段")
+    if port not in _session_host_ports(session_id):
+        raise HTTPException(403, "只能登记当前用户可用的预览端口")
+    normalized_url = parsed._replace(
+        netloc=f"{{HOST}}:{port}",
+        path=parsed.path or "/",
+    ).geturl()
+    engine.session_manager.write_preview_url(session_id, normalized_url)
+    return {"preview_url": normalized_url}
 
 
 @router.put("/{session_id}/env")

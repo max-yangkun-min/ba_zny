@@ -77,6 +77,11 @@ func newUiCmd() *cobra.Command {
 					return err
 				}
 				spec.ResourceURI = uri
+				if target == "preview" {
+					if err := registerSessionPreview(uri); err != nil {
+						return err
+					}
+				}
 			} else {
 				html, err := readUIHTML(htmlPath)
 				if err != nil {
@@ -96,6 +101,25 @@ func newUiCmd() *cobra.Command {
 	c.Flags().StringVar(&title, "title", "", "UI 标题")
 	c.Flags().IntVar(&height, "height", 240, "内联展示高度")
 	return c
+}
+
+func registerSessionPreview(previewURL string) error {
+	sessionID := strings.TrimSpace(os.Getenv("BLADE_SESSION_ID"))
+	if sessionID == "" {
+		return nil
+	}
+	cli, err := newClient()
+	if err != nil {
+		return err
+	}
+	var response struct {
+		PreviewURL string `json:"preview_url"`
+	}
+	return cli.Post(
+		"/api/sessions/"+url.PathEscape(sessionID)+"/preview-url",
+		map[string]string{"url": previewURL},
+		&response,
+	)
 }
 
 func normalizeUIURL(raw string) (string, error) {

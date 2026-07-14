@@ -260,6 +260,18 @@ def test_legacy_session_lease_does_not_limit_shared_user_ports(tmp_path: Path) -
     assert len(manager.read_sandbox_ports("session-1")) == DEFAULT_USER_BLOCK_SIZE
 
 
+def test_session_preview_url_is_persisted_per_session(tmp_path: Path) -> None:
+    manager = SessionManager(tmp_path / "workspace")
+    manager.create_session("session-1", "intent", user_id="user-1")
+    manager.create_session("session-2", "intent", user_id="user-1")
+
+    manager.write_preview_url("session-1", "http://localhost:21003/app")
+    manager.write_preview_url("session-1", "http://localhost:21004/")
+
+    assert manager.read_preview_url("session-1") == "http://localhost:21004/"
+    assert manager.read_preview_url("session-2") is None
+
+
 def test_delete_session_recovers_readonly_workspace_permissions(tmp_path: Path) -> None:
     manager = SessionManager(tmp_path / "workspace")
     manager.create_session("session-1", "intent")
