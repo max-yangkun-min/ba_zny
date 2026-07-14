@@ -220,6 +220,31 @@ def test_register_session_preview_persists_allowed_port(
     assert writes == [("session-1", expected_url)]
 
 
+def test_register_session_preview_normalizes_https_to_local_http(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writes: list[tuple[str, str]] = []
+    session = SimpleNamespace(id="session-1", user_id="user-1", shared=False)
+    engine = _FakeEngine(session)
+    engine.session_manager = SimpleNamespace(
+        write_preview_url=lambda session_id, url: writes.append((session_id, url))
+    )
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(sessions_routes, "_session_host_ports", lambda _session_id: {21000})
+
+    result = sessions_routes.register_session_preview(
+        "session-1",
+        sessions_routes.RegisterSessionPreviewRequest(
+            url="https://blade.example:21000/app?view=compact"
+        ),
+        "user-1",
+    )
+
+    expected_url = "http://{HOST}:21000/app?view=compact"
+    assert result == {"preview_url": expected_url}
+    assert writes == [("session-1", expected_url)]
+
+
 @pytest.mark.parametrize(
     "preview_url",
     [

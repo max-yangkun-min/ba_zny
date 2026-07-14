@@ -400,6 +400,7 @@ def register_session_preview(
     if port not in _session_host_ports(session_id):
         raise HTTPException(403, "只能登记当前用户可用的预览端口")
     normalized_url = parsed._replace(
+        scheme="http",
         netloc=f"{{HOST}}:{port}",
         path=parsed.path or "/",
     ).geturl()
