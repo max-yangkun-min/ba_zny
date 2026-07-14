@@ -198,8 +198,8 @@ def _authorization_confirm_page(
       --muted: #667085;
       --line: #dce3ef;
       --soft: #f5f7fb;
-      --brand: #315be8;
-      --brand-dark: #2446ba;
+      --brand: #4f46e5;
+      --brand-dark: #4338ca;
       --ok: #0f9f6e;
     }}
     * {{
@@ -227,7 +227,7 @@ def _authorization_confirm_page(
       padding: 28px 28px 22px;
       border-bottom: 1px solid var(--line);
       background:
-        linear-gradient(135deg, rgba(49, 91, 232, 0.1), rgba(15, 159, 110, 0.08)),
+        linear-gradient(135deg, rgba(79, 70, 229, 0.1), rgba(15, 159, 110, 0.08)),
         #fff;
     }}
     .brand {{
@@ -335,16 +335,16 @@ def _authorization_confirm_page(
       color: #fff;
       font-weight: 600;
       text-decoration: none;
-      box-shadow: 0 10px 24px rgba(49, 91, 232, 0.24);
+      box-shadow: 0 10px 24px rgba(79, 70, 229, 0.24);
       transition: background 160ms ease, transform 160ms ease, box-shadow 160ms ease;
     }}
     a:hover {{
       background: var(--brand-dark);
-      box-shadow: 0 12px 28px rgba(49, 91, 232, 0.28);
+      box-shadow: 0 12px 28px rgba(79, 70, 229, 0.28);
       transform: translateY(-1px);
     }}
     a:focus-visible {{
-      outline: 3px solid rgba(49, 91, 232, 0.28);
+      outline: 3px solid rgba(79, 70, 229, 0.28);
       outline-offset: 3px;
     }}
     @media (prefers-reduced-motion: reduce) {{

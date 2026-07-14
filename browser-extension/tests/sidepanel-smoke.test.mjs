@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
 
@@ -9,6 +9,17 @@ const manifest = JSON.parse(
   await readFile(path.join(extensionDir, "manifest.json"), "utf8"),
 );
 const background = await readFile(path.join(extensionDir, "background.js"), "utf8");
+// background.js 模块化后，部分能力迁到 src/bg/*.js。合并源码用于"能力仍存在于 SW 体系"的断言。
+const bgDir = path.join(extensionDir, "src/bg");
+let backgroundModules = background;
+if (existsSync(bgDir)) {
+  const bgFiles = await readdir(bgDir, { recursive: true });
+  for (const f of bgFiles) {
+    if (f.endsWith(".js")) {
+      backgroundModules += "\n" + (await readFile(path.join(bgDir, f), "utf8"));
+    }
+  }
+}
 const accessibilityTree = await readFile(path.join(extensionDir, "accessibility-tree.js"), "utf8");
 const logoutFromBABody = background.match(/async function logoutFromBA\(\) \{[\s\S]*?\n\}/)?.[0] ?? "";
 const configJs = await readFile(path.join(extensionDir, "config.js"), "utf8");
@@ -197,7 +208,7 @@ assert.match(
   "sidepanel should request logout through the background",
 );
 assert.match(
-  background,
+  backgroundModules,
   /chrome\.identity\.launchWebAuthFlow/,
   "background should use Chrome identity web auth flow for BA login",
 );
@@ -387,13 +398,13 @@ assert.match(
 );
 assert.match(
   sidepanelMainTsx,
-  /syncBladeClientConnection[\s\S]*refreshExtensionAccessToken\(false\)[\s\S]*getSocket\(\)\.reconnect/s,
-  "React sidepanel entry should reconnect the BA chat socket after extension login refreshes the token",
+  /subscribeExtensionStateChanged\([\s\S]*client\.setBaseUrl\(nextState\.serverUrl\)[\s\S]*refreshExtensionAccessToken\(false\)/s,
+  "React sidepanel entry should sync the client baseUrl and refresh the token on extension state changes",
 );
-assert.match(
+assert.doesNotMatch(
   sidepanelMainTsx,
-  /client\.setBaseUrl\(state\.serverUrl\)[\s\S]*attachClientToStores\(client\)/s,
-  "React sidepanel entry should rebuild the BA socket bridge after the extension server URL changes",
+  /getSocket\(\)\.reconnect/,
+  "React sidepanel entry must not proactively reconnect the socket (regression 43b0c16f: reconnect cuts streaming mid-task; AgentSocket self-heals)",
 );
 assert.match(
   sidepanelMainTsx,
@@ -457,7 +468,7 @@ assert.match(
 );
 assert.match(
   sidepanelReactTsx,
-  /function PendingTabChat[\s\S]*当前页面已连接[\s\S]*onSubmit/s,
+  /function PendingTabChat[\s\S]*让 Blade Agent 帮你处理这个页面[\s\S]*onSubmit/s,
   "React sidepanel should show a temporary connected chat input before a BA session exists",
 );
 assert.match(
@@ -467,7 +478,7 @@ assert.match(
 );
 assert.match(
   sidepanelReactTsx,
-  /useChatStore[\s\S]*addUserMessage[\s\S]*sendFirstMessage[\s\S]*registerCreatedSession\(session,\s*"executing"\)[\s\S]*addUserMessage\(session\.id,\s*message\)[\s\S]*sendBrowserExtensionMessage\(session\.id,\s*message\)/s,
+  /useChatStore[\s\S]*addUserMessage[\s\S]*sendFirstMessage[\s\S]*registerCreatedSession\(session,\s*"executing"\)[\s\S]*addUserMessage\(session\.id,\s*message\)[\s\S]*sendBrowserExtensionMessage\(session\.id,\s*message/s,
   "React sidepanel should seed the BA optimistic user message before sending the first browser-extension message",
 );
 assert.doesNotMatch(
@@ -729,15 +740,10 @@ assert.match(
   /function PendingTabChat[\s\S]*ChatInput|ChatInput[\s\S]*function PendingTabChat/s,
   "pending tab chat should reuse the BA chat input surface so pre-session UI matches bound sessions",
 );
-assert.match(
+assert.doesNotMatch(
   sidepanelReactTsx,
-  /BrowserAssistantHint[\s\S]*当前网页执行任务/,
-  "sidepanel should remind users that the assistant is bound to the current web page",
-);
-assert.match(
-  sidepanelReactTsx,
-  /ChatView[\s\S]*composerHint=\{<BrowserAssistantHint/,
-  "bound-session chat should keep the browser assistant hint in the reused BA ChatView composer",
+  /当前网页执行任务|可让 Blade Agent 阅读/,
+  "the redundant connected hint card should be gone from the pending state",
 );
 assert.match(
   appImageReleaseWorkflow,
@@ -815,27 +821,27 @@ assert.match(
   "dialog overlay_summary should expose clickable card entries such as template cards before agents fall back to coordinates",
 );
 assert.match(
-  background,
+  backgroundModules,
   /screenshot_width[\s\S]*viewport_width[\s\S]*device_pixel_ratio[\s\S]*coordinate_space:\s*"viewport_css_pixel"/,
   "browser screenshot should return raw screenshot size, viewport size, DPR, and viewport CSS coordinate space",
 );
 assert.match(
-  background,
+  backgroundModules,
   /executeClick[\s\S]*hitTestPoint[\s\S]*hit/,
   "coordinate click should include hit-test details so agents can detect wrong targets",
 );
 assert.match(
-  background,
+  backgroundModules,
   /validateCoordinateClickTarget[\s\S]*expected_text[\s\S]*coordinate_target_mismatch/,
   "coordinate click should reject an expected-text mismatch before dispatching mouse events",
 );
 assert.match(
-  background,
+  backgroundModules,
   /is_large_container[\s\S]*coordinate_target_ambiguous[\s\S]*expected_text/,
   "coordinate click should reject large container hits even when the container text contains the expected text",
 );
 assert.match(
-  background,
+  backgroundModules,
   /fallbackReadPageSnapshot[\s\S]*read_page_no_accessibility_result/,
   "read_page should return a recoverable fallback snapshot instead of a bare No result when accessibility extraction is empty",
 );

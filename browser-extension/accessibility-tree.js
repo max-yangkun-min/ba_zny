@@ -293,7 +293,7 @@
 
   function isVisibleOverlay(el) {
     if (!el || !isVisible(el) || !isHitTestVisible(el)) return false;
-    if (el.closest?.("#pi-stop-container, #pi-stop-button, #pi-phantom-cursor, #pi-cursor, #pi-agent-intent-bubble")) return false;
+    if (el.closest?.("#pi-stop-container, #pi-stop-button, #pi-phantom-cursor, #pi-cursor, #pi-agent-intent-bubble, #blade-bot-robot, #blade-bot-mini-dock, #blade-bot-console-panel, #blade-bot-askuser")) return false;
     const kind = classifyOverlay(el);
     if (!kind) return false;
     const rect = el.getBoundingClientRect();
@@ -369,7 +369,7 @@
       .filter((node) => {
         if (!node || seen.has(node) || !isVisible(node)) return false;
         seen.add(node);
-        if (node.closest?.("#pi-stop-container, #pi-stop-button, #pi-phantom-cursor, #pi-cursor, #pi-agent-intent-bubble")) return false;
+        if (node.closest?.("#pi-stop-container, #pi-stop-button, #pi-phantom-cursor, #pi-cursor, #pi-agent-intent-bubble, #blade-bot-robot, #blade-bot-mini-dock, #blade-bot-console-panel, #blade-bot-askuser")) return false;
         const label = cleanText(getLabel(node) || directVisibleText(node, 120), 120);
         if (!label) return false;
         if (node === container && kind !== "dialog") return false;
@@ -395,7 +395,7 @@
 
   function isLikelyDialogCard(node, container, actionNodes) {
     if (!node || node === container || actionNodes.has(node) || !isVisible(node) || !isHitTestVisible(node)) return false;
-    if (node.closest?.("#pi-stop-container, #pi-stop-button, #pi-phantom-cursor, #pi-cursor, #pi-agent-intent-bubble")) return false;
+    if (node.closest?.("#pi-stop-container, #pi-stop-button, #pi-phantom-cursor, #pi-cursor, #pi-agent-intent-bubble, #blade-bot-robot, #blade-bot-mini-dock, #blade-bot-console-panel, #blade-bot-askuser")) return false;
     if (node.closest?.("button,a,input,select,textarea,[role='button'],[role='menuitem'],[role='option']")) return false;
     const rect = node.getBoundingClientRect();
     const containerRect = container.getBoundingClientRect();
@@ -881,7 +881,7 @@
   }
 
   function isBladeOverlayElement(el) {
-    return Boolean(el?.closest?.("#pi-stop-container, #pi-stop-button, #pi-phantom-cursor, #pi-cursor, #pi-agent-intent-bubble, #pi-static-pill, #pi-agent-glow-border"));
+    return Boolean(el?.closest?.("#pi-stop-container, #pi-stop-button, #pi-phantom-cursor, #pi-cursor, #pi-agent-intent-bubble, #pi-static-pill, #pi-agent-glow-border, #blade-bot-robot, #blade-bot-mini-dock, #blade-bot-console-panel, #blade-bot-askuser"));
   }
 
   function visibleOptionLabels() {

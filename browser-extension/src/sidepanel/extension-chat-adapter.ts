@@ -166,7 +166,6 @@ export async function createBrowserExtensionSession(
     body: JSON.stringify({
       intent: page.title ? `浏览器助手：${page.title}` : "浏览器助手",
       model,
-      is_persistent: true,
       env: {
         BLADE_SESSION_SOURCE: "browser_extension",
         BLADE_BROWSER_PAGE_TITLE: page.title || "",

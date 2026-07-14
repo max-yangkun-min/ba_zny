@@ -28,8 +28,14 @@ input {
 .blade-sidepanel {
   font-size: 13px;
   line-height: 1.35;
-  background:
-    linear-gradient(180deg, hsl(var(--background)) 0%, hsl(var(--muted) / 0.2) 100%);
+  /* Clean base (no gray tint); the canvas below floats via a soft shadow, not a frame. */
+  background: hsl(var(--background));
+}
+
+.blade-sidepanel-canvas {
+  box-shadow:
+    0 6px 24px hsl(var(--foreground) / 0.1),
+    0 1px 3px hsl(var(--foreground) / 0.06);
 }
 
 .blade-sidepanel .text-xs {

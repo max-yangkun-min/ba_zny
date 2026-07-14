@@ -1,0 +1,71 @@
+// src/bg/actions/navigate.js 的行为锁定测试（background.js 模块化重构安全网）。
+// 运行：node browser-extension/tests/bg-actions-navigate.test.mjs
+import assert from "node:assert/strict";
+
+// navigate.js 间接 import cdp.js（顶层注册 chrome.debugger.onDetach），需先注入 chrome mock。
+let tabsUpdate = [];
+let tabsCreate = [];
+let updatedListeners = [];
+let getResult = { url: "https://final", title: "T" };
+globalThis.chrome = {
+  debugger: { onDetach: { addListener() {} }, detach: async () => {} },
+  tabs: {
+    update: async (tabId, info) => {
+      tabsUpdate.push({ tabId, info });
+      // 立即触发 complete，模拟导航完成
+      for (const fn of updatedListeners) fn(tabId, { status: "complete" });
+    },
+    onUpdated: {
+      addListener: (fn) => updatedListeners.push(fn),
+      removeListener: (fn) => {
+        updatedListeners = updatedListeners.filter((f) => f !== fn);
+      },
+    },
+    create: async (info) => {
+      tabsCreate.push(info);
+      return { id: 42 };
+    },
+    get: async () => getResult,
+  },
+};
+
+const { executeNavigate, executeNewTab } = await import("../src/bg/actions/navigate.js");
+
+let passed = 0;
+const check = async (name, fn) => {
+  await fn();
+  passed += 1;
+  console.log(`  ✓ ${name}`);
+};
+
+await check("executeNavigate 无 url 报错", async () => {
+  const r = await executeNavigate(1, {});
+  assert.deepEqual(r, { error: "navigate requires url" });
+});
+
+await check("executeNavigate 更新 tab 并在 complete 后返回", async () => {
+  tabsUpdate = [];
+  const r = await executeNavigate(5, { url: "https://x" });
+  assert.deepEqual(r, { success: true, url: "https://x" });
+  assert.deepEqual(tabsUpdate, [{ tabId: 5, info: { url: "https://x" } }]);
+  assert.equal(updatedListeners.length, 0, "监听器应已移除，无泄漏");
+});
+
+await check("executeNewTab 创建并返回新 tab 信息", async () => {
+  tabsCreate = [];
+  getResult = { url: "https://final", title: "标题" };
+  const r = await executeNewTab({ url: "https://x" });
+  assert.equal(r.success, true);
+  assert.equal(r.tabId, 42);
+  assert.equal(r.url, "https://final");
+  assert.equal(r.title, "标题");
+  assert.deepEqual(tabsCreate, [{ url: "https://x", active: true }]);
+});
+
+await check("executeNewTab 无 url 时用 about:blank", async () => {
+  tabsCreate = [];
+  await executeNewTab({});
+  assert.deepEqual(tabsCreate, [{ url: "about:blank", active: true }]);
+});
+
+console.log(`\nbg-actions-navigate: ${passed} 项全部通过`);

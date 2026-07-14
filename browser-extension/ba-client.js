@@ -54,7 +54,6 @@ export function createExtensionBaClient({ serverUrl, tokenProvider, fetchImpl = 
           body: JSON.stringify({
             intent: intent || "浏览器助手",
             model: model || null,
-            is_persistent: true,
             env: {
               BLADE_SESSION_SOURCE: "browser_extension",
               BLADE_BROWSER_PAGE_TITLE: page?.title || "",
@@ -120,6 +119,8 @@ export function createExtensionBaClient({ serverUrl, tokenProvider, fetchImpl = 
             mode: options.mode || "executing",
             model: options.model || null,
             browser_safety_context: options.browserSafetyContext || null,
+            // 网页内回答挂起的 AskUserQuestion（确认/澄清）时携带，触发 engine.chat 续答。
+            askuser_answer: options.askuserAnswer || null,
           }),
         });
       },
