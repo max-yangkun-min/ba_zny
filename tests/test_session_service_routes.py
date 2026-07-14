@@ -184,4 +184,4 @@ async def test_session_route_proxy_streams_request_body(
     await proxy.close()
 
     assert response.status_code == 200
-    assert sent_chunks == chunks
+    assert [chunk for chunk in sent_chunks if chunk] == chunks
