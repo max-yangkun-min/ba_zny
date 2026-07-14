@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 import time
 from types import SimpleNamespace
 from pathlib import Path
@@ -35,26 +36,41 @@ _SANDBOX_WARMUP_CONCURRENCY = 8
 _SANDBOX_WARMUP_READY_TTL_SECONDS = 600.0
 
 
-def _resolve_user_home_host_path(session: Any | None) -> Path | None:
-    """通过 session.user_id（不可伪造的 oauth sub）查询 blade-os 获取用户文件目录。"""
-    if session is None or not getattr(session, "user_id", None):
-        return None
+# 解析失败的负缓存：blade-os 短暂不可用、或用户目录尚未挂好时，成功结果由
+# SessionManager.register_user_home() 永久缓存（见 ensure_session_user_home），
+# 但失败此前没有任何缓存 —— 会导致文件面板的每次 list/read 都重打 blade-os。
+# 这里只缓存“失败”一小段时间，成功仍交给 SessionManager 这个唯一来源。
+_USER_HOME_FAIL_TTL = 30.0
+_user_home_fail_cache: dict[str, float] = {}
+_user_home_cache_lock = threading.Lock()
+# 复用同一个进程级 httpx.Client，使 TLS/SSL 上下文只构建一次，而不是每次请求都
+# 重建（文件面板每次 list/read 都会走到这里，重建 SSL 上下文在高并发下占用可观
+# CPU）。base_url/token 来自进程启动时固定的环境变量，故用不轮换的懒汉单例，
+# 避免“一个线程正在请求、另一个线程把 client 关掉替换”的并发生命周期竞态。
+_blade_os_client: Any = None
+_blade_os_client_lock = threading.Lock()
 
-    base_url = os.environ.get("BLADE_OS_BASE_URL", "").strip()
-    if not base_url:
-        return None
 
-    service_token = os.environ.get("BLADE_OS_SERVICE_TOKEN", "").strip()
+def _blade_os_http_client(base_url: str, service_token: str) -> Any:
+    global _blade_os_client
+    import httpx
+
+    with _blade_os_client_lock:
+        if _blade_os_client is None:
+            headers = {"Authorization": f"Bearer {service_token}"} if service_token else {}
+            _blade_os_client = httpx.Client(base_url=base_url, timeout=5, headers=headers)
+        return _blade_os_client
+
+
+def _resolve_user_home_uncached(user_id: str, base_url: str, service_token: str) -> Path | None:
     try:
-        import httpx
-        headers = {"Authorization": f"Bearer {service_token}"} if service_token else {}
-        with httpx.Client(base_url=base_url, timeout=5) as client:
-            resp = client.get(f"/api/v1/internal/resolve-user?sub={session.user_id}", headers=headers)
+        client = _blade_os_http_client(base_url, service_token)
+        resp = client.get(f"/api/v1/internal/resolve-user?sub={user_id}")
         if resp.status_code >= 400:
             return None
         os_user_id = resp.json().get("user_id")
     except Exception:
-        logger.warning("blade-os user_id 解析失败: user=%s", session.user_id, exc_info=True)
+        logger.warning("blade-os user_id 解析失败: user=%s", user_id, exc_info=True)
         return None
     if os_user_id is None:
         return None
@@ -67,6 +83,34 @@ def _resolve_user_home_host_path(session: Any | None) -> Path | None:
         )
         return None
     return path
+
+
+def _resolve_user_home_host_path(session: Any | None) -> Path | None:
+    """通过 session.user_id（不可伪造的 oauth sub）查询 blade-os 获取用户文件目录。"""
+    if session is None or not getattr(session, "user_id", None):
+        return None
+
+    base_url = os.environ.get("BLADE_OS_BASE_URL", "").strip()
+    if not base_url:
+        return None
+
+    user_id = session.user_id
+    now = time.monotonic()
+    with _user_home_cache_lock:
+        fail_until = _user_home_fail_cache.get(user_id)
+        if fail_until is not None and now < fail_until:
+            return None
+
+    service_token = os.environ.get("BLADE_OS_SERVICE_TOKEN", "").strip()
+    result = _resolve_user_home_uncached(user_id, base_url, service_token)
+
+    with _user_home_cache_lock:
+        if result is None:
+            _user_home_fail_cache[user_id] = now + _USER_HOME_FAIL_TTL
+        else:
+            # 成功后清掉可能残留的失败标记；正结果由 SessionManager 缓存。
+            _user_home_fail_cache.pop(user_id, None)
+    return result
 
 
 class EngineRuntimeMixin:
