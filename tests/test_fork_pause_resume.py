@@ -161,7 +161,10 @@ def _ask_call(tool_call_id: str) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_fork_pause_resume_completes_child_then_parent(tmp_path: Path) -> None:
+async def test_fork_pause_resume_completes_child_then_parent(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
     answer_message = "关于需要确认的问题，用户的回答如下：\n- 订单编号是什么？ -> A-001"
 
     def _parent_complete(messages: list[dict[str, Any]]) -> dict[str, Any]:
@@ -187,9 +190,18 @@ async def test_fork_pause_resume_completes_child_then_parent(tmp_path: Path) -> 
     session_id = engine.create_session("intent")
 
     paused = await engine.chat(session_id, "开始处理")
+    session_llm_calls: list[tuple[str, str | None]] = []
+    get_session_llm = engine._get_session_llm
+
+    def recording_session_llm(session_id: str, model: str | None = None):
+        session_llm_calls.append((session_id, model))
+        return get_session_llm(session_id, model)
+
+    monkeypatch.setattr(engine, "_get_session_llm", recording_session_llm)
     resumed = await engine.chat(
         session_id,
         answer_message,
+        model_override="override-model",
         askuser_answer={
             "tool_call_id": "ask-child-1",
             "selections": {"0": [0]},
@@ -201,6 +213,7 @@ async def test_fork_pause_resume_completes_child_then_parent(tmp_path: Path) -> 
     assert resumed.status == "completed"
     assert resumed.output == "parent completed"
     assert engine._fork_pause_registry == {}
+    assert session_llm_calls[0] == (session_id, "override-model")
 
     child_resume_history = llm.complete_calls[2]
     assert child_resume_history[-1]["role"] == "tool"

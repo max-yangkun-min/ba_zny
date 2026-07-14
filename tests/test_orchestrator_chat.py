@@ -514,6 +514,7 @@ class _RecordingChatOrchestrator:
 @pytest.mark.asyncio
 async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     captured: dict[str, Any] = {}
+    session_llm_calls: list[tuple[str, str | None]] = []
 
     async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
         captured.update(kwargs)
@@ -521,6 +522,10 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
         return AgentLoopResult(output="final-output", turns_used=2)
 
     monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
+
+    def session_llm_factory(session_id: str, model: str | None) -> _StubLLM:
+        session_llm_calls.append((session_id, model))
+        return _StubLLM()
 
     session_manager = _RecordingSessionManager(tmp_path)
     tool_registry = _RecordingToolRegistry()
@@ -533,6 +538,7 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
         prompt_builder=prompt_builder,
         skill_registry=_RecordingSkillRegistry(),
         memory_store=memory_store,
+        session_llm_factory=session_llm_factory,
     )
 
     result = await orchestrator.chat(
@@ -560,6 +566,7 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     ]
     assert captured["llm_config"].model == "override-model"
     assert captured["llm_config"].enable_thinking is False
+    assert session_llm_calls == [("session-1", "override-model")]
     assert captured["context"].mode == "executing"
     assert captured["pause_on_tools"] == {"builtin:AskUserQuestion"}
     assert captured["max_turns"] == 7

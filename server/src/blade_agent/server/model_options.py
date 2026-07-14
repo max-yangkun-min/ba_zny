@@ -12,6 +12,7 @@ class ModelOption:
     label: str
     inputModalities: list[str] = field(default_factory=lambda: ["text"])
     supportsImage: bool = False
+    thinkingAvailable: bool = False
 
 
 def parse_allowed_model_patterns(raw: str | None = None) -> list[str]:
@@ -45,6 +46,7 @@ def build_model_options(
     input_modalities_by_id: dict[str, list[str]] | None = None,
     *,
     supports_vision: bool = True,
+    thinking_available: bool = False,
 ) -> list[ModelOption]:
     aliases = parse_model_aliases()
     modalities_by_id = input_modalities_by_id or {}
@@ -59,6 +61,7 @@ def build_model_options(
                 label=aliases.get(model_id, model_id),
                 inputModalities=modalities,
                 supportsImage="image" in modalities,
+                thinkingAvailable=thinking_available,
             )
         )
     return options

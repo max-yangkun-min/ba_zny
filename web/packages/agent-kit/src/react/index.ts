@@ -22,6 +22,22 @@ export type * from "./api/client"
 export * as memoriesApi from "./api/memories"
 export * as gisApi from "./api/gis-api"
 export * as modelsApi from "./api/models"
+export * as modelConfigApi from "./api/model-config"
+export type {
+  ContextWindowDetectionResult,
+  ModelCandidatesRequest,
+  ModelCandidatesResult,
+  ModelConfigProbe,
+  ModelConfigTestResult,
+  RuntimeModelConfig,
+  RuntimeModelConfigCollection,
+  RuntimeModelDetails,
+  RuntimeProviderConfig,
+  ThinkingRequestFormat,
+  UpdateModelDetails,
+  UpdateProviderConfig,
+  UpdateRuntimeModelConfig,
+} from "./api/model-config"
 export type {
   Memory,
   MemoryCreateBody,

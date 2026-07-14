@@ -65,10 +65,14 @@ _model_capabilities_cache: _CapabilitiesCacheEntry | None = None
 _text_only_overrides: set[tuple[str, str]] = set()
 
 
-def clear_model_capabilities_cache_for_tests() -> None:
+def clear_model_capabilities_cache() -> None:
     global _model_capabilities_cache
     _model_capabilities_cache = None
     _text_only_overrides.clear()
+
+
+def clear_model_capabilities_cache_for_tests() -> None:
+    clear_model_capabilities_cache()
 
 
 def mark_model_text_only(api_base: str, model: str) -> None:
@@ -217,6 +221,7 @@ def fetch_model_capabilities(
     base_url: str,
     api_key: str,
     timeout: float = 5,
+    force_refresh: bool = False,
 ) -> ExtractedModels | None:
     base = base_url.rstrip("/")
     if not base:
@@ -227,7 +232,8 @@ def fetch_model_capabilities(
     now = time.monotonic()
     global _model_capabilities_cache
     if (
-        _model_capabilities_cache is not None
+        not force_refresh
+        and _model_capabilities_cache is not None
         and _model_capabilities_cache.key == cache_key
         and _model_capabilities_cache.expires_at > now
     ):

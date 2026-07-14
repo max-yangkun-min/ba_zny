@@ -9,6 +9,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -137,6 +138,45 @@ def _extract_reasoning(delta: Any, compat: OpenAICompat) -> str | None:
         if text := extra.get(field):
             return str(text)
     return None
+
+
+def _extract_reasoning_details(
+    delta: Any,
+    compat: OpenAICompat,
+) -> list[dict[str, Any]]:
+    containers = [delta, _stream_field(delta, "model_extra", {}) or {}]
+    for container in containers:
+        for field in compat.reasoning_details_fields:
+            raw_details = _stream_field(container, field)
+            if not isinstance(raw_details, list):
+                continue
+            details: list[dict[str, Any]] = []
+            for item in raw_details:
+                if isinstance(item, dict):
+                    details.append(dict(item))
+                elif hasattr(item, "model_dump"):
+                    dumped = item.model_dump(exclude_none=True)
+                    if isinstance(dumped, dict):
+                        details.append(dumped)
+            if details:
+                return details
+    return []
+
+
+def _reasoning_text_from_details(details: list[dict[str, Any]]) -> str:
+    parts: list[str] = []
+    for detail in details:
+        detail_type = detail.get("type")
+        value = (
+            detail.get("text")
+            if detail_type == "reasoning.text"
+            else detail.get("summary")
+            if detail_type == "reasoning.summary"
+            else None
+        )
+        if isinstance(value, str) and value:
+            parts.append(value)
+    return "".join(parts)
 
 
 _IMAGE_MAX_DIMENSION = 1280
@@ -345,15 +385,26 @@ def _prepare_messages_for_request(
         converted = dict(message)
         if message.get("role") == "assistant" and compat.requires_reasoning_replay:
             reasoning = message.get("_reasoning") or message.get("reasoning")
+            reasoning_details = message.get("_reasoning_details") or message.get(
+                "reasoning_details"
+            )
+            has_reasoning_details = (
+                compat.replay_reasoning_details
+                and isinstance(reasoning_details, list)
+                and bool(reasoning_details)
+            )
+            if has_reasoning_details:
+                # 加密/签名块必须保持原始顺序和内容，不能由可读文本重新构造。
+                converted["reasoning_details"] = reasoning_details
             if compat.replay_reasoning_mode == "keep":
-                if reasoning:
-                    converted["reasoning"] = reasoning
-                    # OpenRouter / Kimi / DeepSeek 等在开启 thinking 后常要求历史中
-                    # 带 tool_calls 的 assistant 含 reasoning_content（见 compat 标志）。
+                if reasoning and not has_reasoning_details:
                     if compat.replay_assistant_reasoning_content:
                         converted["reasoning_content"] = reasoning
+                    else:
+                        converted["reasoning"] = reasoning
                 elif (
-                    compat.replay_assistant_reasoning_content
+                    not has_reasoning_details
+                    and compat.replay_assistant_reasoning_content
                     and message.get("tool_calls")
                 ):
                     # 少数模型同一轮只出 tool_calls、流里未单独给推理段，仍须带空串以满足校验。
@@ -372,7 +423,8 @@ def _prepare_messages_for_request(
         converted.pop("_finish_reason", None)
         converted.pop("_reasoning", None)
         converted.pop("_reasoning_details", None)
-        converted.pop("reasoning_details", None)
+        if not compat.replay_reasoning_details:
+            converted.pop("reasoning_details", None)
         converted.pop("_blocks", None)
         converted.pop("_duration_ms", None)
         converted.pop("_skill_origin", None)
@@ -546,9 +598,12 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                 drop_params=profile.drop_params,
                 provider_order=list(profile.provider_order),
                 enable_thinking=profile.enable_thinking,
+                thinking_request_format=profile.thinking_request_format,
                 backend="",
                 context_window=profile.context_window,
+                context_window_source=profile.context_window_source,
                 supports_vision=profile.supports_vision,
+                tool_result_image_mode=profile.tool_result_image_mode,
                 request_timeout_seconds=profile.request_timeout_seconds,
             )
         return profile
@@ -564,6 +619,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             profile.model,
             profile.api_base,
             profile.backend,
+            thinking_request_format=profile.thinking_request_format,
             supports_vision_override=_profile_supports_image_input_fast(profile),
             tool_result_image_mode=profile.tool_result_image_mode,
         )
@@ -586,6 +642,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             profile.model,
             profile.api_base,
             profile.backend,
+            thinking_request_format=profile.thinking_request_format,
             supports_vision_override=await _profile_supports_image_input_async(profile),
             tool_result_image_mode=profile.tool_result_image_mode,
         )
@@ -641,6 +698,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         """Execute one streaming request. Returns None on empty response."""
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
+        reasoning_details: list[dict[str, Any]] = []
         tool_calls_acc: dict[int, dict[str, str]] = {}
         usage: CompletionUsage | None = None
         finish_reason: str | None = None
@@ -678,6 +736,13 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                             finish_reason = str(choice_finish_reason)
 
                         reasoning_text = _extract_reasoning(delta, compat)
+                        chunk_reasoning_details = _extract_reasoning_details(delta, compat)
+                        if chunk_reasoning_details:
+                            reasoning_details.extend(chunk_reasoning_details)
+                            if not reasoning_text:
+                                reasoning_text = _reasoning_text_from_details(
+                                    chunk_reasoning_details
+                                ) or None
                         if reasoning_text:
                             reasoning_parts.append(reasoning_text)
                             if on_reasoning_delta:
@@ -776,6 +841,8 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         full_reasoning = "".join(reasoning_parts)
         if full_reasoning:
             result["_reasoning"] = full_reasoning
+        if reasoning_details:
+            result["_reasoning_details"] = reasoning_details
         if full_reasoning or full_content or tool_calls_acc:
             blocks: list[dict[str, Any]] = []
             if full_reasoning:
@@ -804,3 +871,69 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         if finish_reason:
             result["_finish_reason"] = finish_reason
         return result
+
+
+class RuntimeLLMClient(LLMClientProtocol):
+    """Resolve one immutable profile snapshot for every outbound LLM call."""
+
+    def __init__(
+        self,
+        profile_getter: Callable[[], LLMProfile],
+        profile_resolver: Callable[[str | None], LLMProfile] | None = None,
+    ) -> None:
+        self._profile_getter = profile_getter
+        self._profile_resolver = profile_resolver
+
+    def _profile_for(self, config: LLMRequestConfig | None) -> LLMProfile:
+        if self._profile_resolver is not None:
+            return self._profile_resolver(config.model if config is not None else None)
+        return self._profile_getter()
+
+    def _resolve_request(
+        self,
+        config: LLMRequestConfig | None,
+    ) -> tuple[LLMProfile, LLMRequestConfig | None]:
+        profile = self._profile_for(config)
+        if (
+            self._profile_resolver is not None
+            and config is not None
+            and config.model
+            and config.model != profile.model
+        ):
+            config = replace(config, model=profile.model)
+        return profile, config
+
+    @property
+    def default_model(self) -> str:
+        return self._profile_getter().model
+
+    def prepare_history(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        config: LLMRequestConfig | None = None,
+    ) -> list[dict[str, Any]]:
+        profile, config = self._resolve_request(config)
+        client = OpenAICompatLLMClient(profile)
+        return client.prepare_history(messages, config=config)
+
+    async def complete(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        config: LLMRequestConfig | None = None,
+        on_delta: Callable[[Any], None] | None = None,
+        on_reasoning_delta: Callable[[str], None] | None = None,
+        on_tool_call_created: Callable[[Any], None] | None = None,
+    ) -> dict[str, Any]:
+        profile, config = self._resolve_request(config)
+        client = OpenAICompatLLMClient(profile)
+        return await client.complete(
+            messages,
+            tools=tools,
+            config=config,
+            on_delta=on_delta,
+            on_reasoning_delta=on_reasoning_delta,
+            on_tool_call_created=on_tool_call_created,
+        )

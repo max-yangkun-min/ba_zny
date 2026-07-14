@@ -6,11 +6,13 @@ export const ModelOption = type({
   label: "string",
   "inputModalities?": "string[]",
   "supportsImage?": "boolean",
+  "thinkingAvailable?": "boolean",
 })
 export type ModelOption = typeof ModelOption.infer
 
 export const ModelsConfig = type({
   default: "string",
+  "thinkingAvailable?": "boolean",
   models: ModelOption.array(),
 })
 

@@ -16,7 +16,11 @@ from blade_agent.host.llm.client import (
     _chat_completion_stream,
     _prepare_messages_for_request,
 )
-from blade_agent.host.llm.compat import OpenAICompat, resolve_compat
+from blade_agent.host.llm.compat import (
+    OpenAICompat,
+    ThinkingRequestFormat,
+    resolve_compat,
+)
 
 TOOL_IMAGE_OBSERVATION_REMINDER = (
     "<system-reminder>\n"
@@ -235,8 +239,8 @@ def test_prepare_messages_openrouter_replays_reasoning_content_with_tool_calls()
         }
     ]
     prepared = _prepare_messages_for_request(messages, compat)
-    assert prepared[0]["reasoning"] == "plan: list files first"
     assert prepared[0]["reasoning_content"] == "plan: list files first"
+    assert "reasoning" not in prepared[0]
     assert "_reasoning" not in prepared[0]
 
 
@@ -268,6 +272,7 @@ def test_prepare_messages_openrouter_tool_calls_without_reasoning_gets_empty_rea
 def test_resolve_compat_moonshot_official_base_enables_reasoning_replay() -> None:
     c = resolve_compat("kimi-k2-5-001", "https://api.moonshot.cn/v1", "")
     assert c.family == "moonshot-official"
+    assert c.thinking_request_format == "none"
     assert c.requires_reasoning_replay is True
     assert c.replay_assistant_reasoning_content is True
 
@@ -275,8 +280,180 @@ def test_resolve_compat_moonshot_official_base_enables_reasoning_replay() -> Non
 def test_resolve_compat_deepseek_official_base_enables_reasoning_replay() -> None:
     c = resolve_compat("deepseek-chat", "https://api.deepseek.com/v1", "")
     assert c.family == "deepseek-official"
+    assert c.thinking_request_format == "deepseek_thinking"
     assert c.requires_reasoning_replay is True
     assert c.replay_assistant_reasoning_content is True
+
+
+def test_explicit_thinking_format_overrides_detection_without_losing_replay_rules() -> None:
+    c = resolve_compat(
+        "deepseek-chat",
+        "https://api.deepseek.com/v1",
+        "",
+        thinking_request_format="qwen_enable_thinking",
+    )
+
+    assert c.family == "deepseek-official"
+    assert c.thinking_request_format == "qwen_enable_thinking"
+    assert c.requires_reasoning_replay is True
+    assert c.replay_assistant_reasoning_content is True
+
+
+@pytest.mark.parametrize(
+    ("request_format", "expected_family", "replays_details"),
+    [
+        ("openrouter_reasoning", "openrouter", True),
+        ("sglang_chat_template", "sglang-qwen", False),
+    ],
+)
+def test_explicit_provider_format_supplies_replay_rules_for_unknown_endpoint(
+    request_format: ThinkingRequestFormat,
+    expected_family: str,
+    replays_details: bool,
+) -> None:
+    c = resolve_compat(
+        "proxy-model",
+        "https://llm-proxy.example.com/v1",
+        thinking_request_format=request_format,
+    )
+
+    assert c.family == expected_family
+    assert c.thinking_request_format == request_format
+    assert c.requires_reasoning_replay is True
+    assert c.replay_assistant_reasoning_content is True
+    assert c.replay_reasoning_details is replays_details
+
+
+def test_openrouter_endpoint_protocol_wins_over_underlying_model_name() -> None:
+    c = resolve_compat(
+        "qwen/qwen3-235b-a22b-thinking-2507",
+        "https://openrouter.ai/api/v1",
+        "",
+    )
+
+    assert c.family == "openrouter"
+    assert c.thinking_request_format == "openrouter_reasoning"
+
+
+@pytest.mark.parametrize(
+    ("model", "api_base", "expected_format"),
+    [
+        ("gpt-5", "https://api.openai.com/v1", "openai_reasoning_effort"),
+        ("gpt-5-chat-latest", "https://api.openai.com/v1", "none"),
+        ("gpt-5.1-chat-latest", "https://api.openai.com/v1", "none"),
+        ("gpt-4.1", "https://api.openai.com/v1", "none"),
+        ("gpt-4o", "https://api.openai.com/v1", "none"),
+        ("deepseek-chat", "https://api.deepseek.com/v1", "deepseek_thinking"),
+        ("glm-4.5", "https://api.z.ai/api/paas/v4", "zai_thinking"),
+        (
+            "qwen3.5-plus",
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "qwen_enable_thinking",
+        ),
+        (
+            "openai/gpt-oss-120b",
+            "https://api.together.xyz/v1",
+            "together_reasoning",
+        ),
+    ],
+)
+def test_resolve_compat_detects_thinking_format_from_official_endpoint(
+    model: str,
+    api_base: str,
+    expected_format: ThinkingRequestFormat,
+) -> None:
+    assert resolve_compat(model, api_base).thinking_request_format == expected_format
+
+
+@pytest.mark.parametrize(
+    ("request_format", "enabled", "expected_extra_body", "expected_kwargs"),
+    [
+        ("none", True, {}, {}),
+        (
+            "openai_reasoning_effort",
+            True,
+            {},
+            {"reasoning_effort": "medium"},
+        ),
+        (
+            "openai_reasoning_effort",
+            False,
+            {},
+            {"reasoning_effort": "none"},
+        ),
+        (
+            "openrouter_reasoning",
+            True,
+            {"reasoning": {"effort": "medium"}},
+            {},
+        ),
+        (
+            "openrouter_reasoning",
+            False,
+            {"reasoning": {"effort": "none"}},
+            {},
+        ),
+        (
+            "together_reasoning",
+            True,
+            {"reasoning": {"enabled": True}},
+            {},
+        ),
+        (
+            "together_reasoning",
+            False,
+            {"reasoning": {"enabled": False}},
+            {},
+        ),
+        (
+            "deepseek_thinking",
+            True,
+            {"thinking": {"type": "enabled"}},
+            {},
+        ),
+        (
+            "deepseek_thinking",
+            False,
+            {"thinking": {"type": "disabled"}},
+            {},
+        ),
+        (
+            "zai_thinking",
+            True,
+            {"thinking": {"type": "enabled", "clear_thinking": False}},
+            {},
+        ),
+        (
+            "qwen_enable_thinking",
+            False,
+            {"enable_thinking": False},
+            {},
+        ),
+        (
+            "sglang_chat_template",
+            True,
+            {
+                "chat_template_kwargs": {
+                    "enable_thinking": True,
+                    "preserve_thinking": True,
+                }
+            },
+            {},
+        ),
+    ],
+)
+def test_build_thinking_params_maps_user_switch_to_provider_request(
+    request_format: ThinkingRequestFormat,
+    enabled: bool,
+    expected_extra_body: dict[str, Any],
+    expected_kwargs: dict[str, Any],
+) -> None:
+    compat = OpenAICompat(thinking_request_format=request_format)
+
+    assert compat.build_thinking_params(enabled) == (
+        expected_extra_body,
+        expected_kwargs,
+    )
 
 
 def test_prepare_messages_moonshot_official_replays_reasoning_content() -> None:
@@ -299,6 +476,32 @@ def test_prepare_messages_moonshot_official_replays_reasoning_content() -> None:
     assert prepared[0]["reasoning_content"] == "think"
 
 
+def test_prepare_messages_zai_replays_reasoning_content_for_preserved_thinking() -> None:
+    compat = resolve_compat("glm-4.7", "https://api.z.ai/api/paas/v4")
+    prepared = _prepare_messages_for_request(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "_reasoning": "think",
+                "tool_calls": [{"id": "call-1"}],
+            }
+        ],
+        compat,
+    )
+
+    assert prepared[0]["reasoning_content"] == "think"
+
+
+def test_dashscope_qwen_does_not_replay_reasoning_but_kimi_does() -> None:
+    base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+
+    assert resolve_compat("qwen3.7-plus", base_url).requires_reasoning_replay is False
+    kimi = resolve_compat("kimi/kimi-k2.6", base_url)
+    assert kimi.family == "dashscope-kimi"
+    assert kimi.replay_assistant_reasoning_content is True
+
+
 def test_prepare_history_replays_reasoning_for_provider_override() -> None:
     client = OpenAICompatLLMClient(
         LLMProfile(model="openai/gpt-5", api_base="https://api.example.com")
@@ -318,7 +521,8 @@ def test_prepare_history_replays_reasoning_for_provider_override() -> None:
         config=LLMRequestConfig(model="z-ai/glm-4.6", enable_thinking=True),
     )
 
-    assert prepared[0]["reasoning"] == "hidden thought"
+    assert prepared[0]["reasoning_content"] == "hidden thought"
+    assert "reasoning" not in prepared[0]
     assert "reasoning_details" not in prepared[0]
     assert "_reasoning" not in prepared[0]
     assert "_reasoning_details" not in prepared[0]
@@ -384,7 +588,7 @@ def test_build_request_kwargs_maps_provider_specific_thinking() -> None:
     )
 
     assert kwargs["stream_options"] == {"include_usage": True}
-    assert request_options["extra_body"] == {"reasoning": {"enabled": True}}
+    assert request_options["extra_body"] == {"reasoning": {"effort": "medium"}}
 
 
 def test_prepare_messages_strips_images_for_non_vision_models() -> None:
@@ -675,7 +879,7 @@ async def test_complete_offloads_image_capability_lookup(
 
 
 @pytest.mark.asyncio
-async def test_complete_does_not_store_reasoning_details(
+async def test_complete_preserves_reasoning_details_for_tool_call_replay(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     create_calls: list[dict[str, Any]] = []
@@ -712,8 +916,85 @@ async def test_complete_does_not_store_reasoning_details(
     result = await client.complete([{"role": "user", "content": "hi"}])
 
     assert result["_reasoning"] == "think"
-    assert "_reasoning_details" not in result
+    assert result["_reasoning_details"] == [
+        {"type": "reasoning.text", "text": "think"}
+    ]
     assert result["_blocks"][0] == {"type": "thinking", "thinking": "think"}
+
+
+def test_prepare_messages_replays_openrouter_reasoning_details_without_rewriting() -> None:
+    compat = resolve_compat(
+        "anthropic/claude-sonnet-4.5",
+        "https://openrouter.ai/api/v1",
+    )
+    details = [
+        {
+            "type": "reasoning.encrypted",
+            "data": "opaque-data",
+            "id": "reasoning-1",
+            "format": "anthropic-claude-v1",
+            "index": 0,
+        }
+    ]
+
+    prepared = _prepare_messages_for_request(
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "_reasoning": "visible summary",
+                "_reasoning_details": details,
+                "tool_calls": [{"id": "call-1"}],
+            }
+        ],
+        compat,
+    )
+
+    assert prepared[0]["reasoning_details"] == details
+    assert "reasoning" not in prepared[0]
+    assert "reasoning_content" not in prepared[0]
+    assert "_reasoning_details" not in prepared[0]
+
+
+@pytest.mark.asyncio
+async def test_complete_uses_reasoning_details_text_when_plain_field_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_fake_openai(
+        monkeypatch,
+        [
+            _fake_chunk(
+                content="done",
+                reasoning_details=[
+                    {"type": "reasoning.summary", "summary": "summary"},
+                    {"type": "reasoning.text", "text": " details"},
+                ],
+                finish_reason="stop",
+            )
+        ],
+        [],
+        [],
+    )
+    _install_fake_async_client(monkeypatch)
+    monkeypatch.setattr(
+        llm_client,
+        "_profile_supports_image_input_async",
+        _fake_supports_image_input_async,
+    )
+
+    result = await OpenAICompatLLMClient(
+        LLMProfile(
+            model="anthropic/claude-sonnet-4.5",
+            api_base="https://openrouter.ai/api/v1",
+            api_key="k",
+        )
+    ).complete([{"role": "user", "content": "hi"}])
+
+    assert result["_reasoning"] == "summary details"
+    assert result["_blocks"][0] == {
+        "type": "thinking",
+        "thinking": "summary details",
+    }
 
 
 @pytest.mark.asyncio

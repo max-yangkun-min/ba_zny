@@ -216,8 +216,14 @@ class EngineRuntimeMixin:
             logger.warning("session api key resolver failed for session %s", session_id, exc_info=True)
             return None
 
-    def _get_session_llm(self, session_id: str) -> Any:
-        if not self._config.gateway_mode:
+    def _get_session_llm(
+        self,
+        session_id: str,
+        model: str | None = None,
+    ) -> Any:
+        if model is None:
+            model = self._session_manager.get_session_config(session_id).model
+        if not self.resolve_model_config(model).gateway_mode:
             return self._llm
         if self._session_api_key_resolver is None:
             return self._llm

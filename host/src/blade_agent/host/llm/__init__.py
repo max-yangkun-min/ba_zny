@@ -1,7 +1,12 @@
 """Host-side LLM implementations."""
 
-from .client import ContextLengthExceeded, LLMError, OpenAICompatLLMClient
-from .compat import OpenAICompat, resolve_compat
+from .client import ContextLengthExceeded, LLMError, OpenAICompatLLMClient, RuntimeLLMClient
+from .compat import (
+    OpenAICompat,
+    ThinkingRequestFormat,
+    ThinkingRequestFormatSetting,
+    resolve_compat,
+)
 from .config import EngineConfig, LLMProfile, ToolResultImageMode, detect_backend, get_ssl_verify, verify_tool_call
 from .payload_log import PayloadLoggingLLMClient
 
@@ -15,6 +20,9 @@ __all__ = [
     "LLMProfile",
     "OpenAICompat",
     "OpenAICompatLLMClient",
+    "ThinkingRequestFormat",
+    "ThinkingRequestFormatSetting",
+    "RuntimeLLMClient",
     "PayloadLoggingLLMClient",
     "resolve_compat",
     "ToolResultImageMode",

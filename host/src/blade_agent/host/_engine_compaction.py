@@ -62,6 +62,7 @@ def build_compactor_factory(
     profile: LLMProfile,
     compaction_ratio: float,
     event_handler: EventHandler | None,
+    profile_resolver: Any | None = None,
 ) -> Any:
     default_llm = llm
     tokenizer_cache: dict[tuple[str, bool | None], TokenizerClient] = {}
@@ -85,20 +86,26 @@ def build_compactor_factory(
         )
         session_config = session_manager.get_session_config(session_id)
         model = session_config.model or profile.model
+        effective_profile = (
+            profile_resolver(model) if callable(profile_resolver) else profile
+        )
         enable_thinking = (
             session_config.enable_thinking
             if session_config.enable_thinking is not None
-            else profile.enable_thinking
+            else effective_profile.enable_thinking
         )
         rough_counter = RoughMessageTokenCounter(
-            supports_vision=profile.supports_vision,
+            supports_vision=effective_profile.supports_vision,
             reason="exact token count unavailable",
         )
-        compaction_window = _resolve_compaction_context_window(profile, model=model)
+        compaction_window = _resolve_compaction_context_window(
+            effective_profile,
+            model=model,
+        )
         config = CompactionConfig(
             ratio=effective_compaction_ratio,
             context_window=compaction_window,
-            supports_vision=profile.supports_vision,
+            supports_vision=effective_profile.supports_vision,
         )
         tokenizer_failure_key = model.lower()
         if (

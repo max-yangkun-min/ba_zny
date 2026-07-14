@@ -29,6 +29,7 @@ from ._engine_helpers import (
 )
 from .network_env import NetworkEnvMonitor
 from ._engine_memory import EngineMemoryMixin
+from ._engine_model_config import EngineModelConfigMixin
 from ._engine_replay import EngineReplayMixin
 from ._engine_runtime import EngineRuntimeMixin
 from ._engine_session_create import EngineSessionCreateMixin
@@ -38,7 +39,7 @@ from ._engine_skills import EngineSkillMixin
 from .execution import SessionExecutionRuntime
 from .fork_pause import ChildPauseState
 from .fork_resume import ForkResumeMixin
-from .llm import EngineConfig, OpenAICompatLLMClient, PayloadLoggingLLMClient
+from .llm import EngineConfig, PayloadLoggingLLMClient
 from .memory import (
     LexicalMemoryService,
     Mem0Client,
@@ -75,6 +76,7 @@ class Engine(
     EngineSkillMixin,
     EngineTokenCountMixin,
     EngineMemoryMixin,
+    EngineModelConfigMixin,
     EngineReplayMixin,
     EngineSessionCreateMixin,
     EngineBackgroundMixin,
@@ -113,12 +115,11 @@ class Engine(
             self._workspace / "session-assets" / "solutions"
         )
 
-        profile = config.create_profile()
-        self._profile = profile
+        profile = self._initialize_model_config(config)
         self._session_manager = session_manager or SessionManager(self._workspace, default_model=profile.model)
         cleanup_orphan_archive_tmp_dirs(self._session_manager.workspace)
         self._payload_log_store = PayloadLogStore.for_workspace(self._workspace)
-        self._llm = llm_client or OpenAICompatLLMClient(profile)
+        self._llm = llm_client or self._build_runtime_llm()
         self._llm = PayloadLoggingLLMClient(self._llm, self._payload_log_store)
         tracing_provider = create_tracing_provider()
         if tracing_provider is not None:
@@ -274,6 +275,7 @@ class Engine(
             event_handler=event_handler,
             plan_progress_profile=config.fast_profile(),
             profile=profile,
+            model_profile_resolver=self.resolve_model_profile,
             background_task_drainer=self._build_background_task_drainer(),
             pending_user_message_drainer=self._build_pending_user_message_drainer(),
             on_bg_complete=self._on_background_task_completed,
@@ -285,6 +287,7 @@ class Engine(
                 profile=profile,
                 compaction_ratio=config.compaction_ratio,
                 event_handler=self._event_handler,
+                profile_resolver=self.resolve_model_profile,
             ),
             session_llm_factory=self._get_session_llm,
             compaction_ratio=config.compaction_ratio,

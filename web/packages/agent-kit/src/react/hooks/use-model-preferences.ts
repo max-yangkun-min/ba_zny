@@ -11,6 +11,7 @@ const THINKING_ENABLED_QUERY_KEY = ["user-preference", THINKING_ENABLED_KEY] as 
 export function useModelConfig(): {
   models: ModelOption[]
   defaultModel: string
+  thinkingAvailable: boolean
   isLoading: boolean
 } {
   const { data, isLoading } = useQuery({
@@ -25,6 +26,7 @@ export function useModelConfig(): {
   return {
     models: data?.models ?? [],
     defaultModel: data?.default ?? "",
+    thinkingAvailable: data?.thinkingAvailable ?? false,
     isLoading,
   }
 }

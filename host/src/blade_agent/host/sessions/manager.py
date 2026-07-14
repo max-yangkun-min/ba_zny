@@ -94,6 +94,10 @@ class SessionManager:
     def mode_manager(self) -> ModeManager:
         return self._mode_manager
 
+    def set_default_model(self, model: str) -> None:
+        """Update the model used by sessions created without an explicit choice."""
+        self._default_model = model
+
     def register_user_home(self, user_id: str, path: Path) -> None:
         """注册用户文件目录的 host 路径，供 server 端路径解析使用。"""
         self._user_home_paths[user_id] = path.resolve()

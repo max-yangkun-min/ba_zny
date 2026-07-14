@@ -1853,6 +1853,110 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/model-config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Model Configs */
+        get: operations["read_model_configs_api_admin_model_config_get"];
+        put?: never;
+        /** Create Model Config */
+        post: operations["create_model_config_api_admin_model_config_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/model-config/{config_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update Model Config */
+        put: operations["update_model_config_api_admin_model_config__config_id__put"];
+        post?: never;
+        /** Delete Model Config */
+        delete: operations["delete_model_config_api_admin_model_config__config_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/model-config/{config_id}/default": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set Default Model Config */
+        put: operations["set_default_model_config_api_admin_model_config__config_id__default_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/model-config/candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** List Model Candidates */
+        post: operations["list_model_candidates_api_admin_model_config_candidates_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/model-config/detect-context-window": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Detect Context Window */
+        post: operations["detect_context_window_api_admin_model_config_detect_context_window_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/model-config/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test Model Config */
+        post: operations["test_model_config_api_admin_model_config_test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/env/platform": {
         parameters: {
             query?: never;
@@ -4740,6 +4844,15 @@ export interface components {
             /** Target Version */
             target_version: string | null;
         };
+        /** ContextWindowDetectionResponse */
+        ContextWindowDetectionResponse: {
+            /** Provider Name */
+            provider_name: string;
+            /** Model Id */
+            model_id: string;
+            /** Context Window */
+            context_window: number;
+        };
         /** CreateAgentBizRoleRequest */
         CreateAgentBizRoleRequest: {
             /** Name */
@@ -5129,6 +5242,70 @@ export interface components {
             /** Write Reason */
             write_reason?: string | null;
         };
+        /** ModelCandidatesRequest */
+        ModelCandidatesRequest: {
+            provider: components["schemas"]["ProviderConfigInput"];
+            /** Config Id */
+            config_id?: string | null;
+        };
+        /** ModelCandidatesResponse */
+        ModelCandidatesResponse: {
+            /** Provider Name */
+            provider_name: string;
+            /** Models */
+            models: string[];
+        };
+        /** ModelConfigCollectionResponse */
+        ModelConfigCollectionResponse: {
+            /** Items */
+            items: components["schemas"]["ModelConfigResponse"][];
+            /** Default Config Id */
+            default_config_id: string;
+            /** Source */
+            source: string;
+        };
+        /** ModelConfigInput */
+        ModelConfigInput: {
+            provider: components["schemas"]["ProviderConfigInput"];
+            model: components["schemas"]["ModelDetailsInput"];
+        };
+        /** ModelConfigResponse */
+        ModelConfigResponse: {
+            /** Id */
+            id: string;
+            provider: components["schemas"]["ProviderConfigResponse"];
+            model: components["schemas"]["ModelDetailsResponse"];
+        };
+        /** ModelConfigTestResponse */
+        ModelConfigTestResponse: {
+            /** Ok */
+            ok: boolean;
+            /** Provider Name */
+            provider_name: string;
+            /** Model Id */
+            model_id: string;
+        };
+        /** ModelDetailsInput */
+        ModelDetailsInput: {
+            /** Id */
+            id: string;
+            /** Context Window */
+            context_window: number;
+            /**
+             * Supports Vision
+             * @default true
+             */
+            supports_vision: boolean;
+        };
+        /** ModelDetailsResponse */
+        ModelDetailsResponse: {
+            /** Id */
+            id: string;
+            /** Context Window */
+            context_window: number;
+            /** Supports Vision */
+            supports_vision: boolean;
+        };
         /** ModelOption */
         ModelOption: {
             /** Id */
@@ -5142,6 +5319,19 @@ export interface components {
              * @default false
              */
             supportsImage: boolean;
+            /**
+             * Thinkingavailable
+             * @default false
+             */
+            thinkingAvailable: boolean;
+        };
+        /** ModelProbeRequest */
+        ModelProbeRequest: {
+            provider: components["schemas"]["ProviderConfigInput"];
+            /** Model Id */
+            model_id: string;
+            /** Config Id */
+            config_id?: string | null;
         };
         /** ModelsConfig */
         ModelsConfig: {
@@ -5150,6 +5340,11 @@ export interface components {
              * @default
              */
             default: string;
+            /**
+             * Thinkingavailable
+             * @default false
+             */
+            thinkingAvailable: boolean;
             /** Models */
             models?: components["schemas"]["ModelOption"][];
         };
@@ -5171,6 +5366,38 @@ export interface components {
             name: string;
             /** Url */
             url: string;
+        };
+        /** ProviderConfigInput */
+        ProviderConfigInput: {
+            /** Base Url */
+            base_url: string;
+            /** Api Key */
+            api_key?: string | null;
+            /**
+             * Thinking Request Format
+             * @default auto
+             * @enum {string}
+             */
+            thinking_request_format: "auto" | "none" | "openai_reasoning_effort" | "openrouter_reasoning" | "deepseek_thinking" | "together_reasoning" | "zai_thinking" | "qwen_enable_thinking" | "sglang_chat_template";
+        };
+        /** ProviderConfigResponse */
+        ProviderConfigResponse: {
+            /** Name */
+            name: string;
+            /** Base Url */
+            base_url: string;
+            /** Api Key Configured */
+            api_key_configured: boolean;
+            /**
+             * Thinking Request Format
+             * @enum {string}
+             */
+            thinking_request_format: "auto" | "none" | "openai_reasoning_effort" | "openrouter_reasoning" | "deepseek_thinking" | "together_reasoning" | "zai_thinking" | "qwen_enable_thinking" | "sglang_chat_template";
+            /**
+             * Effective Thinking Request Format
+             * @enum {string}
+             */
+            effective_thinking_request_format: "none" | "openai_reasoning_effort" | "openrouter_reasoning" | "deepseek_thinking" | "together_reasoning" | "zai_thinking" | "qwen_enable_thinking" | "sglang_chat_template";
         };
         /** PublishArchitectureRequest */
         PublishArchitectureRequest: {
@@ -9707,6 +9934,255 @@ export interface operations {
                     "application/json": {
                         [key: string]: string;
                     };
+                };
+            };
+        };
+    };
+    read_model_configs_api_admin_model_config_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelConfigCollectionResponse"];
+                };
+            };
+        };
+    };
+    create_model_config_api_admin_model_config_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelConfigInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelConfigCollectionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_model_config_api_admin_model_config__config_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                config_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelConfigInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelConfigCollectionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_model_config_api_admin_model_config__config_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                config_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelConfigCollectionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_default_model_config_api_admin_model_config__config_id__default_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                config_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelConfigCollectionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_model_candidates_api_admin_model_config_candidates_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelCandidatesRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelCandidatesResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    detect_context_window_api_admin_model_config_detect_context_window_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelProbeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContextWindowDetectionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    test_model_config_api_admin_model_config_test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelProbeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelConfigTestResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

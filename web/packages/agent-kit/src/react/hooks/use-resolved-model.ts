@@ -4,12 +4,13 @@ import { useModelConfig, usePreferredModel } from "./use-model-preferences"
 export function useResolvedModel(activeSessionModel?: string | null): {
   resolvedModel: string
   hasAvailableModel: boolean
+  thinkingAvailable: boolean
   isLoading: boolean
 } {
-  const { models, defaultModel, isLoading } = useModelConfig()
+  const { models, defaultModel, thinkingAvailable, isLoading } = useModelConfig()
   const { preferredModel } = usePreferredModel()
 
-  return useMemo(() => {
+  const resolved = useMemo(() => {
     if (isLoading) {
       const optimistic =
         activeSessionModel || preferredModel || defaultModel || ""
@@ -39,4 +40,9 @@ export function useResolvedModel(activeSessionModel?: string | null): {
 
     return { resolvedModel: "", hasAvailableModel: false, isLoading }
   }, [activeSessionModel, preferredModel, defaultModel, models, isLoading])
+
+  const selectedThinkingAvailable =
+    models.find((model) => model.id === resolved.resolvedModel)?.thinkingAvailable ??
+    thinkingAvailable
+  return { ...resolved, thinkingAvailable: selectedThinkingAvailable }
 }

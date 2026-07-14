@@ -9,6 +9,7 @@ import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -150,12 +151,14 @@ class ChatOrchestrator:
         session_access_host_resolver: Callable[[str], Any | None] | None = None,
         auto_skill_downloader: Callable[[str, str | None], list[str]] | None = None,
         profile: Any | None = None,
+        model_profile_resolver: Callable[[str | None], Any] | None = None,
         session_solution_resolver: Callable[[str], Any | None] | None = None,
-        session_llm_factory: Callable[[str], LLMClient] | None = None,
+        session_llm_factory: Callable[[str, str | None], LLMClient] | None = None,
     ) -> None:
         self._llm = llm
         self._session_llm_factory = session_llm_factory
         self._profile = profile
+        self._model_profile_resolver = model_profile_resolver
         self._session_manager = session_manager
         self._tool_registry = tool_registry
         self._prompt_builder = prompt_builder or PromptBuilder()
@@ -197,6 +200,20 @@ class ChatOrchestrator:
         self._exit_compaction_tasks: dict[str, asyncio.Task[Any]] = {}
         self._paused_root_dynamic_tools: dict[str, tuple[Any, ...]] = {}
         self._workspace_tree_injected_sessions: set[str] = set()
+
+    def apply_model_config(
+        self,
+        *,
+        profile: Any,
+        plan_progress_profile: Any,
+        compactor_factory: Callable[..., Any] | None,
+    ) -> None:
+        """Switch all model-dependent defaults as one synchronous operation."""
+        self._profile = profile
+        self._default_enable_thinking = profile.enable_thinking
+        self._context_window = profile.context_window
+        self._plan_progress_profile = plan_progress_profile
+        self._compactor_factory = compactor_factory
 
     @property
     def running_tasks(self) -> dict[str, asyncio.Task[ChatResult]]:
@@ -301,7 +318,7 @@ class ChatOrchestrator:
         event_handler: EventHandler | None = None,
     ) -> Any:
         session_llm = (
-            self._session_llm_factory(session_id)
+            self._session_llm_factory(session_id, None)
             if self._session_llm_factory is not None
             else None
         )
@@ -325,7 +342,7 @@ class ChatOrchestrator:
         if session_id and self._session_llm_factory is not None and not profile.api_key:
             from ..llm.session_client import SessionScopedLLMClient
 
-            session_llm = self._session_llm_factory(session_id)
+            session_llm = self._session_llm_factory(session_id, profile.model)
             if isinstance(session_llm, SessionScopedLLMClient):
                 llm = SessionScopedLLMClient(llm, session_llm.session_api_key)
         if self._tracing_provider is None:
@@ -474,17 +491,37 @@ class ChatOrchestrator:
         # 该变量未使用
         # tool_specs = mode_registry.to_llm_schema()
         available_tools = mode_registry.list_tools()
+        session_config = self._session_manager.get_session_config(request.session_id)
+        llm_config = build_llm_config(
+            request=request,
+            mode=mode,
+            session_config=session_config,
+            default_model=self._llm.default_model,
+            default_enable_thinking=self._default_enable_thinking,
+            context_window=self._context_window,
+            model_profile_resolver=self._model_profile_resolver,
+        )
         session_llm = (
-            self._session_llm_factory(request.session_id)
+            self._session_llm_factory(request.session_id, llm_config.model)
             if self._session_llm_factory is not None
             else self._llm
         )
+        compaction_llm = session_llm
+        if (
+            self._compactor_factory is not None
+            and self._session_llm_factory is not None
+            and session_config.model != llm_config.model
+        ):
+            compaction_llm = self._session_llm_factory(
+                request.session_id,
+                session_config.model,
+            )
         compactor = (
             self._compactor_factory(
                 request.session_id,
                 history_store=history_store,
                 context_builder=context_builder,
-                llm=session_llm,
+                llm=compaction_llm,
                 compaction_ratio_override=request.compaction_ratio,
             )
             if self._compactor_factory is not None
@@ -590,14 +627,6 @@ class ChatOrchestrator:
             prestart_timing["build_prompt_ms"],
             prestart_timing["total_pre_chat_start_ms"],
         )
-        llm_config = build_llm_config(
-            request=request,
-            mode=mode,
-            session_config=self._session_manager.get_session_config(request.session_id),
-            default_model=self._llm.default_model,
-            default_enable_thinking=self._default_enable_thinking,
-            context_window=self._context_window,
-        )
         chat_run_id = str(uuid.uuid4())
         first_turn_id = str(uuid.uuid4())
 
@@ -649,9 +678,20 @@ class ChatOrchestrator:
                 user_id=session_info.user_id,
             )
         )
+        multimodal_llm_config = llm_config
+        session_api_key = getattr(session_llm, "session_api_key", None)
+        if session_api_key and not multimodal_llm_config.api_key:
+            multimodal_llm_config = replace(
+                multimodal_llm_config,
+                api_key=session_api_key,
+            )
         multimodal_policy = await build_multimodal_policy_async(
-            profile=self._profile,
-            llm_config=llm_config,
+            profile=(
+                self._model_profile_resolver(llm_config.model)
+                if self._model_profile_resolver is not None
+                else self._profile
+            ),
+            llm_config=multimodal_llm_config,
         )
         runtime_user_message: dict[str, Any] | None = None
         interaction_messages: list[dict[str, Any]] = []

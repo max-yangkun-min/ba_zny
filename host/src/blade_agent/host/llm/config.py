@@ -18,6 +18,8 @@ from pydantic_settings import BaseSettings
 
 from blade_agent.core.runtime.types import LLMRequestConfig
 
+from .compat import ThinkingRequestFormatSetting
+
 logger = logging.getLogger(__name__)
 
 
@@ -206,6 +208,7 @@ class LLMProfile:
     drop_params: bool = False
     provider_order: list[str] = field(default_factory=list)
     enable_thinking: bool = True
+    thinking_request_format: ThinkingRequestFormatSetting = "auto"
     backend: str = ""
     context_window: int = 0
     context_window_source: str = ""
@@ -279,6 +282,13 @@ class EngineConfig(BaseSettings):
     enable_thinking: bool = Field(
         default=True,
         validation_alias=AliasChoices("ENABLE_THINKING", "enable_thinking"),
+    )
+    thinking_request_format: ThinkingRequestFormatSetting = Field(
+        default="auto",
+        validation_alias=AliasChoices(
+            "THINKING_REQUEST_FORMAT",
+            "thinking_request_format",
+        ),
     )
     llm_backend: str = Field(
         default="",
@@ -475,6 +485,7 @@ class EngineConfig(BaseSettings):
             drop_params=self.drop_params,
             provider_order=provider_list,
             enable_thinking=self.enable_thinking,
+            thinking_request_format=self.thinking_request_format,
             backend=backend,
             context_window=context_window,
             context_window_source=context_window_source,
@@ -504,6 +515,7 @@ class EngineConfig(BaseSettings):
             drop_params=base_profile.drop_params,
             provider_order=list(base_profile.provider_order),
             enable_thinking=False,
+            thinking_request_format=base_profile.thinking_request_format,
             backend=backend,
             context_window=context_window,
             context_window_source=context_window_source,

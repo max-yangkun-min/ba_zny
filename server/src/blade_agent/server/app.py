@@ -50,6 +50,7 @@ from .deps import (
     revoke_stale_mock_keys,
 )
 from .routes import (
+    admin_model_config,
     admin_env,
     api_keys,
     config,
@@ -675,6 +676,7 @@ def create_app(
     app.include_router(user_preferences.router)
     app.include_router(user_env.router)
     app.include_router(admin_env.router)
+    app.include_router(admin_model_config.router)
     app.include_router(admin_env.readonly_router)
     app.include_router(api_keys.router)
     app.include_router(scheduled_tasks.router)

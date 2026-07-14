@@ -598,14 +598,14 @@ class EngineHelperMixin:
         context_builder = self._session_manager.context_builder(session_id)
         history_entries = history_store.entries(branch_tip=branch_tip)
         messages = context_builder.build_llm_context(branch_tip=branch_tip)
-        context_window = (
-            self._profile.context_window if self._profile.context_window > 0 else 128_000
-        )
+        session_config = self._session_manager.get_session_config(session_id)
+        profile = self.resolve_model_profile(session_config.model)
+        context_window = profile.context_window if profile.context_window > 0 else 128_000
         return {
             "tokens_used": estimate_tokens(
                 messages,
                 history_entries=history_entries,
-                supports_vision=self._profile.supports_vision,
+                supports_vision=profile.supports_vision,
             ),
             "context_window": context_window,
             "compaction_ratio": self._config.compaction_ratio,

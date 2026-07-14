@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import httpx
 import pytest
 
@@ -9,12 +11,48 @@ from blade_agent.server.routes import config
 
 
 @pytest.fixture(autouse=True)
-def clear_models_cache() -> None:
+def configure_models_test_engine(monkeypatch: pytest.MonkeyPatch) -> None:
     config._clear_models_cache_for_tests()
+    monkeypatch.setattr(
+        config.deps,
+        "get_engine",
+        lambda: SimpleNamespace(_config=config.EngineConfig()),
+    )
 
 
 def _models_json() -> dict:
-    return config.get_models_config().model_dump(mode="json")
+    result = config.get_models_config().model_dump(mode="json")
+    result.pop("thinkingAvailable", None)
+    for item in result["models"]:
+        item.pop("thinkingAvailable", None)
+    return result
+
+
+def test_models_config_exposes_whether_user_thinking_switch_is_effective(
+    monkeypatch,
+) -> None:
+    engine = SimpleNamespace(
+        _config=config.EngineConfig(
+            model="deepseek-chat",
+            base_url="https://api.deepseek.com/v1",
+            thinking_request_format="none",
+        )
+    )
+    monkeypatch.setattr(
+        config.deps,
+        "get_engine",
+        lambda: engine,
+    )
+    monkeypatch.setattr(config, "fetch_model_capabilities", lambda **_: None)
+
+    assert config.get_models_config().thinkingAvailable is False
+
+    engine._config = config.EngineConfig(
+        model="qwen/qwen3.5-122b-a10b",
+        base_url="https://openrouter.ai/api/v1",
+        thinking_request_format="auto",
+    )
+    assert config.get_models_config().thinkingAvailable is True
 
 
 def test_models_config_returns_default_and_remote_models(monkeypatch) -> None:

@@ -38,6 +38,7 @@ from .scheduler import SchedulerService
 from .prod_solution_store import ProdSolutionStore
 from .session_access import SessionAccessHostStore
 from .workspace_assistant_store import WorkspaceAssistantSessionStore
+from .runtime_model_config import RuntimeModelConfigStore
 
 if TYPE_CHECKING:
     import socketio
@@ -65,6 +66,7 @@ _pending_user_messages: dict[str, list[str]] = {}
 _runtime_env_store: "RuntimeEnvStore | None" = None
 _session_access_host_store: SessionAccessHostStore | None = None
 _socketio_server: "socketio.AsyncServer | None" = None
+_runtime_model_config_store: RuntimeModelConfigStore | None = None
 
 
 class RuntimeEnvStore:
@@ -141,7 +143,11 @@ def init_deps(
     global _agent_biz_role_store
     global _agent_platform_service
     global _workspace_assistant_session_store
-    config = EngineConfig()
+    global _runtime_model_config_store
+    user_db = UserDB(workspace / ".sessions.db")
+    runtime_model_config_store = RuntimeModelConfigStore(user_db)
+    model_config_set = runtime_model_config_store.load(EngineConfig())
+    config = model_config_set.default_entry.config
     engine = Engine(
         skill_source_paths=skill_config.source_paths,
         workspace_path=workspace,
@@ -149,8 +155,11 @@ def init_deps(
         download_cache_path=skill_config.download_cache_path,
         memory_client=memory_client,
     )
+    engine.apply_model_configs(
+        tuple(entry.config for entry in model_config_set.entries),
+        default_model=model_config_set.default_entry.config.model,
+    )
     engine._pending_user_message_drainer = lambda sid: lambda: drain_pending_user_messages(sid)
-    user_db = UserDB(workspace / ".sessions.db")
     runtime_env_store = RuntimeEnvStore()
     session_access_host_store = SessionAccessHostStore()
     _engine = engine
@@ -163,6 +172,7 @@ def init_deps(
     _agent_biz_role_store = AgentBizRoleStore(workspace / ".sessions.db")
     _agent_platform_service = AgentPlatformService(workspace / ".sessions.db")
     _workspace_assistant_session_store = WorkspaceAssistantSessionStore(workspace / ".sessions.db")
+    _runtime_model_config_store = runtime_model_config_store
     _api_key_store = ApiKeyStore(workspace / ".sessions.db")
     # 启动迁移：吊销遗留的活跃 v2 key，避免它们被 legacy 分支按 hash 旁路放行。
     _migrated_v2 = _api_key_store.revoke_active_v2_keys()
@@ -183,11 +193,11 @@ def init_deps(
     )
     init_auth(user_db)
     engine.set_env_resolver(_make_env_resolver(user_db, runtime_env_store, engine))
+    engine.set_session_api_key_resolver(_make_session_api_key_resolver(engine))
     if config.gateway_mode:
-        engine.set_session_api_key_resolver(_make_session_api_key_resolver(engine))
         logger.info("LLM 鉴权模式: gateway（使用用户 PAT）")
     else:
-        logger.info("LLM 鉴权模式: 直连（使用环境变量 API_KEY）")
+        logger.info("LLM 鉴权模式: 直连（使用平台模型服务 API Key）")
     engine.set_session_access_host_resolver(session_access_host_store.get)
     def _allocate_and_refresh_runtime(sid: str) -> None:
         get_sandbox_port_pool().allocate(sid)
@@ -205,6 +215,11 @@ def get_engine() -> Engine:
 def get_user_db() -> UserDB:
     assert _user_db is not None, "UserDB not initialized"
     return _user_db
+
+
+def get_runtime_model_config_store() -> RuntimeModelConfigStore:
+    assert _runtime_model_config_store is not None, "RuntimeModelConfigStore not initialized"
+    return _runtime_model_config_store
 
 
 def get_quick_scenario_store() -> QuickScenarioStore:

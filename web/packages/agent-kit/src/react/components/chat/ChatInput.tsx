@@ -1179,7 +1179,12 @@ export function ChatInput({
   const draftAppends = useUiBridgeStore((state) =>
     activeSessionId ? state.draftAppends[activeSessionId] : undefined,
   )
-  const { resolvedModel, hasAvailableModel, isLoading: isModelLoading } = useResolvedModel(activeSessionModel)
+  const {
+    resolvedModel,
+    hasAvailableModel,
+    thinkingAvailable,
+    isLoading: isModelLoading,
+  } = useResolvedModel(activeSessionModel)
   useEffect(() => {
     setSelectedModel(resolvedModel)
   }, [resolvedModel])
@@ -1877,7 +1882,7 @@ export function ChatInput({
         targetSessionId: uploadTargetSessionId,
         model: selectedModel || null,
         thinkingOverride:
-          sessionThinking != null || thinkingPreference != null
+          thinkingAvailable && (sessionThinking != null || thinkingPreference != null)
             ? thinkingEnabled
             : undefined,
       })
@@ -2232,13 +2237,15 @@ export function ChatInput({
                         </button>
                       </>
                     ) : null}
-                    <ThinkingToggle
-                      enabled={thinkingEnabled}
-                      onChange={(next) => {
-                        setThinkingOverride({ sid: activeSessionId, val: next })
-                        setPreferredThinkingEnabled(next)
-                      }}
-                    />
+                    {thinkingAvailable ? (
+                      <ThinkingToggle
+                        enabled={thinkingEnabled}
+                        onChange={(next) => {
+                          setThinkingOverride({ sid: activeSessionId, val: next })
+                          setPreferredThinkingEnabled(next)
+                        }}
+                      />
+                    ) : null}
                     <div className="flex items-center gap-2 px-3 py-2">
                       <Sparkles size={13} />
                       <span className="shrink-0">模型</span>

@@ -220,7 +220,11 @@ export function HomeInput({
   const { setPreferredModel } = usePreferredModel()
   const { thinkingEnabled, thinkingPreference, setThinkingEnabled } =
     useThinkingPreference()
-  const { resolvedModel: selectedModel, hasAvailableModel } = useResolvedModel()
+  const {
+    resolvedModel: selectedModel,
+    hasAvailableModel,
+    thinkingAvailable,
+  } = useResolvedModel()
   const persistentDefault = useConfigStore((state) => state.persistentDefault)
   const setPersistentDefault = useConfigStore((state) => state.setPersistentDefault)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -538,7 +542,7 @@ export function HomeInput({
         isAppDevMode,
         selectedScenario,
         selectedModel || null,
-        thinkingPreference ?? undefined,
+        thinkingAvailable ? (thinkingPreference ?? undefined) : undefined,
         (progress) => setUploadProgress(progress),
       )
       if (text) {
@@ -696,11 +700,13 @@ export function HomeInput({
                   <Lightbulb size={14} className="text-[#F97316]" aria-hidden="true" />
                   {isPlanningMode ? "关闭规划模式" : "开启规划模式"}
                 </button>
-                <ThinkingToggle
-                  enabled={thinkingEnabled}
-                  onChange={setThinkingEnabled}
-                  disabled={isSubmitting}
-                />
+                {thinkingAvailable ? (
+                  <ThinkingToggle
+                    enabled={thinkingEnabled}
+                    onChange={setThinkingEnabled}
+                    disabled={isSubmitting}
+                  />
+                ) : null}
                 <button
                   type="button"
                   onClick={() => {

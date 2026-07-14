@@ -3,11 +3,13 @@ import {
   apiFetch,
   sessionsApi,
   userPreferencesApi,
+  useAuthStore,
   useSessionStore,
 } from "@blade-hq/agent-kit/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Check,
+  Bot,
   Copy,
   Download,
   ExternalLink,
@@ -21,6 +23,7 @@ import {
 } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"
+import { useLocation } from "wouter"
 
 import { ApiKeysPanel } from "./ApiKeysPanel"
 import { EnvBucketsPanel } from "./EnvBucketsPanel"
@@ -44,6 +47,8 @@ export function SettingsDialog({
   const browserUrl = useConfigStore((state) => state.browserUrl)
   const saveConfig = useConfigStore((state) => state.saveConfig)
   const configLoading = useConfigStore((state) => state.loading)
+  const isAdmin = useAuthStore((state) => state.user?.is_admin ?? false)
+  const [, navigate] = useLocation()
 
   const [tab, setTab] = useState<SettingsTab>("general")
   const [backendUrlDraft, setBackendUrlDraft] = useState("")
@@ -210,7 +215,15 @@ export function SettingsDialog({
             )}
             {tab === "api-keys" && <ApiKeysPanel active={tab === "api-keys"} />}
             {tab === "env-buckets" && <EnvBucketsPanel active={tab === "env-buckets"} />}
-            {tab === "advanced" && <AdvancedPanel />}
+            {tab === "advanced" && (
+              <AdvancedPanel
+                isAdmin={isAdmin}
+                onOpenModelService={() => {
+                  onOpenChange(false)
+                  navigate("/settings/model-service")
+                }}
+              />
+            )}
           </div>
         </div>
       </div>
@@ -697,7 +710,13 @@ function formatSystemInfoText(info: SystemInfoResponse): string {
   return lines.join("\n")
 }
 
-function AdvancedPanel() {
+function AdvancedPanel({
+  isAdmin,
+  onOpenModelService,
+}: {
+  isAdmin: boolean
+  onOpenModelService: () => void
+}) {
   const [copied, setCopied] = useState(false)
 
   const { data: systemInfo, isLoading } = useQuery<SystemInfoResponse>({
@@ -723,6 +742,27 @@ function AdvancedPanel() {
         <div className="text-[11px] font-medium tracking-wide text-[hsl(var(--muted-foreground))]">
           工具
         </div>
+        {isAdmin ? (
+          <div className="flex items-center justify-between rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Bot size={16} className="shrink-0 text-[hsl(var(--muted-foreground))]" />
+              <div className="min-w-0">
+                <div className="text-sm text-[hsl(var(--foreground))]">模型服务</div>
+                <div className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">
+                  配置模型供应商、默认模型和能力
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenModelService}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
+            >
+              <ExternalLink size={13} />
+              管理
+            </button>
+          </div>
+        ) : null}
         <div className="flex items-center justify-between rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-2">
           <div className="min-w-0">
             <div className="text-sm text-[hsl(var(--foreground))]">LLM 观测面板</div>

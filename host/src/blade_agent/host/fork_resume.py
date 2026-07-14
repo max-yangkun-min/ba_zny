@@ -249,7 +249,7 @@ class ForkResumeMixin:
             pause_state.tool_registry_token or registry_token,
         ):
             child_result = await agent_loop(
-                llm=self._get_session_llm(session_id),
+                llm=self._get_session_llm(session_id, child_llm_config.model),
                 llm_config=child_llm_config,
                 system_prompt=pause_state.system_prompt,
                 history=child_history,
