@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
+from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 
 from .html_render import (
     HTML_RENDER_TOOL_NAME,
@@ -41,7 +42,7 @@ class BuiltinToolProvider:
                     "properties": {
                         "description": {
                             "type": "string",
-                            "description": "提问意图的中文简短说明，5-10 个汉字。示例：确认技术方案、选择部署环境",
+                            "description": TOOL_INTENT_DESCRIPTION,
                         },
                         "questions": {
                             "type": "array",
@@ -94,7 +95,7 @@ class BuiltinToolProvider:
                     "properties": {
                         "description": {
                             "type": "string",
-                            "description": "计划摘要的中文简短说明，5-10 个汉字。示例：提交重构计划、确认实施方案",
+                            "description": TOOL_INTENT_DESCRIPTION,
                         },
                     },
                     "required": ["description"],

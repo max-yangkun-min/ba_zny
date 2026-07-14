@@ -13,6 +13,7 @@ from blade_agent.core.events import emit
 from blade_agent.core.protocols.execution import CommandRunner, EnvResolver, ExecuteResult
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 from blade_agent.host.paths import ResolvedWorkspacePath, resolve_tool_path
+from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 
 from ._util import activation_scope
 from .tool_patches import apply_bash_patches
@@ -259,11 +260,7 @@ class BashToolProvider:
                     "properties": {
                         "description": {
                             "type": "string",
-                            "description": (
-                                "命令用途的中文简短说明，必须使用中文概括本次命令要做什么；"
-                                "严禁直接使用英文命令名或英文短语（如 'run tests'、'list files'）；"
-                                "长度控制在 5-10 个汉字。示例：运行单元测试、查看后端日志、列出项目文件"
-                            ),
+                            "description": TOOL_INTENT_DESCRIPTION,
                         },
                         "command": {
                             "type": "string",
@@ -300,11 +297,7 @@ class BashToolProvider:
                     "properties": {
                         "description": {
                             "type": "string",
-                            "description": (
-                                "后台命令用途的中文简短说明，必须使用中文概括本次命令要做什么；"
-                                "严禁直接使用英文命令名或英文短语（如 'run server'、'watch logs'）；"
-                                "长度控制在 5-10 个汉字。示例：启动后端服务、监听运行日志、构建前端项目"
-                            ),
+                            "description": TOOL_INTENT_DESCRIPTION,
                         },
                         "command": {
                             "type": "string",

@@ -10,6 +10,7 @@ from blade_agent.host.orchestrator import PromptBuilder
 from blade_agent.host.sessions import MODES, ModeId
 from blade_agent.host.sessions.templates import SessionTemplate, TemplateId
 from blade_agent.host.solutions import Solution, compile_template
+from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 
 
 def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
@@ -169,6 +170,8 @@ def test_prompt_builder_tool_guidance_uses_llm_visible_tool_names() -> None:
     assert "严禁用 `Write`" in guidance
     assert ".docx" in guidance
     assert "仅支持写入纯文本格式" in guidance
+    assert TOOL_INTENT_DESCRIPTION in guidance
+    assert "严禁填写英文短语" not in guidance
 
 
 def test_prompt_builder_tool_guidance_recommends_render_html() -> None:

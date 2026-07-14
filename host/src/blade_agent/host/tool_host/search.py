@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
-
+from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +75,7 @@ class SearchToolProvider:
                     "properties": {
                         "description": {
                             "type": "string",
-                            "description": "搜索意图的中文简短说明，5-10 个汉字。示例：查找部署文档、了解最新版本",
+                            "description": TOOL_INTENT_DESCRIPTION,
                         },
                         "query": {"type": "string", "description": "搜索关键词"},
                         "count": {

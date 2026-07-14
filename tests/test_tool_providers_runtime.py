@@ -12,6 +12,7 @@ from blade_agent.host.tool_host import (
     ForkToolProvider,
     ToolRegistry,
 )
+from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 
 from ._tool_providers_helpers import (
     CollectingHandler,
@@ -82,7 +83,7 @@ async def test_fork_tool_provider_passes_subset_registry() -> None:
     assert captured[0].max_turns == 12
 
 
-def test_fork_tool_description_schema_requires_chinese() -> None:
+def test_fork_tool_description_schema_uses_shared_intent_copy() -> None:
     async def spawn(request: ForkRequest) -> ToolResult:
         return ToolResult(output="child done")
 
@@ -90,8 +91,7 @@ def test_fork_tool_description_schema_requires_chinese() -> None:
     spec = provider.list_tools()[0]
 
     description_schema = spec.parameters["properties"]["description"]["description"]
-    assert "必须使用中文" in description_schema
-    assert "严禁直接使用英文短语" in description_schema
+    assert description_schema == TOOL_INTENT_DESCRIPTION
 
 
 @pytest.mark.asyncio
