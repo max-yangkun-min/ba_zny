@@ -72,8 +72,10 @@ from .routes import (
     self_test,
     agent_board,
     agent_board_changes,
+    agent_board_favorites,
     agent_board_file_ops,
     agent_board_git,
+    app_dev_templates,
     scenarios,
     session_assets,
     session_extra_info,
@@ -694,6 +696,8 @@ def create_app(
     app.include_router(prod_users.router)
     app.include_router(prod_workspaces.router)
     app.include_router(scenarios.router)
+    app.include_router(app_dev_templates.router)
+    app.include_router(agent_board_favorites.router)
     app.include_router(agent_board.router)
     app.include_router(agent_board_changes.router)
     app.include_router(agent_board_file_ops.router)

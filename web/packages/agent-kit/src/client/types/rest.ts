@@ -3434,6 +3434,109 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/app-dev/templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List App Dev Templates */
+        get: operations["list_app_dev_templates_api_app_dev_templates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/app-dev/templates/{slug}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get App Dev Template */
+        get: operations["get_app_dev_template_api_app_dev_templates__slug__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/app-dev/templates/{slug}/media/{media_path}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get App Dev Template Media */
+        get: operations["get_app_dev_template_media_api_app_dev_templates__slug__media__media_path__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/app-dev/templates/{slug}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download App Dev Template */
+        get: operations["download_app_dev_template_api_app_dev_templates__slug__download_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent-board/projects/favorites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Favorite Projects */
+        get: operations["list_favorite_projects_api_agent_board_projects_favorites_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent-board/projects/{project_id}/favorite": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Favorite Project */
+        put: operations["favorite_project_api_agent_board_projects__project_id__favorite_put"];
+        post?: never;
+        /** Unfavorite Project */
+        delete: operations["unfavorite_project_api_agent_board_projects__project_id__favorite_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent-board/ls/{dir_path}": {
         parameters: {
             query?: never;
@@ -5511,6 +5614,196 @@ export interface components {
         SkillPublishRequest: {
             /** Org */
             org: string;
+        };
+        /** SoftwareFactoryTemplateAgent */
+        SoftwareFactoryTemplateAgent: {
+            /** Key */
+            key?: string | null;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /** Role */
+            role?: string | null;
+            /** Description */
+            description?: string | null;
+            /**
+             * Default
+             * @default false
+             */
+            default: boolean;
+        };
+        /** SoftwareFactoryTemplateBadge */
+        SoftwareFactoryTemplateBadge: {
+            /** Text */
+            text?: string | null;
+            /** Color */
+            color?: string | null;
+        };
+        /** SoftwareFactoryTemplateCategory */
+        SoftwareFactoryTemplateCategory: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+        };
+        /** SoftwareFactoryTemplateCoverImage */
+        SoftwareFactoryTemplateCoverImage: {
+            /** Path */
+            path?: string | null;
+            /** Alt */
+            alt?: string | null;
+        };
+        /** SoftwareFactoryTemplateDemoVideo */
+        SoftwareFactoryTemplateDemoVideo: {
+            /** Path */
+            path?: string | null;
+            /** Mime Type */
+            mime_type?: string | null;
+            /** Size Bytes */
+            size_bytes?: number | null;
+            /** Duration Seconds */
+            duration_seconds?: number | null;
+            /** Poster */
+            poster?: string | null;
+            /** Title */
+            title?: string | null;
+            /** Description */
+            description?: string | null;
+        };
+        /** SoftwareFactoryTemplateDetail */
+        SoftwareFactoryTemplateDetail: {
+            /** Slug */
+            slug: string;
+            /** Title */
+            title: string;
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            category: components["schemas"]["SoftwareFactoryTemplateCategory"];
+            badge?: components["schemas"]["SoftwareFactoryTemplateBadge"] | null;
+            meta?: components["schemas"]["SoftwareFactoryTemplateMeta"];
+            /** Cover */
+            cover?: string | null;
+            /**
+             * Order
+             * @default 0
+             */
+            order: number;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            media?: components["schemas"]["SoftwareFactoryTemplateMedia"];
+            /** Included */
+            included?: string[];
+            /** Usage Steps */
+            usage_steps?: components["schemas"]["SoftwareFactoryTemplateUsageStep"][];
+            /** Creation */
+            creation?: {
+                [key: string]: unknown;
+            } | null;
+            /** Capabilities */
+            capabilities?: string[];
+            /** Agents */
+            agents?: components["schemas"]["SoftwareFactoryTemplateAgent"][];
+            /** Outputs */
+            outputs?: components["schemas"]["SoftwareFactoryTemplateOutput"][];
+        };
+        /** SoftwareFactoryTemplateListResponse */
+        SoftwareFactoryTemplateListResponse: {
+            /** Items */
+            items: components["schemas"]["SoftwareFactoryTemplateSummary"][];
+            /** Total */
+            total: number;
+            /** Offset */
+            offset: number;
+            /** Limit */
+            limit: number;
+        };
+        /** SoftwareFactoryTemplateMedia */
+        SoftwareFactoryTemplateMedia: {
+            cover?: components["schemas"]["SoftwareFactoryTemplateCoverImage"] | null;
+            demo_video?: components["schemas"]["SoftwareFactoryTemplateDemoVideo"] | null;
+            /** Screenshots */
+            screenshots?: components["schemas"]["SoftwareFactoryTemplateScreenshot"][];
+        };
+        /** SoftwareFactoryTemplateMeta */
+        SoftwareFactoryTemplateMeta: {
+            /** Stack */
+            stack?: string[];
+            /** Fit */
+            fit?: string[];
+            /** Tags */
+            tags?: string[];
+            /** Difficulty */
+            difficulty?: string | null;
+            /** Estimated Minutes */
+            estimated_minutes?: number | null;
+            /** Author */
+            author?: string | null;
+            /** Updated At */
+            updated_at?: string | null;
+        };
+        /** SoftwareFactoryTemplateOutput */
+        SoftwareFactoryTemplateOutput: {
+            /** Type */
+            type?: string | null;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /** Description */
+            description?: string | null;
+        };
+        /** SoftwareFactoryTemplateScreenshot */
+        SoftwareFactoryTemplateScreenshot: {
+            /** Path */
+            path?: string | null;
+            /** Title */
+            title?: string | null;
+        };
+        /** SoftwareFactoryTemplateSummary */
+        SoftwareFactoryTemplateSummary: {
+            /** Slug */
+            slug: string;
+            /** Title */
+            title: string;
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            category: components["schemas"]["SoftwareFactoryTemplateCategory"];
+            badge?: components["schemas"]["SoftwareFactoryTemplateBadge"] | null;
+            meta?: components["schemas"]["SoftwareFactoryTemplateMeta"];
+            /** Cover */
+            cover?: string | null;
+            /**
+             * Order
+             * @default 0
+             */
+            order: number;
+        };
+        /** SoftwareFactoryTemplateUsageStep */
+        SoftwareFactoryTemplateUsageStep: {
+            /**
+             * Step
+             * @default 0
+             */
+            step: number;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /** Description */
+            description?: string | null;
         };
         /** SolutionPublishRequest */
         SolutionPublishRequest: {
@@ -13297,6 +13590,214 @@ export interface operations {
             header?: never;
             path: {
                 scenario_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_app_dev_templates_api_app_dev_templates_get: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SoftwareFactoryTemplateListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_app_dev_template_api_app_dev_templates__slug__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SoftwareFactoryTemplateDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_app_dev_template_media_api_app_dev_templates__slug__media__media_path__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                slug: string;
+                media_path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_app_dev_template_api_app_dev_templates__slug__download_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_favorite_projects_api_agent_board_projects_favorites_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    favorite_project_api_agent_board_projects__project_id__favorite_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unfavorite_project_api_agent_board_projects__project_id__favorite_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
             };
             cookie?: never;
         };

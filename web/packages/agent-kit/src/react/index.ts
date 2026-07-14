@@ -5,6 +5,7 @@ export type { BladeClientProviderProps } from "./provider"
 // Schemas
 
 export * as apiKeysApi from "./api/api-keys"
+export * as appDevTemplatesApi from "./api/app-dev-templates"
 export type { ApiKeyCreateResponse, ApiKeyPublic } from "./api/api-keys"
 export * as authApi from "./api/auth"
 export * as envBucketsApi from "./api/env-buckets"

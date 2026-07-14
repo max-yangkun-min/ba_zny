@@ -9,6 +9,7 @@ import {
 } from "react"
 import {
   StickToBottom,
+  type GetTargetScrollTop,
   type StickToBottomContext,
   useStickToBottomContext,
 } from "use-stick-to-bottom"
@@ -31,6 +32,7 @@ import {
 } from "./UserMessageBubble"
 import { formatToolName } from "./display-utils"
 import type { ChatViewCustomization } from "./customization"
+import { calculateAnchoredScrollTop, normalizeScrollEntryKey } from "./scroll-anchor"
 
 type AssistantTurnRenderBlock = {
   type: "assistant_turn"
@@ -42,7 +44,7 @@ type AssistantTurnRenderBlock = {
 }
 
 type RenderBlock =
-  | { type: "message"; message: ChatMessage; key: string }
+  | { type: "message"; message: ChatMessage; key: string; anchorId: string | null }
   | AssistantTurnRenderBlock
   | { type: "compaction"; message: ChatMessage; key: string }
   | { type: "planning_divider"; kind: "enter" | "exit"; key: string }
@@ -138,6 +140,12 @@ function findScrollContainer(start: HTMLElement | null) {
   return null
 }
 
+function findEntryAnchor(root: HTMLElement, entryId: string) {
+  return Array.from(root.querySelectorAll<HTMLElement>("[data-entry-id]")).find(
+    (el) => el.dataset.entryId === entryId,
+  ) ?? null
+}
+
 interface Props {
   sessionId: string
   messages: ChatMessage[]
@@ -145,6 +153,8 @@ interface Props {
   sessionStatus?: string
   onConfirmPlan?: (action: "execute" | "revise", text?: string) => void
   customization?: ChatViewCustomization
+  scrollToStartKey?: string | null
+  scrollToEntryKey?: string | null
 }
 
 export function MessageList({
@@ -154,6 +164,8 @@ export function MessageList({
   sessionStatus,
   onConfirmPlan,
   customization,
+  scrollToStartKey,
+  scrollToEntryKey,
 }: Props) {
   const messages = Array.isArray(rawMessages) ? rawMessages : []
   const agentLoops = useChatStore((state) => state.agentLoops[sessionId])
@@ -247,6 +259,7 @@ export function MessageList({
         type: "message",
         message,
         key: message.entry_id ?? `${message.role}-${blocks.length}`,
+        anchorId: message.entry_id ? `chat-entry-${message.entry_id}` : null,
       })
     }
 
@@ -313,10 +326,19 @@ export function MessageList({
       ) ?? null,
     [lastTurnId, renderBlocks],
   )
+  const scrollEntryId = useMemo(() => normalizeScrollEntryKey(scrollToEntryKey), [scrollToEntryKey])
+  const shouldAnchorEntry = Boolean(scrollEntryId)
+  const hasMessages = messages.length > 0
 
   const containerRef = useRef<HTMLDivElement>(null)
   const scrollContainerRef = useRef<HTMLElement | null>(null)
   const frameRef = useRef<number | null>(null)
+  const startScrollFrameRef = useRef<number | null>(null)
+  const startScrollTimeoutRef = useRef<number | null>(null)
+  const entryScrollFrameRef = useRef<number | null>(null)
+  const entryScrollTimeoutRefs = useRef<number[]>([])
+  const appliedStartScrollKeyRef = useRef<string | null>(null)
+  const appliedEntryScrollKeyRef = useRef<string | null>(null)
   const [activeTurnId, setActiveTurnId] = useState<string | null>(lastTurnId)
 
   const layoutSignature = useMemo(
@@ -385,6 +407,129 @@ export function MessageList({
     scheduleMeasure()
   }, [lastTurnId, layoutSignature, scheduleMeasure])
 
+  const scrollToSessionStart = useEffectEvent(() => {
+    const container = scrollContainerRef.current ?? findScrollContainer(containerRef.current)
+    if (!container) return
+    container.scrollTo({ top: 0, behavior: "auto" })
+    setActiveTurnId(null)
+  })
+
+  useEffect(() => {
+    if (!scrollToStartKey || !hasMessages) return
+    const applyKey = scrollToStartKey
+    if (appliedStartScrollKeyRef.current === applyKey) return
+    appliedStartScrollKeyRef.current = applyKey
+    if (startScrollFrameRef.current != null) {
+      window.cancelAnimationFrame(startScrollFrameRef.current)
+    }
+    if (startScrollTimeoutRef.current != null) {
+      window.clearTimeout(startScrollTimeoutRef.current)
+    }
+    startScrollFrameRef.current = window.requestAnimationFrame(() => {
+      startScrollFrameRef.current = null
+      scrollToSessionStart()
+      startScrollTimeoutRef.current = window.setTimeout(() => {
+        startScrollTimeoutRef.current = null
+        scrollToSessionStart()
+      }, 80)
+    })
+    return () => {
+      if (startScrollFrameRef.current != null) {
+        window.cancelAnimationFrame(startScrollFrameRef.current)
+        startScrollFrameRef.current = null
+      }
+      if (startScrollTimeoutRef.current != null) {
+        window.clearTimeout(startScrollTimeoutRef.current)
+        startScrollTimeoutRef.current = null
+      }
+    }
+  }, [hasMessages, scrollToSessionStart, scrollToStartKey])
+
+
+  const scrollToEntry = useEffectEvent((entryId: string) => {
+    const root = containerRef.current
+    if (!root) return false
+    const target = findEntryAnchor(root, entryId)
+    if (!target) return false
+    stickContextRef.current?.stopScroll()
+    const container = scrollContainerRef.current ?? findScrollContainer(root)
+    if (container) {
+      const containerRect = container.getBoundingClientRect()
+      const targetRect = target.getBoundingClientRect()
+      container.scrollTo({
+        top: calculateAnchoredScrollTop({
+          scrollTop: container.scrollTop,
+          containerTop: containerRect.top,
+          targetTop: targetRect.top,
+        }),
+        behavior: "auto",
+      })
+    } else {
+      target.scrollIntoView({ behavior: "auto", block: "start" })
+    }
+    setActiveTurnId(target.dataset.turnId ?? null)
+    return true
+  })
+
+  const getAnchorTargetScrollTop = useCallback<GetTargetScrollTop>(
+    (defaultTargetScrollTop, { scrollElement, contentElement }) => {
+      if (!scrollEntryId) return defaultTargetScrollTop
+      const target = findEntryAnchor(contentElement, scrollEntryId)
+      if (!target) return defaultTargetScrollTop
+      const containerRect = scrollElement.getBoundingClientRect()
+      const targetRect = target.getBoundingClientRect()
+      return calculateAnchoredScrollTop({
+        scrollTop: scrollElement.scrollTop,
+        containerTop: containerRect.top,
+        targetTop: targetRect.top,
+      })
+    },
+    [scrollEntryId],
+  )
+
+  useEffect(() => {
+    if (!scrollEntryId || !hasMessages) return
+    const entryId = scrollEntryId
+    const applyKey = scrollEntryId
+    if (appliedEntryScrollKeyRef.current === applyKey) return
+    appliedEntryScrollKeyRef.current = applyKey
+    if (entryScrollFrameRef.current != null) {
+      window.cancelAnimationFrame(entryScrollFrameRef.current)
+    }
+    for (const timeoutId of entryScrollTimeoutRefs.current) {
+      window.clearTimeout(timeoutId)
+    }
+    entryScrollTimeoutRefs.current = []
+    entryScrollFrameRef.current = window.requestAnimationFrame(() => {
+      entryScrollFrameRef.current = null
+      const attempts = [0, 60, 160, 360, 700, 1200]
+      let matched = false
+      for (const delay of attempts) {
+        const timeoutId = window.setTimeout(() => {
+          matched = scrollToEntry(entryId) || matched
+        }, delay)
+        entryScrollTimeoutRefs.current.push(timeoutId)
+      }
+      const fallbackId = window.setTimeout(() => {
+        entryScrollTimeoutRefs.current = []
+        if (!matched && !scrollToEntry(entryId)) {
+          scrollToSessionStart()
+        }
+      }, 1400)
+      entryScrollTimeoutRefs.current.push(fallbackId)
+    })
+    return () => {
+      if (entryScrollFrameRef.current != null) {
+        window.cancelAnimationFrame(entryScrollFrameRef.current)
+        entryScrollFrameRef.current = null
+      }
+      for (const timeoutId of entryScrollTimeoutRefs.current) {
+        window.clearTimeout(timeoutId)
+      }
+      entryScrollTimeoutRefs.current = []
+    }
+  }, [hasMessages, scrollEntryId, scrollToEntry, scrollToSessionStart])
+
   const handleSelectTurn = useCallback((turnId: string) => {
     document.getElementById(turnId)?.scrollIntoView({ behavior: "smooth", block: "start" })
   }, [])
@@ -402,10 +547,12 @@ export function MessageList({
         />
       ) : null}
       <StickToBottom
+        key={scrollEntryId ?? "latest"}
         contextRef={stickContextRef}
         className="h-full overflow-y-hidden"
-        initial="instant"
+        initial={shouldAnchorEntry ? "instant" : "instant"}
         resize={stickyTurn ? { damping: 0.8, stiffness: 0.08, mass: 1 } : "instant"}
+        targetScrollTop={shouldAnchorEntry ? getAnchorTargetScrollTop : undefined}
       >
         <StickToBottom.Content className="px-5 py-6">
           <MessageListContent
@@ -493,7 +640,12 @@ function MessageListContent({
           renderBlocks.map((block, blockIndex) => {
             if (block.type === "message") {
               return (
-                <div key={block.key} className="msg-animate">
+                <div
+                  key={block.key}
+                  id={block.anchorId ?? undefined}
+                  data-entry-id={block.message.entry_id}
+                  className="msg-animate scroll-mt-6"
+                >
                   {isUserMessage(block.message) ? (
                     customization?.components?.UserMessage ? (
                       <customization.components.UserMessage
@@ -545,6 +697,7 @@ function MessageListContent({
                   key={block.key}
                   id={block.anchorId}
                   data-turn-id={block.anchorId}
+                  data-entry-id={block.messages[0]?.entry_id}
                   className="msg-animate flex scroll-mt-6 flex-col gap-4"
                 >
                   <RenderErrorBoundary

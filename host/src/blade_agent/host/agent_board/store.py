@@ -45,6 +45,7 @@ _PROJECT_COLUMNS = (
     AgentBoardProjectRow.status,
     AgentBoardProjectRow.created_at,
     AgentBoardProjectRow.updated_at,
+    AgentBoardProjectRow.is_favorite,
 )
 
 _SESSION_COLUMNS = (
@@ -116,6 +117,7 @@ def _row_to_project(row) -> AgentBoardProject:  # noqa: ANN001
         status=row[9],
         created_at=row[10],
         updated_at=row[11],
+        is_favorite=bool(row[12]),
     )
 
 
@@ -256,6 +258,10 @@ class AgentBoardStore:
                 conn.exec_driver_sql(
                     "ALTER TABLE agent_board_project ADD COLUMN gitea_pat TEXT NOT NULL DEFAULT ''"
                 )
+            if "is_favorite" not in project_columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE agent_board_project ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0"
+                )
 
     def close(self) -> None:
         """兼容旧调用点的 no-op：连接生命周期由共享 engine 注册表管理。"""
@@ -268,6 +274,21 @@ class AgentBoardStore:
                 sa.select(*_PROJECT_COLUMNS)
                 .where(AgentBoardProjectRow.user_id == user_id)
                 .order_by(AgentBoardProjectRow.created_at.desc())
+            ).all()
+        return [_row_to_project(r) for r in rows]
+
+    def list_favorites_for_user(self, user_id: str) -> list[AgentBoardProject]:
+        with self._sessionmaker() as s:
+            rows = s.execute(
+                sa.select(*_PROJECT_COLUMNS)
+                .where(
+                    AgentBoardProjectRow.user_id == user_id,
+                    AgentBoardProjectRow.is_favorite.is_(True),
+                )
+                .order_by(
+                    AgentBoardProjectRow.updated_at.desc(),
+                    AgentBoardProjectRow.created_at.desc(),
+                )
             ).all()
         return [_row_to_project(r) for r in rows]
 
@@ -416,6 +437,27 @@ class AgentBoardStore:
             )
             s.commit()
         return db.rowcount(result) > 0
+
+    def set_favorite_for_user(
+        self, project_id: int, user_id: str, is_favorite: bool
+    ) -> AgentBoardProject | None:
+        with self._lock, self._sessionmaker() as s:
+            s.execute(
+                sa.update(AgentBoardProjectRow)
+                .where(
+                    AgentBoardProjectRow.id == project_id,
+                    AgentBoardProjectRow.user_id == user_id,
+                )
+                .values(is_favorite=is_favorite)
+            )
+            row = s.execute(
+                sa.select(*_PROJECT_COLUMNS).where(
+                    AgentBoardProjectRow.id == project_id,
+                    AgentBoardProjectRow.user_id == user_id,
+                )
+            ).first()
+            s.commit()
+        return _row_to_project(row) if row else None
 
     # ── Sessions ────────────────────────────────────────────────────────────
 

@@ -40,6 +40,7 @@ class AgentBoardProject:
     status: str  # "running" | "pending" | "stopped"
     created_at: str
     updated_at: str
+    is_favorite: bool = False
 
 
 @dataclass

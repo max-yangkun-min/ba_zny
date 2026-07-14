@@ -1,5 +1,6 @@
 import { BladeApiError, type BladeFetchInit, type HttpMethod, extractErrorDetail } from "./rest"
 import { ApiKeysResource } from "./resources/api-keys"
+import { AppDevTemplatesResource } from "./resources/app-dev-templates"
 import { AuthResource } from "./resources/auth"
 import { EnvBucketsResource } from "./resources/env-buckets"
 import { GisResource } from "./resources/gis"
@@ -32,6 +33,7 @@ export class BladeClient {
   private storeSocketTokenResolver: (() => string | null | undefined) | null = null
   readonly options: BladeClientOptions
   readonly apiKeys: ApiKeysResource
+  readonly appDevTemplates: AppDevTemplatesResource
   readonly auth: AuthResource
   readonly envBuckets: EnvBucketsResource
   readonly gis: GisResource
@@ -53,6 +55,7 @@ export class BladeClient {
       baseUrl: normalizeBaseUrl(options.baseUrl),
     }
     this.apiKeys = new ApiKeysResource(this)
+    this.appDevTemplates = new AppDevTemplatesResource(this)
     this.auth = new AuthResource(this)
     this.envBuckets = new EnvBucketsResource(this)
     this.gis = new GisResource(this)

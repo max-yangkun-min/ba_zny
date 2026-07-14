@@ -8,6 +8,7 @@ import { AgentBoardPanel } from "@/components/agent-board/AgentBoardPanel"
 import { ProjectChangesPanel } from "@/components/agent-board/ProjectChangesPanel"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import {
+  apiFetchResponse,
   sessionsApi,
   useAuthStore,
   useChatStore,
@@ -133,26 +134,26 @@ function displayBizRole(bizRoleId: string): string {
 }
 
 async function fetchProject(id: string): Promise<AgentBoardProject> {
-  const resp = await fetch(`${API}/projects/${id}`)
+  const resp = await apiFetchResponse(`${API}/projects/${id}`)
   if (!resp.ok) throw new Error("Failed to load project")
   return resp.json()
 }
 
 async function fetchProjectSessions(projectId: string): Promise<AgentBoardSession[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/sessions`)
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/sessions`)
   if (!resp.ok) return []
   return resp.json()
 }
 
 async function fetchBoardTasks(projectId: string): Promise<AgentBoardBoardTask[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/board-tasks`)
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/board-tasks`)
   if (!resp.ok) return []
   return resp.json()
 }
 
 
 async function updateBoardTask(projectId: string, taskId: number, payload: Record<string, unknown>): Promise<AgentBoardBoardTask> {
-  const resp = await fetch(`${API}/projects/${projectId}/board-tasks/${taskId}`, {
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/board-tasks/${taskId}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -163,7 +164,7 @@ async function updateBoardTask(projectId: string, taskId: number, payload: Recor
 
 
 async function fetchProjectPublishedApps(projectId: string): Promise<PublishedApp[]> {
-  const resp = await fetch(`${API}/projects/${projectId}/published-apps`)
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/published-apps`)
   if (!resp.ok) return []
   const data: { items: PublishedApp[] } = await resp.json()
   return data.items
@@ -173,7 +174,7 @@ async function registerSession(
   projectId: string,
   payload: { session_id: string; session_type: string; label: string; solution_id: string; biz_role_id: string },
 ): Promise<AgentBoardSession> {
-  const resp = await fetch(`${API}/projects/${projectId}/sessions`, {
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/sessions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -363,7 +364,10 @@ export function AgentBoardProjectPage() {
   const urlSessionId = paramsProjectChatSession?.sessionId ?? paramsWithSession?.sessionId ?? null
   const routeTaskId = paramsProjectTask?.taskId ? Number(paramsProjectTask.taskId) : null
   const routePullNumber = paramsProjectGitPullFiles?.pullNumber ? Number(paramsProjectGitPullFiles.pullNumber) : null
-  const initialBoardView = new URLSearchParams(search).get("view") === "list" ? "list" : "board"
+  const searchParams = new URLSearchParams(search)
+  const initialBoardView = searchParams.get("view") === "list" ? "list" : "board"
+  const chatFocus = searchParams.get("focus") === "start" ? "start" : null
+  const chatTurnId = searchParams.get("turn") || null
   const isCanonicalProjectRoute = Boolean(
     paramsProjectTask ||
       paramsProjectTasks ||
@@ -497,7 +501,11 @@ export function AgentBoardProjectPage() {
                 projectId={projectId}
                 project={project ?? null}
                 urlSessionId={urlSessionId}
-                onSessionChange={(sid) => navigate(`/p/${projectId}/chat/${sid}`)}
+                focus={chatFocus}
+                targetTurnId={chatTurnId}
+                onSessionChange={(sid, options) =>
+                  navigate(`/p/${projectId}/chat/${sid}${options?.focus === "start" ? "?focus=start" : ""}`)
+                }
               />
             ) : null}
             {activeTab === "board" ? (
@@ -609,7 +617,18 @@ export function AgentBoardProjectPage() {
 
       {/* Tab content */}
       <div className={`min-h-0 flex-1 overflow-hidden bg-[hsl(var(--muted))]/50 ${activeTab === "code" ? "p-0" : "p-3"}`}>
-        {activeTab === "chat" ? <ChatPanel projectId={projectId} project={project ?? null} urlSessionId={urlSessionId} onSessionChange={(sid) => navigate(`/p/${projectId}/chat/${sid}`)} /> : null}
+        {activeTab === "chat" ? (
+          <ChatPanel
+            projectId={projectId}
+            project={project ?? null}
+            urlSessionId={urlSessionId}
+            focus={chatFocus}
+            targetTurnId={chatTurnId}
+            onSessionChange={(sid, options) =>
+              navigate(`/p/${projectId}/chat/${sid}${options?.focus === "start" ? "?focus=start" : ""}`)
+            }
+          />
+        ) : null}
         {activeTab === "board" ? (
           <AgentBoardPanel
             projectId={projectId}
@@ -695,12 +714,27 @@ function getMessageContentText(content: MessageContent): string {
     .trim()
 }
 
-function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { projectId: string; project: AgentBoardProject | null; urlSessionId: string | null; onSessionChange: (sessionId: string) => void }) {
+function ChatPanel({
+  projectId,
+  project,
+  urlSessionId,
+  focus,
+  targetTurnId,
+  onSessionChange,
+}: {
+  projectId: string
+  project: AgentBoardProject | null
+  urlSessionId: string | null
+  focus: "start" | null
+  targetTurnId: string | null
+  onSessionChange: (sessionId: string, options?: { focus?: "start" }) => void
+}) {
   const queryClient = useQueryClient()
   const registerCreatedSession = useSessionStore((s) => s.registerCreatedSession)
   const [activeSessionId, setActiveSessionIdRaw] = useState<string | null>(urlSessionId)
   const [showLeftPanel, setShowLeftPanel] = useState(true)
   const [showRightPanel, setShowRightPanel] = useState(true)
+  const activeSessionItemRef = useRef<HTMLDivElement | null>(null)
   const isCompactScreen = useMediaQuery("(max-width: 900px)")
   const effectiveShowLeftPanel = showLeftPanel && !isCompactScreen
   const effectiveShowRightPanel = showRightPanel && !isCompactScreen
@@ -720,10 +754,10 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
     setShowRightPanel(true)
   }, [isCompactScreen])
   const setActiveSessionId = useCallback(
-    (sid: string | null) => {
+    (sid: string | null, options?: { focus?: "start" }) => {
       setActiveSessionIdRaw(sid)
       if (sid) {
-        onSessionChange(sid)
+        onSessionChange(sid, options)
       }
     },
     [onSessionChange],
@@ -767,6 +801,13 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
     if (!activeSession) return
     setActiveSession(activeSession.session_id)
   }, [activeSession, setActiveSession])
+  useEffect(() => {
+    if (!activeSession || activeSession.session_id !== activeSessionId || !effectiveShowLeftPanel) return
+    const frame = window.requestAnimationFrame(() => {
+      activeSessionItemRef.current?.scrollIntoView({ block: "nearest" })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [activeSession, activeSessionId, effectiveShowLeftPanel])
   // Read session intents from session store (auto-generated titles)
   const allStoreSessions = useSessionStore((s) => s.sessions)
   const getSessionTitle = useCallback(
@@ -790,7 +831,7 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
       const bizRoleId = "default"
       setCreatingType(bizRoleId)
       try {
-        const resp = await fetch("/api/sessions", {
+        const resp = await apiFetchResponse("/api/sessions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -853,14 +894,20 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
   const removeSession = useCallback(
     async (session: AgentBoardSession) => {
       try {
-        await fetch(`${API}/projects/${projectId}/sessions/${session.session_id}`, { method: "DELETE" })
+        const response = await apiFetchResponse(
+          `${API}/projects/${projectId}/sessions/${session.session_id}`,
+          { method: "DELETE" },
+        )
+        if (!response.ok) return
         void queryClient.invalidateQueries({ queryKey: ["agent-board", "sessions", projectId] })
         if (activeSessionId === session.session_id) {
           setActiveSessionId(null)
         }
-      } catch { /* ignore */ }
+      } catch {
+        // Keep the conversation visible when the unlink request fails.
+      }
     },
-    [projectId, queryClient, activeSessionId, setActiveSessionId],
+    [activeSessionId, projectId, queryClient, setActiveSessionId],
   )
 
   const factoryExtraTabs = useMemo<ExtraTab[]>(() => {
@@ -925,7 +972,7 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
               disabled={sessionsQuery.isLoading || sessions.length === 0}
               onChange={(event) => {
                 if (event.target.value) {
-                  setActiveSessionId(event.target.value)
+                  setActiveSessionId(event.target.value, { focus: "start" })
                 }
               }}
               className="h-9 w-full min-w-0 truncate rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2.5 text-[13px] font-medium text-[hsl(var(--foreground))] outline-none focus:border-[hsl(var(--ring))]"
@@ -970,8 +1017,8 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
         <>
           <Panel id="project-chat-list" order={1} defaultSize={18} minSize={12} maxSize={24}>
           {/* Session list */}
-          <aside className="h-full overflow-hidden border-r border-[hsl(var(--border))] bg-[#fbfbfc]">
-            <div className="relative flex items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3.5 py-3">
+          <aside className="flex h-full flex-col overflow-hidden border-r border-[hsl(var(--border))] bg-[#fbfbfc]">
+            <div className="relative flex shrink-0 items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3.5 py-3">
               <div>
                 <h3 className="text-[13px] font-extrabold">项目对话</h3>
                 <p className="mt-1 text-[11px] leading-4 text-[hsl(var(--muted-foreground))]">
@@ -988,58 +1035,61 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
               </button>
             </div>
 
-            {sessionsQuery.isLoading ? (
-              <p className="px-3.5 py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">加载中...</p>
-            ) : sessions.length === 0 ? (
-              <p className="px-3.5 py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">
-                还没有对话，点击 + 创建
-              </p>
-            ) : (
-              sessions.map((session) => {
-                const isActive = session.session_id === (activeSession?.session_id ?? null)
-                const isWorkerSession = isWorkerTaskSession(session)
-                const typeLabel = isWorkerSession ? "卡片后台" : displayBizRole(session.biz_role_id)
-                const title = getSessionTitle(session)
-                return (
-                  <div
-                    key={session.session_id}
-                    className={`group flex items-start border-b border-[hsl(var(--border))] ${
-                      isActive ? "bg-[hsl(var(--primary))]/10" : "bg-transparent hover:bg-[hsl(var(--muted))]"
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      className="min-w-0 flex-1 px-3.5 py-3 text-left"
-                      onClick={() => setActiveSessionId(session.session_id)}
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {sessionsQuery.isLoading ? (
+                <p className="px-3.5 py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">加载中...</p>
+              ) : sessions.length === 0 ? (
+                <p className="px-3.5 py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">
+                  还没有对话，点击 + 创建
+                </p>
+              ) : (
+                sessions.map((session) => {
+                  const isActive = session.session_id === (activeSession?.session_id ?? null)
+                  const isWorkerSession = isWorkerTaskSession(session)
+                  const typeLabel = isWorkerSession ? "卡片后台" : displayBizRole(session.biz_role_id)
+                  const title = getSessionTitle(session)
+                  return (
+                    <div
+                      key={session.session_id}
+                      ref={isActive ? activeSessionItemRef : null}
+                      className={`group flex items-start border-b border-[hsl(var(--border))] ${
+                        isActive ? "bg-[hsl(var(--primary))]/10" : "bg-transparent hover:bg-[hsl(var(--muted))]"
+                      }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <strong className="block truncate text-[13px] font-bold">
-                          {title}
-                        </strong>
-                        <span className="shrink-0 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
-                          {typeLabel}
-                        </span>
-                      </div>
-                      <span className="mt-0.5 block text-xs text-[hsl(var(--muted-foreground))]">
-                        {isWorkerSession
-                          ? "任务卡片上的后台对话"
-                          : new Date(session.created_at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}
-                      </span>
-                    </button>
-                    {!isWorkerSession ? (
                       <button
                         type="button"
-                        className="mr-2 mt-3 grid h-5 w-5 shrink-0 place-items-center rounded opacity-0 transition-opacity hover:bg-[hsl(var(--muted))] group-hover:opacity-100"
-                        title="从项目中移除"
-                        onClick={() => void removeSession(session)}
+                        className="min-w-0 flex-1 px-3.5 py-3 text-left"
+                        onClick={() => setActiveSessionId(session.session_id, { focus: "start" })}
                       >
-                        <X size={12} className="text-[hsl(var(--muted-foreground))]" />
+                        <div className="flex items-center justify-between gap-2">
+                          <strong className="block truncate text-[13px] font-bold">
+                            {title}
+                          </strong>
+                          <span className="shrink-0 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted))] px-1.5 py-0.5 text-[10px] text-[hsl(var(--muted-foreground))]">
+                            {typeLabel}
+                          </span>
+                        </div>
+                        <span className="mt-0.5 block text-xs text-[hsl(var(--muted-foreground))]">
+                          {isWorkerSession
+                            ? "任务卡片上的后台对话"
+                            : new Date(session.created_at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                        </span>
                       </button>
-                    ) : null}
-                  </div>
-                )
-              })
-            )}
+                      {!isWorkerSession ? (
+                        <button
+                          type="button"
+                          className="mr-2 mt-3 grid h-5 w-5 shrink-0 place-items-center rounded opacity-0 transition-opacity hover:bg-[hsl(var(--muted))] group-hover:opacity-100"
+                          title="从项目中移除"
+                          onClick={() => void removeSession(session)}
+                        >
+                          <X size={12} className="text-[hsl(var(--muted-foreground))]" />
+                        </button>
+                      ) : null}
+                    </div>
+                  )
+                })
+              )}
+            </div>
           </aside>
           </Panel>
           <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
@@ -1070,6 +1120,8 @@ function ChatPanel({ projectId, project, urlSessionId, onSessionChange }: { proj
                 await updateBoardTask(projectId, taskId, { title: nextTitle })
                 void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
               }}
+              scrollToStartKey={focus === "start" ? `${activeSession.session_id}:start` : null}
+              scrollToEntryKey={targetTurnId}
               onTaskDescriptionChange={async (taskId, nextDescription) => {
                 await updateBoardTask(projectId, taskId, { description: nextDescription })
                 void queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
@@ -1115,6 +1167,8 @@ function SessionPreview({
   onTaskDescriptionChange,
   surface = "card",
   layoutControls,
+  scrollToStartKey,
+  scrollToEntryKey,
 }: {
   session: AgentBoardSession
   title: string
@@ -1124,6 +1178,8 @@ function SessionPreview({
   onTaskDescriptionChange: (taskId: number, nextDescription: string) => Promise<void>
   surface?: "card" | "embedded"
   layoutControls?: React.ReactNode
+  scrollToStartKey?: string | null
+  scrollToEntryKey?: string | null
 }) {
   const setActiveSession = useSessionStore((s) => s.setActiveSession)
   const patchSession = useSessionStore((s) => s.patchSession)
@@ -1139,13 +1195,9 @@ function SessionPreview({
   const isWorkerSession = isWorkerTaskSession(session)
 
   useEffect(() => {
-    if (activeSessionId !== sessionId) {
-      setActiveSession(sessionId)
-    }
-    if (isWorkerSession) {
-      patchSession(sessionId, { viewer_role: "viewer" })
-    }
-  }, [sessionId, activeSessionId, setActiveSession, isWorkerSession, patchSession])
+    setActiveSession(sessionId)
+    patchSession(sessionId, { viewer_role: isWorkerSession ? "viewer" : "owner" })
+  }, [isWorkerSession, sessionId, setActiveSession, patchSession])
 
   const ready = activeSessionId === sessionId
 
@@ -1261,7 +1313,11 @@ function SessionPreview({
             加载中...
           </div>
         ) : (
-          <CenterPanel onBeforeSend={isWorkerSession ? undefined : onBeforeSend} />
+          <CenterPanel
+            onBeforeSend={isWorkerSession ? undefined : onBeforeSend}
+            scrollToStartKey={scrollToStartKey}
+            scrollToEntryKey={scrollToEntryKey}
+          />
         )}
       </div>
     </div>

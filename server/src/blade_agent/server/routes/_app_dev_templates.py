@@ -1,0 +1,241 @@
+"""Blade Hub template integration helpers for App Dev."""
+
+from __future__ import annotations
+
+from pathlib import PurePosixPath
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+from fastapi import HTTPException
+from pydantic import BaseModel, Field
+
+from blade_agent.host.skills.registry_url import normalized_registry_url
+
+HUB_TEMPLATE_TIMEOUT = 30.0
+MAX_TEMPLATE_ZIP_SIZE = 150 * 1024 * 1024
+
+
+class SoftwareFactoryTemplateCategory(BaseModel):
+    id: str
+    label: str
+
+
+class SoftwareFactoryTemplateBadge(BaseModel):
+    text: str | None = None
+    color: str | None = None
+
+
+class SoftwareFactoryTemplateMeta(BaseModel):
+    stack: list[str] = Field(default_factory=list)
+    fit: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+    difficulty: str | None = None
+    estimated_minutes: int | None = None
+    author: str | None = None
+    updated_at: str | None = None
+
+
+class SoftwareFactoryTemplateCoverImage(BaseModel):
+    path: str | None = None
+    alt: str | None = None
+
+
+class SoftwareFactoryTemplateDemoVideo(BaseModel):
+    path: str | None = None
+    mime_type: str | None = None
+    size_bytes: int | None = None
+    duration_seconds: int | None = None
+    poster: str | None = None
+    title: str | None = None
+    description: str | None = None
+
+
+class SoftwareFactoryTemplateScreenshot(BaseModel):
+    path: str | None = None
+    title: str | None = None
+
+
+class SoftwareFactoryTemplateMedia(BaseModel):
+    cover: SoftwareFactoryTemplateCoverImage | None = None
+    demo_video: SoftwareFactoryTemplateDemoVideo | None = None
+    screenshots: list[SoftwareFactoryTemplateScreenshot] = Field(default_factory=list)
+
+
+class SoftwareFactoryTemplateUsageStep(BaseModel):
+    step: int = 0
+    title: str = ""
+    description: str | None = None
+
+
+class SoftwareFactoryTemplateAgent(BaseModel):
+    key: str | None = None
+    name: str = ""
+    role: str | None = None
+    description: str | None = None
+    default: bool = False
+
+
+class SoftwareFactoryTemplateOutput(BaseModel):
+    type: str | None = None
+    name: str = ""
+    description: str | None = None
+
+
+class SoftwareFactoryTemplateSummary(BaseModel):
+    slug: str
+    title: str
+    summary: str = ""
+    category: SoftwareFactoryTemplateCategory
+    badge: SoftwareFactoryTemplateBadge | None = None
+    meta: SoftwareFactoryTemplateMeta = Field(
+        default_factory=SoftwareFactoryTemplateMeta
+    )
+    cover: str | None = None
+    order: int = 0
+
+
+class SoftwareFactoryTemplateDetail(SoftwareFactoryTemplateSummary):
+    description: str = ""
+    media: SoftwareFactoryTemplateMedia = Field(
+        default_factory=SoftwareFactoryTemplateMedia
+    )
+    included: list[str] = Field(default_factory=list)
+    usage_steps: list[SoftwareFactoryTemplateUsageStep] = Field(default_factory=list)
+    creation: dict[str, Any] | None = None
+    capabilities: list[str] = Field(default_factory=list)
+    agents: list[SoftwareFactoryTemplateAgent] = Field(default_factory=list)
+    outputs: list[SoftwareFactoryTemplateOutput] = Field(default_factory=list)
+
+
+class SoftwareFactoryTemplateListResponse(BaseModel):
+    items: list[SoftwareFactoryTemplateSummary]
+    total: int
+    offset: int
+    limit: int
+
+
+def _hub_base_url() -> str:
+    base_url = normalized_registry_url()
+    if not base_url:
+        raise HTTPException(503, "模板中心地址未配置，请设置 BLADE_HUB_URL")
+    return base_url
+
+
+def _hub_api_url(path: str) -> str:
+    return f"{_hub_base_url()}/api/software-factory{path}"
+
+
+def _raise_hub_error(exc: httpx.HTTPStatusError) -> None:
+    status = exc.response.status_code
+    if status == 404:
+        raise HTTPException(404, "模板不存在") from exc
+    raise HTTPException(502, "模板中心暂时不可用，请稍后重试") from exc
+
+
+def _hub_get_json(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    try:
+        with httpx.Client(
+            timeout=HUB_TEMPLATE_TIMEOUT, follow_redirects=True
+        ) as client:
+            response = client.get(_hub_api_url(path), params=params)
+            response.raise_for_status()
+            payload = response.json()
+    except httpx.HTTPStatusError as exc:
+        _raise_hub_error(exc)
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(502, "模板中心暂时不可用，请稍后重试") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(502, "模板中心返回了无法识别的数据")
+    return payload
+
+
+def list_hub_templates(offset: int, limit: int) -> SoftwareFactoryTemplateListResponse:
+    payload = _hub_get_json("", {"offset": offset, "limit": limit})
+    if "items" not in payload and "templates" in payload:
+        payload = {**payload, "items": payload["templates"]}
+    return SoftwareFactoryTemplateListResponse.model_validate(payload)
+
+
+def get_hub_template(slug: str) -> SoftwareFactoryTemplateDetail:
+    payload = _hub_get_json(f"/{quote(slug, safe='')}")
+    return SoftwareFactoryTemplateDetail.model_validate(payload)
+
+
+def download_hub_template(slug: str) -> bytes:
+    try:
+        with httpx.Client(
+            timeout=HUB_TEMPLATE_TIMEOUT, follow_redirects=True
+        ) as client:
+            with client.stream(
+                "GET", _hub_api_url(f"/{quote(slug, safe='')}/download")
+            ) as response:
+                response.raise_for_status()
+                content_length = response.headers.get("content-length")
+                if content_length is not None:
+                    try:
+                        if int(content_length) > MAX_TEMPLATE_ZIP_SIZE:
+                            raise HTTPException(413, "模板文件过大")
+                    except ValueError:
+                        pass
+
+                content = bytearray()
+                for chunk in response.iter_bytes():
+                    if len(content) + len(chunk) > MAX_TEMPLATE_ZIP_SIZE:
+                        raise HTTPException(413, "模板文件过大")
+                    content.extend(chunk)
+    except httpx.HTTPStatusError as exc:
+        _raise_hub_error(exc)
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, "模板中心暂时不可用，请稍后重试") from exc
+    return bytes(content)
+
+
+def _safe_zip_parts(raw_name: str) -> tuple[str, ...]:
+    normalized = raw_name.replace("\\", "/")
+    pure_path = PurePosixPath(normalized)
+    if pure_path.is_absolute():
+        raise HTTPException(400, "模板压缩包包含不安全路径")
+    parts = tuple(part for part in pure_path.parts if part not in {"", "."})
+    if not parts or any(part == ".." for part in parts):
+        raise HTTPException(400, "模板压缩包包含不安全路径")
+    return parts
+
+
+def fetch_hub_template_media(
+    slug: str,
+    media_path: str,
+    range_header: str | None = None,
+) -> tuple[bytes, int, str | None, dict[str, str]]:
+    parts = _safe_zip_parts(media_path)
+    safe_media_path = "/".join(parts)
+    headers: dict[str, str] = {}
+    if range_header:
+        headers["Range"] = range_header
+    try:
+        with httpx.Client(
+            timeout=HUB_TEMPLATE_TIMEOUT, follow_redirects=True
+        ) as client:
+            response = client.get(
+                _hub_api_url(
+                    f"/{quote(slug, safe='')}/media/{quote(safe_media_path, safe='/')}"
+                ),
+                headers=headers,
+            )
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, "模板中心暂时不可用，请稍后重试") from exc
+    if response.status_code == 404:
+        raise HTTPException(404, "模板素材不存在")
+    if response.status_code not in {200, 206}:
+        raise HTTPException(502, "模板素材暂时不可用")
+    passthrough: dict[str, str] = {"X-Content-Type-Options": "nosniff"}
+    for key in ("content-range", "accept-ranges", "cache-control", "etag"):
+        value = response.headers.get(key)
+        if value:
+            passthrough[key] = value
+    return (
+        response.content,
+        response.status_code,
+        response.headers.get("content-type"),
+        passthrough,
+    )

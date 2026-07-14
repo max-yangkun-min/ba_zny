@@ -20,6 +20,8 @@ export interface ChatViewProps extends ChatViewCustomization {
   inputLabel?: string
   onDoubleEscape?: (anchorRect: DOMRect | null) => void
   composerHint?: ReactNode
+  scrollToStartKey?: string | null
+  scrollToEntryKey?: string | null
 }
 
 export function ChatView({
@@ -33,6 +35,8 @@ export function ChatView({
   inputLabel,
   onDoubleEscape,
   composerHint,
+  scrollToStartKey,
+  scrollToEntryKey,
   classNames,
   components,
   renderers,
@@ -99,6 +103,8 @@ export function ChatView({
         sessionStatus={sessionStatus}
         onConfirmPlan={isViewer ? undefined : onConfirmPlan}
         customization={customization}
+        scrollToStartKey={scrollToStartKey}
+        scrollToEntryKey={scrollToEntryKey}
       />
       {!isViewer && (
         <ChatInput

@@ -1,7 +1,7 @@
 """baseline server platform tables
 
 Revision ID: ae1993716782
-Revises: 
+Revises:
 Create Date: 2026-07-09 15:53:57.277920
 """
 from typing import Sequence, Union

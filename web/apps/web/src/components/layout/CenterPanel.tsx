@@ -18,6 +18,8 @@ interface CenterPanelProps {
   chatInputLabel?: string
   onDoubleEscape?: (anchorRect: DOMRect | null) => void
   composerHint?: ReactNode
+  scrollToStartKey?: string | null
+  scrollToEntryKey?: string | null
 }
 
 export function CenterPanel({
@@ -27,6 +29,8 @@ export function CenterPanel({
   chatInputLabel,
   onDoubleEscape,
   composerHint,
+  scrollToStartKey,
+  scrollToEntryKey,
 }: CenterPanelProps = {}) {
   const storeActiveSessionId = useSessionStore((s) => s.activeSessionId)
   const activeSessionId = sessionIdOverride ?? storeActiveSessionId
@@ -90,6 +94,8 @@ export function CenterPanel({
         inputLabel={chatInputLabel}
         onDoubleEscape={onDoubleEscape}
         composerHint={composerHint}
+        scrollToStartKey={scrollToStartKey}
+        scrollToEntryKey={scrollToEntryKey}
         onResyncSkills={() => void resync()}
         isResyncingSkills={isResyncing}
         canShareSession={

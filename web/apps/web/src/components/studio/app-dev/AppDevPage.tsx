@@ -1,13 +1,13 @@
 import {
   apiFetchResponse,
+  appDevTemplatesApi,
   envBucketsApi,
-  resolveEffectiveTheme,
+  sessionsApi,
   useAuthStore,
   useSessionStore,
-  useUiStore,
+  useUiBridgeStore,
 } from "@blade-hq/agent-kit/react"
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { HeaderActions } from "@/components/layout/HeaderActions"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import {
@@ -18,6 +18,7 @@ import {
   Download,
   FileText,
   FolderOpen,
+  Home,
   Info,
   Loader2,
   MessageSquare,
@@ -25,13 +26,15 @@ import {
   Pencil,
   Plus,
   Search,
+  Star,
   Trash2,
   Upload,
   X,
 } from "lucide-react"
 import { VersionBadge } from "@/components/layout/VersionBadge"
 import { ExportProjectDialog, ImportProjectDialog } from "./ProjectImportExport"
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { isSystemGeneratedPrompt, turnTextSummary } from "./project-history"
+import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { flushSync } from "react-dom"
 import { toast } from "sonner"
 import { useLocation, useRoute } from "wouter"
@@ -50,6 +53,7 @@ interface AppDevProject {
   status: "running" | "pending" | "stopped"
   created_at: string
   updated_at: string
+  is_favorite: boolean
   initialization_session_id?: string
 }
 
@@ -69,6 +73,18 @@ interface AppDevProjectSession {
   created_at: string
 }
 
+interface AppDevProjectHistoryItem {
+  id: string
+  project_id: number
+  session_id: string
+  anchor_turn_id: string | null
+  session_type: string
+  biz_role_id: string
+  summary: string
+  created_at: string
+  sequence: number
+}
+
 interface UploadedFileEntry {
   key: string
   type: "folder" | "file"
@@ -78,16 +94,60 @@ interface UploadedFileEntry {
   indices: number[]
 }
 
+function toText(value: unknown): string {
+  return typeof value === "string" ? value : value == null ? "" : String(value)
+}
+
+function toProject(raw: unknown): AppDevProject | null {
+  if (!raw || typeof raw !== "object") return null
+  const item = raw as Record<string, unknown>
+  const id = Number(item.id)
+  if (!Number.isFinite(id)) return null
+  const status = toText(item.status)
+  return {
+    id,
+    name: toText(item.name) || `项目 ${id}`,
+    description: toText(item.description),
+    dir_path: toText(item.dir_path),
+    gitea_repo: toText(item.gitea_repo),
+    status: status === "running" || status === "stopped" ? status : "pending",
+    created_at: toText(item.created_at),
+    updated_at: toText(item.updated_at),
+    is_favorite: item.is_favorite === true || item.is_favorite === 1,
+    initialization_session_id: toText(item.initialization_session_id) || undefined,
+  }
+}
+
+function toTask(raw: unknown): AppDevTask | null {
+  if (!raw || typeof raw !== "object") return null
+  const item = raw as Record<string, unknown>
+  const id = Number(item.id)
+  if (!Number.isFinite(id)) return null
+  const status = toText(item.status)
+  return {
+    id,
+    status:
+      status === "running" ||
+      status === "review" ||
+      status === "done" ||
+      status === "archive"
+        ? status
+        : "todo",
+  }
+}
+
 async function fetchProjects(): Promise<AppDevProject[]> {
   const resp = await apiFetchResponse(`${API}/projects`)
   if (!resp.ok) throw new Error("项目列表加载失败")
-  return resp.json()
+  const data: unknown = await resp.json()
+  return Array.isArray(data) ? data.map(toProject).filter((item): item is AppDevProject => Boolean(item)) : []
 }
 
 async function fetchProjectTasks(projectId: number): Promise<AppDevTask[]> {
   const resp = await apiFetchResponse(`${API}/projects/${projectId}/board-tasks`)
   if (!resp.ok) return []
-  return resp.json()
+  const data: unknown = await resp.json()
+  return Array.isArray(data) ? data.map(toTask).filter((item): item is AppDevTask => Boolean(item)) : []
 }
 
 async function fetchProjectSessions(projectId: number): Promise<AppDevProjectSession[]> {
@@ -139,6 +199,65 @@ async function updateProject(id: number, payload: { name: string; description: s
 async function deleteProject(id: number): Promise<void> {
   const resp = await apiFetchResponse(`${API}/projects/${id}`, { method: "DELETE" })
   if (!resp.ok) throw new Error("项目删除失败")
+}
+
+async function setProjectFavorite(id: number, isFavorite: boolean): Promise<AppDevProject> {
+  const resp = await apiFetchResponse(`${API}/projects/${id}/favorite`, {
+    method: isFavorite ? "PUT" : "DELETE",
+  })
+  if (!resp.ok) throw new Error(isFavorite ? "收藏失败" : "取消收藏失败")
+  const project = toProject(await resp.json())
+  if (!project) throw new Error("项目状态读取失败")
+  return project
+}
+
+function projectPromptTitle(prompt: string) {
+  const text = prompt.trim().replace(/\s+/g, " ")
+  return text ? text.slice(0, 36) : "新对话"
+}
+
+function stashProjectPrompt(sessionId: string, prompt: string) {
+  const text = prompt.trim()
+  if (!text) return
+  const bridgeStore = useUiBridgeStore.getState()
+  bridgeStore.addDraftAppend(sessionId, text)
+  bridgeStore.addSendRequest(sessionId)
+  if (typeof window === "undefined") return
+  localStorage.setItem(
+    `agent-board-project-session-init:${sessionId}`,
+    JSON.stringify({ draftAppend: text, send: true }),
+  )
+}
+
+async function createProjectConversation(projectId: number, prompt: string): Promise<string> {
+  const solutionId = APP_DEV_SOLUTION_ID
+  const bizRoleId = "default"
+  const title = projectPromptTitle(prompt)
+  const sessionResp = await apiFetchResponse("/api/sessions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      intent: title,
+      solution_id: solutionId,
+      biz_role_id: bizRoleId,
+      is_persistent: true,
+    }),
+  })
+  if (!sessionResp.ok) throw new Error("创建项目对话失败")
+  const { session_id: sessionId } = (await sessionResp.json()) as { session_id: string }
+  const registerResp = await apiFetchResponse(`${API}/projects/${projectId}/sessions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      session_id: sessionId,
+      session_type: "conversation",
+      label: title,
+      solution_id: solutionId,
+      biz_role_id: bizRoleId,
+    }),
+  })
+  if (!registerResp.ok) throw new Error("关联项目对话失败")
+  return sessionId
 }
 
 async function collectDroppedFiles(dataTransfer: DataTransfer): Promise<File[]> {
@@ -313,6 +432,187 @@ function projectInitial(name: string) {
   return Array.from(name.trim())[0] ?? "项"
 }
 
+
+interface FactoryTemplate {
+  id: string
+  sourceSlug?: string
+  badge: string
+  badgeColor?: string | null
+  title: string
+  catLabel: string
+  categoryId?: string
+  stack: string
+  stackItems: string[]
+  fit: string
+  fitItems: string[]
+  tags: string[]
+  tagline: string
+  descLead: string
+  descBody: string
+  included: string[]
+  prompt: string
+  coverUrl?: string
+  difficulty?: string | null
+  estimatedMinutes?: number | null
+}
+
+const FACTORY_TEMPLATES: FactoryTemplate[] = [
+  {
+    id: "agent-business",
+    badge: "智",
+    badgeColor: "#8b5cf6",
+    title: "智能体业务系统",
+    catLabel: "含智能体",
+    categoryId: "agent",
+    stack: "前后端 + 智能体编排",
+    stackItems: ["前后端", "智能体编排"],
+    fit: "需要多步计算并留痕的业务",
+    fitItems: ["多步计算", "业务留痕"],
+    tags: ["智能体", "报告"],
+    tagline: "对话驱动的业务系统：智能体自动完成多步推演与计算，并产出可复核的报告。",
+    descLead: "像和同事对话一样，把业务流程交给智能体一步步推进，全程可追溯、可复核。",
+    descBody:
+      "这是一套智能体原生的业务系统骨架。用户用自然语言下达目标，智能体按预置技能把任务拆解成多个步骤，逐步取数、计算、决策，并把每一步的中间数据都留痕在过程记录里。最终自动汇总成一份结构化报告。",
+    included: ["预置智能体与技能框架", "多步骤推演 / 计算流程", "中间数据可复核面板", "结构化报告与一键导出"],
+    prompt: "帮我做一个带智能体的业务系统：支持对话提交目标，自动拆解步骤、执行计算，并生成可复核报告。",
+  },
+  {
+    id: "fullstack-start",
+    badge: "全",
+    badgeColor: "#f59e0b",
+    title: "全栈应用起步模板",
+    catLabel: "前后端",
+    categoryId: "fullstack",
+    stack: "React + Node + DB",
+    stackItems: ["React", "Node", "DB"],
+    fit: "从零开始的业务应用",
+    fitItems: ["业务应用", "快速起步"],
+    tags: ["全栈", "登录"],
+    tagline: "登录、数据表、增删改查接口，一套可直接部署的前后端骨架。",
+    descLead: "从零搭应用最省事的起点，登录到接口都给你铺好，改改就能上线。",
+    descBody:
+      "一套开箱即用的前后端骨架：前端有登录页、列表页和表单页，后端配好了数据表和一组标准的增删改查接口，部署脚本也一并附上。",
+    included: ["用户登录与权限", "数据表与增删改查", "REST 接口骨架", "前端列表 / 表单页", "一键部署配置"],
+    prompt: "基于全栈应用起步模板创建一个业务系统，包含登录、数据列表、表单和基础接口。",
+  },
+  {
+    id: "admin-console",
+    badge: "管",
+    badgeColor: "#10b981",
+    title: "内部管理后台",
+    catLabel: "前后端",
+    categoryId: "admin",
+    stack: "React + Node",
+    stackItems: ["React", "Node"],
+    fit: "内部运营 / 管理场景",
+    fitItems: ["内部运营", "权限管理"],
+    tags: ["后台", "表格"],
+    tagline: "带角色权限的管理后台，菜单、表格、表单开箱即用。",
+    descLead: "团队内部用的管理后台，权限、菜单、表格都是现成的。",
+    descBody:
+      "面向内部运营和管理场景的后台模板：左侧菜单、顶部导航、可配置的角色权限，配合成套的表格与表单组件。",
+    included: ["角色与权限管理", "可配置菜单导航", "数据表格与筛选", "新增 / 编辑表单", "操作日志"],
+    prompt: "基于内部管理后台模板创建一个运营后台，包含角色权限、菜单、表格筛选和新增编辑表单。",
+  },
+  {
+    id: "data-dashboard",
+    badge: "看",
+    badgeColor: "#3b82f6",
+    title: "数据看板",
+    catLabel: "前后端",
+    categoryId: "dashboard",
+    stack: "React + 图表库",
+    stackItems: ["React", "图表库"],
+    fit: "指标监控与展示",
+    fitItems: ["指标监控", "数据展示"],
+    tags: ["看板", "图表"],
+    tagline: "指标卡片配图表的可视化看板，接上数据源即可展示。",
+    descLead: "把关键指标一屏看清，接上数据就能用。",
+    descBody:
+      "一套数据可视化看板模板：顶部是关键指标卡片，下面是折线、柱状、占比等常见图表，支持时间与维度筛选。",
+    included: ["关键指标卡片", "折线 / 柱状 / 占比图表", "时间与维度筛选", "数据源接入配置"],
+    prompt: "基于数据看板模板创建一个指标监控页面，包含指标卡、趋势图、维度筛选和数据源接入。",
+  },
+]
+
+type HubTemplateSummary = Awaited<ReturnType<typeof appDevTemplatesApi.list>>["items"][number]
+
+function firstTextChar(text: string, fallback = "模") {
+  return Array.from(text.trim())[0] ?? fallback
+}
+
+function hubTemplateToFactoryTemplate(template: HubTemplateSummary): FactoryTemplate {
+  const stackItems = template.meta.stack.filter(Boolean)
+  const fitItems = template.meta.fit.filter(Boolean)
+  const tags = template.meta.tags.filter(Boolean)
+  const stack = stackItems.length > 0 ? stackItems.join(" + ") : template.category.label
+  const fit = fitItems.length > 0 ? fitItems.slice(0, 3).join(" / ") : template.category.label
+  const tagline = template.summary || template.title
+  const included = [
+    ...stackItems.slice(0, 4),
+    ...fitItems.slice(0, 3),
+    ...tags.slice(0, 3),
+  ].filter(Boolean)
+  return {
+    id: template.slug,
+    sourceSlug: template.slug,
+    badge: template.badge?.text || firstTextChar(template.title),
+    badgeColor: template.badge?.color,
+    title: template.title,
+    catLabel: template.category.label,
+    categoryId: template.category.id,
+    stack,
+    stackItems,
+    fit,
+    fitItems,
+    tags,
+    tagline,
+    descLead: tagline,
+    descBody: tagline,
+    included: included.length > 0 ? Array.from(new Set(included)) : ["模板代码", "项目说明", "初始化资料"],
+    prompt: `基于「${template.title}」模板创建一个可运行项目。请先阅读模板文件，保留模板结构，再根据我的业务目标继续完善。`,
+    coverUrl: template.cover ? appDevTemplatesApi.getMediaUrl(template.slug, template.cover) : undefined,
+    difficulty: template.meta.difficulty,
+    estimatedMinutes: template.meta.estimated_minutes,
+  }
+}
+
+const DIFFICULTY_LABELS: Record<string, string> = {
+  easy: "简单",
+  medium: "中等",
+  advanced: "进阶",
+}
+
+const CAPABILITY_LABELS: Record<string, string> = {
+  agent_workflow: "智能体流程",
+  rule_validation: "规则校验",
+  schedule_optimization: "排班优化",
+  step_trace: "过程留痕",
+  report_export: "报告导出",
+  dashboard: "数据看板",
+  data_source: "数据接入",
+}
+
+function difficultyLabel(value?: string | null) {
+  if (!value) return ""
+  return DIFFICULTY_LABELS[value] ?? value
+}
+
+function formatMinutes(minutes?: number | null) {
+  return minutes ? `约 ${minutes} 分钟` : ""
+}
+
+function capabilityLabel(value: string) {
+  return CAPABILITY_LABELS[value] ?? value.replaceAll("_", " ")
+}
+
+function compactText(items: Array<string | undefined | null>, fallback = "模板") {
+  const value = items.find((item) => item?.trim())
+  return value?.trim() ?? fallback
+}
+
+const TEMPLATE_PROMPT_CHIPS = ["值班排班系统", "巡检工单", "客户管理 CRM", "数据看板"]
+
 const CARD_ACCENTS = [
   "bg-blue-600 text-white",
   "bg-indigo-600 text-white",
@@ -323,6 +623,53 @@ const CARD_ACCENTS = [
   "bg-slate-400 text-white",
   "bg-green-500 text-white",
 ]
+
+
+
+async function fetchProjectHistoryItems(projectId: number): Promise<AppDevProjectHistoryItem[]> {
+  const sessions = (await fetchProjectSessions(projectId)).filter(
+    (session) => session.session_type !== "agent_board_task",
+  )
+  const itemGroups = await Promise.all(
+    sessions.map(async (session) => {
+      try {
+        const turns = await sessionsApi.getSessionTurns(session.session_id)
+        const userTurns = turns.filter(
+          (turn) =>
+            turn.loop_id === "root" &&
+            turn.role === "user" &&
+            turn.turn_id &&
+            turn.blocks?.some((block) => block.type === "text"),
+        )
+        const items = userTurns.flatMap((turn, index) => {
+          const summary = turnTextSummary(turn)
+          if (!summary || isSystemGeneratedPrompt(summary)) return []
+          return [
+            {
+              id: `${session.session_id}:${turn.turn_id}`,
+              project_id: session.project_id,
+              session_id: session.session_id,
+              anchor_turn_id: turn.turn_id,
+              session_type: session.session_type,
+              biz_role_id: session.biz_role_id,
+              summary,
+              created_at: turn.started_at || session.created_at,
+              sequence: typeof turn.sequence === "number" ? turn.sequence : index + 1,
+            },
+          ]
+        })
+        return items
+      } catch {
+        return []
+      }
+    }),
+  )
+  return itemGroups.flat().sort((a, b) => {
+    const timeDelta = Date.parse(b.created_at) - Date.parse(a.created_at)
+    if (timeDelta !== 0) return timeDelta
+    return b.sequence - a.sequence
+  })
+}
 
 function summarizeTasks(tasks: AppDevTask[] | undefined, project: AppDevProject) {
   const total = tasks?.length ?? 0
@@ -370,11 +717,12 @@ export function AppDevPage() {
   const queryClient = useQueryClient()
   const user = useAuthStore((state) => state.user)
   const logout = useAuthStore((state) => state.logout)
-  const theme = useUiStore((state) => state.theme)
-  const effectiveTheme = resolveEffectiveTheme(theme)
   const [query, setQuery] = useState("")
   const [sortBy, setSortBy] = useState<"created" | "name">("created")
-  const [createOpen, setCreateOpen] = useState(isNewRoute)
+  const [selectedTemplateId, setSelectedTemplateId] = useState(FACTORY_TEMPLATES[0]?.id ?? "")
+  const [detailTemplateId, setDetailTemplateId] = useState<string | null>(null)
+  const [factoryActiveSection, setFactoryActiveSection] = useState<"home" | "projects" | "templates">("home")
+  const [createOpen, setCreateOpen] = useState(false)
   const [openMenuProjectId, setOpenMenuProjectId] = useState<number | null>(null)
   const [editingProject, setEditingProject] = useState<AppDevProject | null>(null)
   const [editName, setEditName] = useState("")
@@ -399,9 +747,11 @@ export function AppDevPage() {
 
   useEffect(() => {
     if (isNewRoute) {
-      setCreateOpen(true)
+      setDetailTemplateId(null)
+      setFactoryActiveSection("home")
+      navigate("/projects")
     }
-  }, [isNewRoute])
+  }, [isNewRoute, navigate])
 
   useEffect(() => {
     isParsingUploadRef.current = isParsingUpload
@@ -510,6 +860,24 @@ export function AppDevPage() {
     queryFn: fetchProjects,
   })
 
+  const hubTemplatesQuery = useQuery({
+    queryKey: ["app-dev", "templates"],
+    queryFn: () => appDevTemplatesApi.list({ limit: 100 }),
+    staleTime: 5 * 60 * 1000,
+  })
+
+  const templates = useMemo(() => {
+    const items = hubTemplatesQuery.data?.items ?? []
+    return items.length > 0 ? items.map(hubTemplateToFactoryTemplate) : FACTORY_TEMPLATES
+  }, [hubTemplatesQuery.data?.items])
+
+  useEffect(() => {
+    if (templates.length === 0) return
+    if (!templates.some((template) => template.id === selectedTemplateId)) {
+      setSelectedTemplateId(templates[0]?.id ?? "")
+    }
+  }, [selectedTemplateId, templates])
+
   const projects = projectsQuery.data ?? []
   const taskQueries = useQueries({
     queries: projects.map((project) => ({
@@ -526,6 +894,27 @@ export function AppDevPage() {
     })
     return map
   }, [projects, taskQueries])
+
+  const sidebarProjects = useMemo(() => projects.slice(0, 3), [projects])
+  const favoriteProjects = useMemo(
+    () => projects.filter((project) => project.is_favorite),
+    [projects],
+  )
+  const sidebarHistoryQueries = useQueries({
+    queries: sidebarProjects.map((project) => ({
+      queryKey: ["agent-board", "project-history", project.id, "sidebar"],
+      queryFn: () => fetchProjectHistoryItems(project.id),
+      enabled: sidebarProjects.length > 0,
+      staleTime: 30_000,
+    })),
+  })
+  const historyItemsByProjectId = useMemo(() => {
+    const map = new Map<number, AppDevProjectHistoryItem[]>()
+    sidebarProjects.forEach((project, index) => {
+      map.set(project.id, sidebarHistoryQueries[index]?.data ?? [])
+    })
+    return map
+  }, [sidebarProjects, sidebarHistoryQueries])
 
   const deletingProjectSessionsQuery = useQuery({
     queryKey: ["agent-board", "sessions", deletingProject?.id],
@@ -544,7 +933,8 @@ export function AppDevPage() {
     return Array.from(new Set(dirs))
   }, [deletingProject, deletingProjectSessionsQuery.data])
 
-  const projectName = projectNameInput.trim() || projectRequirement.trim() || "新建项目"
+  const projectName =
+    projectNameInput.trim() || projectPromptTitle(projectRequirement).replace(/^新对话$/, "") || "新建项目"
   const folderName = nameToFolderName(projectName) || "新建项目"
   const newProjectPath = `/root/${folderName}`
 
@@ -677,6 +1067,97 @@ export function AppDevPage() {
     },
   })
 
+  const favoriteMutation = useMutation({
+    mutationFn: (payload: { id: number; isFavorite: boolean }) =>
+      setProjectFavorite(payload.id, payload.isFavorite),
+    onSuccess: async (project) => {
+      await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
+      toast.success(project.is_favorite ? "已收藏项目" : "已取消收藏")
+    },
+    onError: (error) => {
+      toast.error(error instanceof Error ? error.message : "操作失败")
+    },
+  })
+
+  const projectPromptMutation = useMutation({
+    mutationFn: async (payload: { projectId: number; prompt: string }) => {
+      const sessionId = await createProjectConversation(payload.projectId, payload.prompt)
+      return { ...payload, sessionId }
+    },
+    onSuccess: async ({ projectId, prompt, sessionId }) => {
+      const now = new Date().toISOString()
+      const title = projectPromptTitle(prompt)
+      useSessionStore.getState().registerCreatedSession(
+        {
+          id: sessionId,
+          intent: title,
+          status: "created",
+          created_at: now,
+          updated_at: now,
+          solution_id: APP_DEV_SOLUTION_ID,
+          biz_role_id: "default",
+          is_persistent: true,
+        },
+        "executing",
+      )
+      useSessionStore.getState().setMode(sessionId, "executing")
+      stashProjectPrompt(sessionId, prompt)
+      await queryClient.invalidateQueries({ queryKey: ["agent-board", "sessions", projectId] })
+      navigate(`/p/${projectId}/chat/${sessionId}`)
+    },
+    onError: (error) => {
+      toast.error(error instanceof Error ? error.message : "创建项目对话失败")
+    },
+  })
+
+  const useTemplateCreateMutation = useMutation({
+    mutationFn: async (template: FactoryTemplate) => {
+      if (!template.sourceSlug) {
+        return createAppDevProject({
+          name: template.title,
+          description: template.tagline,
+          dir_path: `/root/${nameToFolderName(template.title) || template.id}`,
+          create_mode: "blank",
+        })
+      }
+      const response = await apiFetchResponse(
+        `/api/app-dev/templates/${encodeURIComponent(template.sourceSlug)}/download`,
+      )
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({ detail: "模板下载失败" }))
+        throw new Error(body.detail ?? "模板下载失败")
+      }
+      const blob = await response.blob()
+      const file = new File([blob], `${template.sourceSlug}.zip`, { type: "application/zip" })
+      return createAppDevProject(
+        {
+          name: template.title,
+          description: template.tagline,
+          dir_path: `/root/${nameToFolderName(template.title) || template.sourceSlug}`,
+          create_mode: "blank",
+        },
+        undefined,
+        file,
+      )
+    },
+    onSuccess: async (project) => {
+      const now = new Date().toISOString()
+      if (project.initialization_session_id) {
+        useSessionStore.getState().registerCreatedSession(
+          { id: project.initialization_session_id, intent: project.name, status: "created", created_at: now, updated_at: now, solution_id: APP_DEV_SOLUTION_ID },
+          "executing",
+        )
+        useSessionStore.getState().setMode(project.initialization_session_id, "executing")
+      }
+      await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
+      toast.success("已基于模板创建项目")
+      navigate(project.initialization_session_id ? `/p/${project.id}/chat/${project.initialization_session_id}` : `/p/${project.id}/chat`)
+    },
+    onError: (error) => {
+      toast.error(error instanceof Error ? error.message : "模板创建失败")
+    },
+  })
+
   const startRenameProject = useCallback((project: AppDevProject) => {
     setOpenMenuProjectId(null)
     setEditingProject(project)
@@ -689,6 +1170,25 @@ export function AppDevPage() {
     setDeletingProject(project)
   }, [])
 
+
+  const selectedTemplate = useMemo(
+    () => templates.find((template) => template.id === selectedTemplateId) ?? templates[0],
+    [selectedTemplateId, templates],
+  )
+  const detailTemplate = useMemo(
+    () => templates.find((template) => template.id === detailTemplateId) ?? null,
+    [detailTemplateId, templates],
+  )
+
+  const openTemplateCreate = useCallback((template: FactoryTemplate) => {
+    if (template.sourceSlug) {
+      useTemplateCreateMutation.mutate(template)
+      return
+    }
+    setProjectNameInput(template.title)
+    setProjectRequirement(template.prompt)
+    setCreateOpen(true)
+  }, [useTemplateCreateMutation])
 
   const visibleProjects = useMemo(() => {
     const keyword = query.trim().toLowerCase()
@@ -712,103 +1212,201 @@ export function AppDevPage() {
     0,
   )
 
+  const openFactoryHome = useCallback(() => {
+    setDetailTemplateId(null)
+    setFactoryActiveSection("home")
+    window.setTimeout(() => {
+      document.getElementById("factory-hero-section")?.scrollIntoView({ behavior: "smooth", block: "start" })
+    }, 0)
+  }, [])
+
+  const openProjectsPage = useCallback(() => {
+    setDetailTemplateId(null)
+    setFactoryActiveSection("projects")
+  }, [])
+
+  const openTemplatesPage = useCallback(() => {
+    setDetailTemplateId(null)
+    setFactoryActiveSection("templates")
+    window.setTimeout(() => {
+      document.getElementById("factory-templates-section")?.scrollIntoView({ behavior: "smooth", block: "start" })
+    }, 0)
+  }, [])
+
+  const openProjectDefaultConversation = useCallback(
+    (projectId: number) => {
+      const latestItem = historyItemsByProjectId.get(projectId)?.[0]
+      navigate(
+        latestItem
+          ? `/p/${projectId}/chat/${latestItem.session_id}${latestItem.anchor_turn_id ? `?turn=${encodeURIComponent(latestItem.anchor_turn_id)}` : "?focus=start"}`
+          : `/p/${projectId}/chat`,
+      )
+    },
+    [historyItemsByProjectId, navigate],
+  )
+
+  const showProjectPage = !detailTemplate && factoryActiveSection === "projects"
+
   return (
-    <div className="min-h-screen bg-background text-foreground">
-      <div className="mx-auto flex min-h-screen max-w-[1760px] flex-col">
-        <header className="flex h-14 shrink-0 items-center border-b border-border bg-card px-5">
-          <img
-            src={effectiveTheme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"}
-            alt="Blade AI"
-            className="h-7"
-          />
-          <div className="ml-3 border-l border-border pl-3">
-            <div className="text-lg font-semibold leading-5 tracking-normal text-foreground">
-              软件工厂
-            </div>
-            <VersionBadge className="mt-0.5" />
-          </div>
-          <div className="flex-1" />
-          <HeaderActions
-            avatarUrl={user?.avatar_url}
-            displayName={user?.display_name || user?.username}
-            onLogout={logout}
-          />
-        </header>
-
-        <main className="flex-1 overflow-y-auto bg-background">
-          <section className="flex flex-wrap items-end justify-between gap-4 border-b border-border px-6 py-5">
-            <div>
-              <div className="flex items-center gap-2.5">
-                <h1 className="text-2xl font-semibold tracking-normal text-foreground">项目</h1>
-                <span className="rounded-full bg-muted px-2.5 py-0.5 text-sm font-semibold text-muted-foreground">
-                  共 {projects.length} 个
-                </span>
-              </div>
-              <div className="mt-2 flex flex-wrap items-center gap-2.5 text-sm text-muted-foreground">
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-orange-200" />
-                  {runningProjects} 个智能体进行中
-                </span>
-                <span className="text-border">·</span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                  {reviewCount} 个变更待评审
-                </span>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              <label className="flex h-9 w-[280px] max-w-full items-center gap-2.5 rounded-lg border border-input bg-card px-3 text-sm text-muted-foreground focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/15">
-                <Search size={15} />
-                <input
-                  type="search"
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  placeholder="搜索项目..."
-                  className="min-w-0 flex-1 bg-transparent text-foreground outline-none placeholder:text-muted-foreground"
-                />
-              </label>
-              <Select
-                value={sortBy}
-                onValueChange={(value) => setSortBy(value as "created" | "name")}
-              >
-                <SelectTrigger className="!h-9 min-w-[100px] rounded-lg border-input bg-card px-3 text-sm text-muted-foreground focus-visible:border-primary focus-visible:ring-primary/15 [&_svg]:ml-1.5">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent align="end">
-                  <SelectItem value="created">最新创建</SelectItem>
-                  <SelectItem value="name">项目名称</SelectItem>
-                </SelectContent>
-              </Select>
-              <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-card px-4 text-sm font-medium text-secondary-foreground shadow-sm hover:bg-accent">
-                <Download size={15} />
-                导入项目
-                <input
-                  type="file"
-                  accept=".zip"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0]
-                    if (f) {
-                      setImportZipFile(f)
-                      setImportDialogOpen(true)
-                    }
-                    e.target.value = ""
-                  }}
-                />
-              </label>
+    <div className="h-screen overflow-hidden bg-background text-foreground">
+      <div className="flex h-screen w-full flex-col">
+        <header className="flex h-[60px] shrink-0 items-center justify-between border-b border-border bg-card px-7">
+          <button
+            type="button"
+            onClick={openFactoryHome}
+            className="flex items-center gap-3.5 rounded-xl text-left"
+          >
+            <span className="grid h-[34px] w-[34px] place-items-center rounded-[9px] bg-gradient-to-br from-[#2f6df6] to-[#245ee4] shadow-sm">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <polygon points="13,2 4,14 11,14 9,22 20,9 12,9" fill="white" />
+              </svg>
+            </span>
+            <span className="flex items-baseline gap-2.5">
+              <span className="text-[16px] font-bold tracking-[0.01em] text-foreground">软件工厂</span>
+              <VersionBadge className="font-mono text-[11px] text-muted-foreground" />
+            </span>
+          </button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
               <button
                 type="button"
-                onClick={() => setCreateOpen(true)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#5b5bd6] px-4 text-sm font-medium text-white shadow-[0_4px_12px_rgba(72,72,190,0.26)] hover:bg-[#4f4fc7]"
+                className="flex h-[38px] items-center gap-2.5 rounded-[10px] border border-border bg-card py-0 pl-1.5 pr-2.5 text-sm hover:border-input"
               >
-                <Plus size={15} />
-                新建项目
+                <span className="grid h-7 w-7 place-items-center rounded-lg bg-[#eaf1ff] text-[13px] font-bold text-[#2f6df6] dark:bg-[#16233d]">
+                  {(user?.display_name || user?.username || "A").slice(0, 1).toUpperCase()}
+                </span>
+                <span className="font-medium text-foreground">{user?.display_name || user?.username || "Administrator"}</span>
+                <ChevronRight size={14} className="rotate-90 text-muted-foreground" />
               </button>
-            </div>
-          </section>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onClick={logout}>退出登录</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </header>
 
-          <section className="px-6 py-5">
+        <main className="min-h-0 flex-1 overflow-hidden bg-[#f3f4f7] dark:bg-[#0b0c0f]">
+          <SoftwareFactoryLayout
+            templates={templates}
+            projects={projects}
+            projectHistoryItems={historyItemsByProjectId}
+            favoriteProjects={favoriteProjects}
+            active={detailTemplate ? "templates" : factoryActiveSection}
+            onOpenProject={openProjectDefaultConversation}
+            onOpenHistoryItem={(projectId, item) => navigate(`/p/${projectId}/chat/${item.session_id}${item.anchor_turn_id ? `?turn=${encodeURIComponent(item.anchor_turn_id)}` : "?focus=start"}`)}
+            onOpenHome={openFactoryHome}
+            onOpenProjects={openProjectsPage}
+            onOpenTemplates={openTemplatesPage}
+          >
+          {detailTemplate ? (
+            <SoftwareFactoryTemplateDetail
+              template={detailTemplate}
+              onBack={() => setDetailTemplateId(null)}
+              onUseTemplate={openTemplateCreate}
+            />
+          ) : showProjectPage ? null : (
+            <SoftwareFactoryTemplateCenter
+              templates={templates}
+              selectedTemplate={selectedTemplate}
+              projects={projects}
+              runningProjects={runningProjects}
+              reviewCount={reviewCount}
+              onSelectTemplate={setSelectedTemplateId}
+              onOpenTemplateDetail={(template) => {
+                setFactoryActiveSection("templates")
+                setDetailTemplateId(template.id)
+              }}
+              draftRequirement={projectRequirement}
+              onDraftRequirementChange={setProjectRequirement}
+              onSubmitPrompt={() => {
+                setSubmitError("")
+                createMutation.mutate()
+              }}
+              onOpenProject={(projectId, prompt) => {
+                projectPromptMutation.mutate({ projectId, prompt })
+              }}
+              isSubmitting={createMutation.isPending || projectPromptMutation.isPending || useTemplateCreateMutation.isPending}
+              onPromptChip={(text) => {
+                setProjectNameInput(text)
+                setProjectRequirement(`帮我做一个${text}，先搭好可运行版本，再根据使用反馈继续完善。`)
+              }}
+            />
+          )}
+
+          {showProjectPage ? (
+          <section id="factory-projects-section" className="min-h-full scroll-mt-4 bg-background px-6 py-6">
+            <div className="mb-4 flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2.5">
+                  <h2 className="text-xl font-semibold tracking-normal text-foreground">项目</h2>
+                  <span className="rounded-full bg-muted px-2.5 py-0.5 text-sm font-semibold text-muted-foreground">
+                    共 {projects.length} 个
+                  </span>
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-2.5 text-sm text-muted-foreground">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-orange-200" />
+                    {runningProjects} 个智能体进行中
+                  </span>
+                  <span className="text-border">·</span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                    {reviewCount} 个变更待评审
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <label className="flex h-9 w-[280px] max-w-full items-center gap-2.5 rounded-lg border border-input bg-card px-3 text-sm text-muted-foreground focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/15">
+                  <Search size={15} />
+                  <input
+                    type="search"
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    placeholder="搜索项目..."
+                    className="min-w-0 flex-1 bg-transparent text-foreground outline-none placeholder:text-muted-foreground"
+                  />
+                </label>
+                <Select
+                  value={sortBy}
+                  onValueChange={(value) => setSortBy(value as "created" | "name")}
+                >
+                  <SelectTrigger className="!h-9 min-w-[100px] rounded-lg border-input bg-card px-3 text-sm text-muted-foreground focus-visible:border-primary focus-visible:ring-primary/15 [&_svg]:ml-1.5">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent align="end">
+                    <SelectItem value="created">最新创建</SelectItem>
+                    <SelectItem value="name">项目名称</SelectItem>
+                  </SelectContent>
+                </Select>
+                <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-card px-4 text-sm font-medium text-secondary-foreground shadow-sm hover:bg-accent">
+                  <Download size={15} />
+                  导入项目
+                  <input
+                    type="file"
+                    accept=".zip"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0]
+                      if (f) {
+                        setImportZipFile(f)
+                        setImportDialogOpen(true)
+                      }
+                      e.target.value = ""
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={openFactoryHome}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#2f6df6] px-4 text-sm font-medium text-white shadow-[0_4px_12px_rgba(47,109,246,0.24)] hover:bg-[#245ee4]"
+                >
+                  <Plus size={15} />
+                  新建项目
+                </button>
+              </div>
+            </div>
+
             {projectsQuery.isPending ? <ProjectGridLoading /> : null}
             {projectsQuery.isError ? (
               <div className="rounded-[12px] border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
@@ -816,7 +1414,7 @@ export function AppDevPage() {
               </div>
             ) : null}
             {!projectsQuery.isPending && !projectsQuery.isError && visibleProjects.length === 0 ? (
-              <EmptyProjects onCreate={() => setCreateOpen(true)} />
+              <EmptyProjects onCreate={openFactoryHome} />
             ) : null}
             {visibleProjects.length > 0 ? (
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
@@ -827,7 +1425,7 @@ export function AppDevPage() {
                     tasks={tasksByProjectId.get(project.id)}
                     accentClass={CARD_ACCENTS[index % CARD_ACCENTS.length]}
                     menuOpen={openMenuProjectId === project.id}
-                    onOpen={() => navigate(`/p/${project.id}/chat`)}
+                    onOpen={() => openProjectDefaultConversation(project.id)}
                     onMenuOpenChange={(open) => setOpenMenuProjectId(open ? project.id : null)}
                     onRename={() => startRenameProject(project)}
                     onExportGit={async () => {
@@ -852,12 +1450,21 @@ export function AppDevPage() {
                       setOpenMenuProjectId(null)
                       setInfoProject(project)
                     }}
+                    onFavoriteToggle={() => {
+                      setOpenMenuProjectId(null)
+                      favoriteMutation.mutate({
+                        id: project.id,
+                        isFavorite: !project.is_favorite,
+                      })
+                    }}
                     onDelete={() => startDeleteProject(project)}
                   />
                 ))}
               </div>
             ) : null}
           </section>
+          ) : null}
+          </SoftwareFactoryLayout>
         </main>
       </div>
 
@@ -970,6 +1577,923 @@ export function AppDevPage() {
   )
 }
 
+
+
+function SoftwareFactoryTemplateCenter({
+  templates,
+  selectedTemplate,
+  projects,
+  runningProjects,
+  reviewCount,
+  onSelectTemplate,
+  onOpenTemplateDetail,
+  draftRequirement,
+  onDraftRequirementChange,
+  onSubmitPrompt,
+  onOpenProject,
+  isSubmitting,
+  onPromptChip,
+}: {
+  templates: FactoryTemplate[]
+  selectedTemplate: FactoryTemplate
+  projects: AppDevProject[]
+  runningProjects: number
+  reviewCount: number
+  onSelectTemplate: (id: string) => void
+  onOpenTemplateDetail: (template: FactoryTemplate) => void
+  draftRequirement: string
+  onDraftRequirementChange: (value: string) => void
+  onSubmitPrompt: () => void
+  onOpenProject: (projectId: number, prompt: string) => void
+  isSubmitting: boolean
+  onPromptChip: (text: string) => void
+}) {
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false)
+  const [selectedProjectId, setSelectedProjectId] = useState<number | null>(null)
+  const selectedProject = projects.find((project) => project.id === selectedProjectId) ?? null
+  const promptProjects = projects.slice(0, 4)
+  const submitPrompt = () => {
+    if (selectedProject) {
+      onOpenProject(selectedProject.id, draftRequirement)
+      return
+    }
+    onSubmitPrompt()
+  }
+
+  return (
+    <section id="factory-hero-section" className="mx-auto max-w-[1280px] scroll-mt-4 px-4 pb-[90px] pt-[72px]">
+      <div className="text-center">
+          <div className="mx-auto inline-flex items-center gap-2 rounded-full bg-[#eaf1ff] px-3 py-1 text-xs font-semibold text-[#2f6df6] dark:bg-[#16233d] dark:text-[#7da2ff]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#2f6df6]" />
+            由智能体驱动 · 描述即生成
+          </div>
+          <h1 className="mt-5 text-[40px] font-bold leading-[1.15] tracking-[-0.02em] text-foreground">
+            你想搭建什么？
+          </h1>
+          <p className="mt-4 text-base text-muted-foreground">
+            用一句话描述你的想法，或挑一个模板改一改 —— 剩下的交给智能体。
+          </p>
+        </div>
+
+        <div className="mx-auto mt-8 max-w-[760px] rounded-2xl border border-border bg-card p-4 text-left shadow-[0_1px_2px_rgba(20,22,30,0.04),0_8px_24px_rgba(20,22,30,0.06)]">
+          <textarea
+            value={draftRequirement}
+            onChange={(event) => onDraftRequirementChange(event.target.value)}
+            placeholder="描述你想要的软件，比如：帮我做一个部门值班排班系统，能自动排班、支持换班申请..."
+            className="min-h-[86px] w-full resize-none rounded-xl bg-transparent px-2 py-2 text-sm leading-6 text-foreground outline-none placeholder:text-muted-foreground"
+          />
+          <div className="mt-2 flex items-center justify-between gap-3 border-t border-border pt-3">
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setProjectMenuOpen((open) => !open)}
+                className="inline-flex h-[34px] items-center gap-2 rounded-[9px] border border-border bg-card px-3 text-[13px] font-medium text-foreground hover:border-input"
+              >
+                <FolderOpen size={15} className="text-[#2f6df6]" />
+                {selectedProject?.name ?? "新项目"}
+                <ChevronRight size={13} className="rotate-90 text-muted-foreground" />
+              </button>
+              {projectMenuOpen ? (
+                <div className="absolute bottom-11 left-0 z-20 min-w-[230px] rounded-xl border border-border bg-card p-1.5 shadow-lg">
+                  <p className="px-2 py-1.5 text-[11px] font-semibold tracking-[0.04em] text-muted-foreground">选择项目</p>
+                  {promptProjects.map((project, index) => (
+                    <button
+                      key={project.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedProjectId(project.id)
+                        setProjectMenuOpen(false)
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-[13px] hover:bg-muted"
+                    >
+                      <span className={`grid h-5 w-5 shrink-0 place-items-center rounded-md text-[10px] font-bold text-white ${index === 0 ? "bg-[#2f6df6]" : "bg-emerald-500"}`}>
+                        {projectInitial(project.name)}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate font-medium">{project.name}</span>
+                    </button>
+                  ))}
+                  <div className="my-1 h-px bg-border" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedProjectId(null)
+                      setProjectMenuOpen(false)
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-[13px] font-semibold text-[#2f6df6] hover:bg-[#eaf1ff] dark:hover:bg-[#16233d]"
+                  >
+                    <span className="grid h-5 w-5 place-items-center rounded-md bg-[#eaf1ff] dark:bg-[#16233d]"><Plus size={13} /></span>
+                    新项目
+                  </button>
+                </div>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              onClick={submitPrompt}
+              disabled={isSubmitting}
+              className="inline-flex h-9 items-center gap-1.5 rounded-[9px] bg-[#2f6df6] px-4 text-[13.5px] font-semibold text-white shadow-sm hover:bg-[#245ee4]"
+              title={selectedProject ? "发送到已选项目" : "发送并创建新项目"}
+            >
+              {isSubmitting ? <Loader2 size={15} className="animate-spin" /> : <ArrowUpRight size={15} />}
+              {isSubmitting ? "发送中" : "发送"}
+            </button>
+          </div>
+        </div>
+
+        <div className="mx-auto mt-5 flex max-w-[760px] flex-wrap justify-center gap-2">
+          {TEMPLATE_PROMPT_CHIPS.map((chip) => (
+            <button
+              key={chip}
+              type="button"
+              onClick={() => onPromptChip(chip)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-sm font-medium text-muted-foreground hover:border-[#2f6df6]/30 hover:text-[#2f6df6]"
+            >
+              <span className="h-2 w-2 rotate-45 rounded-[2px] bg-[#2f6df6]" />
+              {chip}
+            </button>
+          ))}
+        </div>
+
+        <div id="factory-templates-section" className="mt-10 scroll-mt-4">
+          <div className="mb-5 flex items-end justify-between gap-4">
+            <div>
+              <h2 className="text-[19px] font-bold tracking-tight text-foreground">从模板开始</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                挑一个改一改，让智能体帮你补齐剩下的。
+              </p>
+            </div>
+            <span className="text-sm font-medium text-muted-foreground">{templates.length} 个模板</span>
+          </div>
+          <div className="grid grid-cols-1 gap-[18px] md:grid-cols-2 lg:grid-cols-3">
+            {templates.map((template) => {
+              const selected = template.id === selectedTemplate.id
+              const meta = [difficultyLabel(template.difficulty), formatMinutes(template.estimatedMinutes)]
+                .filter(Boolean)
+                .join(" · ")
+              const chips = [...template.fitItems.slice(0, 2), ...template.tags.slice(0, 1)].slice(0, 3)
+              return (
+                <button
+                  key={template.id}
+                  type="button"
+                  onClick={() => {
+                    onSelectTemplate(template.id)
+                    onOpenTemplateDetail(template)
+                  }}
+                  className={`block overflow-hidden rounded-[14px] border bg-card text-left shadow-sm transition-all hover:-translate-y-[3px] hover:border-input hover:shadow-lg ${
+                    selected ? "border-[#2f6df6]/40" : "border-border"
+                  }`}
+                >
+                  <TemplateIllustration template={template} />
+                  <div className="border-t border-border p-4">
+                    <div className="flex min-w-0 items-center justify-between gap-2">
+                      <h3 className="min-w-0 flex-1 truncate font-semibold text-foreground">{template.title}</h3>
+                      <span className="shrink-0 rounded-full bg-[#eaf1ff] px-2 py-0.5 text-xs font-semibold text-[#2f6df6] dark:bg-[#16233d]">
+                        {template.catLabel}
+                      </span>
+                    </div>
+                    <p className="mt-2 line-clamp-2 text-sm leading-6 text-muted-foreground">
+                      {template.tagline}
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-1.5">
+                      {chips.map((chip) => (
+                        <span
+                          key={chip}
+                          className="rounded-full border border-border bg-muted/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+                        >
+                          {chip}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="mt-4 flex items-center justify-between gap-3 text-xs text-muted-foreground">
+                      <span className="min-w-0 flex-1 truncate">
+                        {compactText([template.stack, meta], "模板")}
+                        {meta ? ` · ${meta}` : ""}
+                      </span>
+                      <span className="inline-flex shrink-0 items-center gap-1 font-semibold text-[#2f6df6]">
+                        查看详情 <ChevronRight size={13} />
+                      </span>
+                    </div>
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <div className="mt-8 grid grid-cols-1 gap-3 text-sm text-muted-foreground sm:grid-cols-2">
+          <div className="rounded-2xl border border-border bg-card p-4">
+            <p className="font-semibold text-foreground">{runningProjects} 个智能体进行中</p>
+            <p className="mt-1">开发、检查和发布动作会在项目工作台里持续推进。</p>
+          </div>
+          <div className="rounded-2xl border border-border bg-card p-4">
+            <p className="font-semibold text-foreground">{reviewCount} 个变更待评审</p>
+            <p className="mt-1">代码变更完成后可进入评审，再合并发布。</p>
+          </div>
+        </div>
+    </section>
+  )
+}
+
+function SoftwareFactoryTemplateDetail({
+  template,
+  onBack,
+  onUseTemplate,
+}: {
+  template: FactoryTemplate
+  onBack: () => void
+  onUseTemplate: (template: FactoryTemplate) => void
+}) {
+  const detailQuery = useQuery({
+    queryKey: ["app-dev", "template-detail", template.sourceSlug],
+    queryFn: () => appDevTemplatesApi.get(template.sourceSlug ?? ""),
+    enabled: Boolean(template.sourceSlug),
+    staleTime: 5 * 60 * 1000,
+  })
+  const detail = detailQuery.data
+  const demoVideo = detail?.media.demo_video
+  const videoUrl = template.sourceSlug && demoVideo?.path
+    ? appDevTemplatesApi.getMediaUrl(template.sourceSlug, demoVideo.path)
+    : undefined
+  const posterUrl = template.sourceSlug && demoVideo?.poster
+    ? appDevTemplatesApi.getMediaUrl(template.sourceSlug, demoVideo.poster)
+    : template.coverUrl
+  const screenshots = detail?.media.screenshots.filter((screenshot) => screenshot.path) ?? []
+  const included = detail?.included.length ? detail.included : template.included
+  const usageSteps = detail?.usage_steps.length
+    ? detail.usage_steps
+    : [
+        { step: 1, title: "描述需求", description: "用一句话说清你想要什么，越具体越好。" },
+        { step: 2, title: "智能体生成", description: "基于模板骨架，自动补齐页面与逻辑。" },
+        { step: 3, title: "微调上线", description: "让智能体继续修改，满意后一键部署。" },
+      ]
+  const capabilities = detail?.capabilities ?? []
+  const agents = detail?.agents ?? []
+  const outputs = detail?.outputs ?? []
+  const description = detail?.description || template.descBody
+  const difficulty = difficultyLabel(detail?.meta.difficulty ?? template.difficulty)
+  const estimatedMinutes = formatMinutes(detail?.meta.estimated_minutes ?? template.estimatedMinutes)
+  const detailStack = detail?.meta.stack.length ? detail.meta.stack.join(" + ") : template.stack
+  const detailFit = detail?.meta.fit.length ? detail.meta.fit.slice(0, 3).join(" / ") : template.fit
+
+  return (
+    <section className="mx-auto max-w-[1080px] px-6 pb-[90px] pt-[26px]">
+        <button
+          type="button"
+          onClick={onBack}
+          className="mb-[22px] inline-flex h-[34px] items-center gap-1.5 rounded-[9px] border border-border bg-card pl-2 pr-3 text-[13px] font-medium text-muted-foreground hover:border-input hover:text-foreground"
+        >
+          <ChevronRight size={14} className="rotate-180" />
+          返回模板
+        </button>
+
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-4">
+            <span className="grid h-[52px] w-[52px] shrink-0 place-items-center rounded-[13px] bg-[#eaf1ff] text-[22px] font-extrabold text-[#2f6df6] dark:bg-[#16233d]">
+              {template.badge}
+            </span>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-[26px] font-bold tracking-[-0.015em] text-foreground">{detail?.title ?? template.title}</h1>
+                <span className="rounded-full bg-[#eaf1ff] px-2.5 py-1 text-xs font-semibold text-[#2f6df6] dark:bg-[#16233d]">
+                  {template.catLabel}
+                </span>
+              </div>
+              <p className="mt-1 max-w-[640px] text-[15px] leading-[1.6] text-muted-foreground">{detail?.summary || template.descLead}</p>
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-6 flex flex-wrap items-stretch gap-6">
+          <div className="min-w-[340px] flex-1">
+            {videoUrl ? (
+              <div className="overflow-hidden rounded-2xl border border-border bg-black shadow-sm">
+                <video
+                  className="aspect-video w-full bg-black object-contain"
+                  autoPlay
+                  muted
+                  playsInline
+                  controls
+                  preload="metadata"
+                  poster={posterUrl}
+                  src={videoUrl}
+                >
+                  <track kind="captions" />
+                </video>
+                {demoVideo?.title || demoVideo?.description ? (
+                  <div className="border-t border-white/10 bg-card px-4 py-3">
+                    {demoVideo.title ? <p className="text-sm font-semibold text-foreground">{demoVideo.title}</p> : null}
+                    {demoVideo.description ? (
+                      <p className="mt-1 text-xs leading-5 text-muted-foreground">{demoVideo.description}</p>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <div className="flex aspect-video flex-col items-center justify-center gap-3.5 overflow-hidden rounded-2xl border-[1.5px] border-dashed border-[#c8ceda] bg-[repeating-linear-gradient(135deg,#f1f2f5,#f1f2f5_11px,transparent_11px,transparent_22px),#ffffff] shadow-sm dark:border-[#343946] dark:bg-[repeating-linear-gradient(135deg,#1c1e24,#1c1e24_11px,transparent_11px,transparent_22px),#141519]">
+                <span className="grid h-[58px] w-[58px] place-items-center rounded-full border border-border bg-card text-[#2f6df6] shadow-sm">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 5v14l11-7L8 5z" fill="currentColor" /></svg>
+                </span>
+                <div className="text-center">
+                  <p className="font-mono text-[13px] font-semibold tracking-[0.04em] text-muted-foreground">{detailQuery.isLoading ? "正在加载演示素材" : "暂无演示视频"}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">{detailQuery.isLoading ? "请稍候" : "该模板还没有上传视频"}</p>
+                </div>
+              </div>
+            )}
+            {screenshots.length > 0 ? (
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                {screenshots.map((screenshot) => {
+                  const screenshotPath = screenshot.path ?? ""
+                  const screenshotUrl = template.sourceSlug
+                    ? appDevTemplatesApi.getMediaUrl(template.sourceSlug, screenshotPath)
+                    : ""
+                  return (
+                    <figure key={screenshotPath} className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+                      <img
+                        src={screenshotUrl}
+                        alt={screenshot.title ?? `${template.title}截图`}
+                        loading="lazy"
+                        className="h-24 w-full object-cover"
+                      />
+                      {screenshot.title ? (
+                        <figcaption className="px-2.5 py-2 text-center text-[11px] font-medium text-muted-foreground">
+                          {screenshot.title}
+                        </figcaption>
+                      ) : null}
+                    </figure>
+                  )
+                })}
+              </div>
+            ) : null}
+          </div>
+
+          <aside className="w-full shrink-0 lg:w-[300px]">
+            <div className="flex h-full flex-col rounded-2xl border border-border bg-card p-5 shadow-sm">
+              <button
+                type="button"
+                onClick={() => onUseTemplate(template)}
+                className="inline-flex h-11 w-full items-center justify-center rounded-[11px] bg-[#2f6df6] text-[14.5px] font-semibold text-white hover:bg-[#245ee4]"
+              >
+                用此模板创建
+              </button>
+              <button
+                type="button"
+                onClick={() => toast.info(videoUrl ? "演示视频已在左侧展示" : "该模板还没有上传视频")}
+                className="mt-2.5 inline-flex h-[42px] w-full items-center justify-center rounded-[11px] border border-border bg-card text-sm font-semibold text-foreground hover:border-input"
+              >
+                先预览效果
+              </button>
+              <div className="mt-[18px] space-y-3 border-t border-border pt-[18px] text-[13px]">
+                <TemplateInfoRow label="类型" value={detail?.category.label ?? template.catLabel} />
+                <TemplateInfoRow label="技术栈" value={detailStack} />
+                <TemplateInfoRow label="适合" value={detailFit} />
+                {difficulty ? <TemplateInfoRow label="难度" value={difficulty} /> : null}
+                {estimatedMinutes ? <TemplateInfoRow label="预计耗时" value={estimatedMinutes} /> : null}
+              </div>
+            </div>
+          </aside>
+        </div>
+
+        <div className="mt-[34px] flex flex-wrap items-start gap-10">
+          <div className="min-w-[320px] flex-1">
+            <h2 className="text-[17px] font-bold text-foreground">这个模板能做什么</h2>
+            <p className="mt-3 text-[14.5px] leading-[1.8] text-muted-foreground">{description}</p>
+            {capabilities.length > 0 ? (
+              <div className="mt-4 flex flex-wrap gap-2">
+                {capabilities.map((capability) => (
+                  <span
+                    key={capability}
+                    className="rounded-full border border-[#2f6df6]/20 bg-[#eaf1ff] px-2.5 py-1 text-xs font-semibold text-[#2f6df6] dark:bg-[#16233d]"
+                  >
+                    {capabilityLabel(capability)}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+
+            <h2 className="mb-3.5 mt-[30px] text-[17px] font-bold text-foreground">如何使用</h2>
+            <div className="flex flex-wrap gap-3">
+              {usageSteps.map((step, index) => (
+                <div key={`${step.step}-${step.title}`} className="min-w-[180px] flex-1 rounded-xl border border-border bg-card px-4 py-[15px]">
+                  <span className="grid h-[26px] w-[26px] place-items-center rounded-lg bg-[#eaf1ff] text-[13px] font-bold text-[#2f6df6] dark:bg-[#16233d]">
+                    {step.step || index + 1}
+                  </span>
+                  <p className="mt-2.5 text-sm font-semibold text-foreground">{step.title}</p>
+                  {step.description ? (
+                    <p className="mt-1 text-[12.5px] leading-[1.55] text-muted-foreground">{step.description}</p>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+
+            {agents.length > 0 ? (
+              <>
+                <h2 className="mb-3.5 mt-[30px] text-[17px] font-bold text-foreground">预置智能体</h2>
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {agents.map((agent) => (
+                    <div key={agent.key ?? agent.name} className="rounded-xl border border-border bg-card p-4">
+                      <div className="flex items-center gap-2">
+                        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[#eaf1ff] text-[#2f6df6] dark:bg-[#16233d]">
+                          <MessageSquare size={15} />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-foreground">{agent.name}</p>
+                          {agent.default ? <p className="text-[11px] font-semibold text-emerald-600">默认启用</p> : null}
+                        </div>
+                      </div>
+                      {agent.role ? <p className="mt-3 text-[12.5px] leading-5 text-muted-foreground">{agent.role}</p> : null}
+                      {agent.description ? <p className="mt-1 text-[12px] leading-5 text-muted-foreground">{agent.description}</p> : null}
+                    </div>
+                  ))}
+                </div>
+              </>
+            ) : null}
+          </div>
+
+          <div className="w-full shrink-0 lg:w-[320px]">
+            <h2 className="mb-3.5 text-[17px] font-bold text-foreground">模板包含</h2>
+            <div className="rounded-[14px] border border-border bg-card p-1.5 shadow-sm">
+              {included.map((item) => (
+                <div key={item} className="flex items-center gap-3 rounded-[9px] px-3 py-[11px] text-[13.5px] text-foreground hover:bg-muted">
+                  <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-[#eaf1ff] text-[#2f6df6] dark:bg-[#16233d]">
+                    <CheckCircle2 size={13} />
+                  </span>
+                  {item}
+                </div>
+              ))}
+            </div>
+
+            {outputs.length > 0 ? (
+              <>
+                <h2 className="mb-3.5 mt-[26px] text-[17px] font-bold text-foreground">交付成果</h2>
+                <div className="space-y-3">
+                  {outputs.map((output) => (
+                    <div key={`${output.type ?? "output"}-${output.name}`} className="rounded-xl border border-border bg-card p-4">
+                      <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                        <FileText size={15} className="text-[#2f6df6]" />
+                        {output.name}
+                      </div>
+                      {output.description ? (
+                        <p className="mt-2 text-[12.5px] leading-5 text-muted-foreground">{output.description}</p>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              </>
+            ) : null}
+          </div>
+        </div>
+    </section>
+  )
+}
+
+function SoftwareFactoryLayout({
+  active,
+  templates,
+  projects,
+  projectHistoryItems,
+  favoriteProjects,
+  onOpenProject,
+  onOpenHistoryItem,
+  onOpenHome,
+  onOpenProjects,
+  onOpenTemplates,
+  children,
+}: {
+  active: "home" | "projects" | "templates"
+  templates: FactoryTemplate[]
+  projects: AppDevProject[]
+  projectHistoryItems: Map<number, AppDevProjectHistoryItem[]>
+  favoriteProjects: AppDevProject[]
+  onOpenProject: (projectId: number) => void
+  onOpenHistoryItem: (projectId: number, item: AppDevProjectHistoryItem) => void
+  onOpenHome: () => void
+  onOpenProjects: () => void
+  onOpenTemplates: () => void
+  children: ReactNode
+}) {
+  const recentProjects = projects.slice(0, 2)
+  const favoriteCount = favoriteProjects.length
+  const [sidebarVisible, setSidebarVisible] = useState(true)
+  const [sidebarSearch, setSidebarSearch] = useState("")
+  const [expandedProjectIds, setExpandedProjectIds] = useState<Set<number>>(() => new Set())
+  const sidebarKeyword = sidebarSearch.trim().toLowerCase()
+  const matchedProjects = sidebarKeyword
+    ? projects.filter((project) => `${project.name} ${project.description}`.toLowerCase().includes(sidebarKeyword))
+    : []
+  const matchedTemplates = sidebarKeyword
+    ? templates.filter((template) => `${template.title} ${template.tagline}`.toLowerCase().includes(sidebarKeyword))
+    : []
+
+  return (
+    <div className="relative flex h-full min-h-0">
+      {sidebarVisible ? (
+      <aside className="hidden h-full w-[264px] shrink-0 overflow-hidden border-r border-border bg-card px-3 py-4 lg:flex lg:flex-col">
+        <div className="relative">
+          <label className="flex h-9 items-center gap-2 rounded-lg border border-input bg-muted/60 px-3 text-xs text-muted-foreground focus-within:border-[#2f6df6]">
+            <Search size={14} />
+            <input
+              value={sidebarSearch}
+              onChange={(event) => setSidebarSearch(event.target.value)}
+              className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
+              placeholder="搜索项目、会话、模板..."
+            />
+            {sidebarKeyword ? (
+              <button
+                type="button"
+                onClick={() => setSidebarSearch("")}
+                className="grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full bg-border text-muted-foreground hover:text-foreground"
+                title="清空搜索"
+              >
+                <X size={10} />
+              </button>
+            ) : null}
+          </label>
+          {sidebarKeyword ? (
+            <div className="absolute left-0 right-0 top-10 z-20 max-h-[380px] overflow-y-auto rounded-xl border border-border bg-card p-1.5 shadow-lg">
+              {matchedProjects.length === 0 && matchedTemplates.length === 0 ? (
+                <p className="px-3 py-5 text-center text-[13px] text-muted-foreground">没有找到与「{sidebarSearch}」相关的结果</p>
+              ) : null}
+              {matchedProjects.length > 0 ? (
+                <SearchResultGroupHeader icon="▣" label="项目" count={matchedProjects.length} />
+              ) : null}
+              {matchedProjects.map((project, index) => (
+                <button
+                  key={project.id}
+                  type="button"
+                  onClick={() => {
+                    setSidebarSearch("")
+                    onOpenProject(project.id)
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-muted"
+                >
+                  <span className={`grid h-[22px] w-[22px] shrink-0 place-items-center rounded-md text-[10px] font-bold text-white ${index === 0 ? "bg-[#2f6df6]" : "bg-emerald-500"}`}>
+                    {projectInitial(project.name)}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-[13px] text-foreground">{project.name}</span>
+                  <span className="shrink-0 text-[11px] text-muted-foreground">项目</span>
+                </button>
+              ))}
+              {matchedTemplates.length > 0 ? (
+                <SearchResultGroupHeader icon="◈" label="模板" count={matchedTemplates.length} />
+              ) : null}
+              {matchedTemplates.map((template) => (
+                <button
+                  key={template.id}
+                  type="button"
+                  onClick={() => {
+                    setSidebarSearch("")
+                    onOpenTemplates()
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-muted"
+                >
+                  <span className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-md bg-[#2f6df6] text-[10px] font-bold text-white">
+                    {template.badge}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-[13px] text-foreground">{template.title}</span>
+                  <span className="shrink-0 text-[11px] text-muted-foreground">模板</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
+        <nav className="mt-3 space-y-1 text-sm">
+          <FactoryNavItem active={active === "home"} icon={<Home size={15} />} label="首页" onClick={onOpenHome} />
+          <FactoryNavItem active={active === "projects"} icon={<FolderOpen size={15} />} label="项目" onClick={onOpenProjects} />
+          <FactoryNavItem active={active === "templates"} icon={<FileText size={15} />} label="模板" onClick={onOpenTemplates} />
+        </nav>
+        <div className="my-4 border-t border-border" />
+        <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-3 pt-1">
+          <div className="flex items-center gap-1.5 rounded-lg px-2 py-[7px] text-[11.5px] font-semibold tracking-[0.04em] text-muted-foreground">
+            <ChevronRight size={11} />
+            收藏
+            <span className="ml-auto text-[11px]">{favoriteCount}</span>
+          </div>
+          {favoriteCount > 0 ? (
+            <div className="ml-4 border-l border-border pl-3">
+              {favoriteProjects.map((project) => (
+                <button
+                  key={project.id}
+                  type="button"
+                  onClick={() => onOpenProject(project.id)}
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12.5px] text-foreground hover:bg-muted"
+                >
+                  <Star size={13} className="fill-current text-amber-500" />
+                  <span className="min-w-0 flex-1 truncate">{project.name}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+
+          <div className="mt-4 flex items-center justify-between px-2 pb-1.5 pt-2">
+            <span className="text-[11.5px] font-semibold tracking-[0.04em] text-muted-foreground">最近项目</span>
+          </div>
+          <div className="space-y-1">
+            {recentProjects.length > 0 ? recentProjects.map((project, index) => {
+              const allSessions = projectHistoryItems.get(project.id) ?? []
+              const isExpanded = expandedProjectIds.has(project.id)
+              const visibleSessions = isExpanded ? allSessions : allSessions.slice(0, 5)
+              const hiddenSessionCount = Math.max(0, allSessions.length - visibleSessions.length)
+              return (
+                <div key={project.id} className="mb-1">
+                  <button
+                    type="button"
+                    onClick={() => onOpenProject(project.id)}
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-[7px] text-left hover:bg-muted"
+                  >
+                    <ChevronRight size={11} className="rotate-90 text-muted-foreground" />
+                    <span className={`grid h-5 w-5 shrink-0 place-items-center rounded-md text-[10px] font-bold text-white ${index === 0 ? "bg-[#2f6df6]" : "bg-emerald-500"}`}>
+                      {projectInitial(project.name)}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-foreground">{project.name}</span>
+                    <span className="shrink-0 text-[11px] text-muted-foreground">
+                      {formatRelativeTime(project.updated_at || project.created_at)}
+                    </span>
+                  </button>
+                  <div className="ml-[25px] border-l border-border pl-3">
+                    {visibleSessions.length > 0 ? (
+                      <div className="space-y-0.5">
+                        {visibleSessions.map((session) => (
+                          <button
+                            key={session.id}
+                            type="button"
+                            onClick={() => onOpenHistoryItem(project.id, session)}
+                            className="flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left text-[12.5px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                            title={session.summary}
+                          >
+                            <MessageSquare size={11} className="shrink-0" />
+                            <span className="min-w-0 flex-1 truncate">{session.summary}</span>
+                            <span className="shrink-0 text-[11px]">{formatRelativeTime(session.created_at) || "刚刚"}</span>
+                          </button>
+                        ))}
+                        {allSessions.length > 5 ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setExpandedProjectIds((current) => {
+                                const next = new Set(current)
+                                if (next.has(project.id)) {
+                                  next.delete(project.id)
+                                } else {
+                                  next.add(project.id)
+                                }
+                                return next
+                              })
+                            }}
+                            className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[12px] font-medium text-[#2f6df6] hover:bg-[#eaf1ff] dark:hover:bg-[#16233d]"
+                          >
+                            <ChevronRight
+                              size={11}
+                              className={isExpanded ? "-rotate-90 transition-transform" : "rotate-90 transition-transform"}
+                            />
+                            {isExpanded ? "收起" : `展开 ${hiddenSessionCount} 条`}
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <p className="px-1.5 py-1 text-xs leading-5 text-muted-foreground">
+                        <CalendarClock size={11} className="mr-1 inline" />暂无最近对话
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )
+            }) : (
+              <p className="rounded-lg bg-muted/60 px-3 py-3 text-xs leading-5 text-muted-foreground">暂无最近项目</p>
+            )}
+          </div>
+        </div>
+      </aside>
+      ) : null}
+      <div className="min-w-0 flex-1 overflow-y-auto">{children}</div>
+      <button
+        type="button"
+        onClick={() => setSidebarVisible((visible) => !visible)}
+        title="隐藏 / 显示侧边栏"
+        className="fixed bottom-4 left-4 z-40 grid h-10 w-10 place-items-center rounded-[11px] border border-border bg-card text-muted-foreground shadow-sm hover:border-input hover:text-foreground"
+      >
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="16" rx="2" stroke="currentColor" strokeWidth="2" />
+          <path d="M9 4v16" stroke="currentColor" strokeWidth="2" />
+        </svg>
+      </button>
+    </div>
+  )
+}
+
+function SearchResultGroupHeader({ icon, label, count }: { icon: string; label: string; count: number }) {
+  return (
+    <div className="flex items-center gap-1.5 px-2.5 pb-1 pt-2 text-[11px] font-semibold tracking-[0.04em] text-muted-foreground">
+      <span>{icon}</span>
+      <span>{label}</span>
+      <span className="ml-auto font-normal">{count}</span>
+    </div>
+  )
+}
+
+function FactoryNavItem({
+  active,
+  icon,
+  label,
+  onClick,
+}: {
+  active: boolean
+  icon: ReactNode
+  label: string
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`flex h-9 w-full items-center gap-2 rounded-lg px-3 text-left font-medium ${active ? "bg-[#eaf1ff] text-[#2f6df6] dark:bg-[#16233d]" : "text-foreground hover:bg-muted"}`}
+    >
+      {icon}
+      {label}
+    </button>
+  )
+}
+
+function TemplateInfoRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="grid grid-cols-[64px_minmax(0,1fr)] gap-3">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="text-right font-semibold text-foreground">{value}</span>
+    </div>
+  )
+}
+
+type TemplatePreviewKind = "agent" | "dashboard" | "admin" | "schedule" | "report" | "blank" | "fullstack"
+
+function templatePreviewKind(template: FactoryTemplate): TemplatePreviewKind {
+  const haystack = `${template.id} ${template.title} ${template.catLabel} ${template.categoryId ?? ""} ${template.tags.join(" ")}`.toLowerCase()
+  if (haystack.includes("排班") || haystack.includes("schedule")) return "schedule"
+  if (haystack.includes("看板") || haystack.includes("dashboard") || haystack.includes("chart")) return "dashboard"
+  if (haystack.includes("后台") || haystack.includes("admin")) return "admin"
+  if (haystack.includes("报告") || haystack.includes("report")) return "report"
+  if (haystack.includes("空白") || haystack.includes("blank") || haystack.includes("custom")) return "blank"
+  if (haystack.includes("智能体") || haystack.includes("agent")) return "agent"
+  return "fullstack"
+}
+
+function TemplateIllustration({ template }: { template: FactoryTemplate }) {
+  const kind = templatePreviewKind(template)
+  const accent = template.badgeColor || "#2f6df6"
+  return (
+    <div className="relative flex h-[158px] items-center justify-center overflow-hidden border-b border-border bg-muted/70">
+      {template.coverUrl ? (
+        <img src={template.coverUrl} alt={`${template.title}封面`} className="absolute inset-0 h-full w-full object-cover" />
+      ) : null}
+      <div className="absolute inset-0 bg-gradient-to-br from-white/35 via-transparent to-black/10 dark:from-black/10 dark:to-black/30" />
+      {template.coverUrl ? null : <TemplatePreview kind={kind} accent={accent} />}
+    </div>
+  )
+}
+
+function TemplatePreview({ kind, accent }: { kind: TemplatePreviewKind; accent: string }) {
+  if (kind === "agent") {
+    return (
+      <div className="relative z-10 flex w-[82%] flex-col gap-2">
+        <div className="max-w-[70%] self-start rounded-[10px_10px_10px_3px] border border-border bg-card px-2.5 py-2 shadow-sm">
+          <div className="h-[5px] w-[70px] rounded-full bg-border" />
+        </div>
+        <div className="max-w-[60%] self-end rounded-[10px_10px_3px_10px] px-2.5 py-2" style={{ backgroundColor: accent }}>
+          <div className="h-[5px] w-[52px] rounded-full bg-white/85" />
+        </div>
+        <div className="inline-flex w-[104px] items-center gap-1.5 rounded-[7px] border border-border bg-card px-2 py-1 shadow-sm">
+          <span className="h-[5px] w-[5px] rounded-full bg-emerald-600" />
+          <span className="h-[5px] flex-1 rounded-full bg-emerald-500/35" />
+        </div>
+      </div>
+    )
+  }
+
+  if (kind === "dashboard") {
+    return (
+      <div className="relative z-10 w-[82%] overflow-hidden rounded-lg border border-border bg-card p-3 shadow-sm">
+        <div className="mb-3 grid grid-cols-3 gap-2">
+          {[0, 1, 2].map((item, index) => (
+            <div key={item} className="rounded-md bg-muted/70 p-2">
+              <div className="mb-1 h-1.5 w-8 rounded-full bg-border" />
+              <div className="h-2 rounded-full" style={{ width: `${42 + index * 12}%`, backgroundColor: accent }} />
+            </div>
+          ))}
+        </div>
+        <div className="flex h-12 items-end gap-1.5 rounded-md bg-muted/50 px-2 pb-2">
+          {[24, 38, 30, 54, 46, 68, 58].map((height, index) => (
+            <span key={index} className="flex-1 rounded-t" style={{ height, backgroundColor: index % 2 ? `${accent}99` : accent }} />
+          ))}
+        </div>
+      </div>
+    )
+  }
+
+  if (kind === "admin") {
+    return (
+      <div className="relative z-10 grid w-[82%] grid-cols-[54px_1fr] overflow-hidden rounded-lg border border-border bg-card shadow-sm">
+        <div className="space-y-2 border-r border-border bg-muted/70 p-3">
+          {[0, 1, 2, 3].map((item) => (
+            <div key={item} className="h-2 rounded-full" style={{ backgroundColor: item === 0 ? accent : "hsl(var(--border))" }} />
+          ))}
+        </div>
+        <div className="p-3">
+          <div className="mb-2 flex gap-2">
+            <div className="h-6 flex-1 rounded-md bg-muted" />
+            <div className="h-6 w-12 rounded-md" style={{ backgroundColor: accent }} />
+          </div>
+          {[0, 1, 2].map((row) => (
+            <div key={row} className="mb-1.5 grid grid-cols-[1fr_42px_34px] gap-2">
+              <span className="h-2.5 rounded-full bg-muted" />
+              <span className="h-2.5 rounded-full bg-muted" />
+              <span className="h-2.5 rounded-full" style={{ backgroundColor: row === 1 ? `${accent}80` : "hsl(var(--muted))" }} />
+            </div>
+          ))}
+        </div>
+      </div>
+    )
+  }
+
+  if (kind === "schedule") {
+    return (
+      <div className="relative z-10 w-[84%] overflow-hidden rounded-lg border border-border bg-card p-3 shadow-sm">
+        <div className="mb-2 flex items-center justify-between">
+          <div className="h-2 w-24 rounded-full bg-border" />
+          <div className="h-5 w-14 rounded-md" style={{ backgroundColor: `${accent}22`, border: `1px solid ${accent}55` }} />
+        </div>
+        <div className="grid grid-cols-5 gap-1.5">
+          {Array.from({ length: 15 }).map((_, index) => (
+            <span
+              key={index}
+              className="h-5 rounded-md border border-border"
+              style={{ backgroundColor: index % 4 === 0 ? `${accent}30` : index % 3 === 0 ? `${accent}18` : "hsl(var(--muted))" }}
+            />
+          ))}
+        </div>
+        <div className="mt-2 inline-flex w-[104px] items-center gap-1 rounded-md bg-emerald-500/10 px-2 py-1 text-emerald-600">
+          <CheckCircle2 size={10} />
+          <span className="h-1.5 flex-1 rounded-full bg-emerald-500/35" />
+        </div>
+      </div>
+    )
+  }
+
+  if (kind === "report") {
+    return (
+      <div className="relative z-10 flex w-[82%] items-center justify-center gap-3">
+        <div className="h-[104px] w-[72px] rounded-lg border border-border bg-card p-3 shadow-sm">
+          <div className="mb-3 h-2 w-9 rounded-full" style={{ backgroundColor: accent }} />
+          {[42, 34, 48, 28].map((width, index) => (
+            <div key={index} className="mb-2 h-1.5 rounded-full bg-muted" style={{ width }} />
+          ))}
+          <div className="mt-3 h-8 rounded-md bg-muted/70" />
+        </div>
+        <div className="space-y-2">
+          {[0, 1, 2].map((item) => (
+            <div key={item} className="rounded-lg border border-border bg-card px-3 py-2 shadow-sm">
+              <div className="h-1.5 w-10 rounded-full bg-muted" />
+            </div>
+          ))}
+        </div>
+      </div>
+    )
+  }
+
+  if (kind === "blank") {
+    return (
+      <div className="relative z-10 grid h-[108px] w-[82%] place-items-center rounded-xl border border-dashed border-border bg-card/80 shadow-sm">
+        <div className="text-center">
+          <div className="mx-auto mb-2 grid h-9 w-9 place-items-center rounded-lg" style={{ backgroundColor: `${accent}1f`, color: accent }}>
+            <Plus size={18} />
+          </div>
+          <div className="mx-auto h-2 w-24 rounded-full bg-muted" />
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="relative z-10 w-[80%] overflow-hidden rounded-lg border border-border bg-card shadow-sm">
+      <div className="flex h-7 items-center gap-1.5 px-3">
+        <span className="h-2 w-2 rounded-full bg-red-300" />
+        <span className="h-2 w-2 rounded-full bg-amber-300" />
+        <span className="h-2 w-2 rounded-full bg-emerald-300" />
+      </div>
+      <div className="grid grid-cols-[48px_1fr] gap-3 border-t border-border p-3">
+        <div className="space-y-2">
+          <div className="h-2 rounded" style={{ backgroundColor: accent }} />
+          <div className="h-2 rounded bg-muted" />
+          <div className="h-2 rounded bg-muted" />
+        </div>
+        <div className="space-y-2">
+          <div className="h-3 w-2/3 rounded bg-muted" />
+          <div className="h-7 rounded-lg bg-muted/80" />
+          <div className="h-7 rounded-lg bg-muted/80" />
+          <span className="inline-block h-5 w-14 rounded-md" style={{ backgroundColor: accent }} />
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function ProjectCard({
   project,
   tasks,
@@ -980,6 +2504,7 @@ function ProjectCard({
   onRename,
   onExportGit,
   onInfo,
+  onFavoriteToggle,
   onDelete,
 }: {
   project: AppDevProject
@@ -991,6 +2516,7 @@ function ProjectCard({
   onRename: () => void
   onExportGit: () => void
   onInfo: () => void
+  onFavoriteToggle: () => void
   onDelete: () => void
 }) {
   const summary = summarizeTasks(tasks, project)
@@ -1012,7 +2538,23 @@ function ProjectCard({
             <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">{projectSlug(project)}</p>
           </div>
         </div>
-        <div className="pointer-events-auto relative shrink-0">
+        <div className="pointer-events-auto relative flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            aria-label={project.is_favorite ? `取消收藏${project.name}` : `收藏${project.name}`}
+            title={project.is_favorite ? "取消收藏" : "收藏项目"}
+            onClick={(event) => {
+              event.stopPropagation()
+              onFavoriteToggle()
+            }}
+            className={`grid h-7 w-7 place-items-center rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 ${
+              project.is_favorite
+                ? "bg-amber-50 text-amber-500 opacity-100 dark:bg-amber-500/10"
+                : "text-muted-foreground opacity-0 hover:bg-accent hover:text-amber-500 hover:opacity-100 group-hover:opacity-100"
+            }`}
+          >
+            <Star size={15} fill={project.is_favorite ? "currentColor" : "none"} />
+          </button>
           <DropdownMenu open={menuOpen} onOpenChange={onMenuOpenChange}>
             <DropdownMenuTrigger asChild>
               <button
@@ -1038,6 +2580,10 @@ function ProjectCard({
               <DropdownMenuItem onSelect={onInfo}>
                 <Info size={14} />
                 信息
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={onFavoriteToggle}>
+                <Star size={14} fill={project.is_favorite ? "currentColor" : "none"} />
+                {project.is_favorite ? "取消收藏" : "收藏项目"}
               </DropdownMenuItem>
               <DropdownMenuItem variant="destructive" onSelect={onDelete}>
                 <Trash2 size={14} />
@@ -1738,7 +3284,7 @@ function CollapsibleSessionGroup({
   title: string
   open: boolean
   onToggle: () => void
-  children: React.ReactNode
+  children: ReactNode
 }) {
   return (
     <div className="rounded-lg border border-border">

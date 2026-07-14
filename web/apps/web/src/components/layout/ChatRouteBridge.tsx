@@ -125,6 +125,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
         const data = JSON.parse(raw) as {
           context?: { label: string; content: string }
           draftAppend?: string | null
+          send?: boolean | null
         }
         const bridgeStore = useUiBridgeStore.getState()
         if (acceptContext && data.context) {
@@ -132,6 +133,9 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
         }
         if (data.draftAppend) {
           bridgeStore.addDraftAppend(sessionId, data.draftAppend)
+        }
+        if (data.send) {
+          bridgeStore.addSendRequest(sessionId)
         }
       } catch {
         // ignore parse error
