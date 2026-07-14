@@ -140,6 +140,8 @@ ENV BLADE_AGENT_VERSION=${BLADE_AGENT_VERSION} \
     OAUTH_CONFIG_YAML_DEFAULT_PATH=/app/oauth_config.yaml \
     BLADE_OAUTH_URL="" \
     BLADE_AGENT_LICENSE_SERVICE_TOKEN="" \
+    BLADE_AGENT_CLUSTER_NGINX_CONFIG=/app/cluster_mode/nginx/ba-nginx.conf \
+    BLADE_AGENT_MESS_NGINX_CONFIG=/app/mess_mode/nginx/ba-nginx.conf \
     PYTHONPATH="/app/cluster_mode:${PYTHONPATH}"
 
 WORKDIR /app
@@ -171,6 +173,6 @@ COPY configs/oauth_config.mock.yaml /app/oauth_config.yaml
 
 VOLUME ["/app/data/frontend_config"]
 
-EXPOSE 8020
+EXPOSE 80 8020
 
 CMD ["blade-agent"]
