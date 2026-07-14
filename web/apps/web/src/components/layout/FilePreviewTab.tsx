@@ -1,4 +1,4 @@
-import { useSessionStore, useUiStore } from "@blade-hq/agent-kit/react"
+import { useUiStore } from "@blade-hq/agent-kit/react"
 import { FolderTree, Monitor, PanelRight } from "lucide-react"
 import type { ComponentType } from "react"
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react"
@@ -19,8 +19,7 @@ const PreviewPanel = lazyNamed(() => import("../preview/PreviewPanel"), "Preview
 const TREE_CLOSE_DELAY_MS = 220
 type BrowseLocation = "workspace" | "home"
 
-export function FilePreviewTab() {
-  const activeSessionId = useSessionStore((state) => state.activeSessionId)
+export function FilePreviewTab({ sessionId }: { sessionId: string }) {
   const artifacts = useUiStore((state) => state.artifacts)
   const activeIndex = useUiStore((state) => state.activeArtifactIndex)
   const [treeOpen, setTreeOpen] = useState(false)
@@ -101,7 +100,7 @@ export function FilePreviewTab() {
     </div>
   )
 
-  const fileTreePane = activeSessionId ? (
+  const fileTreePane = (
     <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--card))]">
       <div className="flex shrink-0 items-center justify-between border-b border-[hsl(var(--border-light,var(--border)))] px-3 py-1.5">
         <div className="flex min-w-0 flex-1 items-center gap-0.5 rounded-lg bg-[hsl(var(--muted))]/60 p-0.5 text-[11px] font-medium">
@@ -151,8 +150,8 @@ export function FilePreviewTab() {
         )}
       </div>
       <WorkspaceFilesPanel
-        key={`${activeSessionId}-${currentRootPath}`}
-        sessionId={activeSessionId}
+        key={`${sessionId}-${currentRootPath}`}
+        sessionId={sessionId}
         className="min-h-0 flex-1 px-2 py-1"
         treeContainerClassName="min-h-0 flex-1 overflow-y-auto"
         title={currentTitle}
@@ -161,9 +160,9 @@ export function FilePreviewTab() {
         onExpandedDirsChange={setCurrentExpandedDirs}
       />
     </div>
-  ) : null
+  )
 
-  if (treePinned && fileTreePane) {
+  if (treePinned) {
     return (
       <PanelGroup
         autoSaveId="right-panel-file-preview-v2"
@@ -185,38 +184,36 @@ export function FilePreviewTab() {
     <div className="relative flex h-full min-h-0">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">{previewPane}</div>
 
-      {activeSessionId && (
-        <Popover open={treeOpen} onOpenChange={handleTreeOpenChange}>
-          <div className="pointer-events-none absolute bottom-0 right-0 top-0 z-[4] flex w-8 items-start justify-center bg-transparent">
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                onPointerEnter={openTree}
-                onPointerLeave={scheduleCloseTree}
-                onFocus={openTree}
-                className="pointer-events-auto mt-[68px] flex min-h-[72px] w-8 items-center justify-center rounded-l-lg border border-r-0 border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[11px] font-medium text-[hsl(var(--muted-foreground))] shadow-[-8px_8px_24px_rgba(15,23,42,.08)] transition-colors hover:bg-[hsl(var(--card))] hover:text-[hsl(var(--foreground))]"
-                style={{ writingMode: "vertical-rl", letterSpacing: "0.08em" }}
-                title="文件"
-              >
-                文件
-              </button>
-            </PopoverTrigger>
-          </div>
-          <PopoverContent
-            side="left"
-            align="start"
-            sideOffset={8}
-            collisionPadding={12}
-            onPointerEnter={openTree}
-            onPointerLeave={scheduleCloseTree}
-            onOpenAutoFocus={(event) => event.preventDefault()}
-            onCloseAutoFocus={(event) => event.preventDefault()}
-            className="h-[min(640px,calc(100vh-140px))] w-[360px] max-w-[calc(100vw-48px)] gap-0 overflow-hidden p-0"
-          >
-            {fileTreePane}
-          </PopoverContent>
-        </Popover>
-      )}
+      <Popover open={treeOpen} onOpenChange={handleTreeOpenChange}>
+        <div className="pointer-events-none absolute bottom-0 right-0 top-0 z-[4] flex w-8 items-start justify-center bg-transparent">
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              onPointerEnter={openTree}
+              onPointerLeave={scheduleCloseTree}
+              onFocus={openTree}
+              className="pointer-events-auto mt-[68px] flex min-h-[72px] w-8 items-center justify-center rounded-l-lg border border-r-0 border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[11px] font-medium text-[hsl(var(--muted-foreground))] shadow-[-8px_8px_24px_rgba(15,23,42,.08)] transition-colors hover:bg-[hsl(var(--card))] hover:text-[hsl(var(--foreground))]"
+              style={{ writingMode: "vertical-rl", letterSpacing: "0.08em" }}
+              title="文件"
+            >
+              文件
+            </button>
+          </PopoverTrigger>
+        </div>
+        <PopoverContent
+          side="left"
+          align="start"
+          sideOffset={8}
+          collisionPadding={12}
+          onPointerEnter={openTree}
+          onPointerLeave={scheduleCloseTree}
+          onOpenAutoFocus={(event) => event.preventDefault()}
+          onCloseAutoFocus={(event) => event.preventDefault()}
+          className="h-[min(640px,calc(100vh-140px))] w-[360px] max-w-[calc(100vw-48px)] gap-0 overflow-hidden p-0"
+        >
+          {fileTreePane}
+        </PopoverContent>
+      </Popover>
     </div>
   )
 }

@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
@@ -19,6 +19,7 @@ from blade_agent.host.file_tags import normalize_file_tags, set_file_tags
 from blade_agent.host.paths import (
     ResolvedWorkspacePath,
     resolve_tool_path,
+    to_display_cwd,
 )
 from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 
@@ -72,6 +73,25 @@ def _format_lines_with_numbers(lines: list[str], start_line: int = 1) -> str:
 
 def _resolve_path(path: str, cwd: str) -> ResolvedWorkspacePath:
     return resolve_tool_path(path, user_workspace=cwd)
+
+
+def _write_visibility_guidance(resolved: ResolvedWorkspacePath, cwd: str) -> str:
+    """Explain where a successful write can be found in the user-facing file panel."""
+    guidance: list[str] = []
+    display_path = PurePosixPath(resolved.as_display())
+    workspace_root = PurePosixPath(to_display_cwd(cwd))
+    if display_path != workspace_root and workspace_root not in display_path.parents:
+        guidance.append(
+            "提示：该文件位于当前工作空间之外。请告知用户在文件面板切换到“我的文件”，"
+            f"并前往 {resolved.as_display()} 查看。"
+        )
+
+    if any(part.startswith(".") and part not in {".", ".."} for part in display_path.parts):
+        guidance.append(
+            "提示：路径中包含以“.”开头的名称，文件树会自动隐藏该文件，用户无法直接看到。"
+            "如需交付给用户，请改写到不含隐藏名称的路径。"
+        )
+    return "\n".join(guidance)
 
 
 def _without_whitespace(value: str) -> str:
@@ -703,6 +723,9 @@ class FileToolProvider:
                 f"已写入 {result.chars_written} 字符到 "
                 f"{resolved.as_display()}"
             )
+            visibility_guidance = _write_visibility_guidance(resolved, context.cwd)
+            if visibility_guidance:
+                output = f"{output}\n\n{visibility_guidance}"
             if context.mode == "planning" and resolved_host_path.name == "PLAN.yaml":
                 output = f"{output}\n\n{format_plan_parse_feedback(content)}"
             elif skill_feedback is not None:

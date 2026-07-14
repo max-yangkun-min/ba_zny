@@ -165,6 +165,86 @@ async def test_file_tool_provider_rewrites_root_workspace_absolute_paths(
 
 
 @pytest.mark.asyncio
+async def test_write_guides_user_to_my_files_for_path_outside_workspace(
+    tmp_path: Path,
+) -> None:
+    provider = FileToolProvider(_FakeFileSystem())
+    user_workspace = _user_workspace(tmp_path)
+
+    result = await provider.call_tool(
+        "Write",
+        {"file_path": "/root/文档/财务报告.md", "content": "report"},
+        context=_context(user_workspace),
+    )
+
+    assert result.is_error is False
+    assert "切换到“我的文件”" in result.output
+    assert "/root/文档/财务报告.md" in result.output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "file_path",
+    [
+        ".财务报告.md",
+        "成果/.草稿/财务报告.md",
+    ],
+)
+async def test_write_warns_when_any_path_part_is_hidden(
+    tmp_path: Path,
+    file_path: str,
+) -> None:
+    provider = FileToolProvider(_FakeFileSystem())
+    user_workspace = _user_workspace(tmp_path)
+
+    result = await provider.call_tool(
+        "Write",
+        {"file_path": file_path, "content": "report"},
+        context=_context(user_workspace),
+    )
+
+    assert result.is_error is False
+    assert "以“.”开头" in result.output
+    assert "文件树会自动隐藏" in result.output
+
+
+@pytest.mark.asyncio
+async def test_write_keeps_normal_workspace_success_output_concise(
+    tmp_path: Path,
+) -> None:
+    provider = FileToolProvider(_FakeFileSystem())
+    user_workspace = _user_workspace(tmp_path)
+
+    result = await provider.call_tool(
+        "Write",
+        {"file_path": "成果/财务报告.md", "content": "report"},
+        context=_context(user_workspace),
+    )
+
+    assert result.is_error is False
+    assert "我的文件" not in result.output
+    assert "文件树会自动隐藏" not in result.output
+
+
+@pytest.mark.asyncio
+async def test_write_combines_my_files_and_hidden_path_guidance(
+    tmp_path: Path,
+) -> None:
+    provider = FileToolProvider(_FakeFileSystem())
+    user_workspace = _user_workspace(tmp_path)
+
+    result = await provider.call_tool(
+        "Write",
+        {"file_path": "/root/.草稿/财务报告.md", "content": "report"},
+        context=_context(user_workspace),
+    )
+
+    assert result.is_error is False
+    assert "切换到“我的文件”" in result.output
+    assert "文件树会自动隐藏" in result.output
+
+
+@pytest.mark.asyncio
 async def test_read_corrects_unique_filename_whitespace_difference(tmp_path: Path) -> None:
     file_system = _FakeFileSystem()
     file_system._reads["周报-2026-06-07.md"] = ReadResult("weekly\n", "sum-weekly", 1)

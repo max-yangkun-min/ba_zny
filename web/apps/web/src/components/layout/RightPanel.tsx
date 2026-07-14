@@ -449,7 +449,7 @@ export function RightPanel({
           </Suspense>
         ) : effectiveTab === "files" && activeSessionId ? (
           <Suspense fallback={<PanelLoading label="加载文件面板中..." />}>
-            <FilePreviewTab />
+            <FilePreviewTab sessionId={activeSessionId} />
           </Suspense>
         ) : extraTabs?.find((t) => t.id === effectiveTab) ? (
           <Suspense fallback={<PanelLoading label="加载中..." />}>
