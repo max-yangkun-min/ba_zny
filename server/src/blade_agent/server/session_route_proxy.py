@@ -95,12 +95,11 @@ class SessionRouteProxy:
         headers["x-blade-agent-routed-session"] = session_id
         headers["x-blade-agent-route-from"] = self._current_service_url or ""
         try:
-            body = await request.body()
             req = self._client.build_request(
                 request.method,
                 target_url,
                 headers=headers,
-                content=body,
+                content=request.stream(),
             )
             resp = await self._client.send(req, stream=True)
         except ClientDisconnect:

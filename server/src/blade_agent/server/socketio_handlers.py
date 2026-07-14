@@ -750,6 +750,60 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
         if not await _license_ok(sio, sid):
             await sio.emit("system:error", {"message": "证书校验失败：证书无效或已过期", "session_id": sid_val}, to=sid)
             return
+        owned_here, owner_service_url = _is_session_owned_by_current_service(sid_val)
+        if not owned_here:
+            log_socket_session_route(
+                event="chat:append",
+                session_id=sid_val,
+                owner_service_url=owner_service_url,
+                action="proxy",
+                sid=sid,
+            )
+            if owner_service_url is None:
+                await sio.emit(
+                    "system:error",
+                    {
+                        "message": "Session route owner is unknown",
+                        "session_id": sid_val,
+                        "route": {"session_id": sid_val, "service_url": owner_service_url},
+                    },
+                    to=sid,
+                )
+                return
+            try:
+                await get_socket_session_route_proxy().chat_append(
+                    sio=sio,
+                    sid=sid,
+                    payload=data,
+                    session_id=sid_val,
+                    service_url=owner_service_url,
+                )
+            except Exception as exc:
+                log.warning(
+                    "socket session route chat_append failed: sid=%s session=%s owner=%s error=%s",
+                    sid,
+                    sid_val,
+                    owner_service_url,
+                    exc,
+                    exc_info=True,
+                )
+                await sio.emit(
+                    "system:error",
+                    {
+                        "message": "Session owner service unavailable",
+                        "session_id": sid_val,
+                        "route": {"session_id": sid_val, "service_url": owner_service_url},
+                    },
+                    to=sid,
+                )
+            return
+        log_socket_session_route(
+            event="chat:append",
+            session_id=sid_val,
+            owner_service_url=owner_service_url,
+            action="local",
+            sid=sid,
+        )
         bg_task = get_background_sessions().get(sid_val)
         if bg_task is None or bg_task.done():
             # 前端依据本地 isStreaming 决定走 append 还是 send，该状态可能过期

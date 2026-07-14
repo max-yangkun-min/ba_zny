@@ -17,7 +17,10 @@ from blade_agent.host.db_models import SessionServiceRoute
 
 logger = logging.getLogger(__name__)
 
-_SESSION_PATH_RE = re.compile(r"^/api/sessions/([^/?#]+)(?:/|$)")
+_SESSION_PATH_RES = (
+    re.compile(r"^/api/sessions/([^/?#]+)(?:/|$)"),
+    re.compile(r"^/api/browser-extension/sessions/([^/?#]+)(?:/|$)"),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,11 +39,13 @@ def current_service_url_from_env() -> str | None:
 
 
 def extract_session_id_from_path(path: str) -> str | None:
-    match = _SESSION_PATH_RE.match(path)
-    if match is None:
-        return None
-    session_id = match.group(1).strip()
-    return session_id or None
+    for pattern in _SESSION_PATH_RES:
+        match = pattern.match(path)
+        if match is None:
+            continue
+        session_id = match.group(1).strip()
+        return session_id or None
+    return None
 
 
 class SessionServiceRouteStore:

@@ -99,15 +99,26 @@ class SocketSessionRouteProxy:
             session_id=session_id,
             service_url=service_url,
         )
-        async with route.lock:
-            if not route.subscribed:
-                await route.client.call(
-                    "session:subscribe",
-                    {"session_id": session_id, "event_format": "projection"},
-                    timeout=30,
-                )
-                route.subscribed = True
+        await self._ensure_subscribed(route)
         await route.client.emit("chat:send", payload)
+
+    async def chat_append(
+        self,
+        *,
+        sio: socketio.AsyncServer,
+        sid: str,
+        payload: dict[str, Any],
+        session_id: str,
+        service_url: str,
+    ) -> None:
+        route = await self._ensure_route(
+            sio=sio,
+            sid=sid,
+            session_id=session_id,
+            service_url=service_url,
+        )
+        await self._ensure_subscribed(route)
+        await route.client.emit("chat:append", payload)
 
     async def chat_stop(
         self,
@@ -126,6 +137,17 @@ class SocketSessionRouteProxy:
         )
         async with route.lock:
             return await route.client.call("chat:stop", payload, timeout=30)
+
+    async def _ensure_subscribed(self, route: _RouteClient) -> None:
+        async with route.lock:
+            if route.subscribed:
+                return
+            await route.client.call(
+                "session:subscribe",
+                {"session_id": route.session_id, "event_format": "projection"},
+                timeout=30,
+            )
+            route.subscribed = True
 
     async def _ensure_route(
         self,
