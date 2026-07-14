@@ -1,0 +1,56 @@
+"""用户文件目录解析的负缓存行为（#1232）。
+
+成功结果由 SessionManager.register_user_home() 缓存（唯一来源）；这里只验证
+本模块对“解析失败”的短时负缓存，避免每个文件请求都重打 blade-os。
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import blade_agent.host._engine_runtime as rt
+
+
+def test_failure_is_negatively_cached(monkeypatch):
+    monkeypatch.setenv("BLADE_OS_BASE_URL", "http://blade-os")
+    rt._user_home_fail_cache.clear()
+    calls: list[str] = []
+
+    def fake(user_id, base_url, service_token):
+        calls.append(user_id)
+        return None
+
+    monkeypatch.setattr(rt, "_resolve_user_home_uncached", fake)
+    session = SimpleNamespace(user_id="u1")
+
+    assert rt._resolve_user_home_host_path(session) is None
+    assert rt._resolve_user_home_host_path(session) is None
+    assert calls == ["u1"]  # 第二次走负缓存，不再打 blade-os
+
+
+def test_success_is_not_negatively_cached(monkeypatch, tmp_path):
+    """成功不进本模块缓存（正结果归 SessionManager），且清掉遗留的失败标记。"""
+    monkeypatch.setenv("BLADE_OS_BASE_URL", "http://blade-os")
+    rt._user_home_fail_cache.clear()
+    rt._user_home_fail_cache["u2"] = 0.0  # 预置一个已过期的失败标记（monotonic 恒 > 0）
+
+    monkeypatch.setattr(rt, "_resolve_user_home_uncached", lambda *a: tmp_path)
+    session = SimpleNamespace(user_id="u2")
+
+    assert rt._resolve_user_home_host_path(session) == tmp_path
+    assert "u2" not in rt._user_home_fail_cache  # 成功后过期的失败标记被清除
+
+
+def test_no_base_url_returns_none_without_resolving(monkeypatch):
+    monkeypatch.delenv("BLADE_OS_BASE_URL", raising=False)
+    rt._user_home_fail_cache.clear()
+    called = False
+
+    def fake(*args):
+        nonlocal called
+        called = True
+        return None
+
+    monkeypatch.setattr(rt, "_resolve_user_home_uncached", fake)
+    assert rt._resolve_user_home_host_path(SimpleNamespace(user_id="u3")) is None
+    assert called is False  # 未配 blade-os 时直接返回，不触发解析或缓存
