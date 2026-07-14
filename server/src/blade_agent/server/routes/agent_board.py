@@ -27,12 +27,14 @@ from blade_agent.host.agent_board.models import (
 from blade_agent.host.sessions import SessionStatus
 from blade_agent.server.auth import AuthenticatedUser, PLATFORM_USER_ID, UserDB
 from blade_agent.server.bridge import create_socket_bridge, status_room
+from blade_agent.server.model_options import validate_allowed_model
 from blade_agent.services.sandbox_port_pool import SandboxPortPoolExhausted
 from ._agent_board_bootstrap import resolve_bootstrap_model, start_project_bootstrap
 from ._agent_board_messages import (
     _gitea_clone_url,
     build_headless_message,
 )
+from ._agent_board_project_dir import prepare_project_directory, rollback_project_directory
 from ._agent_board_notify import notify_origin_session
 from ._agent_board_project_fs import (
     delete_linked_sessions, delete_project_dir, rename_project_dir, validate_linked_session_id, validate_linked_sessions, validate_project_dir_deletable,
@@ -216,6 +218,8 @@ def _start_project_bootstrap(
     user_id: str,
     uploaded_files: list[str] | None = None,
     has_include: bool = False,
+    model: str | None = None,
+    enable_thinking: bool | None = None,
 ) -> str:
     return start_project_bootstrap(
         project,
@@ -227,6 +231,8 @@ def _start_project_bootstrap(
         get_user_home=_get_user_home_or_raise,
         uploaded_files=uploaded_files,
         has_include=has_include,
+        model=model,
+        enable_thinking=enable_thinking,
     )
 
 
@@ -604,6 +610,8 @@ class CreateProjectRequest(BaseModel):
     gitea_repo: str = ""
     gitea_host: str = ""
     gitea_pat: str = ""
+    model: str = ""
+    enable_thinking: bool | None = None
 
 
 class UpdateProjectRequest(BaseModel):
@@ -687,9 +695,15 @@ async def create_project(
             gitea_repo=str(form.get("gitea_repo") or ""),
             gitea_host=str(form.get("gitea_host") or ""),
             gitea_pat=str(form.get("gitea_pat") or ""),
+            model=str(form.get("model") or ""),
+            enable_thinking=str(form.get("enable_thinking") or "").lower() == "true" if form.get("enable_thinking") is not None else None,
         )
     else:
         req = CreateProjectRequest.model_validate(await request.json())
+    try:
+        validate_allowed_model(req.model)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     store = get_agent_board_store()
     user_home = _get_user_home_or_raise(user_id)
     await asyncio.to_thread(
@@ -699,21 +713,9 @@ async def create_project(
         bearer_token=current_auth.token,
     )
 
-    if req.create_mode == "blank":
-        resolved = _resolve_dir_path(req.dir_path, user_home)
-        if resolved.exists():
-            raise HTTPException(409, f"目录已存在: {req.dir_path}")
-        resolved.mkdir(parents=True, exist_ok=False)
-    elif req.create_mode == "local":
-        resolved = _resolve_dir_path(req.dir_path, user_home)
-        if not resolved.exists() or not resolved.is_dir():
-            raise HTTPException(404, f"目录不存在: {req.dir_path}")
-    elif req.create_mode == "gitea":
-        # TODO: clone gitea repo
-        resolved = _resolve_dir_path(req.dir_path, user_home)
-        resolved.mkdir(parents=True, exist_ok=True)
-    else:
-        raise HTTPException(400, f"不支持的创建模式: {req.create_mode}")
+    resolved, created_project_dir = prepare_project_directory(
+        req.create_mode, req.dir_path, user_home, _resolve_dir_path
+    )
 
     uploaded_files = await write_project_uploads(resolved, files)
 
@@ -745,7 +747,6 @@ async def create_project(
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(zf.read(info))
         has_include = True
-
     project = store.create(
         user_id=user_id,
         name=req.name,
@@ -757,12 +758,13 @@ async def create_project(
         gitea_pat=req.gitea_pat,
     )
     try:
-        initialization_session_id = _start_project_bootstrap(
-            project, user_id, uploaded_files=uploaded_files, has_include=has_include
-        )
-    except SandboxPortPoolExhausted as exc:
+        initialization_session_id = _start_project_bootstrap(project, user_id, uploaded_files, has_include, req.model.strip() or None, req.enable_thinking)
+    except Exception as exc:
         store.delete_for_user(project.id, user_id)
-        raise HTTPException(409, str(exc)) from exc
+        rollback_project_directory(resolved, created=created_project_dir)
+        if isinstance(exc, SandboxPortPoolExhausted):
+            raise HTTPException(409, str(exc)) from exc
+        raise
     return {**asdict(project), "initialization_session_id": initialization_session_id}
 
 

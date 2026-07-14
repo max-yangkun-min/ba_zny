@@ -16,6 +16,7 @@ from blade_agent.server.auth import (
     PLATFORM_USER_ID,
     AuthenticatedUser,
     UserDB,
+    is_platform_admin_claims,
 )
 
 from .user_env import _validate_env
@@ -33,7 +34,11 @@ def _require_admin(
     email = ""
     if isinstance(auth.claims, dict):
         email = str(auth.claims.get("email") or "")
-    if not user_db.ensure_admin_from_env_or_bootstrap(auth.user_id, email=email):
+    if not user_db.ensure_admin_from_env_or_bootstrap(
+        auth.user_id,
+        email=email,
+        platform_admin=is_platform_admin_claims(auth.claims),
+    ):
         raise HTTPException(status_code=403, detail="需要管理员权限")
     return auth
 

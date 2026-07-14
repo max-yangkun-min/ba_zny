@@ -99,6 +99,33 @@ def test_me_accepts_cookie_fallback(client, auth_harness) -> None:
     assert data["auth_type"] == "casdoor"
 
 
+@pytest.mark.parametrize(
+    "admin_claims",
+    [
+        {"is_admin": True},
+        {"is_admin": False, "roles": ["superadmin"]},
+    ],
+)
+def test_me_syncs_bo_admin_claims(client, auth_harness, user_db, admin_claims) -> None:
+    user_db.grant_admin("existing-admin", source="manual")
+    regular_token = auth_harness.issue_token(sub="regular-user", preferred_username="regular-user")
+    assert client.get(
+        "/api/auth/me", headers={"Authorization": f"Bearer {regular_token}"}
+    ).json()["is_admin"] is False
+
+    admin_token = auth_harness.issue_token(
+        sub="bo-admin",
+        preferred_username="bo-admin",
+        extra_claims=admin_claims,
+    )
+    response = client.get(
+        "/api/auth/me", headers={"Authorization": f"Bearer {admin_token}"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["is_admin"] is True
+
+
 def test_bearer_token_precedes_cookie_fallback(client, auth_harness) -> None:
     bearer_token = auth_harness.issue_token(sub="bearer-user", preferred_username="from-bearer")
     cookie_token = auth_harness.issue_token(sub="cookie-user", preferred_username="from-cookie")
@@ -259,4 +286,3 @@ def test_build_registry_auth_headers_uses_casdoor_token(monkeypatch) -> None:
     assert build_registry_auth_headers(auth_user) == {
         "Authorization": "Bearer casdoor-access-token"
     }
-

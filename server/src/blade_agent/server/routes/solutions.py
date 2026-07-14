@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from blade_agent.host.solutions import Solution, SolutionNotFound
-from blade_agent.server.auth import AuthenticatedUser
+from blade_agent.server.auth import AuthenticatedUser, is_platform_admin_claims
 from blade_agent.server.deps import get_current_auth, get_engine, get_user_db
 from blade_agent.server.solution_layout_builder import solution_has_layout
 
@@ -166,7 +166,11 @@ def _is_admin(auth: AuthenticatedUser) -> bool:
     email = ""
     if isinstance(auth.claims, dict):
         email = str(auth.claims.get("email") or "")
-    return get_user_db().ensure_admin_from_env_or_bootstrap(auth.user_id, email=email)
+    return get_user_db().ensure_admin_from_env_or_bootstrap(
+        auth.user_id,
+        email=email,
+        platform_admin=is_platform_admin_claims(auth.claims),
+    )
 
 
 def _solution_source(solution: Solution) -> str:

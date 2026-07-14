@@ -25,6 +25,43 @@ describe("ToolCallBlock", () => {
     expect(html).toContain("等待你的回答")
   })
 
+  it("keeps ask-user content visible before the answer callback is ready", () => {
+    const html = renderToStaticMarkup(
+      <ToolCallBlock
+        toolCall={{
+          id: "ask-syncing",
+          name: "AskUserQuestion",
+          arguments:
+            '{"questions":[{"question":"选择项目类型","options":[{"label":"巡检","description":"巡检工单"}]}]}',
+          status: "awaiting_answer",
+        }}
+        sessionId="session-1"
+        sessionStatus="running"
+      />,
+    )
+
+    expect(html).toContain("选择项目类型")
+    expect(html).toContain("巡检工单")
+  })
+
+  it("renders a diagnostic card for incompatible ask-user payloads", () => {
+    const html = renderToStaticMarkup(
+      <ToolCallBlock
+        toolCall={{
+          id: "ask-broken",
+          name: "AskUserQuestion",
+          arguments: '{"questions":[{"question":"缺少选项"}]}',
+          status: "awaiting_answer",
+        }}
+        sessionId="session-1"
+        sessionStatus="waiting_for_input"
+      />,
+    )
+
+    expect(html).toContain("选择题内容暂时无法显示")
+    expect(html).toContain("ask-broken")
+  })
+
   it("renders read skill display name for completed tool calls", () => {
     const html = renderToStaticMarkup(
       <ToolCallBlock
@@ -80,5 +117,4 @@ describe("ToolCallBlock", () => {
     expect(html).toContain("stream_probe.py")
     expect(html).toContain("streaming line 1")
   })
-
 })

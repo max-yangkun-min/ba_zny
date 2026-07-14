@@ -28,7 +28,7 @@ from blade_auth_client.fastapi.deps import (
 from fastapi import HTTPException, Request, status
 
 from .api_keys import ApiKeyQuotaExceeded, ApiKeyStore
-from .auth import AuthenticatedUser, User, UserDB
+from .auth import AuthenticatedUser, User, UserDB, is_platform_admin_claims
 from .deps_license import enforce_license
 
 logger = logging.getLogger(__name__)
@@ -297,7 +297,11 @@ def _get_auth_http_client() -> httpx.AsyncClient:
 def _build_me_serializer(user_db: UserDB):
     def _serialize_me(user: User, claims: CasdoorClaims | None, request: Request) -> dict[str, Any]:
         email = getattr(claims, "email", None)
-        is_admin = user_db.ensure_admin_from_env_or_bootstrap(user.id, email=email)
+        is_admin = user_db.ensure_admin_from_env_or_bootstrap(
+            user.id,
+            email=email,
+            platform_admin=is_platform_admin_claims(claims),
+        )
         return {
             "id": user.id,
             "username": user.username,
@@ -425,6 +429,10 @@ async def authenticate_request(
             "email": claims.email,
             "name": claims.name,
             "preferred_username": claims.preferred_username,
+            "role": getattr(claims, "role", None),
+            "roles": claims.roles,
+            "is_admin": claims.is_admin,
+            "properties": claims.properties,
         },
     )
 

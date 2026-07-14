@@ -19,7 +19,7 @@ interface SourceLoopInfo {
   description: string
 }
 
-interface AskUserQuestionData {
+export interface AskUserQuestionData {
   questions: QuestionItem[]
   source_loop?: SourceLoopInfo | null
 }
@@ -383,8 +383,11 @@ export function parseAskUserQuestion(
         return null
       }
     }
-    if (Array.isArray(questions) && questions.every(isQuestionItem)) {
-      return { ...parsed, questions } as AskUserQuestionData
+    if (Array.isArray(questions) && questions.length > 0) {
+      const normalized = questions.map(normalizeQuestionItem)
+      if (normalized.every((question): question is QuestionItem => question !== null)) {
+        return { ...parsed, questions: normalized } as AskUserQuestionData
+      }
     }
   } catch {
     // not JSON
@@ -392,15 +395,31 @@ export function parseAskUserQuestion(
   return null
 }
 
-function isQuestionItem(value: unknown): value is QuestionItem {
-  if (!value || typeof value !== "object") return false
-  const question = (value as { question?: unknown }).question
-  const options = (value as { options?: unknown }).options
-  return typeof question === "string" && Array.isArray(options) && options.every(isOptionItem)
+function normalizeQuestionItem(value: unknown): QuestionItem | null {
+  if (!value || typeof value !== "object") return null
+  const item = value as {
+    question?: unknown
+    options?: unknown
+    multiSelect?: unknown
+    multi_select?: unknown
+  }
+  if (typeof item.question !== "string" || !Array.isArray(item.options)) return null
+  const options = item.options.map(normalizeOptionItem)
+  if (!options.every((option): option is OptionItem => option !== null)) return null
+  return {
+    question: item.question,
+    options,
+    multiSelect: item.multiSelect === true || item.multi_select === true,
+  }
 }
 
-function isOptionItem(value: unknown): value is OptionItem {
-  if (!value || typeof value !== "object") return false
+function normalizeOptionItem(value: unknown): OptionItem | null {
+  if (typeof value === "string") return { label: value, description: "" }
+  if (!value || typeof value !== "object") return null
   const option = value as { label?: unknown; description?: unknown }
-  return typeof option.label === "string" && typeof option.description === "string"
+  if (typeof option.label !== "string") return null
+  return {
+    label: option.label,
+    description: typeof option.description === "string" ? option.description : "",
+  }
 }

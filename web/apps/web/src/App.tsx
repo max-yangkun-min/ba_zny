@@ -197,6 +197,9 @@ function MainApp() {
       <Route path="/skill_test" component={SkillTestPage} />
       <Route path="/env" component={EnvPage} />
       <Route path="/projects/new" component={AppDevPage} />
+      <Route path="/projects/templates/:templateId" component={AppDevPage} />
+      <Route path="/projects/templates" component={AppDevPage} />
+      <Route path="/projects/list" component={AppDevPage} />
       <Route path="/projects" component={AppDevPage} />
       <Route path="/p/:projectId/tasks/:taskId" component={AgentBoardProjectPage} />
       <Route path="/p/:projectId/tasks" component={AgentBoardProjectPage} />

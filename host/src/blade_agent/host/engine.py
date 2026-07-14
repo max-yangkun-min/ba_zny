@@ -966,7 +966,7 @@ class Engine(
         intent_before = session.intent or ""
         generated_title = await maybe_generate_session_title(
             self._get_session_llm(session_id),
-            self._profile,
+            self.resolve_model_profile(self._session_manager.get_session_config(session_id).model),
             pending.get("first_user_input", ""),
             pending.get("first_assistant_output", ""),
             conversation_excerpt=str(pending.get("conversation_excerpt") or ""),

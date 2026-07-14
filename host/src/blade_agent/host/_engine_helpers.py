@@ -476,6 +476,12 @@ async def maybe_generate_session_title(
             config=config,
         )
     except Exception:
+        logger.warning(
+            "session title request failed; using fallback title (session_id=%s, model=%s)",
+            trace_session_id or "unknown",
+            profile.model,
+            exc_info=True,
+        )
         return fallback_title
 
     title = extract_message_text(response.get("content", "")).strip()

@@ -4,6 +4,7 @@ import { RightPanel, type ExtraTab } from "@/components/layout/RightPanel"
 import { AgentBoardHeader } from "@/components/layout/AgentBoardHeader"
 import { HeaderActions } from "@/components/layout/HeaderActions"
 import { VersionBadge } from "@/components/layout/VersionBadge"
+import { prependProjectContextToMessage } from "@/lib/project-message-context"
 import { AgentBoardPanel } from "@/components/agent-board/AgentBoardPanel"
 import { ProjectChangesPanel } from "@/components/agent-board/ProjectChangesPanel"
 import { useMediaQuery } from "@/hooks/use-media-query"
@@ -12,8 +13,8 @@ import {
   sessionsApi,
   useAuthStore,
   useChatStore,
+  useConnectionStore,
   useSessionStore,
-  type MessageContentPart,
   type MessageContent,
   resolveTextPreviewType,
   buildBinaryPreviewTarget,
@@ -652,49 +653,9 @@ export function AgentBoardProjectPage() {
 
 // ── Chat Panel ─────────────────────────────────────────────────────────────
 
-type AgentBoardProjectBrief = Pick<AgentBoardProject, "name" | "description" | "dir_path" | "gitea_repo">
-
 function normalizeText(value?: string | null) {
   const text = (value ?? "").trim()
   return text.length > 0 ? text : ""
-}
-
-function buildProjectContext(project: AgentBoardProjectBrief | null, projectId?: string) {
-  const name = normalizeText(project?.name)
-  const description = normalizeText(project?.description)
-  const repo = (project?.gitea_repo ?? "").trim()
-  return {
-    label: "项目信息",
-    content: [
-      ...(projectId ? [`项目 ID：${projectId}`] : []),
-      `项目名称：${name}`,
-      `项目描述：${description}`,
-      ...(repo ? [`Gitea 仓库：${repo}`] : []),
-    ].join("\n"),
-  }
-}
-
-function prependProjectContextToMessage(content: MessageContent, project: AgentBoardProjectBrief | null, projectId?: string) {
-  const projectContext = buildProjectContext(project, projectId).content.trim()
-  if (!projectContext) {
-    return content
-  }
-
-  const prefixPart: MessageContentPart = { type: "text", text: projectContext }
-
-  if (typeof content === "string") {
-    const text = content.trim()
-    return text.length > 0 ? `${projectContext}\n\n${text}` : projectContext
-  }
-
-  if (content.length === 0) {
-    return [prefixPart]
-  }
-
-  return [
-    prefixPart,
-    ...content,
-  ]
 }
 
 function stashBridgePayload(
@@ -1195,6 +1156,12 @@ function SessionPreview({
   const isWorkerSession = isWorkerTaskSession(session)
 
   useEffect(() => {
+    if ((existingMessages?.length ?? 0) > 0) {
+      localStorage.removeItem(`factory-session-initializing:${sessionId}`)
+    }
+  }, [existingMessages?.length, sessionId])
+
+  useEffect(() => {
     setActiveSession(sessionId)
     patchSession(sessionId, { viewer_role: isWorkerSession ? "viewer" : "owner" })
   }, [isWorkerSession, sessionId, setActiveSession, patchSession])
@@ -1317,9 +1284,78 @@ function SessionPreview({
             onBeforeSend={isWorkerSession ? undefined : onBeforeSend}
             scrollToStartKey={scrollToStartKey}
             scrollToEntryKey={scrollToEntryKey}
+            emptyState={<ProjectSessionEmptyState sessionId={sessionId} />}
           />
         )}
       </div>
+    </div>
+  )
+}
+
+function ProjectSessionEmptyState({ sessionId }: { sessionId: string }) {
+  const connectionStatus = useConnectionStore((state) => state.status)
+  const isStreaming = useChatStore((state) => state.isStreaming[sessionId] ?? false)
+  const errorMessage = useSessionStore((state) => state.errorMessages[sessionId])
+  const [elapsedMs, setElapsedMs] = useState(0)
+  const startedAt = Number(localStorage.getItem(`factory-session-initializing:${sessionId}`) || 0)
+
+  useEffect(() => {
+    if (!startedAt) return
+    const update = () => setElapsedMs(Math.max(0, Date.now() - startedAt))
+    update()
+    const timer = window.setInterval(update, 1000)
+    return () => window.clearInterval(timer)
+  }, [startedAt])
+
+  if (!startedAt) {
+    return (
+      <div className="flex flex-col items-center justify-center gap-3 py-24 text-[hsl(var(--muted-foreground))]">
+        <MessageSquare size={40} strokeWidth={1.5} />
+        <span className="text-base font-medium">开始项目对话</span>
+        <span className="text-sm opacity-60">在下方输入需求，智能体会继续推进项目</span>
+      </div>
+    )
+  }
+
+  const waitingLong = elapsedMs >= 15_000
+  const stage = errorMessage
+    ? { title: "初始化未完成", detail: errorMessage }
+    : connectionStatus !== "connected"
+      ? { title: "正在连接智能体", detail: "正在建立实时连接，请稍候…" }
+      : isStreaming
+        ? { title: "正在等待模型响应", detail: "智能体已经收到需求，正在准备首个回复…" }
+        : { title: "正在创建项目会话", detail: "正在准备工作空间和项目上下文…" }
+
+  return (
+    <div className="mx-auto flex max-w-md flex-col items-center px-6 py-20 text-center">
+      <div className="grid h-12 w-12 place-items-center rounded-2xl bg-[#2f6df6]/10 text-[#2f6df6]">
+        {errorMessage ? <RefreshCw size={20} /> : <Loader2 size={20} className="animate-spin" />}
+      </div>
+      <h2 className="mt-4 text-base font-semibold text-[hsl(var(--foreground))]">{stage.title}</h2>
+      <p className="mt-2 text-sm leading-6 text-[hsl(var(--muted-foreground))]">{stage.detail}</p>
+      {waitingLong && !errorMessage ? (
+        <p className="mt-3 rounded-full bg-amber-500/10 px-3 py-1 text-xs text-amber-700 dark:text-amber-300">
+          仍在处理中，复杂项目可能需要更长时间
+        </p>
+      ) : null}
+      {(waitingLong || errorMessage) ? (
+        <div className="mt-5 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="rounded-lg border border-[hsl(var(--border))] px-3 py-2 text-xs font-semibold hover:bg-[hsl(var(--muted))]"
+          >
+            重试连接
+          </button>
+          <button
+            type="button"
+            onClick={() => window.location.assign("/projects")}
+            className="rounded-lg px-3 py-2 text-xs font-semibold text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]"
+          >
+            返回软件工厂
+          </button>
+        </div>
+      ) : null}
     </div>
   )
 }

@@ -8,6 +8,7 @@ schema 由 Alembic(``server/alembic/``)管理。对外方法签名与旧的裸 s
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import sqlite3
 import threading
@@ -38,6 +39,55 @@ from .oauth.models import OAuthUserInfo
 # 哨兵 user_id：平台级环境变量桶的归属（所有真实 user_id 为 UUID，不会撞）。
 # 平台桶在合并优先级中位于最低，能被用户 global / skill 桶 / runtime_env 等覆盖。
 PLATFORM_USER_ID = "__platform__"
+_PLATFORM_ADMIN_ROLES = frozenset({"admin", "superadmin"})
+
+
+def _claim_value(claims: Any, key: str) -> Any:
+    if isinstance(claims, dict):
+        value = claims.get(key)
+        if value is not None:
+            return value
+        properties = claims.get("properties")
+        return properties.get(key) if isinstance(properties, dict) else None
+    value = getattr(claims, key, None)
+    if value is not None:
+        return value
+    properties = getattr(claims, "properties", None)
+    if isinstance(properties, dict) and properties.get(key) is not None:
+        return properties.get(key)
+    extra = getattr(claims, "model_extra", None)
+    return extra.get(key) if isinstance(extra, dict) else None
+
+
+def is_platform_admin_claims(claims: Any) -> bool:
+    """Return whether BO explicitly declares this identity as an administrator."""
+    if _claim_value(claims, "is_admin") is True:
+        return True
+
+    role = _claim_value(claims, "role")
+    if isinstance(role, str) and role.strip().lower() in _PLATFORM_ADMIN_ROLES:
+        return True
+
+    roles = _claim_value(claims, "roles")
+    if isinstance(roles, str):
+        role_items: list[Any] = [item for item in re.split(r"[,\s]+", roles) if item]
+    elif isinstance(roles, (list, tuple, set, frozenset)):
+        role_items = list(roles)
+    else:
+        role_items = []
+    for item in role_items:
+        if isinstance(item, str):
+            name = item
+        elif isinstance(item, dict):
+            name = next(
+                (str(item[key]) for key in ("name", "role", "id", "code") if item.get(key)),
+                "",
+            )
+        else:
+            name = str(getattr(item, "name", "") or getattr(item, "role", ""))
+        if name.strip().lower() in _PLATFORM_ADMIN_ROLES:
+            return True
+    return False
 
 
 class User(BaseModel):
@@ -111,6 +161,7 @@ class UserDB:
         user_id: str,
         *,
         email: str | None = None,
+        platform_admin: bool = False,
         admin_user_ids: set[str] | None = None,
         admin_emails: set[str] | None = None,
     ) -> bool:
@@ -119,6 +170,11 @@ class UserDB:
             admin_emails if admin_emails is not None else _env_set("BLADE_ADMIN_EMAILS", lower=True)
         )
         normalized_email = (email or "").strip().lower()
+        if platform_admin:
+            with self._session() as s:
+                self._grant_admin(s, user_id, "oauth")
+                s.commit()
+            return True
         if user_id in configured_ids or (normalized_email and normalized_email in configured_emails):
             with self._session() as s:
                 self._grant_admin(s, user_id, "env")

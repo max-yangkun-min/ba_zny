@@ -8,7 +8,7 @@ import pytest
 
 from blade_agent.host._engine_replay import EngineReplayMixin
 from blade_agent.host.sessions import TemplateId
-from blade_agent.server.auth import UserDB
+from blade_agent.server.auth import UserDB, is_platform_admin_claims
 from blade_agent.server.routes._session_import_export import import_session_zip
 
 
@@ -36,6 +36,42 @@ def test_env_admin_wins_without_bootstrap(user_db: UserDB) -> None:
     )
     assert user_db.is_admin("u2")
     assert user_db.list_admins()[0]["source"] == "env"
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"is_admin": True},
+        {"role": "admin"},
+        {"role": "superadmin"},
+        {"is_admin": False, "roles": ["member", "superadmin"]},
+        {"roles": [{"name": "admin"}]},
+    ],
+)
+def test_platform_admin_claims_are_compatible(claims: dict[str, object]) -> None:
+    assert is_platform_admin_claims(claims)
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {},
+        {"is_admin": False},
+        {"is_admin": "true"},
+        {"role": "member"},
+        {"roles": ["member"]},
+    ],
+)
+def test_regular_platform_claims_do_not_elevate(claims: dict[str, object]) -> None:
+    assert not is_platform_admin_claims(claims)
+
+
+def test_platform_admin_is_union_with_bootstrap(user_db: UserDB) -> None:
+    assert user_db.ensure_admin_from_env_or_bootstrap("first-regular")
+    assert user_db.ensure_admin_from_env_or_bootstrap("bo-admin", platform_admin=True)
+    assert user_db.is_admin("first-regular")
+    assert user_db.is_admin("bo-admin")
+    assert {row["source"] for row in user_db.list_admins()} == {"bootstrap", "oauth"}
 
 
 def test_cannot_revoke_last_admin(user_db: UserDB) -> None:

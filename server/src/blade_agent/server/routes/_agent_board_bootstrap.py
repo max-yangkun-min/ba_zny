@@ -70,6 +70,8 @@ def start_project_bootstrap(
     get_user_home: Callable[[str], Path],
     uploaded_files: list[str] | None = None,
     has_include: bool = False,
+    model: str | None = None,
+    enable_thinking: bool | None = None,
 ) -> str:
     engine = get_engine()
     store = get_agent_board_store()
@@ -78,7 +80,8 @@ def start_project_bootstrap(
         user_id=user_id,
         solution_id=solution_id,
         biz_role_id=biz_role_id,
-        model=resolve_bootstrap_model(user_id),
+        model=model or resolve_bootstrap_model(user_id),
+        enable_thinking=enable_thinking,
         pre_init_hook=pre_init_hook,
     )
     store.add_session(

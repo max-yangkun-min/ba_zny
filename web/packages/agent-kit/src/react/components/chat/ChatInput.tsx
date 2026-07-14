@@ -105,8 +105,13 @@ export interface ChatSendOptions {
   thinkingOverride?: boolean
 }
 
+export interface EnsureSessionResult {
+  sessionId: string
+  pendingFilesHandled?: boolean
+}
+
 interface Props {
-  onSend: (message: MessageContent, options?: ChatSendOptions) => void
+  onSend: (message: MessageContent, options?: ChatSendOptions) => void | Promise<void>
   onAppend?: (message: string) => void
   onStop: () => void | Promise<void>
   isStreaming: boolean
@@ -122,7 +127,10 @@ interface Props {
    * path reaches exactly the session the files landed in — independent of
    * whatever the global activeSessionId is at that moment.
    */
-  ensureSession?: (draftText: string) => Promise<string>
+  ensureSession?: (
+    draftText: string,
+    options?: Pick<ChatSendOptions, "model" | "thinkingOverride">,
+  ) => Promise<string | EnsureSessionResult>
   onCommand?: (commandId: string) => void | Promise<void>
   canShareSession?: boolean
   /**
@@ -130,6 +138,8 @@ interface Props {
    * bar). ship-attack uses this to mount QuoteChipList for R4.
    */
   slotAboveTextarea?: ReactNode
+  /** Optional business context rendered immediately before the send button. */
+  slotBeforeSend?: ReactNode
   /**
    * Optional external draft channel. When provided, the composer initializes
    * from `value` on mount and mirrors every internal `setInput` call into
@@ -191,7 +201,7 @@ export type FileComposerAttachment = {
   uploadProgress?: number | null
 }
 
-type ComposerAttachment = FileComposerAttachment
+export type ComposerAttachment = FileComposerAttachment
 
 function getEditorText(editor: TiptapEditor | null) {
   return editor?.getText({ blockSeparator: "\n" }) ?? ""
@@ -1061,6 +1071,7 @@ export function ChatInput({
   onCommand,
   canShareSession = false,
   slotAboveTextarea,
+  slotBeforeSend,
   externalDraft,
   externalAttachments,
   maxWidthClassName = "max-w-3xl",
@@ -1612,6 +1623,7 @@ export function ChatInput({
   }, [activeSessionId, editor, rewindDraft, setRewindDraft])
 
   const submittingRef = useRef(false)
+  const [isSubmitting, setIsSubmitting] = useState(false)
 
   useEffect(() => {
     let changed = false
@@ -1764,6 +1776,7 @@ export function ChatInput({
       return
     }
     submittingRef.current = true
+    setIsSubmitting(true)
     try {
       const json = editor?.getJSON()
       const rawText = serializeEditorContent(json)
@@ -1777,9 +1790,18 @@ export function ChatInput({
       let uploadTargetSessionId: string | undefined
       if (pendingFiles.length > 0) {
         let uploadSessionId = activeSessionId
+        let pendingFilesHandled = false
         if (!uploadSessionId && ensureSession) {
           try {
-            uploadSessionId = await ensureSession(text || "新会话")
+            const ensured = await ensureSession(text || "新会话", {
+              model: selectedModel || null,
+              thinkingOverride:
+                thinkingAvailable && (sessionThinking != null || thinkingPreference != null)
+                  ? thinkingEnabled
+                  : undefined,
+            })
+            uploadSessionId = typeof ensured === "string" ? ensured : ensured.sessionId
+            pendingFilesHandled = typeof ensured === "object" && ensured.pendingFilesHandled === true
           } catch {
             setComposerAttachments((prev) =>
               prev.map((a) =>
@@ -1793,7 +1815,14 @@ export function ChatInput({
         }
         if (uploadSessionId) {
           uploadTargetSessionId = uploadSessionId
-          if (pendingFiles.length > 0) {
+          if (pendingFilesHandled) {
+            updatedAttachments = composerAttachments.map((attachment) =>
+              pendingFiles.some((pending) => pending.id === attachment.id)
+                ? { ...attachment, status: "uploaded" as const, uploadedPath: attachment.name }
+                : attachment,
+            )
+            setComposerAttachments(updatedAttachments)
+          } else if (pendingFiles.length > 0) {
             setComposerAttachments((prev) =>
               prev.map((a) =>
                 a.kind === "file" && a.status === "pending"
@@ -1878,20 +1907,26 @@ export function ChatInput({
       if (activeSessionId && activePendingContexts.length > 0) {
         consumePendingContexts(activeSessionId)
       }
-      onSend(nextPayload, {
-        targetSessionId: uploadTargetSessionId,
-        model: selectedModel || null,
-        thinkingOverride:
-          thinkingAvailable && (sessionThinking != null || thinkingPreference != null)
-            ? thinkingEnabled
-            : undefined,
-      })
+      try {
+        await onSend(nextPayload, {
+          targetSessionId: uploadTargetSessionId,
+          model: selectedModel || null,
+          thinkingOverride:
+            thinkingAvailable && (sessionThinking != null || thinkingPreference != null)
+              ? thinkingEnabled
+              : undefined,
+        })
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "发送失败，请重试")
+        return
+      }
       if (text.trim()) {
         inputHistory.addEntry(text)
       }
       resetComposer()
     } finally {
       submittingRef.current = false
+      setIsSubmitting(false)
     }
   }
 
@@ -1928,6 +1963,7 @@ export function ChatInput({
     connectionStatus !== "connected" ||
     isModelLoading ||
     !hasAvailableModel ||
+    isSubmitting ||
     hasUploadingFiles ||
     (!input.trim() && !hasValidAttachments && !hasRenderedAttachments && !hasPendingContexts)
 
@@ -2316,6 +2352,7 @@ export function ChatInput({
                     <Mic size={13} />
                   )}
                 </button>
+                {slotBeforeSend}
                 {isStreaming ? (
                   <button
                     type="button"
@@ -2345,7 +2382,7 @@ export function ChatInput({
                     }
                     className="flex h-7 w-7 items-center justify-center rounded-lg bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-80 disabled:opacity-25"
                   >
-                    <Send size={13} />
+                    {isSubmitting ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
                   </button>
                 )}
               </div>

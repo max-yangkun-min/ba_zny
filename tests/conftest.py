@@ -151,7 +151,11 @@ class AuthHarness:
         ``self._verifier`` / ``self._oidc``，所以覆盖放在构造之后、任何业务调用
         之前即可。
         """
-        auth = BladeAuth(self.config, provisioner=BladeAgentProvisioner(user_db))
+        auth = BladeAuth(
+            self.config,
+            provisioner=BladeAgentProvisioner(user_db),
+            me_serializer=auth_setup_module._build_me_serializer(user_db),
+        )
         auth._verifier = self.verifier  # type: ignore[attr-defined]
         auth._oidc = self.oidc_client  # type: ignore[attr-defined]
         return auth

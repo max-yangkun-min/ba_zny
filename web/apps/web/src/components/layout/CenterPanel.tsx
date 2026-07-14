@@ -20,6 +20,7 @@ interface CenterPanelProps {
   composerHint?: ReactNode
   scrollToStartKey?: string | null
   scrollToEntryKey?: string | null
+  emptyState?: ReactNode
 }
 
 export function CenterPanel({
@@ -31,6 +32,7 @@ export function CenterPanel({
   composerHint,
   scrollToStartKey,
   scrollToEntryKey,
+  emptyState,
 }: CenterPanelProps = {}) {
   const storeActiveSessionId = useSessionStore((s) => s.activeSessionId)
   const activeSessionId = sessionIdOverride ?? storeActiveSessionId
@@ -96,6 +98,7 @@ export function CenterPanel({
         composerHint={composerHint}
         scrollToStartKey={scrollToStartKey}
         scrollToEntryKey={scrollToEntryKey}
+        components={emptyState ? { EmptyState: () => <>{emptyState}</> } : undefined}
         onResyncSkills={() => void resync()}
         isResyncingSkills={isResyncing}
         canShareSession={

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from blade_agent.host.agent_board.models import AgentBoardProject
 from blade_agent.server.app import create_app
-from blade_agent.server.deps import get_engine, get_user_db
+from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_db
 from blade_agent.server.routes import agent_board as agent_board_routes
 from blade_agent.server.routes import _agent_board_bootstrap as bootstrap_routes
 from blade_agent.server.routes import _agent_board_uploads as upload_routes
@@ -90,6 +90,8 @@ def test_create_project_route_keeps_uploaded_relative_path(
         _user_id: str,
         uploaded_files: list[str] | None = None,
         has_include: bool = False,
+        model: str | None = None,
+        enable_thinking: bool | None = None,
     ) -> str:
         bootstrap_uploads.extend(uploaded_files or [])
         return "bootstrap-session"
@@ -116,6 +118,94 @@ def test_create_project_route_keeps_uploaded_relative_path(
     user_home = get_engine().session_manager.local_user_home("u1")
     assert (user_home / "upload-app" / "docs" / "需求说明.md").read_text() == "# 需求\n"
     assert bootstrap_uploads == ["docs/需求说明.md"]
+
+
+def test_create_project_route_passes_composer_model_to_bootstrap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _make_client(tmp_path)
+    bootstrap_options: list[tuple[str | None, bool | None]] = []
+
+    def fake_start(
+        *_args,
+        model: str | None = None,
+        enable_thinking: bool | None = None,
+        **_kwargs,
+    ) -> str:
+        if len(_args) >= 6:
+            model, enable_thinking = _args[4:6]
+        bootstrap_options.append((model, enable_thinking))
+        return "bootstrap-session"
+
+    monkeypatch.setattr(agent_board_routes, "_start_project_bootstrap", fake_start)
+
+    response = client.post(
+        "/api/agent-board/projects",
+        headers=_auth(),
+        data={
+            "name": "Composer App",
+            "description": "统一输入框创建",
+            "dir_path": "/root/composer-app",
+            "create_mode": "blank",
+            "model": "factory-model",
+            "enable_thinking": "true",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["initialization_session_id"] == "bootstrap-session"
+    assert bootstrap_options == [("factory-model", True)]
+
+
+def test_create_project_route_rolls_back_when_bootstrap_creation_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _make_client(tmp_path)
+
+    def fail_bootstrap(*_args, **_kwargs) -> str:
+        raise RuntimeError("session creation failed")
+
+    monkeypatch.setattr(agent_board_routes, "_start_project_bootstrap", fail_bootstrap)
+
+    with pytest.raises(RuntimeError, match="session creation failed"):
+        client.post(
+            "/api/agent-board/projects",
+            headers=_auth(),
+            json={
+                "name": "Rollback App",
+                "description": "创建失败时不残留",
+                "dir_path": "/root/rollback-app",
+                "create_mode": "blank",
+                "model": "factory-model",
+            },
+        )
+
+    assert get_agent_board_store().list_for_user("u1") == []
+    assert not (get_engine().session_manager.local_user_home("u1") / "rollback-app").exists()
+
+
+def test_create_project_route_rejects_disallowed_bootstrap_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _make_client(tmp_path)
+    monkeypatch.setenv("BLADE_ALLOWED_MODELS", "allowed-model")
+
+    response = client.post(
+        "/api/agent-board/projects",
+        headers=_auth(),
+        json={
+            "name": "Rejected App",
+            "description": "不应创建",
+            "dir_path": "/root/rejected-app",
+            "create_mode": "blank",
+            "model": "forbidden-model",
+        },
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Selected model is not allowed"
+    assert get_agent_board_store().list_for_user("u1") == []
+    assert not (get_engine().session_manager.local_user_home("u1") / "rejected-app").exists()
 
 
 def test_create_project_route_rejects_too_many_uploaded_files(

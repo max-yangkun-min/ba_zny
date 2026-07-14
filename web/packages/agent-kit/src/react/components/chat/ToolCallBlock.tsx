@@ -115,7 +115,9 @@ export function ToolCallBlock({
     sessions.find((session) => session.id === resolvedSessionId)?.status
   const resolvedAnswerData = answerData ?? storedAnswerData
   const resolvedAnswered =
-    answered ?? (!!resolvedAnswerData && resolvedSessionStatus !== "waiting_for_input")
+    toolCall.status === "awaiting_answer"
+      ? false
+      : (answered ?? (!!resolvedAnswerData && resolvedSessionStatus !== "waiting_for_input"))
   const resolvedOnAnswer = onAnswer ?? answerCallback
   const uiMeta = useMemo(() => {
     const block = turnBlocks?.find(
@@ -130,9 +132,10 @@ export function ToolCallBlock({
       parseAskUserQuestion(typeof toolCall.result === "string" ? toolCall.result : null) ??
       parseAskUserQuestion(buildAskUserPayload(toolCall.arguments))
     const canAnswer =
-      toolCall.status === "awaiting_answer" && Boolean(resolvedOnAnswer) && Boolean(resolvedSessionStatus)
-    const shouldRenderQuestion = Boolean(askData) && (canAnswer || resolvedAnswered || toolCall.status === "done")
-    if (askData && shouldRenderQuestion) {
+      toolCall.status === "awaiting_answer" &&
+      resolvedSessionStatus === "waiting_for_input" &&
+      Boolean(resolvedOnAnswer)
+    if (askData) {
       const questionBlock = (
         <AskUserQuestionBlock
           data={askData}
@@ -155,6 +158,15 @@ export function ToolCallBlock({
         </div>
       )
     }
+    return (
+      <div className="ml-4 max-w-lg rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 text-sm text-[hsl(var(--foreground))]">
+        <div className="font-semibold">选择题内容暂时无法显示</div>
+        <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+          收到的交互数据不完整或版本不兼容。请重试；若问题持续，请提供交互编号
+          <span className="ml-1 font-mono">{toolCall.id}</span>。
+        </div>
+      </div>
+    )
   }
 
   const filePath = extractToolFilePath(toolCall)

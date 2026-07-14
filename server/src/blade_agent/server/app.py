@@ -634,7 +634,11 @@ def create_app(
         from .auth_setup import authenticate_request
         try:
             auth_user = await authenticate_request(request, allow_query_token=True)
-            is_admin = get_user_db().ensure_admin_from_env_or_bootstrap(auth_user.user_id)
+            from .auth import is_platform_admin_claims
+            is_admin = get_user_db().ensure_admin_from_env_or_bootstrap(
+                auth_user.user_id,
+                platform_admin=is_platform_admin_claims(auth_user.claims),
+            )
             ensure_user_pat(auth_user.user_id, bearer_token=auth_user.token)
             # display_name 取 OIDC name claim（Casdoor displayName=真实姓名）；
             # 飞书登录时 username 是 open_id (on_xxx)，不能直接当展示名。

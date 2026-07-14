@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -487,6 +488,63 @@ def test_auto_title_user_count_and_excerpt_helpers() -> None:
     excerpt = build_auto_title_conversation_excerpt(full_turn)
     assert "用户：hi" in excerpt
     assert "用户：real task" in excerpt
+
+
+@pytest.mark.asyncio
+async def test_auto_title_uses_session_model_profile(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured: dict[str, str] = {}
+
+    async def fake_title(llm, profile, *args, **kwargs):
+        captured["model"] = profile.model
+        return "会话模型标题"
+
+    monkeypatch.setattr(engine_module, "maybe_generate_session_title", fake_title)
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="default-model"),
+        llm_client=_StubLLM(),
+    )
+    engine.apply_model_configs(
+        [EngineConfig(model="default-model"), EngineConfig(model="session-model")],
+        default_model="default-model",
+    )
+    session_id = engine.create_session("", model="session-model")
+
+    await engine.finalize_pending_session_title(
+        session_id,
+        {"first_user_input": "测试选择的模型", "first_assistant_output": "好的"},
+    )
+
+    assert captured["model"] == "session-model"
+    assert engine.get_session(session_id).intent == "会话模型标题"
+
+
+@pytest.mark.asyncio
+async def test_auto_title_failure_logs_and_uses_fallback(caplog: pytest.LogCaptureFixture) -> None:
+    class FailingLLM:
+        async def complete(self, *args, **kwargs):
+            raise TimeoutError("title request timed out")
+
+    with caplog.at_level(logging.WARNING, logger="blade_agent.host._engine_helpers"):
+        title = await helpers_module.maybe_generate_session_title(
+            FailingLLM(),
+            SimpleNamespace(model="slow-model"),
+            "请生成一份季度经营分析报告",
+            "我来处理",
+            trace_context={
+                "X-Trace-Session-Id": "session-title-timeout",
+                "X-Trace-Chat-Run-Id": "title-run",
+            },
+        )
+
+    assert title == "请生成一份季度经营分析报告"
+    assert "session title request failed" in caplog.text
+    assert "session-title-timeout" in caplog.text
+    assert "slow-model" in caplog.text
 
 
 def test_engine_registers_tool_providers_by_capability(

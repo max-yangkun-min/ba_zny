@@ -15,4 +15,26 @@ describe("parseAskUserQuestion", () => {
 
     expect(parsed?.questions[0]?.question).toBe("确认订单？")
   })
+
+  it("normalizes deployed legacy option shapes", () => {
+    const parsed = parseAskUserQuestion(
+      JSON.stringify({
+        questions: JSON.stringify([
+          {
+            question: "选择模块",
+            options: ["工单", { label: "巡检" }],
+            multi_select: true,
+          },
+        ]),
+      }),
+    )
+
+    expect(parsed?.questions[0]).toMatchObject({
+      options: [
+        { label: "工单", description: "" },
+        { label: "巡检", description: "" },
+      ],
+      multiSelect: true,
+    })
+  })
 })
