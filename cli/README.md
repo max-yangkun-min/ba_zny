@@ -8,6 +8,7 @@ Blade Agent 的命令行工具，agent-friendly 设计。
 |--------|------|
 | `blade memory` | 记忆机制：搜索、列举、读取、写入 |
 | `blade session` | 历史会话：列举、搜索、查看文件、按文件名搜索、复制文件 |
+| `blade file` | 大文件：识别结构，按关键词、JQ 或只读 SQL 查询 |
 | `blade version` | 显示版本 |
 
 ## 构建
@@ -31,6 +32,8 @@ export BLADE_API_URL=http://127.0.0.1:8020
 export BLADE_API_TOKEN=***   # 从 Web「个人 API Key」拿
 ./dist/blade memory search "Python 偏好"
 ./dist/blade session list --from 2025-05-01
+./dist/blade file inspect data/users.json
+./dist/blade file query data/users.json --filter '.users[:5]'
 ```
 
 完整命令矩阵与智能体使用指南由 `blade docs gen-skill` 从 cobra 命令定义自动生成（策略内容嵌入在 `internal/cmd/skill_header.md`）。

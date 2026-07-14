@@ -17,8 +17,8 @@ const skillFrontmatter = `---
 blade_builtin: true
 name: blade-cli
 description: >
-  Blade CLI 用法手册。技能/记忆/会话/后台任务/部署/浏览器/看板/资源相关操作的唯一入口。
-  当任务涉及 skill search/use/run、记住/召回/偏好、历史会话/文件复用、后台任务状态、
+  Blade CLI 用法手册。技能/记忆/会话/大文件/后台任务/部署/浏览器/看板/资源相关操作的唯一入口。
+  当任务涉及 skill search/use/run、记住/召回/偏好、历史会话/文件复用、大文件查询、后台任务状态、
   应用发布、浏览器控制、看板管理、或用户资源查询时读取本 skill。
 ---`
 

@@ -6,6 +6,7 @@ import base64
 import json
 import logging
 import re
+import shlex
 import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -13,7 +14,7 @@ from typing import Any
 import yaml
 
 from blade_agent.core.events import emit
-from blade_agent.core.protocols.execution import FileSystem
+from blade_agent.core.protocols.execution import CommandRunner, FileSystem
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 from blade_agent.host.file_tags import normalize_file_tags, set_file_tags
 from blade_agent.host.paths import (
@@ -46,6 +47,7 @@ logger = logging.getLogger(__name__)
 
 
 _READ_DEFAULT_LIMIT = 2000
+_LARGE_TEXT_THRESHOLD = 8_000
 _IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
 _IMAGE_MAX_BYTES = 10 * 1024 * 1024
 _PDF_PAGE_HEADER_PATTERN = re.compile(r"^---\s*Page\s+\d+\s*/\s*\d+\s*---$", re.IGNORECASE)
@@ -148,6 +150,60 @@ def _format_read_output(
         )
     final_output = f"{output}{note}" if output or note else "（未提取到文本内容）"
     return ToolResult(output=final_output, metadata={"total_lines": total_lines})
+
+
+def _large_text_guidance(
+    file_path: str,
+    *,
+    sampled_content: str,
+    total_lines: int,
+    inspect_summary: dict[str, Any] | None = None,
+) -> ToolResult | None:
+    """Replace oversized text read results with a bounded structure summary."""
+    estimated_chars = len(sampled_content)
+    if estimated_chars <= _LARGE_TEXT_THRESHOLD:
+        return None
+
+    if inspect_summary is not None:
+        summary_output = json.dumps(inspect_summary, ensure_ascii=False, indent=2)
+        output = (
+            "这是一个较大的文本或结构化文件，未把文件正文直接放入上下文。\n\n"
+            "已自动获取文件类型、结构和有限样例：\n"
+            f"{summary_output}\n\n"
+            "请根据上述结构使用 blade file query 精确查询所需信息；"
+            "不要通过 offset/limit 反复分页读取完整文件。"
+        )
+        return ToolResult(
+            output=output,
+            metadata={
+                "large_file": True,
+                "total_lines": inspect_summary.get("total_lines", total_lines),
+                "estimated_chars": inspect_summary.get("total_chars", estimated_chars),
+                "inspect_summary": inspect_summary,
+            },
+        )
+
+    quoted_path = shlex.quote(file_path)
+    output = (
+        "这是一个较大的文本或结构化文件，未把当前读取内容直接放入上下文。\n\n"
+        f"文件: {file_path}\n"
+        f"行数: {total_lines}\n"
+        f"估算字符数: 至少 {estimated_chars}\n"
+        f"触发阈值: {_LARGE_TEXT_THRESHOLD} 字符\n\n"
+        "请按需选择一种精确查询方式：\n"
+        f"blade file query {quoted_path} --keywords '<关键词>'\n"
+        f"blade file query {quoted_path} --filter '<jq 表达式>'\n"
+        f"blade file query {quoted_path} --sql 'SELECT ... FROM data LIMIT 20'\n\n"
+        "不要通过 offset/limit 反复分页读取完整文件；只查询完成当前任务所需的信息。"
+    )
+    return ToolResult(
+        output=output,
+        metadata={
+            "large_file": True,
+            "total_lines": total_lines,
+            "estimated_chars": estimated_chars,
+        },
+    )
 
 
 def _line_number_at(text: str, index: int) -> int:
@@ -255,9 +311,66 @@ class FileToolProvider:
         file_system: FileSystem,
         *,
         tool_result_image_mode: str = "user_message",
+        command_runner: CommandRunner | None = None,
     ) -> None:
         self._file_system = file_system
         self._tool_result_image_mode = tool_result_image_mode
+        self._command_runner = command_runner
+
+    async def _inspect_large_file(
+        self,
+        resolved_path: ResolvedWorkspacePath,
+        *,
+        context: ToolCallContext,
+    ) -> dict[str, Any] | None:
+        if self._command_runner is None:
+            return None
+        try:
+            workspace = Path(context.cwd).resolve()
+            relative_path = resolved_path.as_host_path().resolve().relative_to(workspace).as_posix()
+            workspace_display = resolve_tool_path(
+                context.cwd,
+                user_workspace=context.cwd,
+            ).as_display()
+            command = f"blade file inspect {shlex.quote(relative_path)} --json"
+            with activation_scope(self._command_runner, context.session_id):
+                result = await self._command_runner.run_command(
+                    command,
+                    cwd=workspace_display,
+                    timeout=15,
+                )
+            if result.exit_code not in (0, None) or result.timed_out or result.truncated:
+                logger.warning(
+                    "large file inspect failed: path=%s exit=%s timed_out=%s truncated=%s",
+                    relative_path,
+                    result.exit_code,
+                    result.timed_out,
+                    result.truncated,
+                )
+                return None
+            payload = json.loads(result.output)
+            if not isinstance(payload, dict) or payload.get("ok") is not True:
+                return None
+            allowed_fields = (
+                "file_path",
+                "detected_type",
+                "total_bytes",
+                "total_chars",
+                "total_lines",
+                "columns",
+                "row_count",
+                "structure",
+                "sample",
+                "guidance",
+            )
+            return {key: payload[key] for key in allowed_fields if key in payload}
+        except Exception:
+            logger.warning(
+                "large file inspect unavailable: path=%s",
+                resolved_path.as_display(),
+                exc_info=True,
+            )
+            return None
 
     def list_tools(self) -> list[ToolSpec]:
         image_desc = (
@@ -277,8 +390,9 @@ class FileToolProvider:
                     "PDF（.pdf）、Word（.docx/.doc）和 Excel（.xlsx/.xls/.xlsb）。"
                     "输出中的行号和 checksum 由工具自动添加，非原始文件内容。"
                     "文档类型（PDF/Word/Excel）为只读，不可通过 Edit 修改。"
-                    "对于结构化数据文件（CSV/TSV/JSONL/SQL dump/日志等），"
-                    "首次读取时务必传入较小的 limit 先了解结构，切勿使用默认值一次性读取全部内容。"
+                    "较大的文本或结构化文件不会直接返回正文；Read 会自动返回 "
+                    "blade file inspect 的有限结构摘要，并引导使用 query 按需查询，"
+                    "不要通过 offset/limit 反复分页搬运全文。"
                     "对 PDF/Word/Excel 等文档类文件，limit 无效（内部自动截断）；"
                     "offset 仍可用于读取后续行（DOCX/XLSX 长文档用 offset，PDF 用 pages）。"
                 ),
@@ -296,13 +410,8 @@ class FileToolProvider:
                             "description": (
                                 "仅对纯文本文件生效，图片/PDF/Word/Excel 会忽略此参数。"
                                 "读取行数，默认 2000。"
-                                "对于结构化/大量重复行的文件，请主动传入较小 limit 以避免撑爆上下文：\n"
-                                "  - CSV/TSV：limit 5-10，看清表头和几行样本即可；\n"
-                                "  - JSONL/NDJSON：limit 5-10，看清字段结构；\n"
-                                "  - 日志文件（.log）：limit 20-30，看清格式和模式；\n"
-                                "  - SQL dump（.sql）：limit 10-20，看清表结构；\n"
-                                "  - 大型 JSON 数组：limit 50，看清顶层结构。\n"
-                                "需要更多数据时再按需用 offset + limit 追加读取。"
+                                "大文件会自动返回有限结构摘要和 blade file query 指引，"
+                                "不应通过调整 limit 分页读取全文。"
                             ),
                         },
                         "pages": {
@@ -651,13 +760,32 @@ class FileToolProvider:
                 return _json_error(
                     scrub_host_path(str(exc), context.cwd)
                 )
-            return _wrap_result(_format_read_output(
+            formatted_result = _format_read_output(
                 result.content,
                 start_line=start + 1,
                 total_lines=result.total_lines,
                 limit=limit,
                 checksum=result.checksum,
-            ))
+            )
+            large_guidance = _large_text_guidance(
+                display,
+                sampled_content=formatted_result.output,
+                total_lines=result.total_lines,
+            )
+            if large_guidance is not None:
+                inspect_summary = await self._inspect_large_file(
+                    resolved_path,
+                    context=context,
+                )
+                if inspect_summary is not None:
+                    large_guidance = _large_text_guidance(
+                        display,
+                        sampled_content=formatted_result.output,
+                        total_lines=result.total_lines,
+                        inspect_summary=inspect_summary,
+                    )
+                return _wrap_result(large_guidance)
+            return _wrap_result(formatted_result)
 
         if local_name == "Write":
             file_path = _patch_path(_path_argument(arguments))

@@ -12,8 +12,9 @@ import (
 
 // Options 由 cobra root 的全局 flag 填充。
 type Options struct {
-	JSON bool
-	JQ   string
+	JSON        bool
+	JQ          string
+	CompactJSON bool
 }
 
 // Render 是统一出口：默认走 textFn(可读文本)；--json 走 JSON；--jq 在 JSON 之上裁剪。
@@ -24,15 +25,17 @@ func Render(w io.Writer, opts Options, data any, textFn func(any) string) error 
 		return renderJQ(w, data, opts.JQ)
 	}
 	if opts.JSON {
-		return renderJSON(w, data)
+		return renderJSON(w, data, opts.CompactJSON)
 	}
 	_, err := io.WriteString(w, textFn(data))
 	return err
 }
 
-func renderJSON(w io.Writer, data any) error {
+func renderJSON(w io.Writer, data any, compact bool) error {
 	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
+	if !compact {
+		enc.SetIndent("", "  ")
+	}
 	return enc.Encode(data)
 }
 

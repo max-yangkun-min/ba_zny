@@ -258,6 +258,7 @@ class EngineRuntimeMixin:
                 FileToolProvider(
                     runtime,
                     tool_result_image_mode=self._config.tool_result_image_mode,
+                    command_runner=runtime if isinstance(runtime, CommandRunner) else None,
                 ),
             )
         if isinstance(runtime, SkillRunner):

@@ -18,6 +18,13 @@ Blade Agent 的命令行工具，沙盒内可直接使用。环境变量 `BLADE_
 - 需要复用其他会话里已生成的文件（把历史文件拷到当前工作目录）
 - 不知道文件在哪个会话里，需要按文件名或关键词搜索
 
+### blade file
+- `Read` 提示文件较大，需要先了解结构再查询
+- 使用 `inspect` 识别 JSON/YAML/TOML/CSV/TSV/JSONL/文本并查看有限样例
+- 使用 `query --keywords` 定位任意文本中的精确内容
+- 使用 `query --filter` 查询 JSON/YAML/TOML，或 `query --sql` 查询 CSV/TSV/JSONL
+- 文件命令直接读取当前工作区，不依赖后端 API 或登录信息
+
 ### blade bg
 - 查看当前会话后台任务列表、状态和日志
 - BgBash 启动后，先用 `blade bg list --json` 获取任务 ID（如 `BG01`）
@@ -49,6 +56,13 @@ Blade Agent 的命令行工具，沙盒内可直接使用。环境变量 `BLADE_
 - CLI 不做日志总结，也不做失败原因分析；你根据 JSON 和日志判断
 - `pid` / `pgid` 默认返回，便于 `ps`、`lsof`、`kill` 排查
 - 不要默认直接读取 `.agent/bg_tasks`、`combined.log`、`status.json`、`exitcode`
+
+### file 注意事项
+- 先 `blade file inspect <path>`，再选择一种查询方式；不要反复分页读取完整大文件
+- `--keywords` 是区分大小写的精确字面量，可重复传入，不是正则表达式
+- 表格 SQL 的表名固定为 `data`，只允许一条 `SELECT` / `WITH` 查询
+- 使用字段投影、筛选、聚合和 `LIMIT` 缩小结果，不要 `SELECT *` 返回整表
+- `--filter` 是文件查询表达式；全局 `--jq` 只裁剪 CLI 最终 JSON 输出，两者含义不同
 
 ### deploy 注意事项
 - 发布容器只运行一条 `start` 命令：前端要先构建静态产物（不要用 dev server）

@@ -9,6 +9,7 @@ numexpr
 bottleneck
 pyarrow
 polars
+duckdb==1.5.4
 
 # ---- 可视化 ----
 matplotlib
