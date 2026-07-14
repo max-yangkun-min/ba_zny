@@ -24,6 +24,7 @@ from blade_agent.host.sessions import ModeId, ModeSpec, SessionConfig, SessionSt
 from blade_agent.host.sessions.modes import ToolFilter
 from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 from blade_agent.host.tool_host import DynamicToolEntry, SubmitResultToolProvider, build_submit_result_spec
+from blade_agent.host.tool_host.headless import HEADLESS_RESULT_DESCRIPTION
 
 
 @dataclass
@@ -373,6 +374,7 @@ def test_prompt_builder_adds_headless_constraint_before_date() -> None:
 
     assert "<headless-mode>" in prompt.system_prompt
     assert "必须调用 submit_result 工具" in prompt.system_prompt
+    assert HEADLESS_RESULT_DESCRIPTION in prompt.system_prompt
     assert TOOL_INTENT_DESCRIPTION not in prompt.system_prompt
     assert "5-10 个字的最终结论" not in prompt.system_prompt
     assert prompt.system_prompt.index("<headless-mode>") < prompt.system_prompt.index("# currentDate")

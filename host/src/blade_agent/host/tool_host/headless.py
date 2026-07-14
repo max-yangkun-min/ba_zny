@@ -6,11 +6,14 @@ import json
 from typing import Any
 
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
-from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
-
 SUBMIT_RESULT_RUNTIME_NAME = "headless:submit_result"
 SUBMIT_RESULT_LLM_NAME = "submit_result"
 SUBMIT_RESULT_LOCAL_NAME = "submit_result"
+
+HEADLESS_RESULT_DESCRIPTION = (
+    "用一句简短自然的话概括任务的最终结果，用于任务卡片展示。"
+    "示例：克隆成功、测试失败。"
+)
 
 
 _ERR_MSG_SCHEMA = {
@@ -20,7 +23,7 @@ _ERR_MSG_SCHEMA = {
 
 _DESCRIPTION_SCHEMA = {
     "type": "string",
-    "description": TOOL_INTENT_DESCRIPTION,
+    "description": HEADLESS_RESULT_DESCRIPTION,
 }
 
 

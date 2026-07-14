@@ -22,6 +22,9 @@ from blade_agent.host.tool_host import (
     JinaWebFetchProvider,
     SearchToolProvider,
     SkillReadToolProvider,
+)
+from blade_agent.host.tool_host.headless import (
+    HEADLESS_RESULT_DESCRIPTION,
     SubmitResultToolProvider,
 )
 
@@ -215,7 +218,6 @@ def test_all_builtin_tool_descriptions_use_shared_intent_copy() -> None:
         FileToolProvider(FakeFileSystem()),
         BuiltinToolProvider(enable_html_render_tool=True),
         ForkToolProvider(lambda _: ""),
-        SubmitResultToolProvider(),
         SearchToolProvider(api_key="search-key"),
         SkillReadToolProvider(lambda: None),
         JinaWebFetchProvider(api_key="webfetch-key"),
@@ -223,10 +225,18 @@ def test_all_builtin_tool_descriptions_use_shared_intent_copy() -> None:
 
     specs = [spec for provider in providers for spec in provider.list_tools()]
 
-    assert len(specs) == 15
+    assert len(specs) == 14
     for spec in specs:
         description_schema = spec.parameters["properties"]["description"]
         assert description_schema["description"] == TOOL_INTENT_DESCRIPTION, spec.name
+
+
+def test_submit_result_description_explains_final_task_summary() -> None:
+    spec = SubmitResultToolProvider().list_tools()[0]
+
+    description_schema = spec.parameters["properties"]["description"]
+    assert description_schema["description"] == HEADLESS_RESULT_DESCRIPTION
+    assert description_schema["description"] != TOOL_INTENT_DESCRIPTION
 
 
 @pytest.mark.asyncio

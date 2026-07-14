@@ -19,6 +19,7 @@ from blade_agent.host.sessions.modes import ModeSpec
 from blade_agent.host.sessions.templates import SessionTemplate
 from blade_agent.host.solutions import PortMapping, Solution, SolutionRenderContext, render
 from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
+from blade_agent.host.tool_host.headless import HEADLESS_RESULT_DESCRIPTION
 from blade_agent.host.tool_host.registry import llm_visible_tool_name
 
 if TYPE_CHECKING:
@@ -717,6 +718,7 @@ class PromptBuilder:
             "- 禁止向用户提问，禁止产出面向用户的对话式回复。\n"
             "- 禁止派生子智能体。\n"
             "- 完成任务或确认无法完成时，必须调用 submit_result 工具交付最终结果。\n"
+            f"- submit_result.description：{HEADLESS_RESULT_DESCRIPTION}\n"
             "- 成功时填写业务字段并将 err_msg 设为空字符串；失败或无法完成时，将原因写入 err_msg。"
             f"{schema_hint}\n"
             "</headless-mode>"
