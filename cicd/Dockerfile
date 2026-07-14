@@ -151,13 +151,13 @@ COPY --from=web-build /app/web/apps/web/dist /app/web/apps/web/dist
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 COPY cluster_mode /app/cluster_mode
+COPY mess_mode /app/mess_mode
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends nginx gettext-base && \
     rm -rf /var/lib/apt/lists/* && \
     rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/default.conf && \
-    mkdir -p /app/data/frontend_config /app/workspace /app/agent_env/skills && \
-    cp /app/cluster_mode/nginx/ba-nginx.conf /etc/nginx/conf.d/default.conf
+    mkdir -p /app/data/frontend_config /app/workspace /app/agent_env/skills
 
 # 终态自校验（§5A.3）：先 sanity import 证明断言环境可用，再断言 license 开发旁路
 # 模块既无源文件也不可导入（剔除回归=构建失败）。
