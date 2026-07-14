@@ -50,7 +50,7 @@ function buildPreviewProxyUrl(sessionId: string, targetUrl: string) {
   const path = url.pathname.split("/").map((segment) => encodeURIComponent(segment)).join("/")
   const query = url.searchParams.toString()
   const proxyPath = `/api/sessions/${sessionId}/preview-proxy/${url.port}${path || "/"}`
-  return getAuthedUrl(query ? `${proxyPath}?${query}` : proxyPath)
+  return `${getAuthedUrl(query ? `${proxyPath}?${query}` : proxyPath)}${url.hash}`
 }
 
 function resolvePreviewUrl(url: string): string {

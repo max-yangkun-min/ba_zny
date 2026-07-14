@@ -235,12 +235,12 @@ def test_register_session_preview_normalizes_https_to_local_http(
     result = sessions_routes.register_session_preview(
         "session-1",
         sessions_routes.RegisterSessionPreviewRequest(
-            url="https://blade.example:21000/app?view=compact"
+            url="https://blade.example:21000/app?view=compact#/dashboard"
         ),
         "user-1",
     )
 
-    expected_url = "http://{HOST}:21000/app?view=compact"
+    expected_url = "http://{HOST}:21000/app?view=compact#/dashboard"
     assert result == {"preview_url": expected_url}
     assert writes == [("session-1", expected_url)]
 
@@ -249,7 +249,6 @@ def test_register_session_preview_normalizes_https_to_local_http(
     "preview_url",
     [
         "http://user:password@localhost:21000/app",
-        "http://localhost:21000/app#secret",
     ],
 )
 def test_register_session_preview_rejects_unsafe_url_parts(

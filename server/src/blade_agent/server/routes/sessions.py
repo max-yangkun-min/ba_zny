@@ -395,8 +395,8 @@ def register_session_preview(
         raise HTTPException(400, "无效的预览地址") from exc
     if parsed.scheme not in {"http", "https"} or not parsed.hostname or port is None:
         raise HTTPException(400, "预览地址必须包含 http(s) 协议和端口")
-    if parsed.username is not None or parsed.password is not None or parsed.fragment:
-        raise HTTPException(400, "预览地址不能包含账号信息或页面片段")
+    if parsed.username is not None or parsed.password is not None:
+        raise HTTPException(400, "预览地址不能包含账号信息")
     if port not in _session_host_ports(session_id):
         raise HTTPException(403, "只能登记当前用户可用的预览端口")
     normalized_url = parsed._replace(
