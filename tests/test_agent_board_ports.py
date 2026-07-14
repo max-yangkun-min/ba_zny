@@ -20,6 +20,7 @@ from blade_agent.server.deps import (
 )
 from blade_agent.server.routes import agent_board as agent_board_routes
 from blade_agent.services.sandbox_port_pool import (
+    DEFAULT_USER_BLOCK_SIZE,
     HOST_PORT_END,
     HOST_PORT_START,
     PortBinding,
@@ -53,12 +54,12 @@ def _auth(user_id: str = "u1") -> dict[str, str]:
 
 
 class _ExhaustedPortPool:
-    def allocate(self, _session_id: str) -> None:
+    def ensure_user_block(self, _user_id: str) -> None:
         raise SandboxPortPoolExhausted("端口池已耗尽")
 
 
-def _assert_default_port_bindings(bindings: list[PortBinding]) -> None:
-    assert len(bindings) == 3
+def _assert_user_port_block(bindings: list[PortBinding]) -> None:
+    assert len(bindings) == DEFAULT_USER_BLOCK_SIZE
     assert all(binding.host_port == binding.container_port for binding in bindings)
     assert all(HOST_PORT_START <= binding.host_port <= HOST_PORT_END for binding in bindings)
 
@@ -153,7 +154,7 @@ async def test_agent_board_task_auto_run_accepts_todo_status(
     assert run_calls[0]["session_id"] == "session-auto"
 
 
-def test_agent_board_project_bootstrap_allocates_default_ports(tmp_path: Path) -> None:
+def test_agent_board_project_bootstrap_uses_shared_user_ports(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
 
     response = client.post(
@@ -169,10 +170,12 @@ def test_agent_board_project_bootstrap_allocates_default_ports(tmp_path: Path) -
 
     assert response.status_code == 200
     session_id = response.json()["initialization_session_id"]
-    _assert_default_port_bindings(get_sandbox_port_pool().list_by_session(session_id))
+    port_pool = get_sandbox_port_pool()
+    assert port_pool.list_by_session(session_id) == []
+    _assert_user_port_block(port_pool.list_user_block("u1"))
 
 
-def test_agent_board_task_auto_run_allocates_default_ports(
+def test_agent_board_task_auto_run_uses_shared_user_ports(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = _make_client(tmp_path)
@@ -211,7 +214,9 @@ def test_agent_board_task_auto_run_allocates_default_ports(
     assert task_response.status_code == 200
     session_id = task_response.json()["session_id"]
     assert calls[0]["session_id"] == session_id
-    _assert_default_port_bindings(get_sandbox_port_pool().list_by_session(session_id))
+    port_pool = get_sandbox_port_pool()
+    assert port_pool.list_by_session(session_id) == []
+    _assert_user_port_block(port_pool.list_user_block("u1"))
 
 
 def test_agent_board_project_bootstrap_port_exhaustion_rolls_back_session(

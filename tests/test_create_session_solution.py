@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -33,7 +35,7 @@ class _FakeEngine:
         template_id=None,
         primary_skill_id=None,
         memory_enabled=None,
-        **_kwargs,
+        **kwargs,
     ):
         self.calls.append(
             {
@@ -48,12 +50,22 @@ class _FakeEngine:
         )
         if solution_id == "missing":
             raise SolutionNotFound("solution 'missing' not found")
+        pre_init_hook = kwargs.get("pre_init_hook")
+        if pre_init_hook is not None:
+            pre_init_hook("session-1", Path("workspace/session-1"))
         return "session-1"
 
 
 class _FakeSandboxPortPool:
+    def __init__(self) -> None:
+        self.allocated_session_ids: list[str] = []
+        self.ensured_user_ids: list[str] = []
+
     def allocate(self, session_id: str) -> None:
-        del session_id
+        self.allocated_session_ids.append(session_id)
+
+    def ensure_user_block(self, user_id: str) -> None:
+        self.ensured_user_ids.append(user_id)
 
     def release(self, session_id: str) -> None:
         del session_id
@@ -69,12 +81,21 @@ class _FakeUserDB:
         return None
 
 
-def _client(engine: _FakeEngine, monkeypatch) -> TestClient:
+def _client(
+    engine: _FakeEngine,
+    monkeypatch,
+    *,
+    port_pool: _FakeSandboxPortPool | None = None,
+) -> TestClient:
     app = FastAPI()
     app.include_router(sessions.router)
     app.dependency_overrides[deps.get_current_user_id] = lambda: "user-1"
     monkeypatch.setattr(sessions, "get_engine", lambda: engine)
-    monkeypatch.setattr(sessions, "get_sandbox_port_pool", lambda: _FakeSandboxPortPool())
+    monkeypatch.setattr(
+        sessions,
+        "get_sandbox_port_pool",
+        lambda: port_pool or _FakeSandboxPortPool(),
+    )
     monkeypatch.setattr(sessions, "get_user_db", lambda: _FakeUserDB())
     return TestClient(app)
 
@@ -98,6 +119,18 @@ def test_create_session_defaults_to_plain_chat(monkeypatch) -> None:
             "memory_enabled": True,
         }
     ]
+
+
+def test_create_session_does_not_allocate_session_ports(monkeypatch) -> None:
+    engine = _FakeEngine()
+    port_pool = _FakeSandboxPortPool()
+
+    with _client(engine, monkeypatch, port_pool=port_pool) as client:
+        response = client.post("/api/sessions", json={"intent": "demo"})
+
+    assert response.status_code == 200
+    assert port_pool.allocated_session_ids == []
+    assert port_pool.ensured_user_ids == ["user-1"]
 
 
 def test_create_session_passes_model(monkeypatch) -> None:

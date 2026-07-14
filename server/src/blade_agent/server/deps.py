@@ -127,6 +127,20 @@ def _make_session_api_key_resolver(engine: Engine):
     return resolve
 
 
+def _ensure_session_user_ports(
+    engine: Engine,
+    port_pool: SandboxPortPool,
+    session_id: str,
+) -> None:
+    session = engine.session_manager.index.get(session_id)
+    if session is None:
+        return
+    port_pool.ensure_user_block(session.user_id)
+    drop = getattr(engine._execution_runtime, "drop_cached_runtime", None)
+    if callable(drop):
+        drop(session_id)
+
+
 def init_deps(
     workspace: Path,
     skill_config: SkillSourceConfig,
@@ -189,12 +203,11 @@ def init_deps(
     else:
         logger.info("LLM 鉴权模式: 直连（使用环境变量 API_KEY）")
     engine.set_session_access_host_resolver(session_access_host_store.get)
-    def _allocate_and_refresh_runtime(sid: str) -> None:
-        get_sandbox_port_pool().allocate(sid)
-        drop = getattr(engine._execution_runtime, "drop_cached_runtime", None)
-        if callable(drop):
-            drop(sid)
-    engine.chat_orchestrator.set_port_allocator(_allocate_and_refresh_runtime)
+
+    def _ensure_ports_and_refresh_runtime(sid: str) -> None:
+        _ensure_session_user_ports(engine, get_sandbox_port_pool(), sid)
+
+    engine.chat_orchestrator.set_port_allocator(_ensure_ports_and_refresh_runtime)
 
 
 def get_engine() -> Engine:

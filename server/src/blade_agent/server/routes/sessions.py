@@ -330,44 +330,23 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
             create_kwargs["biz_role_id"] = biz_role_id
         if template_id is not None:
             create_kwargs["template_id"] = template_id
-        pre_init_hooks = []
-        allocated_port_session_id: str | None = None
         port_pool = get_sandbox_port_pool()
 
-        def _allocate_sandbox_ports(sid: str, workspace: Path) -> None:
-            nonlocal allocated_port_session_id
-            port_pool.allocate(sid)
-            allocated_port_session_id = sid
+        def _ensure_user_sandbox_ports(sid: str, workspace: Path) -> None:
+            del sid, workspace
+            port_pool.ensure_user_block(user_id)
 
-        pre_init_hooks.append(_allocate_sandbox_ports)
-
-        if pre_init_hooks:
-
-            def _run_pre_init_hooks(sid: str, workspace: Path) -> None:
-                for hook in pre_init_hooks:
-                    hook(sid, workspace)
-
-            create_kwargs["pre_init_hook"] = _run_pre_init_hooks
+        create_kwargs["pre_init_hook"] = _ensure_user_sandbox_ports
         session_id = engine.create_session(body.intent, **create_kwargs)
     except SolutionNotFound as exc:
-        if "allocated_port_session_id" in locals() and allocated_port_session_id:
-            get_sandbox_port_pool().release(allocated_port_session_id)
         raise HTTPException(422, str(exc)) from exc
     except SessionAssetError as exc:
-        if "allocated_port_session_id" in locals() and allocated_port_session_id:
-            get_sandbox_port_pool().release(allocated_port_session_id)
         raise HTTPException(getattr(exc, "status_code", 400), str(exc)) from exc
     except SandboxPortPoolExhausted as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
-        if "allocated_port_session_id" in locals() and allocated_port_session_id:
-            get_sandbox_port_pool().release(allocated_port_session_id)
         # engine 抛 ValueError 主要场景：primary_skill_id 不在 registry
         raise HTTPException(422, str(exc)) from exc
-    except Exception:
-        if "allocated_port_session_id" in locals() and allocated_port_session_id:
-            get_sandbox_port_pool().release(allocated_port_session_id)
-        raise
 
     return {"session_id": session_id}
 

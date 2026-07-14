@@ -312,8 +312,8 @@ class SessionManager:
         return self.blade_meta_dir(session_id) / "session-setup.json"
 
     def read_sandbox_ports(self, session_id: str) -> list[dict[str, int]]:
-        """读取当前会话实际租用的端口。"""
-        return self._read_sandbox_ports(session_id, user_block=False)
+        """读取当前会话所属用户可用的完整端口块。"""
+        return self._read_sandbox_ports(session_id, user_block=True)
 
     def read_user_sandbox_ports(self, session_id: str) -> list[dict[str, int]]:
         """读取用户端口块，供 per-user 容器在创建时一次性 publish。"""

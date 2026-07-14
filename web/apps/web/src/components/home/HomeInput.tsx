@@ -547,7 +547,9 @@ export function HomeInput({
       editorRef.current?.commands.clearContent()
       syncValue("")
       setAttachments([])
-    } catch {
+    } catch (error) {
+      const message = error instanceof Error && error.message ? error.message : "发送失败，请稍后重试"
+      toast.error(message)
       return
     } finally {
       setIsSubmitting(false)
