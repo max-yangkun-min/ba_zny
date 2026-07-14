@@ -174,6 +174,27 @@ def test_session_host_port_map_reads_from_port_pool(monkeypatch: pytest.MonkeyPa
     assert _session_host_port_map("session-1") == {21000: 21000, 21001: 21001}
 
 
+def test_session_host_port_map_includes_shared_user_ports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class StubPortPool:
+        def list_by_session(self, _session_id: str) -> list[object]:
+            return []
+
+    class StubSessionManager:
+        def read_sandbox_ports(self, _session_id: str) -> list[dict[str, int]]:
+            return [
+                {"host_port": 21000, "container_port": 21000},
+                {"host_port": 21001, "container_port": 21001},
+            ]
+
+    engine = SimpleNamespace(session_manager=StubSessionManager())
+    monkeypatch.setattr(sessions_routes, "get_sandbox_port_pool", lambda: StubPortPool())
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+
+    assert _session_host_port_map("session-1") == {21000: 21000, 21001: 21001}
+
+
 def test_probe_local_host_port_falls_back_to_get_when_head_is_not_supported() -> None:
     class GetOnlyHandler(BaseHTTPRequestHandler):
         def do_HEAD(self) -> None:

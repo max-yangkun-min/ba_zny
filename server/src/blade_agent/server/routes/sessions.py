@@ -191,6 +191,11 @@ def _session_host_port_map(session_id: str) -> dict[int, int]:
             ports[binding.container_port] = binding.host_port
     except AssertionError:
         pass
+    try:
+        for binding in get_engine().session_manager.read_sandbox_ports(session_id):
+            ports[int(binding["container_port"])] = int(binding["host_port"])
+    except Exception:
+        pass
     return ports
 
 
