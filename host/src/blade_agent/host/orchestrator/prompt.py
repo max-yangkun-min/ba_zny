@@ -417,7 +417,10 @@ class PromptBuilder:
             "<tool-guidance>",
             "- 只在真正需要信息或执行动作时调用工具",
             "- 如果一个工具足够，就不要连续试探多个等价工具",
-            f"- 所有工具参数中名为 `description` 的字段：{TOOL_INTENT_DESCRIPTION}",
+            (
+                "- 对用于表达调用意图的 `description` 字段"
+                f"（不包括 `submit_result.description` 等结果摘要字段）：{TOOL_INTENT_DESCRIPTION}"
+            ),
         ]
         for tool in tools:
             if isinstance(tool, ToolSpec):

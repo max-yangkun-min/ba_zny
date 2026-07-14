@@ -389,6 +389,8 @@ def test_prompt_builder_shows_headless_tool_by_llm_name() -> None:
 
     assert "`submit_result`" in prompt.system_prompt
     assert "headless__submit_result" not in prompt.system_prompt
+    assert "不包括 `submit_result.description` 等结果摘要字段" in prompt.system_prompt
+    assert HEADLESS_RESULT_DESCRIPTION in prompt.system_prompt
 
 
 class _RecordingSkillRegistry:

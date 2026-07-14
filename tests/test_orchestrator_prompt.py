@@ -171,6 +171,8 @@ def test_prompt_builder_tool_guidance_uses_llm_visible_tool_names() -> None:
     assert ".docx" in guidance
     assert "仅支持写入纯文本格式" in guidance
     assert TOOL_INTENT_DESCRIPTION in guidance
+    assert "不包括 `submit_result.description` 等结果摘要字段" in guidance
+    assert "所有工具参数中名为 `description`" not in guidance
     assert "严禁填写英文短语" not in guidance
 
 
