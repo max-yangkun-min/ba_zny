@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const duckDBWorker = `
@@ -20,7 +21,11 @@ try:
 except ImportError:
     fcntl = None
 
-MAX_ROWS = 100
+MAX_INLINE_BYTES = 6000
+MAX_MATERIALIZED_BYTES = 32 * 1024 * 1024
+MAX_COLUMNS = 40
+MAX_COLUMN_CHARS = 120
+MAX_PREVIEW_CHARS = 1200
 
 def fail(code, message):
     print(json.dumps({"ok": False, "error_code": code, "error": message}, ensure_ascii=False))
@@ -83,18 +88,86 @@ try:
         fail("INVALID_TABLE", f"不支持的表格类型: {kind}")
     db.execute("SET enable_external_access = false")
     db.execute("SET lock_configuration = true")
+    result_path = pathlib.Path(request["result_path"])
     cursor = db.execute(sql)
     columns = [item[0] for item in (cursor.description or [])]
-    fetched = cursor.fetchmany(MAX_ROWS + 1)
-    rows = [dict(zip(columns, row)) for row in fetched[:MAX_ROWS]]
-    print(json.dumps({
+    item_count = 0
+    output_bytes = 0
+    output_chars = 0
+    preview_parts = []
+    inline_rows = []
+    with result_path.open("w", encoding="utf-8") as result_file:
+        while True:
+            fetched = cursor.fetchmany(1000)
+            if not fetched:
+                break
+            for values in fetched:
+                row = dict(zip(columns, values))
+                row_text = json.dumps(row, ensure_ascii=False, default=str)
+                row_bytes = len(row_text.encode("utf-8")) + (1 if item_count else 0)
+                output_bytes += row_bytes
+                output_chars += len(row_text) + (1 if item_count else 0)
+                if output_bytes > MAX_MATERIALIZED_BYTES:
+                    fail("OUTPUT_TOO_LARGE", "SQL 输出超过派生结果文件上限（33554432 字节）；请保留原过滤条件并整体减少返回列或记录数，不要逐行读取")
+                if item_count:
+                    result_file.write("\n")
+                result_file.write(row_text)
+                if len("[" + ",".join(preview_parts) + "]") <= MAX_PREVIEW_CHARS:
+                    preview_parts.append(row_text)
+                if inline_rows is not None:
+                    inline_rows.append(row)
+                item_count += 1
+                if inline_rows is not None:
+                    inline = {
+                        "ok": True,
+                        "mode": "sql",
+                        "inline": True,
+                        "columns": columns,
+                        "returned_rows": item_count,
+                        "item_count": item_count,
+                        "truncated": False,
+                        "rows": inline_rows,
+                    }
+                    if len(json.dumps(inline, ensure_ascii=False, default=str).encode("utf-8")) > MAX_INLINE_BYTES:
+                        inline_rows = None
+    if inline_rows is not None:
+        inline_response = {
+            "ok": True,
+            "mode": "sql",
+            "inline": True,
+            "columns": columns,
+            "returned_rows": item_count,
+            "item_count": item_count,
+            "truncated": False,
+            "rows": inline_rows,
+        }
+        if len(json.dumps(inline_response, ensure_ascii=False, default=str).encode("utf-8")) <= MAX_INLINE_BYTES:
+            print(json.dumps(inline_response, ensure_ascii=False, default=str))
+            raise SystemExit(0)
+    shown_columns = [str(column)[:MAX_COLUMN_CHARS] for column in columns[:MAX_COLUMNS]]
+    envelope = {
         "ok": True,
         "mode": "sql",
-        "columns": columns,
-        "returned_rows": len(rows),
-        "truncated": len(fetched) > MAX_ROWS,
-        "rows": rows,
-    }, ensure_ascii=False, default=str))
+        "inline": False,
+        "columns": shown_columns,
+        "columns_truncated": len(columns) > len(shown_columns) or any(len(str(column)) > MAX_COLUMN_CHARS for column in columns[:MAX_COLUMNS]),
+        "returned_rows": item_count,
+        "item_count": item_count,
+        "truncated": False,
+        "output_chars": output_chars,
+        "preview": ("[" + ",".join(preview_parts) + "]")[:MAX_PREVIEW_CHARS],
+        "materialized": True,
+        "retry_hint": "完整的已返回行已保存为 JSONL。请对 result_file 使用一条 SQL 一次性选择回答问题所需列；不要逐行读取",
+    }
+    while len(json.dumps(envelope, ensure_ascii=False, default=str).encode("utf-8")) > 7500:
+        if len(envelope["preview"]) > 100:
+            envelope["preview"] = envelope["preview"][:len(envelope["preview"]) // 2]
+        elif envelope["columns"]:
+            envelope["columns"].pop()
+            envelope["columns_truncated"] = True
+        else:
+            break
+    print(json.dumps(envelope, ensure_ascii=False, default=str))
 except SystemExit:
     raise
 except Exception as exc:
@@ -115,10 +188,17 @@ type sqlWorkerResult struct {
 	Mode         string           `json:"mode"`
 	ErrorCode    string           `json:"error_code"`
 	Error        string           `json:"error"`
+	Inline       bool             `json:"inline"`
 	Columns      []string         `json:"columns"`
 	ReturnedRows int              `json:"returned_rows"`
+	ItemCount    int              `json:"item_count"`
 	Truncated    bool             `json:"truncated"`
 	Rows         []map[string]any `json:"rows"`
+	ColumnsCut   bool             `json:"columns_truncated"`
+	OutputChars  int              `json:"output_chars"`
+	Preview      string           `json:"preview"`
+	Materialized bool             `json:"materialized"`
+	RetryHint    string           `json:"retry_hint"`
 }
 
 func runSQL(target, display string, typ Type, query string) (QueryResult, error) {
@@ -129,7 +209,6 @@ func runSQL(target, display string, typ Type, query string) (QueryResult, error)
 	if len(query) > 8_000 {
 		return QueryResult{}, errors.New("--sql 不能超过 8000 个字符")
 	}
-	request, _ := json.Marshal(map[string]string{"path": target, "type": string(typ), "sql": query})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	temp, err := os.MkdirTemp("", "blade-duckdb-")
@@ -137,6 +216,8 @@ func runSQL(target, display string, typ Type, query string) (QueryResult, error)
 		return QueryResult{}, err
 	}
 	defer os.RemoveAll(temp)
+	resultPath := temp + string(os.PathSeparator) + "query-result.jsonl"
+	request, _ := json.Marshal(map[string]string{"path": target, "type": string(typ), "sql": query, "result_path": resultPath})
 	cmd := exec.CommandContext(ctx, "python3", "-I", "-c", duckDBWorker)
 	cmd.Dir = temp
 	cmd.Env = []string{
@@ -170,18 +251,51 @@ func runSQL(target, display string, typ Type, query string) (QueryResult, error)
 	if !worker.OK {
 		return QueryResult{}, fmt.Errorf("%s: %s", worker.ErrorCode, worker.Error)
 	}
+	inline := worker.Inline
 	response := QueryResult{
 		OK:           true,
 		Mode:         "sql",
 		FilePath:     display,
 		DetectedType: typ,
+		Inline:       &inline,
 		Columns:      worker.Columns,
 		ReturnedRows: worker.ReturnedRows,
+		ItemCount:    worker.ItemCount,
 		Truncated:    worker.Truncated,
 		Rows:         worker.Rows,
+		ColumnsCut:   worker.ColumnsCut,
+		OutputChars:  worker.OutputChars,
+		Preview:      worker.Preview,
+		RetryHint:    worker.RetryHint,
 	}
+	materialize := worker.Materialized
 	if encoded, _ := json.Marshal(response); len(encoded) > maxResponseBytes {
-		return QueryResult{}, errors.New("SQL 输出超过上下文安全限制，请收紧查询字段或条件")
+		materialize = true
+	}
+	if materialize {
+		content, err := os.ReadFile(resultPath)
+		if err != nil {
+			return QueryResult{}, fmt.Errorf("读取 SQL 派生结果: %w", err)
+		}
+		resultFile, err := saveQueryResult(content, "sql", display, ".jsonl")
+		if err != nil {
+			return QueryResult{}, err
+		}
+		inline = false
+		response.Inline = &inline
+		response.Rows = nil
+		response.ResultFile = resultFile
+		if response.OutputChars == 0 {
+			response.OutputChars = utf8.RuneCount(content)
+		}
+		if response.Preview == "" {
+			preview := "[" + strings.ReplaceAll(string(content), "\n", ",") + "]"
+			response.Preview = truncateRunes(preview, maxPreviewChars)
+		}
+		if response.RetryHint == "" {
+			response.RetryHint = "完整的已返回行已保存为 JSONL。请对 result_file 使用一条 SQL 一次性选择回答问题所需列；不要逐行读取"
+		}
+		fitMaterializedResponse(&response)
 	}
 	return response, nil
 }

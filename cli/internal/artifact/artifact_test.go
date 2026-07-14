@@ -2,10 +2,12 @@ package artifact
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -383,6 +385,117 @@ func TestQueryJSONWithFilter(t *testing.T) {
 	}
 }
 
+func TestLargeFilterResultIsMaterializedAndCanBeProjected(t *testing.T) {
+	workspace := withTempWorkspace(t)
+	airports := []any{
+		map[string]any{"name": "机场-0", "runway_length_m": 2500, "details": strings.Repeat("宽字段", 800)},
+		map[string]any{"name": "机场-1", "runway_length_m": 3100, "details": strings.Repeat("宽字段", 800)},
+		map[string]any{"name": "机场-2", "runway_length_m": 2200, "details": strings.Repeat("宽字段", 800)},
+	}
+	writeJSONFile(t, "airports.json", map[string]any{"airports": airports})
+
+	result, err := Query("airports.json", QueryOptions{Filter: "[.airports[] | select(.runway_length_m > 2000)]"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Inline == nil || *result.Inline || result.EmissionCount != 1 || result.ItemCount != 3 {
+		t.Fatalf("unexpected materialized result: %+v", result)
+	}
+	if result.Truncated || !strings.Contains(result.RetryHint, "不要按 [0]、[1]") {
+		t.Fatalf("unexpected result guidance: %+v", result)
+	}
+	if _, err := os.Stat(filepath.Join(workspace, result.ResultFile)); err != nil {
+		t.Fatalf("materialized result does not exist: %v", err)
+	}
+
+	projected, err := Query(result.ResultFile, QueryOptions{Filter: "map({name, runway_length_m})"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if projected.Inline == nil || !*projected.Inline || projected.ItemCount != 3 {
+		t.Fatalf("unexpected projected result: %+v", projected)
+	}
+	want := []any{
+		map[string]any{"name": "机场-0", "runway_length_m": float64(2500)},
+		map[string]any{"name": "机场-1", "runway_length_m": float64(3100)},
+		map[string]any{"name": "机场-2", "runway_length_m": float64(2200)},
+	}
+	if !reflect.DeepEqual(projected.Result, want) {
+		t.Fatalf("projected result = %#v, want %#v", projected.Result, want)
+	}
+}
+
+func TestFilterNullCountsAsOneEmission(t *testing.T) {
+	withTempWorkspace(t)
+	writeJSONFile(t, "value.json", map[string]any{"value": nil})
+	result, err := Query("value.json", QueryOptions{Filter: ".value"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.EmissionCount != 1 || result.ItemCount != 1 {
+		t.Fatalf("unexpected null counts: %+v", result)
+	}
+}
+
+func TestMaterializedResultRejectsEscapingResultDirectory(t *testing.T) {
+	workspace := withTempWorkspace(t)
+	outside := t.TempDir()
+	if err := os.Mkdir(filepath.Join(workspace, "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(workspace, "data", "query_results")); err != nil {
+		t.Fatal(err)
+	}
+	writeJSONFile(t, "large.json", map[string]any{"items": []any{strings.Repeat("x", 8_000)}})
+	_, err := Query("large.json", QueryOptions{Filter: ".items"})
+	if err == nil || !strings.Contains(err.Error(), "超出当前工作区") {
+		t.Fatalf("escaping result directory error = %v", err)
+	}
+	entries, readErr := os.ReadDir(outside)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("wrote materialized result outside workspace: %v", entries)
+	}
+}
+
+func TestMaterializedResultDoesNotCreateDirectoryThroughEscapingDataSymlink(t *testing.T) {
+	workspace := withTempWorkspace(t)
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(workspace, "data")); err != nil {
+		t.Fatal(err)
+	}
+	writeJSONFile(t, "large.json", map[string]any{"items": []any{strings.Repeat("x", 8_000)}})
+	_, err := Query("large.json", QueryOptions{Filter: ".items"})
+	if err == nil || !strings.Contains(err.Error(), "超出当前工作区") {
+		t.Fatalf("escaping data directory error = %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(outside, "query_results")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("created query_results outside workspace: %v", statErr)
+	}
+}
+
+func TestMaterializedFilterEnvelopeStaysBoundedWithWideFieldNames(t *testing.T) {
+	withTempWorkspace(t)
+	item := map[string]any{}
+	for index := 0; index < 60; index++ {
+		item[fmt.Sprintf("%s-%02d", strings.Repeat("超长字段", 80), index)] = strings.Repeat("值", 200)
+	}
+	writeJSONFile(t, "wide-fields.json", []any{item})
+	result, err := Query("wide-fields.json", QueryOptions{Filter: "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Inline == nil || *result.Inline || len(encoded) > maxResponseBytes {
+		t.Fatalf("materialized envelope has %d bytes: %+v", len(encoded), result)
+	}
+}
+
 func TestQueryYAMLWithFilter(t *testing.T) {
 	withTempWorkspace(t)
 	content := "service:\n  name: blade\n  retries: 3\n"
@@ -465,11 +578,15 @@ func TestQueryCSVWithReadOnlySQL(t *testing.T) {
 	if _, err := Query("sales.csv", QueryOptions{SQL: "DELETE FROM data"}); err == nil {
 		t.Fatal("expected write SQL to fail")
 	}
-	if _, err := Query(
+	wide, err := Query(
 		"sales.csv",
 		QueryOptions{SQL: "SELECT repeat('x', 7200) AS payload FROM data LIMIT 1"},
-	); err == nil || !strings.Contains(err.Error(), "SQL 输出超过") {
-		t.Fatalf("oversized SQL error = %v", err)
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wide.Inline == nil || *wide.Inline || wide.ResultFile == "" || wide.ItemCount != 1 || wide.Truncated {
+		t.Fatalf("oversized SQL should be materialized: %+v", wide)
 	}
 
 	jsonl := "{\"region\":\"华东\",\"amount\":10}\n{\"region\":\"华东\",\"amount\":30}\n"
@@ -482,6 +599,124 @@ func TestQueryCSVWithReadOnlySQL(t *testing.T) {
 	}
 	if result.DetectedType != TypeJSONL || len(result.Rows) != 1 || result.Rows[0]["total"] != float64(40) {
 		t.Fatalf("unexpected JSONL SQL result: %+v", result)
+	}
+}
+
+func TestWideSQLResultIsFullyMaterializedAndQueryable(t *testing.T) {
+	if err := exec.Command("python3", "-I", "-c", "import duckdb").Run(); err != nil {
+		t.Skip("duckdb is not installed in this test environment")
+	}
+	workspace := withTempWorkspace(t)
+	wideValue := strings.Repeat("宽字段", 100)
+	var rows []string
+	for index := 0; index < 150; index++ {
+		rows = append(rows, fmt.Sprintf("%d,%q", index, wideValue))
+	}
+	if err := os.WriteFile("wide.csv", []byte("id,details\n"+strings.Join(rows, "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := Query("wide.csv", QueryOptions{SQL: "SELECT * FROM data ORDER BY id"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Inline == nil || *result.Inline || result.ItemCount != 150 || result.Truncated {
+		t.Fatalf("unexpected SQL materialization: %+v", result)
+	}
+	content, err := os.ReadFile(filepath.Join(workspace, result.ResultFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(strings.Split(strings.TrimSpace(string(content)), "\n")) != 150 {
+		t.Fatalf("materialized SQL rows were truncated")
+	}
+	projected, err := Query(result.ResultFile, QueryOptions{SQL: "SELECT id FROM data ORDER BY id"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if projected.ItemCount != 150 {
+		t.Fatalf("projected row count = %d, want 150", projected.ItemCount)
+	}
+}
+
+func TestMaterializedSQLFinalEnvelopeStaysWithinResponseBudget(t *testing.T) {
+	if err := exec.Command("python3", "-I", "-c", "import duckdb").Run(); err != nil {
+		t.Skip("duckdb is not installed in this test environment")
+	}
+	withTempWorkspace(t)
+	if err := os.WriteFile("source.csv", []byte("id\n1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	columns := []string{"repeat('x', 7200) AS payload"}
+	for index := 0; index < 40; index++ {
+		columns = append(columns, fmt.Sprintf("%d AS \"%s-%02d\"", index, strings.Repeat("wide_column", 10), index))
+	}
+	result, err := Query("source.csv", QueryOptions{SQL: "SELECT " + strings.Join(columns, ", ") + " FROM data LIMIT 1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Inline == nil || *result.Inline || len(encoded) > maxResponseBytes {
+		t.Fatalf("materialized SQL envelope has %d bytes: %+v", len(encoded), result)
+	}
+}
+
+func TestInlineSQLThatExpandsDuringGoEncodingIsMaterialized(t *testing.T) {
+	if err := exec.Command("python3", "-I", "-c", "import duckdb").Run(); err != nil {
+		t.Skip("duckdb is not installed in this test environment")
+	}
+	withTempWorkspace(t)
+	if err := os.WriteFile("source.csv", []byte("id\n1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Query("source.csv", QueryOptions{SQL: "SELECT repeat('&', 1200) AS payload FROM data LIMIT 1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Inline == nil || *result.Inline || result.ResultFile == "" || len(encoded) > maxResponseBytes {
+		t.Fatalf("Go-expanded SQL response was not materialized (%d bytes): %+v", len(encoded), result)
+	}
+}
+
+func TestZeroRowWideSQLReturnsBoundedMaterializedEnvelope(t *testing.T) {
+	if err := exec.Command("python3", "-I", "-c", "import duckdb").Run(); err != nil {
+		t.Skip("duckdb is not installed in this test environment")
+	}
+	workspace := withTempWorkspace(t)
+	headers := make([]string, 80)
+	values := make([]string, 80)
+	for index := range headers {
+		headers[index] = fmt.Sprintf("%s_%02d", strings.Repeat("wide_header", 10), index)
+		values[index] = "value"
+	}
+	content := strings.Join(headers, ",") + "\n" + strings.Join(values, ",") + "\n"
+	if err := os.WriteFile("wide.csv", []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Query("wide.csv", QueryOptions{SQL: "SELECT * FROM data WHERE false"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Inline == nil || *result.Inline || result.ItemCount != 0 || len(encoded) > maxResponseBytes {
+		t.Fatalf("zero-row SQL envelope has %d bytes: %+v", len(encoded), result)
+	}
+	saved, err := os.ReadFile(filepath.Join(workspace, result.ResultFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved) != 0 {
+		t.Fatalf("zero-row result file is not empty: %q", saved)
 	}
 }
 

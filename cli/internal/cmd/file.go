@@ -51,7 +51,9 @@ func newFileQueryCmd() *cobra.Command {
 		Long: `三种查询方式必须且只能选择一种：
 - --keywords：任意 UTF-8 文本的精确、区分大小写搜索，可重复传入；
 - --filter：JSON、YAML、TOML 的 JQ 表达式；
-- --sql：CSV、TSV、JSONL 的只读 SQL，文件映射为表 data。`,
+- --sql：CSV、TSV、JSONL 的只读 SQL，文件映射为表 data。
+
+查询结果较大时会完整保存到 data/query_results，并返回 result_file。后续请对该文件一次性投影所需字段，不要逐项或逐行读取。`,
 		Example: `blade file query logs/service.log --keywords ERROR --keywords timeout
 blade file query data/users.json --filter '.users[] | select(.active) | {id, name}'
 blade file query exports/sales.csv --sql 'SELECT region, SUM(amount) AS total FROM data GROUP BY region'
@@ -139,18 +141,32 @@ func renderFileQuery(data any) string {
 			}
 		}
 	case "filter":
-		encoded, _ := json.Marshal(result.Result)
-		b.Write(encoded)
-		b.WriteString("\n")
+		if result.Inline != nil && !*result.Inline {
+			fmt.Fprintf(&b, "  items: %d\n", result.ItemCount)
+			fmt.Fprintf(&b, "  result file: %s\n", result.ResultFile)
+			fmt.Fprintf(&b, "  shape: %s\n", result.ResultShape)
+			fmt.Fprintf(&b, "  preview: %s\n", result.Preview)
+			fmt.Fprintf(&b, "  next: %s\n", result.RetryHint)
+		} else {
+			encoded, _ := json.Marshal(result.Result)
+			b.Write(encoded)
+			b.WriteString("\n")
+		}
 	case "sql":
 		fmt.Fprintf(&b, "  rows: %d", result.ReturnedRows)
 		if result.Truncated {
 			b.WriteString(" (more rows available; narrow the query)")
 		}
 		b.WriteString("\n")
-		encoded, _ := json.Marshal(result.Rows)
-		b.Write(encoded)
-		b.WriteString("\n")
+		if result.Inline != nil && !*result.Inline {
+			fmt.Fprintf(&b, "  result file: %s\n", result.ResultFile)
+			fmt.Fprintf(&b, "  preview: %s\n", result.Preview)
+			fmt.Fprintf(&b, "  next: %s\n", result.RetryHint)
+		} else {
+			encoded, _ := json.Marshal(result.Rows)
+			b.Write(encoded)
+			b.WriteString("\n")
+		}
 	}
 	return b.String()
 }

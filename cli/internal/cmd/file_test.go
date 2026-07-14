@@ -111,6 +111,19 @@ func TestRenderFilterUsesCompactJSON(t *testing.T) {
 	}
 }
 
+func TestRenderMaterializedFilterShowsContinuationPath(t *testing.T) {
+	inline := false
+	result := artifact.QueryResult{
+		FilePath: "data.json", DetectedType: artifact.TypeJSON, Mode: "filter",
+		Inline: &inline, ItemCount: 3, ResultFile: "data/query_results/result.json",
+		ResultShape: "array<object>", Preview: `[{"name":"机场"}]`, RetryHint: "一次性投影所需字段",
+	}
+	output := renderFileQuery(result)
+	if !strings.Contains(output, "data/query_results/result.json") || !strings.Contains(output, "一次性投影") {
+		t.Fatalf("unexpected materialized output: %q", output)
+	}
+}
+
 func TestFileInspectJSONUsesCompactBoundedOutput(t *testing.T) {
 	workspace := t.TempDir()
 	old, err := os.Getwd()

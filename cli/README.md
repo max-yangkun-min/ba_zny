@@ -36,6 +36,8 @@ export BLADE_API_TOKEN=***   # 从 Web「个人 API Key」拿
 ./dist/blade file query data/users.json --filter '.users[:5]'
 ```
 
+查询结果超过上下文内联限制时会完整保存到 `data/query_results`；继续对返回的 `result_file` 做一次 JQ/SQL 字段投影即可。
+
 完整命令矩阵与智能体使用指南由 `blade docs gen-skill` 从 cobra 命令定义自动生成（策略内容嵌入在 `internal/cmd/skill_header.md`）。
 
 ## 设计原则

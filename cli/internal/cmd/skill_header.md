@@ -23,6 +23,8 @@ Blade Agent 的命令行工具，沙盒内可直接使用。环境变量 `BLADE_
 - 使用 `inspect` 识别 JSON/YAML/TOML/CSV/TSV/JSONL/文本并查看有限样例
 - 使用 `query --keywords` 定位任意文本中的精确内容
 - 使用 `query --filter` 查询 JSON/YAML/TOML，或 `query --sql` 查询 CSV/TSV/JSONL
+- “哪些、列出、比较”类问题应在一次 JQ/SQL 中完成过滤和必要字段投影
+- 查询返回 `result_file` 时，对派生文件做一次整体字段投影；不要按数组索引或数据行逐条读取
 - 文件命令直接读取当前工作区，不依赖后端 API 或登录信息
 
 ### blade bg
@@ -62,6 +64,7 @@ Blade Agent 的命令行工具，沙盒内可直接使用。环境变量 `BLADE_
 - `--keywords` 是区分大小写的精确字面量，可重复传入，不是正则表达式
 - 表格 SQL 的表名固定为 `data`，只允许一条 `SELECT` / `WITH` 查询
 - 使用字段投影、筛选、聚合和 `LIMIT` 缩小结果，不要 `SELECT *` 返回整表
+- 查询成功但无法直接内联时会返回 `result_file`；对该文件用一次 JQ/SQL 整体投影所需字段，不要逐项读取
 - `--filter` 是文件查询表达式；全局 `--jq` 只裁剪 CLI 最终 JSON 输出，两者含义不同
 
 ### deploy 注意事项

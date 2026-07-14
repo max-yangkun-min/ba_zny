@@ -25,6 +25,7 @@ import (
 const (
 	maxFileBytes          = 256 * 1024 * 1024
 	maxResponseBytes      = 7_000
+	maxMaterializedBytes  = 32 * 1024 * 1024
 	maxKeywords           = 20
 	maxKeywordChars       = 500
 	maxMatchesPerKeyword  = 10
@@ -90,11 +91,22 @@ type QueryResult struct {
 	DetectedType   Type             `json:"detected_type"`
 	AllFound       bool             `json:"all_found,omitempty"`
 	KeywordResults []KeywordResult  `json:"results,omitempty"`
+	Inline         *bool            `json:"inline,omitempty"`
 	Result         any              `json:"result,omitempty"`
 	Columns        []string         `json:"columns,omitempty"`
 	ReturnedRows   int              `json:"returned_rows,omitempty"`
-	Truncated      bool             `json:"truncated,omitempty"`
+	Truncated      bool             `json:"truncated"`
 	Rows           []map[string]any `json:"rows,omitempty"`
+	EmissionCount  int              `json:"emission_count,omitempty"`
+	ItemCount      int              `json:"item_count,omitempty"`
+	ResultCount    int              `json:"result_count,omitempty"`
+	ResultFile     string           `json:"result_file,omitempty"`
+	ResultShape    string           `json:"result_shape,omitempty"`
+	CommonFields   []string         `json:"common_fields,omitempty"`
+	ColumnsCut     bool             `json:"columns_truncated,omitempty"`
+	Preview        string           `json:"preview,omitempty"`
+	OutputChars    int              `json:"output_chars,omitempty"`
+	RetryHint      string           `json:"retry_hint,omitempty"`
 }
 
 type document struct {
@@ -223,13 +235,34 @@ func Query(path string, options QueryOptions) (QueryResult, error) {
 		if !doc.typ.isTree() {
 			return QueryResult{}, queryTypeError(doc.typ, "--filter")
 		}
-		result, err := runFilter(doc.data, options.Filter)
+		result, emissionCount, err := runFilter(doc.data, options.Filter)
 		if err != nil {
 			return QueryResult{}, err
 		}
-		response := QueryResult{OK: true, Mode: "filter", FilePath: display, DetectedType: doc.typ, Result: result}
+		inline := true
+		itemCount := queryItemCount(result, emissionCount)
+		response := QueryResult{
+			OK: true, Mode: "filter", FilePath: display, DetectedType: doc.typ,
+			Inline: &inline, Result: result, EmissionCount: emissionCount,
+			ItemCount: itemCount, ResultCount: itemCount,
+		}
 		if encoded, _ := json.Marshal(response); len(encoded) > maxResponseBytes {
-			return QueryResult{}, errors.New("JQ 输出超过安全上限，请使用更精确的过滤条件")
+			content, err := json.Marshal(result)
+			if err != nil {
+				return QueryResult{}, fmt.Errorf("序列化 JQ 查询结果: %w", err)
+			}
+			resultFile, err := saveQueryResult(content, "jq", display, ".json")
+			if err != nil {
+				return QueryResult{}, err
+			}
+			inline = false
+			response.Inline = &inline
+			response.Result = nil
+			response.ResultFile = resultFile
+			response.OutputChars = utf8.RuneCount(content)
+			response.ResultShape, response.CommonFields, response.Preview = summarizeJSONResult(result)
+			response.RetryHint = "完整查询结果已保存。请对 result_file 一次性投影回答问题所需字段；不要按 [0]、[1] 等数组索引逐项读取"
+			fitMaterializedResponse(&response)
 		}
 		return response, nil
 	}
@@ -862,52 +895,61 @@ func fitKeywordResponse(result *QueryResult) {
 	}
 }
 
-func runFilter(data any, expression string) (any, error) {
+func runFilter(data any, expression string) (any, int, error) {
 	query, err := gojq.Parse(expression)
 	if err != nil {
-		return nil, fmt.Errorf("JQ 表达式无效: %w", err)
+		return nil, 0, fmt.Errorf("JQ 表达式无效: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	outcomeChannel := make(chan filterOutcome, 1)
 	go func() {
-		value, runErr := collectFilterValues(query, data)
-		outcomeChannel <- filterOutcome{value: value, err: runErr}
+		value, emissionCount, runErr := collectFilterValues(query, data)
+		outcomeChannel <- filterOutcome{value: value, emissionCount: emissionCount, err: runErr}
 	}()
 	select {
 	case outcome := <-outcomeChannel:
-		return outcome.value, outcome.err
+		return outcome.value, outcome.emissionCount, outcome.err
 	case <-ctx.Done():
-		return nil, errors.New("JQ 查询超过 10 秒，已停止返回结果")
+		return nil, 0, errors.New("JQ 查询超过 10 秒，已停止返回结果")
 	}
 }
 
 type filterOutcome struct {
-	value any
-	err   error
+	value         any
+	emissionCount int
+	err           error
 }
 
-func collectFilterValues(query *gojq.Query, data any) (any, error) {
+func collectFilterValues(query *gojq.Query, data any) (any, int, error) {
 	iterator := query.Run(data)
 	values := []any{}
+	encodedBytes := 2
 	for {
 		value, ok := iterator.Next()
 		if !ok {
 			break
 		}
 		if err, ok := value.(error); ok {
-			return nil, fmt.Errorf("JQ 查询失败: %w", err)
+			return nil, 0, fmt.Errorf("JQ 查询失败: %w", err)
+		}
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return nil, 0, fmt.Errorf("序列化 JQ 查询结果: %w", err)
+		}
+		encodedBytes += len(encoded)
+		if len(values) > 0 {
+			encodedBytes++
+		}
+		if encodedBytes > maxMaterializedBytes {
+			return nil, 0, errors.New("JQ 输出超过派生结果文件上限（33554432 字节）；请保留原过滤条件，使用字段投影、limit、group_by 或其他聚合方式整体缩小结果，不要按数组索引逐项读取")
 		}
 		values = append(values, value)
-		encoded, _ := json.Marshal(values)
-		if len(encoded) > maxResponseBytes {
-			return nil, errors.New("JQ 输出超过安全上限，请使用更精确的过滤条件")
-		}
 	}
 	if len(values) == 1 {
-		return values[0], nil
+		return values[0], 1, nil
 	}
-	return values, nil
+	return values, len(values), nil
 }
 
 func queryTypeError(typ Type, used string) error {
