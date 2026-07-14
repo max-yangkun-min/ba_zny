@@ -316,12 +316,58 @@ class SessionManager:
         return self.blade_meta_dir(session_id) / "session-setup.json"
 
     def read_sandbox_ports(self, session_id: str) -> list[dict[str, int]]:
-        """读取当前会话实际租用的端口。"""
-        return self._read_sandbox_ports(session_id, user_block=False)
+        """读取当前会话所属用户可用的完整端口块。"""
+        return self._read_sandbox_ports(session_id, user_block=True)
 
     def read_user_sandbox_ports(self, session_id: str) -> list[dict[str, int]]:
         """读取用户端口块，供 per-user 容器在创建时一次性 publish。"""
         return self._read_sandbox_ports(session_id, user_block=True)
+
+    def _preview_url_path(self, session_id: str) -> Path:
+        return self.blade_meta_dir(session_id) / "preview.json"
+
+    def write_preview_url(self, session_id: str, url: str) -> None:
+        """原子保存当前会话实际启动的预览地址。"""
+        import json as _json
+
+        path = self._preview_url_path(session_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp_file:
+                tmp_path = Path(tmp_file.name)
+                tmp_file.write(_json.dumps({"url": url}, ensure_ascii=False, indent=2))
+                tmp_file.flush()
+                os.fsync(tmp_file.fileno())
+            os.replace(tmp_path, path)
+        except Exception:
+            if tmp_path is not None and tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+            raise
+
+    def read_preview_url(self, session_id: str) -> str | None:
+        """读取当前会话最后一次登记的实际预览地址。"""
+        import json as _json
+
+        path = self._preview_url_path(session_id)
+        if not path.exists():
+            return None
+        try:
+            payload = _json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        url = payload.get("url") if isinstance(payload, dict) else None
+        return url if isinstance(url, str) and url else None
 
     def _read_sandbox_ports(
         self, session_id: str, *, user_block: bool

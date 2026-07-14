@@ -23,6 +23,9 @@ class _FakeSessionManager:
             "prompt_source": "/private/prompt.md",
         }
 
+    def read_preview_url(self, session_id: str):
+        return None
+
 
 class _FakeSolutionRegistry:
     def __init__(self, *, missing: bool = False) -> None:

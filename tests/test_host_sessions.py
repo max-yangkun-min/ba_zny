@@ -222,26 +222,54 @@ def test_persistent_session_uses_registered_user_home(tmp_path: Path) -> None:
     )
 
 
-def test_sandbox_port_readers_separate_session_lease_from_user_block(tmp_path: Path) -> None:
+def test_sandbox_port_readers_share_the_user_block_across_sessions(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     manager = SessionManager(workspace)
-    manager.create_session("session-1", "intent", user_id="user-1")
-    manager.create_session("session-2", "intent", user_id="user-1")
+    session_ids = [f"session-{index}" for index in range(1, 6)]
+    for session_id in session_ids:
+        manager.create_session(session_id, "intent", user_id="user-1")
     pool = SandboxPortPool(
         workspace / ".sessions.db",
         host_port_start=21000,
         host_port_end=21000 + DEFAULT_USER_BLOCK_SIZE - 1,
     )
-    first = pool.allocate("session-1", unavailable_host_ports=set())
-    second = pool.allocate("session-2", unavailable_host_ports=set())
+    first_block = pool.ensure_user_block("user-1", unavailable_host_ports=set())
+    second_block = pool.ensure_user_block("user-1", unavailable_host_ports=set())
+    assert second_block == first_block
+    user_ports = [port.host_port for port in first_block]
+    assert len(user_ports) == DEFAULT_USER_BLOCK_SIZE
 
-    assert [port["host_port"] for port in manager.read_sandbox_ports("session-2")] == [
-        port.host_port for port in second
-    ]
-    assert [
-        port["host_port"] for port in manager.read_user_sandbox_ports("session-2")
-    ] == [port.host_port for port in pool.list_user_block("user-1")]
-    assert set(first).isdisjoint(second)
+    for session_id in session_ids:
+        assert pool.list_by_session(session_id) == []
+        assert [port["host_port"] for port in manager.read_sandbox_ports(session_id)] == user_ports
+    assert [port["host_port"] for port in manager.read_user_sandbox_ports(session_ids[-1])] == user_ports
+
+
+def test_legacy_session_lease_does_not_limit_shared_user_ports(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    manager = SessionManager(workspace)
+    manager.create_session("session-1", "intent", user_id="user-1")
+    pool = SandboxPortPool(
+        workspace / ".sessions.db",
+        host_port_start=21000,
+        host_port_end=21000 + DEFAULT_USER_BLOCK_SIZE - 1,
+    )
+    legacy_lease = pool.allocate("session-1", unavailable_host_ports=set())
+
+    assert len(legacy_lease) == 3
+    assert len(manager.read_sandbox_ports("session-1")) == DEFAULT_USER_BLOCK_SIZE
+
+
+def test_session_preview_url_is_persisted_per_session(tmp_path: Path) -> None:
+    manager = SessionManager(tmp_path / "workspace")
+    manager.create_session("session-1", "intent", user_id="user-1")
+    manager.create_session("session-2", "intent", user_id="user-1")
+
+    manager.write_preview_url("session-1", "http://localhost:21003/app")
+    manager.write_preview_url("session-1", "http://localhost:21004/")
+
+    assert manager.read_preview_url("session-1") == "http://localhost:21004/"
+    assert manager.read_preview_url("session-2") is None
 
 
 def test_delete_session_recovers_readonly_workspace_permissions(tmp_path: Path) -> None:

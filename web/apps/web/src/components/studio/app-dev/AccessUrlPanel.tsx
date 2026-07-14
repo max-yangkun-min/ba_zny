@@ -23,6 +23,10 @@ function accessUrl(hostPort: number): string {
   return `http://${hostname}:${hostPort}`
 }
 
+function registeredAccessUrl(url: string): string {
+  return url.replace("{HOST}", window.location.hostname || "localhost")
+}
+
 async function probePortFromBrowser(url: string): Promise<BrowserProbeResult> {
   const targetUrl = `${url.replace(/\/$/, "")}/`
   const readableStatus = await probeReadableStatus(targetUrl)
@@ -96,6 +100,8 @@ export function AccessUrlPanel({ sessionId }: AccessUrlPanelProps) {
     refetchInterval: 8000,
   })
   const ports = session?.ports ?? []
+  const registeredUrl = session?.preview_url?.trim()
+  const previewUrl = registeredUrl ? registeredAccessUrl(registeredUrl) : null
 
   if (isLoading) {
     return (
@@ -115,35 +121,35 @@ export function AccessUrlPanel({ sessionId }: AccessUrlPanelProps) {
             应用启动后，优先打开主入口预览页面。
           </p>
         </div>
-        {ports.length === 0 ? (
+        {!previewUrl ? (
           <div className="rounded-lg border border-dashed border-[hsl(var(--border))] p-5 text-sm text-[hsl(var(--muted-foreground))]">
-            当前项目还没有可用的预览入口。
+            应用启动并检查通过后，智能体会在这里登记实际访问地址。
           </div>
         ) : (
           <div className="space-y-3">
             <AccessUrlCard
               label="主入口"
-              url={accessUrl(ports[0].host_port)}
-              description="通常从这里打开正在开发的应用。"
+              url={previewUrl}
+              description="智能体已确认并登记的当前应用入口。"
               emphasized
             />
-            {ports.length > 1 ? (
+            {ports.length > 0 ? (
               <details className="rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
                 <summary className="cursor-pointer px-3 py-3 text-sm font-medium text-[hsl(var(--foreground))]">
-                  备用地址
+                  用户共享端口
                   <span className="ml-2 text-xs font-normal text-[hsl(var(--muted-foreground))]">
-                    {ports.length - 1} 个预留入口
+                    {ports.length} 个可用端口
                   </span>
                 </summary>
                 <div className="border-t border-[hsl(var(--border))] px-3 py-3">
                   <p className="mb-3 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
-                    这些地址预留给应用内部服务，通常不需要打开；只有主入口不可用或应用明确提示时再尝试。
+                    这些端口由同一用户的会话共享，不代表当前应用都已启动服务。
                   </p>
                   <div className="space-y-2">
-                    {ports.slice(1).map((port, index) => (
+                    {ports.map((port) => (
                       <AccessUrlCard
                         key={`${port.container_port}:${port.host_port}`}
-                        label={`备用入口 ${index + 1}`}
+                        label={`端口 ${port.host_port}`}
                         url={accessUrl(port.host_port)}
                       />
                     ))}

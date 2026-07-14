@@ -174,6 +174,122 @@ def test_session_host_port_map_reads_from_port_pool(monkeypatch: pytest.MonkeyPa
     assert _session_host_port_map("session-1") == {21000: 21000, 21001: 21001}
 
 
+def test_session_host_port_map_includes_shared_user_ports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class StubPortPool:
+        def list_by_session(self, _session_id: str) -> list[object]:
+            return []
+
+    class StubSessionManager:
+        def read_sandbox_ports(self, _session_id: str) -> list[dict[str, int]]:
+            return [
+                {"host_port": 21000, "container_port": 21000},
+                {"host_port": 21001, "container_port": 21001},
+            ]
+
+    engine = SimpleNamespace(session_manager=StubSessionManager())
+    monkeypatch.setattr(sessions_routes, "get_sandbox_port_pool", lambda: StubPortPool())
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+
+    assert _session_host_port_map("session-1") == {21000: 21000, 21001: 21001}
+
+
+def test_register_session_preview_persists_allowed_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writes: list[tuple[str, str]] = []
+    session = SimpleNamespace(id="session-1", user_id="user-1", shared=False)
+    engine = _FakeEngine(session)
+    engine.session_manager = SimpleNamespace(
+        write_preview_url=lambda session_id, url: writes.append((session_id, url))
+    )
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(sessions_routes, "_session_host_ports", lambda _session_id: {21000})
+
+    result = sessions_routes.register_session_preview(
+        "session-1",
+        sessions_routes.RegisterSessionPreviewRequest(
+            url="http://attacker.example:21000/app?view=compact"
+        ),
+        "user-1",
+    )
+
+    expected_url = "http://{HOST}:21000/app?view=compact"
+    assert result == {"preview_url": expected_url}
+    assert writes == [("session-1", expected_url)]
+
+
+def test_register_session_preview_normalizes_https_to_local_http(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writes: list[tuple[str, str]] = []
+    session = SimpleNamespace(id="session-1", user_id="user-1", shared=False)
+    engine = _FakeEngine(session)
+    engine.session_manager = SimpleNamespace(
+        write_preview_url=lambda session_id, url: writes.append((session_id, url))
+    )
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(sessions_routes, "_session_host_ports", lambda _session_id: {21000})
+
+    result = sessions_routes.register_session_preview(
+        "session-1",
+        sessions_routes.RegisterSessionPreviewRequest(
+            url="https://blade.example:21000/app?view=compact#/dashboard"
+        ),
+        "user-1",
+    )
+
+    expected_url = "http://{HOST}:21000/app?view=compact#/dashboard"
+    assert result == {"preview_url": expected_url}
+    assert writes == [("session-1", expected_url)]
+
+
+@pytest.mark.parametrize(
+    "preview_url",
+    [
+        "http://user:password@localhost:21000/app",
+    ],
+)
+def test_register_session_preview_rejects_unsafe_url_parts(
+    monkeypatch: pytest.MonkeyPatch,
+    preview_url: str,
+) -> None:
+    session = SimpleNamespace(id="session-1", user_id="user-1", shared=False)
+    engine = _FakeEngine(session)
+    engine.session_manager = SimpleNamespace(write_preview_url=lambda *_args: None)
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(sessions_routes, "_session_host_ports", lambda _session_id: {21000})
+
+    with pytest.raises(HTTPException) as exc_info:
+        sessions_routes.register_session_preview(
+            "session-1",
+            sessions_routes.RegisterSessionPreviewRequest(url=preview_url),
+            "user-1",
+        )
+
+    assert exc_info.value.status_code == 400
+
+
+def test_register_session_preview_rejects_unassigned_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = SimpleNamespace(id="session-1", user_id="user-1", shared=False)
+    engine = _FakeEngine(session)
+    engine.session_manager = SimpleNamespace(write_preview_url=lambda *_args: None)
+    monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
+    monkeypatch.setattr(sessions_routes, "_session_host_ports", lambda _session_id: {21000})
+
+    with pytest.raises(HTTPException) as exc_info:
+        sessions_routes.register_session_preview(
+            "session-1",
+            sessions_routes.RegisterSessionPreviewRequest(url="http://localhost:21001"),
+            "user-1",
+        )
+
+    assert exc_info.value.status_code == 403
+
+
 def test_probe_local_host_port_falls_back_to_get_when_head_is_not_supported() -> None:
     class GetOnlyHandler(BaseHTTPRequestHandler):
         def do_HEAD(self) -> None:

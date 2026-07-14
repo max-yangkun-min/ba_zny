@@ -27,7 +27,7 @@ flowchart TD
 你跑在一个沙盒容器里。对外开放的端口由运行时分配，列在 AGENTS.md 的端口表里——**表里的端口号就是用户访问地址里的端口号（同号）**。监听时 host 必须用 `0.0.0.0`。
 
 **约定：**
-- **前端**用端口表里的**第一个端口**——用户直接访问的就是它。下文命令里的 `<前端端口>` 一律替换成这个端口号。
+- **前端**从端口表中选择一个当前未监听的端口。先运行 `ss -ltn` 检查，禁止直接假设第一个端口可用。下文命令里的 `<前端端口>` 一律替换成实际选择的端口号。
 - **后端**用容器内 `5001`：它只供前端通过 vite proxy 转发，不对外暴露，因此固定用 5001 即可，不占用对外端口。
 
 ## 服务管理（tmux）
@@ -40,7 +40,7 @@ flowchart TD
 # 后端（session 名: backend）：监听容器内 5001，仅供前端代理访问
 tmux new-session -d -s backend "cd $PROJECT_NAME/backend && pip install -r requirements.txt && python -m uvicorn app:app --port 5001 --host 0.0.0.0"
 
-# 前端（session 名: frontend）：监听 <前端端口>（= 端口表第一个端口 = 用户访问端口）
+# 前端（session 名: frontend）：监听检查后选定的 <前端端口>
 tmux new-session -d -s frontend "cd $PROJECT_NAME/frontend && npm install && npm run dev -- --port <前端端口> --host 0.0.0.0"
 ```
 
@@ -82,7 +82,7 @@ curl -i "http://localhost:5001/api/..."  # 后端接口（容器内）
 
 ## 把界面展示给用户
 
-应用跑起来、自测通过后，用 `blade ui` 把它显示到用户界面右侧的预览区。地址用端口表里前端端口那行的「访问地址」：
+应用跑起来、自测通过后，用 `blade ui` 把它显示到用户界面右侧的预览区。`blade ui` 会把这个实际地址登记到当前会话；如果服务更换端口，需要再次执行。地址使用选定前端端口那行的「访问地址」：
 
 ```bash
 # 把应用推到右侧预览

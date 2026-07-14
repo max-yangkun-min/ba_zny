@@ -50,7 +50,16 @@ function buildPreviewProxyUrl(sessionId: string, targetUrl: string) {
   const path = url.pathname.split("/").map((segment) => encodeURIComponent(segment)).join("/")
   const query = url.searchParams.toString()
   const proxyPath = `/api/sessions/${sessionId}/preview-proxy/${url.port}${path || "/"}`
-  return getAuthedUrl(query ? `${proxyPath}?${query}` : proxyPath)
+  return `${getAuthedUrl(query ? `${proxyPath}?${query}` : proxyPath)}${url.hash}`
+}
+
+function resolvePreviewUrl(url: string): string {
+  return url.replace("{HOST}", window.location.hostname || "localhost")
+}
+
+function previewPath(url: string): string {
+  const parsed = new URL(url)
+  return `${parsed.pathname}${parsed.search}`
 }
 
 export function AppDevPreviewPanel({
@@ -61,10 +70,8 @@ export function AppDevPreviewPanel({
     queryFn: ({ signal }) => sessionsApi.getSession(sessionId, { signal }),
     refetchInterval: 8000,
   })
-  // 同号映射后端口动态分配，约定第一个（最小）端口为前端、用户访问入口。
-  // 后端已按端口升序返回，取第一个即可。
-  const previewPort = session?.ports?.[0]
-  const baseUrl = previewPort ? `http://${window.location.hostname}:${previewPort.host_port}` : null
+  const registeredUrl = session?.preview_url?.trim()
+  const baseUrl = registeredUrl ? resolvePreviewUrl(registeredUrl) : null
   const { data: probe, isLoading: isProbeLoading } = useQuery({
     queryKey: ["app-dev-preview-probe", sessionId, baseUrl],
     queryFn: () => sessionsApi.probeSessionUrl(sessionId, baseUrl!),
@@ -83,7 +90,7 @@ export function AppDevPreviewPanel({
   }
 
   if (!baseUrl) {
-    return <NotReady reason="当前会话还没有可用的页面预览入口。请继续对话，让智能体启动或更新前端预览。" />
+    return <NotReady reason="智能体启动并检查应用后，会在这里登记实际预览地址。" />
   }
 
   if (!probe?.reachable) {
@@ -129,7 +136,7 @@ function PreviewBrowser({
   const [viewport, setViewport] = useState<Viewport>("desktop")
   const [iframeUrl, setIframeUrl] = useState(baseUrl)
   // 地址栏只显示 path 部分，不含 origin
-  const [inputPath, setInputPath] = useState("/")
+  const [inputPath, setInputPath] = useState(() => previewPath(baseUrl))
   const [refreshKey, setRefreshKey] = useState(0)
   const [fullscreen, setFullscreen] = useState(false)
   const [selecting, setSelecting] = useState(false)
@@ -224,7 +231,7 @@ function PreviewBrowser({
   }, [addPendingContext, iframeUrl, postToIframe, selecting, sessionId])
 
   // 服务端代理探测，避免浏览器 CORS 限制
-  const probeUrl = `${baseUrl}/`
+  const probeUrl = baseUrl
   const { data: probeResult, isLoading: probing } = useQuery({
     queryKey: ["app-dev-preview-probe", sessionId, probeUrl],
     queryFn: () => sessionsApi.probeSessionUrl(sessionId, probeUrl),
@@ -245,7 +252,7 @@ function PreviewBrowser({
 
   function navigate(path: string) {
     const normalizedPath = path.trim().startsWith("/") ? path.trim() : `/${path.trim()}`
-    const target = `${baseUrl}${normalizedPath}`
+    const target = new URL(normalizedPath, new URL("/", baseUrl)).toString()
     cancelSelection()
     setIframeUrl(target)
     setInputPath(normalizedPath)
@@ -266,7 +273,7 @@ function PreviewBrowser({
   }
 
   function handleHome() {
-    navigate("/")
+    navigate(previewPath(baseUrl))
   }
 
   if (probing) {

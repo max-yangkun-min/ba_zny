@@ -177,6 +177,10 @@ class SessionMemoryRequest(BaseModel):
     memory_enabled: bool
 
 
+class RegisterSessionPreviewRequest(BaseModel):
+    url: str
+
+
 def _session_host_ports(session_id: str) -> set[int]:
     ports: set[int] = set()
     for host_port in _session_host_port_map(session_id).values():
@@ -190,6 +194,11 @@ def _session_host_port_map(session_id: str) -> dict[int, int]:
         for binding in get_sandbox_port_pool().list_by_session(session_id):
             ports[binding.container_port] = binding.host_port
     except AssertionError:
+        pass
+    try:
+        for binding in get_engine().session_manager.read_sandbox_ports(session_id):
+            ports[int(binding["container_port"])] = int(binding["host_port"])
+    except Exception:
         pass
     return ports
 
@@ -330,44 +339,23 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
             create_kwargs["biz_role_id"] = biz_role_id
         if template_id is not None:
             create_kwargs["template_id"] = template_id
-        pre_init_hooks = []
-        allocated_port_session_id: str | None = None
         port_pool = get_sandbox_port_pool()
 
-        def _allocate_sandbox_ports(sid: str, workspace: Path) -> None:
-            nonlocal allocated_port_session_id
-            port_pool.allocate(sid)
-            allocated_port_session_id = sid
+        def _ensure_user_sandbox_ports(sid: str, workspace: Path) -> None:
+            del sid, workspace
+            port_pool.ensure_user_block(user_id)
 
-        pre_init_hooks.append(_allocate_sandbox_ports)
-
-        if pre_init_hooks:
-
-            def _run_pre_init_hooks(sid: str, workspace: Path) -> None:
-                for hook in pre_init_hooks:
-                    hook(sid, workspace)
-
-            create_kwargs["pre_init_hook"] = _run_pre_init_hooks
+        create_kwargs["pre_init_hook"] = _ensure_user_sandbox_ports
         session_id = engine.create_session(body.intent, **create_kwargs)
     except SolutionNotFound as exc:
-        if "allocated_port_session_id" in locals() and allocated_port_session_id:
-            get_sandbox_port_pool().release(allocated_port_session_id)
         raise HTTPException(422, str(exc)) from exc
     except SessionAssetError as exc:
-        if "allocated_port_session_id" in locals() and allocated_port_session_id:
-            get_sandbox_port_pool().release(allocated_port_session_id)
         raise HTTPException(getattr(exc, "status_code", 400), str(exc)) from exc
     except SandboxPortPoolExhausted as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
-        if "allocated_port_session_id" in locals() and allocated_port_session_id:
-            get_sandbox_port_pool().release(allocated_port_session_id)
         # engine 抛 ValueError 主要场景：primary_skill_id 不在 registry
         raise HTTPException(422, str(exc)) from exc
-    except Exception:
-        if "allocated_port_session_id" in locals() and allocated_port_session_id:
-            get_sandbox_port_pool().release(allocated_port_session_id)
-        raise
 
     return {"session_id": session_id}
 
@@ -384,9 +372,40 @@ def get_session(session_id: str, user_id: str = Depends(get_current_user_id)):
     )
     if detail["viewer_role"] == "owner":
         detail["session_setup"] = engine.session_manager.read_session_setup_snapshot(session_id)
+        detail["preview_url"] = engine.session_manager.read_preview_url(session_id)
     else:
         detail["session_setup"] = None
+        detail["preview_url"] = None
     return detail
+
+
+@router.post("/{session_id}/preview-url")
+def register_session_preview(
+    session_id: str,
+    body: RegisterSessionPreviewRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    engine = get_engine()
+    _get_owned_session(engine, session_id, user_id)
+    preview_url = body.url.strip()
+    parsed = urlparse(preview_url)
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise HTTPException(400, "无效的预览地址") from exc
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname or port is None:
+        raise HTTPException(400, "预览地址必须包含 http(s) 协议和端口")
+    if parsed.username is not None or parsed.password is not None:
+        raise HTTPException(400, "预览地址不能包含账号信息")
+    if port not in _session_host_ports(session_id):
+        raise HTTPException(403, "只能登记当前用户可用的预览端口")
+    normalized_url = parsed._replace(
+        scheme="http",
+        netloc=f"{{HOST}}:{port}",
+        path=parsed.path or "/",
+    ).geturl()
+    engine.session_manager.write_preview_url(session_id, normalized_url)
+    return {"preview_url": normalized_url}
 
 
 @router.put("/{session_id}/env")

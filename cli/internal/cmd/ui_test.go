@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +32,31 @@ func TestUiURLOutputsPreviewMetaJSON(t *testing.T) {
 	}
 	if got.Title != "预览" {
 		t.Fatalf("title = %q", got.Title)
+	}
+}
+
+func TestUiURLRegistersSessionPreview(t *testing.T) {
+	t.Setenv("BLADE_SESSION_ID", "session-1")
+	var registered struct {
+		URL string `json:"url"`
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/sessions/session-1/preview-url" {
+			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&registered); err != nil {
+			t.Fatal(err)
+		}
+		writeJSON(t, w, map[string]string{"preview_url": registered.URL})
+	}))
+	defer server.Close()
+
+	if _, err := runRootForTest(t, server.URL, "ui", "--url", "http://localhost:21003/app"); err != nil {
+		t.Fatal(err)
+	}
+
+	if registered.URL != "http://localhost:21003/app" {
+		t.Fatalf("registered url = %q", registered.URL)
 	}
 }
 

@@ -77,10 +77,12 @@ def agent_board_project_room(project_id: int) -> str:
     return f"agent-board:project:{project_id}"
 
 
-def _allocate_sandbox_ports(session_id: str, workspace: Path) -> None:
-    """Allocate the default sandbox ports for sessions created outside /api/sessions."""
+def _ensure_user_sandbox_ports(session_id: str, workspace: Path) -> None:
+    """Ensure the user's shared sandbox port block for headless sessions."""
     del workspace
-    get_sandbox_port_pool().allocate(session_id)
+    session = get_engine().session_manager.index.get(session_id)
+    if session is not None:
+        get_sandbox_port_pool().ensure_user_block(session.user_id)
 
 
 def _settle_session_from_submit_result(task: AgentBoardTask) -> None:
@@ -220,7 +222,7 @@ def _start_project_bootstrap(
         user_id,
         solution_id=APP_DEV_SOLUTION_ID,
         biz_role_id=APP_DEV_DEFAULT_ROLE_ID,
-        pre_init_hook=_allocate_sandbox_ports,
+        pre_init_hook=_ensure_user_sandbox_ports,
         resolve_dir_path=_resolve_dir_path,
         get_user_home=_get_user_home_or_raise,
         uploaded_files=uploaded_files,
@@ -1001,7 +1003,7 @@ async def _maybe_auto_run_task(
         biz_role_id=biz_role_id,
         model=resolve_bootstrap_model(user_id),
         is_headless=True,
-        pre_init_hook=_allocate_sandbox_ports,
+        pre_init_hook=_ensure_user_sandbox_ports,
     )
     logger.info("[agent-board] auto-run: task=%d session=%s", task.id, session_id)
     store.update_task(
