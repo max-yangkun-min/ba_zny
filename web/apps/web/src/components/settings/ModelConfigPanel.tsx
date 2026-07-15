@@ -240,6 +240,10 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
       toast.error("请先保存模型服务连接")
       return null
     }
+    if (!query.data?.service.base_url.trim()) {
+      toast.error("请先保存模型服务连接")
+      return null
+    }
     if (!modelForm.model.trim()) {
       toast.error("请选择或填写模型名称")
       return null
@@ -249,6 +253,10 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
 
   const saveModel = () => {
     if (serviceDirty) {
+      toast.error("请先保存模型服务连接")
+      return
+    }
+    if (!query.data?.service.base_url.trim()) {
       toast.error("请先保存模型服务连接")
       return
     }

@@ -228,7 +228,9 @@ def test_admin_api_crud_default_and_masks_keys(user_db: UserDB) -> None:
 def test_admin_api_create_replaces_empty_startup_config(user_db: UserDB) -> None:
     user_db.grant_admin("admin")
     store = RuntimeModelConfigStore(user_db)
-    engine = _engine(EngineConfig(model=""))
+    engine = _engine(
+        EngineConfig(model="", base_url="https://provider.example/v1")
+    )
 
     with _client(
         user_db=user_db, engine=engine, store=store, user_id="admin"
@@ -244,10 +246,34 @@ def test_admin_api_create_replaces_empty_startup_config(user_db: UserDB) -> None
     assert engine._config.model == "first"
 
 
+def test_admin_api_rejects_model_save_without_service(user_db: UserDB) -> None:
+    user_db.grant_admin("admin")
+    store = RuntimeModelConfigStore(user_db)
+    engine = _engine(EngineConfig(model="existing", base_url=""))
+
+    with _client(
+        user_db=user_db, engine=engine, store=store, user_id="admin"
+    ) as client:
+        created = client.post("/api/admin/model-config", json=_body("new"))
+        updated = client.put(
+            f"/api/admin/model-config/{STARTUP_MODEL_CONFIG_ID}",
+            json=_body("renamed"),
+        )
+
+    assert created.status_code == 422
+    assert updated.status_code == 422
+    assert created.json()["detail"] == "请先保存模型服务连接"
+    assert updated.json()["detail"] == "请先保存模型服务连接"
+    assert engine.applied == []
+    assert store.has_saved_config() is False
+
+
 def test_admin_api_does_not_persist_config_rejected_by_engine(user_db: UserDB) -> None:
     user_db.grant_admin("admin")
     store = RuntimeModelConfigStore(user_db)
-    engine = _engine(EngineConfig(model="existing"))
+    engine = _engine(
+        EngineConfig(model="existing", base_url="https://provider.example/v1")
+    )
 
     def reject_configs(configs, *, default_model: str) -> None:
         raise ValueError("invalid runtime model configs")
@@ -288,7 +314,9 @@ def test_admin_api_drops_saved_key_when_service_url_changes(user_db: UserDB) -> 
 def test_admin_api_rejects_duplicate_and_last_delete(user_db: UserDB) -> None:
     user_db.grant_admin("admin")
     store = RuntimeModelConfigStore(user_db)
-    engine = _engine(EngineConfig(model="only"))
+    engine = _engine(
+        EngineConfig(model="only", base_url="https://provider.example/v1")
+    )
     with _client(
         user_db=user_db, engine=engine, store=store, user_id="admin"
     ) as client:

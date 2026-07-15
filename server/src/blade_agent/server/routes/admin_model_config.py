@@ -212,6 +212,11 @@ def _ensure_unique_model(
         raise HTTPException(status_code=409, detail=f"模型“{model}”已经有配置")
 
 
+def _require_model_service(config_set: RuntimeModelConfigSet) -> None:
+    if not config_set.service_config.base_url.strip():
+        raise HTTPException(status_code=422, detail="请先保存模型服务连接")
+
+
 def _saved_key_for_base_url(config: EngineConfig, base_url: str) -> str:
     current_url = config.base_url.strip().rstrip("/")
     submitted_url = base_url.strip().rstrip("/")
@@ -344,6 +349,7 @@ def create_model_config(
     store: RuntimeModelConfigStore = Depends(deps.get_runtime_model_config_store),
 ) -> ModelConfigCollectionResponse:
     current = _current_set(store, engine)
+    _require_model_service(current)
     _ensure_unique_model(current, body.model.id)
     config = _model_config_from_body(body, base=current.service_config)
     new_entry = RuntimeModelConfigEntry(str(uuid4()), config)
@@ -376,6 +382,7 @@ def update_model_config(
     existing = current.get(config_id)
     if existing is None:
         raise HTTPException(status_code=404, detail="模型配置不存在")
+    _require_model_service(current)
     _ensure_unique_model(current, body.model.id, except_config_id=config_id)
     config = _model_config_from_body(body, base=existing.config)
     updated = RuntimeModelConfigSet(
