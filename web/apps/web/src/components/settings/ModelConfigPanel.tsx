@@ -198,7 +198,11 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
   const detectMutation = useMutation({
     mutationFn: modelConfigApi.detectContextWindow,
     onSuccess: (result) => {
-      setModelForm((value) => ({ ...value, contextWindow: String(result.context_window) }))
+      setModelForm((value) => ({
+        ...value,
+        model: result.model_id,
+        contextWindow: String(result.context_window),
+      }))
       setContextMessage(`${result.service_name} 返回 ${result.context_window.toLocaleString()} tokens`)
     },
     onError: (error: Error) => setContextMessage(error.message || "未能识别上下文上限"),
