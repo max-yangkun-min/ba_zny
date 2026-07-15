@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"os/user"
 	"runtime"
 	"path/filepath"
 	"sort"
@@ -331,8 +332,12 @@ func unquote(raw json.RawMessage) (string, bool) {
 
 func generateMachineID() string {
 	hostname, _ := os.Hostname()
+	username := ""
+	if u, err := user.Current(); err == nil {
+		username = u.Username
+	}
 	macs := getMACAddresses()
-	raw := hostname + "|" + strings.Join(macs, ",")
+	raw := hostname + "|" + username + "|" + strings.Join(macs, ",")
 	h := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(h[:])[:12]
 }
