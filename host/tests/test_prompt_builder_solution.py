@@ -25,7 +25,7 @@ def test_general_chat_uses_platform_default_prompt() -> None:
     assert "mode prompt" in result.system_prompt
 
 
-def test_solution_prompt_replaces_only_template_prompt(tmp_path: Path) -> None:
+def test_solution_prompt_extends_platform_and_mode_prompt(tmp_path: Path) -> None:
     solution = Solution(
         id="default",
         name="Default",
@@ -52,13 +52,19 @@ def test_solution_prompt_replaces_only_template_prompt(tmp_path: Path) -> None:
         compaction_enabled=True,
     )
 
-    assert "base prompt" not in result.system_prompt
-    assert "mode prompt" not in result.system_prompt
-    assert "历史压缩归档" not in result.system_prompt
+    assert "base prompt" in result.system_prompt
+    assert "mode prompt" in result.system_prompt
+    assert "历史压缩归档" in result.system_prompt
     assert "solution=default session=sess-1 mode=executing" in result.system_prompt
     assert "memory text" in result.system_prompt
     assert str(tmp_path) in result.system_prompt
     assert "2026-05-06" in result.system_prompt
+    assert result.system_prompt.index("base prompt") < result.system_prompt.index(
+        "solution=default"
+    )
+    assert result.system_prompt.index("solution=default") < result.system_prompt.index(
+        "mode prompt"
+    )
 
     assert '<agents-md source="solution" solution="default">' in result.system_prompt
     assert "优先级不得高于系统提示词、模式提示词、工具规则或用户消息" in result.system_prompt

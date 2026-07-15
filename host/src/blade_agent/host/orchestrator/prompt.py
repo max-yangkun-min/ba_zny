@@ -44,6 +44,7 @@ DEFAULT_BASE_PROMPT_COMMON = """\
 
 - 不要在开场时调用任何工具来"检查状态"，只在确实需要信息时才调用
 - 禁止编造数据，所有数值和分析结论必须来自工具调用
+- Blade 平台能力统一通过 `blade` CLI 提供。需要平台操作时，先用 `blade --help` 发现命令组，再用 `blade <命令组> --help` 查看当前需要的说明；不要预先加载无关命令手册
 - 需要启动服务、监听日志、运行 watch/dev server 或其他长时间运行命令时，必须使用 `BgBash`；禁止用 `Bash` 执行带 `&` 的后台命令，否则系统无法追踪状态和日志
 - BgBash 启动失败提示"已有活跃后台任务"时，先用 `blade bg list` 查看当前任务，再用 `blade bg stop <task_id>` 停止旧任务后重试
 - **询问用户时必须使用 `AskUserQuestion` 工具**：任何需要用户做选择、确认方向、澄清需求或提供信息的场景，都必须调用 `AskUserQuestion` 工具，禁止用纯文字提问。只有当用户的消息明显不需要选择题时（例如简单问好、明确的一次性指令、任务执行完成后的结果汇报），才用纯文字回复。
@@ -314,49 +315,37 @@ class PromptBuilder:
                 solution_id=solution.id,
                 role_id=role.id if role is not None else "",
             )
-        if has_solution_prompt:
-            system_prompt = self._join_parts(
-                top_level_prompt,
-                _ASK_USER_QUESTION_HINT if not headless else None,
-                memory,
-                self._build_cwd_info(cwd),
-                self._build_workspace_tree_reminder(workspace_tree),
-                self._build_agents_md(
-                    user_workspace=user_workspace,
-                    sandbox_agents_md=sandbox_agents_md,
-                ),
-                self._build_runtime_context(network_env=self._network_env_getter(), services=self._services_getter()),
-                self._build_env_keys_hint(available_env_keys),
-                self._build_headless_constraint(output_schema) if headless else None,
-                self._build_date_reminder(today),
-                _build_solution_app_ui_protocol(solution),
-            )
-        else:
-            system_prompt = self._join_parts(
-                base_prompt,
-                self._build_agent_identity(),
-                top_level_prompt,
-                mode.prompt,
-                self._build_tool_guidance(tools),
-                self._build_skills_prompt(
-                    skills,
-                    user_workspace=user_workspace,
-                ),
-                _ASK_USER_QUESTION_HINT if not headless else None,
-                _COMPACTION_ARCHIVE_HINT if compaction_enabled else None,
-                memory,
-                self._build_cwd_info(cwd),
-                self._build_workspace_tree_reminder(workspace_tree),
-                self._build_agents_md(
-                    user_workspace=user_workspace,
-                    sandbox_agents_md=sandbox_agents_md,
-                ),
-                self._build_runtime_context(network_env=self._network_env_getter(), services=self._services_getter()),
-                self._build_env_keys_hint(available_env_keys),
-                self._build_headless_constraint(output_schema) if headless else None,
-                self._build_date_reminder(today),
-                _build_solution_app_ui_protocol(solution),
-            )
+        # Solution/Role 提示词是平台系统提示词上的业务指令层，而不是一套替代品。
+        # 所有会话都必须继承相同的平台行为约束、Mode、工具和 Skill 使用规则；
+        # ``top_level_prompt`` 在无 Solution 时仍承载遗留 SessionTemplate 提示词。
+        system_prompt = self._join_parts(
+            base_prompt,
+            self._build_agent_identity(),
+            top_level_prompt,
+            mode.prompt,
+            self._build_tool_guidance(tools),
+            self._build_skills_prompt(
+                skills,
+                user_workspace=user_workspace,
+            ),
+            _ASK_USER_QUESTION_HINT if not headless else None,
+            _COMPACTION_ARCHIVE_HINT if compaction_enabled else None,
+            memory,
+            self._build_cwd_info(cwd),
+            self._build_workspace_tree_reminder(workspace_tree),
+            self._build_agents_md(
+                user_workspace=user_workspace,
+                sandbox_agents_md=sandbox_agents_md,
+            ),
+            self._build_runtime_context(
+                network_env=self._network_env_getter(),
+                services=self._services_getter(),
+            ),
+            self._build_env_keys_hint(available_env_keys),
+            self._build_headless_constraint(output_schema) if headless else None,
+            self._build_date_reminder(today),
+            _build_solution_app_ui_protocol(solution),
+        )
         user_message_injections = tuple(
             part
             for part in (

@@ -1,0 +1,28 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import yaml
+
+
+APP_DEV = Path(
+    "host/src/blade_agent/host/solutions/builtin/app-dev"
+)
+
+
+def test_app_dev_role_keeps_only_outcome_workflow_skill() -> None:
+    role = yaml.safe_load(
+        (APP_DEV / "roles/default/role.yaml").read_text(encoding="utf-8")
+    )
+
+    assert role["local_skills"] == ["agent_board"]
+    assert role["imported_skills"] == []
+
+
+def test_app_dev_requires_showing_first_outcome_without_confirmation() -> None:
+    prompt = (APP_DEV / "roles/default/AGENTS.md.j2").read_text(encoding="utf-8")
+
+    assert "只有把成果实际展示到用户当前界面，首份成果才算完成" in prompt
+    assert "不要询问用户“是否要打开/预览”" in prompt
+    assert "blade ui --html <文件> --preview" in prompt
+    assert "不要为了展示单个 HTML 额外启动 HTTP 服务" in prompt

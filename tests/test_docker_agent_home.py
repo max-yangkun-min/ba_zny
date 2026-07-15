@@ -10,6 +10,7 @@ import pytest
 
 from blade_agent.host.sandbox import _docker_agent_home
 from blade_agent.host.sandbox._docker_agent_home import (
+    _has_builtin_marker,
     install_agent_home,
     prepare_temp_agent_home,
 )
@@ -19,6 +20,12 @@ class _FakeExecResult:
     def __init__(self) -> None:
         self.exit_code = 0
         self.output = b""
+
+
+def test_builtin_marker_supports_legacy_and_standard_metadata() -> None:
+    assert _has_builtin_marker("---\nblade_builtin: true\n---\n")
+    assert _has_builtin_marker("---\nmetadata:\n  blade_builtin: true\n---\n")
+    assert not _has_builtin_marker("---\nname: user-skill\n---\n")
 
 
 class _FakeContainer:
@@ -110,7 +117,7 @@ class _ReconcileContainer:
         res = _FakeExecResult()
         if script.strip().startswith("ls -1"):
             res.output = ("\n".join(self._existing) + "\n").encode("utf-8")
-        elif "grep -q" in script and "blade_builtin" in script:
+        elif "grep -" in script and "blade_builtin" in script:
             # 路径里含某个 flagged 名字 → 命中（exit 0），否则 exit 1
             res.exit_code = 0 if any(f"/{n}/" in script for n in self._flagged) else 1
         elif script.strip().startswith("rm -rf"):

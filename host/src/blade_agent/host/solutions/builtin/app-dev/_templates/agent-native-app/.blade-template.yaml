@@ -1,0 +1,22 @@
+id: agent-native-app
+title: Agent Native 应用
+summary: 带智能体 Skill、后端和交互前端的 Agent Native 应用起点
+description: 适合核心价值依赖智能体推理、工具调用或长任务执行的应用，不适合普通 CRUD 页面。
+fit:
+  - 智能体驱动工作流
+  - 专业任务自动化
+  - 需要 Skill 工具调用的交互应用
+stack:
+  - React
+  - TypeScript
+  - FastAPI
+  - Blade Skill
+capabilities:
+  - 前后端应用结构
+  - Skill 服务示例
+  - 智能体调用状态展示
+included:
+  - frontend
+  - backend
+  - ba_skills
+  - 开发规范.md

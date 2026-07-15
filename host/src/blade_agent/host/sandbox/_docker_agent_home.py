@@ -42,6 +42,15 @@ _builtin_skills_archive_cache: dict[tuple[str, ...], bytes] = {}
 _builtin_skills_archive_lock = threading.Lock()
 
 
+def _has_builtin_marker(content: str) -> bool:
+    """兼容旧顶层标记和标准 Skill metadata 中的新标记。"""
+    lines = content.splitlines()
+    return any(line.startswith("blade_builtin:") for line in lines) or any(
+        line.strip() == "blade_builtin: true" and line[:1].isspace()
+        for line in lines
+    )
+
+
 def _generate_blade_cli_skill(blade_cli: Path) -> str:
     stat = blade_cli.stat()
     key = (str(blade_cli.resolve()), stat.st_mtime_ns, stat.st_size)
@@ -82,10 +91,7 @@ def prepare_temp_agent_home(home_root: Path, blade_cli: Path | None) -> bool:
                 continue
             skill_md = existing / "SKILL.md"
             try:
-                is_builtin = any(
-                    line.startswith("blade_builtin:")
-                    for line in skill_md.read_text(encoding="utf-8").splitlines()
-                )
+                is_builtin = _has_builtin_marker(skill_md.read_text(encoding="utf-8"))
             except OSError:
                 is_builtin = False
             if is_builtin:
@@ -210,7 +216,11 @@ async def _reconcile_builtin_skills(
             md = f"{GLOBAL_SKILLS_DIR}/{name}/SKILL.md"
             flag = await _to_thread(
                 container.exec_run,
-                ["sh", "-c", f"grep -q '^blade_builtin:' {shlex.quote(md)}"],
+                [
+                    "sh",
+                    "-c",
+                    f"grep -Eq '^(blade_builtin:|[[:space:]]+blade_builtin: true)' {shlex.quote(md)}",
+                ],
                 workdir=CONTAINER_AGENT_HOME,
             )
             if getattr(flag, "exit_code", 1) == 0:

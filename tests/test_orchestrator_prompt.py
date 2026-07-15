@@ -129,6 +129,47 @@ def test_prompt_builder_renders_sandbox_port_access_url() -> None:
     assert "21000" in result.system_prompt
 
 
+def test_solution_prompt_extends_platform_prompt() -> None:
+    builder = PromptBuilder()
+    solution = Solution(
+        id="app-dev",
+        name="应用开发",
+        version="0.1.0",
+        layout_type="default",
+        source_dir=Path("/tmp/solution"),
+        compiled_template=compile_template("Solution 业务规则", name="solution"),
+    )
+    skill = SimpleNamespace(
+        skill_id="product-design",
+        description="产品需求与流程设计",
+        md_path="/root/.agents/skills/product-design/SKILL.md",
+        source_kind="container",
+    )
+
+    result = builder.build_prompt(
+        solution=solution,
+        mode=MODES[ModeId.PLANNING],
+        base_prompt="平台公共规则",
+        tools=[
+            ToolSpec(
+                name="file_ops:Read",
+                display_name="读取文件",
+                description="读取工作区文件",
+                parameters={},
+            )
+        ],
+        skills=[skill],
+    )
+
+    prompt = result.system_prompt
+    assert "平台公共规则" in prompt
+    assert "Solution 业务规则" in prompt
+    assert MODES[ModeId.PLANNING].prompt.strip() in prompt
+    assert "<tool-guidance>" in prompt
+    assert '<skill id="product-design"' in prompt
+    assert prompt.index("平台公共规则") < prompt.index("Solution 业务规则")
+
+
 
 def test_prompt_builder_tool_guidance_uses_llm_visible_tool_names() -> None:
     guidance = PromptBuilder.build_tool_guidance(

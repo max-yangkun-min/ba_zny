@@ -1,0 +1,21 @@
+id: react-fastapi
+title: React + FastAPI 业务应用
+summary: 带前后端、数据模型和 API 分层的通用业务应用起点
+description: 适合需要表单、列表、详情、数据持久化或后端业务规则的 Web 应用。
+fit:
+  - 内部业务系统
+  - 数据录入与查询
+  - 需要后端 API 的工作流
+stack:
+  - React
+  - TypeScript
+  - FastAPI
+  - Python
+capabilities:
+  - 可运行的前后端结构
+  - API 客户端生成
+  - 示例数据模型与分层
+included:
+  - frontend
+  - backend
+  - 开发规范.md
