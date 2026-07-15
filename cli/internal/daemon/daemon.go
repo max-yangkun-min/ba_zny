@@ -66,6 +66,10 @@ type listDirEntry struct {
 	Size  int64  `json:"size"`
 }
 
+type initSessionParams struct {
+	SessionID string `json:"session_id"`
+}
+
 type executeCommandParams struct {
 	Command    string            `json:"command"`
 	Cwd        string            `json:"cwd"`
@@ -217,6 +221,16 @@ func (s *Server) dispatch(req request) response {
 			return errorResponse(err)
 		}
 		return response{OK: true, Result: rows}
+	case "init_session":
+		var params initSessionParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		result, err := s.initSession(params)
+		if err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: result}
 	case "execute_command":
 		var params executeCommandParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
@@ -230,6 +244,24 @@ func (s *Server) dispatch(req request) response {
 	default:
 		return response{OK: false, Error: "unknown method", Code: "unknown_method"}
 	}
+}
+
+const agentWorkspaceDirName = "智能助手工作空间"
+
+func (s *Server) initSession(params initSessionParams) (map[string]string, error) {
+	sid := strings.TrimSpace(params.SessionID)
+	if sid == "" {
+		return nil, errors.New("session_id is required")
+	}
+	sessionDir := filepath.Join(s.home, agentWorkspaceDirName, sid)
+	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
+		return nil, fmt.Errorf("mkdir session dir: %w", err)
+	}
+	absPath, err := filepath.Abs(sessionDir)
+	if err != nil {
+		absPath = sessionDir
+	}
+	return map[string]string{"workspace_path": absPath}, nil
 }
 
 func (s *Server) writeFile(params writeFileParams) error {

@@ -192,8 +192,25 @@ def _infer_user_home(workspace: Path) -> Path:
     return resolved / ".root"
 
 
+_daemon_workspace_roots: set[str] = set()
+
+
+def register_daemon_workspace_root(blade_home: str) -> None:
+    """注册 daemon 的 blade_home 路径（原始字符串，可能是远程机器的路径）。"""
+    _daemon_workspace_roots.add(blade_home.rstrip("/").rstrip("\\"))
+
+
+def unregister_daemon_workspace_root(blade_home: str) -> None:
+    _daemon_workspace_roots.discard(blade_home.rstrip("/").rstrip("\\"))
+
+
 def _container_workspace_path_for_host_workspace(workspace: Path) -> str:
     resolved = Path(workspace)
+    # daemon 模式：workspace 路径（字符串）以已注册的 daemon blade_home 开头，直接返回
+    ws_str = str(resolved)
+    for root in _daemon_workspace_roots:
+        if ws_str == root or ws_str.startswith(root + "/") or ws_str.startswith(root + "\\"):
+            return ws_str
     if resolved.parent.name == AGENT_WORKSPACE_DIR_NAME:
         session_id = resolved.name
     elif resolved.name == "workspace" and resolved.parent.name:

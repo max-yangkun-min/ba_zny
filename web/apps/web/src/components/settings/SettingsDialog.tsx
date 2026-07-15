@@ -15,6 +15,7 @@ import {
   ExternalLink,
   KeyRound,
   Loader2,
+  Monitor,
   MonitorX,
   Settings,
   Variable,
@@ -27,8 +28,9 @@ import { useLocation } from "wouter"
 
 import { ApiKeysPanel } from "./ApiKeysPanel"
 import { EnvBucketsPanel } from "./EnvBucketsPanel"
+import { RuntimePanel } from "./RuntimePanel"
 
-export type SettingsTab = "general" | "api-keys" | "env-buckets" | "advanced"
+export type SettingsTab = "general" | "api-keys" | "env-buckets" | "advanced" | "runtime"
 
 interface SettingsDialogProps {
   open: boolean
@@ -182,6 +184,12 @@ export function SettingsDialog({
               active={tab === "advanced"}
               onClick={() => setTab("advanced")}
             />
+            <TabButton
+              icon={<Monitor size={13} />}
+              label="运行时"
+              active={tab === "runtime"}
+              onClick={() => setTab("runtime")}
+            />
           </nav>
 
           <div className="flex flex-1 flex-col overflow-hidden">
@@ -215,6 +223,9 @@ export function SettingsDialog({
             )}
             {tab === "api-keys" && <ApiKeysPanel active={tab === "api-keys"} />}
             {tab === "env-buckets" && <EnvBucketsPanel active={tab === "env-buckets"} />}
+            {tab === "runtime" && (
+              <RuntimePanel backendUrl={backendUrlDraft} />
+            )}
             {tab === "advanced" && (
               <AdvancedPanel
                 isAdmin={isAdmin}

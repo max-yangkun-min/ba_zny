@@ -397,6 +397,18 @@ class Engine(
                 return spec.display_name
         return runtime_name.split(":", 1)[-1]
 
+    def set_daemon_deps(
+        self,
+        *,
+        daemon_registry: Any,
+        daemon_store: Any,
+        session_runtime_index: Any,
+    ) -> None:
+        """由 server 层注入 daemon 相关依赖，使 _create_sandbox_provider 能路由到 daemon。"""
+        self._daemon_registry = daemon_registry
+        self._daemon_store = daemon_store
+        self._session_runtime_index = session_runtime_index
+
     def set_event_handler(self, event_handler: EventHandler | None) -> None:
         self._event_handler = event_handler
         self._chat_orchestrator.set_event_handler(event_handler)

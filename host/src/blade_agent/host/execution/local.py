@@ -60,7 +60,9 @@ class LocalExecutionRuntime(ExecutionRuntime):
         self._workspace_root.mkdir(parents=True, exist_ok=True)
         self._provider = provider
         self._sandbox = Sandbox(provider)
-        if not self._sandbox.supports_deps_install():
+        from blade_agent.host.sandbox.daemon_provider import DaemonSandboxProvider
+
+        if not isinstance(provider, DaemonSandboxProvider) and not self._sandbox.supports_deps_install():
             raise RuntimeError(
                 "Docker sandbox provider is required for production execution; "
                 "local execution fallback has been removed."

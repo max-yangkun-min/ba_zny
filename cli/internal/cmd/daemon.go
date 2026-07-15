@@ -8,26 +8,64 @@ import (
 )
 
 func newDaemonCmd() *cobra.Command {
+	// 保留直接 `blade daemon --sock` 调用的向后兼容（沙盒内使用）
 	var sockPath string
 	var workspace string
 	var home string
 
 	cmd := &cobra.Command{
 		Use:           "daemon",
-		Short:         "启动沙盒常驻服务",
+		Short:         "沙盒常驻服务（默认 listen）或本地开发运行时（connect）",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return daemon.Run(context.Background(), daemon.Config{
-				SockPath:  sockPath,
+			// 向后兼容：直接带 --sock 时走 listen 模式
+			if sockPath != "" {
+				return daemon.Run(context.Background(), daemon.Config{
+					SockPath:  sockPath,
+					Workspace: workspace,
+					Home:      home,
+				})
+			}
+			return cmd.Help()
+		},
+	}
+	cmd.Flags().StringVar(&sockPath, "sock", "", "unix socket 路径（listen 模式）")
+	cmd.Flags().StringVar(&workspace, "workspace", "", "工作区根目录，默认当前目录")
+	cmd.Flags().StringVar(&home, "home", "/root", "允许访问的 home 根目录")
+
+	cmd.AddCommand(newDaemonConnectCmd())
+	return cmd
+}
+
+func newDaemonConnectCmd() *cobra.Command {
+	var backend string
+	var key string
+	var workspace string
+
+	cmd := &cobra.Command{
+		Use:   "connect",
+		Short: "连接到 Blade Agent 后端，作为本地开发运行时",
+		Long: `启动 daemon client 模式，通过 WebSocket 连接到 Blade Agent 后端。
+连接后，新会话的文件读写、命令执行等操作将在本机执行，替代 Docker 沙盒。
+
+示例:
+  blade daemon connect --backend http://localhost:8020 --key dk_xxxx
+  blade daemon connect --backend https://ba.example.com --key dk_xxxx --workspace ~/my-project`,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return daemon.RunClient(context.Background(), daemon.ClientConfig{
+				Backend:   backend,
+				Key:       key,
 				Workspace: workspace,
-				Home:      home,
 			})
 		},
 	}
-	cmd.Flags().StringVar(&sockPath, "sock", "", "unix socket 路径")
+	cmd.Flags().StringVar(&backend, "backend", "", "Blade Agent 后端地址")
+	cmd.Flags().StringVar(&key, "key", "", "daemon 连接密钥 (dk_xxx)")
 	cmd.Flags().StringVar(&workspace, "workspace", "", "工作区根目录，默认当前目录")
-	cmd.Flags().StringVar(&home, "home", "/root", "允许访问的 home 根目录")
-	_ = cmd.MarkFlagRequired("sock")
+	_ = cmd.MarkFlagRequired("backend")
+	_ = cmd.MarkFlagRequired("key")
 	return cmd
 }

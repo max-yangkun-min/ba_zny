@@ -20,6 +20,7 @@ from blade_agent.host.solutions import SolutionNotFound
 from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.deps import (
     get_current_auth, get_current_user_id, get_current_user_id_with_query_token,
+    get_daemon_registry, get_daemon_store, get_session_runtime_index,
     get_engine, get_registry_pat_for_user, get_runtime_env_store,
     get_sandbox_port_pool, get_user_db,
 )
@@ -66,6 +67,8 @@ class CreateSessionRequest(BaseModel):
     env: dict[str, str] | None = None
     disable_tools: list[str] | None = None
     compaction_ratio: float | None = Field(None, ge=0, lt=1)
+    runtime_type: str | None = None  # "sandbox" | "daemon"，默认取用户偏好
+    daemon_id: str | None = None  # runtime_type=daemon 时的实例 ID
 
     @model_validator(mode="after")
     def validate_top_level_ids(self) -> CreateSessionRequest:
@@ -270,7 +273,7 @@ def list_sessions(
 
 
 @router.post("")
-def create_session(body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)):
+async def create_session(body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
     try:
         validate_allowed_model(body.model)
@@ -346,7 +349,54 @@ def create_session(body: CreateSessionRequest, user_id: str = Depends(get_curren
             port_pool.ensure_user_block(user_id)
 
         create_kwargs["pre_init_hook"] = _ensure_user_sandbox_ports
+
+        # Runtime 绑定
+        runtime_type = body.runtime_type
+        runtime_daemon_id = body.daemon_id
+        if runtime_type is None:
+            pref = get_user_db().get_preference(user_id, "runtime.default")
+            if pref and pref.startswith("dmi_"):
+                runtime_type = "daemon"
+                runtime_daemon_id = pref
+            else:
+                runtime_type = "sandbox"
+        if runtime_type == "daemon":
+            if not runtime_daemon_id:
+                raise HTTPException(422, "daemon_id is required when runtime_type=daemon")
+            daemon_store = get_daemon_store()
+            inst = daemon_store.get_instance(runtime_daemon_id)
+            if inst is None or inst.user_id != user_id:
+                raise HTTPException(404, "daemon 实例不存在")
+            daemon_registry = get_daemon_registry()
+            if not daemon_registry.is_online(runtime_daemon_id):
+                raise HTTPException(
+                    409, f"daemon「{inst.label}」当前离线，请先启动"
+                )
+
         session_id = engine.create_session(body.intent, **create_kwargs)
+
+        # 写入 session_runtime 绑定
+        try:
+            sri = get_session_runtime_index()
+            workspace_path = None
+            if runtime_type == "daemon" and runtime_daemon_id:
+                # 调 daemon RPC 创建 session 工作目录，获取真实路径
+                registry = get_daemon_registry()
+                rpc_result = await registry.send_request(
+                    runtime_daemon_id,
+                    "init_session",
+                    {"session_id": session_id},
+                    timeout=10,
+                )
+                workspace_path = rpc_result.get("result", {}).get("workspace_path") if rpc_result.get("ok") else None
+            sri.bind(
+                session_id=session_id,
+                runtime_type=runtime_type or "sandbox",
+                daemon_id=runtime_daemon_id,
+                blade_home=workspace_path,
+            )
+        except (AssertionError, Exception) as exc:
+            log.warning("session_runtime bind failed: %s", exc)
     except SolutionNotFound as exc:
         raise HTTPException(422, str(exc)) from exc
     except SessionAssetError as exc:

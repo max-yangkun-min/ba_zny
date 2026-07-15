@@ -31,6 +31,10 @@ from blade_agent.services.sandbox_port_pool import SandboxPortPool
 
 from .api_key_middleware import LastUsedBuffer
 from .api_keys import AUTO_CREATED_KEY_NAME, ApiKeyAlreadyExists, ApiKeyQuotaExceeded, ApiKeyStore
+from blade_agent.host.sessions.runtime_index import SessionRuntimeIndex
+
+from .daemon_store import DaemonStore
+from .daemon_registry import DaemonRegistry
 from .auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from .auth_setup import authenticate_request, init_auth
 from .scheduled_tasks import ScheduledTaskStore
@@ -56,6 +60,9 @@ _user_db: UserDB | None = None
 _quick_scenario_store: QuickScenarioStore | None = None
 _agent_board_store: AgentBoardStore | None = None
 _api_key_store: ApiKeyStore | None = None
+_daemon_store: DaemonStore | None = None
+_daemon_registry: DaemonRegistry | None = None
+_session_runtime_index: SessionRuntimeIndex | None = None
 _api_key_last_used_buffer: LastUsedBuffer | None = None
 _scheduled_task_store: ScheduledTaskStore | None = None
 _scheduler: SchedulerService | None = None
@@ -157,7 +164,8 @@ def init_deps(
     global _engine, _user_db, _quick_scenario_store, _agent_board_store
     global _runtime_env_store, _session_access_host_store, _session_service_route_store
     global _prod_solution_store
-    global _api_key_store, _api_key_last_used_buffer, _scheduled_task_store, _scheduler
+    global _api_key_store, _api_key_last_used_buffer, _daemon_store, _daemon_registry, _session_runtime_index
+    global _scheduled_task_store, _scheduler
     global _sandbox_port_pool, _publish_service
     global _agent_biz_role_store
     global _agent_platform_service
@@ -210,6 +218,9 @@ def init_deps(
     _workspace_assistant_session_store = WorkspaceAssistantSessionStore(workspace / ".sessions.db")
     _runtime_model_config_store = runtime_model_config_store
     _api_key_store = ApiKeyStore(workspace / ".sessions.db")
+    _daemon_store = DaemonStore(workspace / ".sessions.db")
+    _daemon_registry = DaemonRegistry()
+    _session_runtime_index = SessionRuntimeIndex(workspace)
     mark_stage("store_construct")
     # 启动迁移：吊销遗留的活跃 v2 key，避免它们被 legacy 分支按 hash 旁路放行。
     _migrated_v2 = _api_key_store.revoke_active_v2_keys()
@@ -353,6 +364,21 @@ def get_socketio_server() -> "socketio.AsyncServer":
 def get_api_key_store() -> ApiKeyStore:
     assert _api_key_store is not None, "ApiKeyStore not initialized"
     return _api_key_store
+
+
+def get_daemon_store() -> DaemonStore:
+    assert _daemon_store is not None, "DaemonStore not initialized"
+    return _daemon_store
+
+
+def get_session_runtime_index() -> SessionRuntimeIndex:
+    assert _session_runtime_index is not None, "SessionRuntimeIndex not initialized"
+    return _session_runtime_index
+
+
+def get_daemon_registry() -> DaemonRegistry:
+    assert _daemon_registry is not None, "DaemonRegistry not initialized"
+    return _daemon_registry
 
 
 def get_api_key_last_used_buffer() -> LastUsedBuffer:

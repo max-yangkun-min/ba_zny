@@ -19,6 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers
+from starlette.websockets import WebSocket
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.staticfiles import NotModifiedResponse
@@ -41,6 +42,8 @@ from .deps import (
     ensure_user_pat,
     get_api_key_last_used_buffer,
     get_api_key_store,
+    get_daemon_store,
+    get_daemon_registry,
     get_engine,
     get_payload_log_store,
     get_publish_service,
@@ -57,6 +60,7 @@ from .routes import (
     admin_env,
     api_keys,
     config,
+    daemon,
     env,
     extension_auth,
     extension_chat,
@@ -100,6 +104,7 @@ from .routes import (
 from .browser import BrowserChannelManager
 from .browser import routes as browser_routes
 from .observability import run_event_loop_lag_monitor, start_pyroscope_from_env
+from .socketio_daemon import daemon_websocket_handler
 from .socketio_handlers import register_handlers
 from .session_route_proxy import SessionRouteProxy
 
@@ -459,6 +464,13 @@ def create_app(
     )
     set_socketio_server(sio)
     register_handlers(sio)
+    from .deps import get_session_runtime_index
+
+    get_engine().set_daemon_deps(
+        daemon_registry=get_daemon_registry(),
+        daemon_store=get_daemon_store(),
+        session_runtime_index=get_session_runtime_index(),
+    )
     mark_startup_stage("socketio_setup")
 
     static_dir = Path(__file__).resolve().parent / "static"
@@ -775,6 +787,7 @@ def create_app(
     app.include_router(admin_model_config.router)
     app.include_router(admin_env.readonly_router)
     app.include_router(api_keys.router)
+    app.include_router(daemon.router)
     app.include_router(scheduled_tasks.router)
     app.include_router(solutions.router)
     app.include_router(solution_layouts.router)
@@ -807,6 +820,15 @@ def create_app(
     app.include_router(env.router)
     app.include_router(system_info.router)
     app.include_router(browser_routes.router)
+
+    # 纯 WebSocket 端点：daemon connect
+    @app.websocket("/ws/daemon")
+    async def ws_daemon(websocket: WebSocket) -> None:
+        await daemon_websocket_handler(
+            websocket,
+            daemon_registry=get_daemon_registry(),
+            daemon_store=get_daemon_store(),
+        )
 
     async def api_not_found(full_path: str) -> JSONResponse:
         del full_path
