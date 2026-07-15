@@ -409,6 +409,17 @@ class Engine(
         self._daemon_store = daemon_store
         self._session_runtime_index = session_runtime_index
 
+    def ensure_daemon_session_path(self, session_id: str) -> None:
+        """如果 session 绑定了 daemon，提前注册展示路径。"""
+        sri = getattr(self, "_session_runtime_index", None)
+        if sri is None:
+            return
+        binding = sri.get(session_id)
+        if binding is None or binding.runtime_type != "daemon" or not binding.blade_home:
+            return
+        from .paths import register_daemon_session_path
+        register_daemon_session_path(session_id, binding.blade_home)
+
     def set_event_handler(self, event_handler: EventHandler | None) -> None:
         self._event_handler = event_handler
         self._chat_orchestrator.set_event_handler(event_handler)
