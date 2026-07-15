@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import re
 import shutil
-import stat
-import tempfile
 import threading
 import time
 import warnings
@@ -16,7 +13,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
-from zipfile import ZipFile, ZipInfo
 
 import httpx
 
@@ -49,191 +45,27 @@ from .registry_resources import (
 )
 from .registry_url import normalized_registry_url, registry_enabled
 from .registry_download import download_skill_impl
+from .registry_files import (
+    canonical_to_disk,
+    common_destination as _common_destination,
+    copy_skill_common,
+    directories_match as _directories_match,
+    disk_to_canonical,
+    extract_skill_zip as _extract_skill_zip,
+    registry_auth_headers as _registry_auth_headers,
+    skill_id_parts as _skill_id_parts,
+)
+from .registry_query import (
+    AUTO_SKILL_SEARCH_RESULT_LIMIT as _AUTO_SKILL_SEARCH_RESULT_LIMIT,
+    extract_message_text as _extract_message_text,
+    matches_query as _matches_query,
+    should_auto_search,
+)
+from .registry_update import update_session_skill_impl
 
 logger = logging.getLogger(__name__)
 
 SKILL_REGISTRY_URL = normalized_registry_url()
-_AUTO_SKILL_SEARCH_RESULT_LIMIT = 5
-_AUTO_SKILL_SEARCH_MIN_LENGTH = 18
-_AUTO_SKILL_SEARCH_SKIP_SHORT_LENGTH = 8
-_AUTO_SKILL_SEARCH_KEYWORDS = (
-    "如何",
-    "怎么",
-    "为什么",
-    "帮我",
-    "请帮",
-    "修复",
-    "排查",
-    "实现",
-    "设计",
-    "分析",
-    "搜索",
-    "查找",
-    "技能",
-    "skill",
-    "报错",
-    "错误",
-    "问题",
-    "安装",
-    "配置",
-    "代码",
-    "review",
-    "评审",
-    "重构",
-    "优化",
-)
-_AUTO_SKILL_SEARCH_SKIP_RE = re.compile(
-    r"^\s*(?:"
-    r"你好|您好|嗨|哈喽|在吗|"
-    r"hi|hello|hey|"
-    r"好的|好|ok|okay|收到|明白|嗯|哦|行|可以|"
-    r"继续|继续吧|接着|继续一下|"
-    r"谢谢|多谢|thanks?|thx"
-    r")[\s!！?？~。,.，、]*$",
-    re.IGNORECASE,
-)
-
-
-def canonical_to_disk(canonical_id: str) -> str:
-    return canonical_id
-
-
-def disk_to_canonical(dir_name: str) -> str:
-    return dir_name
-
-
-def _skill_id_parts(skill_id: str) -> tuple[str, str]:
-    if "/" not in skill_id:
-        return SkillRegistry._DEFAULT_ORG, skill_id
-    org, basename = skill_id.split("/", 1)
-    if not org or not basename or "/" in basename:
-        raise ValueError(f"Invalid skill id: {skill_id}")
-    return org, basename
-
-
-def _registry_auth_headers(token: str | None) -> dict[str, str] | None:
-    return {"Authorization": f"Bearer {token}"} if token else None
-
-
-def _common_destination(dest_root: Path, dir_name: str) -> Path | None:
-    parts = Path(dir_name).parts
-    if len(parts) < 2:
-        return None
-    return dest_root / parts[0] / "_common"
-
-
-def _tree_digest(root: Path) -> str:
-    digest = hashlib.sha256()
-    for path in sorted(
-        root.rglob("*"), key=lambda item: item.relative_to(root).as_posix()
-    ):
-        rel = path.relative_to(root).as_posix()
-        digest.update(rel.encode("utf-8"))
-        if path.is_symlink():
-            digest.update(b"\0link\0")
-            digest.update(str(path.readlink()).encode("utf-8"))
-        elif path.is_dir():
-            digest.update(b"\0dir\0")
-        elif path.is_file():
-            digest.update(b"\0file\0")
-            digest.update(path.read_bytes())
-        else:
-            digest.update(b"\0other\0")
-    return digest.hexdigest()
-
-
-def _directories_match(left: Path, right: Path) -> bool:
-    return _tree_digest(left) == _tree_digest(right)
-
-
-def copy_skill_common(source_skill_dir: Path, dest_root: Path, dir_name: str) -> None:
-    """Copy an org-level ``_common`` directory next to a mirrored skill.
-
-    ``dir_name`` is display-oriented path text such as ``org/skill``. It is not
-    a stable skill identifier; callers should continue using ``skill_id`` for
-    identity and cache keys.
-    """
-
-    source_common = source_skill_dir.parent / "_common"
-    if not source_common.is_dir():
-        return
-
-    dest_common = _common_destination(dest_root, dir_name)
-    if dest_common is None:
-        return
-
-    if dest_common.exists():
-        if _directories_match(source_common, dest_common):
-            return
-        raise ValueError(
-            f"Conflicting _common content for organization '{dest_common.parent.name}'"
-        )
-
-    dest_common.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(source_common, dest_common)
-
-
-def _zip_is_symlink(member: ZipInfo) -> bool:
-    mode = member.external_attr >> 16
-    return stat.S_IFMT(mode) == stat.S_IFLNK
-
-
-def _validate_zip_member(member: ZipInfo) -> Path:
-    raw_name = member.filename
-    if "\\" in raw_name:
-        raise ValueError(f"Zip member must use POSIX paths: {raw_name}")
-    rel_path = Path(raw_name)
-    if (
-        rel_path.is_absolute()
-        or ".." in rel_path.parts
-        or (rel_path.parts and re.match(r"^[A-Za-z]:", rel_path.parts[0]))
-    ):
-        raise ValueError(f"Zip path traversal: {raw_name}")
-    if not rel_path.parts:
-        raise ValueError("Zip member path is empty")
-    for part in rel_path.parts:
-        if part.lower() == "_common" and part != "_common":
-            raise ValueError("_common directory name must be lowercase")
-    if len(rel_path.parts) == 1 and not member.is_dir():
-        raise ValueError(f"Zip top-level files are not supported: {raw_name}")
-    return rel_path
-
-
-def _validate_symlink_target(
-    link_path: Path, target_text: str, extract_root: Path
-) -> None:
-    if "\\" in target_text:
-        raise ValueError(f"Zip symlink points outside archive: {link_path}")
-    target = Path(target_text)
-    if target.is_absolute() or (
-        target.parts and re.match(r"^[A-Za-z]:", target.parts[0])
-    ):
-        raise ValueError(f"Zip symlink points outside archive: {link_path}")
-    resolved_target = (link_path.parent / target).resolve(strict=False)
-    if not resolved_target.is_relative_to(extract_root.resolve()):
-        raise ValueError(f"Zip symlink points outside archive: {link_path}")
-
-
-def _extract_skill_zip(zf: ZipFile, extract_root: Path) -> set[str]:
-    top_level_dirs: set[str] = set()
-    for member in zf.infolist():
-        rel_path = _validate_zip_member(member)
-        top_level_dirs.add(rel_path.parts[0])
-        target = extract_root / rel_path
-        if not target.resolve(strict=False).is_relative_to(extract_root.resolve()):
-            raise ValueError(f"Zip path traversal: {member.filename}")
-        if member.is_dir():
-            target.mkdir(parents=True, exist_ok=True)
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if _zip_is_symlink(member):
-            link_target = zf.read(member).decode("utf-8")
-            _validate_symlink_target(target, link_target, extract_root)
-            target.symlink_to(link_target)
-            continue
-        with zf.open(member) as src, target.open("wb") as dst:
-            shutil.copyfileobj(src, dst)
-    return top_level_dirs
 
 
 @dataclass(slots=True)
@@ -282,66 +114,6 @@ class SkillPathConflictError(ValueError):
         super().__init__(
             f"skill alias conflict '{alias}': {existing_dir} <-> {new_dir}"
         )
-
-
-def _extract_message_text(message: object) -> str:
-    if isinstance(message, str):
-        return message.strip()
-    if isinstance(message, list):
-        parts: list[str] = []
-        for item in message:
-            if not isinstance(item, dict) or item.get("type") != "text":
-                continue
-            text = item.get("text")
-            if isinstance(text, str) and text.strip():
-                parts.append(text.strip())
-        return "\n".join(parts).strip()
-    return str(message).strip()
-
-
-def _query_fragments(query: str) -> set[str]:
-    normalized = re.sub(r"\s+", "", query.lower())
-    fragments: set[str] = {
-        token for token in re.findall(r"[a-z0-9]+", normalized) if len(token) >= 2
-    }
-    for chunk in re.findall(r"[\u4e00-\u9fff]+", normalized):
-        if len(chunk) >= 2:
-            fragments.add(chunk)
-        max_size = min(4, len(chunk))
-        for size in range(2, max_size + 1):
-            for index in range(len(chunk) - size + 1):
-                fragments.add(chunk[index : index + size])
-    return fragments
-
-
-def _matches_query(query: str, *texts: str) -> bool:
-    lowered_texts = [text.lower() for text in texts if text]
-    query_lower = query.lower()
-    if any(query_lower in text or text in query_lower for text in lowered_texts):
-        return True
-    fragments = _query_fragments(query)
-    return any(fragment in text for fragment in fragments for text in lowered_texts)
-
-
-def should_auto_search(message: object) -> bool:
-    text = _extract_message_text(message)
-    if not text:
-        return False
-
-    normalized = re.sub(r"\s+", " ", text).strip()
-    if not normalized or normalized.startswith("/"):
-        return False
-    if _AUTO_SKILL_SEARCH_SKIP_RE.fullmatch(normalized):
-        return False
-    if len(normalized) < _AUTO_SKILL_SEARCH_SKIP_SHORT_LENGTH:
-        return False
-
-    lowered = normalized.lower()
-    if any(keyword in lowered for keyword in _AUTO_SKILL_SEARCH_KEYWORDS):
-        return True
-    if ("?" in normalized or "？" in normalized) and len(normalized) >= 6:
-        return True
-    return len(normalized) >= _AUTO_SKILL_SEARCH_MIN_LENGTH
 
 
 class SkillRegistry:
@@ -1052,80 +824,13 @@ class SkillRegistry:
         registry_token: str | None = None,
     ) -> SkillMeta | None:
         """Replace one installed session Skill with its latest Hub version."""
-        root = self._normalize_session_skills_root(session_root)
-        if root is None or current.source_dir is None:
-            return None
-        root = root.resolve()
-        current_dir = current.source_dir.resolve()
-        if not current_dir.is_relative_to(root):
-            raise ValueError("Skill is not installed in the current session")
-
-        root.mkdir(parents=True, exist_ok=True)
-        staging = Path(tempfile.mkdtemp(prefix=".skill-update-", dir=root.parent))
-        backup = Path(tempfile.mkdtemp(prefix=".skill-backup-", dir=root.parent))
-        replacements: list[tuple[Path, Path]] = []
-        moved_targets: list[tuple[Path, Path]] = []
-        installed_targets: list[Path] = []
-        try:
-            downloaded = self.download_skill(
-                current.skill_id,
-                staging,
-                registry_token=registry_token,
-                installed_only=False,
-            )
-            if downloaded is None or downloaded.source_dir is None:
-                return None
-            if downloaded.skill_id != current.skill_id:
-                raise ValueError(
-                    "Hub returned a different Skill: "
-                    f"{downloaded.skill_id} != {current.skill_id}"
-                )
-
-            downloaded_common = _common_destination(
-                staging, downloaded.dir_name
-            )
-            current_common = _common_destination(root, current.dir_name)
-            if downloaded_common is not None and downloaded_common.exists():
-                if current_common is None:
-                    raise ValueError("Downloaded Skill has an invalid _common layout")
-                if current_common.exists():
-                    if not _directories_match(downloaded_common, current_common):
-                        raise ValueError(
-                            "更新会改变同组织其他 Skill 共用的 _common，已拒绝更新"
-                        )
-                else:
-                    replacements.append((downloaded_common, current_common))
-            replacements.append((downloaded.source_dir, current_dir))
-
-            for index, (_, target) in enumerate(replacements):
-                if not target.exists():
-                    continue
-                saved = backup / str(index)
-                target.replace(saved)
-                moved_targets.append((saved, target))
-            for source, target in replacements:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                source.replace(target)
-                installed_targets.append(target)
-        except Exception:
-            for target in reversed(installed_targets):
-                shutil.rmtree(target, ignore_errors=True)
-            for saved, target in reversed(moved_targets):
-                target.parent.mkdir(parents=True, exist_ok=True)
-                saved.replace(target)
-            raise
-        finally:
-            shutil.rmtree(staging, ignore_errors=True)
-            shutil.rmtree(backup, ignore_errors=True)
-
-        self.invalidate_session_skills(root)
-        return next(
-            (
-                meta
-                for meta in self.get_session_skills(root)
-                if meta.skill_id == current.skill_id
-            ),
-            None,
+        return update_session_skill_impl(
+            self,
+            current,
+            session_root,
+            common_destination=_common_destination,
+            directories_match=_directories_match,
+            registry_token=registry_token,
         )
 
     def resolve_skill(

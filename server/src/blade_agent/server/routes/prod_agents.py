@@ -23,7 +23,7 @@ from blade_agent.server.deps import (
     get_current_user_id,
     get_engine,
 )
-from blade_agent.host.skills.registry import canonical_to_disk
+from blade_agent.host.skills import canonical_to_disk
 from blade_agent.host.solutions import SolutionNotFound
 from blade_agent.host.solutions.constants import GENERAL_CHAT_SOLUTION_ID
 
