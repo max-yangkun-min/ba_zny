@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -131,9 +132,93 @@ async def test_engine_scheduled_review_finalizes_eligible_pending_memory(
     )
 
     engine._schedule_pending_memory_review(session_id)
-    task = engine._memory_review_tasks[session_id]
+    task = next(iter(engine._memory_review_tasks.values()))
     await task
 
+    assert captured["sleep_seconds"] == 10 * 60
     assert captured["session_id"] == session_id
     assert captured["pending"] is not None
     assert session_id not in engine._pending_memory_extractions
+
+
+@pytest.mark.asyncio
+async def test_same_user_sessions_share_one_memory_review_schedule(tmp_path) -> None:
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(),
+        memory_client=FakeMem0Client(),
+    )
+    first_session = engine.create_session("", user_id="user-1")
+    second_session = engine.create_session("", user_id="user-1")
+    pending = _pending(
+        last_user_message_at=datetime.now(timezone.utc),
+        messages=[
+            {"role": "user", "content": "以后竞品分析先列结论，再列证据。"},
+            {"role": "assistant", "content": "明白。"},
+        ],
+    )
+    engine._pending_memory_extractions[first_session] = dict(pending, user_id="user-1")
+    engine._pending_memory_extractions[second_session] = dict(pending, user_id="user-1")
+
+    engine._schedule_pending_memory_review(first_session)
+    engine._schedule_pending_memory_review(second_session)
+
+    assert len(engine._memory_review_tasks) == 1
+
+    for task in engine._memory_review_tasks.values():
+        task.cancel()
+    await asyncio.gather(*engine._memory_review_tasks.values(), return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_user_review_keeps_active_session_for_next_scan(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(),
+        memory_client=FakeMem0Client(),
+    )
+    eligible_session = engine.create_session("", user_id="user-1")
+    active_session = engine.create_session("", user_id="user-1")
+    now = datetime.now(timezone.utc)
+    messages = [
+        {"role": "user", "content": "以后竞品分析先列结论，再列证据。"},
+        {"role": "assistant", "content": "明白。"},
+    ]
+    engine._pending_memory_extractions[eligible_session] = dict(
+        _pending(last_user_message_at=now - timedelta(minutes=11), messages=messages),
+        user_id="user-1",
+    )
+    engine._pending_memory_extractions[active_session] = dict(
+        _pending(last_user_message_at=now, messages=messages),
+        user_id="user-1",
+    )
+    sleep_calls = 0
+    finalized: list[str] = []
+
+    async def stop_before_second_scan(seconds: float) -> None:
+        nonlocal sleep_calls
+        assert seconds == 10 * 60
+        sleep_calls += 1
+        if sleep_calls == 2:
+            raise asyncio.CancelledError
+
+    async def fake_finalize(session_id: str, pending: dict | None) -> None:
+        assert pending is not None
+        finalized.append(session_id)
+
+    monkeypatch.setattr(engine, "_memory_review_sleep", stop_before_second_scan)
+    monkeypatch.setattr(engine, "finalize_pending_memory_extraction", fake_finalize)
+
+    engine._schedule_pending_memory_review(eligible_session)
+    task = next(iter(engine._memory_review_tasks.values()))
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert finalized == [eligible_session]
+    assert eligible_session not in engine._pending_memory_extractions
+    assert active_session in engine._pending_memory_extractions

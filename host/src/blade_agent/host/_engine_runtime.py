@@ -396,7 +396,7 @@ class EngineRuntimeMixin:
                     event_handler=self._event_handler_for_session(session_id),
                 )
                 pending_title = self.take_pending_session_title(session_id)
-                pending_memory = self.take_pending_memory_extraction(session_id, force=True)
+                pending_memory = self.take_pending_memory_extraction(session_id)
                 await self.finalize_pending_session_title(session_id, pending_title)
                 await self.finalize_pending_memory_extraction(session_id, pending_memory)
             except RuntimeError as exc:

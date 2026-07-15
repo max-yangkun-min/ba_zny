@@ -247,7 +247,7 @@ class Engine(
         self._pending_session_titles: dict[str, dict[str, Any]] = {}
         self._last_auto_titles: dict[str, str] = {}
         self._pending_memory_extractions: dict[str, dict[str, Any]] = {}
-        self._memory_review_tasks: dict[str, asyncio.Task[None]] = {}
+        self._memory_review_tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
         self._memory_review_sleep = asyncio.sleep
         self._session_event_handlers: dict[str, EventHandler] = {}
         self._background_wakeup_tasks: dict[str, asyncio.Task[None]] = {}

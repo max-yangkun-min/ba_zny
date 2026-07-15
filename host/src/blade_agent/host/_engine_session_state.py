@@ -240,9 +240,6 @@ class EngineSessionStateMixin:
         self._session_local_solutions.pop(session_id, None)
         self._last_auto_titles.pop(session_id, None)
         self._pending_memory_extractions.pop(session_id, None)
-        review_task = self._memory_review_tasks.pop(session_id, None)
-        if review_task is not None and not review_task.done():
-            review_task.cancel()
         wakeup_task = self._background_wakeup_tasks.pop(session_id, None)
         if wakeup_task is not None and not wakeup_task.done():
             wakeup_task.cancel()
