@@ -19,6 +19,14 @@ def test_app_dev_role_keeps_only_outcome_workflow_skill() -> None:
     assert role["imported_skills"] == []
 
 
+def test_app_dev_has_no_unreferenced_local_skills() -> None:
+    skill_dirs = {
+        path.name for path in (APP_DEV / "skills").iterdir() if path.is_dir()
+    }
+
+    assert skill_dirs == {"agent_board"}
+
+
 def test_app_dev_requires_showing_first_outcome_without_confirmation() -> None:
     prompt = (APP_DEV / "roles/default/AGENTS.md.j2").read_text(encoding="utf-8")
 
