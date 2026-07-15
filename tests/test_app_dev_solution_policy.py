@@ -27,6 +27,15 @@ def test_app_dev_has_no_unreferenced_local_skills() -> None:
     assert skill_dirs == {"agent_board"}
 
 
+def test_app_dev_uses_hub_templates_only() -> None:
+    prompt = (APP_DEV / "roles/default/AGENTS.md.j2").read_text(encoding="utf-8")
+
+    assert not (APP_DEV / "_templates").exists()
+    assert "blade template list" in prompt
+    assert "blade template inspect" in prompt
+    assert "blade template materialize" in prompt
+
+
 def test_app_dev_requires_showing_first_outcome_without_confirmation() -> None:
     prompt = (APP_DEV / "roles/default/AGENTS.md.j2").read_text(encoding="utf-8")
 

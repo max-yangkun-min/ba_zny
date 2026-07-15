@@ -5,23 +5,18 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/so2liu/blade-agent/cli/internal/client"
 	"github.com/so2liu/blade-agent/cli/internal/format"
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
 )
 
 const (
-	localTemplatesRelativePath = ".agent/solution/_templates"
-	localTemplateManifest      = ".blade-template.yaml"
-	maxTemplateFiles           = 20_000
-	maxTemplateExpandedSize    = int64(500 * 1024 * 1024)
+	maxTemplateFiles        = 20_000
+	maxTemplateExpandedSize = int64(500 * 1024 * 1024)
 )
 
 type templateCategory struct {
@@ -30,18 +25,17 @@ type templateCategory struct {
 }
 
 type templateMeta struct {
-	ID           string           `json:"id" yaml:"id"`
-	Title        string           `json:"title" yaml:"title"`
-	Summary      string           `json:"summary,omitempty" yaml:"summary"`
-	Description  string           `json:"description,omitempty" yaml:"description"`
-	Source       string           `json:"source" yaml:"-"`
-	Category     templateCategory `json:"category,omitempty" yaml:"-"`
-	Stack        []string         `json:"stack,omitempty" yaml:"stack"`
-	Fit          []string         `json:"fit,omitempty" yaml:"fit"`
-	Tags         []string         `json:"tags,omitempty" yaml:"tags"`
-	Capabilities []string         `json:"capabilities,omitempty" yaml:"capabilities"`
-	Included     []string         `json:"included,omitempty" yaml:"included"`
-	LocalPath    string           `json:"local_path,omitempty" yaml:"-"`
+	ID           string           `json:"id"`
+	Title        string           `json:"title"`
+	Summary      string           `json:"summary,omitempty"`
+	Description  string           `json:"description,omitempty"`
+	Source       string           `json:"source"`
+	Category     templateCategory `json:"category,omitempty"`
+	Stack        []string         `json:"stack,omitempty"`
+	Fit          []string         `json:"fit,omitempty"`
+	Tags         []string         `json:"tags,omitempty"`
+	Capabilities []string         `json:"capabilities,omitempty"`
+	Included     []string         `json:"included,omitempty"`
 }
 
 type hubTemplateMeta struct {
@@ -65,9 +59,8 @@ type hubTemplateList struct {
 }
 
 type templateListResult struct {
-	Items    []templateMeta `json:"items"`
-	Total    int            `json:"total"`
-	Warnings []string       `json:"warnings,omitempty"`
+	Items []templateMeta `json:"items"`
+	Total int            `json:"total"`
 }
 
 type templateMaterializeResult struct {
@@ -91,45 +84,21 @@ func newTemplateCmd() *cobra.Command {
 func newTemplateListCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:     "list",
-		Short:   "列出当前 Solution 内置模板和模板中心模板",
+		Short:   "列出模板中心中的应用模板",
 		Example: "blade template list",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			result := templateListResult{}
-			locals, err := loadLocalTemplates()
+			cli, err := newClient()
 			if err != nil {
-				result.Warnings = append(result.Warnings, err.Error())
-			} else {
-				result.Items = append(result.Items, locals...)
+				return err
 			}
-
-			cli, clientErr := newClient()
-			if clientErr != nil {
-				if len(result.Items) == 0 {
-					return clientErr
-				}
-				result.Warnings = append(result.Warnings, "模板中心未连接："+clientErr.Error())
-			} else {
-				var hub hubTemplateList
-				if err := cli.Get("/api/app-dev/templates", map[string]string{"limit": "100"}, &hub); err != nil {
-					if len(result.Items) == 0 {
-						return err
-					}
-					result.Warnings = append(result.Warnings, "模板中心暂时不可用："+err.Error())
-				} else {
-					seen := make(map[string]struct{}, len(result.Items))
-					for _, item := range result.Items {
-						seen[item.ID] = struct{}{}
-					}
-					for _, item := range hub.Items {
-						hubItem := fromHubTemplate(item)
-						if _, exists := seen[hubItem.ID]; exists {
-							continue
-						}
-						seen[hubItem.ID] = struct{}{}
-						result.Items = append(result.Items, hubItem)
-					}
-				}
+			var hub hubTemplateList
+			if err := cli.Get("/api/app-dev/templates", map[string]string{"limit": "100"}, &hub); err != nil {
+				return err
+			}
+			result := templateListResult{Items: make([]templateMeta, 0, len(hub.Items))}
+			for _, item := range hub.Items {
+				result.Items = append(result.Items, fromHubTemplate(item))
 			}
 			result.Total = len(result.Items)
 			return format.Render(os.Stdout, currentFormatOptions(), result, renderTemplateList)
@@ -145,12 +114,6 @@ func newTemplateInspectCmd() *cobra.Command {
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := strings.TrimSpace(args[0])
-			if local, ok, err := findLocalTemplate(id); err != nil {
-				return err
-			} else if ok {
-				return format.Render(os.Stdout, currentFormatOptions(), local, renderTemplateDetail)
-			}
-
 			cli, err := newClient()
 			if err != nil {
 				return err
@@ -183,28 +146,15 @@ blade template materialize agent-native-app ./my-app`,
 				return client.NewInputError("target 不能为空")
 			}
 
-			var (
-				count  int
-				source string
-				err    error
-			)
-			if local, ok, findErr := findLocalTemplate(id); findErr != nil {
-				return findErr
-			} else if ok {
-				count, err = copyTemplateDir(local.LocalPath, target)
-				source = "solution"
-			} else {
-				cli, clientErr := newClient()
-				if clientErr != nil {
-					return clientErr
-				}
-				archive, downloadErr := cli.GetBinary("/api/app-dev/templates/"+pathEscape(id)+"/download", nil)
-				if downloadErr != nil {
-					return downloadErr
-				}
-				count, err = extractTemplateZip(archive, target)
-				source = "hub"
+			cli, err := newClient()
+			if err != nil {
+				return err
 			}
+			archive, err := cli.GetBinary("/api/app-dev/templates/"+pathEscape(id)+"/download", nil)
+			if err != nil {
+				return err
+			}
+			count, err := extractTemplateZip(archive, target)
 			if err != nil {
 				return client.NewInputError("模板落地失败：%v", err)
 			}
@@ -212,96 +162,10 @@ blade template materialize agent-native-app ./my-app`,
 			if err != nil {
 				return client.NewInputError("无法解析目标目录：%v", err)
 			}
-			result := templateMaterializeResult{ID: id, Source: source, Path: abs, Files: count}
+			result := templateMaterializeResult{ID: id, Source: "hub", Path: abs, Files: count}
 			return format.Render(os.Stdout, currentFormatOptions(), result, renderTemplateMaterialize)
 		},
 	}
-}
-
-func loadLocalTemplates() ([]templateMeta, error) {
-	root, ok, err := findLocalTemplatesRoot()
-	if err != nil || !ok {
-		return nil, err
-	}
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return nil, fmt.Errorf("读取 Solution 模板失败：%w", err)
-	}
-	items := make([]templateMeta, 0, len(entries))
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		item, err := readLocalTemplate(filepath.Join(root, entry.Name()), entry.Name())
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, item)
-	}
-	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
-	return items, nil
-}
-
-func findLocalTemplate(id string) (templateMeta, bool, error) {
-	items, err := loadLocalTemplates()
-	if err != nil {
-		return templateMeta{}, false, err
-	}
-	for _, item := range items {
-		if item.ID == id {
-			return item, true, nil
-		}
-	}
-	return templateMeta{}, false, nil
-}
-
-func findLocalTemplatesRoot() (string, bool, error) {
-	current, err := os.Getwd()
-	if err != nil {
-		return "", false, fmt.Errorf("无法读取当前目录：%w", err)
-	}
-	current, err = filepath.Abs(current)
-	if err != nil {
-		return "", false, fmt.Errorf("无法解析当前目录：%w", err)
-	}
-	for {
-		candidate := filepath.Join(current, filepath.FromSlash(localTemplatesRelativePath))
-		if info, statErr := os.Stat(candidate); statErr == nil && info.IsDir() {
-			return candidate, true, nil
-		}
-		parent := filepath.Dir(current)
-		if parent == current {
-			return "", false, nil
-		}
-		current = parent
-	}
-}
-
-func readLocalTemplate(dir, fallbackID string) (templateMeta, error) {
-	item := templateMeta{ID: fallbackID, Title: fallbackID, Source: "solution", LocalPath: dir}
-	raw, err := os.ReadFile(filepath.Join(dir, localTemplateManifest))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return item, nil
-		}
-		return templateMeta{}, fmt.Errorf("读取模板 %s 的说明失败：%w", fallbackID, err)
-	}
-	if err := yaml.Unmarshal(raw, &item); err != nil {
-		return templateMeta{}, fmt.Errorf("解析模板 %s 的说明失败：%w", fallbackID, err)
-	}
-	item.ID = strings.TrimSpace(item.ID)
-	if item.ID == "" {
-		item.ID = fallbackID
-	}
-	if item.ID != fallbackID {
-		return templateMeta{}, fmt.Errorf("模板目录 %s 与清单 id %s 不一致", fallbackID, item.ID)
-	}
-	if strings.TrimSpace(item.Title) == "" {
-		item.Title = item.ID
-	}
-	item.Source = "solution"
-	item.LocalPath = dir
-	return item, nil
 }
 
 func fromHubTemplate(item hubTemplateMeta) templateMeta {
@@ -318,73 +182,6 @@ func fromHubTemplate(item hubTemplateMeta) templateMeta {
 		Capabilities: item.Capabilities,
 		Included:     item.Included,
 	}
-}
-
-func copyTemplateDir(source, target string) (int, error) {
-	files := make([]string, 0)
-	err := filepath.WalkDir(source, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if path == source || entry.Name() == localTemplateManifest {
-			return nil
-		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("模板包含不支持的符号链接：%s", path)
-		}
-		if !entry.IsDir() {
-			files = append(files, path)
-		}
-		return nil
-	})
-	if err != nil {
-		return 0, err
-	}
-	if len(files) > maxTemplateFiles {
-		return 0, fmt.Errorf("模板文件过多（最多 %d 个）", maxTemplateFiles)
-	}
-	for _, sourcePath := range files {
-		rel, _ := filepath.Rel(source, sourcePath)
-		destination := filepath.Join(target, rel)
-		if _, err := os.Lstat(destination); err == nil {
-			return 0, fmt.Errorf("目标文件已存在：%s", destination)
-		} else if !os.IsNotExist(err) {
-			return 0, err
-		}
-	}
-	for _, sourcePath := range files {
-		rel, _ := filepath.Rel(source, sourcePath)
-		destination := filepath.Join(target, rel)
-		if err := copyTemplateFile(sourcePath, destination); err != nil {
-			return 0, err
-		}
-	}
-	return len(files), nil
-}
-
-func copyTemplateFile(source, destination string) error {
-	info, err := os.Stat(source)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
-		return err
-	}
-	in, err := os.Open(source)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
-	if err != nil {
-		return err
-	}
-	_, copyErr := io.Copy(out, in)
-	closeErr := out.Close()
-	if copyErr != nil {
-		return copyErr
-	}
-	return closeErr
 }
 
 type zipTemplateFile struct {
@@ -411,7 +208,7 @@ func extractTemplateZip(raw []byte, target string) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		if rel == "" || filepath.Base(rel) == localTemplateManifest {
+		if rel == "" {
 			continue
 		}
 		expandedSize += int64(item.UncompressedSize64)
@@ -526,9 +323,6 @@ func renderTemplateList(data any) string {
 		if item.Summary != "" {
 			fmt.Fprintf(&b, "  %s\n", item.Summary)
 		}
-	}
-	for _, warning := range result.Warnings {
-		fmt.Fprintf(&b, "warning: %s\n", warning)
 	}
 	return b.String()
 }

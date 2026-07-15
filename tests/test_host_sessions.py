@@ -39,22 +39,6 @@ def _make_engine(tmp_path: Path) -> Engine:
     )
 
 
-def test_engine_stages_app_dev_templates_without_running_a_sandbox(tmp_path: Path) -> None:
-    engine = _make_engine(tmp_path)
-
-    session_id = engine.create_session("build an app", user_id="user-1", solution_id="app-dev")
-    staged_templates = (
-        engine.session_manager.sandbox_workspace_for_session(session_id)
-        / ".agent"
-        / "solution"
-        / "_templates"
-    )
-
-    assert (staged_templates / "react-fastapi").is_dir()
-    assert (staged_templates / "agent-native-app").is_dir()
-    assert not any(path.is_symlink() for path in staged_templates.rglob("*"))
-
-
 def test_engine_create_session_syncs_registered_skill_sources_and_manifest(tmp_path: Path) -> None:
     source_a = tmp_path / "skills-a"
     source_b = tmp_path / "skills-b"
