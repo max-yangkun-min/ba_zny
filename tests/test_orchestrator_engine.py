@@ -442,7 +442,10 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     # 第 4 条消息触发 refresh（1 + 3 = 4）
     await engine.chat(session_id, "fourth")
     pending_refresh = engine.take_pending_session_title(session_id)
-    pending_memory = engine.take_pending_memory_extraction(session_id, force=True)
+    engine._pending_memory_extractions[session_id]["last_user_message_at"] = (
+        "2000-01-01T00:00:00+00:00"
+    )
+    pending_memory = engine.take_pending_memory_extraction(session_id)
     assert pending_refresh is not None
     assert "conversation_excerpt" in pending_refresh
     assert "用户：fourth" in pending_refresh["conversation_excerpt"]
@@ -758,15 +761,15 @@ async def test_engine_background_completion_respects_memory_review_gate(
         llm_client=_StubLLM(),
     )
     session_id = engine.create_session("intent")
-    memory_calls: list[tuple[str, bool]] = []
+    memory_calls: list[str] = []
     finalized: list[dict[str, str] | None] = []
 
     async def fake_chat(*args: Any, **kwargs: Any) -> ChatResult:
         del args, kwargs
         return ChatResult(output="ok", status="completed", duration_ms=0, mode="executing")
 
-    def fake_take_memory(session_id_arg: str, *, force: bool = False) -> dict[str, str]:
-        memory_calls.append((session_id_arg, force))
+    def fake_take_memory(session_id_arg: str) -> dict[str, str]:
+        memory_calls.append(session_id_arg)
         return {"ok": "yes"}
 
     async def _noop_title(session_id_arg: str, pending: Any) -> str | None:
@@ -795,7 +798,7 @@ async def test_engine_background_completion_respects_memory_review_gate(
 
     await engine._background_wakeup_tasks[session_id]
 
-    assert memory_calls == [(session_id, False)]
+    assert memory_calls == [session_id]
     assert finalized == [{"ok": "yes"}]
 
 

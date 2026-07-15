@@ -40,28 +40,22 @@ class EngineMemoryMixin:
             if self._memory_review_scope(session_id, pending) == scope
         ]
 
-    def take_pending_memory_extraction(
-        self,
-        session_id: str,
-        *,
-        force: bool = False,
-    ) -> dict[str, Any] | None:
+    def take_pending_memory_extraction(self, session_id: str) -> dict[str, Any] | None:
         pending = self._pending_memory_extractions.get(session_id)
         if pending is None:
             return None
-        if not force:
-            decision = should_start_memory_review(
-                pending,
-                has_running_chat=self._has_running_chat(session_id),
-                has_pending_background_task=self._has_pending_background_wakeup(session_id),
+        decision = should_start_memory_review(
+            pending,
+            has_running_chat=self._has_running_chat(session_id),
+            has_pending_background_task=self._has_pending_background_wakeup(session_id),
+        )
+        if not decision.should_review:
+            logger.debug(
+                "memory review not ready for session %s: %s",
+                session_id,
+                decision.reason,
             )
-            if not decision.should_review:
-                logger.debug(
-                    "memory review not ready for session %s: %s",
-                    session_id,
-                    decision.reason,
-                )
-                return None
+            return None
         return self._pending_memory_extractions.pop(session_id, None)
 
     def _has_pending_background_wakeup(self, session_id: str) -> bool:
