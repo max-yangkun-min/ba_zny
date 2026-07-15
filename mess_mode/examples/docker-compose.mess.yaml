@@ -1,0 +1,36 @@
+services:
+  ba-nginx:
+    image: registry.cn-beijing.aliyuncs.com/bladeai/blade-agent:mess-dev
+    restart: unless-stopped
+    depends_on:
+      - ba-a
+      - ba-b
+    command:
+      - sh
+      - -c
+      - |
+        exec nginx -c /app/mess_mode/nginx/ba-nginx.conf -g 'daemon off;'
+    ports:
+      - "8020:80"
+
+  ba-a:
+    image: registry.cn-beijing.aliyuncs.com/bladeai/blade-agent:mess-dev
+    restart: unless-stopped
+    command: ["uvicorn", "blade_agent.server.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8020"]
+    environment:
+      BLADE_AGENT_SERVICE_URL: http://ba-a:8020
+      OAUTH_CONFIG_YAML_PATH: /app/oauth_config.yaml
+    volumes:
+      - ./configs.rendered/oauth-ba.yaml:/app/oauth_config.yaml:ro
+      - ./workspace:/app/workspace
+
+  ba-b:
+    image: registry.cn-beijing.aliyuncs.com/bladeai/blade-agent:mess-dev
+    restart: unless-stopped
+    command: ["uvicorn", "blade_agent.server.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8020"]
+    environment:
+      BLADE_AGENT_SERVICE_URL: http://ba-b:8020
+      OAUTH_CONFIG_YAML_PATH: /app/oauth_config.yaml
+    volumes:
+      - ./configs.rendered/oauth-ba.yaml:/app/oauth_config.yaml:ro
+      - ./workspace:/app/workspace

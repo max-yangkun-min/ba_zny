@@ -222,7 +222,13 @@ def test_persistent_session_uses_registered_user_home(tmp_path: Path) -> None:
     )
 
 
-def test_sandbox_port_readers_share_the_user_block_across_sessions(tmp_path: Path) -> None:
+def test_sandbox_port_readers_separate_session_lease_from_user_block(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from blade_agent.services import sandbox_port_pool
+
+    monkeypatch.setattr(sandbox_port_pool, "_can_bind_port", lambda _port, _family: True)
     workspace = tmp_path / "workspace"
     manager = SessionManager(workspace)
     session_ids = [f"session-{index}" for index in range(1, 6)]
@@ -245,7 +251,13 @@ def test_sandbox_port_readers_share_the_user_block_across_sessions(tmp_path: Pat
     assert [port["host_port"] for port in manager.read_user_sandbox_ports(session_ids[-1])] == user_ports
 
 
-def test_legacy_session_lease_does_not_limit_shared_user_ports(tmp_path: Path) -> None:
+def test_legacy_session_lease_does_not_limit_shared_user_ports(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from blade_agent.services import sandbox_port_pool
+
+    monkeypatch.setattr(sandbox_port_pool, "_can_bind_port", lambda _port, _family: True)
     workspace = tmp_path / "workspace"
     manager = SessionManager(workspace)
     manager.create_session("session-1", "intent", user_id="user-1")

@@ -19,6 +19,27 @@ logger = logging.getLogger(__name__)
 
 
 class EngineMemoryMixin:
+    def _memory_review_scope(
+        self,
+        session_id: str,
+        pending: dict[str, Any] | None = None,
+    ) -> tuple[str, str]:
+        candidate = pending or self._pending_memory_extractions.get(session_id) or {}
+        user_id = candidate.get("user_id")
+        if not isinstance(user_id, str) or not user_id:
+            session = self.get_session(session_id)
+            user_id = session.user_id if session is not None else None
+        if isinstance(user_id, str) and user_id:
+            return ("user", user_id)
+        return ("session", session_id)
+
+    def _pending_memory_sessions(self, scope: tuple[str, str]) -> list[str]:
+        return [
+            session_id
+            for session_id, pending in self._pending_memory_extractions.items()
+            if self._memory_review_scope(session_id, pending) == scope
+        ]
+
     def take_pending_memory_extraction(
         self,
         session_id: str,
@@ -48,30 +69,43 @@ class EngineMemoryMixin:
         return task is not None and not task.done()
 
     def _schedule_pending_memory_review(self, session_id: str) -> None:
-        task = self._memory_review_tasks.pop(session_id, None)
-        if task is not None and not task.done():
-            task.cancel()
+        scope = self._memory_review_scope(session_id)
+        existing = self._memory_review_tasks.get(scope)
+        if existing is not None and not existing.done():
+            return
 
-        async def _review_later() -> None:
+        async def _review_periodically() -> None:
             try:
-                await self._memory_review_sleep(DEFAULT_MEMORY_REVIEW_IDLE_SECONDS)
-                pending = self.take_pending_memory_extraction(session_id)
-                if pending is None:
-                    return
-                await self.finalize_pending_memory_extraction(session_id, pending)
-            except Exception:
-                logger.exception("scheduled memory review failed for session %s", session_id)
+                while self._pending_memory_sessions(scope):
+                    await self._memory_review_sleep(DEFAULT_MEMORY_REVIEW_IDLE_SECONDS)
+                    for pending_session_id in self._pending_memory_sessions(scope):
+                        pending = self.take_pending_memory_extraction(pending_session_id)
+                        if pending is None:
+                            continue
+                        try:
+                            await self.finalize_pending_memory_extraction(
+                                pending_session_id,
+                                pending,
+                            )
+                        except Exception:
+                            logger.exception(
+                                "scheduled memory review failed for session %s",
+                                pending_session_id,
+                            )
             finally:
-                current = self._memory_review_tasks.get(session_id)
+                current = self._memory_review_tasks.get(scope)
                 if current is task_ref:
-                    self._memory_review_tasks.pop(session_id, None)
+                    self._memory_review_tasks.pop(scope, None)
 
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        task_ref = loop.create_task(_review_later(), name=f"memory-review:{session_id}")
-        self._memory_review_tasks[session_id] = task_ref
+        task_ref = loop.create_task(
+            _review_periodically(),
+            name=f"memory-review:{scope[0]}:{scope[1]}",
+        )
+        self._memory_review_tasks[scope] = task_ref
 
     async def finalize_pending_memory_extraction(
         self,

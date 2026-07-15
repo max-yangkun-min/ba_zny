@@ -89,6 +89,16 @@ class SessionExtraTaskIndex(Base):
     updated_at = sa.Column(sa.Text, nullable=False)
 
 
+class SessionServiceRoute(Base):
+    __tablename__ = "session_service_routes"
+    __table_args__ = (sa.Index("idx_session_service_routes_service", "service_url"),)
+
+    session_id = sa.Column(sa.Text, primary_key=True)
+    service_url = sa.Column(sa.Text, nullable=False)
+    created_at = sa.Column(sa.Text, nullable=False)
+    updated_at = sa.Column(sa.Text, nullable=False)
+
+
 # ---------------------------------------------------------------------------
 # memory/store.py :: MemoryStore（工作包 02）
 # ---------------------------------------------------------------------------

@@ -195,6 +195,9 @@ class EngineSessionCreateMixin:
         except Exception:
             self._rollback_session(session_id)
             raise
+        callback = getattr(self, "_session_create_callback", None)
+        if callable(callback):
+            callback(session_id, user_id)
         return session_id
 
     def _resolve_solution_biz_role(self, solution: Any, biz_role_id: str | None) -> str:

@@ -747,7 +747,7 @@ async def test_engine_background_completion_triggers_chat_when_idle(
 
 
 @pytest.mark.asyncio
-async def test_engine_background_completion_forces_pending_memory_take(
+async def test_engine_background_completion_respects_memory_review_gate(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -795,7 +795,7 @@ async def test_engine_background_completion_forces_pending_memory_take(
 
     await engine._background_wakeup_tasks[session_id]
 
-    assert memory_calls == [(session_id, True)]
+    assert memory_calls == [(session_id, False)]
     assert finalized == [{"ok": "yes"}]
 
 

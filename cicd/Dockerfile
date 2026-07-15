@@ -140,6 +140,8 @@ ENV BLADE_AGENT_VERSION=${BLADE_AGENT_VERSION} \
     OAUTH_CONFIG_YAML_DEFAULT_PATH=/app/oauth_config.yaml \
     BLADE_OAUTH_URL="" \
     BLADE_AGENT_LICENSE_SERVICE_TOKEN="" \
+    BLADE_AGENT_CLUSTER_NGINX_CONFIG=/app/cluster_mode/nginx/ba-nginx.conf \
+    BLADE_AGENT_MESS_NGINX_CONFIG=/app/mess_mode/nginx/ba-nginx.conf \
     PYTHONPATH="/app/cluster_mode:${PYTHONPATH}"
 
 WORKDIR /app
@@ -151,13 +153,13 @@ COPY --from=web-build /app/web/apps/web/dist /app/web/apps/web/dist
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 COPY cluster_mode /app/cluster_mode
+COPY mess_mode /app/mess_mode
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends nginx gettext-base && \
     rm -rf /var/lib/apt/lists/* && \
     rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/default.conf && \
-    mkdir -p /app/data/frontend_config /app/workspace /app/agent_env/skills && \
-    cp /app/cluster_mode/nginx/ba-nginx.conf /etc/nginx/conf.d/default.conf
+    mkdir -p /app/data/frontend_config /app/workspace /app/agent_env/skills
 
 # 终态自校验（§5A.3）：先 sanity import 证明断言环境可用，再断言 license 开发旁路
 # 模块既无源文件也不可导入（剔除回归=构建失败）。
@@ -171,6 +173,6 @@ COPY configs/oauth_config.mock.yaml /app/oauth_config.yaml
 
 VOLUME ["/app/data/frontend_config"]
 
-EXPOSE 8020
+EXPOSE 80 8020
 
 CMD ["blade-agent"]

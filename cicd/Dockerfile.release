@@ -215,9 +215,9 @@ COPY --from=blade-cli-build /out/ /app/cli/dist/
 COPY web/apps/web/dist /app/web/apps/web/dist
 COPY browser-extension /app/browser-extension
 COPY cluster_mode /app/cluster_mode
+COPY mess_mode /app/mess_mode
 
-RUN mkdir -p /app/data/frontend_config /app/workspace /app/agent_env/skills && \
-    cp /app/cluster_mode/nginx/ba-nginx.conf /etc/nginx/conf.d/default.conf
+RUN mkdir -p /app/data/frontend_config /app/workspace /app/agent_env/skills
 
 # 终态自校验（§5A.3）：先 sanity import 证明断言环境可用，再断言 license 开发旁路
 # 模块既无源文件也不可导入。剔除逻辑回归（漏 rm / 改名换路径）= 构建直接失败。
