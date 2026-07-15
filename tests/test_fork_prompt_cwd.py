@@ -92,6 +92,8 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
     assert "<workspace-info>" in captured["system_prompt"]
     assert "当前工作目录: $HOME/智能助手工作空间/session-1" in captured["system_prompt"]
     assert "Docker 沙盒" in captured["system_prompt"]
+    assert prompt_kwargs["solution"].id == "general_chat"
+    assert "你是一个智能助手" in captured["system_prompt"]
 
     child_context = captured["context"]
     assert child_context.cwd == str(session_manager.sandbox_workspace_for_session(session_id))

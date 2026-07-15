@@ -20,7 +20,9 @@ from blade_agent.host.engine import Engine
 from blade_agent.host.llm import EngineConfig
 from blade_agent.host.memory import MemoryManagerResult
 from blade_agent.host.orchestrator import ChatResult, PromptBuildResult
+from blade_agent.host.orchestrator.tool_registry_setup import build_mode_tool_registry
 from blade_agent.host.sessions import TemplateId
+from blade_agent.host.sessions.modes import EXECUTING_MODE
 from blade_agent.host.tool_host.fork import ForkRequest
 from blade_agent.host.skills import SkillRegistry
 
@@ -120,6 +122,72 @@ async def test_engine_assembles_services_and_delegates_chat(
         "fork",
         "skill",
     }
+
+
+@pytest.mark.asyncio
+async def test_general_chat_fork_inherits_solution_and_background_tools(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
+        captured.update(kwargs)
+        return AgentLoopResult(output="child-ok", turns_used=1)
+
+    monkeypatch.setattr(fork_helper_module, "agent_loop", fake_agent_loop)
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+    )
+    session_id = engine.create_session("验证 Solution 子智能体", user_id="user-1")
+    session = engine.get_session(session_id)
+    assert session is not None
+    assert session.solution_id == "general_chat"
+
+    root_registry = build_mode_tool_registry(
+        engine.tool_registry,
+        EXECUTING_MODE.tool_filter,
+    )
+    root_tool_names = {tool.name for tool in root_registry.list_tools()}
+    assert {"fork:Agent", "bash:BgBash"} <= root_tool_names
+
+    def drain_background_tasks() -> list[dict[str, Any]]:
+        return []
+
+    def on_background_task_completed(
+        _session_id: str,
+        _status: dict[str, Any],
+    ) -> None:
+        return None
+
+    result = await root_registry.call_tool(
+        "fork:Agent",
+        {"description": "验证子智能体", "prompt": "检查工作区"},
+        context=ToolCallContext(
+            session_id=session_id,
+            loop_name="root",
+            cwd=str(engine.session_manager.sandbox_workspace_for_session(session_id)),
+            mode="executing",
+            max_turns=3,
+            tool_registry=root_registry,
+            drain_background_tasks=drain_background_tasks,
+            on_background_task_completed=on_background_task_completed,
+        ),
+    )
+
+    assert result.output == "child-ok"
+    child_tool_names = {
+        item["function"]["name"] for item in captured["get_tool_specs"]()
+    }
+    assert "BgBash" in child_tool_names
+    assert "Agent" not in child_tool_names
+    assert "你是一个智能助手" in captured["system_prompt"]
+    child_context = captured["context"]
+    assert child_context.drain_background_tasks is drain_background_tasks
+    assert child_context.on_background_task_completed is on_background_task_completed
 
 
 def test_engine_wraps_llm_with_tracing_client_when_provider_available(
