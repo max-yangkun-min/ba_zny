@@ -39,8 +39,7 @@ services:
       - sh
       - -c
       - |
-        cp /app/cluster_mode/nginx/ba-nginx.conf /etc/nginx/conf.d/default.conf
-        exec nginx -g 'daemon off;'
+        exec nginx -c /app/cluster_mode/nginx/ba-nginx.conf -g 'daemon off;'
     ports:
       - "8020:80"
 

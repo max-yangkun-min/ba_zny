@@ -12,6 +12,13 @@ from blade_agent.services.sandbox_port_pool import (
 )
 
 
+@pytest.fixture(autouse=True)
+def assume_test_ports_are_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    from blade_agent.services import sandbox_port_pool
+
+    monkeypatch.setattr(sandbox_port_pool, "_can_bind_port", lambda _port, _family: True)
+
+
 def _pool(tmp_path: Path, *, users: int = 2) -> SandboxPortPool:
     return SandboxPortPool(
         tmp_path / "sessions.db",

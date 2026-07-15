@@ -130,6 +130,34 @@ def test_post_api_key_uses_blade_oauth_issuer_in_real_mode(
     }
 
 
+def test_list_api_keys_ensures_pat_in_real_mode(tmp_path: Path, monkeypatch) -> None:
+    client = _make_client(tmp_path)
+    auth = get_auth()
+    monkeypatch.setattr(auth.config.oauth, "mock", False)
+    captured: dict[str, str] = {}
+
+    def fake_issue(*, bearer_token: str, name: str):
+        captured["bearer_token"] = bearer_token
+        captured["name"] = name
+        token = f"{KEY_V3_PREFIX}{'b' * 32}"
+        return token, {"token": token}
+
+    monkeypatch.setattr(deps, "_issue_blade_oauth_pat", fake_issue)
+    headers = _casdoor_auth("real-list-user")
+
+    resp = client.get("/api/user/api-keys/", headers=headers)
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body) == 1
+    assert body[0]["name"] == "系统自动创建"
+    assert body[0]["plaintext"] == f"{KEY_V3_PREFIX}{'b' * 32}"
+    assert captured == {
+        "bearer_token": headers["Authorization"].removeprefix("Bearer "),
+        "name": "会话内部令牌",
+    }
+
+
 def test_list_returns_keys_created_for_this_user(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
 

@@ -145,6 +145,7 @@ async def test_agent_board_task_auto_run_accepts_todo_status(
         agent_board_routes, "emit_board_task_changed", fake_emit_board_task_changed
     )
     monkeypatch.setattr(agent_board_routes, "_run_task_headless", fake_run_task_headless)
+    monkeypatch.setattr(agent_board_routes, "resolve_bootstrap_model", lambda _user_id: None)
 
     await agent_board_routes._maybe_auto_run_task(project.id, task, "u1")
 

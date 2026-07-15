@@ -9,6 +9,20 @@ _E2E_MARKERS = frozenset({"e2e", "compaction_online"})
 _PROCESS_MARKERS = frozenset({"process"})
 
 
+@pytest.fixture(autouse=True)
+def isolate_local_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep developer .env values from leaking into isolated unit tests."""
+    monkeypatch.delenv("BLADE_AGENT_DATABASE_URL", raising=False)
+    monkeypatch.delenv("BLADE_DEV_LICENSE_UNLOCK", raising=False)
+    monkeypatch.delenv("CHECK_LICENSE", raising=False)
+
+    from blade_agent.host import db as host_db
+
+    host_db.dispose_all()
+    yield
+    host_db.dispose_all()
+
+
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--run-docker",

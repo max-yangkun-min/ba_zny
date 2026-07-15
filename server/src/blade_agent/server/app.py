@@ -44,6 +44,7 @@ from .deps import (
     get_publish_service,
     get_sandbox_port_pool,
     get_scheduler,
+    get_session_service_route_store,
     set_socketio_server,
     get_user_db,
     init_deps,
@@ -98,6 +99,7 @@ from .browser import BrowserChannelManager
 from .browser import routes as browser_routes
 from .observability import run_event_loop_lag_monitor, start_pyroscope_from_env
 from .socketio_handlers import register_handlers
+from .session_route_proxy import SessionRouteProxy
 
 logger = logging.getLogger(__name__)
 
@@ -562,6 +564,12 @@ def create_app(
                 flush_buffer_once(api_key_store, api_key_buffer)
             except Exception:
                 logger.debug("final api key flush failed", exc_info=True)
+            route_proxy = getattr(app.state, "session_route_proxy", None)
+            if route_proxy is not None:
+                try:
+                    await route_proxy.close()
+                except Exception:
+                    logger.debug("session route proxy close failed", exc_info=True)
             # 释放 auth/api_keys/scheduled_tasks/prod_solution/workspace_assistant/multica
             # 这 6 个 ORM store 共享的连接池(PG 模式下必须显式 dispose,否则连接不释放)。
             try:
@@ -573,6 +581,12 @@ def create_app(
 
     # FastAPI app — disable default /docs (CDN); use routes/swagger + local /static
     app = FastAPI(title="Agent Server", docs_url=None, redoc_url=None, lifespan=_lifespan)
+    app.state.session_route_proxy = SessionRouteProxy(get_session_service_route_store())
+
+    @app.middleware("http")
+    async def route_session_to_owner(request: Request, call_next):
+        proxy = request.app.state.session_route_proxy
+        return await proxy.dispatch(request, call_next)
 
     @app.exception_handler(LegacySessionLayoutError)
     async def handle_legacy_session_layout_error(

@@ -1239,6 +1239,58 @@ async def test_core_socket_handlers_emit_system_error_for_invalid_payload(
 
 
 @pytest.mark.asyncio
+async def test_chat_stop_proxies_to_session_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    calls: list[dict[str, object]] = []
+
+    class FakeSocketSessionRouteProxy:
+        async def chat_stop(
+            self,
+            *,
+            sio: socketio.AsyncServer,
+            sid: str,
+            payload: dict[str, Any],
+            session_id: str,
+            service_url: str,
+        ) -> dict[str, str]:
+            calls.append(
+                {
+                    "sid": sid,
+                    "payload": payload,
+                    "session_id": session_id,
+                    "service_url": service_url,
+                }
+            )
+            return {"status": "interrupted"}
+
+    monkeypatch.setattr(
+        socketio_handlers,
+        "_is_session_owned_by_current_service",
+        lambda session_id: (False, "http://localhost:8022"),
+    )
+    monkeypatch.setattr(
+        socketio_handlers,
+        "_socket_session_route_proxy",
+        FakeSocketSessionRouteProxy(),
+    )
+
+    result = await sio.handlers["/"]["chat:stop"]("sid-first-hop", {"session_id": "session01"})
+
+    assert result == {"status": "interrupted"}
+    assert calls == [
+        {
+            "sid": "sid-first-hop",
+            "payload": {"session_id": "session01"},
+            "session_id": "session01",
+            "service_url": "http://localhost:8022",
+        }
+    ]
+
+
+@pytest.mark.asyncio
 async def test_chat_send_rejects_shared_viewer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

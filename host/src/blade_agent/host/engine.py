@@ -33,6 +33,7 @@ from ._engine_model_config import EngineModelConfigMixin
 from ._engine_replay import EngineReplayMixin
 from ._engine_runtime import EngineRuntimeMixin
 from ._engine_session_create import EngineSessionCreateMixin
+from ._engine_session_state import EngineSessionStateMixin
 from ._engine_token_count import EngineTokenCountMixin
 from ._engine_skills import EngineSkillMixin
 
@@ -59,7 +60,7 @@ from .projections import ProjectionBuilder
 
 from .session_asset_store import SessionAssetStore
 from .sessions import ModeId, PayloadLogStore, SessionInfo, SessionManager
-from .solutions import Solution, SolutionNotFound, SolutionRegistry
+from .solutions import Solution, SolutionRegistry
 from .skills import SkillRegistry
 from .skills.use_service import SkillUseService
 from .tool_host import (
@@ -79,6 +80,7 @@ class Engine(
     EngineModelConfigMixin,
     EngineReplayMixin,
     EngineSessionCreateMixin,
+    EngineSessionStateMixin,
     EngineBackgroundMixin,
     EngineHelperMixin,
     EngineRuntimeMixin,
@@ -221,6 +223,7 @@ class Engine(
         self._env_resolver: EnvResolver | None = None
         self._session_api_key_resolver: Callable[[str], str | None] | None = None
         self._session_access_host_resolver: Callable[[str], Any | None] | None = None
+        self._session_create_callback: Callable[[str, str | None], None] | None = None
         if tool_registry is None:
             self._register_builtin_providers(self._execution_runtime)
         self._skill_use_service: SkillUseService | None = None
@@ -342,60 +345,6 @@ class Engine(
         return self._skill_registry
 
     @property
-    def solution_registry(self) -> SolutionRegistry:
-        return self._solution_registry
-
-    @property
-    def user_solutions_root(self) -> Path:
-        return self._user_solutions_root
-
-    def ensure_solution_from_registry(self, registry_id: str) -> str:
-        """按 ``org/name`` 从 skill_registry 下载并热加载注册;返回本地 solution id。
-
-        - 优先下载(已注册同 id 也重新拉取覆盖,取最新)。
-        - 下载不到时(未托管 / registry 不可达)若本地已有同名 solution(builtin 或
-          先前已注册)则回退用本地那个 —— 保证原有 builtin 方案经 ``?id=org/name``
-          仍能打开,不被新机制破坏。
-
-        供 /open-solution?id=<org>/<name>。
-        """
-        from .solutions.remote_sync import (
-            RemoteSolutionError,
-            download_and_unpack,
-            resolve_registry_coord,
-        )
-
-        raw = (registry_id or "").strip().strip("/")
-        name = raw.rsplit("/", 1)[-1]  # 'blade/smart_bid'→'smart_bid';'smart_bid'→'smart_bid'
-        try:
-            # 只给 name 时到 registry 反查出 org/name,再下载(兼容旧式纯路径链接)。
-            coord = resolve_registry_coord(raw)
-            local_id = download_and_unpack(
-                coord, user_solutions_root=self._user_solutions_root
-            )
-        except RemoteSolutionError:
-            # 回退:本地已有同名(builtin/已注册)→ 直接用,不强依赖下载/registry。
-            if name in self._solution_registry:
-                return name
-            raise
-        self.reload_solution_registry()
-        if local_id not in self._solution_registry:
-            reason = self._solution_registry.list_invalid().get(local_id, "未知原因")
-            raise RemoteSolutionError(f"注册失败: {local_id} — {reason}")
-        return local_id
-
-    def reload_solution_registry(self) -> SolutionRegistry:
-        self._solution_registry = SolutionRegistry.scan_builtin(
-            skill_registry=self._skill_registry,
-            extra_roots=(self._user_solutions_root,),
-        )
-        self._solution_registry_generation += 1
-        chat_orchestrator = getattr(self, "_chat_orchestrator", None)
-        if chat_orchestrator is not None:
-            chat_orchestrator._solution_registry = self._solution_registry
-        return self._solution_registry
-
-    @property
     def skill_use_service(self) -> SkillUseService | None:
         return self._skill_use_service
 
@@ -431,239 +380,6 @@ class Engine(
             self._plan_trackers.pop(session_id, None)
             return
         self._plan_trackers[session_id] = tracker
-
-    def _sync_template_skills(self, user_workspace: Path, skill_ids: tuple[str, ...]) -> None:
-        if not skill_ids:
-            return
-        skills_dir = user_workspace / ".agents" / "skills"
-        skills_dir.mkdir(parents=True, exist_ok=True)
-        for skill_id in skill_ids:
-            meta = self._skill_registry.resolve_skill(skill_id, skills_dir)
-            if meta is None:
-                raise ValueError(f"未找到模板预加载技能: {skill_id}")
-
-    def get_session(self, session_id: str) -> SessionInfo | None:
-        return self._session_manager.index.get(session_id)
-
-    def update_session_shared(self, session_id: str, shared: bool) -> None:
-        self._session_manager.index.update_shared(session_id, shared)
-
-    def update_session_memory_enabled(self, session_id: str, enabled: bool) -> None:
-        self._session_manager.index.update_memory_enabled(session_id, enabled)
-
-    def update_session_model(self, session_id: str, model: str) -> None:
-        self._session_manager.update_model(session_id, model)
-
-    def set_session_env(self, session_id: str, session_env: dict[str, str]) -> SessionInfo | None:
-        return self._session_manager.update_session_env(session_id, session_env)
-
-    def set_bound_skill(self, session_id: str, skill_id: str) -> bool:
-        """ship-attack v2：首次绑定 skill 的原子写入入口。实现见
-        `_engine_bound_skill.set_bound_skill`（因行数上限拆出）。
-        """
-        from ._engine_bound_skill import set_bound_skill
-
-        return set_bound_skill(self, session_id, skill_id)
-
-    def _maybe_bind_first_skill(self, session_id: str, skill_id: str) -> str | None:
-        """ship-attack v2：供 SkillToolProvider.on_first_skill_use 回调调用的
-        best-effort 包装。实现见 `_engine_bound_skill.maybe_bind_first_skill`。
-        """
-        from ._engine_bound_skill import maybe_bind_first_skill
-
-        return maybe_bind_first_skill(self, session_id, skill_id)
-
-    def _resolve_session_user_id(self, session_id: str) -> str | None:
-        info = self._session_manager.index.get(session_id)
-        return info.user_id if info is not None else None
-
-    def set_env_resolver(self, resolver: EnvResolver | None) -> None:
-        """注入用户环境变量解析器。由 server 层装配（闭包内含 UserDB + runtime_env store）。"""
-        self._env_resolver = resolver
-
-    def set_session_access_host_resolver(self, resolver: Callable[[str], Any | None] | None) -> None:
-        self._session_access_host_resolver = resolver
-        self._chat_orchestrator.set_session_access_host_resolver(
-            self._resolve_session_access_host
-        )
-
-    def _resolve_session_access_host(self, session_id: str) -> Any | None:
-        if self._session_access_host_resolver is None:
-            return None
-        try:
-            return self._session_access_host_resolver(session_id)
-        except Exception:
-            logger.warning(
-                "session access host resolver failed for session %s",
-                session_id,
-                exc_info=True,
-            )
-            return None
-
-    def _resolve_tool_env(self, session_id: str, skill_id: str | None) -> dict[str, str]:
-        """稳定的间接层：构造期传给各 ToolProvider，运行期始终读取最新的 _env_resolver。"""
-        if self._env_resolver is None:
-            return {}
-        try:
-            return self._env_resolver(session_id, skill_id)
-        except Exception:
-            logger.warning("env resolver failed for session %s", session_id, exc_info=True)
-            return {}
-
-    def _is_session_memory_enabled(self, session_id: str) -> bool:
-        info = self._session_manager.index.get(session_id)
-        return bool(info is None or info.memory_enabled)
-
-    def get_session_solution(self, session_id: str) -> Solution | None:
-        """按 session_id 取该 session 的 solution,优先 session-local 覆盖。
-
-        解析顺序:
-        1. ``_session_local_solutions[session_id]`` (create_session 写入的草稿)
-        2. ``self._solution_registry.get(...)`` (builtin / extra-root / 启动扫描)
-
-        都不命中返回 None —— 调用方可以再尝试
-        ``solution_registry.get_or_load_from_session(workspace=...)`` 从
-        session_workspace 的 solution_name/ 兜底加载。
-        """
-        local = self._session_local_solutions.get(session_id)
-        if local is not None:
-            return local
-        info = self._session_manager.index.get(session_id)
-        if info is None or not info.solution_id:
-            return None
-        try:
-            return self._solution_registry.get(info.solution_id)
-        except SolutionNotFound:
-            # registry miss 归一化成 None:上层调用方(详情页、_is_registry_allowed
-            # 等)对"找不到"统一按 None 处理,避免漏写 try/except 就 500。
-            return None
-
-    def _is_registry_allowed(self, session_id: str) -> bool:
-        info = self._session_manager.index.get(session_id)
-        if not info or not info.solution_id:
-            return True
-        # 用 get_session_solution 兼顾 session-local 草稿:
-        # 没找到时按"未注册 solution"放行,避免 cold-start 的草稿 session
-        # 因为不在 registry 里就被禁止用 skill。
-        solution = self.get_session_solution(session_id)
-        if solution is None:
-            return True
-        return solution.skill_tools_enabled
-
-    def list_sessions(
-        self,
-        *,
-        user_id: str | None = None,
-        template_id_prefix: str | None = None,
-        limit: int | None = None,
-        offset: int = 0,
-        solution_id: str | None = None,
-    ) -> list[SessionInfo]:
-        return self._session_manager.index.list(
-            user_id=user_id,
-            template_id_prefix=template_id_prefix,
-            limit=limit,
-            offset=offset,
-            solution_id=solution_id,
-        )
-
-    def count_sessions(
-        self,
-        *,
-        user_id: str | None = None,
-        template_id_prefix: str | None = None,
-        solution_id: str | None = None,
-    ) -> int:
-        return self._session_manager.index.count(
-            user_id=user_id,
-            template_id_prefix=template_id_prefix,
-            solution_id=solution_id,
-        )
-
-    def set_session_pinned(
-        self,
-        session_id: str,
-        pinned: bool,
-    ) -> SessionInfo | None:
-        """置顶/取消置顶。仅更新 SessionIndex；不改 updated_at。"""
-        return self._session_manager.index.set_pinned(session_id, pinned)
-
-    def search_sessions(
-        self,
-        *,
-        q: str,
-        user_id: str | None = None,
-        template_id_prefix: str | None = None,
-        limit: int,
-        offset: int = 0,
-    ):
-        from .sessions._session_search import search_sessions as _search
-
-        return _search(
-            workspace=self._session_manager.workspace,
-            index=self._session_manager.index,
-            user_id=user_id,
-            template_id_prefix=template_id_prefix,
-            q=q,
-            limit=limit,
-            offset=offset,
-        )
-
-    def delete_session(self, session_id: str) -> bool:
-        """同步删除 session；已有事件循环时要求调用方改用 ``delete_session_async()``。"""
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return asyncio.run(self.delete_session_async(session_id))
-        raise RuntimeError("请在异步上下文中使用 delete_session_async()")
-
-    async def delete_session_async(self, session_id: str) -> bool:
-        """异步删除 session，包含完整的 sandbox 容器清理。"""
-        self._cleanup_session_state(session_id)
-        await self._execution_runtime.drop_session_async(session_id)
-        return self._session_manager.delete_session(session_id)
-
-    def _cleanup_session_state(self, session_id: str) -> None:
-        """清理 session 关联的内存状态（不涉及 runtime/sandbox）。"""
-        self._chat_orchestrator.stop(session_id)
-        self._release_chat_transient_state(session_id)
-        self._active_registry_tokens.pop(session_id, None)
-        self._session_local_solutions.pop(session_id, None)
-        self._last_auto_titles.pop(session_id, None)
-        self._pending_memory_extractions.pop(session_id, None)
-        review_task = self._memory_review_tasks.pop(session_id, None)
-        if review_task is not None and not review_task.done():
-            review_task.cancel()
-        wakeup_task = self._background_wakeup_tasks.pop(session_id, None)
-        if wakeup_task is not None and not wakeup_task.done():
-            wakeup_task.cancel()
-        self._session_event_handlers.pop(session_id, None)
-        self._clear_fork_pause_states(session_id)
-
-    def _rollback_session(self, session_id: str) -> None:
-        """Best-effort cleanup for create_session rollback in sync or async contexts."""
-        self._cleanup_session_state(session_id)
-        self._execution_runtime.drop_session(session_id)
-        self._session_manager.delete_session(session_id)
-
-    def stop(self, session_id: str) -> bool:
-        return self._chat_orchestrator.stop(session_id)
-
-    async def release_session_runtime_after_chat(self, session_id: str) -> None:
-        self._release_chat_transient_state(session_id)
-        release = getattr(self._execution_runtime, "release_idle_runtime_async", None)
-        if not callable(release):
-            return
-        try:
-            await release(session_id)
-        except Exception:
-            pass
-
-    def _release_chat_transient_state(self, session_id: str) -> None:
-        """Release per-session state that is only needed during an active chat."""
-        self._chat_orchestrator.cleanup_session(session_id)
-        self._pending_session_titles.pop(session_id, None)
-        self._plan_trackers.pop(session_id, None)
 
     async def run_manual_compaction(
         self,

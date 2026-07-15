@@ -1,0 +1,216 @@
+"""Socket.IO event proxy for session-owned Blade Agent services."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass, field
+from typing import Any
+
+import socketio
+
+log = logging.getLogger(__name__)
+
+_FORWARDED_EVENTS = (
+    "artifact:created",
+    "artifact:updated",
+    "bg:started",
+    "bg:tasks_completed",
+    "chat:append:ack",
+    "chat:end",
+    "chat:start",
+    "replay:input_mismatch",
+    "session:rewind",
+    "session:updated",
+    "skills:changed",
+    "system:error",
+    "system:notification",
+    "task:synced",
+    "task:updated",
+    "turn:end",
+    "turn:events",
+    "turn:patch",
+    "turn:start",
+    "workspace:files_changed",
+)
+
+
+@dataclass(slots=True)
+class _RouteClient:
+    sid: str
+    session_id: str
+    service_url: str
+    client: socketio.AsyncClient
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    subscribed: bool = False
+
+
+class SocketSessionRouteProxy:
+    """Route session-scoped socket events to the service that owns the session."""
+
+    def __init__(self) -> None:
+        self._routes: dict[tuple[str, str], _RouteClient] = {}
+
+    async def disconnect(self, sid: str) -> None:
+        keys = [key for key in self._routes if key[0] == sid]
+        for key in keys:
+            route = self._routes.pop(key, None)
+            if route is None:
+                continue
+            await _disconnect_route(route)
+
+    async def unsubscribe(self, *, sid: str, session_id: str) -> None:
+        route = self._routes.pop((sid, session_id), None)
+        if route is not None:
+            await _disconnect_route(route)
+
+    async def subscribe(
+        self,
+        *,
+        sio: socketio.AsyncServer,
+        sid: str,
+        payload: dict[str, Any],
+        session_id: str,
+        service_url: str,
+    ) -> Any:
+        route = await self._ensure_route(
+            sio=sio,
+            sid=sid,
+            session_id=session_id,
+            service_url=service_url,
+        )
+        async with route.lock:
+            result = await route.client.call("session:subscribe", payload, timeout=30)
+            route.subscribed = True
+            return result
+
+    async def chat_send(
+        self,
+        *,
+        sio: socketio.AsyncServer,
+        sid: str,
+        payload: dict[str, Any],
+        session_id: str,
+        service_url: str,
+    ) -> None:
+        route = await self._ensure_route(
+            sio=sio,
+            sid=sid,
+            session_id=session_id,
+            service_url=service_url,
+        )
+        await self._ensure_subscribed(route)
+        await route.client.emit("chat:send", payload)
+
+    async def chat_append(
+        self,
+        *,
+        sio: socketio.AsyncServer,
+        sid: str,
+        payload: dict[str, Any],
+        session_id: str,
+        service_url: str,
+    ) -> None:
+        route = await self._ensure_route(
+            sio=sio,
+            sid=sid,
+            session_id=session_id,
+            service_url=service_url,
+        )
+        await self._ensure_subscribed(route)
+        await route.client.emit("chat:append", payload)
+
+    async def chat_stop(
+        self,
+        *,
+        sio: socketio.AsyncServer,
+        sid: str,
+        payload: dict[str, Any],
+        session_id: str,
+        service_url: str,
+    ) -> Any:
+        route = await self._ensure_route(
+            sio=sio,
+            sid=sid,
+            session_id=session_id,
+            service_url=service_url,
+        )
+        async with route.lock:
+            return await route.client.call("chat:stop", payload, timeout=30)
+
+    async def _ensure_subscribed(self, route: _RouteClient) -> None:
+        async with route.lock:
+            if route.subscribed:
+                return
+            await route.client.call(
+                "session:subscribe",
+                {"session_id": route.session_id, "event_format": "projection"},
+                timeout=30,
+            )
+            route.subscribed = True
+
+    async def _ensure_route(
+        self,
+        *,
+        sio: socketio.AsyncServer,
+        sid: str,
+        session_id: str,
+        service_url: str,
+    ) -> _RouteClient:
+        key = (sid, session_id)
+        route = self._routes.get(key)
+        if route is not None and route.client.connected and route.service_url == service_url:
+            return route
+        if route is not None:
+            await self.disconnect(sid)
+
+        token = await _socket_auth_token(sio, sid)
+        if token is None:
+            raise RuntimeError("missing socket auth token for session route proxy")
+
+        client = socketio.AsyncClient(reconnection=False)
+        route = _RouteClient(sid=sid, session_id=session_id, service_url=service_url, client=client)
+        self._bind_forwarders(sio, route)
+        await client.connect(
+            service_url,
+            auth={"token": token},
+            socketio_path="socket.io",
+            wait_timeout=10,
+        )
+        self._routes[key] = route
+        log.info(
+            "socket session route upstream connected sid=%s session=%s target=%s",
+            sid,
+            session_id,
+            service_url,
+        )
+        return route
+
+    def _bind_forwarders(self, sio: socketio.AsyncServer, route: _RouteClient) -> None:
+        for event in _FORWARDED_EVENTS:
+
+            async def forward(data: Any = None, event_name: str = event) -> None:
+                await sio.emit(event_name, data, to=route.sid)
+
+            route.client.on(event, handler=forward)
+
+
+async def _socket_auth_token(sio: socketio.AsyncServer, sid: str) -> str | None:
+    socket_session = await sio.get_session(sid)
+    if not isinstance(socket_session, dict):
+        return None
+    token = socket_session.get("auth_token")
+    return token if isinstance(token, str) and token.strip() else None
+
+
+async def _disconnect_route(route: _RouteClient) -> None:
+    try:
+        await route.client.disconnect()
+    except Exception:
+        log.debug(
+            "socket route upstream disconnect failed: sid=%s session=%s target=%s",
+            route.sid,
+            route.session_id,
+            route.service_url,
+            exc_info=True,
+        )
