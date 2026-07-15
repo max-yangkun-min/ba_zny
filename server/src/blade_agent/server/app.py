@@ -26,6 +26,7 @@ from starlette.types import Receive, Scope, Send
 
 from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.host.sessions.payload_cleanup import cleanup_loop
+from blade_agent.host._engine_compaction import cleanup_orphan_archive_tmp_dirs
 from blade_agent.host.memory import Mem0Client
 from blade_agent.host.session_asset_store import SessionAssetStore
 from blade_agent.host.skills.source_paths import resolve_skill_source_paths
@@ -256,6 +257,20 @@ async def _run_startup_sandbox_cleanup() -> None:
         logger.info("startup background sandbox orphan reap finished")
     except Exception:
         logger.debug("orphan reap in background failed (non-fatal)", exc_info=True)
+
+
+async def _run_startup_archive_tmp_cleanup() -> None:
+    """Remove stale archive temp dirs after the server is ready."""
+    import asyncio
+
+    try:
+        await asyncio.to_thread(
+            cleanup_orphan_archive_tmp_dirs,
+            get_engine().session_manager.workspace,
+        )
+        logger.info("startup background archive tmp cleanup finished")
+    except Exception:
+        logger.debug("archive tmp cleanup in background failed (non-fatal)", exc_info=True)
 
 
 async def _run_asset_cleanup(
@@ -535,6 +550,9 @@ def create_app(
             _run_published_app_reconciler(PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS)
         )
         startup_sandbox_cleanup_task = asyncio.create_task(_run_startup_sandbox_cleanup())
+        startup_archive_tmp_cleanup_task = asyncio.create_task(
+            _run_startup_archive_tmp_cleanup()
+        )
         await engine._network_monitor.start()
         scheduler = get_scheduler()
         scheduler_task = asyncio.create_task(scheduler.run())
@@ -591,6 +609,11 @@ def create_app(
             startup_sandbox_cleanup_task.cancel()
             try:
                 await startup_sandbox_cleanup_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+            startup_archive_tmp_cleanup_task.cancel()
+            try:
+                await startup_archive_tmp_cleanup_task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
             asset_cleanup_task.cancel()

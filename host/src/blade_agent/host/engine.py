@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,7 @@ from blade_agent.core.tracing import TracingLLMClient
 from ._chat_service import ChatService as _ChatService
 from ._engine_background import EngineBackgroundMixin
 from ._engine_computer import EngineComputerMixin
-from ._engine_compaction import build_compactor_factory, cleanup_orphan_archive_tmp_dirs
+from ._engine_compaction import build_compactor_factory
 from ._engine_helpers import (
     EngineHelperMixin,
     maybe_generate_session_title,
@@ -105,6 +106,19 @@ class Engine(
         memory_client: Mem0Client | None = None,
         chat_orchestrator: ChatOrchestrator | None = None,
     ) -> None:
+        engine_start = time.perf_counter()
+        last_stage = engine_start
+
+        def mark_stage(stage: str) -> None:
+            nonlocal last_stage
+            now = time.perf_counter()
+            logger.info(
+                "engine init stage %s finished in %.1f ms",
+                stage,
+                (now - last_stage) * 1000.0,
+            )
+            last_stage = now
+
         if isinstance(skill_source_paths, (str, Path)):
             skill_source_paths = [skill_source_paths]
         self._skill_source_paths = tuple(Path(path).resolve() for path in skill_source_paths)
@@ -116,21 +130,24 @@ class Engine(
         self._session_asset_store = SessionAssetStore(
             self._workspace / "session-assets" / "solutions"
         )
+        mark_stage("basic_paths")
 
         profile = self._initialize_model_config(config)
         self._session_manager = session_manager or SessionManager(self._workspace, default_model=profile.model)
-        cleanup_orphan_archive_tmp_dirs(self._session_manager.workspace)
         self._payload_log_store = PayloadLogStore.for_workspace(self._workspace)
+        mark_stage("session_and_payload_stores")
         self._llm = llm_client or self._build_runtime_llm()
         self._llm = PayloadLoggingLLMClient(self._llm, self._payload_log_store)
         tracing_provider = create_tracing_provider()
         if tracing_provider is not None:
             self._llm = TracingLLMClient(self._llm, tracing_provider)
         self._tracing_provider = tracing_provider
+        mark_stage("llm_and_tracing")
         self._skill_registry = skill_registry or SkillRegistry(
             source_paths=self._skill_source_paths,
             download_cache_path=self._download_cache_path,
         )
+        mark_stage("skill_registry")
         self._solution_registry_generation = 0
         # 用户态/发布的 solution 落到系统用户的个人电脑目录,与 builtin 一同被注册。
         self._user_solutions_root = self._workspace / "users" / "system" / "智能体解决方案"
@@ -142,11 +159,13 @@ class Engine(
             skill_registry=self._skill_registry,
             extra_roots=(self._user_solutions_root,),
         )
+        mark_stage("solution_registry")
         # 启动期一次性把已有 user session 的 solution_name/ 扫进 registry,让
         # user-solution 跟 builtin-solution 一样「冷启动后就在 registry 里」,
         # 不依赖任何运行时回退。
         try:
             all_sessions = self._session_manager.index.list_all()
+            logger.info("engine init session scan candidates=%d", len(all_sessions))
             loaded = self._solution_registry.scan_user_sessions(
                 all_sessions,
                 workspace_resolver=self._session_manager.sandbox_workspace_for_session,
@@ -158,11 +177,13 @@ class Engine(
                 )
         except Exception:
             logger.exception("scan_user_sessions failed; continuing with builtin only")
+        mark_stage("scan_user_sessions")
         self._sandbox_skills_root = prepare_sandbox_skill_mount(
             self._workspace,
             self._skill_source_paths,
             self._skill_registry,
         )
+        mark_stage("prepare_sandbox_skill_mount")
         self._execution_runtime: ExecutionRuntime = execution_runtime or SessionExecutionRuntime(
             self._workspace,
             session_dir_resolver=self._session_manager.sandbox_workspace_for_session,
@@ -172,10 +193,12 @@ class Engine(
             ),
             sandbox_max_pipe_capture_bytes=config.sandbox_max_pipe_capture_bytes,
         )
+        mark_stage("execution_runtime")
         self._plan_trackers: dict[str, Any] = {}
         self._active_registry_tokens: dict[str, str] = {}
         self._fork_pause_registry: dict[str, ChildPauseState] = {}
         self._tool_registry = tool_registry or ToolRegistry()
+        mark_stage("tool_registry")
         self._memory_store = memory_store
         if self._memory_store is None:
             self._memory_store = MemoryStore(self._workspace / ".sessions.db")
@@ -220,12 +243,14 @@ class Engine(
                     store=self._memory_store,
                     client=memory_client,
                 )
+        mark_stage("memory")
         self._env_resolver: EnvResolver | None = None
         self._session_api_key_resolver: Callable[[str], str | None] | None = None
         self._session_access_host_resolver: Callable[[str], Any | None] | None = None
         self._session_create_callback: Callable[[str, str | None], None] | None = None
         if tool_registry is None:
             self._register_builtin_providers(self._execution_runtime)
+        mark_stage("builtin_tool_providers")
         self._skill_use_service: SkillUseService | None = None
         if isinstance(self._execution_runtime, ExecutionRuntime):
             self._skill_use_service = SkillUseService(
@@ -243,6 +268,7 @@ class Engine(
                 env_resolver=self._resolve_tool_env,
                 event_handler_resolver=self._event_handler_for_session,
             )
+        mark_stage("skill_use_service")
         self._pending_user_message_drainer: Callable[[str], Callable[[], list[str]]] | None = None
         self._pending_session_titles: dict[str, dict[str, Any]] = {}
         self._last_auto_titles: dict[str, str] = {}
@@ -258,6 +284,7 @@ class Engine(
             agent_name=config.agent_name,
             agent_identity=config.agent_identity,
         )
+        mark_stage("prompt_builder")
         self._chat_orchestrator = chat_orchestrator or ChatOrchestrator(
             llm=self._llm,
             session_manager=self._session_manager,
@@ -307,11 +334,13 @@ class Engine(
                 registry_token=token,
             ),
         )
+        mark_stage("chat_orchestrator")
         self.chat = _ChatService(self)
         self._projection_builder_factory = lambda session_id: ProjectionBuilder(
             self.display_name_for_tool,
             sequence_provider=lambda: self._session_manager.next_sequence(session_id),
         )
+        logger.info("engine init finished in %.1f ms", (time.perf_counter() - engine_start) * 1000.0)
 
     def _build_pending_user_message_drainer(self) -> Callable[[str], Callable[[], list[str]]]:
         return lambda sid: self._pending_user_message_drainer(sid) if self._pending_user_message_drainer else lambda: []
