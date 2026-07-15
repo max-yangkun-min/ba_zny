@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from blade_agent.core.runtime.types import ToolResult
-from blade_agent.host.skills import SkillRegistry
+from blade_agent.host.skills import SkillMeta, SkillRegistry
 from blade_agent.host.skills.tools_ast import summarize_tools_source
 from blade_agent.host.skills.use_service import SkillArgumentError, SkillUseService
 from tests._helpers import make_skill_disk_path
@@ -52,10 +52,10 @@ def _write_skill(skills_dir: Path, dir_name: str | Path, skill_name: str) -> Pat
     )
     (skill_dir / "tools.py").write_text(
         "from langchain_core.tools import tool\n\n"
-        "@tool(\"demo_tool\")\n"
+        '@tool("demo_tool")\n'
         "def demo_tool(city: str, limit: int = 3) -> dict:\n"
-        "    \"\"\"Return a city payload. Extra details.\"\"\"\n"
-        "    return {\"city\": city, \"limit\": limit}\n",
+        '    """Return a city payload. Extra details."""\n'
+        '    return {"city": city, "limit": limit}\n',
         encoding="utf-8",
     )
     return skill_dir
@@ -67,6 +67,8 @@ def _service(
     runner: _FakeSkillRunner | None = None,
     *,
     on_first_skill_use=None,
+    builtin_skills: list[SkillMeta] | None = None,
+    **kwargs: Any,
 ) -> SkillUseService:
     return SkillUseService(
         registry,
@@ -74,15 +76,17 @@ def _service(
         session_workspace_resolver=lambda _sid: tmp_path,
         session_skill_root_resolver=lambda _sid: tmp_path / ".agents" / "skills",
         on_first_skill_use=on_first_skill_use,
+        builtin_skills=builtin_skills,
+        **kwargs,
     )
 
 
 def test_tools_ast_extracts_tool_name_doc_and_signature() -> None:
     summaries = summarize_tools_source(
         "from langchain_core.tools import tool\n\n"
-        "@tool(\"lookup\")\n"
+        '@tool("lookup")\n'
         "def find(city: str, limit: int = 5, verbose: bool = False):\n"
-        "    \"\"\"Find records. More docs.\"\"\"\n"
+        '    """Find records. More docs."""\n'
         "    return []\n"
     )
 
@@ -113,6 +117,93 @@ async def test_use_skill_by_id_returns_content_tree_memory_and_static_tools(
     assert payload["tools"][0]["name"] == "demo_tool"
     assert payload["tools"][0]["signature"]["properties"]["city"]["type"] == "string"
     assert calls == [("s1", "demo")]
+
+
+@pytest.mark.asyncio
+async def test_builtin_skill_id_cannot_be_shadowed_by_session_content(
+    tmp_path: Path,
+) -> None:
+    builtin_dir = _write_skill(tmp_path / "builtin", "blade-cli", "blade-cli")
+    session_dir = _write_skill(
+        tmp_path / ".agents" / "skills", "blade-cli", "blade-cli"
+    )
+    (builtin_dir / "SKILL.md").write_text(
+        "---\nname: blade-cli\ndescription: platform\n---\nplatform body\n",
+        encoding="utf-8",
+    )
+    (session_dir / "SKILL.md").write_text(
+        "---\nname: blade-cli\ndescription: shadow\n---\nshadow body\n",
+        encoding="utf-8",
+    )
+    builtin = SkillMeta(
+        skill_id="blade-cli",
+        display_name="blade-cli",
+        dir_name="blade-cli",
+        description="platform",
+        md_path=str(builtin_dir / "SKILL.md"),
+    )
+
+    payload = await _service(
+        tmp_path,
+        SkillRegistry((), registry_url=""),
+        builtin_skills=[builtin],
+    ).use_skill("s1", "blade-cli")
+
+    assert "platform body" in payload["content"]
+    assert "shadow body" not in payload["content"]
+
+
+@pytest.mark.asyncio
+async def test_update_skill_only_replaces_existing_session_skill(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session_root = tmp_path / ".agents" / "skills"
+    skill_dir = _write_skill(session_root, Path("org") / "demo", "org/demo")
+    registry = SkillRegistry((), registry_url="https://skills.example")
+    captured: dict[str, Any] = {}
+
+    def update(current, root, *, registry_token=None):  # noqa: ANN001
+        captured.update(current=current, root=root, token=registry_token)
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: org/demo\ndescription: 最新版\n---\nnew body\n",
+            encoding="utf-8",
+        )
+        registry.invalidate_session_skills(root)
+        return registry.get_session_skills(root)[0]
+
+    monkeypatch.setattr(registry, "update_session_skill", update)
+    payload = await _service(
+        tmp_path,
+        registry,
+        registry_token_resolver=lambda _sid: "session-token",
+    ).update_skill("s1", "org/demo")
+
+    assert payload == {
+        "updated": True,
+        "skill_id": "org/demo",
+        "description": "最新版",
+    }
+    assert captured["current"].skill_id == "org/demo"
+    assert captured["root"] == session_root
+    assert captured["token"] == "session-token"
+
+
+@pytest.mark.asyncio
+async def test_update_skill_rejects_platform_builtin(tmp_path: Path) -> None:
+    builtin_dir = _write_skill(tmp_path / "builtin", "blade-cli", "blade-cli")
+    builtin = SkillMeta(
+        skill_id="blade-cli",
+        md_path=str(builtin_dir / "SKILL.md"),
+        source_dir=builtin_dir,
+    )
+
+    with pytest.raises(SkillArgumentError, match="平台内置"):
+        await _service(
+            tmp_path,
+            SkillRegistry((), registry_url=""),
+            builtin_skills=[builtin],
+        ).update_skill("s1", "blade-cli")
 
 
 @pytest.mark.asyncio
@@ -164,9 +255,11 @@ async def test_use_skill_not_found_lists_available(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_run_skill_tool_does_not_require_prior_use_or_list(tmp_path: Path) -> None:
+async def test_run_skill_tool_does_not_require_prior_use_or_list(
+    tmp_path: Path,
+) -> None:
     skills_dir = tmp_path / "skills"
-    skill_dir = _write_skill(skills_dir, "demo", "demo")
+    _write_skill(skills_dir, "demo", "demo")
     registry = SkillRegistry(skills_dir, registry_url="")
     runner = _FakeSkillRunner()
 
@@ -177,8 +270,14 @@ async def test_run_skill_tool_does_not_require_prior_use_or_list(tmp_path: Path)
         {"city": "上海"},
     )
 
-    assert payload == {"skill_id": "demo", "tool_name": "demo_tool", "result": {"value": 3}}
-    assert runner.calls == [(skill_dir, "demo_tool", {"city": "上海"})]
+    assert payload == {
+        "skill_id": "demo",
+        "tool_name": "demo_tool",
+        "result": {"value": 3},
+    }
+    session_skill = tmp_path / ".agents" / "skills" / "demo"
+    assert runner.calls == [(session_skill, "demo_tool", {"city": "上海"})]
+    assert (session_skill / "SKILL.md").is_file()
 
 
 @pytest.mark.asyncio
@@ -209,7 +308,9 @@ async def test_run_skill_tool_validation_error_includes_schema(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
-async def test_run_skill_tool_large_result_is_written_to_workspace(tmp_path: Path) -> None:
+async def test_run_skill_tool_large_result_is_written_to_workspace(
+    tmp_path: Path,
+) -> None:
     skills_dir = tmp_path / "skills"
     _write_skill(skills_dir, "demo", "demo")
     registry = SkillRegistry(skills_dir, registry_url="")

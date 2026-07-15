@@ -78,17 +78,6 @@ class _CachedPromptProvider:
         del kwargs
 
 
-class _HostBindPromptProvider(_CachedPromptProvider):
-    async def prepare_prompt_agent_home(self) -> Path:
-        skills_root = self.root / ".root" / ".agents" / "skills"
-        skill_dir = skills_root / "host-skill"
-        skill_dir.mkdir(parents=True, exist_ok=True)
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: host-skill\ndescription: Host bind skill\n---\n",
-            encoding="utf-8",
-        )
-        return skills_root
-
 class _BlockingPromptProvider(_CachedPromptProvider):
     def __init__(
         self,
@@ -341,113 +330,6 @@ async def test_session_runtime_agents_md_reads_different_keys_without_global_blo
     assert other == "baked AGENTS session-b"
     assert await asyncio.wait_for(blocked, timeout=1) == "baked AGENTS session-a"
     assert counters["agents"] == 2
-
-
-@pytest.mark.asyncio
-async def test_session_runtime_reads_prompt_skills_from_host_bind_source(
-    tmp_path: Path,
-) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    counters: dict[str, int] = {}
-    runtime = SessionExecutionRuntime(
-        workspace,
-        session_dir_resolver=lambda session_id: workspace / session_id,
-        sandbox_provider_factory=lambda root, _sid: _HostBindPromptProvider(
-            root, counters
-        ),
-    )
-
-    result = await runtime.sandbox_skills_for_session("session-a")
-
-    assert [skill.skill_id for skill in result] == ["host-skill"]
-    assert "skills" not in counters
-
-
-@pytest.mark.asyncio
-async def test_session_runtime_reuses_prompt_skills_within_concurrent_session(
-    tmp_path: Path,
-) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    counters: dict[str, int] = {}
-    runtime = SessionExecutionRuntime(
-        workspace,
-        session_dir_resolver=lambda session_id: workspace / session_id,
-        sandbox_provider_factory=lambda root, _sid: _CachedPromptProvider(
-            root, counters
-        ),
-    )
-
-    results = await asyncio.gather(
-        *[runtime.sandbox_skills_for_session("session-a") for _ in range(12)]
-    )
-
-    assert all(
-        [skill.skill_id for skill in result] == ["skill-session-a"]
-        for result in results
-    )
-    assert counters["skills"] == 1
-
-
-@pytest.mark.asyncio
-async def test_session_runtime_prompt_skills_inflight_survives_owner_cancellation(
-    tmp_path: Path,
-) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    counters: dict[str, int] = {}
-    started = asyncio.Event()
-    release = asyncio.Event()
-    runtime = SessionExecutionRuntime(
-        workspace,
-        session_dir_resolver=lambda session_id: workspace / session_id,
-        sandbox_provider_factory=lambda root, _sid: _BlockingPromptProvider(
-            root,
-            counters,
-            started,
-            release,
-        ),
-    )
-
-    owner = asyncio.create_task(runtime.sandbox_skills_for_session("session-a"))
-    await asyncio.wait_for(started.wait(), timeout=1)
-    joiner = asyncio.create_task(runtime.sandbox_skills_for_session("session-a"))
-    await asyncio.sleep(0)
-    owner.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await owner
-    release.set()
-
-    result = await asyncio.wait_for(joiner, timeout=1)
-
-    assert [skill.skill_id for skill in result] == ["skill-session-a"]
-    assert counters["skills"] == 1
-
-
-@pytest.mark.asyncio
-async def test_session_runtime_does_not_share_prompt_skills_between_sessions(
-    tmp_path: Path,
-) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    counters: dict[str, int] = {}
-    runtime = SessionExecutionRuntime(
-        workspace,
-        session_dir_resolver=lambda session_id: workspace / session_id,
-        sandbox_provider_factory=lambda root, _sid: _CachedPromptProvider(
-            root, counters
-        ),
-    )
-
-    result_a, result_b = await asyncio.gather(
-        runtime.sandbox_skills_for_session("session-a"),
-        runtime.sandbox_skills_for_session("session-b"),
-    )
-
-    assert [skill.skill_id for skill in result_a] == ["skill-session-a"]
-    assert [skill.skill_id for skill in result_b] == ["skill-session-b"]
-    assert counters["skills"] == 2
 
 
 @pytest.mark.asyncio

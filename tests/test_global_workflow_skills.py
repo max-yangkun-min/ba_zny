@@ -1,13 +1,29 @@
 from __future__ import annotations
 
-from blade_agent.host.skills.builtin_source import iter_builtin_skill_dirs
+from pathlib import Path
+
+import blade_agent.host.skills.builtin_source as builtin_source
+from blade_agent.host.skills.builtin_source import (
+    builtin_skills_root,
+    generate_blade_cli_skill,
+    iter_builtin_skill_dirs,
+)
 from blade_agent.host.skills.frontmatter import extract_skill_attrs_from_content
 
 
 def test_global_workflow_skills_are_discoverable_and_concise() -> None:
     by_id = {path.name: path for path in iter_builtin_skill_dirs()}
 
-    for skill_id in ("product-design", "develop-skill", "develop-solution"):
+    assert set(by_id) - {"blade-cli"} == {
+        "develop-skill",
+        "develop-solution",
+        "mcp2cli",
+        "资源调度入口",
+    }
+
+    assert builtin_skills_root() == Path("builtin-skills").resolve()
+
+    for skill_id in ("develop-skill", "develop-solution", "mcp2cli", "资源调度入口"):
         path = by_id[skill_id] / "SKILL.md"
         content = path.read_text(encoding="utf-8")
         name, description, *_ = extract_skill_attrs_from_content(
@@ -17,7 +33,53 @@ def test_global_workflow_skills_are_discoverable_and_concise() -> None:
         assert name
         assert description
         assert "blade_builtin: true" in content.split("---", 2)[1]
+
+    for skill_id in ("develop-skill", "develop-solution"):
+        content = (by_id[skill_id] / "SKILL.md").read_text(encoding="utf-8")
         assert len(content.splitlines()) < 100
+
+
+def test_server_startup_generator_writes_blade_cli_into_builtin_tree(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    root = tmp_path / "builtin-skills"
+    root.mkdir()
+    blade = tmp_path / "blade"
+    blade.write_text("binary", encoding="utf-8")
+    calls = 0
+
+    def run(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        return type(
+            "Result",
+            (),
+            {
+                "stdout": "---\nname: blade-cli\ndescription: CLI\n"
+                "blade_builtin: true\n---\n# Blade CLI\n"
+            },
+        )()
+
+    monkeypatch.setattr(builtin_source, "builtin_skills_root", lambda: root)
+    monkeypatch.setattr(builtin_source.subprocess, "run", run)
+    monkeypatch.setattr(builtin_source, "_generated_blade_cli_key", None)
+
+    target = generate_blade_cli_skill(blade)
+    assert target == root / "blade-cli" / "SKILL.md"
+    assert "# Blade CLI" in target.read_text(encoding="utf-8")
+    assert generate_blade_cli_skill(blade) == target
+    assert calls == 1
+
+
+def test_product_design_belongs_to_app_dev_solution() -> None:
+    root = Path("host/src/blade_agent/host/solutions/builtin/app-dev")
+    skill = root / "skills" / "product-design" / "SKILL.md"
+
+    assert skill.is_file()
+    assert "product-design" in (root / "roles/default/role.yaml").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_solution_development_skill_preserves_platform_prompt_boundary() -> None:

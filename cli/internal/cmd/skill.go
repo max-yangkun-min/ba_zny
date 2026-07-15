@@ -16,6 +16,7 @@ import (
 // 技能工具首次执行包含依赖安装，可能耗时数分钟，超时按请求放宽。
 const (
 	skillUseTimeout     = 60 * time.Second
+	skillUpdateTimeout  = 60 * time.Second
 	skillRunTimeout     = 10 * time.Minute
 	skillPublishTimeout = 90 * time.Second
 )
@@ -54,6 +55,12 @@ type skillUseResp struct {
 	WorkspaceMemory string             `json:"workspace_memory,omitempty"`
 	Tools           []skillToolSummary `json:"tools,omitempty"`
 	Candidates      []skillSummary     `json:"candidates,omitempty"`
+}
+
+type skillUpdateResp struct {
+	Updated     bool   `json:"updated"`
+	SkillID     string `json:"skill_id"`
+	Description string `json:"description"`
 }
 
 type skillRunRequest struct {
@@ -95,14 +102,50 @@ type skillOrgListResp struct {
 func newSkillCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "skill",
-		Short: "技能：搜索、读取、执行、发布技能",
+		Short: "技能：搜索、读取、更新、执行、发布技能",
 	}
 	c.AddCommand(newSkillSearchCmd())
 	c.AddCommand(newSkillUseCmd())
+	c.AddCommand(newSkillUpdateCmd())
 	c.AddCommand(newSkillRunCmd())
 	c.AddCommand(newSkillOrgsCmd())
 	c.AddCommand(newSkillPublishCmd())
 	return c
+}
+
+func newSkillUpdateCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "update <skill-id>",
+		Short:   "将当前会话中的指定技能更新到 Blade Hub 最新版",
+		Example: `blade skill update organization/data-analysis`,
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			skill := strings.TrimSpace(args[0])
+			if skill == "" {
+				return client.NewInputError("skill 不能为空")
+			}
+			sessionID, err := currentSessionID()
+			if err != nil {
+				return err
+			}
+			cli, err := newClient()
+			if err != nil {
+				return err
+			}
+			var resp skillUpdateResp
+			if err := cli.PostWithTimeout(
+				"/api/sessions/"+pathEscape(sessionID)+"/skills:update",
+				skillUseRequest{Skill: skill},
+				&resp,
+				skillUpdateTimeout,
+			); err != nil {
+				return err
+			}
+			return format.Render(
+				os.Stdout, currentFormatOptions(), resp, renderSkillUpdate,
+			)
+		},
+	}
 }
 
 func newSkillSearchCmd() *cobra.Command {
@@ -335,6 +378,20 @@ func renderSkillUse(data any) string {
 		fmt.Fprintf(&b, "\n相关记忆：\n%s\n", resp.WorkspaceMemory)
 	}
 	fmt.Fprintf(&b, "\n--- 技能内容 ---\n%s\n", resp.Content)
+	return b.String()
+}
+
+func renderSkillUpdate(data any) string {
+	resp, ok := data.(skillUpdateResp)
+	if !ok {
+		return fmt.Sprintf("%v\n", data)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "已更新：%s\n", resp.SkillID)
+	if resp.Description != "" {
+		fmt.Fprintf(&b, "描述：%s\n", resp.Description)
+	}
+	fmt.Fprintf(&b, "下一步：blade skill use %s\n", resp.SkillID)
 	return b.String()
 }
 

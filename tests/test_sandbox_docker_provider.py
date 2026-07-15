@@ -13,6 +13,7 @@ import blade_agent.host.sandbox._docker_file_daemon as docker_file_daemon_module
 import blade_agent.host.sandbox._docker_helpers as docker_helpers_module
 import blade_agent.host.sandbox.docker_runtime as docker_runtime_module
 import blade_agent.host.sandbox.docker_container_create as docker_create_module
+from blade_agent.host.sandbox._docker_agent_home import GLOBAL_SKILLS_DIR
 from blade_agent.host.sandbox._docker_mount_validation import (
     expected_persistent_mount_sources,
 )
@@ -241,12 +242,16 @@ def _expected_temp_root_mount(workspace_source: Path) -> dict[str, dict[str, str
 
 def _persistent_mounts_for_provider(
     provider: DockerSandboxProvider,
-) -> list[dict[str, str]]:
+) -> list[dict[str, object]]:
     sources = expected_persistent_mount_sources(
         provider, "default", docker_module.SandboxCreateError
     )
     return [
-        {"Source": source, "Destination": destination}
+        {
+            "Source": source,
+            "Destination": destination,
+            "RW": destination != GLOBAL_SKILLS_DIR,
+        }
         for destination, source in sources.items()
     ]
 
@@ -442,7 +447,9 @@ def test_baked_agents_md_cache_key_tracks_container_generation(tmp_path: Path) -
     )
 
     assert temp_provider.baked_agents_md_cache_key() == "image=blade-sandbox:v1"
-    assert persistent_provider.baked_agents_md_cache_key() == "image=blade-sandbox:latest"
+    assert (
+        persistent_provider.baked_agents_md_cache_key() == "image=blade-sandbox:latest"
+    )
 
     temp_provider._container_ids["default"] = "cid-1"
     temp_provider._image_digests["default"] = "digest-1"
@@ -697,18 +704,13 @@ async def test_create_temp_container_runs_prepared_initializers_concurrently(
     async def install_cli(_container) -> None:  # noqa: ANN001
         await wait_for_peers("cli")
 
-    async def install_home(_container, *, content_prepared: bool = False) -> None:  # noqa: ANN001
-        assert content_prepared is True
+    async def install_home(_container) -> None:  # noqa: ANN001
         await wait_for_peers("home")
 
     async def start_daemon(_container) -> None:  # noqa: ANN001
         await wait_for_peers("daemon")
 
     monkeypatch.setattr(docker_module, "current_container_id", lambda: None)
-    async def prepare_home() -> Path:
-        return workspace / ".root" / ".agents" / "skills"
-
-    monkeypatch.setattr(provider, "prepare_prompt_agent_home", prepare_home)
     monkeypatch.setattr(docker_create_module, "install_agent_home", install_home)
     monkeypatch.setattr(provider, "_install_blade_cli_binary", install_cli)
     monkeypatch.setattr(provider, "_ensure_daemon_started", start_daemon)
@@ -1136,6 +1138,11 @@ async def test_create_container_installs_blade_cli_binary(
     await provider._create_container("default")
 
     container = fake_client.containers.created[0]
+    volumes = fake_client.containers.run_calls[0]["volumes"]
+    assert volumes[str(provider._builtin_skills_source_root)] == {
+        "bind": GLOBAL_SKILLS_DIR,
+        "mode": "ro",
+    }
     assert len(container.put_archive_calls) == 1
     path, archive = container.put_archive_calls[0]
     assert path == "/usr/local/bin"
@@ -1380,7 +1387,9 @@ async def test_ensure_persistent_container_recreates_stale_worktree_mounts(
     assert len(fake_client.containers.created) == 1
     assert recreated.put_archive_calls
     assert b"echo fresh" in recreated.put_archive_calls[-1][1]
-    assert sum(b"echo fresh" in archive for _, archive in recreated.put_archive_calls) == 1
+    assert (
+        sum(b"echo fresh" in archive for _, archive in recreated.put_archive_calls) == 1
+    )
 
 
 @pytest.mark.asyncio

@@ -18,6 +18,9 @@ class _FakeService:
     async def use_skill(self, session_id: str, skill: str):
         return {"skill_id": skill, "session_id": session_id}
 
+    async def update_skill(self, session_id: str, skill: str):
+        return {"updated": True, "skill_id": skill, "session_id": session_id}
+
     async def run_skill_tool(
         self,
         session_id: str,
@@ -84,6 +87,20 @@ def test_session_skill_use_route_returns_payload() -> None:
 
     assert response.status_code == 200
     assert response.json() == {"skill_id": "demo", "session_id": "s1"}
+
+
+def test_session_skill_update_route_returns_payload() -> None:
+    with _client(_FakeEngine()) as client:
+        response = client.post(
+            "/api/sessions/s1/skills:update", json={"skill": "org/demo"}
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "updated": True,
+        "skill_id": "org/demo",
+        "session_id": "s1",
+    }
 
 
 def test_session_skill_run_tool_route_returns_payload() -> None:

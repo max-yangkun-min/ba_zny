@@ -73,6 +73,7 @@ from .docker_runtime import (
     safe_resolve_dir,
 )
 from .local import DEFAULT_MAX_PIPE_CAPTURE_BYTES
+from ..skills.builtin_source import builtin_skills_root
 
 if TYPE_CHECKING:
     import docker.models.containers
@@ -289,19 +290,7 @@ class DockerSandboxProvider(
         self._heartbeat_last_flushed_at: dict[str, float] = {}
         self._heartbeat_pending_flushes: dict[str, asyncio.Task[None]] = {}
         self._daemon_run_root = _prepare_daemon_run_root(self._user_id)
-
-    async def prepare_prompt_agent_home(self) -> Path | None:
-        """Return the host-visible global skill directory when HOME is bind-mounted.
-
-        Box deployments mount the user's host directory directly at ``/root``.
-        Reading its skill manifests on the host avoids one Docker exec per chat
-        while preserving live visibility of skills installed by the user.
-        Named-volume deployments have no host-visible path and keep the
-        container-read fallback.
-        """
-        if self._user_home_host_path is None:
-            return None
-        return self._user_home_host_path / ".agents" / "skills"
+        self._builtin_skills_source_root = builtin_skills_root()
 
     # ------------------------------------------------------------------
     # Docker client（延迟初始化）
@@ -489,7 +478,10 @@ class DockerSandboxProvider(
                     await self._remove_stale_persistent_container(
                         container, sandbox_type, old_id
                     )
-                    container, created_and_initialized = await self._create_persistent_container_with_retry(
+                    (
+                        container,
+                        created_and_initialized,
+                    ) = await self._create_persistent_container_with_retry(
                         sandbox_type, name
                     )
                 if container.status != "running":
@@ -510,11 +502,17 @@ class DockerSandboxProvider(
                         await self._remove_stale_persistent_container(
                             container, sandbox_type, old_id
                         )
-                        container, created_and_initialized = await self._create_persistent_container_with_retry(
+                        (
+                            container,
+                            created_and_initialized,
+                        ) = await self._create_persistent_container_with_retry(
                             sandbox_type, name
                         )
             except docker.errors.NotFound:
-                container, created_and_initialized = await self._create_persistent_container_with_retry(
+                (
+                    container,
+                    created_and_initialized,
+                ) = await self._create_persistent_container_with_retry(
                     sandbox_type, name
                 )
 

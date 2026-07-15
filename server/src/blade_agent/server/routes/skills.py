@@ -40,7 +40,9 @@ def _registry_token(auth: AuthenticatedUser) -> str | None:
     # 透传给 Skill Registry 的必须是 user-scoped 凭证。get_registry_pat_for_user 会返回
     # 本地 key 或即时签发一枚用户级 v3 PAT；auth.token 仅兜底（legacy 本地 key 认证时
     # auth.token 是 service JWT，不能代表用户，故不能优先用）。
-    return get_registry_pat_for_user(auth.user_id, bearer_token=auth.token) or auth.token
+    return (
+        get_registry_pat_for_user(auth.user_id, bearer_token=auth.token) or auth.token
+    )
 
 
 class SessionSkillSearchRequest(BaseModel):
@@ -91,7 +93,9 @@ def _raise_skill_error(exc: Exception) -> None:
     # message，避免落到下面 raise exc 变成 500。
     if isinstance(exc, SkillUseError):
         message = getattr(exc, "message", None) or str(exc)
-        raise HTTPException(getattr(exc, "status_code", 400), {"error": message}) from exc
+        raise HTTPException(
+            getattr(exc, "status_code", 400), {"error": message}
+        ) from exc
     raise exc
 
 
@@ -122,7 +126,9 @@ def list_installed_skills(auth: AuthenticatedUser = Depends(get_current_auth)):
 
 @router.get("/scenario-resources")
 def list_scenario_resources_from_bladehub(
-    limit: int = Query(500, ge=1, le=2000, description="Maximum number of scenario resources"),
+    limit: int = Query(
+        500, ge=1, le=2000, description="Maximum number of scenario resources"
+    ),
     auth: AuthenticatedUser = Depends(get_current_auth),
 ):
     engine = get_engine()
@@ -173,6 +179,10 @@ def _upload_session_skill(
         result = write_session_skill(engine.get_session_sandbox(session_id), body)
     except SessionSkillUploadError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+    engine.skill_registry.invalidate_session_skills(
+        engine.session_manager.sandbox_skill_root(session_id)
+    )
 
     engine.chat.emit_partner_skill_installed(
         session_id,
@@ -229,6 +239,24 @@ async def use_session_skill(
             _raise_skill_error(exc)
 
 
+@session_skills_router.post("/{session_id}/skills:update")
+async def update_session_skill(
+    session_id: str,
+    body: SessionSkillUseRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+    engine: Engine = Depends(get_engine),
+):
+    _get_owned_session_for_skills(engine, session_id, auth.user_id)
+    service = _service_or_503(engine)
+    with engine._scoped_registry_token(session_id, _registry_token(auth)):
+        try:
+            return await service.update_skill(session_id, body.skill)
+        except SkillAmbiguousError as exc:
+            return {"candidates": exc.candidates}
+        except Exception as exc:
+            _raise_skill_error(exc)
+
+
 @session_skills_router.post("/{session_id}/skills:run-tool")
 async def run_session_skill_tool(
     session_id: str,
@@ -240,7 +268,9 @@ async def run_session_skill_tool(
     service = _service_or_503(engine)
     with engine._scoped_registry_token(session_id, _registry_token(auth)):
         try:
-            return await service.run_skill_tool(session_id, body.skill, body.tool, body.args)
+            return await service.run_skill_tool(
+                session_id, body.skill, body.tool, body.args
+            )
         except SkillAmbiguousError as exc:
             return {"candidates": exc.candidates}
         except Exception as exc:

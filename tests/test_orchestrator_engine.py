@@ -66,7 +66,9 @@ class _FileOnlyRuntime:
         return None
 
 
-def _write_skill_doc(skills_dir: Path, dir_name: str | Path, title: str, description: str) -> None:
+def _write_skill_doc(
+    skills_dir: Path, dir_name: str | Path, title: str, description: str
+) -> None:
     skill_dir = skills_dir / dir_name
     skill_dir.mkdir(parents=True, exist_ok=True)
     (skill_dir / "SKILL.md").write_text(
@@ -77,10 +79,15 @@ def _write_skill_doc(skills_dir: Path, dir_name: str | Path, title: str, descrip
 
 def test_with_parent_fork_tool_call_id_supports_raw_and_wrapped_entries() -> None:
     raw_entry = {"role": "assistant", "content": "完成"}
-    wrapped_entry = {"kind": "message", "message": {"role": "assistant", "content": "完成"}}
+    wrapped_entry = {
+        "kind": "message",
+        "message": {"role": "assistant", "content": "完成"},
+    }
 
     enriched_raw = helpers_module._with_parent_fork_tool_call_id(raw_entry, "fork-1")
-    enriched_wrapped = helpers_module._with_parent_fork_tool_call_id(wrapped_entry, "fork-1")
+    enriched_wrapped = helpers_module._with_parent_fork_tool_call_id(
+        wrapped_entry, "fork-1"
+    )
 
     assert enriched_raw["_parent_fork_tool_call_id"] == "fork-1"
     assert enriched_wrapped["message"]["_parent_fork_tool_call_id"] == "fork-1"
@@ -100,7 +107,9 @@ async def test_engine_assembles_services_and_delegates_chat(
         kwargs["on_entry"]({"role": "assistant", "content": "assistant"})
         return AgentLoopResult(output="engine-output", turns_used=1)
 
-    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
+    monkeypatch.setattr(
+        "blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop
+    )
 
     engine = Engine(
         tmp_path / "skills",
@@ -195,7 +204,9 @@ def test_engine_wraps_llm_with_tracing_client_when_provider_available(
     tmp_path: Path,
 ) -> None:
     tracing_provider = _RecordingTracingProvider()
-    monkeypatch.setattr(engine_module, "create_tracing_provider", lambda: tracing_provider)
+    monkeypatch.setattr(
+        engine_module, "create_tracing_provider", lambda: tracing_provider
+    )
 
     engine = Engine(
         tmp_path / "skills",
@@ -255,19 +266,31 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
 
     session_info = SimpleNamespace(template_id="ship_attack")
     session_manager = SimpleNamespace(
-        index=SimpleNamespace(get=lambda session_id: session_info if session_id == "session-1" else None),
-        get_session_config=lambda session_id: SimpleNamespace(model="session-model", enable_thinking=True),
+        index=SimpleNamespace(
+            get=lambda session_id: session_info if session_id == "session-1" else None
+        ),
+        get_session_config=lambda session_id: SimpleNamespace(
+            model="session-model", enable_thinking=True
+        ),
         user_workspace=lambda session_id: tmp_path,
         sandbox_workspace_for_session=lambda session_id: tmp_path,
-        context_builder=lambda session_id: SimpleNamespace(build_llm_context=lambda: []),
+        context_builder=lambda session_id: SimpleNamespace(
+            build_llm_context=lambda: []
+        ),
         mode_manager=SimpleNamespace(
-            get_spec=lambda mode: SimpleNamespace(id=mode, title="执行模式", prompt="", tool_filter=None)
+            get_spec=lambda mode: SimpleNamespace(
+                id=mode, title="执行模式", prompt="", tool_filter=None
+            )
         ),
     )
     prompt_build_kwargs: dict[str, Any] = {}
+
     def _capture_build_prompt(**kwargs):
         prompt_build_kwargs.update(kwargs)
-        return PromptBuildResult(system_prompt="system prompt", user_message_injections=())
+        return PromptBuildResult(
+            system_prompt="system prompt", user_message_injections=()
+        )
+
     prompt_builder = SimpleNamespace(build_prompt=_capture_build_prompt)
     tool_registry = SimpleNamespace(
         to_llm_schema=lambda: [],
@@ -300,6 +323,7 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
         request=request,
         session_manager=session_manager,
         skill_registry=SimpleNamespace(get_body=lambda skill_id: ""),
+        builtin_skills=[SimpleNamespace(skill_id="blade-cli")],
         prompt_builder=prompt_builder,
         llm=_StubLLM(),
         event_handler=None,
@@ -316,6 +340,7 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
     assert "处理日志" in captured["history"][-1]["content"]
     assert "你是一个子智能体" in prompt_build_kwargs["base_prompt"]
     assert "禁止派生子智能体" in prompt_build_kwargs["base_prompt"]
+    assert [skill.skill_id for skill in prompt_build_kwargs["skills"]] == ["blade-cli"]
     assert result.output == "child summary"
     assert result.metadata == {"finish_reason": "max_turns"}
     assert child_entries == []
@@ -329,7 +354,9 @@ async def test_spawn_fork_agent_appends_child_pause_entry_when_child_pauses(
     history_entries: list[dict[str, Any]] = []
 
     class _HistoryStore:
-        def append(self, entry: dict[str, Any], *, branch_tip: str | None = None) -> str:
+        def append(
+            self, entry: dict[str, Any], *, branch_tip: str | None = None
+        ) -> str:
             del branch_tip
             history_entries.append(entry)
             return str(len(history_entries))
@@ -350,18 +377,28 @@ async def test_spawn_fork_agent_appends_child_pause_entry_when_child_pauses(
 
     session_info = SimpleNamespace(template_id="ship_attack", user_id="user-1")
     session_manager = SimpleNamespace(
-        index=SimpleNamespace(get=lambda session_id: session_info if session_id == "session-1" else None),
-        get_session_config=lambda session_id: SimpleNamespace(model="session-model", enable_thinking=True),
+        index=SimpleNamespace(
+            get=lambda session_id: session_info if session_id == "session-1" else None
+        ),
+        get_session_config=lambda session_id: SimpleNamespace(
+            model="session-model", enable_thinking=True
+        ),
         user_workspace=lambda session_id: tmp_path,
         sandbox_workspace_for_session=lambda session_id: tmp_path,
-        context_builder=lambda session_id: SimpleNamespace(build_llm_context=lambda: []),
+        context_builder=lambda session_id: SimpleNamespace(
+            build_llm_context=lambda: []
+        ),
         mode_manager=SimpleNamespace(
-            get_spec=lambda mode: SimpleNamespace(id=mode, title="执行模式", prompt="", tool_filter=None)
+            get_spec=lambda mode: SimpleNamespace(
+                id=mode, title="执行模式", prompt="", tool_filter=None
+            )
         ),
         history_store=lambda session_id: _HistoryStore(),
     )
     prompt_builder = SimpleNamespace(
-        build_prompt=lambda **kwargs: PromptBuildResult(system_prompt="system prompt", user_message_injections=())
+        build_prompt=lambda **kwargs: PromptBuildResult(
+            system_prompt="system prompt", user_message_injections=()
+        )
     )
     tool_registry = SimpleNamespace(
         to_llm_schema=lambda: [],
@@ -415,7 +452,9 @@ async def test_engine_persists_askuser_answer_before_chat(
         kwargs["on_entry"]({"role": "assistant", "content": "assistant"})
         return AgentLoopResult(output="engine-output", turns_used=1)
 
-    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
+    monkeypatch.setattr(
+        "blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop
+    )
 
     engine = Engine(
         tmp_path / "skills",
@@ -451,7 +490,9 @@ async def test_engine_queues_and_finalizes_title_and_memory(
         kwargs["on_entry"]({"role": "assistant", "content": "assistant-output"})
         return AgentLoopResult(output="assistant-output", turns_used=1)
 
-    monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
+    monkeypatch.setattr(
+        "blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop
+    )
     monkeypatch.setattr(helpers_module, "is_low_value_session", lambda all_msgs: False)
 
     async def fake_maybe_title(
@@ -472,7 +513,9 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     async def fake_memory_manager_run(self, context):
         captured["memory_manager_llm"] = self._llm
         captured["memory_manager_context"] = context
-        return MemoryManagerResult(actions=[{"tool": "finish"}], finish_reason="done", tool_calls=1)
+        return MemoryManagerResult(
+            actions=[{"tool": "finish"}], finish_reason="done", tool_calls=1
+        )
 
     monkeypatch.setattr(
         engine_memory_module.MemoryManagerAgent,
@@ -480,7 +523,9 @@ async def test_engine_queues_and_finalizes_title_and_memory(
         fake_memory_manager_run,
     )
     tracing_provider = _RecordingTracingProvider()
-    monkeypatch.setattr(engine_module, "create_tracing_provider", lambda: tracing_provider)
+    monkeypatch.setattr(
+        engine_module, "create_tracing_provider", lambda: tracing_provider
+    )
 
     engine = Engine(
         tmp_path / "skills",
@@ -603,7 +648,9 @@ async def test_auto_title_uses_session_model_profile(
 
 
 @pytest.mark.asyncio
-async def test_auto_title_failure_logs_and_uses_fallback(caplog: pytest.LogCaptureFixture) -> None:
+async def test_auto_title_failure_logs_and_uses_fallback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     class FailingLLM:
         async def complete(self, *args, **kwargs):
             raise TimeoutError("title request timed out")
@@ -742,7 +789,9 @@ async def test_engine_exit_planning_mode_emits_task_sync_and_persists_plan_statu
     ]
 
 
-def test_engine_delete_session_stops_chat_before_removing_session(tmp_path: Path) -> None:
+def test_engine_delete_session_stops_chat_before_removing_session(
+    tmp_path: Path,
+) -> None:
     orchestrator = _RecordingChatOrchestrator()
     engine = Engine(
         tmp_path / "skills",
@@ -785,10 +834,14 @@ async def test_engine_background_completion_triggers_chat_when_idle(
     ) -> ChatResult:
         del kwargs
         calls.append((session_id_arg, str(message), event_handler))
-        return ChatResult(output="ok", status="completed", duration_ms=0, mode="executing")
+        return ChatResult(
+            output="ok", status="completed", duration_ms=0, mode="executing"
+        )
 
     monkeypatch.setattr(engine, "chat", fake_chat)
-    monkeypatch.setattr(engine, "take_pending_session_title", lambda session_id_arg: None)
+    monkeypatch.setattr(
+        engine, "take_pending_session_title", lambda session_id_arg: None
+    )
     monkeypatch.setattr(
         engine,
         "take_pending_memory_extraction",
@@ -842,7 +895,9 @@ async def test_engine_background_completion_respects_memory_review_gate(
 
     async def fake_chat(*args: Any, **kwargs: Any) -> ChatResult:
         del args, kwargs
-        return ChatResult(output="ok", status="completed", duration_ms=0, mode="executing")
+        return ChatResult(
+            output="ok", status="completed", duration_ms=0, mode="executing"
+        )
 
     def fake_take_memory(session_id_arg: str) -> dict[str, str]:
         memory_calls.append(session_id_arg)
@@ -852,15 +907,21 @@ async def test_engine_background_completion_respects_memory_review_gate(
         del session_id_arg, pending
         return None
 
-    async def fake_finalize_memory(session_id_arg: str, pending: dict[str, str] | None) -> None:
+    async def fake_finalize_memory(
+        session_id_arg: str, pending: dict[str, str] | None
+    ) -> None:
         del session_id_arg
         finalized.append(pending)
 
     monkeypatch.setattr(engine, "chat", fake_chat)
-    monkeypatch.setattr(engine, "take_pending_session_title", lambda session_id_arg: None)
+    monkeypatch.setattr(
+        engine, "take_pending_session_title", lambda session_id_arg: None
+    )
     monkeypatch.setattr(engine, "take_pending_memory_extraction", fake_take_memory)
     monkeypatch.setattr(engine, "finalize_pending_session_title", _noop_title)
-    monkeypatch.setattr(engine, "finalize_pending_memory_extraction", fake_finalize_memory)
+    monkeypatch.setattr(
+        engine, "finalize_pending_memory_extraction", fake_finalize_memory
+    )
 
     engine._on_background_task_completed(
         session_id,
@@ -894,7 +955,9 @@ async def test_engine_background_completion_does_not_trigger_chat_when_running(
 
     async def fake_chat(*args: Any, **kwargs: Any) -> ChatResult:
         calls.append((args, kwargs))
-        return ChatResult(output="ok", status="completed", duration_ms=0, mode="executing")
+        return ChatResult(
+            output="ok", status="completed", duration_ms=0, mode="executing"
+        )
 
     monkeypatch.setattr(engine, "chat", fake_chat)
 
@@ -923,27 +986,14 @@ async def test_engine_background_completion_does_not_trigger_chat_when_running(
 
 @pytest.mark.asyncio
 async def test_engine_skill_stats_and_session_skills_use_skill_id(
-    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    builtin_dir = tmp_path / "builtin_skills"
     local_dir = tmp_path / "skills"
     _write_skill_doc(
-        builtin_dir,
-        make_skill_disk_path("builtin", "skill-registry"),
-        "Skill Registry 探索指南",
-        "内置技能",
-    )
-    _write_skill_doc(
         local_dir,
-        make_skill_disk_path("builtin", "skill-registry"),
-        "Skill Registry 探索指南",
-        "内置技能",
-    )
-
-    monkeypatch.setattr(
-        "blade_agent.host._engine_helpers.resolve_builtin_skills_dir",
-        lambda: builtin_dir,
+        make_skill_disk_path("finance", "close"),
+        "finance/close",
+        "月结技能",
     )
 
     engine = Engine(
@@ -954,67 +1004,18 @@ async def test_engine_skill_stats_and_session_skills_use_skill_id(
         skill_registry=SkillRegistry(local_dir, registry_url=""),
     )
     session_id = engine.create_session("intent", template_id=TemplateId.SHIP_ATTACK)
-    session_skill_path = (
-        engine.session_manager.sandbox_workspace_for_session(session_id)
-        / ".agents"
-        / "skills"
-        / make_skill_disk_path("builtin", "skill-registry")
-        / "SKILL.md"
-    )
-    local_skill_path = local_dir / make_skill_disk_path("builtin", "skill-registry") / "SKILL.md"
+    builtin_ids = {meta.skill_id for meta in engine._builtin_skills}
+    stats = await engine.get_skill_stats(session_id)
+    assert set(stats["loaded_skill_names"]) == {"finance/close", *builtin_ids}
+    assert stats["loaded_skill_count"] == len(builtin_ids) + 1
 
-    assert await engine.get_skill_stats(session_id) == {
-        "loaded_skill_count": 1,
-        "loaded_skill_names": ["builtin/skill-registry"],
-        "remote_configured": False,
-        "remote_connected": False,
-        "installed_skill_count": 0,
+    session_skills = await engine.list_session_skills(session_id)
+    assert {item["skill_id"] for item in session_skills} == {
+        "finance/close",
+        *builtin_ids,
     }
-    assert await engine.list_session_skills(session_id) == [
-        {
-            "skill_id": "builtin/skill-registry",
-            "display_name": "Skill Registry 探索指南",
-            "dir_name": "builtin/skill-registry",
-            "description": "内置技能",
-            "path": str(session_skill_path),
-            "references": [],
-            "local": True,
-        }
-    ]
-    assert engine.list_skills() == [
-        {
-            "skill_id": "builtin/skill-registry",
-            "display_name": "Skill Registry 探索指南",
-            "dir_name": "builtin/skill-registry",
-            "description": "内置技能",
-            "path": str(local_skill_path),
-            "references": [],
-            "local": True,
-        }
-    ]
-    assert engine.search_skills("builtin/skill-registry") == [
-        {
-            "skill_id": "builtin/skill-registry",
-            "display_name": "Skill Registry 探索指南",
-            "dir_name": "builtin/skill-registry",
-            "description": "内置技能",
-            "local": True,
-        }
-    ]
-
-
-def test_resolve_builtin_skills_dir_from_git_root(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    repo_root = tmp_path / "repo"
-    helpers_file = repo_root / "host" / "src" / "blade_agent" / "host" / "_engine_helpers.py"
-    helpers_file.parent.mkdir(parents=True)
-    helpers_file.write_text("", encoding="utf-8")
-    (repo_root / ".git").write_text("gitdir: /tmp/worktree\n", encoding="utf-8")
-    builtin_dir = repo_root / "core" / "builtin_skills"
-    builtin_dir.mkdir(parents=True)
-
-    monkeypatch.setattr(helpers_module, "__file__", str(helpers_file))
-
-    assert helpers_module.resolve_builtin_skills_dir() == builtin_dir
+    assert {item["skill_id"] for item in engine.list_skills()} == {
+        "finance/close",
+        *builtin_ids,
+    }
+    assert engine.search_skills("月结")[0]["skill_id"] == "finance/close"

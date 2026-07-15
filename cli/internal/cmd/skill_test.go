@@ -71,6 +71,37 @@ func TestSkillUseRendersToolsAndContent(t *testing.T) {
 	}
 }
 
+func TestSkillUpdateUsesSessionScopedEndpoint(t *testing.T) {
+	var method, path string
+	var body skillUseRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method = r.Method
+		path = r.URL.Path
+		decodeJSON(t, r, &body)
+		writeJSON(t, w, skillUpdateResp{
+			Updated: true, SkillID: "org/data-analysis", Description: "最新版",
+		})
+	}))
+	t.Cleanup(server.Close)
+
+	t.Setenv(envSessionID, "session-1")
+	out, err := runRootForTest(t, server.URL, "skill", "update", "org/data-analysis")
+	if err != nil {
+		t.Fatalf("execute skill update: %v", err)
+	}
+	if method != http.MethodPost || path != "/api/sessions/session-1/skills:update" {
+		t.Fatalf("request = %s %s", method, path)
+	}
+	if body.Skill != "org/data-analysis" {
+		t.Fatalf("body = %+v", body)
+	}
+	for _, want := range []string{"已更新：org/data-analysis", "blade skill use org/data-analysis"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q: %s", want, out)
+		}
+	}
+}
+
 func TestSkillUseRendersSchemaObjectSignature(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(t, w, skillUseResp{

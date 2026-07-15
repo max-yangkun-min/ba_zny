@@ -67,7 +67,6 @@ AUTO_TITLE_AFTER_USER_MESSAGES = 1
 AUTO_TITLE_REFRESH_EVERY = 3
 
 
-
 def count_user_message_entries(entries: list[dict[str, Any]]) -> int:
     n = 0
     for entry in entries:
@@ -79,7 +78,9 @@ def count_user_message_entries(entries: list[dict[str, Any]]) -> int:
     return n
 
 
-def _apply_session_setup_snapshot(session_manager: Any, session_id: str, solution: Solution) -> Solution:
+def _apply_session_setup_snapshot(
+    session_manager: Any, session_id: str, solution: Solution
+) -> Solution:
     read_snapshot = getattr(session_manager, "read_session_setup_snapshot", None)
     if read_snapshot is None:
         return solution
@@ -91,14 +92,22 @@ def _apply_session_setup_snapshot(session_manager: Any, session_id: str, solutio
     if not isinstance(biz_role_id, str) or not isinstance(prompt_source, str):
         return solution
     setup_dir_value = snapshot.get("role_setup_dir")
-    setup_dir = Path(setup_dir_value) if isinstance(setup_dir_value, str) else solution.source_dir
+    setup_dir = (
+        Path(setup_dir_value)
+        if isinstance(setup_dir_value, str)
+        else solution.source_dir
+    )
     role = BizRole(
         id=biz_role_id,
         name=str(snapshot.get("biz_role_name") or biz_role_id),
         version=str(snapshot.get("biz_role_version") or ""),
         setup_dir=setup_dir,
-        layout_type=str(snapshot.get("layout_type")) if isinstance(snapshot.get("layout_type"), str) else None,
-        initial_mode=str(snapshot.get("initial_mode")) if isinstance(snapshot.get("initial_mode"), str) else None,
+        layout_type=str(snapshot.get("layout_type"))
+        if isinstance(snapshot.get("layout_type"), str)
+        else None,
+        initial_mode=str(snapshot.get("initial_mode"))
+        if isinstance(snapshot.get("initial_mode"), str)
+        else None,
         initial_message=(
             str(snapshot.get("initial_message"))
             if isinstance(snapshot.get("initial_message"), str)
@@ -127,9 +136,13 @@ def _build_virtual_solution_from_session_setup_snapshot(
     prompt_source = snapshot.get("prompt_source")
     if not isinstance(prompt_source, str) or not prompt_source.strip():
         return None, None
-    solution_id = str(snapshot.get("solution_id") or "prod_agent").strip() or "prod_agent"
+    solution_id = (
+        str(snapshot.get("solution_id") or "prod_agent").strip() or "prod_agent"
+    )
     biz_role_id = str(snapshot.get("biz_role_id") or "default").strip() or "default"
-    biz_role_name = str(snapshot.get("biz_role_name") or biz_role_id).strip() or biz_role_id
+    biz_role_name = (
+        str(snapshot.get("biz_role_name") or biz_role_id).strip() or biz_role_id
+    )
     setup_dir_value = snapshot.get("role_setup_dir")
     setup_dir = Path(setup_dir_value) if isinstance(setup_dir_value, str) else Path(".")
     role = BizRole(
@@ -219,6 +232,7 @@ def build_auto_title_conversation_excerpt(
         parts.append(f"助手：{atext or '（空）'}")
     return "\n".join(parts)
 
+
 _CHILD_AGENT_ASKUSER_INSTRUCTION = (
     "重要说明：你是一个子智能体。你的文本输出只会作为任务结论返回给父智能体，用户不会直接看到。"
     "如果你需要向用户提问、确认信息或请求澄清，必须调用 AskUserQuestion 工具；这是你与用户沟通的唯一渠道。"
@@ -249,8 +263,12 @@ def build_sandbox_config(
         temp_cpu_shares=getattr(host_config, "sandbox_temp_cpu_shares", 512),
         temp_storage_size=getattr(host_config, "sandbox_temp_storage_size", "5G"),
         persistent_mem_limit=getattr(host_config, "sandbox_persistent_mem_limit", "4g"),
-        persistent_cpu_shares=getattr(host_config, "sandbox_persistent_cpu_shares", 1024),
-        persistent_storage_size=getattr(host_config, "sandbox_persistent_storage_size", "8G"),
+        persistent_cpu_shares=getattr(
+            host_config, "sandbox_persistent_cpu_shares", 1024
+        ),
+        persistent_storage_size=getattr(
+            host_config, "sandbox_persistent_storage_size", "8G"
+        ),
         pids_limit=getattr(host_config, "sandbox_pids_limit", 512),
         browser_mirror_enabled=getattr(host_config, "sandbox_browser_mirror_enabled", False),
         browser_seccomp=getattr(host_config, "sandbox_browser_seccomp", "unconfined"),
@@ -261,25 +279,6 @@ def build_sandbox_config(
             host_config, "sandbox_browser_profile_ttl", "168h"
         ),
     )
-
-
-def resolve_builtin_skills_dir() -> Path | None:
-    """Locate the builtin_skills directory shipped with core.
-
-    Search order:
-    1. Walk up from this file until we hit a directory that has ``core/builtin_skills/``.
-       This works both in dev checkouts (where the matching ancestor also has ``.git``)
-       and in installed/containerized layouts (e.g. ``/app/core/builtin_skills``),
-       where ``.git`` is absent but the ``core`` tree is shipped alongside the
-       installed Python packages.
-    """
-    current = Path(__file__).resolve().parent
-    while current != current.parent:
-        candidate = current / "core" / "builtin_skills"
-        if candidate.is_dir():
-            return candidate
-        current = current.parent
-    return None
 
 
 def sync_session_skills(user_workspace: Path, registry: Any) -> list[str]:
@@ -319,14 +318,17 @@ def _memory_visible_message(message: dict[str, Any]) -> dict[str, Any]:
     return visible
 
 
-def write_session_skill_sources_manifest(skill_root: Path, synced_from_sources: list[str]) -> None:
+def write_session_skill_sources_manifest(
+    skill_root: Path, synced_from_sources: list[str]
+) -> None:
     skill_root.mkdir(parents=True, exist_ok=True)
     manifest = {
         "version": 1,
         "synced_from_sources": synced_from_sources,
-        "last_sync": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace(
-            "+00:00", "Z"
-        ),
+        "last_sync": datetime.now(timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z"),
     }
     (skill_root / ".sources.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
@@ -341,20 +343,20 @@ def read_session_skill_sources_manifest(skill_root: Path) -> set[str]:
     try:
         payload = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
-        logger.warning("failed to read session skill manifest: %s", manifest_path, exc_info=True)
+        logger.warning(
+            "failed to read session skill manifest: %s", manifest_path, exc_info=True
+        )
         return set()
 
     entries = payload.get("synced_from_sources")
     if not isinstance(entries, list):
         return set()
-    return {
-        item.strip()
-        for item in entries
-        if isinstance(item, str) and item.strip()
-    }
+    return {item.strip() for item in entries if isinstance(item, str) and item.strip()}
 
 
-def _find_session_skill(skill_registry: Any, session_skill_root: Path, skill_id: str) -> Any | None:
+def _find_session_skill(
+    skill_registry: Any, session_skill_root: Path, skill_id: str
+) -> Any | None:
     for meta in skill_registry.get_session_skills(session_skill_root):
         if skill_id in meta.aliases():
             return meta
@@ -473,10 +475,14 @@ async def maybe_generate_session_title(
         else None
     )
     from .eval_headers import ROOT_AGENT_ID, merge_eval_headers
+
     config = config.with_extra_headers(
         merge_eval_headers(
-            headers, trace_session_id,
-            agent_id=ROOT_AGENT_ID, agent_kind="main", call_role="meta:title",
+            headers,
+            trace_session_id,
+            agent_id=ROOT_AGENT_ID,
+            agent_kind="main",
+            call_role="meta:title",
         )
     )
 
@@ -502,11 +508,10 @@ async def maybe_generate_session_title(
         return fallback_title
     title = title.splitlines()[0].strip()
     title = re.sub(r"^\s*(?:标题|title)\s*[:：-]\s*", "", title, flags=re.IGNORECASE)
-    title = title.strip("\"'`""''「」『』[]()（）【】<>《》")
+    title = title.strip("\"'`''「」『』[]()（）【】<>《》")
     title = re.sub(r"\s+", " ", title).strip().rstrip("。．.!！？?：:;,，；")
     title = title[:28].strip()
     return title or fallback_title
-
 
 
 class EngineHelperMixin:
@@ -519,7 +524,9 @@ class EngineHelperMixin:
         if not is_file_checkpoints_enabled():
             return False
         info = self._session_manager.index.get(session_id)
-        return bool(info and getattr(info, "solution_id", None) == SKILL_EDITOR_SOLUTION_ID)
+        return bool(
+            info and getattr(info, "solution_id", None) == SKILL_EDITOR_SOLUTION_ID
+        )
 
     def _file_snapshot_store(self, session_id: str) -> FileSnapshotStore:
         root = self._session_manager.blade_meta_dir(session_id) / "file-snapshots"
@@ -554,10 +561,16 @@ class EngineHelperMixin:
             return
         try:
             self._file_snapshot_store(session_id).snapshot(
-                self._skill_data_dir(session_id), tip or ROOT_SNAPSHOT_KEY, overwrite=True
+                self._skill_data_dir(session_id),
+                tip or ROOT_SNAPSHOT_KEY,
+                overwrite=True,
             )
         except Exception:
-            logger.warning("resnapshot after code restore failed session=%s", session_id, exc_info=True)
+            logger.warning(
+                "resnapshot after code restore failed session=%s",
+                session_id,
+                exc_info=True,
+            )
 
     def _restore_skill_files(self, session_id: str, target: str | None) -> bool:
         """Reconcile skill_data/ to the nearest snapshot at/above ``target``.
@@ -619,7 +632,9 @@ class EngineHelperMixin:
         messages = context_builder.build_llm_context(branch_tip=branch_tip)
         session_config = self._session_manager.get_session_config(session_id)
         profile = self.resolve_model_profile(session_config.model)
-        context_window = profile.context_window if profile.context_window > 0 else 128_000
+        context_window = (
+            profile.context_window if profile.context_window > 0 else 128_000
+        )
         return {
             "tokens_used": estimate_tokens(
                 messages,
@@ -736,7 +751,11 @@ class EngineHelperMixin:
             try:
                 shutil.rmtree(backup_root)
             except Exception:
-                logger.warning("failed to remove resync backup directory: %s", backup_root)
+                logger.warning(
+                    "failed to remove resync backup directory: %s", backup_root
+                )
+
+        self._skill_registry.invalidate_session_skills(skill_root)
 
         return {
             "copied": len(copied_dirs),
@@ -779,14 +798,18 @@ class EngineHelperMixin:
                 "",
             )
             all_entries = history.entries()
-            excerpt = build_auto_title_conversation_excerpt(all_entries, recent=is_title_refresh)
+            excerpt = build_auto_title_conversation_excerpt(
+                all_entries, recent=is_title_refresh
+            )
             first_user_for_fallback = ""
             for entry in all_entries:
                 if entry.get("kind") != "message":
                     continue
                 msg = entry.get("message")
                 if isinstance(msg, dict) and msg.get("role") == "user":
-                    first_user_for_fallback = extract_message_text(msg.get("content", ""))
+                    first_user_for_fallback = extract_message_text(
+                        msg.get("content", "")
+                    )
                     break
             if not first_user_for_fallback.strip():
                 first_user_for_fallback = extract_message_text(message)

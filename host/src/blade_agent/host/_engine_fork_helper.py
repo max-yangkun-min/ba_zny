@@ -71,6 +71,7 @@ def _build_parent_history_summary(history: list[dict[str, Any]]) -> str:
         if tool_name in ("Read", "builtin:Read"):
             try:
                 import json as _json
+
                 a = _json.loads(args_str)
                 file_path = a.get("file_path") or a.get("path", "?")
             except Exception:
@@ -79,6 +80,7 @@ def _build_parent_history_summary(history: list[dict[str, Any]]) -> str:
         elif tool_name in ("Write", "builtin:Write", "Edit", "builtin:Edit"):
             try:
                 import json as _json
+
                 a = _json.loads(args_str)
                 file_path = a.get("file_path") or a.get("path", "?")
             except Exception:
@@ -88,17 +90,22 @@ def _build_parent_history_summary(history: list[dict[str, Any]]) -> str:
         elif tool_name in ("Agent", "fork:Agent"):
             try:
                 import json as _json
+
                 a = _json.loads(args_str)
                 desc = a.get("description", "")
                 skill = a.get("skill_id", "")
             except Exception:
                 desc, skill = "", ""
             label = f"技能 [{skill}]" if skill else f"任务「{desc}」"
-            result_preview = result_raw[:300] + "..." if len(result_raw) > 300 else result_raw
+            result_preview = (
+                result_raw[:300] + "..." if len(result_raw) > 300 else result_raw
+            )
             lines.append(f"{seq}. `Agent` 派生子智能体执行{label}")
             lines.append(f"   结果摘要：{result_preview}")
         else:
-            result_preview = result_raw[:200] + "..." if len(result_raw) > 200 else result_raw
+            result_preview = (
+                result_raw[:200] + "..." if len(result_raw) > 200 else result_raw
+            )
             lines.append(f"{seq}. `{tool_name}({args_preview})`")
             lines.append(f"   → {result_preview}")
 
@@ -107,8 +114,7 @@ def _build_parent_history_summary(history: list[dict[str, Any]]) -> str:
     return (
         "# 父智能体操作历史\n\n"
         "以下是父智能体在派生你之前已完成的操作摘要。"
-        "如需查看详细内容，可用 `Read` 工具读取相关文件。\n\n"
-        + "\n".join(lines)
+        "如需查看详细内容，可用 `Read` 工具读取相关文件。\n\n" + "\n".join(lines)
     )
 
 
@@ -117,6 +123,7 @@ async def spawn_fork_agent(
     request: Any,
     session_manager: Any,
     skill_registry: Any,
+    builtin_skills: list[Any] | None = None,
     solution_registry: Any | None = None,
     prompt_builder: Any,
     llm: LLMClientProtocol,
@@ -156,15 +163,21 @@ async def spawn_fork_agent(
     prompt_biz_role_id = getattr(session_info, "biz_role_id", None)
     if resolved_kind == "solution":
         if solution_registry is None:
-            return ToolResult(output="solution registry is not available", is_error=True)
+            return ToolResult(
+                output="solution registry is not available", is_error=True
+            )
         else:
             solution = solution_registry.get(resolved_id)
-            solution = _apply_session_setup_snapshot(session_manager, session_id, solution)
+            solution = _apply_session_setup_snapshot(
+                session_manager, session_id, solution
+            )
     else:
         template = TEMPLATES[TemplateId(resolved_id)]
-    virtual_solution, virtual_biz_role_id = _build_virtual_solution_from_session_setup_snapshot(
-        session_manager,
-        session_id,
+    virtual_solution, virtual_biz_role_id = (
+        _build_virtual_solution_from_session_setup_snapshot(
+            session_manager,
+            session_id,
+        )
     )
     if virtual_solution is not None:
         template = None
@@ -182,14 +195,19 @@ async def spawn_fork_agent(
                 request.skill_id,
             )
             if meta is None:
-                return ToolResult(output=f"skill '{request.skill_id}' is not available in this solution", is_error=True)
+                return ToolResult(
+                    output=f"skill '{request.skill_id}' is not available in this solution",
+                    is_error=True,
+                )
             skill_body = Path(meta.md_path).read_text(encoding="utf-8")
         else:
             try:
                 skill_body = skill_registry.get_body(request.skill_id)
             except Exception:
                 skill_body = ""
-        skill_layer = f"<skill-context>\n{skill_body}\n</skill-context>" if skill_body else None
+        skill_layer = (
+            f"<skill-context>\n{skill_body}\n</skill-context>" if skill_body else None
+        )
 
     # Inject memories for child agent via Coordinator
     memories_text = ""
@@ -203,8 +221,10 @@ async def spawn_fork_agent(
         if mem_result["injected"]:
             logger.info(
                 "[Memory:注入] fork skill=%s 注入 %d 条记忆（技能 %d + 通用 %d）",
-                request.skill_id, len(mem_result["injected"]),
-                len(mem_result["skill_memories"]), len(mem_result["general_memories"]),
+                request.skill_id,
+                len(mem_result["injected"]),
+                len(mem_result["skill_memories"]),
+                len(mem_result["general_memories"]),
             )
 
     sandbox_ports = build_sandbox_port_mappings(
@@ -212,6 +232,17 @@ async def spawn_fork_agent(
         session_id,
         session_access_host_resolver,
     )
+    get_session_skills = getattr(skill_registry, "get_session_skills", None)
+    get_skill_root = getattr(session_manager, "sandbox_skill_root", None)
+    skills = (
+        get_session_skills(get_skill_root(session_id))
+        if callable(get_session_skills) and callable(get_skill_root)
+        else []
+    )
+    seen_skill_ids = {meta.skill_id for meta in (builtin_skills or [])}
+    skills = list(builtin_skills or []) + [
+        meta for meta in skills if meta.skill_id not in seen_skill_ids
+    ]
     prompt = prompt_builder.build_prompt(
         template=template,
         solution=solution,
@@ -221,6 +252,7 @@ async def spawn_fork_agent(
         mode=session_manager.mode_manager.get_spec(request.context.mode),
         base_prompt=DEFAULT_CHILD_AGENT_BASE_PROMPT,
         tools=request.tool_registry.list_tools(),
+        skills=skills,
         memory=memories_text,
         cwd=to_display_cwd(user_workspace, home_alias=True),
         user_workspace=user_workspace,
@@ -228,7 +260,9 @@ async def spawn_fork_agent(
     )
     system_prompt = prompt.system_prompt
     if skill_layer:
-        system_prompt = "\n\n".join(part for part in (system_prompt, skill_layer) if part)
+        system_prompt = "\n\n".join(
+            part for part in (system_prompt, skill_layer) if part
+        )
 
     user_prompt_parts: list[str] = []
     if parent_history_summary:
@@ -253,8 +287,11 @@ async def spawn_fork_agent(
     # 评测可观测性：fork 子 agent 是独立 agent 实例（agent_id = loop_name）
     # 父 agent_id 取自 request.context.loop_name；call_role 仍是 "main"（在 fork 视角它就是 main）。
     from .eval_headers import agent_id_from_loop_name, merge_eval_headers
+
     child_agent_id = agent_id_from_loop_name(loop_name)
-    parent_agent_id = agent_id_from_loop_name(getattr(request.context, "loop_name", None))
+    parent_agent_id = agent_id_from_loop_name(
+        getattr(request.context, "loop_name", None)
+    )
     eval_extra = merge_eval_headers(
         child_trace_context,
         session_id,
@@ -327,7 +364,9 @@ async def spawn_fork_agent(
                 pause_tool_data=child_pause_tool,
             )
             if request.context.persist_entry is not None:
-                request.context.persist_entry(request.context.loop_name, child_pause_entry)
+                request.context.persist_entry(
+                    request.context.loop_name, child_pause_entry
+                )
             else:
                 history_store = session_manager.history_store(session_id)
                 history_store.append(child_pause_entry)
@@ -354,16 +393,22 @@ async def spawn_fork_agent(
                         llm_config=llm_config,
                         mode=request.context.mode,
                         cwd=str(user_workspace),
-                        max_turns_remaining=max(request.max_turns - result.turns_used, 0),
+                        max_turns_remaining=max(
+                            request.max_turns - result.turns_used, 0
+                        ),
                         parent_trace_context=(
                             dict(request.context.trace_context)
                             if request.context.trace_context is not None
                             else None
                         ),
                         initial_user_prompt=request.prompt,
-                        parent_llm_history_snapshot=[dict(message) for message in parent_llm_history],
+                        parent_llm_history_snapshot=[
+                            dict(message) for message in parent_llm_history
+                        ],
                         pause_tool=child_pause_tool,
-                        runtime_tool_names=frozenset(request.tool_registry.list_runtime_names()),
+                        runtime_tool_names=frozenset(
+                            request.tool_registry.list_runtime_names()
+                        ),
                         dynamic_tool_entries=dynamic_entries,
                         include_providers=request.include_providers,
                         exclude_tools=request.exclude_tools,

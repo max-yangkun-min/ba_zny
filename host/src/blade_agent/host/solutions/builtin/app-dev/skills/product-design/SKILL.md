@@ -4,7 +4,7 @@ description: >-
   当用户明确要求梳理产品方向、澄清需求、设计用户流程、定义验收标准、编写或更新 PRD 时使用；
   普通应用开发、用户已要求直接实现、或只需修改现有界面时不要自动触发。
 metadata:
-  blade_builtin: true
+  blade_builtin: false
 ---
 
 # 产品设计

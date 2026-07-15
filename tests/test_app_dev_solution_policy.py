@@ -5,26 +5,22 @@ from pathlib import Path
 import yaml
 
 
-APP_DEV = Path(
-    "host/src/blade_agent/host/solutions/builtin/app-dev"
-)
+APP_DEV = Path("host/src/blade_agent/host/solutions/builtin/app-dev")
 
 
-def test_app_dev_role_keeps_only_outcome_workflow_skill() -> None:
+def test_app_dev_role_keeps_workflow_and_product_design_skills() -> None:
     role = yaml.safe_load(
         (APP_DEV / "roles/default/role.yaml").read_text(encoding="utf-8")
     )
 
-    assert role["local_skills"] == ["agent_board"]
+    assert role["local_skills"] == ["agent_board", "product-design"]
     assert role["imported_skills"] == []
 
 
 def test_app_dev_has_no_unreferenced_local_skills() -> None:
-    skill_dirs = {
-        path.name for path in (APP_DEV / "skills").iterdir() if path.is_dir()
-    }
+    skill_dirs = {path.name for path in (APP_DEV / "skills").iterdir() if path.is_dir()}
 
-    assert skill_dirs == {"agent_board"}
+    assert skill_dirs == {"agent_board", "product-design"}
 
 
 def test_app_dev_uses_hub_templates_only() -> None:

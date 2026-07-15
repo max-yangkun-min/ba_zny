@@ -63,6 +63,7 @@ from .session_asset_store import SessionAssetStore
 from .sessions import ModeId, PayloadLogStore, SessionInfo, SessionManager
 from .solutions import Solution, SolutionRegistry
 from .skills import SkillRegistry
+from .skills.builtin_source import builtin_skill_metas
 from .skills.use_service import SkillUseService
 from .tool_host import (
     ToolRegistry,
@@ -147,6 +148,7 @@ class Engine(
             source_paths=self._skill_source_paths,
             download_cache_path=self._download_cache_path,
         )
+        self._builtin_skills = builtin_skill_metas()
         mark_stage("skill_registry")
         self._solution_registry_generation = 0
         # 用户态/发布的 solution 落到系统用户的个人电脑目录,与 builtin 一同被注册。
@@ -267,6 +269,7 @@ class Engine(
                 on_first_skill_use=self._maybe_bind_first_skill,
                 env_resolver=self._resolve_tool_env,
                 event_handler_resolver=self._event_handler_for_session,
+                builtin_skills=self._builtin_skills,
             )
         mark_stage("skill_use_service")
         self._pending_user_message_drainer: Callable[[str], Callable[[], list[str]]] | None = None
@@ -325,14 +328,8 @@ class Engine(
             sandbox_agents_md_resolver=getattr(
                 self._execution_runtime, "sandbox_agents_md_for_session", None
             ),
-            sandbox_skills_resolver=getattr(
-                self._execution_runtime, "sandbox_skills_for_session", None
-            ),
+            builtin_skills=self._builtin_skills,
             session_access_host_resolver=self._resolve_session_access_host,
-            auto_skill_downloader=lambda sid, token: self.auto_download_installed_skills_for_session(
-                sid,
-                registry_token=token,
-            ),
         )
         mark_stage("chat_orchestrator")
         self.chat = _ChatService(self)

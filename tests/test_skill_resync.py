@@ -31,10 +31,7 @@ def _make_engine(
     tmp_path: Path,
     *,
     source_paths: list[Path] | tuple[Path, ...],
-    builtin_root: Path | None,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> Engine:
-    monkeypatch.setattr(engine_helpers, "resolve_builtin_skills_dir", lambda: builtin_root)
     return Engine(
         skill_source_paths=source_paths,
         workspace_path=tmp_path / "workspace",
@@ -58,7 +55,7 @@ def test_resync_session_skills_happy_path_refreshes_latest_source(
         "finance/close",
         "旧版说明",
     )
-    engine = _make_engine(tmp_path, source_paths=[source_root], builtin_root=None, monkeypatch=monkeypatch)
+    engine = _make_engine(tmp_path, source_paths=[source_root])
 
     session_id = engine.create_session("demo", template_id=TemplateId.SHIP_ATTACK)
     skill_root = engine.session_manager.skill_root(session_id)
@@ -89,12 +86,17 @@ def test_resync_session_skills_preserves_non_manifest_directories(
         "finance/close",
         "源技能",
     )
-    engine = _make_engine(tmp_path, source_paths=[source_root], builtin_root=None, monkeypatch=monkeypatch)
+    engine = _make_engine(tmp_path, source_paths=[source_root])
 
     session_id = engine.create_session("demo", template_id=TemplateId.SHIP_ATTACK)
     skill_root = engine.session_manager.skill_root(session_id)
     partner_dir = skill_root / make_skill_disk_path("partner", "bundle")
-    _write_skill_doc(skill_root, make_skill_disk_path("partner", "bundle"), "partner/bundle", "合作方技能")
+    _write_skill_doc(
+        skill_root,
+        make_skill_disk_path("partner", "bundle"),
+        "partner/bundle",
+        "合作方技能",
+    )
 
     (skill_dir / "SKILL.md").write_text(
         "---\nname: finance/close\ndescription: 源技能已更新\n---\nbody\n",
@@ -105,45 +107,9 @@ def test_resync_session_skills_preserves_non_manifest_directories(
 
     assert result == {"copied": 1, "removed": 1, "preserved": 1}
     assert (partner_dir / "SKILL.md").is_file()
-    assert "源技能已更新" in (skill_root / make_skill_disk_path("finance", "close") / "SKILL.md").read_text(
-        encoding="utf-8"
-    )
-
-
-def test_resync_session_skills_preserves_builtin_skills(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    builtin_root = tmp_path / "builtin"
-    _write_skill_doc(builtin_root, make_skill_disk_path("builtin", "ops"), "builtin/ops", "内置技能")
-    source_root = tmp_path / "skills"
-    skill_dir = _write_skill_doc(
-        source_root,
-        make_skill_disk_path("finance", "close"),
-        "finance/close",
-        "源技能",
-    )
-    engine = _make_engine(
-        tmp_path,
-        source_paths=[source_root],
-        builtin_root=builtin_root,
-        monkeypatch=monkeypatch,
-    )
-
-    session_id = engine.create_session("demo", template_id=TemplateId.SHIP_ATTACK)
-    skill_root = engine.session_manager.skill_root(session_id)
-
-    (skill_dir / "SKILL.md").write_text(
-        "---\nname: finance/close\ndescription: 源技能已更新\n---\nbody\n",
-        encoding="utf-8",
-    )
-
-    result = engine.resync_session_skills(session_id)
-
-    # builtin skills are now deployed to global agent home, not session skill root,
-    # so preserved=0 (no builtin in session dir to preserve)
-    assert result == {"copied": 1, "removed": 1, "preserved": 0}
-    assert (skill_root / make_skill_disk_path("finance", "close") / "SKILL.md").is_file()
+    assert "源技能已更新" in (
+        skill_root / make_skill_disk_path("finance", "close") / "SKILL.md"
+    ).read_text(encoding="utf-8")
 
 
 def test_resync_session_skills_keeps_old_state_when_copy_fails(
@@ -157,7 +123,7 @@ def test_resync_session_skills_keeps_old_state_when_copy_fails(
         "finance/close",
         "旧版说明",
     )
-    engine = _make_engine(tmp_path, source_paths=[source_root], builtin_root=None, monkeypatch=monkeypatch)
+    engine = _make_engine(tmp_path, source_paths=[source_root])
 
     session_id = engine.create_session("demo", template_id=TemplateId.SHIP_ATTACK)
     skill_root = engine.session_manager.skill_root(session_id)
@@ -189,7 +155,7 @@ def test_resync_session_skills_returns_noop_when_no_source_paths(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    engine = _make_engine(tmp_path, source_paths=[], builtin_root=None, monkeypatch=monkeypatch)
+    engine = _make_engine(tmp_path, source_paths=[])
 
     session_id = engine.create_session("demo", template_id=TemplateId.SHIP_ATTACK)
 

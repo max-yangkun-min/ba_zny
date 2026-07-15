@@ -58,12 +58,18 @@ def _blade_os_http_client(base_url: str, service_token: str) -> Any:
 
     with _blade_os_client_lock:
         if _blade_os_client is None:
-            headers = {"Authorization": f"Bearer {service_token}"} if service_token else {}
-            _blade_os_client = httpx.Client(base_url=base_url, timeout=5, headers=headers)
+            headers = (
+                {"Authorization": f"Bearer {service_token}"} if service_token else {}
+            )
+            _blade_os_client = httpx.Client(
+                base_url=base_url, timeout=5, headers=headers
+            )
         return _blade_os_client
 
 
-def _resolve_user_home_uncached(user_id: str, base_url: str, service_token: str) -> Path | None:
+def _resolve_user_home_uncached(
+    user_id: str, base_url: str, service_token: str
+) -> Path | None:
     try:
         client = _blade_os_http_client(base_url, service_token)
         resp = client.get(f"/api/v1/internal/resolve-user?sub={user_id}")
@@ -80,7 +86,8 @@ def _resolve_user_home_uncached(user_id: str, base_url: str, service_token: str)
         logger.error(
             "用户文件目录不存在: %s — blade-os 已配置(BLADE_OS_BASE_URL=%s)但共享目录未挂载，"
             "sandbox 将无法与文件管理器共享文件。请检查 box-deploy 是否挂载了 /opt/box/files。",
-            path, base_url,
+            path,
+            base_url,
         )
         return None
     return path
@@ -115,7 +122,6 @@ def _resolve_user_home_host_path(session: Any | None) -> Path | None:
 
 
 class EngineRuntimeMixin:
-
     async def warmup_user_sandbox(
         self,
         user_id: str,
@@ -133,7 +139,9 @@ class EngineRuntimeMixin:
             ready_until = self._sandbox_warmup_ready_until = {}
         key = (user_id, sandbox_type)
         if ready_until.get(key, 0.0) > now:
-            logger.debug("sandbox warmup ready-cache hit: user=%s source=%s", user_id, source)
+            logger.debug(
+                "sandbox warmup ready-cache hit: user=%s source=%s", user_id, source
+            )
             return
 
         tasks = getattr(self, "_sandbox_warmup_tasks", None)
@@ -141,7 +149,9 @@ class EngineRuntimeMixin:
             tasks = self._sandbox_warmup_tasks = {}
         existing = tasks.get(key)
         if existing is not None:
-            logger.debug("sandbox warmup singleflight hit: user=%s source=%s", user_id, source)
+            logger.debug(
+                "sandbox warmup singleflight hit: user=%s source=%s", user_id, source
+            )
             await existing
             return
 
@@ -214,7 +224,11 @@ class EngineRuntimeMixin:
         try:
             return self._session_api_key_resolver(session_id)
         except Exception:
-            logger.warning("session api key resolver failed for session %s", session_id, exc_info=True)
+            logger.warning(
+                "session api key resolver failed for session %s",
+                session_id,
+                exc_info=True,
+            )
             return None
 
     def _get_session_llm(
@@ -229,6 +243,7 @@ class EngineRuntimeMixin:
         if self._session_api_key_resolver is None:
             return self._llm
         from .llm.session_client import SessionScopedLLMClient
+
         api_key = self._resolve_session_api_key(session_id)
         if not api_key:
             raise RuntimeError(
@@ -259,7 +274,9 @@ class EngineRuntimeMixin:
                 FileToolProvider(
                     runtime,
                     tool_result_image_mode=self._config.tool_result_image_mode,
-                    command_runner=runtime if isinstance(runtime, CommandRunner) else None,
+                    command_runner=runtime
+                    if isinstance(runtime, CommandRunner)
+                    else None,
                 ),
             )
         if isinstance(runtime, SkillRunner):
@@ -280,7 +297,9 @@ class EngineRuntimeMixin:
             self._tool_registry.register(
                 SearchToolProvider(
                     api_key=brave_key,
-                    base_url=os.environ.get("BRAVE_SEARCH_BASE_URL", "https://api.search.brave.com"),
+                    base_url=os.environ.get(
+                        "BRAVE_SEARCH_BASE_URL", "https://api.search.brave.com"
+                    ),
                 )
             )
         jina_key = os.environ.get("JINA_API_KEY", "").strip()
@@ -315,7 +334,9 @@ class EngineRuntimeMixin:
         if user_home_host_path is None and session is not None and session.user_id:
             user_home_host_path = self._session_manager.local_user_home(session.user_id)
         if user_home_host_path is not None and session is not None and session.user_id:
-            self._session_manager.register_user_home(session.user_id, user_home_host_path)
+            self._session_manager.register_user_home(
+                session.user_id, user_home_host_path
+            )
         # 注册 user_home 后重新计算 workspace，确保使用「智能助手工作空间/{session_id}」
         effective_root = (
             self._session_manager.sandbox_workspace_for_session(session_id)
@@ -324,12 +345,16 @@ class EngineRuntimeMixin:
         )
         return DockerSandboxProvider(
             effective_root,
-            bg_logs_dir=self._session_manager.bg_logs_dir(session_id) if session_id else None,
+            bg_logs_dir=self._session_manager.bg_logs_dir(session_id)
+            if session_id
+            else None,
             skills_root=self._sandbox_skills_root,
             image=self._config.sandbox_image,
             event_handler=self._event_handler,
             session_id=session_id,
-            config=build_sandbox_config(self._config, network_env=self._network_monitor.current),
+            config=build_sandbox_config(
+                self._config, network_env=self._network_monitor.current
+            ),
             user_id=session.user_id if session is not None else None,
             is_persistent=True,
             port_bindings=sandbox_ports,
@@ -382,6 +407,7 @@ class EngineRuntimeMixin:
             request=request,
             session_manager=self._session_manager,
             skill_registry=self._skill_registry,
+            builtin_skills=self._builtin_skills,
             solution_registry=self._solution_registry,
             prompt_builder=self._prompt_builder,
             llm=self._get_session_llm(request.context.session_id),
@@ -399,7 +425,9 @@ class EngineRuntimeMixin:
             ),
             on_child_pause=self._set_fork_pause_state,
             session_access_host_resolver=self._resolve_session_access_host,
-            tool_registry_token=self._resolve_session_registry_token(request.context.session_id),
+            tool_registry_token=self._resolve_session_registry_token(
+                request.context.session_id
+            ),
         )
 
     def _event_handler_for_session(self, session_id: str) -> EventHandler | None:
@@ -410,7 +438,9 @@ class EngineRuntimeMixin:
         return task is not None and not task.done()
 
     def _build_background_completion_message(self, status: dict[str, Any]) -> str:
-        task_id = str(status.get("id") or status.get("task_id") or "").strip() or "unknown"
+        task_id = (
+            str(status.get("id") or status.get("task_id") or "").strip() or "unknown"
+        )
         state = str(status.get("status") or "").strip() or "done"
         exit_code = status.get("exit_code")
         description = str(status.get("description") or "").strip()
@@ -424,7 +454,9 @@ class EngineRuntimeMixin:
             "</system-notification>"
         )
 
-    def _on_background_task_completed(self, session_id: str, status: dict[str, Any]) -> None:
+    def _on_background_task_completed(
+        self, session_id: str, status: dict[str, Any]
+    ) -> None:
         if self.get_session(session_id) is None:
             return
         if self._has_running_chat(session_id):
@@ -435,7 +467,9 @@ class EngineRuntimeMixin:
 
         async def _wake() -> None:
             try:
-                if self.get_session(session_id) is None or self._has_running_chat(session_id):
+                if self.get_session(session_id) is None or self._has_running_chat(
+                    session_id
+                ):
                     return
                 await self.chat(
                     session_id,
@@ -445,7 +479,9 @@ class EngineRuntimeMixin:
                 pending_title = self.take_pending_session_title(session_id)
                 pending_memory = self.take_pending_memory_extraction(session_id)
                 await self.finalize_pending_session_title(session_id, pending_title)
-                await self.finalize_pending_memory_extraction(session_id, pending_memory)
+                await self.finalize_pending_memory_extraction(
+                    session_id, pending_memory
+                )
             except RuntimeError as exc:
                 if "already running" not in str(exc):
                     logger.exception(

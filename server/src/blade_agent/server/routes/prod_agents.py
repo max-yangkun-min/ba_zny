@@ -120,7 +120,9 @@ def _iter_skill_dirs(root: Path) -> list[Path]:
     if not root.is_dir():
         return []
     skill_dirs: list[Path] = []
-    for candidate in sorted(root.rglob("SKILL.md"), key=lambda item: item.relative_to(root).as_posix()):
+    for candidate in sorted(
+        root.rglob("SKILL.md"), key=lambda item: item.relative_to(root).as_posix()
+    ):
         skill_dir = candidate.parent
         if "_common" in skill_dir.relative_to(root).parts:
             continue
@@ -236,17 +238,28 @@ def list_prod_agents(
     }
     try:
         agents = _as_items(
-            get_agent_platform_service().run_command_json(["agent", "list", "--output", "json"])
+            get_agent_platform_service().run_command_json(
+                ["agent", "list", "--output", "json"]
+            )
         )
         for item in agents:
-            runtime_id = str(item.get("runtime_id") or item.get("runtimeId") or "").strip()
+            runtime_id = str(
+                item.get("runtime_id") or item.get("runtimeId") or ""
+            ).strip()
             if not runtime_id:
                 continue
             runtime = _as_items(
-                get_agent_platform_service().run_command_json(["runtime", "list", "--output", "json"])
+                get_agent_platform_service().run_command_json(
+                    ["runtime", "list", "--output", "json"]
+                )
             )
-            matched_runtime = next((rt for rt in runtime if str(rt.get("id") or "").strip() == runtime_id), None)
-            if matched_runtime is None or not _match_provider(matched_runtime, "bladeai"):
+            matched_runtime = next(
+                (rt for rt in runtime if str(rt.get("id") or "").strip() == runtime_id),
+                None,
+            )
+            if matched_runtime is None or not _match_provider(
+                matched_runtime, "bladeai"
+            ):
                 continue
             if str(item.get("name") or "").strip() != "bladeai":
                 continue
@@ -254,7 +267,9 @@ def list_prod_agents(
             if env:
                 continue
             general_item["instantiated"] = True
-            general_item["instantiated_agent_id"] = str(item.get("id") or "").strip() or None
+            general_item["instantiated_agent_id"] = (
+                str(item.get("id") or "").strip() or None
+            )
             general_item["instantiated_agent"] = item
             break
     except HTTPException:
@@ -275,7 +290,11 @@ def list_solution_catalog() -> dict[str, list[dict[str, Any]]]:
                 "layout_type": solution.layout_type,
                 "initial_mode": solution.initial_mode,
                 "roles": [
-                    {"id": role.id, "name": role.name, "description": getattr(role, "description", "")}
+                    {
+                        "id": role.id,
+                        "name": role.name,
+                        "description": getattr(role, "description", ""),
+                    }
                     for role in solution.roles
                 ],
             }
@@ -371,24 +390,41 @@ def _workspace_ref_cache_get(cache_key: str) -> dict[str, Any] | None:
 
 def _workspace_ref_cache_set(cache_key: str, payload: dict[str, Any]) -> None:
     if len(_WORKSPACE_REFERENCES_CACHE) >= _WORKSPACE_REFERENCES_CACHE_MAX:
-        oldest_key = min(_WORKSPACE_REFERENCES_CACHE, key=lambda key: _WORKSPACE_REFERENCES_CACHE[key][0])
+        oldest_key = min(
+            _WORKSPACE_REFERENCES_CACHE,
+            key=lambda key: _WORKSPACE_REFERENCES_CACHE[key][0],
+        )
         _WORKSPACE_REFERENCES_CACHE.pop(oldest_key, None)
     _WORKSPACE_REFERENCES_CACHE[cache_key] = (time.monotonic(), payload)
 
 
 def _workspace_label(workspace: dict[str, Any]) -> str:
-    return str(workspace.get("name") or workspace.get("slug") or workspace.get("id") or "").strip() or "未命名工作区"
+    return (
+        str(
+            workspace.get("name") or workspace.get("slug") or workspace.get("id") or ""
+        ).strip()
+        or "未命名工作区"
+    )
 
 
 def _workspace_id(workspace: dict[str, Any]) -> str:
-    return str(workspace.get("id") or workspace.get("workspace_id") or workspace.get("slug") or "").strip()
+    return str(
+        workspace.get("id")
+        or workspace.get("workspace_id")
+        or workspace.get("slug")
+        or ""
+    ).strip()
 
 
 def _is_general_agent_instance(agent: dict[str, Any]) -> bool:
-    return str(agent.get("name") or "").strip() == "bladeai" and not _extract_custom_env(agent)
+    return str(
+        agent.get("name") or ""
+    ).strip() == "bladeai" and not _extract_custom_env(agent)
 
 
-def _is_agent_record_in_workspace(record: dict[str, Any], workspace_agents: list[dict[str, Any]]) -> bool:
+def _is_agent_record_in_workspace(
+    record: dict[str, Any], workspace_agents: list[dict[str, Any]]
+) -> bool:
     if str(record.get("id") or "") == GENERAL_BLADEAI_AGENT_ID:
         return any(_is_general_agent_instance(agent) for agent in workspace_agents)
     solution_id = str(record.get("solution_id") or "").strip()
@@ -397,7 +433,10 @@ def _is_agent_record_in_workspace(record: dict[str, Any], workspace_agents: list
         return False
     for agent in workspace_agents:
         env = _extract_custom_env(agent)
-        if env.get("BLADEAI_SOLUTION_ID") == solution_id and env.get("BLADEAI_BIZ_ROLE_ID") == biz_role_id:
+        if (
+            env.get("BLADEAI_SOLUTION_ID") == solution_id
+            and env.get("BLADEAI_BIZ_ROLE_ID") == biz_role_id
+        ):
             return True
     return False
 
@@ -416,8 +455,14 @@ def _match_provider(runtime: dict[str, Any], provider_key: str) -> bool:
 
 
 def _resolve_runtime_id(provider_key: str) -> str:
-    runtimes = _as_items(get_agent_platform_service().run_command_json(["runtime", "list", "--output", "json"]))
-    runtime = next((item for item in runtimes if _match_provider(item, provider_key)), None)
+    runtimes = _as_items(
+        get_agent_platform_service().run_command_json(
+            ["runtime", "list", "--output", "json"]
+        )
+    )
+    runtime = next(
+        (item for item in runtimes if _match_provider(item, provider_key)), None
+    )
     if runtime is None:
         raise HTTPException(404, f"runtime provider not found: {provider_key}")
     runtime_id = str(runtime.get("id") or "").strip()
@@ -452,7 +497,9 @@ def _align_with_agent_instances(items: list[dict[str, Any]]) -> list[dict[str, A
         return items
     try:
         agents = _as_items(
-            get_agent_platform_service().run_command_json(["agent", "list", "--output", "json"])
+            get_agent_platform_service().run_command_json(
+                ["agent", "list", "--output", "json"]
+            )
         )
     except HTTPException:
         return items
@@ -503,7 +550,9 @@ def _materialize_prod_agent_skills(
 ) -> None:
     skill_root = engine._session_manager.skill_root(session_id)
     skill_root.mkdir(parents=True, exist_ok=True)
-    embedded = record.skills_data_raw if isinstance(record.skills_data_raw, dict) else {}
+    embedded = (
+        record.skills_data_raw if isinstance(record.skills_data_raw, dict) else {}
+    )
     for skill_id, content in embedded.items():
         text = str(content or "").strip()
         if not skill_id or not text:
@@ -523,6 +572,7 @@ def _materialize_prod_agent_skills(
         if not content:
             continue
         _write_session_skill(skill_root, skill_name, content)
+    engine.skill_registry.invalidate_session_skills(skill_root)
 
 
 async def _run_prod_agent_init_script(
@@ -559,7 +609,9 @@ async def _run_prod_agent_init_script(
     output = _tail_text(result.output or "")
     if result.timed_out:
         raise HTTPException(422, f"初始化脚本执行超时。输出：{output}")
-    raise HTTPException(422, f"初始化脚本执行失败（exit_code={result.exit_code}）。输出：{output}")
+    raise HTTPException(
+        422, f"初始化脚本执行失败（exit_code={result.exit_code}）。输出：{output}"
+    )
 
 
 def _run_prod_agent_init_script_sync(
@@ -568,7 +620,9 @@ def _run_prod_agent_init_script_sync(
     session_id: str,
     init_script: str,
 ) -> None:
-    coro = _run_prod_agent_init_script(engine=engine, session_id=session_id, init_script=init_script)
+    coro = _run_prod_agent_init_script(
+        engine=engine, session_id=session_id, init_script=init_script
+    )
     try:
         asyncio.get_running_loop()
     except RuntimeError:
@@ -646,9 +700,13 @@ def get_prod_agent(
         return asdict(record)
 
     runtimes = _as_items(
-        get_agent_platform_service().run_command_json(["runtime", "list", "--output", "json"])
+        get_agent_platform_service().run_command_json(
+            ["runtime", "list", "--output", "json"]
+        )
     )
-    runtime = next((item for item in runtimes if _match_provider(item, provider_key)), None)
+    runtime = next(
+        (item for item in runtimes if _match_provider(item, provider_key)), None
+    )
     if runtime is None:
         raise HTTPException(404, f"runtime provider not found: {provider_key}")
     runtime_id = str(runtime.get("id") or "").strip()
@@ -656,11 +714,15 @@ def get_prod_agent(
         raise HTTPException(404, f"runtime id not found for provider: {provider_key}")
 
     agents = _as_items(
-        get_agent_platform_service().run_command_json(["agent", "list", "--include-archived", "--output", "json"])
+        get_agent_platform_service().run_command_json(
+            ["agent", "list", "--include-archived", "--output", "json"]
+        )
     )
     matched_agents = [
-        item for item in agents
-        if str(item.get("runtime_id") or item.get("runtimeId") or "").strip() == runtime_id
+        item
+        for item in agents
+        if str(item.get("runtime_id") or item.get("runtimeId") or "").strip()
+        == runtime_id
     ]
     if not matched_agents:
         raise HTTPException(404, f"agent not found for provider: {provider_key}")
@@ -691,7 +753,10 @@ def create_prod_agent(
         synced_skills_data[skill_id] = {
             "name": skill.get("name"),
             "description": skill.get("description"),
-            "preview_urls": skill.get("preview_urls") or skill.get("previewUrls") or skill.get("urls") or [],
+            "preview_urls": skill.get("preview_urls")
+            or skill.get("previewUrls")
+            or skill.get("urls")
+            or [],
         }
     record = get_agent_biz_role_store().create(
         user_id=auth.user_id,
@@ -701,7 +766,9 @@ def create_prod_agent(
         solution_id=body.solution_id.strip(),
         biz_role_id=body.biz_role_id.strip(),
         agent_template=body.agent_template.strip(),
-        initial_mode=body.initial_mode.strip() if isinstance(body.initial_mode, str) else None,
+        initial_mode=body.initial_mode.strip()
+        if isinstance(body.initial_mode, str)
+        else None,
         skills=normalized_skills,
         skills_data=synced_skills_data,
         skills_data_raw={str(k): str(v) for k, v in body.skills_data.items()},
@@ -753,7 +820,9 @@ def create_prod_agent(
     )
     result = asdict(updated)
     if instantiate_error:
-        result["create_warning"] = "模板数据已保存，但实例化失败，可稍后在列表中重试实例化。"
+        result["create_warning"] = (
+            "模板数据已保存，但实例化失败，可稍后在列表中重试实例化。"
+        )
     return result
 
 
@@ -873,7 +942,10 @@ def update_prod_agent(
         synced_skills_data[skill_id] = {
             "name": skill.get("name"),
             "description": skill.get("description"),
-            "preview_urls": skill.get("preview_urls") or skill.get("previewUrls") or skill.get("urls") or [],
+            "preview_urls": skill.get("preview_urls")
+            or skill.get("previewUrls")
+            or skill.get("urls")
+            or [],
         }
     try:
         record = get_agent_biz_role_store().update(
@@ -884,7 +956,9 @@ def update_prod_agent(
             solution_id=body.solution_id.strip(),
             biz_role_id=body.biz_role_id.strip(),
             agent_template=body.agent_template.strip(),
-            initial_mode=body.initial_mode.strip() if isinstance(body.initial_mode, str) else None,
+            initial_mode=body.initial_mode.strip()
+            if isinstance(body.initial_mode, str)
+            else None,
             skills=normalized_skills,
             skills_data=synced_skills_data,
             skills_data_raw={str(k): str(v) for k, v in body.skills_data.items()},
@@ -974,7 +1048,9 @@ def start_prod_agent_session(
                 "solution_id": route_solution_id,
                 "biz_role_id": snapshot_biz_role_id,
                 "biz_role_name": snapshot_biz_role_id,
-                "role_setup_dir": str(engine._session_manager.user_workspace(session_id)),
+                "role_setup_dir": str(
+                    engine._session_manager.user_workspace(session_id)
+                ),
                 "prompt_source": template_source,
                 "virtual_solution": True,
             },

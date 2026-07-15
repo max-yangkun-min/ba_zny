@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import shlex
@@ -24,7 +25,8 @@ from ..tool_host.skill import (
     SkillKernel,
     _is_validation_error,
 )
-from . import SkillRegistry
+from . import SkillMeta, SkillRegistry
+from .registry import _matches_query
 from .tools_ast import summarize_skill_tools, summarize_tools_entry
 
 logger = logging.getLogger(__name__)
@@ -116,7 +118,9 @@ class SkillNotInstalledError(SkillUseError):
 
     def __init__(self, skill: str) -> None:
         self.skill = skill
-        self.message = f"技能 '{skill}' 尚未安装，无法使用。请前往「能力中心」安装后再使用。"
+        self.message = (
+            f"技能 '{skill}' 尚未安装，无法使用。请前往「能力中心」安装后再使用。"
+        )
         super().__init__(self.message)
 
 
@@ -138,6 +142,7 @@ class SkillUseService:
         on_first_skill_use: Callable[[str, str], str | None] | None = None,
         env_resolver: EnvResolver | None = None,
         event_handler_resolver: Callable[[str], EventHandler | None] | None = None,
+        builtin_skills: list[SkillMeta] | None = None,
     ) -> None:
         self._kernel = SkillKernel(
             skill_registry,
@@ -152,8 +157,10 @@ class SkillUseService:
             registry_token_resolver=registry_token_resolver,
             on_first_skill_use=on_first_skill_use,
             env_resolver=env_resolver,
+            builtin_skills=builtin_skills,
         )
         self._skill_registry = skill_registry
+        self._builtin_skills = list(builtin_skills or [])
         self._registry_allowed_resolver = registry_allowed_resolver
         self._event_handler_resolver = event_handler_resolver
 
@@ -163,19 +170,37 @@ class SkillUseService:
             raise SkillArgumentError("q is required")
         context = self._context(session_id)
         session_workspace = self._kernel._session_workspace(context)
-        session_skill_root = self._kernel._session_skill_root(context, session_workspace)
+        session_skill_root = self._kernel._session_skill_root(
+            context, session_workspace
+        )
         registry_allowed = self._is_registry_allowed(session_id)
         registry_token = (
             self._kernel._registry_token_resolver(session_id)
             if self._kernel._registry_token_resolver and registry_allowed
             else None
         )
-        results = self._skill_registry.search(
-            q,
-            top_k=limit,
-            session_dir=session_skill_root,
-            registry_token=registry_token,
-            session_only=not registry_allowed,
+        results = [
+            meta
+            for meta in self._builtin_skills
+            if _matches_query(
+                q,
+                meta.skill_id,
+                meta.display_name,
+                meta._parsed_name,
+                meta.description,
+            )
+        ]
+        seen = {meta.skill_id for meta in results}
+        results.extend(
+            meta
+            for meta in self._skill_registry.search(
+                q,
+                top_k=limit + len(seen),
+                session_dir=session_skill_root,
+                registry_token=registry_token,
+                session_only=not registry_allowed,
+            )
+            if meta.skill_id not in seen
         )
         payload: dict[str, Any] = {
             "results": [
@@ -188,10 +213,71 @@ class SkillUseService:
             ]
         }
         if not registry_allowed:
-            payload["hint"] = (
-                "当前方案不允许搜索技能商店，只能使用会话内已有的技能。"
-            )
+            payload["hint"] = "当前方案不允许搜索技能商店，只能使用会话内已有的技能。"
         return payload
+
+    async def update_skill(self, session_id: str, skill: str) -> dict[str, Any]:
+        """Explicitly update one already-installed Skill in this session."""
+        requested = skill.strip()
+        if not requested:
+            raise SkillArgumentError("skill is required")
+        try:
+            if self._kernel._match_in(requested, self._builtin_skills) is not None:
+                raise SkillArgumentError(
+                    "平台内置 Skill 随 Blade Agent 版本更新，不能在会话中单独更新"
+                )
+        except AmbiguousSkillNameError as exc:
+            raise SkillAmbiguousError(self._candidates(exc.skill_ids)) from exc
+
+        context = self._context(session_id)
+        workspace = self._kernel._session_workspace(context)
+        session_root = self._kernel._session_skill_root(context, workspace)
+        try:
+            current = self._kernel._match_in(
+                requested,
+                self._skill_registry.get_session_skills(session_root),
+            )
+        except AmbiguousSkillNameError as exc:
+            raise SkillAmbiguousError(self._candidates(exc.skill_ids)) from exc
+        if current is None:
+            raise SkillNotFoundError(
+                requested,
+                self._kernel._available_local_skill_ids(session_root),
+            )
+
+        token = (
+            self._kernel._registry_token_resolver(session_id)
+            if self._kernel._registry_token_resolver is not None
+            else None
+        )
+        try:
+            updated = await asyncio.to_thread(
+                self._skill_registry.update_session_skill,
+                current,
+                session_root,
+                registry_token=token,
+            )
+        except ValueError as exc:
+            raise SkillArgumentError(str(exc)) from exc
+        except Exception as exc:
+            raise SkillExecutionError(f"更新 Skill 失败：{exc}") from exc
+        if updated is None:
+            raise SkillExecutionError(
+                f"无法从 Blade Hub 获取 Skill '{current.skill_id}' 的最新版本"
+            )
+
+        emit(
+            context.event_handler,
+            "skills:changed",
+            context.session_id,
+            loop_name=context.loop_name,
+            skill_ids=[updated.skill_id],
+        )
+        return {
+            "updated": True,
+            "skill_id": updated.skill_id,
+            "description": updated.description,
+        }
 
     async def use_skill(
         self,
@@ -205,7 +291,9 @@ class SkillUseService:
             raise SkillArgumentError("skill is required")
         context = self._context(session_id)
         session_workspace = self._kernel._session_workspace(context)
-        session_skill_root = self._kernel._session_skill_root(context, session_workspace)
+        session_skill_root = self._kernel._session_skill_root(
+            context, session_workspace
+        )
         registry_allowed = self._is_registry_allowed(session_id)
         try:
             meta, content, downloaded = await self._kernel._get_skill_content(
@@ -224,7 +312,9 @@ class SkillUseService:
             exact = next((r for r in search_result if r["skill_id"] == requested), None)
             if exact is not None:
                 return await self.use_skill(
-                    session_id, exact["skill_id"], _search_fallback=False,
+                    session_id,
+                    exact["skill_id"],
+                    _search_fallback=False,
                 )
             if len(search_result) == 1:
                 return await self.use_skill(
@@ -280,11 +370,16 @@ class SkillUseService:
 
         context = self._context(session_id)
         session_workspace = self._kernel._session_workspace(context)
-        session_skill_root = self._kernel._session_skill_root(context, session_workspace)
+        session_skill_root = self._kernel._session_skill_root(
+            context, session_workspace
+        )
         registry_allowed = self._is_registry_allowed(session_id)
         try:
             meta = await self._kernel._resolve_skill_async(
-                skill, session_skill_root, context, registry_allowed=registry_allowed,
+                skill,
+                session_skill_root,
+                context,
+                registry_allowed=registry_allowed,
             )
         except AmbiguousSkillNameError as exc:
             raise SkillAmbiguousError(self._candidates(exc.skill_ids)) from exc
@@ -315,7 +410,11 @@ class SkillUseService:
         return bool(self._registry_allowed_resolver(session_id))
 
     def _context(self, session_id: str) -> ToolCallContext:
-        session_workspace = self._kernel._session_workspace_resolver(session_id) if self._kernel._session_workspace_resolver else Path(".")
+        session_workspace = (
+            self._kernel._session_workspace_resolver(session_id)
+            if self._kernel._session_workspace_resolver
+            else Path(".")
+        )
         event_handler: EventHandler | None = (
             self._event_handler_resolver(session_id)
             if self._event_handler_resolver is not None
@@ -359,7 +458,11 @@ class SkillUseService:
         return summarize_tools_entry(files.get)
 
     def _candidates(self, skill_ids: list[str]) -> list[dict[str, str]]:
-        metas = [self._skill_registry.get(skill_id) for skill_id in skill_ids if self._skill_registry.has(skill_id)]
+        metas = [
+            self._skill_registry.get(skill_id)
+            for skill_id in skill_ids
+            if self._skill_registry.has(skill_id)
+        ]
         return [
             {
                 "skill_id": meta.skill_id,
@@ -367,7 +470,10 @@ class SkillUseService:
                 "description": meta.description,
             }
             for meta in metas
-        ] or [{"skill_id": skill_id, "display_name": skill_id, "description": ""} for skill_id in skill_ids]
+        ] or [
+            {"skill_id": skill_id, "display_name": skill_id, "description": ""}
+            for skill_id in skill_ids
+        ]
 
     async def _tool_schema(
         self,
@@ -421,7 +527,9 @@ class SkillUseService:
         payload = {
             "skill_id": skill_id,
             "tool_name": tool_name,
-            "result": parsed.get("result") if isinstance(parsed, dict) and "result" in parsed else parsed,
+            "result": parsed.get("result")
+            if isinstance(parsed, dict) and "result" in parsed
+            else parsed,
         }
         encoded = json.dumps(payload["result"], ensure_ascii=False)
         if len(encoded.encode("utf-8")) <= _RESULT_INLINE_LIMIT:
@@ -429,7 +537,9 @@ class SkillUseService:
 
         result_dir = session_workspace / ".blade" / "skill_results"
         result_dir.mkdir(parents=True, exist_ok=True)
-        filename = f"{skill_id.replace('/', '__')}-{tool_name}-{uuid.uuid4().hex[:8]}.json"
+        filename = (
+            f"{skill_id.replace('/', '__')}-{tool_name}-{uuid.uuid4().hex[:8]}.json"
+        )
         result_path = result_dir / filename
         result_path.write_text(encoded, encoding="utf-8")
         rt = self._kernel._resolve_runtime(session_id)

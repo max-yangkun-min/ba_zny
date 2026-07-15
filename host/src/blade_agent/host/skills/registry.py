@@ -8,6 +8,9 @@ import logging
 import re
 import shutil
 import stat
+import tempfile
+import threading
+import time
 import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -18,6 +21,7 @@ from zipfile import ZipFile, ZipInfo
 import httpx
 
 from ..llm.config import get_ssl_verify
+
 # Re-exported (see `tests/test_skill_registry_stages.py`, `skills/__init__.py`
 # and `_engine_skills.py` — they still import these privates from `registry`).
 from ._types import ParallelMode, StageSpec, StepSpec  # noqa: F401
@@ -40,7 +44,9 @@ from .frontmatter import (
     warn_unknown_stage_steps as _warn_unknown_stage_steps,
 )
 from .info import read_skill_id
-from .registry_resources import list_remote_scenario_resources as _list_remote_scenario_resources
+from .registry_resources import (
+    list_remote_scenario_resources as _list_remote_scenario_resources,
+)
 from .registry_url import normalized_registry_url, registry_enabled
 from .registry_download import download_skill_impl
 
@@ -118,7 +124,9 @@ def _common_destination(dest_root: Path, dir_name: str) -> Path | None:
 
 def _tree_digest(root: Path) -> str:
     digest = hashlib.sha256()
-    for path in sorted(root.rglob("*"), key=lambda item: item.relative_to(root).as_posix()):
+    for path in sorted(
+        root.rglob("*"), key=lambda item: item.relative_to(root).as_posix()
+    ):
         rel = path.relative_to(root).as_posix()
         digest.update(rel.encode("utf-8"))
         if path.is_symlink():
@@ -191,11 +199,15 @@ def _validate_zip_member(member: ZipInfo) -> Path:
     return rel_path
 
 
-def _validate_symlink_target(link_path: Path, target_text: str, extract_root: Path) -> None:
+def _validate_symlink_target(
+    link_path: Path, target_text: str, extract_root: Path
+) -> None:
     if "\\" in target_text:
         raise ValueError(f"Zip symlink points outside archive: {link_path}")
     target = Path(target_text)
-    if target.is_absolute() or (target.parts and re.match(r"^[A-Za-z]:", target.parts[0])):
+    if target.is_absolute() or (
+        target.parts and re.match(r"^[A-Za-z]:", target.parts[0])
+    ):
         raise ValueError(f"Zip symlink points outside archive: {link_path}")
     resolved_target = (link_path.parent / target).resolve(strict=False)
     if not resolved_target.is_relative_to(extract_root.resolve()):
@@ -247,7 +259,12 @@ class SkillMeta:
     def aliases(self) -> tuple[str, ...]:
         seen: set[str] = set()
         ordered: list[str] = []
-        for value in (self.skill_id, self.dir_name, self.display_name, self._parsed_name):
+        for value in (
+            self.skill_id,
+            self.dir_name,
+            self.display_name,
+            self._parsed_name,
+        ):
             if not value or value in seen:
                 continue
             seen.add(value)
@@ -262,7 +279,9 @@ class SkillPathConflictError(ValueError):
         self.alias = alias
         self.existing_dir = existing_dir
         self.new_dir = new_dir
-        super().__init__(f"skill alias conflict '{alias}': {existing_dir} <-> {new_dir}")
+        super().__init__(
+            f"skill alias conflict '{alias}': {existing_dir} <-> {new_dir}"
+        )
 
 
 def _extract_message_text(message: object) -> str:
@@ -283,9 +302,7 @@ def _extract_message_text(message: object) -> str:
 def _query_fragments(query: str) -> set[str]:
     normalized = re.sub(r"\s+", "", query.lower())
     fragments: set[str] = {
-        token
-        for token in re.findall(r"[a-z0-9]+", normalized)
-        if len(token) >= 2
+        token for token in re.findall(r"[a-z0-9]+", normalized) if len(token) >= 2
     }
     for chunk in re.findall(r"[\u4e00-\u9fff]+", normalized):
         if len(chunk) >= 2:
@@ -332,6 +349,8 @@ class SkillRegistry:
 
     _DEFAULT_ORG = "default"
     _MAX_TREE_DEPTH = 6
+    _SESSION_CATALOG_IDLE_TTL_SECONDS = 60 * 60
+    _SESSION_CATALOG_SWEEP_INTERVAL_SECONDS = 60
 
     def __init__(
         self,
@@ -355,11 +374,16 @@ class SkillRegistry:
 
         self._source_paths = tuple(Path(path).resolve() for path in source_paths)
         self._download_cache_path = (
-            Path(download_cache_path).resolve() if download_cache_path is not None else None
+            Path(download_cache_path).resolve()
+            if download_cache_path is not None
+            else None
         )
         self._registry_url = normalized_registry_url(registry_url)
         self._skills: dict[str, SkillMeta] = {}
         self._body_cache: dict[str, str] = {}
+        self._session_catalog_cache: dict[Path, tuple[float, list[SkillMeta]]] = {}
+        self._session_catalog_lock = threading.RLock()
+        self._session_catalog_last_sweep = 0.0
         for root in self._source_paths:
             self._scan(root)
 
@@ -394,22 +418,34 @@ class SkillRegistry:
                 continue
             content = md_file.read_text(encoding="utf-8")
             if md_file.name not in {"SKILL.md", "COMMAND.md"}:
-                parsed_name, description, sandbox_type, agent, stages, parallel_modes = (
-                    _extract_skill_attrs_from_content(content)
-                )
+                (
+                    parsed_name,
+                    description,
+                    sandbox_type,
+                    agent,
+                    stages,
+                    parallel_modes,
+                ) = _extract_skill_attrs_from_content(content)
                 if not parsed_name:
                     continue
             else:
-                parsed_name, description, sandbox_type, agent, stages, parallel_modes = (
-                    _extract_skill_attrs_from_content(content, dir_name)
-                )
+                (
+                    parsed_name,
+                    description,
+                    sandbox_type,
+                    agent,
+                    stages,
+                    parallel_modes,
+                ) = _extract_skill_attrs_from_content(content, dir_name)
             skill_id = disk_to_canonical(dir_name)
             source_dir = (root / dir_name).resolve()
             if stages:
                 _warn_unknown_stage_steps(source_dir, stages)
             meta = SkillMeta(
                 skill_id=skill_id,
-                display_name=parsed_name if parsed_name and parsed_name != skill_id else "",
+                display_name=parsed_name
+                if parsed_name and parsed_name != skill_id
+                else "",
                 dir_name=dir_name,
                 description=description,
                 md_path=str(md_file),
@@ -595,7 +631,8 @@ class SkillRegistry:
             child_refs = [
                 ref
                 for ref in self._extract_refs(child_body)
-                if self._resolve_ref_skill_id(ref, namespace=namespace) != resolved_skill_id
+                if self._resolve_ref_skill_id(ref, namespace=namespace)
+                != resolved_skill_id
             ]
             if child_refs:
                 self._build_tree_recursive(
@@ -670,7 +707,9 @@ class SkillRegistry:
                 return True, len(skills)
             return True, 0
         except Exception as exc:
-            logger.warning("count_installed_skills failed: %s %s", type(exc).__name__, exc)
+            logger.warning(
+                "count_installed_skills failed: %s %s", type(exc).__name__, exc
+            )
             return False, 0
 
     def list_installed_skills(self, token: str | None) -> list[dict[str, object]]:
@@ -697,7 +736,9 @@ class SkillRegistry:
                 return []
             return [item for item in skills if isinstance(item, dict)]
         except Exception as exc:
-            logger.warning("list_installed_skills failed: %s %s", type(exc).__name__, exc)
+            logger.warning(
+                "list_installed_skills failed: %s %s", type(exc).__name__, exc
+            )
             return []
 
     def list_remote_scenario_resources(
@@ -724,29 +765,62 @@ class SkillRegistry:
         skills_dir = self._normalize_session_skills_root(session_skills_root)
         if skills_dir is None:
             return []
+        cache_key = skills_dir.resolve()
+        now = time.monotonic()
+        with self._session_catalog_lock:
+            if (
+                now - self._session_catalog_last_sweep
+                >= self._SESSION_CATALOG_SWEEP_INTERVAL_SECONDS
+            ):
+                for path, (last_access, _) in tuple(
+                    self._session_catalog_cache.items()
+                ):
+                    if now - last_access >= self._SESSION_CATALOG_IDLE_TTL_SECONDS:
+                        self._session_catalog_cache.pop(path, None)
+                self._session_catalog_last_sweep = now
+            cached = self._session_catalog_cache.get(cache_key)
+            if cached is not None:
+                self._session_catalog_cache[cache_key] = (now, cached[1])
+                return list(cached[1])
         if not skills_dir.exists():
             return []
 
         skills: list[SkillMeta] = []
         seen_dirs: set[Path] = set()
-        for child_dir in sorted(entry for entry in skills_dir.iterdir() if entry.is_dir()):
+        for child_dir in sorted(
+            entry for entry in skills_dir.iterdir() if entry.is_dir()
+        ):
             if child_dir.name == "_common":
                 continue
             child_meta = self._session_skill_meta_from_dir(skills_dir, child_dir)
             if child_meta is not None:
                 skills.append(child_meta)
                 seen_dirs.add(child_dir.resolve())
-            for dir_path in sorted(entry for entry in child_dir.iterdir() if entry.is_dir()):
+            for dir_path in sorted(
+                entry for entry in child_dir.iterdir() if entry.is_dir()
+            ):
                 if dir_path.name == "_common" or dir_path.resolve() in seen_dirs:
                     continue
                 meta = self._session_skill_meta_from_dir(skills_dir, dir_path)
                 if meta is None:
                     continue
                 skills.append(meta)
-        return skills
+        with self._session_catalog_lock:
+            self._session_catalog_cache[cache_key] = (now, skills)
+        return list(skills)
+
+    def invalidate_session_skills(self, session_skills_root: Path | None) -> None:
+        """Drop one derived session catalog after changing its files."""
+        skills_dir = self._normalize_session_skills_root(session_skills_root)
+        if skills_dir is None:
+            return
+        with self._session_catalog_lock:
+            self._session_catalog_cache.pop(skills_dir.resolve(), None)
 
     @staticmethod
-    def _session_skill_meta_from_dir(skills_dir: Path, dir_path: Path) -> SkillMeta | None:
+    def _session_skill_meta_from_dir(
+        skills_dir: Path, dir_path: Path
+    ) -> SkillMeta | None:
         dir_name = dir_path.relative_to(skills_dir).as_posix()
         md_path = None
         for candidate_name in ("SKILL.md", "COMMAND.md"):
@@ -954,7 +1028,7 @@ class SkillRegistry:
         registry_token: str | None = None,
         installed_only: bool = False,
     ) -> SkillMeta | None:
-        return download_skill_impl(
+        meta = download_skill_impl(
             self,
             skill_name,
             dest_dir,
@@ -965,6 +1039,93 @@ class SkillRegistry:
             directories_match=_directories_match,
             registry_token=registry_token,
             installed_only=installed_only,
+        )
+        if meta is not None and dest_dir is not None:
+            self.invalidate_session_skills(dest_dir)
+        return meta
+
+    def update_session_skill(
+        self,
+        current: SkillMeta,
+        session_root: Path,
+        *,
+        registry_token: str | None = None,
+    ) -> SkillMeta | None:
+        """Replace one installed session Skill with its latest Hub version."""
+        root = self._normalize_session_skills_root(session_root)
+        if root is None or current.source_dir is None:
+            return None
+        root = root.resolve()
+        current_dir = current.source_dir.resolve()
+        if not current_dir.is_relative_to(root):
+            raise ValueError("Skill is not installed in the current session")
+
+        root.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=".skill-update-", dir=root.parent))
+        backup = Path(tempfile.mkdtemp(prefix=".skill-backup-", dir=root.parent))
+        replacements: list[tuple[Path, Path]] = []
+        moved_targets: list[tuple[Path, Path]] = []
+        installed_targets: list[Path] = []
+        try:
+            downloaded = self.download_skill(
+                current.skill_id,
+                staging,
+                registry_token=registry_token,
+                installed_only=False,
+            )
+            if downloaded is None or downloaded.source_dir is None:
+                return None
+            if downloaded.skill_id != current.skill_id:
+                raise ValueError(
+                    "Hub returned a different Skill: "
+                    f"{downloaded.skill_id} != {current.skill_id}"
+                )
+
+            downloaded_common = _common_destination(
+                staging, downloaded.dir_name
+            )
+            current_common = _common_destination(root, current.dir_name)
+            if downloaded_common is not None and downloaded_common.exists():
+                if current_common is None:
+                    raise ValueError("Downloaded Skill has an invalid _common layout")
+                if current_common.exists():
+                    if not _directories_match(downloaded_common, current_common):
+                        raise ValueError(
+                            "更新会改变同组织其他 Skill 共用的 _common，已拒绝更新"
+                        )
+                else:
+                    replacements.append((downloaded_common, current_common))
+            replacements.append((downloaded.source_dir, current_dir))
+
+            for index, (_, target) in enumerate(replacements):
+                if not target.exists():
+                    continue
+                saved = backup / str(index)
+                target.replace(saved)
+                moved_targets.append((saved, target))
+            for source, target in replacements:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                source.replace(target)
+                installed_targets.append(target)
+        except Exception:
+            for target in reversed(installed_targets):
+                shutil.rmtree(target, ignore_errors=True)
+            for saved, target in reversed(moved_targets):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                saved.replace(target)
+            raise
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+            shutil.rmtree(backup, ignore_errors=True)
+
+        self.invalidate_session_skills(root)
+        return next(
+            (
+                meta
+                for meta in self.get_session_skills(root)
+                if meta.skill_id == current.skill_id
+            ),
+            None,
         )
 
     def resolve_skill(
@@ -985,13 +1146,18 @@ class SkillRegistry:
                 if source_meta is not None and source_meta.source_dir is not None:
                     copy_skill_common(Path(source_meta.source_dir), dest_dir, flat_name)
                 content = dest_md.read_text(encoding="utf-8")
-                parsed_name, description, sandbox_type, agent, stages, parallel_modes = (
-                    _extract_skill_attrs_from_content(content, resolved_name)
-                )
+                (
+                    parsed_name,
+                    description,
+                    sandbox_type,
+                    agent,
+                    stages,
+                    parallel_modes,
+                ) = _extract_skill_attrs_from_content(content, resolved_name)
                 resolved_skill_id = read_skill_id(dest_skill_dir) or disk_to_canonical(
                     flat_name
                 )
-                return SkillMeta(
+                meta = SkillMeta(
                     skill_id=resolved_skill_id,
                     display_name=(
                         parsed_name
@@ -1009,6 +1175,8 @@ class SkillRegistry:
                     stages=stages,
                     parallel_modes=parallel_modes,
                 )
+                self.invalidate_session_skills(dest_dir)
+                return meta
 
         if source_meta is not None:
             meta = source_meta
@@ -1018,7 +1186,7 @@ class SkillRegistry:
                 copy_skill_common(src_dir, dest_dir, flat_name)
                 shutil.copytree(src_dir, dest_skill_dir, dirs_exist_ok=True)
                 dest_md_path = dest_skill_dir / Path(meta.md_path).relative_to(src_dir)
-                return SkillMeta(
+                resolved = SkillMeta(
                     skill_id=meta.skill_id or disk_to_canonical(flat_name),
                     display_name=meta.display_name,
                     dir_name=flat_name,
@@ -1035,7 +1203,12 @@ class SkillRegistry:
                     stages=meta.stages,
                     parallel_modes=meta.parallel_modes,
                 )
+                self.invalidate_session_skills(dest_dir)
+                return resolved
 
         return self.download_skill(
-            skill_name, dest_dir, registry_token=registry_token, installed_only=installed_only
+            skill_name,
+            dest_dir,
+            registry_token=registry_token,
+            installed_only=installed_only,
         )

@@ -241,7 +241,7 @@ assert.match(
 // startup protocol), matching the side panel — not just the short safety boundary.
 assert.match(
   background,
-  /function buildBrowserRuntimeContext\(sessionId\)[\s\S]*浏览器助手运行协议[\s\S]*blade skill use browser-control/s,
+  /function buildBrowserRuntimeContext\(sessionId\)[\s\S]*浏览器助手运行协议[\s\S]*blade skill use blade-cli/s,
   "bot tasks must send the same browser runtime protocol as the side panel so the agent knows to act on the page",
 );
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""把 PDF / Office(Word/PPT/Excel) / HTML 文件渲染成页面图片（在沙盒内运行）。
+"""Blade CLI: 把 PDF / Office(Word/PPT/Excel) / HTML 文件渲染成页面图片。
 
 统一管线：任何输入先变成 PDF，再用 pymupdf 逐页栅格化成 PNG。
 - pdf     → 直接 pymupdf
@@ -91,7 +91,9 @@ def _soffice_convert(src, fmt, outdir):
         timeout=180,
     )
     if proc.returncode != 0:
-        raise RuntimeError("soffice 转换失败: " + (proc.stderr or proc.stdout or "")[:500])
+        raise RuntimeError(
+            "soffice 转换失败: " + (proc.stderr or proc.stdout or "")[:500]
+        )
 
 
 def _fit_spreadsheet(src, work):
@@ -153,7 +155,12 @@ def _html_to_pdf(url, out_pdf):
                 path=out_pdf,
                 format="A4",
                 print_background=True,
-                margin={"top": "12mm", "bottom": "12mm", "left": "10mm", "right": "10mm"},
+                margin={
+                    "top": "12mm",
+                    "bottom": "12mm",
+                    "left": "10mm",
+                    "right": "10mm",
+                },
             )
         finally:
             browser.close()

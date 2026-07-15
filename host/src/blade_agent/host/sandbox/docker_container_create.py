@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..container_paths import WORKSPACE_PARENT_PATH
-from ._docker_agent_home import install_agent_home
+from ._docker_agent_home import GLOBAL_SKILLS_DIR, install_agent_home
 from ._docker_stats import docker_operation_source
 from ._docker_persistent import (
     LABEL_PERSISTENT,
@@ -35,7 +35,8 @@ class DockerContainerCreateMixin:
     """Create Docker containers for sandbox sessions."""
 
     async def _create_container(
-        self, sandbox_type: str,
+        self,
+        sandbox_type: str,
         *,
         port_bindings: Sequence[tuple[int, int]] = (),
     ) -> docker.models.containers.Container:
@@ -70,13 +71,21 @@ class DockerContainerCreateMixin:
         running_in_container = container_id is not None
         try:
             workspace_resolved = docker_module.safe_resolve_dir(self._root, "workspace")
-            agent_home_prepared = False
+            if self._builtin_skills_source_root is None:
+                raise SandboxCreateError("仓库 builtin-skills 目录不存在")
+            builtin_skills_source = resolve_host_bind_path(
+                self._builtin_skills_source_root,
+                client,
+                "builtin_skills",
+            )
             # 优先使用 BLADE_AGENT_HOST_DIR 显式映射
             host_remapped = self._remap_to_host(workspace_resolved)
             if host_remapped is not None:
                 workspace_str = str(host_remapped)
             else:
-                workspace_source = docker_module.resolve_mount_source(workspace_resolved, current_mounts)
+                workspace_source = docker_module.resolve_mount_source(
+                    workspace_resolved, current_mounts
+                )
                 if running_in_container and workspace_source is None:
                     raise SandboxCreateError(
                         f"workspace 路径未出现在当前容器挂载中，拒绝继续创建 sandbox: {workspace_resolved}"
@@ -85,15 +94,20 @@ class DockerContainerCreateMixin:
         except ValueError as exc:
             raise SandboxCreateError(str(exc)) from exc
         volumes: dict[str, dict[str, str]] = {
-            str(self._supervisor_mount_source(
-                current_mounts=current_mounts,
-                running_in_container=running_in_container,
-            )): {"bind": SUPERVISOR_CONTAINER_PATH, "mode": "ro"},
-            str(self._bg_logs_mount_source(
-                current_mounts=current_mounts,
-                running_in_container=running_in_container,
-            )): {"bind": BACKGROUND_MOUNT_PATH, "mode": "rw"},
+            str(
+                self._supervisor_mount_source(
+                    current_mounts=current_mounts,
+                    running_in_container=running_in_container,
+                )
+            ): {"bind": SUPERVISOR_CONTAINER_PATH, "mode": "ro"},
+            str(
+                self._bg_logs_mount_source(
+                    current_mounts=current_mounts,
+                    running_in_container=running_in_container,
+                )
+            ): {"bind": BACKGROUND_MOUNT_PATH, "mode": "rw"},
             str(self._daemon_run_root): {"bind": DAEMON_MOUNT_PATH, "mode": "rw"},
+            str(builtin_skills_source): {"bind": GLOBAL_SKILLS_DIR, "mode": "ro"},
         }
         if self._user_home_host_path is None:
             # Fallback deployments keep the user workspace tree on the host
@@ -105,12 +119,16 @@ class DockerContainerCreateMixin:
             }
         if self._skills_root is not None:
             try:
-                skills_resolved = docker_module.safe_resolve_dir(self._skills_root, "skills_root")
+                skills_resolved = docker_module.safe_resolve_dir(
+                    self._skills_root, "skills_root"
+                )
                 skills_host = self._remap_to_host(skills_resolved)
                 if skills_host is not None:
                     skills_str = str(skills_host)
                 else:
-                    skills_source = docker_module.resolve_mount_source(skills_resolved, current_mounts)
+                    skills_source = docker_module.resolve_mount_source(
+                        skills_resolved, current_mounts
+                    )
                     if running_in_container and skills_source is None:
                         raise SandboxCreateError(
                             "skills_root 路径未出现在当前容器挂载中，拒绝继续创建 sandbox: "
@@ -119,7 +137,10 @@ class DockerContainerCreateMixin:
                     skills_str = str(skills_source or skills_resolved)
             except ValueError as exc:
                 raise SandboxCreateError(str(exc)) from exc
-            volumes[skills_str] = {"bind": docker_module.SKILLS_MOUNT_PATH, "mode": "ro"}
+            volumes[skills_str] = {
+                "bind": docker_module.SKILLS_MOUNT_PATH,
+                "mode": "ro",
+            }
         if self._user_home_host_path is not None:
             try:
                 user_home_source = resolve_host_bind_path(
@@ -213,7 +234,9 @@ class DockerContainerCreateMixin:
                 )
                 run_kwargs.pop("storage_opt")
                 try:
-                    with docker_operation_source("containers.run", "sandbox_create_retry"):
+                    with docker_operation_source(
+                        "containers.run", "sandbox_create_retry"
+                    ):
                         container = await _to_thread(
                             client.containers.run,
                             **run_kwargs,
@@ -226,7 +249,9 @@ class DockerContainerCreateMixin:
                     raise SandboxCreateError(
                         f"创建容器失败 (image={image}): {retry_exc}"
                     ) from retry_exc
-            elif "No such image" in str(exc) or isinstance(exc, docker.errors.ImageNotFound):
+            elif "No such image" in str(exc) or isinstance(
+                exc, docker.errors.ImageNotFound
+            ):
                 raise SandboxCreateError(
                     f"沙盒镜像 '{image}' 不存在，请先构建: docker build -t {image} <dockerfile-path>"
                 )
@@ -246,7 +271,8 @@ class DockerContainerCreateMixin:
             except (asyncio.TimeoutError, Exception) as exc:
                 logger.warning(
                     "容器 %s 创建后 reload 失败，移除避免幽灵容器: %s",
-                    container.short_id, exc,
+                    container.short_id,
+                    exc,
                 )
                 try:
                     await _to_thread(container.remove, force=True)
@@ -260,12 +286,15 @@ class DockerContainerCreateMixin:
                 ) from exc
             self._cache_image_digest(sandbox_type, container)
         await self._install_blade_cli_binary(container)
-        await install_agent_home(container, content_prepared=agent_home_prepared)
+        await install_agent_home(container)
         await self._ensure_daemon_started(container)
         await self._ensure_browserd(container, sandbox_type)
 
         logger.info(
             "容器已创建: id=%s, session=%s, type=%s, image=%s",
-            container.short_id, self._session_id, sandbox_type, image,
+            container.short_id,
+            self._session_id,
+            sandbox_type,
+            image,
         )
         return container
