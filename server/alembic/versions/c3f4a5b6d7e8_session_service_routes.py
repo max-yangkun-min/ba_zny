@@ -1,7 +1,7 @@
 """session service routes
 
 Revision ID: c3f4a5b6d7e8
-Revises: c8a1f92d4e70
+Revises: 7b2f4c91a6de
 Create Date: 2026-07-13
 """
 
@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "c3f4a5b6d7e8"
-down_revision: str | None = "c8a1f92d4e70"
+down_revision: str | None = "7b2f4c91a6de"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
