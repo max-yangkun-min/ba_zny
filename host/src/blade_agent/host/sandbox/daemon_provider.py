@@ -43,6 +43,9 @@ class DaemonSandboxProvider:
         self._id = sandbox_id or f"daemon-{uuid.uuid4().hex[:8]}"
         # workspace_path 是 daemon 端通过 init_session RPC 返回的真实绝对路径
         self._root_str = workspace_path
+        # Sandbox 层对 daemon provider 不做路径翻译，原样透传给 daemon
+        self.CONTAINER_SESSION_DIR = workspace_path
+        self.passthrough_paths = True
 
     @property
     def id(self) -> str:

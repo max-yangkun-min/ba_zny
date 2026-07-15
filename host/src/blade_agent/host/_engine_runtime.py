@@ -363,9 +363,8 @@ class EngineRuntimeMixin:
             logger.warning("daemon session has no workspace_path: session=%s", session_id)
             return None
 
-        from .paths import register_daemon_workspace_root
-        register_daemon_workspace_root(workspace_path)
-        self._session_manager.register_session_workspace_override(session_id, workspace_path)
+        from .paths import register_daemon_session_path
+        register_daemon_session_path(session_id, workspace_path)
 
         logger.info(
             "using daemon provider: session=%s daemon=%s workspace=%s",

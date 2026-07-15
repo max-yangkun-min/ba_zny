@@ -78,8 +78,6 @@ class SessionManager:
         self._default_model = default_model
         # user_id → 用户文件目录的 host 路径（由 engine 注册，server 端路径解析使用）
         self._user_home_paths: dict[str, Path] = {}
-        # session_id → daemon workspace 路径覆盖（字符串，可能是远程机器路径）
-        self._session_workspace_overrides: dict[str, str] = {}
         # LRU cache: session_id → (JsonlHistoryStore, file_size_at_load)
         self._history_cache: OrderedDict[str, tuple[JsonlHistoryStore, int]] = OrderedDict()
         self._history_cache_max = 32
@@ -139,20 +137,12 @@ class SessionManager:
         shutil.rmtree(root)
         return True
 
-    def register_session_workspace_override(self, session_id: str, workspace_path: str) -> None:
-        """为 daemon session 注册 workspace 覆盖（远程机器的路径字符串）。"""
-        self._session_workspace_overrides[session_id] = workspace_path
-
     def sandbox_workspace_for_session(self, session_id: str) -> Path:
         """返回 sandbox / file API 实际使用的 workspace root。
 
         仅持久会话且用户文件目录已注册时，workspace 在 user_home/智能助手工作空间/{session_id} 下，
         让文件在 blade-os 文件管理器中可见。临时会话始终 fallback 到本地 workspace 目录。
         """
-        # daemon session 覆盖：返回远程机器的路径（Path 对象仅用于类型兼容，不做本地解析）
-        override = self._session_workspace_overrides.get(session_id)
-        if override is not None:
-            return Path(override)
         session = self._index.get(session_id) if session_id else None
         if session is not None and session.user_id:
             user_home = self._user_home_paths.get(session.user_id)
