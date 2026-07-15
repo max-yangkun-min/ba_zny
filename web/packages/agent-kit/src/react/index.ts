@@ -32,10 +32,10 @@ export type {
   RuntimeModelConfig,
   RuntimeModelConfigCollection,
   RuntimeModelDetails,
-  RuntimeProviderConfig,
+  RuntimeModelService,
   ThinkingRequestFormat,
   UpdateModelDetails,
-  UpdateProviderConfig,
+  UpdateRuntimeModelService,
   UpdateRuntimeModelConfig,
 } from "./api/model-config"
 export type {

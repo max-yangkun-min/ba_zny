@@ -1888,6 +1888,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/model-config/service": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update Model Service */
+        put: operations["update_model_service_api_admin_model_config_service_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/model-config/{config_id}": {
         parameters: {
             query?: never;
@@ -4863,8 +4880,8 @@ export interface components {
         };
         /** ContextWindowDetectionResponse */
         ContextWindowDetectionResponse: {
-            /** Provider Name */
-            provider_name: string;
+            /** Service Name */
+            service_name: string;
             /** Model Id */
             model_id: string;
             /** Context Window */
@@ -5261,19 +5278,18 @@ export interface components {
         };
         /** ModelCandidatesRequest */
         ModelCandidatesRequest: {
-            provider: components["schemas"]["ProviderConfigInput"];
-            /** Config Id */
-            config_id?: string | null;
+            service: components["schemas"]["ModelServiceInput"];
         };
         /** ModelCandidatesResponse */
         ModelCandidatesResponse: {
-            /** Provider Name */
-            provider_name: string;
+            /** Service Name */
+            service_name: string;
             /** Models */
             models: string[];
         };
         /** ModelConfigCollectionResponse */
         ModelConfigCollectionResponse: {
+            service: components["schemas"]["ModelServiceResponse"];
             /** Items */
             items: components["schemas"]["ModelConfigResponse"][];
             /** Default Config Id */
@@ -5283,22 +5299,20 @@ export interface components {
         };
         /** ModelConfigInput */
         ModelConfigInput: {
-            provider: components["schemas"]["ProviderConfigInput"];
             model: components["schemas"]["ModelDetailsInput"];
         };
         /** ModelConfigResponse */
         ModelConfigResponse: {
             /** Id */
             id: string;
-            provider: components["schemas"]["ProviderConfigResponse"];
             model: components["schemas"]["ModelDetailsResponse"];
         };
         /** ModelConfigTestResponse */
         ModelConfigTestResponse: {
             /** Ok */
             ok: boolean;
-            /** Provider Name */
-            provider_name: string;
+            /** Service Name */
+            service_name: string;
             /** Model Id */
             model_id: string;
         };
@@ -5344,11 +5358,40 @@ export interface components {
         };
         /** ModelProbeRequest */
         ModelProbeRequest: {
-            provider: components["schemas"]["ProviderConfigInput"];
             /** Model Id */
             model_id: string;
-            /** Config Id */
-            config_id?: string | null;
+        };
+        /** ModelServiceInput */
+        ModelServiceInput: {
+            /** Base Url */
+            base_url: string;
+            /** Api Key */
+            api_key?: string | null;
+            /**
+             * Thinking Request Format
+             * @default auto
+             * @enum {string}
+             */
+            thinking_request_format: "auto" | "none" | "openai_reasoning_effort" | "openrouter_reasoning" | "deepseek_thinking" | "together_reasoning" | "zai_thinking" | "qwen_enable_thinking" | "sglang_chat_template";
+        };
+        /** ModelServiceResponse */
+        ModelServiceResponse: {
+            /** Name */
+            name: string;
+            /** Base Url */
+            base_url: string;
+            /** Api Key Configured */
+            api_key_configured: boolean;
+            /**
+             * Thinking Request Format
+             * @enum {string}
+             */
+            thinking_request_format: "auto" | "none" | "openai_reasoning_effort" | "openrouter_reasoning" | "deepseek_thinking" | "together_reasoning" | "zai_thinking" | "qwen_enable_thinking" | "sglang_chat_template";
+            /**
+             * Effective Thinking Request Format
+             * @enum {string}
+             */
+            effective_thinking_request_format: "none" | "openai_reasoning_effort" | "openrouter_reasoning" | "deepseek_thinking" | "together_reasoning" | "zai_thinking" | "qwen_enable_thinking" | "sglang_chat_template";
         };
         /** ModelsConfig */
         ModelsConfig: {
@@ -5383,38 +5426,6 @@ export interface components {
             name: string;
             /** Url */
             url: string;
-        };
-        /** ProviderConfigInput */
-        ProviderConfigInput: {
-            /** Base Url */
-            base_url: string;
-            /** Api Key */
-            api_key?: string | null;
-            /**
-             * Thinking Request Format
-             * @default auto
-             * @enum {string}
-             */
-            thinking_request_format: "auto" | "none" | "openai_reasoning_effort" | "openrouter_reasoning" | "deepseek_thinking" | "together_reasoning" | "zai_thinking" | "qwen_enable_thinking" | "sglang_chat_template";
-        };
-        /** ProviderConfigResponse */
-        ProviderConfigResponse: {
-            /** Name */
-            name: string;
-            /** Base Url */
-            base_url: string;
-            /** Api Key Configured */
-            api_key_configured: boolean;
-            /**
-             * Thinking Request Format
-             * @enum {string}
-             */
-            thinking_request_format: "auto" | "none" | "openai_reasoning_effort" | "openrouter_reasoning" | "deepseek_thinking" | "together_reasoning" | "zai_thinking" | "qwen_enable_thinking" | "sglang_chat_template";
-            /**
-             * Effective Thinking Request Format
-             * @enum {string}
-             */
-            effective_thinking_request_format: "none" | "openai_reasoning_effort" | "openrouter_reasoning" | "deepseek_thinking" | "together_reasoning" | "zai_thinking" | "qwen_enable_thinking" | "sglang_chat_template";
         };
         /** PublishArchitectureRequest */
         PublishArchitectureRequest: {
@@ -10025,6 +10036,39 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ModelConfigInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelConfigCollectionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_model_service_api_admin_model_config_service_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelServiceInput"];
             };
         };
         responses: {
