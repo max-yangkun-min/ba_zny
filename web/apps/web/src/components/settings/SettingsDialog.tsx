@@ -749,7 +749,7 @@ function AdvancedPanel({
               <div className="min-w-0">
                 <div className="text-sm text-[hsl(var(--foreground))]">模型服务</div>
                 <div className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">
-                  配置模型供应商、默认模型和能力
+                  配置模型服务连接、默认模型和能力
                 </div>
               </div>
             </div>

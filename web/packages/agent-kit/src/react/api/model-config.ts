@@ -11,7 +11,7 @@ export type ThinkingRequestFormat =
   | "qwen_enable_thinking"
   | "sglang_chat_template"
 
-export interface RuntimeProviderConfig {
+export interface RuntimeModelService {
   name: string
   base_url: string
   api_key_configured: boolean
@@ -27,17 +27,17 @@ export interface RuntimeModelDetails {
 
 export interface RuntimeModelConfig {
   id: string
-  provider: RuntimeProviderConfig
   model: RuntimeModelDetails
 }
 
 export interface RuntimeModelConfigCollection {
+  service: RuntimeModelService
   items: RuntimeModelConfig[]
   default_config_id: string
   source: "saved" | "startup"
 }
 
-export interface UpdateProviderConfig {
+export interface UpdateRuntimeModelService {
   base_url: string
   api_key?: string
   thinking_request_format: ThinkingRequestFormat
@@ -50,40 +50,46 @@ export interface UpdateModelDetails {
 }
 
 export interface UpdateRuntimeModelConfig {
-  provider: UpdateProviderConfig
   model: UpdateModelDetails
 }
 
 export interface ModelConfigProbe {
-  provider: UpdateProviderConfig
   model_id: string
-  config_id?: string
 }
 
 export interface ModelCandidatesRequest {
-  provider: UpdateProviderConfig
-  config_id?: string
+  service: UpdateRuntimeModelService
 }
 
 export interface ModelCandidatesResult {
-  provider_name: string
+  service_name: string
   models: string[]
 }
 
 export interface ContextWindowDetectionResult {
-  provider_name: string
+  service_name: string
   model_id: string
   context_window: number
 }
 
 export interface ModelConfigTestResult {
   ok: boolean
-  provider_name: string
+  service_name: string
   model_id: string
 }
 
 export function getRuntimeModelConfigs(): Promise<RuntimeModelConfigCollection> {
   return apiFetch<RuntimeModelConfigCollection>("/api/admin/model-config")
+}
+
+export function updateRuntimeModelService(
+  service: UpdateRuntimeModelService,
+): Promise<RuntimeModelConfigCollection> {
+  return apiFetch<RuntimeModelConfigCollection>("/api/admin/model-config/service", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(service),
+  })
 }
 
 export function createRuntimeModelConfig(

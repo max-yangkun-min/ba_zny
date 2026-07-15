@@ -24,7 +24,7 @@ export function ModelServicePage() {
           <div className="min-w-0 flex-1">
             <h1 className="text-base font-semibold">模型服务</h1>
             <p className="mt-0.5 text-xs text-[hsl(var(--muted-foreground))]">
-              管理可用模型、供应商连接和新会话默认模型
+              管理服务连接、可用模型和新会话默认模型
             </p>
           </div>
           <div className="flex items-center gap-1.5 text-[11px] text-[hsl(var(--muted-foreground))]">
