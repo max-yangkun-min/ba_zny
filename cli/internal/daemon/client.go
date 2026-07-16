@@ -439,19 +439,6 @@ func stopExistingClient(cfg ClientConfig) error {
 	return nil
 }
 
-func processAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	if runtime.GOOS == "windows" {
-		proc, err := os.FindProcess(pid)
-		if err != nil {
-			return false
-		}
-		return proc.Signal(syscall.Signal(0)) == nil
-	}
-	return syscall.Kill(pid, 0) == nil
-}
 
 func writePIDFile(cfg ClientConfig, pid int) error {
 	path := daemonPIDPath(cfg)
