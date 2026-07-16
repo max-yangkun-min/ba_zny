@@ -151,8 +151,10 @@ func enforceTabCaps(session, keep string) {
 		for len(owned) >= maxTabs { // 为新 tab 腾位：会话内保持 ≤ maxTabs-1
 			// 关最久未用的（LRU）而不是最早创建的：/json 是创建序，直接关末尾会误伤
 			// 用户一直在看/操作的老标签。按 touch 记录的最近使用时刻挑最久没碰的。
-			victim := 0
-			for i := 1; i < len(owned); i++ {
+			// 默认取 /json 末尾（最早创建）：browserd 重启后 used 全为空（仅内存），
+			// 此时时间戳全相等，退回"关最早创建的"旧行为，不会误关最新/活跃的 owned[0]。
+			victim := len(owned) - 1
+			for i := 0; i < len(owned); i++ {
 				if tabOwners.lastUsed(owned[i].ID) < tabOwners.lastUsed(owned[victim].ID) {
 					victim = i
 				}
