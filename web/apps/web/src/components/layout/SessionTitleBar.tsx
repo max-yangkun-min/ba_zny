@@ -43,7 +43,7 @@ function useSessionRuntimeLabel(runtimeType?: string | null, daemonId?: string |
     }
 
     return "Daemon"
-  }, [daemonId, daemonListQuery.data?.instances, runtimeType])
+  }, [daemonId, daemonListQuery.data, runtimeType])
 }
 
 export function SessionTitleBar() {

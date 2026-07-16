@@ -8,8 +8,6 @@ import {
   Loader2,
   Monitor,
   Pencil,
-  Plus,
-  Terminal,
   Trash2,
 } from "lucide-react"
 import { useState } from "react"
@@ -86,7 +84,6 @@ export function RuntimePanel({ backendUrl }: { backendUrl: string }) {
         name="Blade 沙盒"
         description="Docker 容器运行环境"
         selected={defaultRuntime === "sandbox"}
-        online
         onSelect={() => setDefaultMutation.mutate("sandbox")}
       />
 
@@ -334,14 +331,12 @@ function RuntimeCard({
   name,
   description,
   selected,
-  online,
   onSelect,
 }: {
   icon: React.ReactNode
   name: string
   description: string
   selected: boolean
-  online: boolean
   onSelect: () => void
 }) {
   return (
@@ -387,8 +382,6 @@ function RuntimeCard({
 }
 
 type OsTab = "macOS" | "Linux" | "Windows"
-
-const OS_TABS: OsTab[] = ["macOS", "Linux", "Windows"]
 
 let _cachedArch: string | null = null
 
@@ -489,7 +482,6 @@ function getInstructions(os: OsTab, serverOrigin: string, key: string, arch = de
 function PlatformInstructions({ serverOrigin, daemonKey }: { serverOrigin: string; daemonKey: string }) {
   const currentOs = detectPlatform().startsWith("darwin") ? "macOS"
     : detectPlatform().startsWith("windows") ? "Windows" : "Linux"
-  const currentArch = detectArch()
   const currentPlatform = platformForOs(currentOs)
   const [copied, setCopied] = useState(false)
 
@@ -544,7 +536,6 @@ function PlatformInstructions({ serverOrigin, daemonKey }: { serverOrigin: strin
 
       {/* 其他版本 */}
       <OtherPlatformSection
-        currentPlatform={currentPlatform}
         serverOrigin={serverOrigin}
         daemonKey={daemonKey}
       />
@@ -564,11 +555,9 @@ const ARCH_OPTIONS = [
 ]
 
 function OtherPlatformSection({
-  currentPlatform,
   serverOrigin,
   daemonKey,
 }: {
-  currentPlatform: string
   serverOrigin: string
   daemonKey: string
 }) {
