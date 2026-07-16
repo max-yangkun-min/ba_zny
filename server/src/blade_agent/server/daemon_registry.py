@@ -144,6 +144,21 @@ class DaemonRegistry:
     def get_user_online_daemons(self, user_id: str) -> list[str]:
         return list(self._user_daemons.get(user_id, set()))
 
+    async def disconnect_user_daemons(self, user_id: str, *, reason: str) -> int:
+        daemon_ids = list(self._user_daemons.get(user_id, set()))
+        disconnected = 0
+        for daemon_id in daemon_ids:
+            conn = self.get(daemon_id)
+            if conn is None or conn.user_id != user_id:
+                continue
+            try:
+                await conn.ws.close(code=4002, reason=reason)
+            except Exception:
+                logger.warning("failed to close daemon websocket: id=%s", daemon_id, exc_info=True)
+            if self.unregister(daemon_id, conn_id=conn.conn_id) is not None:
+                disconnected += 1
+        return disconnected
+
     def update_heartbeat(self, daemon_id: str) -> None:
         conn = self.get(daemon_id)
         if conn is not None:

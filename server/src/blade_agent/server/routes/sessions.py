@@ -376,10 +376,9 @@ async def create_session(body: CreateSessionRequest, user_id: str = Depends(get_
         session_id = engine.create_session(body.intent, **create_kwargs)
 
         # 写入 session_runtime 绑定
-        try:
-            sri = get_session_runtime_index()
-            workspace_path = None
-            if runtime_type == "daemon" and runtime_daemon_id:
+        workspace_path = None
+        if runtime_type == "daemon" and runtime_daemon_id:
+            try:
                 # 调 daemon RPC 创建 session 工作目录，获取真实路径
                 registry = get_daemon_registry()
                 rpc_result = await registry.send_request(
@@ -388,7 +387,22 @@ async def create_session(body: CreateSessionRequest, user_id: str = Depends(get_
                     {"session_id": session_id},
                     timeout=10,
                 )
-                workspace_path = rpc_result.get("result", {}).get("workspace_path") if rpc_result.get("ok") else None
+                if not rpc_result.get("ok"):
+                    error = rpc_result.get("error") or "daemon 初始化会话失败"
+                    raise HTTPException(502, str(error))
+                result = rpc_result.get("result")
+                if not isinstance(result, dict) or not result.get("workspace_path"):
+                    raise HTTPException(502, "daemon 未返回会话工作目录")
+                workspace_path = str(result["workspace_path"])
+            except HTTPException:
+                await engine.delete_session_async(session_id)
+                raise
+            except Exception as exc:
+                await engine.delete_session_async(session_id)
+                raise HTTPException(502, f"daemon 初始化会话失败: {exc}") from exc
+
+        try:
+            sri = get_session_runtime_index()
             sri.bind(
                 session_id=session_id,
                 runtime_type=runtime_type or "sandbox",
