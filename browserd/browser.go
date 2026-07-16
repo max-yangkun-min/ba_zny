@@ -113,6 +113,11 @@ func launchArgs(exe, profile string) []string {
 		// 渲染密度默认 1（dpr=2 像素缓冲 ×4）；前端「高清」档经 emulate 消息按需覆盖
 		"--force-device-scale-factor=" + envOr("BROWSERD_SCALE", "1"),
 		"--window-size=" + envOr("BROWSERD_WINDOW", "1280,800"),
+		// 语言/地区：容器 locale 是 C.UTF-8，Chrome 默认 UI=en-US 且请求不带
+		// Accept-Language，搜索引擎按此返回英文结果（中文搜索却出一堆英文）。显式设
+		// 中文 UI + Accept-Language，让 Bing/Baidu 等返回中文结果。可用 env 覆盖适配他区。
+		"--lang=" + envOr("BROWSERD_LANG", "zh-CN"),
+		"--accept-lang=" + envOr("BROWSERD_ACCEPT_LANG", "zh-CN,zh;q=0.9,en;q=0.8"),
 		// 反自动化指纹（降低百度/必应等站点的人机验证触发率；真弹验证码由用户面板接管兜底）：
 		// AutomationControlled 关掉 navigator.webdriver=true；UA 去掉 "HeadlessChrome" 字样
 		"--disable-blink-features=AutomationControlled",
