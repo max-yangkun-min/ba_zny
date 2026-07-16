@@ -22,6 +22,9 @@ cli/dist/**
 !cluster_mode/
 !cluster_mode/**
 
+!mess_mode/
+!mess_mode/**
+
 !cicd/
 !cicd/third-party/
 !cicd/third-party/pyproject.toml
@@ -45,4 +48,5 @@ cli/dist/**
 **/tests/**
 *.md
 !README.md
+!mess_mode/README.md
 !cli/internal/cmd/skill_header.md
