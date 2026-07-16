@@ -113,10 +113,19 @@ class DaemonRegistry:
         logger.info("daemon registered: id=%s user=%s hostname=%s", daemon_id, user_id, hostname)
         return conn
 
-    def unregister(self, daemon_id: str) -> str | None:
-        conn = self._connections.pop(daemon_id, None)
+    def unregister(self, daemon_id: str, *, conn_id: str | None = None) -> str | None:
+        conn = self._connections.get(daemon_id)
         if conn is None:
             return None
+        if conn_id is not None and conn.conn_id != conn_id:
+            logger.info(
+                "skip stale daemon unregister: id=%s conn=%s current=%s",
+                daemon_id,
+                conn_id,
+                conn.conn_id,
+            )
+            return None
+        self._connections.pop(daemon_id, None)
         user_daemons = self._user_daemons.get(conn.user_id)
         if user_daemons is not None:
             user_daemons.discard(daemon_id)
