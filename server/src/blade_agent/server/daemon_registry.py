@@ -25,6 +25,7 @@ class DaemonConnection:
     workspace: str | None = None
     hostname: str | None = None
     blade_home: str | None = None
+    user_home: str | None = None
     allowed_paths: list[str] = field(default_factory=lambda: ["~/"])
     connected_at: float = field(default_factory=time.time)
     last_heartbeat: float = field(default_factory=time.time)
@@ -87,6 +88,7 @@ class DaemonRegistry:
         workspace: str | None = None,
         hostname: str | None = None,
         blade_home: str | None = None,
+        user_home: str | None = None,
         allowed_paths: list[str] | None = None,
     ) -> DaemonConnection:
         old = self._connections.get(daemon_id)
@@ -103,6 +105,7 @@ class DaemonRegistry:
             workspace=workspace,
             hostname=hostname,
             blade_home=blade_home,
+            user_home=user_home,
             allowed_paths=allowed_paths or ["~/"],
         )
         self._connections[daemon_id] = conn

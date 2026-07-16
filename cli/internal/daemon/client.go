@@ -309,6 +309,10 @@ func buildWSURL(backend, key, workspace, hostname, bladeHome, machineID string) 
 	if bladeHome != "" {
 		q.Set("blade_home", bladeHome)
 	}
+	userHome, _ := os.UserHomeDir()
+	if userHome != "" {
+		q.Set("user_home", userHome)
+	}
 	if machineID != "" {
 		q.Set("machine_id", machineID)
 	}
