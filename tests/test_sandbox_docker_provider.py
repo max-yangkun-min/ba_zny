@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 import blade_agent.host.sandbox.docker as docker_module
+import blade_agent.host.sandbox._docker_agent_home as docker_agent_home_module
 import blade_agent.host.sandbox._docker_file_daemon as docker_file_daemon_module
 import blade_agent.host.sandbox._docker_helpers as docker_helpers_module
 import blade_agent.host.sandbox.docker_runtime as docker_runtime_module
@@ -1148,6 +1149,88 @@ async def test_create_container_installs_blade_cli_binary(
     assert path == "/usr/local"
     assert b"echo blade" in archive
     assert b"legacy_skill_mcp.py" in archive
+
+
+@pytest.mark.asyncio
+async def test_create_container_copies_image_layer_builtin_skills(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    container_workspace = tmp_path / "container-workspace"
+    user_workspace = container_workspace / "session-image" / "workspace"
+    host_workspace = tmp_path / "host-workspace"
+    user_workspace.mkdir(parents=True)
+    host_workspace.mkdir()
+    provider = DockerSandboxProvider(
+        root=user_workspace,
+        image="blade-sandbox:default",
+        session_id="session-image",
+        config=SandboxConfig(image="blade-sandbox:default"),
+    )
+    fake_client = _FakeClient()
+    provider._docker_client = fake_client
+    mounts = (
+        CurrentContainerMount(
+            destination=container_workspace,
+            source=host_workspace,
+            type="bind",
+        ),
+    )
+    monkeypatch.setattr(docker_module, "current_container_id", lambda: "cid-current")
+    monkeypatch.setattr(
+        docker_module, "load_current_container_mounts", lambda _client: mounts
+    )
+    monkeypatch.setattr(
+        docker_runtime_module, "current_container_id", lambda: "cid-current"
+    )
+    monkeypatch.setattr(
+        docker_runtime_module, "load_current_container_mounts", lambda _client: mounts
+    )
+    installed_sources: list[Path | None] = []
+
+    async def install_home(_container, *, builtin_skills_source=None):  # noqa: ANN001
+        installed_sources.append(builtin_skills_source)
+
+    async def noop(_container, *_args):  # noqa: ANN001
+        return None
+
+    monkeypatch.setattr(docker_create_module, "install_agent_home", install_home)
+    monkeypatch.setattr(provider, "_install_blade_cli_binary", noop)
+    monkeypatch.setattr(provider, "_ensure_daemon_started", noop)
+    monkeypatch.setattr(provider, "_ensure_browserd", noop)
+
+    await provider._create_container("default")
+
+    volumes = fake_client.containers.run_calls[0]["volumes"]
+    assert all(item["bind"] != GLOBAL_SKILLS_DIR for item in volumes.values())
+    assert installed_sources == [provider._builtin_skills_source_root]
+
+
+@pytest.mark.asyncio
+async def test_install_agent_home_copies_builtin_skills_fallback(tmp_path: Path) -> None:
+    source = tmp_path / "builtin-skills"
+    skill = source / "mcp2cli"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: mcp2cli\n---\n", encoding="utf-8")
+
+    class Container:
+        def __init__(self) -> None:
+            self.archives: list[tuple[str, bytes]] = []
+
+        def exec_run(self, *_args, **_kwargs):  # noqa: ANN002, ANN003, ANN202
+            return SimpleNamespace(exit_code=0, output=b"")
+
+        def put_archive(self, path: str, data: bytes) -> None:
+            self.archives.append((path, data))
+
+    container = Container()
+    await docker_agent_home_module.install_agent_home(
+        container,  # type: ignore[arg-type]
+        builtin_skills_source=source,
+    )
+
+    assert container.archives[0][0] == GLOBAL_SKILLS_DIR
+    with tarfile.open(fileobj=io.BytesIO(container.archives[0][1])) as archive:
+        assert "mcp2cli/SKILL.md" in archive.getnames()
 
 
 def test_default_blade_cli_binary_path_uses_local_linux_blade(

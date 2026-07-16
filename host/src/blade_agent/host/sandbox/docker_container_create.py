@@ -22,7 +22,7 @@ from ._docker_persistent import (
 from ._docker_browserd import BROWSERD_PORT
 from .container_spec import build_sandbox_container_spec
 from .docker_bg import BACKGROUND_MOUNT_PATH, SUPERVISOR_CONTAINER_PATH
-from .docker_runtime import resolve_host_bind_path
+from .docker_runtime import find_host_bind_path, resolve_host_bind_path
 
 if TYPE_CHECKING:
     import docker.models.containers
@@ -73,7 +73,7 @@ class DockerContainerCreateMixin:
             workspace_resolved = docker_module.safe_resolve_dir(self._root, "workspace")
             if self._builtin_skills_source_root is None:
                 raise SandboxCreateError("仓库 builtin-skills 目录不存在")
-            builtin_skills_source = resolve_host_bind_path(
+            builtin_skills_source = find_host_bind_path(
                 self._builtin_skills_source_root,
                 client,
                 "builtin_skills",
@@ -107,8 +107,12 @@ class DockerContainerCreateMixin:
                 )
             ): {"bind": BACKGROUND_MOUNT_PATH, "mode": "rw"},
             str(self._daemon_run_root): {"bind": DAEMON_MOUNT_PATH, "mode": "rw"},
-            str(builtin_skills_source): {"bind": GLOBAL_SKILLS_DIR, "mode": "ro"},
         }
+        if builtin_skills_source is not None:
+            volumes[str(builtin_skills_source)] = {
+                "bind": GLOBAL_SKILLS_DIR,
+                "mode": "ro",
+            }
         if self._user_home_host_path is None:
             # Fallback deployments keep the user workspace tree on the host
             # while HOME itself remains a named volume. Mount the whole tree so
@@ -286,7 +290,14 @@ class DockerContainerCreateMixin:
                 ) from exc
             self._cache_image_digest(sandbox_type, container)
         await self._install_blade_cli_binary(container)
-        await install_agent_home(container)
+        await install_agent_home(
+            container,
+            builtin_skills_source=(
+                None
+                if builtin_skills_source is not None
+                else self._builtin_skills_source_root
+            ),
+        )
         await self._ensure_daemon_started(container)
         await self._ensure_browserd(container, sandbox_type)
 

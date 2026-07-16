@@ -45,7 +45,7 @@ from ._docker_provider_utils import (
     collect_provider_env,
     resolve_blade_cli_binary,
 )
-from ._docker_agent_home import install_agent_home
+from ._docker_agent_home import GLOBAL_SKILLS_DIR, install_agent_home
 from ._daemon_client import SandboxDaemonClient
 from ._docker_browserd import BROWSERD_PORT, DockerBrowserdMixin
 from ._docker_deps import DockerDepsMixin
@@ -537,7 +537,16 @@ class DockerSandboxProvider(
                 await self._install_blade_cli_binary(container)
                 # 复用已存在的持久容器时刷新全局 agent home；新建路径已在
                 # _create_container 中完成全部初始化，不再重复 put_archive/exec。
-                await install_agent_home(container)
+                has_builtin_mount = any(
+                    item.get("Destination") == GLOBAL_SKILLS_DIR
+                    for item in container.attrs.get("Mounts", []) or []
+                )
+                await install_agent_home(
+                    container,
+                    builtin_skills_source=(
+                        None if has_builtin_mount else self._builtin_skills_source_root
+                    ),
+                )
                 await self._ensure_daemon_started(container)
                 # 持久沙盒跨会话/跨后端重启复用：browserd 进程会随容器重启/OOM 丢失，
                 # 这里 self-heal 重新注入+启动（幂等）。容器带 9223 映射（新建的、或上面
