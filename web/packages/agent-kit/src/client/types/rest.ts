@@ -2052,6 +2052,76 @@ export interface paths {
         patch: operations["rename_api_key_api_user_api_keys__key_id__patch"];
         trace?: never;
     };
+    "/api/daemon/key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Generate Key */
+        post: operations["generate_key_api_daemon_key_post"];
+        /** Revoke Key */
+        delete: operations["revoke_key_api_daemon_key_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/daemon/instances": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Instances */
+        get: operations["list_instances_api_daemon_instances_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/daemon/instances/{instance_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Instance */
+        delete: operations["delete_instance_api_daemon_instances__instance_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Instance */
+        patch: operations["update_instance_api_daemon_instances__instance_id__patch"];
+        trace?: never;
+    };
+    "/api/daemon/download/{platform}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Daemon Binary */
+        get: operations["download_daemon_binary_api_daemon_download__platform__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/scheduled-tasks": {
         parameters: {
             query?: never;
@@ -5102,6 +5172,47 @@ export interface components {
             disable_tools?: string[] | null;
             /** Compaction Ratio */
             compaction_ratio?: number | null;
+            /** Runtime Type */
+            runtime_type?: string | null;
+            /** Daemon Id */
+            daemon_id?: string | null;
+        };
+        /** DaemonInstanceResponse */
+        DaemonInstanceResponse: {
+            /** Id */
+            id: string;
+            /** Machine Id */
+            machine_id: string;
+            /** Label */
+            label: string;
+            /** Hostname */
+            hostname?: string | null;
+            /** Os */
+            os?: string | null;
+            /** Arch */
+            arch?: string | null;
+            /** Blade Home */
+            blade_home?: string | null;
+            /** Workspace */
+            workspace?: string | null;
+            /**
+             * Online
+             * @default false
+             */
+            online: boolean;
+            /** Allowed Paths */
+            allowed_paths: string[];
+            /** Created At */
+            created_at: string;
+            /** Last Seen At */
+            last_seen_at?: string | null;
+        };
+        /** DaemonListResponse */
+        DaemonListResponse: {
+            /** Key */
+            key: string | null;
+            /** Instances */
+            instances: components["schemas"]["DaemonInstanceResponse"][];
         };
         /** DagPayload */
         DagPayload: {
@@ -5180,6 +5291,11 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** KeyResponse */
+        KeyResponse: {
+            /** Key */
+            key: string | null;
         };
         /** MemoryCreateBody */
         MemoryCreateBody: {
@@ -6249,6 +6365,13 @@ export interface components {
              * @default false
              */
             clear_biz_role_id: boolean;
+        };
+        /** UpdateInstanceRequest */
+        UpdateInstanceRequest: {
+            /** Label */
+            label?: string | null;
+            /** Allowed Paths */
+            allowed_paths?: string[] | null;
         };
         /** UpdateProdSolutionRequest */
         UpdateProdSolutionRequest: {
@@ -10443,6 +10566,159 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiKeyPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    generate_key_api_daemon_key_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KeyResponse"];
+                };
+            };
+        };
+    };
+    revoke_key_api_daemon_key_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_instances_api_daemon_instances_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DaemonListResponse"];
+                };
+            };
+        };
+    };
+    delete_instance_api_daemon_instances__instance_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instance_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_instance_api_daemon_instances__instance_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instance_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateInstanceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DaemonInstanceResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_daemon_binary_api_daemon_download__platform__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                platform: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

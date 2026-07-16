@@ -14,7 +14,7 @@ from fastapi import HTTPException
 
 from blade_agent.host.sessions import SessionInfo
 from blade_agent.host.solutions import Solution
-from blade_agent.server.deps import get_engine, get_sandbox_port_pool, get_user_db
+from blade_agent.server.deps import get_engine, get_sandbox_port_pool, get_session_runtime_index, get_user_db
 from blade_agent.server.solution_layout_builder import solution_has_layout
 
 MAX_UPLOAD_FILE_SIZE = 1000 * 1024 * 1024
@@ -232,6 +232,12 @@ def _session_to_dict(
         "is_example": bool(getattr(session, "is_example", False)),
         "disable_tools": list(getattr(session, "disable_tools", ()) or ()),
     }
+    try:
+        runtime_binding = get_session_runtime_index().get(session.id)
+    except Exception:
+        runtime_binding = None
+    d["runtime_type"] = runtime_binding.runtime_type if runtime_binding else "sandbox"
+    d["daemon_id"] = runtime_binding.daemon_id if runtime_binding else None
     # session_env 可能含 API token 等凭证，仅在明确需要的 detail/update 响应中返回，
     # 不进入 list/search 等汇总响应，避免凭证被批量序列化和缓存。
     if include_env and is_owner:

@@ -14,8 +14,10 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -31,6 +33,8 @@ type Server struct {
 	workspace     string
 	home          string
 	readOnlyRoots []string
+	mu            sync.RWMutex
+	extraRoots    []string // client 模式：白名单路径
 }
 
 const sandboxMetaRoot = "/opt/blade/sandbox-meta"
@@ -64,6 +68,10 @@ type listDirEntry struct {
 	Name  string `json:"name"`
 	IsDir bool   `json:"is_dir"`
 	Size  int64  `json:"size"`
+}
+
+type initSessionParams struct {
+	SessionID string `json:"session_id"`
 }
 
 type executeCommandParams struct {
@@ -217,6 +225,16 @@ func (s *Server) dispatch(req request) response {
 			return errorResponse(err)
 		}
 		return response{OK: true, Result: rows}
+	case "init_session":
+		var params initSessionParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return response{OK: false, Error: err.Error(), Code: "bad_params"}
+		}
+		result, err := s.initSession(params)
+		if err != nil {
+			return errorResponse(err)
+		}
+		return response{OK: true, Result: result}
 	case "execute_command":
 		var params executeCommandParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {
@@ -230,6 +248,24 @@ func (s *Server) dispatch(req request) response {
 	default:
 		return response{OK: false, Error: "unknown method", Code: "unknown_method"}
 	}
+}
+
+const agentWorkspaceDirName = "智能助手工作空间"
+
+func (s *Server) initSession(params initSessionParams) (map[string]string, error) {
+	sid := strings.TrimSpace(params.SessionID)
+	if sid == "" {
+		return nil, errors.New("session_id is required")
+	}
+	sessionDir := filepath.Join(s.home, agentWorkspaceDirName, sid)
+	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
+		return nil, fmt.Errorf("mkdir session dir: %w", err)
+	}
+	absPath, err := filepath.Abs(sessionDir)
+	if err != nil {
+		absPath = sessionDir
+	}
+	return map[string]string{"workspace_path": absPath}, nil
 }
 
 func (s *Server) writeFile(params writeFileParams) error {
@@ -306,7 +342,7 @@ func (s *Server) executeCommand(params executeCommandParams) (map[string]any, er
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec*float64(time.Second)))
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "bash", "-lc", command)
+	cmd := shellCommand(ctx, command)
 	cmd.Dir = dir
 	cmd.Env = os.Environ()
 	for k, v := range params.Env {
@@ -346,6 +382,14 @@ func (s *Server) resolvePath(rawPath string, includeReadOnly bool) (string, erro
 	if under(full, s.workspace) || under(full, s.home) {
 		return full, nil
 	}
+	s.mu.RLock()
+	extras := s.extraRoots
+	s.mu.RUnlock()
+	for _, root := range extras {
+		if under(full, root) {
+			return full, nil
+		}
+	}
 	if includeReadOnly {
 		for _, root := range s.readOnlyRoots {
 			if under(full, root) {
@@ -362,6 +406,21 @@ func under(path string, root string) bool {
 		return false
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func shellCommand(ctx context.Context, command string) *exec.Cmd {
+	if runtime.GOOS == "windows" {
+		return exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-Command", command)
+	}
+	shell := "bash"
+	if p, err := exec.LookPath("bash"); err != nil {
+		if p2, err2 := exec.LookPath("sh"); err2 == nil {
+			shell = p2
+		}
+	} else {
+		shell = p
+	}
+	return exec.CommandContext(ctx, shell, "-lc", command)
 }
 
 func errorResponse(err error) response {

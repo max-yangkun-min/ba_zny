@@ -50,11 +50,11 @@ MEDIA:<文件的绝对路径>
 
 例如：
 
-MEDIA:/root/智能助手工作空间/<session_id>/财务分析报告.pdf
+MEDIA:<当前工作目录>/财务分析报告.pdf
 
 规则：
 - 这一行必须独占一行，`MEDIA:` 后紧跟文件的绝对路径，中间不要加多余文字。
-- 只能引用当前会话工作目录（`/root/智能助手工作空间/<session_id>/`）内真实存在的文件。
+- 只能引用当前会话工作目录内真实存在的文件。
 - 用户界面会把这一行渲染成一张文件卡片，用户点击即可在右侧预览并下载该文件。
 - 不要用它引用工作目录之外的系统文件。"""
 
@@ -567,14 +567,31 @@ class PromptBuilder:
         )
 
     @staticmethod
-    def _build_cwd_info(cwd: str | None) -> str:
+    def _build_cwd_info(cwd: str | None, *, is_daemon: bool | None = None, daemon_os: str | None = None) -> str:
         if not cwd:
             return ""
+        if is_daemon is None:
+            is_daemon = not cwd.startswith("$HOME/") and not cwd.startswith("/root/") and not cwd.startswith("/root")
+        if daemon_os is None and is_daemon and len(cwd) >= 3 and cwd[1] == ":" and cwd[2] in ("/", "\\"):
+            daemon_os = "windows"
+        if is_daemon and daemon_os == "windows":
+            env_desc = (
+                "命令在本地 Windows 运行时执行，使用 PowerShell。\n"
+                "请使用 PowerShell 语法而非 bash 语法（如 `Get-ChildItem` 替代 `ls`，`Get-Content` 替代 `cat`）。\n"
+                "路径使用 Windows 格式（如 `C:\\Users\\...`）。"
+            )
+        elif is_daemon:
+            env_desc = "Bash 命令在本地 daemon 运行时执行。"
+        else:
+            env_desc = "Bash 命令在 Docker 沙盒内执行，`$HOME` 的绝对路径为 `/root`。"
+        workspace_hint = ""
+        if not is_daemon:
+            workspace_hint = "当前会话工作目录位于 `$HOME/智能助手工作空间/<session_id>`。\n"
         return (
             f"<workspace-info>\n"
             f"当前工作目录: {cwd}\n"
-            f"Bash 命令在 Docker 沙盒内执行，`$HOME` 的绝对路径为 `/root`。\n"
-            f"当前会话工作目录位于 `$HOME/智能助手工作空间/<session_id>`。\n"
+            f"{env_desc}\n"
+            f"{workspace_hint}"
             f"文件操作工具（Read、Write、Edit、Ls、Grep 等）的路径参数优先使用相对路径"
             f"（如 `./subdir/file.md`）。\n"
             f"每次 Bash 调用在独立 shell 中执行：`cd`、`export`、shell 函数定义等只在当次命令有效，下次调用会重置到工作目录。"
@@ -596,8 +613,8 @@ class PromptBuilder:
         )
 
     @staticmethod
-    def build_cwd_info(cwd: str | None) -> str:
-        return PromptBuilder._build_cwd_info(cwd)
+    def build_cwd_info(cwd: str | None, *, is_daemon: bool = False) -> str:
+        return PromptBuilder._build_cwd_info(cwd, is_daemon=is_daemon)
 
     @staticmethod
     def _build_agents_md(

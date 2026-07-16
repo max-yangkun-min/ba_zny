@@ -1,0 +1,166 @@
+"""Daemon connection registry — 管理所有活跃的 daemon WebSocket 连接。
+
+以 daemon_id 为 key（支持一个用户多个 daemon 实例）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+import uuid
+from dataclasses import dataclass, field
+
+from starlette.websockets import WebSocket
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class DaemonConnection:
+    daemon_id: str
+    user_id: str
+    conn_id: str
+    ws: WebSocket
+    workspace: str | None = None
+    hostname: str | None = None
+    blade_home: str | None = None
+    user_home: str | None = None
+    allowed_paths: list[str] = field(default_factory=lambda: ["~/"])
+    connected_at: float = field(default_factory=time.time)
+    last_heartbeat: float = field(default_factory=time.time)
+    _pending: dict[str, asyncio.Future] = field(default_factory=dict, repr=False)
+
+    def create_request(self, method: str, params: dict | None = None) -> tuple[str, dict]:
+        req_id = uuid.uuid4().hex[:12]
+        msg = {"id": req_id, "method": method, "params": params or {}}
+        return req_id, msg
+
+    def register_pending(self, req_id: str) -> asyncio.Future:
+        loop = asyncio.get_event_loop()
+        fut: asyncio.Future = loop.create_future()
+        self._pending[req_id] = fut
+        return fut
+
+    def resolve_pending(self, req_id: str, result: dict) -> bool:
+        fut = self._pending.pop(req_id, None)
+        if fut is None or fut.done():
+            return False
+        fut.set_result(result)
+        return True
+
+    def reject_all_pending(self, error: str) -> None:
+        for fut in self._pending.values():
+            if not fut.done():
+                fut.set_exception(DaemonDisconnected(error))
+        self._pending.clear()
+
+    async def send_json(self, data: dict) -> None:
+        await self.ws.send_json(data)
+
+
+class DaemonDisconnected(Exception):
+    pass
+
+
+class DaemonOfflineError(Exception):
+    """daemon 离线时抛出，工具调用应返回明确错误。"""
+
+    def __init__(self, daemon_id: str, label: str = "") -> None:
+        self.daemon_id = daemon_id
+        self.label = label
+        msg = f"本地运行时 {label or daemon_id} 已断开，请检查 daemon 进程"
+        super().__init__(msg)
+
+
+class DaemonRegistry:
+    """管理所有活跃的 daemon 连接。以 daemon_id 为 key。"""
+
+    def __init__(self) -> None:
+        self._connections: dict[str, DaemonConnection] = {}
+        self._user_daemons: dict[str, set[str]] = {}
+
+    def register(
+        self,
+        daemon_id: str,
+        user_id: str,
+        ws: WebSocket,
+        workspace: str | None = None,
+        hostname: str | None = None,
+        blade_home: str | None = None,
+        user_home: str | None = None,
+        allowed_paths: list[str] | None = None,
+    ) -> DaemonConnection:
+        old = self._connections.get(daemon_id)
+        if old is not None:
+            old.reject_all_pending("replaced by new connection")
+            logger.info("daemon replaced: daemon_id=%s", daemon_id)
+
+        conn_id = uuid.uuid4().hex[:12]
+        conn = DaemonConnection(
+            daemon_id=daemon_id,
+            user_id=user_id,
+            conn_id=conn_id,
+            ws=ws,
+            workspace=workspace,
+            hostname=hostname,
+            blade_home=blade_home,
+            user_home=user_home,
+            allowed_paths=allowed_paths or ["~/"],
+        )
+        self._connections[daemon_id] = conn
+        self._user_daemons.setdefault(user_id, set()).add(daemon_id)
+        logger.info("daemon registered: id=%s user=%s hostname=%s", daemon_id, user_id, hostname)
+        return conn
+
+    def unregister(self, daemon_id: str) -> str | None:
+        conn = self._connections.pop(daemon_id, None)
+        if conn is None:
+            return None
+        user_daemons = self._user_daemons.get(conn.user_id)
+        if user_daemons is not None:
+            user_daemons.discard(daemon_id)
+            if not user_daemons:
+                del self._user_daemons[conn.user_id]
+        conn.reject_all_pending("daemon disconnected")
+        logger.info("daemon unregistered: id=%s user=%s", daemon_id, conn.user_id)
+        return conn.user_id
+
+    def get(self, daemon_id: str) -> DaemonConnection | None:
+        return self._connections.get(daemon_id)
+
+    def is_online(self, daemon_id: str) -> bool:
+        return daemon_id in self._connections
+
+    def get_user_online_daemons(self, user_id: str) -> list[str]:
+        return list(self._user_daemons.get(user_id, set()))
+
+    def update_heartbeat(self, daemon_id: str) -> None:
+        conn = self.get(daemon_id)
+        if conn is not None:
+            conn.last_heartbeat = time.time()
+
+    async def send_request(
+        self, daemon_id: str, method: str, params: dict | None = None, timeout: float = 120
+    ) -> dict:
+        conn = self.get(daemon_id)
+        if conn is None:
+            raise DaemonDisconnected(f"daemon {daemon_id} not connected")
+        req_id, msg = conn.create_request(method, params)
+        fut = conn.register_pending(req_id)
+        await conn.send_json(msg)
+        try:
+            return await asyncio.wait_for(fut, timeout=timeout)
+        except asyncio.TimeoutError:
+            conn._pending.pop(req_id, None)
+            raise DaemonDisconnected(f"daemon RPC timeout: {method}")
+
+    async def send_config_update(self, daemon_id: str, allowed_paths: list[str]) -> None:
+        conn = self.get(daemon_id)
+        if conn is None:
+            return
+        conn.allowed_paths = allowed_paths
+        try:
+            await conn.send_json({"type": "config_update", "allowed_paths": allowed_paths})
+        except Exception:
+            logger.warning("failed to push config to daemon: id=%s", daemon_id, exc_info=True)

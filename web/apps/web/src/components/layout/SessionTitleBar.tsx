@@ -1,12 +1,50 @@
 import {
+  apiFetch,
   sessionsApi,
   useSessionStore,
 } from "@blade-hq/agent-kit/react"
 import { Lightbulb, Pencil } from "lucide-react"
-import { useQueryClient } from "@tanstack/react-query"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 import { SessionSettingsMenu } from "../session/SessionSettingsMenu"
+
+type RuntimeInstance = {
+  id: string
+  label?: string | null
+  online?: boolean
+}
+
+type RuntimeListResponse = {
+  instances?: RuntimeInstance[]
+}
+
+function useSessionRuntimeLabel(runtimeType?: string | null, daemonId?: string | null) {
+  const daemonListQuery = useQuery({
+    queryKey: ["daemon-list"],
+    queryFn: () => apiFetch<RuntimeListResponse>("/api/daemon/instances"),
+    enabled: runtimeType === "daemon" && Boolean(daemonId),
+    refetchInterval: 5000,
+    retry: false,
+  })
+
+  return useMemo(() => {
+    if (runtimeType !== "daemon" || !daemonId) return "Blade 沙盒"
+
+    const daemon = daemonListQuery.data?.instances?.find((instance) => instance.id === daemonId)
+    if (daemon) {
+      const name = daemon.label?.trim() || daemon.id
+      return daemon.online === false ? `${name}（离线）` : name
+    }
+
+    if (daemonListQuery.data) {
+      const shortId = daemonId.length > 8 ? daemonId.slice(-8) : daemonId
+      return `${shortId}（已删除）`
+    }
+
+    return "Daemon"
+  }, [daemonId, daemonListQuery.data, runtimeType])
+}
 
 export function SessionTitleBar() {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
@@ -18,6 +56,7 @@ export function SessionTitleBar() {
     activeSessionId ? (state.modes[activeSessionId] ?? "executing") : "executing",
   )
   const queryClient = useQueryClient()
+  const runtimeLabel = useSessionRuntimeLabel(session?.runtime_type, session?.daemon_id)
 
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState("")
@@ -128,6 +167,12 @@ export function SessionTitleBar() {
           <div className="truncate font-mono text-[13px] text-[hsl(var(--muted-foreground))]">
             {title}
           </div>
+          <span
+            className="hidden h-6 shrink-0 items-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/60 px-2 font-mono text-[10px] text-[hsl(var(--muted-foreground))] sm:inline-flex"
+            title={`当前运行时：${runtimeLabel}`}
+          >
+            {runtimeLabel}
+          </span>
           {activeSessionId && isOwner ? (
             <button
               type="button"

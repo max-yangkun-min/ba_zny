@@ -31,6 +31,10 @@ from blade_agent.services.sandbox_port_pool import SandboxPortPool
 
 from .api_key_middleware import LastUsedBuffer
 from .api_keys import AUTO_CREATED_KEY_NAME, ApiKeyAlreadyExists, ApiKeyQuotaExceeded, ApiKeyStore
+from blade_agent.host.sessions.runtime_index import SessionRuntimeIndex
+
+from .daemon_store import DaemonStore
+from .daemon_registry import DaemonRegistry
 from .auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from .auth_setup import authenticate_request, init_auth
 from .scheduled_tasks import ScheduledTaskStore
@@ -56,6 +60,9 @@ _user_db: UserDB | None = None
 _quick_scenario_store: QuickScenarioStore | None = None
 _agent_board_store: AgentBoardStore | None = None
 _api_key_store: ApiKeyStore | None = None
+_daemon_store: DaemonStore | None = None
+_daemon_registry: DaemonRegistry | None = None
+_session_runtime_index: SessionRuntimeIndex | None = None
 _api_key_last_used_buffer: LastUsedBuffer | None = None
 _scheduled_task_store: ScheduledTaskStore | None = None
 _scheduler: SchedulerService | None = None
@@ -157,16 +164,31 @@ def init_deps(
     global _engine, _user_db, _quick_scenario_store, _agent_board_store
     global _runtime_env_store, _session_access_host_store, _session_service_route_store
     global _prod_solution_store
-    global _api_key_store, _api_key_last_used_buffer, _scheduled_task_store, _scheduler
+    global _api_key_store, _api_key_last_used_buffer, _daemon_store, _daemon_registry, _session_runtime_index
+    global _scheduled_task_store, _scheduler
     global _sandbox_port_pool, _publish_service
     global _agent_biz_role_store
     global _agent_platform_service
     global _workspace_assistant_session_store
     global _runtime_model_config_store
+    init_start = time.perf_counter()
+    last_stage = init_start
+
+    def mark_stage(stage: str) -> None:
+        nonlocal last_stage
+        now = time.perf_counter()
+        logger.info(
+            "init_deps stage %s finished in %.1f ms",
+            stage,
+            (now - last_stage) * 1000.0,
+        )
+        last_stage = now
+
     user_db = UserDB(workspace / ".sessions.db")
     runtime_model_config_store = RuntimeModelConfigStore(user_db)
     model_config_set = runtime_model_config_store.load(EngineConfig())
     config = model_config_set.default_entry.config
+    mark_stage("load_runtime_model_config")
     engine = Engine(
         skill_source_paths=skill_config.source_paths,
         workspace_path=workspace,
@@ -174,6 +196,7 @@ def init_deps(
         download_cache_path=skill_config.download_cache_path,
         memory_client=memory_client,
     )
+    mark_stage("engine_construct")
     engine.apply_model_configs(
         tuple(entry.config for entry in model_config_set.entries),
         default_model=model_config_set.default_entry.config.model,
@@ -195,10 +218,15 @@ def init_deps(
     _workspace_assistant_session_store = WorkspaceAssistantSessionStore(workspace / ".sessions.db")
     _runtime_model_config_store = runtime_model_config_store
     _api_key_store = ApiKeyStore(workspace / ".sessions.db")
+    _daemon_store = DaemonStore(workspace / ".sessions.db")
+    _daemon_registry = DaemonRegistry()
+    _session_runtime_index = SessionRuntimeIndex(workspace)
+    mark_stage("store_construct")
     # 启动迁移：吊销遗留的活跃 v2 key，避免它们被 legacy 分支按 hash 旁路放行。
     _migrated_v2 = _api_key_store.revoke_active_v2_keys()
     if _migrated_v2:
         logger.info("revoked %d leftover active v2 api key(s) on startup", _migrated_v2)
+    mark_stage("api_key_migration")
     _api_key_last_used_buffer = LastUsedBuffer()
     _scheduled_task_store = ScheduledTaskStore(workspace / ".sessions.db")
     _scheduler = SchedulerService(store=_scheduled_task_store, engine=engine)
@@ -212,7 +240,9 @@ def init_deps(
         ),
         blade_os_client=BladeOsClient(),
     )
+    mark_stage("service_construct")
     init_auth(user_db)
+    mark_stage("auth_init")
     engine.set_env_resolver(_make_env_resolver(user_db, runtime_env_store, engine))
     engine.set_session_api_key_resolver(_make_session_api_key_resolver(engine))
     if config.gateway_mode:
@@ -228,6 +258,7 @@ def init_deps(
             )
         )
         logger.info("session service routing enabled: current_service=%s", current_service_url)
+    logger.info("init_deps finished in %.1f ms", (time.perf_counter() - init_start) * 1000.0)
 
     def _ensure_ports_and_refresh_runtime(sid: str) -> None:
         _ensure_session_user_ports(engine, get_sandbox_port_pool(), sid)
@@ -333,6 +364,21 @@ def get_socketio_server() -> "socketio.AsyncServer":
 def get_api_key_store() -> ApiKeyStore:
     assert _api_key_store is not None, "ApiKeyStore not initialized"
     return _api_key_store
+
+
+def get_daemon_store() -> DaemonStore:
+    assert _daemon_store is not None, "DaemonStore not initialized"
+    return _daemon_store
+
+
+def get_session_runtime_index() -> SessionRuntimeIndex:
+    assert _session_runtime_index is not None, "SessionRuntimeIndex not initialized"
+    return _session_runtime_index
+
+
+def get_daemon_registry() -> DaemonRegistry:
+    assert _daemon_registry is not None, "DaemonRegistry not initialized"
+    return _daemon_registry
 
 
 def get_api_key_last_used_buffer() -> LastUsedBuffer:
@@ -803,6 +849,16 @@ def ensure_all_users_have_pat() -> int:
     user_db = _user_db
     if user_db is None:
         return 0
+    try:
+        from .auth_setup import get_auth
+
+        if not get_auth().config.oauth.mock:
+            logger.info(
+                "bulk PAT ensure skipped: blade-oauth bearer token is unavailable outside request scope"
+            )
+            return 0
+    except Exception:
+        logger.debug("failed to inspect oauth mode for bulk PAT ensure", exc_info=True)
     created = 0
     for user_id in user_db.list_user_ids():
         if ensure_user_pat(user_id):

@@ -81,7 +81,16 @@ COPY cli/go.mod cli/go.sum ./
 RUN go mod download
 COPY cli ./
 RUN GOOS=linux GOARCH="${TARGETARCH}" \
-    go build -trimpath -ldflags "-s -w" -o "/out/blade" .
+    go build -trimpath -ldflags "-s -w" -o "/out/blade" . && \
+    mkdir -p /out/linux-amd64 /out/linux-arm64 \
+             /out/darwin-amd64 /out/darwin-arm64 \
+             /out/windows-amd64 /out/windows-arm64 && \
+    GOOS=linux  GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o /out/linux-amd64/blade . && \
+    GOOS=linux  GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o /out/linux-arm64/blade . && \
+    GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o /out/darwin-amd64/blade . && \
+    GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o /out/darwin-arm64/blade . && \
+    GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o /out/windows-amd64/blade.exe . && \
+    GOOS=windows GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o /out/windows-arm64/blade.exe .
 
 
 FROM python-base AS python-build

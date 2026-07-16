@@ -4,7 +4,7 @@ LDFLAGS := -s -w \
 	-X github.com/so2liu/blade-agent/cli/internal/cmd.Version=$(VERSION) \
 	-X github.com/so2liu/blade-agent/cli/internal/cmd.Commit=$(COMMIT)
 
-.PHONY: build build-all test fmt lint clean
+.PHONY: build build-all build-daemon test fmt lint clean
 
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o dist/blade .
@@ -14,6 +14,17 @@ build-all:
 	@case "$$(uname -m)" in arm64|aarch64) goarch=arm64 ;; *) goarch=amd64 ;; esac; \
 	GOOS=linux GOARCH=$$goarch CGO_ENABLED=0 \
 		go build -trimpath -ldflags "$(LDFLAGS)" -o dist/blade .
+
+# 编译所有平台的 daemon 二进制，供前端下载
+build-daemon:
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/darwin-arm64/blade .
+	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/darwin-amd64/blade .
+	CGO_ENABLED=0 GOOS=linux  GOARCH=arm64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/linux-arm64/blade .
+	CGO_ENABLED=0 GOOS=linux  GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/linux-amd64/blade .
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/windows-amd64/blade.exe .
+	CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/windows-arm64/blade.exe .
+	@echo "built all daemon binaries:"
+	@find dist -name 'blade*' -not -path 'dist/blade' | sort
 
 test:
 	go test ./...

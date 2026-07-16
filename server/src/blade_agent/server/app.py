@@ -8,6 +8,7 @@ configure_windows_subprocess_asyncio()
 
 import logging
 import os
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -18,6 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers
+from starlette.websockets import WebSocket
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.staticfiles import NotModifiedResponse
@@ -25,6 +27,7 @@ from starlette.types import Receive, Scope, Send
 
 from blade_agent.host.sessions import LegacySessionLayoutError
 from blade_agent.host.sessions.payload_cleanup import cleanup_loop
+from blade_agent.host._engine_compaction import cleanup_orphan_archive_tmp_dirs
 from blade_agent.host.memory import Mem0Client
 from blade_agent.host.session_asset_store import SessionAssetStore
 from blade_agent.host.skills.source_paths import resolve_skill_source_paths
@@ -39,6 +42,8 @@ from .deps import (
     ensure_user_pat,
     get_api_key_last_used_buffer,
     get_api_key_store,
+    get_daemon_store,
+    get_daemon_registry,
     get_engine,
     get_payload_log_store,
     get_publish_service,
@@ -55,6 +60,7 @@ from .routes import (
     admin_env,
     api_keys,
     config,
+    daemon,
     env,
     extension_auth,
     extension_chat,
@@ -98,6 +104,7 @@ from .routes import (
 from .browser import BrowserChannelManager
 from .browser import routes as browser_routes
 from .observability import run_event_loop_lag_monitor, start_pyroscope_from_env
+from .socketio_daemon import daemon_websocket_handler
 from .socketio_handlers import register_handlers
 from .session_route_proxy import SessionRouteProxy
 
@@ -242,6 +249,35 @@ async def _run_sandbox_orphan_reaper(interval_seconds: float) -> None:
             logger.debug("periodic orphan reap failed (non-fatal)", exc_info=True)
 
 
+async def _run_startup_sandbox_cleanup() -> None:
+    """Run Docker sandbox cleanup after the server is ready."""
+    engine = get_engine()
+    try:
+        removed = await engine.cleanup_legacy_sandbox_containers()
+        logger.info("startup background legacy sandbox cleanup finished: removed=%d", removed)
+    except Exception:
+        logger.debug("legacy sandbox cleanup in background failed (non-fatal)", exc_info=True)
+    try:
+        await engine.reap_sandbox_orphans()
+        logger.info("startup background sandbox orphan reap finished")
+    except Exception:
+        logger.debug("orphan reap in background failed (non-fatal)", exc_info=True)
+
+
+async def _run_startup_archive_tmp_cleanup() -> None:
+    """Remove stale archive temp dirs after the server is ready."""
+    import asyncio
+
+    try:
+        await asyncio.to_thread(
+            cleanup_orphan_archive_tmp_dirs,
+            get_engine().session_manager.workspace,
+        )
+        logger.info("startup background archive tmp cleanup finished")
+    except Exception:
+        logger.debug("archive tmp cleanup in background failed (non-fatal)", exc_info=True)
+
+
 async def _run_asset_cleanup(
     store: SessionAssetStore,
     interval_seconds: float = SESSION_ASSET_CLEANUP_INTERVAL_SECONDS,
@@ -376,9 +412,22 @@ def create_app(
     memory_client: Mem0Client | None = None,
 ) -> FastAPI:
     """Create and configure the FastAPI + Socket.IO application."""
+    app_start = time.perf_counter()
+    last_stage = app_start
+
+    def mark_startup_stage(stage: str) -> float:
+        nonlocal last_stage
+        now = time.perf_counter()
+        elapsed_ms = (now - last_stage) * 1000.0
+        last_stage = now
+        logger.info("startup stage %s finished in %.1f ms", stage, elapsed_ms)
+        return elapsed_ms
+
     _configure_server_file_logging()
+    logger.info("server startup begin")
     logger.info("document reader config: %s", describe_document_reader_config())
     start_pyroscope_from_env()
+    mark_startup_stage("logging_and_observability")
 
     if workspace is None:
         workspace = _resolve_repo_relative_path(
@@ -393,14 +442,18 @@ def create_app(
         default_relative=Path("agent_env/skills"),
         repo_root=_resolve_repo_root(),
     )
+    mark_startup_stage("resolve_paths")
 
     # 启动期 eager 读一次 yaml，发现配置错误就早失败（而不是第一个请求打进来才炸）
     load_auth_config()
+    mark_startup_stage("load_auth_config")
 
     # Initialize shared deps
     init_deps(workspace, skill_config, memory_client=memory_client)
+    mark_startup_stage("init_deps")
     auth = get_auth()
     session_secret = resolve_session_secret(auth.config)
+    mark_startup_stage("auth_setup")
 
     # Socket.IO server
     sio = socketio.AsyncServer(
@@ -411,12 +464,30 @@ def create_app(
     )
     set_socketio_server(sio)
     register_handlers(sio)
+    from .deps import get_session_runtime_index
+
+    get_engine().set_daemon_deps(
+        daemon_registry=get_daemon_registry(),
+        daemon_store=get_daemon_store(),
+        session_runtime_index=get_session_runtime_index(),
+    )
+    mark_startup_stage("socketio_setup")
 
     static_dir = Path(__file__).resolve().parent / "static"
 
     @asynccontextmanager
     async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         import asyncio
+
+        lifespan_start = time.perf_counter()
+        lifespan_last_stage = lifespan_start
+
+        def mark_lifespan_stage(stage: str) -> None:
+            nonlocal lifespan_last_stage
+            now = time.perf_counter()
+            elapsed_ms = (now - lifespan_last_stage) * 1000.0
+            lifespan_last_stage = now
+            logger.info("startup lifespan stage %s finished in %.1f ms", stage, elapsed_ms)
 
         engine = get_engine()
         if os.environ.get("GITHUB_ACTIONS") == "true":
@@ -431,22 +502,16 @@ def create_app(
                 sandbox_result.image,
                 sandbox_result.docker_version,
             )
+        mark_lifespan_stage("sandbox_preflight")
 
         port_pool = get_sandbox_port_pool()
-        try:
-            await engine.cleanup_legacy_sandbox_containers()
-        except Exception:
-            logger.debug("legacy sandbox cleanup at startup failed (non-fatal)", exc_info=True)
-        try:
-            await engine.reap_sandbox_orphans()
-        except Exception:
-            logger.debug("orphan reap at startup failed (non-fatal)", exc_info=True)
         try:
             released = port_pool.reconcile()
             if released:
                 logger.info("sandbox port pool reconciled: released %d stale ports", released)
         except Exception:
             logger.debug("sandbox port pool reconcile failed (non-fatal)", exc_info=True)
+        mark_lifespan_stage("sandbox_port_pool_reconcile")
         try:
             warmup = get_engine().warmup_tokenizer_assets()
             logger.info("tokenizer warmup finished: model_dir=%s", warmup.get("model"))
@@ -458,6 +523,7 @@ def create_app(
                 "Token counting may fail until tokenizer.json is downloaded successfully."
             )
             logger.warning("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!", exc_info=True)
+        mark_lifespan_stage("tokenizer_warmup")
 
         try:
             user_ids = get_user_db().list_user_ids()
@@ -467,18 +533,21 @@ def create_app(
                 logger.info("builtin prod agents sync finished for %d user(s)", len(user_ids))
         except Exception:
             logger.warning("builtin prod agents sync at startup failed (non-fatal)", exc_info=True)
+        mark_lifespan_stage("builtin_prod_agents_sync")
 
         api_key_store = get_api_key_store()
         try:
             revoke_stale_mock_keys(api_key_store)
         except Exception:
             logger.debug("stale mock key cleanup failed (non-fatal)", exc_info=True)
+        mark_lifespan_stage("stale_mock_key_cleanup")
         try:
             created = ensure_all_users_have_pat()
             if created:
                 logger.info("startup PAT ensure: created %d PAT(s)", created)
         except Exception:
             logger.warning("startup PAT ensure failed (non-fatal)", exc_info=True)
+        mark_lifespan_stage("pat_ensure")
         api_key_buffer = get_api_key_last_used_buffer()
         flush_task = asyncio.create_task(
             run_flush_loop(api_key_store, api_key_buffer, interval_seconds=5.0)
@@ -491,6 +560,10 @@ def create_app(
         )
         published_app_reconcile_task = asyncio.create_task(
             _run_published_app_reconciler(PUBLISHED_APP_RECONCILE_INTERVAL_SECONDS)
+        )
+        startup_sandbox_cleanup_task = asyncio.create_task(_run_startup_sandbox_cleanup())
+        startup_archive_tmp_cleanup_task = asyncio.create_task(
+            _run_startup_archive_tmp_cleanup()
         )
         await engine._network_monitor.start()
         scheduler = get_scheduler()
@@ -505,6 +578,13 @@ def create_app(
             _run_pat_ensure_loop(PAT_ENSURE_INTERVAL_SECONDS)
         )
         event_loop_lag_task = asyncio.create_task(run_event_loop_lag_monitor())
+        mark_lifespan_stage("background_tasks_start")
+        logger.info(
+            "[server startup ready] factory_ms=%.1f lifespan_ms=%.1f total_ms=%.1f",
+            (lifespan_start - app_start) * 1000.0,
+            (time.perf_counter() - lifespan_start) * 1000.0,
+            (time.perf_counter() - app_start) * 1000.0,
+        )
 
         try:
             yield
@@ -536,6 +616,16 @@ def create_app(
             published_app_reconcile_task.cancel()
             try:
                 await published_app_reconcile_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+            startup_sandbox_cleanup_task.cancel()
+            try:
+                await startup_sandbox_cleanup_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+            startup_archive_tmp_cleanup_task.cancel()
+            try:
+                await startup_archive_tmp_cleanup_task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
             asset_cleanup_task.cancel()
@@ -697,6 +787,7 @@ def create_app(
     app.include_router(admin_model_config.router)
     app.include_router(admin_env.readonly_router)
     app.include_router(api_keys.router)
+    app.include_router(daemon.router)
     app.include_router(scheduled_tasks.router)
     app.include_router(solutions.router)
     app.include_router(solution_layouts.router)
@@ -729,6 +820,15 @@ def create_app(
     app.include_router(env.router)
     app.include_router(system_info.router)
     app.include_router(browser_routes.router)
+
+    # 纯 WebSocket 端点：daemon connect
+    @app.websocket("/ws/daemon")
+    async def ws_daemon(websocket: WebSocket) -> None:
+        await daemon_websocket_handler(
+            websocket,
+            daemon_registry=get_daemon_registry(),
+            daemon_store=get_daemon_store(),
+        )
 
     async def api_not_found(full_path: str) -> JSONResponse:
         del full_path

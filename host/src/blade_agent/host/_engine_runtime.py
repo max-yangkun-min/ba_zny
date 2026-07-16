@@ -18,6 +18,7 @@ from blade_agent.core.runtime.types import ToolResult
 
 from ._engine_helpers import build_sandbox_config, spawn_fork_agent
 from .sandbox import DockerSandboxProvider, SandboxProvider
+from .sandbox.daemon_provider import DaemonSandboxProvider
 from .tool_host import (
     BashToolProvider,
     BuiltinToolProvider,
@@ -297,6 +298,11 @@ class EngineRuntimeMixin:
         session_id: str = "",
     ) -> SandboxProvider | None:
         session = self._session_manager.index.get(session_id) if session_id else None
+
+        daemon_provider = self._try_create_daemon_provider(session, session_id)
+        if daemon_provider is not None:
+            return daemon_provider
+
         sandbox_ports = (
             [
                 (int(port["host_port"]), int(port["container_port"]))
@@ -328,6 +334,47 @@ class EngineRuntimeMixin:
             is_persistent=True,
             port_bindings=sandbox_ports,
             user_home_host_path=user_home_host_path,
+        )
+
+    def _try_create_daemon_provider(self, session: Any, session_id: str) -> SandboxProvider | None:
+        """按 session_runtime 表的绑定记录创建 DaemonSandboxProvider。"""
+        daemon_registry = getattr(self, "_daemon_registry", None)
+        session_runtime_index = getattr(self, "_session_runtime_index", None)
+        if daemon_registry is None or session_runtime_index is None:
+            return None
+
+        binding = session_runtime_index.get(session_id)
+        if binding is None or binding.runtime_type != "daemon":
+            return None
+
+        daemon_id = binding.daemon_id
+        if not daemon_id:
+            return None
+
+        from blade_agent.server.daemon_registry import DaemonOfflineError
+
+        conn = daemon_registry.get(daemon_id)
+        if conn is None:
+            raise DaemonOfflineError(daemon_id)
+
+        # blade_home 在这里实际存的是 daemon init_session 返回的真实 workspace 路径
+        workspace_path = binding.blade_home
+        if not workspace_path:
+            logger.warning("daemon session has no workspace_path: session=%s", session_id)
+            return None
+
+        from .paths import register_daemon_session_path
+        register_daemon_session_path(session_id, workspace_path)
+
+        logger.info(
+            "using daemon provider: session=%s daemon=%s workspace=%s",
+            session_id, daemon_id, workspace_path,
+        )
+        return DaemonSandboxProvider(
+            daemon_registry=daemon_registry,
+            daemon_id=daemon_id,
+            workspace_path=workspace_path,
+            session_id=session_id,
         )
 
     async def _spawn_fork_agent(self, request: ForkRequest) -> ToolResult:

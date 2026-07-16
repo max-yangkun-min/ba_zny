@@ -1,0 +1,175 @@
+"""通过 WebSocket 将操作转发到用户本地 daemon 的 SandboxProvider。"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import AsyncIterator, Mapping
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from blade_agent.core.protocols.execution import ExecuteResult, LsEntry
+
+from .protocol import SandboxExecChunk
+
+if TYPE_CHECKING:
+    from blade_agent.server.daemon_registry import DaemonRegistry
+
+logger = logging.getLogger(__name__)
+
+
+class DaemonRpcError(Exception):
+    pass
+
+
+class DaemonSandboxProvider:
+    """通过 daemon WebSocket 连接执行命令和文件操作。
+
+    实现 SandboxProvider + StreamingProvider 协议。
+    不实现 DepsInstallProvider（daemon 环境由用户自行管理）。
+    """
+
+    def __init__(
+        self,
+        daemon_registry: DaemonRegistry,
+        daemon_id: str,
+        workspace_path: str,
+        session_id: str,
+        sandbox_id: str | None = None,
+    ) -> None:
+        self._registry = daemon_registry
+        self._daemon_id = daemon_id
+        self._session_id = session_id
+        self._id = sandbox_id or f"daemon-{uuid.uuid4().hex[:8]}"
+        # workspace_path 是 daemon 端通过 init_session RPC 返回的真实绝对路径
+        self._root_str = workspace_path
+        # Sandbox 层对 daemon provider 不做路径翻译，原样透传给 daemon
+        self.CONTAINER_SESSION_DIR = workspace_path
+        self.passthrough_paths = True
+
+    @property
+    def id(self) -> str:
+        return self._id
+
+    @property
+    def root(self) -> Path:
+        return Path(self._root_str)
+
+    async def _rpc(self, method: str, params: dict | None = None, timeout: float = 120) -> dict:
+        from blade_agent.server.daemon_registry import DaemonDisconnected
+
+        try:
+            response = await self._registry.send_request(
+                self._daemon_id, method, params, timeout=timeout
+            )
+        except DaemonDisconnected as exc:
+            raise DaemonRpcError(str(exc)) from exc
+
+        if not response.get("ok"):
+            raise DaemonRpcError(response.get("error", "unknown daemon error"))
+        return response.get("result", {})
+
+    async def execute_command(
+        self,
+        command: str,
+        *,
+        cwd: str,
+        timeout: float,
+        env: Mapping[str, str] | None = None,
+        sandbox_type: str = "default",
+    ) -> ExecuteResult:
+        try:
+            result = await self._rpc(
+                "execute_command",
+                {
+                    "command": command,
+                    "cwd": cwd,
+                    "timeout_sec": int(timeout),
+                    "env": dict(env) if env else None,
+                },
+                timeout=timeout + 10,
+            )
+            return ExecuteResult(
+                output=result.get("output", ""),
+                exit_code=result.get("exit_code", 1),
+                timed_out=result.get("timed_out", False),
+            )
+        except DaemonRpcError as exc:
+            return ExecuteResult(output=str(exc), exit_code=1)
+
+    def execute_stream(
+        self,
+        command: str,
+        *,
+        cwd: str,
+        timeout: float,
+        env: Mapping[str, str] | None = None,
+        sandbox_type: str = "default",
+    ) -> AsyncIterator[SandboxExecChunk]:
+        return self._execute_stream_fallback(
+            command, cwd=cwd, timeout=timeout, env=env
+        )
+
+    async def _execute_stream_fallback(
+        self,
+        command: str,
+        *,
+        cwd: str,
+        timeout: float,
+        env: Mapping[str, str] | None = None,
+    ) -> AsyncIterator[SandboxExecChunk]:
+        """非流式 fallback：执行完后一次性返回。"""
+        result = await self.execute_command(
+            command, cwd=cwd, timeout=timeout, env=env
+        )
+        if result.output:
+            yield SandboxExecChunk(kind="stdout", data=result.output)
+        yield SandboxExecChunk(kind="end", exit_code=result.exit_code)
+
+    async def read_file(self, path: str) -> str:
+        try:
+            result = await self._rpc("read_file", {"path": path})
+            if "error" in result:
+                raise FileNotFoundError(result["error"])
+            import base64
+            content_b64 = result.get("content_base64", "")
+            if content_b64:
+                return base64.b64decode(content_b64).decode("utf-8", errors="replace")
+            return result.get("content", "")
+        except DaemonRpcError as exc:
+            raise FileNotFoundError(str(exc)) from exc
+
+    async def write_file(self, path: str, content: str) -> None:
+        import base64
+        result = await self._rpc("write_file", {
+            "path": path,
+            "content_base64": base64.b64encode(content.encode("utf-8")).decode("ascii"),
+        })
+        if isinstance(result, dict) and "error" in result:
+            raise IOError(result["error"])
+
+    async def list_directory(self, path: str = ".") -> list[LsEntry]:
+        result = await self._rpc("list_dir", {"path": path})
+        if isinstance(result, dict) and "error" in result:
+            raise FileNotFoundError(result["error"])
+        entries = []
+        items = result if isinstance(result, list) else result.get("entries", [])
+        for e in items:
+            entries.append(LsEntry(
+                name=e["name"],
+                is_dir=e.get("is_dir", False),
+                size=e.get("size", 0),
+            ))
+        return entries
+
+    async def read_baked_agents_md(self) -> str | None:
+        return None
+
+    def cached_agents_md(self) -> str | None:
+        return None
+
+    async def start(self) -> None:
+        pass
+
+    async def stop(self) -> None:
+        pass

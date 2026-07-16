@@ -179,6 +179,8 @@ class Sandbox:
 
     def normalize_path(self, path: str) -> str:
         """将用户输入路径规范化为沙盒内相对路径，给 provider 使用。"""
+        if getattr(self._provider, "passthrough_paths", False):
+            return path
         if self._uses_container_paths() or str(path).startswith("/root"):
             return _normalize_container_path(
                 path,
@@ -194,6 +196,9 @@ class Sandbox:
         return "." if not relative.parts else str(relative)
 
     def _provider_path(self, path: str) -> str:
+        # daemon provider: 路径原样透传，由 daemon 端 resolvePath 处理
+        if getattr(self._provider, "passthrough_paths", False):
+            return path
         if self._uses_container_paths():
             return self.normalize_path(path)
         resolved = self.resolve_path(path)
@@ -202,7 +207,10 @@ class Sandbox:
 
     def _uses_container_paths(self) -> bool:
         container_dir = getattr(self._provider, "CONTAINER_SESSION_DIR", None)
-        return isinstance(container_dir, str) and container_dir.startswith("/")
+        if not isinstance(container_dir, str):
+            return False
+        # Unix 绝对路径 (/) 或 Windows 绝对路径 (C:\) 或 daemon 远程路径
+        return bool(container_dir)
 
     # ------------------------------------------------------------------
     # Capability 判断

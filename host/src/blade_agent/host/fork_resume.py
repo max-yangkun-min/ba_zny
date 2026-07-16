@@ -52,6 +52,7 @@ class ForkResumeMixin:
         output_schema: dict[str, Any] | None = None,
         compaction_ratio: float | None = None,
     ) -> ChatResult:
+        self.ensure_daemon_session_path(session_id)
         session = self._get_existing_modern_session(session_id)
         self._remember_session_event_handler(session_id, event_handler)
         pending_history_pause = self._history_pending_fork_pause(

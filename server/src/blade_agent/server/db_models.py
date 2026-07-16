@@ -32,6 +32,27 @@ class AuthUser(Base):
     avatar_url = sa.Column(sa.Text, nullable=True)  # 历史 ALTER 补列
 
 
+class DaemonInstanceRow(Base):
+    __tablename__ = "daemon_instances"
+    __table_args__ = (
+        sa.Index("idx_daemon_instances_user", "user_id"),
+        sa.UniqueConstraint("user_id", "machine_id", name="uq_daemon_user_machine"),
+    )
+
+    id = sa.Column(sa.Text, primary_key=True)
+    user_id = sa.Column(sa.Text, nullable=False)
+    machine_id = sa.Column(sa.Text, nullable=False)
+    label = sa.Column(sa.Text, nullable=False)
+    hostname = sa.Column(sa.Text, nullable=True)
+    os = sa.Column(sa.Text, nullable=True)
+    arch = sa.Column(sa.Text, nullable=True)
+    blade_home = sa.Column(sa.Text, nullable=True)
+    workspace = sa.Column(sa.Text, nullable=True)
+    allowed_paths = sa.Column(sa.Text, nullable=False, server_default='["~/"]')
+    created_at = sa.Column(sa.Text, nullable=False)
+    last_seen_at = sa.Column(sa.Text, nullable=True)
+
+
 class OAuthAccount(Base):
     __tablename__ = "oauth_accounts"
     __table_args__ = (

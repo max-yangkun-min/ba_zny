@@ -132,6 +132,43 @@ func TestResolvePathAllowsReadOnlyRootsForReadsOnly(t *testing.T) {
 	}
 }
 
+func TestBladeHomeResolvesLocalPaths(t *testing.T) {
+	workspace := t.TempDir()
+	bladeHome := filepath.Join(t.TempDir(), ".blade")
+	os.MkdirAll(bladeHome, 0o755)
+
+	// client 模式：home = ~/.blade，server 发送 ~/.blade/... 路径
+	server := &Server{
+		workspace: workspace,
+		home:      bladeHome,
+	}
+
+	// ~/.blade/智能助手工作空间/sess1 可以解析
+	sessionDir := filepath.Join(bladeHome, "智能助手工作空间", "sess1")
+	resolved, err := server.resolvePath(sessionDir, false)
+	if err != nil {
+		t.Fatalf("expected blade_home path to resolve: %v", err)
+	}
+	if resolved != sessionDir {
+		t.Fatalf("mismatch: got %q want %q", resolved, sessionDir)
+	}
+
+	// workspace 下的路径也能解析
+	wsFile := filepath.Join(workspace, "hello.txt")
+	resolved, err = server.resolvePath(wsFile, false)
+	if err != nil {
+		t.Fatalf("expected workspace path to resolve: %v", err)
+	}
+	if resolved != wsFile {
+		t.Fatalf("mismatch: got %q want %q", resolved, wsFile)
+	}
+
+	// 其他绝对路径仍被拒绝
+	if _, err := server.resolvePath("/etc/passwd", false); err == nil {
+		t.Fatal("expected /etc/passwd to be rejected")
+	}
+}
+
 func TestWriteResponseFramesPayloadWithLengthPrefix(t *testing.T) {
 	var buf bytes.Buffer
 	resp := response{
@@ -158,5 +195,34 @@ func TestWriteResponseFramesPayloadWithLengthPrefix(t *testing.T) {
 	}
 	if !decoded.OK {
 		t.Fatalf("expected ok response, got %+v", decoded)
+	}
+}
+
+func TestLoadOrCreateMachineIDPersistsID(t *testing.T) {
+	bladeHome := t.TempDir()
+
+	first, err := loadOrCreateMachineID(bladeHome)
+	if err != nil {
+		t.Fatalf("create machine id: %v", err)
+	}
+	if first == "" {
+		t.Fatal("expected generated machine id")
+	}
+
+	path := filepath.Join(bladeHome, daemonMachineIDFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read persisted machine id: %v", err)
+	}
+	if string(data) != first+"\n" {
+		t.Fatalf("persisted machine id = %q, want %q", string(data), first+"\n")
+	}
+
+	second, err := loadOrCreateMachineID(bladeHome)
+	if err != nil {
+		t.Fatalf("load machine id: %v", err)
+	}
+	if second != first {
+		t.Fatalf("machine id changed: first=%q second=%q", first, second)
 	}
 }

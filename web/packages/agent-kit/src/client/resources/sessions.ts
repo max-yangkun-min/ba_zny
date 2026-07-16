@@ -19,6 +19,8 @@ export interface CreateSessionRequest {
   disable_tools?: string[] | null
   session_solution_asset_id?: string | null
   compaction_ratio?: number | null
+  runtime_type?: "sandbox" | "daemon" | null
+  daemon_id?: string | null
 }
 
 export interface CheckpointNode {
@@ -152,6 +154,8 @@ function toCreateSessionPayload(request: CreateSessionRequest) {
     disable_tools: request.disable_tools ?? null,
     session_solution_asset_id: request.session_solution_asset_id ?? null,
     compaction_ratio: request.compaction_ratio ?? null,
+    ...(request.runtime_type ? { runtime_type: request.runtime_type } : {}),
+    ...(request.daemon_id ? { daemon_id: request.daemon_id } : {}),
   }
 }
 

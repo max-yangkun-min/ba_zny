@@ -192,8 +192,22 @@ def _infer_user_home(workspace: Path) -> Path:
     return resolved / ".root"
 
 
+_daemon_session_paths: dict[str, str] = {}
+
+
+def register_daemon_session_path(session_id: str, workspace_path: str) -> None:
+    """注册 daemon session 的展示路径（daemon 端真实路径，可能是远程机器上的）。"""
+    _daemon_session_paths[session_id] = workspace_path
+
+
 def _container_workspace_path_for_host_workspace(workspace: Path) -> str:
     resolved = Path(workspace)
+    # daemon session：按 session_id 查找已注册的 daemon 展示路径
+    if resolved.parent.name == AGENT_WORKSPACE_DIR_NAME:
+        session_id = resolved.name
+        daemon_path = _daemon_session_paths.get(session_id)
+        if daemon_path:
+            return daemon_path
     if resolved.parent.name == AGENT_WORKSPACE_DIR_NAME:
         session_id = resolved.name
     elif resolved.name == "workspace" and resolved.parent.name:
