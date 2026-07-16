@@ -220,8 +220,15 @@ func extractTemplateZip(raw []byte, target string) (int, error) {
 	if len(files) > maxTemplateFiles {
 		return 0, fmt.Errorf("模板文件过多（最多 %d 个）", maxTemplateFiles)
 	}
+	root, err := filepath.Abs(target)
+	if err != nil {
+		return 0, err
+	}
 	for _, item := range files {
-		destination := filepath.Join(target, item.rel)
+		destination := filepath.Join(root, item.rel)
+		if err := rejectSymlinkParents(root, filepath.Dir(destination)); err != nil {
+			return 0, err
+		}
 		if _, err := os.Lstat(destination); err == nil {
 			return 0, fmt.Errorf("目标文件已存在：%s", destination)
 		} else if !os.IsNotExist(err) {
@@ -229,11 +236,43 @@ func extractTemplateZip(raw []byte, target string) (int, error) {
 		}
 	}
 	for _, item := range files {
-		if err := extractTemplateFile(item.info, filepath.Join(target, item.rel)); err != nil {
+		destination := filepath.Join(root, item.rel)
+		if err := rejectSymlinkParents(root, filepath.Dir(destination)); err != nil {
+			return 0, err
+		}
+		if err := extractTemplateFile(item.info, destination); err != nil {
 			return 0, err
 		}
 	}
 	return len(files), nil
+}
+
+func rejectSymlinkParents(root, parent string) error {
+	rel, err := filepath.Rel(root, parent)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return fmt.Errorf("模板包含不安全路径：%s", parent)
+	}
+	current := root
+	for _, part := range strings.Split(rel, string(os.PathSeparator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		current = filepath.Join(current, part)
+		info, statErr := os.Lstat(current)
+		if os.IsNotExist(statErr) {
+			return nil
+		}
+		if statErr != nil {
+			return statErr
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("目标目录包含符号链接：%s", current)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("目标路径不是目录：%s", current)
+		}
+	}
+	return nil
 }
 
 func zipCommonRoot(items []*zip.File) string {

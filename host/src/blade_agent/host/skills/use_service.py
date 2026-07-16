@@ -336,6 +336,8 @@ class SkillUseService:
         requested = skill.strip()
         if not requested:
             raise SkillArgumentError("skill is required")
+        if not self._is_registry_allowed(session_id):
+            raise SkillArgumentError("当前 Solution 不允许更新 Blade Hub Skill")
         try:
             if self._kernel._match_in(requested, self._builtin_skills) is not None:
                 raise SkillArgumentError(

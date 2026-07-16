@@ -303,6 +303,19 @@ async def test_update_skill_only_replaces_existing_session_skill(
 
 
 @pytest.mark.asyncio
+async def test_update_skill_rejects_when_registry_is_disabled(tmp_path: Path) -> None:
+    session_root = tmp_path / ".agents" / "skills"
+    _write_skill(session_root, Path("org") / "demo", "org/demo")
+
+    with pytest.raises(SkillArgumentError, match="不允许更新 Blade Hub Skill"):
+        await _service(
+            tmp_path,
+            SkillRegistry((), registry_url="https://skills.example"),
+            registry_allowed_resolver=lambda _sid: False,
+        ).update_skill("s1", "org/demo")
+
+
+@pytest.mark.asyncio
 async def test_update_skill_rejects_platform_builtin(tmp_path: Path) -> None:
     builtin_dir = _write_skill(tmp_path / "builtin", "blade-cli", "blade-cli")
     builtin = SkillMeta(

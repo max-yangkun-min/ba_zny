@@ -109,6 +109,25 @@ func TestExtractTemplateZipRejectsTraversalAndExistingFiles(t *testing.T) {
 	}
 }
 
+func TestExtractTemplateZipRejectsSymlinkedParent(t *testing.T) {
+	target := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(target, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	archive := makeZip(t, map[string]string{
+		"linked/new-file": "escaped",
+		"safe/keep":       "safe",
+	})
+
+	if _, err := extractTemplateZip(archive, target); err == nil || !strings.Contains(err.Error(), "符号链接") {
+		t.Fatalf("symlink parent error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "new-file")); !os.IsNotExist(err) {
+		t.Fatalf("archive escaped target through symlink: %v", err)
+	}
+}
+
 func chdirForTest(t *testing.T, dir string) {
 	t.Helper()
 	previous, err := os.Getwd()
