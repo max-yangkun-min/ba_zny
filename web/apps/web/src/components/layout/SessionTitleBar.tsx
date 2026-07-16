@@ -37,7 +37,11 @@ function useSessionRuntimeLabel(runtimeType?: string | null, daemonId?: string |
       return daemon.online === false ? `${name}（离线）` : name
     }
 
-    // Keep old clients usable if daemon metadata is unavailable.
+    if (daemonListQuery.data) {
+      const shortId = daemonId.length > 8 ? daemonId.slice(-8) : daemonId
+      return `${shortId}（已删除）`
+    }
+
     return "Daemon"
   }, [daemonId, daemonListQuery.data?.instances, runtimeType])
 }
