@@ -14,9 +14,16 @@ if [ -d cli ]; then
   make -C cli build-all
 fi
 
+# .env 可选：新检出的仓库只带 .env.example，没有 .env 时 uv --env-file
+# 会直接报错退出（config.py 自己也会向上找 .env，这里传只是提前给 uv 用）。
+ENV_FILE_ARGS=()
+if [ -f .env ]; then
+  ENV_FILE_ARGS=(--env-file .env)
+fi
+
 # 禁止启用自动重载：后端运行时会写入 workspace/ 会话文件，
 # 自动重载监听到这些写入会重启进程并断开 WebSocket。
-exec uv run uvicorn blade_agent.server.app:create_app \
+exec uv run "${ENV_FILE_ARGS[@]}" uvicorn blade_agent.server.app:create_app \
   --factory \
   --port 8020 \
   --backlog 2048

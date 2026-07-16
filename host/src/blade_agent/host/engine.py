@@ -381,6 +381,10 @@ class Engine(
     def model(self) -> str:
         return self._config.model
 
+    @property
+    def browser_mirror_enabled(self) -> bool:
+        return bool(getattr(self._config, "sandbox_browser_mirror_enabled", False))
+
     async def run_self_test(self) -> dict[str, Any]:
         from .self_test import run_engine_self_test
 

@@ -86,6 +86,7 @@ from .routes import (
     app_dev_templates,
     scenarios,
     session_assets,
+    session_browser,
     session_extra_info,
     sessions,
     sessions_files,
@@ -780,6 +781,7 @@ def create_app(
     app.include_router(sessions.router)
     app.include_router(sessions_files.router)
     app.include_router(session_assets.router)
+    app.include_router(session_browser.router)
     app.include_router(session_extra_info.router)
     app.include_router(user_preferences.router)
     app.include_router(user_env.router)

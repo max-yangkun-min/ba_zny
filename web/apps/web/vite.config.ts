@@ -56,6 +56,8 @@ export default defineConfig({
       },
       "/api": {
         target: backendUrl,
+        // 浏览器镜像帧流 /api/sessions/{sid}/browser/stream 走 WebSocket，需代理升级请求
+        ws: true,
         configure: (proxy) => {
           proxy.on("error", () => {})
         },

@@ -66,6 +66,7 @@ export interface PreviewTarget {
 export type ActiveRightTab =
   | "situation"
   | "preview"
+  | "browser"
   | "skill-test"
   | "vibe-service"
   | "vibe-preview"

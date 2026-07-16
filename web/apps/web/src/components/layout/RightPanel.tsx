@@ -94,6 +94,7 @@ function lazyNamed<TName extends string>(
 
 const PlanVisualization = lazyNamed(() => import("@blade-hq/agent-kit/plan"), "PlanVisualization")
 const PreviewPanel = lazyNamed(() => import("../preview/PreviewPanel"), "PreviewPanel")
+const BrowserMirror = lazyNamed(() => import("../browser/BrowserMirror"), "BrowserMirror")
 const FilePreviewTab = lazyNamed(() => import("./FilePreviewTab"), "FilePreviewTab")
 const SkillTestPanel = lazyNamed(() => import("./SkillTestPanel"), "SkillTestPanel")
 const AppDevPreviewPanel = lazyNamed(
@@ -180,14 +181,19 @@ export function RightPanel({
   const setTab = useCallback(
     (next: string) => {
       const hasUnread = useUiStore.getState().rightPanelUnreadTabs.includes(next)
-      setRightPanelAutoJump(hasUnread)
+      // 「浏览器」标签不改写自动跳转：这个开关同时承担浏览器镜像的标签跟随，
+      // 点开浏览器面板恰恰是想围观 agent 操作，不能把跟随悄悄关掉。
+      // 其余标签保持原语义：手动切换视为用户接管，只在有未读时保持开启。
+      if (next !== "browser") {
+        setRightPanelAutoJump(hasUnread)
+      }
       if (hasUnread) {
         clearRightPanelTabUnread(next)
         if (next === "files") {
           activateLatestUnreadArtifact()
         }
       }
-      const knownTabs: string[] = ["situation", "preview", "skill-test", "vibe-service", "vibe-preview", "vibe-access", "vibe-board"]
+      const knownTabs: string[] = ["situation", "preview", "browser", "skill-test", "vibe-service", "vibe-preview", "vibe-access", "vibe-board"]
       if (knownTabs.includes(next)) {
         setLocalTab(null)
         setStoreTab(next as ActiveRightTab)
@@ -226,6 +232,26 @@ export function RightPanel({
     () => Boolean(publishedApps?.some((app) => app.session_id === activeSessionId)),
     [activeSessionId, publishedApps],
   )
+
+  // 浏览器镜像是否对本会话可用：探测 /browser/health。功能开关关闭时后端返回 404 → 不显示「浏览器」标签。
+  const { data: hasBrowserMirror = false } = useQuery({
+    queryKey: ["browser-mirror-available", activeSessionId],
+    queryFn: async () => {
+      const resp = await apiFetch<unknown>(`/api/sessions/${activeSessionId}/browser/health`, {
+        method: "GET",
+      }).then(
+        () => true,
+        (err: unknown) => {
+          // 404 = 功能关闭；其它错误（如 503 未就绪）仍视为可用
+          const status = (err as { status?: number })?.status
+          return status !== undefined && status !== 404
+        },
+      )
+      return resp
+    },
+    enabled: Boolean(activeSessionId),
+    staleTime: 60_000,
+  })
 
   // Check if there are planning messages to decide whether to show the "规划" tab
   const messages = useChatStore(
@@ -356,6 +382,7 @@ export function RightPanel({
       }
     }
     if (hasSkillTest) result.push(["skill-test", "测试 SKILL"])
+    if (activeSessionId && hasBrowserMirror) result.push(["browser", "浏览器"])
     if (isAppDev) {
       result.push(["vibe-preview", "预览"])
       result.push(["vibe-access", "访问地址"])
@@ -364,7 +391,7 @@ export function RightPanel({
       }
     }
     return result
-  }, [hasPlan, hasSkillTest, isAppDev, showAppDevBoard, extraTabs, activeSessionId, hasExtraTabs])
+  }, [hasPlan, hasSkillTest, isAppDev, showAppDevBoard, extraTabs, activeSessionId, hasExtraTabs, hasBrowserMirror])
 
   // Fall back to "preview" if current tab is no longer valid
   const effectiveTab = useMemo(() => {
@@ -450,6 +477,10 @@ export function RightPanel({
         ) : effectiveTab === "files" && activeSessionId ? (
           <Suspense fallback={<PanelLoading label="加载文件面板中..." />}>
             <FilePreviewTab sessionId={activeSessionId} />
+          </Suspense>
+        ) : effectiveTab === "browser" && activeSessionId ? (
+          <Suspense fallback={<PanelLoading label="加载浏览器面板中..." />}>
+            <BrowserMirror sessionId={activeSessionId} />
           </Suspense>
         ) : extraTabs?.find((t) => t.id === effectiveTab) ? (
           <Suspense fallback={<PanelLoading label="加载中..." />}>

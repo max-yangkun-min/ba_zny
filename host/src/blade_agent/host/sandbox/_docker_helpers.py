@@ -63,6 +63,35 @@ def default_blade_cli_binary_path(*, build_if_missing: bool = False) -> Path | N
     return None
 
 
+def default_browserd_binary_path(*, build_if_missing: bool = False) -> Path | None:
+    """定位 browserd 沙盒二进制（browserd/dist/blade-browserd），过期或缺失时按需构建。
+
+    与 blade CLI 同机制：源码在仓库 browserd/，产物随后端注入沙盒。
+    """
+    for parent in Path(__file__).resolve().parents:
+        browserd_dir = parent / "browserd"
+        candidate = browserd_dir / "dist" / "blade-browserd"
+        if candidate.is_file() and is_linux_elf_for_current_arch(candidate):
+            if build_if_missing and blade_cli_binary_is_stale(candidate, browserd_dir):
+                return build_default_go_binary(browserd_dir, candidate)
+            return candidate
+        if build_if_missing and (browserd_dir / "go.mod").is_file():
+            return build_default_go_binary(browserd_dir, candidate)
+    return None
+
+
+def default_chrome_cli_script_path() -> Path | None:
+    """定位 chrome CLI 脚本（chrome-cli/chrome，Python 单文件，无需构建）。
+
+    与 browserd 同机制注入沙盒，是 LLM 操作共享 Chrome 的手（WP5）。
+    """
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / "chrome-cli" / "chrome"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def daemon_run_root_for_user(user_id: str) -> Path:
     user_hash = hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:12]
     uid = getattr(os, "getuid", lambda: 0)()
@@ -91,7 +120,8 @@ def blade_cli_binary_is_stale(binary_path: Path, cli_dir: Path) -> bool:
     return False
 
 
-def build_default_blade_cli_binary(cli_dir: Path, output_path: Path) -> Path | None:
+def build_default_go_binary(module_dir: Path, output_path: Path) -> Path | None:
+    """交叉编译 module_dir 下的 Go 模块为 Linux 沙盒二进制（CLI / browserd 共用）。"""
     arch = platform.machine().lower()
     goarch = "arm64" if arch in {"aarch64", "arm64"} else "amd64"
     go_binary = resolve_go_binary()
@@ -101,7 +131,7 @@ def build_default_blade_cli_binary(cli_dir: Path, output_path: Path) -> Path | N
         output_path.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(
             [str(go_binary), "build", "-trimpath", "-ldflags", "-s -w", "-o", str(output_path), "."],
-            cwd=cli_dir,
+            cwd=module_dir,
             env={**os.environ, "GOOS": "linux", "GOARCH": goarch, "CGO_ENABLED": "0"},
             check=True,
             capture_output=True,
@@ -112,6 +142,11 @@ def build_default_blade_cli_binary(cli_dir: Path, output_path: Path) -> Path | N
     if output_path.is_file() and is_linux_elf_for_current_arch(output_path):
         return output_path
     return None
+
+
+# 兼容旧名（blade CLI 构建）——现为通用 Go 构建的薄封装。
+def build_default_blade_cli_binary(cli_dir: Path, output_path: Path) -> Path | None:
+    return build_default_go_binary(cli_dir, output_path)
 
 
 def resolve_go_binary() -> Path | None:

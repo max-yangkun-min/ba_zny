@@ -93,6 +93,20 @@ RUN GOOS=linux GOARCH="${TARGETARCH}" \
     GOOS=windows GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o /out/windows-arm64/blade.exe .
 
 
+# browserd：沙盒浏览器镜像服务（后端创建沙盒时注入，见 host/sandbox/_docker_browserd.py）。
+# 运行镜像无 Go，缺了这层产物 default_browserd_binary_path 解析不到 → 浏览器功能静默失效。
+FROM ${GOLANG_IMAGE} AS browserd-build
+
+ARG TARGETARCH
+ENV CGO_ENABLED=0
+WORKDIR /app/browserd
+COPY browserd/go.mod browserd/go.sum ./
+RUN go mod download
+COPY browserd ./
+RUN GOOS=linux GOARCH="${TARGETARCH}" \
+    go build -trimpath -ldflags "-s -w" -o "/out/blade-browserd" .
+
+
 FROM python-base AS python-build
 
 ARG TARGETARCH
@@ -221,6 +235,10 @@ COPY --from=python-final-slim /app/core /app/core
 COPY --from=python-final-slim /app/host /app/host
 COPY --from=python-final-slim /app/server /app/server
 COPY --from=blade-cli-build /out/ /app/cli/dist/
+# 沙盒浏览器两件套：browserd（镜像服务）+ chrome CLI（LLM 操作通道，Python 单文件）。
+# 路径须能被 _docker_helpers 的父目录遍历解析到（/app/browserd/dist、/app/chrome-cli）。
+COPY --from=browserd-build /out/ /app/browserd/dist/
+COPY chrome-cli/chrome /app/chrome-cli/chrome
 COPY web/apps/web/dist /app/web/apps/web/dist
 COPY browser-extension /app/browser-extension
 COPY cluster_mode /app/cluster_mode
