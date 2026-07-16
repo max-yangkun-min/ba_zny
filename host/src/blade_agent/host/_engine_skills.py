@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .sessions import SessionStatus
-from .skills import canonical_to_disk, resolve_skill_id
+from .skills import canonical_to_disk
 from .skills.builtin_source import builtin_skill_content
 from .skills.registry import _matches_query
 
@@ -194,7 +194,6 @@ class EngineSkillMixin:
     def reset_skill_test(
         self,
         session_id: str,
-        source_session_id: str | None = None,
     ) -> bool:
         session = self.get_session(session_id)
         if session is None:
@@ -221,30 +220,6 @@ class EngineSkillMixin:
         )
         self._session_manager.index.update_status(session_id, SessionStatus.CREATED)
 
-        if source_session_id is None:
-            return True
-
-        source_skill_dir = (
-            self._session_manager.sandbox_workspace_for_session(source_session_id)
-            / "skill_data"
-        )
-        skill_md = source_skill_dir / "SKILL.md"
-        if not source_skill_dir.is_dir() or not skill_md.is_file():
-            return False
-
-        from .skills import _extract_skill_meta_from_content
-
-        content = skill_md.read_text(encoding="utf-8")
-        skill_name, _ = _extract_skill_meta_from_content(
-            content, fallback_name="skill_data"
-        )
-        skill_id = resolve_skill_id(source_skill_dir, skill_name) or skill_name
-        shutil.copytree(
-            source_skill_dir,
-            skills_dir / canonical_to_disk(skill_id),
-            dirs_exist_ok=True,
-        )
-        self._skill_registry.invalidate_session_skills(skills_dir)
         return True
 
     @classmethod

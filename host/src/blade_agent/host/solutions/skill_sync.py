@@ -125,8 +125,6 @@ def resolve_local_skill_dir(skills_root: Path, local_id: str) -> Path:
 def _local_skill_snapshot_id(solution_id: str, local_id: str) -> str:
     if solution_id == "solution_generate" and local_id == "solution_generate_guide":
         return "builtin/solution_generate_guide"
-    if solution_id == "skill_editor" and local_id == "skill_editor_guide":
-        return "builtin/skill_editor_guide"
     return local_id
 
 

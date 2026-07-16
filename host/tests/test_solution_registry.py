@@ -104,7 +104,7 @@ def test_builtin_skill_editor_prompt_guides_skill_creation() -> None:
 
     assert "技能编辑助手" in prompt
     assert "blade skill use" in prompt
-    assert "skill_editor_guide" in prompt
+    assert "develop-skill" in prompt
     assert "skill_data/SKILL.md" in prompt
     assert "`SKILL.md` 必须严格遵循格式规范" in prompt
 

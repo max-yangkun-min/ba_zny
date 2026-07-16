@@ -291,14 +291,17 @@ def create_skill_test_session(
     source_session_id = session_id
     engine = get_engine()
     _get_owned_session(engine, source_session_id, user_id)
+    source_sandbox = engine.get_session_sandbox(source_session_id).resolve()
+    if not (source_sandbox / "skill_data" / "SKILL.md").is_file():
+        raise HTTPException(400, "skill_data/SKILL.md not found in source session")
 
+    test_session_id: str | None = None
     try:
         test_session_id = engine.create_session(
             f"SKILL Test for {source_session_id}",
             user_id=user_id,
         )
 
-        source_sandbox = engine.get_session_sandbox(source_session_id).resolve()
         test_sandbox = engine.get_session_sandbox(test_session_id).resolve()
         skill_id = _sync_skill_data_to_test_session(
             source_sandbox=source_sandbox,
@@ -312,8 +315,12 @@ def create_skill_test_session(
         (agent_dir / "SKILL_TEST_SESSION_ID").write_text(test_session_id, encoding="utf-8")
         return {"test_session_id": test_session_id}
     except HTTPException:
+        if test_session_id is not None:
+            engine.delete_session(test_session_id)
         raise
     except Exception as exc:
+        if test_session_id is not None:
+            engine.delete_session(test_session_id)
         log.error("Failed to create skill test session: %s", exc)
         raise HTTPException(500, f"Failed to create skill test session: {exc}") from exc
 
@@ -330,7 +337,7 @@ def reset_skill_test(
     if source_session_id:
         _get_owned_session(engine, source_session_id, user_id)
 
-    success = engine.reset_skill_test(session_id, source_session_id)
+    success = engine.reset_skill_test(session_id)
     if success and source_session_id:
         source_sandbox = engine.get_session_sandbox(source_session_id).resolve()
         test_sandbox = engine.get_session_sandbox(session_id).resolve()
@@ -340,79 +347,6 @@ def reset_skill_test(
         )
         success = bool(skill_id)
     return {"success": success}
-
-
-@router.post("/{session_id}/init-skill-test")
-def init_skill_test(
-    session_id: str,
-    body: dict,
-    user_id: str = Depends(get_current_user_id),
-) -> dict[str, bool]:
-    source_session_id = body.get("source_session_id")
-    if not source_session_id:
-        raise HTTPException(400, "source_session_id required")
-
-    engine = get_engine()
-    _get_owned_session(engine, session_id, user_id)
-    _get_owned_session(engine, source_session_id, user_id)
-    source_sandbox = engine.get_session_sandbox(source_session_id).resolve()
-    test_sandbox = engine.get_session_sandbox(session_id).resolve()
-
-    try:
-        skill_id = _sync_skill_data_to_test_session(
-            source_sandbox=source_sandbox,
-            test_sandbox=test_sandbox,
-        )
-        return {"success": bool(skill_id)}
-    except Exception as exc:
-        log.error("Failed to init skill test: %s", exc)
-        return {"success": False}
-
-
-@router.post("/{session_id}/init-skill-creator")
-def init_skill_creator(
-    session_id: str,
-    body: dict,
-    user_id: str = Depends(get_current_user_id),
-) -> dict[str, bool]:
-    from blade_agent.host.skills import SKILL_ID_FILENAME
-
-    engine = get_engine()
-    _get_owned_session(engine, session_id, user_id)
-    sandbox = engine.get_session_sandbox(session_id).resolve()
-    skill_data = sandbox / "skill_data"
-    skill_name = body.get("name", "skill_data")
-    skill_description = body.get("description", "")
-
-    try:
-        # 先清空 skill_data 再铺空模板：同一 session 先 from-registry 再 creator 的重入
-        # 场景下，旧 skill 的 resource/、scripts/ 等不会被覆盖、会残留；下面又清掉编辑标记
-        # 让 /skill-info 报 editing_existing=false，发布就会把这些旧文件一起打包进新 skill。
-        if skill_data.exists():
-            shutil.rmtree(skill_data)
-        skill_data.mkdir(parents=True, exist_ok=True)
-        (skill_data / "resource").mkdir(parents=True, exist_ok=True)
-        (skill_data / "scripts").mkdir(parents=True, exist_ok=True)
-
-        skill_md_content = f"""---
-name: {skill_name}
-description: "{skill_description}"
----
-
-# {skill_name}
-"""
-        (skill_data / "SKILL.md").write_text(skill_md_content, encoding="utf-8")
-        (skill_data / SKILL_ID_FILENAME).write_text(skill_name, encoding="utf-8")
-        (skill_data / "tools.py").write_text("__all__ = []\n", encoding="utf-8")
-        # 新建即清掉可能残留的「编辑已有」标记（同一 session 先 from-registry 再 creator
-        # 的重入场景），保证 editing_existing 始终反映当前 skill_data 的真实模式。
-        marker = sandbox / ".agent" / "EDITING_EXISTING_SKILL"
-        if marker.exists():
-            marker.unlink()
-        return {"success": True}
-    except Exception as exc:
-        log.error("Failed to init skill creator: %s", exc)
-        raise HTTPException(500, f"Failed to init skill creator: {exc}") from exc
 
 
 @router.post("/{session_id}/init-skill-from-registry")

@@ -385,15 +385,6 @@ def test_engine_create_session_initializes_skill_data_for_skill_editor_solution(
 
     session = engine.get_session(session_id)
     skill_data = engine.get_session_sandbox(session_id) / "skill_data"
-    guide_dir = (
-        engine.get_session_sandbox(session_id)
-        / ".agents"
-        / "skills"
-        / "builtin"
-        / "skill_editor_guide"
-    )
-    guide_content = (guide_dir / "SKILL.md").read_text(encoding="utf-8")
-
     assert session is not None
     assert session.solution_id == TemplateId.SKILL_EDITOR.value
     assert session.template_id is None
@@ -405,11 +396,9 @@ def test_engine_create_session_initializes_skill_data_for_skill_editor_solution(
     assert (skill_data / "tools.py").read_text(encoding="utf-8") == "__all__ = []\n"
     assert (skill_data / "resource").is_dir()
     assert (skill_data / "scripts").is_dir()
-    assert (guide_dir / "SKILL.md").is_file()
-    assert not (guide_dir / "tools.py").exists()
-    assert "## 工作流程" in guide_content
-    assert "当前会话创建时已经准备好 `skill_data/`" in guide_content
-    assert "init_skill_structure" not in guide_content
+    assert not any(
+        (engine.get_session_sandbox(session_id) / ".agents" / "skills").rglob("SKILL.md")
+    )
 
 
 

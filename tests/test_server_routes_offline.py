@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from fastapi import FastAPI
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from blade_agent.server import deps
@@ -144,3 +147,97 @@ def test_sync_skill_data_to_test_session_writes_test_agents_md(tmp_path: Path) -
     agents_md = (test_sandbox / ".agents" / "AGENTS.md").read_text(encoding="utf-8")
     assert "当前会话用于测试技能 `发票核对`" in agents_md
     assert "blade skill use 发票核对" in agents_md
+
+
+class _SkillTestEngine:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.sessions = {"source": SimpleNamespace(user_id="user-1")}
+        self.deleted: list[str] = []
+        self.reset: list[str] = []
+
+    def get_session(self, session_id: str):
+        return self.sessions.get(session_id)
+
+    def get_session_sandbox(self, session_id: str) -> Path:
+        path = self.root / session_id
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def create_session(self, _intent: str, *, user_id: str) -> str:
+        self.sessions["test"] = SimpleNamespace(user_id=user_id)
+        self.get_session_sandbox("test")
+        return "test"
+
+    def delete_session(self, session_id: str) -> bool:
+        self.deleted.append(session_id)
+        self.sessions.pop(session_id, None)
+        return True
+
+    def reset_skill_test(self, session_id: str) -> bool:
+        self.reset.append(session_id)
+        skills = self.get_session_sandbox(session_id) / ".agents" / "skills"
+        if skills.exists():
+            shutil.rmtree(skills)
+        skills.mkdir(parents=True)
+        return True
+
+
+def test_create_skill_test_session_is_atomic(tmp_path: Path, monkeypatch) -> None:
+    engine = _SkillTestEngine(tmp_path)
+    source_skill = engine.get_session_sandbox("source") / "skill_data"
+    source_skill.mkdir()
+    (source_skill / "SKILL.md").write_text(
+        '---\nname: 发票核对\ndescription: "核对发票"\n---\nbody\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(skill_data, "get_engine", lambda: engine)
+
+    result = skill_data.create_skill_test_session("source", {}, "user-1")
+
+    assert result == {"test_session_id": "test"}
+    assert (tmp_path / "test" / ".agents" / "skills" / "发票核对" / "SKILL.md").is_file()
+    assert (tmp_path / "source" / ".agent" / "SKILL_TEST_SESSION_ID").read_text(
+        encoding="utf-8"
+    ) == "test"
+    assert engine.deleted == []
+
+
+def test_reset_skill_test_uses_the_single_sync_path(tmp_path: Path, monkeypatch) -> None:
+    engine = _SkillTestEngine(tmp_path)
+    engine.sessions["test"] = SimpleNamespace(user_id="user-1")
+    source_skill = engine.get_session_sandbox("source") / "skill_data"
+    source_skill.mkdir()
+    (source_skill / "SKILL.md").write_text(
+        '---\nname: 合同检查\ndescription: "检查合同"\n---\nbody\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(skill_data, "get_engine", lambda: engine)
+
+    result = skill_data.reset_skill_test(
+        "test", {"source_session_id": "source"}, "user-1"
+    )
+
+    assert result == {"success": True}
+    assert engine.reset == ["test"]
+    assert (tmp_path / "test" / ".agents" / "skills" / "合同检查" / "SKILL.md").is_file()
+
+
+def test_create_skill_test_session_removes_partial_session(
+    tmp_path: Path, monkeypatch
+) -> None:
+    engine = _SkillTestEngine(tmp_path)
+    source_skill = engine.get_session_sandbox("source") / "skill_data"
+    source_skill.mkdir()
+    (source_skill / "SKILL.md").write_text("broken", encoding="utf-8")
+    monkeypatch.setattr(skill_data, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        skill_data,
+        "_sync_skill_data_to_test_session",
+        lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("sync failed")),
+    )
+
+    with pytest.raises(HTTPException, match="Failed to create skill test session"):
+        skill_data.create_skill_test_session("source", {}, "user-1")
+
+    assert engine.deleted == ["test"]

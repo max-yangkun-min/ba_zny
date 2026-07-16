@@ -66,10 +66,10 @@ def test_sync_solution_skills_copies_private_and_imported_skills(tmp_path: Path)
 
 def test_synced_solution_private_skill_is_discoverable(tmp_path: Path) -> None:
     solution_dir = tmp_path / "solution"
-    private_skill = solution_dir / "skills" / "builtin" / "skill_editor_guide"
+    private_skill = solution_dir / "skills" / "builtin" / "demo_guide"
     private_skill.mkdir(parents=True)
     private_skill.joinpath("SKILL.md").write_text(
-        "---\nname: skill editor guide\ndescription: guide\n---\nbody\n",
+        "---\nname: demo guide\ndescription: guide\n---\nbody\n",
         encoding="utf-8",
     )
     workspace = tmp_path / "workspace"
@@ -83,8 +83,8 @@ def test_synced_solution_private_skill_is_discoverable(tmp_path: Path) -> None:
 
     metas = registry.get_session_skills(workspace)
 
-    assert [meta.skill_id for meta in metas] == ["builtin/skill_editor_guide"]
-    assert metas[0].dir_name == "builtin/skill_editor_guide"
+    assert [meta.skill_id for meta in metas] == ["builtin/demo_guide"]
+    assert metas[0].dir_name == "builtin/demo_guide"
 
 
 def test_sync_solution_skills_detects_private_import_collision(tmp_path: Path) -> None:
