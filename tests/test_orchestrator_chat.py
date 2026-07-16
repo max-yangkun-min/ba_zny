@@ -654,7 +654,7 @@ async def test_chat_orchestrator_headless_wires_tools_and_result(
             output="",
             turns_used=1,
             finish_reason="terminal_tool",
-            terminal_payload={"answer": 42, "err_msg": ""},
+            terminal_payload={"answer": 42, "err_msg": "\n"},
         )
 
     monkeypatch.setattr("blade_agent.host.orchestrator.chat.agent_loop", fake_agent_loop)
@@ -695,10 +695,10 @@ async def test_chat_orchestrator_headless_wires_tools_and_result(
     assert "submit_result" in tool_names
     assert "headless:submit_result" not in tool_names
     assert result.status == "completed"
-    assert result.structured_result == {"answer": 42, "err_msg": ""}
+    assert result.structured_result == {"answer": 42, "err_msg": "\n"}
     assert handler.events[-1].type == "chat:end"
     assert handler.events[-1].payload["finish_reason"] == "terminal_tool"
-    assert handler.events[-1].payload["result"] == {"answer": 42, "err_msg": ""}
+    assert handler.events[-1].payload["result"] == {"answer": 42, "err_msg": "\n"}
 
 
 @pytest.mark.asyncio

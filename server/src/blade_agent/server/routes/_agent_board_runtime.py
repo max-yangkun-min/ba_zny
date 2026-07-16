@@ -205,7 +205,7 @@ def task_runtime_summary(task: Any) -> dict[str, Any]:
         (event for event in reversed(events) if event.kind == "submit_result"), None
     )
     event = submit_event or events[-1]
-    summary = {
+    summary: dict[str, Any] = {
         "runtime_description": event.description,
         "runtime_state": "error"
         if event.err_msg

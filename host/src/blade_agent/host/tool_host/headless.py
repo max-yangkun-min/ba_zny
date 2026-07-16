@@ -99,7 +99,7 @@ def _validate_arguments(arguments: dict[str, Any], schema: dict[str, Any]) -> st
         return "submit_result 缺少必填字段: err_msg"
     if not isinstance(arguments["err_msg"], str):
         return "submit_result 字段 err_msg 类型不符合要求: expected string"
-    failed_submission = arguments["err_msg"] != ""
+    failed_submission = arguments["err_msg"].strip() != ""
     if failed_submission:
         return None
     error = next(Draft202012Validator(schema).iter_errors(arguments), None)
