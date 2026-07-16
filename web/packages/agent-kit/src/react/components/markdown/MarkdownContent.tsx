@@ -23,38 +23,84 @@ const LINK_SAFETY_CONFIG: NonNullable<StreamdownProps["linkSafety"]> = {
   renderModal: (props) => <ExternalLinkDialog {...props} />,
 }
 
-const hardenFn = Array.isArray(defaultRehypePlugins.harden)
-  ? defaultRehypePlugins.harden[0]
-  : defaultRehypePlugins.harden
-
-const REHYPE_PLUGINS = Object.values({
-  ...defaultRehypePlugins,
-  harden: [
-    hardenFn,
-    {
-      allowedImagePrefixes: ["*"],
-      allowedLinkPrefixes: ["*"],
-      allowedProtocols: ["*"],
-      defaultOrigin: "http://localhost",
-      allowDataImages: true,
-    },
-  ],
-}) as NonNullable<StreamdownProps["rehypePlugins"]>
-
 const STREAMDOWN_PLUGINS = { mermaid } satisfies NonNullable<StreamdownProps["plugins"]>
 
 const SYSTEM_REMINDER_TAG = "system-reminder"
 const TOOL_CALL_TAG = "blade-malformed-tool-call"
 const FILE_CARD_TAG = "blade-file-card"
 const AGENT_WORKSPACE_DIR_NAME = "智能助手工作空间"
-const HIDDEN_SYSTEM_REMINDER_TAGS: NonNullable<StreamdownProps["allowedTags"]> = {
+const CUSTOM_ALLOWED_TAGS: NonNullable<StreamdownProps["allowedTags"]> = {
   [SYSTEM_REMINDER_TAG]: [],
+  [TOOL_CALL_TAG]: ["data-key", "data-raw"],
+  [FILE_CARD_TAG]: ["data-rel-path", "data-name"],
 }
 const HIDDEN_SYSTEM_REMINDER_COMPONENTS = {
   [SYSTEM_REMINDER_TAG]: () => null,
 } as NonNullable<StreamdownProps["components"]>
 const TOOL_CALL_BLOCK_RE = /<tool_call>\s*[\s\S]*?\s*<\/tool_call>/gi
 const malformedToolCallContent = new Map<string, string>()
+
+type SanitizeSchema = {
+  tagNames?: string[]
+  attributes?: Record<string, unknown>
+  [key: string]: unknown
+}
+
+const sanitizePlugin = defaultRehypePlugins.sanitize
+const sanitizeFn = Array.isArray(sanitizePlugin) ? sanitizePlugin[0] : sanitizePlugin
+const sanitizeSchema = (
+  Array.isArray(sanitizePlugin) ? sanitizePlugin[1] : {}
+) as SanitizeSchema
+const hardenFn = Array.isArray(defaultRehypePlugins.harden)
+  ? defaultRehypePlugins.harden[0]
+  : defaultRehypePlugins.harden
+
+function buildSanitizeAttributes(
+  allowedTags: NonNullable<StreamdownProps["allowedTags"]>,
+): Record<string, string[]> {
+  return Object.fromEntries(
+    Object.entries(allowedTags).map(([tag, attributes]) => [
+      tag,
+      [
+        ...new Set(
+          attributes.flatMap((attribute) => [
+            attribute,
+            attribute.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase()),
+          ]),
+        ),
+      ],
+    ]),
+  )
+}
+
+function buildRehypePlugins(
+  allowedTags: NonNullable<StreamdownProps["allowedTags"]>,
+): NonNullable<StreamdownProps["rehypePlugins"]> {
+  return Object.values({
+    ...defaultRehypePlugins,
+    sanitize: [
+      sanitizeFn,
+      {
+        ...sanitizeSchema,
+        tagNames: [...(sanitizeSchema.tagNames ?? []), ...Object.keys(allowedTags)],
+        attributes: {
+          ...(sanitizeSchema.attributes ?? {}),
+          ...buildSanitizeAttributes(allowedTags),
+        },
+      },
+    ],
+    harden: [
+      hardenFn,
+      {
+        allowedImagePrefixes: ["*"],
+        allowedLinkPrefixes: ["*"],
+        allowedProtocols: ["*"],
+        defaultOrigin: "http://localhost",
+        allowDataImages: true,
+      },
+    ],
+  }) as NonNullable<StreamdownProps["rehypePlugins"]>
+}
 
 type PreProps = ComponentPropsWithRef<"pre"> & ExtraProps
 
@@ -338,7 +384,7 @@ export function collapseMediaTags(children: string, sessionId: string): string {
       return match
     }
     const name = basename(relPath)
-    return `<${FILE_CARD_TAG} data-rel-path="${encodeURIComponent(relPath)}" data-name="${escapeAttribute(name)}">${encodeURIComponent(relPath)}</${FILE_CARD_TAG}>`
+    return `<${FILE_CARD_TAG} data-rel-path="${encodeURIComponent(relPath)}" data-name="${escapeAttribute(name)}">${escapeAttribute(name)}</${FILE_CARD_TAG}>`
   })
 }
 
@@ -396,9 +442,7 @@ export function MarkdownContent({
   const resolvedAllowedTags = useMemo(
     () => ({
       ...(allowedTags ?? {}),
-      ...HIDDEN_SYSTEM_REMINDER_TAGS,
-      [TOOL_CALL_TAG]: ["data-key", "data-raw"],
-      [FILE_CARD_TAG]: ["data-rel-path", "data-name"],
+      ...CUSTOM_ALLOWED_TAGS,
     }),
     [allowedTags],
   )
@@ -412,6 +456,10 @@ export function MarkdownContent({
       [FILE_CARD_TAG]: FileCardComponent,
     }),
     [components],
+  )
+  const resolvedRehypePlugins = useMemo(
+    () => buildRehypePlugins(resolvedAllowedTags),
+    [resolvedAllowedTags],
   )
   const resolvedPlugins = useMemo(
     () => ({
@@ -427,7 +475,7 @@ export function MarkdownContent({
       className={cn("break-words [&_button[data-streamdown=link]]:max-w-full", props.className)}
       linkSafety={LINK_SAFETY_CONFIG}
       mode={mode ?? "static"}
-      rehypePlugins={REHYPE_PLUGINS}
+      rehypePlugins={resolvedRehypePlugins}
       allowedTags={resolvedAllowedTags}
       components={resolvedComponents}
       plugins={resolvedPlugins}

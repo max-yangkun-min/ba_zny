@@ -173,6 +173,14 @@ def test_bash_tool_description_schema_uses_shared_intent_copy() -> None:
     assert "追踪状态和日志" in bg_command
 
 
+def test_shared_intent_copy_requires_observation_before_decision() -> None:
+    assert "先写已经观察、发现或确认的事实" in TOOL_INTENT_DESCRIPTION
+    assert "再写因此作出的下一步决定" in TOOL_INTENT_DESCRIPTION
+    assert "观察或发现 → 决策" in TOOL_INTENT_DESCRIPTION
+    assert "不要写成“行动 → 目的”" in TOOL_INTENT_DESCRIPTION
+    assert "不要编造尚未获得的结果" in TOOL_INTENT_DESCRIPTION
+
+
 def test_edit_tool_uses_replace_edits_schema() -> None:
     provider = FileToolProvider(FakeFileSystem())
     specs = {tool.name: tool for tool in provider.list_tools()}

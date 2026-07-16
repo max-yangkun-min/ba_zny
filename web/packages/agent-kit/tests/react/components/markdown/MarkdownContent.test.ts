@@ -1,8 +1,12 @@
+import { createElement } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 import {
   collapseInlineToolCalls,
+  MarkdownContent,
   resolveCollapsedContent,
 } from "../../../../src/react/components/markdown/MarkdownContent"
+import { CardContext } from "../../../../src/react/components/card/CardContext"
 
 describe("collapseInlineToolCalls", () => {
   it("wraps the full inline tool_call XML in a collapsed markdown html block", () => {
@@ -65,5 +69,49 @@ frontend/package.json
         node: { properties: { dataRaw: encoded } } as never,
       }),
     ).toBe(raw)
+  })
+})
+
+describe("MEDIA file card", () => {
+  it("preserves a normalized data attribute for a nested file path", () => {
+    const NestedPathProbe = ({
+      node,
+    }: {
+      node?: { properties?: Record<string, unknown> }
+    }) =>
+      createElement("span", {
+        "data-preserved-path": String(node?.properties?.dataRelPath ?? ""),
+      })
+
+    const html = renderToStaticMarkup(
+      createElement(
+        MarkdownContent,
+        {
+          allowedTags: { "nested-path-probe": ["data-rel-path"] },
+          components: { "nested-path-probe": NestedPathProbe as never },
+        },
+        '<nested-path-probe data-rel-path="folder/index.html">index.html</nested-path-probe>',
+      ),
+    )
+
+    expect(html).toContain('data-preserved-path="folder/index.html"')
+  })
+
+  it("renders a Chinese workspace path as a file card without leaking encoded text", () => {
+    const sessionId = "session-1"
+    const mediaPath = `/root/智能助手工作空间/${sessionId}/航母打击规划系统/index.html`
+    const html = renderToStaticMarkup(
+      createElement(
+        CardContext.Provider,
+        { value: { sessionId } },
+        createElement(MarkdownContent, { sessionId }, `成果已生成。\n\nMEDIA:${mediaPath}`),
+      ),
+    )
+
+    expect(html).toContain("成果已生成。")
+    expect(html).toContain('aria-label="打开文件：index.html"')
+    expect(html).toContain('aria-label="下载文件：index.html"')
+    expect(html).not.toContain("MEDIA:")
+    expect(html).not.toContain(encodeURIComponent("航母打击规划系统/index.html"))
   })
 })
