@@ -2,18 +2,17 @@ package daemon
 
 import (
 	"context"
-	"crypto/sha256"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
-	"os/user"
-	"runtime"
 	"path/filepath"
-	"sort"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,12 +22,13 @@ import (
 )
 
 type ClientConfig struct {
-	Backend   string
-	Key       string
-	Workspace string
-	Hostname  string
-	BladeHome string
-	MachineID string
+	Backend    string
+	Key        string
+	Workspace  string
+	Hostname   string
+	BladeHome  string
+	MachineID  string
+	Foreground bool
 }
 
 type Client struct {
@@ -54,7 +54,6 @@ func RunClient(ctx context.Context, cfg ClientConfig) error {
 
 	hostname, _ := os.Hostname()
 	cfg.Hostname = hostname
-	cfg.MachineID = generateMachineID()
 
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -62,8 +61,23 @@ func RunClient(ctx context.Context, cfg ClientConfig) error {
 	}
 
 	bladeHome := filepath.Join(home, ".blade")
-	os.MkdirAll(bladeHome, 0o755)
+	if err := os.MkdirAll(bladeHome, 0o755); err != nil {
+		return fmt.Errorf("create blade home: %w", err)
+	}
 	cfg.BladeHome = bladeHome
+	machineID, err := loadOrCreateMachineID(bladeHome)
+	if err != nil {
+		return fmt.Errorf("load machine id: %w", err)
+	}
+	cfg.MachineID = machineID
+
+	if !cfg.Foreground && os.Getenv("BLADE_DAEMON_CHILD") != "1" {
+		return startDetachedClient(cfg)
+	}
+	if err := claimClientSingleton(cfg); err != nil {
+		return err
+	}
+	defer releaseClientSingleton(cfg)
 
 	server := &Server{
 		workspace: filepath.Clean(workspace),
@@ -333,33 +347,178 @@ func unquote(raw json.RawMessage) (string, bool) {
 	return s, true
 }
 
-func generateMachineID() string {
-	hostname, _ := os.Hostname()
-	username := ""
-	if u, err := user.Current(); err == nil {
-		username = u.Username
+const (
+	daemonMachineIDFile = "daemon-machine-id"
+	daemonChildEnv      = "BLADE_DAEMON_CHILD"
+)
+
+func startDetachedClient(cfg ClientConfig) error {
+	if err := stopExistingClient(cfg); err != nil {
+		return err
 	}
-	macs := getMACAddresses()
-	raw := hostname + "|" + username + "|" + strings.Join(macs, ",")
-	h := sha256.Sum256([]byte(raw))
-	return hex.EncodeToString(h[:])[:12]
+
+	logPath := daemonLogPath(cfg)
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		return fmt.Errorf("create log dir: %w", err)
+	}
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("open daemon log: %w", err)
+	}
+	defer logFile.Close()
+
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve executable: %w", err)
+	}
+	cmd := exec.Command(exe, os.Args[1:]...)
+	cmd.Env = append(os.Environ(), daemonChildEnv+"=1")
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start daemon: %w", err)
+	}
+	if err := writePIDFile(cfg, cmd.Process.Pid); err != nil {
+		_ = cmd.Process.Kill()
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "blade daemon started: pid=%d log=%s\n", cmd.Process.Pid, logPath)
+	return nil
 }
 
-func getMACAddresses() []string {
-	ifaces, err := net.Interfaces()
+func claimClientSingleton(cfg ClientConfig) error {
+	if err := stopExistingClient(cfg); err != nil {
+		return err
+	}
+	return writePIDFile(cfg, os.Getpid())
+}
+
+func releaseClientSingleton(cfg ClientConfig) {
+	path := daemonPIDPath(cfg)
+	data, err := os.ReadFile(path)
 	if err != nil {
+		return
+	}
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
+	if pid == os.Getpid() {
+		_ = os.Remove(path)
+	}
+}
+
+func stopExistingClient(cfg ClientConfig) error {
+	path := daemonPIDPath(cfg)
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
 		return nil
 	}
-	var macs []string
-	for _, iface := range ifaces {
-		if iface.Flags&net.FlagLoopback != 0 {
-			continue
+	if err != nil {
+		return fmt.Errorf("read daemon pid: %w", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 || pid == os.Getpid() {
+		_ = os.Remove(path)
+		return nil
+	}
+
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		_ = os.Remove(path)
+		return nil
+	}
+	_ = proc.Signal(syscall.SIGTERM)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if !processAlive(pid) {
+			_ = os.Remove(path)
+			return nil
 		}
-		mac := iface.HardwareAddr.String()
-		if mac != "" {
-			macs = append(macs, mac)
+		time.Sleep(100 * time.Millisecond)
+	}
+	_ = proc.Kill()
+	_ = os.Remove(path)
+	return nil
+}
+
+func processAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		proc, err := os.FindProcess(pid)
+		if err != nil {
+			return false
+		}
+		return proc.Signal(syscall.Signal(0)) == nil
+	}
+	return syscall.Kill(pid, 0) == nil
+}
+
+func writePIDFile(cfg ClientConfig, pid int) error {
+	path := daemonPIDPath(cfg)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create pid dir: %w", err)
+	}
+	return os.WriteFile(path, []byte(strconv.Itoa(pid)+"\n"), 0o600)
+}
+
+func daemonPIDPath(cfg ClientConfig) string {
+	return filepath.Join(cfg.BladeHome, "daemon-"+safeFileToken(cfg.MachineID)+".pid")
+}
+
+func daemonLogPath(cfg ClientConfig) string {
+	return filepath.Join(cfg.BladeHome, "logs", "daemon-"+safeFileToken(cfg.MachineID)+".log")
+}
+
+func safeFileToken(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
 		}
 	}
-	sort.Strings(macs)
-	return macs
+	if b.Len() == 0 {
+		return "default"
+	}
+	return b.String()
+}
+
+func loadOrCreateMachineID(bladeHome string) (string, error) {
+	path := filepath.Join(bladeHome, daemonMachineIDFile)
+	if data, err := os.ReadFile(path); err == nil {
+		if id := strings.TrimSpace(string(data)); id != "" {
+			return id, nil
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+
+	id, err := newMachineID()
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(path, []byte(id+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func newMachineID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+
+	buf := make([]byte, 36)
+	hex.Encode(buf[0:8], b[0:4])
+	buf[8] = '-'
+	hex.Encode(buf[9:13], b[4:6])
+	buf[13] = '-'
+	hex.Encode(buf[14:18], b[6:8])
+	buf[18] = '-'
+	hex.Encode(buf[19:23], b[8:10])
+	buf[23] = '-'
+	hex.Encode(buf[24:36], b[10:16])
+	return string(buf), nil
 }

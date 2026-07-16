@@ -197,3 +197,32 @@ func TestWriteResponseFramesPayloadWithLengthPrefix(t *testing.T) {
 		t.Fatalf("expected ok response, got %+v", decoded)
 	}
 }
+
+func TestLoadOrCreateMachineIDPersistsID(t *testing.T) {
+	bladeHome := t.TempDir()
+
+	first, err := loadOrCreateMachineID(bladeHome)
+	if err != nil {
+		t.Fatalf("create machine id: %v", err)
+	}
+	if first == "" {
+		t.Fatal("expected generated machine id")
+	}
+
+	path := filepath.Join(bladeHome, daemonMachineIDFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read persisted machine id: %v", err)
+	}
+	if string(data) != first+"\n" {
+		t.Fatalf("persisted machine id = %q, want %q", string(data), first+"\n")
+	}
+
+	second, err := loadOrCreateMachineID(bladeHome)
+	if err != nil {
+		t.Fatalf("load machine id: %v", err)
+	}
+	if second != first {
+		t.Fatalf("machine id changed: first=%q second=%q", first, second)
+	}
+}

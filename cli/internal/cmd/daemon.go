@@ -42,6 +42,7 @@ func newDaemonConnectCmd() *cobra.Command {
 	var backend string
 	var key string
 	var workspace string
+	var foreground bool
 
 	cmd := &cobra.Command{
 		Use:   "connect",
@@ -56,15 +57,17 @@ func newDaemonConnectCmd() *cobra.Command {
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return daemon.RunClient(context.Background(), daemon.ClientConfig{
-				Backend:   backend,
-				Key:       key,
-				Workspace: workspace,
+				Backend:    backend,
+				Key:        key,
+				Workspace:  workspace,
+				Foreground: foreground,
 			})
 		},
 	}
 	cmd.Flags().StringVar(&backend, "backend", "", "Blade Agent 后端地址")
 	cmd.Flags().StringVar(&key, "key", "", "daemon 连接密钥 (dk_xxx)")
 	cmd.Flags().StringVar(&workspace, "workspace", "", "工作区根目录，默认当前目录")
+	cmd.Flags().BoolVarP(&foreground, "foreground", "f", false, "前台运行，不后台化")
 	_ = cmd.MarkFlagRequired("backend")
 	_ = cmd.MarkFlagRequired("key")
 	return cmd
