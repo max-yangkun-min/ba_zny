@@ -69,6 +69,8 @@ export const SessionInfo = type({
   "is_example?": "boolean",
   "ports?": "unknown",
   "disable_tools?": "string[]",
+  "runtime_type?": "string | null",
+  "daemon_id?": "string | null",
   "match?": "unknown",
 })
 export type SessionInfo = Omit<
@@ -94,6 +96,8 @@ export type SessionInfo = Omit<
   is_example?: boolean
   ports?: SessionPortMapping[]
   disable_tools?: string[]
+  runtime_type?: "sandbox" | "daemon" | string | null
+  daemon_id?: string | null
   /** 仅在带 q 搜索的列表响应中出现；普通列表里此字段缺省。 */
   match?: SessionSearchMatch | null
 }
