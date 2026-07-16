@@ -1,0 +1,485 @@
+// browser.go：headless Chrome 的生命周期与 CDP 基础操作。
+// 移植自 Roam(ttmux) backend/browser/browser.go，沙盒化改动：
+//   - 永远无头（沙盒无显示器），删平台判断（WSL/macOS）；
+//   - CDP 端口固定（沙盒内独占，无需自动换端口/持久化记录）；
+//   - 启动参数用 M0 实测定稿的裁剪集（进程 13→5-6，cgroup 内存 ~124MB@4tab）；
+//   - 拉起后设 oom_score_adj=1000：配额顶满时内核先杀 Chrome（可无感重启），
+//     而不是用户的 dev server。
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+// CDPBase 是 Chrome 远程调试根地址，沙盒内固定本机端口。
+var CDPBase = envOr("BLADE_CHROME_CDP", "http://127.0.0.1:9222")
+
+// 仅登记「本进程亲手拉起」的 Chrome，用于回收；附着到已存在的 Chrome 时为 nil，不回收。
+var (
+	procMu sync.Mutex
+	chrome *exec.Cmd
+
+	launchMu   sync.Mutex // 串行化拉起，避免并发同时各拉一个
+	lastLaunch time.Time  // 冷却防抖：端口没起来时别每次请求都重开
+
+	statusMu    sync.Mutex
+	lastErr     string // 最近一次 ensureChrome 失败原因，供 /health 回显
+	profileWarn string // 持久 profile 回退警告：粘性，不随启动成功清除（成功≠持久化在生效）
+	profileUsed string // 当前 Chrome 实际使用的 user-data-dir，供 /health 回显
+)
+
+func setLastErr(s string) { statusMu.Lock(); lastErr = s; statusMu.Unlock() }
+
+func setProfileWarn(s string) { statusMu.Lock(); profileWarn = s; statusMu.Unlock() }
+
+func envOr(k, d string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return d
+}
+
+func cdpPort() int {
+	i := strings.LastIndex(CDPBase, ":")
+	if i >= 0 {
+		if n, err := strconv.Atoi(CDPBase[i+1:]); err == nil {
+			return n
+		}
+	}
+	return 9222
+}
+
+// chromeExecutable 探测 Chrome 可执行文件：env 显式指定 > 沙盒预装 Playwright 的
+// headless_shell（最瘦）> 完整版 chromium > PATH。
+func chromeExecutable() string {
+	if v := os.Getenv("CHROME_BIN"); v != "" {
+		if _, err := os.Stat(v); err == nil {
+			return v
+		}
+	}
+	for _, pattern := range []string{
+		"/opt/blade/playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell",
+		"/opt/blade/playwright/chromium-*/chrome-linux64/chrome",
+	} {
+		if m, _ := filepath.Glob(pattern); len(m) > 0 {
+			return m[len(m)-1] // 多版本取最新
+		}
+	}
+	for _, name := range []string{"chromium", "chromium-browser", "google-chrome"} {
+		if p, err := exec.LookPath(name); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+type target struct {
+	ID                   string `json:"id"`
+	Type                 string `json:"type"`
+	Title                string `json:"title"`
+	URL                  string `json:"url"`
+	WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+}
+
+// launchArgs 组装启动参数：M0 实测定稿的裁剪集（见仓库 docs 浏览器接入方案 §2.1）。
+// profile 由调用方经 preparedProfileDir 整备（TTL 判定 + 清 Singleton 锁，见 profile.go）。
+func launchArgs(exe, profile string) []string {
+	args := []string{
+		"--remote-debugging-port=" + strconv.Itoa(cdpPort()),
+		"--remote-debugging-address=127.0.0.1",
+		"--remote-allow-origins=*",
+		"--user-data-dir=" + profile,
+		"--no-first-run", "--no-default-browser-check",
+		// 容器适配：无 user namespace 给 Chrome 套自带沙箱；shm 仅 64MB 必须绕开
+		"--no-sandbox", "--no-zygote", "--disable-dev-shm-usage",
+		// 进程裁剪：无头下软件光栅化即可；站点隔离在沙盒单用户场景无收益
+		"--disable-gpu", "--disable-site-isolation-trials", "--renderer-process-limit=2",
+		"--disable-extensions", "--disable-background-networking", "--disable-sync",
+		"--disable-crash-reporter", "--mute-audio",
+		// 渲染密度默认 1（dpr=2 像素缓冲 ×4）；前端「高清」档经 emulate 消息按需覆盖
+		"--force-device-scale-factor=" + envOr("BROWSERD_SCALE", "1"),
+		"--window-size=" + envOr("BROWSERD_WINDOW", "1280,800"),
+		// 反自动化指纹（降低百度/必应等站点的人机验证触发率；真弹验证码由用户面板接管兜底）：
+		// AutomationControlled 关掉 navigator.webdriver=true；UA 去掉 "HeadlessChrome" 字样
+		"--disable-blink-features=AutomationControlled",
+		"--user-agent=" + envOr("BROWSERD_UA",
+			"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"),
+	}
+	// headless_shell 二进制本身即无头（--headless 兼容无害）；完整版 Chrome 需要 --headless=new
+	if strings.Contains(exe, "headless-shell") {
+		args = append(args, "--headless")
+	} else {
+		args = append(args, "--headless=new")
+	}
+	// 初始页开导航主页（browserd 自带），替代空白页
+	return append(args, homeURL())
+}
+
+// ensureChrome 确保调试端口可用；不可用则拉起。串行 + 冷却 + 不重复拉起
+// （详细动机见 ttmux 原注释：并发/轮询期间重复拉起会导致多实例互踢）。
+func ensureChrome() error {
+	if alive() {
+		return nil
+	}
+	launchMu.Lock()
+	defer launchMu.Unlock()
+	if alive() { // 双检：等锁期间可能已被别的请求拉起
+		return nil
+	}
+	procMu.Lock()
+	running := chrome != nil && chrome.Process != nil
+	procMu.Unlock()
+	if running || time.Since(lastLaunch) < 12*time.Second {
+		for i := 0; i < 30; i++ {
+			if alive() {
+				return nil
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		err := fmt.Errorf("Chrome 启动中或上次未就绪，调试端口 %s 暂未就绪", CDPBase)
+		setLastErr(err.Error())
+		return err
+	}
+
+	exe := chromeExecutable()
+	if exe == "" {
+		err := fmt.Errorf("找不到 Chrome 可执行文件（设 CHROME_BIN 或确认沙盒镜像预装了 Playwright Chromium）")
+		setLastErr(err.Error())
+		return err
+	}
+	profile := preparedProfileDir()
+	exited, err := launchChrome(exe, profile)
+	if err != nil && exited && profile != tempProfileDir {
+		// 持久 profile 可能损坏或被残留实例占用：回退临时目录再试一次，
+		// 保可用性优先——宁可本次登录态不保留，不能让浏览器起不来。
+		setProfileWarn("持久 profile 启动失败，已回退临时目录（本次登录态不保留）: " + err.Error())
+		_ = prepareProfile(tempProfileDir, 0, time.Now())
+		_, err = launchChrome(exe, tempProfileDir)
+	}
+	if err != nil {
+		setLastErr(err.Error())
+		return err
+	}
+	setLastErr("")
+	return nil
+}
+
+// launchChrome 拉起一个 Chrome 并等调试端口就绪。exited 报告失败时进程是否已退出
+// （随即退出多半是 profile/seccomp/参数问题，调用方据此决定是否换 profile 重试）。
+func launchChrome(exe, profile string) (exited bool, err error) {
+	cmd := exec.Command(exe, launchArgs(exe, profile)...)
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	// 自成进程组：回收时可整组 kill（含 renderer/network service 等子进程）
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		return true, fmt.Errorf("拉起 Chrome 失败(可执行路径 %s): %w", exe, err)
+	}
+	// OOM 牺牲顺序：内存顶满时先杀 Chrome（子进程继承此值）。写失败不致命。
+	_ = os.WriteFile(fmt.Sprintf("/proc/%d/oom_score_adj", cmd.Process.Pid), []byte("1000"), 0)
+	lastLaunch = time.Now()
+	procMu.Lock()
+	chrome = cmd
+	procMu.Unlock()
+	go func() { // 收尸 + 清空指针，让「chrome != nil」可靠表示仍在运行
+		_ = cmd.Wait()
+		procMu.Lock()
+		if chrome == cmd {
+			chrome = nil
+		}
+		procMu.Unlock()
+	}()
+	for i := 0; i < 50; i++ { // 最多等 5s
+		if alive() {
+			statusMu.Lock()
+			profileUsed = profile
+			statusMu.Unlock()
+			return false, nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	procMu.Lock()
+	exited = chrome == nil
+	procMu.Unlock()
+	if exited {
+		return true, fmt.Errorf("Chrome 启动后随即退出（常见：seccomp 未放行 clone3，profile 被锁/损坏，或参数/路径有误）")
+	}
+	return false, fmt.Errorf("Chrome 调试端口 %s 未就绪", CDPBase)
+}
+
+// Shutdown 回收本进程拉起的 Chrome（整进程组）。附着的外部 Chrome 不动。
+func Shutdown() {
+	procMu.Lock()
+	defer procMu.Unlock()
+	if chrome == nil || chrome.Process == nil {
+		return
+	}
+	if pgid, err := syscall.Getpgid(chrome.Process.Pid); err == nil {
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	} else {
+		_ = chrome.Process.Kill()
+	}
+	chrome = nil
+}
+
+// ownedChromeRunning 报告是否有「本进程拉起且仍在运行」的 Chrome（空闲回收只回收自己拉的）。
+func ownedChromeRunning() bool {
+	procMu.Lock()
+	defer procMu.Unlock()
+	return chrome != nil && chrome.Process != nil
+}
+
+// cdpClientCount 数 CDP 端口上的既存 TCP 连接（内核表 /proc/net/tcp 中
+// local_port=9222 且 ESTABLISHED 的服务端 socket 数）——用于探测 LLM 的
+// playwright / chrome-cli 是否仍附着，防止空闲回收误杀正在被操作的 Chrome。
+func cdpClientCount() int {
+	b, err := os.ReadFile("/proc/net/tcp")
+	if err != nil {
+		return 0
+	}
+	want := fmt.Sprintf(":%04X", cdpPort())
+	n := 0
+	for _, line := range strings.Split(string(b), "\n")[1:] {
+		f := strings.Fields(line)
+		// f[1]=local_address f[3]=st（01=ESTABLISHED）
+		if len(f) > 3 && f[3] == "01" && strings.HasSuffix(f[1], want) {
+			n++
+		}
+	}
+	return n
+}
+
+func alive() bool {
+	resp, err := http.Get(CDPBase + "/json/version")
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+// browserUA 取 Chrome 原生 User-Agent，手机模式切回桌面时复位 UA 用
+// （CDP 没有 clearUserAgentOverride，只能再 set 回默认值）。
+func browserUA() string {
+	resp, err := http.Get(CDPBase + "/json/version")
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	var v struct {
+		UserAgent string `json:"User-Agent"`
+	}
+	_ = json.Unmarshal(b, &v)
+	return v.UserAgent
+}
+
+// listPages 返回所有 page 类型的标签页（过滤 service worker / iframe 等其它 target）。
+func listPages() []target {
+	resp, err := http.Get(CDPBase + "/json")
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	var ts []target
+	if json.Unmarshal(b, &ts) != nil {
+		return nil
+	}
+	pages := ts[:0]
+	for _, t := range ts {
+		if t.Type == "page" {
+			pages = append(pages, t)
+		}
+	}
+	return pages
+}
+
+// targetExists 报告给定 target id 当前是否仍是一个可连的 page（用于优雅处理
+// 「正在观看的标签被关掉」——已消失就别再拿旧 id 硬连，回退到会话其它标签）。
+func targetExists(id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, t := range listPages() {
+		if t.ID == id && t.WebSocketDebuggerURL != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// targetWS 返回指定标签页的 CDP WebSocket 地址。id 为空 → 第一个 page；一个都没有则新建空白页。
+func targetWS(id string) (string, error) {
+	pages := listPages()
+	for _, t := range pages {
+		if t.WebSocketDebuggerURL == "" {
+			continue
+		}
+		if id == "" || t.ID == id {
+			return t.WebSocketDebuggerURL, nil
+		}
+	}
+	if id != "" {
+		return "", fmt.Errorf("标签页不存在: %s", id)
+	}
+	_, _ = newTab("about:blank")
+	for _, t := range listPages() {
+		if t.WebSocketDebuggerURL != "" {
+			return t.WebSocketDebuggerURL, nil
+		}
+	}
+	return "", fmt.Errorf("找不到可用的 page 目标")
+}
+
+// newTabURL 拼出 PUT /json/new 的完整请求地址。目标 URL 直接拼进 query
+// （Chrome CDP /json/new 的约定，不是 ?url=<...> 这种键值对形式）。必须转义：
+// 不转义时 URL 里的 # 会被当成本次 HTTP 请求自身的 fragment（fragment 只在
+// 客户端有意义，永不出现在实际发给 Chrome 的请求行里），hash 路由类 SPA
+// （如 http://localhost:5173/#/settings）打开新标签会丢了 # 后面的路由，
+// 落在应用首页而不是目标页面。单独拆函数，方便不起真实 Chrome 也能单测。
+func newTabURL(rawURL string) string {
+	u := CDPBase + "/json/new"
+	if rawURL != "" {
+		u += "?" + url.QueryEscape(rawURL)
+	}
+	return u
+}
+
+// newTab 新建标签页（Chrome ≥111 要求 PUT /json/new），返回新 target 的 id
+// 供归属登记。标签上限由调用方先经 enforceTabCaps 腾位（按会话计）。
+func newTab(rawURL string) (string, error) {
+	u := newTabURL(rawURL)
+	req, err := http.NewRequest(http.MethodPut, u, nil)
+	if err != nil {
+		return "", fmt.Errorf("构造新建标签页请求失败: %w", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return "", fmt.Errorf("新建标签页失败: %s", resp.Status)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	var t target
+	_ = json.Unmarshal(b, &t)
+	return t.ID, nil
+}
+
+func closeTab(id string) error {
+	resp, err := http.Get(CDPBase + "/json/close/" + id)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	return nil
+}
+
+// activateTab 把指定标签页在 Chrome 里前置（让 agent 的前台焦点与正在镜像的一致）。
+func activateTab(id string) error {
+	resp, err := http.Get(CDPBase + "/json/activate/" + id)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	return nil
+}
+
+// call 发一条 CDP 命令并等待匹配 id 的响应（仅用于一次性专用连接）。
+func (c *cdp) call(method string, params map[string]any) (json.RawMessage, error) {
+	c.mu.Lock()
+	c.id++
+	id := c.id
+	err := c.ws.WriteJSON(map[string]any{"id": id, "method": method, "params": params})
+	c.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	_ = c.ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		_, data, err := c.ws.ReadMessage()
+		if err != nil {
+			return nil, err
+		}
+		var r struct {
+			ID     int             `json:"id"`
+			Result json.RawMessage `json:"result"`
+			Error  *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(data, &r) != nil || r.ID != id {
+			continue // 事件(无 id)或其它响应，跳过
+		}
+		if r.Error != nil {
+			return nil, fmt.Errorf("%s", r.Error.Message)
+		}
+		return r.Result, nil
+	}
+}
+
+// withTab 临时连到某标签页的 CDP，执行 fn 后断开。
+func withTab(id string, fn func(*cdp) error) error {
+	ws, err := targetWS(id)
+	if err != nil {
+		return err
+	}
+	back, _, err := websocket.DefaultDialer.Dial(ws, nil)
+	if err != nil {
+		return err
+	}
+	defer back.Close()
+	return fn(&cdp{ws: back})
+}
+
+func tabReload(id string) error {
+	return withTab(id, func(c *cdp) error { _, err := c.call("Page.reload", nil); return err })
+}
+
+func tabNavigate(id, url string) error {
+	return withTab(id, func(c *cdp) error {
+		_, err := c.call("Page.navigate", map[string]any{"url": url})
+		return err
+	})
+}
+
+// tabHistory 按 delta（-1 后退 / +1 前进）走导航历史；到边界则静默不动。
+func tabHistory(id string, delta int) error {
+	return withTab(id, func(c *cdp) error {
+		res, err := c.call("Page.getNavigationHistory", nil)
+		if err != nil {
+			return err
+		}
+		var h struct {
+			CurrentIndex int `json:"currentIndex"`
+			Entries      []struct {
+				ID int `json:"id"`
+			} `json:"entries"`
+		}
+		if err := json.Unmarshal(res, &h); err != nil {
+			return err
+		}
+		i := h.CurrentIndex + delta
+		if i < 0 || i >= len(h.Entries) {
+			return nil
+		}
+		_, err = c.call("Page.navigateToHistoryEntry", map[string]any{"entryId": h.Entries[i].ID})
+		return err
+	})
+}

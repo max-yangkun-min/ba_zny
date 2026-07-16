@@ -1,4 +1,4 @@
-import { Check, Copy, ExternalLink, X } from "lucide-react"
+import { Check, Copy, ExternalLink, Monitor, X } from "lucide-react"
 import { useEffect, useState } from "react"
 import { createPortal } from "react-dom"
 import { copyToClipboard } from "../../lib/utils"
@@ -8,9 +8,11 @@ interface Props {
   onClose: () => void
   onConfirm: () => void
   url: string
+  /** 在会话的沙盒浏览器（「浏览器」面板）中打开链接；不传则不显示该按钮 */
+  onOpenInternal?: () => void | Promise<void>
 }
 
-export function ExternalLinkDialog({ isOpen, onClose, onConfirm, url }: Props) {
+export function ExternalLinkDialog({ isOpen, onClose, onConfirm, url, onOpenInternal }: Props) {
   const [copied, setCopied] = useState(false)
 
   useEffect(() => {
@@ -87,6 +89,19 @@ export function ExternalLinkDialog({ isOpen, onClose, onConfirm, url }: Props) {
             {copied ? <Check size={14} /> : <Copy size={14} />}
             <span>{copied ? "已复制" : "复制链接"}</span>
           </button>
+          {onOpenInternal && (
+            <button
+              type="button"
+              onClick={() => {
+                void onOpenInternal()
+                onClose()
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-1.5 text-sm font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
+            >
+              <Monitor size={14} />
+              <span>在浏览器中打开</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {

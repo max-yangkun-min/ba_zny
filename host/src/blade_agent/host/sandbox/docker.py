@@ -47,6 +47,7 @@ from ._docker_provider_utils import (
 )
 from ._docker_agent_home import install_agent_home
 from ._daemon_client import SandboxDaemonClient
+from ._docker_browserd import BROWSERD_PORT, DockerBrowserdMixin
 from ._docker_deps import DockerDepsMixin
 from ._docker_mount_validation import (
     CONTAINER_HOME,
@@ -162,6 +163,21 @@ class SandboxConfig:
     persistent_cpu_shares: int = 1024
     persistent_storage_size: str = "8G"
     pids_limit: int = 512
+    #: 浏览器镜像功能总开关（默认关）。开启后：沙盒创建时注入并启动 browserd，
+    #: 并按 browser_seccomp 放宽 seccomp（沙盒内 headless Chrome 才能起线程）。
+    browser_mirror_enabled: bool = False
+    #: 浏览器镜像开启时给沙盒应用的 seccomp 设置（写入 security_opt: seccomp=<值>）。
+    #: 空串=不改（用 daemon 默认）。默认 "unconfined"：宿主 Docker 20.10.9 + 新内核代际
+    #: 错配下，任何活跃 seccomp 过滤器都会 EPERM 拒掉 glibc 的线程创建 syscall，Chrome/node
+    #: 起不来；根治是升级宿主 Docker≥23（届时可把此值换成正规 profile 路径）。
+    browser_seccomp: str = "unconfined"
+    #: 浏览器登录态持久化（默认关）。开启后 browserd 的 Chrome profile 指向
+    #: /root/.blade/browser-profile——持久沙盒的 /root 挂用户持久卷（用户在 blade-os
+    #: 的家目录），登录态跨会话/跨容器重建保留；临时沙盒该路径随容器销毁，无副作用。
+    browser_persist_profile: bool = False
+    #: 持久 profile 有效期（Go duration，如 "168h"），从首次创建起算，超龄整目录清除
+    #: 重建；空/0 = 永不过期（不推荐）。
+    browser_profile_ttl: str = "168h"
     #: 每条 PIPE 原始捕获字节上限（与 SANDBOX_MAX_PIPE_CAPTURE_BYTES 对齐）。
     max_pipe_capture_bytes: int = DEFAULT_MAX_PIPE_CAPTURE_BYTES
     env_passthrough_prefixes: list[str] = field(
@@ -192,6 +208,7 @@ class DockerSandboxProvider(
     DockerFileDaemonMixin,
     DockerBackgroundMixin,
     DockerContainerCreateMixin,
+    DockerBrowserdMixin,
     DockerDepsMixin,
     DockerExecMixin,
 ):
@@ -446,6 +463,10 @@ class DockerSandboxProvider(
             created_and_initialized = False
             container = self._containers.get(sandbox_type)
             if container is not None and await self._is_healthy(container):
+                # 缓存命中快路径原本完全跳过 _ensure_browserd：功能开关后打开的
+                # 存量沙盒拿不到注入、browserd 被 OOM 杀掉后也无人自愈。这里做
+                # 带 TTL 的轻量存活确认，掉了才走一次幂等的 _ensure_browserd。
+                await self._ensure_browserd_alive(container, sandbox_type)
                 return container
 
             client = self._get_client()
@@ -498,12 +519,33 @@ class DockerSandboxProvider(
                     sandbox_type, name
                 )
 
+            if not created_and_initialized and self._needs_browserd_port_rebuild(
+                container, sandbox_type
+            ):
+                # 浏览器镜像已开，但这个复用的持久容器是本功能上线前建的、没有 9223 端口
+                # 映射。端口映射只能在创建时定，原地 self-heal 补不上（_ensure_browserd 的
+                # 落盘步骤会因无映射而空转，代理永远 503）。重建一次容器——卷挂载的 /root
+                # 用户数据随卷保留，等同一次冷启动；重建后新容器带映射，后续复用不再触发。
+                old_id = container.id or container.short_id or name
+                logger.warning(
+                    "持久容器 %s 缺 browserd 9223 端口映射（功能上线前所建），重建一次 (user=%s, type=%s)",
+                    old_id, self._user_id, sandbox_type,
+                )
+                await self._remove_stale_persistent_container(container, sandbox_type, old_id)
+                container, created_and_initialized = await self._create_persistent_container_with_retry(
+                    sandbox_type, name
+                )
+
             if not created_and_initialized:
                 await self._install_blade_cli_binary(container)
                 # 复用已存在的持久容器时刷新全局 agent home；新建路径已在
                 # _create_container 中完成全部初始化，不再重复 put_archive/exec。
                 await install_agent_home(container)
                 await self._ensure_daemon_started(container)
+                # 持久沙盒跨会话/跨后端重启复用：browserd 进程会随容器重启/OOM 丢失，
+                # 这里 self-heal 重新注入+启动（幂等）。容器带 9223 映射（新建的、或上面
+                # 刚重建的），代理能连到。
+                await self._ensure_browserd(container, sandbox_type)
             container_id: str = container.id or container.short_id or ""
             self._containers[sandbox_type] = container
             self._container_ids[sandbox_type] = container_id
@@ -532,6 +574,27 @@ class DockerSandboxProvider(
         for key in list(_persistent_deps_installed):
             if key[0] == container_id:
                 _persistent_deps_installed.remove(key)
+
+    def _needs_browserd_port_rebuild(
+        self,
+        container: docker.models.containers.Container,
+        sandbox_type: str = "default",
+    ) -> bool:
+        """浏览器镜像已开、但复用的 default 容器没有 browserd 9223 端口映射时返回 True
+        （功能上线前所建的存量容器需重建一次才能被后端代理连到）。
+
+        只对 default 沙盒判定：browserd 只为 default 发布，非 default（skill 专用容器）
+        本就不该有 9223 映射——不排除的话会把它无谓重建、丢掉里面装好的依赖/正在跑的活，
+        而重建出的端口对非 default 又是无用的（_ensure_browserd 对非 default 直接返回）。"""
+        if sandbox_type != "default":
+            return False
+        if not getattr(self._config, "browser_mirror_enabled", False):
+            return False
+        try:
+            bindings = (container.attrs.get("HostConfig") or {}).get("PortBindings") or {}
+        except Exception:
+            return False
+        return f"{BROWSERD_PORT}/tcp" not in bindings
 
     async def _remove_stale_persistent_container(
         self,

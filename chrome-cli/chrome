@@ -1,0 +1,1110 @@
+#!/usr/bin/env python3
+"""chrome — 沙盒内浏览器自动化 CLI（LLM 的手，WP5）。
+
+驱动 browserd 管理的那台共享 Chrome（CDP 127.0.0.1:9222）——与「电脑」面板镜像
+同一台，每步操作用户实时可见。动词语义移植自 Roam(ttmux) cli/chrome-cli/driver.mjs，
+驱动引擎从 node playwright-core 换成沙盒预装的 Python Playwright（零新依赖）。
+
+性能形态：daemon 常驻。playwright 启动（内部拉 node driver）要 ~0.5s，高频操作
+（测试→修复→再测试循环，一个任务几十上百条命令）不能每条都付这个冷启动，所以
+首条命令拉起常驻 daemon 握住 playwright+CDP 连接，之后每条命令都是瘦转发
+（unix socket，单条 ~50ms）。daemon 空闲 5 分钟自杀——释放 CDP 连接，browserd 的
+「空闲即杀 Chrome」内存回收才能接着工作（它靠数 9222 端口的既存连接判断）。
+对调用方完全透明，命令写法不变。
+
+生命周期契约：Chrome 唯 browserd 拥有。本 CLI 连不上时只请求 browserd 预热
+（/health?ensure=1），自己绝不拉起——避免多处拉起互踢（--fresh 截图的一次性
+私有实例除外，它不碰共享 Chrome）。
+
+用法: chrome <动词> [参数] [--tab N|--url 子串] [--timeout ms] [--cdp 地址]
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+_last_mouse = None  # 光点最近落点（daemon 内跨命令追踪，让移动从上次位置起而非每次视口中心）
+_current_tid = None  # 当前操作 tab 的 CDP target id（daemon 内跨命令追踪）：不带 --tab/--url
+#                      的命令默认延续"上次操作过 / 刚 new 的"那个 tab，而不是永远回到会话里
+#                      最老的 pages[0]——否则连开两个 tab 后操作会落到第一个（历史 bug）。
+
+CDP_DEFAULT = os.environ.get("BLADE_CHROME_CDP", "http://127.0.0.1:9222")
+BROWSERD = os.environ.get("BLADE_BROWSERD", "http://127.0.0.1:9223")
+
+#: 会话隔离：Chrome 按用户一台（登录态共享），标签页按会话分组。本 CLI 只看、
+#: 只操作归属本会话的 tab（归属表在 browserd，见其 sessions.go）。会话号由后端
+#: 随每条 bash 命令注入 BLADE_SESSION_ID；不在会话环境（用户手敲终端）时退化为
+#: 全量视图（能看所有 tab，方便调试）。
+SESSION_ID = (os.environ.get("BLADE_SESSION_ID") or "").strip()
+
+
+def _session_suffix() -> str:
+    return "-" + re.sub(r"[^A-Za-z0-9_.-]", "_", SESSION_ID)[:64] if SESSION_ID else ""
+
+
+# daemon 按会话一个（socket 带会话号）：并发会话的命令不共享 daemon，互不串行阻塞，
+# 光点位置(_last_mouse)等跨命令状态也天然按会话隔离。
+SOCK_PATH = os.environ.get("BLADE_CHROME_SOCK") or f"/tmp/blade-chrome-cli{_session_suffix()}.sock"
+DAEMON_LOG = f"/tmp/blade-chrome-cli{_session_suffix()}.log"
+#: daemon 空闲自杀阈值（秒，默认 5 分钟）——盖住「修复 30-60s 再回来测试」的间隙，
+#: 高频测试循环基本全程热路径。不能取太长：daemon 握着 CDP 连接期间 browserd 的
+#: 「空闲即杀 Chrome」不会触发（它靠数 9222 端口的既存连接判断），daemon 自杀后
+#: browserd 的回收计时才接着走。
+DAEMON_IDLE_SEC = int(os.environ.get("BLADE_CHROME_DAEMON_IDLE", "300"))
+
+# 手机模式设备档（与镜像面板 BrowserView 的设备档保持一致）。
+DEVICES = {
+    "iphone": {"width": 390, "height": 844, "scale": 3, "ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"},
+    "iphone-se": {"width": 375, "height": 667, "scale": 2, "ua": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"},
+    "pixel": {"width": 412, "height": 915, "scale": 2.625, "ua": "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"},
+    "ipad": {"width": 820, "height": 1180, "scale": 2, "ua": "Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"},
+}
+
+VERBS = {
+    "goto", "reload", "url", "title", "click", "fill", "type", "press", "text", "attr",
+    "html", "eval", "wait", "screenshot", "shot", "pdf", "tabs", "new", "close",
+}
+BOOLEAN_FLAGS = {"full", "fast", "fresh", "mobile"}
+
+HELP = """chrome — 沙盒浏览器自动化（Playwright over CDP，与「浏览器」面板镜像同一台 Chrome）
+
+  chrome goto <url>                打开网址（当前 tab）
+  chrome reload                    刷新当前 tab（操作失败先刷新，别急着开新窗口）
+  chrome new  [url]                新开标签页（之后默认操作它；同站内跳转/重试请用 goto/reload）
+  chrome click <选择器>            点击
+  chrome fill  <选择器> <文本>     填表单（直接设值）
+  chrome type  <选择器> <文本>     逐字键入
+  chrome press [选择器] <键>       按键（如 Enter / Control+a）
+  chrome text  [选择器]            取可见文本（默认 body）→ stdout，可直接断言
+  chrome html  [选择器]            取 HTML（默认整页）
+  chrome attr  <选择器> <属性>     取属性值
+  chrome eval  "<js>"              页面内执行 JS 并打印返回（JSON）
+  chrome wait  <选择器>            等待元素出现
+  chrome screenshot [文件] [--full]  截图（默认 screenshot.png）
+  chrome pdf   [文件]              导出 PDF
+  chrome tabs                      列出标签页（序号 / 标题 / url，只含本会话的）
+  chrome close                     关闭标签页
+  chrome url | title               当前地址 / 标题
+
+  会话隔离: Chrome 按用户共享（登录态互通），标签页按会话分组——本 CLI 只看、
+            只操作归属当前会话的 tab，并发会话互不干扰（每会话上限 10 个标签）。
+  通用选项: --tab <序号> | --url <子串>  选目标标签页（默认=当前操作的 tab，
+            即上次操作过或刚 new 的那个；显式指定可跨 tab）
+            --timeout <ms>（默认 15000）  --cdp <地址>
+  截图选项: --viewport 1280x800  --wait <ms>  --clip x,y,w,h  --fast
+            --fresh --goto <url>（一次性私有 Chrome 截图，不碰共享实例）
+            --quality <1-100>（jpg）  --mobile（=iPhone 视口）
+            --device iphone|iphone-se|pixel|ipad
+  环境变量: BLADE_CHROME_CDP=http://127.0.0.1:9222
+
+  注意: 不要用 --viewport 改共享 tab 尺寸（会踩镜像视口）；手机效果用
+  --device 截图（截完自动清覆盖）；批量截图用 --fresh。"""
+
+
+class ChromeError(Exception):
+    """命令执行失败（消息面向调用方，stderr 输出）。"""
+
+
+def _short_error(e: Exception) -> str:
+    """压缩 playwright 富错误但保留可操作性线索：只留一行会丢掉
+    "waiting for element to be visible" 这类关键提示（元素存在但隐藏时，
+    这是调用方换思路而非换选择器的依据）。"""
+    lines = [ln.strip() for ln in str(e).splitlines() if ln.strip()]
+    if not lines:
+        return type(e).__name__
+    keep = [lines[0]]
+    for ln in lines[1:]:
+        if ln.startswith(("- waiting", "- element", "- locator", "waiting for", "element is")):
+            keep.append(ln)
+        if len(keep) >= 4:
+            break
+    return " | ".join(keep)
+
+
+def log(x):
+    if x is None:
+        print("null")
+    elif isinstance(x, str):
+        print(x)
+    else:
+        print(json.dumps(x, ensure_ascii=False, indent=2))
+
+
+def die(msg: str, code: int = 1):
+    print(f"chrome: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def parse_args(argv: list[str]):
+    verb = argv[0] if argv else "help"
+    flags: dict[str, object] = {}
+    pos: list[str] = []
+    rest = argv[1:]
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a.startswith("--"):
+            name = a[2:]
+            if name in BOOLEAN_FLAGS:
+                flags[name] = True
+            else:
+                i += 1
+                flags[name] = rest[i] if i < len(rest) else ""
+        else:
+            pos.append(a)
+        i += 1
+    return verb, flags, pos
+
+
+def num(x, default):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return default
+
+
+def parse_viewport(value):
+    import re
+
+    m = re.match(r"^(\d+)x(\d+)$", str(value or ""))
+    return {"width": int(m.group(1)), "height": int(m.group(2))} if m else None
+
+
+def parse_clip(value):
+    import re
+
+    m = re.match(r"^(\d+),(\d+),(\d+),(\d+)$", str(value or ""))
+    if not m:
+        return None
+    x, y, w, h = (int(g) for g in m.groups())
+    return {"x": x, "y": y, "width": w, "height": h}
+
+
+def image_type(path: str) -> str:
+    return "jpeg" if path.lower().endswith((".jpg", ".jpeg")) else "png"
+
+
+def resolve_device(flags):
+    name = flags.get("device")
+    if name:
+        dev = DEVICES.get(str(name))
+        if not dev:
+            raise ChromeError(f"未知设备: {name}（可选: {', '.join(DEVICES)}）")
+        return dev
+    if flags.get("mobile"):
+        return DEVICES["iphone"]
+    return None
+
+
+def chrome_executable() -> str | None:
+    env_bin = os.environ.get("CHROME_BIN")
+    if env_bin and os.path.isfile(env_bin):
+        return env_bin
+    for pattern in (
+        "/opt/blade/playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell",
+        "/opt/blade/playwright/chromium-*/chrome-linux64/chrome",
+    ):
+        matches = sorted(glob.glob(pattern))
+        if matches:
+            return matches[-1]
+    for name in ("chromium", "chromium-browser", "google-chrome"):
+        path = shutil.which(name)
+        if path:
+            return path
+    return None
+
+
+def _session_query() -> str:
+    import urllib.parse
+
+    return f"?session={urllib.parse.quote(SESSION_ID, safe='')}" if SESSION_ID else ""
+
+
+def browserd_tabs(scoped: bool = False):
+    """browserd 的 tab 列表。scoped=True 只取本会话的；否则全量（含 session 归属字段）。
+    browserd 不可达返回 None（调用方退化为不过滤，保可用）。"""
+    import urllib.request
+
+    url = f"{BROWSERD}/tabs{_session_query() if scoped else ''}"
+    try:
+        with urllib.request.urlopen(url, timeout=2) as r:
+            return (json.load(r) or {}).get("data") or []
+    except (OSError, ValueError):
+        return None
+
+
+def browserd_viewers() -> int:
+    """镜像面板当前观看端数（>0 = 有人在围观）。读 browserd /health，不可达按 0。
+    用于「仅有人围观时才做拟人滚动/停顿」——无头自动化时省掉这些可视化开销。"""
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(f"{BROWSERD}/health", timeout=1) as r:
+            data = (json.load(r) or {}).get("data") or {}
+            return int(data.get("viewers") or 0)
+    except (OSError, ValueError, TypeError):
+        return 0
+
+
+def claim_tab(target_id: str | None) -> None:
+    """把 tab 登记给本会话（browserd 归属表 + 按会话执行标签上限）。尽力而为。"""
+    if not SESSION_ID or not target_id:
+        return
+    import urllib.request
+
+    try:
+        req = urllib.request.Request(
+            f"{BROWSERD}/tabs/{target_id}/claim{_session_query()}", method="POST"
+        )
+        urllib.request.urlopen(req, timeout=2).close()
+    except OSError:
+        pass
+
+
+_browser_cdp = None  # browser 级 CDP 会话（daemon 内复用；断线时清空重建）
+
+
+def _all_target_infos(browser) -> list[dict] | None:
+    """经 browser 级 CDP 一次取回全部 target 信息（id/url/openerId）。
+
+    稳定性关键：**不要**对单个 page 开 `new_cdp_session`——目标页渲染进程繁忙
+    （视频播放）或已崩溃时，attach 会无限期挂起，把整个 daemon 卡死（实测有
+    click 卡 1 分钟以上）。browser 端点始终响应，与单页健康度无关。"""
+    global _browser_cdp
+    try:
+        if _browser_cdp is None:
+            _browser_cdp = browser.new_browser_cdp_session()
+        return _browser_cdp.send("Target.getTargets").get("targetInfos") or []
+    except Exception:
+        _browser_cdp = None
+        return None
+
+
+def resolve_page_ids(browser, ctx) -> dict:
+    """建立 playwright Page → CDP target id 的映射（含 openerId）。
+
+    匹配用 URL（page.url 是本地缓存属性，零 IO）：URL 唯一时直接对应；
+    URL 重复的页面本轮跳过（下轮 URL 分化后自然补齐），换取零挂起风险。
+    已解析过的 page 结果缓存在对象上，只有新页面需要匹配。
+    返回 {id(page): (target_id, opener_id)}。"""
+    out: dict = {}
+    unresolved = []
+    for p in ctx.pages:
+        info = getattr(p, "_blade_tinfo", None)
+        if info:
+            out[id(p)] = info
+        else:
+            unresolved.append(p)
+    if not unresolved:
+        return out
+    infos = _all_target_infos(browser)
+    if infos is None:
+        return out
+    by_url: dict[str, list[dict]] = {}
+    for ti in infos:
+        if ti.get("type") == "page":
+            by_url.setdefault(ti.get("url") or "", []).append(ti)
+    for p in unresolved:
+        try:
+            candidates = by_url.get(p.url) or []
+        except Exception:
+            continue
+        if len(candidates) == 1:
+            ti = candidates[0]
+            info = (ti.get("targetId") or "", ti.get("openerId") or "")
+            p._blade_tinfo = info
+            out[id(p)] = info
+    return out
+
+
+#: browserd 最近一次可达时的 tab 归属快照（target_id -> session）。daemon 常驻，
+#: 跨命令保留。browserd 短暂不可达（重启/自愈/被 OOM 重启窗口）时用它 fail-safe
+#: 过滤，避免退化成"看到/操作到同一用户其它会话的 tab"。
+_ownership_cache: dict[str, str] = {}
+
+
+def session_pages(browser, ctx) -> list:
+    """本会话可见的 page 列表（会话隔离的核心）：
+    - 无会话号 → 全量；
+    - browserd 可达 → 按其归属表过滤，并刷新归属快照；
+    - browserd 不可达 → 用最近一次归属快照 fail-safe 过滤（不再放行全部，否则同一
+      用户的并行会话在这个窗口会互相看到/操作到对方的 tab）；快照也没有（daemon 刚
+      起就赶上不可达）才退化返回全部；
+    - 归属本会话的 tab 直接可见；无主 tab 若是本会话页面弹出的（opener 链归我）→ 收养。"""
+    pages = ctx.pages
+    if not SESSION_ID:
+        return pages
+    tabs = browserd_tabs()
+    if tabs is None:
+        if not _ownership_cache:
+            return pages  # 无快照可依据，退化保可用
+        owner = dict(_ownership_cache)
+    else:
+        owner = {t.get("id"): t.get("session") or "" for t in tabs}
+        _ownership_cache.clear()
+        _ownership_cache.update(owner)
+    ids = resolve_page_ids(browser, ctx)
+    mine, mine_ids, orphans = [], set(), []
+    for p in pages:
+        info = ids.get(id(p))
+        if not info or not info[0]:
+            continue
+        tid, opener_id = info
+        if owner.get(tid) == SESSION_ID:
+            mine.append(p)
+            mine_ids.add(tid)
+        elif not owner.get(tid):
+            orphans.append((p, tid, opener_id))
+    changed = True
+    while changed and orphans:  # 多趟直到收敛，覆盖"弹窗再弹窗"的 opener 链
+        changed = False
+        rest = []
+        for p, tid, opener_id in orphans:
+            if opener_id and opener_id in mine_ids:
+                claim_tab(tid)
+                mine.append(p)
+                mine_ids.add(tid)
+                changed = True
+            else:
+                rest.append((p, tid, opener_id))
+        orphans = rest
+    return mine
+
+
+def activate_tab_id(tab_id: str | None) -> None:
+    """把指定标签在 browserd 前置：/json 活跃序变化会被镜像端的标签跟随监测
+    捕获，「电脑」面板（自动跳转开启时）随之切到被操作的页面。尽力而为。"""
+    if not tab_id:
+        return
+    import urllib.request
+
+    try:
+        req = urllib.request.Request(
+            f"{BROWSERD}/tabs/{tab_id}/activate{_session_query()}", method="POST"
+        )
+        urllib.request.urlopen(req, timeout=2).close()
+    except OSError:
+        pass
+
+
+def activate_page(page) -> None:
+    """goto 等操作后前置目标标签。优先按 target id 精确定位（resolve_page_ids
+    已缓存在 page 上）；解析不到才退回 URL 匹配——URL 会因重定向/参数漂移，
+    只能当兜底。"""
+    info = getattr(page, "_blade_tinfo", None)
+    if info and info[0]:
+        activate_tab_id(info[0])
+        return
+    try:
+        for t in browserd_tabs(scoped=True) or []:
+            if t.get("url") == page.url:
+                activate_tab_id(t.get("id"))
+                return
+    except Exception:
+        pass
+
+
+def _set_current(tid: str | None) -> None:
+    """更新"当前操作 tab"指针。只在拿到有效 target id 时覆盖——解析不到 id
+    （URL 重复等）时保留原指针，别丢掉一个仍然有效的"当前 tab"。"""
+    global _current_tid
+    if tid:
+        _current_tid = tid
+
+
+def warm_browser(cdp: str) -> bool:
+    """请求 browserd 预热 Chrome（生命周期唯 browserd 拥有），等端口就绪。"""
+    import urllib.request
+
+    try:
+        urllib.request.urlopen(f"{BROWSERD}/health?ensure=1", timeout=10).close()
+    except OSError:
+        return False
+    for _ in range(50):
+        try:
+            urllib.request.urlopen(f"{cdp}/json/version", timeout=1).close()
+            return True
+        except OSError:
+            time.sleep(0.1)
+    return False
+
+
+# ── 动词执行（direct 与 daemon 共用）──────────────────────────────────────
+
+
+def cdp_screenshot(ctx, page, path, *, full, clip, quality):
+    """CDP 直截（Page.captureScreenshot），playwright screenshot 卡住/失败时的兜底。"""
+    import base64
+
+    session = ctx.new_cdp_session(page)
+    try:
+        params: dict = {"format": image_type(path), "fromSurface": True, "captureBeyondViewport": bool(full)}
+        if quality is not None:
+            params["quality"] = int(quality)
+        if clip:
+            params["clip"] = {**clip, "scale": 1}
+        elif full:
+            metrics = session.send("Page.getLayoutMetrics")
+            size = metrics.get("cssContentSize") or metrics["contentSize"]
+            params["clip"] = {"x": 0, "y": 0, "width": int(size["width"] + 0.5), "height": int(size["height"] + 0.5), "scale": 1}
+        out = session.send("Page.captureScreenshot", params)
+        with open(path, "wb") as f:
+            f.write(base64.b64decode(out["data"]))
+    finally:
+        session.detach()
+
+
+def shared_screenshot(ctx, page, flags, pos, timeout_ms):
+    path = pos[0] if pos else "screenshot.png"
+    device = resolve_device(flags)
+    vp = parse_viewport(flags.get("viewport")) or ({"width": device["width"], "height": device["height"]} if device else None)
+    clip = parse_clip(flags.get("clip"))
+    fmt = image_type(path)
+    quality = int(num(flags.get("quality"), 85)) if fmt == "jpeg" else None
+    settle = num(flags.get("wait") or flags.get("settle"), 0)
+
+    if device:
+        # 手机模式：CDP 设备覆盖 + 同一会话截图（覆盖随会话生效），截完清掉，
+        # 不污染共享 Chrome 的后续使用与镜像面板。
+        import base64
+
+        session = ctx.new_cdp_session(page)
+        try:
+            session.send("Emulation.setDeviceMetricsOverride", {
+                "width": device["width"], "height": device["height"],
+                "deviceScaleFactor": num(flags.get("scale"), device["scale"]), "mobile": True,
+                "screenWidth": device["width"], "screenHeight": device["height"],
+            })
+            for method, params in (
+                ("Emulation.setTouchEmulationEnabled", {"enabled": True, "maxTouchPoints": 5}),
+                ("Emulation.setUserAgentOverride", {"userAgent": device["ua"]}),
+            ):
+                try:
+                    session.send(method, params)
+                except Exception:
+                    pass
+            if settle > 0:
+                page.wait_for_timeout(settle)
+            params = {"format": fmt, "fromSurface": True, "captureBeyondViewport": bool(flags.get("full"))}
+            if quality is not None:
+                params["quality"] = quality
+            if clip:
+                params["clip"] = {**clip, "scale": 1}
+            elif flags.get("full"):
+                metrics = session.send("Page.getLayoutMetrics")
+                size = metrics.get("cssContentSize") or metrics["contentSize"]
+                params["clip"] = {"x": 0, "y": 0, "width": int(size["width"] + 0.5), "height": int(size["height"] + 0.5), "scale": 1}
+            out = session.send("Page.captureScreenshot", params)
+            with open(path, "wb") as f:
+                f.write(base64.b64decode(out["data"]))
+        finally:
+            # 三个覆盖是分开设的（设备尺寸/触摸/UA），清理也要三个都清，且必须放在
+            # finally 里——截图过程本身（layout metrics/captureScreenshot/写文件）
+            # 失败时也要清，不然共享 tab 会带着"手机模式"的残留状态（触摸事件优先于
+            # 鼠标、UA 仍是移动端）一直卡到下一次有人手动清，镜像面板/其它 chrome
+            # 命令全部受影响。
+            for method, params in (
+                ("Emulation.clearDeviceMetricsOverride", None),
+                ("Emulation.setTouchEmulationEnabled", {"enabled": False}),
+                ("Emulation.setUserAgentOverride", {"userAgent": ""}),
+            ):
+                try:
+                    session.send(method, params or {})
+                except Exception:
+                    pass
+            session.detach()
+        log(path)
+        return
+
+    # 桌面模式。注意：--viewport 会改共享 tab 尺寸、踩镜像视口（有自愈但会闪），
+    # skill 文档标注了慎用；不传则保持现状。
+    if vp:
+        page.set_viewport_size(vp)
+    if settle > 0:
+        page.wait_for_timeout(settle)
+    if flags.get("fast"):
+        cdp_screenshot(ctx, page, path, full=bool(flags.get("full")), clip=clip, quality=quality)
+    else:
+        try:
+            page.screenshot(path=path, full_page=bool(flags.get("full")), clip=clip, type=fmt, quality=quality, timeout=timeout_ms)
+        except Exception:
+            cdp_screenshot(ctx, page, path, full=bool(flags.get("full")), clip=clip, quality=quality)
+    log(path)
+
+
+def fresh_screenshot(flags, pos, timeout_ms):
+    """--fresh：一次性私有 Chrome 截图，不打扰共享实例（批量截图/干净环境用）。"""
+    from playwright.sync_api import sync_playwright
+
+    path = pos[0] if pos else "screenshot.png"
+    target = flags.get("goto") or flags.get("open") or flags.get("url") or (pos[1] if len(pos) > 1 else "about:blank")
+    device = resolve_device(flags)
+    vp = parse_viewport(flags.get("viewport")) or ({"width": device["width"], "height": device["height"]} if device else {"width": 1280, "height": 800})
+    fmt = image_type(path)
+    quality = int(num(flags.get("quality"), 85)) if fmt == "jpeg" else None
+    exe = chrome_executable()
+    if not exe:
+        raise ChromeError("找不到 Chrome 可执行文件（沙盒镜像应预装 Playwright Chromium）")
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(
+            executable_path=exe, headless=True,
+            args=["--no-sandbox", "--disable-dev-shm-usage"], timeout=timeout_ms,
+        )
+        try:
+            ctx_args: dict = {"viewport": vp, "device_scale_factor": num(flags.get("scale"), device["scale"] if device else 1)}
+            if device:
+                ctx_args.update(user_agent=device["ua"], is_mobile=True, has_touch=True)
+            page = browser.new_context(**ctx_args).new_page()
+            page.goto(str(target), wait_until=str(flags.get("waitUntil") or "domcontentloaded"), timeout=timeout_ms)
+            settle = num(flags.get("wait") or flags.get("settle"), 0)
+            if settle > 0:
+                page.wait_for_timeout(settle)
+            page.screenshot(path=path, full_page=bool(flags.get("full")), type=fmt, quality=quality, timeout=timeout_ms)
+            log(path)
+        finally:
+            browser.close()
+
+
+def execute_verb(browser, verb, flags, pos, timeout_ms):
+    """对共享 Chrome 执行一条动词。tabs 列表每次现取（daemon 下页面会变），
+    且只含本会话的 tab（--tab 序号、--url 匹配都在会话视图内寻址）。"""
+    ctx = browser.contexts[0] if browser.contexts else browser.new_context()
+    pages = session_pages(browser, ctx)
+
+    def pick():
+        ids = resolve_page_ids(browser, ctx)  # {id(page): (target_id, opener_id)}
+
+        def tid_of(p):
+            info = ids.get(id(p)) or getattr(p, "_blade_tinfo", None)
+            return info[0] if info and info[0] else None
+
+        if flags.get("tab") is not None:
+            idx = int(num(flags.get("tab"), -1))
+            if 0 <= idx < len(pages):
+                _set_current(tid_of(pages[idx]))  # 显式选中也更新"当前 tab"，后续默认延续它
+                return pages[idx]
+            raise ChromeError(f"无此 tab #{flags.get('tab')}")
+        if flags.get("url"):
+            sub = str(flags.get("url"))
+            for p in pages:
+                if sub in p.url:
+                    _set_current(tid_of(p))
+                    return p
+            raise ChromeError(f"无匹配 url 的 tab: {sub}")
+        # 默认：延续"当前操作 tab"（上次操作过 / 刚 new 的）。指针失效（tab 被关、
+        # 换会话）才回退到会话里第一个 tab——比无脑 pages[0]（永远最老）更符合直觉。
+        if _current_tid:
+            for p in pages:
+                if tid_of(p) == _current_tid:
+                    return p
+        if pages:
+            _set_current(tid_of(pages[0]))
+            return pages[0]
+        raise ChromeError("当前会话没有打开的 tab（先 chrome new <url>）")
+
+    def show_cursor_at(page, selector):
+        """操作前把光点丝滑移到目标元素中心并停顿——playwright 的 fill 零鼠标事件、
+        click 是瞬移，镜像面板里看不出"在哪操作"。手动逐帧插值（每帧 ~18ms + CDP RTT，
+        约 55fps）+ ease-out 缓动（快起慢停，像人手），browserd 的虚拟光点就能演示
+        "平滑滑过去→停下"。速度恒定（步数按距离定），近快远慢都不突兀。
+        隐藏/取不到 box 的元素静默跳过（本就不可操作）。"""
+        global _last_mouse
+        try:
+            box = page.locator(selector).first.bounding_box(timeout=2000)
+        except Exception:
+            return
+        if not box:
+            return
+        tx = box["x"] + box["width"] / 2
+        ty = box["y"] + box["height"] / 2
+        vp = page.viewport_size or {"width": 1280, "height": 800}
+        sx, sy = _last_mouse or (vp["width"] / 2, vp["height"] / 2)
+        dist = ((tx - sx) ** 2 + (ty - sy) ** 2) ** 0.5
+        steps = max(6, min(30, int(dist / 34)))  # ~34px/帧，恒定手速
+        try:
+            for i in range(1, steps + 1):
+                f = i / steps
+                e = 1 - (1 - f) ** 2  # ease-out：接近目标时减速
+                page.mouse.move(sx + (tx - sx) * e, sy + (ty - sy) * e)
+                page.wait_for_timeout(18)
+            page.wait_for_timeout(200)  # 停顿让用户看清"停在这"
+            _last_mouse = (tx, ty)
+        except Exception:
+            pass
+
+    def human_type(page, selector, text, clear):
+        """像人输入（fill/type 共用）：先点一下聚焦（click 触发点击波纹，用户知道
+        "操作到这个框了"）→ 可选清空 → 短文本逐字键入（肉眼可见在打字）。
+        空值/长文本（如代码）直接设值（逐字无意义还慢）；任何异常兜底原生 fill/type。"""
+        try:
+            page.click(selector, timeout=timeout_ms)
+            loc = page.locator(selector).first
+            if clear:
+                loc.fill("", timeout=3000)
+            if 0 < len(text) <= 30:
+                loc.press_sequentially(text, delay=55)
+            elif text:
+                if clear:
+                    loc.fill(text, timeout=timeout_ms)
+                else:
+                    loc.press_sequentially(text)  # type 语义是追加，长文本也逐字（无 delay 求快）
+        except Exception:
+            if clear:
+                page.fill(selector, text, timeout=timeout_ms)
+            else:
+                page.type(selector, text, timeout=timeout_ms)
+
+    def human_read_scroll(page, selector):
+        """读取前像人一样滚动到内容处，让围观镜像看到「翻到这里在看」，而不是页面不动
+        却凭空取到下半部分的文字（人是要划动页面才看得到信息的）。
+
+        仅在有人围观镜像时执行（无头自动化跳过，不白搭滚动开销）。滚动纯为可视化：
+        - 指定具体元素：平滑滚到它居中；
+        - 整页(body/无选择器/html)：从上往下分屏平滑翻一遍再回到顶部，模拟通读全页。
+        读取本身仍走 DOM 全量提取，与滚动位置无关；任何异常都不影响取文本。"""
+        if browserd_viewers() <= 0:
+            return
+        try:
+            sel = (selector or "body").strip()
+            if sel in ("body", "html", ":root", "document", "*"):
+                page.evaluate(
+                    "async () => {"
+                    "  const sleep = ms => new Promise(r => setTimeout(r, ms));"
+                    "  const h = document.body.scrollHeight, vh = window.innerHeight;"
+                    "  if (h <= vh * 1.2) return;"          # 不超一屏，没什么可滚
+                    "  window.scrollTo({ top: 0 });"        # 从顶部开始，滚动过程一致
+                    "  await sleep(120);"
+                    "  for (let y = vh * 0.85; y < h; y += vh * 0.85) {"
+                    "    window.scrollTo({ top: y, behavior: 'smooth' });"
+                    "    await sleep(240);"                 # 停一下让围观者看清这一屏
+                    "  }"
+                    "  await sleep(200);"
+                    "  window.scrollTo({ top: 0, behavior: 'smooth' });"
+                    "  await sleep(320);"                   # 平滑回到顶部，留足动画时间
+                    "}"
+                )
+            else:
+                page.locator(sel).first.evaluate(
+                    "e => e.scrollIntoView({ behavior: 'smooth', block: 'center' })"
+                )
+                page.wait_for_timeout(400)
+        except Exception:
+            pass
+
+    def notice_new_tabs(before_ids: set | None, pages_before: set | None = None) -> None:
+        """click/press 后探测新开的标签页：认领 + 告知调用方。
+
+        很多站点（B站搜索、target=_blank 链接）把结果开在新标签——当前 tab 的
+        URL 不变，光看 location.href 会误判"没生效"而反复重试。且表单型弹窗
+        （form target=_blank）的 CDP target 常常**没有 openerId**，opener 链收养
+        不到。这里用因果归属：动作是本会话发起的，动作后 ~2.5s 内冒出来的无主
+        tab 就是它弹的——直接认领给本会话，并把新 tab 报到 stdout。
+
+        只弹出一个新 tab 时**自动把它设为当前操作 tab**（等价于 chrome new
+        的行为）——不这样做的话，LLM 点了链接却忘记后续每条命令都要带
+        --url，默认操作会悄悄留在旧 tab 上（真实事故：点进个人空间的链接在
+        新 tab 打开，后续在空间里搜索的命令却因为没跟上 --url 打回了旧
+        tab）。多个新 tab（意图不明确）不自动切，保持原样只提示。"""
+        if before_ids is None:
+            return
+        for _ in range(8):
+            time.sleep(0.3)
+            tabs = browserd_tabs()
+            if tabs is None:
+                return
+            fresh = [
+                t for t in tabs
+                if t.get("id") not in before_ids
+                and (t.get("session") or "") in ("", SESSION_ID)
+            ]
+            if not fresh:
+                continue
+            time.sleep(0.5)  # 让新页把 URL/标题挂出来再报，避免打出 about:blank
+            latest = {t.get("id"): t for t in (browserd_tabs() or [])}
+            for t in fresh:
+                if not t.get("session"):
+                    claim_tab(t["id"])
+                info = latest.get(t.get("id"), t)
+                print(
+                    f"↳ 已在新标签页打开: {info.get('title') or ''} {info.get('url') or ''}"
+                    "（已自动切到这个新标签，后续命令默认作用于它）"
+                )
+            if len(fresh) == 1:
+                new_id = fresh[0].get("id")
+                # 创建时绑定：动作前后 ctx.pages 的对象差集就是这次弹出的新 page，直接把
+                # 因果拿到的 target id 盖到它身上（不靠 URL 匹配，重复 URL 也能唯一区分——
+                # 这是 #1277 冷启动重复 URL 不可见问题在"新开 tab"这条路上的根治）。
+                # playwright 的 ctx.pages 事件流会滞后，等它冒出来；同时也保证 pick()
+                # 下一条命令能在 pages 里找到这个 tid，不至于静默摔回最老的 tab。
+                for _ in range(15):
+                    if pages_before is not None:
+                        new_pages = [p for p in ctx.pages if id(p) not in pages_before]
+                        if len(new_pages) == 1:
+                            new_pages[0]._blade_tinfo = (new_id, "")
+                            break
+                    # 无 pages_before 快照时退化到 URL 匹配（唯一 URL 仍能对上）
+                    ids_now = resolve_page_ids(browser, ctx)
+                    if any(info[0] == new_id for info in ids_now.values()):
+                        break
+                    time.sleep(0.2)
+                _set_current(new_id)
+                activate_tab_id(new_id)
+            return
+
+    def all_tab_ids() -> set | None:
+        tabs = browserd_tabs()
+        return {t.get("id") for t in tabs} if tabs is not None else None
+
+    if verb == "goto":
+        p = pick()
+        p.goto(pos[0], wait_until="load", timeout=timeout_ms)
+        activate_page(p)
+        log({"url": p.url, "title": p.title()})
+    elif verb == "reload":
+        p = pick()
+        p.reload(wait_until="load", timeout=timeout_ms)
+        activate_page(p)
+        log({"url": p.url, "title": p.title()})
+    elif verb == "url":
+        log(pick().url)
+    elif verb == "title":
+        log(pick().title())
+    elif verb == "click":
+        p = pick()
+        before = all_tab_ids()
+        pages_before = {id(pg) for pg in ctx.pages}
+        show_cursor_at(p, pos[0])
+        p.click(pos[0], timeout=timeout_ms)
+        log("ok")
+        notice_new_tabs(before, pages_before)
+    elif verb == "fill":
+        p = pick()
+        show_cursor_at(p, pos[0])
+        human_type(p, pos[0], pos[1] if len(pos) > 1 else "", clear=True)
+        log("ok")
+    elif verb == "type":
+        p = pick()
+        show_cursor_at(p, pos[0])
+        human_type(p, pos[0], pos[1] if len(pos) > 1 else "", clear=False)
+        log("ok")
+    elif verb == "press":
+        p = pick()
+        before = all_tab_ids()
+        pages_before = {id(pg) for pg in ctx.pages}
+        if len(pos) > 1:
+            show_cursor_at(p, pos[0])
+            p.press(pos[0], pos[1], timeout=timeout_ms)
+        else:
+            p.keyboard.press(pos[0])
+        log("ok")
+        notice_new_tabs(before, pages_before)
+    elif verb == "text":
+        p = pick()
+        sel = pos[0] if pos else "body"
+        human_read_scroll(p, sel)  # 有人围观时先滚到内容处，读得"像人在看"
+        log(p.inner_text(sel, timeout=timeout_ms))
+    elif verb == "attr":
+        log(pick().get_attribute(pos[0], pos[1], timeout=timeout_ms))
+    elif verb == "html":
+        p = pick()
+        log(p.locator(pos[0]).first.evaluate("e => e.outerHTML") if pos else p.content())
+    elif verb == "eval":
+        r = pick().evaluate(pos[0])
+        log("undefined" if r is None else r)
+    elif verb == "wait":
+        pick().wait_for_selector(pos[0], timeout=timeout_ms)
+        log("ok")
+    elif verb in ("screenshot", "shot"):
+        shared_screenshot(ctx, pick(), flags, pos, timeout_ms)
+    elif verb == "pdf":
+        path = pos[0] if pos else "page.pdf"
+        pick().pdf(path=path)
+        log(path)
+    elif verb == "tabs":
+        # 标题优先取 browserd 列表（零页面 IO）；取不到再问页面。p.title() 在
+        # 页面繁忙（视频播放等）时可能阻塞，不放在热路径上。
+        by_id = {t.get("id"): t.get("title") or "" for t in (browserd_tabs() or [])}
+        ids = resolve_page_ids(browser, ctx)
+        out = []
+        for i, p in enumerate(pages):
+            info = ids.get(id(p))
+            title = by_id.get(info[0]) if info and info[0] in by_id else None
+            if title is None:
+                try:
+                    title = p.title()
+                except Exception:
+                    title = ""
+            out.append({"i": i, "title": title, "url": p.url})
+        log(out)
+    elif verb == "new":
+        # 因果定位新 tab 的 target id（动作前后 diff browserd 列表），不对新页
+        # 开 per-page CDP——与 notice_new_tabs 同一套零挂起策略。
+        before = all_tab_ids()
+        np = ctx.new_page()
+        new_id = None
+        if before is not None:
+            for _ in range(10):
+                fresh_tabs = [t for t in (browserd_tabs() or []) if t.get("id") not in before]
+                if fresh_tabs:
+                    new_id = fresh_tabs[0].get("id")
+                    break
+                time.sleep(0.1)
+        if new_id:
+            np._blade_tinfo = (new_id, "")
+        claim_tab(new_id)  # 登记归属本会话（browserd 侧顺带执行每会话标签上限）
+        if pos:
+            np.goto(pos[0], wait_until="load", timeout=timeout_ms)
+        activate_tab_id(new_id)
+        _set_current(new_id)  # 刚 new 的 tab 成为"当前 tab"：后续默认命令落到它而非旧 tab
+        fresh = session_pages(browser, ctx)
+        log({"i": fresh.index(np) if np in fresh else len(fresh), "url": np.url})
+    elif verb == "close":
+        pick().close()
+        log("ok")
+
+
+class Session:
+    """持有 playwright 实例与共享 Chrome 的 CDP 连接（daemon 下跨命令复用）。"""
+
+    def __init__(self):
+        self._pw = None
+        self._browser = None
+
+    def browser_for(self, cdp: str):
+        if self._pw is None:
+            from playwright.sync_api import sync_playwright
+
+            self._pw = sync_playwright().start()
+        if self._browser is not None and not self._browser.is_connected():
+            self._browser = None  # Chrome 被回收/重启过，重连
+        if self._browser is None:
+            try:
+                self._browser = self._pw.chromium.connect_over_cdp(cdp, timeout=10_000)
+            except Exception:
+                if not warm_browser(cdp):
+                    raise ChromeError(
+                        f"连不上 Chrome ({cdp})，且 browserd ({BROWSERD}) 预热失败。"
+                        "浏览器由 browserd 统一管理，请勿自行拉起；"
+                        "确认沙盒浏览器功能已开启（browserd 在跑）后重试。"
+                    ) from None
+                try:
+                    self._browser = self._pw.chromium.connect_over_cdp(cdp, timeout=10_000)
+                except Exception as e:
+                    raise ChromeError(f"连不上 Chrome ({cdp}): {e}") from None
+        return self._browser
+
+    def run(self, verb, flags, pos):
+        timeout_ms = int(num(flags.get("timeout"), 15000))
+        cdp = str(flags.get("cdp") or CDP_DEFAULT)
+        browser = self.browser_for(cdp)
+        try:
+            execute_verb(browser, verb, flags, pos, timeout_ms)
+        except ChromeError:
+            raise
+        except Exception as e:
+            # Chrome 死在命令中途（被回收/重启）：丢弃缓存连接，下条命令干净重连。
+            # 页面级错误（选择器超时等）原样报给调用方重试。
+            if self._browser is not None and not self._browser.is_connected():
+                self._browser = None
+            raise ChromeError(_short_error(e)) from None
+
+    def close(self):
+        try:
+            if self._browser is not None:
+                self._browser.close()  # 只断连接，不杀共享 Chrome
+        except Exception:
+            pass
+        try:
+            if self._pw is not None:
+                self._pw.stop()
+        except Exception:
+            pass
+
+
+# ── daemon：unix socket 常驻，省掉每条命令 ~0.5s 的 playwright 冷启动 ──────
+
+
+def daemon_request(argv: list[str], timeout_s: float):
+    """把命令转发给 daemon；daemon 不在则拉起。失败返回 None（调用方回退直连）。"""
+    for attempt in (0, 1):
+        try:
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            client.settimeout(timeout_s)
+            client.connect(SOCK_PATH)
+        except OSError:
+            if attempt:
+                return None
+            if not _spawn_daemon():
+                return None
+            continue
+        try:
+            payload = json.dumps({"argv": argv, "cwd": os.getcwd()}) + "\n"
+            client.sendall(payload.encode("utf-8"))
+            chunks = []
+            while True:
+                chunk = client.recv(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            return json.loads(b"".join(chunks).decode("utf-8"))
+        except (OSError, ValueError):
+            return None
+        finally:
+            client.close()
+    return None
+
+
+def _spawn_daemon() -> bool:
+    """后台拉起 daemon 并等 socket 就绪（daemon 先 bind 再初始化 playwright，就绪很快）。"""
+    try:
+        with open(DAEMON_LOG, "ab") as logf:
+            subprocess.Popen(
+                [sys.executable, os.path.abspath(__file__), "_daemon"],
+                stdout=logf, stderr=logf, stdin=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+    except OSError:
+        return False
+    for _ in range(100):
+        if os.path.exists(SOCK_PATH):
+            try:
+                probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                probe.settimeout(1)
+                probe.connect(SOCK_PATH)
+                probe.close()
+                return True
+            except OSError:
+                pass
+        time.sleep(0.05)
+    return False
+
+
+def _daemon_handle(conn: socket.socket, session: Session) -> None:
+    import contextlib
+    import io
+
+    data = b""
+    conn.settimeout(10)
+    try:
+        while not data.endswith(b"\n"):
+            chunk = conn.recv(65536)
+            if not chunk:
+                return
+            data += chunk
+        req = json.loads(data.decode("utf-8"))
+        argv = list(req.get("argv") or [])
+        cwd = req.get("cwd")
+        if cwd and os.path.isdir(cwd):
+            os.chdir(cwd)  # 相对路径（截图文件等）按客户端目录解析；串行执行安全
+        verb, flags, pos = parse_args(argv)
+        timeout_s = num(flags.get("timeout"), 15000) / 1000 + 30
+        conn.settimeout(timeout_s)
+        out_buf, err_buf, code = io.StringIO(), io.StringIO(), 0
+        try:
+            with contextlib.redirect_stdout(out_buf):
+                session.run(verb, flags, pos)
+        except ChromeError as e:
+            err_buf.write(f"chrome: {e}\n")
+            code = 1
+        except Exception as e:  # daemon 不能被单条命令带崩
+            err_buf.write(f"chrome: {str(e).splitlines()[0] if str(e) else type(e).__name__}\n")
+            code = 1
+        conn.sendall(json.dumps(
+            {"code": code, "stdout": out_buf.getvalue(), "stderr": err_buf.getvalue()},
+            ensure_ascii=False,
+        ).encode("utf-8"))
+    except (OSError, ValueError):
+        pass
+    finally:
+        conn.close()
+
+
+def daemon_main() -> None:
+    # OOM 牺牲顺序：daemon(+node driver) 常驻约 110MB，配额吃紧时先杀它而不是
+    # 用户的 dev server（Chrome 是 1000 最先死，daemon 次之；死了下条命令自动重拉）
+    try:
+        with open("/proc/self/oom_score_adj", "w") as f:
+            f.write("900")
+    except OSError:
+        pass
+    # 单实例：能连上说明已有活 daemon；连不上的残留 socket 文件直接清掉
+    try:
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        probe.settimeout(1)
+        probe.connect(SOCK_PATH)
+        probe.close()
+        return
+    except OSError:
+        pass
+    try:
+        os.unlink(SOCK_PATH)
+    except FileNotFoundError:
+        pass
+
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(SOCK_PATH)
+    server.listen(8)
+    server.settimeout(DAEMON_IDLE_SEC)
+    session = Session()
+    try:
+        while True:
+            try:
+                conn, _ = server.accept()
+            except socket.timeout:
+                break  # 空闲自杀：释放 CDP 连接，让 browserd 能回收 Chrome
+            _daemon_handle(conn, session)
+    finally:
+        session.close()
+        server.close()
+        try:
+            os.unlink(SOCK_PATH)
+        except FileNotFoundError:
+            pass
+
+
+# ── 入口 ──────────────────────────────────────────────────────────────────
+
+
+def main() -> None:
+    argv = sys.argv[1:]
+    verb, flags, pos = parse_args(argv)
+    if verb in ("help", "-h", "--help"):
+        print(HELP)
+        return
+    if verb in ("-v", "--version"):
+        print("chrome (blade sandbox) v0.2.0")
+        return
+    if verb == "_daemon":
+        daemon_main()
+        return
+    if verb not in VERBS:
+        die(f"未知命令: {verb}（chrome help 看用法）")
+
+    timeout_ms = int(num(flags.get("timeout"), 15000))
+
+    if verb in ("screenshot", "shot") and flags.get("fresh"):
+        # 私有实例与共享 Chrome 无关，不占 daemon
+        try:
+            fresh_screenshot(flags, pos, timeout_ms)
+        except ChromeError as e:
+            die(str(e))
+        return
+
+    resp = daemon_request(argv, timeout_ms / 1000 + 35)
+    if resp is None:
+        die(f"chrome daemon 不可用（拉起失败或通信异常，日志见 {DAEMON_LOG}）")
+    sys.stdout.write(resp.get("stdout") or "")
+    sys.stderr.write(resp.get("stderr") or "")
+    sys.exit(int(resp.get("code") or 0))
+
+
+if __name__ == "__main__":
+    main()

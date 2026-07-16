@@ -1,4 +1,5 @@
 import { mermaid } from "@streamdown/mermaid"
+import { useQuery } from "@tanstack/react-query"
 import { Check, Copy, Download, X } from "lucide-react"
 import {
   type ComponentProps,
@@ -10,8 +11,9 @@ import {
 } from "react"
 import { createPortal } from "react-dom"
 import { type ExtraProps, Streamdown, defaultRehypePlugins } from "streamdown"
-import { getAuthedUrl } from "../../api/client"
+import { apiFetch, getAuthedUrl } from "../../api/client"
 import { cn, copyToClipboard } from "../../lib/utils"
+import { useUiStore } from "../../stores/ui-store"
 import { CardCodeBlock } from "../card/CardCodeBlock"
 import { ExternalLinkDialog } from "./ExternalLinkDialog"
 import { FileCardComponent } from "./FileCardComponent"
@@ -21,6 +23,29 @@ type StreamdownProps = ComponentProps<typeof Streamdown>
 const LINK_SAFETY_CONFIG: NonNullable<StreamdownProps["linkSafety"]> = {
   enabled: true,
   renderModal: (props) => <ExternalLinkDialog {...props} />,
+}
+
+/** 在会话的沙盒浏览器（「浏览器」面板）中打开链接：新建归属本会话的标签页，
+ * 并把右侧面板切到「浏览器」标签——不然新标签开在用户看不见的地方，等于白点。
+ * 失败静默（浏览器镜像未启用等），不打断用户。
+ *
+ * 注意：这里不看 rightPanelAutoJump——那个开关管的是"agent 后台操作浏览器时
+ * 要不要自动跟过去围观"，跟这里不是一回事：用户点"在浏览器中打开"是**直接的
+ * 前台操作**，就是奔着看这个新标签去的，不该被"后台自动跳转"开关拦下来只留一个
+ * 未读点。*/
+async function openInSandboxBrowser(sessionId: string, url: string): Promise<void> {
+  try {
+    await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/browser/tabs`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    })
+    const uiStore = useUiStore.getState()
+    uiStore.clearRightPanelTabUnread("browser")
+    uiStore.setActiveRightTab("browser")
+  } catch (error) {
+    console.warn("open in sandbox browser failed", error)
+  }
 }
 
 const STREAMDOWN_PLUGINS = { mermaid } satisfies NonNullable<StreamdownProps["plugins"]>
@@ -468,12 +493,47 @@ export function MarkdownContent({
     }),
     [plugins],
   )
+  // 浏览器镜像是否可用（要求探测真的成功，不是"非 404"这种宽松判定）：这个按钮
+  // 点了就直接 POST /tabs，503（沙盒未创建/browserd 未启动）时那次请求一样会失败，
+  // 跟 RightPanel 判断"要不要显示标签"不是同一个问题——RightPanel 的标签打开后
+  // 自己有加载态可以等 browserd 起来，这个按钮是一次性动作，等不到就该先不出现。
+  const { data: hasBrowserMirror = false } = useQuery({
+    queryKey: ["browser-mirror-ready", sessionId],
+    queryFn: async () => {
+      const resp = await apiFetch<unknown>(`/api/sessions/${sessionId}/browser/health`, {
+        method: "GET",
+      }).then(
+        () => true,
+        () => false,
+      )
+      return resp
+    },
+    enabled: Boolean(sessionId),
+    staleTime: 60_000,
+  })
+
+  // 有会话上下文且浏览器镜像可用时，外链弹窗多一个「在浏览器中打开」——开进本会话的沙盒浏览器
+  const linkSafety = useMemo<NonNullable<StreamdownProps["linkSafety"]>>(
+    () =>
+      sessionId && hasBrowserMirror
+        ? {
+            enabled: true,
+            renderModal: (modalProps) => (
+              <ExternalLinkDialog
+                {...modalProps}
+                onOpenInternal={() => openInSandboxBrowser(sessionId, modalProps.url)}
+              />
+            ),
+          }
+        : LINK_SAFETY_CONFIG,
+    [sessionId, hasBrowserMirror],
+  )
 
   return (
     <Streamdown
       {...props}
       className={cn("break-words [&_button[data-streamdown=link]]:max-w-full", props.className)}
-      linkSafety={LINK_SAFETY_CONFIG}
+      linkSafety={linkSafety}
       mode={mode ?? "static"}
       rehypePlugins={resolvedRehypePlugins}
       allowedTags={resolvedAllowedTags}

@@ -3,7 +3,11 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from ._docker_helpers import default_blade_cli_binary_path
+from ._docker_helpers import (
+    default_blade_cli_binary_path,
+    default_browserd_binary_path,
+    default_chrome_cli_script_path,
+)
 from ._docker_persistent import _build_persistent_container_name
 from .container_spec import CONTAINER_AGENT_HOME
 from .docker_runtime import collect_container_env
@@ -12,6 +16,14 @@ from .docker_utils import PROXY_ENV_KEYS, apply_package_registry_env, rewrite_lo
 
 def resolve_blade_cli_binary() -> Any:
     return default_blade_cli_binary_path(build_if_missing=True)
+
+
+def resolve_browserd_binary() -> Any:
+    return default_browserd_binary_path(build_if_missing=True)
+
+
+def resolve_chrome_cli_script() -> Any:
+    return default_chrome_cli_script_path()
 
 
 def build_provider_container_name(

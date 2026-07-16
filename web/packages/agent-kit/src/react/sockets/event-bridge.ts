@@ -385,6 +385,7 @@ export class AgentSocket {
   private readonly pendingReplayMessages = new Map<string, MessageContent>()
   private readonly pendingReplayModes = new Map<string, string | undefined>()
   private readonly oomNotifiedKeys = new Set<string>()
+  private readonly browserRevealedToolCalls = new Set<string>()
   private readonly pendingTurnPatches = new Map<string, Map<string, SessionPatchEnvelope>>()
   private readonly joinedSessions = new Set<string>()
   private readonly requestedJoins = new Set<string>()
@@ -1063,6 +1064,35 @@ export class AgentSocket {
           this._notifySandboxOom(sessionId, toolCall.id)
         }
       }
+      this._maybeRevealBrowserPanel(toolCall)
+    }
+  }
+
+  /** agent 一旦在沙盒里跑 `chrome ...`（操作内置浏览器）就自动把右侧面板切到
+   *  「浏览器」标签，让用户围观。与文件预览共用 rightTabActivationId → 谁最后发生
+   *  谁占据面板，不再是文件单向碾压。用户手动切走别的标签会关掉 rightPanelAutoJump
+   *  （见 RightPanel.setTab），此后浏览器活动只标未读、不再抢占。 */
+  private _maybeRevealBrowserPanel(toolCall: { id: string; arguments?: string }) {
+    if (this.browserRevealedToolCalls.has(toolCall.id)) return
+    let command = ""
+    try {
+      const parsed = JSON.parse(toolCall.arguments ?? "")
+      if (parsed && typeof parsed === "object" && typeof (parsed as { command?: unknown }).command === "string") {
+        command = (parsed as { command: string }).command
+      }
+    } catch {
+      return
+    }
+    // 只认“命令位置”上的 `chrome `（行首 / ; / && / | / 换行 / 子 shell 之后），
+    // 避免 URL、路径里恰好含 chrome 的误判。
+    if (!/(?:^|[\n;&|(]\s*)chrome\s/.test(command)) return
+    this.browserRevealedToolCalls.add(toolCall.id)
+    const uiStore = useUiStore.getState()
+    if (uiStore.rightPanelAutoJump) {
+      uiStore.clearRightPanelTabUnread("browser")
+      uiStore.setActiveRightTab("browser")
+    } else {
+      uiStore.markRightPanelTabUnread("browser")
     }
   }
 

@@ -16,6 +16,14 @@
 cli/dist/
 cli/dist/**
 
+!browserd/
+!browserd/**
+browserd/dist/
+browserd/dist/**
+
+!chrome-cli/
+!chrome-cli/**
+
 !browser-extension/
 !browser-extension/**
 

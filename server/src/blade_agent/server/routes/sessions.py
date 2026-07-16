@@ -6,7 +6,7 @@ import logging
 import urllib.request
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, model_validator
@@ -524,6 +524,9 @@ async def delete_session(session_id: str, user_id: str = Depends(get_current_use
         raise HTTPException(403, "Access denied")
     # 清理会话级临时环境变量，避免已删除会话的 runtime_env（可能含敏感值）长期驻留内存。
     get_runtime_env_store().clear(session_id)
+    # 关掉该会话在沙盒浏览器里的标签组：持久沙盒的 Chrome 按用户共享，删会话不清
+    # 标签的话，这些无人再可见的 tab（renderer 进程）会一直吃内存。尽力而为不阻塞。
+    await _close_session_browser_tabs(engine, session_id, user_id)
     deleted = await engine.delete_session_async(session_id)
     # 持久会话的 docker 容器不随 delete_session_async 移除（仍在运行、宿主端口仍被占用）。
     # 此时若立刻释放端口池行，后续会话可能分配到同一宿主端口，导致 docker 启动新沙盒时端口冲突。
@@ -531,6 +534,40 @@ async def delete_session(session_id: str, user_id: str = Depends(get_current_use
     if deleted:
         get_sandbox_port_pool().release(session_id)
     return {"deleted": deleted}
+
+
+async def _close_session_browser_tabs(engine, session_id: str, user_id: str) -> None:
+    """删除会话时关闭其沙盒浏览器标签组（尽力而为，失败静默不阻塞删除）。"""
+    try:
+        from blade_agent.host.sandbox._docker_browserd import (
+            read_browserd_host_port,
+            read_browserd_token,
+        )
+        from blade_agent.server.routes.session_browser import _PROXY_HOST
+
+        if not getattr(engine, "browser_mirror_enabled", False):
+            return
+        host_port = read_browserd_host_port(session_id, user_id)
+        if host_port is None:
+            return
+        import httpx
+
+        base = f"http://{_PROXY_HOST}:{host_port}"
+        q = f"session={quote(session_id, safe='')}"
+        # 必须带 browserd 鉴权 token：经宿主发布端口的连接对 browserd 是非 loopback 来源，
+        # 不带 token 会被 403，tab 关不掉、Chrome 标签泄漏在共享持久浏览器里（与代理路径
+        # session_browser._browserd_base 同源读取 token）。
+        token = read_browserd_token(session_id, user_id)
+        headers = {"X-Browserd-Token": token} if token else {}
+        async with httpx.AsyncClient(timeout=httpx.Timeout(5.0)) as client:
+            resp = await client.get(f"{base}/tabs?{q}", headers=headers)
+            tabs = (resp.json() or {}).get("data") or []
+            for tab in tabs:
+                tab_id = tab.get("id")
+                if tab_id:
+                    await client.delete(f"{base}/tabs/{tab_id}?{q}", headers=headers)
+    except Exception:
+        log.debug("close session browser tabs failed (non-fatal)", exc_info=True)
 
 
 @router.get("/{session_id}/messages")

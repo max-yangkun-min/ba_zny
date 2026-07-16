@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -17,6 +18,7 @@ from ._docker_persistent import (
     _build_user_home_volume_name,
     resolve_newest_local_sandbox_image,
 )
+from ._docker_browserd import BROWSERD_PORT
 from .container_spec import build_sandbox_container_spec
 from .docker_bg import BACKGROUND_MOUNT_PATH, SUPERVISOR_CONTAINER_PATH
 from .docker_runtime import resolve_host_bind_path
@@ -163,12 +165,22 @@ class DockerContainerCreateMixin:
                 LABEL_USER_ID: self._user_id or "",
             },
             "command": "sleep infinity",
+            # 容器 PID 1 是裸的 sleep，没有 init/reaper：browserd 用 SIGKILL 回收整个
+            # Chrome 进程组时，renderer/GPU 等子进程与其父进程（Chrome 主进程）同时
+            # 死亡，来不及被父进程 wait() 收殓，就被过继给 PID 1——sleep 不调用
+            # waitpid()，孤儿永久变僵尸、越攒越多。init=True 让 Docker 注入极小的
+            # tini 当 PID 1，自动收殓所有孤儿，零镜像改动（Docker ≥1.13 原生支持）。
+            "init": True,
             "network_mode": "bridge",
             "extra_hosts": spec.extra_hosts,
             "mem_limit": mem_limit,
             "cpu_shares": cpu_shares,
             "pids_limit": self._config.pids_limit,
         }
+        # 浏览器镜像开启时放宽 seccomp：沙盒内 headless Chrome/node 才能创建线程
+        # （详见 SandboxConfig.browser_seccomp 注释）。默认关闭 → security_opt 不设，行为不变。
+        if self._config.browser_mirror_enabled and self._config.browser_seccomp:
+            run_kwargs["security_opt"] = [f"seccomp={self._config.browser_seccomp}"]
         if self._storage_quota_supported(client):
             run_kwargs["storage_opt"] = {"size": storage_size}
         if port_bindings:
@@ -176,6 +188,16 @@ class DockerContainerCreateMixin:
                 f"{container_port}/tcp": host_port
                 for host_port, container_port in port_bindings
             }
+        # 浏览器镜像开启时，给 browserd 的固定端口 9223 一个 docker 自动分配的宿主端口。
+        # 默认只绑 127.0.0.1：后端与沙盒同宿主（host 网络部署），经 loopback 即可达；
+        # 端口独立于用户 dev server 端口池，LLM 永不撞它；创建后由 _ensure_browserd 探测落盘。
+        # bridge 网络部署（后端在独立容器、经宿主网关 IP 访问）时，把发布地址改到宿主可达
+        # 地址（配 BLADE_BROWSERD_PUBLISH_HOST，如网关 IP 或 0.0.0.0），并同步把代理连接地址
+        # 配到 BLADE_BROWSERD_PROXY_HOST——browserd 已有 token 鉴权（见 browserd/auth.go），
+        # 非 loopback 来源无 token 一律 403，绑到可达地址不再等于裸奔。
+        if self._config.browser_mirror_enabled:
+            publish_host = os.environ.get("BLADE_BROWSERD_PUBLISH_HOST", "127.0.0.1")
+            run_kwargs.setdefault("ports", {})[f"{BROWSERD_PORT}/tcp"] = (publish_host, None)
         try:
             with docker_operation_source("containers.run", "sandbox_create"):
                 container = await _to_thread(
@@ -239,6 +261,7 @@ class DockerContainerCreateMixin:
         await self._install_blade_cli_binary(container)
         await install_agent_home(container, content_prepared=agent_home_prepared)
         await self._ensure_daemon_started(container)
+        await self._ensure_browserd(container, sandbox_type)
 
         logger.info(
             "容器已创建: id=%s, session=%s, type=%s, image=%s",
