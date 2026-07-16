@@ -38,6 +38,18 @@ type Client struct {
 	allowedPaths []string
 }
 
+type daemonPIDInfo struct {
+	PID       int    `json:"pid"`
+	Backend   string `json:"backend,omitempty"`
+	MachineID string `json:"machine_id,omitempty"`
+}
+
+type ClientStatus struct {
+	PID       int
+	Backend   string
+	MachineID string
+}
+
 func RunClient(ctx context.Context, cfg ClientConfig) error {
 	workspace := strings.TrimSpace(cfg.Workspace)
 	if workspace == "" {
@@ -395,46 +407,21 @@ func claimClientSingleton(cfg ClientConfig) error {
 
 func releaseClientSingleton(cfg ClientConfig) {
 	path := daemonPIDPath(cfg)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
-	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
-	if pid == os.Getpid() {
+	if readPIDFile(path) == os.Getpid() {
 		_ = os.Remove(path)
 	}
 }
 
 func stopExistingClient(cfg ClientConfig) error {
 	path := daemonPIDPath(cfg)
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read daemon pid: %w", err)
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pid <= 0 || pid == os.Getpid() {
-		_ = os.Remove(path)
-		return nil
-	}
-
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		_ = os.Remove(path)
-		return nil
-	}
-	_ = proc.Signal(syscall.SIGTERM)
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if !processAlive(pid) {
+	pid := readPIDFile(path)
+	if pid <= 0 || pid == os.Getpid() {
+		if pid > 0 {
 			_ = os.Remove(path)
-			return nil
 		}
-		time.Sleep(100 * time.Millisecond)
+		return nil
 	}
-	_ = proc.Kill()
+	terminateProcess(pid)
 	_ = os.Remove(path)
 	return nil
 }
@@ -445,15 +432,111 @@ func writePIDFile(cfg ClientConfig, pid int) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create pid dir: %w", err)
 	}
-	return os.WriteFile(path, []byte(strconv.Itoa(pid)+"\n"), 0o600)
+	info := daemonPIDInfo{PID: pid, Backend: cfg.Backend, MachineID: cfg.MachineID}
+	data, err := json.Marshal(info)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
+}
+
+func readPIDFile(path string) int {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	var info daemonPIDInfo
+	if err := json.Unmarshal(data, &info); err == nil {
+		return info.PID
+	}
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
+	return pid
+}
+
+func readPIDInfo(path string) (daemonPIDInfo, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return daemonPIDInfo{}, false
+	}
+	var info daemonPIDInfo
+	if err := json.Unmarshal(data, &info); err != nil {
+		return daemonPIDInfo{}, false
+	}
+	return info, true
 }
 
 func daemonPIDPath(cfg ClientConfig) string {
-	return filepath.Join(cfg.BladeHome, "daemon-"+safeFileToken(cfg.MachineID)+".pid")
+	return filepath.Join(cfg.BladeHome, "daemon-"+safeFileToken(cfg.MachineID)+"-"+safeFileToken(cfg.Key)+".pid")
 }
 
 func daemonLogPath(cfg ClientConfig) string {
-	return filepath.Join(cfg.BladeHome, "logs", "daemon-"+safeFileToken(cfg.MachineID)+".log")
+	return filepath.Join(cfg.BladeHome, "logs", "daemon-"+safeFileToken(cfg.MachineID)+"-"+safeFileToken(cfg.Key)+".log")
+}
+
+func terminateProcess(pid int) {
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return
+	}
+	_ = proc.Signal(syscall.SIGTERM)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if !processAlive(pid) {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	_ = proc.Kill()
+}
+
+func ListClients(bladeHome string) []ClientStatus {
+	pattern := filepath.Join(bladeHome, "daemon-*.pid")
+	matches, _ := filepath.Glob(pattern)
+	var result []ClientStatus
+	for _, path := range matches {
+		info, ok := readPIDInfo(path)
+		if !ok || info.PID <= 0 {
+			continue
+		}
+		if !processAlive(info.PID) {
+			_ = os.Remove(path)
+			continue
+		}
+		result = append(result, ClientStatus{
+			PID:       info.PID,
+			Backend:   info.Backend,
+			MachineID: info.MachineID,
+		})
+	}
+	return result
+}
+
+func KillClient(bladeHome string, pid int) error {
+	pattern := filepath.Join(bladeHome, "daemon-*.pid")
+	matches, _ := filepath.Glob(pattern)
+	for _, path := range matches {
+		if readPIDFile(path) == pid {
+			terminateProcess(pid)
+			_ = os.Remove(path)
+			return nil
+		}
+	}
+	return fmt.Errorf("daemon client (PID %d) not found", pid)
+}
+
+func KillAllClients(bladeHome string) int {
+	pattern := filepath.Join(bladeHome, "daemon-*.pid")
+	matches, _ := filepath.Glob(pattern)
+	killed := 0
+	for _, path := range matches {
+		pid := readPIDFile(path)
+		if pid > 0 && processAlive(pid) {
+			terminateProcess(pid)
+			killed++
+		}
+		_ = os.Remove(path)
+	}
+	return killed
 }
 
 func safeFileToken(s string) string {

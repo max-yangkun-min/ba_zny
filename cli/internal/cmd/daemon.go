@@ -2,6 +2,10 @@ package cmd
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
 
 	"github.com/so2liu/blade-agent/cli/internal/daemon"
 	"github.com/spf13/cobra"
@@ -35,6 +39,8 @@ func newDaemonCmd() *cobra.Command {
 	cmd.Flags().StringVar(&home, "home", "/root", "允许访问的 home 根目录")
 
 	cmd.AddCommand(newDaemonConnectCmd())
+	cmd.AddCommand(newDaemonListCmd())
+	cmd.AddCommand(newDaemonKillCmd())
 	return cmd
 }
 
@@ -70,5 +76,56 @@ func newDaemonConnectCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&foreground, "foreground", "f", false, "前台运行，不后台化")
 	_ = cmd.MarkFlagRequired("backend")
 	_ = cmd.MarkFlagRequired("key")
+	return cmd
+}
+
+func bladeHome() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".blade")
+}
+
+func newDaemonListCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "list",
+		Short: "列出正在运行的 daemon client",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			clients := daemon.ListClients(bladeHome())
+			if len(clients) == 0 {
+				fmt.Println("没有运行中的 daemon client")
+				return nil
+			}
+			fmt.Printf("%-8s  %-40s  %s\n", "PID", "BACKEND", "MACHINE_ID")
+			for _, c := range clients {
+				fmt.Printf("%-8d  %-40s  %s\n", c.PID, c.Backend, c.MachineID)
+			}
+			return nil
+		},
+	}
+}
+
+func newDaemonKillCmd() *cobra.Command {
+	var all bool
+	cmd := &cobra.Command{
+		Use:   "kill [pid]",
+		Short: "停止 daemon client",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			bh := bladeHome()
+			if all {
+				n := daemon.KillAllClients(bh)
+				fmt.Fprintf(os.Stderr, "已停止 %d 个 daemon client\n", n)
+				return nil
+			}
+			if len(args) == 0 {
+				return fmt.Errorf("请指定 PID 或使用 --all")
+			}
+			pid, err := strconv.Atoi(args[0])
+			if err != nil {
+				return fmt.Errorf("invalid PID: %s", args[0])
+			}
+			return daemon.KillClient(bh, pid)
+		},
+	}
+	cmd.Flags().BoolVar(&all, "all", false, "停止所有 daemon client")
 	return cmd
 }
