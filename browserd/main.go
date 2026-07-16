@@ -40,7 +40,7 @@ import (
 var (
 	addr        = envOr("BROWSERD_ADDR", ":9223")
 	idleTimeout = envDuration("BROWSERD_IDLE_TIMEOUT", 10*time.Minute) // 0 = 不回收
-	maxTabs     = envInt("BROWSERD_MAX_TABS", 10)                      // 每会话标签上限（全局兜底见 sessions.go maxTabsTotal）
+	maxTabs     = envInt("BROWSERD_MAX_TABS", 5)                       // 每会话标签上限（超限自动关最老的，防标签堆积卡顿；全局兜底见 sessions.go maxTabsTotal）
 )
 
 // 活跃度追踪：viewers = 当前镜像观看端数；lastBusy = 最近一次「有人在用」的时刻。

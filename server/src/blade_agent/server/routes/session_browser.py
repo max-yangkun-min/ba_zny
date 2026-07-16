@@ -36,7 +36,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSoc
 
 from blade_agent.host.sandbox._docker_browserd import read_browserd_host_port, read_browserd_token
 from blade_agent.server.auth_setup import authenticate_request
-from blade_agent.server.deps import get_current_user_id, get_engine
+from blade_agent.server.deps import get_current_user_id, get_engine, get_session_runtime_index
 from blade_agent.server.routes.sessions_helpers import _get_owned_session
 
 logger = logging.getLogger(__name__)
@@ -65,6 +65,16 @@ def _strip_session_param(raw_query: str) -> str:
     return urlencode(kept)
 
 
+def _is_daemon_session(session_id: str) -> bool:
+    """会话是否走 daemon 运行时（无 Docker 沙盒/browserd）。runtime index 未初始化
+    （嵌入/测试场景）或查不到时按非 daemon 处理，不阻断。"""
+    try:
+        binding = get_session_runtime_index().get(session_id)
+    except Exception:
+        return False
+    return binding is not None and getattr(binding, "runtime_type", "") == "daemon"
+
+
 #: browserd 宿主端口的可达地址。默认 loopback，依赖 backend 跑在 host 网络
 #: （见模块 docstring 的部署拓扑说明）；bridge 部署时用该环境变量改指宿主。
 _PROXY_HOST = os.environ.get("BLADE_BROWSERD_PROXY_HOST", "127.0.0.1")
@@ -74,6 +84,12 @@ def _browserd_base(engine, session_id: str, user_id: str) -> tuple[str, dict[str
     """校验会话归属 + 功能开关，返回该会话 browserd 的 (基址, 鉴权头)。失败抛 HTTPException。"""
     if not engine.browser_mirror_enabled:
         raise HTTPException(404, "浏览器镜像未启用")
+    # daemon 运行时的会话没有 Docker 沙盒/browserd，端口永远不会被创建 → 一直 503。
+    # 前端只有对 404 才隐藏「浏览器」标签，503 会被当"未就绪但可用"而一直显示一个永远
+    # 断开的标签。这里对 daemon 会话直接返回 404，让面板对这类会话不显示浏览器标签。
+    # runtime index 未初始化（嵌入/测试场景）时拿不到就按非 daemon 继续，不阻断。
+    if _is_daemon_session(session_id):
+        raise HTTPException(404, "浏览器镜像不适用于 daemon 运行时会话")
     _get_owned_session(engine, session_id, user_id)
     # 端口/token 从宿主侧文件读取（provider 落盘，沙盒不可达，防篡改）。传 user_id 以便
     # 持久沙盒被新会话复用时 fallback 到用户键——新会话 sid 没有自己的端口文件。
