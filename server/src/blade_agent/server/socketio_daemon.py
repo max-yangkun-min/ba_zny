@@ -110,7 +110,7 @@ async def daemon_websocket_handler(
         logger.warning("daemon connection error: id=%s", daemon_id, exc_info=True)
     finally:
         heartbeat_task.cancel()
-        daemon_registry.unregister(daemon_id)
+        daemon_registry.unregister(daemon_id, conn_id=conn.conn_id)
         logger.info("daemon disconnected: id=%s user=%s", daemon_id, user_id)
 
 

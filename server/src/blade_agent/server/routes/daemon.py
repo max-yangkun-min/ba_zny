@@ -72,20 +72,24 @@ def _to_response(inst, registry: DaemonRegistry) -> DaemonInstanceResponse:  # n
 # --------------- 密钥 ---------------
 
 @router.post("/key")
-def generate_key(
+async def generate_key(
     user_id: str = Depends(deps.get_current_user_id),
     store: DaemonStore = Depends(deps.get_daemon_store),
+    registry: DaemonRegistry = Depends(deps.get_daemon_registry),
 ) -> KeyResponse:
     key = store.generate_key(user_id)
+    await registry.disconnect_user_daemons(user_id, reason="daemon key rotated")
     return KeyResponse(key=key)
 
 
 @router.delete("/key", status_code=204)
-def revoke_key(
+async def revoke_key(
     user_id: str = Depends(deps.get_current_user_id),
     store: DaemonStore = Depends(deps.get_daemon_store),
+    registry: DaemonRegistry = Depends(deps.get_daemon_registry),
 ) -> None:
     store.revoke_key(user_id)
+    await registry.disconnect_user_daemons(user_id, reason="daemon key revoked")
 
 
 # --------------- 实例列表 + 修改 ---------------

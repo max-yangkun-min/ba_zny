@@ -149,6 +149,39 @@ def test_multica_repairs_missing_token_hash_and_last_verified_at(tmp_path: Path)
     _reset_db_cache()
 
 
+def test_daemon_store_repairs_missing_machine_id(tmp_path: Path) -> None:
+    _reset_db_cache()
+    db_path = tmp_path / "old-daemon.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """
+        CREATE TABLE daemon_instances (
+            id TEXT PRIMARY KEY, user_id TEXT NOT NULL, label TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO daemon_instances (id, user_id, label, created_at)"
+        " VALUES ('dmi_old1', 'u1', 'Legacy Mac', 't0')"
+    )
+    conn.commit()
+    conn.close()
+
+    from blade_agent.server.daemon_store import DaemonStore
+
+    store = DaemonStore(db_path)
+    instances = store.list_instances("u1")
+    assert len(instances) == 1
+    assert instances[0].machine_id == "dmi_old1"
+    assert instances[0].allowed_paths == ["~/"]
+
+    updated = store.upsert_instance("u1", "dmi_old1", hostname="new-host")
+    assert updated.id == "dmi_old1"
+    assert updated.label == "new-host"
+    _reset_db_cache()
+
+
 
 def test_sandbox_port_pool_rebuilds_legacy_tables_with_composite_pk(tmp_path: Path) -> None:
     # 老库两张表 PK 是单列（host_port / session_id）——新代码的

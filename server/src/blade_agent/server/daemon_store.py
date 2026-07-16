@@ -90,9 +90,42 @@ class DaemonStore:
     """daemon 密钥 + 实例管理。线程安全。"""
 
     def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
         self._sessionmaker = db.get_sessionmaker(db_path)
         self._user_db = UserDB(db_path)
         self._lock = threading.Lock()
+        if db.is_sqlite(db_path):
+            self._ensure_sqlite_legacy_columns()
+
+    def _ensure_sqlite_legacy_columns(self) -> None:
+        """补齐存量 SQLite daemon_instances 表的历史新增列。
+
+        ``create_all(checkfirst=True)`` 不会修改已存在的表。老库缺 machine_id 时，
+        GET /api/daemon/instances 会在 SELECT 阶段直接报 no such column。
+        """
+        engine = db.get_engine(self._db_path)
+        with engine.begin() as conn:
+            cols = {
+                row[1] for row in conn.exec_driver_sql("PRAGMA table_info(daemon_instances)")
+            }
+            if not cols:
+                return
+            for column, decl in (
+                ("machine_id", "TEXT"),
+                ("hostname", "TEXT"),
+                ("os", "TEXT"),
+                ("arch", "TEXT"),
+                ("blade_home", "TEXT"),
+                ("workspace", "TEXT"),
+                ("allowed_paths", "TEXT NOT NULL DEFAULT '[\"~/\"]'"),
+                ("last_seen_at", "TEXT"),
+            ):
+                if column not in cols:
+                    conn.exec_driver_sql(f"ALTER TABLE daemon_instances ADD COLUMN {column} {decl}")
+            if "machine_id" not in cols:
+                conn.exec_driver_sql(
+                    "UPDATE daemon_instances SET machine_id = id WHERE machine_id IS NULL"
+                )
 
     def _session(self) -> Session:
         return self._sessionmaker()

@@ -113,10 +113,19 @@ class DaemonRegistry:
         logger.info("daemon registered: id=%s user=%s hostname=%s", daemon_id, user_id, hostname)
         return conn
 
-    def unregister(self, daemon_id: str) -> str | None:
-        conn = self._connections.pop(daemon_id, None)
+    def unregister(self, daemon_id: str, *, conn_id: str | None = None) -> str | None:
+        conn = self._connections.get(daemon_id)
         if conn is None:
             return None
+        if conn_id is not None and conn.conn_id != conn_id:
+            logger.info(
+                "skip stale daemon unregister: id=%s conn=%s current=%s",
+                daemon_id,
+                conn_id,
+                conn.conn_id,
+            )
+            return None
+        self._connections.pop(daemon_id, None)
         user_daemons = self._user_daemons.get(conn.user_id)
         if user_daemons is not None:
             user_daemons.discard(daemon_id)
@@ -134,6 +143,21 @@ class DaemonRegistry:
 
     def get_user_online_daemons(self, user_id: str) -> list[str]:
         return list(self._user_daemons.get(user_id, set()))
+
+    async def disconnect_user_daemons(self, user_id: str, *, reason: str) -> int:
+        daemon_ids = list(self._user_daemons.get(user_id, set()))
+        disconnected = 0
+        for daemon_id in daemon_ids:
+            conn = self.get(daemon_id)
+            if conn is None or conn.user_id != user_id:
+                continue
+            try:
+                await conn.ws.close(code=4002, reason=reason)
+            except Exception:
+                logger.warning("failed to close daemon websocket: id=%s", daemon_id, exc_info=True)
+            if self.unregister(daemon_id, conn_id=conn.conn_id) is not None:
+                disconnected += 1
+        return disconnected
 
     def update_heartbeat(self, daemon_id: str) -> None:
         conn = self.get(daemon_id)
