@@ -74,16 +74,12 @@ def test_create_session_rejects_is_persistent(monkeypatch: pytest.MonkeyPatch) -
 
 def test_create_session_accepts_enable_thinking(monkeypatch: pytest.MonkeyPatch) -> None:
     engine = DummyEngine()
-    monkeypatch.setattr(sessions, "get_engine", lambda: engine)
-    monkeypatch.setattr(sessions, "get_user_db", lambda: DummyUserDB())
-    monkeypatch.setattr(sessions, "get_sandbox_port_pool", lambda: DummySandboxPortPool())
+    client = _client(engine, monkeypatch)
 
-    response = sessions.create_session(
-        sessions.CreateSessionRequest(intent="hello", enable_thinking=False),
-        user_id="user-1",
-    )
+    response = client.post("/api/sessions", json={"intent": "hello", "enable_thinking": False})
 
-    assert response == {"session_id": "session-1"}
+    assert response.status_code == 200
+    assert response.json() == {"session_id": "session-1"}
     assert engine.calls[0]["enable_thinking"] is False
 
 

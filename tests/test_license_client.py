@@ -71,7 +71,9 @@ class TestLicenseClient:
         assert result.validate is False
 
     @pytest.mark.asyncio
-    async def test_validate_not_configured(self):
+    async def test_validate_not_configured(self, monkeypatch):
+        monkeypatch.delenv("BLADE_OAUTH_URL", raising=False)
+        monkeypatch.delenv("BLADE_AGENT_LICENSE_SERVICE_TOKEN", raising=False)
         client = LicenseClient("", "")
         result = await client.validate()
         assert result.state == "unknown"
@@ -111,7 +113,9 @@ class TestLicenseClient:
         result = await client.validate()
         assert result.state == "unknown"
 
-    def test_is_configured(self):
+    def test_is_configured(self, monkeypatch):
+        monkeypatch.delenv("BLADE_OAUTH_URL", raising=False)
+        monkeypatch.delenv("BLADE_AGENT_LICENSE_SERVICE_TOKEN", raising=False)
         assert LicenseClient("http://host", "tok").is_configured() is True
         assert not LicenseClient("", "tok").is_configured()
 

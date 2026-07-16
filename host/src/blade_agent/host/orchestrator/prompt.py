@@ -584,10 +584,14 @@ class PromptBuilder:
             env_desc = "Bash 命令在本地 daemon 运行时执行。"
         else:
             env_desc = "Bash 命令在 Docker 沙盒内执行，`$HOME` 的绝对路径为 `/root`。"
+        workspace_hint = ""
+        if not is_daemon:
+            workspace_hint = "当前会话工作目录位于 `$HOME/智能助手工作空间/<session_id>`。\n"
         return (
             f"<workspace-info>\n"
             f"当前工作目录: {cwd}\n"
             f"{env_desc}\n"
+            f"{workspace_hint}"
             f"文件操作工具（Read、Write、Edit、Ls、Grep 等）的路径参数优先使用相对路径"
             f"（如 `./subdir/file.md`）。\n"
             f"每次 Bash 调用在独立 shell 中执行：`cd`、`export`、shell 函数定义等只在当次命令有效，下次调用会重置到工作目录。"
