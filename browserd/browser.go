@@ -398,6 +398,7 @@ func activateTab(id string) error {
 		return err
 	}
 	resp.Body.Close()
+	tabOwners.touch(id) // 激活即"最近使用"，供 LRU 驱逐
 	return nil
 }
 

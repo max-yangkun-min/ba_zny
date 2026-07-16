@@ -29,14 +29,32 @@ var tabOwners = loadOwners()
 type ownerRegistry struct {
 	mu     sync.Mutex
 	owners map[string]string // targetID -> sessionID
+	used   map[string]int64  // targetID -> 最近使用(激活/导航/新建/被观看)的 UnixMilli；仅内存，用于 LRU 驱逐
 }
 
 func loadOwners() *ownerRegistry {
-	r := &ownerRegistry{owners: map[string]string{}}
+	r := &ownerRegistry{owners: map[string]string{}, used: map[string]int64{}}
 	if b, err := os.ReadFile(ownersFile); err == nil {
 		_ = json.Unmarshal(b, &r.owners)
 	}
 	return r
+}
+
+// touch 记录 tab 最近一次被使用（激活/导航/新建/被镜像观看）的时刻，供超限时按最久
+// 未用（LRU）驱逐——而不是按创建序关最老的（用户可能一直在用某个创建得早的标签）。
+func (r *ownerRegistry) touch(tabID string) {
+	if tabID == "" {
+		return
+	}
+	r.mu.Lock()
+	r.used[tabID] = time.Now().UnixMilli()
+	r.mu.Unlock()
+}
+
+func (r *ownerRegistry) lastUsed(tabID string) int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.used[tabID]
 }
 
 // saveLocked 落盘（尽力而为，失败只影响 browserd 重启后的恢复）。调用方须持锁。
@@ -54,6 +72,7 @@ func (r *ownerRegistry) claim(tabID, session string) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.used[tabID] = time.Now().UnixMilli() // 新建/收养即算一次使用
 	if r.owners[tabID] == session {
 		return
 	}
@@ -75,7 +94,13 @@ func (r *ownerRegistry) prune(live map[string]bool) {
 	for id := range r.owners {
 		if !live[id] {
 			delete(r.owners, id)
+			delete(r.used, id)
 			changed = true
+		}
+	}
+	for id := range r.used {
+		if !live[id] {
+			delete(r.used, id)
 		}
 	}
 	if changed {
@@ -124,8 +149,16 @@ func enforceTabCaps(session, keep string) {
 			}
 		}
 		for len(owned) >= maxTabs { // 为新 tab 腾位：会话内保持 ≤ maxTabs-1
-			_ = closeTab(owned[len(owned)-1].ID)
-			owned = owned[:len(owned)-1]
+			// 关最久未用的（LRU）而不是最早创建的：/json 是创建序，直接关末尾会误伤
+			// 用户一直在看/操作的老标签。按 touch 记录的最近使用时刻挑最久没碰的。
+			victim := 0
+			for i := 1; i < len(owned); i++ {
+				if tabOwners.lastUsed(owned[i].ID) < tabOwners.lastUsed(owned[victim].ID) {
+					victim = i
+				}
+			}
+			_ = closeTab(owned[victim].ID)
+			owned = append(owned[:victim], owned[victim+1:]...)
 		}
 		pages = livePages()
 	}

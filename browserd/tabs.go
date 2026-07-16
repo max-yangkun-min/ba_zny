@@ -180,5 +180,6 @@ func TabNavigate(w http.ResponseWriter, r *http.Request) {
 		reply(w, nil)
 		return
 	}
+	tabOwners.touch(id) // 导航即"最近使用"
 	reply(w, tabNavigate(id, url))
 }

@@ -259,6 +259,7 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 		fail(front, err.Error())
 		return
 	}
+	tabOwners.touch(targetID) // 被镜像观看即"最近使用"，LRU 驱逐时不误伤它
 	back, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
 	if err != nil {
 		fail(front, "连接 Chrome 失败: "+err.Error())
