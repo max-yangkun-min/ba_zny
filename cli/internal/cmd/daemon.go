@@ -48,7 +48,7 @@ func newDaemonConnectCmd() *cobra.Command {
 	var backend string
 	var key string
 	var workspace string
-	var foreground bool
+	var detach bool
 
 	cmd := &cobra.Command{
 		Use:   "connect",
@@ -57,23 +57,23 @@ func newDaemonConnectCmd() *cobra.Command {
 连接后，新会话的文件读写、命令执行等操作将在本机执行，替代 Docker 沙盒。
 
 示例:
-  blade daemon connect --backend http://localhost:8020 --key dk_xxxx
+  blade daemon connect --backend http://localhost:8020 --key dk_xxxx -d
   blade daemon connect --backend https://ba.example.com --key dk_xxxx --workspace ~/my-project`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return daemon.RunClient(context.Background(), daemon.ClientConfig{
-				Backend:    backend,
-				Key:        key,
-				Workspace:  workspace,
-				Foreground: foreground,
+				Backend:   backend,
+				Key:       key,
+				Workspace: workspace,
+				Detach:    detach,
 			})
 		},
 	}
 	cmd.Flags().StringVar(&backend, "backend", "", "Blade Agent 后端地址")
 	cmd.Flags().StringVar(&key, "key", "", "daemon 连接密钥 (dk_xxx)")
 	cmd.Flags().StringVar(&workspace, "workspace", "", "工作区根目录，默认当前目录")
-	cmd.Flags().BoolVarP(&foreground, "foreground", "f", false, "前台运行，不后台化")
+	cmd.Flags().BoolVarP(&detach, "detach", "d", false, "后台运行")
 	_ = cmd.MarkFlagRequired("backend")
 	_ = cmd.MarkFlagRequired("key")
 	return cmd
@@ -94,9 +94,13 @@ func newDaemonListCmd() *cobra.Command {
 				fmt.Println("没有运行中的 daemon client")
 				return nil
 			}
-			fmt.Printf("%-8s  %-40s  %s\n", "PID", "BACKEND", "MACHINE_ID")
+			fmt.Printf("%-8s  %-40s  %-16s  %s\n", "PID", "BACKEND", "KEY", "MACHINE_ID")
 			for _, c := range clients {
-				fmt.Printf("%-8d  %-40s  %s\n", c.PID, c.Backend, c.MachineID)
+				keyDisplay := c.Key
+				if len(keyDisplay) > 12 {
+					keyDisplay = keyDisplay[:12] + "..."
+				}
+				fmt.Printf("%-8d  %-40s  %-16s  %s\n", c.PID, c.Backend, keyDisplay, c.MachineID)
 			}
 			return nil
 		},

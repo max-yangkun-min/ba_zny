@@ -22,13 +22,13 @@ import (
 )
 
 type ClientConfig struct {
-	Backend    string
-	Key        string
-	Workspace  string
-	Hostname   string
-	BladeHome  string
-	MachineID  string
-	Foreground bool
+	Backend   string
+	Key       string
+	Workspace string
+	Hostname  string
+	BladeHome string
+	MachineID string
+	Detach    bool
 }
 
 type Client struct {
@@ -41,12 +41,14 @@ type Client struct {
 type daemonPIDInfo struct {
 	PID       int    `json:"pid"`
 	Backend   string `json:"backend,omitempty"`
+	Key       string `json:"key,omitempty"`
 	MachineID string `json:"machine_id,omitempty"`
 }
 
 type ClientStatus struct {
 	PID       int
 	Backend   string
+	Key       string
 	MachineID string
 }
 
@@ -83,7 +85,7 @@ func RunClient(ctx context.Context, cfg ClientConfig) error {
 	}
 	cfg.MachineID = machineID
 
-	if !cfg.Foreground && os.Getenv("BLADE_DAEMON_CHILD") != "1" {
+	if cfg.Detach && os.Getenv("BLADE_DAEMON_CHILD") != "1" {
 		return startDetachedClient(cfg)
 	}
 	if err := claimClientSingleton(cfg); err != nil {
@@ -432,7 +434,7 @@ func writePIDFile(cfg ClientConfig, pid int) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create pid dir: %w", err)
 	}
-	info := daemonPIDInfo{PID: pid, Backend: cfg.Backend, MachineID: cfg.MachineID}
+	info := daemonPIDInfo{PID: pid, Backend: cfg.Backend, Key: cfg.Key, MachineID: cfg.MachineID}
 	data, err := json.Marshal(info)
 	if err != nil {
 		return err
@@ -505,6 +507,7 @@ func ListClients(bladeHome string) []ClientStatus {
 		result = append(result, ClientStatus{
 			PID:       info.PID,
 			Backend:   info.Backend,
+			Key:       info.Key,
 			MachineID: info.MachineID,
 		})
 	}

@@ -74,15 +74,6 @@ export function RuntimePanel({ backendUrl }: { backendUrl: string }) {
     },
   })
 
-
-  if (listQuery.isLoading) {
-    return (
-      <div className="flex flex-1 items-center justify-center">
-        <Loader2 size={16} className="animate-spin text-[hsl(var(--muted-foreground))]" />
-      </div>
-    )
-  }
-
   return (
     <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
       {/* 选择默认运行时 */}
@@ -99,21 +90,25 @@ export function RuntimePanel({ backendUrl }: { backendUrl: string }) {
         onSelect={() => setDefaultMutation.mutate("sandbox")}
       />
 
-      {instances.map((inst) => (
-        <DaemonCard
-          key={inst.id}
-          instance={inst}
-          selected={defaultRuntime === inst.id}
-          onSelect={() => {
-            if (!inst.online) {
-              toast.error("该 daemon 当前离线")
-              return
-            }
-            setDefaultMutation.mutate(inst.id)
-          }}
-          onRefresh={() => void queryClient.invalidateQueries({ queryKey: ["daemon-list"] })}
-        />
-      ))}
+      {listQuery.isLoading ? (
+        <RuntimeListLoading />
+      ) : (
+        instances.map((inst) => (
+          <DaemonCard
+            key={inst.id}
+            instance={inst}
+            selected={defaultRuntime === inst.id}
+            onSelect={() => {
+              if (!inst.online) {
+                toast.error("该 daemon 当前离线")
+                return
+              }
+              setDefaultMutation.mutate(inst.id)
+            }}
+            onRefresh={() => void queryClient.invalidateQueries({ queryKey: ["daemon-list"] })}
+          />
+        ))
+      )}
 
       {/* 底部：密钥 + 启动命令 + 下载 */}
       <div className="space-y-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4">
@@ -123,7 +118,7 @@ export function RuntimePanel({ backendUrl }: { backendUrl: string }) {
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
             <div className="text-[11px] text-[hsl(var(--muted-foreground))]">连接密钥</div>
-            {daemonKey ? (
+            {!listQuery.isLoading && daemonKey ? (
               <div className="flex gap-1.5">
                 <button
                   type="button"
@@ -145,7 +140,9 @@ export function RuntimePanel({ backendUrl }: { backendUrl: string }) {
               </div>
             ) : null}
           </div>
-          {daemonKey ? (
+          {listQuery.isLoading ? (
+            <InlineLoading label="加载连接信息" />
+          ) : daemonKey ? (
             <code className="block rounded bg-[hsl(var(--muted))] px-2 py-1 font-mono text-xs text-[hsl(var(--foreground))]">
               {daemonKey}
             </code>
@@ -163,8 +160,26 @@ export function RuntimePanel({ backendUrl }: { backendUrl: string }) {
         </div>
 
         {/* 按系统区分的说明 */}
-        {daemonKey ? <PlatformInstructions serverOrigin={serverOrigin} daemonKey={daemonKey} /> : null}
+        {!listQuery.isLoading && daemonKey ? <PlatformInstructions serverOrigin={serverOrigin} daemonKey={daemonKey} /> : null}
       </div>
+    </div>
+  )
+}
+
+function InlineLoading({ label }: { label: string }) {
+  return (
+    <div className="inline-flex items-center gap-1.5 text-[11px] text-[hsl(var(--muted-foreground))]">
+      <Loader2 size={12} className="animate-spin" />
+      {label}
+    </div>
+  )
+}
+
+function RuntimeListLoading() {
+  return (
+    <div className="flex items-center gap-2 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-3 text-xs text-[hsl(var(--muted-foreground))]">
+      <Loader2 size={14} className="animate-spin" />
+      正在加载 daemon 运行时...
     </div>
   )
 }
@@ -433,8 +448,8 @@ function getInstructions(os: OsTab, serverOrigin: string, key: string, arch = de
     ? `powershell -ExecutionPolicy Bypass -Command "Invoke-WebRequest -Uri '${downloadUrl}' -OutFile '${binaryName}'"`
     : `curl -L ${downloadUrl} -o ${binaryName}`
   const runCmd = os === "Windows"
-    ? `blade.exe daemon connect --backend ${serverOrigin} --key ${key}`
-    : `./blade daemon connect --backend ${serverOrigin} --key ${key}`
+    ? `blade.exe daemon connect --backend ${serverOrigin} --key ${key} -d`
+    : `./blade daemon connect --backend ${serverOrigin} --key ${key} -d`
 
   switch (os) {
     case "macOS":
