@@ -47,6 +47,18 @@ interface AgentBoardAgentConfig {
   updated_at: string
 }
 
+interface AgentBoardTextOutput {
+  type: "text"
+  content: string
+}
+
+interface AgentBoardGiteaPrOutput {
+  type: "gitea_pr"
+  url: string
+}
+
+type AgentBoardTaskOutput = AgentBoardTextOutput | AgentBoardGiteaPrOutput
+
 interface AgentBoardBoardTask {
   id: number
   project_id: number
@@ -64,7 +76,7 @@ interface AgentBoardBoardTask {
   runtime_description?: string
   runtime_state?: "running" | "success" | "error" | string
   runtime_err_msg?: string
-  runtime_pr_url?: string
+  outputs?: AgentBoardTaskOutput[]
   created_at: string
   updated_at: string
 }
@@ -184,6 +196,14 @@ function displayAssigneeName(name: string): string {
 // 没有意图时回退到任务标题
 function taskDisplayTitle(task: AgentBoardBoardTask) {
   return task.session_intent?.trim() || task.title
+}
+
+function getTaskGiteaPrUrl(task: AgentBoardBoardTask | null | undefined) {
+  return task?.outputs?.find((output) => output.type === "gitea_pr")?.url ?? ""
+}
+
+function getTaskTextOutputs(task: AgentBoardBoardTask | null | undefined) {
+  return task?.outputs?.filter((output): output is AgentBoardTextOutput => output.type === "text") ?? []
 }
 
 function displayTaskText(text: string) {
@@ -653,6 +673,8 @@ export function AgentBoardPanel({
   const activeTaskCompletionEvent = [...activeTaskEvents].reverse().find((event) => event.kind === "submit_result")
   const activeTaskReportText =
     activeTaskReport || activeTaskCompletionEvent?.description || activeTaskCurrent?.runtime_description || ""
+  const activeTaskTextOutputs = getTaskTextOutputs(activeTaskCurrent)
+  const activeTaskGiteaPrUrl = getTaskGiteaPrUrl(activeTaskCurrent)
   const activeUserEvents = activeTaskEvents.filter((event) => event.actor === "user" || event.kind === "user_comment")
   const activeProcessEvents = activeTaskEvents.filter((event) => event.actor !== "user" && event.kind !== "user_comment")
   const assigneeOptions = useMemo<AssigneeOption[]>(
@@ -973,7 +995,7 @@ export function AgentBoardPanel({
   const availableStatusOptions = PROGRESS_COLUMNS.filter((item) => item.key !== "done" || canMarkDone)
   const activeRuntime = activeTaskCurrent?.session_id ? taskRuntimeBySession[activeTaskCurrent.session_id] : null
   const projectRepoUrl = project?.gitea_repo?.startsWith("http") ? project.gitea_repo : ""
-  const activeTaskExternalUrl = activeTaskCurrent?.runtime_pr_url || projectRepoUrl
+  const activeTaskExternalUrl = activeTaskGiteaPrUrl || projectRepoUrl
   const activeScopeLabel = activeTaskCurrent ? taskScopeLabel(activeTaskCurrent) : ""
   const activeAssigneeName = assigneeType === "user"
     ? selectedHuman
@@ -985,6 +1007,7 @@ export function AgentBoardPanel({
     column.items.map((item) => ({
       item,
       runtime: item.session_id ? taskRuntimeBySession[item.session_id] : null,
+      giteaPrUrl: getTaskGiteaPrUrl(item),
     })),
   )
   const hasVisibleBoardTask = boardColumns.some((column) => column.items.length > 0)
@@ -1025,7 +1048,7 @@ export function AgentBoardPanel({
               <EmptyTaskGuidance compact />
             ) : (
               <div className="space-y-2">
-                {compactTasks.map(({ item, runtime }) => (
+                {compactTasks.map(({ item, runtime, giteaPrUrl }) => (
                   <button
                     key={item.id}
                     type="button"
@@ -1075,7 +1098,7 @@ export function AgentBoardPanel({
                           {item.assignee_type === "agent" ? "准备中" : "待处理"}
                         </span>
                       )}
-                      {item.runtime_pr_url ? (
+                      {giteaPrUrl ? (
                         <span className="inline-flex items-center gap-1 rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
                           <ArrowUpRight size={11} />
                           变更
@@ -1242,6 +1265,7 @@ export function AgentBoardPanel({
                   {boardColumns.flatMap((column) =>
                     column.items.map((item) => {
                       const runtime = item.session_id ? taskRuntimeBySession[item.session_id] : null
+                      const giteaPrUrl = getTaskGiteaPrUrl(item)
                       return (
                         <tr key={item.id} className="bg-[hsl(var(--card))] hover:bg-[hsl(var(--muted))]/45">
                           <td className="border-b border-[hsl(var(--border))] px-5 py-3.5 align-top">
@@ -1288,13 +1312,13 @@ export function AgentBoardPanel({
                                   {item.assignee_type === "agent" ? "待执行" : "待处理"}
                                 </span>
                               )}
-                              {item.runtime_pr_url ? (
+                              {giteaPrUrl ? (
                                 <button
                                   type="button"
                                   className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-400 dark:hover:bg-emerald-900"
                                   onClick={(event) => {
                                     event.stopPropagation()
-                                    window.open(item.runtime_pr_url, "_blank", "noopener,noreferrer")
+                                    window.open(giteaPrUrl, "_blank", "noopener,noreferrer")
                                   }}
                                 >
                                   变更
@@ -1378,6 +1402,7 @@ export function AgentBoardPanel({
                       )
                     }
                     const runtime = item.session_id ? taskRuntimeBySession[item.session_id] : null
+                    const giteaPrUrl = getTaskGiteaPrUrl(item)
                     return (
                       <div
                         key={item.id}
@@ -1421,13 +1446,13 @@ export function AgentBoardPanel({
                             分配给智能体后自动开始
                           </div>
                         ) : null}
-                        {item.runtime_pr_url ? (
+                        {giteaPrUrl ? (
                           <button
                             type="button"
                             className="mt-2 inline-flex items-center gap-1 rounded-[7px] border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-400 dark:hover:bg-emerald-900"
                             onClick={(event) => {
                               event.stopPropagation()
-                              window.open(item.runtime_pr_url, "_blank", "noopener,noreferrer")
+                              window.open(giteaPrUrl, "_blank", "noopener,noreferrer")
                             }}
                           >
                             <ArrowUpRight size={11} />
@@ -1595,7 +1620,7 @@ export function AgentBoardPanel({
                       </div>
                     ))}
 
-                    {activeTaskReportText || activeProcessEvents.length > 0 ? (
+                    {activeTaskReportText || activeTaskTextOutputs.length > 0 || activeTaskGiteaPrUrl || activeProcessEvents.length > 0 ? (
                       <div className="flex gap-3">
                         <div className="mt-1">
                           <AssigneeAvatar name={activeAssigneeName} type="agent" />
@@ -1611,8 +1636,20 @@ export function AgentBoardPanel({
                           </span>
                         </div>
                         <div className="whitespace-pre-wrap text-[13px] leading-6 text-emerald-950/80 dark:text-emerald-100">
-                          {displayTaskText(activeTaskReportText || activeRuntime?.text || "智能体已开始处理该任务。")}
+                          {displayTaskText(activeTaskReportText || activeRuntime?.text || "智能体已生成任务交付物。")}
                         </div>
+                        {activeTaskTextOutputs.length > 0 ? (
+                          <div className="mt-3 space-y-2">
+                            {activeTaskTextOutputs.map((output, index) => (
+                              <div
+                                key={`${index}:${output.content}`}
+                                className="whitespace-pre-wrap rounded-[9px] border border-emerald-100 bg-white px-3 py-2.5 text-[13px] leading-6 text-emerald-950/80 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-100"
+                              >
+                                {displayTaskText(output.content)}
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
                         {activeProcessEvents.length > 0 ? (
                           <div className="mt-3 overflow-hidden rounded-[9px] border border-emerald-100 bg-white dark:border-emerald-800 dark:bg-emerald-950/30">
                             <div className="flex items-center gap-2 border-b border-emerald-50 px-3 py-2 dark:border-emerald-800">
@@ -1647,9 +1684,9 @@ export function AgentBoardPanel({
                           </div>
                         ) : null}
                         <div className="mt-3 flex flex-wrap gap-2">
-                          {activeTaskCurrent?.runtime_pr_url ? (
+                          {activeTaskGiteaPrUrl ? (
                             <a
-                              href={activeTaskCurrent.runtime_pr_url}
+                              href={activeTaskGiteaPrUrl}
                               target="_blank"
                               rel="noreferrer"
                               className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-600 bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white"
@@ -1842,7 +1879,7 @@ export function AgentBoardPanel({
                     </div>
                     <div className="flex items-center justify-between gap-4">
                       <span className="text-[hsl(var(--muted-foreground))]">关联变更</span>
-                      <span className="truncate text-[hsl(var(--foreground))]">{activeTaskCurrent?.runtime_pr_url ? "已创建" : "尚未创建"}</span>
+                      <span className="truncate text-[hsl(var(--foreground))]">{activeTaskGiteaPrUrl ? "已创建" : "尚未创建"}</span>
                     </div>
                     <div className="flex items-center justify-between gap-4">
                       <span className="text-[hsl(var(--muted-foreground))]">创建</span>

@@ -44,7 +44,7 @@ def build_task_notification_message(
         "runtime_description", ""
     )
     err_msg = runtime_summary.get("runtime_err_msg", "")
-    pr_url = runtime_summary.get("runtime_pr_url", "")
+    outputs = runtime_summary.get("outputs", [])
     status_label = "失败" if err_msg or session_failed else "待审核"
 
     parts = [
@@ -53,8 +53,13 @@ def build_task_notification_message(
     ]
     if summary:
         parts.append(f"结果摘要：{summary}")
-    if pr_url:
-        parts.append(f"PR 链接：{pr_url}")
+    for output in outputs if isinstance(outputs, list) else []:
+        if not isinstance(output, dict):
+            continue
+        if output.get("type") == "text" and output.get("content"):
+            parts.append(f"文本交付物：{output['content']}")
+        elif output.get("type") == "gitea_pr" and output.get("url"):
+            parts.append(f"Gitea PR：{output['url']}")
     if err_msg:
         parts.append(f"错误信息：{err_msg}")
     parts.append("请根据结果进行后续处理。")

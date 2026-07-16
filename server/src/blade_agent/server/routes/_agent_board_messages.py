@@ -127,6 +127,8 @@ def build_headless_message(
         + "读取该 skill 后，按后台 headless session 工作流程执行，并先运行："
         + f"`blade kanban update {task.id} --project-id {project.id} --status running`。\n"
         + "如果这是代码任务，Gitea 连接信息通过环境变量 $GITEA_URL（服务器地址）和 $GIT_ACCESS_TOKEN 或 $GITEA_TOKEN（认证令牌）获取。\n"
-        + "完成后必须调用 submit_result：summary 字段填写结果摘要；如果创建了 PR，pr_url 字段填写完整 PR 链接；"
+        + "完成后必须调用 submit_result：summary 字段填写结果摘要，outputs 字段填写交付物列表。"
+        + "outputs 目前只允许两类：文本使用 {\"type\":\"text\",\"content\":\"...\"}；"
+        + "Gitea PR 使用 {\"type\":\"gitea_pr\",\"url\":\"完整 PR 链接\"}。没有交付物时填写空数组；"
         + "如果无法完成，不要伪造结果，在 err_msg 说明失败原因。\n"
     )

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -14,15 +13,41 @@ HEADLESS_TASK_OUTPUT_SCHEMA = {
             "type": "string",
             "description": "任务结果摘要。完成或失败时都应填写。",
         },
-        "pr_url": {
-            "type": "string",
-            "description": "可选。代码任务创建了 PR 时填写完整 PR 链接；非代码任务可以留空。",
-        }
+        "outputs": {
+            "type": "array",
+            "description": "任务交付物列表。没有交付物时填写空数组。",
+            "items": {
+                "oneOf": [
+                    {
+                        "type": "object",
+                        "properties": {
+                            "type": {"type": "string", "enum": ["text"]},
+                            "content": {
+                                "type": "string",
+                                "description": "需要交付给用户的文本内容。",
+                            },
+                        },
+                        "required": ["type", "content"],
+                        "additionalProperties": False,
+                    },
+                    {
+                        "type": "object",
+                        "properties": {
+                            "type": {"type": "string", "enum": ["gitea_pr"]},
+                            "url": {
+                                "type": "string",
+                                "description": "完整的 Gitea PR 链接。",
+                            },
+                        },
+                        "required": ["type", "url"],
+                        "additionalProperties": False,
+                    },
+                ]
+            },
+        },
     },
-    "required": ["summary"],
+    "required": ["summary", "outputs"],
 }
-
-_PR_URL_PATTERN = re.compile(r"https?://\S+/pulls/\d+")
 
 # 只能在容器内解析、对宿主机浏览器无效的 host，需要改写成浏览器可见地址
 _CONTAINER_ONLY_HOSTS = {"host.docker.internal", "host.containers.internal"}
@@ -40,24 +65,38 @@ def _parse_tool_arguments(value: object) -> dict[str, object]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def extract_pr_url(payload_json: str) -> str:
+def extract_task_outputs(payload_json: str) -> list[dict[str, str]]:
     if not payload_json:
-        return ""
+        return []
     try:
         payload = json.loads(payload_json)
     except Exception:
-        return ""
+        return []
     if not isinstance(payload, dict):
-        return ""
-    for key in ("pr_url", "pull_request_url", "pr_link"):
-        value = payload.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    for value in payload.values():
-        if isinstance(value, str):
-            match = _PR_URL_PATTERN.search(value)
-            if match:
-                return match.group(0)
+        return []
+    outputs = payload.get("outputs")
+    if not isinstance(outputs, list):
+        return []
+    result: list[dict[str, str]] = []
+    for output in outputs:
+        if not isinstance(output, dict):
+            continue
+        output_type = output.get("type")
+        if output_type == "text":
+            content = output.get("content")
+            if isinstance(content, str) and content.strip():
+                result.append({"type": "text", "content": content.strip()})
+        elif output_type == "gitea_pr":
+            url = output.get("url")
+            if isinstance(url, str) and url.strip():
+                result.append({"type": "gitea_pr", "url": url.strip()})
+    return result
+
+
+def extract_gitea_pr_url(payload_json: str) -> str:
+    for output in extract_task_outputs(payload_json):
+        if output["type"] == "gitea_pr":
+            return output["url"]
     return ""
 
 
@@ -155,7 +194,7 @@ def session_display_fields(session_id: str | None) -> dict[str, str]:
     return {"session_status": session_status, "session_intent": session_intent}
 
 
-def task_runtime_summary(task: Any) -> dict[str, str]:
+def task_runtime_summary(task: Any) -> dict[str, Any]:
     from ..deps import get_agent_board_store
 
     sync_task_runtime_events(task)
@@ -174,9 +213,11 @@ def task_runtime_summary(task: Any) -> dict[str, str]:
         "runtime_err_msg": event.err_msg,
     }
     if submit_event is not None:
-        pr_url = extract_pr_url(submit_event.payload_json)
-        if pr_url:
-            summary["runtime_pr_url"] = rewrite_url_host(pr_url)
+        outputs = extract_task_outputs(submit_event.payload_json)
+        for output in outputs:
+            if output["type"] == "gitea_pr":
+                output["url"] = rewrite_url_host(output["url"])
+        summary["outputs"] = outputs
     return summary
 
 

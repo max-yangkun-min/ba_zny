@@ -9,6 +9,7 @@ dependencies = [
     "httpx[socks]>=0.28.1",
     "jinja2>=3.1",
     "jieba>=0.42",
+    "jsonschema>=4.26",
     "langchain>=1.2.9",
     "langchain-community>=0.3.0",
     "langchain-openai>=1.0.1",
