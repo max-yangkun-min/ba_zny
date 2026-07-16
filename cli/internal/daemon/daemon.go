@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -31,6 +32,8 @@ type Server struct {
 	workspace     string
 	home          string
 	readOnlyRoots []string
+	mu            sync.RWMutex
+	extraRoots    []string // client 模式：白名单路径
 }
 
 const sandboxMetaRoot = "/opt/blade/sandbox-meta"
@@ -377,6 +380,14 @@ func (s *Server) resolvePath(rawPath string, includeReadOnly bool) (string, erro
 	}
 	if under(full, s.workspace) || under(full, s.home) {
 		return full, nil
+	}
+	s.mu.RLock()
+	extras := s.extraRoots
+	s.mu.RUnlock()
+	for _, root := range extras {
+		if under(full, root) {
+			return full, nil
+		}
 	}
 	if includeReadOnly {
 		for _, root := range s.readOnlyRoots {

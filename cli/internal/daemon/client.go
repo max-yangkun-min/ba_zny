@@ -202,11 +202,10 @@ func (c *Client) updateAllowedPaths(paths []string) {
 	}
 	c.mu.Lock()
 	c.allowedPaths = expanded
-	// 更新 server 的 home 为第一个白名单路径
-	if len(expanded) > 0 {
-		c.server.home = expanded[0]
-	}
 	c.mu.Unlock()
+	c.server.mu.Lock()
+	c.server.extraRoots = expanded
+	c.server.mu.Unlock()
 }
 
 func (c *Client) handleRPCRequest(raw []byte) {
