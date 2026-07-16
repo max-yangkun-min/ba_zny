@@ -220,11 +220,13 @@ def test_skill_registry_auto_search_and_session_skill_listing(tmp_path: Path) ->
     skipped = registry.auto_search("你好", session_dir=session_dir)
 
     assert [item.skill_id for item in session_skills] == ["session/skill-b"]
-    assert [item.skill_id for item in auto_results] == ["builtin/skill-a"]
+    # Local Skills are already present in <available_skills>; automatic recall
+    # searches Blade Hub only and therefore returns nothing while offline.
+    assert auto_results == []
     assert skipped == []
 
 
-def test_skill_registry_search_passes_scenario_candidates_to_remote(
+def test_skill_registry_hub_search_is_not_limited_by_scenario_candidates(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -259,8 +261,70 @@ def test_skill_registry_search_passes_scenario_candidates_to_remote(
 
     assert results == []
     assert captured["url"].endswith("/api/skills/search")
-    assert captured["params"]["installed_only"] == "true"
-    assert captured["params"]["candidates"] == ["daily/Office文档生成", "ops/debug"]
+    assert "installed_only" not in captured["params"]
+    assert "candidates" not in captured["params"]
+
+
+def test_hub_search_groups_installed_results_first(tmp_path: Path, monkeypatch) -> None:
+    registry = SkillRegistry(
+        tmp_path / "builtin", registry_url="https://skills.example"
+    )
+
+    class _FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "results": [
+                    {
+                        "id": "org/best-match",
+                        "name": "best-match",
+                        "description": "最相关但未安装",
+                        "score": 10,
+                        "is_installed": False,
+                    },
+                    {
+                        "id": "org/installed",
+                        "name": "installed",
+                        "description": "已安装",
+                        "score": 8,
+                        "is_installed": True,
+                    },
+                ]
+            }
+
+    monkeypatch.setattr(
+        "blade_agent.host.skills.registry.httpx.get",
+        lambda *_args, **_kwargs: _FakeResponse(),
+    )
+
+    results = registry.search_hub("分析", registry_token="token")
+
+    assert [item.skill_id for item in results] == ["org/installed", "org/best-match"]
+    assert [item.installed for item in results] == [True, False]
+
+
+def test_install_hub_skill_calls_user_install_api(tmp_path: Path, monkeypatch) -> None:
+    registry = SkillRegistry(
+        tmp_path / "builtin", registry_url="https://skills.example"
+    )
+    captured: dict[str, Any] = {}
+
+    class _FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+    def _post(url: str, **kwargs: Any) -> _FakeResponse:
+        captured.update(url=url, headers=kwargs.get("headers"))
+        return _FakeResponse()
+
+    monkeypatch.setattr("blade_agent.host.skills.registry.httpx.post", _post)
+
+    registry.install_hub_skill("org/demo", registry_token="token")
+
+    assert captured["url"].endswith("/api/me/skills/org/demo/install")
+    assert captured["headers"]["Authorization"] == "Bearer token"
 
 
 def test_skill_registry_search_without_scenario_config_skips_candidates(

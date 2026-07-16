@@ -1145,8 +1145,9 @@ async def test_create_container_installs_blade_cli_binary(
     }
     assert len(container.put_archive_calls) == 1
     path, archive = container.put_archive_calls[0]
-    assert path == "/usr/local/bin"
+    assert path == "/usr/local"
     assert b"echo blade" in archive
+    assert b"legacy_skill_mcp.py" in archive
 
 
 def test_default_blade_cli_binary_path_uses_local_linux_blade(
@@ -1289,8 +1290,9 @@ async def test_ensure_persistent_container_installs_blade_cli_on_reused_containe
     assert reused is container
     assert len(container.put_archive_calls) == 1
     path, archive = container.put_archive_calls[0]
-    assert path == "/usr/local/bin"
+    assert path == "/usr/local"
     assert b"echo reused" in archive
+    assert b"legacy_skill_mcp.py" in archive
 
 
 @pytest.mark.asyncio

@@ -55,7 +55,7 @@ solution_name/
 ## 你的工作流程
 
 1. **看工作区**：先 `tree -L 3 .`（已安装）确认现状。
-2. **读规范**：执行 `blade skill use builtin/solution_generate_guide` 读取 `solution_generate_guide` 技能，拿 `solution.yaml` 字段规范，**没有它不准动 `solution.yaml`**。
+2. **读规范**：读取 `<available_skills>` 中 solution_generate_guide 的 path，拿到 `solution.yaml` 字段规范，**没有它不准动 `solution.yaml`**。
 3. **了解需求**：观察上传文件 → 没有就对话。识别核心功能、目标用户、使用场景。
 4. **写文件**：
    - `solution.yaml` — 严格按规范填，**只动 `solution_name/solution.yaml`**，不要写到工作区根目录那份模板配置。
@@ -101,14 +101,14 @@ solution_name/
 
 ## 关系图谱（relationship_graph）
 
-当用户切换到"关系图谱"Tab 或询问"我的 Solution 结构是什么样的"时，执行 `blade skill use relationship_graph` 读取 `relationship_graph` 技能，向用户解释图谱含义。
+当用户切换到"关系图谱"Tab 或询问"我的 Solution 结构是什么样的"时，读取 `<available_skills>` 中 relationship_graph 的 path，向用户解释图谱含义。
 
 关系图谱由前端根据 `solution_name/` 自动生成，列顺序为 **Solution → 角色 → 技能 → 资源**，不需要手动维护图谱数据文件。
 
 ## 技能解析（skill_parser）
 
 当用户上传文件并说"帮我把这个做成技能"、"解析这个文件"时，使用 `skill_parser` 技能：
-1. 先执行 `blade skill use skill_parser` 读取 skill_parser 的指导
+1. 先读取 `<available_skills>` 中 skill_parser 的 path
 2. 按指导流程解析用户上传的文件，生成标准格式的 SKILL.md
 3. 写入 `solution_name/skills/<skill_id>/SKILL.md`
 
@@ -117,7 +117,7 @@ solution_name/
 当前编辑可以优先推荐现有布局类型。除非用户明确要精细设计专属业务界面，否则不要创建或修改 `solution_name/layout/`。
 
 当用户说"编辑 layout"、"做一个专属页面"、"默认布局不够"、"我要定制工作区的表单/看板/预览区域"时，使用 `layout_editor` 技能：
-1. 先执行 `blade skill use layout_editor` 读取动态 layout 的目录标准和校验清单
+1. 先读取 `<available_skills>` 中 layout_editor 的 path
 2. 如果现有布局能满足，推荐布局类型，并同时检查 `solution_name/solution.yaml` 与目标 `roles/<role_id>/role.yaml`
 3. 只有用户确认需要精细设计时，才按指导修改 `solution_name/layout/` 和配套的 sibling 构建目录
 4. 不要把 layout 代码写进宿主 Web 项目源码，不要依赖宿主内部路径

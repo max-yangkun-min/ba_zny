@@ -3,10 +3,11 @@ Blade Agent 的命令行工具，沙盒内可直接使用。环境变量 `BLADE_
 
 ## 何时该用
 
-### blade skill
-- 任务可能需要某个技能（不确定有哪些 → `search`；已知技能名 → 直接 `use`）
-- 用户在消息中 @ 提及了技能（`/技能名`）→ 直接 `blade skill use <技能名>`
-- 技能内容声明了工具，需要执行 → `blade skill run`
+### blade hub
+- 本地 `<available_skills>` 没有合适能力，需要搜索 Blade Hub
+- 搜索结果未安装时，用 `blade hub skill install <skill-id>` 自动安装到当前账号
+- 已安装的 Hub Skill 用 `blade hub skill use <skill-id>` 加载到当前会话
+- Solution、Skill、应用模板的远端发布与获取都在这个命令组
 
 ### blade memory
 - 写入新记忆（用户偏好、事实、角色心得、skill 使用经验）
@@ -38,11 +39,11 @@ Blade Agent 的命令行工具，沙盒内可直接使用。环境变量 `BLADE_
 
 ## 使用注意
 
-### skill 注意事项
-- 用户 @ 提及技能时，跳过 search 直接 `blade skill use <技能名>`
-- **`blade skill run` 首次执行包含依赖安装，可能耗时数分钟**：Bash timeout 建议 >= 600 秒
-- `use` 输出的工具参数签名来自静态解析；报参数校验错误时按返回的 schema 修正后重试
-- `run` 的大结果会落盘到工作区并返回文件路径，按需读取文件
+### Skill 注意事项
+- 本地 Skill 已在系统提示词中列出，直接读取 path；不要用 CLI 搜索或加载
+- Hub 搜索会标明安装状态，已安装结果优先；未安装时先说明自动安装机制，再 install → use
+- `blade hub skill use` 会返回本地 SKILL.md 路径；代码型 Skill 还会注册 `mcp2cli @<alias>`
+- Skill 工具统一通过 mcp2cli 调用，不存在 `blade skill run`
 - 技能正文里的 `[[子技能名]]` 引用表示该子技能也需要读取
 - 对技能的使用心得用 `blade memory write --scope skill_comment --skill <技能名>` 记录
 

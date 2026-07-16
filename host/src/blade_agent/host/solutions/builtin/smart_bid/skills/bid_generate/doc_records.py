@@ -157,7 +157,7 @@ def build_doc_records_prompt(*, task_file: Path, output_file: Path) -> str:
 - 写完文件、回复完那一句后，**不要再调用任何工具、不要再输出任何文字**。你的任务到此结束。
 - 你**不是主智能体**，**看不到也不要执行** SKILL.md 的整体流程：识图、选识别模式、智能填写、生成投标文件**统统不是你的事**。
 - **严禁**调用下列任何工具（即使你"觉得"下一步该做，也绝不要做，直接把控制权交回主智能体）：
-  AskUserQuestion、fork:Agent、Agent、blade skill run，以及任何 prepare_*/collect_*/create_*/inspect_* 业务工具。
+  AskUserQuestion、fork:Agent、Agent、mcp2cli 业务工具，以及任何 prepare_*/collect_*/create_*/inspect_* 业务工具。
 - 本任务**只允许** Read、Write 两个工具。
 - 禁止向用户提问；不确定/找不到的字段就不写，不要编造。
 

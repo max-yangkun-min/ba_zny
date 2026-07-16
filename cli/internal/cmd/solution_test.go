@@ -66,7 +66,7 @@ func TestSolutionPublishUploadsZipToRegistryPassthrough(t *testing.T) {
 
 	t.Setenv(envSessionID, "session-1")
 	out, err := runRootForTest(t, server.URL,
-		"solution", "publish", "--org", "blade", "--overwrite", sol)
+		"hub", "solution", "publish", "--org", "blade", "--overwrite", sol)
 	if err != nil {
 		t.Fatalf("execute solution publish: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestSolutionPublishUploadsZipToRegistryPassthrough(t *testing.T) {
 
 func TestSolutionPublishRequiresOrg(t *testing.T) {
 	t.Setenv(envSessionID, "session-1")
-	_, err := runRootForTest(t, "http://127.0.0.1:1", "solution", "publish")
+	_, err := runRootForTest(t, "http://127.0.0.1:1", "hub", "solution", "publish")
 	if err == nil {
 		t.Fatal("expected error without --org")
 	}
@@ -108,7 +108,7 @@ func TestSolutionPublishRequiresOrg(t *testing.T) {
 
 func TestSolutionPublishRejectsNonSolutionDir(t *testing.T) {
 	t.Setenv(envSessionID, "session-1")
-	_, err := runRootForTest(t, "http://127.0.0.1:1", "solution", "publish", "--org", "blade", t.TempDir())
+	_, err := runRootForTest(t, "http://127.0.0.1:1", "hub", "solution", "publish", "--org", "blade", t.TempDir())
 	if err == nil {
 		t.Fatal("expected error for dir without solution.yaml")
 	}

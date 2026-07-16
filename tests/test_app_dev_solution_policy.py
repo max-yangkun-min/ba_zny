@@ -30,9 +30,9 @@ def test_app_dev_uses_hub_templates_only() -> None:
 
     assert not (APP_DEV / "_templates").exists()
     assert "FACTORY_TEMPLATES" not in page
-    assert "blade template list" in prompt
-    assert "blade template inspect" in prompt
-    assert "blade template materialize" in prompt
+    assert "blade hub template list" in prompt
+    assert "blade hub template inspect" in prompt
+    assert "blade hub template materialize" in prompt
 
 
 def test_app_dev_requires_showing_first_outcome_without_confirmation() -> None:

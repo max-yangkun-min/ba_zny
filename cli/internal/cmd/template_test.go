@@ -41,7 +41,7 @@ func TestTemplateListUsesHubTemplates(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	out, err := runRootForTest(t, server.URL, "template", "list", "--json")
+	out, err := runRootForTest(t, server.URL, "hub", "template", "list", "--json")
 	if err != nil {
 		t.Fatalf("template list: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestTemplateMaterializeHubArchiveStripsCommonRoot(t *testing.T) {
 	t.Cleanup(server.Close)
 	target := filepath.Join(workspace, "project")
 
-	if _, err := runRootForTest(t, server.URL, "template", "materialize", "demo", target); err != nil {
+	if _, err := runRootForTest(t, server.URL, "hub", "template", "materialize", "demo", target); err != nil {
 		t.Fatalf("materialize hub template: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(target, "frontend", "index.html")); err != nil {

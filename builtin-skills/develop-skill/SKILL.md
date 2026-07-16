@@ -17,20 +17,20 @@ metadata:
 2. 用具体用户请求确认触发场景、不适用场景、输入、最终产物和验收方式。
 3. 将稳定流程与关键判断写进 `SKILL.md`；长资料放 `references/`，确定性操作放 `scripts/`，交付模板放 `assets/`。
 4. 仅在固定计算、复杂解析、外部 API 或批处理确有必要时增加工具；工具接口保持稳定、语义化且 token 友好。
-5. 用真实的应触发、不应触发和失败样例验证，再按 `blade skill --help` 提供的当前命令测试或发布。
+5. 用真实的应触发、不应触发和失败样例验证，再按 `blade hub skill --help` 提供的当前命令测试或发布。
 
 ## SKILL.md 契约
 
 - frontmatter 必须包含非空的 `name` 和 `description`；`description` 同时写清能力和触发条件。
 - 正文只保留执行顺序、关键判断、输入输出与失败处理，不复制平台帮助全文。
 - 所有正文引用都必须存在，不保留占位文本、无关说明或重复资料。
-- 工具实现通过 `__all__` 明确导出；共享逻辑写普通 helper，不在同一模块内调用另一个已包装工具的 `.invoke()`。
+- 新工具统一实现为 MCP stdio server，并用 `mcp.json` 声明 `command`、`args` 和可选 `env`；不要再创建新的 `tools.py`。
 
 ## Skill Editor 场景
 
 当工作区存在 `skill_data/` 时，它是唯一发布产物目录：
 
-- 默认只修改 `skill_data/SKILL.md`；工具放 `skill_data/tools.py` 或 `skill_data/scripts/`，不要另建 Skill 目录。
+- 默认只修改 `skill_data/SKILL.md`；确定性脚本放 `skill_data/scripts/`。确需工具时增加 `skill_data/mcp.json` 和 MCP server，不要另建 Skill 目录。
 - `SKILL.md` 必须包含 `## 何时使用` 和 `## 执行流程`；`执行流程` 中必须有合法 Mermaid `flowchart` 代码块。
 - 写入被校验拒绝时，按错误信息修改后重试，不要重复提交相同内容。
 - 测试时逐轮回答待测 Skill 当前提出的问题，并验证实际输出，而不是只确认对话能继续。
@@ -41,4 +41,4 @@ metadata:
 - 用至少一个应触发和一个不应触发的真实请求检查 description。
 - 实际运行新增脚本，并验证失败路径不泄露凭证、不破坏用户文件。
 - 检查所有正文引用的文件存在，删除占位内容和无关说明。
-- 发布命令与参数以 `blade skill --help` 和对应子命令帮助为准，不在 Skill 中复制可能过期的 CLI 手册。
+- 发布命令与参数以 `blade hub skill --help` 和对应子命令帮助为准，不在 Skill 中复制可能过期的 CLI 手册。

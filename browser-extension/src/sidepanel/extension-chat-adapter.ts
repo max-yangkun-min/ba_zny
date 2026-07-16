@@ -232,7 +232,7 @@ function buildBrowserRuntimeContext(sessionId: string): string {
     "你是浏览器侧边栏助手，默认工作现场是用户当前网页，而不是普通聊天窗口。",
     "",
     "本会话第一次回应用户前，必须先完成启动协议：",
-    "1. 用 Bash 执行 `blade skill use blade-cli`，读取 Blade CLI 能力索引；",
+    "1. 用 Read 读取系统提示中 blade-cli Skill 的 path，了解 Blade CLI 能力索引；",
     "2. 用 Bash 执行 `blade browser --help`，发现浏览器命令；",
     "3. 用 Bash 执行 `blade browser status`，确认当前绑定页面；",
     "4. 用 Bash 执行 `blade browser read --filter all`，读取当前网页状态；",

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 import shutil
@@ -87,6 +86,9 @@ class SkillMeta:
     source_dir: Path | None = None
     stages: tuple[StageSpec, ...] = ()
     parallel_modes: tuple[ParallelMode, ...] = ()
+    # Hub search metadata. ``None`` means the item did not come from Hub search.
+    installed: bool | None = None
+    score: float = 0.0
 
     def aliases(self) -> tuple[str, ...]:
         seen: set[str] = set()
@@ -625,43 +627,6 @@ class SkillRegistry:
             parallel_modes=parallel_modes,
         )
 
-    @staticmethod
-    def _scenario_skill_candidates(session_dir: Path | None) -> list[str]:
-        if session_dir is None:
-            return []
-        root = Path(session_dir)
-        candidate_paths = [root / ".agent" / "scenario" / "config.json"]
-        if root.name == ".agent":
-            candidate_paths.append(root / "scenario" / "config.json")
-        if root.name == "skills":
-            candidate_paths.append(root.parent / "scenario" / "config.json")
-
-        config_path = next((path for path in candidate_paths if path.exists()), None)
-        if config_path is None:
-            return []
-
-        try:
-            payload = json.loads(config_path.read_text(encoding="utf-8"))
-        except Exception as exc:
-            logger.warning("Failed to load scenario config '%s': %s", config_path, exc)
-            return []
-
-        raw_skills = payload.get("skills") if isinstance(payload, dict) else None
-        if not isinstance(raw_skills, list):
-            return []
-
-        seen: set[str] = set()
-        candidates: list[str] = []
-        for item in raw_skills:
-            if not isinstance(item, str):
-                continue
-            skill_id = item.strip()
-            if not skill_id or skill_id in seen:
-                continue
-            seen.add(skill_id)
-            candidates.append(skill_id)
-        return candidates
-
     def search(
         self,
         query: str,
@@ -705,47 +670,102 @@ class SkillRegistry:
                 seen.add(key)
                 results.append(local_skill)
 
-        # Remote 搜索需要 Casdoor token 以走 installed_only 语义；没有 token 时
-        # 直接跳过，避免把全局结果回给未授权用户、违反"已安装范围"契约。
-        if registry_enabled(self._registry_url) and registry_token:
-            params: dict[str, str | list[str]] = {
-                "q": query,
-                "limit": str(top_k + 10),
-                "installed_only": "true",
-            }
-            scenario_candidates = self._scenario_skill_candidates(session_dir)
-            if scenario_candidates:
-                params["candidates"] = scenario_candidates
-            try:
-                response = httpx.get(
-                    f"{self._registry_url}/api/skills/search",
-                    params=params,
-                    headers=_registry_auth_headers(registry_token),
-                    timeout=20,
-                    verify=get_ssl_verify(),
-                )
-                response.raise_for_status()
-                for item in response.json().get("results", []):
-                    skill_id = item.get("id", item.get("name", ""))
-                    if not skill_id or skill_id in seen:
-                        continue
-                    seen.add(skill_id)
-                    results.append(
-                        SkillMeta(
-                            skill_id=skill_id,
-                            display_name=str(
-                                item.get("display_name") or item.get("title") or ""
-                            ).strip(),
-                            dir_name=skill_id,
-                            description=item.get("description", ""),
-                            md_path="",
-                            local=False,
-                            _parsed_name=str(item.get("name", "")).strip(),
-                        )
-                    )
-            except Exception as exc:
-                logger.warning("Registry search failed: %s", exc)
+        for remote_skill in self.search_hub(
+            query,
+            top_k=top_k,
+            registry_token=registry_token,
+        ):
+            if remote_skill.skill_id in seen:
+                continue
+            seen.add(remote_skill.skill_id)
+            results.append(remote_skill)
         return results[:top_k]
+
+    def search_hub(
+        self,
+        query: str,
+        top_k: int = 10,
+        *,
+        registry_token: str | None = None,
+    ) -> list[SkillMeta]:
+        """Search the visible Blade Hub catalog, never the local filesystem.
+
+        Hub already returns ``is_installed`` for the authenticated user. Fetch a
+        bounded relevance candidate set and group installed results first while
+        preserving Hub relevance order inside each group.
+        """
+        if not registry_enabled(self._registry_url) or not registry_token:
+            return []
+        candidate_limit = min(100, max(top_k * 3, top_k + 10))
+        params: dict[str, str | list[str]] = {
+            "q": query,
+            "limit": str(candidate_limit),
+        }
+        try:
+            response = httpx.get(
+                f"{self._registry_url}/api/skills/search",
+                params=params,
+                headers=_registry_auth_headers(registry_token),
+                timeout=20,
+                verify=get_ssl_verify(),
+            )
+            response.raise_for_status()
+            payload = response.json()
+            items = payload.get("results", []) if isinstance(payload, dict) else []
+        except Exception as exc:
+            logger.warning("Blade Hub search failed: %s", exc)
+            return []
+
+        results: list[SkillMeta] = []
+        seen: set[str] = set()
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            skill_id = str(item.get("id") or item.get("name") or "").strip()
+            if not skill_id or skill_id in seen:
+                continue
+            seen.add(skill_id)
+            installed = bool(item.get("is_installed") or item.get("preinstalled"))
+            raw_score = item.get("score", 0.0)
+            score = float(raw_score) if isinstance(raw_score, int | float) else 0.0
+            results.append(
+                SkillMeta(
+                    skill_id=skill_id,
+                    display_name=str(
+                        item.get("display_name") or item.get("title") or ""
+                    ).strip(),
+                    dir_name=skill_id,
+                    description=str(item.get("description") or ""),
+                    md_path="",
+                    local=False,
+                    _parsed_name=str(item.get("name") or "").strip(),
+                    installed=installed,
+                    score=score,
+                )
+            )
+        results.sort(key=lambda item: item.installed is not True)
+        return results[:top_k]
+
+    def install_hub_skill(
+        self,
+        skill_id: str,
+        *,
+        registry_token: str | None,
+    ) -> None:
+        """Install (star) one Skill in Blade Hub for the current user."""
+        if not registry_enabled(self._registry_url):
+            raise RuntimeError("Blade Hub is not configured")
+        if not registry_token:
+            raise RuntimeError("Blade Hub authentication is unavailable")
+        org, skill_name = _skill_id_parts(skill_id)
+        response = httpx.post(
+            f"{self._registry_url}/api/me/skills/"
+            f"{quote(org, safe='')}/{quote(skill_name, safe='')}/install",
+            headers=_registry_auth_headers(registry_token),
+            timeout=20,
+            verify=get_ssl_verify(),
+        )
+        response.raise_for_status()
 
     def auto_search(
         self,
@@ -757,10 +777,9 @@ class SkillRegistry:
     ) -> list[SkillMeta]:
         if not should_auto_search(message):
             return []
-        return self.search(
+        return self.search_hub(
             _extract_message_text(message),
             top_k=top_k,
-            session_dir=session_dir,
             registry_token=registry_token,
         )
 

@@ -561,7 +561,7 @@ class ChatOrchestrator:
                 )
         prestart_timing["compaction_ms"] = (time.monotonic() - stage_started) * 1000.0
 
-        # 技能记忆经 blade skill use 的 workspace_memory 返回，不再扫描历史归因
+        # Skill 记忆随本地读取或 Hub use 返回，不再扫描历史工具调用归因
         current_skill: str | None = None
         memory_enabled = bool(getattr(session_info, "memory_enabled", True))
         registry_allowed = (

@@ -17,8 +17,8 @@ const skillFrontmatter = `---
 blade_builtin: true
 name: blade-cli
 description: >
-  Blade CLI 用法手册。技能/记忆/会话/大文件/后台任务/部署/浏览器/看板/资源相关操作的唯一入口。
-  当任务涉及 skill search/use/run、记住/召回/偏好、历史会话/文件复用、大文件查询、后台任务状态、
+  Blade CLI 用法手册。Blade Hub/记忆/会话/大文件/后台任务/部署/浏览器/看板/资源相关操作的唯一入口。
+  当任务涉及 Hub Skill 搜索安装、记住/召回/偏好、历史会话/文件复用、大文件查询、后台任务状态、
   应用发布、浏览器控制、看板管理、或用户资源查询时读取本 skill。
 ---`
 
@@ -58,23 +58,21 @@ func genSkillDoc(w io.Writer, root *cobra.Command) error {
 			continue
 		}
 		fmt.Fprintln(w)
-		writeCmd(w, group, "###")
-		for _, sub := range group.Commands() {
-			if sub.Hidden || sub.Name() == "help" {
-				continue
-			}
-			fmt.Fprintln(w)
-			writeCmd(w, sub, "####")
-			for _, subsub := range sub.Commands() {
-				if subsub.Hidden || subsub.Name() == "help" {
-					continue
-				}
-				fmt.Fprintln(w)
-				writeCmd(w, subsub, "#####")
-			}
-		}
+		writeCmdTree(w, group, 3)
 	}
 	return nil
+}
+
+func writeCmdTree(w io.Writer, command *cobra.Command, depth int) {
+	heading := strings.Repeat("#", depth)
+	writeCmd(w, command, heading)
+	for _, child := range command.Commands() {
+		if child.Hidden || child.Name() == "help" {
+			continue
+		}
+		fmt.Fprintln(w)
+		writeCmdTree(w, child, depth+1)
+	}
 }
 
 func writeCmd(w io.Writer, c *cobra.Command, heading string) {

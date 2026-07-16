@@ -1,6 +1,6 @@
 """planning 模式专用的只读技能工具。
 
-executing 等模式下技能走 Blade CLI（blade skill use/run），但 planning 模式
+executing 等模式下直接读取本地 Skill，并用 mcp2cli 执行工具；但 planning 模式
 的工具白名单没有 Bash，因此保留这个唯一的只读 LLM 工具：搜索+读取合一、
 不执行技能工具、不安装依赖。executing 模式通过 ToolFilter 排除本工具。
 """
@@ -39,9 +39,8 @@ class SkillReadToolProvider:
                 name="ReadSkill",
                 display_name="读取技能",
                 description=(
-                    "读取技能的完整内容（含子技能引用与工具清单）。"
-                    "传入准确的技能 ID，或一个关键词（找不到精确匹配时自动搜索，"
-                    "命中唯一结果直接返回，多个候选时返回 candidates 列表）。"
+                    "读取当前会话中已有 Skill 的完整内容。传入准确的技能 ID；"
+                    "本地 Skill 已在系统提示词中列出，不通过该工具搜索 Blade Hub。"
                 ),
                 parameters={
                     "type": "object",
@@ -52,7 +51,7 @@ class SkillReadToolProvider:
                         },
                         "skill": {
                             "type": "string",
-                            "description": "技能 ID 或搜索关键词",
+                            "description": "当前会话中的技能 ID",
                         },
                     },
                     "required": ["description", "skill"],

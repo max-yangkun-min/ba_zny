@@ -641,18 +641,30 @@ class DockerSandboxProvider(
         source = self._resolve_blade_cli_binary()
         if source is None:
             return
-        data = source.read_bytes()
+        from ..skills import legacy_mcp_adapter
+
+        files = (
+            ("bin/blade", source.read_bytes(), 0o755),
+            (
+                "lib/blade/legacy_skill_mcp.py",
+                Path(legacy_mcp_adapter.__file__).read_bytes(),
+                0o555,
+            ),
+        )
         archive = io.BytesIO()
-        info = tarfile.TarInfo("blade")
-        info.size = len(data)
-        info.mode = 0o755
         with tarfile.open(fileobj=archive, mode="w") as tar:
-            tar.addfile(info, io.BytesIO(data))
+            for name, data, mode in files:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                info.mode = mode
+                tar.addfile(info, io.BytesIO(data))
         archive.seek(0)
         try:
             with docker_operation_source("containers.put_archive", "install_blade_cli"):
                 await _to_thread(
-                    container.put_archive, "/usr/local/bin", archive.getvalue()
+                    container.put_archive,
+                    "/usr/local",
+                    archive.getvalue(),
                 )
         except Exception as exc:
             raise SandboxCreateError(f"安装 Blade CLI 到沙盒失败: {exc}") from exc

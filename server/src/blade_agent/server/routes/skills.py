@@ -205,8 +205,8 @@ def upload_session_skill(
     return _upload_session_skill(session_id, body, user_id, engine)
 
 
-@session_skills_router.post("/{session_id}/skills:search")
-def search_session_skills(
+@session_skills_router.post("/{session_id}/hub/skills:search")
+def search_hub_skills(
     session_id: str,
     body: SessionSkillSearchRequest,
     auth: AuthenticatedUser = Depends(get_current_auth),
@@ -216,13 +216,13 @@ def search_session_skills(
     service = _service_or_503(engine)
     with engine._scoped_registry_token(session_id, _registry_token(auth)):
         try:
-            return service.search(session_id, body.q, limit=body.limit)
+            return service.search_hub(session_id, body.q, limit=body.limit)
         except Exception as exc:
             _raise_skill_error(exc)
 
 
-@session_skills_router.post("/{session_id}/skills:use")
-async def use_session_skill(
+@session_skills_router.post("/{session_id}/hub/skills:install")
+async def install_hub_skill(
     session_id: str,
     body: SessionSkillUseRequest,
     auth: AuthenticatedUser = Depends(get_current_auth),
@@ -232,15 +232,31 @@ async def use_session_skill(
     service = _service_or_503(engine)
     with engine._scoped_registry_token(session_id, _registry_token(auth)):
         try:
-            return await service.use_skill(session_id, body.skill)
+            return await service.install_hub_skill(session_id, body.skill)
+        except Exception as exc:
+            _raise_skill_error(exc)
+
+
+@session_skills_router.post("/{session_id}/hub/skills:use")
+async def use_hub_skill(
+    session_id: str,
+    body: SessionSkillUseRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+    engine: Engine = Depends(get_engine),
+):
+    _get_owned_session_for_skills(engine, session_id, auth.user_id)
+    service = _service_or_503(engine)
+    with engine._scoped_registry_token(session_id, _registry_token(auth)):
+        try:
+            return await service.use_hub_skill(session_id, body.skill)
         except SkillAmbiguousError as exc:
             return {"candidates": exc.candidates}
         except Exception as exc:
             _raise_skill_error(exc)
 
 
-@session_skills_router.post("/{session_id}/skills:update")
-async def update_session_skill(
+@session_skills_router.post("/{session_id}/hub/skills:update")
+async def update_hub_skill(
     session_id: str,
     body: SessionSkillUseRequest,
     auth: AuthenticatedUser = Depends(get_current_auth),
@@ -257,7 +273,10 @@ async def update_session_skill(
             _raise_skill_error(exc)
 
 
-@session_skills_router.post("/{session_id}/skills:run-tool")
+@session_skills_router.post(
+    "/{session_id}/skills:run-tool",
+    include_in_schema=False,
+)
 async def run_session_skill_tool(
     session_id: str,
     body: SessionSkillRunToolRequest,
@@ -275,6 +294,27 @@ async def run_session_skill_tool(
             return {"candidates": exc.candidates}
         except Exception as exc:
             _raise_skill_error(exc)
+
+
+@session_skills_router.post(
+    "/{session_id}/skills:mcp-tools",
+    include_in_schema=False,
+)
+async def list_session_skill_mcp_tools(
+    session_id: str,
+    body: SessionSkillUseRequest,
+    auth: AuthenticatedUser = Depends(get_current_auth),
+    engine: Engine = Depends(get_engine),
+):
+    """Internal compatibility endpoint used by the legacy MCP stdio adapter."""
+    _get_owned_session_for_skills(engine, session_id, auth.user_id)
+    service = _service_or_503(engine)
+    try:
+        return await service.list_mcp_tools(session_id, body.skill)
+    except SkillAmbiguousError as exc:
+        return {"candidates": exc.candidates}
+    except Exception as exc:
+        _raise_skill_error(exc)
 
 
 @session_skills_router.post(

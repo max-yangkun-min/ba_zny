@@ -85,7 +85,7 @@ func newTemplateListCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:     "list",
 		Short:   "列出模板中心中的应用模板",
-		Example: "blade template list",
+		Example: "blade hub template list",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cli, err := newClient()
@@ -110,7 +110,7 @@ func newTemplateInspectCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:     "inspect <template-id>",
 		Short:   "查看模板适用场景、技术栈和包含内容",
-		Example: "blade template inspect react-fastapi",
+		Example: "blade hub template inspect react-fastapi",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := strings.TrimSpace(args[0])
@@ -133,8 +133,8 @@ func newTemplateMaterializeCmd() *cobra.Command {
 		Short: "把模板安全地复制到目标目录，不覆盖已有文件",
 		Long: "把模板落地为可以继续修改的项目文件。target 缺省为当前目录；允许目录中已有平台的 .agent 元数据，" +
 			"但只要模板文件与现有文件冲突就会停止，不会静默覆盖。",
-		Example: `blade template materialize react-fastapi .
-blade template materialize agent-native-app ./my-app`,
+		Example: `blade hub template materialize react-fastapi .
+blade hub template materialize agent-native-app ./my-app`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := strings.TrimSpace(args[0])

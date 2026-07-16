@@ -97,6 +97,119 @@ def test_tools_ast_extracts_tool_name_doc_and_signature() -> None:
     assert summaries[0].signature["properties"]["verbose"]["type"] == "boolean"
 
 
+def test_hub_search_returns_install_state_without_local_results(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    local_dir = tmp_path / "local"
+    _write_skill(local_dir, "local-demo", "local-demo")
+    registry = SkillRegistry(local_dir, registry_url="https://skills.example")
+    monkeypatch.setattr(
+        registry,
+        "search_hub",
+        lambda *_args, **_kwargs: [
+            SkillMeta(
+                skill_id="org/installed",
+                description="Hub Skill",
+                local=False,
+                installed=True,
+            ),
+            SkillMeta(
+                skill_id="org/new",
+                description="New Skill",
+                local=False,
+                installed=False,
+            ),
+        ],
+    )
+
+    payload = _service(
+        tmp_path,
+        registry,
+        registry_token_resolver=lambda _sid: "token",
+    ).search_hub("s1", "demo")
+
+    assert [item["skill_id"] for item in payload["results"]] == [
+        "org/installed",
+        "org/new",
+    ]
+    assert [item["installed"] for item in payload["results"]] == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_hub_install_uses_current_user_registry_token(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry = SkillRegistry((), registry_url="https://skills.example")
+    captured: dict[str, Any] = {}
+
+    def install(skill_id: str, *, registry_token: str | None) -> None:
+        captured.update(skill_id=skill_id, token=registry_token)
+
+    monkeypatch.setattr(registry, "install_hub_skill", install)
+
+    payload = await _service(
+        tmp_path,
+        registry,
+        registry_token_resolver=lambda _sid: "token",
+    ).install_hub_skill("s1", "org/demo")
+
+    assert payload["installed"] is True
+    assert captured == {"skill_id": "org/demo", "token": "token"}
+
+
+@pytest.mark.asyncio
+async def test_hub_use_registers_legacy_tools_runtime(tmp_path: Path) -> None:
+    session_root = tmp_path / ".agents" / "skills"
+    _write_skill(session_root, Path("org") / "demo", "org/demo")
+    registry = SkillRegistry((), registry_url="https://skills.example")
+
+    payload = await _service(tmp_path, registry).use_hub_skill("s1", "org/demo")
+
+    assert payload["skill_id"] == "org/demo"
+    assert payload["path"].endswith("/s1/.agents/skills/org/demo/SKILL.md")
+    assert payload["mcp"]["type"] == "legacy_tools_py"
+    assert payload["mcp"]["invoke"].startswith("mcp2cli @")
+    assert "content" not in payload
+    assert "tools" not in payload
+
+
+@pytest.mark.asyncio
+async def test_hub_use_prepares_native_mcp_dependencies(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    skill_dir = tmp_path / ".agents" / "skills" / "org" / "native"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: org/native\ndescription: Native MCP\n---\nbody\n",
+        encoding="utf-8",
+    )
+    (skill_dir / "mcp.json").write_text(
+        '{"command":"python3","args":["${SKILL_DIR}/server.py"]}',
+        encoding="utf-8",
+    )
+    (skill_dir / "requirements.txt").write_text("mcp\n", encoding="utf-8")
+    calls: list[tuple[str, Path, object]] = []
+
+    async def install(meta, directory, runtime):  # noqa: ANN001
+        calls.append((meta.skill_id, directory, runtime))
+
+    monkeypatch.setattr(
+        "blade_agent.host.skills.use_service.install_skill_deps",
+        install,
+    )
+
+    payload = await _service(
+        tmp_path,
+        SkillRegistry((), registry_url="https://skills.example"),
+    ).use_hub_skill("s1", "org/native")
+
+    assert payload["mcp"]["type"] == "mcp_stdio"
+    assert calls == [("org/native", skill_dir, None)]
+
+
 @pytest.mark.asyncio
 async def test_use_skill_by_id_returns_content_tree_memory_and_static_tools(
     tmp_path: Path,

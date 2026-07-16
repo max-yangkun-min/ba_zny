@@ -16,8 +16,9 @@ from blade_agent.core.protocols.execution import EnvResolver, SkillRunner
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 
 from ..memory import MemoryStore
+from ..container_paths import container_workspace_path
 from ..tool_host.langchain import LangChainToolAdapter
-from ..tool_host._skill_sandbox_tools import scrub_sandbox_error
+from ..tool_host._skill_sandbox_tools import install_skill_deps, scrub_sandbox_error
 from ..tool_host.skill import (
     AmbiguousSkillNameError,
     PathResolver,
@@ -26,6 +27,7 @@ from ..tool_host.skill import (
     _is_validation_error,
 )
 from . import SkillMeta, SkillRegistry
+from .mcp_runtime import build_mcp_runtime
 from .registry import _matches_query
 from .tools_ast import summarize_skill_tools, summarize_tools_entry
 
@@ -119,7 +121,9 @@ class SkillNotInstalledError(SkillUseError):
     def __init__(self, skill: str) -> None:
         self.skill = skill
         self.message = (
-            f"技能 '{skill}' 尚未安装，无法使用。请前往「能力中心」安装后再使用。"
+            f"Skill '{skill}' 尚未安装。请先执行 "
+            f"`blade hub skill install {skill}`，再执行 "
+            f"`blade hub skill use {skill}`。"
         )
         super().__init__(self.message)
 
@@ -215,6 +219,117 @@ class SkillUseService:
         if not registry_allowed:
             payload["hint"] = "当前方案不允许搜索技能商店，只能使用会话内已有的技能。"
         return payload
+
+    def search_hub(
+        self, session_id: str, query: str, *, limit: int = 10
+    ) -> dict[str, Any]:
+        q = query.strip()
+        if not q:
+            raise SkillArgumentError("q is required")
+        if not self._is_registry_allowed(session_id):
+            raise SkillArgumentError("当前 Solution 不允许访问 Blade Hub Skill")
+        token = (
+            self._kernel._registry_token_resolver(session_id)
+            if self._kernel._registry_token_resolver is not None
+            else None
+        )
+        results = self._skill_registry.search_hub(
+            q,
+            top_k=limit,
+            registry_token=token,
+        )
+        return {
+            "results": [
+                {
+                    "skill_id": item.skill_id,
+                    "display_name": item.display_name,
+                    "description": item.description,
+                    "installed": item.installed is True,
+                }
+                for item in results
+            ]
+        }
+
+    async def install_hub_skill(self, session_id: str, skill: str) -> dict[str, Any]:
+        requested = skill.strip()
+        if not requested:
+            raise SkillArgumentError("skill is required")
+        if not self._is_registry_allowed(session_id):
+            raise SkillArgumentError("当前 Solution 不允许安装 Blade Hub Skill")
+        token = (
+            self._kernel._registry_token_resolver(session_id)
+            if self._kernel._registry_token_resolver is not None
+            else None
+        )
+        try:
+            await asyncio.to_thread(
+                self._skill_registry.install_hub_skill,
+                requested,
+                registry_token=token,
+            )
+        except Exception as exc:
+            raise SkillExecutionError(f"安装 Blade Hub Skill 失败：{exc}") from exc
+        return {
+            "installed": True,
+            "skill_id": requested,
+            "next": f"blade hub skill use {requested}",
+        }
+
+    async def use_hub_skill(self, session_id: str, skill: str) -> dict[str, Any]:
+        """Materialize one installed Hub Skill into the current session."""
+        requested = skill.strip()
+        if not requested:
+            raise SkillArgumentError("skill is required")
+        if not self._is_registry_allowed(session_id):
+            raise SkillArgumentError("当前 Solution 不允许使用 Blade Hub Skill")
+        context = self._context(session_id)
+        workspace = self._kernel._session_workspace(context)
+        session_root = self._kernel._session_skill_root(context, workspace)
+        try:
+            meta = self._kernel._match_in(
+                requested,
+                self._skill_registry.get_session_skills(session_root),
+            )
+        except AmbiguousSkillNameError as exc:
+            raise SkillAmbiguousError(self._candidates(exc.skill_ids)) from exc
+
+        downloaded = False
+        if meta is None:
+            token = (
+                self._kernel._registry_token_resolver(session_id)
+                if self._kernel._registry_token_resolver is not None
+                else None
+            )
+            meta = await asyncio.to_thread(
+                self._skill_registry.download_skill,
+                requested,
+                session_root,
+                registry_token=token,
+                installed_only=True,
+            )
+            downloaded = meta is not None
+        if meta is None:
+            raise SkillNotFoundError(requested, [])
+
+        if not Path(meta.md_path).is_file():
+            raise SkillNotFoundError(requested, [])
+        self._kernel._notify_first_skill_use(context, meta.skill_id)
+        if downloaded:
+            emit(
+                context.event_handler,
+                "skills:changed",
+                context.session_id,
+                loop_name=context.loop_name,
+                skill_ids=[meta.skill_id],
+            )
+        return await self._use_payload(
+            session_id=session_id,
+            requested=requested,
+            meta=meta,
+            content="",
+            workspace=workspace,
+            include_mcp=True,
+        )
 
     async def update_skill(self, session_id: str, skill: str) -> dict[str, Any]:
         """Explicitly update one already-installed Skill in this session."""
@@ -336,13 +451,71 @@ class SkillUseService:
                 skill_ids=[meta.skill_id],
             )
 
+        payload = await self._use_payload(
+            session_id=session_id,
+            requested=requested,
+            meta=meta,
+            content=content,
+            workspace=session_workspace,
+            include_mcp=False,
+        )
+        return payload
+
+    async def _use_payload(
+        self,
+        *,
+        session_id: str,
+        requested: str,
+        meta: SkillMeta,
+        content: str,
+        workspace: Path,
+        include_mcp: bool,
+    ) -> dict[str, Any]:
         skill_dir = Path(meta.md_path).parent
+        display_path = meta.md_path
+        try:
+            relative_md = Path(meta.md_path).resolve().relative_to(workspace.resolve())
+        except (OSError, RuntimeError, ValueError):
+            pass
+        else:
+            display_path = (
+                f"{container_workspace_path(session_id)}/{relative_md.as_posix()}"
+            )
         payload: dict[str, Any] = {
             "skill_id": meta.skill_id,
             "description": meta.description,
-            "content": content,
-            "tools": await self._tool_summaries(session_id, meta, skill_dir),
+            "path": display_path,
         }
+        if include_mcp:
+            if getattr(meta, "source_kind", "host") != "host":
+                return payload
+            if (skill_dir / "mcp.json").is_file():
+                runtime = self._kernel._resolve_runtime(session_id)
+                try:
+                    await install_skill_deps(meta, skill_dir, runtime)
+                except Exception as exc:
+                    raise SkillExecutionError(
+                        "Skill MCP 依赖安装失败："
+                        f"{scrub_sandbox_error(str(exc), workspace, runtime)}"
+                    ) from exc
+            try:
+                mcp_runtime = build_mcp_runtime(
+                    session_id=session_id,
+                    skill_id=meta.skill_id,
+                    workspace=workspace,
+                    skill_dir=skill_dir,
+                )
+            except (OSError, ValueError, json.JSONDecodeError) as exc:
+                raise SkillExecutionError(f"Skill MCP 运行配置无效：{exc}") from exc
+            if mcp_runtime is not None:
+                payload["mcp"] = mcp_runtime
+            # Hub use only needs to materialize the Skill and register its MCP
+            # server. The agent reads SKILL.md from ``path``; returning its full
+            # body and parsing tools here wastes bandwidth and context.
+            return payload
+
+        payload["content"] = content
+        payload["tools"] = await self._tool_summaries(session_id, meta, skill_dir)
         skill_tree = self._skill_registry.build_skill_tree(meta.skill_id)
         if skill_tree:
             payload["skill_tree"] = skill_tree
@@ -353,6 +526,37 @@ class SkillUseService:
             session_id=session_id,
         )
         return payload
+
+    async def list_mcp_tools(self, session_id: str, skill: str) -> dict[str, Any]:
+        requested = skill.strip()
+        if not requested:
+            raise SkillArgumentError("skill is required")
+        context = self._context(session_id)
+        workspace = self._kernel._session_workspace(context)
+        session_root = self._kernel._session_skill_root(context, workspace)
+        try:
+            meta = self._kernel._match_in(
+                requested,
+                [*self._builtin_skills, *self._skill_registry.get_session_skills(session_root)],
+            )
+        except AmbiguousSkillNameError as exc:
+            raise SkillAmbiguousError(self._candidates(exc.skill_ids)) from exc
+        if meta is None:
+            raise SkillNotFoundError(requested, [])
+        tools = await self._tool_summaries(
+            session_id, meta, Path(meta.md_path).parent
+        )
+        return {
+            "skill_id": meta.skill_id,
+            "tools": [
+                {
+                    "name": item["name"],
+                    "description": item["description"],
+                    "input_schema": item["signature"],
+                }
+                for item in tools
+            ],
+        }
 
     async def run_skill_tool(
         self,

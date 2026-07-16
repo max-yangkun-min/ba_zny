@@ -57,8 +57,8 @@ def _write_skill_test_agents_md(test_sandbox: Path, *, skill_id: str) -> None:
         (
             "# SKILL 测试会话\n\n"
             f"- 当前会话用于测试技能 `{skill_id}`。\n"
-            f"- 开始处理用户请求前，必须先执行 `blade skill use {skill_id}` "
-            "读取待测技能内容。\n"
+            f"- 开始处理用户请求前，必须读取 `<available_skills>` 中 `{skill_id}` "
+            "对应 path 的待测技能内容。\n"
             "- 后续回答和工具调用都应优先按照该技能的流程执行。\n"
             "- 如果技能内容与用户请求不匹配，说明不匹配原因，并指出需要回到编辑会话调整的内容。\n"
         ),

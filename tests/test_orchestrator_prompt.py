@@ -97,6 +97,53 @@ def test_build_skills_prompt_renders_container_skill_path() -> None:
     )
 
 
+def test_build_skills_prompt_exposes_native_mcp_command(tmp_path: Path) -> None:
+    skill_dir = tmp_path / ".agents" / "skills" / "native"
+    skill_dir.mkdir(parents=True)
+    md_path = skill_dir / "SKILL.md"
+    md_path.write_text("---\nname: native\ndescription: demo\n---\n", encoding="utf-8")
+    (skill_dir / "mcp.json").write_text(
+        '{"command":"python3","args":["${SKILL_DIR}/server.py"],'
+        '"env":{"STATE":"${SESSION_DIR}/state"}}',
+        encoding="utf-8",
+    )
+
+    prompt = PromptBuilder.build_skills_prompt(
+        [
+            SimpleNamespace(
+                skill_id="native",
+                description="Native MCP",
+                md_path=md_path,
+            )
+        ],
+        user_workspace=tmp_path,
+    )
+
+    assert 'path="/root/智能助手工作空间' in prompt
+    assert "tool_command=" in prompt
+    assert "mcp2cli --mcp-stdio" in prompt
+    assert "/.agents/skills/native/server.py" in prompt
+    assert "STATE=" in prompt
+
+
+def test_build_skills_prompt_keeps_invalid_native_mcp_skill_readable(
+    tmp_path: Path,
+) -> None:
+    skill_dir = tmp_path / ".agents" / "skills" / "broken"
+    skill_dir.mkdir(parents=True)
+    md_path = skill_dir / "SKILL.md"
+    md_path.write_text("---\nname: broken\ndescription: demo\n---\n", encoding="utf-8")
+    (skill_dir / "mcp.json").write_text("{broken", encoding="utf-8")
+
+    prompt = PromptBuilder.build_skills_prompt(
+        [SimpleNamespace(skill_id="broken", description="Broken", md_path=md_path)],
+        user_workspace=tmp_path,
+    )
+
+    assert '<skill id="broken" path=' in prompt
+    assert "tool_command=" not in prompt
+
+
 def test_prompt_builder_renders_sandbox_port_access_url() -> None:
     builder = PromptBuilder()
     solution = Solution(

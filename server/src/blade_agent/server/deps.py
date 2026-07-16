@@ -16,6 +16,7 @@ from fastapi import HTTPException, Request
 
 from blade_agent.host import Engine, EngineConfig
 from blade_agent.host._engine_helpers import build_sandbox_config
+from blade_agent.host.container_paths import container_workspace_path
 from blade_agent.host.agent_biz_role import AgentBizRoleStore
 from blade_agent.host.deploy import DeployManager
 from blade_agent.host.sessions import PayloadLogStore
@@ -750,6 +751,9 @@ def compose_blade_cli_env(user_id: str, *, session_id: str | None = None, bearer
         env["no_proxy"] = no_proxy
     if session_id:
         env["BLADE_SESSION_ID"] = session_id
+        session_dir = container_workspace_path(session_id)
+        env["MCP2CLI_CONFIG_DIR"] = f"{session_dir}/.agent/mcp2cli/config"
+        env["MCP2CLI_CACHE_DIR"] = f"{session_dir}/.agent/mcp2cli/cache"
     return env
 
 

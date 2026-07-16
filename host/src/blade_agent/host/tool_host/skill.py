@@ -1,7 +1,7 @@
 """Skill 内核：解析、读取、工具执行的共享实现。
 
-不再是 ToolProvider——技能的发现/读取/执行已迁移到 Blade CLI
-（`blade skill search/use/run` → REST → `SkillUseService` → 本内核）。
+不再是 ToolProvider——本地技能由系统提示词发现并直接读取；Hub 生命周期走
+`blade hub skill`，工具执行走 mcp2cli。旧 tools.py 仅由 MCP 兼容层复用本内核。
 planning 模式的只读 `ReadSkill` 工具同样经 `SkillUseService` 复用本内核。
 """
 
@@ -351,14 +351,12 @@ class SkillKernel:
             payload["available_skills"] = available_skills
             payload["hint"] = (
                 "当前已加载的本地技能见 available_skills。"
-                "如果需要其它技能，请先用 blade skill search 搜索，"
-                "再使用返回的 skill_id 重试。"
+                "如果需要其它技能，请用 blade hub skill search 搜索。"
             )
         else:
             payload["hint"] = (
                 "当前没有已加载的本地技能。"
-                "如果需要其它技能，请先用 blade skill search 搜索，"
-                "再使用返回的 skill_id 重试。"
+                "如果需要其它技能，请用 blade hub skill search 搜索。"
             )
         return ToolResult(output=json.dumps(payload, ensure_ascii=False), is_error=True)
 

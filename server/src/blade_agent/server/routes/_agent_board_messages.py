@@ -123,8 +123,8 @@ def build_headless_message(
         base += f"\n用户追加说明：\n{comment}\n"
     return (
         base
-        + "\n启动后第一步必须执行：`blade skill use agent_board`。\n"
-        + "读取该 skill 后，按后台 headless session 工作流程执行，并先运行："
+        + "\n启动后第一步必须读取 `<available_skills>` 中 agent_board 的 path。\n"
+        + "按该 Skill 的后台 headless session 工作流程执行，并先运行："
         + f"`blade kanban update {task.id} --project-id {project.id} --status running`。\n"
         + "如果这是代码任务，Gitea 连接信息通过环境变量 $GITEA_URL（服务器地址）和 $GIT_ACCESS_TOKEN 或 $GITEA_TOKEN（认证令牌）获取。\n"
         + "完成后必须调用 submit_result：summary 字段填写结果摘要，outputs 字段填写交付物列表。"

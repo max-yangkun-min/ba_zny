@@ -134,7 +134,7 @@ flowchart TD
 
 #### 子智能体身份边界（步骤 3 和 4 共用）
 
-- 子智能体**严禁**调用：`AskUserQuestion`、`blade skill run`、其他业务工具、`fork:Agent`/`Agent`
+- 子智能体**严禁**调用：`AskUserQuestion`、mcp2cli 业务工具、其他业务工具、`fork:Agent`/`Agent`
 - 子智能体只能用 Read + Write，路径**逐字符**按 task JSON 字面值传
 - 子智能体不确定的字段直接跳过，不要瞎填
 - **完成开关（自动收尾）**：每个子任务 JSON 都带一个 `完成开关` 字段，初始 `未完成`；子智能体**写入 output_file 即视为完成、开关翻转为 `已完成`**，提示词要求它每次调工具前自检——一旦为 `已完成` 立即停止、不再调任何工具或输出文字。这是为解决"子智能体做完功能后不主动关闭"而加的显式二元终止信号（实现见 `paths_io.completion_flag_payload` / `completion_switch_prompt`），三处 fork（文档整理 / 识图 / 智能填写）共用
@@ -198,7 +198,7 @@ flowchart TD
 
 ## 可用工具
 
-本技能包含工具：`blade skill use bid_generate` 的输出已含全部工具及参数签名，用 `blade skill run bid_generate <工具名> --args '<json>'` 执行。
+本技能包含工具：使用 `<available_skills>` 中 bid_generate 的 `tool_command`。先加 `--list` 查看工具，再按 mcp2cli 生成的参数执行具体子命令。
 
 - `prepare_tender_workspace`：从会话 `上传文件`（或用户明确给出的路径）整理招标文件和资质图片；从招标文件自动拆分可编辑投标模板并返回 `editable_template_file`。资质图片扁平复制到 `公司资质/`（去掉原嵌套目录），并列出参考 Word 到 `参考资料清单.json`。模板空位枚举在步骤 4 的 `prepare_template_fill_plan`。
 - `prepare_document_reading`（步骤 2.5，在步骤 2 之后、识图之前）：把上传的招标文件原文 + 参考投标 Word 拆成结构化文本，生成"文档整理"任务并返回 `fork_batch`。主智能体 fork **一次**，子智能体只用 Read+Write 把每份文档整理成紧凑事实（`facts` 键值 + `notes` 自由文本）写到 `文档资料/文档资料.json`。**单次 fork、不切块**。没有可读 .docx 时返回 `status="no_documents"`（已写空 plan、不要 fork、直接进步骤 3）。后续 `prepare_template_fill_plan` 会自动读取这份 `文档资料.json`，替代直接读原始 Word 喂给填写子智能体——减轻其上下文负担。
