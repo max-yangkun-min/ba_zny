@@ -414,8 +414,7 @@ function detectArch(): string {
   return "amd64"
 }
 
-function platformForOs(os: OsTab): string {
-  const arch = detectArch()
+function platformForOs(os: OsTab, arch = detectArch()): string {
   switch (os) {
     case "macOS":
       return `darwin-${arch}`
@@ -426,7 +425,13 @@ function platformForOs(os: OsTab): string {
   }
 }
 
-function getInstructions(os: OsTab, serverOrigin: string, key: string) {
+function getInstructions(os: OsTab, serverOrigin: string, key: string, arch = detectArch()) {
+  const platform = platformForOs(os, arch)
+  const binaryName = os === "Windows" ? "blade.exe" : "blade"
+  const downloadUrl = `${serverOrigin}/api/daemon/download/${platform}`
+  const downloadCmd = os === "Windows"
+    ? `powershell -ExecutionPolicy Bypass -Command "Invoke-WebRequest -Uri '${downloadUrl}' -OutFile '${binaryName}'"`
+    : `curl -L ${downloadUrl} -o ${binaryName}`
   const runCmd = os === "Windows"
     ? `blade.exe daemon connect --backend ${serverOrigin} --key ${key}`
     : `./blade daemon connect --backend ${serverOrigin} --key ${key}`
@@ -435,7 +440,9 @@ function getInstructions(os: OsTab, serverOrigin: string, key: string) {
     case "macOS":
       return {
         setup: [
-          "# 解除 macOS 隔离",
+          "# 下载blade运行时",
+          downloadCmd,
+          "# 解除macOS隔离",
           "xattr -d com.apple.quarantine ./blade",
           "# 添加执行权限",
           "chmod +x ./blade",
@@ -445,6 +452,8 @@ function getInstructions(os: OsTab, serverOrigin: string, key: string) {
     case "Linux":
       return {
         setup: [
+          "# 下载blade运行时",
+          downloadCmd,
           "# 添加执行权限",
           "chmod +x ./blade",
         ],
@@ -452,11 +461,15 @@ function getInstructions(os: OsTab, serverOrigin: string, key: string) {
       }
     case "Windows":
       return {
-        setup: [],
+        setup: [
+          "# 下载blade运行时",
+          downloadCmd,
+        ],
         run: runCmd,
       }
   }
 }
+
 
 function PlatformInstructions({ serverOrigin, daemonKey }: { serverOrigin: string; daemonKey: string }) {
   const currentOs = detectPlatform().startsWith("darwin") ? "macOS"
@@ -488,7 +501,7 @@ function PlatformInstructions({ serverOrigin, daemonKey }: { serverOrigin: strin
             className="inline-flex items-center gap-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
           >
             <Download size={10} />
-            下载blade
+            下载blade运行时
           </a>
           <button
             type="button"
@@ -544,13 +557,13 @@ function OtherPlatformSection({
   serverOrigin: string
   daemonKey: string
 }) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(true)
   const [selectedOs, setSelectedOs] = useState<OsTab>("Linux")
   const [selectedArch, setSelectedArch] = useState("amd64")
   const [copied, setCopied] = useState(false)
 
   const targetPlatformKey = `${selectedOs === "macOS" ? "darwin" : selectedOs === "Windows" ? "windows" : "linux"}-${selectedArch}`
-  const { setup, run } = getInstructions(selectedOs, serverOrigin, daemonKey)
+  const { setup, run } = getInstructions(selectedOs, serverOrigin, daemonKey, selectedArch)
   const allText = [...setup, "# 启动", run].join("\n")
 
   const handleCopy = async () => {
@@ -592,10 +605,10 @@ function OtherPlatformSection({
             <a
               href={`/api/daemon/download/${targetPlatformKey}`}
               download
-              className="inline-flex items-center gap-1 rounded border border-[hsl(var(--border))] px-2 py-1 text-[11px] text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))]"
+              className="inline-flex items-center gap-1 text-[11px] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
             >
               <Download size={10} />
-              下载
+              下载blade运行时
             </a>
             <button
               type="button"
