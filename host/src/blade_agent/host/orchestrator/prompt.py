@@ -567,12 +567,20 @@ class PromptBuilder:
         )
 
     @staticmethod
-    def _build_cwd_info(cwd: str | None, *, is_daemon: bool | None = None) -> str:
+    def _build_cwd_info(cwd: str | None, *, is_daemon: bool | None = None, daemon_os: str | None = None) -> str:
         if not cwd:
             return ""
         if is_daemon is None:
             is_daemon = not cwd.startswith("$HOME/") and not cwd.startswith("/root/") and not cwd.startswith("/root")
-        if is_daemon:
+        if daemon_os is None and is_daemon and len(cwd) >= 3 and cwd[1] == ":" and cwd[2] in ("/", "\\"):
+            daemon_os = "windows"
+        if is_daemon and daemon_os == "windows":
+            env_desc = (
+                "命令在本地 Windows 运行时执行，使用 PowerShell。\n"
+                "请使用 PowerShell 语法而非 bash 语法（如 `Get-ChildItem` 替代 `ls`，`Get-Content` 替代 `cat`）。\n"
+                "路径使用 Windows 格式（如 `C:\\Users\\...`）。"
+            )
+        elif is_daemon:
             env_desc = "Bash 命令在本地 daemon 运行时执行。"
         else:
             env_desc = "Bash 命令在 Docker 沙盒内执行，`$HOME` 的绝对路径为 `/root`。"

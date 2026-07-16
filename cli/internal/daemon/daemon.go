@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -341,7 +342,7 @@ func (s *Server) executeCommand(params executeCommandParams) (map[string]any, er
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec*float64(time.Second)))
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "bash", "-lc", command)
+	cmd := shellCommand(ctx, command)
 	cmd.Dir = dir
 	cmd.Env = os.Environ()
 	for k, v := range params.Env {
@@ -405,6 +406,21 @@ func under(path string, root string) bool {
 		return false
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func shellCommand(ctx context.Context, command string) *exec.Cmd {
+	if runtime.GOOS == "windows" {
+		return exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-Command", command)
+	}
+	shell := "bash"
+	if p, err := exec.LookPath("bash"); err != nil {
+		if p2, err2 := exec.LookPath("sh"); err2 == nil {
+			shell = p2
+		}
+	} else {
+		shell = p
+	}
+	return exec.CommandContext(ctx, shell, "-lc", command)
 }
 
 func errorResponse(err error) response {
