@@ -428,11 +428,12 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 			if pages[0].ID == lastActive {
 				continue
 			}
-			first := lastActive == ""
 			lastActive = pages[0].ID
-			if first {
-				continue // 首次仅记录基线，避免刚连上就跳一下
-			}
+			// (重)连时也广播当前 active tab，让面板同步到 agent 正在操作的标签。
+			// 曾有 first 抑制（首 tick 只记基线不广播，避免"刚连上跳一下"），但会导致：
+			// 面板连上时 agent 已开了别的 tab（pages[0] 已不是面板 target）→ watcher 把
+			// 它记成基线却不广播 → 面板卡在旧 tab 不跟随（实测：第一次不跳、手动点一下
+			// 后续全对）。前端对 msg.id===target 去重，target 已一致的正常连接不会多跳。
 			list := make([]map[string]any, 0, len(pages))
 			for _, p := range pages {
 				list = append(list, map[string]any{"id": p.ID, "title": p.Title, "url": p.URL})
