@@ -362,6 +362,7 @@ class DockerBackgroundMixin:
                 await asyncio.to_thread(
                     container.exec_run,
                     cmd=["kill", "-TERM", "--", f"-{pgid}"],
+                    workdir=self.CONTAINER_SESSION_DIR,
                 )
             except Exception as exc:
                 logger.debug("发送 SIGTERM 到进程组 %d 失败: %s", pgid, exc)
@@ -372,11 +373,13 @@ class DockerBackgroundMixin:
                 exit_code, _ = await asyncio.to_thread(
                     container.exec_run,
                     cmd=["kill", "-0", "--", f"-{pgid}"],
+                    workdir=self.CONTAINER_SESSION_DIR,
                 )
                 if exit_code == 0:
                     await asyncio.to_thread(
                         container.exec_run,
                         cmd=["kill", "-9", "--", f"-{pgid}"],
+                        workdir=self.CONTAINER_SESSION_DIR,
                     )
             except Exception:
                 pass
