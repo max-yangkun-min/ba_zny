@@ -132,6 +132,26 @@ func TestResolvePathAllowsReadOnlyRootsForReadsOnly(t *testing.T) {
 	}
 }
 
+func TestReadFileAllowsPathOutsideConfiguredRoots(t *testing.T) {
+	workspace := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("outside"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{
+		workspace: workspace,
+		home:      filepath.Join(workspace, "home"),
+	}
+
+	data, err := server.readFile(outside)
+	if err != nil {
+		t.Fatalf("read outside path: %v", err)
+	}
+	if string(data) != "outside" {
+		t.Fatalf("unexpected content: %q", data)
+	}
+}
+
 func TestBladeHomeResolvesLocalPaths(t *testing.T) {
 	workspace := t.TempDir()
 	bladeHome := filepath.Join(t.TempDir(), ".blade")

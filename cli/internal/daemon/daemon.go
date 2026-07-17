@@ -284,10 +284,15 @@ func (s *Server) writeFile(params writeFileParams) error {
 }
 
 func (s *Server) readFile(rawPath string) ([]byte, error) {
-	path, err := s.resolvePath(rawPath, true)
-	if err != nil {
-		return nil, err
+	text := strings.TrimSpace(rawPath)
+	if text == "" {
+		text = "."
 	}
+	path := text
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(s.workspace, path)
+	}
+	path = filepath.Clean(path)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err

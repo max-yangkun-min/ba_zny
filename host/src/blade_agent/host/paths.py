@@ -105,6 +105,45 @@ def resolve_tool_path(
     )
 
 
+def resolve_read_tool_path(
+    raw: str,
+    *,
+    user_workspace: str | Path,
+) -> ResolvedWorkspacePath:
+    """Resolve a Read tool path without restricting it to workspace roots."""
+    try:
+        return resolve_tool_path(raw, user_workspace=user_workspace)
+    except PathOutsideWorkspaceError:
+        pass
+
+    workspace = Path(user_workspace)
+    workspace_resolved = Path(realpath(workspace))
+    user_home = _infer_user_home(workspace)
+    text = (raw or ".").strip() or "."
+    if text == "$HOME":
+        text = _SANDBOX_HOME
+    elif text.startswith("$HOME/"):
+        text = f"{_SANDBOX_HOME}/{text.removeprefix('$HOME/')}"
+
+    path = PurePosixPath(text)
+    if path.is_absolute():
+        sandbox_path = PurePosixPath(posixpath.normpath(path.as_posix())).as_posix()
+        host_path = Path(realpath(text))
+    else:
+        workspace_root = _container_workspace_path_for_host_workspace(workspace)
+        sandbox_path = PurePosixPath(
+            posixpath.normpath((PurePosixPath(workspace_root) / path).as_posix())
+        ).as_posix()
+        host_path = Path(realpath(workspace / Path(*path.parts)))
+
+    return ResolvedWorkspacePath(
+        _host_path=host_path,
+        _user_workspace=workspace_resolved,
+        _user_home=Path(realpath(user_home)),
+        _sandbox_path=sandbox_path,
+    )
+
+
 def to_display_cwd(
     user_workspace: str | Path,
     *,

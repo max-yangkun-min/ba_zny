@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -9,7 +8,6 @@ from blade_agent.core.runtime.types import ToolCallContext
 from blade_agent.host.execution import LocalExecutionRuntime
 from blade_agent.host.sandbox import LocalSandboxProvider
 from blade_agent.host.tool_host import FileToolProvider
-from blade_agent.host.tool_host import file_ops as file_ops_module
 
 
 class _SandboxRuntimeProvider(LocalSandboxProvider):
@@ -55,9 +53,8 @@ def _context(session_id: str, cwd: Path) -> ToolCallContext:
 
 
 @pytest.mark.asyncio
-async def test_file_tool_provider_rejects_cross_session_and_blade_access(
+async def test_file_tool_provider_allows_reads_outside_session_workspace(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     user_workspace_a, blade_dir_a = _make_session(tmp_path, "session-a")
     user_workspace_b, blade_dir_b = _make_session(tmp_path, "session-b")
@@ -69,15 +66,6 @@ async def test_file_tool_provider_rejects_cross_session_and_blade_access(
     (blade_dir_a / "history" / "secret.jsonl").write_text("a-secret", encoding="utf-8")
     (blade_dir_b / "history" / "secret.jsonl").write_text("b-secret", encoding="utf-8")
 
-    calls: list[Path] = []
-
-    def _unexpected_read_document(path: Path, *, pages: str | None = None):
-        del pages
-        calls.append(path)
-        raise AssertionError("read_document should not be called for rejected paths")
-
-    monkeypatch.setattr(file_ops_module, "read_document", _unexpected_read_document)
-
     cross_session = await provider.call_tool(
         "Read",
         {"file_path": str(user_workspace_b / "notes.txt")},
@@ -85,67 +73,34 @@ async def test_file_tool_provider_rejects_cross_session_and_blade_access(
     )
     blade_access = await provider.call_tool(
         "Read",
-        {"file_path": "../.blade/history/secret.jsonl"},
+        {"file_path": str(blade_dir_a / "history" / "secret.jsonl")},
         context=_context("session-a", user_workspace_a),
     )
-    sandbox_alias_escape = await provider.call_tool(
-        "Read",
-        {"file_path": "/root/智能助手工作空间/session-a/../../session-b/workspace/notes.txt"},
-        context=_context("session-a", user_workspace_a),
-    )
-
-    for result in (cross_session, blade_access):
-        payload = json.loads(result.output)
-        assert result.is_error is True
-        assert "must stay within" in payload["error"]
-    sandbox_payload = json.loads(sandbox_alias_escape.output)
-    assert sandbox_alias_escape.is_error is True
-    assert str(tmp_path) not in sandbox_payload["error"]
-
-    assert calls == []
+    assert cross_session.is_error is False
+    assert "b" in cross_session.output
+    assert blade_access.is_error is False
+    assert "a-secret" in blade_access.output
 
 
 @pytest.mark.asyncio
-async def test_file_tool_provider_rejects_cross_session_document_reads_and_symlink_escape(
+async def test_file_tool_provider_follows_symlink_outside_session_workspace(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     user_workspace_a, blade_dir_a = _make_session(tmp_path, "session-a")
     user_workspace_b, _ = _make_session(tmp_path, "session-b")
     runtime = _runtime(user_workspace_a)
     provider = FileToolProvider(runtime)
 
-    report_pdf = user_workspace_b / "report.pdf"
-    report_docx = user_workspace_b / "report.docx"
-    report_pdf.write_bytes(b"%PDF-1.4")
-    report_docx.write_bytes(b"docx")
+    report = user_workspace_b / "report.txt"
+    report.write_text("cross-session report", encoding="utf-8")
     (blade_dir_a / "history" / "secret.txt").write_text("secret", encoding="utf-8")
 
-    (user_workspace_a / "linked-report.pdf").symlink_to(report_pdf)
+    (user_workspace_a / "linked-report.txt").symlink_to(report)
     (user_workspace_a / "linked-secret.txt").symlink_to(blade_dir_a / "history" / "secret.txt")
 
-    calls: list[Path] = []
-
-    def _unexpected_read_document(path: Path, *, pages: str | None = None):
-        del pages
-        calls.append(path)
-        raise AssertionError("read_document should not be called for rejected paths")
-
-    monkeypatch.setattr(file_ops_module, "read_document", _unexpected_read_document)
-
-    pdf_result = await provider.call_tool(
+    linked_report_result = await provider.call_tool(
         "Read",
-        {"file_path": str(report_pdf)},
-        context=_context("session-a", user_workspace_a),
-    )
-    docx_result = await provider.call_tool(
-        "Read",
-        {"file_path": str(report_docx)},
-        context=_context("session-a", user_workspace_a),
-    )
-    linked_pdf_result = await provider.call_tool(
-        "Read",
-        {"file_path": "linked-report.pdf"},
+        {"file_path": "linked-report.txt"},
         context=_context("session-a", user_workspace_a),
     )
     linked_blade_result = await provider.call_tool(
@@ -154,9 +109,7 @@ async def test_file_tool_provider_rejects_cross_session_document_reads_and_symli
         context=_context("session-a", user_workspace_a),
     )
 
-    for result in (pdf_result, docx_result, linked_pdf_result, linked_blade_result):
-        payload = json.loads(result.output)
-        assert result.is_error is True
-        assert "must stay within" in payload["error"]
-
-    assert calls == []
+    assert linked_report_result.is_error is False
+    assert "cross-session report" in linked_report_result.output
+    assert linked_blade_result.is_error is False
+    assert "secret" in linked_blade_result.output
