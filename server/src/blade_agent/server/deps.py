@@ -79,6 +79,13 @@ _session_access_host_store: SessionAccessHostStore | None = None
 _session_service_route_store: SessionServiceRouteStore | None = None
 _socketio_server: "socketio.AsyncServer | None" = None
 _runtime_model_config_store: RuntimeModelConfigStore | None = None
+_pat_mint_locks_guard = threading.Lock()
+_pat_mint_locks: dict[str, threading.Lock] = {}
+
+
+def _pat_mint_lock(user_id: str) -> threading.Lock:
+    with _pat_mint_locks_guard:
+        return _pat_mint_locks.setdefault(user_id, threading.Lock())
 
 
 class RuntimeEnvStore:
@@ -874,27 +881,28 @@ def get_registry_pat_for_user(user_id: str, *, bearer_token: str | None = None) 
     签发内存 PAT。
     """
     store = _api_key_store
-    stored = store.first_active_v3_plaintext(user_id) if store is not None else None
-    if stored is not None:
-        return stored
+    with _pat_mint_lock(user_id):
+        stored = store.first_active_v3_plaintext(user_id) if store is not None else None
+        if stored is not None:
+            return stored
 
-    plaintext = _mint_session_pat(user_id, bearer_token=bearer_token)
-    if plaintext is None or store is None:
+        plaintext = _mint_session_pat(user_id, bearer_token=bearer_token)
+        if plaintext is None or store is None:
+            return plaintext
+
+        # Socket authentication may be the first authenticated request for a user
+        # (for example a client connecting directly with a blade-oauth PAT). Keep
+        # the minted PAT so session-scoped chat, compaction, title, and memory tasks
+        # can resolve the same user credential after the connect request ends.
+        try:
+            store.create_with_plaintext(user_id, AUTO_CREATED_KEY_NAME, plaintext)
+        except (ApiKeyQuotaExceeded, ApiKeyAlreadyExists):
+            raced = store.first_active_v3_plaintext(user_id)
+            if raced is not None:
+                return raced
+        except Exception:
+            logger.warning("failed to persist user PAT for %s", user_id, exc_info=True)
         return plaintext
-
-    # Socket authentication may be the first authenticated request for a user
-    # (for example a client connecting directly with a blade-oauth PAT). Keep
-    # the minted PAT so session-scoped chat, compaction, title, and memory tasks
-    # can resolve the same user credential after the connect request ends.
-    try:
-        store.create_with_plaintext(user_id, AUTO_CREATED_KEY_NAME, plaintext)
-    except (ApiKeyQuotaExceeded, ApiKeyAlreadyExists):
-        raced = store.first_active_v3_plaintext(user_id)
-        if raced is not None:
-            return raced
-    except Exception:
-        logger.warning("failed to persist user PAT for %s", user_id, exc_info=True)
-    return plaintext
 
 
 def build_registry_auth_headers(auth_user: AuthenticatedUser) -> dict[str, str] | None:
