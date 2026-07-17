@@ -41,8 +41,6 @@ _tool_guidance_cache_lock = threading.Lock()
 
 
 DEFAULT_BASE_PROMPT_COMMON = """\
-你是一个智能助手，能够理解用户意图并使用工具完成任务。
-
 ## 行为约束
 
 - 不要在开场时调用任何工具来"检查状态"，只在确实需要信息时才调用

@@ -10,7 +10,6 @@ from blade_agent.host.solutions import BizRole, Solution, SolutionRegistry, comp
 
 def test_general_chat_uses_platform_default_prompt() -> None:
     solution = SolutionRegistry.scan_builtin().get("general_chat")
-    identity = "你是一个智能助手，能够理解用户意图并使用工具完成任务。"
     result = PromptBuilder().build_prompt(
         mode=ModeSpec(id=ModeId.EXECUTING, title="执行", prompt="mode prompt"),
         solution=solution,
@@ -20,8 +19,8 @@ def test_general_chat_uses_platform_default_prompt() -> None:
         today=date(2026, 7, 15),
     )
 
-    assert result.system_prompt.count(identity) == 1
     assert "## 行为约束" in result.system_prompt
+    assert "Blade 平台能力统一通过 `blade` CLI 提供" in result.system_prompt
     assert "mode prompt" in result.system_prompt
 
 

@@ -635,7 +635,8 @@ def test_engine_default_session_uses_general_chat_solution(tmp_path: Path) -> No
     # general_chat 保持空快照并继续使用平台默认 prompt。
     assert snapshot["prompt_source"] == ""
     system_prompt, _model, _thinking = engine._build_session_prompt_context(session_id)
-    assert system_prompt.count("你是一个智能助手") == 1
+    assert "## 行为约束" in system_prompt
+    assert "Blade 平台能力统一通过 `blade` CLI 提供" in system_prompt
 
 
 def test_engine_default_template_alias_uses_general_chat_solution(tmp_path: Path) -> None:

@@ -109,8 +109,6 @@ def search(self, query: str, top_k: int = 10) -> list[SkillMeta]:
 
 ```python
 EXECUTOR_SYSTEM_PROMPT = """\
-你是一个智能助手，能够理解用户意图并使用工具完成任务。
-
 ## 行为约束
 
 - 不要在开场时调用任何工具来"检查状态"，只在确实需要信息时才调用
