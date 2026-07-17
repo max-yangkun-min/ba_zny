@@ -117,11 +117,12 @@ RUN --mount=type=cache,id=blade-sandbox-corefonts,target=/var/cache/msttcorefont
     echo "sandbox build step done: apt packages $(date -Is) elapsed=$((step_end - step_start))s"
 
 # 官方 Node.js 镜像已提供与当前架构匹配的二进制及 npm；仅复制所需文件，避免覆盖
-# Python 基础镜像中 /usr/local 下的其他工具。
+# Python 基础镜像中 /usr/local 下的其他工具。npm 与 npx 在官方镜像中是相对链接，
+# 需要在目标 stage 重建；逐文件 COPY 会解引用链接并破坏脚本的相对模块路径。
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
-COPY --from=node-runtime /usr/local/bin/npm /usr/local/bin/npm
-COPY --from=node-runtime /usr/local/bin/npx /usr/local/bin/npx
 COPY --from=node-runtime /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
+    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
 # 与仓库前端工具链保持一致。通过 npm 安装而非 Corepack，兼容内网 Nexus npm 代理。
 RUN npm install -g pnpm@10.33.0 --registry="${NPM_CONFIG_REGISTRY}" && \
