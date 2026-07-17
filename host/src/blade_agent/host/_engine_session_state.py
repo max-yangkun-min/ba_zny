@@ -237,7 +237,6 @@ class EngineSessionStateMixin:
         except Exception:
             await self._payload_log_store.unblock_session(session_id)
             raise
-        await self._payload_log_store.purge_blocked_session(session_id)
         return deleted
 
     def _cleanup_session_state(self, session_id: str) -> None:

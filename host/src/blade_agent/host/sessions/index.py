@@ -14,6 +14,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
 from .. import db
+from ..db_models import LlmCallMetric, LlmPayload
 from ..db_models import SessionExtraInfo as SessionExtraInfoRow
 from ..db_models import SessionExtraTaskIndex, SessionRow, SessionShare
 from ..solutions.constants import GENERAL_CHAT_SOLUTION_ID
@@ -828,6 +829,8 @@ class SessionIndex:
     def delete(self, session_id: str) -> bool:
         with self._lock, self._sessionmaker() as s:
             self._sequence_blocks.pop(session_id, None)
+            s.execute(sa.delete(LlmPayload).where(LlmPayload.session_id == session_id))
+            s.execute(sa.delete(LlmCallMetric).where(LlmCallMetric.session_id == session_id))
             result = s.execute(sa.delete(SessionRow).where(SessionRow.id == session_id))
             s.execute(sa.delete(SessionShare).where(SessionShare.session_id == session_id))
             s.execute(

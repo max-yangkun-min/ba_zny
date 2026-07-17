@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from blade_agent.host.sessions import PayloadLogStore, PayloadRecord, PayloadResponseSummary
 from blade_agent.host.sessions.index import SessionIndex
@@ -350,6 +351,35 @@ async def test_purge_waits_for_inflight_write_and_prevents_recreation(
     finally:
         allow_write.set()
         await store.aclose()
+
+
+def test_session_delete_rolls_back_payload_purge_on_failure(tmp_path: Path) -> None:
+    index = SessionIndex(tmp_path)
+    index.create("s1", "active", user_id="u1")
+    store = PayloadLogStore.for_workspace(tmp_path)
+    store._upsert_completed(_record("s1", "hello"), None, 1, None)  # noqa: SLF001
+    raw = sqlite3.connect(str(tmp_path / ".sessions.db"))
+    raw.execute(
+        """
+        CREATE TRIGGER fail_session_delete
+        BEFORE DELETE ON sessions
+        BEGIN
+            SELECT RAISE(ABORT, 'session delete failed');
+        END
+        """
+    )
+    raw.commit()
+    raw.close()
+
+    with pytest.raises(IntegrityError, match="session delete failed"):
+        index.delete("s1")
+
+    assert index.get("s1") is not None
+    assert len(store.list_payloads("s1")) == 1
+    assert store.query_cache_stats(
+        "2026-01-01T00:00:00+00:00",
+        "2027-01-01T00:00:00+00:00",
+    )["summary"]["total_requests"] == 1
 
 
 @pytest.mark.asyncio
