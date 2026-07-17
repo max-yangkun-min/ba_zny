@@ -444,7 +444,10 @@ export function RightPanel({
         setStoreTab("browser")
       } else if (useUiStore.getState().activeRightTab === "browser") {
         // 离开浏览器页签：把 store tab 切走，否则 activePlainTab 仍由 storeTab==="browser" 拉回浏览器。
-        setStoreTab("preview")
+        // 按目标页签映射：规划→situation，预览/代码→preview。不能一律切 preview——
+        // 否则下面 plainActivationRef 那个 effect 会因 activeRightTab==="preview" 清掉 planTabActive，
+        // 使「浏览器→规划」被弹回预览、点不中规划。
+        setStoreTab(next === "plan" ? "situation" : "preview")
       }
       if (next === "preview" || next === "code") {
         setFilePreviewMode(next === "code" ? "source" : "preview")
