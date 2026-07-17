@@ -116,6 +116,20 @@ class _TransportRetryingLLM(_CapturingLLM):
         return response
 
 
+class _CountingCapturingLLM(_CapturingLLM):
+    def __init__(self) -> None:
+        self.prepare_calls = 0
+
+    def prepare_history(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        config: LLMRequestConfig | None = None,
+    ) -> list[dict[str, Any]]:
+        self.prepare_calls += 1
+        return super().prepare_history(messages, config=config)
+
+
 @pytest.mark.asyncio
 async def test_payload_store_keeps_latest_request_per_agent(tmp_path: Path) -> None:
     store = PayloadLogStore.for_workspace(tmp_path)
@@ -170,7 +184,6 @@ async def test_payload_logging_client_records_final_provider_body(
     try:
         await client.complete([{"role": "user", "content": "hello"}], config=config)
         await store.aclose()
-
         [summary] = store.list_payloads("s1")
         assert summary["loop_name"] == "agent:12345678"
         detail = store.get_payload("s1", summary["id"])
@@ -190,6 +203,29 @@ async def test_payload_logging_client_records_final_provider_body(
             "total_cached_tokens": 6,
             "cache_hit_rate": 60.0,
         }
+    finally:
+        await store.aclose()
+
+
+@pytest.mark.asyncio
+async def test_payload_logging_client_does_not_prepare_captured_request_twice(
+    tmp_path: Path,
+) -> None:
+    store = PayloadLogStore.for_workspace(tmp_path)
+    inner = _CountingCapturingLLM()
+    client = PayloadLoggingLLMClient(inner, store)
+    config = LLMRequestConfig(
+        extra_headers=build_trace_headers("s1", "run-1", "root")
+    )
+    try:
+        await client.complete([{"role": "user", "content": "hello"}], config=config)
+        await store.aclose()
+
+        assert inner.prepare_calls == 0
+        [snapshot] = store.list_payloads("s1")
+        detail = store.get_payload("s1", snapshot["id"])
+        assert detail is not None
+        assert detail["request_body"]["model"] == "provider-model"
     finally:
         await store.aclose()
 

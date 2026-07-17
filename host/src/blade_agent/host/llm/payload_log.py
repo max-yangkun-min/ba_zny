@@ -40,7 +40,7 @@ class _ProviderAttempt:
 
 @dataclass(slots=True)
 class _RequestCapture:
-    body: dict[str, Any]
+    body: dict[str, Any] | None = None
     url: str | None = None
     attempts: list[_ProviderAttempt] = field(default_factory=list)
     current_attempt: _ProviderAttempt | None = None
@@ -152,14 +152,7 @@ class PayloadLoggingLLMClient:
         started = time.monotonic()
         started_at = datetime.now(timezone.utc).isoformat()
         model = (config.model if config is not None else None) or self._inner.default_model
-        logged_messages = self._inner.prepare_history(messages, config=inner_config)
-        capture = _RequestCapture(
-            body={
-                "model": model,
-                "messages": logged_messages,
-                "tools": tools or [],
-            }
-        )
+        capture = _RequestCapture()
         capture_token = _REQUEST_CAPTURE.set(capture)
         response: dict[str, Any] | None = None
         error: str | None = None
@@ -183,10 +176,15 @@ class PayloadLoggingLLMClient:
             if capture.current_attempt is not None:
                 capture_provider_response(response, error)
             _REQUEST_CAPTURE.reset(capture_token)
-            if not capture.attempts:
+            if session_id and not capture.attempts:
+                logged_messages = self._inner.prepare_history(messages, config=inner_config)
                 capture.attempts.append(
                     _ProviderAttempt(
-                        body=capture.body,
+                        body={
+                            "model": model,
+                            "messages": logged_messages,
+                            "tools": tools or [],
+                        },
                         url=capture.url,
                         started_at=started_at,
                         started=started,
