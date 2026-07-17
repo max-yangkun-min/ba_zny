@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils"
 import type { SessionInfo } from "@blade-hq/agent-kit/react"
-import { Loader2, MessageCircle, Pencil, Pin, PinOff, Trash2 } from "lucide-react"
+import { Loader2, MessagesSquare, Pencil, Pin, PinOff, Trash2 } from "lucide-react"
 import { useState, type MouseEvent as ReactMouseEvent } from "react"
 import {
   Popover,
@@ -121,7 +121,7 @@ export function HomeSessionItem({
       className={cn(
         "group flex w-full flex-col rounded-[9px] px-[9px] py-[8px] text-left transition-colors",
         !isEditing &&
-          "cursor-pointer text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] focus-visible:outline-none",
+          "cursor-pointer text-[hsl(var(--foreground)/0.72)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] focus-visible:outline-none",
         isActive && "bg-sidebar-item-active text-[hsl(var(--foreground))]",
       )}
       title={isEditing ? undefined : `${label} · ${statusMeta.label} · ${relativeTime}`}
@@ -159,14 +159,14 @@ export function HomeSessionItem({
                 aria-hidden="true"
               />
             ) : (
-              <MessageCircle
-                size={14}
+              <MessagesSquare
+                size={15}
                 className="shrink-0 text-[hsl(var(--muted-foreground))]"
                 aria-hidden="true"
               />
             )}
             <span
-              className={`min-w-0 flex-1 truncate leading-snug text-[hsl(var(--foreground))] ${SIDEBAR_HISTORY_ITEM_TEXT_CLASS}`}
+              className={`min-w-0 flex-1 truncate leading-snug ${SIDEBAR_HISTORY_ITEM_TEXT_CLASS}`}
             >
               <HighlightedText text={label} query={highlightQuery} />
             </span>

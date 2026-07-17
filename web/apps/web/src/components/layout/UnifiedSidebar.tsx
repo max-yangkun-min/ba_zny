@@ -14,18 +14,17 @@ import {
   Code2,
   Loader2,
   MessageSquarePlus,
-  PanelLeftClose,
-  PanelLeftOpen,
+  PanelLeft,
   Pin,
   Search,
   Upload,
-  X,
 } from "lucide-react"
-import { useDeferredValue, useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
 import { Link, useLocation } from "wouter"
 import { VersionBadge } from "../layout/VersionBadge"
 import { filterSessionsForList, groupSessionsByTime } from "../session/session-list-utils"
+import { SessionSearchDialog } from "../session/SessionSearchDialog"
 import { useSessionImport } from "../session/useSessionImport"
 import { HomeSessionItem } from "../home/HomeSessionItem"
 import { SidebarUserFooter } from "./SidebarUserFooter"
@@ -57,10 +56,7 @@ export function UnifiedSidebar({
   const pinSessionAction = useSessionStore((state) => state.pinSession)
   const deleteSessionAction = useSessionStore((state) => state.deleteSession)
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null)
-  const [searchQuery, setSearchQuery] = useState("")
-  const [searchOpen, setSearchOpen] = useState(false)
-  const deferredQuery = useDeferredValue(searchQuery)
-  const trimmedQuery = deferredQuery.trim()
+  const [searchDialogOpen, setSearchDialogOpen] = useState(false)
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
   const [titleDraft, setTitleDraft] = useState("")
   const [titleSaving, setTitleSaving] = useState(false)
@@ -72,19 +68,12 @@ export function UnifiedSidebar({
 
   const { data, isError, isFetchingNextPage, isPending, hasNextPage, fetchNextPage } =
     useInfiniteQuery({
-      queryKey: [
-        "sessions",
-        "home-sidebar",
-        user?.id ?? "anonymous",
-        "default",
-        trimmedQuery,
-      ],
+      queryKey: ["sessions", "home-sidebar", user?.id ?? "anonymous", "default"],
       queryFn: ({ pageParam }) =>
         sessionsApi.listSessionsPaginated({
           limit: SESSION_PAGE_SIZE,
           offset: pageParam,
           template_id_prefix: "default",
-          q: trimmedQuery || undefined,
         }),
       initialPageParam: 0,
       getNextPageParam: (lastPage, allPages) => {
@@ -110,10 +99,6 @@ export function UnifiedSidebar({
   const allLoadedSessions = useMemo(
     () => data?.pages.flatMap((page) => page.items) ?? [],
     [data?.pages],
-  )
-  const contentMatchTruncated = useMemo(
-    () => Boolean(trimmedQuery) && Boolean(data?.pages.some((page) => page.content_match_truncated)),
-    [data?.pages, trimmedQuery],
   )
   const sessions = useMemo(
     () => filterSessionsForList(allLoadedSessions, null),
@@ -177,13 +162,7 @@ export function UnifiedSidebar({
     const railButtonClass =
       "grid h-9 w-9 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
 
-    const expandAndFocusHistory = () => {
-      setSearchOpen(true)
-      onToggleMode?.()
-      window.setTimeout(() => {
-        document.querySelector<HTMLInputElement>('[aria-label="搜索历史记录"]')?.focus()
-      }, 180)
-    }
+    const openSearchDialog = () => setSearchDialogOpen(true)
 
     return (
       <aside className="flex h-full w-full flex-col items-center border-r border-sidebar-border bg-sidebar-bg px-1.5 py-3">
@@ -203,14 +182,14 @@ export function UnifiedSidebar({
           title="展开侧边栏"
           aria-label="展开侧边栏"
         >
-          <PanelLeftOpen size={16} aria-hidden="true" />
+          <PanelLeft size={16} aria-hidden="true" />
         </button>
         <Link href="/chat" className={railButtonClass} title="新建对话" aria-label="新建对话">
           <MessageSquarePlus size={17} aria-hidden="true" />
         </Link>
         <button
           type="button"
-          onClick={expandAndFocusHistory}
+          onClick={openSearchDialog}
           className={railButtonClass}
           title="搜索历史"
           aria-label="搜索历史"
@@ -225,6 +204,7 @@ export function UnifiedSidebar({
         </Link>
         <div className="flex-1" />
         <SidebarUserFooter variant="rail" />
+        <SessionSearchDialog open={searchDialogOpen} onClose={() => setSearchDialogOpen(false)} />
       </aside>
     )
   }
@@ -245,45 +225,27 @@ export function UnifiedSidebar({
         <div className="flex items-center gap-0.5">
           <button
             type="button"
-            onClick={() => {
-              setSearchOpen((open) => {
-                const next = !open
-                if (next) {
-                  window.setTimeout(() => {
-                    document.querySelector<HTMLInputElement>('[aria-label="搜索历史记录"]')?.focus()
-                  }, 0)
-                } else {
-                  setSearchQuery("")
-                }
-                return next
-              })
-            }}
-            className={cn(
-              "grid h-8 w-8 place-items-center rounded-lg transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
-              searchOpen
-                ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
-                : "text-[hsl(var(--muted-foreground))]",
-            )}
-            title="搜索历史"
-            aria-label="搜索历史"
-            aria-pressed={searchOpen}
+            onClick={() => setSearchDialogOpen(true)}
+            className="grid h-8 w-8 place-items-center rounded-lg text-[hsl(var(--foreground)/0.8)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+            title="搜索对话"
+            aria-label="搜索对话"
           >
-            <Search size={15} aria-hidden="true" />
+            <Search size={16} aria-hidden="true" />
           </button>
           <button
             type="button"
             onClick={onToggleMode}
-            className="grid h-8 w-8 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+            className="grid h-8 w-8 place-items-center rounded-lg text-[hsl(var(--foreground)/0.8)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
             title="收起侧边栏"
             aria-label="收起侧边栏"
           >
-            <PanelLeftClose size={15} aria-hidden="true" />
+            <PanelLeft size={16} aria-hidden="true" />
           </button>
         </div>
       </div>
 
       <nav className="mb-2.5 space-y-0.5 px-1">
-        <div className="group/new-chat flex items-center rounded-[9px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]">
+        <div className="group/new-chat flex items-center rounded-[9px] text-[hsl(var(--foreground)/0.8)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]">
           <Link
             href="/chat"
             className="flex min-w-0 flex-1 items-center gap-[11px] px-[9px] py-[9px] text-[14px] font-semibold"
@@ -313,7 +275,7 @@ export function UnifiedSidebar({
             "font-medium",
             location === "/projects" || location === "/projects/new" || location === "/studio/app-dev"
               ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
-              : "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
+              : "text-[hsl(var(--foreground)/0.8)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
           )}
         >
           <Code2 size={18} aria-hidden="true" />
@@ -331,7 +293,7 @@ export function UnifiedSidebar({
             "font-medium",
             location === "/scheduled"
               ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
-              : "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
+              : "text-[hsl(var(--foreground)/0.8)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
           )}
         >
           <CalendarClock size={18} aria-hidden="true" />
@@ -340,45 +302,7 @@ export function UnifiedSidebar({
       </nav>
 
       <section className="group/history flex min-h-0 flex-1 flex-col">
-        {searchOpen ? (
-          <div className="px-1 pb-2">
-            <label className={`flex items-center gap-2 rounded-lg border border-sidebar-border bg-sidebar-item-active px-2.5 py-1.5 text-[hsl(var(--muted-foreground))] transition-colors focus-within:border-[hsl(var(--ring))] focus-within:text-[hsl(var(--foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>
-              <span className="sr-only">搜索历史记录</span>
-              <Search size={14} aria-hidden="true" />
-              <input
-                type="search"
-                aria-label="搜索历史记录"
-                autoComplete="off"
-                spellCheck={false}
-                value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") {
-                    event.preventDefault()
-                    setSearchQuery("")
-                    setSearchOpen(false)
-                  }
-                }}
-                placeholder="搜索标题或聊过的内容…"
-                className="w-full min-w-0 bg-transparent outline-none placeholder:text-[hsl(var(--muted-foreground))]"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchQuery("")
-                  setSearchOpen(false)
-                }}
-                className="grid h-5 w-5 shrink-0 place-items-center rounded text-[hsl(var(--muted-foreground))] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
-                aria-label="关闭搜索"
-                title="关闭搜索"
-              >
-                <X size={13} aria-hidden="true" />
-              </button>
-            </label>
-          </div>
-        ) : null}
-
-        <div ref={setScrollRoot} className="min-h-0 flex-1 overflow-y-auto pr-1">
+        <div ref={setScrollRoot} className="hover-scrollbar min-h-0 flex-1 overflow-y-auto pr-1">
           {isPending ? (
             <div className="space-y-1">
               {Array.from({ length: 5 }).map((_, index) => (
@@ -398,7 +322,7 @@ export function UnifiedSidebar({
             <div className="space-y-2.5">
               {visibleSessionCount === 0 ? (
                 <div className={`px-2 py-2 text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>
-                  没有匹配的对话
+                  暂无历史会话
                 </div>
               ) : (
                 groupedSessions.map((group) => (
@@ -421,7 +345,6 @@ export function UnifiedSidebar({
                           isEditing={editingSessionId === session.id}
                           titleDraft={titleDraft}
                           titleSaving={titleSaving}
-                          highlightQuery={trimmedQuery}
                           onNavigate={() => void navigate(`/chat/${session.id}`)}
                           onBeginEdit={() => beginEditTitle(session)}
                           onCancelEdit={cancelEditTitle}
@@ -435,23 +358,12 @@ export function UnifiedSidebar({
                   </div>
                 ))
               )}
-              {trimmedQuery && contentMatchTruncated ? (
-                <div
-                  className={`px-2 pt-1 text-[hsl(var(--muted-foreground))] ${SIDEBAR_SECONDARY_TEXT_CLASS}`}
-                >
-                  对话太多，已优先展示最近的匹配，可输入更具体的关键词缩小范围。
-                </div>
-              ) : null}
               {hasNextPage ? <div ref={loadMoreRef} className="h-1" aria-hidden="true" /> : null}
               {isFetchingNextPage ? (
                 <div className="flex items-center justify-center py-3 text-[hsl(var(--muted-foreground))]">
                   <Loader2 size={14} className="animate-spin" />
                 </div>
               ) : null}
-            </div>
-          ) : trimmedQuery ? (
-            <div className={`px-2 py-2 text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>
-              没有匹配的对话
             </div>
           ) : (
             <div className={`px-2 py-2 text-[hsl(var(--muted-foreground))] ${SIDEBAR_PRIMARY_TEXT_CLASS}`}>暂无历史会话</div>
@@ -464,6 +376,7 @@ export function UnifiedSidebar({
       </div>
 
       {sessionImport.input}
+      <SessionSearchDialog open={searchDialogOpen} onClose={() => setSearchDialogOpen(false)} />
     </aside>
   )
 }

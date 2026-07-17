@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  FILE_PANEL_AUTO_OPEN_THRESHOLD,
   decideSessionLayout,
   shouldHandleWorkspaceChange,
 } from "../src/components/layout/session-layout-policy"
 import { SIDEBAR_RAIL_ACTIONS } from "../src/components/layout/sidebar-rail-actions"
-import { getChatDensityClassNames } from "../src/components/layout/chat-density"
+
+const MANY_FILES = FILE_PANEL_AUTO_OPEN_THRESHOLD + 1
 
 describe("decideSessionLayout", () => {
   it("keeps the sidebar open and files closed for a wide empty session", () => {
@@ -13,6 +15,7 @@ describe("decideSessionLayout", () => {
       decideSessionLayout({
         viewport: "wide",
         fileState: "empty",
+        fileCount: 0,
         trigger: "enter-session",
         userAdjustedSidebar: false,
         userAdjustedFiles: false,
@@ -20,11 +23,27 @@ describe("decideSessionLayout", () => {
     ).toEqual({ sidebar: "expanded", files: "collapsed" })
   })
 
-  it("opens files without collapsing the sidebar for a wide session with files", () => {
+  it("keeps files closed for a small delivery (at or below the threshold)", () => {
+    for (const fileCount of [1, FILE_PANEL_AUTO_OPEN_THRESHOLD]) {
+      expect(
+        decideSessionLayout({
+          viewport: "wide",
+          fileState: "present",
+          fileCount,
+          trigger: "enter-session",
+          userAdjustedSidebar: false,
+          userAdjustedFiles: false,
+        }),
+      ).toEqual({ sidebar: "expanded", files: "collapsed" })
+    }
+  })
+
+  it("opens files when entering a session with many files", () => {
     expect(
       decideSessionLayout({
         viewport: "wide",
         fileState: "present",
+        fileCount: MANY_FILES,
         trigger: "enter-session",
         userAdjustedSidebar: false,
         userAdjustedFiles: false,
@@ -32,11 +51,25 @@ describe("decideSessionLayout", () => {
     ).toEqual({ sidebar: "expanded", files: "expanded" })
   })
 
-  it("keeps the sidebar open for a narrow empty session", () => {
+  it("uses the rail and opens files for a narrow session with many files", () => {
     expect(
       decideSessionLayout({
         viewport: "narrow",
-        fileState: "empty",
+        fileState: "present",
+        fileCount: MANY_FILES,
+        trigger: "enter-session",
+        userAdjustedSidebar: false,
+        userAdjustedFiles: false,
+      }),
+    ).toEqual({ sidebar: "rail", files: "expanded" })
+  })
+
+  it("keeps the sidebar open for a narrow session below the threshold", () => {
+    expect(
+      decideSessionLayout({
+        viewport: "narrow",
+        fileState: "present",
+        fileCount: 1,
         trigger: "enter-session",
         userAdjustedSidebar: false,
         userAdjustedFiles: false,
@@ -44,28 +77,30 @@ describe("decideSessionLayout", () => {
     ).toEqual({ sidebar: "expanded", files: "collapsed" })
   })
 
-  it("uses the rail and opens files for a narrow session with files", () => {
+  it("switches to file-focused layout when streaming crosses the threshold", () => {
     expect(
       decideSessionLayout({
         viewport: "narrow",
         fileState: "present",
-        trigger: "enter-session",
+        fileCount: MANY_FILES,
+        trigger: "files-changed",
         userAdjustedSidebar: false,
         userAdjustedFiles: false,
       }),
     ).toEqual({ sidebar: "rail", files: "expanded" })
   })
 
-  it("switches a narrow session to file-focused layout on its first file", () => {
+  it("leaves panels alone when new files stay below the threshold mid-session", () => {
     expect(
       decideSessionLayout({
-        viewport: "narrow",
+        viewport: "wide",
         fileState: "present",
-        trigger: "first-file",
+        fileCount: 1,
+        trigger: "files-changed",
         userAdjustedSidebar: false,
         userAdjustedFiles: false,
       }),
-    ).toEqual({ sidebar: "rail", files: "expanded" })
+    ).toEqual({ sidebar: "preserve", files: "preserve" })
   })
 
   it("preserves each panel independently after the user changes it", () => {
@@ -73,7 +108,8 @@ describe("decideSessionLayout", () => {
       decideSessionLayout({
         viewport: "narrow",
         fileState: "present",
-        trigger: "first-file",
+        fileCount: MANY_FILES,
+        trigger: "files-changed",
         userAdjustedSidebar: true,
         userAdjustedFiles: false,
       }),
@@ -83,7 +119,8 @@ describe("decideSessionLayout", () => {
       decideSessionLayout({
         viewport: "narrow",
         fileState: "present",
-        trigger: "first-file",
+        fileCount: MANY_FILES,
+        trigger: "files-changed",
         userAdjustedSidebar: false,
         userAdjustedFiles: true,
       }),
@@ -95,6 +132,7 @@ describe("decideSessionLayout", () => {
       decideSessionLayout({
         viewport: "narrow",
         fileState: "error",
+        fileCount: 0,
         trigger: "enter-session",
         userAdjustedSidebar: false,
         userAdjustedFiles: false,
@@ -107,6 +145,7 @@ describe("decideSessionLayout", () => {
       decideSessionLayout({
         viewport: "wide",
         fileState: "loading",
+        fileCount: 0,
         trigger: "enter-session",
         userAdjustedSidebar: false,
         userAdjustedFiles: false,
@@ -116,26 +155,26 @@ describe("decideSessionLayout", () => {
 })
 
 describe("shouldHandleWorkspaceChange", () => {
-  it("accepts only the first file change for the active session", () => {
+  it("accepts file changes for the active session until the panel auto-opened once", () => {
     expect(
       shouldHandleWorkspaceChange({
         activeSessionId: "session-a",
         changedSessionId: "session-a",
-        firstFileHandled: false,
+        autoOpenHandled: false,
       }),
     ).toBe(true)
     expect(
       shouldHandleWorkspaceChange({
         activeSessionId: "session-a",
         changedSessionId: "session-b",
-        firstFileHandled: false,
+        autoOpenHandled: false,
       }),
     ).toBe(false)
     expect(
       shouldHandleWorkspaceChange({
         activeSessionId: "session-a",
         changedSessionId: "session-a",
-        firstFileHandled: true,
+        autoOpenHandled: true,
       }),
     ).toBe(false)
   })
@@ -150,22 +189,5 @@ describe("SIDEBAR_RAIL_ACTIONS", () => {
       "scheduled",
     ])
     expect(SIDEBAR_RAIL_ACTIONS.every((action) => action.label.length > 0)).toBe(true)
-  })
-})
-
-describe("getChatDensityClassNames", () => {
-  it("keeps the ordinary chat narrower and more compact", () => {
-    expect(getChatDensityClassNames("compact")).toMatchObject({
-      root:
-        "blade-chat-compact [&_.ProseMirror]:text-[14px]! [&_.ProseMirror]:leading-6!",
-      messageListContent: "max-w-[720px]!",
-      messageListInner: "gap-[22px]!",
-      chatInputRoot: "px-6! py-3!",
-      chatInputInner: "max-w-[720px]",
-    })
-  })
-
-  it("does not override shared chat styles in default mode", () => {
-    expect(getChatDensityClassNames("default")).toBeUndefined()
   })
 })

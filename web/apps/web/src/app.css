@@ -734,6 +734,30 @@ body {
   height: 6px;
 }
 
+/* 悬停才显示滚动条（侧栏历史区等）：滑轨常驻占位避免布局抖动，thumb 默认透明。
+   !important 用于压过上面按主题写的全局 thumb/track 颜色。 */
+.hover-scrollbar {
+  scrollbar-color: transparent transparent;
+}
+.hover-scrollbar:hover {
+  scrollbar-color: hsl(220 8% 72% / 0.6) transparent;
+}
+.hover-scrollbar::-webkit-scrollbar-track {
+  background: transparent !important;
+}
+.hover-scrollbar::-webkit-scrollbar-thumb {
+  background: transparent !important;
+}
+.hover-scrollbar:hover::-webkit-scrollbar-thumb {
+  background: hsl(220 8% 72% / 0.6) !important;
+}
+[data-theme="dark"] .hover-scrollbar:hover {
+  scrollbar-color: hsl(222 12% 28% / 0.6) transparent;
+}
+[data-theme="dark"] .hover-scrollbar:hover::-webkit-scrollbar-thumb {
+  background: hsl(222 12% 28% / 0.6) !important;
+}
+
 ::-webkit-scrollbar-track {
   background: hsl(220 14% 92% / 0.3);
   border-radius: 3px;

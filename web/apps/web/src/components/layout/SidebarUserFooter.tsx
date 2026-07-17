@@ -117,23 +117,23 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
             </button>
           </PopoverTrigger>
         ) : (
-          // 原型形态：头像 + 名字为静态行，仅右侧「⋯」按钮打开账号菜单。
-          <div className="flex items-center gap-2.5 px-1.5 py-0.5">
-            {avatar}
-            <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-[hsl(var(--foreground))]">
-              {displayName}
-            </span>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]"
-                title="账号详情"
-                aria-label={`账号详情：${displayName}`}
-              >
+          // 原型形态：头像 + 名字 + 「⋯」，整行都可点击打开账号菜单。
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="group/account flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-sidebar-item-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]"
+              title="账号详情"
+              aria-label={`账号详情：${displayName}`}
+            >
+              {avatar}
+              <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-[hsl(var(--foreground))]">
+                {displayName}
+              </span>
+              <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors group-hover/account:text-[hsl(var(--foreground))]">
                 <MoreHorizontal size={17} aria-hidden="true" />
-              </button>
-            </PopoverTrigger>
-          </div>
+              </span>
+            </button>
+          </PopoverTrigger>
         )}
         {menu}
       </Popover>

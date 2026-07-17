@@ -6,7 +6,7 @@ import {
   PanelGroup,
   PanelResizeHandle,
 } from "react-resizable-panels"
-import { PanelLeftClose, PanelLeftOpen } from "lucide-react"
+import { PanelLeft } from "lucide-react"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { UnifiedHeader } from "./UnifiedHeader"
 import { UnifiedSidebar } from "./UnifiedSidebar"
@@ -133,7 +133,7 @@ export function UnifiedShell({
           aria-label={sidebarCollapsed ? "显示左侧栏" : "隐藏左侧栏"}
           onClick={toggleSidebar}
         >
-          {sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+          <PanelLeft size={16} />
         </button>
       )}
     </div>

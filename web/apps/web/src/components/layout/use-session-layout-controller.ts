@@ -4,8 +4,10 @@ import { useQuery } from "@tanstack/react-query"
 import { useCallback, useEffect, useRef, useState } from "react"
 import {
   decideSessionLayout,
+  FILE_PANEL_AUTO_OPEN_THRESHOLD,
   shouldHandleWorkspaceChange,
   type SessionFileState,
+  type SessionLayoutTrigger,
 } from "./session-layout-policy"
 import type { SidebarMode } from "./UnifiedShell"
 
@@ -17,7 +19,8 @@ interface WorkspaceFilesChangedDetail {
 interface LayoutRuntimeState {
   sessionId: string | null
   initialized: boolean
-  firstFileHandled: boolean
+  /** 文件区已因超过阈值自动展开过；此后文件事件不再改布局（需求 10.5）。 */
+  autoOpenHandled: boolean
   userAdjustedSidebar: boolean
   userAdjustedFiles: boolean
 }
@@ -25,7 +28,7 @@ interface LayoutRuntimeState {
 const INITIAL_RUNTIME_STATE: LayoutRuntimeState = {
   sessionId: null,
   initialized: false,
-  firstFileHandled: false,
+  autoOpenHandled: false,
   userAdjustedSidebar: false,
   userAdjustedFiles: false,
 }
@@ -46,11 +49,12 @@ export function useSessionLayoutController(sessionId: string | null) {
   })
 
   const applyLayout = useCallback(
-    (fileState: SessionFileState, trigger: "enter-session" | "first-file" | "viewport-change") => {
+    (fileState: SessionFileState, fileCount: number, trigger: SessionLayoutTrigger) => {
       const runtime = runtimeRef.current
       const decision = decideSessionLayout({
         viewport: isNarrow ? "narrow" : "wide",
         fileState,
+        fileCount,
         trigger,
         userAdjustedSidebar: runtime.userAdjustedSidebar,
         userAdjustedFiles: runtime.userAdjustedFiles,
@@ -64,6 +68,9 @@ export function useSessionLayoutController(sessionId: string | null) {
           setActiveRightTab("preview")
         }
         setRightPanelCollapsed(decision.files === "collapsed")
+      }
+      if (decision.files === "expanded") {
+        runtimeRef.current.autoOpenHandled = true
       }
     },
     [isNarrow, setActiveRightTab, setRightPanelCollapsed],
@@ -87,21 +94,21 @@ export function useSessionLayoutController(sessionId: string | null) {
   useEffect(() => {
     if (!sessionId || runtimeRef.current.initialized || fileQuery.isLoading) return
 
+    const fileCount = fileQuery.data?.length ?? 0
     const fileState: SessionFileState = fileQuery.isError
       ? "error"
-      : (fileQuery.data?.length ?? 0) > 0
+      : fileCount > 0
         ? "present"
         : "empty"
-    applyLayout(fileState, "enter-session")
+    applyLayout(fileState, fileCount, "enter-session")
     runtimeRef.current.initialized = true
-    runtimeRef.current.firstFileHandled = fileState === "present"
   }, [applyLayout, fileQuery.data, fileQuery.isError, fileQuery.isLoading, sessionId])
 
   useEffect(() => {
     const runtime = runtimeRef.current
     if (!runtime.initialized) return
-    const fileState: SessionFileState = (fileQuery.data?.length ?? 0) > 0 ? "present" : "empty"
-    applyLayout(fileState, "viewport-change")
+    const fileCount = fileQuery.data?.length ?? 0
+    applyLayout(fileCount > 0 ? "present" : "empty", fileCount, "viewport-change")
   }, [applyLayout, fileQuery.data])
 
   useEffect(() => {
@@ -112,17 +119,18 @@ export function useSessionLayoutController(sessionId: string | null) {
         !shouldHandleWorkspaceChange({
           activeSessionId: sessionId,
           changedSessionId: detail?.sessionId ?? null,
-          firstFileHandled: runtime.firstFileHandled,
+          autoOpenHandled: runtime.autoOpenHandled,
         })
       ) {
         return
       }
 
       void fileQuery.refetch().then((result) => {
-        if (runtimeRef.current.sessionId !== sessionId || runtimeRef.current.firstFileHandled) return
-        if ((result.data?.length ?? 0) === 0) return
-        applyLayout("present", "first-file")
-        runtimeRef.current.firstFileHandled = true
+        if (runtimeRef.current.sessionId !== sessionId || runtimeRef.current.autoOpenHandled) return
+        const fileCount = result.data?.length ?? 0
+        // 未过阈值时留给文件交付卡片提示，不动布局。
+        if (fileCount <= FILE_PANEL_AUTO_OPEN_THRESHOLD) return
+        applyLayout("present", fileCount, "files-changed")
       })
     }
 

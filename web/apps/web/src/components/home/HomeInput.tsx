@@ -39,13 +39,13 @@ import {
   ArrowUp,
   Brain,
   Code2,
-  Cpu,
   FolderUp,
   Lightbulb,
   Mic,
   MicOff,
   Paperclip,
   Plus,
+  Sparkles,
   X,
 } from "lucide-react"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
@@ -579,7 +579,7 @@ export function HomeInput({
     <>
       <div className="flex w-full flex-col gap-3">
         <div
-          className={`flex w-full flex-col gap-3 rounded-[18px] border bg-[hsl(var(--background))] px-4 py-3.5 shadow-[0_12px_30px_-22px_rgba(15,23,42,0.32)] transition-[box-shadow,border-color] duration-300 ${
+          className={`flex w-full flex-col gap-3 rounded-[18px] border bg-[hsl(var(--background))] px-4 py-3.5 transition-[box-shadow,border-color] duration-300 ${
             isRecording
               ? "border-emerald-400/70! shadow-[0_0_0_3px_rgba(52,211,153,0.18),0_0_24px_rgba(52,211,153,0.28)]"
               : "border-[hsl(var(--border))]"
@@ -716,7 +716,7 @@ export function HomeInput({
                   />
                 ) : null}
                 <div className="flex items-center gap-2 px-3 py-2">
-                  <Cpu size={14} className="text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
+                  <Sparkles size={14} aria-hidden="true" />
                   <span className="shrink-0">模型</span>
                   <ModelSelector
                     value={selectedModel}

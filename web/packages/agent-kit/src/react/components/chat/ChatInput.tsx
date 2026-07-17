@@ -1027,9 +1027,9 @@ function HelpPopover({
       <button
         type="button"
         aria-label="查看输入提示"
-        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
       >
-        <CircleHelp size={13} />
+        <CircleHelp size={19} />
       </button>
       <div className="pointer-events-auto absolute bottom-full right-0 z-30 hidden pb-2 group-hover/help:block group-focus-within/help:block">
         <div className="min-w-64 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-3 text-left text-[11px] leading-5 text-[hsl(var(--popover-foreground))] shadow-lg">
@@ -2016,7 +2016,7 @@ export function ChatInput({
             }}
           >
             <div
-              className={`overflow-visible rounded-2xl border bg-[hsl(var(--card))] transition-[box-shadow,border-color] duration-300 ${
+              className={`overflow-visible rounded-[22px] border bg-[hsl(var(--card))] transition-[box-shadow,border-color] duration-300 ${
                 isRecording
                   ? "border-emerald-400/70! shadow-[0_0_0_3px_rgba(52,211,153,0.18),0_0_24px_rgba(52,211,153,0.28)]"
                   : dragging
@@ -2130,13 +2130,14 @@ export function ChatInput({
             ) : null}
             <div className="relative">
               {input.length === 0 && (
-                <div className="pointer-events-none absolute left-4 top-3 text-sm leading-relaxed text-[hsl(var(--muted-foreground))]">
+                <div className="pointer-events-none absolute left-4 top-3 text-sm leading-relaxed text-[hsl(var(--muted-foreground)/0.6)]">
                   {placeholder}
                 </div>
               )}
               <EditorContent editor={editor} />
             </div>
-            <div className="flex items-center justify-between border-t border-[hsl(var(--border))] px-3 py-1.5">
+            {/* 原型：输入框内不再有分隔线，文本区与操作行同处一个圆角容器。 */}
+            <div className="flex items-center justify-between px-3 pb-2.5 pt-1">
               <div className="flex items-center gap-2">
                 <input
                   ref={fileInputRef}
@@ -2169,7 +2170,7 @@ export function ChatInput({
                   <summary
                     aria-label="添加内容"
                     title="添加内容"
-                    className="flex h-7 w-7 shrink-0 cursor-pointer list-none items-center justify-center rounded-lg border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] [&::-webkit-details-marker]:hidden"
+                    className="flex h-9 w-9 shrink-0 cursor-pointer list-none items-center justify-center rounded-full border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] [&::-webkit-details-marker]:hidden"
                   >
                     <Plus size={14} />
                   </summary>
@@ -2331,20 +2332,20 @@ export function ChatInput({
                   title={
                     !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "语音输入"
                   }
-                  className={`flex items-center justify-center rounded-lg border transition-[width,height,border-color,background-color,color,box-shadow] duration-300 disabled:opacity-40 ${
+                  className={`flex items-center justify-center rounded-full transition-[width,height,background-color,color,box-shadow] duration-300 disabled:opacity-40 ${
                     !asrEnabled
-                      ? "h-7 w-7 border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))]/50 hover:text-[hsl(var(--muted-foreground))]"
+                      ? "h-9 w-9 text-[hsl(var(--muted-foreground))]/50 hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--muted-foreground))]"
                       : isRecording
-                        ? "h-9 w-9 border-emerald-400/80! bg-emerald-400/15 text-emerald-400 shadow-[0_0_0_2px_rgba(52,211,153,0.2),0_0_12px_rgba(52,211,153,0.35)]"
-                        : "h-7 w-7 border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
+                        ? "h-10 w-10 bg-emerald-400/15 text-emerald-400 shadow-[0_0_0_2px_rgba(52,211,153,0.2),0_0_12px_rgba(52,211,153,0.35)]"
+                        : "h-9 w-9 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
                   }`}
                 >
                   {!asrEnabled ? (
-                    <MicOff size={13} />
+                    <MicOff size={19} />
                   ) : isRecording ? (
-                    <VoiceWaveform level={voiceLevel} size={18} />
+                    <VoiceWaveform level={voiceLevel} size={20} />
                   ) : (
-                    <Mic size={13} />
+                    <Mic size={19} />
                   )}
                 </button>
                 {slotBeforeSend}
@@ -2354,12 +2355,12 @@ export function ChatInput({
                     onClick={() => void onStop()}
                     disabled={isStopping}
                     aria-label={isStopping ? "正在停止" : "停止生成"}
-                    className="flex h-7 w-7 items-center justify-center rounded-lg bg-[hsl(var(--destructive))] text-[hsl(var(--destructive-foreground))] transition-opacity hover:opacity-80 disabled:cursor-wait disabled:opacity-70"
+                    className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--destructive))] text-[hsl(var(--destructive-foreground))] transition-opacity hover:opacity-80 disabled:cursor-wait disabled:opacity-70"
                   >
                     {isStopping ? (
-                      <Loader2 size={13} className="animate-spin" />
+                      <Loader2 size={16} className="animate-spin" />
                     ) : (
-                      <Square size={13} />
+                      <Square size={16} />
                     )}
                   </button>
                 ) : (
@@ -2375,9 +2376,9 @@ export function ChatInput({
                           ? "没有可用模型，请检查模型服务配置"
                           : "发送消息"
                     }
-                    className="flex h-7 w-7 items-center justify-center rounded-lg bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-80 disabled:opacity-25"
+                    className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] shadow-[0_8px_18px_-8px_rgba(20,87,255,0.7)] transition-opacity hover:opacity-80 disabled:opacity-25 disabled:shadow-none"
                   >
-                    {isSubmitting ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
+                    {isSubmitting ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
                   </button>
                 )}
               </div>

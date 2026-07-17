@@ -4,7 +4,7 @@ import {
   useSessionStore,
   useUiStore,
 } from "@blade-hq/agent-kit/react"
-import { PanelRightClose, PanelRightOpen } from "lucide-react"
+import { PanelRight } from "lucide-react"
 import type { ReactNode } from "react"
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
@@ -75,15 +75,18 @@ export function UnifiedHeader({
 
         <div className="flex min-w-0 flex-1 items-center justify-center gap-2 px-1 sm:px-4">
           {centerContent}
-          <div
-            className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2 font-mono text-[11px] ${connectionMeta.pillClass}`}
-            title={connectionMeta.label}
-          >
-            <span
-              className={`inline-block h-1.5 w-1.5 rounded-full ${connectionMeta.dotClass}`}
-            />
-            <span className="hidden md:inline">{connectionMeta.label}</span>
-          </div>
+          {/* 连接正常是常态，不占顶栏；仅在重连/断开等异常时提示。 */}
+          {connectionStatus !== "connected" && (
+            <div
+              className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2 text-[12px] ${connectionMeta.pillClass}`}
+              title={connectionMeta.label}
+            >
+              <span
+                className={`inline-block h-1.5 w-1.5 rounded-full ${connectionMeta.dotClass}`}
+              />
+              <span className="hidden md:inline">{connectionMeta.label}</span>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-1 text-[13px] text-[hsl(var(--foreground))]">
@@ -98,7 +101,7 @@ export function UnifiedHeader({
               onRightPanelCollapsedChange?.(nextCollapsed, "user")
             }}
           >
-            {rightPanelCollapsed ? <PanelRightOpen size={15} /> : <PanelRightClose size={15} />}
+            <PanelRight size={16} />
           </button>
         </div>
       </header>

@@ -1,12 +1,13 @@
-import { AlertCircle, BookOpen, Check, ChevronRight } from "lucide-react"
+import { AlertCircle, Bot, BookOpen, Check, ChevronDown, ChevronRight } from "lucide-react"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { getSocket } from "../../api/socket"
-import { getFileParts, getImageParts } from "../../lib/chat"
+import { getFileParts, getImageParts, getTextContent, normalizeMessageContent } from "../../lib/chat"
 import { isUiMeta } from "../../lib/ui-meta"
 import { cn } from "../../lib/utils"
 import { MEMORIES_ROUTE } from "../../routes"
 import type { ChatMessage, MemoryRefInfo, ToolCallInfo } from "../../schemas/message"
 import { useChatStore } from "../../stores/chat-store"
+import { resolveEffectiveTheme, useUiStore } from "../../stores/ui-store"
 import {
   Reasoning,
   ReasoningContent,
@@ -17,6 +18,8 @@ import { CardContext, type CardContextValue } from "../card/CardContext"
 import { MarkdownContent } from "../markdown/MarkdownContent"
 import { AgentLoopBlock } from "./AgentLoopBlock"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
+import { FileDeliveryCards } from "./FileDeliveryCards"
+import { MessageActions } from "./MessageActions"
 import { MessageFileAttachmentList } from "./MessageFileAttachmentList"
 import { ResourceIframe } from "./ResourceIframe"
 import { ToolCallBlock } from "./ToolCallBlock"
@@ -43,6 +46,37 @@ interface Props {
 export type TurnDisplayMode = "compact" | "detail"
 
 const EMPTY_MESSAGES: ChatMessage[] = []
+
+/**
+ * 助手身份行（原型）：品牌标记 + 名称。
+ * 标记裁剪宿主应用 logo 的左侧方形部分（与侧栏图标模式同一手法）；
+ * 图片缺失（如第三方接入方没有该资源）时回退到 Bot 图标。
+ */
+function AssistantIdentityRow() {
+  const theme = useUiStore((state) => state.theme)
+  const effectiveTheme = resolveEffectiveTheme(theme)
+  const [logoMissing, setLogoMissing] = useState(false)
+
+  return (
+    <div className="flex items-center gap-2.5">
+      <span className="inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center overflow-hidden rounded-[9px] border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
+        {logoMissing ? (
+          <Bot size={18} className="text-[hsl(var(--primary))]" aria-hidden="true" />
+        ) : (
+          <span className="block h-5 w-5 overflow-hidden" aria-hidden="true">
+            <img
+              src={effectiveTheme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"}
+              alt=""
+              className="h-5 w-auto max-w-none"
+              onError={() => setLogoMissing(true)}
+            />
+          </span>
+        )}
+      </span>
+      <span className="text-[15px] font-semibold text-[hsl(var(--foreground))]">Blade</span>
+    </div>
+  )
+}
 const EMPTY_AGENT_LOOPS: Record<string, { toolCallId: string }> = {}
 
 // 决定 turn 折叠状态的默认值：流式结束/历史加载时，有需关注的工具调用（错误、被取消、待回答）默认展开为详细模式
@@ -269,6 +303,11 @@ function AssistantTurnBlockBase({
   )
   const resourceBlocks = useMemo(() => getInlineResourceBlocks(turnMessages), [turnMessages])
   const finalMessage = useMemo(() => getLastTextMessage(turnMessages), [turnMessages])
+  const finalMessageText = useMemo(
+    () =>
+      finalMessage ? getTextContent(normalizeMessageContent(finalMessage.content)).trim() : "",
+    [finalMessage],
+  )
   const hasInterruptedState = messages.some((message) => message.status === "interrupted")
   const effectiveMode = resolveTurnDisplayMode({ isStreaming, displayMode })
 
@@ -290,23 +329,32 @@ function AssistantTurnBlockBase({
           已中断
         </div>
       )}
-      {!isStreaming && (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            onClick={() => setDisplayMode(displayMode === "detail" ? "compact" : "detail")}
-            className="inline-flex shrink-0 items-center gap-1 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
-          >
-            <span>{effectiveMode === "detail" ? "精简" : "详细"}</span>
-            <ChevronRight
-              size={18}
-              className={cn("transition-transform", effectiveMode === "detail" && "rotate-180")}
-            />
-          </button>
-        </div>
+      {level === 1 && <AssistantIdentityRow />}
+      {!isStreaming && allToolCalls.length > 0 && (
+        // 详情药丸（原型）：左对齐，展示步骤数；展开后是带左边线的步骤卡。
+        <button
+          type="button"
+          onClick={() => setDisplayMode(displayMode === "detail" ? "compact" : "detail")}
+          aria-expanded={effectiveMode === "detail"}
+          className="inline-flex h-[30px] shrink-0 select-none items-center gap-1.5 self-start rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.35)] pl-2.5 pr-3 text-[13px] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+        >
+          <Check size={14} className="shrink-0 text-emerald-500" aria-hidden="true" />
+          <span>详情 · {allToolCalls.length} 个步骤</span>
+          <ChevronDown
+            size={14}
+            className={cn("shrink-0 transition-transform", effectiveMode === "detail" && "rotate-180")}
+            aria-hidden="true"
+          />
+        </button>
       )}
       {effectiveMode === "detail" ? (
-        <div className="flex flex-col gap-3">
+        // 展开态：左边线把步骤收拢成一组，和正文拉开层次（原型）。
+        <div
+          className={cn(
+            "flex flex-col gap-3",
+            allToolCalls.length > 0 && "ml-1.5 border-l-2 border-[hsl(var(--border))] pl-4",
+          )}
+        >
           <AssistantMessages
             messages={messages}
             isStreaming={isStreaming}
@@ -350,6 +398,13 @@ function AssistantTurnBlockBase({
         </div>
       </div>
       )}
+      {level === 1 && (
+        <FileDeliveryCards toolCalls={allToolCalls} sessionId={sessionId} />
+      )}
+      {level === 1 && !isStreaming && finalMessageText ? (
+        // 反馈行（原型）：轮次底部的复制入口。
+        <MessageActions content={finalMessageText} className="-mt-1.5" />
+      ) : null}
     </div>
   )
 }
@@ -747,7 +802,7 @@ function AssistantText({
         <MarkdownContent
           mode="streaming"
           sessionId={sessionId}
-          className="prose prose-sm prose-invert inline max-w-none [&_li>p]:inline [&_p]:mb-3 [&_p:last-child]:mb-0 [&_p:last-child]:inline"
+          className="prose prose-invert inline max-w-none [&_li>p]:inline [&_p]:mb-3 [&_p:last-child]:mb-0 [&_p:last-child]:inline"
           controls={{ code: true }}
         >
           {text}
