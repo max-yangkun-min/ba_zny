@@ -3,7 +3,11 @@ from __future__ import annotations
 from datetime import date
 from pathlib import Path
 
-from blade_agent.host.orchestrator.prompt import DEFAULT_BASE_PROMPT, PromptBuilder
+from blade_agent.host.orchestrator.prompt import (
+    DEFAULT_BASE_PROMPT,
+    DEFAULT_CHILD_AGENT_BASE_PROMPT,
+    PromptBuilder,
+)
 from blade_agent.host.sessions.modes import ModeId, ModeSpec
 from blade_agent.host.solutions import BizRole, Solution, SolutionRegistry, compile_template
 
@@ -21,7 +25,13 @@ def test_general_chat_uses_platform_default_prompt() -> None:
 
     assert "## 行为约束" in result.system_prompt
     assert "Blade 平台能力统一通过 `blade` CLI 提供" in result.system_prompt
+    assert "Node.js 项目默认使用 `pnpm`" in result.system_prompt
     assert "mode prompt" in result.system_prompt
+
+
+def test_child_agent_prefers_pnpm() -> None:
+    assert "Node.js 项目默认使用 `pnpm`" in DEFAULT_CHILD_AGENT_BASE_PROMPT
+    assert "才尝试 `npm`" in DEFAULT_CHILD_AGENT_BASE_PROMPT
 
 
 def test_solution_prompt_extends_platform_and_mode_prompt(tmp_path: Path) -> None:

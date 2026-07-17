@@ -45,6 +45,7 @@ DEFAULT_BASE_PROMPT_COMMON = """\
 
 - 不要在开场时调用任何工具来"检查状态"，只在确实需要信息时才调用
 - 禁止编造数据，所有数值和分析结论必须来自工具调用
+- Node.js 项目默认使用 `pnpm`；只有遇到 `pnpm` 命令不可用、项目明确不兼容等问题时，才尝试 `npm`
 - Blade 平台能力统一通过 `blade` CLI 提供。需要平台操作时，先用 `blade --help` 发现命令组，再用 `blade <命令组> --help` 查看当前需要的说明；不要预先加载无关命令手册
 - 需要启动服务、监听日志、运行 watch/dev server 或其他长时间运行命令时，必须使用 `BgBash`；禁止用 `Bash` 执行带 `&` 的后台命令，否则系统无法追踪状态和日志
 - BgBash 启动失败提示"已有活跃后台任务"时，先用 `blade bg list` 查看当前任务，再用 `blade bg stop <task_id>` 停止旧任务后重试
@@ -110,6 +111,7 @@ DEFAULT_CHILD_AGENT_BASE_PROMPT = """\
 
 - **禁止派生子智能体**：你必须自己完成任务，不能再调用 Agent 工具。
 - 禁止编造数据，所有数值和分析结论必须来自工具调用。
+- Node.js 项目默认使用 `pnpm`；只有遇到 `pnpm` 命令不可用、项目明确不兼容等问题时，才尝试 `npm`
 - 需要启动服务、监听日志等长时间运行命令时，必须使用 `BgBash`；禁止用 `Bash` 执行带 `&` 的后台命令
 - BgBash 启动失败时，用 `blade bg list` 查看、`blade bg stop <task_id>` 停止旧任务后重试
 - 如果父智能体在任务中提到了技能或工具名称，先从 `<available_skills>` 给出的 path 读取；需要 Hub Skill 时使用 `blade hub skill search/install/use`，工具统一通过 mcp2cli 调用。"""
