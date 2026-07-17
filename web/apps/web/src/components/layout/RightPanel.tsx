@@ -419,15 +419,36 @@ export function RightPanel({
       ...(hasPlan ? (["plan"] as FileAreaTab[]) : []),
       "preview",
       "code",
+      // 浏览器镜像：普通聊天会话也要能围观 agent 操作沙盒浏览器（health 可用时才显示）。
+      ...(hasBrowserMirror ? (["browser"] as FileAreaTab[]) : []),
       // 仪表盘/数据库/文件存储/设置 尚未实现，先隐藏；实现后再加回（FileAreaTabBar 已支持）。
     ],
-    [hasPlan],
+    [hasPlan, hasBrowserMirror],
   )
-  const activePlainTab: FileAreaTab =
-    hasPlan && planTabActive ? "plan" : filePreviewMode === "source" ? "code" : "preview"
+  // 「浏览器」页签选中态直接由 store 的 activeRightTab 驱动：event-bridge 检测到 agent
+  // 操作浏览器会 setActiveRightTab("browser") 触发自动跳转，普通聊天路径据此切过去
+  // （否则 store 信号到不了本地 plain tab 态，自动跳转对普通聊天会话失效）。
+  const activePlainTab: FileAreaTab = storeTab === "browser" && hasBrowserMirror
+    ? "browser"
+    : hasPlan && planTabActive
+      ? "plan"
+      : filePreviewMode === "source"
+        ? "code"
+        : "preview"
   const handlePlainTabSelect = useCallback(
     (next: FileAreaTab) => {
       setPlanTabActive(next === "plan")
+      if (next === "browser") {
+        // 手动点浏览器 = 想围观，与 store 同步；清掉未读徽标。
+        clearRightPanelTabUnread("browser")
+        setStoreTab("browser")
+      } else if (useUiStore.getState().activeRightTab === "browser") {
+        // 离开浏览器页签：把 store tab 切走，否则 activePlainTab 仍由 storeTab==="browser" 拉回浏览器。
+        // 按目标页签映射：规划→situation，预览/代码→preview。不能一律切 preview——
+        // 否则下面 plainActivationRef 那个 effect 会因 activeRightTab==="preview" 清掉 planTabActive，
+        // 使「浏览器→规划」被弹回预览、点不中规划。
+        setStoreTab(next === "plan" ? "situation" : "preview")
+      }
       if (next === "preview" || next === "code") {
         setFilePreviewMode(next === "code" ? "source" : "preview")
         // 与旧 TabBar 的 setTab 一致：进入文件区即消掉 files 未读，并激活最新未读产物。
@@ -437,7 +458,7 @@ export function RightPanel({
         }
       }
     },
-    [activateLatestUnreadArtifact, clearRightPanelTabUnread, setFilePreviewMode],
+    [activateLatestUnreadArtifact, clearRightPanelTabUnread, setFilePreviewMode, setStoreTab],
   )
   // 切换会话：回到预览页签，清掉上个会话残留的 源码/规划 选择。
   // biome-ignore lint/correctness/useExhaustiveDependencies: activeSessionId 是触发源而非读取值
@@ -517,13 +538,21 @@ export function RightPanel({
           tabs={plainTabs}
           activeTab={activePlainTab}
           onSelect={handlePlainTabSelect}
-          // 旧 TabBar 的 files 未读徽标语义：面板折叠期间来了新文件 → 预览页签亮点。
-          unreadTabs={unreadTabs.includes("files") ? ["preview"] : undefined}
+          // 旧 TabBar 的 files 未读徽标语义：面板折叠期间来了新文件 → 预览页签亮点；
+          // 自动跳转关时 agent 操作浏览器 → 浏览器页签亮点。
+          unreadTabs={[
+            ...(unreadTabs.includes("files") ? (["preview"] as FileAreaTab[]) : []),
+            ...(unreadTabs.includes("browser") ? (["browser"] as FileAreaTab[]) : []),
+          ]}
           actions={actions}
         />
         <div className="min-h-0 flex-1">
           {activePlainTab === "plan" ? (
             <PlanPanel sessionId={activeSessionId} />
+          ) : activePlainTab === "browser" ? (
+            <Suspense fallback={<PanelLoading label="加载浏览器面板中..." />}>
+              <BrowserMirror sessionId={activeSessionId} />
+            </Suspense>
           ) : (
             <Suspense fallback={<PanelLoading label="加载文件面板中..." />}>
               <FilePreviewTab

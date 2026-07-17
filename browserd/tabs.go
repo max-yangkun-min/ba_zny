@@ -59,6 +59,9 @@ func Tabs(w http.ResponseWriter, r *http.Request) {
 	out := make([]map[string]any, 0, len(pages))
 	for _, t := range pages {
 		item := map[string]any{"id": t.ID, "title": t.Title, "url": t.URL}
+		// lastUsed（最近使用时刻，UnixMilli）：chrome-cli 在"当前 tab"指针失效时
+		// 用它挑 MRU 兜底，避免回退到最老 tab（把"搜杭州"读成最先打开的西安）。
+		item["lastUsed"] = tabOwners.lastUsed(t.ID)
 		if session == "" {
 			item["session"] = tabOwners.ownerOf(t.ID)
 		}

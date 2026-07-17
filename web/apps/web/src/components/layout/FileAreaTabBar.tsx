@@ -2,6 +2,7 @@ import { cn } from "@/lib/utils"
 import {
   Code2,
   Database,
+  Globe,
   ListChecks,
   MonitorPlay,
   Package,
@@ -14,6 +15,7 @@ export type FileAreaTab =
   | "plan"
   | "preview"
   | "code"
+  | "browser"
   | "dashboard"
   | "database"
   | "storage"
@@ -23,6 +25,7 @@ const TAB_META: Record<FileAreaTab, { label: string; icon: LucideIcon }> = {
   plan: { label: "规划", icon: ListChecks },
   preview: { label: "预览", icon: MonitorPlay },
   code: { label: "代码", icon: Code2 },
+  browser: { label: "浏览器", icon: Globe },
   dashboard: { label: "仪表盘", icon: PieChart },
   database: { label: "数据库", icon: Database },
   storage: { label: "文件存储", icon: Package },
