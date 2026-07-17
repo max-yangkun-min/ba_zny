@@ -33,7 +33,7 @@ from blade_agent.host.session_asset_store import SessionAssetStore
 from blade_agent.host.skills.builtin_source import generate_blade_cli_skill
 from blade_agent.host.skills.source_paths import resolve_skill_source_paths
 from blade_agent.host.sandbox import run_sandbox_preflight
-from blade_agent.host.sandbox._docker_provider_utils import resolve_blade_cli_binary
+from blade_agent.host.sandbox._docker_provider_utils import resolve_host_blade_cli_binary
 from blade_agent.host.tool_host._document_reader_config import describe_document_reader_config
 from blade_agent.services.license_client import close_license_client
 
@@ -449,7 +449,7 @@ def create_app(
     # 启动期 eager 读一次 yaml，发现配置错误就早失败（而不是第一个请求打进来才炸）
     load_auth_config()
     mark_startup_stage("load_auth_config")
-    blade_cli_skill = generate_blade_cli_skill(resolve_blade_cli_binary())
+    blade_cli_skill = generate_blade_cli_skill(resolve_host_blade_cli_binary())
     logger.info("generated builtin Blade CLI Skill: %s", blade_cli_skill)
 
     # Initialize shared deps
