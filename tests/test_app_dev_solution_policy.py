@@ -30,7 +30,8 @@ def test_app_dev_uses_hub_templates_only() -> None:
 
     assert not (APP_DEV / "_templates").exists()
     assert "FACTORY_TEMPLATES" not in page
-    assert "blade hub template --help" in prompt
+    assert "blade hub template list" in prompt
+    assert "blade hub template materialize <template-id> ." in prompt
 
 
 def test_app_dev_requires_showing_first_outcome_without_confirmation() -> None:
@@ -40,3 +41,12 @@ def test_app_dev_requires_showing_first_outcome_without_confirmation() -> None:
     assert "不要先询问是否预览" in prompt
     assert "blade ui --html <文件> --preview" in prompt
     assert "不需要额外启动 HTTP 服务" in prompt
+
+
+def test_app_dev_starts_user_named_template_before_requirements_work() -> None:
+    prompt = (APP_DEV / "roles/default/AGENTS.md.j2").read_text(encoding="utf-8")
+
+    assert "blade hub template list" in prompt
+    assert "blade hub template materialize <template-id> ." in prompt
+    assert "执行 `pnpm install`、启动应用并用 `blade ui` 展示" in prompt
+    assert "不要停留在模板说明或 `inspect`" in prompt
