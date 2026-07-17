@@ -190,6 +190,13 @@ class PayloadLogStore:
     async def purge_snapshots(self, session_id: str) -> None:
         await asyncio.to_thread(self._purge_snapshots_sync, session_id)
 
+    async def purge_snapshots_if_stale(self, session_id: str, cutoff: str) -> bool:
+        return await asyncio.to_thread(
+            self._purge_snapshots_if_stale_sync,
+            session_id,
+            cutoff,
+        )
+
     async def purge_metrics_before(self, cutoff: str) -> None:
         await asyncio.to_thread(self._purge_metrics_before_sync, cutoff)
 
@@ -596,6 +603,24 @@ class PayloadLogStore:
         with self._sessionmaker() as s:
             s.execute(sa.delete(LlmPayload).where(LlmPayload.session_id == session_id))
             s.commit()
+
+    def _purge_snapshots_if_stale_sync(self, session_id: str, cutoff: str) -> bool:
+        session_is_stale = sa.exists(
+            sa.select(SessionRow.id).where(
+                SessionRow.id == session_id,
+                SessionRow.is_pinned.is_(False),
+                SessionRow.updated_at < cutoff,
+            )
+        )
+        with self._sessionmaker() as s:
+            result = s.execute(
+                sa.delete(LlmPayload).where(
+                    LlmPayload.session_id == session_id,
+                    session_is_stale,
+                )
+            )
+            s.commit()
+            return db.rowcount(result) > 0
 
     def _purge_metrics_before_sync(self, cutoff: str) -> None:
         with self._sessionmaker() as s:

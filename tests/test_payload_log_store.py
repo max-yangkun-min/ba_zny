@@ -388,6 +388,30 @@ async def test_snapshot_cleanup_keeps_call_metrics(tmp_path: Path) -> None:
     assert stats["summary"]["total_requests"] == 1
 
 
+@pytest.mark.asyncio
+async def test_snapshot_cleanup_rechecks_stale_session(tmp_path: Path) -> None:
+    index = SessionIndex(tmp_path)
+    session = index.create("s1", "stale", user_id="u1")
+    raw = sqlite3.connect(str(tmp_path / ".sessions.db"))
+    raw.execute(
+        "UPDATE sessions SET updated_at=? WHERE id=?",
+        ("2026-05-20T00:00:00+00:00", session.id),
+    )
+    raw.commit()
+    raw.close()
+    cutoff = session.updated_at.replace(year=2026, month=5, day=25)
+    assert index.find_stale_unpinned(cutoff) == ["s1"]
+
+    store = PayloadLogStore.for_workspace(tmp_path)
+    store._upsert_completed(_record("s1", "hello"), None, 1, None)  # noqa: SLF001
+    index.update_intent("s1", "active again")
+
+    purged = await store.purge_snapshots_if_stale("s1", cutoff.isoformat())
+
+    assert purged is False
+    assert len(store.list_payloads("s1")) == 1
+
+
 def test_session_index_finds_stale_unpinned_sessions(tmp_path: Path) -> None:
     index = SessionIndex(tmp_path)
     old = index.create("old", "old", user_id="u1")

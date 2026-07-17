@@ -25,7 +25,7 @@ async def cleanup_loop(
             cutoff = datetime.now(timezone.utc) - timedelta(days=stale_days)
             for session_id in index.find_stale_unpinned(cutoff):
                 await store.close_session(session_id)
-                await store.purge_snapshots(session_id)
+                await store.purge_snapshots_if_stale(session_id, cutoff.isoformat())
             metrics_cutoff = datetime.now(timezone.utc) - timedelta(days=metrics_days)
             await store.purge_metrics_before(metrics_cutoff.isoformat())
         except Exception:
