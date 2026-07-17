@@ -508,7 +508,10 @@ class EngineConfig(BaseSettings):
         backend = self.llm_backend or detect_backend(self.base_url, self.api_key)
         if backend:
             logger.info("LLM backend detected: %s", backend)
-        if not verify_tool_call(self.base_url, self.model, self.api_key):
+        # Gateway mode is authenticated with a user PAT at request time. Profile
+        # creation has no session/user context, so probing chat completions here
+        # would send an unauthenticated model request and bypass that policy.
+        if self.api_key and not verify_tool_call(self.base_url, self.model, self.api_key):
             logger.error(
                 "Model '%s' at '%s' produces invalid tool call JSON — "
                 "agent may malfunction at runtime",
