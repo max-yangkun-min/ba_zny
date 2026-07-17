@@ -435,7 +435,7 @@ def test_models_config_degrades_on_request_error(monkeypatch) -> None:
     }
 
 
-def test_models_config_caches_remote_models_for_ten_minutes(monkeypatch) -> None:
+def test_models_config_fetches_remote_models_for_every_request(monkeypatch) -> None:
     monkeypatch.setenv("MODEL_ID", "model-a")
     monkeypatch.setenv("BASE_URL", "http://model.test/v1")
     now = 1000.0
@@ -451,41 +451,6 @@ def test_models_config_caches_remote_models_for_ten_minutes(monkeypatch) -> None
     monkeypatch.setattr(model_capabilities.httpx, "get", fake_get)
 
     first = _models_json()
-    second = _models_json()
-
-    expected = {
-        "default": "model-1",
-        "models": [
-            {
-                "id": "model-1",
-                "label": "model-1",
-                "inputModalities": ["text"],
-                "supportsImage": False,
-            }
-        ],
-    }
-    assert first == expected
-    assert second == expected
-    assert calls == 1
-
-
-def test_models_config_refreshes_cache_after_ttl(monkeypatch) -> None:
-    monkeypatch.setenv("MODEL_ID", "model-a")
-    monkeypatch.setenv("BASE_URL", "http://model.test/v1")
-    now = 1000.0
-    calls = 0
-
-    monkeypatch.setattr(model_capabilities.time, "monotonic", lambda: now)
-
-    def fake_get(*args, **kwargs):
-        nonlocal calls
-        calls += 1
-        return httpx.Response(200, json={"data": [{"id": f"model-{calls}"}]})
-
-    monkeypatch.setattr(model_capabilities.httpx, "get", fake_get)
-
-    first = _models_json()
-    now += model_capabilities.MODEL_CAPABILITIES_CACHE_TTL_SECONDS + 1
     second = _models_json()
 
     assert first == {

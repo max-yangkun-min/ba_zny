@@ -451,6 +451,7 @@ def list_model_candidates(
         base_url=config.base_url,
         api_key=config.api_key,
         timeout=10,
+        force_refresh=True,
     )
     if capabilities is None:
         raise HTTPException(

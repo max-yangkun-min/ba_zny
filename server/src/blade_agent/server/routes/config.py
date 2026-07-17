@@ -132,6 +132,7 @@ def get_models_config() -> ModelsConfig:
     models = fetch_model_capabilities(
         base_url=config.base_url,
         api_key=config.api_key.strip(),
+        force_refresh=True,
     )
     return _build_models_config(
         default_model,
