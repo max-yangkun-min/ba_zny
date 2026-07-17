@@ -10,6 +10,7 @@ import blade_agent.host._engine_helpers as helpers_module
 import blade_agent.host._engine_fork_helper as fork_helper_module
 from blade_agent.core.runtime.types import AgentLoopResult, ToolCallContext
 from blade_agent.host.orchestrator import PromptBuildResult, PromptBuilder
+from blade_agent.host.paths import to_display_cwd
 from blade_agent.host.sessions import SessionManager
 from blade_agent.host.solutions import BizRole, Solution, SolutionRegistry, compile_template
 from blade_agent.host.tool_host.fork import ForkRequest
@@ -40,23 +41,36 @@ class _ToolRegistryStub:
     def resolve_from_llm(self, name: str) -> str:
         return name
 
+    def list_runtime_names(self) -> list[str]:
+        return []
+
 
 @pytest.mark.asyncio
-async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_on_user_workspace(
+async def test_spawn_fork_agent_uses_project_working_directory_and_preserves_it_for_resume(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     session_manager = SessionManager(tmp_path / "workspace", default_model="session-model")
     session_id = "session-1"
     session_manager.create_session(session_id, "intent", user_id="user-1")
-    user_workspace = session_manager.user_workspace(session_id)
+    session_workspace = session_manager.sandbox_workspace_for_session(session_id)
+    project_directory = session_manager.local_user_home("user-1") / "factory-project"
+    project_directory.mkdir()
+    session_manager.set_working_directory(session_id, project_directory)
+    working_directory = session_manager.working_directory(session_id)
     prompt_builder = _RecordingPromptBuilder()
     tool_registry = _ToolRegistryStub()
     captured: dict[str, Any] = {}
+    pause_states: list[Any] = []
 
     async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
         captured.update(kwargs)
-        return AgentLoopResult(output="done", turns_used=1)
+        return AgentLoopResult(
+            output="waiting",
+            turns_used=1,
+            finish_reason="paused",
+            pause_tool={"tool_call_id": "ask-child-1"},
+        )
 
     monkeypatch.setattr(fork_helper_module, "agent_loop", fake_agent_loop)
 
@@ -67,7 +81,7 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
         context=ToolCallContext(
             session_id=session_id,
             loop_name="root",
-            cwd=str(user_workspace),
+            cwd=str(working_directory),
             mode="executing",
             max_turns=7,
         ),
@@ -83,21 +97,26 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
         prompt_builder=prompt_builder,
         llm=object(),
         event_handler=None,
+        on_child_pause=pause_states.append,
     )
 
-    assert result.output == "done"
+    assert result.output == "waiting"
     assert len(prompt_builder.calls) == 1
     prompt_kwargs = prompt_builder.calls[0]
-    assert prompt_kwargs["cwd"] == "$HOME/智能助手工作空间/session-1"
+    assert prompt_kwargs["cwd"] == to_display_cwd(working_directory, home_alias=True)
+    assert prompt_kwargs["user_workspace"] == working_directory
+    assert prompt_kwargs["skill_workspace"] == session_workspace
     assert "<workspace-info>" in captured["system_prompt"]
-    assert "当前工作目录: $HOME/智能助手工作空间/session-1" in captured["system_prompt"]
+    assert f"当前工作目录: {prompt_kwargs['cwd']}" in captured["system_prompt"]
     assert "Docker 沙盒" in captured["system_prompt"]
     assert prompt_kwargs["solution"].id == "general_chat"
     assert "你是一个智能助手" in captured["system_prompt"]
 
     child_context = captured["context"]
-    assert child_context.cwd == str(session_manager.sandbox_workspace_for_session(session_id))
+    assert child_context.cwd == str(working_directory)
     assert child_context.max_turns == 7
+    assert len(pause_states) == 1
+    assert pause_states[0].cwd == str(working_directory)
 
 
 @pytest.mark.asyncio
