@@ -1093,6 +1093,9 @@ export class AgentSocket {
     if (uiStore.rightPanelAutoJump) {
       uiStore.clearRightPanelTabUnread("browser")
       uiStore.setActiveRightTab("browser")
+      // agent 开始操作浏览器时，若右侧面板是收起的，自动展开，让用户直接看到镜像
+      // （否则自动跳转到「浏览器」标签但面板收着，等于没跳）。
+      if (uiStore.rightPanelCollapsed) uiStore.setRightPanelCollapsed(false)
     } else {
       uiStore.markRightPanelTabUnread("browser")
     }

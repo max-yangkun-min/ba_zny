@@ -54,6 +54,10 @@ def _session_suffix() -> str:
 # 光点位置(_last_mouse)等跨命令状态也天然按会话隔离。
 SOCK_PATH = os.environ.get("BLADE_CHROME_SOCK") or f"/tmp/blade-chrome-cli{_session_suffix()}.sock"
 DAEMON_LOG = f"/tmp/blade-chrome-cli{_session_suffix()}.log"
+#: "当前操作 tab" 指针的落盘文件（按会话）。daemon 空闲自杀（或被 OOM/长卡顿杀掉）
+#: 重生后 _current_tid 会归零，若只靠内存，pick() 就摔回最老的 pages[0]——表现为
+#: 「搜了杭州却一直读成最先打开的西安」。落盘让指针跨 daemon 重生存活。
+CUR_TID_FILE = f"/tmp/blade-chrome-cur{_session_suffix()}"
 #: daemon 空闲自杀阈值（秒，默认 5 分钟）——盖住「修复 30-60s 再回来测试」的间隙，
 #: 高频测试循环基本全程热路径。不能取太长：daemon 握着 CDP 连接期间 browserd 的
 #: 「空闲即杀 Chrome」不会触发（它靠数 9222 端口的既存连接判断），daemon 自杀后
@@ -412,12 +416,52 @@ def activate_page(page) -> None:
         pass
 
 
+def _mru_page(pages, tid_of):
+    """在给定 pages 里挑 browserd 记录的"最近使用"(lastUsed 最大) 那个 page。
+    browserd 每次 tab 被激活/导航/新建/被镜像观看都会 touch 更新 lastUsed，所以
+    MRU 基本就是 agent 最近操作/正在被围观的那个 tab——比 pages[0]（永远最老）
+    正确得多。browserd 不可达或旧版不返回 lastUsed（全为 0）时返回 None，
+    调用方再兜底 pages[0]。"""
+    tabs = browserd_tabs(scoped=True)
+    if not tabs:
+        return None
+    last = {t.get("id"): (t.get("lastUsed") or 0) for t in tabs}
+    best, best_ts = None, 0
+    for p in pages:
+        tid = tid_of(p)
+        ts = last.get(tid, 0) if tid else 0
+        if ts > best_ts:
+            best, best_ts = p, ts
+    return best
+
+
 def _set_current(tid: str | None) -> None:
     """更新"当前操作 tab"指针。只在拿到有效 target id 时覆盖——解析不到 id
-    （URL 重复等）时保留原指针，别丢掉一个仍然有效的"当前 tab"。"""
+    （URL 重复等）时保留原指针，别丢掉一个仍然有效的"当前 tab"。
+    同时落盘（按会话），让指针跨 daemon 重生存活。"""
     global _current_tid
     if tid:
         _current_tid = tid
+        try:
+            with open(CUR_TID_FILE, "w") as f:
+                f.write(tid)
+        except OSError:
+            pass
+
+
+def _load_current() -> str | None:
+    """从落盘文件恢复"当前操作 tab"指针（daemon 重生后内存归零时用）。"""
+    global _current_tid
+    if _current_tid:
+        return _current_tid
+    try:
+        with open(CUR_TID_FILE) as f:
+            tid = f.read().strip()
+        if tid:
+            _current_tid = tid
+    except OSError:
+        pass
+    return _current_tid
 
 
 def warm_browser(cdp: str) -> bool:
@@ -586,28 +630,46 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
             info = ids.get(id(p)) or getattr(p, "_blade_tinfo", None)
             return info[0] if info and info[0] else None
 
+        def _focus(p):
+            """把 agent 正在操作的这个标签前置，让镜像面板跟随它的焦点。
+            eval/text/fill/screenshot 等动词本身不前置标签，若不在这里补，面板会
+            一直停在上一个被前置的标签上——典型事故：研究阶段最后停在某搜索页，
+            接着测本地网站时 agent 明明在操作网站标签，围观画面却仍停在那个搜索页
+            （如"测三亚详情页时画面却停在桂林搜索"）。仅在有人围观时做，无头自动化
+            跳过、不花这次 activate 开销。"""
+            if p is not None and browserd_viewers() > 0:
+                activate_tab_id(tid_of(p))
+            return p
+
         if flags.get("tab") is not None:
             idx = int(num(flags.get("tab"), -1))
             if 0 <= idx < len(pages):
                 _set_current(tid_of(pages[idx]))  # 显式选中也更新"当前 tab"，后续默认延续它
-                return pages[idx]
+                return _focus(pages[idx])
             raise ChromeError(f"无此 tab #{flags.get('tab')}")
         if flags.get("url"):
             sub = str(flags.get("url"))
             for p in pages:
                 if sub in p.url:
                     _set_current(tid_of(p))
-                    return p
+                    return _focus(p)
             raise ChromeError(f"无匹配 url 的 tab: {sub}")
-        # 默认：延续"当前操作 tab"（上次操作过 / 刚 new 的）。指针失效（tab 被关、
-        # 换会话）才回退到会话里第一个 tab——比无脑 pages[0]（永远最老）更符合直觉。
-        if _current_tid:
+        # 默认：延续"当前操作 tab"（上次操作过 / 刚 new 的）。指针跨 daemon 重生从
+        # 落盘文件恢复——否则 daemon 被空闲/长卡顿杀掉重生后指针归零，会摔回最老 tab。
+        cur = _load_current()
+        if cur:
             for p in pages:
-                if tid_of(p) == _current_tid:
-                    return p
+                if tid_of(p) == cur:
+                    return _focus(p)
+        # 指针失效（tab 被关、指向别会话、落盘也没有）→ 回退到 browserd 记的"最近
+        # 使用 tab"（MRU），而不是 pages[0]（永远最老，会把"搜杭州"读成最先打开的西安）。
+        mru = _mru_page(pages, tid_of)
+        if mru is not None:
+            _set_current(tid_of(mru))
+            return _focus(mru)
         if pages:
             _set_current(tid_of(pages[0]))
-            return pages[0]
+            return _focus(pages[0])
         raise ChromeError("当前会话没有打开的 tab（先 chrome new <url>）")
 
     def show_cursor_at(page, selector):
