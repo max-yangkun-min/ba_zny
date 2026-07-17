@@ -397,6 +397,26 @@ def prepare_sandbox_skill_mount(
     return mount_root
 
 
+def prepare_builtin_skill_mount(
+    workspace_root: Path,
+    source_root: Path | None,
+) -> Path:
+    """Materialize builtin Skills once under the host-visible workspace mount."""
+    if source_root is None:
+        raise RuntimeError("builtin-skills directory not found")
+    mount_root = workspace_root / ".builtin-skills"
+    mount_root.mkdir(parents=True, exist_ok=True)
+    for existing in mount_root.iterdir():
+        if existing.is_dir():
+            shutil.rmtree(existing)
+        else:
+            existing.unlink()
+    for source in source_root.iterdir():
+        if source.is_dir() and (source / "SKILL.md").is_file():
+            shutil.copytree(source, mount_root / source.name)
+    return mount_root
+
+
 def short_session_id() -> str:
     chars = string.ascii_lowercase + string.digits
     now = datetime.now(timezone.utc)

@@ -82,26 +82,18 @@ def remap_to_host_from_env(
     return Path(host_dir) / rel
 
 
-def find_host_bind_path(target_path: Path, client: Any, label: str) -> Path | None:
-    """Return a host-visible bind source, or ``None`` for image-layer paths."""
+def resolve_host_bind_path(target_path: Path, client: Any, label: str) -> Path:
+    """Return the host-visible path to use for Docker bind mounts."""
+
     resolved = safe_resolve_dir(target_path, label)
     remapped = remap_to_host_from_env(resolved)
     if remapped is not None:
         return remapped
     if current_container_id() is None:
         return resolved
-    return resolve_mount_source(resolved, load_current_container_mounts(client))
-
-
-def resolve_host_bind_path(target_path: Path, client: Any, label: str) -> Path:
-    """Return the host-visible path to use for required Docker bind mounts."""
-
-    source = find_host_bind_path(target_path, client, label)
+    source = resolve_mount_source(resolved, load_current_container_mounts(client))
     if source is None:
-        raise ValueError(
-            f"{label} 路径未出现在当前容器挂载中，拒绝继续创建容器: "
-            f"{target_path.resolve()}"
-        )
+        raise ValueError(f"{label} 路径未出现在当前容器挂载中，拒绝继续创建容器: {resolved}")
     return source
 
 

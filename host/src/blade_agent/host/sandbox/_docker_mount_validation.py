@@ -12,7 +12,6 @@ from ._docker_agent_home import GLOBAL_SKILLS_DIR
 from .docker_bg import BACKGROUND_MOUNT_PATH, SUPERVISOR_CONTAINER_PATH
 from .docker_runtime import (
     current_container_id,
-    find_host_bind_path,
     load_current_container_mounts,
     resolve_host_bind_path,
     resolve_mount_source,
@@ -107,7 +106,7 @@ def expected_persistent_mount_sources(
     if provider._builtin_skills_source_root is None:
         raise create_error_cls("仓库 builtin-skills 目录不存在")
     try:
-        builtin_skills_source = find_host_bind_path(
+        builtin_skills_source = resolve_host_bind_path(
             provider._builtin_skills_source_root,
             provider._get_client(),
             "builtin_skills",
@@ -117,6 +116,7 @@ def expected_persistent_mount_sources(
 
     expected = {
         DAEMON_MOUNT_PATH: str(provider._daemon_run_root),
+        GLOBAL_SKILLS_DIR: str(builtin_skills_source),
         SUPERVISOR_CONTAINER_PATH: str(
             provider._supervisor_mount_source(
                 current_mounts=current_mounts,
@@ -130,8 +130,6 @@ def expected_persistent_mount_sources(
             )
         ),
     }
-    if builtin_skills_source is not None:
-        expected[GLOBAL_SKILLS_DIR] = str(builtin_skills_source)
     if provider._user_home_host_path is None:
         expected[str(Path(container_workspace_path(provider._session_id)).parent)] = (
             str(Path(workspace_str).parent)

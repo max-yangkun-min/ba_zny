@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import blade_agent.host.skills.builtin_source as builtin_source
+from blade_agent.host._engine_helpers import prepare_builtin_skill_mount
 from blade_agent.host.skills.builtin_source import (
     builtin_skills_root,
     generate_blade_cli_skill,
@@ -70,6 +71,26 @@ def test_server_startup_generator_writes_blade_cli_into_builtin_tree(
     assert "# Blade CLI" in target.read_text(encoding="utf-8")
     assert generate_blade_cli_skill(blade) == target
     assert calls == 1
+
+
+def test_builtin_skills_are_materialized_once_under_workspace(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    first = source / "first"
+    first.mkdir(parents=True)
+    (first / "SKILL.md").write_text("first", encoding="utf-8")
+    workspace = tmp_path / "workspace"
+
+    mount = prepare_builtin_skill_mount(workspace, source)
+    assert (mount / "first" / "SKILL.md").read_text(encoding="utf-8") == "first"
+
+    (source / "first" / "SKILL.md").write_text("updated", encoding="utf-8")
+    second = source / "second"
+    second.mkdir()
+    (second / "SKILL.md").write_text("second", encoding="utf-8")
+    prepare_builtin_skill_mount(workspace, source)
+
+    assert (mount / "first" / "SKILL.md").read_text(encoding="utf-8") == "updated"
+    assert (mount / "second" / "SKILL.md").is_file()
 
 
 def test_product_design_belongs_to_app_dev_solution() -> None:

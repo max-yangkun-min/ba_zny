@@ -175,6 +175,7 @@ class EngineRuntimeMixin:
                 provider = DockerSandboxProvider(
                     workspace,
                     skills_root=self._sandbox_skills_root,
+                    builtin_skills_source_root=self._sandbox_builtin_skills_root,
                     image=self._config.sandbox_image,
                     session_id=".warmup",
                     config=build_sandbox_config(
@@ -349,6 +350,7 @@ class EngineRuntimeMixin:
             if session_id
             else None,
             skills_root=self._sandbox_skills_root,
+            builtin_skills_source_root=self._sandbox_builtin_skills_root,
             image=self._config.sandbox_image,
             event_handler=self._event_handler,
             session_id=session_id,

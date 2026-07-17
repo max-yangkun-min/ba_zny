@@ -26,6 +26,7 @@ from ._engine_compaction import build_compactor_factory
 from ._engine_helpers import (
     EngineHelperMixin,
     maybe_generate_session_title,
+    prepare_builtin_skill_mount,
     prepare_sandbox_skill_mount,
 )
 from .network_env import NetworkEnvMonitor
@@ -63,7 +64,7 @@ from .session_asset_store import SessionAssetStore
 from .sessions import ModeId, PayloadLogStore, SessionInfo, SessionManager
 from .solutions import Solution, SolutionRegistry
 from .skills import SkillRegistry
-from .skills.builtin_source import builtin_skill_metas
+from .skills.builtin_source import builtin_skill_metas, builtin_skills_root
 from .skills.use_service import SkillUseService
 from .tool_host import (
     ToolRegistry,
@@ -184,6 +185,10 @@ class Engine(
             self._workspace,
             self._skill_source_paths,
             self._skill_registry,
+        )
+        self._sandbox_builtin_skills_root = prepare_builtin_skill_mount(
+            self._workspace,
+            builtin_skills_root(),
         )
         mark_stage("prepare_sandbox_skill_mount")
         self._execution_runtime: ExecutionRuntime = execution_runtime or SessionExecutionRuntime(

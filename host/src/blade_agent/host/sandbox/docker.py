@@ -45,7 +45,7 @@ from ._docker_provider_utils import (
     collect_provider_env,
     resolve_blade_cli_binary,
 )
-from ._docker_agent_home import GLOBAL_SKILLS_DIR, install_agent_home
+from ._docker_agent_home import install_agent_home
 from ._daemon_client import SandboxDaemonClient
 from ._docker_browserd import BROWSERD_PORT, DockerBrowserdMixin
 from ._docker_deps import DockerDepsMixin
@@ -223,6 +223,7 @@ class DockerSandboxProvider(
         *,
         bg_logs_dir: Path | None = None,
         skills_root: Path | None = None,
+        builtin_skills_source_root: Path | None = None,
         image: str = "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:latest",
         event_handler: EventHandler | None = None,
         session_id: str = "",
@@ -290,7 +291,10 @@ class DockerSandboxProvider(
         self._heartbeat_last_flushed_at: dict[str, float] = {}
         self._heartbeat_pending_flushes: dict[str, asyncio.Task[None]] = {}
         self._daemon_run_root = _prepare_daemon_run_root(self._user_id)
-        self._builtin_skills_source_root = builtin_skills_root()
+        builtin_source = builtin_skills_source_root or builtin_skills_root()
+        self._builtin_skills_source_root = (
+            builtin_source.resolve() if builtin_source is not None else None
+        )
 
     # ------------------------------------------------------------------
     # Docker client（延迟初始化）
@@ -537,16 +541,7 @@ class DockerSandboxProvider(
                 await self._install_blade_cli_binary(container)
                 # 复用已存在的持久容器时刷新全局 agent home；新建路径已在
                 # _create_container 中完成全部初始化，不再重复 put_archive/exec。
-                has_builtin_mount = any(
-                    item.get("Destination") == GLOBAL_SKILLS_DIR
-                    for item in container.attrs.get("Mounts", []) or []
-                )
-                await install_agent_home(
-                    container,
-                    builtin_skills_source=(
-                        None if has_builtin_mount else self._builtin_skills_source_root
-                    ),
-                )
+                await install_agent_home(container)
                 await self._ensure_daemon_started(container)
                 # 持久沙盒跨会话/跨后端重启复用：browserd 进程会随容器重启/OOM 丢失，
                 # 这里 self-heal 重新注入+启动（幂等）。容器带 9223 映射（新建的、或上面
