@@ -231,6 +231,8 @@ class EngineSessionStateMixin:
     async def delete_session_async(self, session_id: str) -> bool:
         self._cleanup_session_state(session_id)
         await self._execution_runtime.drop_session_async(session_id)
+        await self._payload_log_store.close_session(session_id)
+        await self._payload_log_store.purge_session(session_id)
         return self._session_manager.delete_session(session_id)
 
     def _cleanup_session_state(self, session_id: str) -> None:

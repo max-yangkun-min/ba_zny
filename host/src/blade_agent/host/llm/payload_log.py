@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
 from collections.abc import Callable
+from contextvars import ContextVar
+from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
@@ -20,6 +24,27 @@ from ..sessions.payload_log_store import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(slots=True)
+class _RequestCapture:
+    body: dict[str, Any]
+    url: str | None = None
+
+
+_REQUEST_CAPTURE: ContextVar[_RequestCapture | None] = ContextVar(
+    "blade_llm_request_capture",
+    default=None,
+)
+
+
+def capture_final_request(body: dict[str, Any], request_url: str | None) -> None:
+    """Capture the exact provider body built by the OpenAI-compatible transport."""
+    capture = _REQUEST_CAPTURE.get()
+    if capture is None:
+        return
+    capture.body = deepcopy(body)
+    capture.url = request_url
 
 
 def _extract_cached_tokens(usage: dict[str, Any] | None) -> int | None:
@@ -66,7 +91,7 @@ class PayloadLoggingLLMClient:
         on_tool_call_created: Callable[[Any], None] | None = None,
     ) -> dict[str, Any]:
         headers = config.extra_headers if config is not None else None
-        session_id, chat_run_id, _ = extract_trace_context(headers)
+        session_id, chat_run_id, loop_name = extract_trace_context(headers)
         source = str(headers.get(TRACE_SOURCE_HEADER, "ui")) if headers else "ui"
         inner_config = config
         stripped_headers = strip_trace_headers(headers)
@@ -76,30 +101,19 @@ class PayloadLoggingLLMClient:
             inner_config = config.with_extra_headers(stripped_headers or None)
         record_id = uuid.uuid4().hex
         started = time.monotonic()
-        # hotfix(#1132): b212 高并发下每次 LLM 调用向 llm_payloads 写两次事务，
-        # 与 SessionIndex 共用 .sessions.db，加剧文件锁竞争和 fdatasync 刷盘，
-        # 暂停写入（wrapper 保留以继续剥离 trace headers，读取路由不受影响）。
-        should_log = False
-        if should_log:
-            model = (config.model if config is not None else None) or self._inner.default_model
-            logged_messages = self._inner.prepare_history(messages, config=inner_config)
-            record = PayloadRecord(
-                id=record_id,
-                session_id=session_id,
-                chat_run_id=chat_run_id or None,
-                model=model,
-                request_body={
-                    "model": model,
-                    "messages": logged_messages,
-                    "tools": tools or [],
-                },
-                started_at=datetime.now(timezone.utc).isoformat(),
-                source=source,
-            )
-            try:
-                await self._store.enqueue(record)
-            except Exception:
-                logger.warning("payload log enqueue failed", exc_info=True)
+        started_at = datetime.now(timezone.utc).isoformat()
+        model = (config.model if config is not None else None) or self._inner.default_model
+        logged_messages = self._inner.prepare_history(messages, config=inner_config)
+        capture = _RequestCapture(
+            body={
+                "model": model,
+                "messages": logged_messages,
+                "tools": tools or [],
+            }
+        )
+        capture_token = _REQUEST_CAPTURE.set(capture)
+        response: dict[str, Any] | None = None
+        error: str | None = None
 
         try:
             response = await self._inner.complete(
@@ -110,49 +124,49 @@ class PayloadLoggingLLMClient:
                 on_reasoning_delta=on_reasoning_delta,
                 on_tool_call_created=on_tool_call_created,
             )
-        except Exception as exc:
-            if should_log:
-                await self._record_response(
-                    session_id,
-                    record_id,
-                    None,
-                    int((time.monotonic() - started) * 1000),
-                    str(exc),
-                )
+        except asyncio.CancelledError:
+            error = "cancelled"
             raise
-
-        if should_log:
-            usage_dict = response.get("_usage") if isinstance(response.get("_usage"), dict) else None
-            summary = PayloadResponseSummary(
-                finish_reason=response.get("_finish_reason"),
-                usage=usage_dict,
-                content_len=len(str(response.get("content") or "")),
-                cached_tokens=_extract_cached_tokens(usage_dict),
+        except Exception as exc:
+            error = str(exc)
+            raise
+        finally:
+            _REQUEST_CAPTURE.reset(capture_token)
+            usage_dict = (
+                response.get("_usage")
+                if response is not None and isinstance(response.get("_usage"), dict)
+                else None
             )
-            await self._record_response(
-                session_id,
-                record_id,
-                summary,
-                int((time.monotonic() - started) * 1000),
-                None,
+            summary = (
+                PayloadResponseSummary(
+                    finish_reason=response.get("_finish_reason"),
+                    usage=usage_dict,
+                    content_len=len(str(response.get("content") or "")),
+                    cached_tokens=_extract_cached_tokens(usage_dict),
+                )
+                if response is not None
+                else None
             )
+            if session_id:
+                record = PayloadRecord(
+                    id=record_id,
+                    session_id=session_id,
+                    loop_name=loop_name,
+                    chat_run_id=chat_run_id or None,
+                    model=str(capture.body.get("model") or model),
+                    request_body=capture.body,
+                    request_url=capture.url,
+                    started_at=started_at,
+                    source=source,
+                )
+                try:
+                    await self._store.enqueue_completed(
+                        record,
+                        summary,
+                        int((time.monotonic() - started) * 1000),
+                        error,
+                    )
+                except Exception:
+                    logger.warning("payload observation enqueue failed", exc_info=True)
+        assert response is not None
         return response
-
-    async def _record_response(
-        self,
-        session_id: str,
-        record_id: str,
-        summary: PayloadResponseSummary | None,
-        duration_ms: int,
-        error: str | None,
-    ) -> None:
-        try:
-            await self._store.enqueue_response(
-                session_id,
-                record_id,
-                summary,
-                duration_ms,
-                error,
-            )
-        except Exception:
-            logger.warning("payload log response enqueue failed", exc_info=True)

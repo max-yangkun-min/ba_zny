@@ -46,6 +46,17 @@ async def _chat_completion_stream(
     kwargs: dict[str, Any],
     request_options: dict[str, Any],
 ) -> AsyncIterator[Any]:
+    body = dict(kwargs)
+    extra_body = request_options.get("extra_body")
+    if isinstance(extra_body, dict):
+        body.update(extra_body)
+    from .payload_log import capture_final_request
+
+    base_url = getattr(client, "base_url", None)
+    request_url = (
+        f"{str(base_url).rstrip('/')}/chat/completions" if base_url is not None else None
+    )
+    capture_final_request(body, request_url)
     direct_post = getattr(client, "post", None)
     if callable(direct_post):
         # ``chat.completions.create`` recursively transforms the complete
@@ -54,10 +65,6 @@ async def _chat_completion_stream(
         # is pure duplicate work and becomes an event-loop hotspot as history
         # grows.  Keep the SDK transport/error/SSE implementation, but post the
         # prepared body directly.
-        body = dict(kwargs)
-        extra_body = request_options.get("extra_body")
-        if isinstance(extra_body, dict):
-            body.update(extra_body)
         stream = await direct_post(
             "/chat/completions",
             cast_to=dict,

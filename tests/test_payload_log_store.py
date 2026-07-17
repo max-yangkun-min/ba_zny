@@ -3,14 +3,18 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from blade_agent.host.sessions import PayloadLogStore, PayloadRecord, PayloadResponseSummary
 from blade_agent.host.sessions.index import SessionIndex
+from blade_agent.core.runtime.types import LLMRequestConfig
+from blade_agent.core.tracing import build_trace_headers
+from blade_agent.host.llm.payload_log import PayloadLoggingLLMClient, capture_final_request
 
 
-def _record(session_id: str, text: str) -> PayloadRecord:
+def _record(session_id: str, text: str, *, loop_name: str = "root") -> PayloadRecord:
     return PayloadRecord(
         id=f"id-{session_id}-{text}",
         session_id=session_id,
@@ -18,19 +22,66 @@ def _record(session_id: str, text: str) -> PayloadRecord:
         model="model-a",
         request_body={"messages": [{"role": "user", "content": text}], "tools": []},
         started_at="2026-05-27T00:00:00+00:00",
+        loop_name=loop_name,
     )
 
 
+class _CapturingLLM:
+    default_model = "model-a"
+
+    def prepare_history(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        config: LLMRequestConfig | None = None,
+    ) -> list[dict[str, Any]]:
+        del config
+        return messages
+
+    async def complete(self, messages: list[dict[str, Any]], **_: Any) -> dict[str, Any]:
+        capture_final_request(
+            {
+                "model": "provider-model",
+                "messages": messages,
+                "stream": True,
+                "stream_options": {"include_usage": True},
+                "thinking": {"type": "enabled"},
+            },
+            "https://example.test/v1/chat/completions",
+        )
+        return {
+            "role": "assistant",
+            "content": "ok",
+            "_finish_reason": "stop",
+            "_usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 2,
+                "prompt_tokens_details": {"cached_tokens": 6},
+            },
+        }
+
+
+class _CancelledLLM(_CapturingLLM):
+    async def complete(self, messages: list[dict[str, Any]], **_: Any) -> dict[str, Any]:
+        del messages
+        raise asyncio.CancelledError
+
+
 @pytest.mark.asyncio
-async def test_payload_store_preserves_fifo_per_session(tmp_path: Path) -> None:
+async def test_payload_store_keeps_latest_request_per_agent(tmp_path: Path) -> None:
     store = PayloadLogStore.for_workspace(tmp_path)
     try:
-        await asyncio.gather(
-            store.enqueue(_record("s1", "a")),
-            store.enqueue(_record("s2", "x")),
-            store.enqueue(_record("s1", "b")),
-            store.enqueue(_record("s2", "y")),
+        summary = PayloadResponseSummary(
+            finish_reason="stop",
+            usage={"prompt_tokens": 2, "completion_tokens": 1},
         )
+        for record in (
+            _record("s1", "a"),
+            _record("s2", "x"),
+            _record("s1", "b"),
+            _record("s2", "y"),
+        ):
+            await store.enqueue_completed(record, summary, 12)
         await store.aclose()
 
         assert [
@@ -40,9 +91,74 @@ async def test_payload_store_preserves_fifo_per_session(tmp_path: Path) -> None:
                 for row in store.list_payloads("s1")
             )
             if item is not None
-        ] == ["a", "b"]
-        assert [row["seq"] for row in store.list_payloads("s1")] == [1, 2]
-        assert [row["seq"] for row in store.list_payloads("s2")] == [1, 2]
+        ] == ["b"]
+        assert [row["seq"] for row in store.list_payloads("s1")] == [1]
+        assert [row["seq"] for row in store.list_payloads("s2")] == [1]
+        stats = store.query_cache_stats(
+            "2026-01-01T00:00:00+00:00",
+            "2027-01-01T00:00:00+00:00",
+        )
+        assert stats["summary"]["total_requests"] == 4
+    finally:
+        await store.aclose()
+
+
+@pytest.mark.asyncio
+async def test_payload_logging_client_records_final_provider_body(tmp_path: Path) -> None:
+    store = PayloadLogStore.for_workspace(tmp_path)
+    client = PayloadLoggingLLMClient(_CapturingLLM(), store)
+    config = LLMRequestConfig(
+        extra_headers=build_trace_headers("s1", "run-1", "agent:12345678")
+    )
+    try:
+        await client.complete([{"role": "user", "content": "hello"}], config=config)
+        await store.aclose()
+
+        [summary] = store.list_payloads("s1")
+        assert summary["loop_name"] == "agent:12345678"
+        detail = store.get_payload("s1", summary["id"])
+        assert detail is not None
+        assert detail["request_url"] == "https://example.test/v1/chat/completions"
+        assert detail["request_body"]["stream_options"] == {"include_usage": True}
+        assert detail["request_body"]["thinking"] == {"type": "enabled"}
+        stats = store.query_cache_stats(
+            "2026-01-01T00:00:00+00:00",
+            "2027-01-01T00:00:00+00:00",
+        )
+        assert stats["summary"] == {
+            "total_requests": 1,
+            "total_prompt_tokens": 10,
+            "total_completion_tokens": 2,
+            "total_cached_tokens": 6,
+            "cache_hit_rate": 60.0,
+        }
+    finally:
+        await store.aclose()
+
+
+@pytest.mark.asyncio
+async def test_payload_logging_client_excludes_cancelled_calls_from_stats(
+    tmp_path: Path,
+) -> None:
+    store = PayloadLogStore.for_workspace(tmp_path)
+    client = PayloadLoggingLLMClient(_CancelledLLM(), store)
+    config = LLMRequestConfig(
+        extra_headers=build_trace_headers("s1", "run-1", "root")
+    )
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await client.complete([{"role": "user", "content": "stop"}], config=config)
+        await store.aclose()
+
+        [summary] = store.list_payloads("s1")
+        detail = store.get_payload("s1", summary["id"])
+        assert detail is not None
+        assert detail["error"] == "cancelled"
+        stats = store.query_cache_stats(
+            "2026-01-01T00:00:00+00:00",
+            "2027-01-01T00:00:00+00:00",
+        )
+        assert stats["summary"]["total_requests"] == 0
     finally:
         await store.aclose()
 
@@ -51,7 +167,7 @@ def test_payload_summary_includes_chat_run_id(tmp_path: Path) -> None:
     store = PayloadLogStore.for_workspace(tmp_path)
     record = _record("s1", "hello")
 
-    store._apply("insert", record)  # noqa: SLF001
+    store._upsert_completed(record, None, 12, None)  # noqa: SLF001
 
     summaries = store.list_payloads("s1")
     assert summaries[0]["chat_run_id"] == "run-1"
@@ -65,10 +181,8 @@ async def test_payload_store_updates_response_and_purges_annotations(tmp_path: P
     store = PayloadLogStore.for_workspace(tmp_path)
     try:
         record = _record("s1", "hello")
-        await store.enqueue(record)
-        await store.enqueue_response(
-            "s1",
-            record.id,
+        await store.enqueue_completed(
+            record,
             PayloadResponseSummary(finish_reason="stop", usage={"total_tokens": 3}, content_len=5),
             12,
         )
@@ -98,7 +212,7 @@ async def test_payload_store_updates_response_and_purges_annotations(tmp_path: P
 async def test_close_session_cancels_worker(tmp_path: Path) -> None:
     store = PayloadLogStore.for_workspace(tmp_path)
     try:
-        await store.enqueue(_record("s1", "hello"))
+        await store.enqueue_completed(_record("s1", "hello"), None, 12)
         task = store._workers["s1"]
 
         await store.close_session("s1")
@@ -116,11 +230,11 @@ async def test_close_session_cancels_worker(tmp_path: Path) -> None:
 async def test_close_session_allows_reenqueue(tmp_path: Path) -> None:
     store = PayloadLogStore.for_workspace(tmp_path)
     try:
-        await store.enqueue(_record("s1", "first"))
+        await store.enqueue_completed(_record("s1", "first"), None, 12)
         first_task = store._workers["s1"]
         await store.close_session("s1")
 
-        await store.enqueue(_record("s1", "second"))
+        await store.enqueue_completed(_record("s1", "second"), None, 12)
         second_task = store._workers["s1"]
         await store.close_session("s1")
 
@@ -134,9 +248,94 @@ async def test_close_session_allows_reenqueue(tmp_path: Path) -> None:
                 for row in store.list_payloads("s1")
             )
             if item is not None
-        ] == ["first", "second"]
+        ] == ["second"]
     finally:
         await store.aclose()
+
+
+@pytest.mark.asyncio
+async def test_idle_worker_exits_and_allows_reenqueue(tmp_path: Path) -> None:
+    store = PayloadLogStore(
+        tmp_path / ".sessions.db",
+        worker_idle_timeout_s=0.01,
+    )
+    try:
+        await store.enqueue_completed(_record("s1", "first"), None, 12)
+        first_task = store._workers["s1"]
+        await asyncio.wait_for(first_task, timeout=1)
+
+        assert "s1" not in store._queues
+        assert "s1" not in store._workers
+
+        await store.enqueue_completed(_record("s1", "second"), None, 12)
+        second_task = store._workers["s1"]
+        await asyncio.wait_for(second_task, timeout=1)
+
+        assert second_task is not first_task
+        assert "s1" not in store._queues
+        assert "s1" not in store._workers
+        [payload] = store.list_payloads("s1")
+        detail = store.get_payload("s1", payload["id"])
+        assert detail is not None
+        assert detail["request_body"]["messages"][0]["content"] == "second"
+    finally:
+        await store.aclose()
+
+
+@pytest.mark.asyncio
+async def test_payload_store_keeps_separate_child_agent_snapshots(tmp_path: Path) -> None:
+    store = PayloadLogStore.for_workspace(tmp_path)
+    try:
+        await store.enqueue_completed(_record("s1", "root"), None, 1)
+        await store.enqueue_completed(
+            _record("s1", "child", loop_name="agent:12345678"),
+            None,
+            1,
+        )
+        await store.aclose()
+
+        payloads = store.list_payloads("s1")
+        assert [item["loop_name"] for item in payloads] == ["root", "agent:12345678"]
+    finally:
+        await store.aclose()
+
+
+def test_cache_stats_are_scoped_to_session_owner(tmp_path: Path) -> None:
+    index = SessionIndex(tmp_path)
+    index.create("s1", "alice session", user_id="alice")
+    index.create("s2", "bob session", user_id="bob")
+    store = PayloadLogStore.for_workspace(tmp_path)
+    summary = PayloadResponseSummary(
+        finish_reason="stop",
+        usage={"prompt_tokens": 10, "completion_tokens": 2},
+        cached_tokens=4,
+    )
+    store._upsert_completed(_record("s1", "alice"), summary, 1, None)  # noqa: SLF001
+    store._upsert_completed(_record("s2", "bob"), summary, 1, None)  # noqa: SLF001
+
+    stats = store.query_cache_stats(
+        "2026-01-01T00:00:00+00:00",
+        "2027-01-01T00:00:00+00:00",
+        user_id="alice",
+    )
+
+    assert stats["summary"]["total_requests"] == 1
+
+
+@pytest.mark.asyncio
+async def test_snapshot_cleanup_keeps_call_metrics(tmp_path: Path) -> None:
+    store = PayloadLogStore.for_workspace(tmp_path)
+    await store.enqueue_completed(_record("s1", "hello"), None, 1)
+    await store.close_session("s1")
+
+    await store.purge_snapshots("s1")
+
+    assert store.list_payloads("s1") == []
+    stats = store.query_cache_stats(
+        "2026-01-01T00:00:00+00:00",
+        "2027-01-01T00:00:00+00:00",
+    )
+    assert stats["summary"]["total_requests"] == 1
 
 
 def test_session_index_finds_stale_unpinned_sessions(tmp_path: Path) -> None:

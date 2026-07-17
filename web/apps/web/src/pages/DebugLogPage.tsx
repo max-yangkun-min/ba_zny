@@ -7,7 +7,7 @@ import type {
   SessionPayloadAnnotation,
 } from "@/lib/debug-log-api"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ChevronDown, ChevronRight, Download, Edit2, Loader2, Plus, Trash2 } from "lucide-react"
+import { ChevronDown, ChevronRight, Copy, Download, Edit2, Plus, Trash2 } from "lucide-react"
 import { useState } from "react"
 import { toast } from "sonner"
 import { useRoute } from "wouter"
@@ -48,21 +48,6 @@ function DebugLogView({ sessionId }: { sessionId: string }) {
   })
   const [openPayloadIds, setOpenPayloadIds] = useState<Set<string>>(() => new Set())
   const [pendingAnnotation, setPendingAnnotation] = useState<{ payloadId: string; selection: SelectionDraft } | null>(null)
-  const exportMutation = useMutation({
-    mutationFn: () => debugLogApi.exportPayloads(sessionId),
-    onSuccess: (blob) => {
-      const date = new Date().toISOString().slice(0, 10)
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement("a")
-      a.href = url
-      a.download = `session-${sessionId}-payloads-${date}.md`
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
-      URL.revokeObjectURL(url)
-    },
-    onError: () => toast.error("导出 Markdown 失败"),
-  })
   const annotations = (annotationsQuery.data ?? []).map((annotation) => ({ annotation }))
   const annotationCount = annotationsQuery.data?.length ?? 0
 
@@ -72,24 +57,21 @@ function DebugLogView({ sessionId }: { sessionId: string }) {
 
   return (
     <div className="flex h-screen min-h-0 flex-col bg-[hsl(var(--background))]">
-      <div className="flex shrink-0 items-center justify-between border-b border-[hsl(var(--border))] px-6 py-4">
+      <div className="flex shrink-0 items-center border-b border-[hsl(var(--border))] px-6 py-4">
         <div>
           <h1 className="text-lg font-semibold text-[hsl(var(--foreground))]">
             Session {sessionId} - 调试日志
           </h1>
           <p className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">
-            Payload {query.data?.length ?? 0} 个 / 标注 {annotationCount} 条
+            智能体请求 {query.data?.length ?? 0} 个 / 标注 {annotationCount} 条
           </p>
         </div>
-        <button
-          type="button"
-          disabled={exportMutation.isPending}
-          onClick={() => exportMutation.mutate()}
-          className="flex items-center gap-1.5 rounded-md border border-[hsl(var(--border))] px-3 py-2 text-xs text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))] disabled:opacity-60"
+        <a
+          href={`/history/${sessionId}`}
+          className="ml-auto rounded-md border border-[hsl(var(--border))] px-3 py-2 text-xs text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]"
         >
-          {exportMutation.isPending ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
-          导出 Markdown
-        </button>
+          查看会话历史
+        </a>
       </div>
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_minmax(320px,30vw)]">
         <main className="min-h-0 overflow-y-auto px-6 py-6">
@@ -126,7 +108,7 @@ function DebugLogView({ sessionId }: { sessionId: string }) {
                 />
               ))
             ) : (
-              <PanelState label="暂无 LLM payload 记录" />
+              <PanelState label="暂无模型请求记录" />
             )}
           </div>
         </main>
@@ -175,7 +157,7 @@ function PayloadCard({
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
             <span className="rounded bg-[hsl(var(--primary))]/10 px-1.5 py-0.5 text-[11px] font-medium text-[hsl(var(--primary))]">
-              #{payload.seq}
+              {payload.loop_name === "root" ? "主智能体" : payload.loop_name}
             </span>
             <span className="truncate font-mono text-xs text-[hsl(var(--foreground))]">{payload.model}</span>
           </div>
@@ -221,13 +203,26 @@ function PayloadRenderer({
 }) {
   const messages = payload.request_body.messages ?? []
   const tools = payload.request_body.tools ?? []
+  const [copied, setCopied] = useState(false)
+
+  async function copyRequestBody() {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(payload.request_body, null, 2))
+      setCopied(true)
+      toast.success("原始请求 JSON 已复制")
+      window.setTimeout(() => setCopied(false), 1500)
+    } catch {
+      toast.error("复制失败，请展开原始请求后手动复制")
+    }
+  }
 
   function downloadRequestBody() {
     const blob = new Blob([JSON.stringify(payload.request_body, null, 2)], { type: "application/json" })
     const url = URL.createObjectURL(blob)
     const a = document.createElement("a")
     a.href = url
-    a.download = `payload-${payload.seq}-request.json`
+    const loopName = payload.loop_name.replace(/[^a-zA-Z0-9_-]/g, "-")
+    a.download = `${loopName}-request.json`
     document.body.appendChild(a)
     a.click()
     a.remove()
@@ -238,15 +233,33 @@ function PayloadRenderer({
     <div className="relative flex flex-col gap-3">
       <div className="flex items-center justify-between">
         <PayloadMeta payload={payload} messages={messages} tools={tools} />
-        <button
-          type="button"
-          onClick={downloadRequestBody}
-          className="ml-3 flex shrink-0 items-center gap-1 rounded-md border border-[hsl(var(--border))] px-2 py-1 text-[11px] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]"
-        >
-          <Download size={12} />
-          导出 JSON
-        </button>
+        <div className="ml-3 flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void copyRequestBody()}
+            className="flex items-center gap-1 rounded-md border border-[hsl(var(--border))] px-2 py-1 text-[11px] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]"
+          >
+            <Copy size={12} />
+            {copied ? "已复制" : "复制 JSON"}
+          </button>
+          <button
+            type="button"
+            onClick={downloadRequestBody}
+            className="flex items-center gap-1 rounded-md border border-[hsl(var(--border))] px-2 py-1 text-[11px] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]"
+          >
+            <Download size={12} />
+            下载 JSON
+          </button>
+        </div>
       </div>
+      <details className="rounded-md border border-[hsl(var(--border))]">
+        <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-[hsl(var(--foreground))]">
+          原始请求 JSON
+        </summary>
+        <pre className="max-h-[70vh] overflow-auto border-t border-[hsl(var(--border))] bg-[hsl(var(--muted))]/30 p-3 font-mono text-xs leading-relaxed text-[hsl(var(--foreground))]">
+          {formatJson(payload.request_body)}
+        </pre>
+      </details>
       {messages.map((message, index) => (
         <MessageBlock
           key={`${payload.id}-${index}`}
@@ -273,6 +286,8 @@ function PayloadMeta({
   return (
     <div className="min-w-0 flex-1 grid grid-cols-2 gap-2 rounded-md bg-[hsl(var(--muted))]/35 p-2 text-[11px] text-[hsl(var(--muted-foreground))]">
       <Meta label="model" value={payload.model} />
+      <Meta label="agent" value={payload.loop_name === "root" ? "主智能体" : payload.loop_name} />
+      <Meta label="url" value={payload.request_url ?? ""} />
       <Meta label="time" value={formatDate(payload.started_at)} />
       <Meta label="messages" value={String(messages.length)} />
       <Meta label="tools" value={String(tools.length)} />

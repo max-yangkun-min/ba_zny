@@ -23,7 +23,7 @@ def get_cache_stats(
     end: str | None = Query(default=None, description="ISO 8601 end time"),
     interval: Literal["5m", "1h", "1d"] = Query(default="1h"),
     source: Literal["ui", "sdk", "all"] = Query(default="all"),
-    _user_id: str = Depends(get_current_user_id),
+    user_id: str = Depends(get_current_user_id),
     store: PayloadLogStore = Depends(get_payload_log_store),
 ) -> dict[str, Any]:
     now = datetime.now(timezone.utc)
@@ -51,6 +51,7 @@ def get_cache_stats(
             end=end_dt.isoformat(),
             interval=interval,
             source=source,
+            user_id=user_id,
         )
     except Exception:
         logger.warning("cache stats query failed", exc_info=True)

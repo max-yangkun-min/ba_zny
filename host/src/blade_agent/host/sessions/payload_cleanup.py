@@ -18,13 +18,16 @@ async def cleanup_loop(
     *,
     interval_s: float = 3600,
     stale_days: int = 5,
+    metrics_days: int = 30,
 ) -> None:
     while True:
         try:
             cutoff = datetime.now(timezone.utc) - timedelta(days=stale_days)
             for session_id in index.find_stale_unpinned(cutoff):
-                await store.purge_session(session_id)
                 await store.close_session(session_id)
+                await store.purge_snapshots(session_id)
+            metrics_cutoff = datetime.now(timezone.utc) - timedelta(days=metrics_days)
+            await store.purge_metrics_before(metrics_cutoff.isoformat())
         except Exception:
             logger.warning("payload cleanup failed", exc_info=True)
         await asyncio.sleep(interval_s)

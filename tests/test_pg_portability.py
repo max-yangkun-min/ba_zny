@@ -15,7 +15,7 @@ server 与 host 两批表共用同一个 ``Base.metadata``/Alembic 版本链：
 - host 侧表（docs/specs/260710-host-pg-migration/）：sessions/memory 的
   RETURNING 序号预留、bind_skill_once 竞态、create_share 撞车重试；
   agent_board、quick_scenarios、agent_biz_role 的 upsert 语义与 FK CASCADE；
-  payload 停写迁移与端口池的 host_id 分区。
+  payload 快照 upsert、调用指标追加与端口池的 host_id 分区。
 """
 
 from __future__ import annotations
@@ -59,6 +59,7 @@ _ALL_TABLES = (
     "session_extra_task_index",
     "memories",
     "llm_payloads",
+    "llm_call_metrics",
     "payload_annotations",
     "quick_scenarios",
     "agent_biz_role",
@@ -715,12 +716,16 @@ def test_agent_biz_role_roundtrip(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# host 侧：payload —— 标注 CRUD + purge 级联删；写入门禁仍关闭
+# host 侧：payload —— 标注 CRUD + purge 级联删
 # ---------------------------------------------------------------------------
 
 
 def test_payload_annotation_crud_and_purge_cascade(tmp_path: Path) -> None:
-    from blade_agent.host.sessions.payload_log_store import PayloadLogStore, PayloadRecord
+    from blade_agent.host.sessions.payload_log_store import (
+        PayloadLogStore,
+        PayloadRecord,
+        PayloadResponseSummary,
+    )
 
     store = PayloadLogStore(tmp_path / "payload.db")
     record = PayloadRecord(
@@ -731,13 +736,24 @@ def test_payload_annotation_crud_and_purge_cascade(tmp_path: Path) -> None:
         request_body={"messages": []},
         started_at=datetime.now(timezone.utc).isoformat(),
     )
-    # 写入路径现关闭（should_log=False，见下一条测试）；这里直接调内部方法构造
-    # 数据来测试仍在用的标注 CRUD + purge，做法同 04-payload日志与端口池.md §1.2。
-    store._insert(record)
+    store._upsert_completed(  # noqa: SLF001
+        record,
+        PayloadResponseSummary(
+            finish_reason="stop",
+            usage={"prompt_tokens": 10, "completion_tokens": 2},
+            cached_tokens=6,
+        ),
+        12,
+        None,
+    )
 
     payloads = store.list_payloads("s1")
     assert len(payloads) == 1
     assert payloads[0]["id"] == "pl-1"
+    assert store.query_cache_stats(
+        "2026-01-01T00:00:00+00:00",
+        "2027-01-01T00:00:00+00:00",
+    )["summary"]["total_requests"] == 1
 
     annotation = store.create_annotation("pl-1", anchor_text="hello", comment="需要澄清")
     assert annotation is not None
@@ -761,14 +777,15 @@ def test_payload_annotation_crud_and_purge_cascade(tmp_path: Path) -> None:
     assert store.list_annotations("pl-1") == []  # 靠 FK ON DELETE CASCADE，不是手工删
 
 
-def test_payload_should_log_write_path_still_disabled() -> None:
-    """#1132 hotfix 的写入停用门禁必须保留，防止本次迁移顺手打开写入（04 §1.1）。"""
+def test_payload_write_path_uses_completed_observation() -> None:
+    """请求快照和调用指标必须通过单次 completed observation 落库。"""
     import inspect
 
     from blade_agent.host.llm.payload_log import PayloadLoggingLLMClient
 
     source = inspect.getsource(PayloadLoggingLLMClient.complete)
-    assert "should_log = False" in source
+    assert "enqueue_completed" in source
+    assert "should_log = False" not in source
 
 
 # ---------------------------------------------------------------------------

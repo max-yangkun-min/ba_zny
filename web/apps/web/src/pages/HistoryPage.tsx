@@ -526,7 +526,15 @@ export function HistoryPage() {
             {data.nodes.length} 个节点 / {data.branches.length} 条分支
           </span>
         )}
-        <div className="ml-auto">
+        <div className="ml-auto flex items-center gap-2">
+          <a
+            href={`/debug/${sessionId}`}
+            target="_blank"
+            rel="noreferrer"
+            className="rounded-md border border-[hsl(var(--border))] px-3 py-1 text-xs text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]"
+          >
+            查看模型请求
+          </a>
           <input
             type="text"
             placeholder="搜索节点..."
