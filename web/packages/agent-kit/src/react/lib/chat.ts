@@ -12,11 +12,6 @@ const LEGACY_FORK_CONTEXT_MARKERS = [
   "可通过 `read_file` 读取。",
   "# 你的任务",
 ]
-const PROJECT_BOOTSTRAP_PROMPT_PREFIXES = [
-  "本项目刚刚创建。当前会话已使用 app-dev/default 角色启动",
-  "本项目刚刚创建，已进入应用开发工作台",
-  "项目已进入应用开发工作台。代码仓库会自动创建并完成初始化",
-]
 
 export function normalizeMessageContent(content: unknown): MessageContent {
   if (typeof content === "string") return content
@@ -41,19 +36,10 @@ export function isLegacyForkContextText(text: string): boolean {
   return LEGACY_FORK_CONTEXT_MARKERS.every((marker) => normalized.includes(marker))
 }
 
-export function isProjectBootstrapPromptText(text: string): boolean {
-  const normalized = text.trim()
-  return PROJECT_BOOTSTRAP_PROMPT_PREFIXES.some((prefix) => normalized.startsWith(prefix))
-}
-
 export function isHiddenInternalMessage(message: Pick<ChatMessage, "role" | "content">): boolean {
   if (message.role !== "user") return false
   const text = getTextContent(normalizeMessageContent(message.content))
-  return (
-    isSystemReminderText(text) ||
-    isLegacyForkContextText(text) ||
-    isProjectBootstrapPromptText(text)
-  )
+  return isSystemReminderText(text) || isLegacyForkContextText(text)
 }
 
 export function buildMessageContent(

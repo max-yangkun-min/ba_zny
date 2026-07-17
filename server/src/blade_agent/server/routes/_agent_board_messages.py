@@ -67,34 +67,12 @@ def build_project_bootstrap_display_message(
     has_include: bool = False,
 ) -> str:
     formatted_uploads = _format_uploaded_files(uploaded_files)
-    upload_note = (
-        f"- 已上传资料：\n{formatted_uploads}\n"
-        if formatted_uploads
-        else ""
-    )
-    include_note = "- 已导入项目文件，将随仓库初始化一并提交\n" if has_include else ""
-    # 与角色提示词「软件工厂项目初始化会话」的需求判定保持一致：描述或上传资料都算需求
-    if (project.description or "").strip() or formatted_uploads:
-        plan_note = (
-            "我会先完成项目仓库初始化，然后根据项目描述和上传资料整理需求文档和设计方案，"
-            "再拆分开发任务并逐个启动后台智能体并行开发。"
-            "完成后会汇报代码仓库、需求文档和任务清单，需求文档随时可以调整。"
-        )
-    else:
-        plan_note = (
-            "我会先完成项目仓库初始化：创建或确认代码仓库、保护主分支，并把结果写回项目记录。"
-            "完成后会和您确认这个项目要做什么，再拆分任务、启动开发。"
-        )
-    return (
-        "本项目刚刚创建，已进入应用开发工作台。\n\n"
-        f"- 项目 ID：{project.id}\n"
-        f"- 项目名称：{project.name}\n"
-        f"- 项目描述：{(project.description or '').strip() or '未填写'}\n"
-        f"- 代码仓库：{project.gitea_repo or '正在初始化'}\n\n"
-        f"{upload_note}"
-        f"{include_note}"
-        f"{plan_note}"
-    )
+    parts = [(project.description or "").strip() or project.name.strip()]
+    if formatted_uploads:
+        parts.append(f"已上传资料：\n{formatted_uploads}")
+    if has_include:
+        parts.append("已导入项目文件")
+    return "\n\n".join(part for part in parts if part)
 
 
 def _gitea_clone_url(gitea_repo: str) -> str:

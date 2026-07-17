@@ -20,16 +20,6 @@ describe("extractTextAttachments", () => {
 })
 
 describe("isHiddenInternalMessage", () => {
-  it("hides current and legacy project bootstrap prompts", () => {
-    for (const content of [
-      "本项目刚刚创建，已进入应用开发工作台。\n\n- 项目 ID：7",
-      "本项目刚刚创建。当前会话已使用 app-dev/default 角色启动，请开始工作。",
-      "项目已进入应用开发工作台。代码仓库会自动创建并完成初始化。",
-    ]) {
-      expect(isHiddenInternalMessage({ role: "user", content })).toBe(true)
-    }
-  })
-
   it("keeps ordinary user messages visible", () => {
     expect(
       isHiddenInternalMessage({ role: "user", content: "请开发一个项目管理工作台" }),

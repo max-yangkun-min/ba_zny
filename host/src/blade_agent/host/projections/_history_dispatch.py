@@ -35,27 +35,56 @@ _BOOTSTRAP_ASSISTANT_MARKERS = (
 )
 
 
+def _bootstrap_field_value(line: str) -> str:
+    for separator in ("：", ":"):
+        if separator in line:
+            return line.split(separator, 1)[1].strip()
+    return ""
+
+
 def _project_bootstrap_display_content(content: Any) -> Any:
     if not isinstance(content, str):
         return content
-    if not all(marker in content for marker in _BOOTSTRAP_INTERNAL_MARKERS):
+    is_internal = all(marker in content for marker in _BOOTSTRAP_INTERNAL_MARKERS)
+    is_legacy_display = content.strip().startswith(
+        "本项目刚刚创建，已进入应用开发工作台"
+    )
+    if not is_internal and not is_legacy_display:
         return content
 
-    detail_lines: list[str] = []
-    for raw_line in content.splitlines():
+    lines = content.splitlines()
+    description: list[str] = []
+    uploaded_files: list[str] = []
+    project_name = ""
+    collecting_description = False
+    for raw_line in lines:
         line = raw_line.strip()
-        if line.startswith("项目 ID：") or line.startswith("项目名称：") or line.startswith("用户选择的文件夹："):
-            detail_lines.append(line)
-        elif line.startswith("当前 Gitea repo:") and "未配置" not in line:
-            detail_lines.append(line.replace("当前 Gitea repo:", "代码仓库：", 1).strip())
+        if line.startswith("- ./"):
+            uploaded_files.append(line)
+        if line.startswith(("- 项目名称：", "- 项目名称:")):
+            project_name = _bootstrap_field_value(line)
+            continue
+        if line.startswith(("- 项目描述：", "- 项目描述:")):
+            collecting_description = True
+            first_line = _bootstrap_field_value(line)
+            if first_line:
+                description.append(first_line)
+            continue
+        if collecting_description and line.startswith(
+            ("- 当前 Gitea repo:", "- 代码仓库：")
+        ):
+            collecting_description = False
+            continue
+        if collecting_description and line:
+            description.append(line)
 
-    details = "\n".join(detail_lines)
-    details_suffix = f"\n\n{details}" if details else ""
-    return (
-        "项目已进入应用开发工作台。代码仓库会自动创建并完成初始化，之后你可以直接描述需求；"
-        "后台执行进度会在右侧「任务进度」中展示。"
-        f"{details_suffix}"
-    )
+    user_input = "\n".join(description).strip()
+    parts = [project_name if not user_input or user_input == "未填写" else user_input]
+    if uploaded_files:
+        parts.append("已上传资料：\n" + "\n".join(uploaded_files))
+    if "用户导入了项目文件" in content or "- 已导入项目文件" in content:
+        parts.append("已导入项目文件")
+    return "\n\n".join(part for part in parts if part)
 
 
 def _project_bootstrap_assistant_display_content(content: Any) -> Any:
