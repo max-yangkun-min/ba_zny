@@ -33,7 +33,9 @@ const ResourceUriPreview = lazyNamed(() => import("./ResourceUriPreview"), "Reso
 const TextArtifactView = lazyNamed(() => import("./TextArtifactView"), "TextArtifactView")
 
 function isTextArtifact(target: PreviewTarget) {
-  return target.type === "file" || target.type === "markdown"
+  // html 也算文本产物：代码页签下它走 TextArtifactView 可编辑，
+  // 草稿保留、关闭清理、页签脏标记都需要覆盖它，否则未保存的编辑会被静默丢弃。
+  return target.type === "file" || target.type === "markdown" || target.type === "html"
 }
 
 function getArtifactId(target: PreviewTarget) {
