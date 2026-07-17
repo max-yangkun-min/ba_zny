@@ -127,10 +127,12 @@ jobs:
           cache-to: type=registry,ref=${{ needs.prepare.outputs.ghcr_image }}:buildcache-${{ matrix.arch }},mode=min
           build-args: |
             PYTHON_IMAGE=python:3.12-slim
+            NODE_IMAGE=node:24-slim
             APT_MIRROR=deb.debian.org
             APT_HTTP_PROXY=
             UV_INDEX_URL=https://pypi.org/simple
             PYTHON_INDEX_TRUSTED_HOST=
+            NPM_CONFIG_REGISTRY=https://registry.npmjs.org
 
   publish-manifest:
     needs:

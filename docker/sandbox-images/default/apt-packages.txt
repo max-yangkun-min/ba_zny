@@ -109,7 +109,3 @@ gawk
 # ---- Python 地理包构建/运行依赖 ----
 libgeos-dev
 libproj-dev
-
-# ---- 语言运行时 ----
-nodejs
-npm
