@@ -556,6 +556,7 @@ class PayloadLogStore:
                 insert_stmt.on_conflict_do_update(
                     index_elements=["session_id", "loop_name"],
                     set_={
+                        "id": excluded.id,
                         "chat_run_id": excluded.chat_run_id,
                         "model": excluded.model,
                         "request_body_json": excluded.request_body_json,

@@ -406,6 +406,37 @@ def test_payload_summary_includes_chat_run_id(tmp_path: Path) -> None:
     assert detail["chat_run_id"] == "run-1"
 
 
+def test_replacement_snapshot_gets_new_identity(tmp_path: Path) -> None:
+    store = PayloadLogStore.for_workspace(tmp_path)
+    first = _record("s1", "first")
+    store._upsert_completed(first, None, 12, None)  # noqa: SLF001
+    annotation = store.create_annotation(
+        first.id,
+        anchor_text="first",
+        comment="old snapshot",
+    )
+    assert annotation is not None
+
+    replacement = PayloadRecord(
+        id="replacement-id",
+        session_id=first.session_id,
+        chat_run_id="run-2",
+        model=first.model,
+        request_body={"messages": [{"role": "user", "content": "second"}]},
+        started_at="2026-07-17T00:01:00+00:00",
+    )
+    store._upsert_completed(replacement, None, 10, None)  # noqa: SLF001
+
+    assert store.get_payload("s1", first.id) is None
+    assert store.get_payload("s1", replacement.id) is not None
+    assert store.list_annotations(first.id) == []
+    assert store.create_annotation(
+        first.id,
+        anchor_text="first",
+        comment="stale page",
+    ) is None
+
+
 @pytest.mark.asyncio
 async def test_payload_store_updates_response_and_purges_annotations(tmp_path: Path) -> None:
     store = PayloadLogStore.for_workspace(tmp_path)
