@@ -129,6 +129,32 @@ async def test_delete_session_failure_restores_payload_logging(
 
 
 @pytest.mark.asyncio
+async def test_delete_session_cancellation_restores_payload_logging(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = engine.create_session("intent", user_id="user-1")
+    block_started = asyncio.Event()
+
+    async def block_until_cancelled(blocked_session_id: str) -> None:
+        engine._payload_log_store._blocked_sessions.add(blocked_session_id)
+        block_started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(engine._payload_log_store, "block_session", block_until_cancelled)
+
+    deletion = asyncio.create_task(engine.delete_session_async(session_id))
+    await block_started.wait()
+    deletion.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await deletion
+
+    assert engine.get_session(session_id) is not None
+    assert session_id not in engine._payload_log_store._blocked_sessions
+
+
+@pytest.mark.asyncio
 async def test_delete_session_async_concurrent_same_session(tmp_path: Path) -> None:
     engine = _make_engine(tmp_path)
     session_id = engine.create_session("intent", user_id="user-1")
