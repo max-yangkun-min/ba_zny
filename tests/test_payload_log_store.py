@@ -12,7 +12,11 @@ from blade_agent.host.sessions import PayloadLogStore, PayloadRecord, PayloadRes
 from blade_agent.host.sessions.index import SessionIndex
 from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.core.tracing import build_trace_headers
-from blade_agent.host.llm.payload_log import PayloadLoggingLLMClient, capture_final_request
+from blade_agent.host.llm.payload_log import (
+    PayloadLoggingLLMClient,
+    capture_final_request,
+    capture_provider_response,
+)
 
 
 def _record(session_id: str, text: str, *, loop_name: str = "root") -> PayloadRecord:
@@ -66,6 +70,30 @@ class _CancelledLLM(_CapturingLLM):
     async def complete(self, messages: list[dict[str, Any]], **_: Any) -> dict[str, Any]:
         del messages
         raise asyncio.CancelledError
+
+
+class _RetryingLLM(_CapturingLLM):
+    async def complete(self, messages: list[dict[str, Any]], **_: Any) -> dict[str, Any]:
+        for attempt, usage in (
+            (1, {"prompt_tokens": 3, "completion_tokens": 0}),
+            (2, {"prompt_tokens": 5, "completion_tokens": 2}),
+        ):
+            capture_final_request(
+                {
+                    "model": "provider-model",
+                    "messages": messages,
+                    "attempt": attempt,
+                },
+                "https://example.test/v1/chat/completions",
+            )
+            capture_provider_response(
+                {
+                    "content": "" if attempt == 1 else "ok",
+                    "_finish_reason": "stop",
+                    "_usage": usage,
+                }
+            )
+        return {"role": "assistant", "content": "ok", "_finish_reason": "stop"}
 
 
 @pytest.mark.asyncio
@@ -169,6 +197,32 @@ async def test_payload_logging_client_excludes_cancelled_calls_from_stats(
             "2027-01-01T00:00:00+00:00",
         )
         assert stats["summary"]["total_requests"] == 0
+    finally:
+        await store.aclose()
+
+
+@pytest.mark.asyncio
+async def test_payload_logging_client_records_each_provider_attempt(tmp_path: Path) -> None:
+    store = PayloadLogStore.for_workspace(tmp_path)
+    client = PayloadLoggingLLMClient(_RetryingLLM(), store)
+    config = LLMRequestConfig(
+        extra_headers=build_trace_headers("s1", "run-1", "root")
+    )
+    try:
+        await client.complete([{"role": "user", "content": "retry"}], config=config)
+        await store.aclose()
+
+        [snapshot] = store.list_payloads("s1")
+        detail = store.get_payload("s1", snapshot["id"])
+        assert detail is not None
+        assert detail["request_body"]["attempt"] == 2
+        stats = store.query_cache_stats(
+            "2026-01-01T00:00:00+00:00",
+            "2027-01-01T00:00:00+00:00",
+        )
+        assert stats["summary"]["total_requests"] == 2
+        assert stats["summary"]["total_prompt_tokens"] == 8
+        assert stats["summary"]["total_completion_tokens"] == 2
     finally:
         await store.aclose()
 

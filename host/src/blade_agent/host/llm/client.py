@@ -661,13 +661,26 @@ class OpenAICompatLLMClient(LLMClientProtocol):
             compat,
         )
 
+        from .payload_log import capture_provider_response
+
         for attempt in range(1 + self._EMPTY_RESPONSE_MAX_RETRIES):
-            result = await self._do_stream(
-                profile, compat, kwargs, request_options, prepared_messages,
-                on_delta=on_delta,
-                on_reasoning_delta=on_reasoning_delta,
-                on_tool_call_created=on_tool_call_created,
-            )
+            try:
+                result = await self._do_stream(
+                    profile, compat, kwargs, request_options, prepared_messages,
+                    on_delta=on_delta,
+                    on_reasoning_delta=on_reasoning_delta,
+                    on_tool_call_created=on_tool_call_created,
+                )
+            except asyncio.CancelledError:
+                capture_provider_response(None, "cancelled")
+                raise
+            except Exception as exc:
+                capture_provider_response(None, str(exc))
+                raise
+            if result is not None:
+                capture_provider_response(result)
+            else:
+                capture_provider_response(None)
             if result is not None:
                 return result
             if attempt < self._EMPTY_RESPONSE_MAX_RETRIES:
@@ -828,6 +841,14 @@ class OpenAICompatLLMClient(LLMClientProtocol):
 
         full_content = "".join(content_parts)
         if not full_content and not tool_calls_acc:
+            empty_response: dict[str, Any] = {"_finish_reason": finish_reason}
+            if usage:
+                empty_response["_usage"] = (
+                    usage if isinstance(usage, dict) else usage.model_dump(exclude_none=True)
+                )
+            from .payload_log import capture_provider_response
+
+            capture_provider_response(empty_response)
             return None
 
         message = ChatCompletionMessage(role="assistant", content=full_content or None)

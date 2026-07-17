@@ -9,7 +9,7 @@ import uuid
 from collections.abc import Callable
 from contextvars import ContextVar
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
@@ -27,9 +27,23 @@ logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
+class _ProviderAttempt:
+    body: dict[str, Any]
+    url: str | None
+    started_at: str
+    started: float
+    response: dict[str, Any] | None = None
+    finished_at: str | None = None
+    duration_ms: int | None = None
+    error: str | None = None
+
+
+@dataclass(slots=True)
 class _RequestCapture:
     body: dict[str, Any]
     url: str | None = None
+    attempts: list[_ProviderAttempt] = field(default_factory=list)
+    current_attempt: _ProviderAttempt | None = None
 
 
 _REQUEST_CAPTURE: ContextVar[_RequestCapture | None] = ContextVar(
@@ -45,6 +59,30 @@ def capture_final_request(body: dict[str, Any], request_url: str | None) -> None
         return
     capture.body = deepcopy(body)
     capture.url = request_url
+    attempt = _ProviderAttempt(
+        body=deepcopy(body),
+        url=request_url,
+        started_at=datetime.now(timezone.utc).isoformat(),
+        started=time.monotonic(),
+    )
+    capture.attempts.append(attempt)
+    capture.current_attempt = attempt
+
+
+def capture_provider_response(
+    response: dict[str, Any] | None,
+    error: str | None = None,
+) -> None:
+    """Finish the provider request currently associated with this task."""
+    capture = _REQUEST_CAPTURE.get()
+    if capture is None or capture.current_attempt is None:
+        return
+    attempt = capture.current_attempt
+    attempt.response = response
+    attempt.error = error
+    attempt.finished_at = datetime.now(timezone.utc).isoformat()
+    attempt.duration_ms = int((time.monotonic() - attempt.started) * 1000)
+    capture.current_attempt = None
 
 
 def _extract_cached_tokens(usage: dict[str, Any] | None) -> int | None:
@@ -131,43 +169,61 @@ class PayloadLoggingLLMClient:
             error = str(exc)
             raise
         finally:
+            if capture.current_attempt is not None:
+                capture_provider_response(response, error)
             _REQUEST_CAPTURE.reset(capture_token)
-            usage_dict = (
-                response.get("_usage")
-                if response is not None and isinstance(response.get("_usage"), dict)
-                else None
-            )
-            summary = (
-                PayloadResponseSummary(
-                    finish_reason=response.get("_finish_reason"),
-                    usage=usage_dict,
-                    content_len=len(str(response.get("content") or "")),
-                    cached_tokens=_extract_cached_tokens(usage_dict),
-                )
-                if response is not None
-                else None
-            )
-            if session_id:
-                record = PayloadRecord(
-                    id=record_id,
-                    session_id=session_id,
-                    loop_name=loop_name,
-                    chat_run_id=chat_run_id or None,
-                    model=str(capture.body.get("model") or model),
-                    request_body=capture.body,
-                    request_url=capture.url,
-                    started_at=started_at,
-                    finished_at=datetime.now(timezone.utc).isoformat(),
-                    source=source,
-                )
-                try:
-                    await self._store.enqueue_completed(
-                        record,
-                        summary,
-                        int((time.monotonic() - started) * 1000),
-                        error,
+            if not capture.attempts:
+                capture.attempts.append(
+                    _ProviderAttempt(
+                        body=capture.body,
+                        url=capture.url,
+                        started_at=started_at,
+                        started=started,
+                        response=response,
+                        finished_at=datetime.now(timezone.utc).isoformat(),
+                        duration_ms=int((time.monotonic() - started) * 1000),
+                        error=error,
                     )
-                except Exception:
-                    logger.warning("payload observation enqueue failed", exc_info=True)
+                )
+            if session_id:
+                for index, attempt in enumerate(capture.attempts):
+                    attempt_response = attempt.response
+                    usage_dict = (
+                        attempt_response.get("_usage")
+                        if attempt_response is not None
+                        and isinstance(attempt_response.get("_usage"), dict)
+                        else None
+                    )
+                    summary = (
+                        PayloadResponseSummary(
+                            finish_reason=attempt_response.get("_finish_reason"),
+                            usage=usage_dict,
+                            content_len=len(str(attempt_response.get("content") or "")),
+                            cached_tokens=_extract_cached_tokens(usage_dict),
+                        )
+                        if attempt_response is not None
+                        else None
+                    )
+                    record = PayloadRecord(
+                        id=record_id if index == 0 else uuid.uuid4().hex,
+                        session_id=session_id,
+                        loop_name=loop_name,
+                        chat_run_id=chat_run_id or None,
+                        model=str(attempt.body.get("model") or model),
+                        request_body=attempt.body,
+                        request_url=attempt.url,
+                        started_at=attempt.started_at,
+                        finished_at=attempt.finished_at,
+                        source=source,
+                    )
+                    try:
+                        await self._store.enqueue_completed(
+                            record,
+                            summary,
+                            attempt.duration_ms,
+                            attempt.error,
+                        )
+                    except Exception:
+                        logger.warning("payload observation enqueue failed", exc_info=True)
         assert response is not None
         return response
