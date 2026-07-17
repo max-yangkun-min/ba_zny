@@ -51,7 +51,7 @@ async def test_provider_http_hooks_capture_sdk_transport_attempts(
     )
     request = httpx.Request(
         "POST",
-        "https://example.test/v1/chat/completions",
+        "https://gateway-user:gateway-password@example.test/v1/chat/completions?key=secret#fragment",
         json={"model": "provider-model", "messages": []},
     )
 

@@ -49,7 +49,13 @@ async def _capture_provider_http_request(request: httpx.Request) -> None:
         return
     from .payload_log import capture_final_request
 
-    capture_final_request(body, str(request.url))
+    safe_url = request.url.copy_with(
+        username=None,
+        password=None,
+        query=None,
+        fragment=None,
+    )
+    capture_final_request(body, str(safe_url))
 
 
 async def _capture_provider_http_response(response: httpx.Response) -> None:
