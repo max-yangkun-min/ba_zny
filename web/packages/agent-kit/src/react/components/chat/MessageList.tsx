@@ -49,6 +49,13 @@ type RenderBlock =
   | { type: "compaction"; message: ChatMessage; key: string }
   | { type: "planning_divider"; kind: "enter" | "exit"; key: string }
 
+export function shouldAppendPendingAssistantTurn(
+  sessionIsStreaming: boolean,
+  lastMessage: ChatMessage | undefined,
+) {
+  return sessionIsStreaming && lastMessage !== undefined && isUserMessage(lastMessage)
+}
+
 function parseModeChange(message: ChatMessage): { from: string; to: string } | null {
   if (message.kind !== "mode_change" || typeof message.content !== "string") {
     return null
@@ -269,6 +276,30 @@ export function MessageList({
       const last = blocks[blocks.length - 1]
       if (last?.type === "assistant_turn") {
         ;(last as AssistantTurnRenderBlock).isStreaming = true
+      } else if (
+        shouldAppendPendingAssistantTurn(
+          sessionIsStreaming,
+          last?.type === "message" ? last.message : undefined,
+        )
+      ) {
+        assistantTurnCount += 1
+        const pendingKey = `pending-assistant-${last.key}`
+        blocks.push({
+          type: "assistant_turn",
+          messages: [
+            {
+              role: "assistant",
+              content: "",
+              entry_id: pendingKey,
+              status: "streaming",
+              loop_name: "root",
+            },
+          ],
+          key: pendingKey,
+          anchorId: `chat-turn-${assistantTurnCount}`,
+          isStreaming: true,
+          railTitle: lastUserPreview || "本轮回复",
+        })
       }
     }
 
