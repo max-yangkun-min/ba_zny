@@ -75,6 +75,31 @@ def test_resync_session_skills_happy_path_refreshes_latest_source(
     assert (target_skill / "notes.txt").read_text(encoding="utf-8") == "fresh"
 
 
+def test_resync_session_skills_refreshes_general_chat_sources(tmp_path: Path) -> None:
+    source_root = tmp_path / "skills"
+    skill_dir = _write_skill_doc(
+        source_root,
+        make_skill_disk_path("finance", "close"),
+        "finance/close",
+        "旧版说明",
+    )
+    engine = _make_engine(tmp_path, source_paths=[source_root])
+
+    session_id = engine.create_session("demo")
+    assert engine.get_session(session_id).solution_id == "general_chat"
+    skill_root = engine.session_manager.skill_root(session_id)
+    target_skill = skill_root / make_skill_disk_path("finance", "close")
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: finance/close\ndescription: 新版说明\n---\nupdated\n",
+        encoding="utf-8",
+    )
+
+    result = engine.resync_session_skills(session_id)
+
+    assert result == {"copied": 1, "removed": 1, "preserved": 0}
+    assert "新版说明" in (target_skill / "SKILL.md").read_text(encoding="utf-8")
+
+
 def test_resync_session_skills_preserves_non_manifest_directories(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

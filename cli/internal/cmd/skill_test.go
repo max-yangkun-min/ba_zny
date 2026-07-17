@@ -123,10 +123,27 @@ func TestHubSkillUpdateUsesHubEndpoint(t *testing.T) {
 	var path string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path = r.URL.Path
-		writeJSON(t, w, skillUpdateResp{Updated: true, SkillID: "org/demo"})
+		writeJSON(t, w, skillUpdateResp{
+			Updated: true,
+			SkillID: "org/demo",
+			MCP: &skillMCPRuntime{
+				Type:    "legacy_tools_py",
+				Alias:   "org-demo-abcd1234",
+				Command: "python3 adapter.py --skill org/demo",
+				Env:     map[string]string{"MODE": "updated"},
+				Invoke:  "mcp2cli @org-demo-abcd1234",
+			},
+		})
 	}))
 	t.Cleanup(server.Close)
 	t.Setenv(envSessionID, "session-1")
+	original := runMCP2CLI
+	t.Cleanup(func() { runMCP2CLI = original })
+	var captured []string
+	runMCP2CLI = func(args ...string) ([]byte, error) {
+		captured = append([]string(nil), args...)
+		return []byte("updated"), nil
+	}
 
 	out, err := runRootForTest(t, server.URL, "hub", "skill", "update", "org/demo")
 	if err != nil {
@@ -134,6 +151,14 @@ func TestHubSkillUpdateUsesHubEndpoint(t *testing.T) {
 	}
 	if path != "/api/sessions/session-1/hub/skills:update" {
 		t.Fatalf("path = %s", path)
+	}
+	wantArgs := []string{
+		"bake", "create", "org-demo-abcd1234",
+		"--mcp-stdio", "python3 adapter.py --skill org/demo",
+		"--force", "--env", "MODE=updated",
+	}
+	if !reflect.DeepEqual(captured, wantArgs) {
+		t.Fatalf("mcp2cli args = %#v, want %#v", captured, wantArgs)
 	}
 	if !strings.Contains(out, "blade hub skill use org/demo") {
 		t.Fatalf("output = %s", out)

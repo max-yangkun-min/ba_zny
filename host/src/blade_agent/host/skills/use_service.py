@@ -390,11 +390,16 @@ class SkillUseService:
             loop_name=context.loop_name,
             skill_ids=[updated.skill_id],
         )
-        return {
-            "updated": True,
-            "skill_id": updated.skill_id,
-            "description": updated.description,
-        }
+        payload = await self._use_payload(
+            session_id=session_id,
+            requested=requested,
+            meta=updated,
+            content="",
+            workspace=workspace,
+            include_mcp=True,
+        )
+        payload["updated"] = True
+        return payload
 
     async def use_skill(
         self,

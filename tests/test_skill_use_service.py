@@ -292,14 +292,50 @@ async def test_update_skill_only_replaces_existing_session_skill(
         registry_token_resolver=lambda _sid: "session-token",
     ).update_skill("s1", "org/demo")
 
-    assert payload == {
-        "updated": True,
-        "skill_id": "org/demo",
-        "description": "最新版",
-    }
+    assert payload["updated"] is True
+    assert payload["skill_id"] == "org/demo"
+    assert payload["description"] == "最新版"
+    assert payload["mcp"]["type"] == "legacy_tools_py"
     assert captured["current"].skill_id == "org/demo"
     assert captured["root"] == session_root
     assert captured["token"] == "session-token"
+
+
+@pytest.mark.asyncio
+async def test_update_skill_refreshes_native_mcp_runtime(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session_root = tmp_path / ".agents" / "skills"
+    skill_dir = _write_skill(session_root, Path("org") / "demo", "org/demo")
+    registry = SkillRegistry((), registry_url="https://skills.example")
+    installs: list[tuple[str, Path, object]] = []
+
+    def update(current, root, *, registry_token=None):  # noqa: ANN001
+        del current, registry_token
+        (skill_dir / "mcp.json").write_text(
+            '{"command":"python3","args":["${SKILL_DIR}/server.py"]}',
+            encoding="utf-8",
+        )
+        (skill_dir / "requirements.txt").write_text("mcp\n", encoding="utf-8")
+        registry.invalidate_session_skills(root)
+        return registry.get_session_skills(root)[0]
+
+    async def install(meta, directory, runtime):  # noqa: ANN001
+        installs.append((meta.skill_id, directory, runtime))
+
+    monkeypatch.setattr(registry, "update_session_skill", update)
+    monkeypatch.setattr(
+        "blade_agent.host.skills.use_service.install_skill_deps",
+        install,
+    )
+
+    payload = await _service(tmp_path, registry).update_skill("s1", "org/demo")
+
+    assert payload["updated"] is True
+    assert payload["mcp"]["type"] == "mcp_stdio"
+    assert payload["mcp"]["invoke"].startswith("mcp2cli @")
+    assert installs == [("org/demo", skill_dir, None)]
 
 
 @pytest.mark.asyncio

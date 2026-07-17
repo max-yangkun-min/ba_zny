@@ -15,7 +15,7 @@ import (
 
 const (
 	skillUseTimeout     = 10 * time.Minute
-	skillUpdateTimeout  = 60 * time.Second
+	skillUpdateTimeout  = 10 * time.Minute
 	skillPublishTimeout = 90 * time.Second
 )
 
@@ -62,10 +62,11 @@ type skillUseResp struct {
 }
 
 type skillUpdateResp struct {
-	Updated     bool           `json:"updated"`
-	SkillID     string         `json:"skill_id"`
-	Description string         `json:"description"`
-	Candidates  []skillSummary `json:"candidates,omitempty"`
+	Updated     bool             `json:"updated"`
+	SkillID     string           `json:"skill_id"`
+	Description string           `json:"description"`
+	MCP         *skillMCPRuntime `json:"mcp,omitempty"`
+	Candidates  []skillSummary   `json:"candidates,omitempty"`
 }
 
 type skillPublishRequest struct {
@@ -239,6 +240,11 @@ func newSkillUpdateCmd() *cobra.Command {
 				skillUpdateTimeout,
 			); err != nil {
 				return err
+			}
+			if resp.MCP != nil {
+				if err := registerMCPRuntime(*resp.MCP); err != nil {
+					return err
+				}
 			}
 			return format.Render(os.Stdout, currentFormatOptions(), resp, renderSkillUpdate)
 		},
