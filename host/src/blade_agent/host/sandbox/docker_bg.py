@@ -474,6 +474,7 @@ async def read_last_active(
             exit_code, output = await asyncio.to_thread(
                 container.exec_run,
                 cmd=["cat", HEARTBEAT_FILE],
+                workdir=WORKSPACE_PARENT_PATH,
             )
             if exit_code == 0:
                 return float(output.strip())

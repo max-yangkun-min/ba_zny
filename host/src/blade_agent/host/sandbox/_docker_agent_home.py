@@ -23,6 +23,7 @@ from pathlib import Path
 
 import docker.models.containers
 
+from ..container_paths import CONTAINER_AGENT_HOME
 from ..skills.builtin_source import iter_builtin_skill_dirs
 from ._docker_stats import docker_operation_source
 
@@ -200,6 +201,7 @@ async def _reconcile_builtin_skills(
         listing = await _to_thread(
             container.exec_run,
             ["sh", "-c", f"ls -1 {GLOBAL_SKILLS_DIR} 2>/dev/null || true"],
+            workdir=CONTAINER_AGENT_HOME,
         )
         existing = [n.strip() for n in _decode(listing.output).splitlines() if n.strip()]
         for name in existing:
@@ -209,12 +211,14 @@ async def _reconcile_builtin_skills(
             flag = await _to_thread(
                 container.exec_run,
                 ["sh", "-c", f"grep -q '^blade_builtin:' {shlex.quote(md)}"],
+                workdir=CONTAINER_AGENT_HOME,
             )
             if getattr(flag, "exit_code", 1) == 0:
                 # 内置托管、本次已下线 → 删除（不影响用户自装的全局 skill）
                 await _to_thread(
                     container.exec_run,
                     ["sh", "-c", f"rm -rf {shlex.quote(f'{GLOBAL_SKILLS_DIR}/{name}')}"],
+                    workdir=CONTAINER_AGENT_HOME,
                 )
                 logger.info("清理已下线的内置 skill: %s", name)
     except Exception:
@@ -226,7 +230,11 @@ async def _exec(
 ) -> bool:
     """在容器内执行 sh 脚本；返回是否成功（失败记录日志，不抛）。"""
     try:
-        result = await _to_thread(container.exec_run, ["sh", "-c", script])
+        result = await _to_thread(
+            container.exec_run,
+            ["sh", "-c", script],
+            workdir=CONTAINER_AGENT_HOME,
+        )
     except Exception:
         logger.warning("铺设 ~/.agents 失败（%s 阶段）", label, exc_info=True)
         return False

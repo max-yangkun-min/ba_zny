@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from blade_agent.host.sandbox.docker import DockerSandboxProvider
-from blade_agent.host.sandbox.docker_bg import BgStreamState
+from blade_agent.host.sandbox.docker_bg import BgStreamState, read_last_active
 
 
 @pytest.mark.asyncio
@@ -92,3 +92,21 @@ async def test_background_control_execs_use_current_session_workdir(
     assert all(
         call["workdir"] == provider.CONTAINER_SESSION_DIR for call in exec_calls
     )
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_read_uses_stable_workspace_workdir() -> None:
+    calls: list[dict] = []
+
+    def exec_run(**kwargs):
+        calls.append(kwargs)
+        return 0, b"123.5"
+
+    container = SimpleNamespace(
+        status="running",
+        exec_run=exec_run,
+        labels={},
+    )
+
+    assert await read_last_active(container) == 123.5
+    assert calls[0]["workdir"] == "/root/智能助手工作空间"
