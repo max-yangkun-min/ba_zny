@@ -12,7 +12,7 @@ import pytest
 from blade_agent.host.engine import Engine
 from blade_agent.host.llm import EngineConfig
 from blade_agent.host.sandbox.docker import ResetResult, UpgradeResult
-from blade_agent.host.sessions import TemplateId
+from blade_agent.host.sessions import PayloadRecord, TemplateId
 
 
 class _StubLLM:
@@ -81,6 +81,77 @@ async def test_delete_session_async_calls_drop_session_async(tmp_path: Path) -> 
 
     drop_mock.assert_called_once_with(session_id)
     assert engine.get_session(session_id) is None
+
+
+@pytest.mark.asyncio
+async def test_delete_session_failure_restores_payload_logging(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = engine.create_session("intent", user_id="user-1")
+    record = PayloadRecord(
+        id="before-delete",
+        session_id=session_id,
+        chat_run_id="run-1",
+        model="model-a",
+        request_body={"messages": []},
+        started_at="2026-07-17T00:00:00+00:00",
+    )
+    await engine._payload_log_store.enqueue_completed(record, None, 1)
+    await engine._payload_log_store.close_session(session_id)
+    monkeypatch.setattr(
+        engine._session_manager,
+        "delete_session",
+        Mock(side_effect=RuntimeError("database unavailable")),
+    )
+
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        await engine.delete_session_async(session_id)
+
+    assert engine.get_session(session_id) is not None
+    assert len(engine._payload_log_store.list_payloads(session_id)) == 1
+    after_failure = PayloadRecord(
+        id="after-delete-failure",
+        session_id=session_id,
+        chat_run_id="run-2",
+        model="model-a",
+        request_body={"messages": [{"role": "user", "content": "still active"}]},
+        started_at="2026-07-17T00:01:00+00:00",
+    )
+    await engine._payload_log_store.enqueue_completed(after_failure, None, 1)
+    await engine._payload_log_store.close_session(session_id)
+    assert session_id not in engine._payload_log_store._blocked_sessions
+    [snapshot] = engine._payload_log_store.list_payloads(session_id)
+    detail = engine._payload_log_store.get_payload(session_id, snapshot["id"])
+    assert detail is not None
+    assert detail["request_body"] == after_failure.request_body
+
+
+@pytest.mark.asyncio
+async def test_delete_session_cancellation_restores_payload_logging(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    engine = _make_engine(tmp_path)
+    session_id = engine.create_session("intent", user_id="user-1")
+    block_started = asyncio.Event()
+
+    async def block_until_cancelled(blocked_session_id: str) -> None:
+        engine._payload_log_store._blocked_sessions.add(blocked_session_id)
+        block_started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(engine._payload_log_store, "block_session", block_until_cancelled)
+
+    deletion = asyncio.create_task(engine.delete_session_async(session_id))
+    await block_started.wait()
+    deletion.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await deletion
+
+    assert engine.get_session(session_id) is not None
+    assert session_id not in engine._payload_log_store._blocked_sessions
 
 
 @pytest.mark.asyncio

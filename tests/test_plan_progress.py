@@ -515,6 +515,7 @@ async def test_plan_progress_tracker_injects_trace_headers_per_loop(tmp_path: Pa
         "X-Trace-Session-Id": "session-1",
         "X-Trace-Chat-Run-Id": "chat-1",
         "X-Trace-Loop-Name": "root",
+        "X-Trace-Source": "sdk",
     }
 
     try:
@@ -531,6 +532,7 @@ async def test_plan_progress_tracker_injects_trace_headers_per_loop(tmp_path: Pa
     assert headers["X-Trace-Session-Id"] == "session-1"
     assert headers["X-Trace-Chat-Run-Id"] == "chat-1"
     assert headers["X-Trace-Loop-Name"] == "agent:child-1"
+    assert headers["X-Trace-Source"] == "sdk"
 
 
 def test_validate_plan_yaml_valid_done_when() -> None:

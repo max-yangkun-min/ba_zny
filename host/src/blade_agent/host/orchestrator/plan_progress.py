@@ -15,7 +15,7 @@ import yaml
 from blade_agent.core.events import EventHandler, emit
 from blade_agent.core.protocols.llm import LLMClient
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolSpec
-from blade_agent.core.tracing import build_trace_headers, extract_trace_context
+from blade_agent.core.tracing import TRACE_SOURCE_HEADER, build_trace_headers, extract_trace_context
 
 from .tasks import plan_data_to_tasks
 
@@ -352,7 +352,12 @@ class PlanProgressTracker:
         config = LLMRequestConfig(model=self._profile.model)
         _, chat_run_id, _ = extract_trace_context(self._trace_context)
         headers = (
-            build_trace_headers(self._session_id, chat_run_id, loop_name)
+            build_trace_headers(
+                self._session_id,
+                chat_run_id,
+                loop_name,
+                source=str((self._trace_context or {}).get(TRACE_SOURCE_HEADER, "ui")),
+            )
             if chat_run_id
             else None
         )

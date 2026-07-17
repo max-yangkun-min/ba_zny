@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchResponse } from "@blade-hq/agent-kit/react"
+import { apiFetch } from "@blade-hq/agent-kit/react"
 
 export interface PayloadAnnotation {
   id: string
@@ -25,7 +25,9 @@ export interface SessionPayloadAnnotation {
 export interface PayloadSummary {
   id: string
   seq: number
+  loop_name: string
   model: string
+  request_url?: string | null
   started_at: string
   duration_ms?: number | null
   message_count: number
@@ -90,11 +92,6 @@ export function listAnnotations(
   init?: RequestInit,
 ): Promise<SessionPayloadAnnotation[]> {
   return apiFetch(`/api/sessions/${sessionId}/annotations`, init)
-}
-
-export async function exportPayloads(sessionId: string): Promise<Blob> {
-  const response = await apiFetchResponse(`/api/sessions/${sessionId}/payloads/export`)
-  return response.blob()
 }
 
 export function listPayloadAnnotations(payloadId: string): Promise<PayloadAnnotation[]> {

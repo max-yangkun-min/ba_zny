@@ -32,6 +32,7 @@ def _insert_payload(
     *,
     payload_id: str = "payload-1",
     content: str = "hello world",
+    loop_name: str = "root",
 ) -> str:
     store = get_payload_log_store()
     record = PayloadRecord(
@@ -44,8 +45,9 @@ def _insert_payload(
             "tools": [{"type": "function", "function": {"name": "tool_a"}}],
         },
         started_at="2026-05-27T00:00:00+00:00",
+        loop_name=loop_name,
     )
-    client.portal.call(store.enqueue, record)
+    client.portal.call(store.enqueue_completed, record, None, 1, None)
     client.portal.call(store.aclose)
     return record.id
 
@@ -145,6 +147,7 @@ def test_session_annotations_endpoint(tmp_path: Path) -> None:
             session_id,
             payload_id="payload-2",
             content="second payload",
+            loop_name="agent:12345678",
         )
 
         second_response = client.post(

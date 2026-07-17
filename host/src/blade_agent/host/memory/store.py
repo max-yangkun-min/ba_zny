@@ -17,7 +17,7 @@ from sqlalchemy.pool import StaticPool
 
 from blade_agent.core.protocols.llm import LLMClient
 from blade_agent.core.runtime.types import LLMRequestConfig
-from blade_agent.core.tracing import build_trace_headers, extract_trace_context
+from blade_agent.core.tracing import TRACE_SOURCE_HEADER, build_trace_headers, extract_trace_context
 
 from .. import db
 from ..db_models import Base, MemoryRow
@@ -826,7 +826,12 @@ async def extract_memories(
     config = LLMRequestConfig(model=profile.model)
     trace_session_id, chat_run_id, _ = extract_trace_context(trace_context)
     headers = (
-        build_trace_headers(trace_session_id, chat_run_id, "meta:memory")
+        build_trace_headers(
+            trace_session_id,
+            chat_run_id,
+            "meta:memory",
+            source=str((trace_context or {}).get(TRACE_SOURCE_HEADER, "ui")),
+        )
         if trace_session_id and chat_run_id
         else None
     )
@@ -929,7 +934,12 @@ async def dedupe_memories(
     config = LLMRequestConfig(model=profile.model)
     trace_session_id, chat_run_id, _ = extract_trace_context(trace_context)
     headers = (
-        build_trace_headers(trace_session_id, chat_run_id, "meta:memory-dedupe")
+        build_trace_headers(
+            trace_session_id,
+            chat_run_id,
+            "meta:memory-dedupe",
+            source=str((trace_context or {}).get(TRACE_SOURCE_HEADER, "ui")),
+        )
         if trace_session_id and chat_run_id
         else None
     )

@@ -231,7 +231,15 @@ class EngineSessionStateMixin:
     async def delete_session_async(self, session_id: str) -> bool:
         self._cleanup_session_state(session_id)
         await self._execution_runtime.drop_session_async(session_id)
-        return self._session_manager.delete_session(session_id)
+        retain_payload_block = False
+        try:
+            await self._payload_log_store.block_session(session_id)
+            deleted = self._session_manager.delete_session(session_id)
+            retain_payload_block = True
+            return deleted
+        finally:
+            if not retain_payload_block:
+                await self._payload_log_store.unblock_session(session_id)
 
     def _cleanup_session_state(self, session_id: str) -> None:
         self._chat_orchestrator.stop(session_id)

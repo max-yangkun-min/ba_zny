@@ -12,7 +12,7 @@ from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
 from blade_agent.core.protocols.tracing import TracingProvider
 from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
-from blade_agent.core.tracing import build_trace_headers, extract_trace_context
+from blade_agent.core.tracing import TRACE_SOURCE_HEADER, build_trace_headers, extract_trace_context
 
 from .fork_pause import ChildPauseState, build_child_pause_entry
 from .memory import MemoryInjectionCoordinator, MemoryStore
@@ -241,7 +241,12 @@ async def spawn_fork_agent(
     error: str | None = None
     _, parent_chat_run_id, _ = extract_trace_context(request.context.trace_context)
     child_trace_context = (
-        build_trace_headers(session_id, parent_chat_run_id, loop_name)
+        build_trace_headers(
+            session_id,
+            parent_chat_run_id,
+            loop_name,
+            source=str(request.context.trace_context.get(TRACE_SOURCE_HEADER, "ui")),
+        )
         if parent_chat_run_id
         else None
     )

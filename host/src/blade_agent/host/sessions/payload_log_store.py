@@ -1,11 +1,4 @@
-"""LLM 请求 payload 日志存储——SQLAlchemy ORM，双 SQLite/PG。
-
-写入自 #1132 hotfix 起保持关闭（见 ``host/llm/payload_log.py`` 的
-``should_log = False``）：本次迁移只把 schema 搬到共享 engine/Alembic，
-不复活写入（另立 issue 跟踪，见 docs/specs/260710-host-pg-migration/
-04-payload日志与端口池.md §1）。per-session asyncio 队列+单 worker 基建
-原样保留，供将来复活写入时直接复用。
-"""
+"""LLM 调试请求快照与调用指标存储——SQLAlchemy ORM，双 SQLite/PG。"""
 
 from __future__ import annotations
 
@@ -21,7 +14,12 @@ from typing import Any
 import sqlalchemy as sa
 
 from .. import db
-from ..db_models import LlmPayload, PayloadAnnotation as PayloadAnnotationRow
+from ..db_models import (
+    LlmCallMetric,
+    LlmPayload,
+    PayloadAnnotation as PayloadAnnotationRow,
+    SessionRow,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +36,9 @@ class PayloadRecord:
     model: str
     request_body: dict[str, Any]
     started_at: str
+    finished_at: str | None = None
+    loop_name: str = "root"
+    request_url: str | None = None
     source: str = "ui"
 
 
@@ -64,10 +65,19 @@ class PayloadAnnotation:
 
 
 class PayloadLogStore:
-    def __init__(self, db_path: Path) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        worker_idle_timeout_s: float = 60.0,
+    ) -> None:
         self._db_path = Path(db_path)
+        self._worker_idle_timeout_s = worker_idle_timeout_s
         self._queues: dict[str, asyncio.Queue[tuple[str, Any]]] = {}
         self._workers: dict[str, asyncio.Task[None]] = {}
+        self._drain_tasks: dict[str, asyncio.Task[None]] = {}
+        self._blocked_sessions: set[str] = set()
+        self._block_counts: dict[str, int] = {}
         self._lock = asyncio.Lock()
         self._sessionmaker = db.get_sessionmaker(self._db_path)
         if db.is_sqlite(self._db_path):
@@ -86,9 +96,29 @@ class PayloadLogStore:
                 ("prompt_tokens", "INTEGER"),
                 ("completion_tokens", "INTEGER"),
                 ("cached_tokens", "INTEGER"),
+                ("loop_name", "TEXT NOT NULL DEFAULT 'root'"),
+                ("request_url", "TEXT"),
             ):
                 if col not in cols:
                     conn.exec_driver_sql(f"ALTER TABLE llm_payloads ADD COLUMN {col} {col_def}")
+            conn.exec_driver_sql(
+                """
+                DELETE FROM llm_payloads AS old
+                WHERE EXISTS (
+                    SELECT 1 FROM llm_payloads AS newer
+                    WHERE newer.session_id = old.session_id
+                      AND newer.loop_name = old.loop_name
+                      AND (
+                          newer.seq > old.seq
+                          OR (newer.seq = old.seq AND newer.id > old.id)
+                      )
+                )
+                """
+            )
+            conn.exec_driver_sql(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_payloads_session_loop "
+                "ON llm_payloads(session_id, loop_name)"
+            )
             self._ensure_annotation_nullable(conn)
 
     def _ensure_annotation_nullable(self, conn: sa.Connection) -> None:
@@ -131,37 +161,85 @@ class PayloadLogStore:
         conn.exec_driver_sql("DROP TABLE payload_annotations_old")
 
     # ------------------------------------------------------------------
-    # 写入队列（现关闭，见模块 docstring；基建原样保留）
+    # 写入队列
     # ------------------------------------------------------------------
 
-    async def enqueue(self, record: PayloadRecord) -> None:
-        queue = await self._queue_for(record.session_id)
-        await queue.put(("insert", record))
-
-    async def enqueue_response(
+    async def enqueue_completed(
         self,
-        session_id: str,
-        record_id: str,
+        record: PayloadRecord,
         summary: PayloadResponseSummary | None,
         duration_ms: int | None,
         error: str | None = None,
     ) -> None:
-        queue = await self._queue_for(session_id)
-        await queue.put(("response", (record_id, summary, duration_ms, error)))
+        async with self._lock:
+            if record.session_id in self._blocked_sessions:
+                return
+            queue = self._queues.get(record.session_id)
+            if queue is None:
+                queue = asyncio.Queue()
+                self._queues[record.session_id] = queue
+                self._workers[record.session_id] = asyncio.create_task(
+                    self._worker(record.session_id, queue)
+                )
+            queue.put_nowait(("completed", (record, summary, duration_ms, error)))
 
     async def purge_session(self, session_id: str) -> None:
+        await self.block_session(session_id)
+        await self.purge_blocked_session(session_id)
+
+    async def block_session(self, session_id: str) -> None:
+        async with self._lock:
+            self._blocked_sessions.add(session_id)
+            self._block_counts[session_id] = self._block_counts.get(session_id, 0) + 1
+            drain_task = self._drain_tasks.get(session_id)
+            if drain_task is None:
+                drain_task = asyncio.create_task(self.close_session(session_id))
+                self._drain_tasks[session_id] = drain_task
+                drain_task.add_done_callback(
+                    lambda done, sid=session_id: self._forget_drain_task(sid, done)
+                )
+        try:
+            await asyncio.shield(drain_task)
+        except asyncio.CancelledError:
+            await drain_task
+            raise
+
+    def _forget_drain_task(self, session_id: str, task: asyncio.Task[None]) -> None:
+        if self._drain_tasks.get(session_id) is task:
+            self._drain_tasks.pop(session_id, None)
+
+    async def unblock_session(self, session_id: str) -> None:
+        async with self._lock:
+            remaining = self._block_counts.get(session_id, 0) - 1
+            if remaining > 0:
+                self._block_counts[session_id] = remaining
+            else:
+                self._block_counts.pop(session_id, None)
+                self._blocked_sessions.discard(session_id)
+
+    async def purge_blocked_session(self, session_id: str) -> None:
         await asyncio.to_thread(self._purge_session_sync, session_id)
 
-    async def close_session(self, session_id: str, timeout: float = 5.0) -> None:
+    async def purge_snapshots(self, session_id: str) -> None:
+        await asyncio.to_thread(self._purge_snapshots_sync, session_id)
+
+    async def purge_snapshots_if_stale(self, session_id: str, cutoff: str) -> bool:
+        return await asyncio.to_thread(
+            self._purge_snapshots_if_stale_sync,
+            session_id,
+            cutoff,
+        )
+
+    async def purge_metrics_before(self, cutoff: str) -> None:
+        await asyncio.to_thread(self._purge_metrics_before_sync, cutoff)
+
+    async def close_session(self, session_id: str) -> None:
         async with self._lock:
             queue = self._queues.pop(session_id, None)
             task = self._workers.pop(session_id, None)
         if queue is None or task is None:
             return
-        try:
-            await asyncio.wait_for(queue.join(), timeout=timeout)
-        except TimeoutError:
-            logger.warning("payload log session close timed out", extra={"session_id": session_id})
+        await queue.join()
         task.cancel()
         try:
             await task
@@ -187,25 +265,29 @@ class PayloadLogStore:
         self._queues.clear()
         self._workers.clear()
 
-    async def _queue_for(self, session_id: str) -> asyncio.Queue[tuple[str, Any]]:
-        async with self._lock:
-            queue = self._queues.get(session_id)
-            if queue is None:
-                queue = asyncio.Queue()
-                self._queues[session_id] = queue
-                self._workers[session_id] = asyncio.create_task(
-                    self._worker(session_id, queue)
-                )
-            return queue
-
     async def _worker(
         self,
         session_id: str,
         queue: asyncio.Queue[tuple[str, Any]],
     ) -> None:
-        del session_id
         while True:
-            op, payload = await queue.get()
+            try:
+                op, payload = await asyncio.wait_for(
+                    queue.get(),
+                    timeout=self._worker_idle_timeout_s,
+                )
+            except TimeoutError:
+                async with self._lock:
+                    current_task = asyncio.current_task()
+                    if (
+                        queue.empty()
+                        and self._queues.get(session_id) is queue
+                        and self._workers.get(session_id) is current_task
+                    ):
+                        self._queues.pop(session_id, None)
+                        self._workers.pop(session_id, None)
+                        return
+                continue
             try:
                 await asyncio.to_thread(self._apply, op, payload)
             except Exception:
@@ -229,6 +311,7 @@ class PayloadLogStore:
                 sa.select(
                     LlmPayload.id,
                     LlmPayload.seq,
+                    LlmPayload.loop_name,
                     LlmPayload.chat_run_id,
                     LlmPayload.model,
                     LlmPayload.request_body_json,
@@ -237,6 +320,7 @@ class PayloadLogStore:
                     LlmPayload.finished_at,
                     LlmPayload.duration_ms,
                     LlmPayload.error,
+                    LlmPayload.request_url,
                     annotation_count,
                 )
                 .where(LlmPayload.session_id == session_id)
@@ -259,6 +343,7 @@ class PayloadLogStore:
                 sa.select(
                     LlmPayload.id,
                     LlmPayload.session_id,
+                    LlmPayload.loop_name,
                     LlmPayload.chat_run_id,
                     LlmPayload.seq,
                     LlmPayload.model,
@@ -268,6 +353,7 @@ class PayloadLogStore:
                     LlmPayload.finished_at,
                     LlmPayload.duration_ms,
                     LlmPayload.error,
+                    LlmPayload.request_url,
                 ).where(LlmPayload.session_id == session_id, LlmPayload.id == payload_id)
             ).first()
         if row is None:
@@ -408,44 +494,114 @@ class PayloadLogStore:
             return db.rowcount(result) > 0
 
     # ------------------------------------------------------------------
-    # 写入实现（现不会被调用，见模块 docstring；保留以便将来复活）
+    # 写入实现
     # ------------------------------------------------------------------
 
     def _apply(self, op: str, payload: Any) -> None:
-        if op == "insert":
-            self._insert(payload)
-        elif op == "response":
-            record_id, summary, duration_ms, error = payload
-            self._update_response(record_id, summary, duration_ms, error)
+        if op != "completed":
+            raise ValueError(f"unknown payload write operation: {op}")
+        record, summary, duration_ms, error = payload
+        self._upsert_completed(record, summary, duration_ms, error)
 
-    def _insert(self, record: PayloadRecord) -> None:
+    def _upsert_completed(
+        self,
+        record: PayloadRecord,
+        summary: PayloadResponseSummary | None,
+        duration_ms: int | None,
+        error: str | None,
+    ) -> None:
+        finished_at = record.finished_at or _now_iso()
+        summary_json, prompt_tokens, completion_tokens, cached_tokens = (
+            self._response_values(summary)
+        )
         next_seq = (
             sa.select(sa.func.coalesce(sa.func.max(LlmPayload.seq), 0) + 1)
             .where(LlmPayload.session_id == record.session_id)
             .scalar_subquery()
         )
         with self._sessionmaker() as s:
+            db.lock_session_transaction(s, record.session_id)
+            if db.is_postgresql(s):
+                session_exists = s.execute(
+                    sa.select(SessionRow.id).where(SessionRow.id == record.session_id)
+                ).scalar_one_or_none()
+                if session_exists is None:
+                    return
+            existing_id = s.execute(
+                sa.select(LlmPayload.id).where(
+                    LlmPayload.session_id == record.session_id,
+                    LlmPayload.loop_name == record.loop_name,
+                )
+            ).scalar_one_or_none()
+            if existing_id is not None:
+                s.execute(
+                    sa.delete(PayloadAnnotationRow).where(
+                        PayloadAnnotationRow.payload_id == existing_id
+                    )
+                )
+            insert_stmt = db.dialect_insert(s)(LlmPayload).values(
+                id=record.id,
+                session_id=record.session_id,
+                loop_name=record.loop_name,
+                chat_run_id=record.chat_run_id,
+                seq=next_seq,
+                model=record.model,
+                request_body_json=json.dumps(record.request_body, ensure_ascii=False),
+                response_summary_json=summary_json,
+                started_at=record.started_at,
+                finished_at=finished_at,
+                duration_ms=duration_ms,
+                error=error,
+                source=record.source,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                cached_tokens=cached_tokens,
+                request_url=record.request_url,
+            )
+            excluded = insert_stmt.excluded
             s.execute(
-                sa.insert(LlmPayload).values(
+                insert_stmt.on_conflict_do_update(
+                    index_elements=["session_id", "loop_name"],
+                    set_={
+                        "id": excluded.id,
+                        "chat_run_id": excluded.chat_run_id,
+                        "model": excluded.model,
+                        "request_body_json": excluded.request_body_json,
+                        "response_summary_json": excluded.response_summary_json,
+                        "started_at": excluded.started_at,
+                        "finished_at": excluded.finished_at,
+                        "duration_ms": excluded.duration_ms,
+                        "error": excluded.error,
+                        "source": excluded.source,
+                        "prompt_tokens": excluded.prompt_tokens,
+                        "completion_tokens": excluded.completion_tokens,
+                        "cached_tokens": excluded.cached_tokens,
+                        "request_url": excluded.request_url,
+                    },
+                )
+            )
+            s.execute(
+                sa.insert(LlmCallMetric).values(
                     id=record.id,
                     session_id=record.session_id,
+                    loop_name=record.loop_name,
                     chat_run_id=record.chat_run_id,
-                    seq=next_seq,
                     model=record.model,
-                    request_body_json=json.dumps(record.request_body, ensure_ascii=False),
-                    started_at=record.started_at,
                     source=record.source,
+                    finished_at=finished_at,
+                    duration_ms=duration_ms,
+                    error=error,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    cached_tokens=cached_tokens,
                 )
             )
             s.commit()
 
-    def _update_response(
-        self,
-        record_id: str,
+    @staticmethod
+    def _response_values(
         summary: PayloadResponseSummary | None,
-        duration_ms: int | None,
-        error: str | None,
-    ) -> None:
+    ) -> tuple[str | None, int | None, int | None, int | None]:
         summary_json = (
             None
             if summary is None
@@ -458,33 +614,60 @@ class PayloadLogStore:
                 ensure_ascii=False,
             )
         )
-        prompt_tokens: int | None = None
-        completion_tokens: int | None = None
-        cached_tokens: int | None = None
-        if summary and summary.usage:
-            usage = summary.usage
-            prompt_tokens = usage.get("prompt_tokens") if isinstance(usage.get("prompt_tokens"), int) else None
-            completion_tokens = usage.get("completion_tokens") if isinstance(usage.get("completion_tokens"), int) else None
-            cached_tokens = summary.cached_tokens
-        with self._sessionmaker() as s:
-            s.execute(
-                sa.update(LlmPayload)
-                .where(LlmPayload.id == record_id)
-                .values(
-                    response_summary_json=summary_json,
-                    finished_at=_now_iso(),
-                    duration_ms=duration_ms,
-                    error=error,
-                    prompt_tokens=prompt_tokens,
-                    completion_tokens=completion_tokens,
-                    cached_tokens=cached_tokens,
-                )
-            )
-            s.commit()
+        usage = summary.usage if summary is not None and summary.usage else {}
+        prompt_tokens = (
+            usage.get("prompt_tokens")
+            if isinstance(usage.get("prompt_tokens"), int)
+            else None
+        )
+        completion_tokens = (
+            usage.get("completion_tokens")
+            if isinstance(usage.get("completion_tokens"), int)
+            else None
+        )
+        return (
+            summary_json,
+            prompt_tokens,
+            completion_tokens,
+            summary.cached_tokens if summary is not None else None,
+        )
 
     def _purge_session_sync(self, session_id: str) -> None:
         with self._sessionmaker() as s:
             s.execute(sa.delete(LlmPayload).where(LlmPayload.session_id == session_id))
+            s.execute(
+                sa.delete(LlmCallMetric).where(LlmCallMetric.session_id == session_id)
+            )
+            s.commit()
+
+    def _purge_snapshots_sync(self, session_id: str) -> None:
+        with self._sessionmaker() as s:
+            s.execute(sa.delete(LlmPayload).where(LlmPayload.session_id == session_id))
+            s.commit()
+
+    def _purge_snapshots_if_stale_sync(self, session_id: str, cutoff: str) -> bool:
+        session_is_stale = sa.exists(
+            sa.select(SessionRow.id).where(
+                SessionRow.id == session_id,
+                SessionRow.is_pinned.is_(False),
+                SessionRow.updated_at < cutoff,
+            )
+        )
+        with self._sessionmaker() as s:
+            result = s.execute(
+                sa.delete(LlmPayload).where(
+                    LlmPayload.session_id == session_id,
+                    session_is_stale,
+                )
+            )
+            s.commit()
+            return db.rowcount(result) > 0
+
+    def _purge_metrics_before_sync(self, cutoff: str) -> None:
+        with self._sessionmaker() as s:
+            s.execute(
+                sa.delete(LlmCallMetric).where(LlmCallMetric.finished_at < cutoff)
+            )
             s.commit()
 
     # ------------------------------------------------------------------
@@ -497,6 +680,7 @@ class PayloadLogStore:
         end: str,
         interval: str = "1h",
         source: str = "all",
+        user_id: str | None = None,
     ) -> dict[str, Any]:
         """按时间桶聚合缓存命中率。原实现用 SQLite 的 ``strftime('%s', ...)``
         分桶（不可移植），改在 Python 侧算桶号——数据量小（时间窗内的请求数），
@@ -504,22 +688,25 @@ class PayloadLogStore:
         interval_seconds = {"5m": 300, "1h": 3600, "1d": 86400}.get(interval, 3600)
 
         conditions: list[Any] = [
-            LlmPayload.finished_at >= start,
-            LlmPayload.finished_at < end,
-            LlmPayload.error.is_(None),
+            LlmCallMetric.finished_at >= start,
+            LlmCallMetric.finished_at < end,
+            LlmCallMetric.error.is_(None),
         ]
         if source in ("ui", "sdk"):
-            conditions.append(LlmPayload.source == source)
+            conditions.append(LlmCallMetric.source == source)
+        if user_id is not None:
+            conditions.append(SessionRow.user_id == user_id)
 
         with self._sessionmaker() as s:
-            rows = s.execute(
-                sa.select(
-                    LlmPayload.finished_at,
-                    LlmPayload.prompt_tokens,
-                    LlmPayload.completion_tokens,
-                    LlmPayload.cached_tokens,
-                ).where(*conditions)
-            ).all()
+            query = sa.select(
+                LlmCallMetric.finished_at,
+                LlmCallMetric.prompt_tokens,
+                LlmCallMetric.completion_tokens,
+                LlmCallMetric.cached_tokens,
+            )
+            if user_id is not None:
+                query = query.join(SessionRow, SessionRow.id == LlmCallMetric.session_id)
+            rows = s.execute(query.where(*conditions)).all()
 
         base_time = datetime.fromisoformat(start).replace(tzinfo=timezone.utc)
         buckets: dict[int, dict[str, int]] = {}
@@ -588,21 +775,23 @@ class PayloadLogStore:
 
     @staticmethod
     def _payload_summary(row: Any) -> dict[str, Any]:
-        request_body = json.loads(str(row[4]))
-        response = json.loads(str(row[5])) if row[5] else {}
+        request_body = json.loads(str(row[5]))
+        response = json.loads(str(row[6])) if row[6] else {}
         return {
             "id": row[0],
             "seq": row[1],
-            "chat_run_id": row[2],
-            "model": row[3],
-            "started_at": row[6],
-            "finished_at": row[7],
-            "duration_ms": row[8],
-            "error": row[9],
+            "loop_name": row[2],
+            "chat_run_id": row[3],
+            "model": row[4],
+            "started_at": row[7],
+            "finished_at": row[8],
+            "duration_ms": row[9],
+            "error": row[10],
+            "request_url": row[11],
             "message_count": len(request_body.get("messages") or []),
             "tools_count": len(request_body.get("tools") or []),
             "finish_reason": response.get("finish_reason"),
-            "annotation_count": row[10],
+            "annotation_count": row[12],
         }
 
     @staticmethod
@@ -610,15 +799,17 @@ class PayloadLogStore:
         return {
             "id": row[0],
             "session_id": row[1],
-            "chat_run_id": row[2],
-            "seq": row[3],
-            "model": row[4],
-            "request_body": json.loads(str(row[5])),
-            "response_summary": json.loads(str(row[6])) if row[6] else None,
-            "started_at": row[7],
-            "finished_at": row[8],
-            "duration_ms": row[9],
-            "error": row[10],
+            "loop_name": row[2],
+            "chat_run_id": row[3],
+            "seq": row[4],
+            "model": row[5],
+            "request_body": json.loads(str(row[6])),
+            "response_summary": json.loads(str(row[7])) if row[7] else None,
+            "started_at": row[8],
+            "finished_at": row[9],
+            "duration_ms": row[10],
+            "error": row[11],
+            "request_url": row[12],
         }
 
     @staticmethod

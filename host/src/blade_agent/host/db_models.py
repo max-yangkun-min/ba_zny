@@ -138,16 +138,20 @@ class MemoryRow(Base):
 
 
 # ---------------------------------------------------------------------------
-# sessions/payload_log_store.py :: PayloadLogStore（工作包 04，写入维持关闭）
+# sessions/payload_log_store.py :: PayloadLogStore（请求快照 + 调用统计）
 # ---------------------------------------------------------------------------
 
 
 class LlmPayload(Base):
     __tablename__ = "llm_payloads"
-    __table_args__ = (sa.Index("idx_payloads_session", "session_id", "seq"),)
+    __table_args__ = (
+        sa.Index("idx_payloads_session", "session_id", "seq"),
+        sa.Index("uq_payloads_session_loop", "session_id", "loop_name", unique=True),
+    )
 
     id = sa.Column(sa.Text, primary_key=True)
     session_id = sa.Column(sa.Text, nullable=False)
+    loop_name = sa.Column(sa.Text, nullable=False, server_default="root")
     chat_run_id = sa.Column(sa.Text, nullable=True)
     seq = sa.Column(sa.Integer, nullable=False)
     model = sa.Column(sa.Text, nullable=False)
@@ -158,6 +162,28 @@ class LlmPayload(Base):
     duration_ms = sa.Column(sa.Integer, nullable=True)
     error = sa.Column(sa.Text, nullable=True)
     source = sa.Column(sa.Text, nullable=True, server_default="ui")
+    prompt_tokens = sa.Column(sa.Integer, nullable=True)
+    completion_tokens = sa.Column(sa.Integer, nullable=True)
+    cached_tokens = sa.Column(sa.Integer, nullable=True)
+    request_url = sa.Column(sa.Text, nullable=True)
+
+
+class LlmCallMetric(Base):
+    __tablename__ = "llm_call_metrics"
+    __table_args__ = (
+        sa.Index("idx_llm_call_metrics_finished", "finished_at"),
+        sa.Index("idx_llm_call_metrics_session", "session_id", "finished_at"),
+    )
+
+    id = sa.Column(sa.Text, primary_key=True)
+    session_id = sa.Column(sa.Text, nullable=False)
+    loop_name = sa.Column(sa.Text, nullable=False)
+    chat_run_id = sa.Column(sa.Text, nullable=True)
+    model = sa.Column(sa.Text, nullable=False)
+    source = sa.Column(sa.Text, nullable=False, server_default="ui")
+    finished_at = sa.Column(sa.Text, nullable=False)
+    duration_ms = sa.Column(sa.Integer, nullable=True)
+    error = sa.Column(sa.Text, nullable=True)
     prompt_tokens = sa.Column(sa.Integer, nullable=True)
     completion_tokens = sa.Column(sa.Integer, nullable=True)
     cached_tokens = sa.Column(sa.Integer, nullable=True)
