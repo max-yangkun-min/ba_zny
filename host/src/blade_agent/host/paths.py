@@ -7,7 +7,11 @@ from os.path import realpath
 from pathlib import Path, PurePosixPath
 import posixpath
 
-from .container_paths import AGENT_WORKSPACE_DIR_NAME, CONTAINER_AGENT_HOME
+from .container_paths import (
+    AGENT_WORKSPACE_DIR_NAME,
+    CONTAINER_AGENT_HOME,
+    container_workspace_path,
+)
 
 _SANDBOX_HOME = "/root"
 
@@ -198,6 +202,20 @@ _daemon_session_paths: dict[str, str] = {}
 def register_daemon_session_path(session_id: str, workspace_path: str) -> None:
     """注册 daemon session 的展示路径（daemon 端真实路径，可能是远程机器上的）。"""
     _daemon_session_paths[session_id] = workspace_path
+
+
+def session_workspace_display_path(session_id: str, workspace: str | Path) -> str:
+    """Return the runtime-visible root for one session workspace."""
+    resolved = Path(workspace)
+    session_root, relative = _session_workspace_location(resolved)
+    if session_root is not None:
+        root = _daemon_session_paths.get(session_id) or _daemon_session_paths.get(
+            session_root.name
+        )
+        if root is None:
+            root = container_workspace_path(session_id)
+        return root if relative == Path(".") else f"{root}/{relative.as_posix()}"
+    return _daemon_session_paths.get(session_id) or container_workspace_path(session_id)
 
 
 def _container_workspace_path_for_host_workspace(workspace: Path) -> str:

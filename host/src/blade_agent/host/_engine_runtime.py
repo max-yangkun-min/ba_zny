@@ -409,7 +409,9 @@ class EngineRuntimeMixin:
             request=request,
             session_manager=self._session_manager,
             skill_registry=self._skill_registry,
-            builtin_skills=self._builtin_skills,
+            builtin_skills=self._prompt_builtin_skills_for_session(
+                request.context.session_id
+            ),
             solution_registry=self._solution_registry,
             prompt_builder=self._prompt_builder,
             llm=self._get_session_llm(request.context.session_id),

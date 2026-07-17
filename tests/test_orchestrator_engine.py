@@ -13,8 +13,9 @@ import pytest
 import blade_agent.host._engine_helpers as helpers_module
 import blade_agent.host._engine_fork_helper as fork_helper_module
 import blade_agent.host._engine_memory as engine_memory_module
+import blade_agent.host._engine_runtime as engine_runtime_module
 import blade_agent.host.engine as engine_module
-from blade_agent.core.runtime.types import AgentLoopResult, ToolCallContext
+from blade_agent.core.runtime.types import AgentLoopResult, ToolCallContext, ToolResult
 from blade_agent.core.tracing import TracingLLMClient
 from blade_agent.host.engine import Engine
 from blade_agent.host.llm import EngineConfig
@@ -93,6 +94,45 @@ def test_with_parent_fork_tool_call_id_supports_raw_and_wrapped_entries() -> Non
     assert enriched_wrapped["message"]["_parent_fork_tool_call_id"] == "fork-1"
     assert "_parent_fork_tool_call_id" not in raw_entry
     assert "_parent_fork_tool_call_id" not in wrapped_entry["message"]
+
+
+@pytest.mark.asyncio
+async def test_engine_fork_uses_runtime_filtered_builtin_skills(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    engine = Engine(
+        tmp_path / "skills",
+        tmp_path / "workspace",
+        EngineConfig(model="engine-model"),
+        llm_client=_StubLLM(),
+        memory_client=FakeMem0Client(),
+    )
+    session_id = engine.create_session("intent")
+    captured: dict[str, Any] = {}
+
+    async def fake_spawn_fork_agent(**kwargs: Any):
+        captured.update(kwargs)
+        return ToolResult(output="done")
+
+    monkeypatch.setattr(engine_runtime_module, "spawn_fork_agent", fake_spawn_fork_agent)
+    monkeypatch.setattr(engine, "_prompt_builtin_skills_for_session", lambda _sid: [])
+    request = ForkRequest(
+        description="子任务",
+        prompt="处理日志",
+        skill_id=None,
+        context=ToolCallContext(
+            session_id=session_id,
+            loop_name="root",
+            cwd=str(engine.session_manager.user_workspace(session_id)),
+            mode="executing",
+        ),
+        tool_registry=engine._tool_registry,
+    )
+
+    await engine._spawn_fork_agent(request)
+
+    assert captured["builtin_skills"] == []
 
 
 @pytest.mark.asyncio

@@ -443,6 +443,10 @@ class Engine(
         ):
             return
         from .daemon_skill_sync import sync_session_skills_to_daemon
+        from .paths import register_daemon_session_path
+
+        if binding.blade_home:
+            register_daemon_session_path(session_id, binding.blade_home)
 
         await sync_session_skills_to_daemon(
             daemon_registry=registry,

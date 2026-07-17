@@ -25,6 +25,20 @@ def collect_session_skill_files(workspace: str | Path) -> list[dict[str, Any]]:
                 "mode": stat.S_IMODE(path.stat().st_mode),
             }
         )
+    from .skills import legacy_mcp_adapter
+
+    adapter_file = legacy_mcp_adapter.__file__
+    if adapter_file:
+        adapter_path = Path(adapter_file)
+        files.append(
+            {
+                "path": ".agent/runner/legacy_skill_mcp.py",
+                "content_base64": base64.b64encode(adapter_path.read_bytes()).decode(
+                    "ascii"
+                ),
+                "mode": 0o555,
+            }
+        )
     return files
 
 

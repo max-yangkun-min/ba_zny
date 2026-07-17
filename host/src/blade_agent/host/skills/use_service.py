@@ -16,7 +16,6 @@ from blade_agent.core.protocols.execution import EnvResolver, SkillRunner
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 
 from ..memory import MemoryStore
-from ..container_paths import container_workspace_path
 from ..tool_host.langchain import LangChainToolAdapter
 from ..tool_host._skill_sandbox_tools import install_skill_deps, scrub_sandbox_error
 from ..tool_host.skill import (
@@ -27,6 +26,7 @@ from ..tool_host.skill import (
     _is_validation_error,
 )
 from . import SkillMeta, SkillRegistry
+from ..paths import session_workspace_display_path
 from .mcp_runtime import build_mcp_runtime
 from .registry import _matches_query
 from .tools_ast import summarize_skill_tools, summarize_tools_entry
@@ -504,9 +504,8 @@ class SkillUseService:
         except (OSError, RuntimeError, ValueError):
             pass
         else:
-            display_path = (
-                f"{container_workspace_path(session_id)}/{relative_md.as_posix()}"
-            )
+            workspace_path = session_workspace_display_path(session_id, workspace)
+            display_path = f"{workspace_path}/{relative_md.as_posix()}"
         payload: dict[str, Any] = {
             "skill_id": meta.skill_id,
             "description": meta.description,

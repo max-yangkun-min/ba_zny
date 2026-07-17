@@ -11,6 +11,7 @@ from blade_agent.core.runtime.types import ToolResult
 from blade_agent.host.skills import SkillMeta, SkillRegistry
 from blade_agent.host.skills.tools_ast import summarize_tools_source
 from blade_agent.host.skills.use_service import SkillArgumentError, SkillUseService
+from blade_agent.host.paths import register_daemon_session_path
 from tests._helpers import make_skill_disk_path
 
 
@@ -183,6 +184,23 @@ async def test_hub_use_registers_legacy_tools_runtime(tmp_path: Path) -> None:
     assert "content" not in payload
     assert "tools" not in payload
     assert synced == ["s1"]
+
+
+@pytest.mark.asyncio
+async def test_hub_use_returns_registered_daemon_skill_path(tmp_path: Path) -> None:
+    session_id = "daemon-hub-session"
+    register_daemon_session_path(session_id, "/home/user/.blade/workspaces/session")
+    session_root = tmp_path / ".agents" / "skills"
+    _write_skill(session_root, Path("org") / "demo", "org/demo")
+
+    payload = await _service(
+        tmp_path,
+        SkillRegistry((), registry_url="https://skills.example"),
+    ).use_hub_skill(session_id, "org/demo")
+
+    assert payload["path"] == (
+        "/home/user/.blade/workspaces/session/.agents/skills/org/demo/SKILL.md"
+    )
 
 
 @pytest.mark.asyncio

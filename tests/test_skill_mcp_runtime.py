@@ -8,6 +8,7 @@ from blade_agent.host.skills.mcp_runtime import (
     mcp_alias,
     native_mcp2cli_command,
 )
+from blade_agent.host.paths import register_daemon_session_path
 
 
 def _write_skill(root: Path, *, legacy: bool = False) -> Path:
@@ -38,6 +39,25 @@ def test_legacy_tools_py_builds_standard_mcp2cli_descriptor(tmp_path: Path) -> N
     assert runtime["invoke"] == f"mcp2cli @{runtime['alias']}"
 
 
+def test_legacy_tools_py_uses_daemon_workspace_adapter(tmp_path: Path) -> None:
+    session_id = "daemon-legacy-session"
+    register_daemon_session_path(session_id, "/home/user/.blade/workspaces/session")
+    skill_dir = _write_skill(tmp_path, legacy=True)
+
+    runtime = build_mcp_runtime(
+        session_id=session_id,
+        skill_id="org/demo",
+        workspace=tmp_path,
+        skill_dir=skill_dir,
+    )
+
+    assert runtime is not None
+    assert (
+        "/home/user/.blade/workspaces/session/.agent/runner/legacy_skill_mcp.py"
+        in runtime["command"]
+    )
+
+
 def test_native_mcp_manifest_expands_skill_and_session_paths(tmp_path: Path) -> None:
     skill_dir = _write_skill(tmp_path)
     (skill_dir / "mcp.json").write_text(
@@ -62,6 +82,28 @@ def test_native_mcp_manifest_expands_skill_and_session_paths(tmp_path: Path) -> 
     assert runtime["type"] == "mcp_stdio"
     assert "/s1/.agents/skills/org/demo/server.py" in runtime["command"]
     assert runtime["env"]["STATE_ROOT"].endswith("/s1/state")
+
+
+def test_native_mcp_manifest_uses_registered_daemon_workspace(tmp_path: Path) -> None:
+    session_id = "daemon-mcp-session"
+    register_daemon_session_path(session_id, "/home/user/.blade/workspaces/session")
+    skill_dir = _write_skill(tmp_path)
+    (skill_dir / "mcp.json").write_text(
+        '{"command":"python3","args":["${SKILL_DIR}/server.py"],'
+        '"env":{"STATE_ROOT":"${SESSION_DIR}/state"}}',
+        encoding="utf-8",
+    )
+
+    runtime = build_mcp_runtime(
+        session_id=session_id,
+        skill_id="org/demo",
+        workspace=tmp_path,
+        skill_dir=skill_dir,
+    )
+
+    assert runtime is not None
+    assert "/home/user/.blade/workspaces/session/.agents/skills/org/demo/server.py" in runtime["command"]
+    assert runtime["env"]["STATE_ROOT"] == "/home/user/.blade/workspaces/session/state"
 
 
 def test_document_only_skill_has_no_runtime(tmp_path: Path) -> None:

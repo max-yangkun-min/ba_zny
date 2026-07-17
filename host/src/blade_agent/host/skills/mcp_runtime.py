@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ..container_paths import container_workspace_path
+from ..paths import session_workspace_display_path
 
 _ALIAS_RE = re.compile(r"[^a-z0-9]+")
 
@@ -27,7 +28,8 @@ def _container_skill_dir(session_id: str, workspace: Path, skill_dir: Path) -> s
         relative = skill_dir.resolve().relative_to(workspace.resolve())
     except ValueError:
         return str(skill_dir)
-    return f"{container_workspace_path(session_id)}/{relative.as_posix()}"
+    root = session_workspace_display_path(session_id, workspace)
+    return f"{root}/{relative.as_posix()}"
 
 
 def _native_runtime(
@@ -97,17 +99,21 @@ def build_mcp_runtime(
         runtime = _native_runtime(
             manifest,
             skill_dir=container_skill_dir,
-            session_dir=container_workspace_path(session_id),
+            session_dir=session_workspace_display_path(session_id, workspace),
         )
     elif (skill_dir / "tools.py").is_file() or (
         skill_dir / "tools" / "__init__.py"
     ).is_file():
+        runtime_workspace = session_workspace_display_path(session_id, workspace)
+        adapter_path = "/usr/local/lib/blade/legacy_skill_mcp.py"
+        if runtime_workspace != container_workspace_path(session_id):
+            adapter_path = f"{runtime_workspace}/.agent/runner/legacy_skill_mcp.py"
         runtime = {
             "type": "legacy_tools_py",
             "command": shlex.join(
                 [
                     "python3",
-                    "/usr/local/lib/blade/legacy_skill_mcp.py",
+                    adapter_path,
                     "--skill",
                     skill_id,
                 ]
