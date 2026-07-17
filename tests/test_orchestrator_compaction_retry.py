@@ -176,6 +176,9 @@ class _RecordingSessionManager:
     def sandbox_workspace_for_session(self, session_id: str) -> Path:
         return self.session_dir(session_id)
 
+    def working_directory(self, session_id: str) -> Path:
+        return self.session_dir(session_id)
+
     def read_session_setup_snapshot(self, session_id: str) -> dict[str, Any] | None:
         return None
 
