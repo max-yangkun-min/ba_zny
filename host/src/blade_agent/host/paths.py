@@ -190,10 +190,10 @@ def _is_under(path: PurePosixPath, root: PurePosixPath) -> bool:
 
 
 def _infer_user_home(workspace: Path) -> Path:
-    resolved = Path(realpath(workspace))
-    if resolved.parent.name == AGENT_WORKSPACE_DIR_NAME:
-        return resolved.parent.parent
-    return resolved / ".root"
+    session_root, _relative = _session_workspace_location(workspace)
+    if session_root is not None:
+        return session_root.parent.parent.resolve()
+    return Path(realpath(workspace)) / ".root"
 
 
 _daemon_session_paths: dict[str, str] = {}
@@ -220,16 +220,23 @@ def session_workspace_display_path(session_id: str, workspace: str | Path) -> st
 
 def _container_workspace_path_for_host_workspace(workspace: Path) -> str:
     resolved = Path(workspace)
-    # daemon session：按 session_id 查找已注册的 daemon 展示路径
-    if resolved.parent.name == AGENT_WORKSPACE_DIR_NAME:
-        session_id = resolved.name
-        daemon_path = _daemon_session_paths.get(session_id)
-        if daemon_path:
-            return daemon_path
-    if resolved.parent.name == AGENT_WORKSPACE_DIR_NAME:
-        session_id = resolved.name
-    elif resolved.name == "workspace" and resolved.parent.name:
-        session_id = resolved.parent.name
-    else:
-        session_id = resolved.name or "session"
+    session_root, relative = _session_workspace_location(resolved)
+    if session_root is not None:
+        root = _daemon_session_paths.get(session_root.name) or (
+            f"{CONTAINER_AGENT_HOME}/{AGENT_WORKSPACE_DIR_NAME}/{session_root.name}"
+        )
+        return root if relative == Path(".") else f"{root}/{relative.as_posix()}"
+    session_id = (
+        resolved.parent.name
+        if resolved.name == "workspace" and resolved.parent.name
+        else resolved.name or "session"
+    )
     return f"{CONTAINER_AGENT_HOME}/{AGENT_WORKSPACE_DIR_NAME}/{session_id}"
+
+
+def _session_workspace_location(workspace: Path) -> tuple[Path | None, Path]:
+    """Find the session workspace ancestor without resolving nested symlinks."""
+    for candidate in (workspace, *workspace.parents):
+        if candidate.parent.name == AGENT_WORKSPACE_DIR_NAME:
+            return candidate, workspace.relative_to(candidate)
+    return None, Path(".")

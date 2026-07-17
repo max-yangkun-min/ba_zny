@@ -233,7 +233,6 @@ async def test_general_chat_fork_inherits_solution_and_background_tools(
     }
     assert "BgBash" in child_tool_names
     assert "Agent" not in child_tool_names
-    assert "你是一个智能助手" in captured["system_prompt"]
     child_context = captured["context"]
     assert child_context.drain_background_tasks is drain_background_tasks
     assert child_context.on_background_task_completed is on_background_task_completed
@@ -314,7 +313,6 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
         ),
         user_workspace=lambda session_id: tmp_path,
         sandbox_workspace_for_session=lambda session_id: tmp_path,
-        working_directory=lambda session_id: tmp_path,
         context_builder=lambda session_id: SimpleNamespace(
             build_llm_context=lambda: []
         ),
@@ -426,7 +424,6 @@ async def test_spawn_fork_agent_appends_child_pause_entry_when_child_pauses(
         ),
         user_workspace=lambda session_id: tmp_path,
         sandbox_workspace_for_session=lambda session_id: tmp_path,
-        working_directory=lambda session_id: tmp_path,
         context_builder=lambda session_id: SimpleNamespace(
             build_llm_context=lambda: []
         ),

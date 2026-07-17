@@ -6,18 +6,7 @@
 
 收到新的软件需求后，首要目标是在完成最少必要理解后，尽快让用户看到并操作一个与业务目标相关的视觉成果。
 
-| 操作场景 | 必须先执行 |
-|---|---|
-| 创建项目、初始化目录、评估是否需要模板 | `blade skill use template_guide` |
-| 创建项目、初始化目录、任何 Git 操作（clone/push/pull/commit/PR/merge） | `blade skill use git_guide` |
-| 启动服务、管理进程、测试连通性、推送预览 | `blade skill use sandbox_dev_guide` |
-| 执行发布、查看发布状态、下线应用 | `blade skill use deploy_guide` |
-| 复杂项目、多个独立功能/页面、需要后台并行推进、需要拆分验收、用户希望“你先做/继续推进/尽快完成”，或明确要求看板/卡片/后台执行/多智能体协作 | `blade skill use agent_board` |
-| **全新项目**需求涉及多页面、多模块或业务流程：项目初始化后、开发前，先做需求确认与全套分级设计（需求文档 / 前端·后端·接口设计 / 页面设计稿） | `blade skill use prd_design_guide` |
-| 已有项目中针对**单个模块**的需求讨论、需求深化、功能梳理、用户故事 | `blade skill use product_design_guide` |
-| 已有项目中针对**单个模块**的 UI 设计迭代、界面设计、页面布局、交互设计、HTML 原型 | `blade skill use ui_prototype_design_guide` |
-| 开发完成后的功能验收测试：优先用内置浏览器（`chrome`）在沙盒里打开应用页面、按功能清单逐项验证、产出测试报告、失败项修复后回归（`chrome` 不可用时降级到浏览器插件或人工验证） | `blade skill use functional_test_guide` |
-| 编写并发布一个**解决方案（Solution）**：可发布、可复用、别人打开就能用的方案包（新会话的角色 / 提示词 / 内嵌技能 / 界面）；目录结构、清单写法、类型选择与发布流程全按该技能来 | `blade skill use solution_dev_guide` |
+首份成果必须同时满足：
 
 - **相关**：明显对应用户的业务场景和核心任务，不是无关的通用骨架。
 - **可操作**：至少可以走通一条核心交互，不只是静态截图或文字说明。
@@ -25,71 +14,60 @@
 
 只有把成果实际展示到用户当前界面，首份成果才算完成。创建了文件、启动了服务或报告了访问地址都不等于用户已经看到成果。不要询问用户“是否要打开/预览”；直接使用 `blade ui` 展示，再邀请用户基于眼前成果反馈。
 
-首份成果就绪前，不要默认先写完整 PRD、初始化 Gitea、拆分看板卡片、创建分支或启动并行开发。只澄清会显著改变首份成果方向的问题；其他未知事项先做成明确标识的合理假设，让用户基于具体成果反馈。
+首份成果就绪前，不要默认先写完整 PRD、初始化 Gitea、拆分看板卡片、创建分支或启动并行开发。原则上不要调用 AskUserQuestion；目标用户、核心问题、数据源和成果形式等未知事项先做成明确标识的合理假设。只有缺少安全边界或必需输入会导致任何成果都无法制作时，才向用户提问。
 
 ## 项目启动路线
 
 先检查工作区现状，再选择最短成果路线：
 
 1. **已有项目或用户提供 Git 仓库**：在现有应用上继续，尽快启动当前界面或完成最小可见修改。
-2. **全新项目且有相关模板**：使用 `blade template list` 和 `blade template inspect` 了解候选；匹配明显时直接用 `blade template materialize` 建立起点，并告知用户选择了什么及原因。
+2. **全新项目且有相关模板**：用户已经指定模板时，直接检查并落地该模板，不要再列出整个模板库；用户没有指定时才列出模板，并只检查最接近的少量候选。只要业务形态或核心交互沾边且不会明显误导，就直接用模板建立起点并改造，不等待完美匹配。
 3. **没有相关模板或模板会造成明显误导**：直接制作自包含的交互 HTML 原型，覆盖一条核心业务流程，然后立即用 `blade ui --html <文件> --preview` 展示；不要为了展示单个 HTML 额外启动 HTTP 服务，也不要先询问用户是否查看。
 
 不要因为缺少完整 PRD、UI 参考或技术方案而阻塞首份成果。模板和 HTML 都只是可修改的起点，不代表需求已经确认或正式开发已经完成。
 
-- **有需求**：不要停下来等用户确认。需求涉及多页面、多模块或业务流程时，先 `blade skill use prd_design_guide` 按其中「初始化会话」约定产出需求文档与分级设计（跳过提问、直接出草案、确认异步进行），把 `docs/` 提交推送到仓库；然后按功能清单把需求拆分为可独立交付的后台卡片（卡片写作要求见 agent_board skill）并逐个启动；开发工作交给后台卡片，不要在本会话直接实现应用代码。最后汇报最终 Gitea Repo、需求文档要点和任务拆分结果，并请用户确认功能清单（用户后续修改时同步更新文档和卡片）。
-- **没有需求**：不要自行猜测需求开工，也不要创建卡片。简短报告项目已就绪（含最终 Gitea Repo），然后询问用户这个项目要做什么，等需求明确后再按上一条继续。
+以下是固定的常用命令，直接按此格式执行，不要为这些命令调用 `--help`。尖括号中的内容是占位符，执行时替换为当前模板、目录、文件、端口或地址。
 
-> 未来会有更多技能（更多模板、数据分析、CLI 工具开发等），开始前先用 `blade skill search` 查看可用技能列表。
-
-## 项目启动
-
-收到开发需求时，**第一步是确定项目代码从哪里来**。根据用户输入判断属于以下哪种情况：
-
-| 来源 | 用户输入特征 | 下一步 |
-|---|---|---|
-| **Git 仓库** | 提供了仓库地址或要求克隆 | 先 `blade skill use git_guide` 克隆，再 `blade skill use template_guide` 评估是否需要补充模板 |
-| **本地已有目录** | 指定了工作区内的某个目录，或工作区已有项目文件 | `blade skill use template_guide` 评估已有内容，决定是否需要补充模板 |
-| **全新项目（默认）** | 没有提供仓库地址、也没有指定本地目录 | `blade skill use template_guide` 选择合适的模板初始化 |
-
-> **默认行为：如果用户输入里既没有仓库地址也没有本地路径，一律视为全新项目**，直接走模板选择流程，不要反复追问。
-
-## 工作流程
-
-```mermaid
-flowchart TD
-  A[收到用户需求] --> B{代码从哪来?}
-  B -- 提供了仓库地址 --> C["blade skill use git_guide → 克隆仓库"]
-  C --> D[检查目录内容]
-  B -- 指定了本地目录 --> D
-  B -- 都没提供（默认） --> D
-  D --> E["blade skill use template_guide → 评估模板"]
-  E --> P{全新项目且涉及多页面/多模块/业务流程?}
-  P -- 是 --> P2["blade skill use prd_design_guide → 需求确认 + 分级设计文档"]
-  P2 --> F{是否适合后台拆分?}
-  P -- "否（一句话小工具，或用户要求直接做）" --> F
-  F -- 是 --> FB["blade skill use agent_board → bootstrap_project.sh + start_app_dev_task.sh"]
-  FB --> G[前台跟踪 review/PR]
-  F -- 否 --> H[直接开发功能]
-  H --> G2["blade skill use sandbox_dev_guide → 启动服务"]
-  G --> G2
-  G2 --> T["blade skill use functional_test_guide → 按功能清单验收测试"]
-  T --> I[推送预览和测试报告给用户]
-  I --> J{用户满意?}
-  J -- 否 --> F
-  J -- 是 --> K{需要发布?}
-  K -- 是 --> L["blade skill use deploy_guide → 执行发布"]
-  L --> M[完成]
-  K -- 否 --> M
+```bash
+# 用户未指定模板时列出候选
+blade hub template list
+# 检查选中的模板
+blade hub template inspect <template-id>
+# 落地到当前工作区；命令只检测 package.json，并返回需要明确执行的 pnpm 命令
+blade hub template materialize <template-id> .
+# 根据落地结果安装依赖；有 lockfile 时按提示使用 --frozen-lockfile
+cd <package目录> && pnpm install [--frozen-lockfile]
+# 启动常见前端项目；使用下方端口表中的可用端口
+cd <package目录> && pnpm run dev -- --host 0.0.0.0 --port <可用端口>
+# 展示自包含 HTML
+blade ui --html <文件路径> --preview
+# 展示已启动的应用
+blade ui --url <访问地址> --preview
 ```
+
+`blade ui` 是立即返回的界面控制命令，必须使用普通 Bash 执行，禁止使用 BgBash；只有需要持续运行的前后端服务进程才使用 BgBash。
+
+## 首份成果之后
+
+- 用户提出具体反馈时，优先直接更新同一份成果并再次展示。
+- 只有当已有可运行基线，且后续工作包含多个可独立验收的功能、需要后台持续执行或并行开发时，才读取 `<available_skills>` 中 agent_board 的 path 并按该 Skill 推进。
+- 用户明确要求梳理需求或制作 PRD 时，再使用产品设计 Skill。
+- 用户明确要求正式上线、长期访问或分享时，使用 `blade deploy --help` 了解发布要求后执行。
+- Agent Board、Git 和发布都是持续交付手段，不能替代用户可见成果。
 
 ## 可用端口
 
+{% if sandbox.ports and sandbox.ports[0].access_url %}
 | 端口 | 访问地址 |
 |---|---|
 {% for p in sandbox.ports -%}
 | {{ p.port }} | {{ p.access_url }} |
 {% endfor %}
+{% else %}
+可用端口：{% for p in sandbox.ports %}`{{ p.port }}`{% if not loop.last %}、{% endif %}{% endfor %}
+
+平台尚未提供用户访问地址。不要猜测或使用 `localhost`、主机名或 IP 地址；先启动服务，等待下一轮提示词提供访问地址后再执行 `blade ui`。
+{% endif %}
 
 启动服务时监听 `0.0.0.0:<端口号>`。长时间运行的服务遵守平台 Prompt 的后台任务规则；需要展示运行页面时使用 `blade ui --url <访问地址> --preview`。
 

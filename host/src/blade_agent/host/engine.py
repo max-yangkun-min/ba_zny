@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -457,6 +458,30 @@ class Engine(
 
     def sync_daemon_session_skills(self, session_id: str) -> None:
         self._run_async_blocking(self._sync_daemon_session_skills_async(session_id))
+
+    @staticmethod
+    def _run_async_blocking(coro: Any) -> None:
+        """Run a short async bridge from sync engine APIs, including event-loop callers."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            asyncio.run(coro)
+            return
+
+        error: BaseException | None = None
+
+        def _runner() -> None:
+            nonlocal error
+            try:
+                asyncio.run(coro)
+            except BaseException as exc:
+                error = exc
+
+        thread = threading.Thread(target=_runner, daemon=True)
+        thread.start()
+        thread.join()
+        if error is not None:
+            raise error
 
     def ensure_daemon_session_path(self, session_id: str) -> None:
         """如果 session 绑定了 daemon，提前注册展示路径。"""

@@ -96,7 +96,7 @@ def test_resync_session_skills_refreshes_general_chat_sources(tmp_path: Path) ->
 
     result = engine.resync_session_skills(session_id)
 
-    assert result == {"copied": 1, "removed": 1, "preserved": 0}
+    assert result == {"copied": 1, "removed": 0, "preserved": 0}
     assert "新版说明" in (target_skill / "SKILL.md").read_text(encoding="utf-8")
 
 

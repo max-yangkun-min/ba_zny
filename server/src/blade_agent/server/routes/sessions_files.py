@@ -16,7 +16,6 @@ from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
 from blade_agent.host.file_tags import read_file_tags, set_file_tags
-from blade_agent.host.paths import to_display_cwd
 from blade_agent.server.deps import (
     get_current_user_id, get_current_user_id_with_query_token,
     get_engine,
@@ -185,8 +184,6 @@ async def upload_files(
         upload_paths = parsed_paths
 
     ctx = _require_session_sandbox(session_id, user_id)
-    working_directory = get_engine().session_manager.working_directory(session_id)
-    use_absolute_workspace_paths = working_directory.resolve() != ctx.sandbox.resolve()
     target_dir = _resolve_sandbox_path(ctx.sandbox, dir_path, follow_leaf=False, user_home=ctx.user_home)
     if target_dir.is_symlink():
         raise HTTPException(400, "Symbolic links are not supported")
@@ -249,13 +246,6 @@ async def upload_files(
                 prefer_user_home=_is_within(target_dir.resolve(), ctx.user_home.resolve())
                 if ctx.user_home is not None
                 else False,
-            )
-        if use_absolute_workspace_paths and _is_within(
-            target_file.resolve(), ctx.sandbox.resolve()
-        ):
-            target_name_for_response = to_display_cwd(
-                ctx.sandbox,
-                rel=target_file.resolve().relative_to(ctx.sandbox.resolve()),
             )
         allowed_upload_roots = [ctx.sandbox.resolve()]
         if ctx.user_home is not None:

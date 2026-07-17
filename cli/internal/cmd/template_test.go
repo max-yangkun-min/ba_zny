@@ -88,6 +88,49 @@ func TestTemplateMaterializeHubArchiveStripsCommonRoot(t *testing.T) {
 	}
 }
 
+func TestTemplateMaterializeReportsPnpmCommandsWithoutRunningPackageManager(t *testing.T) {
+	workspace := t.TempDir()
+	chdirForTest(t, workspace)
+	binDir := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "package-manager-ran")
+	for _, name := range []string{"npm", "pnpm"} {
+		script := "#!/bin/sh\ntouch \"$PACKAGE_MANAGER_MARKER\"\n"
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PACKAGE_MANAGER_MARKER", marker)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	archive := makeZip(t, map[string]string{
+		"demo-main/package.json":            `{"name":"root"}`,
+		"demo-main/frontend/package.json":   `{"name":"frontend"}`,
+		"demo-main/frontend/pnpm-lock.yaml": "lockfileVersion: '9.0'",
+		"demo-main/frontend/src/main.tsx":   "export {}",
+	})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/zip")
+		_, _ = w.Write(archive)
+	}))
+	t.Cleanup(server.Close)
+	target := filepath.Join(workspace, "project with quote '")
+
+	out, err := runRootForTest(t, server.URL, "hub", "template", "materialize", "demo", target)
+	if err != nil {
+		t.Fatalf("materialize hub template: %v", err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("materialize unexpectedly ran a package manager: %v", err)
+	}
+	rootCommand := "cd " + shellQuote(target) + " && pnpm install"
+	frontendCommand := "cd " + shellQuote(filepath.Join(target, "frontend")) + " && pnpm install --frozen-lockfile"
+	if !strings.Contains(out, "dependencies are not installed") ||
+		!strings.Contains(out, rootCommand) ||
+		!strings.Contains(out, frontendCommand) {
+		t.Fatalf("output = %q", out)
+	}
+}
+
 func TestExtractTemplateZipRejectsTraversalAndExistingFiles(t *testing.T) {
 	target := t.TempDir()
 	malicious := makeZip(t, map[string]string{"../secret.txt": "secret"})

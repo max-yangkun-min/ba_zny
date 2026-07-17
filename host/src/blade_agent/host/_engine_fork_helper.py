@@ -146,11 +146,9 @@ async def spawn_fork_agent(
 
     loop_name = f"agent:{uuid.uuid4().hex[:8]}"
     session_config = session_manager.get_session_config(session_id)
-    # Skill 仍位于会话工作区，但子智能体的文件操作必须继承根智能体当前工作目录。
-    # 软件工厂会话会把该目录绑定到项目目录；若仍使用会话工作区，派生任务的
-    # 修改不会出现在项目预览、导出和后续任务中。
-    session_workspace = session_manager.sandbox_workspace_for_session(session_id)
-    working_directory = session_manager.working_directory(session_id)
+    # 持久 session 在容器里的 cwd 必须与运行期 root resolver 保持一致，
+    # 否则 sandbox runtime 会拒绝 cwd outside root。
+    user_workspace = session_manager.sandbox_workspace_for_session(session_id)
     parent_llm_history = session_manager.context_builder(session_id).build_llm_context()
     parent_history_summary = _build_parent_history_summary(parent_llm_history)
 
@@ -256,9 +254,8 @@ async def spawn_fork_agent(
         tools=request.tool_registry.list_tools(),
         skills=skills,
         memory=memories_text,
-        cwd=to_display_cwd(working_directory, home_alias=True),
-        user_workspace=working_directory,
-        skill_workspace=session_workspace,
+        cwd=to_display_cwd(user_workspace, home_alias=True),
+        user_workspace=user_workspace,
         sandbox_ports=sandbox_ports,
     )
     system_prompt = prompt.system_prompt
@@ -331,7 +328,7 @@ async def spawn_fork_agent(
             context=ToolCallContext(
                 session_id=session_id,
                 loop_name=loop_name,
-                cwd=str(working_directory),
+                cwd=str(user_workspace),
                 max_turns=request.max_turns,
                 trace_context=child_trace_context,
                 event_handler=handler,
@@ -395,7 +392,7 @@ async def spawn_fork_agent(
                         tool_registry_token=tool_registry_token,
                         llm_config=llm_config,
                         mode=request.context.mode,
-                        cwd=str(working_directory),
+                        cwd=str(user_workspace),
                         max_turns_remaining=max(
                             request.max_turns - result.turns_used, 0
                         ),

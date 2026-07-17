@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/so2liu/blade-agent/cli/internal/client"
@@ -64,10 +65,13 @@ type templateListResult struct {
 }
 
 type templateMaterializeResult struct {
-	ID     string `json:"id"`
-	Source string `json:"source"`
-	Path   string `json:"path"`
-	Files  int    `json:"files"`
+	ID              string   `json:"id"`
+	Source          string   `json:"source"`
+	Path            string   `json:"path"`
+	Files           int      `json:"files"`
+	PackageDirs     []string `json:"package_dirs,omitempty"`
+	PackageManager  string   `json:"package_manager,omitempty"`
+	InstallCommands []string `json:"install_commands,omitempty"`
 }
 
 func newTemplateCmd() *cobra.Command {
@@ -130,9 +134,9 @@ func newTemplateInspectCmd() *cobra.Command {
 func newTemplateMaterializeCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "materialize <template-id> [target]",
-		Short: "把模板安全地复制到目标目录，不覆盖已有文件",
+		Short: "把模板安全地复制到目标目录，不覆盖已有文件或执行依赖脚本",
 		Long: "把模板落地为可以继续修改的项目文件。target 缺省为当前目录；允许目录中已有平台的 .agent 元数据，" +
-			"但只要模板文件与现有文件冲突就会停止，不会静默覆盖。",
+			"但只要模板文件与现有文件冲突就会停止，不会静默覆盖。命令只检测 package.json 并提示 pnpm 安装命令，不会自动安装依赖。",
 		Example: `blade hub template materialize react-fastapi .
 blade hub template materialize agent-native-app ./my-app`,
 		Args: cobra.RangeArgs(1, 2),
@@ -162,10 +166,85 @@ blade hub template materialize agent-native-app ./my-app`,
 			if err != nil {
 				return client.NewInputError("无法解析目标目录：%v", err)
 			}
-			result := templateMaterializeResult{ID: id, Source: "hub", Path: abs, Files: count}
+			packageDirs, err := findTemplatePackageDirs(abs)
+			if err != nil {
+				return client.NewInputError("模板已落地到 %s，但无法检查 package.json：%v", abs, err)
+			}
+			result := templateMaterializeResult{
+				ID:              id,
+				Source:          "hub",
+				Path:            abs,
+				Files:           count,
+				PackageDirs:     relativePackageDirs(abs, packageDirs),
+				PackageManager:  packageManagerFor(packageDirs),
+				InstallCommands: templateInstallCommands(packageDirs),
+			}
 			return format.Render(os.Stdout, currentFormatOptions(), result, renderTemplateMaterialize)
 		},
 	}
+}
+
+func findTemplatePackageDirs(root string) ([]string, error) {
+	packageDirs := make([]string, 0)
+	packageFile := filepath.Join(root, "package.json")
+	if info, err := os.Stat(packageFile); err == nil && !info.IsDir() {
+		packageDirs = append(packageDirs, root)
+	} else if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		dir := filepath.Join(root, entry.Name())
+		info, statErr := os.Stat(filepath.Join(dir, "package.json"))
+		if statErr == nil && !info.IsDir() {
+			packageDirs = append(packageDirs, dir)
+		} else if statErr != nil && !os.IsNotExist(statErr) {
+			return nil, statErr
+		}
+	}
+	sort.Strings(packageDirs)
+	return packageDirs, nil
+}
+
+func packageManagerFor(packageDirs []string) string {
+	if len(packageDirs) == 0 {
+		return ""
+	}
+	return "pnpm"
+}
+
+func templateInstallCommands(packageDirs []string) []string {
+	commands := make([]string, 0, len(packageDirs))
+	for _, dir := range packageDirs {
+		command := "pnpm install"
+		if _, err := os.Stat(filepath.Join(dir, "pnpm-lock.yaml")); err == nil {
+			command += " --frozen-lockfile"
+		}
+		commands = append(commands, "cd "+shellQuote(dir)+" && "+command)
+	}
+	return commands
+}
+
+func relativePackageDirs(root string, packageDirs []string) []string {
+	result := make([]string, 0, len(packageDirs))
+	for _, dir := range packageDirs {
+		relative, err := filepath.Rel(root, dir)
+		if err != nil {
+			continue
+		}
+		result = append(result, filepath.ToSlash(relative))
+	}
+	return result
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
 
 func fromHubTemplate(item hubTemplateMeta) templateMeta {
@@ -389,5 +468,9 @@ func renderTemplateMaterialize(data any) string {
 	if !ok {
 		return fmt.Sprintf("%v\n", data)
 	}
-	return fmt.Sprintf("materialized %s from %s to %s (%d files)\n", result.ID, result.Source, result.Path, result.Files)
+	base := fmt.Sprintf("materialized %s from %s to %s (%d files)", result.ID, result.Source, result.Path, result.Files)
+	if len(result.InstallCommands) == 0 {
+		return base + "; no package.json found\n"
+	}
+	return base + "; dependencies are not installed. Run:\n" + strings.Join(result.InstallCommands, "\n") + "\n"
 }
