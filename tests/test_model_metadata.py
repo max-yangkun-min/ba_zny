@@ -107,3 +107,38 @@ def test_engine_config_explicit_context_window_wins(monkeypatch) -> None:
 
     assert profile.context_window == 128_000
     assert profile.context_window_source == "configured"
+
+
+def test_gateway_profile_does_not_probe_chat_without_user_pat(monkeypatch) -> None:
+    def _unexpected_probe(*_args):
+        raise AssertionError("gateway chat probe must wait for a session-scoped PAT")
+
+    monkeypatch.setattr("blade_agent.host.llm.config.detect_backend", lambda *_args: "")
+    monkeypatch.setattr("blade_agent.host.llm.config.verify_tool_call", _unexpected_probe)
+
+    profile = EngineConfig(
+        model="gateway-model",
+        base_url="https://gateway.example/v1",
+        api_key="",
+        context_window=128_000,
+    ).create_profile()
+
+    assert profile.api_key == ""
+
+
+def test_direct_profile_probes_chat_with_configured_api_key(monkeypatch) -> None:
+    captured: list[tuple[str, str, str]] = []
+    monkeypatch.setattr("blade_agent.host.llm.config.detect_backend", lambda *_args: "")
+    monkeypatch.setattr(
+        "blade_agent.host.llm.config.verify_tool_call",
+        lambda base_url, model, api_key: captured.append((base_url, model, api_key)) or True,
+    )
+
+    EngineConfig(
+        model="direct-model",
+        base_url="https://provider.example/v1",
+        api_key="provider-key",
+        context_window=128_000,
+    ).create_profile()
+
+    assert captured == [("https://provider.example/v1", "direct-model", "provider-key")]

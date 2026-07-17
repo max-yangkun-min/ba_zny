@@ -447,6 +447,22 @@ def test_auto_registry_pat_uses_bound_casdoor_subject(tmp_path: Path) -> None:
     assert user.id != "casdoor-sub"
 
 
+def test_registry_pat_is_persisted_for_session_llm_tasks(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    _make_client(tmp_path)
+    user_db = deps.get_user_db()
+    user_db.create_oauth_user("user-1", user_id="user-1")
+    token = f"{KEY_V3_PREFIX}{'c' * 32}"
+    monkeypatch.setattr(deps, "_mint_session_pat", lambda *_args, **_kwargs: token)
+
+    resolved = deps.get_registry_pat_for_user("user-1", bearer_token="browser-token")
+
+    assert resolved == token
+    assert deps.get_api_key_store().first_active_v3_plaintext("user-1") == token
+
+
 def test_bearer_api_key_authenticates_user(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     _, plaintext = _provision_user_and_key(client, "u1")
