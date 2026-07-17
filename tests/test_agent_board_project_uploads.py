@@ -106,7 +106,6 @@ def test_create_project_route_keeps_uploaded_relative_path(
         data={
             "name": "Upload App",
             "description": "",
-            "dir_path": "/root/upload-app",
             "create_mode": "blank",
         },
         files={
@@ -116,8 +115,11 @@ def test_create_project_route_keeps_uploaded_relative_path(
 
     assert response.status_code == 200
     user_home = get_engine().session_manager.local_user_home("u1")
-    assert (user_home / "upload-app" / "docs" / "需求说明.md").read_text() == "# 需求\n"
+    assert (
+        user_home / "projects" / "p-1" / "docs" / "需求说明.md"
+    ).read_text() == "# 需求\n"
     assert bootstrap_uploads == ["docs/需求说明.md"]
+    assert response.json()["dir_path"] == "/root/projects/p-1"
 
 
 def test_create_project_route_passes_composer_model_to_bootstrap(
@@ -174,14 +176,15 @@ def test_create_project_route_rolls_back_when_bootstrap_creation_fails(
             json={
                 "name": "Rollback App",
                 "description": "创建失败时不残留",
-                "dir_path": "/root/rollback-app",
                 "create_mode": "blank",
                 "model": "factory-model",
             },
         )
 
     assert get_agent_board_store().list_for_user("u1") == []
-    assert not (get_engine().session_manager.local_user_home("u1") / "rollback-app").exists()
+    assert not (
+        get_engine().session_manager.local_user_home("u1") / "projects" / "p-1"
+    ).exists()
 
 
 def test_create_project_route_rejects_disallowed_bootstrap_model(

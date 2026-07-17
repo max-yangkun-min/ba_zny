@@ -14,22 +14,24 @@ def prepare_project_directory(
     dir_path: str,
     user_home: Path,
     resolve_dir_path: Callable[[str, Path], Path],
+    *,
+    source_path: str = "",
 ) -> tuple[Path, bool]:
-    """Return the resolved directory and whether this request created it."""
+    """Create a managed project directory, optionally copying a local source."""
     resolved = resolve_dir_path(dir_path, user_home)
-    if create_mode == "blank":
+    if create_mode in {"blank", "gitea"}:
         if resolved.exists():
             raise HTTPException(409, f"目录已存在: {dir_path}")
         resolved.mkdir(parents=True, exist_ok=False)
         return resolved, True
     if create_mode == "local":
-        if not resolved.exists() or not resolved.is_dir():
-            raise HTTPException(404, f"目录不存在: {dir_path}")
-        return resolved, False
-    if create_mode == "gitea":
-        created = not resolved.exists()
-        resolved.mkdir(parents=True, exist_ok=True)
-        return resolved, created
+        if not source_path:
+            raise HTTPException(400, "local 模式必须提供 source_path")
+        source = resolve_dir_path(source_path, user_home)
+        if not source.exists() or not source.is_dir():
+            raise HTTPException(404, f"源目录不存在: {source_path}")
+        shutil.copytree(source, resolved)
+        return resolved, True
     raise HTTPException(400, f"不支持的创建模式: {create_mode}")
 
 

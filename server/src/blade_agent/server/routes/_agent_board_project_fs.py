@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import shutil
 import stat
 from pathlib import Path
@@ -21,6 +20,11 @@ ResolveDirPath = Callable[[str, Path], Path]
 RESERVED_SESSION_ROOT_NAMES = {"users"}
 
 
+def managed_project_container_path(project_id: int) -> str:
+    """Return the stable container path owned by a software factory project."""
+    return f"/root/projects/p-{project_id}"
+
+
 def validate_linked_session_id(session_id: str) -> str:
     cleaned = session_id.strip()
     if not cleaned or "/" in cleaned or "\\" in cleaned or cleaned in {".", ".."}:
@@ -30,60 +34,6 @@ def validate_linked_session_id(session_id: str) -> str:
 
 def is_reserved_stale_session_root(session_id: str) -> bool:
     return session_id in RESERVED_SESSION_ROOT_NAMES or session_id.startswith(".")
-
-
-def name_to_project_folder(name: str) -> str:
-    folder = re.sub(r"\s+", "-", name.strip().lower())
-    folder = re.sub(r"[^\w\u4e00-\u9fff-]", "", folder, flags=re.UNICODE)
-    return folder[:60] or "新建项目"
-
-
-def is_session_workspace_root(dir_path: str) -> bool:
-    current_visible = dir_path.rstrip("/")
-    workspace_parent = f"/root/{AGENT_WORKSPACE_DIR_NAME}"
-    if not current_visible.startswith(f"{workspace_parent}/"):
-        return False
-    relative = current_visible.removeprefix(f"{workspace_parent}/")
-    return bool(relative) and "/" not in relative
-
-
-def rename_project_dir(
-    project: AgentBoardProject,
-    next_name: str | None,
-    user_home: Path,
-    resolve_dir_path: ResolveDirPath,
-) -> str | None:
-    if next_name is None or next_name == project.name:
-        return None
-    if is_session_workspace_root(project.dir_path):
-        return None
-    current_visible = project.dir_path.rstrip("/")
-    current_parent = current_visible.rsplit("/", 1)[0] if "/" in current_visible else "/root"
-    if not current_parent or current_parent == current_visible:
-        current_parent = "/root"
-    next_dir_path = f"{current_parent}/{name_to_project_folder(next_name)}"
-    if next_dir_path == project.dir_path:
-        return None
-
-    current_dir = resolve_dir_path(project.dir_path, user_home)
-    next_dir = resolve_dir_path(next_dir_path, user_home)
-    if not current_dir.exists():
-        raise HTTPException(404, f"目录不存在: {project.dir_path}")
-    if not current_dir.is_dir():
-        raise HTTPException(400, "项目路径不是目录")
-    if next_dir.exists():
-        raise HTTPException(409, f"目录已存在: {next_dir_path}")
-    next_dir.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        current_dir.rename(next_dir)
-    except OSError as exc:
-        logger.exception(
-            "failed to rename agent board project dir: %s -> %s",
-            current_dir,
-            next_dir,
-        )
-        raise HTTPException(500, "重命名云电脑项目目录失败") from exc
-    return next_dir_path
 
 
 def rmtree(path: Path) -> None:

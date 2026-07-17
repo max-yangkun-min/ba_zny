@@ -167,7 +167,6 @@ async function createAppDevProject(
   payload: {
     name: string
     description: string
-    dir_path: string
     create_mode: "blank"
     model?: string
     enable_thinking?: boolean
@@ -178,7 +177,6 @@ async function createAppDevProject(
   const formData = new FormData()
   formData.append("name", payload.name)
   formData.append("description", payload.description)
-  formData.append("dir_path", payload.dir_path)
   formData.append("create_mode", payload.create_mode)
   if (payload.model) formData.append("model", payload.model)
   if (payload.enable_thinking != null) {
@@ -327,15 +325,6 @@ function readDroppedDirectory(entry: FileSystemDirectoryEntry): Promise<FileSyst
     }
     readNextBatch()
   })
-}
-
-function nameToFolderName(name: string): string {
-  return name
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, "-")
-    .replace(/[^\w\u4e00-\u9fff-]/g, "")
-    .slice(0, 60)
 }
 
 function formatRelativeTime(value: string | null | undefined) {
@@ -877,9 +866,6 @@ export function AppDevPage() {
 
   const projectName =
     projectNameInput.trim() || projectPromptTitle(projectRequirement).replace(/^新对话$/, "") || "新建项目"
-  const folderName = nameToFolderName(projectName) || "新建项目"
-  const newProjectPath = `/root/${folderName}`
-
   const resetCreateForm = useCallback(() => {
     setProjectNameInput("")
     setProjectRequirement("")
@@ -915,7 +901,6 @@ export function AppDevPage() {
         {
           name: projectName,
           description: projectRequirement.trim(),
-          dir_path: newProjectPath,
           create_mode: "blank",
         },
         uploadedFiles.length > 0 ? uploadedFiles : undefined,
@@ -958,9 +943,8 @@ export function AppDevPage() {
     mutationFn: async () => {
       if (!importZipFile) throw new Error("请选择文件")
       const name = importProjectName.trim() || "导入项目"
-      const folderName = nameToFolderName(name) || "imported-project"
       return createAppDevProject(
-        { name, description: "", dir_path: `/root/${folderName}`, create_mode: "blank" },
+        { name, description: "", create_mode: "blank" },
         undefined,
         importZipFile,
       )
@@ -1038,7 +1022,6 @@ export function AppDevPage() {
         {
           name: template.title,
           description: template.tagline,
-          dir_path: `/root/${nameToFolderName(template.title) || template.id}`,
           create_mode: "blank",
         },
         undefined,
@@ -1541,7 +1524,6 @@ function SoftwareFactoryTemplateCenter({
           sessionId = await createProjectConversation(project.id, draftText)
         } else {
           const title = projectPromptTitle(draftText)
-          const folder = `${nameToFolderName(title) || "new-project"}-${Date.now().toString(36)}`
           const pendingFiles = composerAttachments.flatMap((attachment) =>
             attachment.status === "pending" && attachment.file ? [attachment.file] : [],
           )
@@ -1549,7 +1531,6 @@ function SoftwareFactoryTemplateCenter({
             {
               name: title,
               description: draftText.trim(),
-              dir_path: `/root/${folder}`,
               create_mode: "blank",
               model: options?.model || undefined,
               enable_thinking: options?.thinkingOverride,
