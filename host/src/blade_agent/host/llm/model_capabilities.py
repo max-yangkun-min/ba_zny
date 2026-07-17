@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -12,9 +11,6 @@ import httpx
 from .config import get_ssl_verify
 
 logger = logging.getLogger(__name__)
-
-MODEL_CAPABILITIES_CACHE_TTL_SECONDS = 600
-
 
 @dataclass(frozen=True)
 class ExtractedModels:
@@ -54,25 +50,11 @@ class ExtractedModels:
         return self.tokenizer_family_by_id.get(resolved_model or "")
 
 
-@dataclass
-class _CapabilitiesCacheEntry:
-    key: tuple[str, str, bool | str]
-    models: ExtractedModels | None
-    expires_at: float
-
-
-_model_capabilities_cache: _CapabilitiesCacheEntry | None = None
 _text_only_overrides: set[tuple[str, str]] = set()
 
 
-def clear_model_capabilities_cache() -> None:
-    global _model_capabilities_cache
-    _model_capabilities_cache = None
+def clear_model_capability_overrides() -> None:
     _text_only_overrides.clear()
-
-
-def clear_model_capabilities_cache_for_tests() -> None:
-    clear_model_capabilities_cache()
 
 
 def mark_model_text_only(api_base: str, model: str) -> None:
@@ -221,24 +203,12 @@ def fetch_model_capabilities(
     base_url: str,
     api_key: str,
     timeout: float = 5,
-    force_refresh: bool = False,
 ) -> ExtractedModels | None:
     base = base_url.rstrip("/")
     if not base:
         return None
 
     ssl_verify = get_ssl_verify()
-    cache_key = (base, api_key, ssl_verify)
-    now = time.monotonic()
-    global _model_capabilities_cache
-    if (
-        not force_refresh
-        and _model_capabilities_cache is not None
-        and _model_capabilities_cache.key == cache_key
-        and _model_capabilities_cache.expires_at > now
-    ):
-        return _model_capabilities_cache.models
-
     headers: dict[str, str] = {}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -252,13 +222,7 @@ def fetch_model_capabilities(
         )
         if response.status_code != 200:
             return None
-        models = extract_model_capabilities(response.json())
-        _model_capabilities_cache = _CapabilitiesCacheEntry(
-            key=cache_key,
-            models=models,
-            expires_at=now + MODEL_CAPABILITIES_CACHE_TTL_SECONDS,
-        )
-        return models
+        return extract_model_capabilities(response.json())
     except Exception:
         logger.debug("model capabilities fetch failed: base_url=%s", base, exc_info=True)
         return None

@@ -16,7 +16,7 @@ from blade_agent.host.llm.config import EngineConfig, LLMProfile
 from blade_agent.host.llm.compat import resolve_compat
 from blade_agent.host.llm.model_capabilities import (
     ExtractedModels,
-    clear_model_capabilities_cache_for_tests,
+    clear_model_capability_overrides,
     fetch_model_capabilities,
 )
 from blade_agent.server.model_options import (
@@ -49,8 +49,8 @@ class ModelsConfig(BaseModel):
     models: list[ModelOption] = Field(default_factory=list)
 
 
-def _clear_models_cache_for_tests() -> None:
-    clear_model_capabilities_cache_for_tests()
+def _clear_model_capability_overrides_for_tests() -> None:
+    clear_model_capability_overrides()
 
 
 @router.get("")
@@ -132,7 +132,6 @@ def get_models_config() -> ModelsConfig:
     models = fetch_model_capabilities(
         base_url=config.base_url,
         api_key=config.api_key.strip(),
-        force_refresh=True,
     )
     return _build_models_config(
         default_model,

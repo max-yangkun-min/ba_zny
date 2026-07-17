@@ -12,7 +12,7 @@ from blade_agent.server.routes import config
 
 @pytest.fixture(autouse=True)
 def configure_models_test_engine(monkeypatch: pytest.MonkeyPatch) -> None:
-    config._clear_models_cache_for_tests()
+    config._clear_model_capability_overrides_for_tests()
     monkeypatch.setattr(
         config.deps,
         "get_engine",
@@ -438,10 +438,7 @@ def test_models_config_degrades_on_request_error(monkeypatch) -> None:
 def test_models_config_fetches_remote_models_for_every_request(monkeypatch) -> None:
     monkeypatch.setenv("MODEL_ID", "model-a")
     monkeypatch.setenv("BASE_URL", "http://model.test/v1")
-    now = 1000.0
     calls = 0
-
-    monkeypatch.setattr(model_capabilities.time, "monotonic", lambda: now)
 
     def fake_get(*args, **kwargs):
         nonlocal calls

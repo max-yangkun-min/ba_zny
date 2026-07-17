@@ -414,7 +414,6 @@ def test_model_candidates_use_saved_key_for_same_service_without_side_effects(
         "base_url": "https://openrouter.ai/api/v1",
         "api_key": "saved-key",
         "timeout": 10,
-        "force_refresh": True,
     }
     assert store.has_saved_config() is False
     assert engine.applied == []

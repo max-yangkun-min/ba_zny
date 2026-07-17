@@ -15,7 +15,7 @@ from blade_agent.host.orchestrator.multimodal_policy import (
 
 
 def test_multimodal_policy_uses_request_model_capabilities(monkeypatch) -> None:
-    model_capabilities.clear_model_capabilities_cache_for_tests()
+    model_capabilities.clear_model_capability_overrides()
     monkeypatch.setenv("MODEL_ID", "text-model")
     monkeypatch.setenv("BASE_URL", "http://model.test/v1")
 
@@ -44,7 +44,7 @@ def test_multimodal_policy_uses_request_model_capabilities(monkeypatch) -> None:
 
 
 def test_multimodal_policy_uses_unique_provider_prefixed_model_capabilities(monkeypatch) -> None:
-    model_capabilities.clear_model_capabilities_cache_for_tests()
+    model_capabilities.clear_model_capability_overrides()
     monkeypatch.setenv("MODEL_ID", "qwen3.5-122b-int4")
     monkeypatch.setenv("BASE_URL", "http://model.test/v1")
 
@@ -74,7 +74,7 @@ def test_multimodal_policy_uses_unique_provider_prefixed_model_capabilities(monk
 
 
 def test_multimodal_policy_falls_back_to_text_only_when_capability_unknown(monkeypatch) -> None:
-    model_capabilities.clear_model_capabilities_cache_for_tests()
+    model_capabilities.clear_model_capability_overrides()
     monkeypatch.setenv("MODEL_ID", "unknown-model")
     monkeypatch.setenv("BASE_URL", "http://model.test/v1")
 
@@ -94,7 +94,7 @@ def test_multimodal_policy_falls_back_to_text_only_when_capability_unknown(monke
 
 
 def test_multimodal_policy_honors_runtime_text_only_override(monkeypatch) -> None:
-    model_capabilities.clear_model_capabilities_cache_for_tests()
+    model_capabilities.clear_model_capability_overrides()
     monkeypatch.setenv("MODEL_ID", "vision-model")
     monkeypatch.setenv("BASE_URL", "http://model.test/v1")
     model_capabilities.mark_model_text_only("http://model.test/v1", "vision-model")
