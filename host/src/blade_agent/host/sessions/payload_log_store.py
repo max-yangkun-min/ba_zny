@@ -36,6 +36,7 @@ class PayloadRecord:
     model: str
     request_body: dict[str, Any]
     started_at: str
+    finished_at: str | None = None
     loop_name: str = "root"
     request_url: str | None = None
     source: str = "ui"
@@ -74,6 +75,7 @@ class PayloadLogStore:
         self._worker_idle_timeout_s = worker_idle_timeout_s
         self._queues: dict[str, asyncio.Queue[tuple[str, Any]]] = {}
         self._workers: dict[str, asyncio.Task[None]] = {}
+        self._purged_sessions: set[str] = set()
         self._lock = asyncio.Lock()
         self._sessionmaker = db.get_sessionmaker(self._db_path)
         if db.is_sqlite(self._db_path):
@@ -168,6 +170,8 @@ class PayloadLogStore:
         error: str | None = None,
     ) -> None:
         async with self._lock:
+            if record.session_id in self._purged_sessions:
+                return
             queue = self._queues.get(record.session_id)
             if queue is None:
                 queue = asyncio.Queue()
@@ -178,6 +182,9 @@ class PayloadLogStore:
             queue.put_nowait(("completed", (record, summary, duration_ms, error)))
 
     async def purge_session(self, session_id: str) -> None:
+        async with self._lock:
+            self._purged_sessions.add(session_id)
+        await self.close_session(session_id)
         await asyncio.to_thread(self._purge_session_sync, session_id)
 
     async def purge_snapshots(self, session_id: str) -> None:
@@ -186,16 +193,13 @@ class PayloadLogStore:
     async def purge_metrics_before(self, cutoff: str) -> None:
         await asyncio.to_thread(self._purge_metrics_before_sync, cutoff)
 
-    async def close_session(self, session_id: str, timeout: float = 5.0) -> None:
+    async def close_session(self, session_id: str) -> None:
         async with self._lock:
             queue = self._queues.pop(session_id, None)
             task = self._workers.pop(session_id, None)
         if queue is None or task is None:
             return
-        try:
-            await asyncio.wait_for(queue.join(), timeout=timeout)
-        except TimeoutError:
-            logger.warning("payload log session close timed out", extra={"session_id": session_id})
+        await queue.join()
         task.cancel()
         try:
             await task
@@ -466,7 +470,7 @@ class PayloadLogStore:
         duration_ms: int | None,
         error: str | None,
     ) -> None:
-        finished_at = _now_iso()
+        finished_at = record.finished_at or _now_iso()
         summary_json, prompt_tokens, completion_tokens, cached_tokens = (
             self._response_values(summary)
         )

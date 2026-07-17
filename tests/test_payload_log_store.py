@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -104,7 +105,15 @@ async def test_payload_store_keeps_latest_request_per_agent(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
-async def test_payload_logging_client_records_final_provider_body(tmp_path: Path) -> None:
+async def test_payload_logging_client_records_final_provider_body(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    write_time = "2099-01-01T00:00:00+00:00"
+    monkeypatch.setattr(
+        "blade_agent.host.sessions.payload_log_store._now_iso",
+        lambda: write_time,
+    )
     store = PayloadLogStore.for_workspace(tmp_path)
     client = PayloadLoggingLLMClient(_CapturingLLM(), store)
     config = LLMRequestConfig(
@@ -118,6 +127,7 @@ async def test_payload_logging_client_records_final_provider_body(tmp_path: Path
         assert summary["loop_name"] == "agent:12345678"
         detail = store.get_payload("s1", summary["id"])
         assert detail is not None
+        assert detail["finished_at"] != write_time
         assert detail["request_url"] == "https://example.test/v1/chat/completions"
         assert detail["request_body"]["stream_options"] == {"include_usage": True}
         assert detail["request_body"]["thinking"] == {"type": "enabled"}
@@ -205,6 +215,46 @@ async def test_payload_store_updates_response_and_purges_annotations(tmp_path: P
         assert store.list_payloads("s1") == []
         assert store.list_annotations(record.id) == []
     finally:
+        await store.aclose()
+
+
+@pytest.mark.asyncio
+async def test_purge_waits_for_inflight_write_and_prevents_recreation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    store = PayloadLogStore.for_workspace(tmp_path)
+    write_started = threading.Event()
+    allow_write = threading.Event()
+    original_apply = store._apply
+
+    def delayed_apply(op: str, payload: Any) -> None:
+        write_started.set()
+        allow_write.wait(timeout=1)
+        original_apply(op, payload)
+
+    monkeypatch.setattr(store, "_apply", delayed_apply)
+    try:
+        record = _record("s1", "hello")
+        await store.enqueue_completed(record, None, 12)
+        assert await asyncio.to_thread(write_started.wait, 1)
+
+        purge_task = asyncio.create_task(store.purge_session("s1"))
+        await asyncio.sleep(0)
+        assert not purge_task.done()
+
+        allow_write.set()
+        await purge_task
+        await store.enqueue_completed(record, None, 12)
+
+        assert "s1" not in store._queues
+        assert store.list_payloads("s1") == []
+        assert store.query_cache_stats(
+            "2026-01-01T00:00:00+00:00",
+            "2027-01-01T00:00:00+00:00",
+        )["summary"]["total_requests"] == 0
+    finally:
+        allow_write.set()
         await store.aclose()
 
 

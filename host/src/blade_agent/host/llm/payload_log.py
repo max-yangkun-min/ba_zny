@@ -157,6 +157,7 @@ class PayloadLoggingLLMClient:
                     request_body=capture.body,
                     request_url=capture.url,
                     started_at=started_at,
+                    finished_at=datetime.now(timezone.utc).isoformat(),
                     source=source,
                 )
                 try:
