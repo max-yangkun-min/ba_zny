@@ -542,7 +542,7 @@ class PromptBuilder:
             sandbox_md_path: PurePosixPath | None = None
             raw_md_path = str(skill.md_path or "").strip()
             if getattr(skill, "source_kind", "host") == "container" and raw_md_path:
-                # 容器全局技能（如内置 blade-cli）：md_path 本身就是沙盒内真实路径，
+                # 容器全局 Skill：md_path 本身就是沙盒内真实路径，
                 # 不在用户工作空间下，直接原样作为 path，否则模型不知道去哪读它。
                 path_attr = f' path="{escape(raw_md_path, quote=True)}"'
             elif raw_md_path:

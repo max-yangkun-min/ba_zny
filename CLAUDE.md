@@ -117,7 +117,7 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 - 纯 noun-verb 命令；默认输出语义化文本，`--json` + `--jq <expr>` 在 CLI 端裁剪字段，进入 agent context 前减少 token
 - 沙盒内运行时后端自动注入 `BLADE_API_URL` / `BLADE_API_TOKEN`，无需配置；本机调试用 `--api-url` / `--api-token` 或同名环境变量覆盖
 - 退出码区分输入错(2)/鉴权或配置错(4)/服务错(5)/网络错(6)
-- 完整命令矩阵与智能体使用指南由 `blade docs gen-skill` 从 cobra 命令定义自动生成，容器启动时写入 `~/.agents/skills/blade-cli/SKILL.md`；策略内容（决策树、scope 选择表等）嵌入在 `cli/internal/cmd/skill_header.md`
+- 平台提示词只告知智能体使用 `blade --help` 发现命令；不再生成或挂载 `blade-cli` Skill
 
 ## 关键约定
 

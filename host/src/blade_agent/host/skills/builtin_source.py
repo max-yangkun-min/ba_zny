@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import re
-import subprocess
-import threading
-import uuid
 from pathlib import Path
 
 from .frontmatter import extract_skill_attrs_from_content, parse_frontmatter
@@ -15,8 +12,6 @@ _SKILL_PARENT_PARTS = ("builtin-skills",)
 _FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---\n", re.DOTALL)
 _REQUIRES_CONFIG_KEY = "blade_requires_config"
 GLOBAL_SKILLS_DIR = "/root/.agents/skills"
-_blade_cli_generation_lock = threading.Lock()
-_generated_blade_cli_key: tuple[str, int, int] | None = None
 
 
 def builtin_skills_root() -> Path | None:
@@ -28,44 +23,6 @@ def builtin_skills_root() -> Path | None:
             return candidate
         current = current.parent
     return None
-
-
-def generate_blade_cli_skill(blade_cli: Path | None) -> Path:
-    """Generate the current CLI manual into the normal builtin Skill tree."""
-    global _generated_blade_cli_key
-
-    root = builtin_skills_root()
-    if root is None:
-        raise RuntimeError("builtin-skills directory not found")
-    if blade_cli is None or not blade_cli.is_file():
-        raise RuntimeError("Blade CLI binary not found")
-    binary = blade_cli.resolve()
-    stat = binary.stat()
-    key = (str(binary), stat.st_mtime_ns, stat.st_size)
-    target_dir = root / "blade-cli"
-    target = target_dir / "SKILL.md"
-
-    with _blade_cli_generation_lock:
-        if _generated_blade_cli_key == key and target.is_file():
-            return target
-        result = subprocess.run(
-            [str(binary), "docs", "gen-skill"],
-            check=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        if not result.stdout.strip():
-            raise RuntimeError("Blade CLI generated an empty Skill")
-        target_dir.mkdir(parents=True, exist_ok=True)
-        temporary = target_dir / f".SKILL.md.{uuid.uuid4().hex}.tmp"
-        try:
-            temporary.write_text(result.stdout, encoding="utf-8")
-            temporary.replace(target)
-        finally:
-            temporary.unlink(missing_ok=True)
-        _generated_blade_cli_key = key
-        return target
 
 
 def iter_builtin_skill_dirs(config: object | None = None) -> list[Path]:

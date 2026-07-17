@@ -30,15 +30,13 @@ def test_app_dev_uses_hub_templates_only() -> None:
 
     assert not (APP_DEV / "_templates").exists()
     assert "FACTORY_TEMPLATES" not in page
-    assert "blade hub template list" in prompt
-    assert "blade hub template inspect" in prompt
-    assert "blade hub template materialize" in prompt
+    assert "blade hub template --help" in prompt
 
 
 def test_app_dev_requires_showing_first_outcome_without_confirmation() -> None:
     prompt = (APP_DEV / "roles/default/AGENTS.md.j2").read_text(encoding="utf-8")
 
-    assert "只有把成果实际展示到用户当前界面，首份成果才算完成" in prompt
-    assert "不要询问用户“是否要打开/预览”" in prompt
+    assert "成果需要用 `blade ui` 展示到用户当前界面" in prompt
+    assert "不要先询问是否预览" in prompt
     assert "blade ui --html <文件> --preview" in prompt
-    assert "不要为了展示单个 HTML 额外启动 HTTP 服务" in prompt
+    assert "不需要额外启动 HTTP 服务" in prompt

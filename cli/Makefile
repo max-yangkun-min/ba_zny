@@ -4,14 +4,10 @@ LDFLAGS := -s -w \
 	-X github.com/so2liu/blade-agent/cli/internal/cmd.Version=$(VERSION) \
 	-X github.com/so2liu/blade-agent/cli/internal/cmd.Commit=$(COMMIT)
 
-.PHONY: build build-host build-all build-daemon test fmt lint clean
+.PHONY: build build-all build-daemon test fmt lint clean
 
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o dist/blade .
-
-# 为后端宿主机构建 CLI，仅用于启动时生成内置 blade-cli Skill 文档。
-build-host:
-	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/blade-host .
 
 # 为本机架构交叉编译沙盒用的 Linux 二进制（产物 dist/blade，供后端注入沙盒）。
 build-all:

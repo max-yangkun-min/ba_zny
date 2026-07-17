@@ -1309,46 +1309,6 @@ def test_default_blade_cli_binary_path_ignores_host_platform_blade(
     assert docker_helpers_module.default_blade_cli_binary_path() is None
 
 
-def test_default_host_blade_cli_binary_path_builds_host_binary_on_macos(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    project_root = tmp_path / "repo"
-    module_path = (
-        project_root / "host" / "src" / "blade_agent" / "host" / "sandbox" / "docker.py"
-    )
-    cli_dir = project_root / "cli"
-    linux_binary = cli_dir / "dist" / "blade"
-    host_binary = cli_dir / "dist" / "blade-host"
-    module_path.parent.mkdir(parents=True)
-    linux_binary.parent.mkdir(parents=True)
-    module_path.write_text("", encoding="utf-8")
-    (cli_dir / "go.mod").write_text("module example\n", encoding="utf-8")
-    linux_binary.write_bytes(_linux_elf_header_for_current_arch() + b"sandbox\n")
-    monkeypatch.setattr(docker_helpers_module, "__file__", str(module_path))
-    monkeypatch.setattr(docker_helpers_module.platform, "system", lambda: "Darwin")
-    monkeypatch.setattr(
-        docker_helpers_module,
-        "resolve_go_binary",
-        lambda: Path("/usr/local/bin/go"),
-    )
-
-    def fake_run(cmd: list[str], **kwargs: object) -> None:
-        assert cmd[0] == "/usr/local/bin/go"
-        env = kwargs["env"]
-        assert isinstance(env, dict)
-        assert "GOOS" not in env
-        assert "GOARCH" not in env
-        host_binary.write_bytes(b"host binary")
-
-    monkeypatch.setattr(docker_helpers_module.subprocess, "run", fake_run)
-
-    assert (
-        docker_helpers_module.default_host_blade_cli_binary_path(build_if_missing=True)
-        == host_binary
-    )
-
-
 @pytest.mark.asyncio
 async def test_ensure_persistent_container_installs_blade_cli_on_reused_container(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

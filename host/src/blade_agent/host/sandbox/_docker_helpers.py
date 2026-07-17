@@ -63,26 +63,6 @@ def default_blade_cli_binary_path(*, build_if_missing: bool = False) -> Path | N
     return None
 
 
-def default_host_blade_cli_binary_path(*, build_if_missing: bool = False) -> Path | None:
-    """Locate a Blade CLI binary executable by the backend host."""
-    for parent in Path(__file__).resolve().parents:
-        cli_dir = parent / "cli"
-        dist_dir = cli_dir / "dist"
-        candidate = dist_dir / ("blade-host.exe" if os.name == "nt" else "blade-host")
-        if candidate.is_file():
-            if build_if_missing and blade_cli_binary_is_stale(candidate, cli_dir):
-                return build_host_go_binary(cli_dir, candidate)
-            return candidate
-        linux_candidate = dist_dir / "blade"
-        if platform.system() == "Linux" and is_linux_elf_for_current_arch(linux_candidate):
-            if build_if_missing and blade_cli_binary_is_stale(linux_candidate, cli_dir):
-                return build_host_go_binary(cli_dir, candidate)
-            return linux_candidate
-        if build_if_missing and (cli_dir / "go.mod").is_file():
-            return build_host_go_binary(cli_dir, candidate)
-    return None
-
-
 def default_browserd_binary_path(*, build_if_missing: bool = False) -> Path | None:
     """定位 browserd 沙盒二进制（browserd/dist/blade-browserd），过期或缺失时按需构建。
 
@@ -162,29 +142,6 @@ def build_default_go_binary(module_dir: Path, output_path: Path) -> Path | None:
     if output_path.is_file() and is_linux_elf_for_current_arch(output_path):
         return output_path
     return None
-
-
-def build_host_go_binary(module_dir: Path, output_path: Path) -> Path | None:
-    """Build a Go module for the backend host rather than the Linux sandbox."""
-    go_binary = resolve_go_binary()
-    if go_binary is None:
-        return None
-    env = {**os.environ, "CGO_ENABLED": "0"}
-    env.pop("GOOS", None)
-    env.pop("GOARCH", None)
-    try:
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            [str(go_binary), "build", "-trimpath", "-ldflags", "-s -w", "-o", str(output_path), "."],
-            cwd=module_dir,
-            env=env,
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-    except (OSError, subprocess.CalledProcessError):
-        return None
-    return output_path if output_path.is_file() else None
 
 
 # 兼容旧名（blade CLI 构建）——现为通用 Go 构建的薄封装。

@@ -77,7 +77,7 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
 
 
 def test_build_skills_prompt_renders_container_skill_path() -> None:
-    """容器全局技能（如内置 blade-cli）的 md_path 已是沙盒内真实路径，
+    """容器全局 Skill 的 md_path 已是沙盒内真实路径，
     不在用户工作空间下，应原样作为 path 渲染，否则模型不知道去哪读它。"""
     container_skill = SimpleNamespace(
         skill_id="blade-cli",
