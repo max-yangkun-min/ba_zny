@@ -384,6 +384,7 @@ func newTab(rawURL string) (string, error) {
 	b, _ := io.ReadAll(resp.Body)
 	var t target
 	_ = json.Unmarshal(b, &t)
+	markFront(t.ID) // 新标签即前置，watcher 据此广播让面板跟到新标签
 	return t.ID, nil
 }
 
@@ -396,6 +397,35 @@ func closeTab(id string) error {
 	return nil
 }
 
+// 最近被"前置"的标签追踪（agent chrome-cli 激活/导航/新建，或用户在面板里手动切）。
+// watcher 据此广播「活跃标签」，而不是靠 Chrome /json 的顺序——headless Chrome 里
+// /json/activate 激活一个老标签**不一定**把它重排到 /json 队首，导致 watcher 看
+// pages[0] 没变而不广播，面板便不跟随（实测：读 `--tab 0` 这类老标签时偶发不跳）。
+// 显式记录「谁被前置」把跟随和 /json 顺序解耦，可靠。gen 单调递增供 watcher 判变。
+var (
+	frontMu  sync.Mutex
+	frontID  string
+	frontGen uint64
+)
+
+func markFront(id string) {
+	if id == "" {
+		return
+	}
+	frontMu.Lock()
+	if id != frontID {
+		frontID = id
+		frontGen++
+	}
+	frontMu.Unlock()
+}
+
+func frontSnapshot() (string, uint64) {
+	frontMu.Lock()
+	defer frontMu.Unlock()
+	return frontID, frontGen
+}
+
 // activateTab 把指定标签页在 Chrome 里前置（让 agent 的前台焦点与正在镜像的一致）。
 func activateTab(id string) error {
 	resp, err := http.Get(CDPBase + "/json/activate/" + id)
@@ -404,6 +434,7 @@ func activateTab(id string) error {
 	}
 	resp.Body.Close()
 	tabOwners.touch(id) // 激活即"最近使用"，供 LRU 驱逐
+	markFront(id)       // 记为最近前置，watcher 据此广播活跃标签（不依赖 /json 顺序）
 	return nil
 }
 
