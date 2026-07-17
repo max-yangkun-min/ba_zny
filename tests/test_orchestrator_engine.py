@@ -217,6 +217,12 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
             cwd=str(tmp_path),
             mode="executing",
             max_turns=9,
+            trace_context={
+                "X-Trace-Session-Id": "session-1",
+                "X-Trace-Chat-Run-Id": "sdk-run-1",
+                "X-Trace-Loop-Name": "root",
+                "X-Trace-Source": "sdk",
+            },
         ),
         tool_registry=tool_registry,
         max_turns=9,
@@ -236,6 +242,7 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
     assert captured["context"].max_turns == 9
     assert captured["pause_on_tools"] == {"builtin:AskUserQuestion"}
     assert captured["on_entry"] is not None
+    assert captured["llm_config"].extra_headers["X-Trace-Source"] == "sdk"
     assert captured["history"][-1]["role"] == "user"
     assert "# 你的任务" in captured["history"][-1]["content"]
     assert "处理日志" in captured["history"][-1]["content"]
