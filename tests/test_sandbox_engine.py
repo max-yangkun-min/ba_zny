@@ -12,6 +12,7 @@ import pytest
 from blade_agent.host.engine import Engine
 from blade_agent.host.llm import EngineConfig
 from blade_agent.host.sandbox.docker import ResetResult, UpgradeResult
+from blade_agent.host.sessions import TemplateId
 
 
 class _StubLLM:
@@ -111,7 +112,11 @@ async def test_create_session_rollback_works_under_event_loop(tmp_path: Path) ->
         side_effect=RuntimeError("init failed"),
     ):
         with pytest.raises(RuntimeError, match="init failed"):
-            engine.create_session("will-fail", user_id="user-1")
+            engine.create_session(
+                "will-fail",
+                user_id="user-1",
+                template_id=TemplateId.SHIP_ATTACK,
+            )
 
     # The partially created session should have been cleaned up
     # (no leftover session in session manager)

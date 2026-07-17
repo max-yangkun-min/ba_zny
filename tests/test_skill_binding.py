@@ -435,24 +435,21 @@ async def test_engine_search_skills_does_not_bind(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_engine_does_not_bind_for_non_ship_attack_template(
+async def test_engine_does_not_bind_for_general_chat_solution(
     tmp_path: Path,
 ) -> None:
     """作用域守卫：非 ship-attack 模板的 session 不应因使用 skill 被绑定。
     这是 PR2 评审指出的问题——防止 bound_skill_id / intent 被其他模板污染。
     """
-    from blade_agent.host.sessions import TemplateId
-
     engine = _build_engine(tmp_path)
     session_id = engine.create_session(
         "placeholder",
         user_id="u1",
-        template_id=TemplateId.DEFAULT,  # 不是 SHIP_ATTACK
     )
 
     await _engine_skill_service(engine).use_skill(session_id, "demo/skill")
 
     info = engine.get_session(session_id)
-    # 关键断言：DEFAULT 模板下不绑定、intent 不被覆盖
+    # 关键断言：general_chat Solution 下不绑定、intent 不被覆盖
     assert info.bound_skill_id is None
     assert info.intent == "placeholder"

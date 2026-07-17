@@ -116,6 +116,12 @@ def _parse_manifest(
         manifest_path,
         default=True,
     )
+    discoverable = _optional_bool(
+        raw.get("discoverable"),
+        "discoverable",
+        manifest_path,
+        default=True,
+    )
     roles = _parse_roles(raw.get("roles"), manifest_path)
     if not roles:
         raise SolutionLoadError(f"{manifest_path} field roles is required for manifest_version 3")
@@ -133,6 +139,7 @@ def _parse_manifest(
         preview=preview,
         imported_skills=imported_skills,
         skill_tools_enabled=skill_tools_enabled,
+        discoverable=discoverable,
         roles=roles,
         data=_expand_env(data) if data is not None else None,
         ui_config=ui_config,

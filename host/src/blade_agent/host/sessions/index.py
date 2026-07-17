@@ -16,7 +16,12 @@ from sqlalchemy.exc import IntegrityError
 from .. import db
 from ..db_models import SessionExtraInfo as SessionExtraInfoRow
 from ..db_models import SessionExtraTaskIndex, SessionRow, SessionShare
+from ..solutions.constants import GENERAL_CHAT_SOLUTION_ID
 from . import _index_serialization
+from ._index_migrations import (
+    ensure_sqlite_legacy_columns,
+    migrate_legacy_session_top_levels,
+)
 from ._index_models import SessionExtraInfo, SessionInfo, SessionShareInfo, SessionStatus
 from ._index_serialization import (
     clean_optional as _clean_optional,
@@ -89,6 +94,10 @@ class SessionIndex:
         self._sessionmaker = db.get_sessionmaker(self._db_path)
         if db.is_sqlite(self._db_path):
             self._ensure_sqlite_legacy_columns()
+        migrate_legacy_session_top_levels(
+            lock=self._lock,
+            sessionmaker=self._sessionmaker,
+        )
 
     def set_legacy_checker(
         self,
@@ -103,47 +112,8 @@ class SessionIndex:
     def _ensure_sqlite_legacy_columns(self) -> None:
         engine = db.get_engine(self._db_path)
         with engine.begin() as conn:
-            cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(sessions)")}
-            for name, decl in (
-                ("user_id", "TEXT"),
-                ("solution_id", "TEXT"),
-                ("biz_role_id", "TEXT"),
-                ("template_id", "TEXT"),
-                ("model", "TEXT"),
-                ("entry_type", "TEXT"),
-                ("shared", "INTEGER NOT NULL DEFAULT 0"),
-                ("primary_skill_id", "TEXT"),
-                ("bound_skill_id", "TEXT"),
-                ("replay_state", "TEXT"),
-                ("last_sequence", "INTEGER NOT NULL DEFAULT 0"),
-                ("is_pinned", "INTEGER NOT NULL DEFAULT 0"),
-                ("pinned_at", "TEXT"),
-                ("is_example", "INTEGER NOT NULL DEFAULT 0"),
-                ("memory_enabled", "INTEGER NOT NULL DEFAULT 1"),
-                ("is_persistent", "INTEGER DEFAULT 0"),
-                ("is_headless", "INTEGER NOT NULL DEFAULT 0"),
-                ("session_env", "TEXT"),
-                ("compaction_ratio", "REAL"),
-                ("workspace_id", "TEXT"),
-                ("disable_tools_json", "TEXT NOT NULL DEFAULT '[]'"),
-            ):
-                if name not in cols:
-                    conn.exec_driver_sql(f"ALTER TABLE sessions ADD COLUMN {name} {decl}")
-            self._remove_retired_template_sessions(conn)
+            ensure_sqlite_legacy_columns(conn)
             self._backfill_extra_task_index(conn)
-
-    @staticmethod
-    def _remove_retired_template_sessions(conn: sa.Connection) -> None:
-        supported = (TemplateId.DEFAULT.value, TemplateId.SHIP_ATTACK.value)
-        conn.exec_driver_sql(
-            "DELETE FROM sessions WHERE (solution_id IS NULL OR solution_id='') "
-            "AND template_id IS NOT NULL AND template_id NOT IN (?, ?)",
-            supported,
-        )
-        conn.exec_driver_sql(
-            "DELETE FROM sessions WHERE solution_id IN (?, ?)",
-            ("software_factory", "vibe-coding-v2"),
-        )
 
     def _backfill_extra_task_index(self, conn: sa.Connection) -> None:
         indexed_count = conn.exec_driver_sql(
@@ -197,11 +167,25 @@ class SessionIndex:
         template_id = _clean_optional(template_id)
         if template_id is not None:
             template_id = coerce_template_id(template_id).value
-        if solution_id and template_id == TemplateId.DEFAULT.value:
+        if solution_id == TemplateId.DEFAULT.value:
+            solution_id = GENERAL_CHAT_SOLUTION_ID
+        if template_id == TemplateId.DEFAULT.value and solution_id in (
+            None,
+            GENERAL_CHAT_SOLUTION_ID,
+        ):
+            solution_id = GENERAL_CHAT_SOLUTION_ID
             template_id = None
+        if solution_id is None and template_id is None:
+            solution_id = GENERAL_CHAT_SOLUTION_ID
+        if solution_id == GENERAL_CHAT_SOLUTION_ID and biz_role_id is None:
+            biz_role_id = "default"
         if solution_id and template_id:
             raise ValueError("solution_id and template_id are mutually exclusive")
-        if solution_id and primary_skill_id is not None:
+        if (
+            solution_id
+            and solution_id != GENERAL_CHAT_SOLUTION_ID
+            and primary_skill_id is not None
+        ):
             raise ValueError("solution_id and primary_skill_id are mutually exclusive")
         if biz_role_id and not solution_id:
             raise ValueError("biz_role_id requires solution_id")
@@ -479,6 +463,7 @@ class SessionIndex:
                     sa.or_(
                         SessionRow.template_id.like(escaped_prefix, escape="\\"),
                         SessionRow.solution_id == normalized_prefix,
+                        SessionRow.solution_id == GENERAL_CHAT_SOLUTION_ID,
                         sa.and_(
                             SessionRow.template_id.is_(None), SessionRow.solution_id.is_(None)
                         ),

@@ -12,7 +12,7 @@ from blade_agent.host.solutions.legacy_resolver import (
 
 def test_resolve_for_db_maps_default_solution_id_to_plain_chat() -> None:
     assert resolve_for_db(solution_id="default", template_id=None) == ResolvedTopLevel(
-        "template", "default"
+        "solution", "general_chat"
     )
 
 
@@ -29,7 +29,7 @@ def test_resolve_for_db_rejects_retired_or_unknown_templates(template_id: str) -
 
 def test_resolve_for_db_defaults_to_plain_chat() -> None:
     assert resolve_for_db(solution_id=None, template_id=None) == ResolvedTopLevel(
-        "template", "default"
+        "solution", "general_chat"
     )
 
 
@@ -37,8 +37,8 @@ def test_resolve_for_create_maps_default_solution_id_to_plain_chat() -> None:
     assert resolve_for_create(
         solution_id="default",
         template_id=None,
-        solution_ids=frozenset({"skill_editor"}),
-    ) == ResolvedTopLevel("template", "default")
+        solution_ids=frozenset({"general_chat", "skill_editor"}),
+    ) == ResolvedTopLevel("solution", "general_chat")
 
 
 def test_resolve_for_create_requires_known_solution() -> None:
@@ -59,9 +59,18 @@ def test_resolve_for_create_rejects_unknown_template_without_fallback() -> None:
         )
 
 
-def test_resolve_for_create_defaults_to_plain_chat() -> None:
+def test_resolve_for_create_defaults_to_general_chat_solution() -> None:
     assert resolve_for_create(
         solution_id=None,
         template_id=None,
-        solution_ids=frozenset({"skill_editor"}),
-    ) == ResolvedTopLevel("template", "default")
+        solution_ids=frozenset({"general_chat", "skill_editor"}),
+    ) == ResolvedTopLevel("solution", "general_chat")
+
+
+def test_resolve_for_create_requires_general_chat_solution() -> None:
+    with pytest.raises(ValueError, match="required default solution is unavailable"):
+        resolve_for_create(
+            solution_id=None,
+            template_id=None,
+            solution_ids=frozenset({"skill_editor"}),
+        )

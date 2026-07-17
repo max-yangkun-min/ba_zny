@@ -12,11 +12,13 @@ import { useLocation } from "wouter"
 import { HomeContent } from "../components/home/HomeContent"
 import type { HomeAttachment } from "../components/home/HomeInput"
 import { UnifiedShell } from "../components/layout/UnifiedShell"
+import { GENERAL_CHAT_SOLUTION_ID } from "../components/session/session-list-utils"
 
 interface InternalCreateSessionRequest {
   intent: string
   model: string | null
   enable_thinking?: boolean
+  solution_id: string
 }
 
 interface CreateSessionResponse {
@@ -116,6 +118,7 @@ export function HomePage() {
           intent,
           model,
           enable_thinking: thinkingEnabled,
+          solution_id: GENERAL_CHAT_SOLUTION_ID,
         })
         sessionId = result.session_id
         sessionPath = `/chat/${sessionId}`
@@ -128,6 +131,7 @@ export function HomePage() {
             created_at: now,
             updated_at: now,
             is_persistent: true,
+            solution_id: GENERAL_CHAT_SOLUTION_ID,
             enable_thinking: thinkingEnabled,
           },
           mode,

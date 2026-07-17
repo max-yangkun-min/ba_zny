@@ -3,9 +3,26 @@ from __future__ import annotations
 from datetime import date
 from pathlib import Path
 
-from blade_agent.host.orchestrator.prompt import PromptBuilder
+from blade_agent.host.orchestrator.prompt import DEFAULT_BASE_PROMPT, PromptBuilder
 from blade_agent.host.sessions.modes import ModeId, ModeSpec
-from blade_agent.host.solutions import BizRole, Solution, compile_template
+from blade_agent.host.solutions import BizRole, Solution, SolutionRegistry, compile_template
+
+
+def test_general_chat_uses_platform_default_prompt() -> None:
+    solution = SolutionRegistry.scan_builtin().get("general_chat")
+    identity = "你是一个智能助手，能够理解用户意图并使用工具完成任务。"
+    result = PromptBuilder().build_prompt(
+        mode=ModeSpec(id=ModeId.EXECUTING, title="执行", prompt="mode prompt"),
+        solution=solution,
+        biz_role_id="default",
+        session_id="sess-1",
+        base_prompt=DEFAULT_BASE_PROMPT,
+        today=date(2026, 7, 15),
+    )
+
+    assert result.system_prompt.count(identity) == 1
+    assert "## 行为约束" in result.system_prompt
+    assert "mode prompt" in result.system_prompt
 
 
 def test_solution_prompt_replaces_only_template_prompt(tmp_path: Path) -> None:

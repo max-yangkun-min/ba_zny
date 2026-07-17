@@ -65,6 +65,7 @@ def test_list_solutions_returns_manifest_subsets(monkeypatch) -> None:
     app.include_router(solutions.router)
     app.dependency_overrides[solutions.get_current_auth] = lambda: _auth()
     monkeypatch.setattr(solutions, "get_engine", lambda: _FakeEngine())
+    monkeypatch.setattr(solutions, "_is_admin", lambda auth: False)
     monkeypatch.setattr(
         solutions,
         "get_user_db",
@@ -85,6 +86,7 @@ def test_list_solutions_returns_manifest_subsets(monkeypatch) -> None:
                 "layout_type": "default",
                 "source": "builtin",
                 "initial_message": None,
+                "discoverable": True,
                 "data": None,
                 "roles": [],
             },
@@ -96,6 +98,7 @@ def test_list_solutions_returns_manifest_subsets(monkeypatch) -> None:
                 "layout_type": "skill-editor",
                 "source": "builtin",
                 "initial_message": "请开始引导我创建一个 skill。",
+                "discoverable": True,
                 "data": None,
                 "roles": [],
             },
@@ -135,6 +138,7 @@ def test_list_solutions_filters_roles_by_current_user(monkeypatch) -> None:
         "get_engine",
         lambda: Engine(),
     )
+    monkeypatch.setattr(solutions, "_is_admin", lambda auth: False)
     monkeypatch.setattr(
         solutions,
         "get_user_db",
@@ -155,6 +159,24 @@ def test_list_solutions_filters_roles_by_current_user(monkeypatch) -> None:
             "initial_message": None,
         }
     ]
+
+
+def test_list_solutions_hides_non_discoverable_solution_from_regular_user(monkeypatch) -> None:
+    app = FastAPI()
+    app.include_router(solutions.router)
+    app.dependency_overrides[solutions.get_current_auth] = lambda: _auth()
+    engine = _FakeEngine()
+    hidden = engine.solution_registry.list_all()[0]
+    hidden.discoverable = False
+    engine.solution_registry.list_all = lambda: [hidden]
+    monkeypatch.setattr(solutions, "get_engine", lambda: engine)
+    monkeypatch.setattr(solutions, "_is_admin", lambda auth: False)
+
+    with TestClient(app) as client:
+        response = client.get("/api/solutions")
+
+    assert response.status_code == 200
+    assert response.json() == {"items": []}
 
 
 def test_get_solution_file_reads_current_solution_file(

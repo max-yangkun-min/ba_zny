@@ -3,6 +3,7 @@ import type { ReactNode } from "react"
 import { useEffect, useState } from "react"
 import { useLocation } from "wouter"
 import { AppShell } from "./AppShell"
+import { isGeneralChatSolutionId } from "../session/session-list-utils"
 
 type ChatRouteBridgeProps = {
   sessionId: string
@@ -30,7 +31,7 @@ export function ChatRouteBridge({ sessionId, redirectSolutionSessions = true, re
       }
 
       const routeSolutionSession = (solutionId: string | null | undefined) => {
-        if (!redirectSolutionSessions || !solutionId) {
+        if (!redirectSolutionSessions || !solutionId || isGeneralChatSolutionId(solutionId)) {
           return false
         }
         navigate(`/sol/${solutionId}/sess/${sessionId}`)

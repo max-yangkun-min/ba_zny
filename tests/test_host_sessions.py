@@ -666,14 +666,52 @@ def test_engine_create_session_without_primary_skill_writes_no_snapshot(tmp_path
     assert not snapshot_path.exists()
 
 
-def test_session_index_create_primary_skill_does_not_default_to_solution(tmp_path: Path) -> None:
+def test_engine_default_session_uses_general_chat_solution(tmp_path: Path) -> None:
+    engine, _workspace = _build_engine(tmp_path)
+
+    session_id = engine.create_session("intent", user_id="u1")
+
+    info = engine.get_session(session_id)
+    assert info is not None
+    assert info.solution_id == "general_chat"
+    assert info.biz_role_id == "default"
+    assert info.template_id is None
+    snapshot = engine.session_manager.read_session_setup_snapshot(session_id)
+    assert snapshot is not None
+    assert snapshot["solution_id"] == "general_chat"
+    assert snapshot["solution_version"] == "0.1.0"
+    # 最新 PromptBuilder 约定业务 Solution 才接管完整 prompt；
+    # general_chat 保持空快照并继续使用平台默认 prompt。
+    assert snapshot["prompt_source"] == ""
+    system_prompt, _model, _thinking = engine._build_session_prompt_context(session_id)
+    assert system_prompt.count("你是一个智能助手") == 1
+
+
+def test_engine_default_template_alias_uses_general_chat_solution(tmp_path: Path) -> None:
+    engine, _workspace = _build_engine(tmp_path)
+
+    session_id = engine.create_session(
+        "legacy default",
+        user_id="u1",
+        template_id=TemplateId.DEFAULT,
+    )
+
+    info = engine.get_session(session_id)
+    assert info is not None
+    assert info.solution_id == "general_chat"
+    assert info.biz_role_id == "default"
+    assert info.template_id is None
+
+
+def test_session_index_create_primary_skill_uses_general_chat_solution(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     index = SessionIndex(workspace)
 
     created = index.create("primary-session", "intent", primary_skill_id="demo/skill")
 
-    assert created.solution_id is None
+    assert created.solution_id == "general_chat"
+    assert created.biz_role_id == "default"
     assert created.template_id is None
     assert created.primary_skill_id == "demo/skill"
 

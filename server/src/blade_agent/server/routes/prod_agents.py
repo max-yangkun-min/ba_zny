@@ -23,9 +23,9 @@ from blade_agent.server.deps import (
     get_current_user_id,
     get_engine,
 )
-from blade_agent.host.sessions import TemplateId
 from blade_agent.host.skills.registry import canonical_to_disk
 from blade_agent.host.solutions import SolutionNotFound
+from blade_agent.host.solutions.constants import GENERAL_CHAT_SOLUTION_ID
 
 router = APIRouter(prefix="/api/prod_agents", tags=["prod-agents"])
 GENERAL_BLADEAI_AGENT_ID = "bladeai-general-assistant"
@@ -952,10 +952,11 @@ def start_prod_agent_session(
             if biz_role_id:
                 create_kwargs["biz_role_id"] = biz_role_id
         except SolutionNotFound:
-            # 旁路：solution 不在本地目录时，回落到默认模板会话，仍使用 prod_agent 数据发起会话。
-            create_kwargs["template_id"] = TemplateId.DEFAULT
+            # 旁路：solution 不在本地目录时，回落到 general_chat Solution，
+            # 仍使用 prod_agent 数据发起会话。
+            create_kwargs["solution_id"] = GENERAL_CHAT_SOLUTION_ID
     else:
-        create_kwargs["template_id"] = TemplateId.DEFAULT
+        create_kwargs["solution_id"] = GENERAL_CHAT_SOLUTION_ID
 
     session_id = engine.create_session(intent, **create_kwargs)
     _materialize_prod_agent_skills(

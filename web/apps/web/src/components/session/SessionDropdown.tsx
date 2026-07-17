@@ -35,8 +35,10 @@ import {
 import {
   filterSessionsForList,
   findNextSessionInScope,
+  GENERAL_CHAT_SOLUTION_ID,
   getSessionListScope,
   getSessionRoute,
+  getSolutionSessionRoute,
   groupSessionsByTime,
 } from "./session-list-utils"
 import { useSessionImport } from "./useSessionImport"
@@ -194,7 +196,7 @@ export function SessionDropdown({
     })
     useSessionStore.getState().setActiveSession(sessionId)
     await queryClient.invalidateQueries({ queryKey: ["sessions"] })
-    navigate(`/sol/${currentSolutionId}/sess/${sessionId}`)
+    navigate(getSolutionSessionRoute(currentSolutionId, sessionId))
   }
 
   const handleCreateSession = async () => {
@@ -203,6 +205,7 @@ export function SessionDropdown({
     try {
       if (!currentSolutionId) {
         const { session_id: sessionId } = await sessionsApi.createSessionWithRequest({
+          solution_id: GENERAL_CHAT_SOLUTION_ID,
         })
         const now = new Date().toISOString()
         useSessionStore.getState().registerCreatedSession({
@@ -211,6 +214,7 @@ export function SessionDropdown({
           status: "created",
           created_at: now,
           updated_at: now,
+          solution_id: GENERAL_CHAT_SOLUTION_ID,
         })
         useSessionStore.getState().setActiveSession(sessionId)
         await queryClient.invalidateQueries({ queryKey: ["sessions"] })

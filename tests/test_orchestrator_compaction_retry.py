@@ -24,7 +24,7 @@ class _SessionInfo:
     updated_at: datetime = datetime.now(timezone.utc)
     plan_summary: str | None = None
     user_id: str | None = None
-    template_id: str = TemplateId.DEFAULT.value
+    template_id: str = TemplateId.SHIP_ATTACK.value
 
 
 class _RecordingHistoryStore:
@@ -388,4 +388,3 @@ async def test_chat_orchestrator_raises_clear_error_when_retry_still_overflows(
         await orchestrator.chat(
             ChatRequest(session_id="session-1", message="hello", branch_tip="branch-root")
         )
-

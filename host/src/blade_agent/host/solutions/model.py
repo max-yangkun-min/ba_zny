@@ -55,6 +55,7 @@ class Solution:
     preview: dict[str, str] | None = None
     imported_skills: tuple[str, ...] = ()
     skill_tools_enabled: bool = True
+    discoverable: bool = True
     roles: tuple[BizRole, ...] = ()
     data: dict[str, Any] | None = None
     ui_config: dict[str, Any] | None = None
@@ -110,6 +111,7 @@ class SolutionManifest:
     preview: dict[str, str] | None = None
     imported_skills: tuple[str, ...] = ()
     skill_tools_enabled: bool = True
+    discoverable: bool = True
     roles: tuple[BizRoleManifest, ...] = ()
     data: dict[str, Any] | None = None
     ui_config: dict[str, Any] | None = None

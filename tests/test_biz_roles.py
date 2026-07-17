@@ -7,7 +7,6 @@ from types import SimpleNamespace
 import pytest
 
 from blade_agent.host._engine_replay import EngineReplayMixin
-from blade_agent.host.sessions import TemplateId
 from blade_agent.server.auth import UserDB, is_platform_admin_claims
 from blade_agent.server.routes._session_import_export import import_session_zip
 
@@ -171,4 +170,4 @@ def test_import_session_archive_preserves_biz_role_for_same_solution(tmp_path: P
     assert engine.create_kwargs is not None
     assert engine.create_kwargs["solution_id"] == "product-dev"
     assert engine.create_kwargs["biz_role_id"] == "frontend"
-    assert engine.create_kwargs["template_id"] == TemplateId.DEFAULT
+    assert engine.create_kwargs["template_id"] is None
