@@ -140,6 +140,30 @@ func TestHubSkillUpdateUsesHubEndpoint(t *testing.T) {
 	}
 }
 
+func TestHubSkillUpdateRendersAmbiguousCandidates(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, skillUpdateResp{Candidates: []skillSummary{
+			{SkillID: "org-a/demo", DisplayName: "Demo A"},
+			{SkillID: "org-b/demo", DisplayName: "Demo B"},
+		}})
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv(envSessionID, "session-1")
+
+	out, err := runRootForTest(t, server.URL, "hub", "skill", "update", "demo")
+	if err != nil {
+		t.Fatalf("execute ambiguous hub skill update: %v", err)
+	}
+	for _, want := range []string{"匹配到 2 个候选 Skill", "org-a/demo", "org-b/demo"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q: %s", want, out)
+		}
+	}
+	if strings.Contains(out, "已更新") {
+		t.Fatalf("ambiguous update reported success: %s", out)
+	}
+}
+
 func TestSkillPublishAndOrgsAreNestedUnderHub(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

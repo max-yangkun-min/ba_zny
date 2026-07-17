@@ -62,9 +62,10 @@ type skillUseResp struct {
 }
 
 type skillUpdateResp struct {
-	Updated     bool   `json:"updated"`
-	SkillID     string `json:"skill_id"`
-	Description string `json:"description"`
+	Updated     bool           `json:"updated"`
+	SkillID     string         `json:"skill_id"`
+	Description string         `json:"description"`
+	Candidates  []skillSummary `json:"candidates,omitempty"`
 }
 
 type skillPublishRequest struct {
@@ -371,13 +372,8 @@ func renderSkillUse(data any) string {
 	if !ok {
 		return fmt.Sprintf("%v\n", data)
 	}
-	if len(resp.Candidates) > 0 {
-		var b strings.Builder
-		fmt.Fprintf(&b, "匹配到 %d 个候选 Skill，请使用准确 ID：\n", len(resp.Candidates))
-		for _, item := range resp.Candidates {
-			writeSkillSummary(&b, item)
-		}
-		return b.String()
+	if candidates := renderSkillCandidates(resp.Candidates); candidates != "" {
+		return candidates
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "已加载到当前会话：%s\n", resp.SkillID)
@@ -400,11 +396,26 @@ func renderSkillUpdate(data any) string {
 	if !ok {
 		return fmt.Sprintf("%v\n", data)
 	}
+	if candidates := renderSkillCandidates(resp.Candidates); candidates != "" {
+		return candidates
+	}
 	return fmt.Sprintf(
 		"已更新：%s\n下一步：blade hub skill use %s\n",
 		resp.SkillID,
 		resp.SkillID,
 	)
+}
+
+func renderSkillCandidates(candidates []skillSummary) string {
+	if len(candidates) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "匹配到 %d 个候选 Skill，请使用准确 ID：\n", len(candidates))
+	for _, item := range candidates {
+		writeSkillSummary(&b, item)
+	}
+	return b.String()
 }
 
 func renderSkillPublish(data any) string {
