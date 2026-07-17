@@ -39,16 +39,21 @@ export function UnifiedShell({
   const isCompactScreen = useMediaQuery("(max-width: 767px)")
   const wasCompactScreenRef = useRef(false)
   const desktopSidebarWasCollapsedRef = useRef(false)
+  // 程序化 collapse/expand（模式同步、窄屏适配）期间置位，
+  // 让 onCollapse/onExpand 能区分"用户拖拽把手"与"代码驱动"。
+  const isSyncingPanelRef = useRef(false)
 
   const toggleSidebar = useCallback(() => {
     const panel = sidebarRef.current
     if (!panel) return
     const nextMode: SidebarMode = panel.isCollapsed() ? "expanded" : "rail"
+    isSyncingPanelRef.current = true
     if (panel.isCollapsed()) {
       panel.expand()
     } else {
       panel.collapse()
     }
+    isSyncingPanelRef.current = false
     if (controlledSidebarMode === undefined) {
       setInternalSidebarMode(nextMode)
     }
@@ -58,16 +63,19 @@ export function UnifiedShell({
   useEffect(() => {
     const panel = sidebarRef.current
     if (!panel) return
+    isSyncingPanelRef.current = true
     if (sidebarMode === "rail" && !panel.isCollapsed()) {
       panel.collapse()
     } else if (sidebarMode === "expanded" && panel.isCollapsed()) {
       panel.expand()
     }
+    isSyncingPanelRef.current = false
   }, [sidebarMode])
 
   useEffect(() => {
     const panel = sidebarRef.current
     if (!panel) return
+    isSyncingPanelRef.current = true
     if (isCompactScreen) {
       if (!wasCompactScreenRef.current) {
         desktopSidebarWasCollapsedRef.current = panel.isCollapsed()
@@ -84,6 +92,7 @@ export function UnifiedShell({
       }
       onSidebarModeChange?.("expanded", "system")
     }
+    isSyncingPanelRef.current = false
     wasCompactScreenRef.current = isCompactScreen
   }, [controlledSidebarMode, isCompactScreen, onSidebarModeChange])
 
@@ -103,10 +112,17 @@ export function UnifiedShell({
             if (controlledSidebarMode === undefined) {
               setInternalSidebarMode("rail")
             }
+            // 用户拖拽把手把面板收到折叠档：通知受控方，否则展开态侧栏被挤进图标栏宽度。
+            if (!isSyncingPanelRef.current) {
+              onSidebarModeChange?.("rail", "user")
+            }
           }}
           onExpand={() => {
             if (controlledSidebarMode === undefined) {
               setInternalSidebarMode("expanded")
+            }
+            if (!isSyncingPanelRef.current) {
+              onSidebarModeChange?.("expanded", "user")
             }
           }}
         >

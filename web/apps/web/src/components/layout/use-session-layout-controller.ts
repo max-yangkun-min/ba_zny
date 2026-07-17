@@ -41,8 +41,11 @@ export function useSessionLayoutController(sessionId: string | null) {
   const setActiveRightTab = useUiStore((state) => state.setActiveRightTab)
   const setRightPanelAutoJump = useUiStore((state) => state.setRightPanelAutoJump)
   const runtimeRef = useRef<LayoutRuntimeState>(INITIAL_RUNTIME_STATE)
-  // 折叠文件区时暂存用户当下的「自动跳转」选择，重新展开时按此恢复（而非会话进入时的快照）。
+  // 折叠文件区时暂存用户当下的「自动跳转」选择，重新展开或切会话时按此恢复。
+  // forcedOff 标记当前的"关"是折叠强制的而非用户显式选择——只有这种状态才需要恢复，
+  // 用户的显式开关跨会话保留。
   const stashedAutoJumpRef = useRef(true)
+  const autoJumpForcedOffRef = useRef(false)
 
   const fileQuery = useQuery({
     queryKey: ["file-tree", sessionId, "."],
@@ -86,8 +89,8 @@ export function useSessionLayoutController(sessionId: string | null) {
   )
 
   useEffect(() => {
-    const previousAutoJump = useUiStore.getState().rightPanelAutoJump
-    stashedAutoJumpRef.current = previousAutoJump
+    stashedAutoJumpRef.current = useUiStore.getState().rightPanelAutoJump
+    autoJumpForcedOffRef.current = false
     runtimeRef.current = {
       ...INITIAL_RUNTIME_STATE,
       sessionId,
@@ -96,7 +99,12 @@ export function useSessionLayoutController(sessionId: string | null) {
     setRightPanelCollapsed(true)
 
     return () => {
-      setRightPanelAutoJump(previousAutoJump)
+      // 离开会话：只解除"折叠强制关闭"的临时状态；用户显式的开关选择跨会话保留，
+      // 不能像旧实现那样打回进入会话时的快照。
+      if (autoJumpForcedOffRef.current) {
+        setRightPanelAutoJump(stashedAutoJumpRef.current)
+        autoJumpForcedOffRef.current = false
+      }
     }
   }, [sessionId, setRightPanelAutoJump, setRightPanelCollapsed])
 
@@ -171,9 +179,11 @@ export function useSessionLayoutController(sessionId: string | null) {
       if (collapsed) {
         // 收起时记住用户当下的选择再强制关闭，避免隐藏面板期间产物事件抢焦点。
         stashedAutoJumpRef.current = useUiStore.getState().rightPanelAutoJump
+        autoJumpForcedOffRef.current = true
         setRightPanelAutoJump(false)
       } else {
         setRightPanelAutoJump(stashedAutoJumpRef.current)
+        autoJumpForcedOffRef.current = false
       }
     },
     [setRightPanelAutoJump],
