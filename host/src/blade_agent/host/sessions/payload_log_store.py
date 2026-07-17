@@ -75,6 +75,7 @@ class PayloadLogStore:
         self._worker_idle_timeout_s = worker_idle_timeout_s
         self._queues: dict[str, asyncio.Queue[tuple[str, Any]]] = {}
         self._workers: dict[str, asyncio.Task[None]] = {}
+        self._drain_tasks: dict[str, asyncio.Task[None]] = {}
         self._blocked_sessions: set[str] = set()
         self._lock = asyncio.Lock()
         self._sessionmaker = db.get_sessionmaker(self._db_path)
@@ -188,7 +189,18 @@ class PayloadLogStore:
     async def block_session(self, session_id: str) -> None:
         async with self._lock:
             self._blocked_sessions.add(session_id)
-        await self.close_session(session_id)
+            drain_task = self._drain_tasks.get(session_id)
+            if drain_task is None:
+                drain_task = asyncio.create_task(self.close_session(session_id))
+                self._drain_tasks[session_id] = drain_task
+                drain_task.add_done_callback(
+                    lambda done, sid=session_id: self._forget_drain_task(sid, done)
+                )
+        await asyncio.shield(drain_task)
+
+    def _forget_drain_task(self, session_id: str, task: asyncio.Task[None]) -> None:
+        if self._drain_tasks.get(session_id) is task:
+            self._drain_tasks.pop(session_id, None)
 
     async def unblock_session(self, session_id: str) -> None:
         async with self._lock:

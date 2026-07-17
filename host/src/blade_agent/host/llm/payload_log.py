@@ -40,7 +40,6 @@ class _ProviderAttempt:
 
 @dataclass(slots=True)
 class _RequestCapture:
-    body: dict[str, Any] | None = None
     url: str | None = None
     attempts: list[_ProviderAttempt] = field(default_factory=list)
     current_attempt: _ProviderAttempt | None = None
@@ -59,7 +58,6 @@ def capture_final_request(body: dict[str, Any], request_url: str | None) -> None
         return
     if capture.current_attempt is not None:
         _finish_provider_attempt(capture, None, "provider transport retried")
-    capture.body = deepcopy(body)
     capture.url = request_url
     attempt = _ProviderAttempt(
         body=deepcopy(body),
@@ -152,8 +150,8 @@ class PayloadLoggingLLMClient:
         started = time.monotonic()
         started_at = datetime.now(timezone.utc).isoformat()
         model = (config.model if config is not None else None) or self._inner.default_model
-        capture = _RequestCapture()
-        capture_token = _REQUEST_CAPTURE.set(capture)
+        capture = _RequestCapture() if session_id else None
+        capture_token = _REQUEST_CAPTURE.set(capture) if capture is not None else None
         response: dict[str, Any] | None = None
         error: str | None = None
 
@@ -173,10 +171,11 @@ class PayloadLoggingLLMClient:
             error = str(exc)
             raise
         finally:
-            if capture.current_attempt is not None:
+            if capture is not None and capture.current_attempt is not None:
                 capture_provider_response(response, error)
-            _REQUEST_CAPTURE.reset(capture_token)
-            if session_id and not capture.attempts:
+            if capture_token is not None:
+                _REQUEST_CAPTURE.reset(capture_token)
+            if capture is not None and not capture.attempts:
                 logged_messages = self._inner.prepare_history(messages, config=inner_config)
                 capture.attempts.append(
                     _ProviderAttempt(
@@ -194,7 +193,7 @@ class PayloadLoggingLLMClient:
                         error=error,
                     )
                 )
-            if session_id:
+            if capture is not None:
                 for index, attempt in enumerate(capture.attempts):
                     attempt_response = attempt.response
                     usage_dict = (

@@ -231,6 +231,60 @@ async def test_payload_logging_client_does_not_prepare_captured_request_twice(
 
 
 @pytest.mark.asyncio
+async def test_payload_logging_client_skips_capture_without_session(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    store = PayloadLogStore.for_workspace(tmp_path)
+    client = PayloadLoggingLLMClient(_CapturingLLM(), store)
+    monkeypatch.setattr(
+        "blade_agent.host.llm.payload_log.deepcopy",
+        lambda _body: pytest.fail("sessionless requests must not copy payloads"),
+    )
+    try:
+        response = await client.complete([{"role": "user", "content": "hello"}])
+        assert response["content"] == "ok"
+        assert store.query_cache_stats(
+            "2026-01-01T00:00:00+00:00",
+            "2027-01-01T00:00:00+00:00",
+        )["summary"]["total_requests"] == 0
+    finally:
+        await store.aclose()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_blocks_share_session_drain(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    store = PayloadLogStore.for_workspace(tmp_path)
+    drain_started = asyncio.Event()
+    release_drain = asyncio.Event()
+    drain_calls = 0
+
+    async def controlled_drain(_session_id: str) -> None:
+        nonlocal drain_calls
+        drain_calls += 1
+        drain_started.set()
+        await release_drain.wait()
+
+    monkeypatch.setattr(store, "close_session", controlled_drain)
+    first = asyncio.create_task(store.block_session("s1"))
+    await drain_started.wait()
+    second = asyncio.create_task(store.block_session("s1"))
+    await asyncio.sleep(0)
+
+    assert drain_calls == 1
+    assert not first.done()
+    assert not second.done()
+
+    release_drain.set()
+    await asyncio.gather(first, second)
+    await asyncio.sleep(0)
+    assert "s1" not in store._drain_tasks
+
+
+@pytest.mark.asyncio
 async def test_payload_logging_client_excludes_cancelled_calls_from_stats(
     tmp_path: Path,
 ) -> None:
