@@ -25,7 +25,7 @@ from .types import ContentBlock, MemoryRef, TurnProjection
 logger = logging.getLogger(__name__)
 
 _BOOTSTRAP_INTERNAL_MARKERS = (
-    "第一步必须直接执行 `blade skill use agent_board`",
+    "本项目刚刚创建。当前会话已使用 app-dev/default 角色启动",
     "项目仓库初始化必须使用一条命令完成：",
 )
 

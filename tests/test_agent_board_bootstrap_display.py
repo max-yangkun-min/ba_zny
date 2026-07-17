@@ -6,6 +6,7 @@ from blade_agent.host.projections._history_dispatch import (
 )
 from blade_agent.server.routes._agent_board_messages import (
     build_project_bootstrap_display_message,
+    build_project_bootstrap_message,
 )
 
 
@@ -35,6 +36,17 @@ def test_bootstrap_display_contains_only_user_input() -> None:
     assert display == "用模板创建\n智能规划系统\n\n已上传资料：\n- ./requirements.md"
     assert "应用开发工作台" not in display
     assert "仓库初始化" not in display
+
+
+def test_bootstrap_message_uses_current_skill_and_first_outcome_guidance() -> None:
+    message = build_project_bootstrap_message(
+        _project(description="基于模板开发智能规划系统")
+    )
+
+    assert "blade skill use" not in message
+    assert "本地初始化脚本已经可用" in message
+    assert "先启动并用 `blade ui` 展示" in message
+    assert "不要先写 PRD、功能清单或拆分看板" in message
 
 
 def test_legacy_bootstrap_history_projects_back_to_user_input() -> None:

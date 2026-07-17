@@ -37,12 +37,6 @@ def build_project_bootstrap_message(
             f"\n用户导入了项目文件，已解压到 `{include_dir}`。"
             "bootstrap 脚本需要带上 `--include` 参数，将这些文件提交到仓库初始 commit。\n\n"
         )
-    next_steps = (
-        "仓库初始化成功后，按角色提示词「软件工厂项目初始化会话」的约定继续："
-        "项目有需求（描述或上传资料）就先用 prd_design_guide 产出需求文档与分级设计"
-        "并提交推送到仓库，再按功能清单拆分需求并启动后台卡片；"
-        "没有就先询问用户这个项目要做什么。\n"
-    )
     return (
         "本项目刚刚创建。当前会话已使用 app-dev/default 角色启动，"
         "本地 agent_board skill 已可用。\n\n"
@@ -51,13 +45,12 @@ def build_project_bootstrap_message(
         f"- 项目描述: {(project.description or '').strip() or '未填写'}\n"
         f"- 当前 Gitea repo: {project.gitea_repo or '未配置'}\n\n"
         f"{upload_note}"
-        "第一步必须直接执行 `blade skill use agent_board`；不要先执行 `blade skill search`、"
-        "不要查看 `blade kanban --help`，也不要 WebSearch。读取该 skill 后，按其中的"
-        "项目初始化说明执行。\n\n"
+        "本地初始化脚本已经可用，直接执行下面的命令；无需查找或安装其他工具。\n\n"
         "项目仓库初始化必须使用一条命令完成："
         f"`bash .agents/skills/agent_board/scripts/bootstrap_project.sh --project-id {project.id}{include_flag}`。"
         "该脚本会创建或确认 Gitea 仓库、保护主分支并写回项目记录。\n\n"
-        f"{next_steps}"
+        "仓库初始化成功后，按 app-dev 角色提示继续。工作区已有模板或应用时，"
+        "先启动并用 `blade ui` 展示给用户，不要先写 PRD、功能清单或拆分看板。\n"
     )
 
 

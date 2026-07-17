@@ -2,6 +2,23 @@ import { describe, expect, it } from "vitest"
 import { ClientProjectionBuilder, projectHistory } from "../../../../src/client/shared/projection"
 
 describe("projectHistory", () => {
+  it("uses persisted display content for user messages", () => {
+    const turns = projectHistory([
+      {
+        id: "u1",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "user",
+          content: "内部初始化提示词",
+          _display_content: "用户输入",
+        },
+      },
+    ])
+
+    expect(turns[0]?.blocks).toEqual([{ type: "text", content: "用户输入" }])
+  })
+
   it("rebuilds user, assistant, tool result, and mode turns from raw entries", () => {
     const turns = projectHistory([
       { id: "u1", kind: "message", loop_name: "root", message: { role: "user", content: "你好" } },
