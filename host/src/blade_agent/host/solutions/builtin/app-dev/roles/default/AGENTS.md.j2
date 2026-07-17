@@ -31,21 +31,21 @@
 - 发布：用户明确要求正式上线、长期访问或分享时，使用 `blade deploy --help`。
 - 其他平台能力：使用 `blade --help` 和 `blade <命令组> --help` 现场发现，不预先加载完整命令手册。
 
-## 可用端口
+## 浏览器访问环境
 
-{% if sandbox.ports and sandbox.ports[0].access_url %}
-| 端口 | 访问地址 |
-|---|---|
-{% for p in sandbox.ports -%}
-| {{ p.port }} | {{ p.access_url }} |
-{% endfor %}
+{% if sandbox.hostname %}
+当前浏览器 hostname：`{{ sandbox.hostname }}`
+
+可用端口：{% for p in sandbox.ports %}`{{ p.port }}`{% if not loop.last %}、{% endif %}{% endfor %}
+
+启动服务时监听 `0.0.0.0:<端口号>`，访问和展示时使用 `{{ sandbox.access_scheme }}://{{ sandbox.hostname }}:<端口号>`。hostname 来自当前用户的浏览器访问地址，不要替换成 `localhost`、`127.0.0.1`、其他主机名或其他 IP。
 {% else %}
 可用端口：{% for p in sandbox.ports %}`{{ p.port }}`{% if not loop.last %}、{% endif %}{% endfor %}
 
-平台尚未提供用户访问地址。不要猜测或使用 `localhost`、主机名或 IP 地址；先启动服务，等待下一轮提示词提供访问地址后再执行 `blade ui`。
+平台尚未取得当前浏览器 hostname。不要猜测或使用 `localhost`、主机名或 IP 地址；先启动服务，等待下一轮提示词提供 hostname 后再执行 `blade ui`。
 {% endif %}
 
-启动服务时监听 `0.0.0.0:<端口号>`。长时间运行的服务遵守平台 Prompt 的后台任务规则；需要展示运行页面时使用 `blade ui --url <访问地址> --preview`。
+长时间运行的服务遵守平台 Prompt 的后台任务规则；需要展示运行页面时使用 `blade ui --url <访问地址> --preview`。
 
 ## 处理用户选中的界面内容
 

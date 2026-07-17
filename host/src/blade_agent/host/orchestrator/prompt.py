@@ -378,6 +378,8 @@ class PromptBuilder:
                         container_port=int(port["container_port"]),
                         host_port=int(port["host_port"]),
                         access_url=str(port.get("access_url") or ""),
+                        access_scheme=str(port.get("access_scheme") or ""),
+                        access_host=str(port.get("access_host") or ""),
                     )
                 )
         return tuple(normalized)
