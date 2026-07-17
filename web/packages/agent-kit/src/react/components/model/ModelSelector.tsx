@@ -160,13 +160,12 @@ export function ModelSelector({
           </div>
           <div className="max-h-[220px] overflow-y-auto p-1">
             {isFetching ? (
-              <div
+              <output
                 className="flex items-center justify-center gap-2 px-3 py-6 text-xs text-[hsl(var(--muted-foreground))]"
-                role="status"
               >
                 <Loader2 size={14} className="animate-spin" aria-hidden="true" />
                 正在加载候选模型...
-              </div>
+              </output>
             ) : filteredModels.length === 0 ? (
               <div className="px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
                 没有匹配的模型
