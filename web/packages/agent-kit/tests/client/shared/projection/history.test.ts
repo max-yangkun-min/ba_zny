@@ -374,6 +374,75 @@ describe("projectHistory", () => {
 })
 
 describe("ClientProjectionBuilder", () => {
+  it("keeps failed ask-user status consistent between stream and history", () => {
+    const argumentsJson = JSON.stringify({ questions: "not an array" })
+    const resultJson = JSON.stringify({ error: "questions 必须是数组" })
+    const builder = new ClientProjectionBuilder()
+    const updates = builder.processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "ask-turn" } },
+      {
+        type: "llm:tool_call:created",
+        payload: {
+          loop_name: "root",
+          id: "ask-root-1",
+          function: { name: "AskUserQuestion", arguments: argumentsJson },
+        },
+      },
+      {
+        type: "llm:response:done",
+        payload: {
+          loop_name: "root",
+          tool_calls: [
+            {
+              id: "ask-root-1",
+              function: { name: "AskUserQuestion", arguments: argumentsJson },
+            },
+          ],
+        },
+      },
+      {
+        type: "tool:result:done",
+        payload: { loop_name: "root", tool_call_id: "ask-root-1", content: resultJson },
+      },
+    ])
+    const streamedUpdate = updates[updates.length - 1]
+    if (!streamedUpdate || streamedUpdate.kind !== "upsert") {
+      throw new Error("missing streamed turn")
+    }
+
+    const historyTurn = projectHistory([
+      {
+        id: "ask-turn",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          tool_calls: [
+            {
+              id: "ask-root-1",
+              function: { name: "AskUserQuestion", arguments: argumentsJson },
+            },
+          ],
+        },
+      },
+      {
+        id: "ask-result",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "tool",
+          tool_call_id: "ask-root-1",
+          content: resultJson,
+        },
+      },
+    ])[0]
+
+    expect(historyTurn?.tool_calls[0]?.status).toBe(
+      streamedUpdate.turn.tool_calls[0]?.status,
+    )
+    expect(historyTurn?.tool_calls[0]?.status).toBe("error")
+  })
+
   it("keeps a streamed root ask-user tool interactive after the pause event", () => {
     const builder = new ClientProjectionBuilder()
     const questions = [
