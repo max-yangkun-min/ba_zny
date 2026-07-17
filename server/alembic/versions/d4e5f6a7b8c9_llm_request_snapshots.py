@@ -1,7 +1,7 @@
 """split LLM request snapshots from append-only metrics
 
 Revision ID: d4e5f6a7b8c9
-Revises: a1b2c3d4e5f7
+Revises: e5f6a7b8c9d0
 Create Date: 2026-07-16
 """
 
@@ -12,7 +12,7 @@ from alembic import op
 
 
 revision: str = "d4e5f6a7b8c9"
-down_revision: str | None = "a1b2c3d4e5f7"
+down_revision: str | None = "e5f6a7b8c9d0"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
