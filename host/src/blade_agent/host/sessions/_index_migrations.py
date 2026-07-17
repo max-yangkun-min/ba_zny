@@ -140,16 +140,7 @@ def migrate_legacy_session_top_levels(*, lock: Any, sessionmaker: Any) -> None:
             .where(needs_normalization)
             .values(
                 solution_id=GENERAL_CHAT_SOLUTION_ID,
-                biz_role_id=sa.case(
-                    (
-                        sa.or_(
-                            SessionRow.biz_role_id.is_(None),
-                            SessionRow.biz_role_id == "",
-                        ),
-                        "default",
-                    ),
-                    else_=SessionRow.biz_role_id,
-                ),
+                biz_role_id="default",
                 template_id=None,
             )
         )

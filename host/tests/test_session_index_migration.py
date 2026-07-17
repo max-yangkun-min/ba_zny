@@ -132,7 +132,12 @@ def test_existing_table_is_altered_with_solution_id(tmp_path: Path) -> None:
 
 def test_startup_preserves_and_normalizes_retired_solutions(tmp_path: Path) -> None:
     index = SessionIndex(tmp_path)
-    index.create("old-vibe", "intent", solution_id="vibe-coding-v2")
+    index.create(
+        "old-vibe",
+        "intent",
+        solution_id="vibe-coding-v2",
+        biz_role_id="frontend",
+    )
     index.create("old-factory", "intent", solution_id="software_factory")
     index.create("active", "intent", solution_id="app-dev")
 
@@ -148,6 +153,7 @@ def test_startup_preserves_and_normalizes_retired_solutions(tmp_path: Path) -> N
     active = reopened.get("active")
     assert old_vibe is not None
     assert old_vibe.solution_id == "general_chat"
+    assert old_vibe.biz_role_id == "default"
     assert old_factory is not None
     assert old_factory.solution_id == "general_chat"
     assert active is not None
