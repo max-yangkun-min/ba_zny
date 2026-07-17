@@ -277,7 +277,11 @@ function CodeBlockPre({ children, node: _node, ...props }: PreProps) {
       <pre
         ref={preRef}
         {...props}
-        className={cn(props.className, "my-0! rounded-none! border-0! bg-[hsl(var(--muted))/0.25]!")}
+        className={cn(
+          props.className,
+          // 原型：13.5px/1.7 等宽、浅底；覆盖 prose 的继承字号与主题里手写的 pre 样式。
+          "m-0! overflow-x-auto! rounded-none! border-0! bg-[hsl(var(--muted))/0.25]! px-4! py-3.5! font-mono text-[13.5px]! leading-[1.7]! [&_code]:bg-transparent! [&_code]:p-0! [&_code]:font-mono [&_code]:text-[13.5px]! [&_code]:text-[hsl(var(--foreground))]",
+        )}
       >
         {children}
       </pre>

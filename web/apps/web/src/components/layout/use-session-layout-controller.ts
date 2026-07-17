@@ -36,6 +36,7 @@ const INITIAL_RUNTIME_STATE: LayoutRuntimeState = {
 export function useSessionLayoutController(sessionId: string | null) {
   const isNarrow = useMediaQuery("(max-width: 1359px)")
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>("expanded")
+  const rightPanelCollapsed = useUiStore((state) => state.rightPanelCollapsed)
   const setRightPanelCollapsed = useUiStore((state) => state.setRightPanelCollapsed)
   const setActiveRightTab = useUiStore((state) => state.setActiveRightTab)
   const setRightPanelAutoJump = useUiStore((state) => state.setRightPanelAutoJump)
@@ -110,6 +111,14 @@ export function useSessionLayoutController(sessionId: string | null) {
     const fileCount = fileQuery.data?.length ?? 0
     applyLayout(fileCount > 0 ? "present" : "empty", fileCount, "viewport-change")
   }, [applyLayout, fileQuery.data])
+
+  // 窄屏放不下三栏：不管文件区因何展开（交付卡片、顶栏按钮、自动布局），
+  // 只要用户没手动锁定侧栏，就收成图标栏给预览让位。
+  useEffect(() => {
+    if (!isNarrow || rightPanelCollapsed) return
+    if (runtimeRef.current.userAdjustedSidebar) return
+    setSidebarMode("rail")
+  }, [isNarrow, rightPanelCollapsed])
 
   useEffect(() => {
     const handleWorkspaceFilesChanged = (event: Event) => {

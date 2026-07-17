@@ -28,7 +28,7 @@ type ListDirFn = (sessionId: string, dirPath: string) => Promise<FileEntry[]>
 
 const ROOT_PATH = "."
 const TREE_ROW_CLASS =
-  "group flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-muted/50"
+  "group flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left transition-colors hover:bg-muted/50"
 const FOLDER_PATH_MAX_LENGTH = 36
 
 interface FileTreeProps {
@@ -212,7 +212,7 @@ export function FileTree({
       onExpandedChange={handleExpandedChange}
       selectedPath={selectedPath}
       onSelect={handleSelect}
-      className="border-none bg-transparent"
+      className="border-none bg-transparent text-[12px]"
     >
       {rootEntries.map((entry) =>
         entry.is_dir ? (
@@ -655,7 +655,7 @@ function FileNode({
         }
       }}
     >
-      <span className="size-5 shrink-0" />
+      <span className="size-4 shrink-0" />
       <FileTreeIcon>{getFileIcon(entry.name)}</FileTreeIcon>
       {isRenaming ? (
         <input
@@ -872,28 +872,54 @@ function LazyDirChildren({
   )
 }
 
-const TAG_STYLES: Record<string, string> = {
-  "AI 生成": "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]",
-  "用户上传": "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]",
-  产物: "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]",
+// 来源标记改为小图标（原型的 row-badge 形式）：文字徽章会遮住文件名。
+const TAG_ICONS: Record<string, { icon: ReactNode; className: string }> = {
+  "AI 生成": {
+    icon: (
+      <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M9.9 15.5 8.5 14l-6.1-1.6a.5.5 0 0 1 0-1L8.5 10l1.4-6.1a.5.5 0 0 1 1 0L12.3 10l6.1 1.4a.5.5 0 0 1 0 1L12.3 14l-1.4 6.1a.5.5 0 0 1-1 0z" />
+        <path d="M19 4v3" />
+        <path d="M20.5 5.5h-3" />
+      </svg>
+    ),
+    className: "text-[hsl(var(--primary))]",
+  },
+  用户上传: {
+    icon: (
+      <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+        <polyline points="17 8 12 3 7 8" />
+        <line x1="12" x2="12" y1="3" y2="15" />
+      </svg>
+    ),
+    className: "text-[hsl(var(--muted-foreground))]",
+  },
 }
-
-const DEFAULT_TAG_STYLE = "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
 
 function FileTagList({ tags }: { tags?: string[] }) {
   const normalizedTags = normalizeDisplayTags(tags)
   if (normalizedTags.length === 0) return null
   return (
-    <span className="ml-1 flex min-w-0 shrink-0 items-center gap-1">
-      {normalizedTags.map((tag) => (
-        <span
-          key={tag}
-          className={`max-w-20 truncate rounded-full px-2 py-[2px] text-[11px] font-medium leading-[14px] ${TAG_STYLES[tag] ?? DEFAULT_TAG_STYLE}`}
-          title={tag}
-        >
-          {tag}
-        </span>
-      ))}
+    <span className="ml-1 flex shrink-0 items-center gap-0.5 group-hover:hidden">
+      {normalizedTags.map((tag) => {
+        const entry = TAG_ICONS[tag]
+        if (entry) {
+          return (
+            <span key={tag} className={`inline-flex ${entry.className}`} title={tag}>
+              {entry.icon}
+            </span>
+          )
+        }
+        return (
+          <span
+            key={tag}
+            className="max-w-16 truncate rounded-full bg-[hsl(var(--muted))] px-1.5 py-[1px] text-[10px] leading-[14px] text-[hsl(var(--muted-foreground))]"
+            title={tag}
+          >
+            {tag}
+          </span>
+        )
+      })}
     </span>
   )
 }
@@ -989,7 +1015,7 @@ function EmptyState({ title, description }: { title: string; description: string
 
 // Document (default): folded-corner page
 const ICO_DOC = (
-  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
     <polyline points="14 2 14 8 20 8" />
   </svg>
@@ -997,28 +1023,28 @@ const ICO_DOC = (
 
 // Code: angle brackets
 const ICO_CODE = (
-  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <polyline points="16 18 22 12 16 6" /><polyline points="8 6 2 12 8 18" />
   </svg>
 )
 
 // Spreadsheet / table: grid
 const ICO_TABLE = (
-  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <rect x="3" y="3" width="18" height="18" rx="2" /><path d="M3 9h18" /><path d="M3 15h18" /><path d="M9 3v18" />
+  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <rect x="3" y="3" width="14" height="14" rx="2" /><path d="M3 9h18" /><path d="M3 15h18" /><path d="M9 3v18" />
   </svg>
 )
 
 // Presentation: slides
 const ICO_SLIDES = (
-  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <rect x="2" y="3" width="20" height="14" rx="2" /><path d="M8 21h8" /><path d="M12 17v4" />
   </svg>
 )
 
 // PDF: document with lines
 const ICO_PDF = (
-  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
     <path d="M8 13h8" /><path d="M8 17h5" />
   </svg>
@@ -1026,35 +1052,35 @@ const ICO_PDF = (
 
 // Image: landscape photo
 const ICO_IMAGE = (
-  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="9" cy="9" r="2" /><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21" />
+  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <rect x="3" y="3" width="14" height="14" rx="2" /><circle cx="9" cy="9" r="2" /><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21" />
   </svg>
 )
 
 // Audio: music note
 const ICO_AUDIO = (
-  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
   </svg>
 )
 
 // Video: film/play
 const ICO_VIDEO = (
-  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <rect x="2" y="2" width="20" height="20" rx="2" /><path d="m10 8 6 4-6 4V8z" />
   </svg>
 )
 
 // Archive: zip box
 const ICO_ARCHIVE = (
-  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <rect x="2" y="4" width="20" height="16" rx="2" /><path d="M12 4v16" /><path d="m10 10 4 4" /><path d="m14 10-4 4" />
   </svg>
 )
 
 // Config/data: gear/settings
 const ICO_CONFIG = (
-  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
     <circle cx="12" cy="15" r="2" /><path d="M12 11v2" />
   </svg>
@@ -1062,7 +1088,7 @@ const ICO_CONFIG = (
 
 // Text/markdown: text lines
 const ICO_TEXT = (
-  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
     <path d="M8 13h8" /><path d="M8 17h8" /><path d="M8 9h3" />
   </svg>
@@ -1070,21 +1096,21 @@ const ICO_TEXT = (
 
 // Database
 const ICO_DB = (
-  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <ellipse cx="12" cy="5" rx="9" ry="3" /><path d="M3 5v14a9 3 0 0 0 18 0V5" /><path d="M3 12a9 3 0 0 0 18 0" />
   </svg>
 )
 
 // Folder
 const ICO_FOLDER = (
-  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" opacity="0.85">
+  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" opacity="0.85">
     <path d="M20 6h-8l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2z" />
   </svg>
 )
 
 // Design: pen tool
 const ICO_DESIGN = (
-  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <path d="m12 19 7-7 3 3-7 7-3-3z" /><path d="m18 13-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" /><path d="m2 2 7.586 7.586" /><circle cx="11" cy="11" r="2" />
   </svg>
 )
@@ -1157,11 +1183,11 @@ const FOLDER_COLOR = "text-[hsl(38,80%,55%)]"
 function getFileIcon(fileName: string): ReactNode {
   const ext = fileName.split(".").pop()?.toLowerCase() ?? ""
   const entry = EXT_ICON[ext] ?? DEFAULT_ICON
-  return <span className={`flex size-5 shrink-0 items-center justify-center ${entry.color}`}>{entry.icon}</span>
+  return <span className={`flex size-4 shrink-0 items-center justify-center ${entry.color}`}>{entry.icon}</span>
 }
 
 function getFolderIcon(): ReactNode {
-  return <span className={`flex size-5 shrink-0 items-center justify-center ${FOLDER_COLOR}`}>{ICO_FOLDER}</span>
+  return <span className={`flex size-4 shrink-0 items-center justify-center ${FOLDER_COLOR}`}>{ICO_FOLDER}</span>
 }
 
 function getErrorMessage(error: unknown, fallback: string): string {

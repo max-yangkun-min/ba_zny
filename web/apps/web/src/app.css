@@ -149,7 +149,7 @@
   background: hsl(var(--muted));
 }
 
-[data-theme="light"] .prose code {
+[data-theme="light"] .prose code:not(pre code) {
   color: hsl(var(--primary));
 }
 

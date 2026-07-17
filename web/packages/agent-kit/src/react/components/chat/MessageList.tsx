@@ -554,7 +554,8 @@ export function MessageList({
         resize={stickyTurn ? { damping: 0.8, stiffness: 0.08, mass: 1 } : "instant"}
         targetScrollTop={shouldAnchorEntry ? getAnchorTargetScrollTop : undefined}
       >
-        <StickToBottom.Content className="px-5 py-6">
+        {/* 原型：正文左右留白 40px、顶部 40px；窄屏收窄到 20px 保证可读宽度。 */}
+        <StickToBottom.Content className="px-5 pb-7 pt-8 sm:px-10 sm:pt-10">
           <MessageListContent
             askAnswers={askAnswers}
             hasInterruptedTurn={hasInterruptedTurn}

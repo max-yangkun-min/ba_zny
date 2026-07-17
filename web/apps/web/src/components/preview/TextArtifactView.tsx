@@ -9,7 +9,7 @@ import {
   useUiBridgeStore,
   useUiStore,
 } from "@blade-hq/agent-kit/react"
-import { Save } from "lucide-react"
+import { Loader2, MessageSquareQuote, Pencil, PencilOff, Save } from "lucide-react"
 import { useEffect, useEffectEvent, useRef } from "react"
 import { toast } from "sonner"
 
@@ -350,6 +350,10 @@ export function TextArtifactView({ target, state, onStateChange }: TextArtifactV
     </>
   )
 
+  // 图标按钮 + title 提示：窄面板下不再折行堆叠。
+  const previewActionButtonClass =
+    "grid h-8 w-8 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-40"
+
   const headerActions = (
     <>
       <button
@@ -361,29 +365,43 @@ export function TextArtifactView({ target, state, onStateChange }: TextArtifactV
           })
         }
         disabled={!canEdit}
-        title={editDisabledReason}
-        className="rounded-md border border-[hsl(var(--border))] px-2.5 py-1 text-xs font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
+        title={editDisabledReason ?? (state.isEditing ? "切换为只读" : "编辑文件")}
+        aria-label={state.isEditing ? "切换为只读" : "编辑文件"}
+        className={
+          state.isEditing
+            ? "grid h-8 w-8 place-items-center rounded-lg bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))] transition-colors hover:bg-[hsl(var(--primary))]/15"
+            : previewActionButtonClass
+        }
       >
-        {state.isEditing ? "只读" : "编辑"}
+        {state.isEditing ? <PencilOff size={16} /> : <Pencil size={16} />}
       </button>
       <button
         type="button"
         onClick={() => void handleSave()}
         disabled={!target.key || !activeSessionId || !state.isDirty || state.saveStatus === "saving"}
-        title={target.key ? quoteDisabledReason : editDisabledReason}
-        className="inline-flex items-center gap-1 rounded-md bg-[hsl(var(--studio-primary))] px-2.5 py-1 text-xs font-medium text-[hsl(var(--studio-primary-fg))] transition-colors hover:bg-[hsl(var(--studio-primary-hover))] disabled:cursor-not-allowed disabled:opacity-50"
+        title={target.key ? "保存（Ctrl+S）" : editDisabledReason}
+        aria-label="保存"
+        className={
+          state.isDirty
+            ? "grid h-8 w-8 place-items-center rounded-lg bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+            : previewActionButtonClass
+        }
       >
-        <Save size={14} />
-        {state.saveStatus === "saving" ? "保存中..." : "保存"}
+        {state.saveStatus === "saving" ? (
+          <Loader2 size={16} className="animate-spin" />
+        ) : (
+          <Save size={16} />
+        )}
       </button>
       <button
         type="button"
         onClick={handleQuoteFile}
         disabled={!canQuote}
-        title={quoteDisabledReason}
-        className="rounded-md border border-[hsl(var(--border))] px-2.5 py-1 text-xs font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
+        title={quoteDisabledReason ?? "引用到对话（选中文字则引用选段）"}
+        aria-label="引用到对话"
+        className={previewActionButtonClass}
       >
-        引用到对话
+        <MessageSquareQuote size={16} />
       </button>
     </>
   )

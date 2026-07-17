@@ -61,7 +61,7 @@ export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps)
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: 遮罩层点击关闭，Escape 由全局监听处理
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 px-4 pt-[12vh]"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/5 px-4 pt-[12vh]"
       onClick={onClose}
     >
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: 阻止面板内点击冒泡到遮罩 */}
