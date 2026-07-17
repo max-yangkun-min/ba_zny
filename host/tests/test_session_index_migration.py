@@ -152,3 +152,36 @@ def test_startup_preserves_and_normalizes_retired_solutions(tmp_path: Path) -> N
     assert old_factory.solution_id == "general_chat"
     assert active is not None
     assert active.solution_id == "app-dev"
+
+
+def test_startup_preserves_real_solution_with_default_compatibility_template(
+    tmp_path: Path,
+) -> None:
+    SessionIndex(tmp_path)
+    now = "2026-07-15T00:00:00+00:00"
+    raw = sqlite3.connect(tmp_path / ".sessions.db")
+    raw.execute(
+        "INSERT INTO sessions "
+        "(id, intent, status, created_at, updated_at, solution_id, biz_role_id, template_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            "legacy-solution",
+            "intent",
+            "created",
+            now,
+            now,
+            "app-dev",
+            "default",
+            "default",
+        ),
+    )
+    raw.execute("DELETE FROM session_index_migrations")
+    raw.commit()
+    raw.close()
+
+    info = SessionIndex(tmp_path).get("legacy-solution")
+
+    assert info is not None
+    assert info.solution_id == "app-dev"
+    assert info.biz_role_id == "default"
+    assert info.template_id is None

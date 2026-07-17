@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import sqlalchemy as sa
+from sqlalchemy.exc import IntegrityError
 
 from ..db_models import SessionIndexMigrationRow, SessionRow
 from ..solutions.constants import GENERAL_CHAT_SOLUTION_ID
@@ -78,7 +79,18 @@ def migrate_legacy_session_top_levels(*, lock: Any, sessionmaker: Any) -> None:
     retired_or_default_solution = SessionRow.solution_id.in_(
         (*_RETIRED_SOLUTION_IDS, TemplateId.DEFAULT.value)
     )
-    conflicting_top_levels = sa.and_(non_empty_solution, non_empty_template)
+    real_solution_with_default_template = sa.and_(
+        non_empty_solution,
+        SessionRow.solution_id.not_in(
+            (*_RETIRED_SOLUTION_IDS, TemplateId.DEFAULT.value)
+        ),
+        SessionRow.template_id == TemplateId.DEFAULT.value,
+    )
+    conflicting_top_levels = sa.and_(
+        non_empty_solution,
+        non_empty_template,
+        SessionRow.template_id != TemplateId.DEFAULT.value,
+    )
     needs_normalization = sa.or_(
         unsupported_template,
         retired_or_default_solution,
@@ -86,13 +98,44 @@ def migrate_legacy_session_top_levels(*, lock: Any, sessionmaker: Any) -> None:
     )
 
     with lock, sessionmaker.begin() as session:
-        marker = session.get(
-            SessionIndexMigrationRow, _TOP_LEVEL_NORMALIZATION_MIGRATION
+        now = datetime.now(UTC).isoformat()
+        try:
+            # The savepoint keeps a duplicate-key race from aborting the outer
+            # PostgreSQL transaction. A concurrent insert waits for the owner
+            # transaction, then rolls back only this nested transaction.
+            with session.begin_nested():
+                session.add(
+                    SessionIndexMigrationRow(
+                        name=_TOP_LEVEL_NORMALIZATION_MIGRATION,
+                        version=0,
+                        applied_at=now,
+                    )
+                )
+                session.flush()
+        except IntegrityError:
+            pass
+
+        claim = session.execute(
+            sa.update(SessionIndexMigrationRow)
+            .where(
+                SessionIndexMigrationRow.name == _TOP_LEVEL_NORMALIZATION_MIGRATION,
+                SessionIndexMigrationRow.version >= 0,
+                SessionIndexMigrationRow.version < _TOP_LEVEL_NORMALIZATION_VERSION,
+            )
+            .values(
+                version=-_TOP_LEVEL_NORMALIZATION_VERSION,
+                applied_at=now,
+            )
         )
-        if marker is not None and marker.version >= _TOP_LEVEL_NORMALIZATION_VERSION:
+        if claim.rowcount != 1:
             return
 
-        result = session.execute(
+        compatibility_result = session.execute(
+            sa.update(SessionRow)
+            .where(real_solution_with_default_template)
+            .values(template_id=None)
+        )
+        normalization_result = session.execute(
             sa.update(SessionRow)
             .where(needs_normalization)
             .values(
@@ -110,20 +153,22 @@ def migrate_legacy_session_top_levels(*, lock: Any, sessionmaker: Any) -> None:
                 template_id=None,
             )
         )
-        if marker is None:
-            session.add(
-                SessionIndexMigrationRow(
-                    name=_TOP_LEVEL_NORMALIZATION_MIGRATION,
-                    version=_TOP_LEVEL_NORMALIZATION_VERSION,
-                    applied_at=datetime.now(UTC).isoformat(),
-                )
+        session.execute(
+            sa.update(SessionIndexMigrationRow)
+            .where(
+                SessionIndexMigrationRow.name == _TOP_LEVEL_NORMALIZATION_MIGRATION,
+                SessionIndexMigrationRow.version == -_TOP_LEVEL_NORMALIZATION_VERSION,
             )
-        else:
-            marker.version = _TOP_LEVEL_NORMALIZATION_VERSION
-            marker.applied_at = datetime.now(UTC).isoformat()
+            .values(
+                version=_TOP_LEVEL_NORMALIZATION_VERSION,
+                applied_at=datetime.now(UTC).isoformat(),
+            )
+        )
 
         logger.info(
-            "session top-level migration v%d normalized %d rows without deletion",
+            "session top-level migration v%d cleared %d compatibility values and "
+            "normalized %d rows without deletion",
             _TOP_LEVEL_NORMALIZATION_VERSION,
-            result.rowcount or 0,
+            compatibility_result.rowcount or 0,
+            normalization_result.rowcount or 0,
         )
