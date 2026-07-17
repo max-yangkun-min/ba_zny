@@ -20,7 +20,7 @@ import yaml
 from blade_agent.core.events import EventHandler, emit
 from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
 from blade_agent.core.runtime.types import LLMRequestConfig
-from blade_agent.core.tracing import build_trace_headers, extract_trace_context
+from blade_agent.core.tracing import TRACE_SOURCE_HEADER, build_trace_headers, extract_trace_context
 
 from .checkpoints import (
     ROOT_SNAPSHOT_KEY,
@@ -463,7 +463,12 @@ async def maybe_generate_session_title(
     config = LLMRequestConfig(model=profile.model)
     trace_session_id, chat_run_id, _ = extract_trace_context(trace_context)
     headers = (
-        build_trace_headers(trace_session_id, chat_run_id, "meta:title")
+        build_trace_headers(
+            trace_session_id,
+            chat_run_id,
+            "meta:title",
+            source=str((trace_context or {}).get(TRACE_SOURCE_HEADER, "ui")),
+        )
         if trace_session_id and chat_run_id
         else None
     )
