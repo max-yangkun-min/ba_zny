@@ -68,6 +68,8 @@ jobs:
           trap 'rm -rf "$tmp_dir"' EXIT
           uvx --python ${{ env.PYTHON_VERSION }} --from pyarmor-cli pyarmor gen -r \
             --exclude '**/langchain_runner.py' \
+            --exclude '**/tests/**' \
+            --exclude '**/test_*.py' \
             -O "$tmp_dir/dist" \
             core/src/blade_agent/core \
             host/src/blade_agent/host

@@ -12,6 +12,8 @@ trap 'rm -rf "$tmp_dir"' EXIT
 echo "pyarmor check"
 if ! uvx --python 3.12 --from pyarmor-cli pyarmor gen -r \
   --exclude '**/langchain_runner.py' \
+  --exclude '**/tests/**' \
+  --exclude '**/test_*.py' \
   -O "$tmp_dir/dist" \
   core/src/blade_agent/core \
   host/src/blade_agent/host; then
@@ -27,10 +29,15 @@ while IFS= read -r -d '' f; do
     printf "${YELLOW}%s has %s lines (max %s)${NC}\n" "$f" "$LINES" "$MAX_LINES"
     FAILED=1
   fi
-done < <(find core/src/ host/src/ server/src/ tui/src/ tests/ -name "*.py" -print0)
+done < <(
+  find core/src/ host/src/ -name "*.py" \
+    ! -path "*/tests/*" \
+    ! -name "test_*.py" \
+    -print0
+)
 
 if [ "$FAILED" -eq 1 ]; then
-  printf "${RED}Some Python files exceed the %s line limit.${NC}\n" "$MAX_LINES" >&2
+  printf "${RED}Some PyArmor source files exceed the %s line limit.${NC}\n" "$MAX_LINES" >&2
   exit 1
 fi
 

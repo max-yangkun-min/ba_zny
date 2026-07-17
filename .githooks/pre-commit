@@ -6,14 +6,21 @@ if [ -n "$PYTHON_STAGED" ]; then
   MAX_PYTHON_LINES=1500
   TOO_LONG=0
   for f in $PYTHON_STAGED; do
+    case "$f" in
+      core/src/*.py|host/src/*.py) ;;
+      *) continue ;;
+    esac
+    case "$f" in
+      */tests/*.py|*/test_*.py) continue ;;
+    esac
     LINES=$(wc -l < "$f")
     if [ "$LINES" -gt "$MAX_PYTHON_LINES" ]; then
-      echo "[pre-commit] ERROR: $f has $LINES lines (max $MAX_PYTHON_LINES)"
+      echo "[pre-commit] ERROR: PyArmor source $f has $LINES lines (max $MAX_PYTHON_LINES)"
       TOO_LONG=1
     fi
   done
   if [ "$TOO_LONG" -eq 1 ]; then
-    echo "[pre-commit] Commit blocked: split oversized Python files before committing."
+    echo "[pre-commit] Commit blocked: split oversized PyArmor source files before committing."
     exit 1
   fi
 

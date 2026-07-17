@@ -131,7 +131,7 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 - **术语边界**: `rewind` 指历史回溯/检查点恢复，`replay` 指按历史会话回放，两者不是同一个功能。
 - `mode_change` 事件格式固定为 `{kind: "mode_change", data: {from: "...", to: "..."}}`
 - `entry_type` 已废弃，统一改用 `template_id`
-- **单个 Python 文件不超过 1500 行（CI 和 pre-commit 强制检查）**：Release 构建使用 PyArmor 试用版加密 core/host，试用版无法处理大文件。超过时需拆分到辅助模块
+- **PyArmor 加密源码单文件不超过 1500 行（pre-commit 强制检查）**：Release 构建只加密 `core/src/`、`host/src/`，试用版无法处理大文件。测试与其他不加密目录不受此限制；加密源码超过时需拆分到辅助模块
 - **发版/打标签前必须先阅读 [docs/branching-strategy.md](docs/branching-strategy.md)**：项目使用 `dev-*` tag + GitHub Release 两级发布策略，`v*` tag 只能通过 GitHub Release 创建，禁止手动 push
 - **禁止引入外部 CDN / 互联网依赖**：项目部署在离线断网环境，所有前端资源（字体、CSS 框架、JS 库）必须本地化。字体文件放在 `web/apps/web/public/fonts/`，Tailwind Play CDN 已替换为本地 `web/apps/web/public/tailwindcss.js`（供 `html_render.py` 的 iframe 预览使用）。新增任何 HTML/CSS 中的外部 URL 前务必确认有本地替代。例外：如果生成的是研发内部查看的中间 HTML 文档（如调研报告、方案草稿、临时分析页），且不作为产品功能、离线交付产物或用户可访问页面发布，可以使用 CDN 以提高制作效率；正式交付或会进入仓库/产品运行路径的 HTML 仍必须使用本地资源。
 - 禁止直接推送到 main 分支，必须通过 PR 来更新 main 分支的代码

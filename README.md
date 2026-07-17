@@ -189,7 +189,7 @@ cd web && pnpm typecheck
 项目配置了 `.githooks/pre-commit`，对暂存文件自动执行：
 
 - Python: ruff check --fix（自动修复可修复的 lint 问题）
-- Python: 单文件行数检查（超过 1500 行会禁止提交）
+- Python: PyArmor 加密源码行数检查（`core/src/`、`host/src/` 超过 1500 行会禁止提交）
 - TypeScript: tsc 类型检查
 
 首次安装前端依赖时自动激活（`pnpm install` 会执行 `git config core.hooksPath .githooks`）。手动激活：
@@ -206,7 +206,7 @@ git config core.hooksPath .githooks
 - **SessionTemplate / ModeSpec**: session 创建后持久化 `template_id`，mode 切换统一写入 `mode_change` 历史事件
 - **历史兼容**: 旧 `planning_enter/planning_exit` 与旧 SQLite `entry_type` 数据会在读取/迁移时兼容处理
 - **前端代码风格**: Biome (line width 100, double quotes, no semicolons)
-- **Python 文件行数**: CI 强制检查 `core/src/ host/src/ server/src/ tests/` 下单文件不超过 1500 行；pre-commit 会禁止提交超过 1500 行的 Python 文件
+- **Python 文件行数**: PyArmor 加密的 `core/src/`、`host/src/` 单文件不超过 1500 行；测试与其他不加密目录不受此限制
 - **Git 工作流**: 禁止直接推送 main，必须通过 PR
 
 ## 环境变量
