@@ -41,7 +41,7 @@ const QUALITY_OPTS: { label: string; value: Quality }[] = [
   { label: "自适应", value: "auto" },
   { label: "标清", value: 50 },
   { label: "高清", value: 80 },
-  { label: "超清", value: 92 },
+  { label: "超清", value: 95 },
 ]
 
 function fmtRate(bytesPerSec: number) {
@@ -273,15 +273,20 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   }
 
   // 桌面视口：按观看区同比、宽下限 1280 覆盖远端渲染视口，整帧铺满面板。
+  // 采集 DPR 下限设为 2：普通显示器 devicePixelRatio=1 时按 1x 渲染，文字经 JPEG
+  // 压缩后发虚。强制 ≥2x 超采样（只改渲染分辨率、不改 CSS 视口/布局，也不影响点击
+  // 坐标映射——帧头是 CSS 视口尺寸），文字明显更清晰。标清/自适应低档有 ladder 的
+  // maxWidth 上限会把超采样帧再降回去，不增流量；只有高档（放宽了采集上限）享受到。
+  const captureDpr = () => Math.max(window.devicePixelRatio || 1, 2)
   const emulatePayload = () => {
     const el = stageRef.current
     const pw = el ? el.clientWidth : 0
     const ph = el ? el.clientHeight : 0
     if (pw <= 0 || ph <= 0)
-      return { type: "emulate", mobile: false, mw: 0, mh: 0, dpr: window.devicePixelRatio || 1 }
+      return { type: "emulate", mobile: false, mw: 0, mh: 0, dpr: captureDpr() }
     const mw = Math.max(Math.round(pw), 1280)
     const mh = Math.max(1, Math.round((mw * ph) / pw))
-    return { type: "emulate", mobile: false, mw, mh, dpr: window.devicePixelRatio || 1 }
+    return { type: "emulate", mobile: false, mw, mh, dpr: captureDpr() }
   }
 
   const sendEmulate = (newSession = false) => {

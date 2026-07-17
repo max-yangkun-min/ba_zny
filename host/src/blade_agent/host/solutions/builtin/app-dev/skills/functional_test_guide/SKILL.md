@@ -1,6 +1,6 @@
 # 功能测试指南
 
-本技能指导你以**测试视角**对已开发的应用做功能验收：通过 `blade browser` 控制用户的浏览器打开应用页面，按 PRD 功能清单逐项操作验证，产出测试报告。测试过程发生在用户自己的浏览器里，用户可以实时看到每一步操作。
+本技能指导你以**测试视角**对已开发的应用做功能验收：**优先用**内置的 `chrome` 命令（沙盒浏览器）打开应用页面，按 PRD 功能清单逐项操作验证，产出测试报告。用内置浏览器时测试过程发生在沙盒浏览器里，用户在「浏览器」面板实时围观你的每一步操作，也可能随时伸手接管。（部署未开启沙盒浏览器、`chrome` 不可用时，按下方前置条件降级到用户浏览器插件或人工验证。）
 
 执行本技能时把自己当成独立的测试人员：以功能清单和验收标准为准挑剔地验证，不因为"代码是自己写的"而放松判定。
 
@@ -12,9 +12,10 @@
 
 ## 前置条件
 
-1. **应用已在沙盒内启动**：先 `blade skill use sandbox_dev_guide` 启动服务，拿到用户可访问的预览地址。
-2. **浏览器插件已连接**：执行 `blade browser status` 确认。如果插件未安装或未连接，告知用户在设置页「高级」区域安装插件；用户不方便安装时**降级处理**——你在沙盒内用 `curl` 等方式自测接口和页面可达性，然后把功能清单整理成人工验证步骤，请用户自己打开预览地址逐项确认。
-3. **操作手册**：执行浏览器操作前，先 `blade skill use browser-control` 阅读 `blade browser` 完整用法（read/click/fill/screenshot 等），严格按其中的规范操作。
+1. **应用已在沙盒内启动**：先 `blade skill use sandbox_dev_guide` 启动服务，拿到预览地址（沙盒内直接用 `http://localhost:<端口>` 访问）。
+2. **选择浏览器工具（按能力自适应）**：沙盒浏览器（`chrome`）依赖部署开启浏览器镜像开关，默认可能未开启——先用 `command -v chrome` 检测。
+   - **可用（首选）**：先 `blade skill use browser` 阅读 `chrome` 的完整用法（new/click/fill/text/eval/screenshot 等），严格按其规范操作。沙盒浏览器无需任何插件、你敲的每条命令用户都能在「浏览器」面板实时看到；本指南下面的流程都以 `chrome` 为准。
+   - **不可用时降级**：① 若用户装了 Blade 浏览器插件（`blade browser status` 显示已连接），改用 `blade browser` 控制用户浏览器（先 `blade skill use browser-control` 读用法，命令模型与 `chrome` 不同：用 `read` 拿元素 ref、`--ref` 定位）；② 插件也没连上，则在沙盒内用 `curl` 等自测接口和页面可达性，把功能清单整理成人工验证步骤，请用户自己打开预览地址逐项确认。
 
 ## 执行流程
 
@@ -27,23 +28,24 @@
 
 ### 2. 逐项执行
 
+用 CSS/文本选择器（playwright 语法）定位元素，不用元素 ref。选择器不确定时先用 `chrome text` / `chrome eval` 探测页面真实结构再操作。
+
 ```bash
-blade browser status                      # 确认插件在线
-blade browser open "<预览地址>"           # 在用户浏览器打开应用
+chrome new "<预览地址>"                          # 沙盒浏览器打开应用（如 http://localhost:3000）
 # 对每条用例：操作 → 验证 → 留证
-blade browser read                        # 感知页面，拿到元素 ref
-blade browser fill --ref ref_8 --text "测试报销单"
-blade browser click --ref ref_12
-blade browser wait 1
-blade browser read                        # 用页面业务证据验证预期结果
-blade browser screenshot -o docs/测试/截图/expense-create-ok.png
+chrome fill "#expense-title" "测试报销单-001"    # 选择器定位并填表
+chrome click "button:has-text('提交')"           # 点击（css/text/xpath 选择器）
+chrome wait ".expense-list"                      # 等结果元素出现
+chrome text ".expense-list"                      # 读页面文字验证：列表是否出现新记录
+chrome eval "document.querySelectorAll('.expense-item').length"   # 断言数量
+chrome screenshot "docs/测试/截图/expense-create-ok.png"          # 留证
 ```
 
-- **命令成功 ≠ 用例通过**：必须用页面上的业务证据（列表出现新记录、提示文案、状态变化）判断预期结果是否达成，不能只看点击/填写命令返回成功。
-- 每条用例留 1 张关键截图作为证据，存入 `docs/测试/截图/`，文件名用英文 kebab-case 且能对应用例。
+- **命令成功 ≠ 用例通过**：必须用页面上的业务证据判断预期结果是否达成——优先 `chrome text` / `chrome eval` 读页面文字/DOM（列表出现新记录、提示文案、状态变化、当前 URL），不能只看点击/填写命令返回成功。
+- 每条用例留 1 张关键截图作为证据（`chrome screenshot <文件>`），存入 `docs/测试/截图/`，文件名用英文 kebab-case 且能对应用例。
 - 使用测试数据（如"测试报销单-001"），测试产生的脏数据在测试结束后清理或在报告中说明。
 - **不可逆操作（删除、发布、支付类）不在真实数据上测**；确需验证删除功能时，只删除本次测试自己创建的数据。
-- 用户随时可能在页面上点「停止智能体控制」收回控制权，此时停止测试并询问用户，不要重试。
+- 用户随时可能在「浏览器」面板伸手接管页面，尊重用户操作，不要强行抢回控制或反复重试。
 
 ### 3. 产出测试报告
 
@@ -77,4 +79,5 @@ blade browser screenshot -o docs/测试/截图/expense-create-ok.png
 
 - **功能清单是测试范围的唯一依据**：来自 `prd_design_guide` 产出并经用户确认的 `docs/需求文档.md`；清单外的功能不测也不补做。没有需求文档的小项目，按用户原始需求列验证点。
 - 测试中发现的**需求歧义**（清单没写清、行为有多种理解）不要自行拍板，向用户确认后更新 `需求文档.md` 再判定结果。
+- **操作用户本人电脑上带登录态的浏览器**（而非沙盒浏览器）才用 `blade browser`（见 browser-control skill）；功能验收测的是自己开发、跑在沙盒里的应用，用内置 `chrome` 即可，不需要用户装浏览器插件。
 - agent_board 拆卡开发的项目，可在每张开发卡片验收时按该卡片对应的功能清单条目做单项测试，合并后再做整体验收。

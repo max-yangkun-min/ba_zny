@@ -109,7 +109,7 @@ var ladder = []lvl{
 	{52, 1280, 800, 1, "标清"},
 	{64, 1600, 1000, 1, "清晰"},
 	{76, 1920, 1200, 1, "高清"},
-	{86, 2560, 1600, 1, "超清"},
+	{90, 3840, 2160, 1, "超清"}, // 放宽采集上限 + 提质，配合前端 2x 超采样让文字锐利
 }
 
 const autoStart = 2 // 自适应初始档（标清，快速起步再按链路上探）
@@ -321,7 +321,7 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 		} else if qv > 100 {
 			qv = 100
 		}
-		cur = lvl{q: qv, w: 2560, h: 1600, nth: 1, name: "手动"}
+		cur = lvl{q: qv, w: 3840, h: 2160, nth: 1, name: "手动"}
 	}
 	applyLevel := func(l lvl) {
 		conn.send("Page.startScreencast", map[string]any{
@@ -836,7 +836,7 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 				}
 				mu.Lock()
 				auto = false
-				cur = lvl{q: qv, w: 2560, h: 1600, nth: 1, name: "手动"}
+				cur = lvl{q: qv, w: 3840, h: 2160, nth: 1, name: "手动"}
 				l := cur
 				mu.Unlock()
 				applyLevel(l)
