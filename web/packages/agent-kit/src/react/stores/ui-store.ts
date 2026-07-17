@@ -74,6 +74,9 @@ export type ActiveRightTab =
   | "solution-editor"
   | "vibe-board"
 
+/** 与 CollabEditorMode 的 preview/source 对齐（wysiwyg 仍由编辑器内部管理）。 */
+export type FilePreviewMode = "preview" | "source"
+
 interface UpsertArtifactOptions {
   reveal?: boolean
   activate?: boolean
@@ -93,8 +96,11 @@ interface UiState extends ClientAwareState {
   /** Index of the active tab (-1 if none) */
   activeArtifactIndex: number
   previewUnreadArtifactKeys: string[]
+  /** 文件区顶栏的「预览 / 代码」切换；由顶栏驱动，CollabEditor 受控消费。 */
+  filePreviewMode: FilePreviewMode
   theme: ThemeValue
 
+  setFilePreviewMode: (mode: FilePreviewMode) => void
   setLeftPanelSize: (size: number) => void
   setRightPanelSize: (size: number) => void
   setLeftPanelCollapsed: (collapsed: boolean) => void
@@ -173,19 +179,35 @@ function upsertArtifactState(state: UiState, target: PreviewTarget, options?: Up
   const reveal = options?.reveal ?? true
   const activate = options?.activate ?? true
   const targetKey = target.key ?? target.title
+  // 激活某个文件即视为“已读”：清掉它的未读标记（文件树蓝点、文件页红点随之消失）。
+  const clearsUnread = Boolean(activate && targetKey && state.previewUnreadArtifactKeys.includes(targetKey))
   const applyUiState = (partial: {
     artifacts: PreviewTarget[]
     activeArtifactIndex?: number
-  }) => ({
-    ...partial,
-    ...(reveal
-      ? {
-          rightPanelCollapsed: false,
-          activeRightTab: "preview" as const,
-          rightTabActivationId: state.rightTabActivationId + 1,
-        }
-      : {}),
-  })
+  }) => {
+    const nextUnread = clearsUnread
+      ? state.previewUnreadArtifactKeys.filter((key) => key !== targetKey)
+      : state.previewUnreadArtifactKeys
+    return {
+      ...partial,
+      ...(clearsUnread
+        ? {
+            previewUnreadArtifactKeys: nextUnread,
+            rightPanelUnreadTabs:
+              nextUnread.length === 0
+                ? state.rightPanelUnreadTabs.filter((tab) => tab !== "files")
+                : state.rightPanelUnreadTabs,
+          }
+        : {}),
+      ...(reveal
+        ? {
+            rightPanelCollapsed: false,
+            activeRightTab: "preview" as const,
+            rightTabActivationId: state.rightTabActivationId + 1,
+          }
+        : {}),
+    }
+  }
 
   const existing = state.artifacts.findIndex((artifact) => targetKey && (artifact.key ?? artifact.title) === targetKey)
   if (existing >= 0) {
@@ -217,8 +239,10 @@ export const useUiStore = create<UiState>()((set) => ({
   artifacts: [],
   activeArtifactIndex: -1,
   previewUnreadArtifactKeys: [],
+  filePreviewMode: "preview",
   theme: storedTheme,
 
+  setFilePreviewMode: (mode) => set({ filePreviewMode: mode }),
   setLeftPanelSize: (size) => set({ leftPanelSize: size }),
   setRightPanelSize: (size) => set({ rightPanelSize: size }),
   setLeftPanelCollapsed: (collapsed) => set({ leftPanelCollapsed: collapsed }),

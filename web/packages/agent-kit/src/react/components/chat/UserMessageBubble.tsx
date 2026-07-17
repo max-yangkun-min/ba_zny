@@ -34,7 +34,7 @@ interface UserMessageProps {
 }
 
 export const USER_MESSAGE_MARKDOWN_CLASS =
-  "prose prose-sm prose-invert max-w-none [&_li>p]:inline [&_li>p]:whitespace-pre-wrap [&_p]:mb-3 [&_p]:whitespace-pre-wrap [&_p:last-child]:mb-0"
+  "prose prose-invert chat-prose max-w-none [&_li>p]:inline [&_li>p]:whitespace-pre-wrap [&_p]:whitespace-pre-wrap"
 
 /**
  * 把内联图片判定统一到 preview-dispatch 的 IMAGE_EXTS（R6 / PR7 fix）：
@@ -253,7 +253,8 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
         )}
         <MessageContextPills contexts={textContexts} />
         {trimmedClean && (
-          <div className="max-w-full rounded-2xl border border-[hsl(var(--user-msg-border))] bg-[hsl(var(--user-msg-bg))] px-4 py-2.5 text-sm leading-relaxed text-[hsl(var(--user-msg-fg))] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
+          // 原型：不对称圆角（指向发送侧的一角收窄），无边框、无内阴影。
+          <div className="max-w-full rounded-[20px] rounded-br-[6px] border border-[hsl(var(--user-msg-border))] bg-[hsl(var(--user-msg-bg))] px-[18px] py-[13px] text-sm leading-[1.65] text-[hsl(var(--user-msg-fg))]">
             <MarkdownContent
               className={USER_MESSAGE_MARKDOWN_CLASS}
               controls={{ code: true }}
@@ -264,8 +265,8 @@ export function UserMessageBubble({ message, className }: UserMessageProps) {
         )}
         {trimmedClean &&
           (isSending(message) ? (
-            <div className="flex items-center gap-1.5 text-xs text-[hsl(var(--muted-foreground))]">
-              <Loader2 size={12} className="animate-spin" />
+            <div className="flex items-center gap-1 pr-1 text-[11px] font-medium text-[hsl(var(--muted-foreground))/0.85]">
+              <Loader2 size={11} className="animate-spin" aria-hidden="true" />
               <span>发送中</span>
             </div>
           ) : (

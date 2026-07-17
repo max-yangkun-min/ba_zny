@@ -8,6 +8,7 @@ export {
   type FileComposerAttachment,
 } from "./ChatInput"
 export { ThinkingToggle } from "./ThinkingToggle"
+export { PlanningToggle } from "./PlanningToggle"
 export { FileSizeLimitDialog } from "./FileSizeLimitDialog"
 export { ImageLightbox } from "./ImageLightbox"
 export { CompactionCard } from "./CompactionCard"

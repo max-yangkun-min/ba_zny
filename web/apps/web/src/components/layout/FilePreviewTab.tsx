@@ -1,5 +1,5 @@
 import { useUiStore } from "@blade-hq/agent-kit/react"
-import { FolderTree, Monitor, PanelRight } from "lucide-react"
+import { FolderTree, Monitor, Pin } from "lucide-react"
 import type { ComponentType } from "react"
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react"
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
@@ -19,7 +19,16 @@ const PreviewPanel = lazyNamed(() => import("../preview/PreviewPanel"), "Preview
 const TREE_CLOSE_DELAY_MS = 220
 type BrowseLocation = "workspace" | "home"
 
-export function FilePreviewTab({ sessionId }: { sessionId: string }) {
+export function FilePreviewTab({
+  sessionId,
+  compactLayout = false,
+  modeControlledByTabBar = false,
+}: {
+  sessionId: string
+  compactLayout?: boolean
+  /** 预览/代码切换由文件区顶栏接管（普通聊天场景）。 */
+  modeControlledByTabBar?: boolean
+}) {
   const artifacts = useUiStore((state) => state.artifacts)
   const activeIndex = useUiStore((state) => state.activeArtifactIndex)
   const [treeOpen, setTreeOpen] = useState(false)
@@ -90,7 +99,11 @@ export function FilePreviewTab({ sessionId }: { sessionId: string }) {
             </div>
           }
         >
-          <PreviewPanel artifacts={artifacts} activeIndex={activeIndex} />
+          <PreviewPanel
+            artifacts={artifacts}
+            activeIndex={activeIndex}
+            modeControlledByTabBar={modeControlledByTabBar}
+          />
         </Suspense>
       ) : (
         <div className="flex h-full items-center justify-center p-8 text-sm text-[hsl(var(--muted-foreground))]">
@@ -129,14 +142,16 @@ export function FilePreviewTab({ sessionId }: { sessionId: string }) {
             我的文件
           </button>
         </div>
+        {/* 图钉表达"固定"语义：固定中高亮实心，未固定灰色描边。 */}
         {treePinned ? (
           <button
             type="button"
             onClick={unpinTree}
             className="grid h-6 w-6 place-items-center rounded-md text-[hsl(var(--primary))] transition-colors hover:bg-[hsl(var(--primary))]/10"
-            title="切换为自动弹出"
+            title="已固定，点击改为自动弹出"
+            aria-pressed="true"
           >
-            <PanelRight size={13} />
+            <Pin size={13} className="fill-current" />
           </button>
         ) : (
           <button
@@ -144,16 +159,17 @@ export function FilePreviewTab({ sessionId }: { sessionId: string }) {
             onClick={pinTree}
             className="grid h-6 w-6 place-items-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
             title="固定到右侧"
+            aria-pressed="false"
           >
-            <PanelRight size={13} />
+            <Pin size={13} />
           </button>
         )}
       </div>
       <WorkspaceFilesPanel
         key={`${sessionId}-${currentRootPath}`}
         sessionId={sessionId}
-        className="min-h-0 flex-1 px-2 py-1"
-        treeContainerClassName="min-h-0 flex-1 overflow-y-auto"
+        className="min-h-0 flex-1 px-1 py-1"
+        treeContainerClassName="min-h-0 flex-1 overflow-y-auto text-[12.5px] [&_.size-5]:size-4 [&_.size-4]:size-3.5"
         title={currentTitle}
         rootPath={currentRootPath}
         expandedDirs={currentExpandedDirs}
@@ -163,17 +179,24 @@ export function FilePreviewTab({ sessionId }: { sessionId: string }) {
   )
 
   if (treePinned) {
+    // 原型 1b：宽预览 + 右侧窄文件树，默认较窄但可拖动调整宽度。
     return (
       <PanelGroup
-        autoSaveId="right-panel-file-preview-v2"
+        autoSaveId="right-panel-file-preview-v3"
         direction="horizontal"
         className="h-full min-h-0"
       >
-        <Panel id="file-preview-content" order={1} defaultSize={54} minSize={42}>
+        <Panel id="file-preview-content" order={1} defaultSize={compactLayout ? 66 : 70} minSize={45}>
           {previewPane}
         </Panel>
         <PanelResizeHandle className="w-px cursor-col-resize bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
-        <Panel id="file-preview-tree" order={2} defaultSize={46} minSize={30} maxSize={52}>
+        <Panel
+          id="file-preview-tree"
+          order={2}
+          defaultSize={compactLayout ? 34 : 30}
+          minSize={20}
+          maxSize={compactLayout ? 46 : 50}
+        >
           {fileTreePane}
         </Panel>
       </PanelGroup>

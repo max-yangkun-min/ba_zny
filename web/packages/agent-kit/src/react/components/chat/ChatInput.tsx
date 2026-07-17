@@ -17,7 +17,6 @@ import {
   Download,
   FlaskConical,
   Import,
-  Lightbulb,
   Loader2,
   Mic,
   MicOff,
@@ -95,6 +94,7 @@ import {
   skillMentionSuggestionKey,
 } from "./extensions/skill-mention"
 import { ThinkingToggle } from "./ThinkingToggle"
+import { PlanningToggle } from "./PlanningToggle"
 
 /** Max gap between the two Escape presses that open the rewind gesture. */
 const DOUBLE_ESCAPE_MS = 450
@@ -457,6 +457,7 @@ function ComposerFilePill({
         type="button"
         onClick={() => onRemove(attachment.id)}
         aria-label={`移除 ${attachment.name}`}
+        title="移除"
         className="relative z-10 ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:text-rose-400"
       >
         <X size={10} />
@@ -784,6 +785,7 @@ function ComposerContextPill({
           type="button"
           onClick={() => onRemove(id)}
           aria-label={`移除上下文 ${label}`}
+          title="移除"
           className="ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:text-rose-400"
         >
           <X size={10} />
@@ -1027,14 +1029,15 @@ function HelpPopover({
       <button
         type="button"
         aria-label="查看输入提示"
-        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+        title="输入提示"
+        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
       >
-        <CircleHelp size={13} />
+        <CircleHelp size={19} />
       </button>
       <div className="pointer-events-auto absolute bottom-full right-0 z-30 hidden pb-2 group-hover/help:block group-focus-within/help:block">
-        <div className="min-w-64 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-3 text-left text-[11px] leading-5 text-[hsl(var(--popover-foreground))] shadow-lg">
+        <div className="min-w-64 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-3.5 text-left text-[12px] leading-5 text-[hsl(var(--popover-foreground))] shadow-lg">
           {activeSessionId && hovered ? (
-            <div className="mb-2 border-b border-[hsl(var(--border))] pb-2">
+            <div className="mb-2.5 border-b border-[hsl(var(--border))] pb-2.5">
               <SkillStatusBarComponent
                 sessionId={activeSessionId}
                 onResync={onResyncSkills}
@@ -1045,11 +1048,22 @@ function HelpPopover({
               />
             </div>
           ) : null}
-          <div className="space-y-0.5">
-            <div>Shift+Enter 换行</div>
-            <div>/ 调用技能</div>
-            <div>@ 引用文件</div>
-            {composerHint && <div>{composerHint}</div>}
+          <div className="space-y-1.5">
+            {[
+              { keys: "Shift + Enter", label: "换行" },
+              { keys: "/", label: "调用技能" },
+              { keys: "@", label: "引用文件" },
+            ].map((item) => (
+              <div key={item.keys} className="flex items-center gap-2.5">
+                <kbd className="inline-flex h-[20px] min-w-[20px] shrink-0 items-center justify-center rounded-[5px] border border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.5] px-1.5 font-mono text-[11px] leading-none text-[hsl(var(--muted-foreground))]">
+                  {item.keys}
+                </kbd>
+                <span className="text-[hsl(var(--foreground))]">{item.label}</span>
+              </div>
+            ))}
+            {composerHint && (
+              <div className="pt-0.5 text-[hsl(var(--muted-foreground))]">{composerHint}</div>
+            )}
           </div>
         </div>
       </div>
@@ -1501,7 +1515,7 @@ export function ChatInput({
         "data-testid": "chat-message-input",
         "data-blade-input-label": resolvedInputLabel,
         class:
-          "min-h-[40px] max-h-[240px] overflow-y-auto px-4 py-3 text-sm leading-relaxed text-[hsl(var(--foreground))] focus:outline-none [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--primary)/0.15)] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--primary))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap [&_p:first-child]:mt-0 [&_p:last-child]:mb-0",
+          "min-h-[34px] max-h-[240px] overflow-y-auto px-4 py-2 text-sm leading-relaxed text-[hsl(var(--foreground))] focus:outline-none [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--primary)/0.15)] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--primary))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap [&_p:first-child]:mt-0 [&_p:last-child]:mb-0",
       },
       handleDOMEvents: {
         focus: () => {
@@ -2016,7 +2030,7 @@ export function ChatInput({
             }}
           >
             <div
-              className={`overflow-visible rounded-2xl border bg-[hsl(var(--card))] transition-[box-shadow,border-color] duration-300 ${
+              className={`overflow-visible rounded-[22px] border bg-[hsl(var(--card))] transition-[box-shadow,border-color] duration-300 ${
                 isRecording
                   ? "border-emerald-400/70! shadow-[0_0_0_3px_rgba(52,211,153,0.18),0_0_24px_rgba(52,211,153,0.28)]"
                   : dragging
@@ -2057,6 +2071,7 @@ export function ChatInput({
                           type="button"
                           onClick={() => removeAttachment(attachment.id)}
                           aria-label={`移除 ${attachment.name || "图片"}`}
+                          title="移除"
                           className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-[hsl(var(--background)/0.85)] text-[hsl(var(--foreground))]"
                         >
                           <X size={12} />
@@ -2130,13 +2145,14 @@ export function ChatInput({
             ) : null}
             <div className="relative">
               {input.length === 0 && (
-                <div className="pointer-events-none absolute left-4 top-3 text-sm leading-relaxed text-[hsl(var(--muted-foreground))]">
+                <div className="pointer-events-none absolute left-4 top-2 text-sm leading-relaxed text-[hsl(var(--muted-foreground)/0.6)]">
                   {placeholder}
                 </div>
               )}
               <EditorContent editor={editor} />
             </div>
-            <div className="flex items-center justify-between border-t border-[hsl(var(--border))] px-3 py-1.5">
+            {/* 原型：输入框内不再有分隔线，文本区与操作行同处一个圆角容器。 */}
+            <div className="flex items-center justify-between px-3 pb-2.5 pt-1">
               <div className="flex items-center gap-2">
                 <input
                   ref={fileInputRef}
@@ -2169,7 +2185,7 @@ export function ChatInput({
                   <summary
                     aria-label="添加内容"
                     title="添加内容"
-                    className="flex h-7 w-7 shrink-0 cursor-pointer list-none items-center justify-center rounded-lg border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] [&::-webkit-details-marker]:hidden"
+                    className="flex h-9 w-9 shrink-0 cursor-pointer list-none items-center justify-center rounded-full border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] [&::-webkit-details-marker]:hidden"
                   >
                     <Plus size={14} />
                   </summary>
@@ -2273,6 +2289,16 @@ export function ChatInput({
                         </button>
                       </>
                     ) : null}
+                    {onToggleMode ? (
+                      <PlanningToggle
+                        enabled={isPlanning}
+                        onChange={() => {
+                          actionMenuRef.current?.removeAttribute("open")
+                          onToggleMode()
+                        }}
+                        disabled={isStreaming}
+                      />
+                    ) : null}
                     {thinkingAvailable ? (
                       <ThinkingToggle
                         enabled={thinkingEnabled}
@@ -2283,7 +2309,8 @@ export function ChatInput({
                       />
                     ) : null}
                     <div className="flex items-center gap-2 px-3 py-2">
-                      <Sparkles size={13} />
+                      {/* shrink-0：ModelSelector 较宽时 flex 会把图标压成小点。 */}
+                      <Sparkles size={14} className="shrink-0" aria-hidden="true" />
                       <span className="shrink-0">模型</span>
                       <ModelSelector
                         value={selectedModel}
@@ -2300,21 +2327,6 @@ export function ChatInput({
                     </div>
                   </div>
                 </details>
-                <button
-                  type="button"
-                  onClick={onToggleMode}
-                  disabled={isStreaming || !onToggleMode}
-                  aria-pressed={isPlanning}
-                  aria-label={isPlanning ? "关闭规划模式" : "开启规划模式"}
-                  title={isPlanning ? "规划模式已开启" : "开启规划模式"}
-                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors ${
-                    isPlanning
-                      ? "border-amber-500/45 bg-amber-500/15 text-amber-400"
-                      : "border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:border-amber-500/35 hover:text-[hsl(var(--foreground))]"
-                  } disabled:cursor-not-allowed disabled:opacity-50`}
-                >
-                  <Lightbulb size={13} />
-                </button>
               </div>
               <div className="flex items-center gap-1.5">
                 <HelpPopover
@@ -2336,20 +2348,20 @@ export function ChatInput({
                   title={
                     !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "语音输入"
                   }
-                  className={`flex items-center justify-center rounded-lg border transition-[width,height,border-color,background-color,color,box-shadow] duration-300 disabled:opacity-40 ${
+                  className={`flex items-center justify-center rounded-full transition-[width,height,background-color,color,box-shadow] duration-300 disabled:opacity-40 ${
                     !asrEnabled
-                      ? "h-7 w-7 border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))]/50 hover:text-[hsl(var(--muted-foreground))]"
+                      ? "h-9 w-9 text-[hsl(var(--muted-foreground))]/50 hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--muted-foreground))]"
                       : isRecording
-                        ? "h-9 w-9 border-emerald-400/80! bg-emerald-400/15 text-emerald-400 shadow-[0_0_0_2px_rgba(52,211,153,0.2),0_0_12px_rgba(52,211,153,0.35)]"
-                        : "h-7 w-7 border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
+                        ? "h-10 w-10 bg-emerald-400/15 text-emerald-400 shadow-[0_0_0_2px_rgba(52,211,153,0.2),0_0_12px_rgba(52,211,153,0.35)]"
+                        : "h-9 w-9 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
                   }`}
                 >
                   {!asrEnabled ? (
-                    <MicOff size={13} />
+                    <MicOff size={19} />
                   ) : isRecording ? (
-                    <VoiceWaveform level={voiceLevel} size={18} />
+                    <VoiceWaveform level={voiceLevel} size={20} />
                   ) : (
-                    <Mic size={13} />
+                    <Mic size={19} />
                   )}
                 </button>
                 {slotBeforeSend}
@@ -2359,12 +2371,13 @@ export function ChatInput({
                     onClick={() => void onStop()}
                     disabled={isStopping}
                     aria-label={isStopping ? "正在停止" : "停止生成"}
-                    className="flex h-7 w-7 items-center justify-center rounded-lg bg-[hsl(var(--destructive))] text-[hsl(var(--destructive-foreground))] transition-opacity hover:opacity-80 disabled:cursor-wait disabled:opacity-70"
+                    title={isStopping ? "正在停止" : "停止生成"}
+                    className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--destructive))] text-[hsl(var(--destructive-foreground))] transition-opacity hover:opacity-80 disabled:cursor-wait disabled:opacity-70"
                   >
                     {isStopping ? (
-                      <Loader2 size={13} className="animate-spin" />
+                      <Loader2 size={16} className="animate-spin" />
                     ) : (
-                      <Square size={13} />
+                      <Square size={16} />
                     )}
                   </button>
                 ) : (
@@ -2380,9 +2393,9 @@ export function ChatInput({
                           ? "没有可用模型，请检查模型服务配置"
                           : "发送消息"
                     }
-                    className="flex h-7 w-7 items-center justify-center rounded-lg bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-80 disabled:opacity-25"
+                    className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] shadow-[0_8px_18px_-8px_rgba(20,87,255,0.7)] transition-opacity hover:opacity-80 disabled:opacity-25 disabled:shadow-none"
                   >
-                    {isSubmitting ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
+                    {isSubmitting ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
                   </button>
                 )}
               </div>

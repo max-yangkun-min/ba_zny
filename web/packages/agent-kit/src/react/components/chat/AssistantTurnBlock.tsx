@@ -1,7 +1,7 @@
-import { AlertCircle, BookOpen, Check, ChevronRight } from "lucide-react"
+import { AlertCircle, BookOpen, Check, ChevronDown, ChevronRight } from "lucide-react"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { getSocket } from "../../api/socket"
-import { getFileParts, getImageParts } from "../../lib/chat"
+import { getFileParts, getImageParts, getTextContent, normalizeMessageContent } from "../../lib/chat"
 import { isUiMeta } from "../../lib/ui-meta"
 import { cn } from "../../lib/utils"
 import { MEMORIES_ROUTE } from "../../routes"
@@ -17,6 +17,8 @@ import { CardContext, type CardContextValue } from "../card/CardContext"
 import { MarkdownContent } from "../markdown/MarkdownContent"
 import { AgentLoopBlock } from "./AgentLoopBlock"
 import type { AskUserAnswerData } from "./AskUserQuestionBlock"
+import { FileDeliveryCards } from "./FileDeliveryCards"
+import { MessageActions } from "./MessageActions"
 import { MessageFileAttachmentList } from "./MessageFileAttachmentList"
 import { ResourceIframe } from "./ResourceIframe"
 import { ToolCallBlock } from "./ToolCallBlock"
@@ -43,6 +45,7 @@ interface Props {
 export type TurnDisplayMode = "compact" | "detail"
 
 const EMPTY_MESSAGES: ChatMessage[] = []
+
 const EMPTY_AGENT_LOOPS: Record<string, { toolCallId: string }> = {}
 
 // 决定 turn 折叠状态的默认值：流式结束/历史加载时，有需关注的工具调用（错误、被取消、待回答）默认展开为详细模式
@@ -267,8 +270,18 @@ function AssistantTurnBlockBase({
         : messages,
     [agentLoops, hasAgentToolCall, messages, sessionMessages],
   )
+  // 含子智能体循环的全部工具调用（文件交付卡片需要看到 fork Agent 写入的文件）。
+  const turnToolCalls = useMemo(
+    () => turnMessages.flatMap((m) => m.tool_calls ?? []),
+    [turnMessages],
+  )
   const resourceBlocks = useMemo(() => getInlineResourceBlocks(turnMessages), [turnMessages])
   const finalMessage = useMemo(() => getLastTextMessage(turnMessages), [turnMessages])
+  const finalMessageText = useMemo(
+    () =>
+      finalMessage ? getTextContent(normalizeMessageContent(finalMessage.content)).trim() : "",
+    [finalMessage],
+  )
   const hasInterruptedState = messages.some((message) => message.status === "interrupted")
   const effectiveMode = resolveTurnDisplayMode({ isStreaming, displayMode })
 
@@ -290,23 +303,31 @@ function AssistantTurnBlockBase({
           已中断
         </div>
       )}
-      {!isStreaming && (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            onClick={() => setDisplayMode(displayMode === "detail" ? "compact" : "detail")}
-            className="inline-flex shrink-0 items-center gap-1 text-xs text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
-          >
-            <span>{effectiveMode === "detail" ? "精简" : "详细"}</span>
-            <ChevronRight
-              size={18}
-              className={cn("transition-transform", effectiveMode === "detail" && "rotate-180")}
-            />
-          </button>
-        </div>
+      {!isStreaming && allToolCalls.length > 0 && (
+        // 详情药丸（原型）：左对齐，展示步骤数；展开后是带左边线的步骤卡。
+        <button
+          type="button"
+          onClick={() => setDisplayMode(displayMode === "detail" ? "compact" : "detail")}
+          aria-expanded={effectiveMode === "detail"}
+          className="inline-flex h-[30px] shrink-0 select-none items-center gap-1.5 self-start rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.35)] pl-2.5 pr-3 text-[13px] text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
+        >
+          <Check size={14} className="shrink-0 text-emerald-500" aria-hidden="true" />
+          <span>详情 · {allToolCalls.length} 个步骤</span>
+          <ChevronDown
+            size={14}
+            className={cn("shrink-0 transition-transform", effectiveMode === "detail" && "rotate-180")}
+            aria-hidden="true"
+          />
+        </button>
       )}
       {effectiveMode === "detail" ? (
-        <div className="flex flex-col gap-3">
+        // 展开态：左边线把步骤收拢成一组，和正文拉开层次（原型）。
+        <div
+          className={cn(
+            "flex flex-col gap-3",
+            allToolCalls.length > 0 && "ml-1.5 border-l-2 border-[hsl(var(--border))] pl-4",
+          )}
+        >
           <AssistantMessages
             messages={messages}
             isStreaming={isStreaming}
@@ -350,6 +371,14 @@ function AssistantTurnBlockBase({
         </div>
       </div>
       )}
+      {level === 1 && (
+        // 用合并后的轮次消息：子智能体（fork Agent）写入的文件也要出交付卡片。
+        <FileDeliveryCards toolCalls={turnToolCalls} sessionId={sessionId} />
+      )}
+      {level === 1 && !isStreaming && finalMessageText ? (
+        // 反馈行（原型）：轮次底部的复制入口。
+        <MessageActions content={finalMessageText} className="-mt-1.5" />
+      ) : null}
     </div>
   )
 }
@@ -747,7 +776,7 @@ function AssistantText({
         <MarkdownContent
           mode="streaming"
           sessionId={sessionId}
-          className="prose prose-sm prose-invert inline max-w-none [&_li>p]:inline [&_p]:mb-3 [&_p:last-child]:mb-0 [&_p:last-child]:inline"
+          className="prose prose-invert chat-prose inline max-w-none [&_li>p]:inline [&_p:last-child]:inline"
           controls={{ code: true }}
         >
           {text}

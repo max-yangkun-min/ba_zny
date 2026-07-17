@@ -1,7 +1,7 @@
 import Placeholder from "@tiptap/extension-placeholder"
 import { EditorContent, type Editor, useEditor } from "@tiptap/react"
 import StarterKit from "@tiptap/starter-kit"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Streamdown, defaultRehypePlugins } from "streamdown"
 import { Markdown } from "tiptap-markdown"
 import { EditorToolbar } from "./EditorToolbar"
@@ -60,6 +60,50 @@ function getModeLabel(mode: CollabEditorMode) {
     case "wysiwyg":
       return "编辑"
   }
+}
+
+const iconProps = {
+  width: 13,
+  height: 13,
+  viewBox: "0 0 24 24",
+  fill: "none",
+  stroke: "currentColor",
+  strokeWidth: 2,
+  strokeLinecap: "round" as const,
+  strokeLinejoin: "round" as const,
+}
+
+function EyeIcon() {
+  return (
+    <svg aria-hidden="true" {...iconProps}>
+      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  )
+}
+
+function CodeIcon() {
+  return (
+    <svg aria-hidden="true" {...iconProps}>
+      <polyline points="16 18 22 12 16 6" />
+      <polyline points="8 6 2 12 8 18" />
+    </svg>
+  )
+}
+
+function PencilIcon() {
+  return (
+    <svg aria-hidden="true" {...iconProps}>
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  )
+}
+
+const MODE_ICON: Record<CollabEditorMode, () => ReactElement> = {
+  preview: EyeIcon,
+  source: CodeIcon,
+  wysiwyg: PencilIcon,
 }
 
 function visitImageNodes(node: HastNode, visitor: (node: HastNode) => void) {
@@ -329,6 +373,8 @@ export function CollabEditor({
   isLoading = false,
   placeholder = "开始编写...",
   onBaselineNormalized,
+  mode: controlledMode,
+  onModeChange,
   headerActions,
   headerStatus,
   resolvePreviewAssetUrl,
@@ -342,7 +388,18 @@ export function CollabEditor({
     () => (wysiwygAvailable ? ["preview", "source", "wysiwyg"] : ["preview", "source"]),
     [wysiwygAvailable],
   )
-  const [mode, setMode] = useState<CollabEditorMode>("preview")
+  const [uncontrolledMode, setUncontrolledMode] = useState<CollabEditorMode>("preview")
+  const isModeControlled = controlledMode !== undefined
+  const mode = controlledMode ?? uncontrolledMode
+  const setMode = useCallback(
+    (next: CollabEditorMode) => {
+      if (!isModeControlled) {
+        setUncontrolledMode(next)
+      }
+      onModeChange?.(next)
+    },
+    [isModeControlled, onModeChange],
+  )
   const { frontmatter, body } = useMemo(() => splitFrontmatter(content), [content])
   const handleChange = useCallback(
     (nextContent: string) => {
@@ -357,14 +414,16 @@ export function CollabEditor({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset mode when file changes
   useEffect(() => {
-    setMode("preview")
+    if (!isModeControlled) {
+      setUncontrolledMode("preview")
+    }
   }, [filePath])
 
   useEffect(() => {
-    if (!availableModes.includes(mode)) {
-      setMode("preview")
+    if (!isModeControlled && !availableModes.includes(uncontrolledMode)) {
+      setUncontrolledMode("preview")
     }
-  }, [availableModes, mode])
+  }, [availableModes, isModeControlled, uncontrolledMode])
 
   const effectiveMode = availableModes.includes(mode) ? mode : "preview"
   const richTextEditorReady = body.length > 0 || !isLoading
@@ -372,7 +431,14 @@ export function CollabEditor({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
-      <div className="border-b border-[hsl(var(--border))] bg-muted/50 px-4 py-2">
+      <div
+        className={
+          isModeControlled
+            ? "border-b border-[hsl(var(--border))] bg-muted/50 px-3.5 py-1"
+            : "border-b border-[hsl(var(--border))] bg-muted/50 px-4 py-2"
+        }
+      >
+        {/* 模式受控时（文件区顶栏接管预览/代码切换）：文件名与操作按钮同一行，行高压缩。 */}
         <div className="flex min-w-0 items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
           <span className="min-w-0 flex-1 truncate">{filePath}</span>
           {isLoading && <span className="shrink-0 text-[hsl(var(--foreground))]">加载中...</span>}
@@ -382,31 +448,42 @@ export function CollabEditor({
             </span>
           )}
           {headerStatus ? <span className="shrink-0">{headerStatus}</span> : null}
+          {isModeControlled && headerActions ? (
+            <div className="flex shrink-0 items-center gap-1">{headerActions}</div>
+          ) : null}
         </div>
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--background))/0.7] p-1">
-            {availableModes.map((nextMode) => {
-              const active = effectiveMode === nextMode
+        {!isModeControlled && (
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-0.5 rounded-lg bg-[hsl(var(--muted))/0.6] p-0.5">
+              {availableModes.map((nextMode) => {
+                const active = effectiveMode === nextMode
+                const Icon = MODE_ICON[nextMode]
+                const label = getModeLabel(nextMode)
 
-              return (
-                <button
-                  key={nextMode}
-                  type="button"
-                  onClick={() => setMode(nextMode)}
-                  className={[
-                    "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
-                    active
-                      ? "bg-[hsl(var(--foreground))/0.1] text-[hsl(var(--foreground))]"
-                      : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
-                  ].join(" ")}
-                >
-                  {getModeLabel(nextMode)}
-                </button>
-              )
-            })}
+                return (
+                  <button
+                    key={nextMode}
+                    type="button"
+                    onClick={() => setMode(nextMode)}
+                    title={label}
+                    aria-label={label}
+                    aria-pressed={active}
+                    className={[
+                      "flex items-center gap-1.5 rounded-md text-[12px] font-medium transition-colors",
+                      active
+                        ? "bg-[hsl(var(--background))] px-2.5 py-1 text-[hsl(var(--foreground))] shadow-sm"
+                        : "px-1.5 py-1 text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
+                    ].join(" ")}
+                  >
+                    <Icon />
+                    {active ? <span>{label}</span> : null}
+                  </button>
+                )
+              })}
+            </div>
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-2">{headerActions}</div>
           </div>
-          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">{headerActions}</div>
-        </div>
+        )}
       </div>
 
       {effectiveMode === "preview" ? (
@@ -419,13 +496,20 @@ export function CollabEditor({
           renderCodePreview={renderCodePreview}
         />
       ) : effectiveMode === "source" ? (
-        <SourceEditorPane
-          content={content}
-          onChange={handleChange}
-          placeholder={placeholder}
-          readOnly={readOnly}
-          isLoading={isLoading}
-        />
+        readOnly && renderCodePreview ? (
+          // 只读源码用代码预览渲染（Monaco：行号/高亮/折叠）；进入编辑后才换回可输入的 textarea。
+          <div className="min-h-0 flex-1 overflow-auto bg-[hsl(var(--background))]">
+            {renderCodePreview({ content, filePath, placeholder })}
+          </div>
+        ) : (
+          <SourceEditorPane
+            content={content}
+            onChange={handleChange}
+            placeholder={placeholder}
+            readOnly={readOnly}
+            isLoading={isLoading}
+          />
+        )
       ) : richTextEditorReady ? (
         <RichTextEditorPane
           key={richTextEditorKey}

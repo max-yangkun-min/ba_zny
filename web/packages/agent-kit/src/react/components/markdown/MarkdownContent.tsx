@@ -272,9 +272,12 @@ function CodeBlockPre({ children, node: _node, ...props }: PreProps) {
   const preRef = useRef<HTMLPreElement>(null)
   const [copied, setCopied] = useState(false)
   const [hasCodeNode, setHasCodeNode] = useState(false)
+  const [language, setLanguage] = useState("")
 
   useEffect(() => {
-    setHasCodeNode(!!preRef.current?.querySelector("code"))
+    const codeEl = preRef.current?.querySelector("code")
+    setHasCodeNode(!!codeEl)
+    setLanguage(codeEl?.className.match(/language-(\S+)/)?.[1] ?? "")
   }, [])
 
   const getRawCode = () => preRef.current?.querySelector("code")?.textContent ?? ""
@@ -300,21 +303,33 @@ function CodeBlockPre({ children, node: _node, ...props }: PreProps) {
     URL.revokeObjectURL(url)
   }
 
+  // 无 code 子节点（如 mermaid 等特殊 pre）时保持原样，不套代码块外壳。
+  if (!hasCodeNode) {
+    return (
+      <div className="relative">
+        <pre ref={preRef} {...props}>
+          {children}
+        </pre>
+      </div>
+    )
+  }
+
+  // 原型样式：常驻头部栏（语言标签 + 复制/下载），代码区浅底。
   return (
-    <div className="relative group">
-      <pre ref={preRef} {...props}>
-        {children}
-      </pre>
-      {hasCodeNode && (
-        <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+    <div className="not-prose my-3 overflow-hidden rounded-xl border border-[hsl(var(--border))]">
+      <div className="flex h-[34px] items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.5] pl-3.5 pr-1.5">
+        <span className="font-mono text-[12px] text-[hsl(var(--muted-foreground))]">
+          {language || "code"}
+        </span>
+        <div className="flex items-center gap-0.5">
           <button
             type="button"
             onClick={handleCopy}
             className={cn(
-              "flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition-colors",
+              "flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors",
               copied
                 ? "text-[hsl(var(--primary))]"
-                : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))]",
+                : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]",
             )}
           >
             {copied ? <Check size={12} /> : <Copy size={12} />}
@@ -323,13 +338,24 @@ function CodeBlockPre({ children, node: _node, ...props }: PreProps) {
           <button
             type="button"
             onClick={handleDownload}
-            className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition-colors text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))]"
+            className="flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
           >
             <Download size={12} />
             <span>下载</span>
           </button>
         </div>
-      )}
+      </div>
+      <pre
+        ref={preRef}
+        {...props}
+        className={cn(
+          props.className,
+          // 原型：13.5px/1.7 等宽、浅底；覆盖 prose 的继承字号与主题里手写的 pre 样式。
+          "m-0! overflow-x-auto! rounded-none! border-0! bg-[hsl(var(--muted))/0.25]! px-4! py-3.5! font-mono text-[13.5px]! leading-[1.7]! [&_code]:bg-transparent! [&_code]:p-0! [&_code]:font-mono [&_code]:text-[13.5px]! [&_code]:text-[hsl(var(--foreground))]",
+        )}
+      >
+        {children}
+      </pre>
     </div>
   )
 }

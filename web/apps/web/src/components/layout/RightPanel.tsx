@@ -13,6 +13,7 @@ import {
   useUiStore,
 } from "@blade-hq/agent-kit/react"
 import { extractLatestPlanMessages } from "@blade-hq/agent-kit/plan"
+import { FileAreaTabBar, type FileAreaTab } from "./FileAreaTabBar"
 import {
   FileText,
   PanelRightOpen,
@@ -131,7 +132,7 @@ function TabBar({
             key={id}
             type="button"
             onClick={() => setTab(id)}
-            className={`relative shrink-0 whitespace-nowrap px-3 py-2.5 text-xs font-medium transition-colors ${
+            className={`relative shrink-0 whitespace-nowrap px-3 py-3 text-[13px] font-semibold transition-colors ${
               tab === id
                 ? "text-[hsl(var(--foreground))]"
                 : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
@@ -156,7 +157,13 @@ export function RightPanel({
   extraTabs,
   showAppDevBoard = true,
   sessionId,
-}: { extraTabs?: ExtraTab[]; showAppDevBoard?: boolean; sessionId?: string | null } = {}) {
+  compactLayout = false,
+}: {
+  extraTabs?: ExtraTab[]
+  showAppDevBoard?: boolean
+  sessionId?: string | null
+  compactLayout?: boolean
+} = {}) {
   const globalActiveSessionId = useSessionStore((state) => state.activeSessionId)
   const activeSessionId = sessionId === undefined ? globalActiveSessionId : sessionId
   const solutionId = useSessionStore(
@@ -400,6 +407,59 @@ export function RightPanel({
     return validTabs[0] ?? "preview"
   }, [tab, tabs])
 
+  // 普通聊天会话用图标页签顶栏；软件工厂 / 技能测试保留原有动态页签。
+  const isPlainChat = Boolean(activeSessionId) && !isAppDev && !hasSkillTest && !hasExtraTabs
+  // 是否停在规划页签；预览/代码的区分只由 filePreviewMode 承担，避免双份状态。
+  const [planTabActive, setPlanTabActive] = useState(false)
+  const filePreviewMode = useUiStore((state) => state.filePreviewMode)
+  const setFilePreviewMode = useUiStore((state) => state.setFilePreviewMode)
+  const plainTabs = useMemo<FileAreaTab[]>(
+    () => [
+      // 规划不属于文件区页签，但普通聊天进过规划模式后仍需要入口，否则是功能回退。
+      ...(hasPlan ? (["plan"] as FileAreaTab[]) : []),
+      "preview",
+      "code",
+      // 仪表盘/数据库/文件存储/设置 尚未实现，先隐藏；实现后再加回（FileAreaTabBar 已支持）。
+    ],
+    [hasPlan],
+  )
+  const activePlainTab: FileAreaTab =
+    hasPlan && planTabActive ? "plan" : filePreviewMode === "source" ? "code" : "preview"
+  const handlePlainTabSelect = useCallback(
+    (next: FileAreaTab) => {
+      setPlanTabActive(next === "plan")
+      if (next === "preview" || next === "code") {
+        setFilePreviewMode(next === "code" ? "source" : "preview")
+        // 与旧 TabBar 的 setTab 一致：进入文件区即消掉 files 未读，并激活最新未读产物。
+        if (useUiStore.getState().rightPanelUnreadTabs.includes("files")) {
+          clearRightPanelTabUnread("files")
+          activateLatestUnreadArtifact()
+        }
+      }
+    },
+    [activateLatestUnreadArtifact, clearRightPanelTabUnread, setFilePreviewMode],
+  )
+  // 切换会话：回到预览页签，清掉上个会话残留的 源码/规划 选择。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: activeSessionId 是触发源而非读取值
+  useEffect(() => {
+    setPlanTabActive(false)
+    setFilePreviewMode("preview")
+  }, [activeSessionId, setFilePreviewMode])
+  // 首次出现规划内容时自动展示（与旧 TabBar 的 situation 默认行为对齐）。
+  useEffect(() => {
+    if (hasPlan) setPlanTabActive(true)
+  }, [hasPlan])
+  // 文件交付卡片 / 新产物 reveal 会 bump rightTabActivationId 并把 store 页签切到
+  // preview——plain 顶栏不读 activeRightTab，这里同步离开规划页签，否则点卡片没反应。
+  const plainActivationRef = useRef(rightTabActivationId)
+  useEffect(() => {
+    if (plainActivationRef.current === rightTabActivationId) return
+    plainActivationRef.current = rightTabActivationId
+    if (useUiStore.getState().activeRightTab === "preview") {
+      setPlanTabActive(false)
+    }
+  }, [rightTabActivationId])
+
   const actions = (
     <div className="flex items-center gap-2">
       <label className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-[11px] font-medium text-[hsl(var(--muted-foreground))]">
@@ -450,6 +510,34 @@ export function RightPanel({
     </div>
   )
 
+  if (isPlainChat && activeSessionId) {
+    return (
+      <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
+        <FileAreaTabBar
+          tabs={plainTabs}
+          activeTab={activePlainTab}
+          onSelect={handlePlainTabSelect}
+          // 旧 TabBar 的 files 未读徽标语义：面板折叠期间来了新文件 → 预览页签亮点。
+          unreadTabs={unreadTabs.includes("files") ? ["preview"] : undefined}
+          actions={actions}
+        />
+        <div className="min-h-0 flex-1">
+          {activePlainTab === "plan" ? (
+            <PlanPanel sessionId={activeSessionId} />
+          ) : (
+            <Suspense fallback={<PanelLoading label="加载文件面板中..." />}>
+              <FilePreviewTab
+                sessionId={activeSessionId}
+                compactLayout={compactLayout}
+                modeControlledByTabBar
+              />
+            </Suspense>
+          )}
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-[hsl(var(--background))]">
       <TabBar tabs={tabs} tab={effectiveTab} setTab={setTab} unreadTabs={unreadTabs} actions={actions} />
@@ -476,7 +564,7 @@ export function RightPanel({
           </Suspense>
         ) : effectiveTab === "files" && activeSessionId ? (
           <Suspense fallback={<PanelLoading label="加载文件面板中..." />}>
-            <FilePreviewTab sessionId={activeSessionId} />
+            <FilePreviewTab sessionId={activeSessionId} compactLayout={compactLayout} />
           </Suspense>
         ) : effectiveTab === "browser" && activeSessionId ? (
           <Suspense fallback={<PanelLoading label="加载浏览器面板中..." />}>

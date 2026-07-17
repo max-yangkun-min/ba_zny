@@ -5,14 +5,12 @@ import {
   sessionsApi,
   type QuickScenario,
   uploadFiles,
-  useAuthStore,
   useSessionStore,
 } from "@blade-hq/agent-kit/react"
 import { useEffect } from "react"
 import { useLocation } from "wouter"
 import { HomeContent } from "../components/home/HomeContent"
 import type { HomeAttachment } from "../components/home/HomeInput"
-import { HeaderActions } from "../components/layout/HeaderActions"
 import { UnifiedShell } from "../components/layout/UnifiedShell"
 
 interface InternalCreateSessionRequest {
@@ -37,8 +35,6 @@ export function HomePage() {
   const registerCreatedSession = useSessionStore((state) => state.registerCreatedSession)
   const updateSessionIntent = useSessionStore((state) => state.updateSessionIntent)
   const setMode = useSessionStore((state) => state.setMode)
-  const user = useAuthStore((state) => state.user)
-  const logout = useAuthStore((state) => state.logout)
   const [, navigate] = useLocation()
 
   useEffect(() => {
@@ -200,14 +196,7 @@ export function HomePage() {
 
   return (
     <UnifiedShell variant="home" showHeader={false}>
-      <main className="relative flex h-full min-w-0 flex-1 items-center justify-center bg-[hsl(var(--background))] px-6 py-10">
-        <div className="absolute right-6 top-6 z-10 flex max-w-[calc(100%-3rem)] items-center gap-3">
-          <HeaderActions
-            avatarUrl={user?.avatar_url}
-            displayName={user?.display_name || user?.username}
-            onLogout={logout}
-          />
-        </div>
+      <main className="relative flex h-full min-w-0 flex-1 items-center justify-center bg-[hsl(var(--background))] px-6 py-8">
         <HomeContent onSendMessage={handleSend} />
       </main>
     </UnifiedShell>

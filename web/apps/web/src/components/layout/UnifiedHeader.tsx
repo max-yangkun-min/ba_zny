@@ -1,39 +1,33 @@
 import {
-  resolveEffectiveTheme,
-  useAuthStore,
   useConnectionStore,
   useRuntimeFeaturesStore,
   useSessionStore,
   useUiStore,
 } from "@blade-hq/agent-kit/react"
-import { Moon, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Sun } from "lucide-react"
+import { PanelRight } from "lucide-react"
 import type { ReactNode } from "react"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useState } from "react"
 import { toast } from "sonner"
 import { getConnectionMeta } from "./connection-utils"
-import { HeaderActions } from "./HeaderActions"
 import { SessionActionDialogs } from "./SessionActionDialogs"
 
 interface UnifiedHeaderProps {
   centerContent?: ReactNode
-  sidebarCollapsed?: boolean
-  onToggleSidebar?: () => void
+  onRightPanelCollapsedChange?: (collapsed: boolean, source: "user" | "system") => void
 }
 
-export function UnifiedHeader({ centerContent, sidebarCollapsed, onToggleSidebar }: UnifiedHeaderProps) {
+export function UnifiedHeader({
+  centerContent,
+  onRightPanelCollapsedChange,
+}: UnifiedHeaderProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const session = useSessionStore((state) =>
     state.sessions.find((item) => item.id === activeSessionId),
   )
-  const user = useAuthStore((state) => state.user)
-  const logout = useAuthStore((state) => state.logout)
   const publicSharingEnabled = useRuntimeFeaturesStore(
     (state) => state.publicSharingEnabled,
   )
 
-  const theme = useUiStore((state) => state.theme)
-  const setTheme = useUiStore((state) => state.setTheme)
-  const effectiveTheme = resolveEffectiveTheme(theme)
   const rightPanelCollapsed = useUiStore((state) => state.rightPanelCollapsed)
   const toggleRightPanel = useUiStore((state) => state.toggleRightPanel)
 
@@ -50,15 +44,6 @@ export function UnifiedHeader({ centerContent, sidebarCollapsed, onToggleSidebar
   )
 
   const isOwner = session?.viewer_role !== "viewer"
-
-  const bizRoleName = useMemo(() => {
-    const bizRoleId = session?.biz_role_id?.trim()
-    if (!bizRoleId) return null
-    return (
-      session?.solution?.roles?.find((role) => role.id === bizRoleId)?.name?.trim() ||
-      bizRoleId
-    )
-  }, [session?.biz_role_id, session?.solution?.roles])
 
   const connectionMeta = getConnectionMeta(
     connectionStatus,
@@ -83,58 +68,41 @@ export function UnifiedHeader({ centerContent, sidebarCollapsed, onToggleSidebar
 
   return (
     <>
-      <header className="flex h-12 shrink-0 items-center justify-between border-b border-[hsl(var(--border))] bg-header-bg px-2 sm:px-4">
-        <div className="flex items-center gap-1">
-          {onToggleSidebar && (
-            <button
-              type="button"
-              className="grid h-8 w-8 place-items-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-              title={sidebarCollapsed ? "显示左侧栏" : "隐藏左侧栏"}
-              onClick={onToggleSidebar}
-            >
-              {sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
-            </button>
-          )}
-        </div>
+      <header
+        className="flex h-[52px] shrink-0 items-center justify-between border-b border-[hsl(var(--border))] bg-header-bg px-2 sm:px-4"
+      >
+        <div className="flex items-center" />
 
         <div className="flex min-w-0 flex-1 items-center justify-center gap-2 px-1 sm:px-4">
           {centerContent}
-          <div
-            className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2 font-mono text-[11px] ${connectionMeta.pillClass}`}
-            title={connectionMeta.label}
-          >
-            <span
-              className={`inline-block h-1.5 w-1.5 rounded-full ${connectionMeta.dotClass}`}
-            />
-            <span className="hidden md:inline">{connectionMeta.label}</span>
-          </div>
+          {/* 连接正常是常态，不占顶栏；仅在重连/断开等异常时提示。 */}
+          {connectionStatus !== "connected" && (
+            <div
+              className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2 text-[12px] ${connectionMeta.pillClass}`}
+              title={connectionMeta.label}
+            >
+              <span
+                className={`inline-block h-1.5 w-1.5 rounded-full ${connectionMeta.dotClass}`}
+              />
+              <span className="hidden md:inline">{connectionMeta.label}</span>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-1 text-[13px] text-[hsl(var(--foreground))]">
           <button
             type="button"
             className="grid h-8 w-8 place-items-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-            title={effectiveTheme === "dark" ? "切换到亮色" : "切换到暗色"}
-            onClick={() => setTheme(effectiveTheme === "dark" ? "light" : "dark")}
+            title={rightPanelCollapsed ? "显示文件区" : "隐藏文件区"}
+            aria-label={rightPanelCollapsed ? "显示文件区" : "隐藏文件区"}
+            onClick={() => {
+              const nextCollapsed = !rightPanelCollapsed
+              toggleRightPanel()
+              onRightPanelCollapsedChange?.(nextCollapsed, "user")
+            }}
           >
-            {effectiveTheme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+            <PanelRight size={16} />
           </button>
-          <button
-            type="button"
-            className="grid h-8 w-8 place-items-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
-            title={rightPanelCollapsed ? "显示右侧面板" : "隐藏右侧面板"}
-            onClick={toggleRightPanel}
-          >
-            {rightPanelCollapsed ? <PanelRightOpen size={15} /> : <PanelRightClose size={15} />}
-          </button>
-          <HeaderActions
-            avatarUrl={user?.avatar_url}
-            displayName={user?.display_name || user?.username}
-            bizRoleName={bizRoleName}
-            sessionId={activeSessionId}
-            sessionMemoryEnabled={session?.memory_enabled}
-            onLogout={logout}
-          />
         </div>
       </header>
       <SessionActionDialogs

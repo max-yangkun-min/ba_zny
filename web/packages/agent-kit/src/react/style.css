@@ -6,19 +6,19 @@
 
 :root {
   --background: 0 0% 100%;
-  --foreground: 0 0% 27%;
+  --foreground: 215 13% 15%;
   --card: 0 0% 100%;
-  --card-foreground: 0 0% 27%;
+  --card-foreground: 215 13% 15%;
   --popover: 0 0% 100%;
-  --popover-foreground: 0 0% 27%;
+  --popover-foreground: 215 13% 15%;
   --primary: 223 100% 54%;
   --primary-foreground: 0 0% 100%;
   --secondary: 220 100% 96%;
   --secondary-foreground: 220 40% 30%;
   --muted: 220 40% 95%;
-  --muted-foreground: 0 0% 50%;
+  --muted-foreground: 220 9% 52%;
   --accent: 220 100% 92%;
-  --accent-foreground: 0 0% 27%;
+  --accent-foreground: 215 13% 15%;
   --destructive: 0 100% 50%;
   --destructive-foreground: 0 0% 100%;
   --border: 220 20% 90%;
@@ -26,7 +26,7 @@
   --ring: 223 100% 54%;
   --radius: 0.4rem;
   --sidebar: 220 20% 97%;
-  --sidebar-foreground: 0 0% 27%;
+  --sidebar-foreground: 215 13% 15%;
 
   --sidebar-bg: 220 20% 97%;
   --sidebar-border: 220 20% 90%;
@@ -34,9 +34,9 @@
   --sidebar-item-active: 220 20% 90%;
 
   /* Message bubble colors */
-  --user-msg-bg: 220 20% 94%;
-  --user-msg-fg: 220 30% 30%;
-  --user-msg-border: 220 15% 85%;
+  --user-msg-bg: 220 9% 95%;
+  --user-msg-fg: 215 13% 15%;
+  --user-msg-border: 220 15% 88%;
 
   /* Header */
   --header-bg: 0 0% 100%;
@@ -82,33 +82,33 @@
 
 [data-theme="light"] {
   --background: 0 0% 100%;
-  --foreground: 0 0% 27%;
+  --foreground: 215 13% 15%;
   --card: 0 0% 100%;
-  --card-foreground: 0 0% 27%;
+  --card-foreground: 215 13% 15%;
   --primary: 223 100% 54%;
   --primary-foreground: 0 0% 100%;
   --secondary: 220 100% 96%;
   --secondary-foreground: 220 40% 30%;
   --muted: 220 40% 95%;
-  --muted-foreground: 0 0% 50%;
+  --muted-foreground: 220 9% 52%;
   --accent: 220 100% 92%;
-  --accent-foreground: 0 0% 27%;
+  --accent-foreground: 215 13% 15%;
   --destructive: 0 100% 50%;
   --destructive-foreground: 0 0% 100%;
   --border: 220 20% 90%;
   --input: 220 20% 96%;
   --ring: 223 100% 54%;
   --popover: 0 0% 100%;
-  --popover-foreground: 0 0% 27%;
+  --popover-foreground: 215 13% 15%;
   --sidebar: 220 20% 97%;
-  --sidebar-foreground: 0 0% 27%;
+  --sidebar-foreground: 215 13% 15%;
   --sidebar-bg: 220 20% 97%;
   --sidebar-border: 220 20% 90%;
   --sidebar-item-hover: 220 20% 93%;
   --sidebar-item-active: 220 20% 90%;
-  --user-msg-bg: 220 20% 94%;
-  --user-msg-fg: 220 30% 30%;
-  --user-msg-border: 220 15% 85%;
+  --user-msg-bg: 220 9% 95%;
+  --user-msg-fg: 215 13% 15%;
+  --user-msg-border: 220 15% 88%;
   --header-bg: 0 0% 100%;
 }
 
@@ -145,7 +145,7 @@
   background: hsl(var(--muted));
 }
 
-[data-theme="light"] .prose code {
+[data-theme="light"] .prose code:not(pre code) {
   color: hsl(var(--primary));
 }
 
@@ -362,6 +362,75 @@
   color: hsl(0 0% 10%);
 }
 
+/* --- chat markdown density: 收紧块间距，避免松散 ---------------- */
+/* typography 插件默认 p/li/heading 外边距偏大（1.25em/0.5em），聊天里读起来太松。
+   plain 选择器特异性高于插件的 :where()，可直接覆盖。 */
+.chat-prose p {
+  margin-top: 0.5em;
+  margin-bottom: 0.5em;
+}
+.chat-prose > p:first-child,
+.chat-prose > ul:first-child,
+.chat-prose > ol:first-child {
+  margin-top: 0;
+}
+.chat-prose > p:last-child,
+.chat-prose > ul:last-child,
+.chat-prose > ol:last-child {
+  margin-bottom: 0;
+}
+.chat-prose ul,
+.chat-prose ol {
+  margin-top: 0.4em;
+  margin-bottom: 0.4em;
+  padding-left: 1.4em;
+}
+.chat-prose li {
+  margin-top: 0.2em;
+  margin-bottom: 0.2em;
+}
+.chat-prose li p {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+.chat-prose ul ul,
+.chat-prose ol ol,
+.chat-prose ul ol,
+.chat-prose ol ul {
+  margin-top: 0.2em;
+  margin-bottom: 0.2em;
+}
+.chat-prose h1 {
+  font-size: 1.4em;
+  margin: 1em 0 0.5em;
+}
+.chat-prose h2 {
+  font-size: 1.2em;
+  margin: 1em 0 0.45em;
+}
+.chat-prose h3,
+.chat-prose h4 {
+  font-size: 1.05em;
+  margin: 0.9em 0 0.4em;
+}
+.chat-prose blockquote {
+  margin-top: 0.6em;
+  margin-bottom: 0.6em;
+}
+.chat-prose hr {
+  margin-top: 1.2em;
+  margin-bottom: 1.2em;
+}
+
+/* --- clickable controls: restore pointer cursor ------------------ */
+/* Tailwind v4 preflight 把 button 的 cursor 改成了 default；统一恢复手型。 */
+button:not(:disabled),
+[role="button"]:not([aria-disabled="true"]),
+summary,
+select:not(:disabled) {
+  cursor: pointer;
+}
+
 /* --- Shiki dual-theme: switch color variables by theme ---------- */
 .shiki,
 .shiki span {
@@ -487,6 +556,10 @@
    so classes like bg-background, text-muted-foreground work
    in streamdown, ai-elements, and other third-party components */
 @theme inline {
+  /* 本地字体（由宿主应用引入）。DM Sans 无中文字形，中文由 Noto Sans SC 承接。 */
+  --font-sans: "DM Sans", "Noto Sans SC", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, monospace;
+
   /* 字号尺度整体上调一档：对齐参考项目 skill_registry 的视觉密度
      （该项目 text-sm 主导 = 14px）。blade-agent 原本大量使用 text-xs，
      对财务/法务/产品经理等非技术用户偏小。
@@ -546,10 +619,12 @@
 body {
   background-color: hsl(var(--background));
   color: hsl(var(--foreground));
-  font-family: "Outfit", system-ui, sans-serif;
+  /* DM Sans 无中文字形，中文由 Noto Sans SC 承接（二者均为本地字体，由宿主应用引入）。 */
+  font-family: "DM Sans", "Noto Sans SC", system-ui, sans-serif;
   margin: 0;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
 ::selection {

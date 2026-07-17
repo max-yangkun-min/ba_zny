@@ -25,6 +25,9 @@ export interface CollabEditorProps {
   onQuote?: (payload: QuotePayload) => void
   /** WYSIWYG 初始化完成后回调，传出 TipTap 序列化后的内容，用于更新 baseline */
   onBaselineNormalized?: (normalizedContent: string) => void
+  /** 受控的预览/源码模式；传入时由外部（如文件区顶栏）接管切换，内置切换器隐藏 */
+  mode?: CollabEditorMode
+  onModeChange?: (mode: CollabEditorMode) => void
   /** 额外放入内置 header 右侧的操作按钮 */
   headerActions?: ReactNode
   /** 额外放入内置 header 左侧（文件路径旁）的状态标签 */

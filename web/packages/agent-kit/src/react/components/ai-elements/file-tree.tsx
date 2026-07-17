@@ -88,7 +88,7 @@ export const FileTree = ({
         role="tree"
         {...props}
       >
-        <div className="p-2">{children}</div>
+        <div className="px-1 py-1">{children}</div>
       </div>
     </FileTreeContext.Provider>
   );

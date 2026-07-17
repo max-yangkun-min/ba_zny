@@ -6,7 +6,7 @@ import {
   PanelGroup,
   PanelResizeHandle,
 } from "react-resizable-panels"
-import { PanelLeftClose, PanelLeftOpen } from "lucide-react"
+import { PanelLeft } from "lucide-react"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { UnifiedHeader } from "./UnifiedHeader"
 import { UnifiedSidebar } from "./UnifiedSidebar"
@@ -15,44 +15,86 @@ interface UnifiedShellProps {
   variant: "home" | "inner"
   showHeader?: boolean
   headerCenter?: ReactNode
+  sidebarMode?: SidebarMode
+  onSidebarModeChange?: (mode: SidebarMode, source: "user" | "system") => void
+  onRightPanelCollapsedChange?: (collapsed: boolean, source: "user" | "system") => void
   children: ReactNode
 }
+
+export type SidebarMode = "expanded" | "rail"
 
 export function UnifiedShell({
   variant,
   showHeader = true,
   headerCenter,
+  sidebarMode: controlledSidebarMode,
+  onSidebarModeChange,
+  onRightPanelCollapsedChange,
   children,
 }: UnifiedShellProps) {
   const sidebarRef = useRef<ImperativePanelHandle>(null)
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [internalSidebarMode, setInternalSidebarMode] = useState<SidebarMode>("expanded")
+  const sidebarMode = controlledSidebarMode ?? internalSidebarMode
+  const sidebarCollapsed = sidebarMode === "rail"
   const isCompactScreen = useMediaQuery("(max-width: 767px)")
   const wasCompactScreenRef = useRef(false)
   const desktopSidebarWasCollapsedRef = useRef(false)
+  // 程序化 collapse/expand（模式同步、窄屏适配）期间置位，
+  // 让 onCollapse/onExpand 能区分"用户拖拽把手"与"代码驱动"。
+  const isSyncingPanelRef = useRef(false)
 
   const toggleSidebar = useCallback(() => {
     const panel = sidebarRef.current
     if (!panel) return
+    const nextMode: SidebarMode = panel.isCollapsed() ? "expanded" : "rail"
+    isSyncingPanelRef.current = true
     if (panel.isCollapsed()) {
       panel.expand()
     } else {
       panel.collapse()
     }
-  }, [])
+    isSyncingPanelRef.current = false
+    if (controlledSidebarMode === undefined) {
+      setInternalSidebarMode(nextMode)
+    }
+    onSidebarModeChange?.(nextMode, "user")
+  }, [controlledSidebarMode, onSidebarModeChange])
 
   useEffect(() => {
     const panel = sidebarRef.current
     if (!panel) return
+    isSyncingPanelRef.current = true
+    if (sidebarMode === "rail" && !panel.isCollapsed()) {
+      panel.collapse()
+    } else if (sidebarMode === "expanded" && panel.isCollapsed()) {
+      panel.expand()
+    }
+    isSyncingPanelRef.current = false
+  }, [sidebarMode])
+
+  useEffect(() => {
+    const panel = sidebarRef.current
+    if (!panel) return
+    isSyncingPanelRef.current = true
     if (isCompactScreen) {
       if (!wasCompactScreenRef.current) {
         desktopSidebarWasCollapsedRef.current = panel.isCollapsed()
       }
       panel.collapse()
+      if (controlledSidebarMode === undefined) {
+        setInternalSidebarMode("rail")
+      }
+      onSidebarModeChange?.("rail", "system")
     } else if (wasCompactScreenRef.current && !desktopSidebarWasCollapsedRef.current) {
       panel.expand()
+      if (controlledSidebarMode === undefined) {
+        setInternalSidebarMode("expanded")
+      }
+      onSidebarModeChange?.("expanded", "system")
     }
+    isSyncingPanelRef.current = false
     wasCompactScreenRef.current = isCompactScreen
-  }, [isCompactScreen])
+  }, [controlledSidebarMode, isCompactScreen, onSidebarModeChange])
 
   return (
     <div className="flex h-screen w-full overflow-hidden bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
@@ -64,12 +106,27 @@ export function UnifiedShell({
           defaultSize={isCompactScreen ? 82 : 18}
           minSize={isCompactScreen ? 72 : 14}
           maxSize={isCompactScreen ? 90 : 34}
-          collapsedSize={0}
+          collapsedSize={4}
           collapsible
-          onCollapse={() => setSidebarCollapsed(true)}
-          onExpand={() => setSidebarCollapsed(false)}
+          onCollapse={() => {
+            if (controlledSidebarMode === undefined) {
+              setInternalSidebarMode("rail")
+            }
+            // 用户拖拽把手把面板收到折叠档：通知受控方，否则展开态侧栏被挤进图标栏宽度。
+            if (!isSyncingPanelRef.current) {
+              onSidebarModeChange?.("rail", "user")
+            }
+          }}
+          onExpand={() => {
+            if (controlledSidebarMode === undefined) {
+              setInternalSidebarMode("expanded")
+            }
+            if (!isSyncingPanelRef.current) {
+              onSidebarModeChange?.("expanded", "user")
+            }
+          }}
         >
-          <UnifiedSidebar variant={variant} />
+          <UnifiedSidebar variant={variant} mode={sidebarMode} onToggleMode={toggleSidebar} />
         </Panel>
         <PanelResizeHandle className="w-px cursor-col-resize bg-sidebar-border transition-colors hover:bg-[hsl(var(--ring)/0.6)]" />
         <Panel id="unified-shell-main" order={2} minSize={isCompactScreen ? 10 : 40}>
@@ -77,15 +134,14 @@ export function UnifiedShell({
             {showHeader && (
               <UnifiedHeader
                 centerContent={headerCenter}
-                sidebarCollapsed={sidebarCollapsed}
-                onToggleSidebar={toggleSidebar}
+                onRightPanelCollapsedChange={onRightPanelCollapsedChange}
               />
             )}
             <div className="flex-1 min-h-0">{children}</div>
           </div>
         </Panel>
       </PanelGroup>
-      {(isCompactScreen || sidebarCollapsed) && (
+      {isCompactScreen && sidebarCollapsed && (
         <button
           type="button"
           className="fixed left-3 top-3 z-40 grid h-9 w-9 place-items-center rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))]/95 text-[hsl(var(--muted-foreground))] shadow-lg backdrop-blur transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
@@ -93,7 +149,7 @@ export function UnifiedShell({
           aria-label={sidebarCollapsed ? "显示左侧栏" : "隐藏左侧栏"}
           onClick={toggleSidebar}
         >
-          {sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+          <PanelLeft size={16} />
         </button>
       )}
     </div>

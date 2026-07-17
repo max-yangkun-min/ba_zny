@@ -102,7 +102,8 @@ export function ModelSelector({
       >
         {isLoading ? (
           <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-        ) : (
+        ) : compact ? null : (
+          // compact 用于「+」菜单的「模型」行，行首已有图标，触发器内不再重复。
           <Sparkles size={14} aria-hidden="true" />
         )}
         <span className={`whitespace-nowrap text-xs ${compact ? "" : "max-w-[180px]"}`}>
@@ -121,7 +122,7 @@ export function ModelSelector({
         className="flex min-w-0 items-center gap-1 rounded-lg px-2.5 py-[5px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
         title={selectorTitle}
       >
-        <Sparkles size={14} aria-hidden="true" />
+        {compact ? null : <Sparkles size={14} aria-hidden="true" />}
         <span
           className={`min-w-0 truncate whitespace-nowrap text-xs ${
             compact ? "max-w-[120px]" : "max-w-[180px]"
