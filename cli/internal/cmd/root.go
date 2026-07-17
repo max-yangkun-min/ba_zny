@@ -25,6 +25,8 @@ func NewRoot() *cobra.Command {
 所有命令默认输出语义化文本；--json 输出 JSON；--jq <expr> 在 CLI 内裁剪字段，
 裁剪发生在进入 agent context 之前，可大幅减少 token。
 
+注意：blade daemon 是由平台自动启动和维护的内部运行时，不供智能体调用，也不能用于启动 Blade Agent 后端。
+
 环境变量：
   BLADE_API_URL    后端地址（沙盒内由后端自动注入）
   BLADE_API_TOKEN  个人 API token（沙盒内由后端自动注入）
