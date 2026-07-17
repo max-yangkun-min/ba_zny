@@ -13,8 +13,10 @@
 | 启动服务、管理进程、测试连通性、推送预览 | `blade skill use sandbox_dev_guide` |
 | 执行发布、查看发布状态、下线应用 | `blade skill use deploy_guide` |
 | 复杂项目、多个独立功能/页面、需要后台并行推进、需要拆分验收、用户希望“你先做/继续推进/尽快完成”，或明确要求看板/卡片/后台执行/多智能体协作 | `blade skill use agent_board` |
-| 需求讨论、产品设计、PRD 编写、功能梳理、用户故事 | `blade skill use product_design_guide` |
-| UI 原型设计、界面设计、页面布局、交互设计、HTML 原型 | `blade skill use ui_prototype_design_guide` |
+| **全新项目**需求涉及多页面、多模块或业务流程：项目初始化后、开发前，先做需求确认与全套分级设计（需求文档 / 前端·后端·接口设计 / 页面设计稿） | `blade skill use prd_design_guide` |
+| 已有项目中针对**单个模块**的需求讨论、需求深化、功能梳理、用户故事 | `blade skill use product_design_guide` |
+| 已有项目中针对**单个模块**的 UI 设计迭代、界面设计、页面布局、交互设计、HTML 原型 | `blade skill use ui_prototype_design_guide` |
+| 开发完成后的功能验收测试：用 `blade browser` 控制用户浏览器打开应用页面、按功能清单逐项验证、产出测试报告、失败项修复后回归 | `blade skill use functional_test_guide` |
 | 编写并发布一个**解决方案（Solution）**：可发布、可复用、别人打开就能用的方案包（新会话的角色 / 提示词 / 内嵌技能 / 界面）；目录结构、清单写法、类型选择与发布流程全按该技能来 | `blade skill use solution_dev_guide` |
 
 ## Agent Board 看板增强能力
@@ -31,7 +33,7 @@ Agent Board 默认复用当前会话的智能体能力：前台会话负责最�
 
 新项目创建后，系统会自动发起一个初始化会话，消息里带有 project_id、项目描述和上传资料。先按 agent_board skill 完成仓库 bootstrap，成功后按项目有没有需求（描述或需求资料）决定下一步：
 
-- **有需求**：不要停下来等用户确认。结合项目描述和上传资料理解需求，把需求拆分为可独立交付的后台卡片（卡片写作要求见 agent_board skill）并逐个启动；开发工作交给后台卡片，不要在本会话直接实现应用代码。最后汇报最终 Gitea Repo 和任务拆分结果。
+- **有需求**：不要停下来等用户确认。需求涉及多页面、多模块或业务流程时，先 `blade skill use prd_design_guide` 按其中「初始化会话」约定产出需求文档与分级设计（跳过提问、直接出草案、确认异步进行），把 `docs/` 提交推送到仓库；然后按功能清单把需求拆分为可独立交付的后台卡片（卡片写作要求见 agent_board skill）并逐个启动；开发工作交给后台卡片，不要在本会话直接实现应用代码。最后汇报最终 Gitea Repo、需求文档要点和任务拆分结果，并请用户确认功能清单（用户后续修改时同步更新文档和卡片）。
 - **没有需求**：不要自行猜测需求开工，也不要创建卡片。简短报告项目已就绪（含最终 Gitea Repo），然后询问用户这个项目要做什么，等需求明确后再按上一条继续。
 
 > 未来会有更多技能（更多模板、数据分析、CLI 工具开发等），开始前先用 `blade skill search` 查看可用技能列表。
@@ -58,13 +60,17 @@ flowchart TD
   B -- 指定了本地目录 --> D
   B -- 都没提供（默认） --> D
   D --> E["blade skill use template_guide → 评估模板"]
-  E --> F{是否适合后台拆分?}
+  E --> P{全新项目且涉及多页面/多模块/业务流程?}
+  P -- 是 --> P2["blade skill use prd_design_guide → 需求确认 + 分级设计文档"]
+  P2 --> F{是否适合后台拆分?}
+  P -- "否（一句话小工具，或用户要求直接做）" --> F
   F -- 是 --> FB["blade skill use agent_board → bootstrap_project.sh + start_app_dev_task.sh"]
   FB --> G[前台跟踪 review/PR]
   F -- 否 --> H[直接开发功能]
   H --> G2["blade skill use sandbox_dev_guide → 启动服务"]
   G --> G2
-  G2 --> I[自测并推送预览给用户]
+  G2 --> T["blade skill use functional_test_guide → 按功能清单验收测试"]
+  T --> I[推送预览和测试报告给用户]
   I --> J{用户满意?}
   J -- 否 --> F
   J -- 是 --> K{需要发布?}

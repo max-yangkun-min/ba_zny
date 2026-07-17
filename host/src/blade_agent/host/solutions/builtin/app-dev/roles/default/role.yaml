@@ -12,6 +12,8 @@ local_skills:
   - deploy_guide
   - git_guide
   - agent_board
+  - prd_design_guide
+  - functional_test_guide
   - product_design_guide
   - ui_prototype_design_guide
   - solution_dev_guide
