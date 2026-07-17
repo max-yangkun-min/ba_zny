@@ -17,6 +17,11 @@
 # workflow 覆盖为宿主 LAN 内的 Nexus 代理。与 cicd/Dockerfile.release 保持一致。
 ARG PYTHON_IMAGE=python:3.12-slim
 ARG DOTNET_SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:8.0
+ARG NODE_IMAGE=node:24-slim
+
+# ---- Node.js runtime -------------------------------------------------------
+# 与 CI 使用同一 LTS 大版本，避免 Debian 仓库中的旧版 Node.js 无法运行新版 pnpm。
+FROM ${NODE_IMAGE} AS node-runtime
 
 # ---- minimax-docx builder（独立 stage，缓存友好）-------------------------
 # 层 1: SDK 镜像本身（极少变）
@@ -44,11 +49,13 @@ ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
 ARG APT_HTTP_PROXY=
 ARG UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 ARG PYTHON_INDEX_TRUSTED_HOST=
+ARG NPM_CONFIG_REGISTRY=https://registry.npmmirror.com
 
 ARG APT_MIRROR
 ARG APT_HTTP_PROXY
 ARG UV_INDEX_URL
 ARG PYTHON_INDEX_TRUSTED_HOST
+ARG NPM_CONFIG_REGISTRY
 
 # pip 稳定性：增加超时与重试,缓解网络抖动导致的下载失败 / hash mismatch
 # 超时调大到 600s：内网 Nexus 代理回源大 wheel(如 nvidia-nccl-cu12 约 400MB)较慢,
@@ -108,6 +115,18 @@ RUN --mount=type=cache,id=blade-sandbox-corefonts,target=/var/cache/msttcorefont
     rm -rf /var/lib/apt/lists/* /tmp/apt-packages.txt; \
     step_end="$(date +%s)"; \
     echo "sandbox build step done: apt packages $(date -Is) elapsed=$((step_end - step_start))s"
+
+# 官方 Node.js 镜像已提供与当前架构匹配的二进制及 npm；仅复制所需文件，避免覆盖
+# Python 基础镜像中 /usr/local 下的其他工具。
+COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+COPY --from=node-runtime /usr/local/bin/npm /usr/local/bin/npm
+COPY --from=node-runtime /usr/local/bin/npx /usr/local/bin/npx
+COPY --from=node-runtime /usr/local/lib/node_modules /usr/local/lib/node_modules
+
+# 与仓库前端工具链保持一致。通过 npm 安装而非 Corepack，兼容内网 Nexus npm 代理。
+RUN npm install -g pnpm@10.33.0 --registry="${NPM_CONFIG_REGISTRY}" && \
+    node --version && \
+    pnpm --version
 
 RUN set -e; \
     step_start="$(date +%s)"; \
