@@ -338,6 +338,7 @@ class Engine(
                 self._execution_runtime, "sandbox_agents_md_for_session", None
             ),
             builtin_skills=self._builtin_skills,
+            builtin_skills_resolver=self._prompt_builtin_skills_for_session,
             session_access_host_resolver=self._resolve_session_access_host,
         )
         mark_stage("chat_orchestrator")
@@ -418,6 +419,40 @@ class Engine(
         self._daemon_registry = daemon_registry
         self._daemon_store = daemon_store
         self._session_runtime_index = session_runtime_index
+        if self._skill_use_service is not None:
+            self._skill_use_service.set_session_skill_sync(
+                self._sync_daemon_session_skills_async
+            )
+
+    def _prompt_builtin_skills_for_session(self, session_id: str) -> list[Any]:
+        sri = getattr(self, "_session_runtime_index", None)
+        binding = sri.get(session_id) if sri is not None else None
+        if binding is not None and binding.runtime_type == "daemon":
+            return []
+        return list(self._builtin_skills)
+
+    async def _sync_daemon_session_skills_async(self, session_id: str) -> None:
+        sri = getattr(self, "_session_runtime_index", None)
+        registry = getattr(self, "_daemon_registry", None)
+        binding = sri.get(session_id) if sri is not None else None
+        if (
+            binding is None
+            or binding.runtime_type != "daemon"
+            or not binding.daemon_id
+            or registry is None
+        ):
+            return
+        from .daemon_skill_sync import sync_session_skills_to_daemon
+
+        await sync_session_skills_to_daemon(
+            daemon_registry=registry,
+            daemon_id=binding.daemon_id,
+            session_id=session_id,
+            workspace=self._session_manager.sandbox_workspace_for_session(session_id),
+        )
+
+    def sync_daemon_session_skills(self, session_id: str) -> None:
+        self._run_async_blocking(self._sync_daemon_session_skills_async(session_id))
 
     def ensure_daemon_session_path(self, session_id: str) -> None:
         """如果 session 绑定了 daemon，提前注册展示路径。"""

@@ -522,6 +522,7 @@ class _RecordingChatOrchestrator:
 async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     captured: dict[str, Any] = {}
     session_llm_calls: list[tuple[str, str | None]] = []
+    builtin_resolver_calls: list[str] = []
 
     async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
         captured.update(kwargs)
@@ -549,6 +550,10 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
         memory_store=memory_store,
         session_llm_factory=session_llm_factory,
         solution_registry=SolutionRegistry.scan_builtin(),
+        builtin_skills=[SimpleNamespace(skill_id="builtin/demo")],
+        builtin_skills_resolver=lambda session_id: (
+            builtin_resolver_calls.append(session_id) or []
+        ),
     )
 
     result = await orchestrator.chat(
@@ -634,6 +639,9 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
     assert prompt_builder.build_calls[0]["template"] is None
     assert prompt_builder.build_calls[0]["solution"].id == "general_chat"
     assert prompt_builder.build_calls[0]["mode"].id == ModeId.EXECUTING
+    assert prompt_builder.build_calls[0]["skills"] == ["skill-a"]
+    assert "builtin/demo" not in prompt_builder.build_calls[0]["skills"]
+    assert builtin_resolver_calls == ["session-1"]
     assert memory_store.increment_calls == [[9]]
 
 

@@ -165,7 +165,16 @@ async def test_hub_use_registers_legacy_tools_runtime(tmp_path: Path) -> None:
     _write_skill(session_root, Path("org") / "demo", "org/demo")
     registry = SkillRegistry((), registry_url="https://skills.example")
 
-    payload = await _service(tmp_path, registry).use_hub_skill("s1", "org/demo")
+    synced: list[str] = []
+
+    async def sync(session_id: str) -> None:
+        synced.append(session_id)
+
+    payload = await _service(
+        tmp_path,
+        registry,
+        session_skill_sync=sync,
+    ).use_hub_skill("s1", "org/demo")
 
     assert payload["skill_id"] == "org/demo"
     assert payload["path"].endswith("/s1/.agents/skills/org/demo/SKILL.md")
@@ -173,6 +182,7 @@ async def test_hub_use_registers_legacy_tools_runtime(tmp_path: Path) -> None:
     assert payload["mcp"]["invoke"].startswith("mcp2cli @")
     assert "content" not in payload
     assert "tools" not in payload
+    assert synced == ["s1"]
 
 
 @pytest.mark.asyncio
@@ -310,6 +320,7 @@ async def test_update_skill_refreshes_native_mcp_runtime(
     skill_dir = _write_skill(session_root, Path("org") / "demo", "org/demo")
     registry = SkillRegistry((), registry_url="https://skills.example")
     installs: list[tuple[str, Path, object]] = []
+    synced: list[str] = []
 
     def update(current, root, *, registry_token=None):  # noqa: ANN001
         del current, registry_token
@@ -324,18 +335,26 @@ async def test_update_skill_refreshes_native_mcp_runtime(
     async def install(meta, directory, runtime):  # noqa: ANN001
         installs.append((meta.skill_id, directory, runtime))
 
+    async def sync(session_id: str) -> None:
+        synced.append(session_id)
+
     monkeypatch.setattr(registry, "update_session_skill", update)
     monkeypatch.setattr(
         "blade_agent.host.skills.use_service.install_skill_deps",
         install,
     )
 
-    payload = await _service(tmp_path, registry).update_skill("s1", "org/demo")
+    payload = await _service(
+        tmp_path,
+        registry,
+        session_skill_sync=sync,
+    ).update_skill("s1", "org/demo")
 
     assert payload["updated"] is True
     assert payload["mcp"]["type"] == "mcp_stdio"
     assert payload["mcp"]["invoke"].startswith("mcp2cli @")
     assert installs == [("org/demo", skill_dir, None)]
+    assert synced == ["s1"]
 
 
 @pytest.mark.asyncio

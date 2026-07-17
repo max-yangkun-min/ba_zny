@@ -7,7 +7,7 @@ import json
 import logging
 import shlex
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -147,6 +147,7 @@ class SkillUseService:
         env_resolver: EnvResolver | None = None,
         event_handler_resolver: Callable[[str], EventHandler | None] | None = None,
         builtin_skills: list[SkillMeta] | None = None,
+        session_skill_sync: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self._kernel = SkillKernel(
             skill_registry,
@@ -167,6 +168,21 @@ class SkillUseService:
         self._builtin_skills = list(builtin_skills or [])
         self._registry_allowed_resolver = registry_allowed_resolver
         self._event_handler_resolver = event_handler_resolver
+        self._session_skill_sync = session_skill_sync
+
+    def set_session_skill_sync(
+        self,
+        sync: Callable[[str], Awaitable[None]] | None,
+    ) -> None:
+        self._session_skill_sync = sync
+
+    async def _sync_materialized_skills(self, session_id: str) -> None:
+        if self._session_skill_sync is None:
+            return
+        try:
+            await self._session_skill_sync(session_id)
+        except Exception as exc:
+            raise SkillExecutionError(f"同步 Skill 到 daemon 失败：{exc}") from exc
 
     def search(self, session_id: str, query: str, *, limit: int = 10) -> dict[str, Any]:
         q = query.strip()
@@ -322,6 +338,7 @@ class SkillUseService:
                 loop_name=context.loop_name,
                 skill_ids=[meta.skill_id],
             )
+        await self._sync_materialized_skills(session_id)
         return await self._use_payload(
             session_id=session_id,
             requested=requested,
@@ -382,6 +399,8 @@ class SkillUseService:
             raise SkillExecutionError(
                 f"无法从 Blade Hub 获取 Skill '{current.skill_id}' 的最新版本"
             )
+
+        await self._sync_materialized_skills(session_id)
 
         emit(
             context.event_handler,

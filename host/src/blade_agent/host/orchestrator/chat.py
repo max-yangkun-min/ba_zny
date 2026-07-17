@@ -157,6 +157,7 @@ class ChatOrchestrator:
         sandbox_agents_md_resolver: Callable[[str], Awaitable[str | None]]
         | None = None,
         builtin_skills: list | None = None,
+        builtin_skills_resolver: Callable[[str], list] | None = None,
         session_access_host_resolver: Callable[[str], Any | None] | None = None,
         profile: Any | None = None,
         model_profile_resolver: Callable[[str | None], Any] | None = None,
@@ -197,6 +198,7 @@ class ChatOrchestrator:
         self._env_resolver = env_resolver
         self._sandbox_agents_md_resolver = sandbox_agents_md_resolver
         self._builtin_skills = list(builtin_skills or [])
+        self._builtin_skills_resolver = builtin_skills_resolver
         self._session_access_host_resolver = session_access_host_resolver
         self._port_allocator: Callable[[str], Any] | None = None
         self._running_tasks: dict[str, asyncio.Task[ChatResult]] = {}
@@ -573,6 +575,11 @@ class ChatOrchestrator:
             else None
         )
         sandbox_agents_md = await agents_md_task if agents_md_task is not None else None
+        prompt_builtin_skills = (
+            self._builtin_skills_resolver(session_info.id)
+            if self._builtin_skills_resolver is not None
+            else self._builtin_skills
+        )
         # _build_prompt 内部含 mem0 向量检索（embedding 推理 + Chroma 查询）、技能语义
         # 搜索、Jinja2 渲染，均为同步 CPU/IO 操作，包一层线程池避免卡住事件循环。
         stage_started = time.monotonic()
@@ -592,7 +599,7 @@ class ChatOrchestrator:
             registry_token=request.registry_token,
             registry_allowed=registry_allowed,
             sandbox_agents_md=sandbox_agents_md,
-            builtin_skills=self._builtin_skills,
+            builtin_skills=prompt_builtin_skills,
             headless=request.headless,
             output_schema=request.output_schema,
             compaction_enabled=compaction_enabled,

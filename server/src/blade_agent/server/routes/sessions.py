@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, model_validator
 
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
+from blade_agent.host.daemon_skill_sync import sync_session_skills_to_daemon
 from blade_agent.host.example_sessions import ensure_user_examples_imported
 from blade_agent.host.sessions import TemplateId
 from blade_agent.host.solutions.constants import GENERAL_CHAT_SOLUTION_ID
@@ -398,6 +399,19 @@ async def create_session(body: CreateSessionRequest, user_id: str = Depends(get_
                 if not isinstance(result, dict) or not result.get("workspace_path"):
                     raise HTTPException(502, "daemon 未返回会话工作目录")
                 workspace_path = str(result["workspace_path"])
+                session_manager = getattr(engine, "session_manager", None)
+                workspace_resolver = getattr(
+                    session_manager, "sandbox_workspace_for_session", None
+                )
+                if callable(workspace_resolver):
+                    workspace = workspace_resolver(session_id)
+                    if isinstance(workspace, (str, Path)):
+                        await sync_session_skills_to_daemon(
+                            daemon_registry=registry,
+                            daemon_id=runtime_daemon_id,
+                            session_id=session_id,
+                            workspace=workspace,
+                        )
             except HTTPException:
                 await engine.delete_session_async(session_id)
                 raise
