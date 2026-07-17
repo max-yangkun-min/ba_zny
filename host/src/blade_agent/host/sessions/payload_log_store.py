@@ -77,6 +77,7 @@ class PayloadLogStore:
         self._workers: dict[str, asyncio.Task[None]] = {}
         self._drain_tasks: dict[str, asyncio.Task[None]] = {}
         self._blocked_sessions: set[str] = set()
+        self._block_counts: dict[str, int] = {}
         self._lock = asyncio.Lock()
         self._sessionmaker = db.get_sessionmaker(self._db_path)
         if db.is_sqlite(self._db_path):
@@ -189,6 +190,7 @@ class PayloadLogStore:
     async def block_session(self, session_id: str) -> None:
         async with self._lock:
             self._blocked_sessions.add(session_id)
+            self._block_counts[session_id] = self._block_counts.get(session_id, 0) + 1
             drain_task = self._drain_tasks.get(session_id)
             if drain_task is None:
                 drain_task = asyncio.create_task(self.close_session(session_id))
@@ -196,7 +198,11 @@ class PayloadLogStore:
                 drain_task.add_done_callback(
                     lambda done, sid=session_id: self._forget_drain_task(sid, done)
                 )
-        await asyncio.shield(drain_task)
+        try:
+            await asyncio.shield(drain_task)
+        except asyncio.CancelledError:
+            await drain_task
+            raise
 
     def _forget_drain_task(self, session_id: str, task: asyncio.Task[None]) -> None:
         if self._drain_tasks.get(session_id) is task:
@@ -204,7 +210,12 @@ class PayloadLogStore:
 
     async def unblock_session(self, session_id: str) -> None:
         async with self._lock:
-            self._blocked_sessions.discard(session_id)
+            remaining = self._block_counts.get(session_id, 0) - 1
+            if remaining > 0:
+                self._block_counts[session_id] = remaining
+            else:
+                self._block_counts.pop(session_id, None)
+                self._blocked_sessions.discard(session_id)
 
     async def purge_blocked_session(self, session_id: str) -> None:
         await asyncio.to_thread(self._purge_session_sync, session_id)

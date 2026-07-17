@@ -285,6 +285,41 @@ async def test_concurrent_blocks_share_session_drain(
 
 
 @pytest.mark.asyncio
+async def test_cancelled_block_waits_for_shared_drain_and_keeps_other_block(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    store = PayloadLogStore.for_workspace(tmp_path)
+    drain_started = asyncio.Event()
+    release_drain = asyncio.Event()
+
+    async def controlled_drain(_session_id: str) -> None:
+        drain_started.set()
+        await release_drain.wait()
+
+    monkeypatch.setattr(store, "close_session", controlled_drain)
+    first = asyncio.create_task(store.block_session("s1"))
+    await drain_started.wait()
+    second = asyncio.create_task(store.block_session("s1"))
+    await asyncio.sleep(0)
+
+    first.cancel()
+    await asyncio.sleep(0)
+    assert not first.done()
+    assert not second.done()
+
+    release_drain.set()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    await second
+
+    await store.unblock_session("s1")
+    assert "s1" in store._blocked_sessions
+    await store.unblock_session("s1")
+    assert "s1" not in store._blocked_sessions
+
+
+@pytest.mark.asyncio
 async def test_payload_logging_client_excludes_cancelled_calls_from_stats(
     tmp_path: Path,
 ) -> None:
