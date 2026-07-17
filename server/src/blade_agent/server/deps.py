@@ -834,21 +834,22 @@ def ensure_user_pat(user_id: str, *, bearer_token: str | None = None) -> bool:
     store = _api_key_store
     if store is None:
         return False
-    if store.first_active_v3_plaintext(user_id) is not None:
-        return False
-    plaintext = _mint_session_pat(user_id, bearer_token=bearer_token)
-    if not plaintext:
-        return False
-    try:
-        store.create_with_plaintext(user_id, AUTO_CREATED_KEY_NAME, plaintext)
-        logger.info("auto-created PAT for user %s", user_id)
-        return True
-    except (ApiKeyQuotaExceeded, ApiKeyAlreadyExists) as exc:
-        logger.warning("ensure_user_pat skipped for user %s: %s", user_id, exc)
-        return False
-    except Exception:
-        logger.warning("ensure_user_pat failed for user %s", user_id, exc_info=True)
-        return False
+    with _pat_mint_lock(user_id):
+        if store.first_active_v3_plaintext(user_id) is not None:
+            return False
+        plaintext = _mint_session_pat(user_id, bearer_token=bearer_token)
+        if not plaintext:
+            return False
+        try:
+            store.create_with_plaintext(user_id, AUTO_CREATED_KEY_NAME, plaintext)
+            logger.info("auto-created PAT for user %s", user_id)
+            return True
+        except (ApiKeyQuotaExceeded, ApiKeyAlreadyExists) as exc:
+            logger.warning("ensure_user_pat skipped for user %s: %s", user_id, exc)
+            return False
+        except Exception:
+            logger.warning("ensure_user_pat failed for user %s", user_id, exc_info=True)
+            return False
 
 
 def ensure_all_users_have_pat() -> int:

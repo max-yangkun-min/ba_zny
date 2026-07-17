@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import threading
+import time
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -496,6 +497,41 @@ def test_concurrent_registry_pat_requests_mint_one_persisted_key(
 
     assert mint_count == 1
     assert len(set(tokens)) == 1
+    assert deps.get_api_key_store().active_count("user-1") == 1
+
+
+def test_automatic_pat_creation_paths_share_user_lock(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    _make_client(tmp_path)
+    user_db = deps.get_user_db()
+    user_db.create_oauth_user("user-1", user_id="user-1")
+    mint_count = 0
+    mint_count_lock = threading.Lock()
+
+    def mint(*_args, **_kwargs):
+        nonlocal mint_count
+        with mint_count_lock:
+            mint_count += 1
+            sequence = mint_count
+        time.sleep(0.02)
+        return f"{KEY_V3_PREFIX}{sequence:032d}"
+
+    monkeypatch.setattr(deps, "_mint_session_pat", mint)
+    calls = [
+        lambda: deps.ensure_user_pat("user-1", bearer_token="browser-token"),
+        lambda: deps.get_registry_pat_for_user(
+            "user-1",
+            bearer_token="browser-token",
+        ),
+    ] * 4
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+        results = [executor.submit(call) for call in calls]
+        for result in results:
+            result.result()
+
+    assert mint_count == 1
     assert deps.get_api_key_store().active_count("user-1") == 1
 
 
