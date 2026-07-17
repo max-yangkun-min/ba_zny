@@ -274,6 +274,7 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
         ),
         user_workspace=lambda session_id: tmp_path,
         sandbox_workspace_for_session=lambda session_id: tmp_path,
+        working_directory=lambda session_id: tmp_path,
         context_builder=lambda session_id: SimpleNamespace(
             build_llm_context=lambda: []
         ),
@@ -385,6 +386,7 @@ async def test_spawn_fork_agent_appends_child_pause_entry_when_child_pauses(
         ),
         user_workspace=lambda session_id: tmp_path,
         sandbox_workspace_for_session=lambda session_id: tmp_path,
+        working_directory=lambda session_id: tmp_path,
         context_builder=lambda session_id: SimpleNamespace(
             build_llm_context=lambda: []
         ),
