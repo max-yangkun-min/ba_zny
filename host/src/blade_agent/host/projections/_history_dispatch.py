@@ -387,12 +387,19 @@ def build_turns_from_history(
                 continue
             if tool_call.tool_name.split(":", 1)[-1] != "AskUserQuestion":
                 continue
+            if tool_call.status in {"error", "cancelled"}:
+                continue
+            pause_arguments = _parse_tool_arguments(tool_call.arguments)
+            if isinstance(tool_call.result, str):
+                result_arguments = _parse_tool_arguments(tool_call.result)
+                if isinstance(result_arguments.get("questions"), list):
+                    pause_arguments["questions"] = result_arguments["questions"]
             _apply_ask_user_pause_to_turn(
                 turn=root_turn,
                 pause_tool_data={
                     "name": tool_call.tool_name,
                     "tool_call_id": tool_call.id,
-                    "arguments": _parse_tool_arguments(tool_call.arguments),
+                    "arguments": pause_arguments,
                 },
                 tool_call_id=tool_call.id,
                 child_loop_name="",

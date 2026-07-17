@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from blade_agent.host.projections import PatchEnvelope, ProjectionBuilder, TurnProjection
 
 from tests.projection_fixtures import FakeHistoryStore, event
@@ -55,6 +57,94 @@ def test_from_history_root_ask_user_pause() -> None:
 
     builder.bootstrap(history)
     assert builder._latest_turns["root"].tool_calls[0].status == "awaiting_answer"
+
+
+def test_from_history_does_not_restore_failed_root_ask_user() -> None:
+    history = FakeHistoryStore(
+        [
+            {
+                "id": "root1",
+                "kind": "message",
+                "loop_name": "root",
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "ask-root-1",
+                            "function": {
+                                "name": "AskUserQuestion",
+                                "arguments": '{"questions":"not an array"}',
+                            },
+                        }
+                    ],
+                },
+            },
+            {
+                "id": "tool1",
+                "kind": "message",
+                "loop_name": "root",
+                "message": {
+                    "role": "tool",
+                    "tool_call_id": "ask-root-1",
+                    "content": '{"error":"questions 必须是数组"}',
+                },
+            },
+        ]
+    )
+
+    turns = ProjectionBuilder().from_history(history)
+
+    assert turns[0].tool_calls[0].status == "error"
+    assert turns[0].tool_calls[0].result == '{"error":"questions 必须是数组"}'
+
+
+def test_from_history_restores_repaired_root_ask_user_from_tool_result() -> None:
+    normalized_result = (
+        '{"questions":[{"question":"当前没有\\"新闻情报查询\\"技能，如何继续？",'
+        '"options":[{"label":"继续","description":"改用其他方式"},'
+        '{"label":"取消","description":"暂不继续"}]}]}'
+    )
+    history = FakeHistoryStore(
+        [
+            {
+                "id": "root1",
+                "kind": "message",
+                "loop_name": "root",
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "ask-root-1",
+                            "function": {
+                                "name": "AskUserQuestion",
+                                "arguments": (
+                                    '{"description":"确认后续方式","questions":'
+                                    '"[{\\"question\\":\\"当前没有\\"新闻情报查询\\"技能，如何继续？\\"}]"}'
+                                ),
+                            },
+                        }
+                    ],
+                },
+            },
+            {
+                "id": "tool1",
+                "kind": "message",
+                "loop_name": "root",
+                "message": {
+                    "role": "tool",
+                    "tool_call_id": "ask-root-1",
+                    "content": normalized_result,
+                },
+            },
+        ]
+    )
+
+    turns = ProjectionBuilder().from_history(history)
+
+    assert turns[0].tool_calls[0].status == "awaiting_answer"
+    assert json.loads(turns[0].tool_calls[0].result) == json.loads(normalized_result)
 
 
 def test_bootstrap_pending_child_pauses_from_history() -> None:

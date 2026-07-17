@@ -247,6 +247,130 @@ describe("projectHistory", () => {
       result: null,
     })
   })
+
+  it("does not reopen an ask-user tool after a later user message", () => {
+    const payload = JSON.stringify({
+      questions: [{ question: "需要哪类帮助？", options: [] }],
+    })
+    const turns = projectHistory([
+      {
+        id: "ask-turn",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          tool_calls: [
+            {
+              id: "ask-root-1",
+              function: { name: "AskUserQuestion", arguments: payload },
+            },
+          ],
+        },
+      },
+      {
+        id: "ask-result",
+        kind: "message",
+        loop_name: "root",
+        message: { role: "tool", tool_call_id: "ask-root-1", content: payload },
+      },
+      {
+        id: "plain-answer",
+        kind: "message",
+        loop_name: "root",
+        message: { role: "user", content: "改用其他方式" },
+      },
+    ])
+
+    expect(turns[0]?.tool_calls[0]).toMatchObject({ status: "done" })
+  })
+
+  it("does not reopen a failed ask-user tool", () => {
+    const turns = projectHistory([
+      {
+        id: "ask-turn",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          tool_calls: [
+            {
+              id: "ask-root-1",
+              function: {
+                name: "AskUserQuestion",
+                arguments: JSON.stringify({ questions: "not an array" }),
+              },
+            },
+          ],
+        },
+      },
+      {
+        id: "ask-result",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "tool",
+          tool_call_id: "ask-root-1",
+          content: JSON.stringify({ error: "questions 必须是数组" }),
+        },
+      },
+    ])
+
+    expect(turns[0]?.tool_calls[0]).toMatchObject({
+      status: "error",
+      result: JSON.stringify({ error: "questions 必须是数组" }),
+    })
+  })
+
+  it("restores repaired questions from a successful tool result", () => {
+    const questions = [
+      {
+        question: '当前没有"新闻情报查询"技能，如何继续？',
+        options: [
+          { label: "使用其他方式", description: "改用网络搜索" },
+          { label: "取消任务", description: "暂不继续" },
+        ],
+      },
+    ]
+    const resultPayload = JSON.stringify({ questions })
+    const turns = projectHistory([
+      {
+        id: "ask-turn",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          tool_calls: [
+            {
+              id: "ask-root-1",
+              function: {
+                name: "AskUserQuestion",
+                arguments: JSON.stringify({
+                  description: "确认后续方式",
+                  questions:
+                    '[{"question":"当前没有"新闻情报查询"技能，如何继续？","options":[]}]',
+                }),
+              },
+            },
+          ],
+        },
+      },
+      {
+        id: "ask-result",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "tool",
+          tool_call_id: "ask-root-1",
+          content: resultPayload,
+        },
+      },
+    ])
+
+    expect(turns[0]?.tool_calls[0]).toMatchObject({
+      status: "awaiting_answer",
+      result: resultPayload,
+    })
+  })
 })
 
 describe("ClientProjectionBuilder", () => {

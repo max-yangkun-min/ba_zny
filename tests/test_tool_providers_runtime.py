@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -51,6 +52,38 @@ async def test_builtin_tool_provider_excludes_artifact_and_reads_plan(tmp_path: 
     assert json.loads(ask_result.output)["questions"][0]["question"] == "继续吗？"
     assert handler.events == []
     assert json.loads(exit_result.output)["plan"] == "title: demo\n"
+
+
+@pytest.mark.asyncio
+async def test_builtin_ask_user_repairs_stringified_questions_and_pauses_with_normalized_data(
+    tmp_path: Path,
+) -> None:
+    provider = BuiltinToolProvider()
+    questions = """
+    [{"question": "当前没有"新闻情报查询"技能，如何继续？", "options": [
+      {"label": "使用其他方式", "description": "改用网络搜索"},
+      {"label": "取消任务", "description": "暂不继续"}
+    ], "multiSelect": false}]
+    """
+
+    result = await provider.call_tool(
+        "AskUserQuestion",
+        {"description": "确认后续方式", "questions": questions},
+        context=replace(_context(tmp_path), tool_call_id="ask-1"),
+    )
+
+    assert result.is_error is False
+    assert json.loads(result.output)["questions"][0]["question"] == (
+        '当前没有"新闻情报查询"技能，如何继续？'
+    )
+    assert result.pause == {
+        "name": "builtin:AskUserQuestion",
+        "arguments": {
+            "description": "确认后续方式",
+            "questions": json.loads(result.output)["questions"],
+        },
+        "tool_call_id": "ask-1",
+    }
 
 
 @pytest.mark.asyncio

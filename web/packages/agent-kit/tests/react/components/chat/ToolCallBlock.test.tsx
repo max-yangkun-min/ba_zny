@@ -89,6 +89,26 @@ describe("ToolCallBlock", () => {
     expect(html).toContain("ask-broken")
   })
 
+  it("renders an accurate failure message for rejected ask-user payloads", () => {
+    const html = renderToolCall(
+      <ToolCallBlock
+        toolCall={{
+          id: "ask-error",
+          name: "AskUserQuestion",
+          arguments: JSON.stringify({ questions: "not an array" }),
+          result: JSON.stringify({ error: "questions 必须是数组" }),
+          status: "error",
+        }}
+        sessionId="session-1"
+        sessionStatus="completed"
+      />,
+    )
+
+    expect(html).toContain("这次提问未能生成")
+    expect(html).toContain("当前没有等待你回答")
+    expect(html).not.toContain("版本不兼容")
+  })
+
   it("renders read skill display name for completed tool calls", () => {
     const html = renderToolCall(
       <ToolCallBlock

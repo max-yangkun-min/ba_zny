@@ -158,6 +158,16 @@ export function ToolCallBlock({
         </div>
       )
     }
+    if (toolCall.status === "error") {
+      return (
+        <div className="ml-4 max-w-lg rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-[hsl(var(--foreground))]">
+          <div className="font-semibold">这次提问未能生成</div>
+          <div className="mt-1 text-xs leading-5 text-[hsl(var(--muted-foreground))]">
+            提问选项的格式不正确，当前没有等待你回答。请让智能体重新提问。
+          </div>
+        </div>
+      )
+    }
     if (toolCall.status === "pending") {
       return (
         <div className="ml-4 flex max-w-lg items-center gap-2 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 text-sm text-[hsl(var(--muted-foreground))]">

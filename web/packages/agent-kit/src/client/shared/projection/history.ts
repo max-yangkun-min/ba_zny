@@ -78,6 +78,7 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
       }
       turns.push(turn)
       if (role === "assistant") latestAssistantByLoop.set(loopId, turn)
+      if (role === "user") latestAssistantByLoop.delete(loopId)
       for (const toolCall of toolCalls) toolOwners.set(toolCall.id, turn)
       continue
     }
@@ -186,12 +187,13 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
       if (answeredToolCallIds.has(toolCall.id)) continue
       const normalizedName = toolCall.tool_name.split(":").pop()
       if (normalizedName !== "AskUserQuestion") continue
+      if (toolCall.status === "error" || toolCall.status === "cancelled") continue
       applyAskUserPauseToTurn(
         rootTurn,
         {
           name: toolCall.tool_name,
           tool_call_id: toolCall.id,
-          arguments: parseToolArguments(toolCall.arguments),
+          arguments: buildAskUserPauseArguments(toolCall),
         },
         toolCall.id,
         "",
@@ -201,6 +203,16 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
     }
   }
   return turns
+}
+
+function buildAskUserPauseArguments(toolCall: ToolCallProjection): Record<string, unknown> {
+  const argumentsPayload = parseToolArguments(toolCall.arguments)
+  if (typeof toolCall.result !== "string") return argumentsPayload
+  const resultPayload = parseToolArguments(toolCall.result)
+  if (Array.isArray(resultPayload.questions)) {
+    return { ...argumentsPayload, questions: resultPayload.questions }
+  }
+  return argumentsPayload
 }
 
 function parseToolArguments(value: string): Record<string, unknown> {
