@@ -204,6 +204,7 @@ function PayloadRenderer({
   const messages = payload.request_body.messages ?? []
   const tools = payload.request_body.tools ?? []
   const [copied, setCopied] = useState(false)
+  const [showRawRequest, setShowRawRequest] = useState(false)
 
   async function copyRequestBody() {
     try {
@@ -252,13 +253,18 @@ function PayloadRenderer({
           </button>
         </div>
       </div>
-      <details className="rounded-md border border-[hsl(var(--border))]">
+      <details
+        className="rounded-md border border-[hsl(var(--border))]"
+        onToggle={(event) => setShowRawRequest(event.currentTarget.open)}
+      >
         <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-[hsl(var(--foreground))]">
           原始请求 JSON
         </summary>
-        <pre className="max-h-[70vh] overflow-auto border-t border-[hsl(var(--border))] bg-[hsl(var(--muted))]/30 p-3 font-mono text-xs leading-relaxed text-[hsl(var(--foreground))]">
-          {formatJson(payload.request_body)}
-        </pre>
+        {showRawRequest ? (
+          <pre className="max-h-[70vh] overflow-auto border-t border-[hsl(var(--border))] bg-[hsl(var(--muted))]/30 p-3 font-mono text-xs leading-relaxed text-[hsl(var(--foreground))]">
+            {formatJson(payload.request_body)}
+          </pre>
+        ) : null}
       </details>
       {messages.map((message, index) => (
         <MessageBlock
