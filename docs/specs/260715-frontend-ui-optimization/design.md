@@ -302,3 +302,132 @@ pnpm lint
 pnpm typecheck
 pnpm --filter @agent/web build
 ```
+
+---
+
+# 第二阶段设计：主聊天界面风格重构（2026-07-16）
+
+> 本章基于新原型 `主聊天界面风格优化.dc.html`，并落实 `requirements.md` 的四项决策。
+> 与本文档第 1～11 章冲突时，**以本章为准**（主要冲突：视觉密度、页面隔离策略）。
+
+## 12. 基准变化
+
+| 维度 | 一阶段（已实现） | 二阶段（本章） |
+|---|---|---|
+| 方向 | 紧凑（Manus 密度） | 舒适（新原型） |
+| 字体 | Outfit / JetBrains Mono，中文回退 system-ui | DM Sans / Noto Sans SC / Geist Mono，全部本地化 |
+| 隔离 | 页面变体 `density="compact"`，不影响其他页面 | 全局统一，直接改共享组件默认值，移除 `compact` |
+| 文件区 | 有文件即自动展开 | 按文件数量阈值决定；少量文件只给卡片 |
+
+## 13. 字体本地化
+
+### 13.1 方案
+
+沿用现有 `web/apps/web/public/fonts/fonts.css` 的模式：`@font-face` + `unicode-range`，
+`src` 指向 `/fonts/*.woff2`，由 `src/app.css` 顶部 `@import url("/fonts/fonts.css")` 引入。
+
+获取方式：用带现代浏览器 UA 的请求拉取 Google Fonts `css2` 响应（这样才会返回 woff2 切片），
+把其中 `https://fonts.gstatic.com/...` 的 URL 全部下载到 `public/fonts/`，并把 CSS 里的 URL
+改写成本地路径。**这是构建期一次性动作，产物入库；运行时不访问任何外部地址。**
+
+### 13.2 字体栈
+
+```css
+/* 正文：DM Sans 无中文字形，靠 fallback 链让中文命中 Noto Sans SC */
+font-family: "DM Sans", "Noto Sans SC", system-ui, sans-serif;
+/* 等宽 */
+font-family: "Geist Mono", ui-monospace, monospace;
+```
+
+`letter-spacing: -.01em` 用于 mono（原型 `.mono` 类）。
+
+### 13.3 体积
+
+Noto Sans SC 按 unicode-range 切成约 101 片/字重，4 个字重共 **404 个切片**。这是 CJK 网页字体的
+标准做法：运行时浏览器按需只取命中切片，代价是仓库存全量。若体积不可接受的后备方案：
+
+1. 减字重（去掉 600，降到 303 片）；
+2. 用 `pyftsubset` 自行子集化为常用汉字（如 GB2312 6763 字）单文件，约 1~2MB/字重。
+
+先按方案原样落地，落地后实测体积再决定是否优化。
+
+## 14. 尺寸与颜色 token（取自原型）
+
+| 元素 | 值 |
+|---|---|
+| 侧栏宽 | 264px，padding `14px 12px 12px` |
+| 侧栏导航项 | 字 14px，padding 9px，gap 11px，图标 18px，radius 9px |
+| 侧栏分组标题 | 12px / 600 / `#a2a8b2` |
+| 侧栏历史项 | 字 14px，padding `8px 9px`，图标 15px，radius 9px，选中底 `#e9ebef` |
+| 侧栏 footer | 头像 28px，名字 14px，右侧 `⋯` 账号按钮 28px，上边框 `#eaecf0` |
+| 顶栏 | 52px，`padding 0 16px`，下边框 `#f0f1f4`，仅文件区按钮 |
+| 正文列 | max-width 748px，`padding 0 40px`，消息间距 36px |
+| 用户气泡 | 底 `#f2f3f5`，字 `#21252b` 16px/1.65，radius `20px 20px 6px 20px`，padding `13px 18px` |
+| 助手身份行 | logo 30px（radius 9，边框 `#edeff2`）+ "Blade" 15px/600 |
+| 详情药丸 | h30，radius 999，边框 `#e6e8ec`，底 `#fbfbfc`，字 13px，绿勾 `#10b981` |
+| 助手正文 | 16px / 1.78 / `#2b3038` |
+| 代码块 | radius 12，边框 `#ebedf1`，头 38px（语言标签 + 复制），`pre` 13.5px/1.7 |
+| 终端块 | 底 `#1c2128`，字 `#e6edf3`，`$` 用 `#7ee787` |
+| 文件卡片 | 320px，radius 14，图标 42px 渐变底，名 15px/600，元信息 12.5px |
+| 输入框 | max-width 748px，radius 22，padding `14px 16px 11px`，占位 16px `#a2a8b2` |
+| 输入区按钮 | 「+」36px（有边框），「?」/ 语音 36px（**无边框无圆圈**），发送 40px |
+| 文件面板 | 620px，头 52px，「文件」15px/600 |
+| 文件树 | 206px，tab 26px，树项 h32，文件名 mono 12px |
+
+主色 `#1457ff` 不变，继续走 `hsl(var(--...))` token；上表 16 进制值需映射到既有语义 token，
+**不允许写死颜色**（暗色主题依赖 token）。
+
+## 15. 共享组件改造点
+
+全部位于 `web/packages/agent-kit/src/react/components/chat/`，改默认值，不加页面变体：
+
+- `MessageList` / `ChatView`：正文列宽 748、消息间距 36、正文 16px/1.78。
+- `UserMessageBubble`：灰底 + 不对称圆角 + 16px。
+- `AssistantTurnBlock`：新增**身份行**（logo + Blade）；「详细」改为**详情药丸**（绿勾 + `详情 · N 个步骤` + chevron），展开为带左边线的步骤卡列表。
+- 代码块：头部加语言标签 + 复制按钮；终端样式深色。
+- 消息底部：复制等**反馈行**。
+- `ChatInput`：radius 22、占位 16px、语音去圆圈、发送 40px。
+- `HelpPopover`：新增**上下文窗口**进度条（已用/上限）与技能连接状况分区。
+
+`chat-density.ts` 的 `compact` 变体与 `CenterPanel` 的 `density` 入参一并移除。
+
+## 16. 文件交付卡片与阈值策略
+
+### 16.1 卡片
+
+新增 `FileDeliveryCard`，渲染在助手消息内。数据来源复用现有工作空间文件事件
+（`blade:workspace-files-changed` + `["file-tree", sessionId]`），**不新增后端接口**。
+点击 → `setRightPanelCollapsed(false)` + 激活该文件 artifact（复用 `openFileInPreview`）。
+
+### 16.2 阈值
+
+扩展 `session-layout-policy.ts`，把 `SessionFileState` 的 `present` 细化为数量维度：
+
+```ts
+export const FILE_PANEL_AUTO_OPEN_THRESHOLD = 3 // 待定，见下
+
+export interface SessionLayoutInput {
+  viewport: SessionViewport
+  fileState: SessionFileState
+  fileCount: number          // 新增
+  trigger: SessionLayoutTrigger
+  userAdjustedSidebar: boolean
+  userAdjustedFiles: boolean
+}
+```
+
+决策规则：`fileCount > FILE_PANEL_AUTO_OPEN_THRESHOLD` 才自动展开文件区；否则保持折叠，
+由卡片承担提示。用户手动调整后一律 `preserve`（沿用一阶段逻辑）。
+
+**待定项**：阈值取值。倾向 3（`> 3` 即展开）——「生成一个 hello.py / todo.md / readme」这类
+简单产出通常 1～2 个文件，而 PPT、前后端工程会明显超过。需要产品确认。
+
+统计口径：工作空间根目录 `listDir(sessionId, ".")` 返回的未隐藏条目数；目录计 1。
+流式与历史两条路径都走同一函数，保证最终布局一致（沿用需求 3.6）。
+
+## 17. 二阶段测试策略
+
+- `session-layout-policy.test.ts` 扩展：补足阈值边界（0 / 1 / 阈值 / 阈值+1）、用户手动锁定、查询失败。
+- 移除 `compact` 后，`chat-density` 相关测试同步删除。
+- 共享组件默认样式变化会影响既有快照/断言，`pnpm --filter @blade-hq/agent-kit test` 需全绿。
+- 字体：构建后确认 `dist` 无任何 `fonts.gstatic.com` / `fonts.googleapis.com` 引用。

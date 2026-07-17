@@ -412,7 +412,7 @@ export function HomeInput({
       attributes: {
         "aria-label": "输入任务",
         class:
-          "min-h-[44px] max-h-[200px] w-full overflow-y-auto text-[14px] leading-[1.5] text-[hsl(var(--foreground))] outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-[hsl(var(--muted-foreground))] [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-purple-500/20 [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-purple-300 [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap",
+          "min-h-[44px] max-h-[200px] w-full overflow-y-auto text-[14px] leading-[1.5] text-[hsl(var(--foreground))] outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-[hsl(var(--muted-foreground)/0.6)] [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-purple-500/20 [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-purple-300 [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap",
       },
       handleDOMEvents: {
         keydown: (_view, event) => {
@@ -674,9 +674,9 @@ export function HomeInput({
               <summary
                 aria-label="添加内容"
                 title="添加内容"
-                className="flex h-[34px] w-[34px] cursor-pointer list-none items-center justify-center rounded-full border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] [&::-webkit-details-marker]:hidden"
+                className="flex h-9 w-9 cursor-pointer list-none items-center justify-center rounded-full border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] [&::-webkit-details-marker]:hidden"
               >
-                <Plus size={15} aria-hidden="true" />
+                <Plus size={18} aria-hidden="true" />
               </summary>
               <div className="absolute bottom-full left-0 z-30 mb-2 min-w-36 overflow-visible rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-xs text-[hsl(var(--popover-foreground))] shadow-lg">
                 <button
@@ -807,20 +807,20 @@ export function HomeInput({
                 !asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "开始语音输入"
               }
               title={!asrEnabled ? "语音输入未开启" : isRecording ? "停止语音输入" : "语音输入"}
-              className={`flex items-center justify-center rounded-full border transition-[width,height,border-color,background-color,color,box-shadow] duration-300 disabled:cursor-not-allowed disabled:opacity-50 ${
+              className={`flex items-center justify-center rounded-full transition-[width,height,background-color,color,box-shadow] duration-300 disabled:cursor-not-allowed disabled:opacity-50 ${
                 !asrEnabled
-                  ? "h-[34px] w-[34px] border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))]/50 hover:text-[hsl(var(--muted-foreground))]"
+                  ? "h-9 w-9 text-[hsl(var(--muted-foreground))]/50 hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--muted-foreground))]"
                   : isRecording
-                    ? "h-11 w-11 border-emerald-400/80! bg-emerald-400/15 text-emerald-400 shadow-[0_0_0_3px_rgba(52,211,153,0.2),0_0_16px_rgba(52,211,153,0.35)]"
-                    : "h-[34px] w-[34px] border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))]"
+                    ? "h-11 w-11 bg-emerald-400/15 text-emerald-400 shadow-[0_0_0_3px_rgba(52,211,153,0.2),0_0_16px_rgba(52,211,153,0.35)]"
+                    : "h-9 w-9 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
               }`}
             >
               {!asrEnabled ? (
-                <MicOff size={15} aria-hidden="true" />
+                <MicOff size={18} aria-hidden="true" />
               ) : isRecording ? (
                 <VoiceWaveform level={voiceLevel} size={22} />
               ) : (
-                <Mic size={15} aria-hidden="true" />
+                <Mic size={18} aria-hidden="true" />
               )}
             </button>
             <button
@@ -833,9 +833,9 @@ export function HomeInput({
                 isRecording
               }
               title={!isModelLoading && !hasAvailableModel ? "没有可用模型，请检查模型服务配置" : "发送"}
-              className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] shadow-[0_6px_16px_-8px_rgba(20,87,255,0.7)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] shadow-[0_8px_18px_-8px_rgba(20,87,255,0.7)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <ArrowUp size={16} aria-hidden="true" />
+              <ArrowUp size={18} aria-hidden="true" />
             </button>
           </div>
         </div>

@@ -16,10 +16,9 @@ export function GreetingHeader() {
 
   return (
     <header className="flex w-full flex-col items-center text-center">
-      <div className="space-y-1.5">
-        <h1 className="text-[30px] font-semibold tracking-[-0.02em] text-[hsl(var(--foreground))]">{greetingMessage}</h1>
-        <p className="text-[15px] text-[hsl(var(--muted-foreground))]">直接描述需求，或从下方场景一键开始</p>
-      </div>
+      <h1 className="text-[30px] font-semibold tracking-[-0.02em] text-[hsl(var(--foreground))]">
+        {greetingMessage}
+      </h1>
     </header>
   )
 }

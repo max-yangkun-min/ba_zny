@@ -10,7 +10,6 @@ import { MessageSquare } from "lucide-react"
 import type { ReactNode } from "react"
 import { toast } from "sonner"
 import { useResyncSessionSkills } from "../session/useResyncSessionSkills"
-import { type ChatDensity, getChatDensityClassNames } from "./chat-density"
 
 interface CenterPanelProps {
   renderAttachments?: () => ReactNode
@@ -22,7 +21,6 @@ interface CenterPanelProps {
   scrollToStartKey?: string | null
   scrollToEntryKey?: string | null
   emptyState?: ReactNode
-  density?: ChatDensity
 }
 
 export function CenterPanel({
@@ -35,7 +33,6 @@ export function CenterPanel({
   scrollToStartKey,
   scrollToEntryKey,
   emptyState,
-  density = "default",
 }: CenterPanelProps = {}) {
   const storeActiveSessionId = useSessionStore((s) => s.activeSessionId)
   const activeSessionId = sessionIdOverride ?? storeActiveSessionId
@@ -94,7 +91,6 @@ export function CenterPanel({
     <div className="flex h-full flex-col">
       <ChatView
         sessionId={activeSessionId}
-        classNames={getChatDensityClassNames(density)}
         renderAttachments={renderAttachments}
         onBeforeSend={onBeforeSend}
         inputLabel={chatInputLabel}

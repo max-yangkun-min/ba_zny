@@ -106,17 +106,16 @@ export function AppShell() {
       sidebarMode={sidebarMode}
       onSidebarModeChange={handleSidebarModeChange}
       onRightPanelCollapsedChange={handleRightPanelCollapsedChange}
-      compactHeader
     >
       <FixedBrowserPreviewSync />
       {isCompactScreen ? (
         <div className="h-full min-w-0 overflow-hidden">
-          {rightCollapsed ? <CenterPanel density="compact" /> : <RightPanel compactLayout />}
+          {rightCollapsed ? <CenterPanel /> : <RightPanel compactLayout />}
         </div>
       ) : (
       <PanelGroup direction="horizontal" autoSaveId="chat-route-main-v1" className="h-full">
         <Panel id="chat-route-center" order={1} defaultSize={showRightPanel ? 55 : 100} minSize={35}>
-          <CenterPanel density="compact" />
+          <CenterPanel />
         </Panel>
         {showRightPanel && (
           <>

@@ -16,8 +16,8 @@ import {
 import { StatusBadge } from "../common/StatusBadge"
 import { HighlightedText } from "./HighlightedText"
 
-const SIDEBAR_HISTORY_ITEM_TEXT_CLASS = "text-[12.5px]"
-const SIDEBAR_SECONDARY_TEXT_CLASS = "text-[11px]"
+const SIDEBAR_HISTORY_ITEM_TEXT_CLASS = "text-[14px]"
+const SIDEBAR_SECONDARY_TEXT_CLASS = "text-[12px]"
 
 function focusInputOnMount(element: HTMLInputElement | null) {
   element?.focus()
@@ -119,7 +119,7 @@ export function HomeSessionItem({
             }
       }
       className={cn(
-        "group flex w-full flex-col rounded-lg px-2 py-1 text-left transition-colors",
+        "group flex w-full flex-col rounded-[9px] px-[9px] py-[8px] text-left transition-colors",
         !isEditing &&
           "cursor-pointer text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] focus-visible:outline-none",
         isActive && "bg-sidebar-item-active text-[hsl(var(--foreground))]",

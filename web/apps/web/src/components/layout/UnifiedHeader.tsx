@@ -13,16 +13,12 @@ import { SessionActionDialogs } from "./SessionActionDialogs"
 
 interface UnifiedHeaderProps {
   centerContent?: ReactNode
-  sidebarCollapsed?: boolean
-  onToggleSidebar?: () => void
   onRightPanelCollapsedChange?: (collapsed: boolean, source: "user" | "system") => void
-  compact?: boolean
 }
 
 export function UnifiedHeader({
   centerContent,
   onRightPanelCollapsedChange,
-  compact = false,
 }: UnifiedHeaderProps) {
   const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const session = useSessionStore((state) =>
@@ -73,7 +69,7 @@ export function UnifiedHeader({
   return (
     <>
       <header
-        className={`flex shrink-0 items-center justify-between border-b border-[hsl(var(--border))] bg-header-bg px-2 sm:px-4 ${compact ? "h-[46px]" : "h-12"}`}
+        className="flex h-[52px] shrink-0 items-center justify-between border-b border-[hsl(var(--border))] bg-header-bg px-2 sm:px-4"
       >
         <div className="flex items-center" />
 

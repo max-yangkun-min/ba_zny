@@ -103,3 +103,73 @@
   - 抽查至少一个非本期复用页面，确认默认密度与布局未被改变。
   - 建议提交信息：`test(ui): 补充聊天界面优化回归验证`。
   - _需求：1～9_
+
+---
+
+# 第二阶段：主聊天界面风格重构（2026-07-16）
+
+> 基准：`主聊天界面风格优化.dc.html` + `requirements.md` 决策记录 + `design.md` 第 12～17 章。
+> 与第一阶段冲突处以第二阶段为准（密度放大、全局统一、文件区阈值）。
+
+- [ ] 8. 字体本地化（DM Sans / Noto Sans SC / Geist Mono）
+  - 用现代浏览器 UA 拉取 Google Fonts `css2` 响应，下载全部 woff2 到 `web/apps/web/public/fonts/`。
+  - 改写 CSS 中 `fonts.gstatic.com` URL 为 `/fonts/*.woff2`，合并进 `public/fonts/fonts.css`。
+  - 更新 `src/app.css` 字体栈：正文 `"DM Sans","Noto Sans SC",system-ui`；等宽 `"Geist Mono",ui-monospace`。
+  - 验证：构建产物中不得出现任何 `fonts.googleapis.com` / `fonts.gstatic.com`。
+  - 实测并记录仓库体积增量；若过大按 design.md §13.3 的后备方案处理。
+  - _需求：8_
+
+- [ ] 9. 移除 compact 密度变体，共享组件默认值改为原型尺寸
+  - 删除 `web/apps/web/src/components/layout/chat-density.ts` 及 `CenterPanel` 的 `density` 入参。
+  - `MessageList`/`ChatView`：正文列宽 748px、消息间距 36px、正文 16px/1.78。
+  - 顶栏 `UnifiedHeader` 高度回到 52px。
+  - 运行 `pnpm --filter @blade-hq/agent-kit test`，修正受影响断言。
+  - _需求：6、9_
+
+- [ ] 10. 首页四项微调
+  - 输入框 placeholder 文字变淡（`#a2a8b2` 对应 token）。
+  - 语音输入按钮去掉外圈边框/圆圈。
+  - 删除问候语副标题「直接描述需求，或从下方场景一键开始」。
+  - 侧边栏与新原型详情页保持一致（见任务 11）。
+  - _需求：2、6_
+
+- [ ] 11. 侧边栏对齐新原型
+  - 宽度 264px、padding `14px 12px 12px`；导航项 14px/图标 18px/padding 9px。
+  - 历史项 14px、padding `8px 9px`、图标 15px、选中底色；分组标题 12px/600。
+  - footer：头像 28px + 名字 14px + 右侧 `⋯` 账号按钮（下拉沿用现有菜单）。
+  - _需求：1、6_
+
+- [ ] 12. 会话页结构（共享组件）
+  - `AssistantTurnBlock` 新增身份行（logo + Blade）。
+  - 「详细」改为详情药丸（绿勾 + `详情 · N 个步骤` + chevron），展开为左边线步骤卡。
+  - `UserMessageBubble` 灰底 + 不对称圆角 + 16px。
+  - 代码块头部（语言标签 + 复制）；终端块深色样式。
+  - 消息底部反馈行（复制）。
+  - `ChatInput`：radius 22、占位 16px、语音去圈、发送 40px。
+  - `HelpPopover` 增加上下文窗口进度条 + 技能连接状况分区。
+  - _需求：6、9_
+
+- [ ] 13. 文件交付卡片
+  - 新增 `FileDeliveryCard`（320px，图标/文件名/类型·大小/AI 生成/箭头）。
+  - 复用 `blade:workspace-files-changed` 与 `["file-tree", sessionId]`，不新增后端接口。
+  - 点击 → 展开文件区并激活该文件（复用 `openFileInPreview`）。
+  - _需求：10_
+
+- [ ] 14. 自动布局改为文件数量阈值
+  - `session-layout-policy.ts` 增加 `fileCount`，`fileCount > 阈值` 才自动展开文件区。
+  - **阈值取值待产品确认**（暂定 3）。
+  - 扩展 `session-layout-policy.test.ts`：0 / 1 / 阈值 / 阈值+1 边界、用户锁定、查询失败。
+  - _需求：3、10_
+
+- [ ] 15. 文件面板对齐新原型
+  - 面板 620px、头部 52px「文件」15px/600 + 自动跳转开关。
+  - 预览区加行号栏 + 文件名 + 「AI 生成」标。
+  - 文件树 206px、tab 26px、文件数量计数、上传文件/文件夹按钮、树项 h32 + hover 行内操作。
+  - _需求：7_
+
+- [ ] 16. 二阶段回归
+  - `pnpm --filter @agent/web exec vitest run tests/session-layout-policy.test.ts`
+  - `pnpm --filter @blade-hq/agent-kit test`、`pnpm lint`、`pnpm typecheck`、`pnpm --filter @agent/web build`
+  - 人工检查 1440 / 1280 宽、亮暗主题、中文字形是否命中 Noto Sans SC。
+  - 抽查软件工厂等复用 `ChatView` 的页面：确认统一为新风格且无破版。
+  - _需求：1～10_

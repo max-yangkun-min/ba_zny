@@ -614,8 +614,8 @@ function MessageListContent({
   }, [lastTurnId, scrollToBottom])
 
   return (
-    <div className={`mx-auto max-w-3xl ${customization?.classNames?.messageListContent ?? ""}`}>
-      <div className={`min-w-0 flex flex-col gap-8 ${customization?.classNames?.messageListInner ?? ""}`}>
+    <div className={`mx-auto max-w-[748px] ${customization?.classNames?.messageListContent ?? ""}`}>
+      <div className={`min-w-0 flex flex-col gap-9 ${customization?.classNames?.messageListInner ?? ""}`}>
         {stickyTurn ? (
           <StickyStatusBar
             sessionId={sessionId}

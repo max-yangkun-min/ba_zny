@@ -7,7 +7,7 @@ import {
   useSessionStore,
   useUiStore,
 } from "@blade-hq/agent-kit/react"
-import { BookMarked, ChevronsUpDown, LogOut, Moon, Settings, Sun, X } from "lucide-react"
+import { BookMarked, LogOut, MoreHorizontal, Moon, Settings, Sun, X } from "lucide-react"
 import { useState } from "react"
 
 interface SidebarUserFooterProps {
@@ -37,11 +37,11 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
     <img
       src={user.avatar_url}
       alt={displayName}
-      className="h-8 w-8 shrink-0 rounded-full object-cover"
+      className="h-7 w-7 shrink-0 rounded-full object-cover"
       referrerPolicy="no-referrer"
     />
   ) : (
-    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground">
+    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-[13px] font-semibold text-primary-foreground">
       {userInitial}
     </span>
   )
@@ -105,8 +105,8 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
   return (
     <>
       <Popover open={menuOpen} onOpenChange={setMenuOpen}>
-        <PopoverTrigger asChild>
-          {variant === "rail" ? (
+        {variant === "rail" ? (
+          <PopoverTrigger asChild>
             <button
               type="button"
               className="grid h-8 w-8 place-items-center overflow-hidden rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]"
@@ -115,21 +115,26 @@ export function SidebarUserFooter({ variant = "expanded" }: SidebarUserFooterPro
             >
               {avatar}
             </button>
-          ) : (
-            <button
-              type="button"
-              className="flex w-full items-center gap-2.5 rounded-lg bg-sidebar-item-active px-3 py-2 text-left transition-colors hover:bg-sidebar-item-hover"
-              aria-label={`用户菜单：${displayName}`}
-              title="用户菜单"
-            >
-              {avatar}
-              <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[hsl(var(--foreground))]">
-                {displayName}
-              </span>
-              <ChevronsUpDown size={15} className="shrink-0 text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
-            </button>
-          )}
-        </PopoverTrigger>
+          </PopoverTrigger>
+        ) : (
+          // 原型形态：头像 + 名字为静态行，仅右侧「⋯」按钮打开账号菜单。
+          <div className="flex items-center gap-2.5 px-1.5 py-0.5">
+            {avatar}
+            <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-[hsl(var(--foreground))]">
+              {displayName}
+            </span>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]"
+                title="账号详情"
+                aria-label={`账号详情：${displayName}`}
+              >
+                <MoreHorizontal size={17} aria-hidden="true" />
+              </button>
+            </PopoverTrigger>
+          </div>
+        )}
         {menu}
       </Popover>
 

@@ -32,8 +32,11 @@ import { SidebarUserFooter } from "./SidebarUserFooter"
 import type { SidebarMode } from "./UnifiedShell"
 
 const SESSION_PAGE_SIZE = 20
-const SIDEBAR_PRIMARY_TEXT_CLASS = "text-[13px]"
-const SIDEBAR_SECONDARY_TEXT_CLASS = "text-[11px]"
+const SIDEBAR_PRIMARY_TEXT_CLASS = "text-[14px]"
+const SIDEBAR_SECONDARY_TEXT_CLASS = "text-[12px]"
+/** 导航项：原型为 14px / 图标 18px / padding 9px / radius 9px。 */
+const SIDEBAR_NAV_ITEM_CLASS =
+  "flex items-center gap-[11px] rounded-[9px] px-[9px] py-[9px] text-[14px] transition-colors"
 
 interface UnifiedSidebarProps {
   variant: "home" | "inner"
@@ -280,9 +283,12 @@ export function UnifiedSidebar({
       </div>
 
       <nav className="mb-2.5 space-y-0.5 px-1">
-        <div className="group/new-chat flex items-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]">
-          <Link href="/chat" className="flex min-w-0 flex-1 items-center gap-2.5 px-2 py-2 text-[13px] font-medium">
-            <MessageSquarePlus size={15} aria-hidden="true" />
+        <div className="group/new-chat flex items-center rounded-[9px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]">
+          <Link
+            href="/chat"
+            className="flex min-w-0 flex-1 items-center gap-[11px] px-[9px] py-[9px] text-[14px] font-semibold"
+          >
+            <MessageSquarePlus size={18} aria-hidden="true" />
             <span>新建对话</span>
           </Link>
           <button
@@ -303,13 +309,14 @@ export function UnifiedSidebar({
         <Link
           href="/projects"
           className={cn(
-            "flex items-center gap-2.5 rounded-lg px-2 py-2 text-[13px] font-medium transition-colors",
+            SIDEBAR_NAV_ITEM_CLASS,
+            "font-medium",
             location === "/projects" || location === "/projects/new" || location === "/studio/app-dev"
               ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
               : "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
           )}
         >
-          <Code2 size={15} aria-hidden="true" />
+          <Code2 size={18} aria-hidden="true" />
           <span>软件工厂</span>
           {onlineAppCount > 0 ? (
             <span className="ml-auto rounded-full bg-emerald-500/10 px-1.5 py-0.5 text-[9px] font-medium text-emerald-600 ring-1 ring-emerald-500/20">
@@ -320,13 +327,14 @@ export function UnifiedSidebar({
         <Link
           href="/scheduled"
           className={cn(
-            "flex items-center gap-2.5 rounded-lg px-2 py-2 text-[13px] font-medium transition-colors",
+            SIDEBAR_NAV_ITEM_CLASS,
+            "font-medium",
             location === "/scheduled"
               ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
               : "text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
           )}
         >
-          <CalendarClock size={15} aria-hidden="true" />
+          <CalendarClock size={18} aria-hidden="true" />
           <span>定时任务</span>
         </Link>
       </nav>

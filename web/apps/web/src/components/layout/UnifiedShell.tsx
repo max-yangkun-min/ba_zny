@@ -18,7 +18,6 @@ interface UnifiedShellProps {
   sidebarMode?: SidebarMode
   onSidebarModeChange?: (mode: SidebarMode, source: "user" | "system") => void
   onRightPanelCollapsedChange?: (collapsed: boolean, source: "user" | "system") => void
-  compactHeader?: boolean
   children: ReactNode
 }
 
@@ -31,7 +30,6 @@ export function UnifiedShell({
   sidebarMode: controlledSidebarMode,
   onSidebarModeChange,
   onRightPanelCollapsedChange,
-  compactHeader = false,
   children,
 }: UnifiedShellProps) {
   const sidebarRef = useRef<ImperativePanelHandle>(null)
@@ -120,10 +118,7 @@ export function UnifiedShell({
             {showHeader && (
               <UnifiedHeader
                 centerContent={headerCenter}
-                sidebarCollapsed={sidebarCollapsed}
-                onToggleSidebar={toggleSidebar}
                 onRightPanelCollapsedChange={onRightPanelCollapsedChange}
-                compact={compactHeader}
               />
             )}
             <div className="flex-1 min-h-0">{children}</div>
