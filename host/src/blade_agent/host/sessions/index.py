@@ -829,6 +829,7 @@ class SessionIndex:
     def delete(self, session_id: str) -> bool:
         with self._lock, self._sessionmaker() as s:
             self._sequence_blocks.pop(session_id, None)
+            db.lock_session_transaction(s, session_id)
             s.execute(sa.delete(LlmPayload).where(LlmPayload.session_id == session_id))
             s.execute(sa.delete(LlmCallMetric).where(LlmCallMetric.session_id == session_id))
             result = s.execute(sa.delete(SessionRow).where(SessionRow.id == session_id))

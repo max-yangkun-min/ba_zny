@@ -520,6 +520,13 @@ class PayloadLogStore:
             .scalar_subquery()
         )
         with self._sessionmaker() as s:
+            db.lock_session_transaction(s, record.session_id)
+            if db.is_postgresql(s):
+                session_exists = s.execute(
+                    sa.select(SessionRow.id).where(SessionRow.id == record.session_id)
+                ).scalar_one_or_none()
+                if session_exists is None:
+                    return
             existing_id = s.execute(
                 sa.select(LlmPayload.id).where(
                     LlmPayload.session_id == record.session_id,

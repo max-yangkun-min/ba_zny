@@ -271,6 +271,16 @@ def is_postgresql(session: Session) -> bool:
     return session.get_bind().dialect.name == "postgresql"
 
 
+def lock_session_transaction(session: Session, session_id: str) -> None:
+    """Serialize writes and deletion for one session across PostgreSQL processes."""
+    if not is_postgresql(session):
+        return
+    session.execute(
+        sa.text("SELECT pg_advisory_xact_lock(hashtextextended(:session_id, 0))"),
+        {"session_id": session_id},
+    )
+
+
 def rowcount(result: sa.engine.Result) -> int:
     """``Session.execute()`` 的静态返回类型是泛化的 ``Result[Any]``，pyright 因此
     看不到 ``.rowcount``；DML(update/delete)语句在运行时总是 ``CursorResult``

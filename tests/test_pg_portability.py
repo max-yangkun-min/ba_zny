@@ -726,7 +726,10 @@ def test_payload_annotation_crud_and_purge_cascade(tmp_path: Path) -> None:
         PayloadRecord,
         PayloadResponseSummary,
     )
+    from blade_agent.host.sessions.index import SessionIndex
 
+    index = SessionIndex(tmp_path)
+    index.create("s1", "payload test", user_id="u1")
     store = PayloadLogStore(tmp_path / "payload.db")
     record = PayloadRecord(
         id="pl-1",
@@ -775,6 +778,22 @@ def test_payload_annotation_crud_and_purge_cascade(tmp_path: Path) -> None:
     store._purge_session_sync("s1")  # purge_session 是它的 asyncio.to_thread 包装
     assert store.list_payloads("s1") == []
     assert store.list_annotations("pl-1") == []  # 靠 FK ON DELETE CASCADE，不是手工删
+
+    index.delete("s1")
+    late_record = PayloadRecord(
+        id="pl-late",
+        session_id="s1",
+        chat_run_id="run-late",
+        model="gpt-x",
+        request_body={"messages": []},
+        started_at=datetime.now(timezone.utc).isoformat(),
+    )
+    store._upsert_completed(late_record, None, 1, None)  # noqa: SLF001
+    assert store.list_payloads("s1") == []
+    assert store.query_cache_stats(
+        "2026-01-01T00:00:00+00:00",
+        "2027-01-01T00:00:00+00:00",
+    )["summary"]["total_requests"] == 0
 
 
 def test_payload_write_path_uses_completed_observation() -> None:
