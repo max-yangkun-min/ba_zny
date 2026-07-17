@@ -76,7 +76,7 @@ _VIEWER_PROJECTION_EVENTS = frozenset(
 )
 _RAW_FORWARDED_EVENTS = frozenset(
     {
-        *(_VIEWER_PROJECTION_EVENTS - {"chat:end"}),
+        *_VIEWER_PROJECTION_EVENTS,
         "workspace:changed",
         "agent:start",
         "agent:end",

@@ -21,6 +21,120 @@ def _json_error(message: str) -> ToolResult:
     return ToolResult(output=json.dumps({"error": message}, ensure_ascii=False), is_error=True)
 
 
+def _repair_unescaped_string_quotes(value: str) -> str | None:
+    """Repair a common LLM error inside stringified JSON arrays.
+
+    Some models serialize ``questions`` as a JSON string and leave quotation
+    marks in question text unescaped. Only repair quotes that cannot close the
+    current JSON string, then let ``json.loads`` validate the result.
+    """
+
+    output: list[str] = []
+    in_string = False
+    escaped = False
+    changed = False
+    for index, char in enumerate(value):
+        if not in_string:
+            output.append(char)
+            if char == '"':
+                in_string = True
+            continue
+        if escaped:
+            output.append(char)
+            escaped = False
+            continue
+        if char == "\\":
+            output.append(char)
+            escaped = True
+            continue
+        if char != '"':
+            output.append(char)
+            continue
+
+        next_index = index + 1
+        while next_index < len(value) and value[next_index].isspace():
+            next_index += 1
+        next_char = value[next_index] if next_index < len(value) else ""
+        if not next_char or next_char in ",:}]":
+            output.append(char)
+            in_string = False
+        else:
+            output.append('\\"')
+            changed = True
+    return "".join(output) if changed else None
+
+
+def _decode_questions(value: Any) -> list[Any] | None:
+    if isinstance(value, list):
+        return value
+    if not isinstance(value, str):
+        return None
+
+    candidate: Any = value.strip()
+    for _ in range(2):
+        if not isinstance(candidate, str) or not candidate:
+            return None
+        try:
+            candidate = json.loads(candidate)
+        except json.JSONDecodeError:
+            repaired = _repair_unescaped_string_quotes(candidate)
+            if repaired is None:
+                return None
+            try:
+                candidate = json.loads(repaired)
+            except json.JSONDecodeError:
+                return None
+        if isinstance(candidate, list):
+            return candidate
+    return None
+
+
+def _normalize_questions(questions: list[Any]) -> tuple[list[dict[str, Any]] | None, str | None]:
+    if not questions:
+        return None, "questions 不能为空"
+    if len(questions) > 4:
+        return None, "questions 最多支持 4 个"
+
+    normalized: list[dict[str, Any]] = []
+    for question_index, raw_question in enumerate(questions, start=1):
+        if not isinstance(raw_question, dict):
+            return None, f"第 {question_index} 个问题格式不正确"
+        question_text = raw_question.get("question")
+        if not isinstance(question_text, str) or not question_text.strip():
+            return None, f"第 {question_index} 个问题缺少问题文本"
+        raw_options = raw_question.get("options", [])
+        if not isinstance(raw_options, list):
+            return None, f"第 {question_index} 个问题的选项必须是数组"
+        if len(raw_options) > 4:
+            return None, f"第 {question_index} 个问题最多支持 4 个选项"
+
+        options: list[dict[str, str]] = []
+        for option_index, raw_option in enumerate(raw_options, start=1):
+            if isinstance(raw_option, str):
+                label = raw_option.strip()
+                description = ""
+            elif isinstance(raw_option, dict):
+                raw_label = raw_option.get("label")
+                label = raw_label.strip() if isinstance(raw_label, str) else ""
+                raw_description = raw_option.get("description")
+                description = raw_description if isinstance(raw_description, str) else ""
+            else:
+                return None, f"第 {question_index} 个问题的第 {option_index} 个选项格式不正确"
+            if not label:
+                return None, f"第 {question_index} 个问题的第 {option_index} 个选项缺少标题"
+            options.append({"label": label, "description": description})
+
+        normalized.append(
+            {
+                "question": question_text.strip(),
+                "options": options,
+                "multiSelect": raw_question.get("multiSelect") is True
+                or raw_question.get("multi_select") is True,
+            }
+        )
+    return normalized, None
+
+
 class BuiltinToolProvider:
     name = "builtin"
 
@@ -46,6 +160,7 @@ class BuiltinToolProvider:
                         },
                         "questions": {
                             "type": "array",
+                            "description": "必须直接传数组，不要把数组序列化为 JSON 字符串。",
                             "minItems": 1,
                             "maxItems": 4,
                             "items": {
@@ -116,19 +231,28 @@ class BuiltinToolProvider:
         local_name = tool_name.removeprefix(f"{self.name}:")
 
         if local_name == "AskUserQuestion":
-            questions = arguments.get("questions")
-            if isinstance(questions, str):
-                try:
-                    questions = json.loads(questions)
-                except (TypeError, json.JSONDecodeError):
-                    return _json_error("questions 必须是数组")
-            if not isinstance(questions, list):
-                return _json_error("questions 必须是数组")
-            if not questions:
-                return _json_error("questions 不能为空")
-            if len(questions) > 4:
-                return _json_error("questions 最多支持 4 个")
-            return ToolResult(output=json.dumps({"questions": questions}, ensure_ascii=False))
+            questions = _decode_questions(arguments.get("questions"))
+            if questions is None:
+                return _json_error("questions 必须直接传 JSON 数组，不能传无法解析的字符串")
+            normalized_questions, error = _normalize_questions(questions)
+            if normalized_questions is None:
+                return _json_error(error or "questions 格式不正确")
+
+            normalized_arguments = {
+                "description": str(arguments.get("description") or ""),
+                "questions": normalized_questions,
+            }
+            pause = None
+            if context.tool_call_id:
+                pause = {
+                    "name": "builtin:AskUserQuestion",
+                    "arguments": normalized_arguments,
+                    "tool_call_id": context.tool_call_id,
+                }
+            return ToolResult(
+                output=json.dumps({"questions": normalized_questions}, ensure_ascii=False),
+                pause=pause,
+            )
 
         if local_name == "ExitPlanMode":
             plan_path = Path(context.cwd) / "PLAN.yaml"

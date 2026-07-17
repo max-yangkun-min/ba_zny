@@ -212,6 +212,47 @@ async def test_socket_bridge_emits_final_raw_batch_before_chat_end() -> None:
 
 
 @pytest.mark.asyncio
+async def test_socket_bridge_includes_root_ask_user_pause_in_final_raw_batch() -> None:
+    sio = _FakeSocketServer()
+    bridge = SocketBridge(sio, "session-1")
+    pause_tool_data = {
+        "name": "builtin:AskUserQuestion",
+        "tool_call_id": "ask-1",
+        "arguments": {
+            "questions": [
+                {
+                    "question": "需要哪类帮助？",
+                    "options": [{"label": "基本功能", "description": "了解能力"}],
+                }
+            ]
+        },
+    }
+
+    bridge.on_event(Event(type="loop:turn", session_id="session-1", payload={"loop_name": "root"}))
+    bridge.on_event(
+        Event(
+            type="chat:end",
+            session_id="session-1",
+            payload={
+                "loop_name": "root",
+                "status": "paused",
+                "pause_tool_data": pause_tool_data,
+            },
+        )
+    )
+    await asyncio.sleep(0)
+
+    raw_batches = [
+        payload
+        for event, payload, room in sio.emitted
+        if event == "turn:events" and room == "session-1"
+    ]
+    assert len(raw_batches) == 1
+    assert [event["type"] for event in raw_batches[0]["events"]] == ["loop:turn", "chat:end"]
+    assert raw_batches[0]["events"][-1]["payload"]["pause_tool_data"] == pause_tool_data
+
+
+@pytest.mark.asyncio
 async def test_socket_bridge_cached_sharing_state_updates_without_hot_path_lookup() -> None:
     sio = _FakeSocketServer()
     lookups = 0

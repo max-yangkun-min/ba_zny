@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { projectHistory } from "../../../../src/client/shared/projection"
+import { ClientProjectionBuilder, projectHistory } from "../../../../src/client/shared/projection"
 
 describe("projectHistory", () => {
   it("rebuilds user, assistant, tool result, and mode turns from raw entries", () => {
@@ -151,6 +151,296 @@ describe("projectHistory", () => {
     expect(answered[2]?.blocks[0]).toMatchObject({
       type: "ask_user_answer",
       tool_call_id: "ask-1",
+    })
+  })
+
+  it("restores an unanswered root ask-user tool from persisted messages", () => {
+    const questions = [
+      {
+        question: "需要哪类帮助？",
+        options: [{ label: "基本功能", description: "了解能力" }],
+      },
+    ]
+    const payload = JSON.stringify({ questions })
+    const turns = projectHistory([
+      {
+        id: "ask-turn",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          tool_calls: [
+            {
+              id: "ask-root-1",
+              function: { name: "AskUserQuestion", arguments: payload },
+            },
+          ],
+        },
+      },
+      {
+        id: "ask-result",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "tool",
+          tool_call_id: "ask-root-1",
+          content: payload,
+        },
+      },
+    ])
+
+    expect(turns[0]?.tool_calls[0]).toMatchObject({
+      id: "ask-root-1",
+      status: "awaiting_answer",
+      result: payload,
+    })
+  })
+
+  it("keeps an answered root ask-user tool completed", () => {
+    const payload = JSON.stringify({
+      questions: [
+        {
+          question: "需要哪类帮助？",
+          options: [{ label: "基本功能", description: "了解能力" }],
+        },
+      ],
+    })
+    const turns = projectHistory([
+      {
+        id: "ask-turn",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          tool_calls: [
+            {
+              id: "ask-root-1",
+              function: { name: "AskUserQuestion", arguments: payload },
+            },
+          ],
+        },
+      },
+      {
+        id: "ask-result",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "tool",
+          tool_call_id: "ask-root-1",
+          content: payload,
+        },
+      },
+      {
+        id: "ask-answer",
+        kind: "ask_user_answer",
+        loop_name: "root",
+        data: {
+          tool_call_id: "ask-root-1",
+          answers: { "需要哪类帮助？": "基本功能" },
+        },
+      },
+    ])
+
+    expect(turns[0]?.tool_calls[0]).toMatchObject({
+      id: "ask-root-1",
+      status: "done",
+      result: null,
+    })
+  })
+
+  it("does not reopen an ask-user tool after a later user message", () => {
+    const payload = JSON.stringify({
+      questions: [{ question: "需要哪类帮助？", options: [] }],
+    })
+    const turns = projectHistory([
+      {
+        id: "ask-turn",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          tool_calls: [
+            {
+              id: "ask-root-1",
+              function: { name: "AskUserQuestion", arguments: payload },
+            },
+          ],
+        },
+      },
+      {
+        id: "ask-result",
+        kind: "message",
+        loop_name: "root",
+        message: { role: "tool", tool_call_id: "ask-root-1", content: payload },
+      },
+      {
+        id: "plain-answer",
+        kind: "message",
+        loop_name: "root",
+        message: { role: "user", content: "改用其他方式" },
+      },
+    ])
+
+    expect(turns[0]?.tool_calls[0]).toMatchObject({ status: "done" })
+  })
+
+  it("does not reopen a failed ask-user tool", () => {
+    const turns = projectHistory([
+      {
+        id: "ask-turn",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          tool_calls: [
+            {
+              id: "ask-root-1",
+              function: {
+                name: "AskUserQuestion",
+                arguments: JSON.stringify({ questions: "not an array" }),
+              },
+            },
+          ],
+        },
+      },
+      {
+        id: "ask-result",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "tool",
+          tool_call_id: "ask-root-1",
+          content: JSON.stringify({ error: "questions 必须是数组" }),
+        },
+      },
+    ])
+
+    expect(turns[0]?.tool_calls[0]).toMatchObject({
+      status: "error",
+      result: JSON.stringify({ error: "questions 必须是数组" }),
+    })
+  })
+
+  it("restores repaired questions from a successful tool result", () => {
+    const questions = [
+      {
+        question: '当前没有"新闻情报查询"技能，如何继续？',
+        options: [
+          { label: "使用其他方式", description: "改用网络搜索" },
+          { label: "取消任务", description: "暂不继续" },
+        ],
+      },
+    ]
+    const resultPayload = JSON.stringify({ questions })
+    const turns = projectHistory([
+      {
+        id: "ask-turn",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "assistant",
+          tool_calls: [
+            {
+              id: "ask-root-1",
+              function: {
+                name: "AskUserQuestion",
+                arguments: JSON.stringify({
+                  description: "确认后续方式",
+                  questions:
+                    '[{"question":"当前没有"新闻情报查询"技能，如何继续？","options":[]}]',
+                }),
+              },
+            },
+          ],
+        },
+      },
+      {
+        id: "ask-result",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "tool",
+          tool_call_id: "ask-root-1",
+          content: resultPayload,
+        },
+      },
+    ])
+
+    expect(turns[0]?.tool_calls[0]).toMatchObject({
+      status: "awaiting_answer",
+      result: resultPayload,
+    })
+  })
+})
+
+describe("ClientProjectionBuilder", () => {
+  it("keeps a streamed root ask-user tool interactive after the pause event", () => {
+    const builder = new ClientProjectionBuilder()
+    const questions = [
+      {
+        question: "需要哪类帮助？",
+        options: [{ label: "基本功能", description: "了解能力" }],
+      },
+    ]
+    const argumentsJson = JSON.stringify({ questions })
+    const updates = builder.processBatch([
+      { type: "loop:turn", payload: { loop_name: "root", turn_id: "turn-1" } },
+      {
+        type: "llm:tool_call:created",
+        payload: {
+          loop_name: "root",
+          id: "ask-1",
+          function: { name: "AskUserQuestion", arguments: "" },
+        },
+      },
+      {
+        type: "llm:tool_call:created",
+        payload: {
+          loop_name: "root",
+          id: "ask-1",
+          function: { name: "AskUserQuestion" },
+          arguments_delta: argumentsJson,
+        },
+      },
+      {
+        type: "llm:response:done",
+        payload: {
+          loop_name: "root",
+          tool_calls: [
+            { id: "ask-1", function: { name: "AskUserQuestion", arguments: argumentsJson } },
+          ],
+        },
+      },
+      {
+        type: "tool:result:done",
+        payload: {
+          loop_name: "root",
+          tool_call_id: "ask-1",
+          content: argumentsJson,
+        },
+      },
+      {
+        type: "chat:end",
+        payload: {
+          loop_name: "root",
+          status: "paused",
+          pause_tool_data: {
+            name: "builtin:AskUserQuestion",
+            tool_call_id: "ask-1",
+            arguments: { questions },
+          },
+        },
+      },
+    ])
+
+    const finalUpdate = updates[updates.length - 1]
+    expect(finalUpdate?.kind).toBe("upsert")
+    if (!finalUpdate || finalUpdate.kind !== "upsert") throw new Error("missing final turn")
+    expect(finalUpdate.turn.status).toBe("paused")
+    expect(finalUpdate.turn.tool_calls[0]).toMatchObject({
+      id: "ask-1",
+      status: "awaiting_answer",
+      arguments: argumentsJson,
     })
   })
 })
