@@ -215,6 +215,10 @@ class SocketClient:
             for item in raw_events
             if isinstance(item, dict)
             if (event := RawEvent.from_wire(session_id, item)) is not None
+            # chat:end also has a dedicated typed event that terminates the
+            # iterator. Keep the raw copy for browser projection consumers,
+            # but do not yield it twice from the Python SDK.
+            if event.kind != "chat:end"
         ]
         for stream in bucket:
             for event in events:

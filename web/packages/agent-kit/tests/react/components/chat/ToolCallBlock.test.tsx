@@ -1,10 +1,18 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import type { ReactNode } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
 import { ToolCallBlock } from "../../../../src/react/components/chat/./ToolCallBlock"
 
+function renderToolCall(element: ReactNode): string {
+  return renderToStaticMarkup(
+    <QueryClientProvider client={new QueryClient()}>{element}</QueryClientProvider>,
+  )
+}
+
 describe("ToolCallBlock", () => {
   it("renders ask-user card for awaiting_answer tool calls", () => {
-    const html = renderToStaticMarkup(
+    const html = renderToolCall(
       <ToolCallBlock
         toolCall={{
           id: "ask-1",
@@ -26,7 +34,7 @@ describe("ToolCallBlock", () => {
   })
 
   it("keeps ask-user content visible before the answer callback is ready", () => {
-    const html = renderToStaticMarkup(
+    const html = renderToolCall(
       <ToolCallBlock
         toolCall={{
           id: "ask-syncing",
@@ -44,8 +52,27 @@ describe("ToolCallBlock", () => {
     expect(html).toContain("巡检工单")
   })
 
+  it("keeps streamed ask-user arguments in a preparing state until the JSON is complete", () => {
+    const html = renderToolCall(
+      <ToolCallBlock
+        toolCall={{
+          id: "ask-streaming",
+          name: "AskUserQuestion",
+          arguments:
+            '{"questions":[{"question":"选择项目类型","options":[{"label":"巡检","description":"巡检工单',
+          status: "pending",
+        }}
+        sessionId="session-1"
+        sessionStatus="running"
+      />,
+    )
+
+    expect(html).toContain("正在准备问题")
+    expect(html).not.toContain("选择题内容暂时无法显示")
+  })
+
   it("renders a diagnostic card for incompatible ask-user payloads", () => {
-    const html = renderToStaticMarkup(
+    const html = renderToolCall(
       <ToolCallBlock
         toolCall={{
           id: "ask-broken",
@@ -63,7 +90,7 @@ describe("ToolCallBlock", () => {
   })
 
   it("renders read skill display name for completed tool calls", () => {
-    const html = renderToStaticMarkup(
+    const html = renderToolCall(
       <ToolCallBlock
         toolCall={{
           id: "read-skill-1",
@@ -78,7 +105,7 @@ describe("ToolCallBlock", () => {
   })
 
   it("auto-expands pending Write calls so streamed file content is visible", () => {
-    const html = renderToStaticMarkup(
+    const html = renderToolCall(
       <ToolCallBlock
         toolCall={{
           id: "write-1",
@@ -100,7 +127,7 @@ describe("ToolCallBlock", () => {
   })
 
   it("renders partial Write arguments before the streamed JSON closes", () => {
-    const html = renderToStaticMarkup(
+    const html = renderToolCall(
       <ToolCallBlock
         toolCall={{
           id: "write-partial-1",

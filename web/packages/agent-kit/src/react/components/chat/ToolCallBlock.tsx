@@ -158,6 +158,14 @@ export function ToolCallBlock({
         </div>
       )
     }
+    if (toolCall.status === "pending") {
+      return (
+        <div className="ml-4 flex max-w-lg items-center gap-2 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-4 text-sm text-[hsl(var(--muted-foreground))]">
+          <Loader2 size={14} className="animate-spin" />
+          <span>正在准备问题…</span>
+        </div>
+      )
+    }
     return (
       <div className="ml-4 max-w-lg rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 text-sm text-[hsl(var(--foreground))]">
         <div className="font-semibold">选择题内容暂时无法显示</div>

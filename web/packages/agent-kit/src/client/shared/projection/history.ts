@@ -30,6 +30,7 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
     string,
     { childLoopId: string; parentLoopId: string; parentToolCallId: string }
   >()
+  const answeredToolCallIds = new Set<string>()
   let sequence = 0
 
   for (const entry of entries) {
@@ -151,6 +152,7 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
     } else if (kind === "ask_user_answer") {
       const data = entry.data ?? {}
       const toolCallId = String(data.tool_call_id ?? "")
+      if (toolCallId) answeredToolCallIds.add(toolCallId)
       const pending = pendingChildPauses.get(toolCallId)
       if (pending) {
         setToolCallStatus(latestAssistantByLoop.get(pending.childLoopId), toolCallId, "done", null, null)
@@ -177,7 +179,37 @@ export function projectHistory(entries: RawHistoryEntry[]): TurnProjection[] {
       )
     }
   }
+
+  const rootTurn = latestAssistantByLoop.get("root")
+  if (rootTurn) {
+    for (const toolCall of rootTurn.tool_calls) {
+      if (answeredToolCallIds.has(toolCall.id)) continue
+      const normalizedName = toolCall.tool_name.split(":").pop()
+      if (normalizedName !== "AskUserQuestion") continue
+      applyAskUserPauseToTurn(
+        rootTurn,
+        {
+          name: toolCall.tool_name,
+          tool_call_id: toolCall.id,
+          arguments: parseToolArguments(toolCall.arguments),
+        },
+        toolCall.id,
+        "",
+        "",
+        (name) => name,
+      )
+    }
+  }
   return turns
+}
+
+function parseToolArguments(value: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(value)
+    return isRecord(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
 }
 
 function buildToolCalls(value: unknown): ToolCallProjection[] {

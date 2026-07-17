@@ -1,4 +1,5 @@
-import { createElement } from "react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { createElement, type ReactNode } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 import {
@@ -7,6 +8,12 @@ import {
   resolveCollapsedContent,
 } from "../../../../src/react/components/markdown/MarkdownContent"
 import { CardContext } from "../../../../src/react/components/card/CardContext"
+
+function renderMarkdown(element: ReactNode): string {
+  return renderToStaticMarkup(
+    createElement(QueryClientProvider, { client: new QueryClient() }, element),
+  )
+}
 
 describe("collapseInlineToolCalls", () => {
   it("wraps the full inline tool_call XML in a collapsed markdown html block", () => {
@@ -83,7 +90,7 @@ describe("MEDIA file card", () => {
         "data-preserved-path": String(node?.properties?.dataRelPath ?? ""),
       })
 
-    const html = renderToStaticMarkup(
+    const html = renderMarkdown(
       createElement(
         MarkdownContent,
         {
@@ -100,7 +107,7 @@ describe("MEDIA file card", () => {
   it("renders a Chinese workspace path as a file card without leaking encoded text", () => {
     const sessionId = "session-1"
     const mediaPath = `/root/智能助手工作空间/${sessionId}/航母打击规划系统/index.html`
-    const html = renderToStaticMarkup(
+    const html = renderMarkdown(
       createElement(
         CardContext.Provider,
         { value: { sessionId } },
