@@ -917,7 +917,7 @@ def test_all_expected_tables_present_in_pg() -> None:
                 sa.text("select tablename from pg_tables where schemaname='public'")
             )
         }
-    assert len(_ALL_TABLES) == 31
+    assert len(_ALL_TABLES) == 32
     assert set(_ALL_TABLES) <= tables
 
 
