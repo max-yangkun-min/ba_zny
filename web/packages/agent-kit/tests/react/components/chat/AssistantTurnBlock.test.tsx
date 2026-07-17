@@ -1,8 +1,24 @@
+import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 import {
+  AssistantTurnBlock,
   defaultTurnDisplayMode,
   resolveTurnDisplayMode,
 } from "../../../../src/react/components/chat/AssistantTurnBlock"
+
+it("renders the generating banner for an empty streaming placeholder", () => {
+  const html = renderToStaticMarkup(
+    <AssistantTurnBlock
+      turnKey="pending-assistant"
+      sessionId="session-1"
+      messages={[{ role: "assistant", content: "", status: "streaming" }]}
+      isStreaming
+      isLastTurn
+    />,
+  )
+
+  expect(html).toContain("正在生成...")
+})
 
 describe("defaultTurnDisplayMode", () => {
   it("defaults to compact when nothing needs attention", () => {
