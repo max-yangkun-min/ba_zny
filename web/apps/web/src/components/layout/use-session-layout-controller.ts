@@ -68,6 +68,13 @@ export function useSessionLayoutController(sessionId: string | null) {
       if (decision.files !== "preserve") {
         if (decision.files === "expanded") {
           setActiveRightTab("preview")
+          // 折叠期间到达的产物都以 activate:false 入库（只标未读）；自动展开时
+          // 定位到最新未读文件，否则打开后停在旧文件上、触发展开的新文件反而看不到。
+          const uiStore = useUiStore.getState()
+          if (uiStore.rightPanelAutoJump) {
+            uiStore.activateLatestUnreadArtifact()
+            uiStore.clearRightPanelTabUnread("files")
+          }
         }
         setRightPanelCollapsed(decision.files === "collapsed")
       }

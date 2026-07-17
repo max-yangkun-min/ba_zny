@@ -270,6 +270,11 @@ function AssistantTurnBlockBase({
         : messages,
     [agentLoops, hasAgentToolCall, messages, sessionMessages],
   )
+  // 含子智能体循环的全部工具调用（文件交付卡片需要看到 fork Agent 写入的文件）。
+  const turnToolCalls = useMemo(
+    () => turnMessages.flatMap((m) => m.tool_calls ?? []),
+    [turnMessages],
+  )
   const resourceBlocks = useMemo(() => getInlineResourceBlocks(turnMessages), [turnMessages])
   const finalMessage = useMemo(() => getLastTextMessage(turnMessages), [turnMessages])
   const finalMessageText = useMemo(
@@ -367,7 +372,8 @@ function AssistantTurnBlockBase({
       </div>
       )}
       {level === 1 && (
-        <FileDeliveryCards toolCalls={allToolCalls} sessionId={sessionId} />
+        // 用合并后的轮次消息：子智能体（fork Agent）写入的文件也要出交付卡片。
+        <FileDeliveryCards toolCalls={turnToolCalls} sessionId={sessionId} />
       )}
       {level === 1 && !isStreaming && finalMessageText ? (
         // 反馈行（原型）：轮次底部的复制入口。
