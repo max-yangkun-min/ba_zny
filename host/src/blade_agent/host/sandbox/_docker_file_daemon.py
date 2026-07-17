@@ -456,6 +456,7 @@ class DockerFileDaemonMixin:
         result = await _to_thread(
             container.exec_run,
             cmd=["sh", "-lc", command],
+            workdir=WORKSPACE_PARENT_PATH,
         )
         exit_code = getattr(result, "exit_code", None)
         if exit_code not in (0, None):

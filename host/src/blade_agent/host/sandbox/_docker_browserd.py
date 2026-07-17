@@ -109,6 +109,7 @@ class DockerBrowserdMixin:
 
     _config: Any
     _session_id: str
+    CONTAINER_SESSION_DIR: str
 
     async def _ensure_browserd(
         self,
@@ -185,6 +186,7 @@ class DockerBrowserdMixin:
                     container.exec_run,
                     cmd=["sh", "-lc", command],
                     detach=False,
+                    workdir=self.CONTAINER_SESSION_DIR,
                 )
             alive = getattr(result, "exit_code", None) == 0
         except Exception:
@@ -237,6 +239,7 @@ class DockerBrowserdMixin:
                     container.exec_run,
                     cmd=["cat", BROWSERD_TOKEN_CONTAINER_PATH],
                     detach=False,
+                    workdir=self.CONTAINER_SESSION_DIR,
                 )
             if getattr(result, "exit_code", None) == 0:
                 token = (getattr(result, "output", b"") or b"").decode(errors="replace").strip()
@@ -341,6 +344,7 @@ class DockerBrowserdMixin:
                 cmd=["sh", "-lc", command],
                 detach=False,
                 environment=self._browserd_env(),
+                workdir=self.CONTAINER_SESSION_DIR,
             )
         exit_code = getattr(result, "exit_code", None)
         if exit_code not in (0, None):

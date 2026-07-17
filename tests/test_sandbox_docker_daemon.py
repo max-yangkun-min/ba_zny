@@ -29,10 +29,11 @@ async def test_start_daemon_uses_user_workspace_root_and_reaps_old_daemon(
         config=SandboxConfig(image="blade-sandbox:default", daemon_enabled=True),
     )
     container = _FakeContainer()
-    captured: dict[str, list[str]] = {}
+    captured: dict[str, object] = {}
 
-    def exec_run(*, cmd: list[str]) -> SimpleNamespace:
+    def exec_run(*, cmd: list[str], workdir: str) -> SimpleNamespace:
         captured["cmd"] = cmd
+        captured["workdir"] = workdir
         return SimpleNamespace(exit_code=0, output=b"")
 
     container.exec_run = exec_run  # type: ignore[attr-defined]
@@ -40,7 +41,8 @@ async def test_start_daemon_uses_user_workspace_root_and_reaps_old_daemon(
 
     await provider._start_daemon_process(container)
 
-    command = captured["cmd"][2]
+    assert captured["workdir"] == "/root/智能助手工作空间"
+    command = captured["cmd"][2]  # type: ignore[index]
     assert "--workspace '/root/智能助手工作空间'" in command
     assert "--workspace '/root/智能助手工作空间/session-daemon-start'" not in command
     assert "blade-daemon.pid" in command

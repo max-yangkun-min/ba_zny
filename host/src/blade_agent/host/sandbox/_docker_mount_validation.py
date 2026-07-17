@@ -34,6 +34,7 @@ def is_mount_start_error(exc: BaseException) -> bool:
         or "mount src=" in message
         or "not a directory" in message
         or "are you trying to mount a directory onto a file" in message
+        or ("chdir to cwd" in message and "no such file or directory" in message)
     )
 
 

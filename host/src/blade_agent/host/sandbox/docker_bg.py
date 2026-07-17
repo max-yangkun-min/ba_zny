@@ -264,6 +264,7 @@ class DockerBackgroundMixin:
                     **(dict(env) if env else {}),
                     "BLADE_BG_ROOT": BACKGROUND_MOUNT_PATH,
                 },
+                workdir=self.CONTAINER_SESSION_DIR,
             )
             exec_id = unwrap_exec_id(resp)
             output_gen = await asyncio.to_thread(
@@ -361,6 +362,7 @@ class DockerBackgroundMixin:
                 await asyncio.to_thread(
                     container.exec_run,
                     cmd=["kill", "-TERM", "--", f"-{pgid}"],
+                    workdir=self.CONTAINER_SESSION_DIR,
                 )
             except Exception as exc:
                 logger.debug("发送 SIGTERM 到进程组 %d 失败: %s", pgid, exc)
@@ -371,11 +373,13 @@ class DockerBackgroundMixin:
                 exit_code, _ = await asyncio.to_thread(
                     container.exec_run,
                     cmd=["kill", "-0", "--", f"-{pgid}"],
+                    workdir=self.CONTAINER_SESSION_DIR,
                 )
                 if exit_code == 0:
                     await asyncio.to_thread(
                         container.exec_run,
                         cmd=["kill", "-9", "--", f"-{pgid}"],
+                        workdir=self.CONTAINER_SESSION_DIR,
                     )
             except Exception:
                 pass
@@ -470,6 +474,7 @@ async def read_last_active(
             exit_code, output = await asyncio.to_thread(
                 container.exec_run,
                 cmd=["cat", HEARTBEAT_FILE],
+                workdir=WORKSPACE_PARENT_PATH,
             )
             if exit_code == 0:
                 return float(output.strip())

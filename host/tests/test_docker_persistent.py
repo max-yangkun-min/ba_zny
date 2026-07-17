@@ -183,6 +183,32 @@ def test_persistent_reuses_stopped_container(tmp_path: Path, monkeypatch: pytest
     client.containers.run.assert_not_called()
 
 
+def test_persistent_rebuilds_stopped_container_with_deleted_workdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    patch_docker_errors(monkeypatch)
+    monkeypatch.setattr(
+        "blade_agent.host.sandbox.docker.persistent_container_mount_mismatch",
+        lambda *a, **kw: False,
+    )
+    client = FakeDockerClient()
+    existing = FakeContainer(name="blade-user-user-1-default", status="exited")
+    existing.start = Mock(
+        side_effect=APIError(
+            'OCI runtime exec failed: chdir to cwd '
+            '("/root/智能助手工作空间/deleted-session") set in config.json failed: '
+            "no such file or directory"
+        )
+    )
+    client.containers.by_name[existing.name] = existing
+
+    container = asyncio.run(provider(tmp_path, client)._ensure_container("default"))
+
+    assert container is not existing
+    existing.remove.assert_called_once_with(force=True)
+    client.containers.run.assert_called_once()
+
+
 def test_persistent_stop_releases_lease_without_removing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

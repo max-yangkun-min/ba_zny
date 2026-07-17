@@ -24,10 +24,12 @@ class _FakeExecResult:
 class _FakeContainer:
     def __init__(self) -> None:
         self.exec_calls: list[list[str]] = []
+        self.exec_workdirs: list[str] = []
         self.put_calls: list[tuple[str, bytes]] = []
 
-    def exec_run(self, cmd):  # noqa: ANN001
+    def exec_run(self, cmd, *, workdir):  # noqa: ANN001
         self.exec_calls.append(cmd)
+        self.exec_workdirs.append(workdir)
         return _FakeExecResult()
 
     def put_archive(self, path, data):  # noqa: ANN001
@@ -56,6 +58,7 @@ async def test_install_agent_home_lays_builtin_flat(tmp_path, monkeypatch):
     setup_cmd = " ".join(container.exec_calls[0])
     assert "/root/.agents/skills" in setup_cmd
     assert "/opt/blade/sandbox-meta/AGENTS.md" in setup_cmd
+    assert set(container.exec_workdirs) == {"/root"}
 
     # put_archive：目标父目录 + tar 顶层 entry 为 <name>/...，不出现 <name>/<name>
     assert len(container.put_calls) == 1
@@ -101,7 +104,8 @@ class _ReconcileContainer:
         self.rm_targets: list[str] = []
         self.put_calls: list[tuple[str, bytes]] = []
 
-    def exec_run(self, cmd):  # noqa: ANN001
+    def exec_run(self, cmd, *, workdir):  # noqa: ANN001
+        assert workdir == "/root"
         script = cmd[-1] if isinstance(cmd, list) else str(cmd)
         res = _FakeExecResult()
         if script.strip().startswith("ls -1"):

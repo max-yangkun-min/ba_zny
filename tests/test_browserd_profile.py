@@ -23,6 +23,7 @@ def _mixin(**config: Any) -> DockerBrowserdMixin:
     m = DockerBrowserdMixin()
     m._config = SimpleNamespace(**config)
     m._session_id = "test-wp4"
+    m.CONTAINER_SESSION_DIR = "/root/智能助手工作空间/test-wp4"
     return m
 
 
@@ -66,6 +67,7 @@ async def test_start_browserd_passes_env_to_exec_run() -> None:
         "BROWSERD_PROFILE": BROWSERD_PROFILE_CONTAINER_PATH,
         "BROWSERD_PROFILE_TTL": "24h",
     }
+    assert captured["workdir"] == m.CONTAINER_SESSION_DIR
 
 
 @pytest.mark.asyncio

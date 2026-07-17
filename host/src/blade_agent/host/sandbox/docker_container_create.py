@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..container_paths import WORKSPACE_PARENT_PATH
 from ._docker_agent_home import install_agent_home
 from ._docker_stats import docker_operation_source
 from ._docker_persistent import (
@@ -146,7 +147,7 @@ class DockerContainerCreateMixin:
 
         spec = build_sandbox_container_spec(
             self._config,
-            workspace_path=self.CONTAINER_SESSION_DIR,
+            workspace_path=WORKSPACE_PARENT_PATH,
         )
         env = spec.environment
         mem_limit, cpu_shares, storage_size = self._resource_limits()
