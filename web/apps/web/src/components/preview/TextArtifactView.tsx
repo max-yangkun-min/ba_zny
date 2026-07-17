@@ -351,12 +351,17 @@ export function TextArtifactView({
     <>
       <button
         type="button"
-        onClick={() =>
+        onClick={() => {
+          const entering = !stateRef.current.isEditing
+          // 顶栏受控场景下，预览页签没有可编辑区域：进入编辑时同步切到源码（代码页签）。
+          if (entering && modeControlledByTabBar) {
+            setFilePreviewMode("source")
+          }
           onStateChange({
             ...stateRef.current,
-            isEditing: !stateRef.current.isEditing,
+            isEditing: entering,
           })
-        }
+        }}
         disabled={!canEdit}
         title={editDisabledReason ?? (state.isEditing ? "退出编辑" : "编辑文件")}
         aria-label={state.isEditing ? "退出编辑" : "编辑文件"}
