@@ -1,4 +1,4 @@
-import { AlertCircle, Bot, BookOpen, Check, ChevronDown, ChevronRight } from "lucide-react"
+import { AlertCircle, BookOpen, Check, ChevronDown, ChevronRight } from "lucide-react"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { getSocket } from "../../api/socket"
 import { getFileParts, getImageParts, getTextContent, normalizeMessageContent } from "../../lib/chat"
@@ -7,7 +7,6 @@ import { cn } from "../../lib/utils"
 import { MEMORIES_ROUTE } from "../../routes"
 import type { ChatMessage, MemoryRefInfo, ToolCallInfo } from "../../schemas/message"
 import { useChatStore } from "../../stores/chat-store"
-import { resolveEffectiveTheme, useUiStore } from "../../stores/ui-store"
 import {
   Reasoning,
   ReasoningContent,
@@ -47,36 +46,6 @@ export type TurnDisplayMode = "compact" | "detail"
 
 const EMPTY_MESSAGES: ChatMessage[] = []
 
-/**
- * 助手身份行（原型）：品牌标记 + 名称。
- * 标记裁剪宿主应用 logo 的左侧方形部分（与侧栏图标模式同一手法）；
- * 图片缺失（如第三方接入方没有该资源）时回退到 Bot 图标。
- */
-function AssistantIdentityRow() {
-  const theme = useUiStore((state) => state.theme)
-  const effectiveTheme = resolveEffectiveTheme(theme)
-  const [logoMissing, setLogoMissing] = useState(false)
-
-  return (
-    <div className="flex items-center gap-2.5">
-      <span className="inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center overflow-hidden rounded-[9px] border border-[hsl(var(--border))] bg-[hsl(var(--card))]">
-        {logoMissing ? (
-          <Bot size={18} className="text-[hsl(var(--primary))]" aria-hidden="true" />
-        ) : (
-          <span className="block h-5 w-5 overflow-hidden" aria-hidden="true">
-            <img
-              src={effectiveTheme === "dark" ? "/images/logo-dark.png" : "/images/logo.png"}
-              alt=""
-              className="h-5 w-auto max-w-none"
-              onError={() => setLogoMissing(true)}
-            />
-          </span>
-        )}
-      </span>
-      <span className="text-[15px] font-semibold text-[hsl(var(--foreground))]">Blade</span>
-    </div>
-  )
-}
 const EMPTY_AGENT_LOOPS: Record<string, { toolCallId: string }> = {}
 
 // 决定 turn 折叠状态的默认值：流式结束/历史加载时，有需关注的工具调用（错误、被取消、待回答）默认展开为详细模式
@@ -329,7 +298,6 @@ function AssistantTurnBlockBase({
           已中断
         </div>
       )}
-      {level === 1 && <AssistantIdentityRow />}
       {!isStreaming && allToolCalls.length > 0 && (
         // 详情药丸（原型）：左对齐，展示步骤数；展开后是带左边线的步骤卡。
         <button
@@ -802,7 +770,7 @@ function AssistantText({
         <MarkdownContent
           mode="streaming"
           sessionId={sessionId}
-          className="prose prose-invert inline max-w-none [&_li>p]:inline [&_p]:mb-3 [&_p:last-child]:mb-0 [&_p:last-child]:inline"
+          className="prose prose-invert chat-prose inline max-w-none [&_li>p]:inline [&_p:last-child]:inline"
           controls={{ code: true }}
         >
           {text}

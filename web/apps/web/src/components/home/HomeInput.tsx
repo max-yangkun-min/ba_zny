@@ -412,7 +412,7 @@ export function HomeInput({
       attributes: {
         "aria-label": "输入任务",
         class:
-          "min-h-[44px] max-h-[200px] w-full overflow-y-auto text-[14px] leading-[1.5] text-[hsl(var(--foreground))] outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-[hsl(var(--muted-foreground)/0.6)] [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-purple-500/20 [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-purple-300 [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap",
+          "min-h-[40px] max-h-[200px] w-full overflow-y-auto text-[15px] leading-[1.55] text-[hsl(var(--foreground))] outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-[hsl(var(--muted-foreground)/0.6)] [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-purple-500/20 [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-purple-300 [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap",
       },
       handleDOMEvents: {
         keydown: (_view, event) => {
@@ -579,7 +579,7 @@ export function HomeInput({
     <>
       <div className="flex w-full flex-col gap-3">
         <div
-          className={`flex w-full flex-col gap-3 rounded-[18px] border bg-[hsl(var(--background))] px-4 py-3.5 transition-[box-shadow,border-color] duration-300 ${
+          className={`flex w-full flex-col gap-3 rounded-[18px] border bg-[hsl(var(--background))] px-4 py-3 transition-[box-shadow,border-color] duration-300 ${
             isRecording
               ? "border-emerald-400/70! shadow-[0_0_0_3px_rgba(52,211,153,0.18),0_0_24px_rgba(52,211,153,0.28)]"
               : "border-[hsl(var(--border))]"
@@ -610,6 +610,7 @@ export function HomeInput({
                     }
                     className="flex h-4 w-4 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
                     aria-label={`移除 ${attachment.name}`}
+                    title="移除"
                   >
                     <X size={12} aria-hidden="true" />
                   </button>
@@ -716,7 +717,8 @@ export function HomeInput({
                   />
                 ) : null}
                 <div className="flex items-center gap-2 px-3 py-2">
-                  <Sparkles size={14} aria-hidden="true" />
+                  {/* shrink-0：ModelSelector 较宽时 flex 会把图标压成小点。 */}
+                  <Sparkles size={14} className="shrink-0" aria-hidden="true" />
                   <span className="shrink-0">模型</span>
                   <ModelSelector
                     value={selectedModel}
@@ -740,6 +742,7 @@ export function HomeInput({
                   onClick={() => setIsPlanningMode(false)}
                   className="ml-0.5 rounded transition-colors hover:text-[#F97316]"
                   aria-label="关闭规划模式"
+                  title="关闭规划模式"
                 >
                   <X size={11} />
                 </button>
@@ -755,6 +758,7 @@ export function HomeInput({
                   onClick={() => setThinkingEnabled(false)}
                   className="ml-0.5 rounded transition-colors hover:text-violet-800 dark:hover:text-violet-200"
                   aria-label="关闭深度思考"
+                  title="关闭深度思考"
                 >
                   <X size={11} />
                 </button>
@@ -777,6 +781,7 @@ export function HomeInput({
                   onClick={onClearAppDevMode}
                   className="ml-0.5 rounded transition-colors hover:text-cyan-800 dark:hover:text-cyan-200"
                   aria-label="取消软件工厂模式"
+                  title="取消软件工厂模式"
                 >
                   <X size={11} />
                 </button>
@@ -791,6 +796,7 @@ export function HomeInput({
                   onClick={onClearSelectedScenario}
                   className="ml-0.5 rounded transition-colors hover:text-[hsl(var(--muted-foreground))]"
                   aria-label="取消自定义场景"
+                  title="取消自定义场景"
                 >
                   <X size={11} />
                 </button>

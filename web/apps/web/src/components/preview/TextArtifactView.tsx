@@ -1,17 +1,19 @@
 import { CollabEditor, SelectionQuoteButton, type QuotePayload } from "@agent/collab-editor"
 import {
   apiFetch,
-  getCodeLanguageFromFilename,
   getAuthedUrl,
   type PreviewTarget,
   useSessionStore,
-  useHighlightedCodeHtml,
   useUiBridgeStore,
   useUiStore,
 } from "@blade-hq/agent-kit/react"
-import { Loader2, MessageSquareQuote, Pencil, PencilOff, Save } from "lucide-react"
-import { useEffect, useEffectEvent, useRef } from "react"
+import { Loader2, MessageSquareQuote, Pencil, Save } from "lucide-react"
+import { Suspense, lazy, useEffect, useEffectEvent, useRef } from "react"
 import { toast } from "sonner"
+
+const MonacoCodeView = lazy(async () => ({
+  default: (await import("./MonacoCodeView")).MonacoCodeView,
+}))
 
 export interface TextArtifactDraftState {
   draftContent: string
@@ -25,6 +27,8 @@ interface TextArtifactViewProps {
   target: PreviewTarget
   state: TextArtifactDraftState
   onStateChange: (nextState: TextArtifactDraftState) => void
+  /** 预览/代码切换由文件区顶栏接管（普通聊天）；其余场景保留编辑器内置切换器。 */
+  modeControlledByTabBar?: boolean
 }
 
 function isAbsoluteAssetUrl(rawSrc: string): boolean {
@@ -119,42 +123,31 @@ function CodeArtifactPreview({
   filePath: string
   placeholder: string
 }) {
-  const language = getCodeLanguageFromFilename(filePath)
-  const { highlightedHtml } = useHighlightedCodeHtml(content, language)
-
-  if (!content.trim()) {
-    return (
-      <div className="flex min-h-full items-start p-4 text-sm text-[hsl(var(--muted-foreground))]">
-        {placeholder}
-      </div>
-    )
-  }
-
+  // 代码预览用 Monaco（VSCode 同款内核）：行号、缩进竖线、括号对、折叠都由它原生提供。
   return (
-    <pre
-      className={[
-        "min-h-full overflow-auto bg-[hsl(var(--background))] p-4 font-mono text-[13px]",
-        "leading-6 text-[hsl(var(--foreground))]",
-        language ? "whitespace-pre" : "whitespace-pre-wrap break-words",
-      ].join(" ")}
+    <Suspense
+      fallback={
+        <div className="flex h-full items-center justify-center text-xs text-[hsl(var(--muted-foreground))]">
+          加载中...
+        </div>
+      }
     >
-      {highlightedHtml ? (
-        <code
-          className="shiki block font-mono"
-          // biome-ignore lint/security/noDangerouslySetInnerHtml: syntax highlighting output is generated locally
-          dangerouslySetInnerHTML={{ __html: highlightedHtml }}
-        />
-      ) : (
-        <code className="font-mono">{content}</code>
-      )}
-    </pre>
+      <MonacoCodeView content={content} filePath={filePath} placeholder={placeholder} />
+    </Suspense>
   )
 }
 
-export function TextArtifactView({ target, state, onStateChange }: TextArtifactViewProps) {
+export function TextArtifactView({
+  target,
+  state,
+  onStateChange,
+  modeControlledByTabBar = false,
+}: TextArtifactViewProps) {
   const activeSessionId = useSessionStore((sessionState) => sessionState.activeSessionId)
   const addPendingContext = useUiBridgeStore((bridgeState) => bridgeState.addPendingContext)
   const upsertArtifact = useUiStore((uiState) => uiState.upsertArtifact)
+  const filePreviewMode = useUiStore((uiState) => uiState.filePreviewMode)
+  const setFilePreviewMode = useUiStore((uiState) => uiState.setFilePreviewMode)
   const editorContainerRef = useRef<HTMLDivElement>(null)
   const saveResetTimerRef = useRef<number | null>(null)
   const stateRef = useRef(state)
@@ -350,9 +343,9 @@ export function TextArtifactView({ target, state, onStateChange }: TextArtifactV
     </>
   )
 
-  // 图标按钮 + title 提示：窄面板下不再折行堆叠。
+  // 图标按钮 + title 提示：窄面板下不再折行堆叠；行高压缩保持单行。
   const previewActionButtonClass =
-    "grid h-8 w-8 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-40"
+    "grid h-7 w-7 place-items-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-40"
 
   const headerActions = (
     <>
@@ -365,15 +358,17 @@ export function TextArtifactView({ target, state, onStateChange }: TextArtifactV
           })
         }
         disabled={!canEdit}
-        title={editDisabledReason ?? (state.isEditing ? "切换为只读" : "编辑文件")}
-        aria-label={state.isEditing ? "切换为只读" : "编辑文件"}
+        title={editDisabledReason ?? (state.isEditing ? "退出编辑" : "编辑文件")}
+        aria-label={state.isEditing ? "退出编辑" : "编辑文件"}
+        aria-pressed={state.isEditing}
         className={
+          // 编辑中：同一支笔高亮显示（斜杠笔会被误读成"禁止编辑"）。
           state.isEditing
-            ? "grid h-8 w-8 place-items-center rounded-lg bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))] transition-colors hover:bg-[hsl(var(--primary))]/15"
+            ? "grid h-7 w-7 place-items-center rounded-md bg-[hsl(var(--primary))]/10 text-[hsl(var(--primary))] transition-colors hover:bg-[hsl(var(--primary))]/15"
             : previewActionButtonClass
         }
       >
-        {state.isEditing ? <PencilOff size={16} /> : <Pencil size={16} />}
+        <Pencil size={14} />
       </button>
       <button
         type="button"
@@ -383,14 +378,14 @@ export function TextArtifactView({ target, state, onStateChange }: TextArtifactV
         aria-label="保存"
         className={
           state.isDirty
-            ? "grid h-8 w-8 place-items-center rounded-lg bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+            ? "grid h-7 w-7 place-items-center rounded-md bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
             : previewActionButtonClass
         }
       >
         {state.saveStatus === "saving" ? (
-          <Loader2 size={16} className="animate-spin" />
+          <Loader2 size={14} className="animate-spin" />
         ) : (
-          <Save size={16} />
+          <Save size={14} />
         )}
       </button>
       <button
@@ -401,7 +396,7 @@ export function TextArtifactView({ target, state, onStateChange }: TextArtifactV
         aria-label="引用到对话"
         className={previewActionButtonClass}
       >
-        <MessageSquareQuote size={16} />
+        <MessageSquareQuote size={14} />
       </button>
     </>
   )
@@ -412,6 +407,14 @@ export function TextArtifactView({ target, state, onStateChange }: TextArtifactV
         content={currentContent}
         onChange={handleContentChange}
         filePath={filePath}
+        mode={modeControlledByTabBar ? filePreviewMode : undefined}
+        onModeChange={
+          modeControlledByTabBar
+            ? (nextMode) => {
+                if (nextMode === "preview" || nextMode === "source") setFilePreviewMode(nextMode)
+              }
+            : undefined
+        }
         readOnly={!state.isEditing}
         placeholder="文件内容为空"
         resolvePreviewAssetUrl={(assetUrl, previewFilePath) =>

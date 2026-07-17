@@ -1,6 +1,7 @@
-import { ArrowUpRight, Loader2 } from "lucide-react"
+import { Download, Loader2 } from "lucide-react"
 import { useMemo, useState } from "react"
-import { resolveSessionFilePreviewTarget } from "../../lib/session-file-preview"
+import { getAuthedUrl } from "../../api/client"
+import { getSessionFilePath, resolveSessionFilePreviewTarget } from "../../lib/session-file-preview"
 import type { ToolCallInfo } from "../../schemas/message"
 import { useUiStore } from "../../stores/ui-store"
 import { extractToolFilePath, formatToolName } from "./display-utils"
@@ -92,35 +93,47 @@ function DeliveryCard({ relPath, name, sessionId }: { relPath: string; name: str
     }
   }
 
+  const downloadUrl = useMemo(
+    () => getAuthedUrl(getSessionFilePath(sessionId, relPath)),
+    [sessionId, relPath],
+  )
+
   return (
-    <button
-      type="button"
-      onClick={() => void handleOpen()}
-      disabled={opening}
-      className="group/delivery flex w-[320px] max-w-full items-center gap-3 self-start rounded-[14px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-[15px] py-[13px] text-left transition-[border-color,box-shadow,transform] duration-150 hover:-translate-y-px hover:border-[hsl(var(--primary))]/35 hover:shadow-[0_6px_20px_-10px_rgba(20,30,60,0.22)] focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))] focus:outline-none disabled:cursor-wait"
-      aria-label={`打开文件：${name}`}
-    >
-      <span className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-[11px] bg-gradient-to-br from-[hsl(var(--primary))/0.1] to-[hsl(var(--primary))/0.2] text-[hsl(var(--primary))]">
-        {opening ? (
-          <Loader2 size={21} className="animate-spin" aria-hidden="true" />
-        ) : (
-          <FileGlyph />
-        )}
-      </span>
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="truncate text-[15px] font-semibold text-[hsl(var(--foreground))]">{name}</span>
-        <span className="flex items-center gap-1.5 text-[12.5px] text-[hsl(var(--muted-foreground))]">
-          <span className="font-mono">{getExtLabel(name)}</span>
-          <span aria-hidden="true">·</span>
-          <span className="text-[hsl(var(--primary))]">AI 生成</span>
+    <div className="group/delivery relative flex w-[320px] max-w-full items-center self-start rounded-[14px] border border-[hsl(var(--border))] bg-[hsl(var(--card))] transition-colors duration-150 hover:border-[hsl(var(--primary)/0.3)] hover:bg-[hsl(var(--muted)/0.6)] focus-within:ring-1 focus-within:ring-[hsl(var(--ring))]">
+      <button
+        type="button"
+        onClick={() => void handleOpen()}
+        disabled={opening}
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-[14px] px-[15px] py-[13px] text-left focus:outline-none disabled:cursor-wait"
+        aria-label={`打开文件：${name}`}
+      >
+        <span className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-[11px] bg-gradient-to-br from-[hsl(var(--primary))/0.1] to-[hsl(var(--primary))/0.2] text-[hsl(var(--primary))]">
+          {opening ? (
+            <Loader2 size={21} className="animate-spin" aria-hidden="true" />
+          ) : (
+            <FileGlyph />
+          )}
         </span>
-      </span>
-      <ArrowUpRight
-        size={17}
-        className="shrink-0 text-[hsl(var(--muted-foreground))]/60 transition-colors group-hover/delivery:text-[hsl(var(--primary))]"
-        aria-hidden="true"
-      />
-    </button>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="truncate text-[15px] font-semibold text-[hsl(var(--foreground))]">{name}</span>
+          <span className="flex items-center gap-1.5 text-[12.5px] text-[hsl(var(--muted-foreground))]">
+            <span className="font-mono">{getExtLabel(name)}</span>
+            <span aria-hidden="true">·</span>
+            <span className="text-[hsl(var(--primary))]">AI 生成</span>
+          </span>
+        </span>
+      </button>
+      <a
+        href={downloadUrl}
+        download={name}
+        onClick={(event) => event.stopPropagation()}
+        className="absolute right-3 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] opacity-0 transition-opacity hover:bg-[hsl(var(--background))] hover:text-[hsl(var(--foreground))] focus:opacity-100 focus:outline-none group-hover/delivery:opacity-100"
+        title="下载文件"
+        aria-label={`下载文件：${name}`}
+      >
+        <Download size={16} aria-hidden="true" />
+      </a>
+    </div>
   )
 }
 

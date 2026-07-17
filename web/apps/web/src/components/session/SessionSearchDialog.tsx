@@ -15,7 +15,7 @@ interface SessionSearchDialogProps {
   onClose: () => void
 }
 
-/** Manus 式全局搜索弹窗：搜索框 + 新建对话入口 + 按时间分组的会话结果。 */
+/** 全局搜索弹窗：搜索框 + 新建对话入口 + 按时间分组的会话结果。 */
 export function SessionSearchDialog({ open, onClose }: SessionSearchDialogProps) {
   const user = useAuthStore((state) => state.user)
   const [, navigate] = useLocation()

@@ -28,7 +28,7 @@ type ListDirFn = (sessionId: string, dirPath: string) => Promise<FileEntry[]>
 
 const ROOT_PATH = "."
 const TREE_ROW_CLASS =
-  "group flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left transition-colors hover:bg-muted/50"
+  "group flex w-full items-center gap-1 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-muted/50"
 const FOLDER_PATH_MAX_LENGTH = 36
 
 interface FileTreeProps {
@@ -186,8 +186,8 @@ export function FileTree({
 
   if (rootLoading) {
     return (
-      <div className="flex items-center gap-2 px-3 py-4 text-sm text-[hsl(var(--muted-foreground))]">
-        <Loader2 size={14} className="animate-spin" />
+      <div className="flex items-center gap-1.5 px-2 py-2 text-[11px] text-[hsl(var(--muted-foreground))]">
+        <Loader2 size={12} className="animate-spin" />
         <span>加载中...</span>
       </div>
     )
@@ -550,6 +550,7 @@ function FileNode({
   const downloadUrl = getAuthedUrl(`/api/sessions/${sessionId}/files/${encodeURIComponent(entry.path)}`)
   const isOpening = openingFilePath === entry.path
   const isSelected = selectedPath === entry.path
+  const isUnread = useUiStore((state) => state.previewUnreadArtifactKeys.includes(entry.path))
   const queryClient = useQueryClient()
   const renameInputRef = useRef<HTMLInputElement>(null)
   const [isRenaming, setIsRenaming] = useState(false)
@@ -655,7 +656,7 @@ function FileNode({
         }
       }}
     >
-      <span className="size-4 shrink-0" />
+      <span className="size-2 shrink-0" />
       <FileTreeIcon>{getFileIcon(entry.name)}</FileTreeIcon>
       {isRenaming ? (
         <input
@@ -681,6 +682,13 @@ function FileNode({
         <div className="flex min-w-0 flex-1 items-center text-left">
           <FileTreeName className="min-w-0 flex-1">{entry.name}</FileTreeName>
           <FolderPathHoverLabel path={getFolderPath(entry.path)} />
+          {isUnread ? (
+            <span
+              className="ml-1.5 h-2 w-2 shrink-0 rounded-full bg-[hsl(var(--primary))] group-hover:hidden"
+              title="新文件"
+              aria-label="新文件"
+            />
+          ) : null}
           <FileTagList tags={entry.tags} />
         </div>
       )}
@@ -873,17 +881,9 @@ function LazyDirChildren({
 }
 
 // 来源标记改为小图标（原型的 row-badge 形式）：文字徽章会遮住文件名。
+// 注意：“AI 生成”不在此表——AI 新产出的文件用未读蓝点提示（看过即消失），
+// 不再用常驻图标，否则标记永远不会消失。
 const TAG_ICONS: Record<string, { icon: ReactNode; className: string }> = {
-  "AI 生成": {
-    icon: (
-      <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M9.9 15.5 8.5 14l-6.1-1.6a.5.5 0 0 1 0-1L8.5 10l1.4-6.1a.5.5 0 0 1 1 0L12.3 10l6.1 1.4a.5.5 0 0 1 0 1L12.3 14l-1.4 6.1a.5.5 0 0 1-1 0z" />
-        <path d="M19 4v3" />
-        <path d="M20.5 5.5h-3" />
-      </svg>
-    ),
-    className: "text-[hsl(var(--primary))]",
-  },
   用户上传: {
     icon: (
       <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -897,7 +897,8 @@ const TAG_ICONS: Record<string, { icon: ReactNode; className: string }> = {
 }
 
 function FileTagList({ tags }: { tags?: string[] }) {
-  const normalizedTags = normalizeDisplayTags(tags)
+  // “AI 生成”由未读蓝点表示，这里不再作为常驻标记展示。
+  const normalizedTags = normalizeDisplayTags(tags).filter((tag) => tag !== "AI 生成")
   if (normalizedTags.length === 0) return null
   return (
     <span className="ml-1 flex shrink-0 items-center gap-0.5 group-hover:hidden">

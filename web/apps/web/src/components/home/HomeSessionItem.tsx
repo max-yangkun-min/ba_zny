@@ -121,7 +121,7 @@ export function HomeSessionItem({
       className={cn(
         "group flex w-full flex-col rounded-[9px] px-[9px] py-[8px] text-left transition-colors",
         !isEditing &&
-          "cursor-pointer text-[hsl(var(--foreground)/0.8)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] focus-visible:outline-none",
+          "cursor-pointer text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] focus-visible:outline-none",
         isActive && "bg-sidebar-item-active text-[hsl(var(--foreground))]",
       )}
       title={isEditing ? undefined : `${label} · ${statusMeta.label} · ${relativeTime}`}
@@ -166,7 +166,7 @@ export function HomeSessionItem({
               />
             )}
             <span
-              className={`min-w-0 flex-1 truncate leading-snug ${SIDEBAR_HISTORY_ITEM_TEXT_CLASS}`}
+              className={`min-w-0 flex-1 truncate font-medium leading-snug ${SIDEBAR_HISTORY_ITEM_TEXT_CLASS}`}
             >
               <HighlightedText text={label} query={highlightQuery} />
             </span>

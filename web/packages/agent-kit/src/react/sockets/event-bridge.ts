@@ -814,7 +814,9 @@ export class AgentSocket {
         revision: Date.now(),
       } as const
       const uiStore = useUiStore.getState()
-      if (uiStore.rightPanelAutoJump) {
+      // 面板已展开时才自动跳转到最新文件；面板折叠时不强制弹开——
+      // 是否展开由布局控制器按文件数量阈值决定（需求 10），少量产出只给交付卡片。
+      if (uiStore.rightPanelAutoJump && !uiStore.rightPanelCollapsed) {
         uiStore.clearRightPanelTabUnread("files")
         uiStore.clearPreviewArtifactUnread(data.file_path)
         uiStore.setActiveRightTab("preview")
@@ -890,7 +892,7 @@ export class AgentSocket {
           key: data.file_path,
         } as const
         const uiStore = useUiStore.getState()
-        if (uiStore.rightPanelAutoJump) {
+        if (uiStore.rightPanelAutoJump && !uiStore.rightPanelCollapsed) {
           uiStore.clearRightPanelTabUnread("files")
           uiStore.clearPreviewArtifactUnread(data.file_path)
           uiStore.setActiveRightTab("preview")

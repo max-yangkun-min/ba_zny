@@ -11,6 +11,7 @@ import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
 import { CenterPanel } from "./CenterPanel"
 import { RightPanel } from "./RightPanel"
 import { SessionTitleBar } from "./SessionTitleBar"
+import { UnifiedHeader } from "./UnifiedHeader"
 import { UnifiedShell } from "./UnifiedShell"
 import { useSessionLayoutController } from "./use-session-layout-controller"
 
@@ -99,23 +100,40 @@ export function AppShell() {
     wasCompactScreenRef.current = isCompactScreen
   }, [isCompactScreen, setRightPanelCollapsed])
 
+  // 顶栏放在聊天列内部（与聊天正文同宽），让右侧文件区从最顶部起始。
+  const chatHeader = (
+    <UnifiedHeader
+      centerContent={<SessionTitleBar />}
+      onRightPanelCollapsedChange={handleRightPanelCollapsedChange}
+    />
+  )
+
   return (
     <UnifiedShell
       variant="inner"
-      headerCenter={<SessionTitleBar />}
+      showHeader={false}
       sidebarMode={sidebarMode}
       onSidebarModeChange={handleSidebarModeChange}
       onRightPanelCollapsedChange={handleRightPanelCollapsedChange}
     >
       <FixedBrowserPreviewSync />
       {isCompactScreen ? (
-        <div className="h-full min-w-0 overflow-hidden">
-          {rightCollapsed ? <CenterPanel /> : <RightPanel compactLayout />}
+        // 窄屏只有一列：顶栏必须常驻，否则没有入口收起文件区。
+        <div className="flex h-full min-w-0 flex-col overflow-hidden">
+          {chatHeader}
+          <div className="min-h-0 flex-1">
+            {rightCollapsed ? <CenterPanel /> : <RightPanel compactLayout />}
+          </div>
         </div>
       ) : (
       <PanelGroup direction="horizontal" autoSaveId="chat-route-main-v1" className="h-full">
         <Panel id="chat-route-center" order={1} defaultSize={showRightPanel ? 55 : 100} minSize={35}>
-          <CenterPanel />
+          <div className="flex h-full min-h-0 flex-col">
+            {chatHeader}
+            <div className="min-h-0 flex-1">
+              <CenterPanel />
+            </div>
+          </div>
         </Panel>
         {showRightPanel && (
           <>

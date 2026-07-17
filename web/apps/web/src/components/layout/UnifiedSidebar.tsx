@@ -12,12 +12,12 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import {
   CalendarClock,
   Code2,
+  Import,
   Loader2,
   MessageSquarePlus,
   PanelLeft,
   Pin,
   Search,
-  Upload,
 } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 import { useInView } from "react-intersection-observer"
@@ -160,7 +160,7 @@ export function UnifiedSidebar({
 
   if (mode === "rail") {
     const railButtonClass =
-      "grid h-9 w-9 place-items-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
+      "grid h-9 w-9 place-items-center rounded-lg text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[hsl(var(--ring))]"
 
     const openSearchDialog = () => setSearchDialogOpen(true)
 
@@ -226,7 +226,7 @@ export function UnifiedSidebar({
           <button
             type="button"
             onClick={() => setSearchDialogOpen(true)}
-            className="grid h-8 w-8 place-items-center rounded-lg text-[hsl(var(--foreground)/0.8)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+            className="grid h-8 w-8 place-items-center rounded-lg text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
             title="搜索对话"
             aria-label="搜索对话"
           >
@@ -235,7 +235,7 @@ export function UnifiedSidebar({
           <button
             type="button"
             onClick={onToggleMode}
-            className="grid h-8 w-8 place-items-center rounded-lg text-[hsl(var(--foreground)/0.8)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
+            className="grid h-8 w-8 place-items-center rounded-lg text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]"
             title="收起侧边栏"
             aria-label="收起侧边栏"
           >
@@ -245,10 +245,10 @@ export function UnifiedSidebar({
       </div>
 
       <nav className="mb-2.5 space-y-0.5 px-1">
-        <div className="group/new-chat flex items-center rounded-[9px] text-[hsl(var(--foreground)/0.8)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]">
+        <div className="group/new-chat flex items-center rounded-[9px] text-[hsl(var(--foreground)/0.92)] transition-colors hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]">
           <Link
             href="/chat"
-            className="flex min-w-0 flex-1 items-center gap-[11px] px-[9px] py-[9px] text-[14px] font-semibold"
+            className="flex min-w-0 flex-1 items-center gap-[11px] px-[9px] py-[9px] text-[14px] font-medium"
           >
             <MessageSquarePlus size={18} aria-hidden="true" />
             <span>新建对话</span>
@@ -264,7 +264,7 @@ export function UnifiedSidebar({
             {sessionImport.importing || sessionImport.previewing ? (
               <Loader2 size={13} className="animate-spin" />
             ) : (
-              <Upload size={13} />
+              <Import size={13} />
             )}
           </button>
         </div>
@@ -275,7 +275,7 @@ export function UnifiedSidebar({
             "font-medium",
             location === "/projects" || location === "/projects/new" || location === "/studio/app-dev"
               ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
-              : "text-[hsl(var(--foreground)/0.8)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
+              : "text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
           )}
         >
           <Code2 size={18} aria-hidden="true" />
@@ -293,7 +293,7 @@ export function UnifiedSidebar({
             "font-medium",
             location === "/scheduled"
               ? "bg-sidebar-item-active text-[hsl(var(--foreground))]"
-              : "text-[hsl(var(--foreground)/0.8)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
+              : "text-[hsl(var(--foreground)/0.92)] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))]",
           )}
         >
           <CalendarClock size={18} aria-hidden="true" />

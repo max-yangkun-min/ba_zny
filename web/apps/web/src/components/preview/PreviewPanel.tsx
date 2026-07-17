@@ -79,23 +79,17 @@ function PreviewContent({
   target,
   textState,
   onTextStateChange,
+  modeControlledByTabBar,
 }: {
   target: PreviewTarget
   textState?: TextArtifactDraftState
   onTextStateChange: (target: PreviewTarget, nextState: TextArtifactDraftState) => void
+  modeControlledByTabBar?: boolean
 }) {
   const artifactId = getArtifactId(target)
   const content = (() => {
     switch (target.type) {
       case "file":
-        return (
-          <TextArtifactView
-            key={`text-${artifactId}`}
-            target={target}
-            state={resolveTextArtifactState(target, textState)}
-            onStateChange={(nextState) => onTextStateChange(target, nextState)}
-          />
-        )
       case "markdown":
         return (
           <TextArtifactView
@@ -103,6 +97,7 @@ function PreviewContent({
             target={target}
             state={resolveTextArtifactState(target, textState)}
             onStateChange={(nextState) => onTextStateChange(target, nextState)}
+            modeControlledByTabBar={modeControlledByTabBar}
           />
         )
       case "image":
@@ -179,9 +174,11 @@ function PreviewLoading() {
 interface Props {
   artifacts: PreviewTarget[]
   activeIndex: number
+  /** 预览/代码切换由文件区顶栏接管（普通聊天场景）。 */
+  modeControlledByTabBar?: boolean
 }
 
-export function PreviewPanel({ artifacts, activeIndex }: Props) {
+export function PreviewPanel({ artifacts, activeIndex, modeControlledByTabBar }: Props) {
   const setActive = useUiStore((s) => s.setActiveArtifact)
   const setRightPanelAutoJump = useUiStore((s) => s.setRightPanelAutoJump)
   const unreadArtifactKeys = useUiStore((s) => s.previewUnreadArtifactKeys)
@@ -330,6 +327,7 @@ export function PreviewPanel({ artifacts, activeIndex }: Props) {
               target={active}
               textState={activeTextState}
               onTextStateChange={handleTextStateChange}
+              modeControlledByTabBar={modeControlledByTabBar}
             />
           ) : (
             <div className="flex h-full items-center justify-center px-6 text-sm text-[hsl(var(--muted-foreground))]">

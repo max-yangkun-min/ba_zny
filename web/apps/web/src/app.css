@@ -37,9 +37,9 @@
   --sidebar-item-active: 220 20% 90%;
 
   /* Message bubble colors（原型：底 #f2f3f5 / 字 #21252b）。 */
-  --user-msg-bg: 220 9% 95%;
+  --user-msg-bg: 220 16% 97%;
   --user-msg-fg: 215 13% 15%;
-  --user-msg-border: 220 15% 88%;
+  --user-msg-border: 220 16% 91%;
 
   /* Header */
   --header-bg: 0 0% 100%;
@@ -110,9 +110,9 @@
   --sidebar-border: 220 20% 90%;
   --sidebar-item-hover: 220 20% 93%;
   --sidebar-item-active: 220 20% 90%;
-  --user-msg-bg: 220 9% 95%;
+  --user-msg-bg: 220 16% 97%;
   --user-msg-fg: 215 13% 15%;
-  --user-msg-border: 220 15% 88%;
+  --user-msg-border: 220 16% 91%;
   --header-bg: 0 0% 100%;
 }
 
@@ -344,6 +344,67 @@
 [data-theme="light"] ::-moz-selection {
   background: hsl(214 80% 80% / 0.6);
   color: hsl(0 0% 10%);
+}
+
+/* --- chat markdown density: 收紧块间距，避免松散 ---------------- */
+/* 与 agent-kit/src/react/style.css 中的同名块保持镜像（该文件只服务 SDK 外部接入方，
+   本应用只加载 app.css，与下方 shiki 规则同一处理方式）。
+   typography 插件默认 p/li/heading 外边距偏大，plain 选择器特异性高于插件的 :where()。 */
+.chat-prose p {
+  margin-top: 0.5em;
+  margin-bottom: 0.5em;
+}
+.chat-prose > p:first-child,
+.chat-prose > ul:first-child,
+.chat-prose > ol:first-child {
+  margin-top: 0;
+}
+.chat-prose > p:last-child,
+.chat-prose > ul:last-child,
+.chat-prose > ol:last-child {
+  margin-bottom: 0;
+}
+.chat-prose ul,
+.chat-prose ol {
+  margin-top: 0.4em;
+  margin-bottom: 0.4em;
+  padding-left: 1.4em;
+}
+.chat-prose li {
+  margin-top: 0.2em;
+  margin-bottom: 0.2em;
+}
+.chat-prose li p {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+.chat-prose ul ul,
+.chat-prose ol ol,
+.chat-prose ul ol,
+.chat-prose ol ul {
+  margin-top: 0.2em;
+  margin-bottom: 0.2em;
+}
+.chat-prose h1 {
+  font-size: 1.4em;
+  margin: 1em 0 0.5em;
+}
+.chat-prose h2 {
+  font-size: 1.2em;
+  margin: 1em 0 0.45em;
+}
+.chat-prose h3,
+.chat-prose h4 {
+  font-size: 1.05em;
+  margin: 0.9em 0 0.4em;
+}
+.chat-prose blockquote {
+  margin-top: 0.6em;
+  margin-bottom: 0.6em;
+}
+.chat-prose hr {
+  margin-top: 1.2em;
+  margin-bottom: 1.2em;
 }
 
 /* --- Shiki dual-theme: switch color variables by theme ---------- */
@@ -637,8 +698,10 @@
    so classes like bg-background, text-muted-foreground work
    in streamdown, ai-elements, and other third-party components */
 @theme inline {
-  /* 本地字体（见 public/fonts/fonts.css）。DM Sans 无中文字形，中文由 Noto Sans SC 承接。 */
-  --font-sans: "DM Sans", "Noto Sans SC", system-ui, sans-serif;
+  /* 本地字体（见 public/fonts/fonts.css）。DM Sans 无中文字形，西文用它；
+     中文优先用系统原生字体（Windows 雅黑 / macOS 苹方，带平台级 hinting，小字号更清晰），
+     系统缺失时再回退到本地 Noto Sans SC（离线兜底）。 */
+  --font-sans: "DM Sans", "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", "Noto Sans SC", system-ui, sans-serif;
   --font-mono: "Geist Mono", ui-monospace, monospace;
 
   /* 字号尺度整体上调一档：对齐参考项目 skill_registry 的视觉密度
@@ -700,12 +763,21 @@
 body {
   background-color: hsl(var(--background));
   color: hsl(var(--foreground));
-  /* DM Sans 无中文字形，中文由 Noto Sans SC 承接（二者均为本地字体，见 public/fonts/fonts.css）。 */
-  font-family: "DM Sans", "Noto Sans SC", system-ui, sans-serif;
+  /* 单一来源：字体栈只维护在 --font-sans（中文优先系统原生字体，缺失再回退本地 Noto Sans SC）。 */
+  font-family: var(--font-sans);
   margin: 0;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
+}
+
+/* Tailwind v4 preflight 把 button 的 cursor 改成了 default；
+   可点击控件统一恢复手型（禁用态除外）。 */
+button:not(:disabled),
+[role="button"]:not([aria-disabled="true"]),
+summary,
+select:not(:disabled) {
+  cursor: pointer;
 }
 
 ::selection {

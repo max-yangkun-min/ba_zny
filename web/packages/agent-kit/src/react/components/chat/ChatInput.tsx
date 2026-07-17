@@ -457,6 +457,7 @@ function ComposerFilePill({
         type="button"
         onClick={() => onRemove(attachment.id)}
         aria-label={`移除 ${attachment.name}`}
+        title="移除"
         className="relative z-10 ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:text-rose-400"
       >
         <X size={10} />
@@ -784,6 +785,7 @@ function ComposerContextPill({
           type="button"
           onClick={() => onRemove(id)}
           aria-label={`移除上下文 ${label}`}
+          title="移除"
           className="ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:text-rose-400"
         >
           <X size={10} />
@@ -1027,14 +1029,15 @@ function HelpPopover({
       <button
         type="button"
         aria-label="查看输入提示"
+        title="输入提示"
         className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
       >
         <CircleHelp size={19} />
       </button>
       <div className="pointer-events-auto absolute bottom-full right-0 z-30 hidden pb-2 group-hover/help:block group-focus-within/help:block">
-        <div className="min-w-64 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-3 text-left text-[11px] leading-5 text-[hsl(var(--popover-foreground))] shadow-lg">
+        <div className="min-w-64 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-3.5 text-left text-[12px] leading-5 text-[hsl(var(--popover-foreground))] shadow-lg">
           {activeSessionId && hovered ? (
-            <div className="mb-2 border-b border-[hsl(var(--border))] pb-2">
+            <div className="mb-2.5 border-b border-[hsl(var(--border))] pb-2.5">
               <SkillStatusBarComponent
                 sessionId={activeSessionId}
                 onResync={onResyncSkills}
@@ -1045,11 +1048,22 @@ function HelpPopover({
               />
             </div>
           ) : null}
-          <div className="space-y-0.5">
-            <div>Shift+Enter 换行</div>
-            <div>/ 调用技能</div>
-            <div>@ 引用文件</div>
-            {composerHint && <div>{composerHint}</div>}
+          <div className="space-y-1.5">
+            {[
+              { keys: "Shift + Enter", label: "换行" },
+              { keys: "/", label: "调用技能" },
+              { keys: "@", label: "引用文件" },
+            ].map((item) => (
+              <div key={item.keys} className="flex items-center gap-2.5">
+                <kbd className="inline-flex h-[20px] min-w-[20px] shrink-0 items-center justify-center rounded-[5px] border border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.5] px-1.5 font-mono text-[11px] leading-none text-[hsl(var(--muted-foreground))]">
+                  {item.keys}
+                </kbd>
+                <span className="text-[hsl(var(--foreground))]">{item.label}</span>
+              </div>
+            ))}
+            {composerHint && (
+              <div className="pt-0.5 text-[hsl(var(--muted-foreground))]">{composerHint}</div>
+            )}
           </div>
         </div>
       </div>
@@ -1501,7 +1515,7 @@ export function ChatInput({
         "data-testid": "chat-message-input",
         "data-blade-input-label": resolvedInputLabel,
         class:
-          "min-h-[40px] max-h-[240px] overflow-y-auto px-4 py-3 text-sm leading-relaxed text-[hsl(var(--foreground))] focus:outline-none [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--primary)/0.15)] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--primary))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap [&_p:first-child]:mt-0 [&_p:last-child]:mb-0",
+          "min-h-[34px] max-h-[240px] overflow-y-auto px-4 py-2 text-sm leading-relaxed text-[hsl(var(--foreground))] focus:outline-none [&_.file-mention-pill]:inline-flex [&_.file-mention-pill]:items-center [&_.file-mention-pill]:rounded-full [&_.file-mention-pill]:bg-[hsl(var(--accent))] [&_.file-mention-pill]:px-2 [&_.file-mention-pill]:py-0.5 [&_.file-mention-pill]:font-medium [&_.file-mention-pill]:text-[hsl(var(--primary))] [&_.file-mention-pill]:select-none [&_.file-mention-pill]:whitespace-nowrap [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-[hsl(var(--primary)/0.15)] [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-[hsl(var(--primary))] [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap [&_p:first-child]:mt-0 [&_p:last-child]:mb-0",
       },
       handleDOMEvents: {
         focus: () => {
@@ -2057,6 +2071,7 @@ export function ChatInput({
                           type="button"
                           onClick={() => removeAttachment(attachment.id)}
                           aria-label={`移除 ${attachment.name || "图片"}`}
+                          title="移除"
                           className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-[hsl(var(--background)/0.85)] text-[hsl(var(--foreground))]"
                         >
                           <X size={12} />
@@ -2130,7 +2145,7 @@ export function ChatInput({
             ) : null}
             <div className="relative">
               {input.length === 0 && (
-                <div className="pointer-events-none absolute left-4 top-3 text-sm leading-relaxed text-[hsl(var(--muted-foreground)/0.6)]">
+                <div className="pointer-events-none absolute left-4 top-2 text-sm leading-relaxed text-[hsl(var(--muted-foreground)/0.6)]">
                   {placeholder}
                 </div>
               )}
@@ -2294,7 +2309,8 @@ export function ChatInput({
                       />
                     ) : null}
                     <div className="flex items-center gap-2 px-3 py-2">
-                      <Sparkles size={13} />
+                      {/* shrink-0：ModelSelector 较宽时 flex 会把图标压成小点。 */}
+                      <Sparkles size={14} className="shrink-0" aria-hidden="true" />
                       <span className="shrink-0">模型</span>
                       <ModelSelector
                         value={selectedModel}
@@ -2355,6 +2371,7 @@ export function ChatInput({
                     onClick={() => void onStop()}
                     disabled={isStopping}
                     aria-label={isStopping ? "正在停止" : "停止生成"}
+                    title={isStopping ? "正在停止" : "停止生成"}
                     className="flex h-10 w-10 items-center justify-center rounded-full bg-[hsl(var(--destructive))] text-[hsl(var(--destructive-foreground))] transition-opacity hover:opacity-80 disabled:cursor-wait disabled:opacity-70"
                   >
                     {isStopping ? (
