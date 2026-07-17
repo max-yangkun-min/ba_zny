@@ -41,7 +41,8 @@ export function useSessionLayoutController(sessionId: string | null) {
   const setActiveRightTab = useUiStore((state) => state.setActiveRightTab)
   const setRightPanelAutoJump = useUiStore((state) => state.setRightPanelAutoJump)
   const runtimeRef = useRef<LayoutRuntimeState>(INITIAL_RUNTIME_STATE)
-  const initialAutoJumpRef = useRef(true)
+  // 折叠文件区时暂存用户当下的「自动跳转」选择，重新展开时按此恢复（而非会话进入时的快照）。
+  const stashedAutoJumpRef = useRef(true)
 
   const fileQuery = useQuery({
     queryKey: ["file-tree", sessionId, "."],
@@ -79,7 +80,7 @@ export function useSessionLayoutController(sessionId: string | null) {
 
   useEffect(() => {
     const previousAutoJump = useUiStore.getState().rightPanelAutoJump
-    initialAutoJumpRef.current = previousAutoJump
+    stashedAutoJumpRef.current = previousAutoJump
     runtimeRef.current = {
       ...INITIAL_RUNTIME_STATE,
       sessionId,
@@ -160,7 +161,13 @@ export function useSessionLayoutController(sessionId: string | null) {
     (collapsed: boolean, source: "user" | "system") => {
       if (source !== "user") return
       runtimeRef.current.userAdjustedFiles = true
-      setRightPanelAutoJump(collapsed ? false : initialAutoJumpRef.current)
+      if (collapsed) {
+        // 收起时记住用户当下的选择再强制关闭，避免隐藏面板期间产物事件抢焦点。
+        stashedAutoJumpRef.current = useUiStore.getState().rightPanelAutoJump
+        setRightPanelAutoJump(false)
+      } else {
+        setRightPanelAutoJump(stashedAutoJumpRef.current)
+      }
     },
     [setRightPanelAutoJump],
   )
