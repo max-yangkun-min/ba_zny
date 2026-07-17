@@ -69,6 +69,7 @@ type templateMaterializeResult struct {
 	Source          string   `json:"source"`
 	Path            string   `json:"path"`
 	Files           int      `json:"files"`
+	DirectoryTree   string   `json:"directory_tree"`
 	PackageDirs     []string `json:"package_dirs,omitempty"`
 	PackageManager  string   `json:"package_manager,omitempty"`
 	InstallCommands []string `json:"install_commands,omitempty"`
@@ -136,7 +137,7 @@ func newTemplateMaterializeCmd() *cobra.Command {
 		Use:   "materialize <template-id> [target]",
 		Short: "把模板安全地复制到目标目录，不覆盖已有文件或执行依赖脚本",
 		Long: "把模板落地为可以继续修改的项目文件。target 缺省为当前目录；允许目录中已有平台的 .agent 元数据，" +
-			"但只要模板文件与现有文件冲突就会停止，不会静默覆盖。命令只检测 package.json 并提示 pnpm 安装命令，不会自动安装依赖。",
+			"但只要模板文件与现有文件冲突就会停止，不会静默覆盖。命令会返回两层项目目录树，并检测 package.json 后提示 pnpm 安装命令；不会自动安装依赖。",
 		Example: `blade hub template materialize react-fastapi .
 blade hub template materialize agent-native-app ./my-app`,
 		Args: cobra.RangeArgs(1, 2),
@@ -170,11 +171,16 @@ blade hub template materialize agent-native-app ./my-app`,
 			if err != nil {
 				return client.NewInputError("模板已落地到 %s，但无法检查 package.json：%v", abs, err)
 			}
+			directoryTree, err := buildDirectoryTree(abs, 2)
+			if err != nil {
+				return client.NewInputError("模板已落地到 %s，但无法读取项目结构：%v", abs, err)
+			}
 			result := templateMaterializeResult{
 				ID:              id,
 				Source:          "hub",
 				Path:            abs,
 				Files:           count,
+				DirectoryTree:   directoryTree,
 				PackageDirs:     relativePackageDirs(abs, packageDirs),
 				PackageManager:  packageManagerFor(packageDirs),
 				InstallCommands: templateInstallCommands(packageDirs),
@@ -182,6 +188,54 @@ blade hub template materialize agent-native-app ./my-app`,
 			return format.Render(os.Stdout, currentFormatOptions(), result, renderTemplateMaterialize)
 		},
 	}
+}
+
+func buildDirectoryTree(root string, maxDepth int) (string, error) {
+	var b strings.Builder
+	b.WriteString(".\n")
+
+	var writeChildren func(string, string, int) error
+	writeChildren = func(dir string, prefix string, depth int) error {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		visible := make([]os.DirEntry, 0, len(entries))
+		for _, entry := range entries {
+			if !strings.HasPrefix(entry.Name(), ".") {
+				visible = append(visible, entry)
+			}
+		}
+		for index, entry := range visible {
+			last := index == len(visible)-1
+			connector := "├── "
+			childPrefix := prefix + "│   "
+			if last {
+				connector = "└── "
+				childPrefix = prefix + "    "
+			}
+			b.WriteString(prefix)
+			b.WriteString(connector)
+			b.WriteString(entry.Name())
+			if entry.IsDir() {
+				b.WriteString("/")
+			}
+			b.WriteByte('\n')
+			if entry.IsDir() && depth < maxDepth {
+				if err := writeChildren(filepath.Join(dir, entry.Name()), childPrefix, depth+1); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+
+	if maxDepth > 0 {
+		if err := writeChildren(root, "", 1); err != nil {
+			return "", err
+		}
+	}
+	return strings.TrimSuffix(b.String(), "\n"), nil
 }
 
 func findTemplatePackageDirs(root string) ([]string, error) {
@@ -468,9 +522,16 @@ func renderTemplateMaterialize(data any) string {
 	if !ok {
 		return fmt.Sprintf("%v\n", data)
 	}
-	base := fmt.Sprintf("materialized %s from %s to %s (%d files)", result.ID, result.Source, result.Path, result.Files)
+	base := fmt.Sprintf(
+		"materialized %s from %s to %s (%d files)\nProject structure (depth 2):\n%s",
+		result.ID,
+		result.Source,
+		result.Path,
+		result.Files,
+		result.DirectoryTree,
+	)
 	if len(result.InstallCommands) == 0 {
-		return base + "; no package.json found\n"
+		return base + "\nNo package.json found.\n"
 	}
-	return base + "; dependencies are not installed. Run:\n" + strings.Join(result.InstallCommands, "\n") + "\n"
+	return base + "\nDependencies are not installed. Run:\n" + strings.Join(result.InstallCommands, "\n") + "\n"
 }

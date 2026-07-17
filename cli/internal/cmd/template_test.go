@@ -124,7 +124,10 @@ func TestTemplateMaterializeReportsPnpmCommandsWithoutRunningPackageManager(t *t
 	}
 	rootCommand := "cd " + shellQuote(target) + " && pnpm install"
 	frontendCommand := "cd " + shellQuote(filepath.Join(target, "frontend")) + " && pnpm install --frozen-lockfile"
-	if !strings.Contains(out, "dependencies are not installed") ||
+	if !strings.Contains(out, "Project structure (depth 2):") ||
+		!strings.Contains(out, "├── frontend/") ||
+		!strings.Contains(out, "│   ├── package.json") ||
+		!strings.Contains(out, "Dependencies are not installed") ||
 		!strings.Contains(out, rootCommand) ||
 		!strings.Contains(out, frontendCommand) {
 		t.Fatalf("output = %q", out)
