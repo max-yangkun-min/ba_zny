@@ -266,8 +266,8 @@ export function PreviewPanel({ artifacts, activeIndex }: Props) {
   return (
     <div className="flex h-full flex-col">
       {/* Tab bar */}
-      <div className="flex items-center border-b overflow-x-auto">
-        <div className="flex flex-1 min-w-0">
+      <div className="flex items-center gap-1 overflow-x-auto border-b border-[hsl(var(--border))] bg-[hsl(var(--muted))/0.3] pr-1">
+        <div className="flex min-w-0 flex-1">
           {artifacts.length > 0 ? (
             artifacts.map((art, i) => (
               <div
@@ -279,15 +279,15 @@ export function PreviewPanel({ artifacts, activeIndex }: Props) {
                   if (e.key === "Enter" || e.key === " ") handleActivateArtifact(art, i)
                 }}
                 className={cn(
-                  "group relative flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap border-r px-3 py-1.5 text-xs font-medium transition-colors",
+                  "group relative flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap px-2.5 py-2 text-xs font-medium transition-colors",
                   i === activeIndex
                     ? "bg-[hsl(var(--background))] text-[hsl(var(--foreground))]"
-                    : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))]",
+                    : "text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]",
                 )}
               >
-                <span className="max-w-[120px] min-w-0 truncate">{tabTitles[i]}</span>
+                <span className="min-w-0 max-w-[130px] truncate">{tabTitles[i]}</span>
                 {unreadArtifactKeys.includes(getArtifactId(art)) ? (
-                  <span className="h-2 w-2 shrink-0 rounded-full bg-violet-500 shadow-[0_0_0_3px_rgba(139,92,246,0.18)]" />
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-violet-500 shadow-[0_0_0_3px_rgba(139,92,246,0.18)]" />
                 ) : null}
                 <button
                   type="button"
@@ -295,24 +295,28 @@ export function PreviewPanel({ artifacts, activeIndex }: Props) {
                     e.stopPropagation()
                     closeArtifactWithState(i)
                   }}
-                  className="ml-1 flex h-4 w-4 shrink-0 items-center justify-center rounded text-[hsl(var(--muted-foreground))] opacity-0 transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] focus:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] group-hover:opacity-100"
+                  className="-mr-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded text-[hsl(var(--muted-foreground))] opacity-0 transition-colors hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] focus:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] group-hover:opacity-100"
                   aria-label="关闭预览"
                   title="关闭预览"
                 >
-                  <X size={10} />
+                  <X size={11} />
                 </button>
+                {i === activeIndex ? (
+                  <span className="absolute inset-x-0 bottom-0 h-0.5 bg-[hsl(var(--primary))]" />
+                ) : null}
               </div>
             ))
           ) : (
-            <div className="px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))]">暂无预览</div>
+            <div className="px-2.5 py-2 text-xs text-[hsl(var(--muted-foreground))]">暂无预览</div>
           )}
         </div>
         <button
           type="button"
           onClick={handleClearAll}
           disabled={artifacts.length === 0}
-          className="shrink-0 p-1.5 hover:bg-[hsl(var(--accent))] rounded"
+          className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:opacity-40"
           title="关闭全部"
+          aria-label="关闭全部预览"
         >
           <X size={14} />
         </button>

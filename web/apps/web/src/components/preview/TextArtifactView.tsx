@@ -362,7 +362,7 @@ export function TextArtifactView({ target, state, onStateChange }: TextArtifactV
         }
         disabled={!canEdit}
         title={editDisabledReason}
-        className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
+        className="rounded-md border border-[hsl(var(--border))] px-2.5 py-1 text-xs font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
       >
         {state.isEditing ? "只读" : "编辑"}
       </button>
@@ -371,7 +371,7 @@ export function TextArtifactView({ target, state, onStateChange }: TextArtifactV
         onClick={() => void handleSave()}
         disabled={!target.key || !activeSessionId || !state.isDirty || state.saveStatus === "saving"}
         title={target.key ? quoteDisabledReason : editDisabledReason}
-        className="inline-flex items-center gap-1 rounded-md bg-[hsl(var(--studio-primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--studio-primary-fg))] transition-colors hover:bg-[hsl(var(--studio-primary-hover))] disabled:cursor-not-allowed disabled:opacity-50"
+        className="inline-flex items-center gap-1 rounded-md bg-[hsl(var(--studio-primary))] px-2.5 py-1 text-xs font-medium text-[hsl(var(--studio-primary-fg))] transition-colors hover:bg-[hsl(var(--studio-primary-hover))] disabled:cursor-not-allowed disabled:opacity-50"
       >
         <Save size={14} />
         {state.saveStatus === "saving" ? "保存中..." : "保存"}
@@ -381,7 +381,7 @@ export function TextArtifactView({ target, state, onStateChange }: TextArtifactV
         onClick={handleQuoteFile}
         disabled={!canQuote}
         title={quoteDisabledReason}
-        className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
+        className="rounded-md border border-[hsl(var(--border))] px-2.5 py-1 text-xs font-medium text-[hsl(var(--foreground))] transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
       >
         引用到对话
       </button>

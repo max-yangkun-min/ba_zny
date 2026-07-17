@@ -9,9 +9,16 @@ import {
 } from "./session-utils"
 
 export interface SessionGroupView {
-  key: "pinned" | SessionGroupKey
+  key: "pinned" | SessionGroupKey | string
   label: string
   sessions: SessionInfo[]
+}
+
+function formatMonthGroupLabel(timestamp: number): string {
+  const date = new Date(timestamp)
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, "0")
+  return `${year}-${month}`
 }
 
 export function sessionBelongsToSolution(session: SessionInfo, solutionId: string | null) {
@@ -59,9 +66,10 @@ export function findNextSessionInScope(
 
 export function groupSessionsByTime(
   sessions: SessionInfo[],
-  options: { includePinned?: boolean } = {},
+  options: { includePinned?: boolean; monthGroupOlder?: boolean } = {},
 ): SessionGroupView[] {
   const includePinned = options.includePinned ?? false
+  const monthGroupOlder = options.monthGroupOlder ?? false
   const sortedSessions = [...sessions].sort((left, right) => {
     if (!includePinned) {
       return getSessionTimestamp(right) - getSessionTimestamp(left)
@@ -100,9 +108,21 @@ export function groupSessionsByTime(
     result.push({ key: "pinned", label: "置顶", sessions: pinnedSessions })
   }
   for (const key of SESSION_GROUPS) {
-    if (buckets[key].length > 0) {
-      result.push({ key, label: SESSION_GROUP_LABELS[key], sessions: buckets[key] })
+    if (buckets[key].length === 0) continue
+    // 旧会话可按 YYYY-MM 拆成月份分组（原型样式），其余时间桶保持原标签。
+    if (key === "older" && monthGroupOlder) {
+      let currentMonth: string | null = null
+      for (const session of buckets[key]) {
+        const monthLabel = formatMonthGroupLabel(getSessionTimestamp(session))
+        if (monthLabel !== currentMonth) {
+          currentMonth = monthLabel
+          result.push({ key: monthLabel, label: monthLabel, sessions: [] })
+        }
+        result[result.length - 1].sessions.push(session)
+      }
+      continue
     }
+    result.push({ key, label: SESSION_GROUP_LABELS[key], sessions: buckets[key] })
   }
   return result
 }

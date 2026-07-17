@@ -17,7 +17,6 @@ import {
   Download,
   FlaskConical,
   Import,
-  Lightbulb,
   Loader2,
   Mic,
   MicOff,
@@ -95,6 +94,7 @@ import {
   skillMentionSuggestionKey,
 } from "./extensions/skill-mention"
 import { ThinkingToggle } from "./ThinkingToggle"
+import { PlanningToggle } from "./PlanningToggle"
 
 /** Max gap between the two Escape presses that open the rewind gesture. */
 const DOUBLE_ESCAPE_MS = 450
@@ -2273,6 +2273,16 @@ export function ChatInput({
                         </button>
                       </>
                     ) : null}
+                    {onToggleMode ? (
+                      <PlanningToggle
+                        enabled={isPlanning}
+                        onChange={() => {
+                          actionMenuRef.current?.removeAttribute("open")
+                          onToggleMode()
+                        }}
+                        disabled={isStreaming}
+                      />
+                    ) : null}
                     {thinkingAvailable ? (
                       <ThinkingToggle
                         enabled={thinkingEnabled}
@@ -2300,21 +2310,6 @@ export function ChatInput({
                     </div>
                   </div>
                 </details>
-                <button
-                  type="button"
-                  onClick={onToggleMode}
-                  disabled={isStreaming || !onToggleMode}
-                  aria-pressed={isPlanning}
-                  aria-label={isPlanning ? "关闭规划模式" : "开启规划模式"}
-                  title={isPlanning ? "规划模式已开启" : "开启规划模式"}
-                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors ${
-                    isPlanning
-                      ? "border-amber-500/45 bg-amber-500/15 text-amber-400"
-                      : "border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:border-amber-500/35 hover:text-[hsl(var(--foreground))]"
-                  } disabled:cursor-not-allowed disabled:opacity-50`}
-                >
-                  <Lightbulb size={13} />
-                </button>
               </div>
               <div className="flex items-center gap-1.5">
                 <HelpPopover

@@ -13,6 +13,7 @@ export function ThinkingToggle({ enabled, onChange, disabled }: ThinkingTogglePr
       role="switch"
       aria-checked={enabled}
       aria-label={enabled ? "关闭思考模式" : "开启思考模式"}
+      title="思考模式：让模型在回答前进行更深入的推理，结果更严谨，但响应会更慢"
       onClick={() => onChange(!enabled)}
       disabled={disabled}
       className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"

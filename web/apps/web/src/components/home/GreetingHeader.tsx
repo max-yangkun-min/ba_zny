@@ -15,10 +15,10 @@ export function GreetingHeader() {
   const greetingMessage = getGreetingMessage(new Date().getHours())
 
   return (
-    <header className="flex w-full flex-col items-center gap-4 text-center">
-      <div className="space-y-3">
-        <h1 className="text-[28px] font-semibold tracking-tight text-[hsl(var(--foreground))]">{greetingMessage}</h1>
-        <p className="text-sm text-[hsl(var(--muted-foreground))]">选择下方场景快速开始，或直接描述你的需求</p>
+    <header className="flex w-full flex-col items-center text-center">
+      <div className="space-y-1.5">
+        <h1 className="text-[30px] font-semibold tracking-[-0.02em] text-[hsl(var(--foreground))]">{greetingMessage}</h1>
+        <p className="text-[15px] text-[hsl(var(--muted-foreground))]">直接描述需求，或从下方场景一键开始</p>
       </div>
     </header>
   )

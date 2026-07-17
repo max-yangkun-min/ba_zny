@@ -12,6 +12,7 @@ import { CenterPanel } from "./CenterPanel"
 import { RightPanel } from "./RightPanel"
 import { SessionTitleBar } from "./SessionTitleBar"
 import { UnifiedShell } from "./UnifiedShell"
+import { useSessionLayoutController } from "./use-session-layout-controller"
 
 const FIXED_BROWSER_PREVIEW_KEY = "__fixed_browser_preview__"
 const EMPTY_MESSAGES: never[] = []
@@ -79,11 +80,17 @@ function FixedBrowserPreviewSync() {
 }
 
 export function AppShell() {
+  const activeSessionId = useSessionStore((state) => state.activeSessionId)
   const rightCollapsed = useUiStore((s) => s.rightPanelCollapsed)
   const setRightPanelCollapsed = useUiStore((s) => s.setRightPanelCollapsed)
   const isCompactScreen = useMediaQuery("(max-width: 900px)")
   const showRightPanel = !rightCollapsed && !isCompactScreen
   const wasCompactScreenRef = useRef(false)
+  const {
+    sidebarMode,
+    handleSidebarModeChange,
+    handleRightPanelCollapsedChange,
+  } = useSessionLayoutController(activeSessionId)
 
   useEffect(() => {
     if (isCompactScreen && !wasCompactScreenRef.current) {
@@ -93,22 +100,29 @@ export function AppShell() {
   }, [isCompactScreen, setRightPanelCollapsed])
 
   return (
-    <UnifiedShell variant="inner" headerCenter={<SessionTitleBar />}>
+    <UnifiedShell
+      variant="inner"
+      headerCenter={<SessionTitleBar />}
+      sidebarMode={sidebarMode}
+      onSidebarModeChange={handleSidebarModeChange}
+      onRightPanelCollapsedChange={handleRightPanelCollapsedChange}
+      compactHeader
+    >
       <FixedBrowserPreviewSync />
       {isCompactScreen ? (
         <div className="h-full min-w-0 overflow-hidden">
-          {rightCollapsed ? <CenterPanel /> : <RightPanel />}
+          {rightCollapsed ? <CenterPanel density="compact" /> : <RightPanel compactLayout />}
         </div>
       ) : (
       <PanelGroup direction="horizontal" autoSaveId="chat-route-main-v1" className="h-full">
         <Panel id="chat-route-center" order={1} defaultSize={showRightPanel ? 55 : 100} minSize={35}>
-          <CenterPanel />
+          <CenterPanel density="compact" />
         </Panel>
         {showRightPanel && (
           <>
             <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
             <Panel id="chat-route-right" order={2} defaultSize={45} minSize={34} collapsible>
-              <RightPanel />
+              <RightPanel compactLayout />
             </Panel>
           </>
         )}

@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<meta name="design_doc_mode" content="canvas">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Outfit", system-ui, sans-serif; background: #eceef2; color: #454545; -webkit-font-smoothing: antialiased; }
+  .mono { font-family: "JetBrains Mono", monospace; }
+  a { color: #1457ff; }
+  a:hover { color: #0f43cc; }
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-thumb { background: rgba(120,130,150,.4); border-radius: 3px; }
+  .frame-scroll::-webkit-scrollbar { width: 6px; }
+  .nav-new-chat .import-chat { opacity: 0; transition: opacity .15s ease; }
+  .nav-new-chat:hover .import-chat { opacity: 1; }
+  .nav-new-chat:hover { background: #e7ebf2; }
+</style>
+</helmet>
+
+<section style="display:flex;flex-direction:column;gap:28px;padding:56px 64px 24px;font-family:'Outfit',sans-serif;">
+  <div id="2" style="max-width:820px;">
+    <div style="display:inline-flex;align-items:center;gap:10px;margin-bottom:10px;">
+      <span style="display:inline-flex;align-items:center;justify-content:center;height:26px;padding:0 10px;border-radius:999px;background:#1457ff;color:#fff;font-size:12px;font-weight:600;font-family:'JetBrains Mono',monospace;">02 · 窄屏适配</span>
+      <span style="font-size:13px;color:#8a90a0;font-family:'JetBrains Mono',monospace;">13" 笔记本 · 1280px 宽</span>
+    </div>
+    <h2 style="margin:0;font-size:22px;font-weight:600;letter-spacing:-.01em;color:#2b2f38;">会话页在小屏下的文件区处理</h2>
+    <p style="margin:8px 0 0;font-size:14px;line-height:1.7;color:#6b7280;"><b style="color:#2b2f38;">文件区默认折叠</b>，聊天占满宽度；当 Agent 生成文件、或重新进入已有文件的会话时<b style="color:#2b2f38;">自动展开</b>为 Codex 式布局（宽预览 + 右侧窄文件树，见 <a href="#1b">1b</a>）。下图为折叠态（2a），点顶栏文件按钮也可手动展开/收起。</p>
+  </div>
+
+  <div style="display:flex;flex-wrap:wrap;gap:48px;align-items:flex-start;">
+    <!-- 2a: narrow laptop, file panel collapsed to edge rail -->
+    <div id="2a" style="display:flex;flex-direction:column;gap:12px;">
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span style="display:inline-flex;align-items:center;justify-content:center;height:22px;padding:0 9px;border-radius:999px;background:#111827;color:#fff;font-size:11px;font-weight:600;font-family:'JetBrains Mono',monospace;">2a</span>
+        <span style="font-size:13px;font-weight:500;color:#4b5563;">会话 · 1280px · 文件区折叠</span>
+      </div>
+      <div style="width:1280px;height:760px;border-radius:14px;overflow:hidden;background:#fff;border:1px solid #dfe3ea;box-shadow:0 24px 60px -24px rgba(20,30,60,.28);display:flex;">
+        <!-- sidebar rail (full height, logo at very top) -->
+        <aside style="width:56px;flex-shrink:0;display:flex;flex-direction:column;align-items:center;gap:4px;background:#f5f6f9;border-right:1px solid #e0e5ed;padding:12px 0;">
+          <img src="assets/logo-mark.png" alt="Blade AI" style="height:26px;width:auto;margin-bottom:8px;">
+          <button title="展开侧边栏" style="width:34px;height:34px;border-radius:9px;border:none;background:none;color:#8a90a0;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M9 3v18"></path><path d="m14 9 3 3-3 3"></path></svg></button>
+          <button title="新建对话" style="width:34px;height:34px;border-radius:9px;border:none;background:none;color:#1457ff;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"></path></svg></button>
+          <button title="搜索历史" style="width:34px;height:34px;border-radius:9px;border:none;background:none;color:#8a90a0;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg></button>
+          <button title="软件工厂" style="width:34px;height:34px;border-radius:9px;border:none;background:none;color:#8a90a0;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 16 4-4-4-4"></path><path d="m6 8-4 4 4 4"></path><path d="m14.5 4-5 16"></path></svg></button>
+          <button title="定时任务" style="width:34px;height:34px;border-radius:9px;border:none;background:none;color:#8a90a0;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5"></path><path d="M16 2v4"></path><path d="M8 2v4"></path><path d="M3 10h18"></path><circle cx="18" cy="18" r="4"></circle><path d="M18 16.5V18l1 1"></path></svg></button>
+          <div style="flex:1;"></div>
+          <button title="so2liu.us" style="width:30px;height:30px;border-radius:999px;border:none;background:linear-gradient(135deg,#1457ff,#5b8cff);color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;cursor:pointer;">S</button>
+        </aside>
+        <div style="flex:1;display:flex;flex-direction:column;min-width:0;">
+        <!-- header (compact) -->
+        <header style="height:46px;flex-shrink:0;display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-bottom:1px solid #eef0f4;">
+          <div style="width:28px;height:28px;"></div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span style="display:inline-flex;align-items:center;gap:4px;height:21px;padding:0 8px;border-radius:999px;border:1px solid rgba(249,115,22,.3);background:rgba(249,115,22,.1);color:#c2560f;font-size:10px;font-family:'JetBrains Mono',monospace;"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"></path><path d="M9 18h6"></path><path d="M10 22h4"></path></svg>规划模式</span>
+            <span class="mono" style="font-size:11.5px;color:#5b6270;">浏览器助手 · ScienceDirect 验证</span>
+            <span style="display:inline-flex;align-items:center;gap:5px;height:21px;padding:0 8px;border-radius:999px;border:1px solid rgba(16,185,129,.25);background:rgba(16,185,129,.1);color:#0c8f5f;font-size:10px;font-family:'JetBrains Mono',monospace;"><span style="width:5px;height:5px;border-radius:999px;background:#10b981;"></span>已连接</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:3px;">
+            <button style="width:28px;height:28px;border-radius:7px;border:none;background:none;color:#8a90a0;display:inline-flex;align-items:center;justify-content:center;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path></svg></button>
+            <button title="展开文件面板" style="width:28px;height:28px;border-radius:7px;border:none;background:#eef2ff;color:#1457ff;display:inline-flex;align-items:center;justify-content:center;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M15 3v18"></path><path d="m10 15-3-3 3-3"></path></svg></button>
+            
+          </div>
+        </header>
+        <div style="flex:1;display:flex;min-height:0;">
+          <!-- chat now full width -->
+          <section style="flex:1;display:flex;flex-direction:column;min-width:0;background:#fff;">
+            <div class="frame-scroll" style="flex:1;overflow-y:auto;padding:22px 0;">
+              <div style="max-width:720px;margin:0 auto;padding:0 32px;display:flex;flex-direction:column;gap:20px;">
+                <div style="display:flex;justify-content:flex-end;"><div style="max-width:80%;background:linear-gradient(135deg,#1f6bff,#4f8bff);color:#fff;border-radius:18px 18px 6px 18px;padding:12px 16px;font-size:14px;line-height:1.6;box-shadow:0 8px 20px -12px rgba(20,87,255,.55);">关于需要确认的问题，用户的回答如下：<div style="margin-top:6px;padding-left:16px;position:relative;"><span style="position:absolute;left:2px;top:9px;width:4px;height:4px;border-radius:999px;background:rgba(255,255,255,.7);"></span>您希望我如何继续帮助您？ <span style="color:rgba(255,255,255,.72);">→ 取消</span></div></div></div>
+                <div style="display:flex;gap:12px;">
+                  <span style="width:30px;height:30px;flex-shrink:0;border-radius:9px;background:linear-gradient(135deg,#eef2ff,#dbe4ff);display:inline-flex;align-items:center;justify-content:center;"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#1457ff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M12 8V4"></path><circle cx="12" cy="3" r="1"></circle><path d="M9 13v1"></path><path d="M15 13v1"></path><path d="M2 14h2"></path><path d="M20 14h2"></path></svg></span>
+                  <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:12px;">
+                    <button style="align-self:flex-start;display:inline-flex;align-items:center;gap:6px;border-radius:8px;border:1px solid rgba(20,87,255,.22);background:rgba(20,87,255,.07);color:#1457ff;padding:5px 10px;font-size:11px;cursor:pointer;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7v14"></path><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"></path></svg>参考了历史经验（1）</button>
+                    <div style="font-size:14px;line-height:1.75;color:#454545;">
+                      <p style="margin:0 0 12px;">好的，已取消操作。</p>
+                      <p style="margin:0 0 8px;font-weight:600;color:#2b2f38;">总结当前情况：</p>
+                      <ul style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:7px;"><li>当前页面是 ScienceDirect 的 Cloudflare 验证码挑战</li><li>验证码控件无法通过自动化方式访问或完成</li><li>需要您手动在浏览器中完成验证后才能继续访问文章</li></ul>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div style="flex-shrink:0;padding:12px 24px 16px;"><div style="max-width:720px;margin:0 auto;border:1px solid #d7dce6;border-radius:18px;background:#fff;box-shadow:0 8px 22px -16px rgba(20,30,60,.2);padding:14px 16px 12px;display:flex;flex-direction:column;gap:14px;"><div style="font-size:14px;color:#a8adb8;min-height:22px;">输入消息…</div><div style="display:flex;align-items:center;justify-content:space-between;"><div style="display:flex;gap:8px;"><button title="添加" style="width:36px;height:36px;border-radius:999px;border:1px solid #e0e5ed;background:#fff;color:#5b6270;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg></button><button title="规划模式" style="width:36px;height:36px;border-radius:999px;border:1px solid #e0e5ed;background:#fff;color:#f97316;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"></path><path d="M9 18h6"></path><path d="M10 22h4"></path></svg></button></div><div style="display:flex;align-items:center;gap:8px;"><button title="语音输入" style="width:36px;height:36px;border-radius:999px;border:1px solid #e0e5ed;background:#fff;color:#b6bbc5;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="2" x2="22" y1="2" y2="22"></line><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"></path><path d="M5 10v2a7 7 0 0 0 12 5"></path><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"></path><path d="M9 9v3a3 3 0 0 0 5.12 2.12"></path><line x1="12" x2="12" y1="19" y2="22"></line></svg></button><button title="发送" style="width:38px;height:38px;border-radius:999px;border:none;background:#1457ff;color:#fff;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 6px 16px -8px rgba(20,87,255,.7);"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 21.7a.5.5 0 0 0 .94-.02l6.5-19a.5.5 0 0 0-.64-.63l-19 6.5a.5.5 0 0 0-.02.94l7.93 3.18a2 2 0 0 1 1.11 1.11z"></path><path d="m21.85 2.15-10.94 10.94"></path></svg></button></div></div></div>
+          </div></section>
+        </div>
+        </div>
+      </div>
+      <p style="max-width:1280px;font-size:12.5px;line-height:1.7;color:#8a90a0;margin:2px 0 0;">默认折叠：无文件时不占地，聊天占满宽度。顶栏右侧的<b style="color:#5b6270;">文件按钮</b>可随时展开；当 Agent 产生文件、或重新进入已有文件的会话时会自动展开。展开形态见 <a href="#1b">1b</a>。</p>
+    </div>
+  </div>
+</section>
+
+<section style="display:flex;flex-direction:column;gap:28px;padding:56px 64px;font-family:'Outfit',sans-serif;">
+  <div id="1" style="max-width:760px;">
+    <div style="display:inline-flex;align-items:center;gap:10px;margin-bottom:10px;">
+      <span style="display:inline-flex;align-items:center;justify-content:center;height:26px;padding:0 10px;border-radius:999px;background:#1457ff;color:#fff;font-size:12px;font-weight:600;font-family:'JetBrains Mono',monospace;">01 · 优化方案</span>
+      <span style="font-size:13px;color:#8a90a0;font-family:'JetBrains Mono',monospace;">Home &amp; Session — 布局 / UI / 交互重构</span>
+    </div>
+    <h2 style="margin:0;font-size:22px;font-weight:600;letter-spacing:-.01em;color:#2b2f38;">优化后界面</h2>
+    <p style="margin:8px 0 0;font-size:14px;line-height:1.6;color:#6b7280;max-width:640px;">保留原有配色（#1457ff 主色 · Outfit + JetBrains Mono）与全部 token，只重构信息层级、间距节奏与操作路径。左上角徽标可点选引用。</p>
+  </div>
+
+  <div style="display:flex;flex-wrap:wrap;gap:48px;align-items:flex-start;">
+
+    <!-- 1a: Home optimized -->
+    <div id="1a" style="display:flex;flex-direction:column;gap:12px;">
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span style="display:inline-flex;align-items:center;justify-content:center;height:22px;padding:0 9px;border-radius:999px;background:#111827;color:#fff;font-size:11px;font-weight:600;font-family:'JetBrains Mono',monospace;">1a</span>
+        <span style="font-size:13px;font-weight:500;color:#4b5563;">首页 · Home</span>
+      </div>
+
+      <div style="width:1240px;height:800px;border-radius:14px;overflow:hidden;background:#fff;border:1px solid #dfe3ea;box-shadow:0 24px 60px -24px rgba(20,30,60,.28);display:flex;">
+
+        <!-- Sidebar (Manus-style, full height) -->
+        <aside style="width:260px;flex-shrink:0;display:flex;flex-direction:column;background:#f5f6f9;border-right:1px solid #e0e5ed;padding:12px 10px 10px;">
+          <!-- top: logo + search + collapse (icon-only) -->
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:2px 4px 10px;">
+            <div style="display:flex;align-items:center;gap:6px;">
+              <img src="assets/logo.png" alt="Blade AI" style="height:28px;width:auto;">
+              <span style="font-size:9px;font-weight:600;letter-spacing:.06em;color:#9aa0ad;font-family:'JetBrains Mono',monospace;border:1px solid #dfe3ea;border-radius:4px;padding:1px 4px;">DEV</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:2px;">
+              <button title="搜索" style="width:30px;height:30px;border-radius:8px;border:none;background:none;color:#8a90a0;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg></button>
+              <button title="收起侧边栏" style="width:30px;height:30px;border-radius:8px;border:none;background:none;color:#8a90a0;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M9 3v18"></path><path d="m16 15-3-3 3-3"></path></svg></button>
+            </div>
+          </div>
+
+          <!-- primary nav: icon + text -->
+          <nav style="display:flex;flex-direction:column;gap:1px;">
+            <a class="nav-new-chat" style="display:flex;align-items:center;gap:10px;padding:8px 8px;border-radius:8px;color:#1457ff;font-size:13.5px;font-weight:600;text-decoration:none;cursor:pointer;"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"></path></svg>新建对话<span class="import-chat" title="导入对话" style="margin-left:auto;width:24px;height:24px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;color:#8a90a0;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"></path><path d="m8 11 4 4 4-4"></path><path d="M8 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-4"></path></svg></span></a>
+            <a style="display:flex;align-items:center;gap:10px;padding:8px 8px;border-radius:8px;color:#454545;font-size:13.5px;font-weight:500;text-decoration:none;cursor:pointer;"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#5b6270" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 16 4-4-4-4"></path><path d="m6 8-4 4 4 4"></path><path d="m14.5 4-5 16"></path></svg>软件工厂</a>
+            <a style="display:flex;align-items:center;gap:10px;padding:8px 8px;border-radius:8px;color:#454545;font-size:13.5px;font-weight:500;text-decoration:none;cursor:pointer;"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#5b6270" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5"></path><path d="M16 2v4"></path><path d="M8 2v4"></path><path d="M3 10h18"></path><circle cx="18" cy="18" r="4"></circle><path d="M18 16.5V18l1 1"></path></svg>定时任务</a>
+          </nav>
+
+          <!-- history grouped by time -->
+          <div class="frame-scroll" style="flex:1;overflow-y:auto;margin-top:14px;display:flex;flex-direction:column;gap:14px;padding-right:2px;">
+            <div style="display:flex;flex-direction:column;gap:1px;">
+              <div style="font-size:11px;font-weight:600;color:#a0a6b2;padding:0 8px 4px;">今天</div>
+              <a style="display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:8px;background:#e7ebf2;text-decoration:none;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#5b6270" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path></svg><span style="font-size:13px;color:#2b2f38;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">浏览器助手：ScienceDirect 验证</span></a>
+              <a style="display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:8px;text-decoration:none;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9aa0ad" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path></svg><span style="font-size:13px;color:#5b6270;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">你好</span></a>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:1px;">
+              <div style="font-size:11px;font-weight:600;color:#a0a6b2;padding:0 8px 4px;">本周</div>
+              <a style="display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:8px;text-decoration:none;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9aa0ad" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path></svg><span style="font-size:13px;color:#5b6270;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">浏览器助手：百度搜索天气</span></a>
+              <a style="display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:8px;text-decoration:none;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9aa0ad" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path></svg><span style="font-size:13px;color:#5b6270;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">合同审查：服务协议 v3</span></a>
+              <a style="display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:8px;text-decoration:none;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9aa0ad" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path></svg><span style="font-size:13px;color:#5b6270;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">数据分析：Q2 报表</span></a>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:1px;">
+              <div style="font-size:11px;font-weight:600;color:#a0a6b2;padding:0 8px 4px;">2026-06</div>
+              <a style="display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:8px;text-decoration:none;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9aa0ad" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path></svg><span style="font-size:13px;color:#5b6270;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">浏览器助手：Blade Agent 调研</span></a>
+              <a style="display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:8px;text-decoration:none;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9aa0ad" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path></svg><span style="font-size:13px;color:#5b6270;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">浏览器助手：最新论文检索</span></a>
+              <a style="display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:8px;text-decoration:none;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9aa0ad" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path></svg><span style="font-size:13px;color:#5b6270;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">报告撰写：市场调研</span></a>
+            </div>
+          </div>
+
+          <!-- user account bottom-left -->
+          <div style="display:flex;align-items:center;gap:9px;margin-top:8px;padding:8px 6px 2px;border-top:1px solid #e6e9ef;">
+            <span style="width:28px;height:28px;flex-shrink:0;border-radius:999px;background:linear-gradient(135deg,#1457ff,#5b8cff);color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;">S</span>
+            <span style="flex:1;min-width:0;font-size:13px;font-weight:500;color:#2b2f38;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">so2liu.us</span>
+            <button title="设备" style="width:28px;height:28px;border-radius:7px;border:none;background:none;color:#9aa0ad;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"></button>
+            
+          </div>
+        </aside>
+
+        <!-- Main -->
+        <main style="flex:1;display:flex;flex-direction:column;position:relative;">
+          <!-- top bar -->
+          
+
+          <!-- centered hero -->
+          <div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:0 40px;">
+            <div style="width:100%;max-width:680px;display:flex;flex-direction:column;gap:22px;">
+              <div style="text-align:center;display:flex;flex-direction:column;gap:8px;">
+                <h1 style="margin:0;font-size:30px;font-weight:600;letter-spacing:-.02em;color:#2b2f38;">早上好，需要我帮你处理什么？</h1>
+                <p style="margin:0;font-size:15px;color:#8a90a0;">直接描述需求，或从下方场景一键开始</p>
+              </div>
+
+              <!-- input -->
+              <div style="border:1px solid #d7dce6;border-radius:18px;background:#fff;box-shadow:0 12px 30px -18px rgba(20,30,60,.22);padding:14px 16px 12px;display:flex;flex-direction:column;gap:14px;">
+                <div style="font-size:14px;color:#a8adb8;min-height:22px;">描述你想完成的任务...&nbsp; @引用文件，/调用技能</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;">
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <button title="添加" style="width:36px;height:36px;border-radius:999px;border:1px solid #e0e5ed;background:#fff;color:#5b6270;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>
+                    </button>
+                    <button title="规划模式" style="width:36px;height:36px;border-radius:999px;border:1px solid #e0e5ed;background:#fff;color:#f97316;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"></path><path d="M9 18h6"></path><path d="M10 22h4"></path></svg>
+                    </button>
+                    <span style="display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px;border-radius:999px;background:#f0f3f8;font-size:10px;color:#8a90a0;font-family:'JetBrains Mono',monospace;"><span style="width:5px;height:5px;border-radius:999px;background:#c3c8d2;"></span>未登录技能商店</span>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <button title="语音输入" style="width:36px;height:36px;border-radius:999px;border:1px solid #e0e5ed;background:#fff;color:#b6bbc5;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="2" x2="22" y1="2" y2="22"></line><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"></path><path d="M5 10v2a7 7 0 0 0 12 5"></path><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"></path><path d="M9 9v3a3 3 0 0 0 5.12 2.12"></path><line x1="12" x2="12" y1="19" y2="22"></line></svg>
+                    </button>
+                    <button title="发送" style="width:38px;height:38px;border-radius:999px;border:none;background:#1457ff;color:#fff;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 6px 16px -6px rgba(20,87,255,.7);">
+                      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path></svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- scenario chips directly below -->
+              <div style="display:flex;flex-direction:column;gap:12px;align-items:center;">
+                <div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:center;">
+                  <button style="display:inline-flex;align-items:center;gap:7px;height:34px;padding:0 13px;border-radius:11px;border:1px solid #e0e5ed;background:#fff;color:#4b5563;font-size:12.5px;font-weight:500;cursor:pointer;font-family:'Outfit',sans-serif;">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#8b5cf6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"></path><path d="M14 2v5h5"></path><circle cx="11.5" cy="14.5" r="2.5"></circle><path d="m13.3 16.3 1.7 1.7"></path></svg>
+                    合同审查
+                  </button>
+                  <button style="display:inline-flex;align-items:center;gap:7px;height:34px;padding:0 13px;border-radius:11px;border:1px solid #e0e5ed;background:#fff;color:#4b5563;font-size:12.5px;font-weight:500;cursor:pointer;font-family:'Outfit',sans-serif;">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3b82f6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"></path><path d="M18 17V9"></path><path d="M13 17V5"></path><path d="M8 17v-3"></path></svg>
+                    数据分析
+                  </button>
+                  <button style="display:inline-flex;align-items:center;gap:7px;height:34px;padding:0 13px;border-radius:11px;border:1px solid #e0e5ed;background:#fff;color:#4b5563;font-size:12.5px;font-weight:500;cursor:pointer;font-family:'Outfit',sans-serif;">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#22c55e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M16 13H8"></path><path d="M16 17H8"></path><path d="M10 9H8"></path></svg>
+                    报告撰写
+                  </button>
+                  <button style="display:inline-flex;align-items:center;gap:7px;height:34px;padding:0 13px;border-radius:11px;border:1px solid #e0e5ed;background:#fff;color:#4b5563;font-size:12.5px;font-weight:500;cursor:pointer;font-family:'Outfit',sans-serif;">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#f97316" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+                    信息检索
+                  </button>
+                  <button style="display:inline-flex;align-items:center;gap:7px;height:34px;padding:0 13px;border-radius:11px;border:1px solid #e0e5ed;background:#fff;color:#4b5563;font-size:12.5px;font-weight:500;cursor:pointer;font-family:'Outfit',sans-serif;">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#06b6d4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 16 4-4-4-4"></path><path d="m6 8-4 4 4 4"></path><path d="m14.5 4-5 16"></path></svg>
+                    软件工厂
+                  </button><button style="display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 13px; border-radius: 11px; border: 1px solid #e0e5ed; background: #fff; color: #4b5563; font-size: 12.5px; font-weight: 500; cursor: pointer; font-family: 'Outfit',sans-serif; position: static">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#8a90a0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>
+                    自定义
+                  </button>
+                  
+                </div>
+                <a style="font-size:12px;color:#9aa0ad;text-decoration:none;">更多场景 →</a>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    </div>
+
+    <!-- 1b: Session optimized -->
+    <div id="1b" style="display:flex;flex-direction:column;gap:12px;">
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span style="display:inline-flex;align-items:center;justify-content:center;height:22px;padding:0 9px;border-radius:999px;background:#111827;color:#fff;font-size:11px;font-weight:600;font-family:'JetBrains Mono',monospace;">1b</span>
+        <span style="font-size:13px;font-weight:500;color:#4b5563;">会话 · Session</span>
+      </div>
+
+      <div style="width:1400px;height:820px;border-radius:14px;overflow:hidden;background:#fff;border:1px solid #dfe3ea;box-shadow:0 24px 60px -24px rgba(20,30,60,.28);display:flex;">
+
+        <!-- Sidebar rail (full height, logo at very top) -->
+        <aside style="width:56px;flex-shrink:0;display:flex;flex-direction:column;align-items:center;gap:4px;background:#f5f6f9;border-right:1px solid #e0e5ed;padding:12px 0;">
+          <img src="assets/logo-mark.png" alt="Blade AI" style="height:26px;width:auto;margin-bottom:8px;">
+          <button title="展开侧边栏" style="width:34px;height:34px;border-radius:9px;border:none;background:none;color:#8a90a0;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M9 3v18"></path><path d="m14 9 3 3-3 3"></path></svg></button>
+          <button title="新建对话" style="width:34px;height:34px;border-radius:9px;border:none;background:none;color:#1457ff;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"></path></svg></button>
+          <button title="搜索历史" style="width:34px;height:34px;border-radius:9px;border:none;background:none;color:#8a90a0;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg></button>
+          <button title="软件工厂" style="width:34px;height:34px;border-radius:9px;border:none;background:none;color:#8a90a0;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 16 4-4-4-4"></path><path d="m6 8-4 4 4 4"></path><path d="m14.5 4-5 16"></path></svg></button>
+          <button title="定时任务" style="width:34px;height:34px;border-radius:9px;border:none;background:none;color:#8a90a0;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5"></path><path d="M16 2v4"></path><path d="M8 2v4"></path><path d="M3 10h18"></path><circle cx="18" cy="18" r="4"></circle><path d="M18 16.5V18l1 1"></path></svg></button>
+          <div style="flex:1;"></div>
+          <button title="so2liu.us" style="width:30px;height:30px;border-radius:999px;border:none;background:linear-gradient(135deg,#1457ff,#5b8cff);color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;cursor:pointer;">S</button>
+        </aside>
+
+        <div style="flex:1;display:flex;flex-direction:column;min-width:0;">
+        <!-- Header (compact) -->
+        <header style="height:46px;flex-shrink:0;display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-bottom:1px solid #eef0f4;background:#fff;">
+          <div style="display:flex;align-items:center;gap:6px;"></div>
+          <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+            <div style="display:inline-flex;align-items:center;gap:6px;min-width:0;">
+              <span style="display:inline-flex;align-items:center;gap:4px;height:21px;padding:0 8px;border-radius:999px;border:1px solid rgba(249,115,22,.3);background:rgba(249,115,22,.1);color:#c2560f;font-size:10px;font-family:'JetBrains Mono',monospace;">
+                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"></path><path d="M9 18h6"></path><path d="M10 22h4"></path></svg>
+                规划模式
+              </span>
+              <span class="mono" style="font-size:11.5px;color:#5b6270;max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">浏览器助手 · ScienceDirect 验证</span>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#b6bbc5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>
+            </div>
+            <span style="display:inline-flex;align-items:center;gap:5px;height:21px;padding:0 8px;border-radius:999px;border:1px solid rgba(16,185,129,.25);background:rgba(16,185,129,.1);color:#0c8f5f;font-size:10px;font-family:'JetBrains Mono',monospace;">
+              <span style="width:5px;height:5px;border-radius:999px;background:#10b981;"></span>已连接
+            </span>
+          </div>
+          <div style="display:flex;align-items:center;gap:3px;">
+            <button style="width:28px;height:28px;border-radius:7px;border:none;background:none;color:#8a90a0;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path></svg></button>
+            <button style="width:28px;height:28px;border-radius:7px;border:none;background:none;color:#8a90a0;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M15 3v18"></path><path d="m8 9 3 3-3 3"></path></svg></button>
+            <div style="display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:999px;border:1px solid #e0e5ed;color:#5b6270;font-size:12px;margin-left:4px;">
+              <span style="width:18px;height:18px;border-radius:999px;background:linear-gradient(135deg,#1457ff,#5b8cff);color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:600;">L</span>
+              Local Dev
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#9aa0ad" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"></path></svg>
+            </div>
+          </div>
+        </header>
+
+        <div style="flex:1;display:flex;min-height:0;">
+          <!-- Chat column -->
+          <section style="flex:1;display:flex;flex-direction:column;min-width:0;background:#fff;">
+            <div class="frame-scroll" style="flex:1;overflow-y:auto;padding:24px 0;">
+              <div style="max-width:720px;margin:0 auto;padding:0 32px;display:flex;flex-direction:column;gap:22px;">
+                <!-- user bubble -->
+                <div style="display:flex;justify-content:flex-end;">
+                  <div style="max-width:80%;background:linear-gradient(135deg,#1f6bff,#4f8bff);color:#fff;border-radius:18px 18px 6px 18px;padding:12px 16px;font-size:14px;line-height:1.6;box-shadow:0 8px 20px -12px rgba(20,87,255,.55);">
+                    关于需要确认的问题，用户的回答如下：
+                    <div style="margin-top:6px;padding-left:16px;position:relative;">
+                      <span style="position:absolute;left:2px;top:9px;width:4px;height:4px;border-radius:999px;background:rgba(255,255,255,.7);"></span>
+                      您希望我如何继续帮助您？ <span style="color:rgba(255,255,255,.72);">→ 取消</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- assistant turn -->
+                <div style="display:flex;gap:12px;">
+                  <span style="width:30px;height:30px;flex-shrink:0;border-radius:9px;background:linear-gradient(135deg,#eef2ff,#dbe4ff);display:inline-flex;align-items:center;justify-content:center;">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#1457ff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M12 8V4"></path><circle cx="12" cy="3" r="1"></circle><path d="M9 13v1"></path><path d="M15 13v1"></path><path d="M2 14h2"></path><path d="M20 14h2"></path></svg>
+                  </span>
+                  <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:12px;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+                      <button style="display:inline-flex;align-items:center;gap:6px;border-radius:8px;border:1px solid rgba(20,87,255,.22);background:rgba(20,87,255,.07);color:#1457ff;padding:5px 10px;font-size:11px;cursor:pointer;">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7v14"></path><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"></path></svg>
+                        参考了历史经验（1）
+                        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"></path></svg>
+                      </button>
+                      <button style="display:inline-flex;align-items:center;gap:3px;border:none;background:none;color:#9aa0ad;font-size:12px;cursor:pointer;">
+                        精简
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="transform:rotate(90deg);"><path d="m9 18 6-6-6-6"></path></svg>
+                      </button>
+                    </div>
+                    <div style="font-size:14px;line-height:1.75;color:#454545;">
+                      <p style="margin:0 0 12px;">好的，已取消操作。</p>
+                      <p style="margin:0 0 8px;font-weight:600;color:#2b2f38;">总结当前情况：</p>
+                      <ul style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:7px;">
+                        <li>当前页面是 ScienceDirect 的 Cloudflare 验证码挑战</li>
+                        <li>验证码控件无法通过自动化方式访问或完成</li>
+                        <li>需要您手动在浏览器中完成验证后才能继续访问文章</li>
+                      </ul>
+                      <p style="margin:14px 0 0;display:flex;align-items:center;gap:8px;">如果您后续需要其他帮助，随时可以告诉我。
+                        <span style="display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 8px;border-radius:6px;background:#f0f3f8;color:#9aa0ad;font-size:11px;">思考详情</span>
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- input bar -->
+            <div style="flex-shrink:0;padding:14px 24px 18px;background:#fff;">
+              <div style="max-width:720px;margin:0 auto;border:1px solid #d7dce6;border-radius:16px;background:#fff;box-shadow:0 8px 22px -16px rgba(20,30,60,.2);padding:12px 14px 10px;display:flex;flex-direction:column;gap:10px;">
+                <div style="font-size:14px;color:#a8adb8;min-height:22px;">输入消息…</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;">
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <button title="添加" style="width:36px;height:36px;border-radius:999px;border:1px solid #e0e5ed;background:#fff;color:#5b6270;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg></button>
+                    <button title="规划模式" style="width:36px;height:36px;border-radius:999px;border:1px solid #e0e5ed;background:#fff;color:#f97316;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"></path><path d="M9 18h6"></path><path d="M10 22h4"></path></svg></button>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <button title="语音输入" style="width:36px;height:36px;border-radius:999px;border:1px solid #e0e5ed;background:#fff;color:#b6bbc5;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="2" x2="22" y1="2" y2="22"></line><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"></path><path d="M5 10v2a7 7 0 0 0 12 5"></path><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"></path><path d="M9 9v3a3 3 0 0 0 5.12 2.12"></path><line x1="12" x2="12" y1="19" y2="22"></line></svg></button>
+                    <button title="发送" style="width:38px;height:38px;border-radius:999px;border:none;background:#1457ff;color:#fff;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 6px 16px -8px rgba(20,87,255,.7);"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 21.7a.5.5 0 0 0 .94-.02l6.5-19a.5.5 0 0 0-.64-.63l-19 6.5a.5.5 0 0 0-.02.94l7.93 3.18a2 2 0 0 1 1.11 1.11z"></path><path d="m21.85 2.15-10.94 10.94"></path></svg></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Right file panel: Codex-style — wide preview + narrow tree on the right -->
+          <aside style="width:660px;flex-shrink:0;display:flex;flex-direction:column;border-left:1px solid #e0e5ed;background:#fff;min-width:0;">
+            <div style="height:42px;flex-shrink:0;display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-bottom:1px solid #eef0f4;background:#fff;">
+              <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                <span style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;color:#2b2f38;">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#5b6270" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg>
+                  文件
+                </span>
+                
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;">
+                <label style="display:flex;align-items:center;gap:6px;font-size:11px;color:#8a90a0;cursor:pointer;">自动跳转<span style="width:28px;height:15px;border-radius:999px;background:#10b981;display:inline-flex;align-items:center;padding:0 2px;justify-content:flex-end;"><span style="width:11px;height:11px;border-radius:999px;background:#fff;"></span></span></label>
+                <button title="收起文件面板" style="width:28px;height:28px;border-radius:7px;border:none;background:none;color:#8a90a0;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M15 3v18"></path><path d="m8 9 3 3-3 3"></path></svg></button>
+              </div>
+            </div>
+            <div style="flex:1;display:flex;min-height:0;">
+              <!-- preview (wide) -->
+              <div style="flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;">
+                <div style="flex-shrink:0;display:flex;align-items:center;justify-content:space-between;padding:8px 14px;border-bottom:1px solid #f1f3f7;">
+                  <span style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:500;color:#2b2f38;font-family:'JetBrains Mono',monospace;">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#1457ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg>
+                    验证说明.md
+                  </span>
+                  <div style="display:flex;gap:2px;color:#9aa0ad;">
+                    <button style="width:26px;height:26px;border-radius:6px;border:none;background:none;color:inherit;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"></rect><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path></svg></button>
+                    <button style="width:26px;height:26px;border-radius:6px;border:none;background:none;color:inherit;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" x2="12" y1="15" y2="3"></line></svg></button>
+                  </div>
+                </div>
+                <div class="frame-scroll" style="flex:1;overflow-y:auto;padding:20px 26px;font-size:13px;line-height:1.8;color:#454545;">
+                  <p style="margin:0 0 14px;font-size:17px;font-weight:600;color:#2b2f38;">ScienceDirect 访问验证</p>
+                  <p style="margin:0 0 12px;">目标页面触发了 Cloudflare 人机验证，自动化无法完成，需要手动处理：</p>
+                  <ol style="margin:0 0 14px;padding-left:20px;display:flex;flex-direction:column;gap:7px;">
+                    <li>在浏览器中打开该文章链接</li>
+                    <li>完成页面上的验证码挑战</li>
+                    <li>验证通过后回到对话，回复「继续」</li>
+                  </ol>
+                  <div style="border-left:3px solid #1457ff;background:#f4f7ff;border-radius:0 8px 8px 0;padding:11px 14px;color:#3a4257;font-size:12.5px;margin-bottom:16px;">提示：验证有效期约 30 分钟，超时需要重新验证。</div>
+                  <p style="margin:0 0 10px;font-weight:600;color:#2b2f38;">已采集信息</p>
+                  <ul style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px;color:#5b6270;">
+                    <li>文章标题、DOI 与作者列表</li>
+                    <li>摘要正文与关键词</li>
+                    <li>参考文献前 20 条</li>
+                  </ul>
+                </div>
+              </div>
+              <!-- tree (narrow, right — width unchanged) -->
+              <aside style="width:208px;flex-shrink:0;display:flex;flex-direction:column;border-left:1px solid #eef0f4;background:#fbfcfd;">
+                <div style="flex-shrink:0;display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid #eef0f4;">
+                  <div style="flex:1;display:flex;gap:2px;padding:2px;border-radius:8px;background:#eceff4;font-size:11px;font-weight:500;">
+                    <button style="flex:1;display:inline-flex;align-items:center;justify-content:center;gap:4px;padding:5px 0;border-radius:6px;border:none;background:#fff;color:#2b2f38;box-shadow:0 1px 2px rgba(20,30,60,.08);cursor:pointer;font-family:'Outfit',sans-serif;">工作空间</button>
+                    <button style="flex:1;display:inline-flex;align-items:center;justify-content:center;gap:4px;padding:5px 0;border-radius:6px;border:none;background:none;color:#8a90a0;cursor:pointer;font-family:'Outfit',sans-serif;">我的文件</button>
+                  </div>
+                  <button style="width:26px;height:26px;border-radius:7px;border:1px solid #e0e5ed;background:#fff;color:#8a90a0;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" x2="12" y1="3" y2="15"></line></svg></button>
+                </div>
+                <div class="frame-scroll" style="flex:1;overflow-y:auto;padding:6px;display:flex;flex-direction:column;gap:1px;font-size:12px;">
+                  <div style="display:flex;align-items:center;gap:5px;padding:5px 7px;border-radius:6px;color:#5b6270;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#9aa0ad" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"></path></svg><svg width="13" height="13" viewBox="0 0 24 24" fill="#f0b840" stroke="#f0b840" stroke-width="1"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg>workspace</div>
+                  <div style="display:flex;align-items:center;gap:5px;padding:5px 7px 5px 22px;border-radius:6px;background:#e7ebf2;color:#1a2233;font-weight:500;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#1457ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">验证说明.md</span></div>
+                  <div style="display:flex;align-items:center;gap:5px;padding:5px 7px 5px 22px;border-radius:6px;color:#5b6270;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#8a90a0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">page_snapshot.html</span></div>
+                  <div style="display:flex;align-items:center;gap:5px;padding:5px 7px 5px 22px;border-radius:6px;color:#5b6270;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#8a90a0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">result.json</span></div>
+                </div>
+              </aside>
+            </div>
+          </aside>
+        </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+
+<section style="display:flex;flex-direction:column;gap:28px;padding:24px 64px 72px;font-family:'Outfit',sans-serif;">
+  <div id="0" style="max-width:760px;">
+    <div style="display:inline-flex;align-items:center;gap:10px;margin-bottom:10px;">
+      <span style="display:inline-flex;align-items:center;justify-content:center;height:26px;padding:0 10px;border-radius:999px;background:#9aa0ad;color:#fff;font-size:12px;font-weight:600;font-family:'JetBrains Mono',monospace;">00 · 当前</span>
+      <span style="font-size:13px;color:#8a90a0;font-family:'JetBrains Mono',monospace;">还原自截图，作为对照基线</span>
+    </div>
+    <h2 style="margin:0;font-size:22px;font-weight:600;letter-spacing:-.01em;color:#2b2f38;">当前界面（还原）</h2>
+  </div>
+
+  <div style="display:flex;flex-wrap:wrap;gap:48px;align-items:flex-start;">
+
+    <!-- 0a: current home -->
+    <div id="0a" style="display:flex;flex-direction:column;gap:12px;">
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span style="display:inline-flex;align-items:center;justify-content:center;height:22px;padding:0 9px;border-radius:999px;background:#6b7280;color:#fff;font-size:11px;font-weight:600;font-family:'JetBrains Mono',monospace;">0a</span>
+        <span style="font-size:13px;font-weight:500;color:#4b5563;">首页 · 当前</span>
+      </div>
+      <div style="width:1240px;height:800px;border-radius:14px;overflow:hidden;background:#fff;border:1px solid #dfe3ea;box-shadow:0 24px 60px -24px rgba(20,30,60,.2);display:flex;position:relative;">
+        <!-- sidebar -->
+        <aside style="width:240px;flex-shrink:0;display:flex;flex-direction:column;background:#f5f6f9;border-right:1px solid #e0e5ed;padding:18px 16px;">
+          <div style="display:flex;align-items:flex-start;gap:6px;padding-bottom:16px;">
+            <img src="assets/logo.png" alt="Blade AI" style="height:52px;width:auto;">
+            <span style="font-size:11px;font-weight:600;letter-spacing:.06em;color:#9aa0ad;font-family:'JetBrains Mono',monospace;margin-top:6px;">DEV</span>
+          </div>
+          <div style="border-top:1px solid #e0e5ed;padding-top:22px;flex:1;display:flex;flex-direction:column;min-height:0;">
+            <div style="display:flex;align-items:flex-start;justify-content:space-between;padding:0 4px 14px;">
+              <span style="font-size:15px;font-weight:500;color:#8a90a0;max-width:52px;line-height:1.3;">历史记录</span>
+              <span style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:#9aa0ad;max-width:40px;line-height:1.2;">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 8.5 12H16"></path><path d="M12 8v4l3 2"></path></svg>新建
+              </span>
+            </div>
+            <label style="display:flex;align-items:center;gap:8px;height:40px;padding:0 12px;border-radius:9px;border:1px solid #e0e5ed;background:#e9edf3;color:#8a90a0;margin-bottom:16px;">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+              <span style="font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">搜索标题或聊过的内…</span>
+            </label>
+            <div style="flex:1;overflow:hidden;display:flex;flex-direction:column;gap:16px;">
+              <div>
+                <div style="font-size:15px;font-weight:500;color:#8a90a0;padding:0 4px 8px;">今天</div>
+                <div style="display:flex;flex-direction:column;gap:12px;">
+                  <div><div style="display:flex;align-items:center;gap:8px;font-size:14px;color:#2b2f38;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#9aa0ad" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path></svg>你好</div><div style="display:flex;align-items:center;gap:6px;padding-left:23px;font-size:13px;color:#9aa0ad;margin-top:4px;"><span style="width:6px;height:6px;border-radius:999px;background:#e05a6b;"></span>6分钟前</div></div>
+                  <div><div style="display:flex;align-items:center;gap:8px;font-size:14px;color:#5b6270;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#9aa0ad" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path></svg><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">浏览器助手：百度一下…</span></div><div style="display:flex;align-items:center;gap:6px;padding-left:23px;font-size:13px;color:#9aa0ad;margin-top:4px;"><span style="width:6px;height:6px;border-radius:999px;background:#e05a6b;"></span>10小时前</div></div>
+                </div>
+              </div>
+              <div>
+                <div style="font-size:15px;font-weight:500;color:#8a90a0;padding:0 4px 8px;">昨天</div>
+                <div style="display:flex;flex-direction:column;gap:12px;">
+                  <div><div style="display:flex;align-items:center;gap:8px;font-size:14px;color:#5b6270;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#9aa0ad" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path></svg><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">浏览器助手：Blade Ag…</span></div><div style="display:flex;align-items:center;gap:6px;padding-left:23px;font-size:13px;color:#9aa0ad;margin-top:4px;"><span style="width:6px;height:6px;border-radius:999px;background:#e05a6b;"></span>12小时前</div></div>
+                  <div><div style="display:flex;align-items:center;gap:8px;font-size:14px;color:#5b6270;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#9aa0ad" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path></svg><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">浏览器助手：百度一下…</span></div><div style="display:flex;align-items:center;gap:6px;padding-left:23px;font-size:13px;color:#9aa0ad;margin-top:4px;"><span style="width:6px;height:6px;border-radius:999px;background:#e05a6b;"></span>12小时前</div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:14px;padding:16px 4px 0;">
+            <div style="display:flex;align-items:center;gap:10px;font-size:15px;color:#5b6270;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 16 4-4-4-4"></path><path d="m6 8-4 4 4 4"></path><path d="m14.5 4-5 16"></path></svg>软件工厂</div>
+            <div style="display:flex;align-items:center;gap:10px;font-size:15px;color:#5b6270;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5"></path><path d="M16 2v4"></path><path d="M8 2v4"></path><path d="M3 10h18"></path><circle cx="18" cy="18" r="4"></circle><path d="M18 16.5V18l1 1"></path></svg>定时任务</div>
+          </div>
+        </aside>
+        <!-- main -->
+        <main style="flex:1;display:flex;flex-direction:column;position:relative;">
+          <div style="position:absolute;top:20px;right:24px;display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 14px;border-radius:999px;border:1px solid #e0e5ed;color:#5b6270;font-size:14px;font-family:'JetBrains Mono',monospace;">
+            L&nbsp;&nbsp;Local Dev
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9aa0ad" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"></path></svg>
+          </div>
+          
+          
+        <div style="flex:1;display:flex;flex-direction:column;align-items:center;padding:120px 40px 0;">
+            <div style="width:100%;max-width:680px;display:flex;flex-direction:column;gap:40px;">
+              <div style="text-align:center;display:flex;flex-direction:column;gap:14px;">
+                <h1 style="margin:0;font-size:28px;font-weight:600;letter-spacing:-.01em;color:#2b2f38;">早上好，需要我帮你处理什么？</h1>
+                <p style="margin:0;font-size:14px;color:#8a90a0;">选择下方场景快速开始，或直接描述你的需求</p>
+              </div>
+              <div style="border:1px solid #e0e5ed;border-radius:20px;background:#fff;padding:20px 22px 16px;display:flex;flex-direction:column;gap:26px;">
+                <div style="font-size:15px;color:#a8adb8;">描述你想完成的任务...</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;">
+                  <button style="width:38px;height:38px;border-radius:10px;border:1px solid #e0e5ed;background:#fff;color:#8a90a0;display:inline-flex;align-items:center;justify-content:center;"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg></button>
+                  <div style="display:flex;align-items:center;gap:12px;">
+                    <button style="width:34px;height:34px;border-radius:8px;border:none;background:none;color:#a8adb8;display:inline-flex;align-items:center;justify-content:center;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><path d="M12 17h.01"></path></svg></button>
+                    <button style="width:34px;height:34px;border-radius:999px;border:1px solid #e0e5ed;background:#fff;color:#c3c8d2;display:inline-flex;align-items:center;justify-content:center;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="2" x2="22" y1="2" y2="22"></line><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"></path><path d="M5 10v2a7 7 0 0 0 12 5"></path><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"></path><path d="M9 9v3a3 3 0 0 0 5.12 2.12"></path><line x1="12" x2="12" y1="19" y2="22"></line></svg></button>
+                    <button style="width:44px;height:44px;border-radius:999px;border:none;background:#4f7bf0;color:#fff;display:inline-flex;align-items:center;justify-content:center;"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path></svg></button>
+                  </div>
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:center;gap:7px;font-size:12px;color:#9aa0ad;font-family:'JetBrains Mono',monospace;"><span style="width:6px;height:6px;border-radius:999px;background:#c3c8d2;"></span>尚未登录技能商店</div>
+              <div style="display:flex;flex-direction:column;align-items:center;gap:14px;">
+                <div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:center;">
+                  <div style="display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 16px;border-radius:20px;border:1px solid #e0e5ed;color:#8a90a0;font-size:13px;font-weight:500;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#8b5cf6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"></path><path d="M14 2v5h5"></path><circle cx="11.5" cy="14.5" r="2.5"></circle><path d="m13.3 16.3 1.7 1.7"></path></svg>合同审查</div>
+                  <div style="display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 16px;border-radius:20px;border:1px solid #e0e5ed;color:#8a90a0;font-size:13px;font-weight:500;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3b82f6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"></path><path d="M18 17V9"></path><path d="M13 17V5"></path><path d="M8 17v-3"></path></svg>数据分析</div>
+                  <div style="display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 16px;border-radius:20px;border:1px solid #e0e5ed;color:#8a90a0;font-size:13px;font-weight:500;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#22c55e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M16 13H8"></path><path d="M16 17H8"></path><path d="M10 9H8"></path></svg>报告撰写</div>
+                  <div style="display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 16px;border-radius:20px;border:1px solid #e0e5ed;color:#8a90a0;font-size:13px;font-weight:500;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#f97316" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>信息检索</div>
+                  <div style="display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 16px;border-radius:20px;border:1px solid #e0e5ed;color:#8a90a0;font-size:13px;font-weight:500;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#06b6d4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 16 4-4-4-4"></path><path d="m6 8-4 4 4 4"></path><path d="m14.5 4-5 16"></path></svg>软件工厂</div>
+                </div>
+                <div style="display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 16px;border-radius:20px;border:1px solid #e0e5ed;color:#8a90a0;font-size:13px;font-weight:500;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>添加自定义提示词</div>
+                <span style="font-size:12px;color:#9aa0ad;">更多</span>
+              </div>
+            </div>
+          </div></main>
+      </div>
+    </div>
+
+    <!-- 0b: current session -->
+    <div id="0b" style="display:flex;flex-direction:column;gap:12px;">
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span style="display:inline-flex;align-items:center;justify-content:center;height:22px;padding:0 9px;border-radius:999px;background:#6b7280;color:#fff;font-size:11px;font-weight:600;font-family:'JetBrains Mono',monospace;">0b</span>
+        <span style="font-size:13px;font-weight:500;color:#4b5563;">会话 · 当前</span>
+      </div>
+      <div style="width:1400px;height:820px;border-radius:14px;overflow:hidden;background:#fff;border:1px solid #dfe3ea;box-shadow:0 24px 60px -24px rgba(20,30,60,.2);display:flex;flex-direction:column;position:relative;">
+        <header style="height:52px;flex-shrink:0;display:flex;align-items:center;justify-content:space-between;padding:0 14px;border-bottom:1px solid #eef0f4;">
+          <button style="width:32px;height:32px;border-radius:8px;border:none;background:none;color:#8a90a0;display:inline-flex;align-items:center;justify-content:center;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M9 3v18"></path><path d="m16 15-3-3 3-3"></path></svg></button>
+          <div style="display:flex;align-items:center;gap:12px;">
+            <span class="mono" style="font-size:13px;color:#8a90a0;">浏览器助手：请稍候...</span>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#b6bbc5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+            <span style="display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:999px;border:1px solid rgba(16,185,129,.25);background:rgba(16,185,129,.1);color:#0c8f5f;font-size:11px;font-family:'JetBrains Mono',monospace;"><span style="width:6px;height:6px;border-radius:999px;background:#10b981;"></span>已连接</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:4px;">
+            <button style="width:32px;height:32px;border-radius:8px;border:none;background:none;color:#8a90a0;display:inline-flex;align-items:center;justify-content:center;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path></svg></button>
+            <button style="width:32px;height:32px;border-radius:8px;border:none;background:none;color:#8a90a0;display:inline-flex;align-items:center;justify-content:center;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M15 3v18"></path><path d="m8 9 3 3-3 3"></path></svg></button>
+            <div style="display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 11px;border-radius:999px;border:1px solid #e0e5ed;color:#5b6270;font-size:13px;margin-left:4px;font-family:'JetBrains Mono',monospace;">L&nbsp;Local Dev<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9aa0ad" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"></path></svg></div>
+          </div>
+        </header>
+        <div style="flex:1;display:flex;min-height:0;">
+          <!-- sidebar (same as home current) -->
+          <aside style="width:236px;flex-shrink:0;display:flex;flex-direction:column;background:#f5f6f9;border-right:1px solid #e0e5ed;padding:16px 14px;">
+            <div style="display:flex;align-items:flex-start;gap:6px;padding-bottom:14px;">
+              <img src="assets/logo.png" alt="Blade AI" style="height:44px;width:auto;">
+              <span style="font-size:10px;font-weight:600;color:#9aa0ad;font-family:'JetBrains Mono',monospace;margin-top:4px;">DEV</span>
+            </div>
+            <div style="border-top:1px solid #e0e5ed;padding-top:18px;flex:1;display:flex;flex-direction:column;min-height:0;">
+              <div style="display:flex;align-items:flex-start;justify-content:space-between;padding:0 4px 12px;">
+                <span style="font-size:14px;font-weight:500;color:#8a90a0;max-width:50px;line-height:1.3;">历史记录</span>
+                <span style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#9aa0ad;max-width:36px;line-height:1.2;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 8.5 12H16"></path><path d="M12 8v4l3 2"></path></svg>新建</span>
+              </div>
+              <label style="display:flex;align-items:center;gap:8px;height:38px;padding:0 11px;border-radius:9px;border:1px solid #e0e5ed;background:#e9edf3;color:#8a90a0;margin-bottom:14px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg><span style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">搜索标题或聊过的内…</span></label>
+              <div style="flex:1;overflow:hidden;display:flex;flex-direction:column;gap:14px;">
+                <div>
+                  <div style="font-size:14px;font-weight:500;color:#8a90a0;padding:0 4px 8px;">今天</div>
+                  <div style="display:flex;flex-direction:column;gap:11px;">
+                    <div><div style="display:flex;align-items:center;gap:8px;font-size:13px;color:#2b2f38;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9aa0ad" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path></svg>你好</div><div style="display:flex;align-items:center;gap:6px;padding-left:22px;font-size:12px;color:#9aa0ad;margin-top:3px;"><span style="width:6px;height:6px;border-radius:999px;background:#e05a6b;"></span>7分钟前</div></div>
+                    <div><div style="display:flex;align-items:center;gap:8px;font-size:13px;color:#5b6270;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9aa0ad" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path></svg><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">浏览器助手：百度一下…</span></div><div style="display:flex;align-items:center;gap:6px;padding-left:22px;font-size:12px;color:#9aa0ad;margin-top:3px;"><span style="width:6px;height:6px;border-radius:999px;background:#e05a6b;"></span>10小时前</div></div>
+                  </div>
+                </div>
+                <div>
+                  <div style="font-size:14px;font-weight:500;color:#8a90a0;padding:0 4px 8px;">昨天</div>
+                  <div style="display:flex;flex-direction:column;gap:11px;">
+                    <div><div style="display:flex;align-items:center;gap:8px;font-size:13px;color:#5b6270;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9aa0ad" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path></svg><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">浏览器助手：Blade Ag…</span></div><div style="display:flex;align-items:center;gap:6px;padding-left:22px;font-size:12px;color:#9aa0ad;margin-top:3px;"><span style="width:6px;height:6px;border-radius:999px;background:#e05a6b;"></span>12小时前</div></div>
+                    <div><div style="display:flex;align-items:center;gap:8px;font-size:13px;color:#5b6270;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9aa0ad" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path></svg><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">浏览器助手：百度一下…</span></div><div style="display:flex;align-items:center;gap:6px;padding-left:22px;font-size:12px;color:#9aa0ad;margin-top:3px;"><span style="width:6px;height:6px;border-radius:999px;background:#e05a6b;"></span>12小时前</div></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:14px;padding:14px 4px 0;">
+              <div style="display:flex;align-items:center;gap:10px;font-size:14px;color:#5b6270;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 16 4-4-4-4"></path><path d="m6 8-4 4 4 4"></path><path d="m14.5 4-5 16"></path></svg>软件工厂</div>
+              <div style="display:flex;align-items:center;gap:10px;font-size:14px;color:#5b6270;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5"></path><path d="M16 2v4"></path><path d="M8 2v4"></path><path d="M3 10h18"></path><circle cx="18" cy="18" r="4"></circle><path d="M18 16.5V18l1 1"></path></svg>定时任务</div>
+            </div>
+          </aside>
+          <!-- chat -->
+          <section style="flex:1;display:flex;flex-direction:column;min-width:0;border-right:1px solid #e0e5ed;">
+            
+            <div style="flex:1;overflow-y:auto;padding:20px 28px;display:flex;flex-direction:column;gap:18px;">
+              <div style="display:flex;justify-content:flex-end;">
+                <div style="max-width:78%;background:linear-gradient(135deg,#1f6bff,#4f8bff);color:#fff;border-radius:16px 16px 6px 16px;padding:11px 15px;font-size:14px;line-height:1.6;box-shadow:0 8px 20px -12px rgba(20,87,255,.55);">关于需要确认的问题，用户的回答如下：<div style="margin-top:6px;padding-left:16px;position:relative;"><span style="position:absolute;left:2px;top:9px;width:4px;height:4px;border-radius:999px;background:#8a93ad;"></span>您希望我如何继续帮助您？ <span style="color:#8a93ad;">-&gt; 取消</span></div></div>
+              </div>
+              <button style="align-self:flex-start;display:inline-flex;align-items:center;gap:6px;border-radius:8px;border:1px solid rgba(20,87,255,.22);background:rgba(20,87,255,.07);color:#1457ff;padding:5px 10px;font-size:11px;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7v14"></path><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"></path></svg>参考了历史经验 (1)<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"></path></svg></button>
+              <div style="display:flex;justify-content:flex-end;"><button style="display:inline-flex;align-items:center;gap:3px;border:none;background:none;color:#9aa0ad;font-size:13px;">详细<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"></path></svg></button></div>
+              <div style="font-size:14px;line-height:1.75;color:#454545;">
+                <p style="margin:0 0 14px;">好的，已取消操作。</p>
+                <p style="margin:0 0 10px;font-weight:600;color:#2b2f38;">总结当前情况：</p>
+                <ul style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:9px;">
+                  <li>当前页面是 ScienceDirect 的 Cloudflare 验证码挑战</li>
+                  <li>验证码控件无法通过自动化方式访问或完成</li>
+                  <li>需要您手动在浏览器中完成验证后才能继续访问文章</li>
+                </ul>
+                <p style="margin:16px 0 0;display:flex;align-items:center;gap:8px;">如果您后续需要其他帮助，随时可以告诉我。<span style="display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:6px;background:#f0f3f8;color:#9aa0ad;font-size:11px;">思考详情</span></p>
+              </div>
+            </div><div style="flex-shrink:0;padding:14px 28px 18px;">
+              <div style="border:1px solid #e0e5ed;border-radius:16px;background:#fff;padding:12px 14px 10px;display:flex;flex-direction:column;gap:14px;">
+                <div style="font-size:14px;color:#a8adb8;">输入消息...</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;">
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <button style="width:32px;height:32px;border-radius:8px;border:1px solid #e0e5ed;background:#fff;color:#8a90a0;display:inline-flex;align-items:center;justify-content:center;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg></button>
+                    <button style="width:32px;height:32px;border-radius:8px;border:1px solid #e0e5ed;background:#fff;color:#8a90a0;display:inline-flex;align-items:center;justify-content:center;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"></path><path d="M9 18h6"></path><path d="M10 22h4"></path></svg></button>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:10px;">
+                    <button style="width:32px;height:32px;border-radius:8px;border:none;background:none;color:#a8adb8;display:inline-flex;align-items:center;justify-content:center;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><path d="M12 17h.01"></path></svg></button>
+                    <button style="width:32px;height:32px;border-radius:999px;border:1px solid #e0e5ed;background:#fff;color:#c3c8d2;display:inline-flex;align-items:center;justify-content:center;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="2" x2="22" y1="2" y2="22"></line><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"></path><path d="M5 10v2a7 7 0 0 0 12 5"></path><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"></path><path d="M9 9v3a3 3 0 0 0 5.12 2.12"></path><line x1="12" x2="12" y1="19" y2="22"></line></svg></button>
+                    <button style="width:36px;height:36px;border-radius:999px;border:none;background:#8fb0f5;color:#fff;display:inline-flex;align-items:center;justify-content:center;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 21.7a.5.5 0 0 0 .94-.02l6.5-19a.5.5 0 0 0-.64-.63l-19 6.5a.5.5 0 0 0-.02.94l7.93 3.18a2 2 0 0 1 1.11 1.11z"></path><path d="m21.85 2.15-10.94 10.94"></path></svg></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+          <!-- right file panel (current, redundant) -->
+          <aside style="width:440px;flex-shrink:0;display:flex;flex-direction:column;background:#fff;">
+            <div style="height:44px;flex-shrink:0;display:flex;align-items:center;justify-content:space-between;padding:0 16px;border-bottom:1px solid #eef0f4;">
+              <span style="font-size:13px;font-weight:500;color:#2b2f38;border-bottom:2px solid #1457ff;height:44px;display:inline-flex;align-items:center;">文件</span>
+              
+            </div>
+            <div style="flex:1;display:flex;min-height:0;">
+              <div style="flex:1;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;border-right:1px solid #eef0f4;"><span style="font-size:14px;color:#9aa0ad;line-height:1.7;">请选择文件树中的文件<br>以打开文件。</span></div>
+              <div style="width:196px;flex-shrink:0;display:flex;flex-direction:column;background:#fbfcfd;">
+                <div style="flex-shrink:0;display:flex;gap:8px;align-items:center;padding:8px 10px;border-bottom:1px solid #eef0f4;">
+                  <div style="display:flex;gap:2px;padding:2px;border-radius:8px;background:#eceff4;font-size:11px;">
+                    <span style="display:inline-flex;align-items:center;gap:4px;padding:5px 8px;border-radius:6px;background:#fff;color:#2b2f38;box-shadow:0 1px 2px rgba(0,0,0,.06);"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 14 3h-3a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"></path><path d="M3 5a2 2 0 0 0 2 2h3"></path><path d="M3 3v13a2 2 0 0 0 2 2h3"></path></svg>工作空间</span>
+                    <span style="display:inline-flex;align-items:center;gap:4px;padding:5px 8px;border-radius:6px;color:#8a90a0;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"></rect><line x1="8" x2="16" y1="21" y2="21"></line><line x1="12" x2="12" y1="17" y2="21"></line></svg>我的文件</span>
+                  </div>
+                </div>
+                <div style="flex-shrink:0;display:flex;align-items:center;justify-content:space-between;padding:8px 12px;">
+                  <span style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#5b6270;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 14 3h-3a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"></path><path d="M3 5a2 2 0 0 0 2 2h3"></path><path d="M3 3v13a2 2 0 0 0 2 2h3"></path></svg>工作空间</span>
+                  <div style="display:flex;gap:6px;color:#9aa0ad;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" x2="12" y1="3" y2="15"></line></svg><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path><line x1="12" x2="12" y1="10" y2="16"></line><line x1="9" x2="15" y1="13" y2="13"></line></svg></div>
+                </div>
+                <div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;">
+                  <svg width="30" height="30" viewBox="0 0 24 24" fill="#f0b840" stroke="#f0b840" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg>
+                  <div style="display:flex;flex-direction:column;gap:4px;"><span style="font-size:14px;font-weight:600;color:#2b2f38;">当前工作区为空</span><span style="font-size:12px;line-height:1.6;color:#9aa0ad;">会话产生文件后会显示在这里</span></div>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
+        
+      </div>
+    </div>
+
+  </div>
+</section></x-dc>
+</body>
+</html>

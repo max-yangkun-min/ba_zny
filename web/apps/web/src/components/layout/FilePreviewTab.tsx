@@ -19,7 +19,13 @@ const PreviewPanel = lazyNamed(() => import("../preview/PreviewPanel"), "Preview
 const TREE_CLOSE_DELAY_MS = 220
 type BrowseLocation = "workspace" | "home"
 
-export function FilePreviewTab({ sessionId }: { sessionId: string }) {
+export function FilePreviewTab({
+  sessionId,
+  compactLayout = false,
+}: {
+  sessionId: string
+  compactLayout?: boolean
+}) {
   const artifacts = useUiStore((state) => state.artifacts)
   const activeIndex = useUiStore((state) => state.activeArtifactIndex)
   const [treeOpen, setTreeOpen] = useState(false)
@@ -153,7 +159,7 @@ export function FilePreviewTab({ sessionId }: { sessionId: string }) {
         key={`${sessionId}-${currentRootPath}`}
         sessionId={sessionId}
         className="min-h-0 flex-1 px-2 py-1"
-        treeContainerClassName="min-h-0 flex-1 overflow-y-auto"
+        treeContainerClassName="min-h-0 flex-1 overflow-y-auto text-[11px] [&_.size-5]:size-4 [&_.size-4]:size-3.5"
         title={currentTitle}
         rootPath={currentRootPath}
         expandedDirs={currentExpandedDirs}
@@ -163,17 +169,24 @@ export function FilePreviewTab({ sessionId }: { sessionId: string }) {
   )
 
   if (treePinned) {
+    // 原型 1b：宽预览 + 右侧窄文件树，默认较窄但可拖动调整宽度。
     return (
       <PanelGroup
-        autoSaveId="right-panel-file-preview-v2"
+        autoSaveId="right-panel-file-preview-v3"
         direction="horizontal"
         className="h-full min-h-0"
       >
-        <Panel id="file-preview-content" order={1} defaultSize={54} minSize={42}>
+        <Panel id="file-preview-content" order={1} defaultSize={compactLayout ? 66 : 70} minSize={45}>
           {previewPane}
         </Panel>
         <PanelResizeHandle className="w-px cursor-col-resize bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring))/0.6] data-[resize-handle-active]:bg-[hsl(var(--ring))]" />
-        <Panel id="file-preview-tree" order={2} defaultSize={46} minSize={30} maxSize={52}>
+        <Panel
+          id="file-preview-tree"
+          order={2}
+          defaultSize={compactLayout ? 34 : 30}
+          minSize={20}
+          maxSize={compactLayout ? 46 : 50}
+        >
           {fileTreePane}
         </Panel>
       </PanelGroup>

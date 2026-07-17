@@ -155,7 +155,13 @@ export function RightPanel({
   extraTabs,
   showAppDevBoard = true,
   sessionId,
-}: { extraTabs?: ExtraTab[]; showAppDevBoard?: boolean; sessionId?: string | null } = {}) {
+  compactLayout = false,
+}: {
+  extraTabs?: ExtraTab[]
+  showAppDevBoard?: boolean
+  sessionId?: string | null
+  compactLayout?: boolean
+} = {}) {
   const globalActiveSessionId = useSessionStore((state) => state.activeSessionId)
   const activeSessionId = sessionId === undefined ? globalActiveSessionId : sessionId
   const solutionId = useSessionStore(
@@ -449,7 +455,7 @@ export function RightPanel({
           </Suspense>
         ) : effectiveTab === "files" && activeSessionId ? (
           <Suspense fallback={<PanelLoading label="加载文件面板中..." />}>
-            <FilePreviewTab sessionId={activeSessionId} />
+            <FilePreviewTab sessionId={activeSessionId} compactLayout={compactLayout} />
           </Suspense>
         ) : extraTabs?.find((t) => t.id === effectiveTab) ? (
           <Suspense fallback={<PanelLoading label="加载中..." />}>

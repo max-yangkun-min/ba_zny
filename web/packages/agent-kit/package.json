@@ -86,7 +86,7 @@
     "README.md"
   ],
   "scripts": {
-    "build": "tsup && pnpm run build:dts && cp -R src/react/assets dist/react/assets && pnpm run build:css",
+    "build": "tsup && pnpm run build:dts && node scripts/copy-assets.mjs && pnpm run build:css",
     "build:css": "tailwindcss -i src/react/style.css -o dist/style.css --minify",
     "build:dts": "node node_modules/typescript-native/bin/tsc --project tsconfig.build.json && node scripts/rewrite-dts-imports.mjs",
     "gen:types": "node scripts/gen-types.mjs",

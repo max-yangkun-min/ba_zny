@@ -16,8 +16,8 @@ import {
 import { StatusBadge } from "../common/StatusBadge"
 import { HighlightedText } from "./HighlightedText"
 
-const SIDEBAR_HISTORY_ITEM_TEXT_CLASS = "text-[13px]"
-const SIDEBAR_SECONDARY_TEXT_CLASS = "text-xs"
+const SIDEBAR_HISTORY_ITEM_TEXT_CLASS = "text-[12.5px]"
+const SIDEBAR_SECONDARY_TEXT_CLASS = "text-[11px]"
 
 function focusInputOnMount(element: HTMLInputElement | null) {
   element?.focus()
@@ -119,7 +119,7 @@ export function HomeSessionItem({
             }
       }
       className={cn(
-        "group flex w-full flex-col rounded-lg px-2 py-2 text-left transition-colors",
+        "group flex w-full flex-col rounded-lg px-2 py-1 text-left transition-colors",
         !isEditing &&
           "cursor-pointer text-[hsl(var(--muted-foreground))] hover:bg-sidebar-item-hover hover:text-[hsl(var(--foreground))] focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] focus-visible:outline-none",
         isActive && "bg-sidebar-item-active text-[hsl(var(--foreground))]",
@@ -299,15 +299,6 @@ export function HomeSessionItem({
           />
         </div>
       ) : null}
-      <div
-        className={`mt-1 flex items-center gap-1.5 pl-5 text-[hsl(var(--muted-foreground))] ${SIDEBAR_SECONDARY_TEXT_CLASS}`}
-      >
-        <span
-          className={cn("inline-block h-1.5 w-1.5 rounded-full", statusMeta.dotClass)}
-          aria-hidden="true"
-        />
-        <span>{relativeTime}</span>
-      </div>
     </div>
   )
 }

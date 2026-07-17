@@ -706,17 +706,17 @@ function CustomScenarioCard({
       <button
         type="button"
         onClick={() => onSelect(scenario)}
-        className="flex items-center gap-2 rounded-[20px] border border-[hsl(var(--border))] px-4 py-2 transition-colors hover:bg-[hsl(var(--accent))]"
+        className="flex h-[34px] items-center gap-1.5 rounded-xl border border-[hsl(var(--border))] px-3 transition-colors hover:bg-[hsl(var(--accent))]"
         title={scenario.skills.length > 0 ? `skills: ${scenario.skills.join(", ")}` : undefined}
       >
         {Icon ? (
-          <Icon size={16} color="hsl(var(--muted-foreground))" aria-hidden="true" />
+          <Icon size={15} color="hsl(var(--muted-foreground))" aria-hidden="true" />
         ) : (
           <span className="inline-flex h-4 w-4 items-center justify-center text-sm" aria-hidden="true">
             {scenario.icon || "✨"}
           </span>
         )}
-        <span className="text-[13px] font-medium text-[hsl(var(--muted-foreground))]">{scenario.name}</span>
+        <span className="text-[12px] font-medium text-[hsl(var(--muted-foreground))]">{scenario.name}</span>
       </button>
 
       <button
@@ -790,16 +790,16 @@ export function QuickScenarioCards({
   return (
     <>
       <div className="flex w-full flex-col items-center gap-2">
-        <div className="flex w-full flex-wrap items-center justify-center gap-2.5">
+        <div className="flex w-full flex-wrap items-center justify-center gap-2">
           {BUILTIN_SCENARIOS.map(({ icon: Icon, iconColor, label, labelColor, prompt }) => (
             <button
               key={label}
               type="button"
               onClick={() => onSelectScenarioPrompt(prompt)}
-              className="flex items-center gap-2 rounded-[20px] border border-[hsl(var(--border))] px-4 py-2 transition-colors hover:bg-[hsl(var(--accent))]"
+              className="flex h-[34px] items-center gap-1.5 rounded-xl border border-[hsl(var(--border))] px-3 transition-colors hover:bg-[hsl(var(--accent))]"
             >
-              <Icon size={16} color={iconColor} aria-hidden="true" />
-              <span className="text-[13px] font-medium" style={{ color: labelColor }}>
+              <Icon size={15} color={iconColor} aria-hidden="true" />
+              <span className="text-[12px] font-medium" style={{ color: labelColor }}>
                 {label}
               </span>
             </button>
@@ -826,10 +826,10 @@ export function QuickScenarioCards({
           <button
             type="button"
             onClick={onSelectAppDev}
-            className="flex items-center gap-0 rounded-[20px] border border-[hsl(var(--border))] px-4 py-2 transition-colors hover:bg-[hsl(var(--accent))]"
+            className="flex h-[34px] items-center gap-1.5 rounded-xl border border-[hsl(var(--border))] px-3 transition-colors hover:bg-[hsl(var(--accent))]"
           >
-            <Code2 size={16} color="#06B6D4" aria-hidden="true" />
-            <span className="text-[13px] font-medium text-[hsl(var(--muted-foreground))]">软件工厂</span>
+            <Code2 size={15} color="#06B6D4" aria-hidden="true" />
+            <span className="text-[12px] font-medium text-[hsl(var(--muted-foreground))]">软件工厂</span>
           </button>
 
           <button
@@ -838,11 +838,11 @@ export function QuickScenarioCards({
               setEditingScenario(null)
               setShowModal(true)
             }}
-            className="flex items-center gap-1.5 rounded-[20px] border border-[hsl(var(--border))] px-4 py-2 transition-colors hover:bg-[hsl(var(--accent))]"
+            className="flex h-[34px] items-center gap-1.5 rounded-xl border border-[hsl(var(--border))] px-3 transition-colors hover:bg-[hsl(var(--accent))]"
           >
-            <Plus size={16} color="hsl(var(--muted-foreground))" aria-hidden="true" />
-            <span className="text-[13px] font-medium text-[hsl(var(--muted-foreground))]">
-              添加自定义提示词
+            <Plus size={15} color="hsl(var(--muted-foreground))" aria-hidden="true" />
+            <span className="text-[12px] font-medium text-[hsl(var(--muted-foreground))]">
+              自定义
             </span>
           </button>
         </div>
@@ -852,9 +852,9 @@ export function QuickScenarioCards({
             event.preventDefault()
             window.location.assign("/solutions")
           }}
-          className="rounded-full px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+          className="rounded-full px-2 py-1 text-[12px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
         >
-          更多
+          更多场景 →
         </a>
       </div>
 

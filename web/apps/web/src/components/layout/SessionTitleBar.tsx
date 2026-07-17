@@ -92,13 +92,13 @@ export function SessionTitleBar() {
   return (
     <div className="flex min-w-0 items-center gap-2 px-2 sm:px-4">
       {activeSessionId && mode === "planning" && (
-        <span className="hidden h-8 shrink-0 items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/12 px-3 font-mono text-[11px] text-amber-300 sm:inline-flex">
+        <span className="hidden h-6 shrink-0 items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/12 px-2 font-mono text-[10px] text-amber-300 sm:inline-flex">
           <Lightbulb size={12} />
           规划模式
         </span>
       )}
       {activeSessionId && session && !session.is_persistent ? (
-        <span className="hidden h-8 shrink-0 items-center rounded-full border border-[hsl(var(--muted-foreground))/0.35] bg-[hsl(var(--muted-foreground))/0.12] px-3 font-mono text-[11px] text-[hsl(var(--muted-foreground))] sm:inline-flex">
+        <span className="hidden h-6 shrink-0 items-center rounded-full border border-[hsl(var(--muted-foreground))/0.35] bg-[hsl(var(--muted-foreground))/0.12] px-2 font-mono text-[10px] text-[hsl(var(--muted-foreground))] sm:inline-flex">
           临时会话
         </span>
       ) : null}
@@ -120,12 +120,12 @@ export function SessionTitleBar() {
               cancelEditTitle()
             }
           }}
-          className="h-8 min-w-0 max-w-[min(44vw,520px)] rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2.5 font-mono text-[13px] text-[hsl(var(--foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))] disabled:opacity-60"
+          className="h-7 min-w-0 max-w-[min(44vw,520px)] rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2.5 font-mono text-xs text-[hsl(var(--foreground))] outline-none transition-colors focus:border-[hsl(var(--ring))] disabled:opacity-60"
           aria-label="编辑对话标题"
         />
       ) : (
         <div className="group/title flex min-w-0 items-center gap-1.5">
-          <div className="truncate font-mono text-[13px] text-[hsl(var(--muted-foreground))]">
+          <div className="truncate font-mono text-xs text-[hsl(var(--muted-foreground))]">
             {title}
           </div>
           {activeSessionId && isOwner ? (

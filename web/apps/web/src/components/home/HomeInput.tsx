@@ -3,6 +3,7 @@ import {
   FileSizeLimitDialog,
   ModelSelector,
   ThinkingToggle,
+  PlanningToggle,
   SkillCompletionMenu,
   SkillMention,
   formatFileSize,
@@ -18,6 +19,7 @@ import {
   type VoiceInputError,
   type SkillCompletionMenuRef,
   type SkillSuggestionItem,
+  useGlobalSkillStats,
   useInputHistory,
   useModelConfig,
   usePreferredModel,
@@ -35,23 +37,20 @@ import {
 } from "@tiptap/suggestion"
 import {
   ArrowUp,
-  CircleHelp,
+  Brain,
   Code2,
-  Computer,
+  Cpu,
   FolderUp,
   Lightbulb,
   Mic,
   MicOff,
   Paperclip,
   Plus,
-  Sparkles,
   X,
 } from "lucide-react"
-import * as Tooltip from "@radix-ui/react-tooltip"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { toast } from "sonner"
-import { useConfigStore } from "../../stores/config-store"
 
 interface HomeInputProps {
   onSend: (
@@ -201,6 +200,9 @@ function isKeyboardComposing(event: KeyboardEvent) {
   return event.isComposing || (event as KeyboardEvent & { keyCode?: number }).keyCode === 229
 }
 
+const BASE_PLACEHOLDER = "描述你想完成的任务...  @引用文件，/调用技能"
+const PLANNING_PLACEHOLDER = "规划模式：先描述你的目标，我会先帮你梳理计划再执行"
+
 export function HomeInput({
   onSend,
   value,
@@ -225,10 +227,14 @@ export function HomeInput({
     hasAvailableModel,
     thinkingAvailable,
   } = useResolvedModel()
-  const persistentDefault = useConfigStore((state) => state.persistentDefault)
-  const setPersistentDefault = useConfigStore((state) => state.setPersistentDefault)
+  const { data: skillStats, loading: skillStatsLoading, error: skillStatsError } =
+    useGlobalSkillStats()
+  // 仅在成功连接技能商店后才在输入区展示提示，未登录时不占位。
+  const skillStoreConnected =
+    !skillStatsLoading && !skillStatsError && skillStats.remote_connected
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
+  const placeholderRef = useRef(BASE_PLACEHOLDER)
   const actionMenuRef = useRef<HTMLDetailsElement>(null)
   const editorRef = useRef<TiptapEditor | null>(null)
   const isControlled = value !== undefined
@@ -297,7 +303,7 @@ export function HomeInput({
         orderedList: false,
       }),
       Placeholder.configure({
-        placeholder: "描述你想完成的任务...",
+        placeholder: () => placeholderRef.current,
       }),
       SkillMention.configure({
         suggestion: {
@@ -406,7 +412,7 @@ export function HomeInput({
       attributes: {
         "aria-label": "输入任务",
         class:
-          "min-h-[22px] max-h-[160px] w-full overflow-y-auto text-[15px] leading-[1.45] text-[hsl(var(--foreground))] outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-[hsl(var(--muted-foreground))] [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-purple-500/20 [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-purple-300 [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap",
+          "min-h-[44px] max-h-[200px] w-full overflow-y-auto text-[14px] leading-[1.5] text-[hsl(var(--foreground))] outline-none [&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p.is-editor-empty:first-child::before]:pointer-events-none [&_p.is-editor-empty:first-child::before]:float-left [&_p.is-editor-empty:first-child::before]:h-0 [&_p.is-editor-empty:first-child::before]:content-[attr(data-placeholder)] [&_p.is-editor-empty:first-child::before]:text-[hsl(var(--muted-foreground))] [&_.skill-mention-pill]:inline-flex [&_.skill-mention-pill]:items-center [&_.skill-mention-pill]:rounded-full [&_.skill-mention-pill]:bg-purple-500/20 [&_.skill-mention-pill]:px-2 [&_.skill-mention-pill]:py-0.5 [&_.skill-mention-pill]:font-medium [&_.skill-mention-pill]:text-purple-300 [&_.skill-mention-pill]:select-none [&_.skill-mention-pill]:whitespace-nowrap",
       },
       handleDOMEvents: {
         keydown: (_view, event) => {
@@ -462,6 +468,14 @@ export function HomeInput({
       },
     },
   })
+
+  useEffect(() => {
+    placeholderRef.current = isPlanningMode ? PLANNING_PLACEHOLDER : BASE_PLACEHOLDER
+    // 触发一次空事务，让 Placeholder 装饰按新文案重新渲染。
+    if (editor) {
+      editor.view.dispatch(editor.state.tr)
+    }
+  }, [editor, isPlanningMode])
 
   useEffect(() => {
     if (!editor || !isControlled) {
@@ -565,7 +579,7 @@ export function HomeInput({
     <>
       <div className="flex w-full flex-col gap-3">
         <div
-          className={`flex w-full flex-col gap-2.5 rounded-[20px] border bg-[hsl(var(--background))] px-[18px] py-[14px] transition-[box-shadow,border-color] duration-300 ${
+          className={`flex w-full flex-col gap-3 rounded-[18px] border bg-[hsl(var(--background))] px-4 py-3.5 shadow-[0_12px_30px_-22px_rgba(15,23,42,0.32)] transition-[box-shadow,border-color] duration-300 ${
             isRecording
               ? "border-emerald-400/70! shadow-[0_0_0_3px_rgba(52,211,153,0.18),0_0_24px_rgba(52,211,153,0.28)]"
               : "border-[hsl(var(--border))]"
@@ -660,9 +674,9 @@ export function HomeInput({
               <summary
                 aria-label="添加内容"
                 title="添加内容"
-                className="flex h-[34px] w-[34px] cursor-pointer list-none items-center justify-center rounded-lg border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] [&::-webkit-details-marker]:hidden"
+                className="flex h-[34px] w-[34px] cursor-pointer list-none items-center justify-center rounded-full border border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] transition-colors hover:border-[hsl(var(--ring))] hover:text-[hsl(var(--foreground))] [&::-webkit-details-marker]:hidden"
               >
-                <Plus size={16} aria-hidden="true" />
+                <Plus size={15} aria-hidden="true" />
               </summary>
               <div className="absolute bottom-full left-0 z-30 mb-2 min-w-36 overflow-visible rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] py-1 text-xs text-[hsl(var(--popover-foreground))] shadow-lg">
                 <button
@@ -689,19 +703,11 @@ export function HomeInput({
                   <FolderUp size={14} aria-hidden="true" />
                   上传文件夹
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    actionMenuRef.current?.removeAttribute("open")
-                    setIsPlanningMode((current) => !current)
-                  }}
-                  aria-pressed={isPlanningMode}
+                <PlanningToggle
+                  enabled={isPlanningMode}
+                  onChange={(next) => setIsPlanningMode(next)}
                   disabled={isSubmitting}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <Lightbulb size={14} className="text-[#F97316]" aria-hidden="true" />
-                  {isPlanningMode ? "关闭规划模式" : "开启规划模式"}
-                </button>
+                />
                 {thinkingAvailable ? (
                   <ThinkingToggle
                     enabled={thinkingEnabled}
@@ -709,21 +715,8 @@ export function HomeInput({
                     disabled={isSubmitting}
                   />
                 ) : null}
-                <button
-                  type="button"
-                  onClick={() => {
-                    actionMenuRef.current?.removeAttribute("open")
-                    void setPersistentDefault(!persistentDefault)
-                  }}
-                  aria-pressed={!persistentDefault}
-                  disabled={isSubmitting}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[hsl(var(--accent))] disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <Computer size={14} className="text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
-                  {persistentDefault ? "切换为临时会话" : "切换为持久会话"}
-                </button>
                 <div className="flex items-center gap-2 px-3 py-2">
-                  <Sparkles size={14} aria-hidden="true" />
+                  <Cpu size={14} className="text-[hsl(var(--muted-foreground))]" aria-hidden="true" />
                   <span className="shrink-0">模型</span>
                   <ModelSelector
                     value={selectedModel}
@@ -737,6 +730,43 @@ export function HomeInput({
                 </div>
               </div>
             </details>
+
+            {isPlanningMode && (
+              <div className="flex items-center gap-1 rounded-lg bg-[#F97316]/12 px-2.5 py-[5px] text-xs font-medium text-[#c2560f] dark:text-[#f9a24a]">
+                <Lightbulb size={13} aria-hidden="true" />
+                <span>规划模式</span>
+                <button
+                  type="button"
+                  onClick={() => setIsPlanningMode(false)}
+                  className="ml-0.5 rounded transition-colors hover:text-[#F97316]"
+                  aria-label="关闭规划模式"
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            )}
+
+            {thinkingAvailable && thinkingEnabled && (
+              <div className="flex items-center gap-1 rounded-lg bg-violet-500/12 px-2.5 py-[5px] text-xs font-medium text-violet-700 dark:text-violet-300">
+                <Brain size={13} aria-hidden="true" />
+                <span>深度思考</span>
+                <button
+                  type="button"
+                  onClick={() => setThinkingEnabled(false)}
+                  className="ml-0.5 rounded transition-colors hover:text-violet-800 dark:hover:text-violet-200"
+                  aria-label="关闭深度思考"
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            )}
+
+            {skillStoreConnected && (
+              <span className="hidden h-6 shrink-0 items-center gap-1.5 rounded-full bg-[hsl(var(--muted))]/60 px-2.5 font-mono text-[10px] text-[hsl(var(--muted-foreground))] sm:inline-flex">
+                <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                已安装 {skillStats.installed_skill_count} 个技能
+              </span>
+            )}
 
             {isAppDevMode && (
               <div className="flex items-center gap-1 rounded-lg bg-cyan-500/12 px-2.5 py-[5px] text-xs font-medium text-cyan-700 dark:text-cyan-300">
@@ -769,46 +799,6 @@ export function HomeInput({
           </div>
 
           <div className="flex items-center gap-2">
-            {!persistentDefault && (
-              <div className="flex items-center gap-1 rounded-lg bg-[hsl(var(--muted))]/60 px-2.5 py-[5px] text-xs font-medium text-[hsl(var(--muted-foreground))]">
-                <Computer size={13} aria-hidden="true" />
-                <span>临时会话</span>
-                <button
-                  type="button"
-                  onClick={() => void setPersistentDefault(true)}
-                  className="ml-0.5 rounded transition-colors hover:text-[hsl(var(--foreground))]"
-                  aria-label="切换回持久会话"
-                >
-                  <X size={11} />
-                </button>
-              </div>
-            )}
-            <Tooltip.Provider delayDuration={150}>
-              <Tooltip.Root>
-                <Tooltip.Trigger asChild>
-                  <button
-                    type="button"
-                    aria-label="查看输入提示"
-                    className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg text-[hsl(var(--muted-foreground))] transition-colors hover:text-[hsl(var(--foreground))]"
-                  >
-                    <CircleHelp size={14} aria-hidden="true" />
-                  </button>
-                </Tooltip.Trigger>
-                <Tooltip.Portal>
-                  <Tooltip.Content
-                    side="top"
-                    align="end"
-                    sideOffset={8}
-                    className="z-50 min-w-40 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--popover))] px-3 py-2 text-left text-[11px] leading-5 text-[hsl(var(--popover-foreground))] shadow-lg"
-                  >
-                    Enter 发送
-                    <br />/ 调用技能
-                    <br />@ 引用文件
-                    <Tooltip.Arrow className="fill-[hsl(var(--popover))]" />
-                  </Tooltip.Content>
-                </Tooltip.Portal>
-              </Tooltip.Root>
-            </Tooltip.Provider>
             <button
               type="button"
               onClick={asrEnabled ? voice.toggle : handleMicDisabledClick}
@@ -826,11 +816,11 @@ export function HomeInput({
               }`}
             >
               {!asrEnabled ? (
-                <MicOff size={16} aria-hidden="true" />
+                <MicOff size={15} aria-hidden="true" />
               ) : isRecording ? (
                 <VoiceWaveform level={voiceLevel} size={22} />
               ) : (
-                <Mic size={16} aria-hidden="true" />
+                <Mic size={15} aria-hidden="true" />
               )}
             </button>
             <button
@@ -843,9 +833,9 @@ export function HomeInput({
                 isRecording
               }
               title={!isModelLoading && !hasAvailableModel ? "没有可用模型，请检查模型服务配置" : "发送"}
-              className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] shadow-[0_6px_16px_-8px_rgba(20,87,255,0.7)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <ArrowUp size={18} aria-hidden="true" />
+              <ArrowUp size={16} aria-hidden="true" />
             </button>
           </div>
         </div>
