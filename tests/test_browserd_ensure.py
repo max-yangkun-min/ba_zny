@@ -17,6 +17,7 @@ import pytest
 from blade_agent.host.sandbox._docker_browserd import (
     DockerBrowserdMixin,
     browserd_port_file,
+    browserd_token_file,
     read_browserd_host_port,
     user_port_key,
 )
@@ -71,6 +72,7 @@ def _mixin(**config: Any) -> DockerBrowserdMixin:
     m = DockerBrowserdMixin()
     m._config = SimpleNamespace(**config)
     m._session_id = "test-alive"
+    m.CONTAINER_SESSION_DIR = "/root/智能助手工作空间/test-alive"
     return m
 
 
@@ -115,7 +117,28 @@ async def test_alive_check_skips_heal_when_browserd_healthy() -> None:
     container = _container(exec_exit_code=0)
     await m._ensure_browserd_alive(container)
     assert len(container.calls) == 1
+    assert container.calls[0]["workdir"] == m.CONTAINER_SESSION_DIR
     assert heals == []  # 存活：不触发重注入
+
+
+@pytest.mark.asyncio
+async def test_token_read_uses_current_session_workdir() -> None:
+    m = _mixin(browser_mirror_enabled=True)
+    calls: list[dict[str, Any]] = []
+
+    def exec_run(**kwargs: Any) -> Any:
+        calls.append(kwargs)
+        return SimpleNamespace(exit_code=0, output=b"test-token")
+
+    async def to_thread(fn: Any, *args: Any, **kwargs: Any) -> Any:
+        return fn(*args, **kwargs)
+
+    token_file = browserd_token_file(m._session_id)
+    try:
+        await m._publish_browserd_token(SimpleNamespace(exec_run=exec_run), to_thread)
+        assert calls[0]["workdir"] == m.CONTAINER_SESSION_DIR
+    finally:
+        token_file.unlink(missing_ok=True)
 
 
 @pytest.mark.asyncio

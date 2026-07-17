@@ -886,6 +886,7 @@ async def test_create_container_uses_root_by_default(
 
     call = fake_client.containers.run_calls[0]
     assert call["user"] == "0:0"
+    assert call["working_dir"] == "/root/智能助手工作空间"
 
 
 def test_background_paths_reject_path_traversal(tmp_path: Path) -> None:

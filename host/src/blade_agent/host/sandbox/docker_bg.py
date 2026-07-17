@@ -264,6 +264,7 @@ class DockerBackgroundMixin:
                     **(dict(env) if env else {}),
                     "BLADE_BG_ROOT": BACKGROUND_MOUNT_PATH,
                 },
+                workdir=self.CONTAINER_SESSION_DIR,
             )
             exec_id = unwrap_exec_id(resp)
             output_gen = await asyncio.to_thread(
