@@ -47,7 +47,7 @@ export function ModelSelector({
   compact = false,
   placement = "bottom",
 }: ModelSelectorProps) {
-  const { models, defaultModel, isLoading } = useModelConfig()
+  const { models, defaultModel, isLoading, isFetching, refresh } = useModelConfig()
   const [isOpen, setIsOpen] = useState(false)
   const [query, setQuery] = useState("")
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -118,7 +118,14 @@ export function ModelSelector({
       <button
         type="button"
         disabled={disabled}
-        onClick={() => setIsOpen((current) => !current)}
+        onClick={() => {
+          if (isOpen) {
+            setIsOpen(false)
+            return
+          }
+          setIsOpen(true)
+          void refresh()
+        }}
         className="flex min-w-0 items-center gap-1 rounded-lg px-2.5 py-[5px] text-[hsl(var(--muted-foreground))] transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))] disabled:cursor-not-allowed disabled:opacity-50"
         title={selectorTitle}
       >
@@ -152,7 +159,14 @@ export function ModelSelector({
             />
           </div>
           <div className="max-h-[220px] overflow-y-auto p-1">
-            {filteredModels.length === 0 ? (
+            {isFetching ? (
+              <output
+                className="flex items-center justify-center gap-2 px-3 py-6 text-xs text-[hsl(var(--muted-foreground))]"
+              >
+                <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                正在加载候选模型...
+              </output>
+            ) : filteredModels.length === 0 ? (
               <div className="px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
                 没有匹配的模型
               </div>

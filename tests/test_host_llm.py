@@ -564,7 +564,7 @@ def test_prepare_history_replays_reasoning_for_provider_override() -> None:
 
 
 def test_prepare_history_uses_runtime_text_only_override_to_strip_images() -> None:
-    model_capabilities.clear_model_capabilities_cache_for_tests()
+    model_capabilities.clear_model_capability_overrides()
     model_capabilities.mark_model_text_only("https://api.example.com/v1", "text-model")
     client = OpenAICompatLLMClient(
         LLMProfile(model="text-model", api_base="https://api.example.com/v1")
@@ -586,7 +586,7 @@ def test_prepare_history_uses_runtime_text_only_override_to_strip_images() -> No
 
 
 def test_prepare_history_does_not_fetch_model_capabilities(monkeypatch: pytest.MonkeyPatch) -> None:
-    model_capabilities.clear_model_capabilities_cache_for_tests()
+    model_capabilities.clear_model_capability_overrides()
     client = OpenAICompatLLMClient(
         LLMProfile(model="vision-model", api_base="https://api.example.com/v1")
     )
@@ -1223,7 +1223,7 @@ async def test_complete_raises_when_stream_ends_without_finish_reason(
 async def test_complete_converts_image_input_provider_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    model_capabilities.clear_model_capabilities_cache_for_tests()
+    model_capabilities.clear_model_capability_overrides()
     _install_fake_async_client(monkeypatch)
     monkeypatch.setattr(
         llm_client,

@@ -18,7 +18,7 @@ from blade_agent.host.llm.compat import (
 )
 from blade_agent.host.llm.config import EngineConfig, get_ssl_verify
 from blade_agent.host.llm.model_capabilities import (
-    clear_model_capabilities_cache,
+    clear_model_capability_overrides,
     fetch_model_capabilities,
 )
 from blade_agent.server import deps
@@ -264,7 +264,7 @@ def _save_and_apply(
     store: RuntimeModelConfigStore,
     engine: Engine,
 ) -> None:
-    clear_model_capabilities_cache()
+    clear_model_capability_overrides()
     engine.apply_model_configs(
         tuple(entry.config for entry in config_set.entries),
         default_model=config_set.default_entry.config.model,
@@ -477,7 +477,6 @@ def detect_context_window(
         base_url=config.base_url,
         api_key=config.api_key,
         timeout=10,
-        force_refresh=True,
     )
     if capabilities is None:
         raise HTTPException(

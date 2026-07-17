@@ -13,14 +13,13 @@ export function useModelConfig(): {
   defaultModel: string
   thinkingAvailable: boolean
   isLoading: boolean
+  isFetching: boolean
+  refresh: () => Promise<void>
 } {
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isFetching, refetch } = useQuery({
     queryKey: MODEL_CONFIG_QUERY_KEY,
     queryFn: () => getModelsConfig(),
-    staleTime: 5 * 60 * 1000,
-    // 全局 QueryClient 默认关闭 refetchOnWindowFocus，这里显式开启，
-    // 让模型列表在 staleTime 过期后能随窗口聚焦自动刷新
-    refetchOnWindowFocus: true,
+    staleTime: 0,
   })
 
   return {
@@ -28,6 +27,10 @@ export function useModelConfig(): {
     defaultModel: data?.default ?? "",
     thinkingAvailable: data?.thinkingAvailable ?? false,
     isLoading,
+    isFetching,
+    refresh: async () => {
+      await refetch()
+    },
   }
 }
 
