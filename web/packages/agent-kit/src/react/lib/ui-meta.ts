@@ -7,6 +7,23 @@ export interface UiMeta {
   title?: string
 }
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"])
+
+export function resolveBrowserResourceUri(
+  value: string,
+  browserHostname = typeof window === "undefined" ? "" : window.location.hostname,
+): string {
+  if (!browserHostname) return value
+  try {
+    const url = new URL(value)
+    if (!LOOPBACK_HOSTS.has(url.hostname)) return value
+    url.hostname = browserHostname
+    return url.toString()
+  } catch {
+    return value
+  }
+}
+
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0
 }

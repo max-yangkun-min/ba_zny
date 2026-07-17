@@ -50,3 +50,7 @@ def test_app_dev_starts_user_named_template_before_requirements_work() -> None:
     assert "blade hub template materialize <template-id> ." in prompt
     assert "执行 `pnpm install`、启动应用并用 `blade ui` 展示" in prompt
     assert "不要停留在模板说明或 `inspect`" in prompt
+    assert "第一优先级是尽快启动一个与用户目标相关的可运行页面" in prompt
+    assert "作为首个连续动作链" in prompt
+    assert "不要再次遍历项目或阅读大文件" in prompt
+    assert "先展示，再根据用户反馈持续修改并重新展示" in prompt
