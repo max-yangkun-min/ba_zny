@@ -496,13 +496,20 @@ export function CollabEditor({
           renderCodePreview={renderCodePreview}
         />
       ) : effectiveMode === "source" ? (
-        <SourceEditorPane
-          content={content}
-          onChange={handleChange}
-          placeholder={placeholder}
-          readOnly={readOnly}
-          isLoading={isLoading}
-        />
+        readOnly && renderCodePreview ? (
+          // 只读源码用代码预览渲染（Monaco：行号/高亮/折叠）；进入编辑后才换回可输入的 textarea。
+          <div className="min-h-0 flex-1 overflow-auto bg-[hsl(var(--background))]">
+            {renderCodePreview({ content, filePath, placeholder })}
+          </div>
+        ) : (
+          <SourceEditorPane
+            content={content}
+            onChange={handleChange}
+            placeholder={placeholder}
+            readOnly={readOnly}
+            isLoading={isLoading}
+          />
+        )
       ) : richTextEditorReady ? (
         <RichTextEditorPane
           key={richTextEditorKey}
