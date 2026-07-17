@@ -96,6 +96,25 @@ class _RetryingLLM(_CapturingLLM):
         return {"role": "assistant", "content": "ok", "_finish_reason": "stop"}
 
 
+class _TransportRetryingLLM(_CapturingLLM):
+    async def complete(self, messages: list[dict[str, Any]], **_: Any) -> dict[str, Any]:
+        capture_final_request(
+            {"model": "provider-model", "messages": messages, "attempt": 1},
+            "https://example.test/v1/chat/completions",
+        )
+        capture_final_request(
+            {"model": "provider-model", "messages": messages, "attempt": 2},
+            "https://example.test/v1/chat/completions",
+        )
+        response = {
+            "content": "ok",
+            "_finish_reason": "stop",
+            "_usage": {"prompt_tokens": 5, "completion_tokens": 2},
+        }
+        capture_provider_response(response)
+        return response
+
+
 @pytest.mark.asyncio
 async def test_payload_store_keeps_latest_request_per_agent(tmp_path: Path) -> None:
     store = PayloadLogStore.for_workspace(tmp_path)
@@ -223,6 +242,27 @@ async def test_payload_logging_client_records_each_provider_attempt(tmp_path: Pa
         assert stats["summary"]["total_requests"] == 2
         assert stats["summary"]["total_prompt_tokens"] == 8
         assert stats["summary"]["total_completion_tokens"] == 2
+    finally:
+        await store.aclose()
+
+
+@pytest.mark.asyncio
+async def test_payload_logging_client_records_sdk_transport_retry(tmp_path: Path) -> None:
+    store = PayloadLogStore.for_workspace(tmp_path)
+    client = PayloadLoggingLLMClient(_TransportRetryingLLM(), store)
+    config = LLMRequestConfig(
+        extra_headers=build_trace_headers("s1", "run-1", "root")
+    )
+    try:
+        await client.complete([{"role": "user", "content": "retry"}], config=config)
+        await store.aclose()
+
+        raw = sqlite3.connect(str(tmp_path / ".sessions.db"))
+        metrics = raw.execute(
+            "SELECT error FROM llm_call_metrics ORDER BY rowid"
+        ).fetchall()
+        raw.close()
+        assert metrics == [("provider transport retried",), (None,)]
     finally:
         await store.aclose()
 

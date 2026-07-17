@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import httpx
 
 from blade_agent.core.runtime.types import LLMRequestConfig
 from blade_agent.host.llm import EngineConfig, LLMProfile, OpenAICompatLLMClient
@@ -13,6 +14,8 @@ from blade_agent.host.llm import model_capabilities
 from blade_agent.host.llm.client import (
     ImageInputUnsupported,
     _build_request_kwargs,
+    _capture_provider_http_request,
+    _capture_provider_http_response,
     _chat_completion_stream,
     _prepare_messages_for_request,
 )
@@ -30,6 +33,38 @@ TOOL_IMAGE_OBSERVATION_REMINDER = (
     "</tool-observation>\n"
     "</system-reminder>"
 )
+
+
+@pytest.mark.asyncio
+async def test_provider_http_hooks_capture_sdk_transport_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests: list[tuple[dict[str, Any], str]] = []
+    responses: list[tuple[dict[str, Any] | None, str | None]] = []
+    monkeypatch.setattr(
+        "blade_agent.host.llm.payload_log.capture_final_request",
+        lambda body, url: requests.append((body, url)),
+    )
+    monkeypatch.setattr(
+        "blade_agent.host.llm.payload_log.capture_provider_response",
+        lambda response, error=None: responses.append((response, error)),
+    )
+    request = httpx.Request(
+        "POST",
+        "https://example.test/v1/chat/completions",
+        json={"model": "provider-model", "messages": []},
+    )
+
+    await _capture_provider_http_request(request)
+    await _capture_provider_http_response(httpx.Response(429, request=request))
+
+    assert requests == [
+        (
+            {"model": "provider-model", "messages": []},
+            "https://example.test/v1/chat/completions",
+        )
+    ]
+    assert responses == [(None, "HTTP 429")]
 
 
 class FakeDump:

@@ -57,6 +57,8 @@ def capture_final_request(body: dict[str, Any], request_url: str | None) -> None
     capture = _REQUEST_CAPTURE.get()
     if capture is None:
         return
+    if capture.current_attempt is not None:
+        _finish_provider_attempt(capture, None, "provider transport retried")
     capture.body = deepcopy(body)
     capture.url = request_url
     attempt = _ProviderAttempt(
@@ -77,6 +79,15 @@ def capture_provider_response(
     capture = _REQUEST_CAPTURE.get()
     if capture is None or capture.current_attempt is None:
         return
+    _finish_provider_attempt(capture, response, error)
+
+
+def _finish_provider_attempt(
+    capture: _RequestCapture,
+    response: dict[str, Any] | None,
+    error: str | None,
+) -> None:
+    assert capture.current_attempt is not None
     attempt = capture.current_attempt
     attempt.response = response
     attempt.error = error

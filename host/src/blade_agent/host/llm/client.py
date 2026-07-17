@@ -40,6 +40,26 @@ class _DictChatCompletionStream(AsyncStream[dict[str, Any]]):
     """OpenAI SSE stream without per-chunk Pydantic model construction."""
 
 
+async def _capture_provider_http_request(request: httpx.Request) -> None:
+    try:
+        body = json.loads(request.content)
+    except (json.JSONDecodeError, UnicodeDecodeError, httpx.RequestNotRead):
+        return
+    if not isinstance(body, dict):
+        return
+    from .payload_log import capture_final_request
+
+    capture_final_request(body, str(request.url))
+
+
+async def _capture_provider_http_response(response: httpx.Response) -> None:
+    if not response.is_error:
+        return
+    from .payload_log import capture_provider_response
+
+    capture_provider_response(None, f"HTTP {response.status_code}")
+
+
 @asynccontextmanager
 async def _chat_completion_stream(
     client: AsyncOpenAI,
@@ -50,13 +70,6 @@ async def _chat_completion_stream(
     extra_body = request_options.get("extra_body")
     if isinstance(extra_body, dict):
         body.update(extra_body)
-    from .payload_log import capture_final_request
-
-    base_url = getattr(client, "base_url", None)
-    request_url = (
-        f"{str(base_url).rstrip('/')}/chat/completions" if base_url is not None else None
-    )
-    capture_final_request(body, request_url)
     direct_post = getattr(client, "post", None)
     if callable(direct_post):
         # ``chat.completions.create`` recursively transforms the complete
@@ -726,6 +739,10 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         async with httpx.AsyncClient(
             verify=get_ssl_verify(),
             timeout=httpx.Timeout(profile.request_timeout_seconds, connect=10),
+            event_hooks={
+                "request": [_capture_provider_http_request],
+                "response": [_capture_provider_http_response],
+            },
         ) as http_client:
             client = AsyncOpenAI(
                 api_key=profile.api_key or "EMPTY",

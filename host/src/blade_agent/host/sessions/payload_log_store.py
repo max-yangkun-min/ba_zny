@@ -75,7 +75,7 @@ class PayloadLogStore:
         self._worker_idle_timeout_s = worker_idle_timeout_s
         self._queues: dict[str, asyncio.Queue[tuple[str, Any]]] = {}
         self._workers: dict[str, asyncio.Task[None]] = {}
-        self._purged_sessions: set[str] = set()
+        self._blocked_sessions: set[str] = set()
         self._lock = asyncio.Lock()
         self._sessionmaker = db.get_sessionmaker(self._db_path)
         if db.is_sqlite(self._db_path):
@@ -170,7 +170,7 @@ class PayloadLogStore:
         error: str | None = None,
     ) -> None:
         async with self._lock:
-            if record.session_id in self._purged_sessions:
+            if record.session_id in self._blocked_sessions:
                 return
             queue = self._queues.get(record.session_id)
             if queue is None:
@@ -182,9 +182,19 @@ class PayloadLogStore:
             queue.put_nowait(("completed", (record, summary, duration_ms, error)))
 
     async def purge_session(self, session_id: str) -> None:
+        await self.block_session(session_id)
+        await self.purge_blocked_session(session_id)
+
+    async def block_session(self, session_id: str) -> None:
         async with self._lock:
-            self._purged_sessions.add(session_id)
+            self._blocked_sessions.add(session_id)
         await self.close_session(session_id)
+
+    async def unblock_session(self, session_id: str) -> None:
+        async with self._lock:
+            self._blocked_sessions.discard(session_id)
+
+    async def purge_blocked_session(self, session_id: str) -> None:
         await asyncio.to_thread(self._purge_session_sync, session_id)
 
     async def purge_snapshots(self, session_id: str) -> None:
