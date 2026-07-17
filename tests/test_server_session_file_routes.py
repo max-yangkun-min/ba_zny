@@ -130,6 +130,29 @@ def test_upload_folder_paths_preserve_relative_paths_and_reject_traversal(tmp_pa
     assert not (sandbox / "escape.txt").exists()
 
 
+def test_upload_returns_absolute_session_path_when_working_directory_is_bound(
+    tmp_path: Path,
+) -> None:
+    client = _make_client(tmp_path)
+    session_id, sandbox = _create_session()
+    engine = get_engine()
+    project = engine.session_manager.local_user_home("u1") / "项目" / "demo"
+    project.mkdir(parents=True)
+    engine.session_manager.set_working_directory(session_id, project)
+
+    response = client.post(
+        f"/api/sessions/{session_id}/upload/.",
+        headers=_auth(),
+        files=[("files", ("requirements.pdf", b"requirements", "application/pdf"))],
+    )
+
+    uploaded_path = f"/root/智能助手工作空间/{session_id}/requirements.pdf"
+    assert response.status_code == 200
+    assert response.json() == {"uploaded": [uploaded_path], "failed": []}
+    assert (sandbox / "requirements.pdf").read_bytes() == b"requirements"
+    assert not (project / "requirements.pdf").exists()
+
+
 def test_upload_allows_user_home_root(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     session_id, _sandbox = _create_session()
