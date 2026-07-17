@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query"
 import type { ComponentType } from "react"
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react"
 import { Redirect, Route, Switch, useParams, useSearch } from "wouter"
+import { getSolutionSessionRoute } from "./components/session/session-list-utils"
 
 const params = new URLSearchParams(location.search)
 const isEmbed = params.get("mode") === "embed"
@@ -330,9 +331,7 @@ function ReplayRouteBridge({
   })
 
   if (replaySessionQuery.data) {
-    const nextPath = solutionId
-      ? `/sol/${solutionId}/sess/${replaySessionQuery.data.session_id}`
-      : `/chat/${replaySessionQuery.data.session_id}`
+    const nextPath = getSolutionSessionRoute(solutionId, replaySessionQuery.data.session_id)
     return <Redirect to={nextPath} />
   }
 

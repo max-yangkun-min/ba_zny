@@ -42,7 +42,7 @@ from .orchestrator.chat_history import (
 )
 from .sandbox import SandboxConfig
 from .sessions.compaction.token_budget import estimate_tokens
-from .solutions import BizRole, Solution, compile_template
+from .solutions import BizRole, GENERAL_CHAT_SOLUTION_ID, Solution, compile_template
 from .skills.registry import copy_skill_common
 
 logger = logging.getLogger(__name__)
@@ -627,7 +627,8 @@ class EngineHelperMixin:
 
     def resync_session_skills(self, session_id: str) -> dict[str, int]:
         session = self._get_existing_modern_session(session_id)
-        if getattr(session, "solution_id", None):
+        solution_id = getattr(session, "solution_id", None)
+        if solution_id and solution_id != GENERAL_CHAT_SOLUTION_ID:
             return {"copied": 0, "removed": 0, "preserved": 0}
         skill_root = self._session_manager.sandbox_skill_root(session_id)
         skill_root.parent.mkdir(parents=True, exist_ok=True)

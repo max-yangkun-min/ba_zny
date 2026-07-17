@@ -17,7 +17,13 @@ from blade_agent.host.paths import to_display_cwd
 from blade_agent.host.network_env import NetworkEnv, ServiceInfo
 from blade_agent.host.sessions.modes import ModeSpec
 from blade_agent.host.sessions.templates import SessionTemplate
-from blade_agent.host.solutions import PortMapping, Solution, SolutionRenderContext, render
+from blade_agent.host.solutions import (
+    GENERAL_CHAT_SOLUTION_ID,
+    PortMapping,
+    Solution,
+    SolutionRenderContext,
+    render,
+)
 from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 from blade_agent.host.tool_host.headless import HEADLESS_RESULT_DESCRIPTION
 from blade_agent.host.tool_host.registry import llm_visible_tool_name
@@ -271,7 +277,13 @@ class PromptBuilder:
             if role is not None and role.compiled_template is not None
             else (solution.compiled_template if solution is not None else None)
         )
-        has_solution_prompt = solution is not None and template_to_render is not None
+        # general_chat 只是普通聊天在持久化和路由层的顶层包，不应把平台默认
+        # prompt 替换为一份静态副本。其他业务 Solution 继续完整接管 prompt。
+        has_solution_prompt = (
+            solution is not None
+            and solution.id != GENERAL_CHAT_SOLUTION_ID
+            and template_to_render is not None
+        )
         top_level_prompt = (
             render(
                 template_to_render,

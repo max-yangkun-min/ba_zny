@@ -65,6 +65,7 @@ def load_user_solution_lenient(solution_dir: Path) -> Solution | None:
     )
     imported_skills = tuple(raw.get("imported_skills") or ())
     skill_tools_enabled = bool(raw.get("skill_tools_enabled", True))
+    discoverable = bool(raw.get("discoverable", True))
     data = raw.get("data") if isinstance(raw.get("data"), dict) else None
 
     # 顶层 AGENTS.md.j2 兜底（用户可能没建 role）
@@ -199,6 +200,7 @@ def load_user_solution_lenient(solution_dir: Path) -> Solution | None:
         initial_message=initial_message,
         imported_skills=imported_skills,
         skill_tools_enabled=skill_tools_enabled,
+        discoverable=discoverable,
         roles=tuple(roles),
         data=data,
         source_dir=solution_dir.resolve(),

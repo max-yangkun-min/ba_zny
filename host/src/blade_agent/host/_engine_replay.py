@@ -15,9 +15,6 @@ from .orchestrator.replay import (
     run_replay_slice,
     update_replay_speed,
 )
-from .sessions import TemplateId
-
-
 class EngineReplayMixin:
     def create_replay_session(
         self,
@@ -39,7 +36,7 @@ class EngineReplayMixin:
             user_id=user_id,
             solution_id=source.solution_id,
             biz_role_id=getattr(source, "biz_role_id", None),
-            template_id=source.template_id or TemplateId.DEFAULT,
+            template_id=source.template_id,
             primary_skill_id=source.primary_skill_id,
         )
         self._session_manager.update_replay_state(session_id, replay_state)

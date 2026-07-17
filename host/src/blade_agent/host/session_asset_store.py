@@ -314,6 +314,7 @@ class SessionAssetStore:
             preview=manifest.preview or (default_role.preview if default_role is not None else None),
             imported_skills=manifest.imported_skills,
             skill_tools_enabled=manifest.skill_tools_enabled,
+            discoverable=manifest.discoverable,
             roles=roles,
             data=manifest.data,
             ui_config=manifest.ui_config,

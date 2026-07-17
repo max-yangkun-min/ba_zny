@@ -6,10 +6,8 @@ from ._registry import (
     normalize_template_prefix,
 )
 from ._types import SessionTemplate, TemplateId
-from .default import DEFAULT_TEMPLATE
 
 __all__ = [
-    "DEFAULT_TEMPLATE",
     "SessionTemplate",
     "TEMPLATES",
     "TemplateId",

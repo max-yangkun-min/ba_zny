@@ -25,7 +25,6 @@ from starlette.responses import StreamingResponse
 from blade_agent.host.agent_board.models import (
     AgentBoardTaskStatus,
 )
-from blade_agent.host.sessions import TemplateId
 
 logger = logging.getLogger(__name__)
 
@@ -540,7 +539,6 @@ def _import_from_tar(
             new_sid = engine.create_session(
                 label or "导入的会话",
                 user_id=user_id,
-                template_id=TemplateId.DEFAULT,
                 solution_id=solution_id,
                 biz_role_id=biz_role_id,
             )

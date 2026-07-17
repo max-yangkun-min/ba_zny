@@ -7,6 +7,9 @@ from typing import Literal
 
 from blade_agent.host.sessions.templates import TEMPLATES, TemplateId, coerce_template_id
 
+from .constants import GENERAL_CHAT_SOLUTION_ID
+
+
 class CorruptedSessionError(ValueError):
     """Raised when persisted session top-level identifiers are inconsistent."""
 
@@ -31,13 +34,15 @@ def resolve_for_db(*, solution_id: str | None, template_id: str | None) -> Resol
         )
     if solution_id:
         if solution_id == TemplateId.DEFAULT.value:
-            return ResolvedTopLevel("template", TemplateId.DEFAULT.value)
+            return ResolvedTopLevel("solution", GENERAL_CHAT_SOLUTION_ID)
         return ResolvedTopLevel("solution", solution_id)
     if template_id:
+        if template_id == TemplateId.DEFAULT.value:
+            return ResolvedTopLevel("solution", GENERAL_CHAT_SOLUTION_ID)
         if _template_exists(template_id):
             return ResolvedTopLevel("template", template_id)
         raise CorruptedSessionError(f"session has unknown template_id={template_id!r}")
-    return ResolvedTopLevel("template", TemplateId.DEFAULT.value)
+    return ResolvedTopLevel("solution", GENERAL_CHAT_SOLUTION_ID)
 
 
 def resolve_for_create(
@@ -57,15 +62,27 @@ def resolve_for_create(
         raise ValueError("solution_id and template_id are mutually exclusive")
     if solution_id:
         if solution_id == TemplateId.DEFAULT.value:
-            return ResolvedTopLevel("template", TemplateId.DEFAULT.value)
+            solution_id = GENERAL_CHAT_SOLUTION_ID
         if solution_id not in solution_ids:
             raise ValueError(f"unknown solution_id: {solution_id}")
         return ResolvedTopLevel("solution", solution_id)
     if template_id:
+        if template_id == TemplateId.DEFAULT.value:
+            return _required_general_chat(solution_ids)
         if _template_exists(template_id):
             return ResolvedTopLevel("template", template_id)
         raise ValueError(f"unknown template_id: {template_id}")
-    return ResolvedTopLevel("template", TemplateId.DEFAULT.value)
+    return _required_general_chat(solution_ids)
+
+
+def _required_general_chat(
+    solution_ids: set[str] | frozenset[str],
+) -> ResolvedTopLevel:
+    if GENERAL_CHAT_SOLUTION_ID not in solution_ids:
+        raise ValueError(
+            f"required default solution is unavailable: {GENERAL_CHAT_SOLUTION_ID}"
+        )
+    return ResolvedTopLevel("solution", GENERAL_CHAT_SOLUTION_ID)
 
 
 def _template_exists(template_id: str) -> bool:

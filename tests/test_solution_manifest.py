@@ -54,6 +54,20 @@ def test_solution_manifest_can_disable_skill_tools(tmp_path: Path) -> None:
     assert manifest.skill_tools_enabled is False
 
 
+def test_solution_manifest_is_discoverable_by_default(tmp_path: Path) -> None:
+    solution_dir = tmp_path / "demo"
+    _write_manifest(solution_dir)
+
+    assert load_manifest(solution_dir).discoverable is True
+
+
+def test_solution_manifest_can_be_hidden_from_discovery(tmp_path: Path) -> None:
+    solution_dir = tmp_path / "demo"
+    _write_manifest(solution_dir, "discoverable: false")
+
+    assert load_manifest(solution_dir).discoverable is False
+
+
 def test_solution_manifest_loads_preview(tmp_path: Path) -> None:
     solution_dir = tmp_path / "demo"
     _write_manifest(

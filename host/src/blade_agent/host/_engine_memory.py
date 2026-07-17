@@ -14,6 +14,7 @@ from .memory import (
     extract_memories,
     should_start_memory_review,
 )
+from .solutions import build_biz_role_owner
 
 logger = logging.getLogger(__name__)
 
@@ -121,11 +122,7 @@ class EngineMemoryMixin:
             )
             solution_id = pending.get("solution_id")
             biz_role_id = pending.get("biz_role_id")
-            biz_role_owner = (
-                f"solution:{solution_id}/biz_role:{biz_role_id}"
-                if solution_id and biz_role_id
-                else None
-            )
+            biz_role_owner = build_biz_role_owner(solution_id, biz_role_id)
             manager = MemoryManagerAgent(
                 llm=self._get_session_llm(session_id),
                 service=self._memory_service,

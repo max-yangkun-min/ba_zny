@@ -14,6 +14,12 @@ export interface SessionGroupView {
   sessions: SessionInfo[]
 }
 
+export const GENERAL_CHAT_SOLUTION_ID = "general_chat"
+
+export function isGeneralChatSolutionId(solutionId: string | null | undefined) {
+  return solutionId?.trim() === GENERAL_CHAT_SOLUTION_ID
+}
+
 function formatMonthGroupLabel(timestamp: number): string {
   const date = new Date(timestamp)
   const year = date.getFullYear()
@@ -25,11 +31,14 @@ export function sessionBelongsToSolution(session: SessionInfo, solutionId: strin
   const sessionSolutionId = session.solution_id?.trim() || null
   const templateId = session.template_id?.trim() || null
 
-  if (solutionId) {
-    return sessionSolutionId === solutionId || (!sessionSolutionId && templateId === solutionId)
+  if (!solutionId || isGeneralChatSolutionId(solutionId)) {
+    return (
+      isGeneralChatSolutionId(sessionSolutionId) ||
+      (!sessionSolutionId && (templateId == null || templateId === "default"))
+    )
   }
 
-  return !sessionSolutionId && (templateId == null || templateId === "default")
+  return sessionSolutionId === solutionId || (!sessionSolutionId && templateId === solutionId)
 }
 
 export function filterSessionsForList(sessions: SessionInfo[], solutionId: string | null) {
@@ -40,7 +49,7 @@ export function filterSessionsForList(sessions: SessionInfo[], solutionId: strin
 
 export function getSessionListScope(session: SessionInfo | null | undefined) {
   const solutionId = session?.solution_id?.trim()
-  if (solutionId) {
+  if (solutionId && !isGeneralChatSolutionId(solutionId)) {
     return solutionId
   }
 
@@ -53,7 +62,16 @@ export function getSessionListScope(session: SessionInfo | null | undefined) {
 }
 
 export function getSessionRoute(session: SessionInfo) {
-  return session.solution_id ? `/sol/${session.solution_id}/sess/${session.id}` : `/chat/${session.id}`
+  return getSolutionSessionRoute(session.solution_id, session.id)
+}
+
+export function getSolutionSessionRoute(
+  solutionId: string | null | undefined,
+  sessionId: string,
+) {
+  return solutionId && !isGeneralChatSolutionId(solutionId)
+    ? `/sol/${solutionId}/sess/${sessionId}`
+    : `/chat/${sessionId}`
 }
 
 export function findNextSessionInScope(

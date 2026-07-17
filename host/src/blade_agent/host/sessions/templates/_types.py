@@ -11,6 +11,7 @@ from ..modes import ModeId
 
 
 class TemplateId(StrEnum):
+    # 仅作为旧 API / 数据库值的兼容别名；运行时会归一为 general_chat Solution。
     DEFAULT = "default"
     SKILL_EDITOR = "skill_editor"
     # ship-attack v2：用户手动新建的 ship-attack 会话在此模板下，

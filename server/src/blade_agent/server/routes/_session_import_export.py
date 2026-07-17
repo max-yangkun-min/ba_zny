@@ -15,7 +15,6 @@ from typing import Any
 from fastapi import HTTPException, UploadFile
 from starlette.responses import StreamingResponse
 
-from blade_agent.host.sessions import TemplateId
 
 _EXPORT_IGNORED_DIRS = {"node_modules", ".venv", "__pycache__"}
 _SKILL_FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---", re.DOTALL)
@@ -247,7 +246,7 @@ def _import_session_zip_file(
     session_id = engine.create_session(
         imported_name if isinstance(imported_name, str) else "",
         user_id=user_id,
-        template_id=template_id or TemplateId.DEFAULT,
+        template_id=template_id,
         solution_id=imported_solution_id,
         biz_role_id=imported_biz_role_id,
     )

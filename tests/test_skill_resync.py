@@ -6,6 +6,7 @@ import pytest
 
 import blade_agent.host._engine_helpers as engine_helpers
 from blade_agent.host import Engine, EngineConfig
+from blade_agent.host.sessions import TemplateId
 from tests._helpers import make_skill_disk_path
 
 
@@ -59,7 +60,7 @@ def test_resync_session_skills_happy_path_refreshes_latest_source(
     )
     engine = _make_engine(tmp_path, source_paths=[source_root], builtin_root=None, monkeypatch=monkeypatch)
 
-    session_id = engine.create_session("demo")
+    session_id = engine.create_session("demo", template_id=TemplateId.SHIP_ATTACK)
     skill_root = engine.session_manager.skill_root(session_id)
     target_skill = skill_root / make_skill_disk_path("finance", "close")
     assert "旧版说明" in (target_skill / "SKILL.md").read_text(encoding="utf-8")
@@ -90,7 +91,7 @@ def test_resync_session_skills_preserves_non_manifest_directories(
     )
     engine = _make_engine(tmp_path, source_paths=[source_root], builtin_root=None, monkeypatch=monkeypatch)
 
-    session_id = engine.create_session("demo")
+    session_id = engine.create_session("demo", template_id=TemplateId.SHIP_ATTACK)
     skill_root = engine.session_manager.skill_root(session_id)
     partner_dir = skill_root / make_skill_disk_path("partner", "bundle")
     _write_skill_doc(skill_root, make_skill_disk_path("partner", "bundle"), "partner/bundle", "合作方技能")
@@ -129,7 +130,7 @@ def test_resync_session_skills_preserves_builtin_skills(
         monkeypatch=monkeypatch,
     )
 
-    session_id = engine.create_session("demo")
+    session_id = engine.create_session("demo", template_id=TemplateId.SHIP_ATTACK)
     skill_root = engine.session_manager.skill_root(session_id)
 
     (skill_dir / "SKILL.md").write_text(
@@ -158,7 +159,7 @@ def test_resync_session_skills_keeps_old_state_when_copy_fails(
     )
     engine = _make_engine(tmp_path, source_paths=[source_root], builtin_root=None, monkeypatch=monkeypatch)
 
-    session_id = engine.create_session("demo")
+    session_id = engine.create_session("demo", template_id=TemplateId.SHIP_ATTACK)
     skill_root = engine.session_manager.skill_root(session_id)
     target_skill = skill_root / make_skill_disk_path("finance", "close")
     original_content = (target_skill / "SKILL.md").read_text(encoding="utf-8")
@@ -190,7 +191,7 @@ def test_resync_session_skills_returns_noop_when_no_source_paths(
 ) -> None:
     engine = _make_engine(tmp_path, source_paths=[], builtin_root=None, monkeypatch=monkeypatch)
 
-    session_id = engine.create_session("demo")
+    session_id = engine.create_session("demo", template_id=TemplateId.SHIP_ATTACK)
 
     assert engine.resync_session_skills(session_id) == {
         "copied": 0,

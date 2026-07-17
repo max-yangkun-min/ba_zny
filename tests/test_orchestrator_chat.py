@@ -22,10 +22,10 @@ from blade_agent.host.orchestrator import (
 )
 from blade_agent.host.sessions import ModeId, ModeSpec, SessionConfig, SessionStatus, TemplateId
 from blade_agent.host.sessions.modes import ToolFilter
+from blade_agent.host.solutions import SolutionRegistry
 from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 from blade_agent.host.tool_host import DynamicToolEntry, SubmitResultToolProvider, build_submit_result_spec
 from blade_agent.host.tool_host.headless import HEADLESS_RESULT_DESCRIPTION
-
 
 @dataclass
 class _SessionInfo:
@@ -36,7 +36,7 @@ class _SessionInfo:
     updated_at: datetime = datetime.now(timezone.utc)
     plan_summary: str | None = None
     user_id: str | None = "user-1"
-    template_id: str = TemplateId.DEFAULT.value
+    template_id: str | None = TemplateId.SHIP_ATTACK.value
     solution_id: str | None = None
 
 
@@ -535,6 +535,8 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
         return _StubLLM()
 
     session_manager = _RecordingSessionManager(tmp_path)
+    session_manager.index._session_info.solution_id = "general_chat"
+    session_manager.index._session_info.template_id = None
     tool_registry = _RecordingToolRegistry()
     prompt_builder = _RecordingPromptBuilder()
     memory_store = _RecordingMemoryStore()
@@ -546,6 +548,7 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
         skill_registry=_RecordingSkillRegistry(),
         memory_store=memory_store,
         session_llm_factory=session_llm_factory,
+        solution_registry=SolutionRegistry.scan_builtin(),
     )
 
     result = await orchestrator.chat(
@@ -628,7 +631,8 @@ async def test_chat_orchestrator_runs_full_flow(monkeypatch: pytest.MonkeyPatch,
         "3",  # branch_tip after memory_inject
     )
     assert prompt_builder.build_calls[0]["base_prompt"]
-    assert prompt_builder.build_calls[0]["template"].id == TemplateId.DEFAULT
+    assert prompt_builder.build_calls[0]["template"] is None
+    assert prompt_builder.build_calls[0]["solution"].id == "general_chat"
     assert prompt_builder.build_calls[0]["mode"].id == ModeId.EXECUTING
     assert memory_store.increment_calls == [[9]]
 

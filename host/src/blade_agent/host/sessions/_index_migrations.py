@@ -1,0 +1,165 @@
+"""Startup migrations for the session index."""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy.exc import IntegrityError
+
+from ..db_models import SessionIndexMigrationRow, SessionRow
+from ..solutions.constants import GENERAL_CHAT_SOLUTION_ID
+from .templates import TemplateId
+
+logger = logging.getLogger(__name__)
+
+_TOP_LEVEL_NORMALIZATION_MIGRATION = "normalize_legacy_session_top_level"
+_TOP_LEVEL_NORMALIZATION_VERSION = 1
+_RETIRED_SOLUTION_IDS = ("software_factory", "vibe-coding-v2")
+
+
+def ensure_sqlite_legacy_columns(conn: sa.Connection) -> None:
+    """Add columns missing from old SQLite databases without deleting data."""
+    columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(sessions)")}
+    for name, declaration in (
+        ("user_id", "TEXT"),
+        ("solution_id", "TEXT"),
+        ("biz_role_id", "TEXT"),
+        ("template_id", "TEXT"),
+        ("model", "TEXT"),
+        ("entry_type", "TEXT"),
+        ("shared", "INTEGER NOT NULL DEFAULT 0"),
+        ("primary_skill_id", "TEXT"),
+        ("bound_skill_id", "TEXT"),
+        ("replay_state", "TEXT"),
+        ("last_sequence", "INTEGER NOT NULL DEFAULT 0"),
+        ("is_pinned", "INTEGER NOT NULL DEFAULT 0"),
+        ("pinned_at", "TEXT"),
+        ("is_example", "INTEGER NOT NULL DEFAULT 0"),
+        ("memory_enabled", "INTEGER NOT NULL DEFAULT 1"),
+        ("is_persistent", "INTEGER DEFAULT 0"),
+        ("is_headless", "INTEGER NOT NULL DEFAULT 0"),
+        ("session_env", "TEXT"),
+        ("compaction_ratio", "REAL"),
+        ("workspace_id", "TEXT"),
+        ("disable_tools_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ):
+        if name not in columns:
+            conn.exec_driver_sql(
+                f"ALTER TABLE sessions ADD COLUMN {name} {declaration}"
+            )
+
+def migrate_legacy_session_top_levels(*, lock: Any, sessionmaker: Any) -> None:
+    """Normalize retired top-level identifiers once without deleting sessions.
+
+    Historical sessions are user data. Retired templates/solutions fall back to
+    general_chat so their history remains readable and the conversation can be
+    continued. The durable marker prevents writes on every SessionIndex startup.
+    """
+    empty_solution = sa.or_(
+        SessionRow.solution_id.is_(None),
+        SessionRow.solution_id == "",
+    )
+    non_empty_solution = sa.and_(
+        SessionRow.solution_id.is_not(None), SessionRow.solution_id != ""
+    )
+    non_empty_template = sa.and_(
+        SessionRow.template_id.is_not(None), SessionRow.template_id != ""
+    )
+    unsupported_template = sa.and_(
+        empty_solution,
+        sa.or_(
+            SessionRow.template_id.is_(None),
+            SessionRow.template_id == "",
+            SessionRow.template_id != TemplateId.SHIP_ATTACK.value,
+        ),
+    )
+    retired_or_default_solution = SessionRow.solution_id.in_(
+        (*_RETIRED_SOLUTION_IDS, TemplateId.DEFAULT.value)
+    )
+    real_solution_with_default_template = sa.and_(
+        non_empty_solution,
+        SessionRow.solution_id.not_in(
+            (*_RETIRED_SOLUTION_IDS, TemplateId.DEFAULT.value)
+        ),
+        SessionRow.template_id == TemplateId.DEFAULT.value,
+    )
+    conflicting_top_levels = sa.and_(
+        non_empty_solution,
+        non_empty_template,
+        SessionRow.template_id != TemplateId.DEFAULT.value,
+    )
+    needs_normalization = sa.or_(
+        unsupported_template,
+        retired_or_default_solution,
+        conflicting_top_levels,
+    )
+
+    with lock, sessionmaker.begin() as session:
+        now = datetime.now(UTC).isoformat()
+        try:
+            # The savepoint keeps a duplicate-key race from aborting the outer
+            # PostgreSQL transaction. A concurrent insert waits for the owner
+            # transaction, then rolls back only this nested transaction.
+            with session.begin_nested():
+                session.add(
+                    SessionIndexMigrationRow(
+                        name=_TOP_LEVEL_NORMALIZATION_MIGRATION,
+                        version=0,
+                        applied_at=now,
+                    )
+                )
+                session.flush()
+        except IntegrityError:
+            pass
+
+        claim = session.execute(
+            sa.update(SessionIndexMigrationRow)
+            .where(
+                SessionIndexMigrationRow.name == _TOP_LEVEL_NORMALIZATION_MIGRATION,
+                SessionIndexMigrationRow.version >= 0,
+                SessionIndexMigrationRow.version < _TOP_LEVEL_NORMALIZATION_VERSION,
+            )
+            .values(
+                version=-_TOP_LEVEL_NORMALIZATION_VERSION,
+                applied_at=now,
+            )
+        )
+        if claim.rowcount != 1:
+            return
+
+        compatibility_result = session.execute(
+            sa.update(SessionRow)
+            .where(real_solution_with_default_template)
+            .values(template_id=None)
+        )
+        normalization_result = session.execute(
+            sa.update(SessionRow)
+            .where(needs_normalization)
+            .values(
+                solution_id=GENERAL_CHAT_SOLUTION_ID,
+                biz_role_id="default",
+                template_id=None,
+            )
+        )
+        session.execute(
+            sa.update(SessionIndexMigrationRow)
+            .where(
+                SessionIndexMigrationRow.name == _TOP_LEVEL_NORMALIZATION_MIGRATION,
+                SessionIndexMigrationRow.version == -_TOP_LEVEL_NORMALIZATION_VERSION,
+            )
+            .values(
+                version=_TOP_LEVEL_NORMALIZATION_VERSION,
+                applied_at=datetime.now(UTC).isoformat(),
+            )
+        )
+
+        logger.info(
+            "session top-level migration v%d cleared %d compatibility values and "
+            "normalized %d rows without deletion",
+            _TOP_LEVEL_NORMALIZATION_VERSION,
+            compatibility_result.rowcount or 0,
+            normalization_result.rowcount or 0,
+        )
