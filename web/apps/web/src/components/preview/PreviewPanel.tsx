@@ -87,17 +87,30 @@ function PreviewContent({
   modeControlledByTabBar?: boolean
 }) {
   const artifactId = getArtifactId(target)
+  const filePreviewMode = useUiStore((s) => s.filePreviewMode)
+  // 顶栏「代码」页签下，HTML 产物也应显示源码（其内容本身就是文本），
+  // 否则渲染态 iframe 让代码页签形同虚设。
+  const htmlAsSource =
+    target.type === "html" && Boolean(modeControlledByTabBar) && filePreviewMode === "source"
   const content = (() => {
+    if (target.type === "file" || target.type === "markdown" || htmlAsSource) {
+      return (
+        <TextArtifactView
+          key={`text-${artifactId}`}
+          target={target}
+          state={resolveTextArtifactState(target, textState)}
+          onStateChange={(nextState) => onTextStateChange(target, nextState)}
+          modeControlledByTabBar={modeControlledByTabBar}
+        />
+      )
+    }
     switch (target.type) {
-      case "file":
-      case "markdown":
+      case "html":
         return (
-          <TextArtifactView
-            key={`text-${artifactId}`}
-            target={target}
-            state={resolveTextArtifactState(target, textState)}
-            onStateChange={(nextState) => onTextStateChange(target, nextState)}
-            modeControlledByTabBar={modeControlledByTabBar}
+          <HtmlPreview
+            content={target.content}
+            filePath={target.key}
+            title={target.title}
           />
         )
       case "image":
@@ -108,14 +121,6 @@ function PreviewContent({
         return (
           <DownloadPreview
             url={target.content}
-            title={target.title}
-          />
-        )
-      case "html":
-        return (
-          <HtmlPreview
-            content={target.content}
-            filePath={target.key}
             title={target.title}
           />
         )
