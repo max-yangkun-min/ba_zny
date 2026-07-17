@@ -102,9 +102,11 @@ def _normalize_questions(questions: list[Any]) -> tuple[list[dict[str, Any]] | N
         question_text = raw_question.get("question")
         if not isinstance(question_text, str) or not question_text.strip():
             return None, f"第 {question_index} 个问题缺少问题文本"
-        raw_options = raw_question.get("options")
-        if not isinstance(raw_options, list) or not 2 <= len(raw_options) <= 4:
-            return None, f"第 {question_index} 个问题必须提供 2-4 个选项"
+        raw_options = raw_question.get("options", [])
+        if not isinstance(raw_options, list):
+            return None, f"第 {question_index} 个问题的选项必须是数组"
+        if len(raw_options) > 4:
+            return None, f"第 {question_index} 个问题最多支持 4 个选项"
 
         options: list[dict[str, str]] = []
         for option_index, raw_option in enumerate(raw_options, start=1):
