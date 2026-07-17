@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import blade_agent.host.skills.builtin_source as builtin_source
 from blade_agent.host._engine_helpers import prepare_builtin_skill_mount
@@ -38,6 +39,19 @@ def test_global_workflow_skills_are_discoverable_and_concise() -> None:
     for skill_id in ("develop-skill", "develop-solution"):
         content = (by_id[skill_id] / "SKILL.md").read_text(encoding="utf-8")
         assert len(content.splitlines()) < 100
+
+
+def test_browser_skill_follows_browser_mirror_config() -> None:
+    disabled = {path.name for path in iter_builtin_skill_dirs()}
+    enabled = {
+        path.name
+        for path in iter_builtin_skill_dirs(
+            SimpleNamespace(sandbox_browser_mirror_enabled=True)
+        )
+    }
+
+    assert "browser" not in disabled
+    assert "browser" in enabled
 
 
 def test_server_startup_generator_writes_blade_cli_into_builtin_tree(
@@ -80,14 +94,14 @@ def test_builtin_skills_are_materialized_once_under_workspace(tmp_path: Path) ->
     (first / "SKILL.md").write_text("first", encoding="utf-8")
     workspace = tmp_path / "workspace"
 
-    mount = prepare_builtin_skill_mount(workspace, source)
+    mount = prepare_builtin_skill_mount(workspace, [first])
     assert (mount / "first" / "SKILL.md").read_text(encoding="utf-8") == "first"
 
     (source / "first" / "SKILL.md").write_text("updated", encoding="utf-8")
     second = source / "second"
     second.mkdir()
     (second / "SKILL.md").write_text("second", encoding="utf-8")
-    prepare_builtin_skill_mount(workspace, source)
+    prepare_builtin_skill_mount(workspace, [first, second])
 
     assert (mount / "first" / "SKILL.md").read_text(encoding="utf-8") == "updated"
     assert (mount / "second" / "SKILL.md").is_file()

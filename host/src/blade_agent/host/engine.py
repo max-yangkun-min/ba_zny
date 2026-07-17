@@ -64,7 +64,7 @@ from .session_asset_store import SessionAssetStore
 from .sessions import ModeId, PayloadLogStore, SessionInfo, SessionManager
 from .solutions import Solution, SolutionRegistry
 from .skills import SkillRegistry
-from .skills.builtin_source import builtin_skill_metas, builtin_skills_root
+from .skills.builtin_source import builtin_skill_metas
 from .skills.use_service import SkillUseService
 from .tool_host import (
     ToolRegistry,
@@ -149,7 +149,7 @@ class Engine(
             source_paths=self._skill_source_paths,
             download_cache_path=self._download_cache_path,
         )
-        self._builtin_skills = builtin_skill_metas()
+        self._builtin_skills = builtin_skill_metas(config)
         mark_stage("skill_registry")
         self._solution_registry_generation = 0
         # 用户态/发布的 solution 落到系统用户的个人电脑目录,与 builtin 一同被注册。
@@ -188,7 +188,11 @@ class Engine(
         )
         self._sandbox_builtin_skills_root = prepare_builtin_skill_mount(
             self._workspace,
-            builtin_skills_root(),
+            (
+                meta.source_dir
+                for meta in self._builtin_skills
+                if meta.source_dir is not None
+            ),
         )
         mark_stage("prepare_sandbox_skill_mount")
         self._execution_runtime: ExecutionRuntime = execution_runtime or SessionExecutionRuntime(
