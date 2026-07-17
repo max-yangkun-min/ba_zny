@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from .constants import REQUIRED_BUILTIN_SOLUTION_IDS
 from .manifest import SolutionLoadError, load_manifest, load_role_manifest
 from .model import BizRole, Solution
 from .prompt_renderer import compile_template
@@ -41,15 +42,27 @@ class SolutionRegistry:
         skill_registry: Any | None = None,
         extra_roots: Sequence[Path] = (),
     ) -> SolutionRegistry:
-        """扫内置 solution;``extra_roots`` 追加扫用户态/项目目录(后者同 id 覆盖前者)。"""
+        """扫描内置与扩展 Solution，并保护平台必备的内置实现。"""
         registry = cls()
         builtin_root = resources.files(__package__).joinpath("builtin")
         with resources.as_file(builtin_root) as root:
             registry.scan(root, skill_registry=skill_registry)
+        required_builtins: dict[str, Solution] = {}
+        for solution_id in REQUIRED_BUILTIN_SOLUTION_IDS:
+            try:
+                required_builtins[solution_id] = registry.get(solution_id)
+            except SolutionNotFound as exc:
+                reason = registry.list_invalid().get(solution_id)
+                suffix = f": {reason}" if reason else ""
+                raise SolutionLoadError(
+                    f"required builtin solution {solution_id!r} failed to load{suffix}"
+                ) from exc
         for extra in extra_roots:
             extra = Path(extra)
             if extra.is_dir():
                 registry.scan(extra, skill_registry=skill_registry, lenient=True)
+        for solution in required_builtins.values():
+            registry.register(solution, replace=True)
         return registry
 
     def scan(
@@ -329,6 +342,7 @@ class SolutionRegistry:
             preview=manifest.preview or (default_role.preview if default_role is not None else None),
             imported_skills=manifest.imported_skills,
             skill_tools_enabled=manifest.skill_tools_enabled,
+            discoverable=manifest.discoverable,
             roles=roles,
             data=manifest.data,
             ui_config=manifest.ui_config,

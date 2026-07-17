@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, model_validator
 from blade_agent.host.orchestrator.chat_compaction import ManualCompactionConflictError
 from blade_agent.host.example_sessions import ensure_user_examples_imported
 from blade_agent.host.sessions import TemplateId
+from blade_agent.host.solutions.constants import GENERAL_CHAT_SOLUTION_ID
 from blade_agent.host.orchestrator.replay import ReplayModeError, validate_replay_source
 from blade_agent.host.session_asset_store import SessionAssetError
 from blade_agent.host.solutions import SolutionNotFound
@@ -74,7 +75,11 @@ class CreateSessionRequest(BaseModel):
     def validate_top_level_ids(self) -> CreateSessionRequest:
         if self.solution_id and self.template_id:
             raise ValueError("solution_id and template_id are mutually exclusive")
-        if self.solution_id and self.primary_skill_id:
+        if (
+            self.solution_id
+            and self.solution_id not in (GENERAL_CHAT_SOLUTION_ID, TemplateId.DEFAULT.value)
+            and self.primary_skill_id
+        ):
             raise ValueError("solution_id and primary_skill_id are mutually exclusive")
         if self.session_solution_asset_id:
             if self.solution_id:
@@ -281,7 +286,11 @@ async def create_session(body: CreateSessionRequest, user_id: str = Depends(get_
         raise HTTPException(400, str(exc)) from exc
 
     try:
-        solution_id = body.solution_id
+        solution_id = (
+            GENERAL_CHAT_SOLUTION_ID
+            if body.solution_id == TemplateId.DEFAULT.value
+            else body.solution_id
+        )
         session_solution = None
         biz_role_id = body.biz_role_id
         if body.session_solution_asset_id:

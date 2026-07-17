@@ -20,6 +20,7 @@ from blade_agent.host.engine import Engine
 from blade_agent.host.llm import EngineConfig
 from blade_agent.host.memory import MemoryManagerResult
 from blade_agent.host.orchestrator import ChatResult, PromptBuildResult
+from blade_agent.host.sessions import TemplateId
 from blade_agent.host.tool_host.fork import ForkRequest
 from blade_agent.host.skills import SkillRegistry
 
@@ -184,7 +185,7 @@ async def test_spawn_fork_agent_uses_request_max_turns_and_propagates_finish_rea
 
     monkeypatch.setattr(fork_helper_module, "agent_loop", fake_agent_loop)
 
-    session_info = SimpleNamespace(template_id="default")
+    session_info = SimpleNamespace(template_id="ship_attack")
     session_manager = SimpleNamespace(
         index=SimpleNamespace(get=lambda session_id: session_info if session_id == "session-1" else None),
         get_session_config=lambda session_id: SimpleNamespace(model="session-model", enable_thinking=True),
@@ -272,7 +273,7 @@ async def test_spawn_fork_agent_appends_child_pause_entry_when_child_pauses(
 
     monkeypatch.setattr(fork_helper_module, "agent_loop", fake_agent_loop)
 
-    session_info = SimpleNamespace(template_id="default", user_id="user-1")
+    session_info = SimpleNamespace(template_id="ship_attack", user_id="user-1")
     session_manager = SimpleNamespace(
         index=SimpleNamespace(get=lambda session_id: session_info if session_id == "session-1" else None),
         get_session_config=lambda session_id: SimpleNamespace(model="session-model", enable_thinking=True),
@@ -877,7 +878,7 @@ async def test_engine_skill_stats_and_session_skills_use_skill_id(
         llm_client=_StubLLM(),
         skill_registry=SkillRegistry(local_dir, registry_url=""),
     )
-    session_id = engine.create_session("intent")
+    session_id = engine.create_session("intent", template_id=TemplateId.SHIP_ATTACK)
     session_skill_path = (
         engine.session_manager.sandbox_workspace_for_session(session_id)
         / ".agents"

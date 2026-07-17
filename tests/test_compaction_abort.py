@@ -89,7 +89,7 @@ class _SessionInfo:
     updated_at: datetime = datetime.now(timezone.utc)
     plan_summary: str | None = None
     user_id: str | None = None
-    template_id: str = TemplateId.DEFAULT.value
+    template_id: str = TemplateId.SHIP_ATTACK.value
 
 
 class _RecordingHistoryStore:

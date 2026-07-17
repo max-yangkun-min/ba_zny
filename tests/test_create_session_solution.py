@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -14,6 +15,11 @@ from blade_agent.server.routes import sessions
 
 class _FakeSolutionRegistry:
     def get(self, solution_id: str):
+        if solution_id == "general_chat":
+            return SimpleNamespace(
+                id="general_chat",
+                roles=(SimpleNamespace(id="default"),),
+            )
         raise SolutionNotFound(f"solution {solution_id!r} not found")
 
     def list_all(self):
@@ -100,7 +106,7 @@ def _client(
     return TestClient(app)
 
 
-def test_create_session_defaults_to_plain_chat(monkeypatch) -> None:
+def test_create_session_delegates_unspecified_top_level_to_engine(monkeypatch) -> None:
     engine = _FakeEngine()
 
     with _client(engine, monkeypatch) as client:
@@ -184,7 +190,7 @@ def test_create_session_rejects_solution_and_template(monkeypatch) -> None:
     assert engine.calls == []
 
 
-def test_create_session_rejects_solution_and_primary_skill(monkeypatch) -> None:
+def test_create_session_accepts_general_chat_alias_and_primary_skill(monkeypatch) -> None:
     engine = _FakeEngine()
 
     with _client(engine, monkeypatch) as client:
@@ -193,11 +199,12 @@ def test_create_session_rejects_solution_and_primary_skill(monkeypatch) -> None:
             json={"solution_id": "default", "primary_skill_id": "demo/skill"},
         )
 
-    assert response.status_code == 422
-    assert engine.calls == []
+    assert response.status_code == 200
+    assert engine.calls[0]["solution_id"] == "general_chat"
+    assert engine.calls[0]["primary_skill_id"] == "demo/skill"
 
 
-def test_create_session_primary_skill_does_not_default_to_solution(monkeypatch) -> None:
+def test_create_session_primary_skill_delegates_default_solution_to_engine(monkeypatch) -> None:
     engine = _FakeEngine()
 
     with _client(engine, monkeypatch) as client:

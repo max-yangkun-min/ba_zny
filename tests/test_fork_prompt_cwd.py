@@ -11,7 +11,7 @@ import blade_agent.host._engine_fork_helper as fork_helper_module
 from blade_agent.core.runtime.types import AgentLoopResult, ToolCallContext
 from blade_agent.host.orchestrator import PromptBuildResult, PromptBuilder
 from blade_agent.host.sessions import SessionManager
-from blade_agent.host.solutions import BizRole, Solution, compile_template
+from blade_agent.host.solutions import BizRole, Solution, SolutionRegistry, compile_template
 from blade_agent.host.tool_host.fork import ForkRequest
 
 _ = helpers_module
@@ -79,6 +79,7 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
         request=request,
         session_manager=session_manager,
         skill_registry=type("SkillRegistryStub", (), {"get_body": staticmethod(lambda skill_id: "")})(),
+        solution_registry=SolutionRegistry.scan_builtin(),
         prompt_builder=prompt_builder,
         llm=object(),
         event_handler=None,
@@ -227,6 +228,7 @@ async def test_spawn_fork_agent_renders_sandbox_port_access_urls(
         request=request,
         session_manager=session_manager,
         skill_registry=type("SkillRegistryStub", (), {"get_body": staticmethod(lambda skill_id: "")})(),
+        solution_registry=SolutionRegistry.scan_builtin(),
         prompt_builder=prompt_builder,
         llm=object(),
         event_handler=None,

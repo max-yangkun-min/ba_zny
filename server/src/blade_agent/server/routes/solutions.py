@@ -27,6 +27,7 @@ def _solution_to_manifest_subset(solution: Solution, roles: list[Any] | None = N
         "layout_type": solution.layout_type,
         "source": _solution_source(solution),
         "initial_message": solution.initial_message,
+        "discoverable": getattr(solution, "discoverable", True),
         "data": getattr(solution, "data", None),
         "roles": [_role_to_dict(solution, role) for role in visible_roles],
     }
@@ -70,10 +71,13 @@ def ensure_solution_from_registry(
 def list_solutions(auth: AuthenticatedUser = Depends(get_current_auth)) -> dict[str, list[dict[str, Any]]]:
     engine = get_engine()
     registry = engine.reload_solution_registry()
+    solutions = registry.list_all()
+    if not _is_admin(auth):
+        solutions = [solution for solution in solutions if getattr(solution, "discoverable", True)]
     return {
         "items": [
             _solution_to_manifest_subset(solution, _available_roles_for_user(auth.user_id, solution))
-            for solution in registry.list_all()
+            for solution in solutions
         ]
     }
 

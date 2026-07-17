@@ -1,0 +1,11 @@
+id: general_chat
+name: 通用对话
+manifest_version: 3
+version: 0.1.0
+description: 通用智能助手，理解用户意图并使用平台能力完成任务
+layout_type: default
+initial_mode: executing
+skill_tools_enabled: true
+discoverable: false
+roles:
+  - default

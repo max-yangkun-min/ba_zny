@@ -55,6 +55,16 @@ class SessionRow(Base):
     disable_tools_json = sa.Column(sa.Text, nullable=False, server_default="[]")
 
 
+class SessionIndexMigrationRow(Base):
+    """Durable marker for one-time, data-preserving session migrations."""
+
+    __tablename__ = "session_index_migrations"
+
+    name = sa.Column(sa.Text, primary_key=True)
+    version = sa.Column(sa.Integer, nullable=False)
+    applied_at = sa.Column(sa.Text, nullable=False)
+
+
 class SessionShare(Base):
     __tablename__ = "session_shares"
     __table_args__ = (sa.Index("idx_session_shares_session", "session_id"),)

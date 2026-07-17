@@ -54,9 +54,14 @@ from ..sessions import (
     TEMPLATES,
     TemplateId,
 )
-from ..sessions.templates import DEFAULT_TEMPLATE
 from ..skills import SkillRegistry
-from ..solutions import Solution, SolutionNotFound, SolutionRegistry, resolve_for_db
+from ..solutions import (
+    Solution,
+    SolutionNotFound,
+    SolutionRegistry,
+    build_biz_role_owner,
+    resolve_for_db,
+)
 from ..tool_approval import AutoApproveToolApproval
 from ..tool_host import ToolRegistry
 from .chat_compaction import (
@@ -397,10 +402,7 @@ class ChatOrchestrator:
         prompt_biz_role_id: str | None = getattr(session_info, "biz_role_id", None)
         if resolved_kind == "solution":
             if self._solution_registry is None:
-                if resolved_id == TemplateId.DEFAULT.value:
-                    template = DEFAULT_TEMPLATE
-                else:
-                    raise ValueError("solution registry is not configured")
+                raise ValueError("solution registry is not configured")
             else:
                 # 解析顺序:
                 # 1. session-local(create_session(... session_solution=...) 写入的草稿)
@@ -437,19 +439,17 @@ class ChatOrchestrator:
                     solution,
                 )
         else:
-            template = (
-                DEFAULT_TEMPLATE
-                if resolved_id == TemplateId.DEFAULT.value
-                else TEMPLATES[TemplateId(resolved_id)]
-            )
-            virtual_solution, virtual_biz_role_id = build_virtual_solution_from_session_setup_snapshot(
-                self._session_manager,
-                request.session_id
-            )
-            if virtual_solution is not None:
-                solution = virtual_solution
-                if virtual_biz_role_id:
-                    prompt_biz_role_id = virtual_biz_role_id
+            template = TEMPLATES[TemplateId(resolved_id)]
+        virtual_solution, virtual_biz_role_id = build_virtual_solution_from_session_setup_snapshot(
+            self._session_manager,
+            request.session_id,
+        )
+        if virtual_solution is not None:
+            template = None
+            solution = virtual_solution
+            resolved_kind = "solution"
+            if virtual_biz_role_id:
+                prompt_biz_role_id = virtual_biz_role_id
         mode_manager: ModeManager = self._session_manager.mode_manager
         mode_id = mode_manager.get_mode(
             history_store,
@@ -1213,10 +1213,9 @@ class ChatOrchestrator:
         injection_result: InjectionResult | None = None
         if memory_enabled and self._memory_store is not None:
             coordinator = MemoryInjectionCoordinator(self._memory_store, self._memory_service)
-            biz_role_owner = (
-                f"solution:{solution.id}/biz_role:{biz_role_id}"
-                if solution is not None and biz_role_id
-                else None
+            biz_role_owner = build_biz_role_owner(
+                solution.id if solution is not None else None,
+                biz_role_id,
             )
             injection_result = coordinator.inject_for_chat(
                 user_id=session_user_id,

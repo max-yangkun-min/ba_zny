@@ -6,11 +6,14 @@ from pathlib import Path
 from typing import Any
 
 from .orchestrator.chat import _build_mode_tool_registry
+from .orchestrator.chat_solution_setup import (
+    apply_session_setup_snapshot,
+    build_virtual_solution_from_session_setup_snapshot,
+)
 from .orchestrator.port_context import build_sandbox_port_mappings
 from .orchestrator.prompt import DEFAULT_BASE_PROMPT
 from .paths import to_display_cwd
 from .sessions import TEMPLATES, TemplateId
-from .sessions.templates import DEFAULT_TEMPLATE
 from .solutions import resolve_for_db
 from .tokenize.client import TokenizerClient, TokenizerClientConfig
 
@@ -140,15 +143,21 @@ class EngineTokenCountMixin:
         template = None
         solution = None
         if resolved.kind == "solution":
-            if resolved.id == TemplateId.DEFAULT.value:
-                template = DEFAULT_TEMPLATE
-            else:
-                solution = self._solution_registry.get(resolved.id)
+            solution = self._solution_registry.get(resolved.id)
+            solution = apply_session_setup_snapshot(
+                self._session_manager,
+                session_id,
+                solution,
+            )
         else:
-            if resolved.id == TemplateId.DEFAULT.value:
-                template = DEFAULT_TEMPLATE
-            else:
-                template = TEMPLATES[TemplateId(resolved.id)]
+            template = TEMPLATES[TemplateId(resolved.id)]
+        virtual_solution, virtual_biz_role_id = build_virtual_solution_from_session_setup_snapshot(
+            self._session_manager,
+            session_id,
+        )
+        if virtual_solution is not None:
+            template = None
+            solution = virtual_solution
 
         mode_id = self._session_manager.get_mode(session_id)
         mode = self._session_manager.mode_manager.get_spec(mode_id)
@@ -163,7 +172,7 @@ class EngineTokenCountMixin:
         prompt = self._prompt_builder.build_prompt(
             template=template,
             solution=solution,
-            biz_role_id=getattr(session_info, "biz_role_id", None),
+            biz_role_id=virtual_biz_role_id or getattr(session_info, "biz_role_id", None),
             session_id=session_id,
             user_id=getattr(session_info, "user_id", None),
             mode=mode,

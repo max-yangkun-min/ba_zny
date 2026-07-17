@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from blade_agent.host.solutions import SolutionNotFound, SolutionRegistry
+from blade_agent.host.solutions import SolutionLoadError, SolutionNotFound, SolutionRegistry
 from blade_agent.host.solutions.prompt_renderer import SolutionRenderContext, render
 
 
@@ -56,11 +56,33 @@ def test_scan_builtin_registers_skill_editor_without_default() -> None:
     solution_ids = {solution.id for solution in registry.list_all()}
     assert "skill_editor" in solution_ids
     assert "app-dev" in solution_ids
+    assert "general_chat" in solution_ids
     with pytest.raises(SolutionNotFound):
         registry.get("default")
     assert registry.get("skill_editor").layout_type == "skill-editor"
     assert registry.get("skill_editor").initial_message == "请开始引导我创建一个 skill。"
+    assert registry.get("general_chat").discoverable is False
+    assert registry.get("general_chat").skill_tools_enabled is True
     assert registry.list_invalid() == {}
+
+
+def test_required_builtin_solution_cannot_be_overridden_by_extra_root(tmp_path: Path) -> None:
+    _write_solution(tmp_path, "general_chat", prompt="overridden")
+
+    registry = SolutionRegistry.scan_builtin(
+        skill_registry=FakeSkillRegistry(),
+        extra_roots=(tmp_path,),
+    )
+
+    solution = registry.get("general_chat")
+    assert "builtin/general_chat" in solution.source_dir.as_posix()
+
+
+def test_missing_required_builtin_solution_fails_startup(monkeypatch) -> None:
+    monkeypatch.setattr(SolutionRegistry, "scan", lambda *args, **kwargs: None)
+
+    with pytest.raises(SolutionLoadError, match="required builtin solution 'general_chat'"):
+        SolutionRegistry.scan_builtin(skill_registry=FakeSkillRegistry())
 
 
 def test_builtin_app_dev_templates_are_real_solution_assets() -> None:

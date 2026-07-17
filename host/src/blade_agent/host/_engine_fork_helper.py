@@ -20,7 +20,6 @@ from .orchestrator.port_context import build_sandbox_port_mappings
 from .orchestrator.prompt import DEFAULT_CHILD_AGENT_BASE_PROMPT
 from .paths import to_display_cwd
 from .sessions import TEMPLATES, TemplateId
-from .sessions.templates import DEFAULT_TEMPLATE
 from .solutions import resolve_for_db
 from ._engine_helpers import (
     _apply_session_setup_snapshot,
@@ -157,26 +156,22 @@ async def spawn_fork_agent(
     prompt_biz_role_id = getattr(session_info, "biz_role_id", None)
     if resolved_kind == "solution":
         if solution_registry is None:
-            if resolved_id != TemplateId.DEFAULT.value:
-                return ToolResult(output="solution registry is not available", is_error=True)
-            template = DEFAULT_TEMPLATE
+            return ToolResult(output="solution registry is not available", is_error=True)
         else:
             solution = solution_registry.get(resolved_id)
             solution = _apply_session_setup_snapshot(session_manager, session_id, solution)
     else:
-        template = (
-            DEFAULT_TEMPLATE
-            if resolved_id == TemplateId.DEFAULT.value
-            else TEMPLATES[TemplateId(resolved_id)]
-        )
-        virtual_solution, virtual_biz_role_id = _build_virtual_solution_from_session_setup_snapshot(
-            session_manager,
-            session_id,
-        )
-        if virtual_solution is not None:
-            solution = virtual_solution
-            if virtual_biz_role_id:
-                prompt_biz_role_id = virtual_biz_role_id
+        template = TEMPLATES[TemplateId(resolved_id)]
+    virtual_solution, virtual_biz_role_id = _build_virtual_solution_from_session_setup_snapshot(
+        session_manager,
+        session_id,
+    )
+    if virtual_solution is not None:
+        template = None
+        solution = virtual_solution
+        resolved_kind = "solution"
+        if virtual_biz_role_id:
+            prompt_biz_role_id = virtual_biz_role_id
 
     skill_layer = None
     if request.skill_id:

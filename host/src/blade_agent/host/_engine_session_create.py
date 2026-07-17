@@ -18,7 +18,7 @@ from ._engine_helpers import (
 )
 from ._engine_primary_skill import ensure_primary_skill_ready
 from .sessions import ModeId, TEMPLATES, TemplateId
-from .sessions.templates import DEFAULT_TEMPLATE
+from .solutions.constants import GENERAL_CHAT_SOLUTION_ID
 from .solutions import resolve_for_create, run as run_solution_init, sync_solution_skills
 
 _SESSION_ID_CREATE_RETRIES = 5
@@ -32,7 +32,7 @@ class EngineSessionCreateMixin:
         user_id: str | None = None,
         model: str | None = None,
         enable_thinking: bool | None = None,
-        template_id: TemplateId | str = TemplateId.DEFAULT,
+        template_id: TemplateId | str | None = None,
         solution_id: str | None = None,
         biz_role_id: str | None = None,
         primary_skill_id: str | None = None,
@@ -50,8 +50,8 @@ class EngineSessionCreateMixin:
         # HTTP/SDK callers always provide the authenticated user. A stable
         # local owner keeps direct Engine embedding and unit tests usable.
         user_id = user_id or "-1"
-        uses_default_template = template_id in (None, TemplateId.DEFAULT, TemplateId.DEFAULT.value, "")
-        template_id_value = None if solution_id is not None or uses_default_template else str(template_id)
+        template_is_omitted = template_id in (None, "")
+        template_id_value = None if solution_id is not None or template_is_omitted else str(template_id)
         # session_solution 是调用方已经加载好的 Solution 实例(例如 solution
         # test session 端点从 source sandbox 加载出来的草稿),优先用它做
         # session-bound lookup,跳过 ``reload_solution_registry()`` 之后
@@ -62,12 +62,6 @@ class EngineSessionCreateMixin:
         if session_solution is not None:
             template = None
             solution = session_solution
-        elif primary_skill_id is not None and solution_id is None and uses_default_template:
-            template = None
-            solution = None
-        elif solution_id is None and uses_default_template:
-            template = DEFAULT_TEMPLATE
-            solution = None
         else:
             solution_registry = self.reload_solution_registry()
             resolved_top_level = resolve_for_create(
@@ -76,18 +70,18 @@ class EngineSessionCreateMixin:
                 solution_ids=solution_registry.ids(),
             )
             if resolved_top_level.kind == "template":
-                template = (
-                    DEFAULT_TEMPLATE
-                    if resolved_top_level.id == TemplateId.DEFAULT.value
-                    else TEMPLATES[TemplateId(resolved_top_level.id)]
-                )
+                template = TEMPLATES[TemplateId(resolved_top_level.id)]
             else:
                 template = None
             solution = solution_registry.get(resolved_top_level.id) if resolved_top_level.kind == "solution" else None
         resolved_biz_role_id: str | None = None
         if solution is not None:
             resolved_biz_role_id = self._resolve_solution_biz_role(solution, biz_role_id)
-        if solution is not None and primary_skill_id is not None:
+        if (
+            solution is not None
+            and solution.id != GENERAL_CHAT_SOLUTION_ID
+            and primary_skill_id is not None
+        ):
             raise ValueError("solution_id and primary_skill_id are mutually exclusive")
         # v2 预校验：主 skill 必须在 registry 中存在，不存在立刻抛错而不是
         # 创建半途再回滚（失败时调用方拿到的错误更清晰）。
@@ -231,6 +225,7 @@ class EngineSessionCreateMixin:
             {
                 "version": 1,
                 "solution_id": solution.id,
+                "solution_version": solution.version,
                 "biz_role_id": role.id,
                 "biz_role_name": role.name,
                 "biz_role_version": role.version,
