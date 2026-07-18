@@ -145,6 +145,12 @@ class LocalProjectRepository:
             elif self.is_ancestor(remote_main, local_head, worktree=True):
                 self._worktree_git("branch", "-M", "main")
                 self._worktree_git("push", "-u", "origin", "main")
+            elif self.is_ancestor(local_head, remote_main, worktree=True):
+                self._worktree_git("branch", "-M", "main")
+                self._worktree_git("reset", "--hard", remote_main)
+                self._worktree_git(
+                    "branch", "--set-upstream-to", "origin/main", check=False
+                )
             else:
                 raise LocalGitError(
                     "项目目录历史与本地代码源已分叉；请先选择保留哪一份历史"

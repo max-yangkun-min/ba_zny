@@ -343,7 +343,16 @@ function CreateLocalDialog({
     onError: (e: Error) => setError(e.message),
   })
 
-  const canSubmit = name.trim().length > 0 && selectedDir.length > 0 && !createMutation.isPending
+  const normalizedDir = selectedDir.replace(/\/+$/, "") || "/"
+  const managedRoot = "/root/projects"
+  const sourceIsTooBroad =
+    normalizedDir === managedRoot ||
+    managedRoot.startsWith(normalizedDir === "/" ? "/" : `${normalizedDir}/`)
+  const canSubmit =
+    name.trim().length > 0 &&
+    selectedDir.length > 0 &&
+    !sourceIsTooBroad &&
+    !createMutation.isPending
 
   return (
     <DialogShell title="从本地目录新建" onClose={onClose}>
@@ -373,10 +382,16 @@ function CreateLocalDialog({
           <span className={labelClass}>选择已有目录</span>
           <DirPicker currentPath="/root" onSelect={handleDirSelect} />
           {selectedDir ? (
-            <p className="mt-1.5 flex items-center gap-1.5 text-xs text-[hsl(var(--primary))]">
-              <FolderOpen size={13} />
-              {selectedDir}
-            </p>
+            sourceIsTooBroad ? (
+              <p className="mt-1.5 text-xs text-[hsl(var(--destructive))]">
+                请选择具体的项目目录，不能选择 /root 或 projects 管理目录。
+              </p>
+            ) : (
+              <p className="mt-1.5 flex items-center gap-1.5 text-xs text-[hsl(var(--primary))]">
+                <FolderOpen size={13} />
+                {selectedDir}
+              </p>
+            )
           ) : null}
         </div>
       </div>

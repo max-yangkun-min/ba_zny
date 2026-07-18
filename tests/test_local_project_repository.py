@@ -127,6 +127,31 @@ def test_main_hook_and_materializer_prevent_silent_overwrite(tmp_path: Path) -> 
     assert (project_root / "app.txt").read_text(encoding="utf-8") == "local dirty\n"
 
 
+def test_bootstrap_fast_forwards_clean_visible_worktree(tmp_path: Path) -> None:
+    user_home = tmp_path / "user"
+    project_root = user_home / "projects" / "demo"
+    project_root.mkdir(parents=True)
+    (project_root / "app.txt").write_text("one\n", encoding="utf-8")
+    repository = LocalProjectRepository.for_project(user_home, project_root, 12)
+    repository.bootstrap()
+
+    main_clone = tmp_path / "main-update"
+    git(tmp_path, "clone", repository.file_url, str(main_clone))
+    configure_identity(main_clone)
+    (main_clone / "app.txt").write_text("two\n", encoding="utf-8")
+    git(main_clone, "add", "app.txt")
+    git(main_clone, "commit", "-m", "feat: 推进主分支")
+    git(main_clone, "push", "origin", "main")
+    remote_main = repository.resolve_ref("refs/heads/main")
+
+    result = repository.bootstrap()
+
+    assert result["main_sha"] == remote_main
+    assert git(project_root, "rev-parse", "HEAD") == remote_main
+    assert (project_root / "app.txt").read_text(encoding="utf-8") == "two\n"
+    assert git(project_root, "status", "--porcelain") == ""
+
+
 def test_invalid_task_branch_and_missing_delivery_are_rejected(tmp_path: Path) -> None:
     user_home = tmp_path / "user"
     project_root = user_home / "projects" / "demo"

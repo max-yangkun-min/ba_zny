@@ -3,6 +3,7 @@
 - [x] 1. 建立本地 Git 领域服务
   - 新增 host 层 `LocalProjectRepository`
   - 实现 canonical repo 路径、bootstrap、refs、diff、mergeability、fsck、导出和删除
+  - bootstrap 对干净且落后的展示工作树执行安全快进
   - 使用 argv 执行 Git并加入项目级锁
   - _需求：1、2、5、6、8_
 
@@ -16,6 +17,7 @@
 - [x] 3. 改造项目初始化和生命周期
   - 去掉 Gitea credential/repo/protection bootstrap
   - 支持空目录、非空无 Git 目录和已有 Git 目录
+  - 本地导入拒绝项目管理目录及其上级目录
   - 项目重命名、删除、导出适配本地 repo
   - 文件归档导入丢弃缺少 Git 对象支撑的变更事件并重置待评审任务
   - _需求：1、5、9_

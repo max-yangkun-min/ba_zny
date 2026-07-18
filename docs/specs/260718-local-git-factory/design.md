@@ -166,9 +166,12 @@ delete_repo(repo_path)
 3. 若已有 `.git`，保留工作树和历史，将原 origin 替换为本地 bare repo，再 push/mirror 需要的 main。
 4. 若目录为空，正常 init/commit；空项目也创建一个允许后续开发的初始 commit。
 5. 显式配置 bare repo `core.logAllRefUpdates=always`。
-6. 安装 hooks 后校验 main 和工作树 HEAD 一致。
+6. 若展示工作树干净且 HEAD 是 bare main 的祖先，fetch 后 fast-forward/reset 到 bare main；若 bare main 是本地 HEAD 的祖先则正常 push，本地提交与 bare main 都有独立提交时才判定分叉。
+7. 安装 hooks 后校验 main 和工作树 HEAD 一致。
 
 全过程在服务进程内的项目级锁下执行，Git ref 更新继续依赖 Git 原生跨进程锁；并提供失败回滚，不删除用户现有文件。当前部署不支持多个 Blade Server 进程共享同一用户目录。
+
+本地目录创建模式在 copy 前解析 source 和目标真实路径；若目标位于 source 内部，说明用户选择了 `/root`、`/root/projects` 或其他管理区祖先，后端返回 400。前端同步禁用提交并提示选择具体项目叶子目录。
 
 ## 7. 智能体工作流
 

@@ -15,7 +15,7 @@ from blade_agent.host.agent_board.local_git import (
     revision_ref,
 )
 from blade_agent.server.app import create_app
-from blade_agent.server.deps import get_agent_board_store, get_user_db
+from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_db
 from blade_agent.server.routes import agent_board_changes
 from blade_agent.server.routes.agent_board_changes import record_task_revision
 from blade_agent.server.routes.agent_board_changes import project_repository
@@ -51,6 +51,21 @@ def test_change_routes_close_and_restore_are_idempotent(
     skills.mkdir()
     client = TestClient(create_app(workspace=workspace, skills_path=skills))
     headers = _auth("local-git-user")
+    user_home = get_engine().session_manager.local_user_home("local-git-user")
+    (user_home / "projects").mkdir(parents=True, exist_ok=True)
+    for broad_source in ("/root", "/root/projects"):
+        rejected = client.post(
+            "/api/agent-board/projects",
+            headers=headers,
+            json={
+                "name": "不应创建的项目",
+                "description": "",
+                "create_mode": "local",
+                "source_path": broad_source,
+            },
+        )
+        assert rejected.status_code == 400, rejected.text
+    assert get_agent_board_store().list_for_user("local-git-user") == []
 
     response = client.post(
         "/api/agent-board/projects",

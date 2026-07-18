@@ -30,6 +30,10 @@ def prepare_project_directory(
         source = resolve_dir_path(source_path, user_home)
         if not source.exists() or not source.is_dir():
             raise HTTPException(404, f"源目录不存在: {source_path}")
+        if resolved.is_relative_to(source):
+            raise HTTPException(
+                400, "请选择具体的项目目录，不能导入项目管理目录或其上级目录"
+            )
         shutil.copytree(source, resolved)
         return resolved, True
     raise HTTPException(400, f"不支持的创建模式: {create_mode}")
