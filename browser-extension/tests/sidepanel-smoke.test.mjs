@@ -767,8 +767,8 @@ assert.match(
 );
 assert.match(
   sidepanelChatAdapterTs,
-  /blade-cli Skill[\s\S]*不要凭记忆调用 blade browser|不要凭记忆调用 blade browser[\s\S]*blade-cli Skill/,
-  "browser runtime context should force the assistant to read browser-control before the first browser operation",
+  /blade browser --help[\s\S]*不要凭记忆调用 blade browser/,
+  "browser runtime context should force the assistant to inspect command help before the first browser operation",
 );
 assert.match(
   sidepanelChatAdapterTs,
