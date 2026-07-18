@@ -35,7 +35,7 @@ def _now_iso() -> str:
 
 def _sanitize_repo_url_for_record(repo_url: str) -> str:
     parsed = urlsplit(repo_url)
-    if parsed.scheme not in {"http", "https"} or (
+    if not parsed.scheme or (
         parsed.username is None and parsed.password is None
     ):
         return repo_url

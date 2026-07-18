@@ -700,9 +700,9 @@ def _migration_git_env(
 
 
 def _sanitize_http_git_url(source_url: str) -> tuple[str, str, str]:
-    """Remove inline HTTP credentials before persisting the migration record."""
+    """Remove URL userinfo before persisting the migration record."""
     parsed = urlsplit(source_url)
-    if parsed.scheme not in {"http", "https"} or (
+    if not parsed.scheme or (
         parsed.username is None and parsed.password is None
     ):
         return source_url, "", ""
