@@ -183,6 +183,39 @@ def test_daemon_store_repairs_missing_machine_id(tmp_path: Path) -> None:
 
 
 
+def test_sandbox_port_pool_rebuilds_pre_host_id_table(tmp_path: Path) -> None:
+    _reset_db_cache()
+    db_path = tmp_path / "old-ports.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "CREATE TABLE sandbox_port_pool (host_port INTEGER PRIMARY KEY, session_id TEXT,"
+        " container_port INTEGER, allocated_at REAL, released_at REAL)"
+    )
+    conn.execute(
+        "INSERT INTO sandbox_port_pool (host_port, session_id, container_port, allocated_at)"
+        " VALUES (40000, 'session-old', 8080, 1.0)"
+    )
+    conn.commit()
+    conn.close()
+
+    from blade_agent.host.db import get_host_id
+    from blade_agent.services.sandbox_port_pool import SandboxPortPool
+
+    SandboxPortPool(db_path, host_port_start=40000, host_port_end=40010)
+    with sqlite3.connect(str(db_path)) as raw:
+        row = raw.execute(
+            "SELECT host_id, host_port, user_id FROM sandbox_port_pool WHERE host_port=40000"
+        ).fetchone()
+        assert row == (get_host_id(), 40000, None)
+        pk_cols = [
+            item[1]
+            for item in raw.execute("PRAGMA table_info(sandbox_port_pool)")
+            if item[5] > 0
+        ]
+        assert pk_cols == ["host_id", "host_port"]
+    _reset_db_cache()
+
+
 def test_payload_annotations_not_null_anchor_columns_relaxed(tmp_path: Path) -> None:
     # 老库 anchor_offset/anchor_length 曾是 NOT NULL；SQLite 不支持
     # ALTER COLUMN DROP NOT NULL，只能整表重建。这里验证重建后能写入 NULL

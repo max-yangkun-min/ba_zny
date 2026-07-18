@@ -110,13 +110,16 @@ class SandboxPortPool:
                     continue  # 新建库或已重建过
                 old_pk = old_pk_ddl.split()[0]
                 data_col_list = ", ".join(data_cols)
+                source_data_cols = ", ".join(
+                    column if column in cols else "NULL" for column in data_cols
+                )
                 conn.exec_driver_sql(
                     f"CREATE TABLE {table}_new (host_id TEXT NOT NULL, {old_pk_ddl}, "
                     f"{data_cols_ddl}, PRIMARY KEY (host_id, {old_pk}))"
                 )
                 conn.exec_driver_sql(
                     f"INSERT INTO {table}_new (host_id, {old_pk}, {data_col_list}) "
-                    f"SELECT ?, {old_pk}, {data_col_list} FROM {table}",
+                    f"SELECT ?, {old_pk}, {source_data_cols} FROM {table}",
                     (self._host_id,),
                 )
                 conn.exec_driver_sql(f"DROP TABLE {table}")
