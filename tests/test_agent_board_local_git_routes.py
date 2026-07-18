@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +19,10 @@ from blade_agent.host.agent_board.local_git import (
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_db
 from blade_agent.server.routes import agent_board_changes
+from blade_agent.server.routes.agent_board import (
+    _migration_git_env,
+    _sanitize_http_git_url,
+)
 from blade_agent.server.routes.agent_board_changes import record_task_revision
 from blade_agent.server.routes.agent_board_changes import project_repository
 
@@ -41,6 +46,28 @@ def _auth(user_id: str) -> dict[str, str]:
         preferred_username=f"user-{user_id}",
     )
     return {"Authorization": f"Bearer {token}"}
+
+
+def test_inline_http_git_credentials_keep_username_but_are_not_persisted() -> None:
+    source_url, username, password = _sanitize_http_git_url(
+        "https://alice:p%40ss@gitea.example/team/repo.git"
+    )
+
+    assert source_url == "https://gitea.example/team/repo.git"
+    assert username == "alice"
+    assert password == "p@ss"
+    user_db = SimpleNamespace(get_env_bucket=lambda *_args: {})
+    env = _migration_git_env(
+        source_url,
+        "u1",
+        user_db,
+        {},
+        inline_username=username,
+        inline_password=password,
+    )
+    assert env is not None
+    expected = base64.b64encode(b"alice:p@ss").decode()
+    assert env["GIT_CONFIG_VALUE_0"] == f"Authorization: Basic {expected}"
 
 
 def test_change_routes_close_and_restore_are_idempotent(

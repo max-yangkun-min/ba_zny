@@ -268,7 +268,13 @@ class AgentBoardStore:
                 )
                 conn.exec_driver_sql(
                     "UPDATE agent_board_project SET code_source='gitea', "
-                    f"source_repo_url={host_expr} || trim(gitea_repo) "
+                    "source_repo_url=CASE "
+                    "WHEN trim(gitea_repo) LIKE 'http://%' "
+                    "OR trim(gitea_repo) LIKE 'https://%' "
+                    "OR trim(gitea_repo) LIKE 'ssh://%' "
+                    "OR trim(gitea_repo) LIKE 'git@%' "
+                    "THEN trim(gitea_repo) "
+                    f"ELSE {host_expr} || trim(gitea_repo) END "
                     "WHERE trim(gitea_repo) <> ''"
                 )
             if "is_favorite" not in project_columns:

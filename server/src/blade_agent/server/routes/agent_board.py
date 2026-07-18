@@ -644,15 +644,15 @@ def _migration_git_env(
     user_id: str,
     user_db: UserDB,
     legacy: dict[str, str],
-    inline_token: str = "",
+    inline_username: str = "",
+    inline_password: str = "",
 ) -> dict[str, str] | None:
     if urlparse(source_url).scheme not in {"http", "https"}:
         return None
     user_env = user_db.get_env_bucket(user_id, "global")
     platform_env = user_db.get_env_bucket(PLATFORM_USER_ID, "global")
     token = (
-        inline_token
-        or legacy.get("gitea_pat", "")
+        legacy.get("gitea_pat", "")
         or user_env.get("GIT_PASSWORD")
         or user_env.get("GIT_ACCESS_TOKEN")
         or user_env.get("GITEA_TOKEN")
@@ -665,8 +665,11 @@ def _migration_git_env(
         or ""
     )
     if not token:
-        return None
-    auth = base64.b64encode(f"git:{token}".encode()).decode()
+        if not inline_password:
+            return None
+    username = inline_username if inline_password else "git"
+    password = inline_password or token
+    auth = base64.b64encode(f"{username}:{password}".encode()).decode()
     env = os.environ.copy()
     env["GIT_CONFIG_COUNT"] = "1"
     env["GIT_CONFIG_KEY_0"] = "http.extraHeader"
@@ -674,18 +677,22 @@ def _migration_git_env(
     return env
 
 
-def _sanitize_http_git_url(source_url: str) -> tuple[str, str]:
+def _sanitize_http_git_url(source_url: str) -> tuple[str, str, str]:
     """Remove inline HTTP credentials before persisting the migration record."""
     parsed = urlsplit(source_url)
     if parsed.scheme not in {"http", "https"} or not parsed.username:
-        return source_url, ""
+        return source_url, "", ""
     host = parsed.hostname or ""
     if ":" in host:
         host = f"[{host}]"
     if parsed.port is not None:
         host = f"{host}:{parsed.port}"
-    token = unquote(parsed.password or "")
-    return urlunsplit((parsed.scheme, host, parsed.path, parsed.query, parsed.fragment)), token
+    username = unquote(parsed.username)
+    password = unquote(parsed.password or "")
+    sanitized = urlunsplit(
+        (parsed.scheme, host, parsed.path, parsed.query, parsed.fragment)
+    )
+    return sanitized, username, password
 
 
 @router.post("/projects/{project_id}/migrate-to-local-git")
@@ -722,9 +729,16 @@ async def migrate_project_to_local_git(
     raw_source_url = _migration_source_url(project, repository, legacy)
     if not raw_source_url:
         raise HTTPException(409, "未找到项目原 Gitea 仓库地址")
-    source_url, inline_token = _sanitize_http_git_url(raw_source_url)
+    source_url, inline_username, inline_password = _sanitize_http_git_url(
+        raw_source_url
+    )
     env = _migration_git_env(
-        source_url, user_id, user_db, legacy, inline_token=inline_token
+        source_url,
+        user_id,
+        user_db,
+        legacy,
+        inline_username=inline_username,
+        inline_password=inline_password,
     )
     try:
         migration = await asyncio.to_thread(
