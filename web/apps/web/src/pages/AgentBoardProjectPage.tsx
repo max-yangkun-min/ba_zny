@@ -23,11 +23,12 @@ import {
   type PreviewTarget,
 } from "@blade-hq/agent-kit/react"
 import type { PublishedApp } from "@blade-hq/agent-kit/react"
-import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
 import { AgentConfigModal } from "@/components/agent-board/AgentConfigModal"
 import { ReadOnlyPreview } from "@/components/preview/ReadOnlyPreview"
 import {
   ArrowLeft,
+  ArrowRightLeft,
   ArrowUpRight,
   Bot,
   Check,
@@ -77,6 +78,7 @@ interface AgentBoardProject {
   name: string
   description: string
   dir_path: string
+  code_source: "gitea" | "local_git"
   status: "running" | "pending" | "stopped"
   created_at: string
   updated_at: string
@@ -137,6 +139,22 @@ async function fetchProject(id: string): Promise<AgentBoardProject> {
   const resp = await apiFetchResponse(`${API}/projects/${id}`)
   if (!resp.ok) throw new Error("Failed to load project")
   return resp.json()
+}
+
+async function migrateProjectSource(projectId: string): Promise<{ message: string }> {
+  const resp = await apiFetchResponse(`${API}/projects/${projectId}/migrate-to-local-git`, {
+    method: "POST",
+  })
+  const payload = await resp.json().catch(() => null)
+  if (!resp.ok) {
+    const detail = payload?.detail
+    throw new Error(
+      typeof detail === "string"
+        ? detail
+        : detail?.message || "迁移失败，请检查原代码库连接后重试",
+    )
+  }
+  return payload
 }
 
 async function fetchProjectSessions(projectId: string): Promise<AgentBoardSession[]> {
@@ -306,6 +324,71 @@ function getProjectPathDisplayName(fallbackPath: string) {
   return fallbackPath.split("/").filter(Boolean).at(-1) || fallbackPath
 }
 
+function ProjectMigrationGate({
+  project,
+  isPending,
+  error,
+  onBack,
+  onMigrate,
+}: {
+  project: AgentBoardProject
+  isPending: boolean
+  error: Error | null
+  onBack: () => void
+  onMigrate: () => void
+}) {
+  return (
+    <div className="flex h-screen flex-col bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
+      <header className="flex h-[60px] shrink-0 items-center border-b border-[hsl(var(--border))] bg-[hsl(var(--card))] px-5">
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+        >
+          <ArrowLeft size={15} />
+          返回软件工厂
+        </button>
+      </header>
+      <main className="grid min-h-0 flex-1 place-items-center p-6">
+        <section className="w-full max-w-[620px] rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-8 shadow-sm">
+          <span className="grid h-11 w-11 place-items-center rounded-xl bg-[#eaf1ff] text-[#2f6df6] dark:bg-[#16233d]">
+            <ArrowRightLeft size={21} />
+          </span>
+          <h1 className="mt-5 text-2xl font-semibold">迁移到本地代码库</h1>
+          <p className="mt-3 text-base leading-7 text-[hsl(var(--muted-foreground))]">
+            「{project.name}」仍在使用原 Gitea 代码库。完成迁移前，项目聊天、任务和代码操作将暂停，避免智能体读取错误的代码源。
+          </p>
+          <div className="mt-5 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/40 px-4 py-3 text-sm leading-6 text-[hsl(var(--muted-foreground))]">
+            迁移前检查 → 镜像仓库 → 校验代码 → 切换代码源 → 更新工作目录 → 完成
+          </div>
+          {error ? (
+            <p className="mt-4 text-sm text-[hsl(var(--destructive))]">{error.message}</p>
+          ) : null}
+          <div className="mt-7 flex justify-end gap-3">
+            <button
+              type="button"
+              onClick={onBack}
+              disabled={isPending}
+              className="h-11 rounded-lg border border-[hsl(var(--border))] px-5 text-base font-medium text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] disabled:opacity-50"
+            >
+              稍后处理
+            </button>
+            <button
+              type="button"
+              onClick={onMigrate}
+              disabled={isPending}
+              className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-[#5b5bd6] px-6 text-base font-semibold text-white hover:bg-[#4f4fc7] disabled:opacity-60"
+            >
+              {isPending ? <Loader2 size={17} className="animate-spin" /> : <ArrowRightLeft size={17} />}
+              {isPending ? "迁移中..." : "开始迁移"}
+            </button>
+          </div>
+        </section>
+      </main>
+    </div>
+  )
+}
+
 // ── Main component ─────────────────────────────────────────────────────────
 
 export function AgentBoardProjectPage() {
@@ -400,6 +483,36 @@ export function AgentBoardProjectPage() {
   const [showAgentSettings, setShowAgentSettings] = useState(false)
   const user = useAuthStore((s) => s.user)
   const logout = useAuthStore((s) => s.logout)
+  const queryClient = useQueryClient()
+  const migrationMutation = useMutation({
+    mutationFn: () => migrateProjectSource(projectId),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["agent-board", "project", projectId] }),
+        queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] }),
+      ])
+    },
+  })
+
+  if (!project) {
+    return (
+      <div className="grid h-screen place-items-center bg-[hsl(var(--background))] text-sm text-[hsl(var(--muted-foreground))]">
+        {projectQuery.isError ? "项目加载失败" : "正在加载项目..."}
+      </div>
+    )
+  }
+
+  if (project.code_source === "gitea") {
+    return (
+      <ProjectMigrationGate
+        project={project}
+        isPending={migrationMutation.isPending}
+        error={migrationMutation.error}
+        onBack={() => navigate("/projects")}
+        onMigrate={() => migrationMutation.mutate()}
+      />
+    )
+  }
 
   if (isCanonicalProjectRoute) {
     const canonicalTabs = CANONICAL_PROJECT_TAB_ORDER.map((key) => TABS.find((tab) => tab.key === key))
