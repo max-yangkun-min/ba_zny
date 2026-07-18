@@ -64,17 +64,10 @@ class _FakeEngine:
 
 class _FakeSandboxPortPool:
     def __init__(self) -> None:
-        self.allocated_session_ids: list[str] = []
         self.ensured_user_ids: list[str] = []
-
-    def allocate(self, session_id: str) -> None:
-        self.allocated_session_ids.append(session_id)
 
     def ensure_user_block(self, user_id: str) -> None:
         self.ensured_user_ids.append(user_id)
-
-    def release(self, session_id: str) -> None:
-        del session_id
 
 
 class _FakeUserDB:
@@ -127,7 +120,7 @@ def test_create_session_delegates_unspecified_top_level_to_engine(monkeypatch) -
     ]
 
 
-def test_create_session_does_not_allocate_session_ports(monkeypatch) -> None:
+def test_create_session_ensures_user_port_block(monkeypatch) -> None:
     engine = _FakeEngine()
     port_pool = _FakeSandboxPortPool()
 
@@ -135,7 +128,6 @@ def test_create_session_does_not_allocate_session_ports(monkeypatch) -> None:
         response = client.post("/api/sessions", json={"intent": "demo"})
 
     assert response.status_code == 200
-    assert port_pool.allocated_session_ids == []
     assert port_pool.ensured_user_ids == ["user-1"]
 
 

@@ -159,28 +159,9 @@ def test_session_to_dict_bound_skill_id_visible_to_shared_viewer() -> None:
 
 
 
-def test_session_host_port_map_reads_from_port_pool(monkeypatch: pytest.MonkeyPatch) -> None:
-    from blade_agent.services.sandbox_port_pool import PortBinding
-
-    class StubPortPool:
-        def list_by_session(self, _session_id: str) -> list[PortBinding]:
-            return [
-                PortBinding(host_port=21000, container_port=21000),
-                PortBinding(host_port=21001, container_port=21001),
-            ]
-
-    monkeypatch.setattr(sessions_routes, "get_sandbox_port_pool", lambda: StubPortPool())
-
-    assert _session_host_port_map("session-1") == {21000: 21000, 21001: 21001}
-
-
 def test_session_host_port_map_includes_shared_user_ports(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class StubPortPool:
-        def list_by_session(self, _session_id: str) -> list[object]:
-            return []
-
     class StubSessionManager:
         def read_sandbox_ports(self, _session_id: str) -> list[dict[str, int]]:
             return [
@@ -189,7 +170,6 @@ def test_session_host_port_map_includes_shared_user_ports(
             ]
 
     engine = SimpleNamespace(session_manager=StubSessionManager())
-    monkeypatch.setattr(sessions_routes, "get_sandbox_port_pool", lambda: StubPortPool())
     monkeypatch.setattr(sessions_routes, "get_engine", lambda: engine)
 
     assert _session_host_port_map("session-1") == {21000: 21000, 21001: 21001}

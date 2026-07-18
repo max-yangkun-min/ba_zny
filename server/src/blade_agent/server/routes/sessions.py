@@ -199,11 +199,6 @@ def _session_host_ports(session_id: str) -> set[int]:
 def _session_host_port_map(session_id: str) -> dict[int, int]:
     ports: dict[int, int] = {}
     try:
-        for binding in get_sandbox_port_pool().list_by_session(session_id):
-            ports[binding.container_port] = binding.host_port
-    except AssertionError:
-        pass
-    try:
         for binding in get_engine().session_manager.read_sandbox_ports(session_id):
             ports[int(binding["container_port"])] = int(binding["host_port"])
     except Exception:
@@ -537,11 +532,6 @@ async def delete_session(session_id: str, user_id: str = Depends(get_current_use
     # 标签的话，这些无人再可见的 tab（renderer 进程）会一直吃内存。尽力而为不阻塞。
     await _close_session_browser_tabs(engine, session_id, user_id)
     deleted = await engine.delete_session_async(session_id)
-    # 持久会话的 docker 容器不随 delete_session_async 移除（仍在运行、宿主端口仍被占用）。
-    # 此时若立刻释放端口池行，后续会话可能分配到同一宿主端口，导致 docker 启动新沙盒时端口冲突。
-    # 因此保留端口池行，待容器被 reaper 回收 / reset 后，由 reconcile（按 sessions 表存在性）兜底释放。
-    if deleted:
-        get_sandbox_port_pool().release(session_id)
     return {"deleted": deleted}
 
 

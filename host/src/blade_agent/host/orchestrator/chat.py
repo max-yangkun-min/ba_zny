@@ -81,7 +81,6 @@ from .chat_history import (
 )
 from .chat_hooks import (
     CompressLlmRequestHook,
-    PortChangeNotificationHook,
     compact_history_before_turn,
     latest_branch_tip,
 )
@@ -849,17 +848,6 @@ class ChatOrchestrator:
                         context_builder=context_builder,
                         current_branch_tip_ref=current_branch_tip_ref,
                         current_turn_start_entry_id=current_turn_start_entry_id,
-                    )
-                )
-            _workspace = getattr(self._session_manager, "_workspace", None)
-            if _workspace is not None:
-                # PG 模式下 .sessions.db 不存在，端口表在共享 PG 库里——不能再用
-                # "文件是否存在"做挂钩子的判据，直接挂（db.get_sessionmaker 对
-                # SQLite/PG 都能透明处理）。
-                llm_request_hooks.append(
-                    PortChangeNotificationHook(
-                        session_id=request.session_id,
-                        db_path=_workspace / ".sessions.db",
                     )
                 )
             hook_runner = (

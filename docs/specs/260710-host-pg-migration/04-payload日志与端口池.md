@@ -37,41 +37,30 @@
 ### 2.1 host_id 设计
 
 - 取值：`os.environ.get("BLADE_AGENT_HOST_ID") or socket.gethostname()`，模块级 `get_host_id()` 函数 + 进程内缓存。在 `.env.example` 增补说明（多实例部署时每台宿主机必须配唯一且稳定的 `BLADE_AGENT_HOST_ID`；单机默认 hostname 即可）。
-- 表结构（01 已定）：`sandbox_port_pool` PK `(host_id, host_port)`；`sandbox_port_change_notifications` PK `(host_id, session_id)`。
-- **所有查询/写入一律带 `WHERE host_id = :h`**——包括预填、分配、释放、回收、reconcile、通知读写。漏一处就是跨机污染。
+- 表结构（01 已定）：`sandbox_port_pool` PK `(host_id, host_port)`，`user_id` 标识端口块归属。
+- **所有查询/写入一律带 `WHERE host_id = :h`**——包括预填和用户端口块分配。漏一处就是跨机污染。
 - SQLite 存量库兼容（01 §2 的例外条款）：老表无 host_id 列 → `_ensure_sqlite_legacy_columns` 补 `host_id TEXT NOT NULL DEFAULT ''`，随后 `UPDATE ... SET host_id = :h WHERE host_id = ''` 回填本机；SQLite 不改 PK（单机语义等价）。
 
 ### 2.2 逐段翻译
 
 - 预填 5001 行空槽（:107-114，`INSERT OR IGNORE` 21000..25000）→ `dialect_insert(...).on_conflict_do_nothing(index_elements=['host_id','host_port'])`，**首次见到本 host_id 时才跑**（`SELECT COUNT(*) WHERE host_id=:h` == 0 时批量插，executemany）。
-- `allocate`（:117-195）的 `BEGIN IMMEDIATE` 写锁：
+- `ensure_user_block` 的分配锁：
   - SQLite 分支：进程内 `threading.Lock`（单进程部署等价，现网 uvicorn 单 worker）；
   - PG 分支：事务开头 `SELECT pg_advisory_xact_lock(728315)`（新常量 `PG_PORT_POOL_LOCK_KEY = 728315`，登记进 host/db.py 锁 key 注释：728312=bh、728313=ba alembic、728314=ba admin bootstrap、728315=ba 端口池、728316=ba vibe 端口）。
-  - 分配流程照抄：幂等返回已绑定 → 查空闲（`session_id IS NULL AND host_id=:h`）→ `_first_contiguous_block_with_probe` 连续块 + 本机 bind() 探测（**探测逻辑零改动**，:359-404）→ 不足则同事务 `_reclaim_within_txn` → 仍不足抛 `SandboxPortPoolExhausted` → `UPDATE ... WHERE host_id=:h AND host_port=:p AND session_id IS NULL` 占用（rowcount 校验）。
-- `release`（:197-215）/`reconcile`（:235-252）/`reclaim_ports`（:254-318）同模式翻译。reconcile 与 reclaim 里的 **JOIN sessions**（`session_id NOT IN (SELECT id FROM sessions)`、`ORDER BY s.last_sequence ASC` 挑不活跃会话）：sessions 模型 01 已落地，同库直接 JOIN，语义不变。
-- 通知表 `INSERT OR REPLACE`（:310-316）→ on_conflict_do_update（PK host_id+session_id）。
-- `consume_port_change_notification`（:320-340，现仅测试用）一并 ORM 化，供 §3 的 chat_hooks 复用（生产改走它，消灭裸 SQL）。
+  - 分配流程：幂等返回已有用户端口块 → 查未归属用户的空闲端口 → `_first_contiguous_block_with_probe` 连续块 + 本机 bind() 探测 → 不足则抛 `SandboxPortPoolExhausted`。
 
 ### 2.3 验收
 
-- [ ] PG 冒烟：同 host 分配→释放→再分配复用；两个不同 host_id 各自分配互不可见；耗尽→回收→重试路径；通知写入与消费
+- [ ] PG 冒烟：同 host 用户端口块幂等；两个不同 host_id 各自分配互不可见；端口池耗尽时明确失败
 - [ ] SQLite 老库补列+回填测试（构造无 host_id 列的旧表）
-- [ ] 启动 reconcile（app.py:438）在 PG 下跑通
 
-## 3. chat_hooks 通知读取（裸 SQL 点 #1）
-
-`host/src/blade_agent/host/orchestrator/chat_hooks.py:112-174` `PortChangeNotificationHook`：
-- 现状 `sqlite3.connect(self.db_path)` 裸查通知表+端口表并 DELETE（:149-174）。
-- 改为构造时注入 `SandboxPortPool` 实例（或 db_path 内部 `db.get_sessionmaker`），逻辑走 store 的 `consume_port_change_notification` + 端口查询方法。装配点 `chat.py:807-812`（"仅当 .sessions.db 存在才挂钩子"的判断改为"总是挂"——PG 模式下没有该文件；用 store 是否可用判断）。
-- 注入的一次性 `[SYSTEM] 端口已变更` 消息语义零改动。
-
-## 4. manager.read_sandbox_ports（裸 SQL 点 #2）
+## 3. manager.read_sandbox_ports（裸 SQL 点 #1）
 
 `host/src/blade_agent/host/sessions/manager.py:312-339`：
 - 现状函数内 `import sqlite3` + `sqlite3.connect(workspace/.sessions.db)` 读 `sandbox_port_pool`。
 - 改为 `db.get_sessionmaker(self._workspace / ".sessions.db")` + ORM select（带 `host_id = get_host_id()` 过滤）。下游 `_engine_runtime.py:158`、`chat.py:351`、`sessions_helpers.py:261`、`port_context.py:24` 全部经此函数，改一处即覆盖——但要逐个跑到（拉起本地服务点一次预览端口路径）。
 
-## 5. 残余直连清扫（终检）
+## 4. 残余直连清扫（终检）
 
 做完本包后执行并清零：
 
@@ -84,7 +73,7 @@ grep -rn "\.sessions\.db" host/src server/src --include="*.py"       # 目标：
 - `host/src/blade_agent/host/sqlite_utils.py`：所有调用方消失后**保留文件但加 deprecation docstring**（外部/测试可能引用；下一个大版本再删）。
 - `_engine_session_create.py` 的 `sqlite3.IntegrityError`（02 §6 已改）复查。
 
-## 6. 本包验收汇总
+## 5. 本包验收汇总
 
 - [ ] §1.3 / §2.3 全勾
 - [ ] §5 三条 grep 达标

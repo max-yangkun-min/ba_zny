@@ -246,30 +246,8 @@ def test_sandbox_port_readers_separate_session_lease_from_user_block(
     assert len(user_ports) == DEFAULT_USER_BLOCK_SIZE
 
     for session_id in session_ids:
-        assert pool.list_by_session(session_id) == []
         assert [port["host_port"] for port in manager.read_sandbox_ports(session_id)] == user_ports
     assert [port["host_port"] for port in manager.read_user_sandbox_ports(session_ids[-1])] == user_ports
-
-
-def test_legacy_session_lease_does_not_limit_shared_user_ports(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    from blade_agent.services import sandbox_port_pool
-
-    monkeypatch.setattr(sandbox_port_pool, "_can_bind_port", lambda _port, _family: True)
-    workspace = tmp_path / "workspace"
-    manager = SessionManager(workspace)
-    manager.create_session("session-1", "intent", user_id="user-1")
-    pool = SandboxPortPool(
-        workspace / ".sessions.db",
-        host_port_start=21000,
-        host_port_end=21000 + DEFAULT_USER_BLOCK_SIZE - 1,
-    )
-    legacy_lease = pool.allocate("session-1", unavailable_host_ports=set())
-
-    assert len(legacy_lease) == 3
-    assert len(manager.read_sandbox_ports("session-1")) == DEFAULT_USER_BLOCK_SIZE
 
 
 def test_session_preview_url_is_persisted_per_session(tmp_path: Path) -> None:

@@ -47,7 +47,6 @@ from .deps import (
     get_engine,
     get_payload_log_store,
     get_publish_service,
-    get_sandbox_port_pool,
     get_scheduler,
     get_session_service_route_store,
     set_socketio_server,
@@ -505,14 +504,6 @@ def create_app(
             )
         mark_lifespan_stage("sandbox_preflight")
 
-        port_pool = get_sandbox_port_pool()
-        try:
-            released = port_pool.reconcile()
-            if released:
-                logger.info("sandbox port pool reconciled: released %d stale ports", released)
-        except Exception:
-            logger.debug("sandbox port pool reconcile failed (non-fatal)", exc_info=True)
-        mark_lifespan_stage("sandbox_port_pool_reconcile")
         try:
             warmup = get_engine().warmup_tokenizer_assets()
             logger.info("tokenizer warmup finished: model_dir=%s", warmup.get("model"))

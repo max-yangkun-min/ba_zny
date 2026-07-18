@@ -3,12 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
-from pathlib import Path
+from dataclasses import dataclass
 import logging
 from typing import Any
-
-import sqlalchemy as sa
 
 from blade_agent.core.events import EventHandler
 from blade_agent.core.hooks import (
@@ -17,8 +14,6 @@ from blade_agent.core.hooks import (
     copy_messages,
 )
 
-from .. import db
-from ..db_models import SandboxPortChangeNotification, SandboxPortPoolRow
 from ..sessions.compaction import CompactionSkipped
 from .chat_compaction import _bind_event_handler
 
@@ -120,79 +115,6 @@ def entries_since(
         if entry.get("id") == start_entry_id:
             return entries[index:]
     return []
-
-
-@dataclass(slots=True)
-class PortChangeNotificationHook:
-    """端口变更时向智能体注入一次性 system reminder。"""
-
-    session_id: str
-    db_path: Path
-    _consumed: bool = field(default=False, init=False)
-
-    async def prepare_llm_request(
-        self,
-        request: LlmRequestHookInput,
-    ) -> LlmRequestHookOutput | None:
-        if self._consumed:
-            return None
-        try:
-            old_ports, new_ports = self._check_notification()
-        except Exception:
-            logger.debug(
-                "port change notification check failed for %s",
-                self.session_id,
-                exc_info=True,
-            )
-            return None
-        if old_ports is None or not new_ports:
-            return None
-        self._consumed = True
-        reminder = {
-            "role": "user",
-            "content": (
-                f"[SYSTEM] 你的端口号已变更：旧端口 {old_ports} → 新端口 {new_ports}。"
-                "请使用新端口号，旧端口已失效。"
-            ),
-        }
-        return LlmRequestHookOutput(
-            messages=[*copy_messages(request.messages), reminder],
-        )
-
-    def _check_notification(self) -> tuple[list[int] | None, list[int]]:
-        import json
-
-        host_id = db.get_host_id()
-        with db.get_sessionmaker(self.db_path)() as s:
-            row = s.execute(
-                sa.select(SandboxPortChangeNotification.old_ports).where(
-                    SandboxPortChangeNotification.host_id == host_id,
-                    SandboxPortChangeNotification.session_id == self.session_id,
-                )
-            ).first()
-            if row is None:
-                return None, []
-            old_ports: list[int] = json.loads(row[0])
-            new_ports = [
-                int(r[0])
-                for r in s.execute(
-                    sa.select(SandboxPortPoolRow.host_port)
-                    .where(
-                        SandboxPortPoolRow.host_id == host_id,
-                        SandboxPortPoolRow.session_id == self.session_id,
-                    )
-                    .order_by(SandboxPortPoolRow.host_port)
-                ).all()
-            ]
-            if new_ports:
-                s.execute(
-                    sa.delete(SandboxPortChangeNotification).where(
-                        SandboxPortChangeNotification.host_id == host_id,
-                        SandboxPortChangeNotification.session_id == self.session_id,
-                    )
-                )
-                s.commit()
-            return old_ports, new_ports
 
 
 async def compact_history_before_turn(
