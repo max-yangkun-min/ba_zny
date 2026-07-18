@@ -241,6 +241,25 @@ def test_gitea_project_rejects_agent_task_runs_before_mutation(
 
     monkeypatch.setattr(agent_board_routes, "_run_task_headless", fake_run_task_headless)
 
+    get_engine().session_manager.index.create(
+        session_id="legacy-project-chat",
+        intent="不应关联",
+        user_id="u1",
+        is_persistent=True,
+    )
+    sessions_before = store.list_sessions(project_id)
+    register_response = client.post(
+        f"/api/agent-board/projects/{project_id}/sessions",
+        headers=headers,
+        json={
+            "session_id": "legacy-project-chat",
+            "session_type": "conversation",
+            "label": "不应关联",
+        },
+    )
+    assert register_response.status_code == 409
+    assert store.list_sessions(project_id) == sessions_before
+
     create_response = client.post(
         f"/api/agent-board/projects/{project_id}/board-tasks",
         headers=headers,

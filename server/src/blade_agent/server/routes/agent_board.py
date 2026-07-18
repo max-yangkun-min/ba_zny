@@ -649,6 +649,18 @@ def _migration_source_url(
     return ""
 
 
+def _legacy_auth_source_url(legacy: dict[str, str]) -> str:
+    repo = legacy.get("gitea_repo", "").strip()
+    host = legacy.get("gitea_host", "").strip().rstrip("/")
+    if (
+        repo
+        and not repo.startswith(("http://", "https://", "ssh://", "git@"))
+        and host
+    ):
+        return f"{host}/{repo}"
+    return repo
+
+
 def _migration_git_env(
     source_url: str,
     user_id: str,
@@ -745,9 +757,8 @@ async def migrate_project_to_local_git(
         raw_source_url
     )
     if not inline_password:
-        legacy_repo = legacy.get("gitea_repo", "").strip()
         legacy_url, legacy_username, legacy_password = _sanitize_http_git_url(
-            legacy_repo
+            _legacy_auth_source_url(legacy)
         )
         if legacy_url == source_url and (legacy_username or legacy_password):
             inline_username = legacy_username
@@ -867,7 +878,8 @@ async def register_project_session(
     req: RegisterSessionRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    _get_project_or_404(project_id, user_id)
+    project = _get_project_or_404(project_id, user_id)
+    _ensure_local_git_source(project)
     session_id = validate_linked_session_id(req.session_id)
     linked_session = get_engine().session_manager.index.get(session_id)
     if linked_session is None:

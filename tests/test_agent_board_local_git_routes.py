@@ -20,6 +20,7 @@ from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_db
 from blade_agent.server.routes import agent_board_changes
 from blade_agent.server.routes.agent_board import (
+    _legacy_auth_source_url,
     _migration_git_env,
     _migration_source_url,
     _sanitize_http_git_url,
@@ -104,6 +105,20 @@ def test_external_git_token_uses_inline_username() -> None:
     assert env is not None
     expected = base64.b64encode(b"alice:pat-secret").decode()
     assert env["GIT_CONFIG_VALUE_0"] == f"Authorization: Basic {expected}"
+
+
+def test_legacy_host_credentials_are_recovered_for_migration() -> None:
+    legacy = {
+        "gitea_host": "https://alice:token@gitea.example",
+        "gitea_repo": "team/repo.git",
+    }
+    raw_url = _legacy_auth_source_url(legacy)
+
+    source_url, username, password = _sanitize_http_git_url(raw_url)
+
+    assert source_url == "https://gitea.example/team/repo.git"
+    assert username == "alice"
+    assert password == "token"
 
 
 def test_relative_recorded_source_falls_back_to_worktree_origin() -> None:
