@@ -126,23 +126,15 @@ def upgrade() -> None:
     sa.PrimaryKeyConstraint('id')
     )
     op.create_index('idx_quick_scenarios_user_created', 'quick_scenarios', ['user_id', 'created_at'], unique=False)
-    op.create_table('sandbox_port_change_notifications',
-    sa.Column('host_id', sa.Text(), nullable=False),
-    sa.Column('session_id', sa.Text(), nullable=False),
-    sa.Column('old_ports', sa.Text(), nullable=False),
-    sa.Column('created_at', sa.Float(), nullable=False),
-    sa.PrimaryKeyConstraint('host_id', 'session_id')
-    )
     op.create_table('sandbox_port_pool',
     sa.Column('host_id', sa.Text(), nullable=False),
     sa.Column('host_port', sa.Integer(), nullable=False),
-    sa.Column('session_id', sa.Text(), nullable=True),
-    sa.Column('container_port', sa.Integer(), nullable=True),
+    sa.Column('user_id', sa.Text(), nullable=True),
     sa.Column('allocated_at', sa.Float(), nullable=True),
     sa.Column('released_at', sa.Float(), nullable=True),
     sa.PrimaryKeyConstraint('host_id', 'host_port')
     )
-    op.create_index('idx_sandbox_port_session', 'sandbox_port_pool', ['host_id', 'session_id'], unique=False)
+    op.create_index('idx_sandbox_port_user', 'sandbox_port_pool', ['host_id', 'user_id'], unique=False)
     op.create_table('session_extra_info',
     sa.Column('session_id', sa.Text(), nullable=False),
     sa.Column('extra_json', sa.Text(), nullable=False),
@@ -312,9 +304,8 @@ def downgrade() -> None:
     op.drop_index('idx_session_extra_task_session', table_name='session_extra_task_index')
     op.drop_table('session_extra_task_index')
     op.drop_table('session_extra_info')
-    op.drop_index('idx_sandbox_port_session', table_name='sandbox_port_pool')
+    op.drop_index('idx_sandbox_port_user', table_name='sandbox_port_pool')
     op.drop_table('sandbox_port_pool')
-    op.drop_table('sandbox_port_change_notifications')
     op.drop_index('idx_quick_scenarios_user_created', table_name='quick_scenarios')
     op.drop_table('quick_scenarios')
     op.drop_table('memories')

@@ -418,9 +418,8 @@ class DockerSandboxProvider(
         """Find a live container for this non-persistent session after backend restart.
 
         Non-persistent container names intentionally include a random suffix, so a
-        restarted backend cannot look them up by name.  App development sessions
-        reserve host ports for the whole session; if an old container is still
-        alive, creating a new one would fail with "port is already allocated".
+        restarted backend cannot look them up by name. If an old container is
+        still alive, creating a new one can fail with "port is already allocated".
         Re-adopting the labelled container preserves the running workspace and
         lets new background tasks execute in the same sandbox.
         """

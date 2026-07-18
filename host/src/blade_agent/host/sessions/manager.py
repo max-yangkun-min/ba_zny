@@ -317,11 +317,11 @@ class SessionManager:
 
     def read_sandbox_ports(self, session_id: str) -> list[dict[str, int]]:
         """读取当前会话所属用户可用的完整端口块。"""
-        return self._read_sandbox_ports(session_id, user_block=True)
+        return self._read_sandbox_ports(session_id)
 
     def read_user_sandbox_ports(self, session_id: str) -> list[dict[str, int]]:
         """读取用户端口块，供 per-user 容器在创建时一次性 publish。"""
-        return self._read_sandbox_ports(session_id, user_block=True)
+        return self._read_sandbox_ports(session_id)
 
     def _preview_url_path(self, session_id: str) -> Path:
         return self.blade_meta_dir(session_id) / "preview.json"
@@ -369,9 +369,7 @@ class SessionManager:
         url = payload.get("url") if isinstance(payload, dict) else None
         return url if isinstance(url, str) and url else None
 
-    def _read_sandbox_ports(
-        self, session_id: str, *, user_block: bool
-    ) -> list[dict[str, int]]:
+    def _read_sandbox_ports(self, session_id: str) -> list[dict[str, int]]:
         db_path = self._workspace / ".sessions.db"
         if db.is_sqlite(db_path) and not db_path.exists():
             return []
@@ -382,14 +380,12 @@ class SessionManager:
                 ).scalar_one_or_none()
                 if not user_id:
                     return []
-                condition = (
-                    SandboxPortPoolRow.user_id == user_id
-                    if user_block
-                    else SandboxPortPoolRow.lease_session_id == session_id
-                )
                 rows = s.execute(
                     sa.select(SandboxPortPoolRow.host_port)
-                    .where(SandboxPortPoolRow.host_id == db.get_host_id(), condition)
+                    .where(
+                        SandboxPortPoolRow.host_id == db.get_host_id(),
+                        SandboxPortPoolRow.user_id == user_id,
+                    )
                     .order_by(SandboxPortPoolRow.host_port)
                 ).all()
         except sa_exc.DBAPIError:

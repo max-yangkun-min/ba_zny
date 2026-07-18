@@ -170,9 +170,7 @@ def test_agent_board_project_bootstrap_uses_shared_user_ports(tmp_path: Path) ->
     )
 
     assert response.status_code == 200
-    session_id = response.json()["initialization_session_id"]
     port_pool = get_sandbox_port_pool()
-    assert port_pool.list_by_session(session_id) == []
     _assert_user_port_block(port_pool.list_user_block("u1"))
 
 
@@ -216,7 +214,6 @@ def test_agent_board_task_auto_run_uses_shared_user_ports(
     session_id = task_response.json()["session_id"]
     assert calls[0]["session_id"] == session_id
     port_pool = get_sandbox_port_pool()
-    assert port_pool.list_by_session(session_id) == []
     _assert_user_port_block(port_pool.list_user_block("u1"))
 
 

@@ -14,7 +14,7 @@ from fastapi import HTTPException
 
 from blade_agent.host.sessions import SessionInfo
 from blade_agent.host.solutions import Solution
-from blade_agent.server.deps import get_engine, get_sandbox_port_pool, get_session_runtime_index, get_user_db
+from blade_agent.server.deps import get_engine, get_session_runtime_index, get_user_db
 from blade_agent.server.solution_layout_builder import solution_has_layout
 
 MAX_UPLOAD_FILE_SIZE = 1000 * 1024 * 1024
@@ -259,10 +259,6 @@ def _session_enable_thinking(session_id: str) -> bool | None:
 
 def _sandbox_ports_for_session(session_id: str) -> list[dict[str, int]]:
     sources: list[Any] = []
-    try:
-        sources.extend(get_sandbox_port_pool().list_by_session(session_id))
-    except AssertionError:
-        pass
     try:
         sources.extend(get_engine().session_manager.read_sandbox_ports(session_id))
     except Exception:

@@ -153,7 +153,7 @@ class SolutionRenderContext:
 ### 创建会话
 
 1. 前端调 `POST /api/sessions` (solution_id=`vibe-coding-v2`)
-2. 路由分配端口池：`pool.allocate(session_id, 5)` 返回 `[(30001, 5000), (30002, 5001), ...]`
+2. 路由确保当前用户的沙盒共享端口块已分配。
 3. 写入 session metadata（已有机制，存到 sqlite session 表 + workspace 元数据文件）
 4. 启动容器：DockerSandboxProvider 读 metadata，构造 `ports` 参数
 5. 跑 `init/run.sh` 复制骨架代码

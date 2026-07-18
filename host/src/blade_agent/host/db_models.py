@@ -409,28 +409,14 @@ class AgentBoardTaskEvent(Base):
 class SandboxPortPoolRow(Base):
     __tablename__ = "sandbox_port_pool"
     __table_args__ = (
-        sa.Index("idx_sandbox_port_session", "host_id", "session_id"),
         sa.Index("idx_sandbox_port_user", "host_id", "user_id"),
-        sa.Index("idx_sandbox_port_lease", "host_id", "lease_session_id"),
     )
 
     host_id = sa.Column(sa.Text, primary_key=True)
     host_port = sa.Column(sa.Integer, primary_key=True)
-    session_id = sa.Column(sa.Text, nullable=True)
     user_id = sa.Column(sa.Text, nullable=True)
-    lease_session_id = sa.Column(sa.Text, nullable=True)
-    container_port = sa.Column(sa.Integer, nullable=True)
     allocated_at = sa.Column(sa.Float, nullable=True)
     released_at = sa.Column(sa.Float, nullable=True)
-
-
-class SandboxPortChangeNotification(Base):
-    __tablename__ = "sandbox_port_change_notifications"
-
-    host_id = sa.Column(sa.Text, primary_key=True)
-    session_id = sa.Column(sa.Text, primary_key=True)
-    old_ports = sa.Column(sa.Text, nullable=False)  # JSON-as-text
-    created_at = sa.Column(sa.Float, nullable=False)
 
 
 # ---------------------------------------------------------------------------

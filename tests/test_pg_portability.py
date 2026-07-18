@@ -70,7 +70,6 @@ _ALL_TABLES = (
     "agent_board_task",
     "agent_board_task_event",
     "sandbox_port_pool",
-    "sandbox_port_change_notifications",
 )
 
 
@@ -808,113 +807,30 @@ def test_payload_write_path_uses_completed_observation() -> None:
 
 
 # ---------------------------------------------------------------------------
-# host 侧：sandbox_port_pool —— host_id 分区、耗尽回收、通知消费
+# host 侧：sandbox_port_pool ——按 host_id 分区的用户端口块
 # ---------------------------------------------------------------------------
 
 
-def test_port_pool_same_host_allocate_release_reuse(tmp_path: Path) -> None:
-    from blade_agent.host.sessions.index import SessionIndex
-    from blade_agent.services.sandbox_port_pool import SandboxPortPool
-
-    workspace = tmp_path / "same-host"
-    index = SessionIndex(workspace)
-    index.create("s1", "", user_id="u1")
-    index.create("s2", "", user_id="u1")
-    pool = SandboxPortPool(
-        workspace / ".sessions.db", host_port_start=21000, host_port_end=21059
-    )
-    bound = pool.allocate("s1", count=2)
-    assert len(bound) == 2
-
-    # 幂等：已分配的会话再次 allocate 同样的 count 返回同一批端口
-    again = pool.allocate("s1", count=2)
-    assert again == bound
-
-    released = pool.release("s1")
-    assert released == 2
-    assert pool.list_by_session("s1") == []
-
-    reused = pool.allocate("s2", count=2)
-    assert {b.host_port for b in reused} == {b.host_port for b in bound}
-
-
 def test_port_pool_cross_host_isolation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from blade_agent.host.sessions.index import SessionIndex
     from blade_agent.services.sandbox_port_pool import SandboxPortPool
 
     monkeypatch.setenv("BLADE_AGENT_HOST_ID", "host-a")
     workspace_a = tmp_path / "pool-a"
-    SessionIndex(workspace_a).create("sess-a", "", user_id="user-a")
     pool_a = SandboxPortPool(
         workspace_a / ".sessions.db", host_port_start=21000, host_port_end=21059
     )
     monkeypatch.setenv("BLADE_AGENT_HOST_ID", "host-b")
     workspace_b = tmp_path / "pool-b"
-    SessionIndex(workspace_b).create("sess-b", "", user_id="user-b")
     pool_b = SandboxPortPool(
         workspace_b / ".sessions.db", host_port_start=21000, host_port_end=21059
     )
 
-    pool_a.allocate("sess-a", count=2)
-    pool_b.allocate("sess-b", count=2)
+    block_a = pool_a.ensure_user_block("user-a")
+    block_b = pool_b.ensure_user_block("user-b")
 
-    assert pool_a.allocated_session_ids() == {"sess-a"}
-    assert pool_b.allocated_session_ids() == {"sess-b"}
-    assert pool_a.list_by_session("sess-b") == []  # 两台机器互不可见
-    assert pool_b.list_by_session("sess-a") == []
-
-
-def test_port_pool_consume_port_change_notification(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """通知消费——chat_hooks.py::PortChangeNotificationHook 复用的
-    consume_port_change_notification：读到一次就删，不可重复消费。直接写入
-    通知行来验证读/删语义，绕开下面测试记录的 reclaim 路径 bug。"""
-    import json
-    import time
-
-    import sqlalchemy as sa
-
-    from blade_agent.host.db_models import SandboxPortChangeNotification
-    from blade_agent.services.sandbox_port_pool import SandboxPortPool
-
-    monkeypatch.setenv("BLADE_AGENT_HOST_ID", "host-notify")
-    pool = SandboxPortPool(tmp_path / "pool.db", host_port_start=21000, host_port_end=21002)
-    with pool._sessionmaker() as s:
-        s.execute(
-            sa.insert(SandboxPortChangeNotification).values(
-                host_id=pool._host_id,
-                session_id="s1",
-                old_ports=json.dumps([21000, 21001]),
-                created_at=time.time(),
-            )
-        )
-        s.commit()
-
-    consumed = pool.consume_port_change_notification("s1")
-    assert consumed == [21000, 21001]
-    assert pool.consume_port_change_notification("s1") is None  # 消费后不可重复读
-
-
-def test_port_pool_session_release_reuses_user_block_on_postgresql(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Session release only returns its lease; the user's publish block stays stable."""
-    from blade_agent.host.sessions.index import SessionIndex
-    from blade_agent.services.sandbox_port_pool import DEFAULT_USER_BLOCK_SIZE, SandboxPortPool
-
-    monkeypatch.setenv("BLADE_AGENT_HOST_ID", "host-reclaim-fixed")
-    idx = SessionIndex(tmp_path / "ws")
-    idx.create("s-old", "intent-old", user_id="user-1")
-    idx.create("s-new", "intent-new", user_id="user-1")
-
-    pool = SandboxPortPool(
-        tmp_path / "ws" / ".sessions.db", host_port_start=21000, host_port_end=21029
-    )
-    old_bindings = pool.allocate("s-old", count=3)
-    assert pool.release("s-old") == 3
-    assert pool.allocate("s-new", count=3) == old_bindings
-    assert len(pool.list_user_block("user-1")) == DEFAULT_USER_BLOCK_SIZE
+    assert block_a == block_b
+    assert pool_a.list_user_block("user-b") == []
+    assert pool_b.list_user_block("user-a") == []
 
 
 # ---------------------------------------------------------------------------
