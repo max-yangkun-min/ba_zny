@@ -53,3 +53,73 @@ def test_agent_board_schema_does_not_rename_legacy_tables(tmp_path: Path) -> Non
         conn.close()
     assert "agent_board_project" in table_names
     assert f"{legacy_prefix}_project" in table_names
+
+
+def test_legacy_gitea_project_is_marked_for_migration(tmp_path: Path) -> None:
+    db_path = tmp_path / "legacy-gitea.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            """
+            CREATE TABLE agent_board_project (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                dir_path TEXT NOT NULL DEFAULT '',
+                create_mode TEXT NOT NULL DEFAULT 'gitea',
+                gitea_repo TEXT NOT NULL DEFAULT '',
+                gitea_host TEXT NOT NULL DEFAULT '',
+                gitea_pat TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO agent_board_project
+                (user_id, name, dir_path, gitea_repo, gitea_host, gitea_pat,
+                 created_at, updated_at)
+            VALUES
+                ('u1', '老项目', '/root/projects/old', 'team/old.git',
+                 'http://gitea:3000', 'secret', '2026-01-01', '2026-01-01')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO agent_board_project
+                (user_id, name, dir_path, gitea_repo, gitea_host,
+                 created_at, updated_at)
+            VALUES
+                ('u1', '完整地址项目', '/root/projects/full-url',
+                 'https://alice:secret@gitea.example/team/full.git', 'http://wrong-host',
+                '2026-01-02', '2026-01-02')
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    store = AgentBoardStore(db_path)
+    project = store.get_for_user(1, "u1")
+
+    assert project is not None
+    assert project.code_source == "gitea"
+    assert project.source_repo_url == "http://gitea:3000/team/old.git"
+    assert store.get_legacy_gitea_details(1, "u1")["gitea_pat"] == "secret"
+    absolute_project = store.get_for_user(2, "u1")
+    assert absolute_project is not None
+    assert absolute_project.source_repo_url == "https://gitea.example/team/full.git"
+    store.set_code_source_for_user(
+        1,
+        "u1",
+        "local_git",
+        source_repo_url=project.source_repo_url,
+        expected_source="gitea",
+    )
+    # Re-opening the upgraded DB must not mark a completed migration as Gitea again.
+    reopened = AgentBoardStore(db_path).get_for_user(1, "u1")
+    assert reopened is not None
+    assert reopened.code_source == "local_git"

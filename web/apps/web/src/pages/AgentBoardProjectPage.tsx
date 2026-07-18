@@ -77,6 +77,7 @@ interface AgentBoardProject {
   name: string
   description: string
   dir_path: string
+  code_source: "gitea" | "local_git"
   status: "running" | "pending" | "stopped"
   created_at: string
   updated_at: string
@@ -400,6 +401,17 @@ export function AgentBoardProjectPage() {
   const [showAgentSettings, setShowAgentSettings] = useState(false)
   const user = useAuthStore((s) => s.user)
   const logout = useAuthStore((s) => s.logout)
+  useEffect(() => {
+    if (project?.code_source === "gitea") navigate("/projects/list")
+  }, [navigate, project?.code_source])
+
+  if (!project || project.code_source === "gitea") {
+    return (
+      <div className="grid h-screen place-items-center bg-[hsl(var(--background))] text-sm text-[hsl(var(--muted-foreground))]">
+        {projectQuery.isError ? "项目加载失败" : "正在返回项目列表..."}
+      </div>
+    )
+  }
 
   if (isCanonicalProjectRoute) {
     const canonicalTabs = CANONICAL_PROJECT_TAB_ORDER.map((key) => TABS.find((tab) => tab.key === key))

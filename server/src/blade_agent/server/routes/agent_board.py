@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
+import os
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import unquote, urlparse, urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel
@@ -22,7 +25,7 @@ from blade_agent.host.agent_board.models import (
 )
 from blade_agent.host.sessions import SessionStatus
 from blade_agent.host.agent_board.local_git import LocalGitError, LocalProjectRepository
-from blade_agent.server.auth import AuthenticatedUser
+from blade_agent.server.auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from blade_agent.server.bridge import create_socket_bridge, status_room
 from blade_agent.server.model_options import validate_allowed_model
 from blade_agent.services.sandbox_port_pool import SandboxPortPoolExhausted
@@ -69,6 +72,7 @@ from ..deps import (
     get_publish_service,
     get_sandbox_port_pool,
     get_socketio_server,
+    get_user_db,
 )
 
 logger = logging.getLogger(__name__)
@@ -214,6 +218,11 @@ def _get_project_or_404(project_id: int, user_id: str) -> AgentBoardProject:
     if not project:
         raise HTTPException(404, "项目不存在")
     return project
+
+
+def _ensure_local_git_source(project: AgentBoardProject) -> None:
+    if project.code_source != "local_git":
+        raise HTTPException(409, "项目尚未迁移到本地代码库")
 
 
 def _start_project_bootstrap(
@@ -602,6 +611,7 @@ async def sync_project_repo(
     user_id: str = Depends(get_current_user_id),
 ):
     project = _get_project_or_404(project_id, user_id)
+    _ensure_local_git_source(project)
     user_home = _get_user_home_or_raise(user_id)
     repository = LocalProjectRepository.for_project(
         user_home, _resolve_dir_path(project.dir_path, user_home), project.id
@@ -611,6 +621,206 @@ async def sync_project_repo(
     except LocalGitError as exc:
         raise HTTPException(409, str(exc)) from exc
     return asdict(result)
+
+
+def _migration_source(
+    project: AgentBoardProject,
+    repository: LocalProjectRepository,
+    legacy: dict[str, str],
+) -> tuple[str, str, str]:
+    repo = legacy.get("gitea_repo", "").strip()
+    host = legacy.get("gitea_host", "").strip().rstrip("/")
+    repo_is_absolute = bool(urlparse(repo).scheme) or repo.startswith("git@")
+    legacy_url = f"{host}/{repo}" if host and repo and not repo_is_absolute else repo
+    legacy_source, legacy_username, legacy_password = _sanitize_git_url(legacy_url)
+
+    recorded = project.source_repo_url.strip()
+    if recorded and (
+        bool(urlparse(recorded).scheme)
+        or Path(recorded).is_absolute()
+        or recorded.startswith("git@")
+    ):
+        source, username, password = _sanitize_git_url(recorded)
+        if source == legacy_source and not password:
+            return source, legacy_username or username, legacy_password
+        return source, username, password
+    if legacy_source and (
+        bool(urlparse(legacy_source).scheme)
+        or Path(legacy_source).is_absolute()
+        or legacy_source.startswith("git@")
+    ):
+        return legacy_source, legacy_username, legacy_password
+    origin = repository.worktree_origin()
+    if origin and not origin.startswith("file://"):
+        return _sanitize_git_url(origin)
+    return "", "", ""
+
+
+def _migration_git_env(
+    source_url: str,
+    user_id: str,
+    user_db: UserDB,
+    legacy: dict[str, str],
+    inline_username: str = "",
+    inline_password: str = "",
+) -> dict[str, str] | None:
+    if urlparse(source_url).scheme not in {"http", "https"}:
+        return None
+    user_env = user_db.get_env_bucket(user_id, "global")
+    platform_env = user_db.get_env_bucket(PLATFORM_USER_ID, "global")
+    token = (
+        legacy.get("gitea_pat", "")
+        or user_env.get("GIT_PASSWORD")
+        or user_env.get("GIT_ACCESS_TOKEN")
+        or user_env.get("GITEA_TOKEN")
+        or platform_env.get("GIT_PASSWORD")
+        or platform_env.get("GIT_ACCESS_TOKEN")
+        or platform_env.get("GITEA_TOKEN")
+        or os.environ.get("GIT_PASSWORD")
+        or os.environ.get("GIT_ACCESS_TOKEN")
+        or os.environ.get("GITEA_TOKEN")
+        or ""
+    )
+    if not token:
+        if not inline_password:
+            return None
+    username = inline_username if inline_password else inline_username or "git"
+    password = inline_password or token
+    auth = base64.b64encode(f"{username}:{password}".encode()).decode()
+    env = os.environ.copy()
+    env["GIT_CONFIG_COUNT"] = "1"
+    env["GIT_CONFIG_KEY_0"] = "http.extraHeader"
+    env["GIT_CONFIG_VALUE_0"] = f"Authorization: Basic {auth}"
+    return env
+
+
+def _sanitize_git_url(source_url: str) -> tuple[str, str, str]:
+    """Remove URL userinfo before persisting the migration record."""
+    parsed = urlsplit(source_url)
+    if not parsed.scheme or (
+        parsed.username is None and parsed.password is None
+    ):
+        return source_url, "", ""
+    host = parsed.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    if parsed.port is not None:
+        host = f"{host}:{parsed.port}"
+    username = unquote(parsed.username or "")
+    password = unquote(parsed.password or "")
+    if parsed.scheme == "ssh" and parsed.username:
+        host = f"{parsed.username}@{host}"
+    sanitized = urlunsplit(
+        (parsed.scheme, host, parsed.path, parsed.query, parsed.fragment)
+    )
+    return sanitized, username, password
+
+
+@router.post("/projects/{project_id}/migrate-to-local-git")
+async def migrate_project_to_local_git(
+    project_id: int,
+    user_id: str = Depends(get_current_user_id),
+    user_db: UserDB = Depends(get_user_db),
+):
+    store = get_agent_board_store()
+    project, user_home, project_root = _resolve_project_root(project_id, user_id)
+    repository = LocalProjectRepository.for_project(
+        user_home, project_root, project.id
+    )
+    if project.code_source == "local_git":
+        if not repository.exists():
+            raise HTTPException(409, "项目记录已是本地代码库，但仓库不存在")
+        try:
+            await asyncio.to_thread(
+                repository.set_worktree_origin, repository.file_url
+            )
+        except LocalGitError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {
+            "state": "already_migrated",
+            "message": "项目已经迁移到本地代码库",
+            "code_source": "local_git",
+            "source_repo_url": project.source_repo_url,
+            "repo_url": repository.container_url,
+        }
+    if project.code_source != "gitea":
+        raise HTTPException(409, "当前项目不是可迁移的 Gitea 项目")
+
+    legacy = store.get_legacy_gitea_details(project.id, user_id)
+    source_url, inline_username, inline_password = _migration_source(
+        project, repository, legacy
+    )
+    if not source_url:
+        raise HTTPException(409, "未找到项目原 Gitea 仓库地址")
+    env = _migration_git_env(
+        source_url,
+        user_id,
+        user_db,
+        legacy,
+        inline_username=inline_username,
+        inline_password=inline_password,
+    )
+    try:
+        migration = await asyncio.to_thread(
+            repository.migrate_from, source_url, env=env
+        )
+        dirty = await asyncio.to_thread(repository.worktree_dirty)
+        worktree_head = await asyncio.to_thread(repository.worktree_head)
+    except LocalGitError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+    if dirty:
+        raise HTTPException(
+            409,
+            detail={
+                "state": "worktree_dirty",
+                "message": "本地代码库已准备完成，但项目目录有未提交修改。请处理现场后重试，系统不会覆盖这些修改。",
+                "repo_url": repository.container_url,
+            },
+        )
+    if worktree_head != migration.default_sha:
+        raise HTTPException(
+            409,
+            detail={
+                "state": "worktree_diverged",
+                "message": "本地代码库已准备完成，但项目目录不在 Gitea 默认版本。请先切回默认分支并确认 HEAD 与远端一致后重试，系统不会重置当前历史。",
+                "repo_url": repository.container_url,
+            },
+        )
+
+    switched = store.set_code_source_for_user(
+        project.id,
+        user_id,
+        "local_git",
+        source_repo_url=source_url,
+        expected_source="gitea",
+    )
+    if switched is None:
+        current = store.get_for_user(project.id, user_id)
+        if current is None or current.code_source != "local_git":
+            raise HTTPException(409, "项目代码源已被其他操作修改，请刷新后重试")
+    try:
+        await asyncio.to_thread(repository.set_worktree_origin, repository.file_url)
+    except LocalGitError as exc:
+        store.set_code_source_for_user(
+            project.id,
+            user_id,
+            "gitea",
+            source_repo_url=source_url,
+            expected_source="local_git",
+        )
+        raise HTTPException(409, f"更新项目目录 origin 失败：{exc}") from exc
+
+    return {
+        "state": "migrated",
+        "message": "已迁移到本地代码库",
+        "code_source": "local_git",
+        "source_repo_url": source_url,
+        "repo_url": repository.container_url,
+        "default_branch": migration.default_branch,
+        "default_sha": migration.default_sha,
+        "ref_count": migration.ref_count,
+    }
 
 
 @router.delete("/projects/{project_id}")
@@ -657,7 +867,7 @@ async def register_project_session(
     req: RegisterSessionRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    _get_project_or_404(project_id, user_id)
+    _ensure_local_git_source(_get_project_or_404(project_id, user_id))
     session_id = validate_linked_session_id(req.session_id)
     linked_session = get_engine().session_manager.index.get(session_id)
     if linked_session is None:
@@ -812,6 +1022,8 @@ async def _maybe_auto_run_task(
     if not project:
         logger.warning("[agent-board] project not found for user %s", user_id)
         return
+    if project.code_source != "local_git":
+        return
     engine = get_engine()
     solution_id, biz_role_id = _task_execution_solution(task)
     session_id = engine.create_session(
@@ -918,6 +1130,7 @@ async def request_board_task_rework(
     user_id: str = Depends(get_current_user_id),
 ):
     project = _get_project_or_404(project_id, user_id)
+    _ensure_local_git_source(project)
     comment = req.message.strip()
     if not comment:
         raise HTTPException(400, "返工说明不能为空")
@@ -1018,7 +1231,7 @@ async def create_board_task(
     req: CreateBoardTaskRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    _get_project_or_404(project_id, user_id)
+    _ensure_local_git_source(_get_project_or_404(project_id, user_id))
     title = req.title.strip()
     if not title:
         raise HTTPException(400, "任务标题不能为空")
@@ -1093,7 +1306,7 @@ async def update_board_task(
     req: UpdateBoardTaskRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    _get_project_or_404(project_id, user_id)
+    _ensure_local_git_source(_get_project_or_404(project_id, user_id))
     store = get_agent_board_store()
     current_task = store.get_task(task_id, project_id)
     if not current_task:

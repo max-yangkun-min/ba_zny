@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +19,11 @@ from blade_agent.host.agent_board.local_git import (
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_db
 from blade_agent.server.routes import agent_board_changes
+from blade_agent.server.routes.agent_board import (
+    _migration_git_env,
+    _migration_source,
+    _sanitize_git_url,
+)
 from blade_agent.server.routes.agent_board_changes import record_task_revision
 from blade_agent.server.routes.agent_board_changes import project_repository
 
@@ -41,6 +47,84 @@ def _auth(user_id: str) -> dict[str, str]:
         preferred_username=f"user-{user_id}",
     )
     return {"Authorization": f"Bearer {token}"}
+
+
+def test_migration_credentials_are_not_persisted() -> None:
+    source_url, username, password = _sanitize_git_url(
+        "https://alice:p%40ss@gitea.example/team/repo.git"
+    )
+
+    assert source_url == "https://gitea.example/team/repo.git"
+    assert username == "alice"
+    assert password == "p@ss"
+    user_db = SimpleNamespace(get_env_bucket=lambda *_args: {})
+    env = _migration_git_env(
+        source_url,
+        "u1",
+        user_db,
+        {},
+        inline_username=username,
+        inline_password=password,
+    )
+    assert env is not None
+    expected = base64.b64encode(b"alice:p@ss").decode()
+    assert env["GIT_CONFIG_VALUE_0"] == f"Authorization: Basic {expected}"
+
+    ssh_url, ssh_username, ssh_password = _sanitize_git_url(
+        "ssh://alice:secret@gitea.example/team/repo.git"
+    )
+    assert ssh_url == "ssh://alice@gitea.example/team/repo.git"
+    assert ssh_username == "alice"
+    assert ssh_password == "secret"
+    assert _migration_git_env(ssh_url, "u1", user_db, {}) is None
+
+
+def test_migration_source_recovers_legacy_url_and_credentials() -> None:
+    legacy = {
+        "gitea_host": "https://alice:token@gitea.example",
+        "gitea_repo": "team/repo.git",
+    }
+    project = SimpleNamespace(
+        source_repo_url="https://gitea.example/team/repo.git"
+    )
+    repository = SimpleNamespace(worktree_origin=lambda: "")
+    source_url, username, password = _migration_source(
+        project, repository, legacy
+    )
+
+    assert source_url == "https://gitea.example/team/repo.git"
+    assert username == "alice"
+    assert password == "token"
+
+    source_url, _, _ = _migration_source(
+        SimpleNamespace(source_repo_url="team/repo.git"),
+        SimpleNamespace(
+            worktree_origin=lambda: "https://gitea.example/team/repo.git"
+        ),
+        {"gitea_repo": "team/repo.git", "gitea_host": ""},
+    )
+    assert source_url == "https://gitea.example/team/repo.git"
+
+
+@pytest.mark.asyncio
+async def test_local_git_worker_skips_projects_waiting_for_migration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = SimpleNamespace(id=7, user_id="u1", code_source="gitea")
+    store = SimpleNamespace(list_for_user=lambda _user_id: [project])
+    user_db = SimpleNamespace(list_user_ids=lambda: ["u1"])
+    opened: list[int] = []
+    monkeypatch.setattr(agent_board_changes, "get_agent_board_store", lambda: store)
+    monkeypatch.setattr(agent_board_changes, "get_user_db", lambda: user_db)
+    monkeypatch.setattr(
+        agent_board_changes,
+        "project_repository",
+        lambda item: opened.append(item.id),
+    )
+
+    await agent_board_changes.process_local_git_projects_once()
+
+    assert opened == []
 
 
 def test_change_routes_close_and_restore_are_idempotent(
@@ -246,6 +330,150 @@ def test_change_routes_close_and_restore_are_idempotent(
         assert restore.status_code == 200, restore.text
         assert restore.json()["state"] == "review"
     assert client.get(change_url, headers=headers).json()["lifecycle"] == "review"
+
+
+def test_gitea_project_migration_is_atomic_and_dirty_safe(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    skills = tmp_path / "skills"
+    workspace.mkdir()
+    skills.mkdir()
+    client = TestClient(create_app(workspace=workspace, skills_path=skills))
+    headers = _auth("migration-user")
+    store = get_agent_board_store()
+    user_home = get_engine().session_manager.local_user_home("migration-user")
+
+    source_worktree = tmp_path / "gitea-worktree"
+    source_worktree.mkdir()
+    _git(source_worktree, "init", "--initial-branch=main")
+    _git(source_worktree, "config", "user.name", "Gitea User")
+    _git(source_worktree, "config", "user.email", "gitea@blade.local")
+    (source_worktree / "app.txt").write_text("source\n", encoding="utf-8")
+    _git(source_worktree, "add", "app.txt")
+    _git(source_worktree, "commit", "-m", "feat: Gitea 历史")
+    _git(source_worktree, "tag", "v1")
+    source_bare = tmp_path / "gitea.git"
+    _git(tmp_path, "clone", "--bare", str(source_worktree), str(source_bare))
+
+    clean = store.create(
+        user_id="migration-user",
+        name="待迁移项目",
+        description="",
+        dir_path="/root/projects/p-clean",
+        create_mode="local",
+    )
+    clean_root = user_home / "projects" / "p-clean"
+    clean_root.parent.mkdir(parents=True, exist_ok=True)
+    _git(tmp_path, "clone", str(source_bare), str(clean_root))
+    _git(
+        clean_root,
+        "remote",
+        "set-url",
+        "origin",
+        "https://example.invalid/temporary-fork.git",
+    )
+    store.set_code_source_for_user(
+        clean.id,
+        "migration-user",
+        "gitea",
+        source_repo_url=source_bare.as_uri(),
+        expected_source="local_git",
+    )
+
+    migrated = client.post(
+        f"/api/agent-board/projects/{clean.id}/migrate-to-local-git",
+        headers=headers,
+    )
+
+    assert migrated.status_code == 200, migrated.text
+    assert migrated.json()["state"] == "migrated"
+    assert migrated.json()["ref_count"] == 2
+    clean_after = store.get_for_user(clean.id, "migration-user")
+    assert clean_after is not None
+    assert clean_after.code_source == "local_git"
+    clean_repo = LocalProjectRepository.for_project(user_home, clean_root, clean.id)
+    assert clean_repo.resolve_ref("refs/tags/v1") == _git(
+        source_worktree, "rev-parse", "v1"
+    )
+    assert _git(clean_root, "remote", "get-url", "origin") == clean_repo.file_url
+
+    repeated = client.post(
+        f"/api/agent-board/projects/{clean.id}/migrate-to-local-git",
+        headers=headers,
+    )
+    assert repeated.status_code == 200, repeated.text
+    assert repeated.json()["state"] == "already_migrated"
+
+    dirty = store.create(
+        user_id="migration-user",
+        name="有现场的项目",
+        description="",
+        dir_path="/root/projects/p-dirty",
+        create_mode="local",
+    )
+    dirty_root = user_home / "projects" / "p-dirty"
+    _git(tmp_path, "clone", str(source_bare), str(dirty_root))
+    (dirty_root / "app.txt").write_text("local draft\n", encoding="utf-8")
+    store.set_code_source_for_user(
+        dirty.id,
+        "migration-user",
+        "gitea",
+        source_repo_url=source_bare.as_uri(),
+        expected_source="local_git",
+    )
+
+    blocked = client.post(
+        f"/api/agent-board/projects/{dirty.id}/migrate-to-local-git",
+        headers=headers,
+    )
+
+    assert blocked.status_code == 409, blocked.text
+    assert blocked.json()["detail"]["state"] == "worktree_dirty"
+    blocked_sync = client.post(
+        f"/api/agent-board/projects/{dirty.id}/sync-repo",
+        headers=headers,
+    )
+    assert blocked_sync.status_code == 409
+    dirty_after = store.get_for_user(dirty.id, "migration-user")
+    assert dirty_after is not None
+    assert dirty_after.code_source == "gitea"
+    dirty_repo = LocalProjectRepository.for_project(user_home, dirty_root, dirty.id)
+    assert dirty_repo.exists()
+    assert _git(dirty_root, "remote", "get-url", "origin") == str(source_bare)
+    assert (dirty_root / "app.txt").read_text(encoding="utf-8") == "local draft\n"
+
+    diverged = store.create(
+        user_id="migration-user",
+        name="有本地提交的项目",
+        description="",
+        dir_path="/root/projects/p-diverged",
+        create_mode="local",
+    )
+    diverged_root = user_home / "projects" / "p-diverged"
+    _git(tmp_path, "clone", str(source_bare), str(diverged_root))
+    _git(diverged_root, "config", "user.name", "Local User")
+    _git(diverged_root, "config", "user.email", "local@blade.local")
+    (diverged_root / "local.txt").write_text("not pushed\n", encoding="utf-8")
+    _git(diverged_root, "add", "local.txt")
+    _git(diverged_root, "commit", "-m", "feat: 仅本地提交")
+    store.set_code_source_for_user(
+        diverged.id,
+        "migration-user",
+        "gitea",
+        source_repo_url=source_bare.as_uri(),
+        expected_source="local_git",
+    )
+
+    diverged_response = client.post(
+        f"/api/agent-board/projects/{diverged.id}/migrate-to-local-git",
+        headers=headers,
+    )
+
+    assert diverged_response.status_code == 409, diverged_response.text
+    assert diverged_response.json()["detail"]["state"] == "worktree_diverged"
+    diverged_after = store.get_for_user(diverged.id, "migration-user")
+    assert diverged_after is not None
+    assert diverged_after.code_source == "gitea"
+    assert _git(diverged_root, "remote", "get-url", "origin") == str(source_bare)
 
 
 @pytest.mark.asyncio

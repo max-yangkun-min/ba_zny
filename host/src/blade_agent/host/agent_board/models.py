@@ -37,6 +37,8 @@ class AgentBoardProject:
     status: str  # "running" | "pending" | "stopped"
     created_at: str
     updated_at: str
+    code_source: str = "local_git"  # "gitea" | "local_git"
+    source_repo_url: str = ""  # 迁移记录；切换后仍保留原 Gitea URL
     is_favorite: bool = False
 
 

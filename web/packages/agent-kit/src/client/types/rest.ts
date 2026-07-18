@@ -3908,6 +3908,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent-board/projects/{project_id}/migrate-to-local-git": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Migrate Project To Local Git */
+        post: operations["migrate_project_to_local_git_api_agent_board_projects__project_id__migrate_to_local_git_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent-board/projects/{project_id}/sessions": {
         parameters: {
             query?: never;
@@ -15104,6 +15121,37 @@ export interface operations {
         };
     };
     sync_project_repo_api_agent_board_projects__project_id__sync_repo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    migrate_project_to_local_git_api_agent_board_projects__project_id__migrate_to_local_git_post: {
         parameters: {
             query?: never;
             header?: never;

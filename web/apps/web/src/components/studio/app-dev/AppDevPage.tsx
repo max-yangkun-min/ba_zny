@@ -17,6 +17,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import {
   ArrowUpRight,
+  ArrowRightLeft,
   CalendarClock,
   CheckCircle2,
   ChevronRight,
@@ -59,7 +60,12 @@ interface AppDevProject {
   created_at: string
   updated_at: string
   is_favorite: boolean
+  code_source: "gitea" | "local_git"
   initialization_session_id?: string
+}
+
+interface MigrationResult {
+  message: string
 }
 
 interface AppDevTask {
@@ -118,6 +124,7 @@ function toProject(raw: unknown): AppDevProject | null {
     created_at: toText(item.created_at),
     updated_at: toText(item.updated_at),
     is_favorite: item.is_favorite === true || item.is_favorite === 1,
+    code_source: item.code_source === "gitea" ? "gitea" : "local_git",
     initialization_session_id: toText(item.initialization_session_id) || undefined,
   }
 }
@@ -207,6 +214,22 @@ async function updateProject(id: number, payload: { name: string; description: s
 async function deleteProject(id: number): Promise<void> {
   const resp = await apiFetchResponse(`${API}/projects/${id}`, { method: "DELETE" })
   if (!resp.ok) throw new Error("项目删除失败")
+}
+
+async function migrateProject(id: number): Promise<MigrationResult> {
+  const resp = await apiFetchResponse(`${API}/projects/${id}/migrate-to-local-git`, {
+    method: "POST",
+  })
+  const payload = await resp.json().catch(() => null)
+  if (!resp.ok) {
+    const detail = payload?.detail
+    throw new Error(
+      typeof detail === "string"
+        ? detail
+        : detail?.message || "迁移失败，请检查原代码库连接后重试",
+    )
+  }
+  return payload
 }
 
 async function setProjectFavorite(id: number, isFavorite: boolean): Promise<AppDevProject> {
@@ -988,6 +1011,17 @@ export function AppDevPage() {
     },
   })
 
+  const migrationMutation = useMutation({
+    mutationFn: migrateProject,
+    onSuccess: async (result) => {
+      await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
+      toast.success(result.message)
+    },
+    onError: (error) => {
+      toast.error(error instanceof Error ? error.message : "迁移失败")
+    },
+  })
+
   const favoriteMutation = useMutation({
     mutationFn: (payload: { id: number; isFavorite: boolean }) =>
       setProjectFavorite(payload.id, payload.isFavorite),
@@ -1052,6 +1086,16 @@ export function AppDevPage() {
     setDeletingProject(project)
   }, [])
 
+  const startProjectMigration = useCallback(
+    (project: AppDevProject) => {
+      setOpenMenuProjectId(null)
+      if (window.confirm(`将「${project.name}」迁移到本地代码库？原 Gitea 仓库会保留。`)) {
+        migrationMutation.mutate(project.id)
+      }
+    },
+    [migrationMutation],
+  )
+
 
   const selectedTemplate = useMemo(
     () => templates.find((template) => template.id === selectedTemplateId) ?? templates[0],
@@ -1109,6 +1153,11 @@ export function AppDevPage() {
 
   const openProjectDefaultConversation = useCallback(
     (projectId: number) => {
+      const project = projects.find((item) => item.id === projectId)
+      if (project?.code_source === "gitea") {
+        startProjectMigration(project)
+        return
+      }
       const latestItem = historyItemsByProjectId.get(projectId)?.[0]
       navigate(
         latestItem
@@ -1116,7 +1165,7 @@ export function AppDevPage() {
           : `/p/${projectId}/chat`,
       )
     },
-    [historyItemsByProjectId, navigate],
+    [historyItemsByProjectId, navigate, projects, startProjectMigration],
   )
 
   const showProjectPage = !detailTemplateId && factoryActiveSection === "projects"
@@ -1327,6 +1376,9 @@ export function AppDevPage() {
                     onInfo={() => {
                       setOpenMenuProjectId(null)
                       setInfoProject(project)
+                    }}
+                    onMigrate={() => {
+                      startProjectMigration(project)
                     }}
                     onFavoriteToggle={() => {
                       setOpenMenuProjectId(null)
@@ -2556,6 +2608,7 @@ function ProjectCard({
   onRename,
   onExportGit,
   onInfo,
+  onMigrate,
   onFavoriteToggle,
   onDelete,
 }: {
@@ -2568,6 +2621,7 @@ function ProjectCard({
   onRename: () => void
   onExportGit: () => void
   onInfo: () => void
+  onMigrate: () => void
   onFavoriteToggle: () => void
   onDelete: () => void
 }) {
@@ -2631,6 +2685,12 @@ function ProjectCard({
                 <Info size={14} />
                 信息
               </DropdownMenuItem>
+              {project.code_source === "gitea" ? (
+                <DropdownMenuItem onSelect={onMigrate}>
+                  <ArrowRightLeft size={14} />
+                  迁移到本地代码库
+                </DropdownMenuItem>
+              ) : null}
               <DropdownMenuItem onSelect={onFavoriteToggle}>
                 <Star size={14} fill={project.is_favorite ? "currentColor" : "none"} />
                 {project.is_favorite ? "取消收藏" : "收藏项目"}
@@ -3206,7 +3266,14 @@ function ProjectInfoDialog({ project, onClose }: { project: AppDevProject; onClo
             <InfoRow label="创建时间" value={new Date(project.created_at).toLocaleString("zh-CN")} />
             <InfoRow label="更新时间" value={new Date(project.updated_at).toLocaleString("zh-CN")} />
 
-            <InfoRow label="代码源" value={`本地 Git · ${projectSlug(project)}`} />
+            <InfoRow
+              label="代码源"
+              value={
+                project.code_source === "gitea"
+                  ? "原 Gitea 代码库（待迁移）"
+                  : `本地 Git · ${projectSlug(project)}`
+              }
+            />
           </div>
 
           {/* 会话列表 */}
