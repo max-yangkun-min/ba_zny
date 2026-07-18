@@ -17,6 +17,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import {
   ArrowUpRight,
+  ArrowRightLeft,
   CalendarClock,
   CheckCircle2,
   ChevronRight,
@@ -59,7 +60,12 @@ interface AppDevProject {
   created_at: string
   updated_at: string
   is_favorite: boolean
+  code_source: "gitea" | "local_git"
   initialization_session_id?: string
+}
+
+interface MigrationResult {
+  message: string
 }
 
 interface AppDevTask {
@@ -118,6 +124,7 @@ function toProject(raw: unknown): AppDevProject | null {
     created_at: toText(item.created_at),
     updated_at: toText(item.updated_at),
     is_favorite: item.is_favorite === true || item.is_favorite === 1,
+    code_source: item.code_source === "gitea" ? "gitea" : "local_git",
     initialization_session_id: toText(item.initialization_session_id) || undefined,
   }
 }
@@ -207,6 +214,22 @@ async function updateProject(id: number, payload: { name: string; description: s
 async function deleteProject(id: number): Promise<void> {
   const resp = await apiFetchResponse(`${API}/projects/${id}`, { method: "DELETE" })
   if (!resp.ok) throw new Error("项目删除失败")
+}
+
+async function migrateProject(id: number): Promise<MigrationResult> {
+  const resp = await apiFetchResponse(`${API}/projects/${id}/migrate-to-local-git`, {
+    method: "POST",
+  })
+  const payload = await resp.json().catch(() => null)
+  if (!resp.ok) {
+    const detail = payload?.detail
+    throw new Error(
+      typeof detail === "string"
+        ? detail
+        : detail?.message || "迁移失败，请检查原代码库连接后重试",
+    )
+  }
+  return payload
 }
 
 async function setProjectFavorite(id: number, isFavorite: boolean): Promise<AppDevProject> {
@@ -643,6 +666,7 @@ export function AppDevPage() {
   const [editName, setEditName] = useState("")
   const [editDescription, setEditDescription] = useState("")
   const [deletingProject, setDeletingProject] = useState<AppDevProject | null>(null)
+  const [migratingProject, setMigratingProject] = useState<AppDevProject | null>(null)
   const [infoProject, setInfoProject] = useState<AppDevProject | null>(null)
   const [importOpen, setImportOpen] = useState(false)
   const [projectNameInput, setProjectNameInput] = useState("")
@@ -988,6 +1012,18 @@ export function AppDevPage() {
     },
   })
 
+  const migrationMutation = useMutation({
+    mutationFn: migrateProject,
+    onSuccess: async (result) => {
+      setMigratingProject(null)
+      await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
+      toast.success(result.message)
+    },
+    onError: (error) => {
+      toast.error(error instanceof Error ? error.message : "迁移失败")
+    },
+  })
+
   const favoriteMutation = useMutation({
     mutationFn: (payload: { id: number; isFavorite: boolean }) =>
       setProjectFavorite(payload.id, payload.isFavorite),
@@ -1328,6 +1364,11 @@ export function AppDevPage() {
                       setOpenMenuProjectId(null)
                       setInfoProject(project)
                     }}
+                    onMigrate={() => {
+                      setOpenMenuProjectId(null)
+                      migrationMutation.reset()
+                      setMigratingProject(project)
+                    }}
                     onFavoriteToggle={() => {
                       setOpenMenuProjectId(null)
                       favoriteMutation.mutate({
@@ -1423,6 +1464,15 @@ export function AppDevPage() {
           isPending={deleteMutation.isPending}
           onClose={() => setDeletingProject(null)}
           onConfirm={() => deleteMutation.mutate(deletingProject.id)}
+        />
+      ) : null}
+
+      {migratingProject ? (
+        <MigrationProjectDialog
+          project={migratingProject}
+          isPending={migrationMutation.isPending}
+          onClose={() => setMigratingProject(null)}
+          onConfirm={() => migrationMutation.mutate(migratingProject.id)}
         />
       ) : null}
 
@@ -2556,6 +2606,7 @@ function ProjectCard({
   onRename,
   onExportGit,
   onInfo,
+  onMigrate,
   onFavoriteToggle,
   onDelete,
 }: {
@@ -2568,6 +2619,7 @@ function ProjectCard({
   onRename: () => void
   onExportGit: () => void
   onInfo: () => void
+  onMigrate: () => void
   onFavoriteToggle: () => void
   onDelete: () => void
 }) {
@@ -2631,6 +2683,12 @@ function ProjectCard({
                 <Info size={14} />
                 信息
               </DropdownMenuItem>
+              {project.code_source === "gitea" ? (
+                <DropdownMenuItem onSelect={onMigrate}>
+                  <ArrowRightLeft size={14} />
+                  迁移到本地代码库
+                </DropdownMenuItem>
+              ) : null}
               <DropdownMenuItem onSelect={onFavoriteToggle}>
                 <Star size={14} fill={project.is_favorite ? "currentColor" : "none"} />
                 {project.is_favorite ? "取消收藏" : "收藏项目"}
@@ -3118,6 +3176,69 @@ function DeleteProjectDialog({
   )
 }
 
+function MigrationProjectDialog({
+  project,
+  isPending,
+  onClose,
+  onConfirm,
+}: {
+  project: AppDevProject
+  isPending: boolean
+  onClose: () => void
+  onConfirm: () => void
+}) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+      <button
+        type="button"
+        aria-label="关闭迁移确认"
+        className="absolute inset-0 cursor-default"
+        disabled={isPending}
+        onClick={onClose}
+      />
+      <div className="relative w-full max-w-[560px] rounded-2xl bg-card p-8 shadow-xl">
+        <button
+          type="button"
+          onClick={onClose}
+          disabled={isPending}
+          className="absolute right-5 top-5 grid h-9 w-9 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
+          aria-label="关闭"
+        >
+          <X size={18} />
+        </button>
+        <h2 className="text-2xl font-semibold tracking-normal text-foreground">
+          迁移到本地代码库
+        </h2>
+        <p className="mt-4 text-base leading-7 text-muted-foreground">
+          系统会镜像「{project.name}」的提交、分支和标签，校验成功后再切换代码源。原 Gitea 仓库和地址会保留，PR、评论和审批状态不会迁移。
+        </p>
+        <div className="mt-5 rounded-xl border border-border bg-muted/40 px-4 py-3 text-sm leading-6 text-muted-foreground">
+          迁移前检查 → 镜像仓库 → 校验代码 → 切换代码源 → 更新工作目录 → 完成
+        </div>
+        <div className="mt-7 flex justify-end gap-3">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={isPending}
+            className="h-11 rounded-lg border border-border px-5 text-base font-medium text-muted-foreground hover:bg-accent disabled:opacity-50"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            disabled={isPending}
+            onClick={onConfirm}
+            className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-[#5b5bd6] px-6 text-base font-semibold text-white shadow-[0_4px_12px_rgba(72,72,190,0.22)] hover:bg-[#4f4fc7] disabled:opacity-60"
+          >
+            {isPending ? <Loader2 size={17} className="animate-spin" /> : <ArrowRightLeft size={17} />}
+            {isPending ? "迁移中..." : "开始迁移"}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function EmptyProjects({ onCreate }: { onCreate: () => void }) {
   return (
     <div className="flex min-h-[360px] flex-col items-center justify-center rounded-[16px] border border-dashed border-border bg-muted/30 text-center">
@@ -3206,7 +3327,14 @@ function ProjectInfoDialog({ project, onClose }: { project: AppDevProject; onClo
             <InfoRow label="创建时间" value={new Date(project.created_at).toLocaleString("zh-CN")} />
             <InfoRow label="更新时间" value={new Date(project.updated_at).toLocaleString("zh-CN")} />
 
-            <InfoRow label="代码源" value={`本地 Git · ${projectSlug(project)}`} />
+            <InfoRow
+              label="代码源"
+              value={
+                project.code_source === "gitea"
+                  ? "原 Gitea 代码库（待迁移）"
+                  : `本地 Git · ${projectSlug(project)}`
+              }
+            />
           </div>
 
           {/* 会话列表 */}

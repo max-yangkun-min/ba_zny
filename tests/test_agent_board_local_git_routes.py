@@ -21,6 +21,7 @@ from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_
 from blade_agent.server.routes import agent_board_changes
 from blade_agent.server.routes.agent_board import (
     _migration_git_env,
+    _migration_source_url,
     _sanitize_http_git_url,
 )
 from blade_agent.server.routes.agent_board_changes import record_task_revision
@@ -68,6 +69,21 @@ def test_inline_http_git_credentials_keep_username_but_are_not_persisted() -> No
     assert env is not None
     expected = base64.b64encode(b"alice:p@ss").decode()
     assert env["GIT_CONFIG_VALUE_0"] == f"Authorization: Basic {expected}"
+
+
+def test_relative_recorded_source_falls_back_to_worktree_origin() -> None:
+    project = SimpleNamespace(source_repo_url="team/repo.git")
+    repository = SimpleNamespace(
+        worktree_origin=lambda: "https://gitea.example/team/repo.git"
+    )
+
+    source_url = _migration_source_url(
+        project,
+        repository,
+        {"gitea_repo": "team/repo.git", "gitea_host": ""},
+    )
+
+    assert source_url == "https://gitea.example/team/repo.git"
 
 
 @pytest.mark.asyncio
