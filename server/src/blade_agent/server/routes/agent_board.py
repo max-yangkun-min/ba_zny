@@ -899,6 +899,14 @@ async def remove_project_session(
 _AUTO_RUN_STATUSES = {AgentBoardTaskStatus.TODO}
 
 
+def _should_auto_run_task(task: AgentBoardTask) -> bool:
+    return (
+        task.status in _AUTO_RUN_STATUSES
+        and task.assignee_type == "agent"
+        and not task.session_id
+    )
+
+
 async def _run_task_headless(
     *,
     project_id: int,
@@ -1005,17 +1013,14 @@ async def _maybe_auto_run_task(
         task.status,
         task.assignee_type,
     )
-    if (
-        task.status not in _AUTO_RUN_STATUSES
-        or task.assignee_type != "agent"
-        or task.session_id
-    ):
+    if not _should_auto_run_task(task):
         return
     store = get_agent_board_store()
     project = store.get_for_user(project_id, user_id)
     if not project:
         logger.warning("[agent-board] project not found for user %s", user_id)
         return
+    _ensure_local_git_source(project)
     engine = get_engine()
     solution_id, biz_role_id = _task_execution_solution(task)
     session_id = engine.create_session(
@@ -1122,6 +1127,7 @@ async def request_board_task_rework(
     user_id: str = Depends(get_current_user_id),
 ):
     project = _get_project_or_404(project_id, user_id)
+    _ensure_local_git_source(project)
     comment = req.message.strip()
     if not comment:
         raise HTTPException(400, "返工说明不能为空")
@@ -1222,7 +1228,7 @@ async def create_board_task(
     req: CreateBoardTaskRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    _get_project_or_404(project_id, user_id)
+    project = _get_project_or_404(project_id, user_id)
     title = req.title.strip()
     if not title:
         raise HTTPException(400, "任务标题不能为空")
@@ -1261,6 +1267,13 @@ async def create_board_task(
         if session is None or session.user_id != user_id:
             raise HTTPException(403, "session 不属于当前用户")
 
+    if (
+        req.assignee_type == "agent"
+        and status in _AUTO_RUN_STATUSES
+        and not req.session_id
+    ):
+        _ensure_local_git_source(project)
+
     origin_session_id: str | None = None
     raw_origin = (req.origin_session_id or "").strip()
     if raw_origin:
@@ -1297,7 +1310,7 @@ async def update_board_task(
     req: UpdateBoardTaskRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    _get_project_or_404(project_id, user_id)
+    project = _get_project_or_404(project_id, user_id)
     store = get_agent_board_store()
     current_task = store.get_task(task_id, project_id)
     if not current_task:
@@ -1311,6 +1324,20 @@ async def update_board_task(
 
     if assignee_type == "user":
         status = AgentBoardTaskStatus.TODO
+
+    next_assignee_type = assignee_type or current_task.assignee_type
+    next_status = status or current_task.status
+    next_session_id = current_task.session_id
+    if req.clear_session_id:
+        next_session_id = None
+    elif "session_id" in payload:
+        next_session_id = req.session_id
+    if (
+        next_assignee_type == "agent"
+        and next_status in _AUTO_RUN_STATUSES
+        and not next_session_id
+    ):
+        _ensure_local_git_source(project)
 
     updates: dict[str, object] = {}
     if "title" in payload:
