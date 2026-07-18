@@ -29,13 +29,14 @@
   - 新增 merge_requested 任务事件和幂等键
   - 实现主会话选择、排队、重启补偿和状态反馈
   - 合并消息携带冻结 head SHA
+  - 关闭变更后停止投递历史排队请求并拒绝新请求
   - main 更新后协调任务 done
   - _需求：4、5_
 
 - [x] 6. 实现关闭、恢复和评审事件
   - 关闭前创建 archive ref
   - 新增 close/restore API
-  - 分离 review_comment 与 rework_requested
+  - 分离 review_comment 与 rework_requested，并保留用户 actor
   - _需求：3、6_
 
 - [x] 7. 改造智能体提示词、Skill 和 CLI

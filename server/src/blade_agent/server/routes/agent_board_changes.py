@@ -283,6 +283,8 @@ async def process_local_git_projects_once() -> None:
                     continue
                 head_sha = str(revision.get("head_sha") or "")
                 if not head_sha or not repo.is_ancestor(head_sha, main_sha):
+                    if _is_change_closed(project.id, task.id):
+                        continue
                     request = _latest_event_payload(
                         project.id, task.id, "merge_requested"
                     )
@@ -416,6 +418,8 @@ async def request_project_change_merge(
     task = store.get_task(task_id, project_id)
     if task is None:
         raise HTTPException(404, "任务不存在")
+    if _is_change_closed(project_id, task_id):
+        raise HTTPException(409, "变更已关闭，请先恢复后再合并")
     revision = _current_revision(project, task)
     repo = project_repository(project)
     main_sha = repo.resolve_ref("refs/heads/main")

@@ -201,6 +201,7 @@ git -C work switch task/<task_id> 2>/dev/null \
 7. 不 force push。
 
 主智能体可以拒绝或请求返工，理由记录 Agent Board。
+用户提交的普通评审评论写入 `review_comment` 事件并显式设置 `actor=user`；它只参与评审讨论，不触发任务会话。明确的返工请求继续使用独立 `rework_requested` 事件。
 
 ## 8. 持久合并请求
 
@@ -212,6 +213,8 @@ UI merge endpoint：
 4. 尝试投递到 origin/main conversation session；
 5. 没有会话或会话繁忙时保留事件，返回 queued；
 6. dispatcher 在会话可用、服务启动和任务查询时重试未完成请求。
+
+dispatcher 在重试前检查最新关闭/恢复事件；处于 closed 的变更不再投递历史 `merge_requested`。merge endpoint 对 closed 状态返回冲突，用户恢复变更后才能重新请求。
 
 现有内存 `pending_user_messages` 只作为正在运行 turn 的即时 append，不作为业务请求持久化层。
 

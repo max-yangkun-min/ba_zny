@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import subprocess
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from auth_test_utils import get_current_auth_harness
@@ -10,6 +12,7 @@ from blade_agent.host.agent_board.models import AgentBoardTaskStatus
 from blade_agent.host.agent_board.local_git import revision_ref
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_agent_board_store, get_user_db
+from blade_agent.server.routes import agent_board_changes
 from blade_agent.server.routes.agent_board_changes import record_task_revision
 from blade_agent.server.routes.agent_board_changes import project_repository
 
@@ -35,7 +38,9 @@ def _auth(user_id: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def test_change_routes_close_and_restore_are_idempotent(tmp_path: Path) -> None:
+def test_change_routes_close_and_restore_are_idempotent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     workspace = tmp_path / "workspace"
     skills = tmp_path / "skills"
     workspace.mkdir()
@@ -102,6 +107,19 @@ def test_change_routes_close_and_restore_are_idempotent(tmp_path: Path) -> None:
     ]
     assert len(revision_events) == 2
 
+    comment = client.post(
+        f"/api/agent-board/projects/{project_id}/board-tasks/{task.id}/comments",
+        headers=headers,
+        json={"message": "请补充测试说明"},
+    )
+    assert comment.status_code == 200, comment.text
+    review_event = next(
+        event
+        for event in reversed(store.list_task_events(project_id, task.id))
+        if event.kind == "review_comment"
+    )
+    assert review_event.actor == "user"
+
     for linked_session in store.list_sessions(project_id):
         store.remove_session(project_id, linked_session.session_id)
     for _ in range(2):
@@ -120,6 +138,19 @@ def test_change_routes_close_and_restore_are_idempotent(tmp_path: Path) -> None:
         assert close.status_code == 200, close.text
         assert close.json()["state"] == "closed"
     assert client.get(change_url, headers=headers).json()["lifecycle"] == "closed"
+    assert client.post(f"{change_url}/merge", headers=headers).status_code == 409
+
+    dispatched_task_ids: list[int] = []
+
+    async def capture_dispatch(*args):  # noqa: ANN002, ANN202
+        dispatched_task_ids.append(args[1].id)
+        return "delivered"
+
+    monkeypatch.setattr(
+        agent_board_changes, "_dispatch_merge_request", capture_dispatch
+    )
+    asyncio.run(agent_board_changes.process_local_git_projects_once())
+    assert task.id not in dispatched_task_ids
 
     for _ in range(2):
         restore = client.post(f"{change_url}/restore", headers=headers)

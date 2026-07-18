@@ -904,6 +904,7 @@ async def add_board_task_comment(
         kind="review_comment",
         description=comment,
         payload_json=json.dumps({"message": comment}, ensure_ascii=False),
+        actor="user",
         created_at=now,
     )
     return _task_payload(task)
