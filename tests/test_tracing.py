@@ -174,6 +174,30 @@ async def test_tracing_llm_client_injects_headers_and_callbacks() -> None:
 
 
 @pytest.mark.asyncio
+async def test_tracing_llm_client_refreshes_session_header_when_preserving_trace_headers() -> None:
+    provider = _RecordingTracingProvider()
+    inner = _FakeLLM()
+    inner._preserve_trace_headers = True
+    client = TracingLLMClient(inner, provider)
+
+    await client.complete(
+        [{"role": "user", "content": "hello"}],
+        config=LLMRequestConfig(
+            extra_headers={
+                "X-Session-ID": "stale-session",
+                "X-Trace-Session-Id": "session-1",
+                "X-Trace-Chat-Run-Id": "chat-1",
+                "X-Trace-Loop-Name": "root",
+            }
+        ),
+    )
+
+    headers = inner.complete_calls[0]["config"].extra_headers
+    assert headers["X-Session-ID"] == "session-1"
+    assert headers["X-Trace-Session-Id"] == "session-1"
+
+
+@pytest.mark.asyncio
 async def test_tracing_llm_client_reports_errors_and_remains_fail_open() -> None:
     provider = _RecordingTracingProvider()
     inner = _FakeLLM(error=RuntimeError("boom"))

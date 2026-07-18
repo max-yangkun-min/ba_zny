@@ -111,6 +111,8 @@ class TracingLLMClient:
         if inner_wants_trace_headers:
             inner_headers = dict(outbound_headers)
             inner_headers.update(existing_headers)
+            if session_id:
+                inner_headers[SESSION_ID_HEADER] = session_id
 
         if inner_headers:
             if config is None:
