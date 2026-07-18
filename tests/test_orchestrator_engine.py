@@ -582,6 +582,7 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     assert pending_title["first_user_input"] == "hello"
     assert pending_title["first_assistant_output"] == "assistant-output"
     assert set(pending_title["trace_context"]) == {
+        "X-Session-ID",
         "X-Trace-Chat-Run-Id",
         "X-Trace-Loop-Name",
         "X-Trace-Session-Id",
