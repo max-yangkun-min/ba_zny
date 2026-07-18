@@ -666,7 +666,6 @@ export function AppDevPage() {
   const [editName, setEditName] = useState("")
   const [editDescription, setEditDescription] = useState("")
   const [deletingProject, setDeletingProject] = useState<AppDevProject | null>(null)
-  const [migratingProject, setMigratingProject] = useState<AppDevProject | null>(null)
   const [infoProject, setInfoProject] = useState<AppDevProject | null>(null)
   const [importOpen, setImportOpen] = useState(false)
   const [projectNameInput, setProjectNameInput] = useState("")
@@ -1015,7 +1014,6 @@ export function AppDevPage() {
   const migrationMutation = useMutation({
     mutationFn: migrateProject,
     onSuccess: async (result) => {
-      setMigratingProject(null)
       await queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
       toast.success(result.message)
     },
@@ -1091,8 +1089,9 @@ export function AppDevPage() {
   const startProjectMigration = useCallback(
     (project: AppDevProject) => {
       setOpenMenuProjectId(null)
-      migrationMutation.reset()
-      setMigratingProject(project)
+      if (window.confirm(`将「${project.name}」迁移到本地代码库？原 Gitea 仓库会保留。`)) {
+        migrationMutation.mutate(project.id)
+      }
     },
     [migrationMutation],
   )
@@ -1217,14 +1216,7 @@ export function AppDevPage() {
             favoriteProjects={favoriteProjects}
             active={factoryActiveSection}
             onOpenProject={openProjectDefaultConversation}
-            onOpenHistoryItem={(projectId, item) => {
-              const project = projects.find((candidate) => candidate.id === projectId)
-              if (project?.code_source === "gitea") {
-                startProjectMigration(project)
-                return
-              }
-              navigate(`/p/${projectId}/chat/${item.session_id}${item.anchor_turn_id ? `?turn=${encodeURIComponent(item.anchor_turn_id)}` : "?focus=start"}`)
-            }}
+            onOpenHistoryItem={(projectId, item) => navigate(`/p/${projectId}/chat/${item.session_id}${item.anchor_turn_id ? `?turn=${encodeURIComponent(item.anchor_turn_id)}` : "?focus=start"}`)}
             onOpenHome={openFactoryHome}
             onOpenProjects={openProjectsPage}
             onOpenTemplates={openTemplatesPage}
@@ -1253,7 +1245,6 @@ export function AppDevPage() {
               templatesLoading={hubTemplatesQuery.isLoading}
               templatesError={hubTemplatesQuery.isError}
               projects={projects}
-              onMigrationRequired={startProjectMigration}
               runningProjects={runningProjects}
               reviewCount={reviewCount}
               onSelectTemplate={setSelectedTemplateId}
@@ -1487,15 +1478,6 @@ export function AppDevPage() {
         />
       ) : null}
 
-      {migratingProject ? (
-        <MigrationProjectDialog
-          project={migratingProject}
-          isPending={migrationMutation.isPending}
-          onClose={() => setMigratingProject(null)}
-          onConfirm={() => migrationMutation.mutate(migratingProject.id)}
-        />
-      ) : null}
-
       {infoProject ? (
         <ProjectInfoDialog project={infoProject} onClose={() => setInfoProject(null)} />
       ) : null}
@@ -1533,7 +1515,6 @@ function SoftwareFactoryTemplateCenter({
   templatesLoading,
   templatesError,
   projects,
-  onMigrationRequired,
   runningProjects,
   reviewCount,
   onSelectTemplate,
@@ -1547,7 +1528,6 @@ function SoftwareFactoryTemplateCenter({
   templatesLoading: boolean
   templatesError: boolean
   projects: AppDevProject[]
-  onMigrationRequired: (project: AppDevProject) => void
   runningProjects: number
   reviewCount: number
   onSelectTemplate: (id: string) => void
@@ -1585,10 +1565,6 @@ function SoftwareFactoryTemplateCenter({
         let sessionId: string
         let bootstrapStarted = false
         if (project) {
-          if (project.code_source === "gitea") {
-            onMigrationRequired(project)
-            throw new Error("请先将项目迁移到本地代码库")
-          }
           targetProject = project
           sessionId = await createProjectConversation(project.id, draftText)
         } else {
@@ -1640,7 +1616,7 @@ function SoftwareFactoryTemplateCenter({
         setIsPreparingTarget(false)
       }
     },
-    [composerAttachments, onMigrationRequired, selectedProject],
+    [composerAttachments, selectedProject],
   )
 
   const handleComposerSend = useCallback(
@@ -1723,11 +1699,6 @@ function SoftwareFactoryTemplateCenter({
               type="button"
               onClick={() => {
                 preparedTargetRef.current = null
-                if (project.code_source === "gitea") {
-                  setProjectMenuOpen(false)
-                  onMigrationRequired(project)
-                  return
-                }
                 setSelectedProjectId(project.id)
                 setProjectMenuOpen(false)
               }}
@@ -3200,69 +3171,6 @@ function DeleteProjectDialog({
           >
             {isPending ? <Loader2 size={17} className="animate-spin" /> : <Trash2 size={17} />}
             删除项目
-          </button>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-function MigrationProjectDialog({
-  project,
-  isPending,
-  onClose,
-  onConfirm,
-}: {
-  project: AppDevProject
-  isPending: boolean
-  onClose: () => void
-  onConfirm: () => void
-}) {
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <button
-        type="button"
-        aria-label="关闭迁移确认"
-        className="absolute inset-0 cursor-default"
-        disabled={isPending}
-        onClick={onClose}
-      />
-      <div className="relative w-full max-w-[560px] rounded-2xl bg-card p-8 shadow-xl">
-        <button
-          type="button"
-          onClick={onClose}
-          disabled={isPending}
-          className="absolute right-5 top-5 grid h-9 w-9 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
-          aria-label="关闭"
-        >
-          <X size={18} />
-        </button>
-        <h2 className="text-2xl font-semibold tracking-normal text-foreground">
-          迁移到本地代码库
-        </h2>
-        <p className="mt-4 text-base leading-7 text-muted-foreground">
-          系统会镜像「{project.name}」的提交、分支和标签，校验成功后再切换代码源。原 Gitea 仓库和地址会保留，PR、评论和审批状态不会迁移。
-        </p>
-        <div className="mt-5 rounded-xl border border-border bg-muted/40 px-4 py-3 text-sm leading-6 text-muted-foreground">
-          迁移前检查 → 镜像仓库 → 校验代码 → 切换代码源 → 更新工作目录 → 完成
-        </div>
-        <div className="mt-7 flex justify-end gap-3">
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={isPending}
-            className="h-11 rounded-lg border border-border px-5 text-base font-medium text-muted-foreground hover:bg-accent disabled:opacity-50"
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            disabled={isPending}
-            onClick={onConfirm}
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-[#5b5bd6] px-6 text-base font-semibold text-white shadow-[0_4px_12px_rgba(72,72,190,0.22)] hover:bg-[#4f4fc7] disabled:opacity-60"
-          >
-            {isPending ? <Loader2 size={17} className="animate-spin" /> : <ArrowRightLeft size={17} />}
-            {isPending ? "迁移中..." : "开始迁移"}
           </button>
         </div>
       </div>

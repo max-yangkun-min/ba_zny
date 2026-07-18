@@ -623,42 +623,33 @@ async def sync_project_repo(
     return asdict(result)
 
 
-def _migration_source_url(
+def _migration_source(
     project: AgentBoardProject,
     repository: LocalProjectRepository,
     legacy: dict[str, str],
-) -> str:
+) -> tuple[str, str, str]:
+    repo = legacy.get("gitea_repo", "").strip()
+    host = legacy.get("gitea_host", "").strip().rstrip("/")
+    repo_is_absolute = bool(urlparse(repo).scheme) or repo.startswith("git@")
+    legacy_url = f"{host}/{repo}" if host and repo and not repo_is_absolute else repo
+    legacy_source, legacy_username, legacy_password = _sanitize_git_url(legacy_url)
+
     recorded = project.source_repo_url.strip()
     if recorded and (
         bool(urlparse(recorded).scheme)
         or Path(recorded).is_absolute()
         or recorded.startswith("git@")
     ):
-        return recorded
-    repo = legacy.get("gitea_repo", "").strip()
-    if not repo:
-        return ""
-    if repo.startswith(("http://", "https://", "ssh://", "git@")):
-        return repo
-    host = legacy.get("gitea_host", "").strip().rstrip("/")
-    if host:
-        return f"{host}/{repo}"
+        source, username, password = _sanitize_git_url(recorded)
+        if source == legacy_source and not password:
+            return source, legacy_username or username, legacy_password
+        return source, username, password
+    if legacy_source:
+        return legacy_source, legacy_username, legacy_password
     origin = repository.worktree_origin()
     if origin and not origin.startswith("file://"):
-        return origin
-    return ""
-
-
-def _legacy_auth_source_url(legacy: dict[str, str]) -> str:
-    repo = legacy.get("gitea_repo", "").strip()
-    host = legacy.get("gitea_host", "").strip().rstrip("/")
-    if (
-        repo
-        and not repo.startswith(("http://", "https://", "ssh://", "git@"))
-        and host
-    ):
-        return f"{host}/{repo}"
-    return repo
+        return _sanitize_git_url(origin)
+    return "", "", ""
 
 
 def _migration_git_env(
@@ -699,7 +690,7 @@ def _migration_git_env(
     return env
 
 
-def _sanitize_http_git_url(source_url: str) -> tuple[str, str, str]:
+def _sanitize_git_url(source_url: str) -> tuple[str, str, str]:
     """Remove URL userinfo before persisting the migration record."""
     parsed = urlsplit(source_url)
     if not parsed.scheme or (
@@ -750,19 +741,11 @@ async def migrate_project_to_local_git(
         raise HTTPException(409, "当前项目不是可迁移的 Gitea 项目")
 
     legacy = store.get_legacy_gitea_details(project.id, user_id)
-    raw_source_url = _migration_source_url(project, repository, legacy)
-    if not raw_source_url:
-        raise HTTPException(409, "未找到项目原 Gitea 仓库地址")
-    source_url, inline_username, inline_password = _sanitize_http_git_url(
-        raw_source_url
+    source_url, inline_username, inline_password = _migration_source(
+        project, repository, legacy
     )
-    if not inline_password:
-        legacy_url, legacy_username, legacy_password = _sanitize_http_git_url(
-            _legacy_auth_source_url(legacy)
-        )
-        if legacy_url == source_url and (legacy_username or legacy_password):
-            inline_username = legacy_username
-            inline_password = legacy_password
+    if not source_url:
+        raise HTTPException(409, "未找到项目原 Gitea 仓库地址")
     env = _migration_git_env(
         source_url,
         user_id,
@@ -878,8 +861,7 @@ async def register_project_session(
     req: RegisterSessionRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    project = _get_project_or_404(project_id, user_id)
-    _ensure_local_git_source(project)
+    _get_project_or_404(project_id, user_id)
     session_id = validate_linked_session_id(req.session_id)
     linked_session = get_engine().session_manager.index.get(session_id)
     if linked_session is None:
@@ -915,14 +897,6 @@ async def remove_project_session(
 
 
 _AUTO_RUN_STATUSES = {AgentBoardTaskStatus.TODO}
-
-
-def _should_auto_run_task(task: AgentBoardTask) -> bool:
-    return (
-        task.status in _AUTO_RUN_STATUSES
-        and task.assignee_type == "agent"
-        and not task.session_id
-    )
 
 
 async def _run_task_headless(
@@ -1031,14 +1005,17 @@ async def _maybe_auto_run_task(
         task.status,
         task.assignee_type,
     )
-    if not _should_auto_run_task(task):
+    if (
+        task.status not in _AUTO_RUN_STATUSES
+        or task.assignee_type != "agent"
+        or task.session_id
+    ):
         return
     store = get_agent_board_store()
     project = store.get_for_user(project_id, user_id)
     if not project:
         logger.warning("[agent-board] project not found for user %s", user_id)
         return
-    _ensure_local_git_source(project)
     engine = get_engine()
     solution_id, biz_role_id = _task_execution_solution(task)
     session_id = engine.create_session(
@@ -1145,7 +1122,6 @@ async def request_board_task_rework(
     user_id: str = Depends(get_current_user_id),
 ):
     project = _get_project_or_404(project_id, user_id)
-    _ensure_local_git_source(project)
     comment = req.message.strip()
     if not comment:
         raise HTTPException(400, "返工说明不能为空")
@@ -1246,7 +1222,7 @@ async def create_board_task(
     req: CreateBoardTaskRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    project = _get_project_or_404(project_id, user_id)
+    _get_project_or_404(project_id, user_id)
     title = req.title.strip()
     if not title:
         raise HTTPException(400, "任务标题不能为空")
@@ -1285,13 +1261,6 @@ async def create_board_task(
         if session is None or session.user_id != user_id:
             raise HTTPException(403, "session 不属于当前用户")
 
-    if (
-        req.assignee_type == "agent"
-        and status in _AUTO_RUN_STATUSES
-        and not req.session_id
-    ):
-        _ensure_local_git_source(project)
-
     origin_session_id: str | None = None
     raw_origin = (req.origin_session_id or "").strip()
     if raw_origin:
@@ -1328,7 +1297,7 @@ async def update_board_task(
     req: UpdateBoardTaskRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    project = _get_project_or_404(project_id, user_id)
+    _get_project_or_404(project_id, user_id)
     store = get_agent_board_store()
     current_task = store.get_task(task_id, project_id)
     if not current_task:
@@ -1342,20 +1311,6 @@ async def update_board_task(
 
     if assignee_type == "user":
         status = AgentBoardTaskStatus.TODO
-
-    next_assignee_type = assignee_type or current_task.assignee_type
-    next_status = status or current_task.status
-    next_session_id = current_task.session_id
-    if req.clear_session_id:
-        next_session_id = None
-    elif "session_id" in payload:
-        next_session_id = req.session_id
-    if (
-        next_assignee_type == "agent"
-        and next_status in _AUTO_RUN_STATUSES
-        and not next_session_id
-    ):
-        _ensure_local_git_source(project)
 
     updates: dict[str, object] = {}
     if "title" in payload:

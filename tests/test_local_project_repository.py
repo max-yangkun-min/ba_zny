@@ -236,7 +236,6 @@ def test_gitea_migration_mirrors_heads_tags_and_retries(tmp_path: Path) -> None:
     git(source_worktree, "commit", "-m", "feat: 初始版本")
     git(source_worktree, "tag", "v1.0.0")
     git(source_worktree, "branch", "release")
-    git(source_worktree, "branch", "task/123")
     source_bare = tmp_path / "gitea.git"
     git(tmp_path, "clone", "--bare", str(source_worktree), str(source_bare))
 
@@ -249,7 +248,7 @@ def test_gitea_migration_mirrors_heads_tags_and_retries(tmp_path: Path) -> None:
 
     assert first.created is True
     assert first.default_branch == "main"
-    assert first.ref_count == 4
+    assert first.ref_count == 3
     assert repository.resolve_ref("refs/heads/develop") == git(
         source_worktree, "rev-parse", "develop"
     )
@@ -259,11 +258,6 @@ def test_gitea_migration_mirrors_heads_tags_and_retries(tmp_path: Path) -> None:
     assert repository.resolve_ref("refs/tags/v1.0.0") == git(
         source_worktree, "rev-parse", "v1.0.0"
     )
-    assert repository.resolve_ref("refs/heads/task/123", required=False) == ""
-    assert repository.resolve_ref("refs/blade/imported/heads/task/123") == git(
-        source_worktree, "rev-parse", "task/123"
-    )
-    assert repository.list_task_branches() == {}
     assert repository.resolve_ref("refs/heads/main") == git(
         source_worktree, "rev-parse", "develop"
     )
@@ -295,12 +289,13 @@ def test_gitea_migration_mirrors_heads_tags_and_retries(tmp_path: Path) -> None:
     assert repository.resolve_ref("refs/tags/v1.1.0") == git(
         source_worktree, "rev-parse", "v1.1.0"
     )
-    assert repository.resolve_ref("refs/blade/imported/heads/task/123") == git(
-        source_worktree, "rev-parse", "task/123"
-    )
-    assert repository.list_task_branches() == {}
     assert repository.resolve_ref("refs/heads/release", required=False) == ""
     assert repository.resolve_ref("refs/tags/v1.0.0", required=False) == ""
+
+    git(source_worktree, "branch", "task/123")
+    git(source_worktree, "push", source_bare.as_uri(), "task/123")
+    with pytest.raises(LocalGitError, match="请先重命名"):
+        repository.migrate_from(source_bare.as_uri())
 
 
 def test_gitea_migration_does_not_touch_dirty_worktree(tmp_path: Path) -> None:
