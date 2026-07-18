@@ -551,6 +551,7 @@ async def test_engine_queues_and_finalizes_title_and_memory(
 
     async def fake_memory_manager_run(self, context):
         captured["memory_manager_llm"] = self._llm
+        captured["memory_manager_config"] = self._config
         captured["memory_manager_context"] = context
         return MemoryManagerResult(
             actions=[{"tool": "finish"}], finish_reason="done", tool_calls=1
@@ -623,6 +624,7 @@ async def test_engine_queues_and_finalizes_title_and_memory(
     assert captured["title_trace_context"] == pending_refresh["trace_context"]
     assert captured["conversation_excerpt"] == pending_refresh["conversation_excerpt"]
     assert captured["memory_manager_llm"] is engine._llm
+    assert captured["memory_manager_config"].extra_headers["X-Session-ID"] == session_id
     manager_context = captured["memory_manager_context"]
     assert manager_context.session_id == session_id
     assert manager_context.user_id == "-1"

@@ -22,6 +22,8 @@ llm-gateway 通过以下 header 识别一次评测调用的归属（详见网关
 
 from __future__ import annotations
 
+from blade_agent.core.tracing import SESSION_ID_HEADER
+
 AGENT_NAME = "blade_agent"
 ROOT_AGENT_ID = "main"
 
@@ -43,6 +45,7 @@ def build_eval_headers(
             return {"x-user-id": user_id}
         return {}
     h: dict[str, str] = {
+        SESSION_ID_HEADER: session_id,
         "x-eval-session-id": session_id,
         "x-eval-agent-id": agent_id or ROOT_AGENT_ID,
         "x-eval-agent-name": agent_name,
