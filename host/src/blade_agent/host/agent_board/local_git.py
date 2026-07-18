@@ -13,6 +13,8 @@ from pathlib import Path
 
 
 _TASK_BRANCH_RE = re.compile(r"^task/(?P<task_id>[1-9][0-9]*)$")
+_TASK_REF_RE = re.compile(r"^refs/heads/task/(?P<task_id>[1-9][0-9]*)$")
+_IMPORTED_TASK_REF_PREFIX = "refs/blade/imported/heads/task/"
 _ZERO_OID = "0" * 40
 _PROJECT_LOCKS: dict[Path, threading.RLock] = {}
 _PROJECT_LOCKS_GUARD = threading.Lock()
@@ -226,6 +228,7 @@ class LocalProjectRepository:
                         temp_path.as_uri(),
                         "+refs/heads/*:refs/heads/*",
                         "+refs/tags/*:refs/tags/*",
+                        "+refs/blade/imported/heads/*:refs/blade/imported/heads/*",
                     )
                     self._finish_migration(
                         source_url, source_refs, default_branch, default_sha
@@ -651,8 +654,12 @@ class LocalProjectRepository:
         default_branch: str,
         default_sha: str,
     ) -> None:
+        self._remap_imported_task_refs(source_refs)
         self.fsck()
         local_refs = self._local_mirrored_refs()
+        expected_refs = {
+            self._migration_target_ref(ref): sha for ref, sha in source_refs.items()
+        }
         main_ref = "refs/heads/main"
         source_main_sha = source_refs.get(main_ref, "")
         if (
@@ -667,12 +674,12 @@ class LocalProjectRepository:
         allowed_extra_refs = (
             {main_ref} if default_branch != "main" and not source_main_sha else set()
         )
-        missing = sorted(source_refs.keys() - local_refs.keys())
-        extra = sorted(local_refs.keys() - source_refs.keys() - allowed_extra_refs)
+        missing = sorted(expected_refs.keys() - local_refs.keys())
+        extra = sorted(local_refs.keys() - expected_refs.keys() - allowed_extra_refs)
         changed = sorted(
             ref
-            for ref in source_refs.keys() & local_refs.keys()
-            if source_refs[ref] != local_refs[ref]
+            for ref in expected_refs.keys() & local_refs.keys()
+            if expected_refs[ref] != local_refs[ref]
         )
         if missing or extra or changed:
             summary = ", ".join(
@@ -685,7 +692,7 @@ class LocalProjectRepository:
                 if part
             )
             raise LocalGitError(f"分支和标签校验失败：{summary}")
-        default_ref = f"refs/heads/{default_branch}"
+        default_ref = self._migration_target_ref(f"refs/heads/{default_branch}")
         if local_refs.get(default_ref) != default_sha:
             raise LocalGitError("本地默认分支 SHA 校验失败")
         if not source_main_sha:
@@ -697,12 +704,35 @@ class LocalProjectRepository:
         self._git("config", "blade.migrationSource", source_url)
         self._install_hooks()
 
+    @staticmethod
+    def _migration_target_ref(source_ref: str) -> str:
+        match = _TASK_REF_RE.fullmatch(source_ref)
+        if not match:
+            return source_ref
+        return f"{_IMPORTED_TASK_REF_PREFIX}{match.group('task_id')}"
+
+    def _remap_imported_task_refs(self, source_refs: dict[str, str]) -> None:
+        for source_ref, expected_sha in source_refs.items():
+            target_ref = self._migration_target_ref(source_ref)
+            if target_ref == source_ref:
+                continue
+            source_sha = self.resolve_ref(source_ref, required=False)
+            target_sha = self.resolve_ref(target_ref, required=False)
+            if source_sha:
+                if source_sha != expected_sha:
+                    raise LocalGitError(f"迁移分支 SHA 不一致: {source_ref}")
+                self._git("update-ref", target_ref, source_sha)
+                self._git("update-ref", "-d", source_ref, source_sha)
+            elif target_sha != expected_sha:
+                raise LocalGitError(f"迁移分支缺失: {source_ref}")
+
     def _local_mirrored_refs(self) -> dict[str, str]:
         output = self._git(
             "for-each-ref",
             "--format=%(objectname) %(refname)",
             "refs/heads/",
             "refs/tags/",
+            _IMPORTED_TASK_REF_PREFIX,
         )
         refs: dict[str, str] = {}
         for line in output.splitlines():
