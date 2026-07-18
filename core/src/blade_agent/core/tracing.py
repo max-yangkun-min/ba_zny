@@ -16,6 +16,7 @@ TRACE_SESSION_ID_HEADER = "X-Trace-Session-Id"
 TRACE_CHAT_RUN_ID_HEADER = "X-Trace-Chat-Run-Id"
 TRACE_LOOP_NAME_HEADER = "X-Trace-Loop-Name"
 TRACE_SOURCE_HEADER = "X-Trace-Source"
+SESSION_ID_HEADER = "X-Session-ID"
 
 
 def build_trace_headers(
@@ -100,6 +101,8 @@ class TracingLLMClient:
 
         outbound_headers = strip_trace_headers(existing_headers)
         outbound_headers.update(strip_trace_headers(provider_headers))
+        if session_id:
+            outbound_headers[SESSION_ID_HEADER] = session_id
 
         inner_wants_trace_headers = bool(
             getattr(self._inner, "_preserve_trace_headers", False)
