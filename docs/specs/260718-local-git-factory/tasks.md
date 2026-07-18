@@ -22,7 +22,7 @@
 - [x] 4. 实现任务 revision 与变更投影
   - task 完成时确定性记录 base/head/revision
   - changes API 按 Agent Board + Git 投影生命周期、可合并性、提交和 diff
-  - 冻结 review revision，防止移动分支误合并
+  - 用内部 Git ref 锚定 review revision，并在任务分支移动时自动创建下一 revision
   - _需求：2、3_
 
 - [x] 5. 实现持久化主智能体合并请求
@@ -49,6 +49,7 @@
   - 网页提交先创建任务
   - 临时 worktree 生成 task 分支提交
   - 展示目录保持 main
+  - 存在未暂存跟踪文件时拒绝发布并完整保留现场
   - _需求：7_
 
 - [x] 9. 改造前端变更体验

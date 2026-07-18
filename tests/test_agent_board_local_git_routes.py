@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from auth_test_utils import get_current_auth_harness
 from blade_agent.host.agent_board.models import AgentBoardTaskStatus
+from blade_agent.host.agent_board.local_git import revision_ref
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_agent_board_store, get_user_db
 from blade_agent.server.routes.agent_board_changes import record_task_revision
@@ -78,7 +79,28 @@ def test_change_routes_close_and_restore_are_idempotent(tmp_path: Path) -> None:
     assert revision is not None
 
     change_url = f"/api/agent-board/projects/{project_id}/changes/{task.id}"
-    assert client.get(change_url, headers=headers).json()["lifecycle"] == "review"
+    first_head = revision["head_sha"]
+    assert repository.resolve_ref(revision_ref(task.id, 1)) == first_head
+
+    (clone / "follow-up.txt").write_text("revision 2\n", encoding="utf-8")
+    _git(clone, "add", "follow-up.txt")
+    _git(clone, "commit", "-m", "feat: 补充本地变更")
+    _git(clone, "push", "origin", f"HEAD:task/{task.id}")
+    second_head = _git(clone, "rev-parse", "HEAD")
+
+    change = client.get(change_url, headers=headers)
+    assert change.status_code == 200, change.text
+    assert change.json()["lifecycle"] == "review"
+    assert change.json()["revision"] == 2
+    assert change.json()["head_sha"] == second_head
+    assert repository.resolve_ref(revision_ref(task.id, 1)) == first_head
+    assert repository.resolve_ref(revision_ref(task.id, 2)) == second_head
+    revision_events = [
+        event
+        for event in store.list_task_events(project_id, task.id)
+        if event.kind == "change_revision"
+    ]
+    assert len(revision_events) == 2
 
     for linked_session in store.list_sessions(project_id):
         store.remove_session(project_id, linked_session.session_id)

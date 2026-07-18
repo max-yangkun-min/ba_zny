@@ -11,6 +11,7 @@ from blade_agent.host.agent_board.local_git import (
     LocalProjectRepository,
     canonical_repo_path,
     container_repo_url,
+    revision_ref,
     task_branch,
 )
 
@@ -59,6 +60,7 @@ def test_repository_lifecycle_uses_frozen_task_revision(tmp_path: Path) -> None:
 
     assert revision.branch == "task/42"
     assert revision.head_sha == git(task_clone, "rev-parse", "HEAD")
+    assert repository.resolve_ref(revision_ref(42, 1)) == revision.head_sha
     assert (
         repository.mergeability(
             repository.resolve_ref("refs/heads/main"), revision.head_sha
@@ -79,6 +81,8 @@ def test_repository_lifecycle_uses_frozen_task_revision(tmp_path: Path) -> None:
     assert "later.txt" not in repository.diff(revision.base_sha, revision.head_sha)
 
     moved_revision = repository.record_revision(42, revision=2)
+    assert repository.resolve_ref(revision_ref(42, 1)) == revision.head_sha
+    assert repository.resolve_ref(revision_ref(42, 2)) == moved_revision.head_sha
     archive_ref = repository.archive_and_delete_branch(42, moved_revision.head_sha)
     assert archive_ref == "refs/blade/closed/task/42"
     assert (
@@ -170,6 +174,31 @@ def test_web_editor_publishes_staged_patch_without_moving_visible_main(
     assert repository.resolve_ref("refs/heads/task/5") == revision.head_sha
     assert (project_root / "page.txt").read_text(encoding="utf-8") == "main\n"
     assert git(project_root, "status", "--porcelain") == ""
+
+
+def test_web_editor_refuses_to_discard_unstaged_tracked_edits(
+    tmp_path: Path,
+) -> None:
+    user_home = tmp_path / "user"
+    project_root = user_home / "projects" / "demo"
+    project_root.mkdir(parents=True)
+    (project_root / "page.txt").write_text("main\n", encoding="utf-8")
+    (project_root / "notes.txt").write_text("saved\n", encoding="utf-8")
+    repository = LocalProjectRepository.for_project(user_home, project_root, 11)
+    repository.bootstrap()
+
+    (project_root / "page.txt").write_text("staged\n", encoding="utf-8")
+    git(project_root, "add", "page.txt")
+    (project_root / "notes.txt").write_text("local draft\n", encoding="utf-8")
+
+    with pytest.raises(LocalGitError, match="未暂存"):
+        repository.publish_staged_changes(6, "feat: 网页编辑")
+
+    assert (project_root / "page.txt").read_text(encoding="utf-8") == "staged\n"
+    assert (project_root / "notes.txt").read_text(encoding="utf-8") == "local draft\n"
+    assert repository.resolve_ref("refs/heads/task/6", required=False) == ""
+    assert git(project_root, "diff", "--cached", "--name-only") == "page.txt"
+    assert git(project_root, "diff", "--name-only") == "notes.txt"
 
 
 def test_missing_visible_directory_is_rebuilt_from_main(tmp_path: Path) -> None:

@@ -50,9 +50,32 @@ def record_task_revision(
     """Freeze the delivered task branch tip as a durable board event."""
     store = get_agent_board_store()
     revisions = _revision_events(task.project_id, task.id)
+    latest = revisions[-1] if revisions else None
+    repository = project_repository(project)
+    branch_head = repository.resolve_ref(f"refs/heads/task/{task.id}", required=False)
+    if not branch_head:
+        return latest
+    if latest and latest.get("head_sha") == branch_head:
+        try:
+            repository.anchor_revision(
+                task.id, int(latest.get("revision") or len(revisions)), branch_head
+            )
+        except (LocalGitError, TypeError, ValueError) as exc:
+            logger.warning(
+                "补建冻结 revision 引用失败: project=%s task=%s: %s",
+                project.id,
+                task.id,
+                exc,
+            )
+        return latest
+    revision_numbers = [
+        int(item["revision"])
+        for item in revisions
+        if isinstance(item.get("revision"), int)
+    ]
     try:
-        revision = project_repository(project).record_revision(
-            task.id, len(revisions) + 1
+        revision = repository.record_revision(
+            task.id, max(revision_numbers, default=0) + 1
         )
     except LocalGitError as exc:
         logger.debug(
@@ -67,13 +90,22 @@ def record_task_revision(
         project_id=task.project_id,
         task_id=task.id,
         session_id=task.session_id or "system",
-        source_id=f"change-revision:{revision.head_sha}",
+        source_id=f"change-revision:{revision.revision}:{revision.head_sha}",
         kind="change_revision",
         description=f"已交付变更 revision {revision.revision}",
         payload_json=json.dumps(payload, ensure_ascii=False),
         actor="system",
     )
     return payload
+
+
+def _current_revision(
+    project: AgentBoardProject, task: AgentBoardTask
+) -> dict[str, Any]:
+    revision = record_task_revision(project, task)
+    if revision is None:
+        raise HTTPException(404, "该任务还没有可评审的代码变更")
+    return revision
 
 
 def _project_or_404(project_id: int, user_id: str) -> AgentBoardProject:
@@ -98,13 +130,6 @@ def _revision_events(project_id: int, task_id: int) -> list[dict[str, Any]]:
         for event in events
         if event.kind == "change_revision"
     ]
-
-
-def _latest_revision(project_id: int, task_id: int) -> dict[str, Any]:
-    revisions = _revision_events(project_id, task_id)
-    if not revisions:
-        raise HTTPException(404, "该任务还没有可评审的代码变更")
-    return revisions[-1]
 
 
 def _latest_event_payload(
@@ -132,7 +157,7 @@ def _change_payload(
     project: AgentBoardProject, task: AgentBoardTask
 ) -> dict[str, Any] | None:
     try:
-        revision = _latest_revision(project.id, task.id)
+        revision = _current_revision(project, task)
     except HTTPException:
         return None
     repo = project_repository(project)
@@ -251,10 +276,12 @@ async def process_local_git_projects_once() -> None:
             except (LocalGitError, OSError):
                 continue
             for task in store.list_tasks(project.id):
-                revisions = _revision_events(project.id, task.id)
-                if not revisions or task.status.value in {"done", "archive"}:
+                if task.status.value in {"done", "archive"}:
                     continue
-                head_sha = str(revisions[-1].get("head_sha") or "")
+                revision = record_task_revision(project, task)
+                if revision is None:
+                    continue
+                head_sha = str(revision.get("head_sha") or "")
                 if not head_sha or not repo.is_ancestor(head_sha, main_sha):
                     request = _latest_event_payload(
                         project.id, task.id, "merge_requested"
@@ -267,9 +294,7 @@ async def process_local_git_projects_once() -> None:
                         and request.get("head_sha") == head_sha
                         and not (dispatched and dispatched.get("head_sha") == head_sha)
                     ):
-                        state = await _dispatch_merge_request(
-                            project, task, revisions[-1]
-                        )
+                        state = await _dispatch_merge_request(project, task, revision)
                         if state == "delivered":
                             _mark_merge_dispatched(task, head_sha)
                     continue
@@ -367,7 +392,10 @@ async def get_project_change_diff(
     user_id: str = Depends(get_current_user_id),
 ):
     project = _project_or_404(project_id, user_id)
-    revision = _latest_revision(project_id, task_id)
+    task = get_agent_board_store().get_task(task_id, project_id)
+    if task is None:
+        raise HTTPException(404, "任务不存在")
+    revision = _current_revision(project, task)
     try:
         diff = project_repository(project).diff(
             revision["base_sha"], revision["head_sha"]
@@ -388,7 +416,7 @@ async def request_project_change_merge(
     task = store.get_task(task_id, project_id)
     if task is None:
         raise HTTPException(404, "任务不存在")
-    revision = _latest_revision(project_id, task_id)
+    revision = _current_revision(project, task)
     repo = project_repository(project)
     main_sha = repo.resolve_ref("refs/heads/main")
     if repo.is_ancestor(revision["head_sha"], main_sha):
@@ -418,7 +446,10 @@ async def close_project_change(
     user_id: str = Depends(get_current_user_id),
 ):
     project = _project_or_404(project_id, user_id)
-    revision = _latest_revision(project_id, task_id)
+    task = get_agent_board_store().get_task(task_id, project_id)
+    if task is None:
+        raise HTTPException(404, "任务不存在")
+    revision = _current_revision(project, task)
     try:
         archive_ref = project_repository(project).archive_and_delete_branch(
             task_id, revision["head_sha"]

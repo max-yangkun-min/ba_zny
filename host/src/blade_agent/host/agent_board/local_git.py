@@ -43,6 +43,12 @@ def task_branch(task_id: int) -> str:
     return f"task/{task_id}"
 
 
+def revision_ref(task_id: int, revision: int) -> str:
+    if task_id <= 0 or revision <= 0:
+        raise ValueError("task_id and revision must be positive")
+    return f"refs/blade/revisions/task/{task_id}/{revision}"
+
+
 def canonical_repo_path(user_home: Path, project_id: int) -> Path:
     if project_id <= 0:
         raise ValueError("project_id must be positive")
@@ -154,21 +160,49 @@ class LocalProjectRepository:
             }
 
     def record_revision(self, task_id: int, revision: int = 1) -> ChangeRevision:
-        branch = task_branch(task_id)
-        head = self.resolve_ref(f"refs/heads/{branch}")
-        main = self.resolve_ref("refs/heads/main")
-        base = self._git("merge-base", main, head).strip()
-        ahead = int(self._git("rev-list", "--count", f"{main}..{head}").strip())
-        if ahead <= 0:
-            raise LocalGitError("任务分支没有可交付的新提交")
+        with _project_lock(self.repo_path):
+            branch = task_branch(task_id)
+            head = self.resolve_ref(f"refs/heads/{branch}")
+            main = self.resolve_ref("refs/heads/main")
+            base = self._git("merge-base", main, head).strip()
+            ahead = int(self._git("rev-list", "--count", f"{main}..{head}").strip())
+            if ahead <= 0:
+                raise LocalGitError("任务分支没有可交付的新提交")
+            self.anchor_revision(task_id, revision, head)
         return ChangeRevision(
             branch=branch, base_sha=base, head_sha=head, revision=revision
         )
+
+    def anchor_revision(self, task_id: int, revision: int, head_sha: str) -> str:
+        """Keep a frozen revision reachable even if its task branch moves."""
+        frozen_ref = revision_ref(task_id, revision)
+        with _project_lock(self.repo_path):
+            self._verify_commit(head_sha)
+            existing = self.resolve_ref(frozen_ref, required=False)
+            if existing and existing != head_sha:
+                raise LocalGitError("冻结 revision 已指向另一个提交")
+            if not existing:
+                self._git("update-ref", frozen_ref, head_sha, _ZERO_OID)
+        return frozen_ref
 
     def publish_staged_changes(self, task_id: int, message: str) -> ChangeRevision:
         """Publish the visible worktree's staged patch on a new task branch."""
         branch = task_branch(task_id)
         with _project_lock(self.repo_path):
+            unstaged = self._run_git(
+                ["diff", "--quiet", "--ignore-submodules"],
+                cwd=self.project_root,
+                git_dir=False,
+                check=False,
+            )
+            if unstaged.returncode == 1:
+                raise LocalGitError(
+                    "项目中还有未暂存的已跟踪文件修改；请先暂存或还原后再发布"
+                )
+            if unstaged.returncode != 0:
+                raise LocalGitError(
+                    (unstaged.stderr or unstaged.stdout).strip() or "检查未暂存修改失败"
+                )
             patch_proc = self._run_git(
                 ["diff", "--cached", "--binary", "HEAD"],
                 cwd=self.project_root,

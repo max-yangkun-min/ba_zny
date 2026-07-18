@@ -36,7 +36,7 @@ flowchart LR
 ### 2.2 强不变量
 
 1. 认证用户只能访问自己的项目和仓库。
-2. 已交付 revision 使用不可变 commit SHA 标识。
+2. 已交付 revision 使用不可变 commit SHA 标识，并由 `refs/blade/revisions/task/<task_id>/<revision>` 保持提交可达。
 3. main 更新依赖 Git ref lock 和非快进保护，不能静默覆盖。
 4. 用户发起的合并请求必须持久、幂等、可重试。
 5. 关闭未合并变更前必须保留可达归档 ref。
@@ -92,6 +92,8 @@ flowchart LR
   "revision": 1
 }
 ```
+
+写入事件前，平台以 `refs/blade/revisions/task/<task_id>/<revision>` 锚定 `head_sha`。任务分支 tip 变化时创建下一 revision；重复读取同一 tip 不重复创建事件。内部 ref 不作为智能体协作分支，只负责避免冻结提交在分支移动或 Git GC 后丢失。
 
 合并请求事件：
 
@@ -256,7 +258,7 @@ Git ref 更新成功、DB 事件失败时，读取 archive ref 可补写事件�
 
 1. 创建一个 Agent Board 任务获取 task id；
 2. 在临时 worktree 从 main 创建 `task/<id>`；
-3. 把网页工作树的受控 diff 应用到临时 worktree；
+3. 确认没有未暂存的已跟踪文件修改，再把网页工作树的受控 diff 应用到临时 worktree；若存在则原样保留现场并拒绝发布；
 4. commit/push；
 5. 记录 change_revision；
 6. 将展示目录恢复/物化到 main。
