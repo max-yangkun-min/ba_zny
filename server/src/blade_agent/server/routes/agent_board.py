@@ -677,7 +677,7 @@ def _migration_git_env(
     if not token:
         if not inline_password:
             return None
-    username = inline_username if inline_password else "git"
+    username = inline_username if inline_password else inline_username or "git"
     password = inline_password or token
     auth = base64.b64encode(f"{username}:{password}".encode()).decode()
     env = os.environ.copy()
@@ -690,14 +690,16 @@ def _migration_git_env(
 def _sanitize_http_git_url(source_url: str) -> tuple[str, str, str]:
     """Remove inline HTTP credentials before persisting the migration record."""
     parsed = urlsplit(source_url)
-    if parsed.scheme not in {"http", "https"} or not parsed.username:
+    if parsed.scheme not in {"http", "https"} or (
+        parsed.username is None and parsed.password is None
+    ):
         return source_url, "", ""
     host = parsed.hostname or ""
     if ":" in host:
         host = f"[{host}]"
     if parsed.port is not None:
         host = f"{host}:{parsed.port}"
-    username = unquote(parsed.username)
+    username = unquote(parsed.username or "")
     password = unquote(parsed.password or "")
     sanitized = urlunsplit(
         (parsed.scheme, host, parsed.path, parsed.query, parsed.fragment)
@@ -747,7 +749,7 @@ async def migrate_project_to_local_git(
         legacy_url, legacy_username, legacy_password = _sanitize_http_git_url(
             legacy_repo
         )
-        if legacy_url == source_url:
+        if legacy_url == source_url and (legacy_username or legacy_password):
             inline_username = legacy_username
             inline_password = legacy_password
     env = _migration_git_env(

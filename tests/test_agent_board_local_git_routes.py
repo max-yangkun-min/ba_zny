@@ -70,6 +70,41 @@ def test_inline_http_git_credentials_keep_username_but_are_not_persisted() -> No
     expected = base64.b64encode(b"alice:p@ss").decode()
     assert env["GIT_CONFIG_VALUE_0"] == f"Authorization: Basic {expected}"
 
+    password_only_url, empty_username, inline_token = _sanitize_http_git_url(
+        "https://:token@gitea.example/team/repo.git"
+    )
+    assert password_only_url == "https://gitea.example/team/repo.git"
+    assert empty_username == ""
+    assert inline_token == "token"
+
+
+def test_external_git_token_uses_inline_username() -> None:
+    user_db = SimpleNamespace(
+        get_env_bucket=lambda user_id, _bucket: (
+            {"GITEA_TOKEN": "pat-secret"} if user_id == "u1" else {}
+        )
+    )
+
+    source_url, username, password = _sanitize_http_git_url(
+        "https://alice@gitea.example/team/repo.git"
+    )
+    assert source_url == "https://gitea.example/team/repo.git"
+    assert username == "alice"
+    assert password == ""
+
+    env = _migration_git_env(
+        source_url,
+        "u1",
+        user_db,
+        {},
+        inline_username=username,
+        inline_password=password,
+    )
+
+    assert env is not None
+    expected = base64.b64encode(b"alice:pat-secret").decode()
+    assert env["GIT_CONFIG_VALUE_0"] == f"Authorization: Basic {expected}"
+
 
 def test_relative_recorded_source_falls_back_to_worktree_origin() -> None:
     project = SimpleNamespace(source_repo_url="team/repo.git")

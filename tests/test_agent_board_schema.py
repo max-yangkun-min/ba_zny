@@ -95,7 +95,18 @@ def test_legacy_gitea_project_is_marked_for_migration(tmp_path: Path) -> None:
             VALUES
                 ('u1', '完整地址项目', '/root/projects/full-url',
                  'https://alice:secret@gitea.example/team/full.git', 'http://wrong-host',
-                 '2026-01-02', '2026-01-02')
+                '2026-01-02', '2026-01-02')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO agent_board_project
+                (user_id, name, dir_path, gitea_repo, gitea_host,
+                 created_at, updated_at)
+            VALUES
+                ('u1', '空用户名令牌项目', '/root/projects/password-only',
+                 'https://:token@gitea.example/team/token.git', '',
+                 '2026-01-03', '2026-01-03')
             """
         )
         conn.commit()
@@ -112,6 +123,12 @@ def test_legacy_gitea_project_is_marked_for_migration(tmp_path: Path) -> None:
     absolute_project = store.get_for_user(2, "u1")
     assert absolute_project is not None
     assert absolute_project.source_repo_url == "https://gitea.example/team/full.git"
+    password_only_project = store.get_for_user(3, "u1")
+    assert password_only_project is not None
+    assert (
+        password_only_project.source_repo_url
+        == "https://gitea.example/team/token.git"
+    )
 
     store.set_code_source_for_user(
         1,

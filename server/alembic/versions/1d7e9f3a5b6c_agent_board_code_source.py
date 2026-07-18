@@ -19,7 +19,9 @@ depends_on: str | Sequence[str] | None = None
 
 def _sanitize_repo_url(repo_url: str) -> str:
     parsed = urlsplit(repo_url)
-    if parsed.scheme not in {"http", "https"} or not parsed.username:
+    if parsed.scheme not in {"http", "https"} or (
+        parsed.username is None and parsed.password is None
+    ):
         return repo_url
     host = parsed.hostname or ""
     if ":" in host:
