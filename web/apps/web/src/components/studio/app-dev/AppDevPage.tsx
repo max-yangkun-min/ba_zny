@@ -1088,6 +1088,15 @@ export function AppDevPage() {
     setDeletingProject(project)
   }, [])
 
+  const startProjectMigration = useCallback(
+    (project: AppDevProject) => {
+      setOpenMenuProjectId(null)
+      migrationMutation.reset()
+      setMigratingProject(project)
+    },
+    [migrationMutation],
+  )
+
 
   const selectedTemplate = useMemo(
     () => templates.find((template) => template.id === selectedTemplateId) ?? templates[0],
@@ -1145,6 +1154,11 @@ export function AppDevPage() {
 
   const openProjectDefaultConversation = useCallback(
     (projectId: number) => {
+      const project = projects.find((item) => item.id === projectId)
+      if (project?.code_source === "gitea") {
+        startProjectMigration(project)
+        return
+      }
       const latestItem = historyItemsByProjectId.get(projectId)?.[0]
       navigate(
         latestItem
@@ -1152,7 +1166,7 @@ export function AppDevPage() {
           : `/p/${projectId}/chat`,
       )
     },
-    [historyItemsByProjectId, navigate],
+    [historyItemsByProjectId, navigate, projects, startProjectMigration],
   )
 
   const showProjectPage = !detailTemplateId && factoryActiveSection === "projects"
@@ -1203,7 +1217,14 @@ export function AppDevPage() {
             favoriteProjects={favoriteProjects}
             active={factoryActiveSection}
             onOpenProject={openProjectDefaultConversation}
-            onOpenHistoryItem={(projectId, item) => navigate(`/p/${projectId}/chat/${item.session_id}${item.anchor_turn_id ? `?turn=${encodeURIComponent(item.anchor_turn_id)}` : "?focus=start"}`)}
+            onOpenHistoryItem={(projectId, item) => {
+              const project = projects.find((candidate) => candidate.id === projectId)
+              if (project?.code_source === "gitea") {
+                startProjectMigration(project)
+                return
+              }
+              navigate(`/p/${projectId}/chat/${item.session_id}${item.anchor_turn_id ? `?turn=${encodeURIComponent(item.anchor_turn_id)}` : "?focus=start"}`)
+            }}
             onOpenHome={openFactoryHome}
             onOpenProjects={openProjectsPage}
             onOpenTemplates={openTemplatesPage}
@@ -1232,6 +1253,7 @@ export function AppDevPage() {
               templatesLoading={hubTemplatesQuery.isLoading}
               templatesError={hubTemplatesQuery.isError}
               projects={projects}
+              onMigrationRequired={startProjectMigration}
               runningProjects={runningProjects}
               reviewCount={reviewCount}
               onSelectTemplate={setSelectedTemplateId}
@@ -1365,9 +1387,7 @@ export function AppDevPage() {
                       setInfoProject(project)
                     }}
                     onMigrate={() => {
-                      setOpenMenuProjectId(null)
-                      migrationMutation.reset()
-                      setMigratingProject(project)
+                      startProjectMigration(project)
                     }}
                     onFavoriteToggle={() => {
                       setOpenMenuProjectId(null)
@@ -1513,6 +1533,7 @@ function SoftwareFactoryTemplateCenter({
   templatesLoading,
   templatesError,
   projects,
+  onMigrationRequired,
   runningProjects,
   reviewCount,
   onSelectTemplate,
@@ -1526,6 +1547,7 @@ function SoftwareFactoryTemplateCenter({
   templatesLoading: boolean
   templatesError: boolean
   projects: AppDevProject[]
+  onMigrationRequired: (project: AppDevProject) => void
   runningProjects: number
   reviewCount: number
   onSelectTemplate: (id: string) => void
@@ -1563,6 +1585,10 @@ function SoftwareFactoryTemplateCenter({
         let sessionId: string
         let bootstrapStarted = false
         if (project) {
+          if (project.code_source === "gitea") {
+            onMigrationRequired(project)
+            throw new Error("请先将项目迁移到本地代码库")
+          }
           targetProject = project
           sessionId = await createProjectConversation(project.id, draftText)
         } else {
@@ -1614,7 +1640,7 @@ function SoftwareFactoryTemplateCenter({
         setIsPreparingTarget(false)
       }
     },
-    [composerAttachments, selectedProject],
+    [composerAttachments, onMigrationRequired, selectedProject],
   )
 
   const handleComposerSend = useCallback(
@@ -1697,6 +1723,11 @@ function SoftwareFactoryTemplateCenter({
               type="button"
               onClick={() => {
                 preparedTargetRef.current = null
+                if (project.code_source === "gitea") {
+                  setProjectMenuOpen(false)
+                  onMigrationRequired(project)
+                  return
+                }
                 setSelectedProjectId(project.id)
                 setProjectMenuOpen(false)
               }}
