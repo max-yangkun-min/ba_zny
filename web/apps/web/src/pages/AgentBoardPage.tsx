@@ -1,7 +1,7 @@
 import { apiFetchResponse } from "@blade-hq/agent-kit/react"
 import { AgentBoardHeader } from "@/components/layout/AgentBoardHeader"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ChevronRight, Folder, FolderOpen, Pencil, Trash2, X } from "lucide-react"
+import { ArrowRightLeft, ChevronRight, Folder, FolderOpen, Pencil, Trash2, X } from "lucide-react"
 import { useCallback, useMemo, useState } from "react"
 import { useLocation } from "wouter"
 
@@ -15,6 +15,8 @@ interface AgentBoardProject {
   description: string
   dir_path: string
   create_mode: string
+  code_source: "gitea" | "local_git"
+  source_repo_url: string
   status: "running" | "pending" | "stopped"
   created_at: string
   updated_at: string
@@ -66,6 +68,27 @@ async function updateProject(id: number, payload: { name: string; description: s
 async function deleteProject(id: number): Promise<void> {
   const resp = await apiFetchResponse(`${API}/projects/${id}`, { method: "DELETE" })
   if (!resp.ok) throw new Error("Failed to delete project")
+}
+
+interface MigrationResult {
+  state: "migrated" | "already_migrated"
+  message: string
+}
+
+async function migrateProject(id: number): Promise<MigrationResult> {
+  const resp = await apiFetchResponse(`${API}/projects/${id}/migrate-to-local-git`, {
+    method: "POST",
+  })
+  const payload = await resp.json().catch(() => null)
+  if (!resp.ok) {
+    const detail = payload?.detail
+    throw new Error(
+      typeof detail === "string"
+        ? detail
+        : detail?.message || "迁移失败，请检查 Gitea 仓库连接后重试",
+    )
+  }
+  return payload
 }
 
 async function listDir(dirPath: string): Promise<DirEntry[]> {
@@ -470,6 +493,8 @@ export function AgentBoardPage() {
   const [editName, setEditName] = useState("")
   const [editDescription, setEditDescription] = useState("")
   const [pendingDeleteId, setPendingDeleteId] = useState<number | null>(null)
+  const [pendingMigrationId, setPendingMigrationId] = useState<number | null>(null)
+  const [migrationMessage, setMigrationMessage] = useState("")
 
   const projectsQuery = useQuery({
     queryKey: ["agent-board", "projects"],
@@ -489,6 +514,14 @@ export function AgentBoardPage() {
     mutationFn: deleteProject,
     onSuccess: () => {
       setPendingDeleteId(null)
+      void queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
+    },
+  })
+
+  const migrationMutation = useMutation({
+    mutationFn: migrateProject,
+    onSuccess: (result) => {
+      setMigrationMessage(result.message)
       void queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] })
     },
   })
@@ -603,6 +636,21 @@ export function AgentBoardPage() {
                           {status.label}
                         </span>
                         <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                          {project.code_source === "gitea" ? (
+                            <button
+                              type="button"
+                              className="rounded p-1 text-amber-600 hover:bg-amber-500/10"
+                              title="迁移到本地代码库"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                migrationMutation.reset()
+                                setMigrationMessage("")
+                                setPendingMigrationId(project.id)
+                              }}
+                            >
+                              <ArrowRightLeft size={14} />
+                            </button>
+                          ) : null}
                           <button
                             type="button"
                             className="rounded p-1 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
@@ -636,6 +684,20 @@ export function AgentBoardPage() {
                       <span className="rounded-full border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 px-2.5 py-1 text-xs font-semibold text-[hsl(var(--primary))]">
                         本地目录
                       </span>
+                      {project.code_source === "gitea" ? (
+                        <button
+                          type="button"
+                          className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs font-semibold text-amber-700 hover:bg-amber-500/20 dark:text-amber-400"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            migrationMutation.reset()
+                            setMigrationMessage("")
+                            setPendingMigrationId(project.id)
+                          }}
+                        >
+                          迁移到本地代码库
+                        </button>
+                      ) : null}
                     </div>
                   </button>
                 )
@@ -694,6 +756,50 @@ export function AgentBoardPage() {
             >
               {deleteMutation.isPending ? "删除中..." : "确认删除"}
             </button>
+          </div>
+        </DialogShell>
+      ) : null}
+
+      {pendingMigrationId !== null ? (
+        <DialogShell
+          title="迁移到本地代码库"
+          onClose={() => {
+            if (!migrationMutation.isPending) setPendingMigrationId(null)
+          }}
+        >
+          <p className="text-sm leading-6 text-[hsl(var(--muted-foreground))]">
+            系统会镜像 Gitea 的提交、分支和标签，校验完成后切换项目代码源。Gitea 仓库和原地址会保留，PR、评论和审批状态不会迁移。
+          </p>
+          <div className="mt-4 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--muted))]/40 px-3 py-2 text-xs leading-6 text-[hsl(var(--muted-foreground))]">
+            迁移前检查 → 镜像 Gitea 仓库 → 校验 Git 对象与分支 → 切换代码事实源 → 更新工作目录 origin → 完成
+          </div>
+          {migrationMessage ? (
+            <p className="mt-3 text-sm text-emerald-600 dark:text-emerald-400">{migrationMessage}</p>
+          ) : null}
+          {migrationMutation.isError ? (
+            <p className="mt-3 text-sm text-[hsl(var(--destructive))]">
+              {migrationMutation.error instanceof Error ? migrationMutation.error.message : "迁移失败"}
+            </p>
+          ) : null}
+          <div className="mt-5 flex items-center justify-end gap-2">
+            <button
+              type="button"
+              className={btnCancel}
+              disabled={migrationMutation.isPending}
+              onClick={() => setPendingMigrationId(null)}
+            >
+              {migrationMessage ? "关闭" : "取消"}
+            </button>
+            {!migrationMessage ? (
+              <button
+                type="button"
+                className={btnPrimary}
+                disabled={migrationMutation.isPending}
+                onClick={() => migrationMutation.mutate(pendingMigrationId)}
+              >
+                {migrationMutation.isPending ? "迁移中..." : "开始迁移"}
+              </button>
+            ) : null}
           </div>
         </DialogShell>
       ) : null}

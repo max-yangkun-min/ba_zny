@@ -226,6 +226,93 @@ def test_web_editor_refuses_to_discard_unstaged_tracked_edits(
     assert git(project_root, "diff", "--name-only") == "notes.txt"
 
 
+def test_gitea_migration_mirrors_heads_tags_and_retries(tmp_path: Path) -> None:
+    source_worktree = tmp_path / "gitea-worktree"
+    source_worktree.mkdir()
+    git(source_worktree, "init", "--initial-branch=develop")
+    configure_identity(source_worktree)
+    (source_worktree / "README.md").write_text("initial\n", encoding="utf-8")
+    git(source_worktree, "add", "README.md")
+    git(source_worktree, "commit", "-m", "feat: 初始版本")
+    git(source_worktree, "tag", "v1.0.0")
+    git(source_worktree, "branch", "release")
+    source_bare = tmp_path / "gitea.git"
+    git(tmp_path, "clone", "--bare", str(source_worktree), str(source_bare))
+
+    user_home = tmp_path / "user"
+    project_root = user_home / "projects" / "demo"
+    git(tmp_path, "clone", str(source_bare), str(project_root))
+    repository = LocalProjectRepository.for_project(user_home, project_root, 23)
+
+    first = repository.migrate_from(source_bare.as_uri())
+
+    assert first.created is True
+    assert first.default_branch == "develop"
+    assert first.ref_count == 3
+    assert repository.resolve_ref("refs/heads/develop") == git(
+        source_worktree, "rev-parse", "develop"
+    )
+    assert repository.resolve_ref("refs/heads/release") == git(
+        source_worktree, "rev-parse", "release"
+    )
+    assert repository.resolve_ref("refs/tags/v1.0.0") == git(
+        source_worktree, "rev-parse", "v1.0.0"
+    )
+    assert git(repository.repo_path, "symbolic-ref", "HEAD") == "refs/heads/develop"
+    assert (repository.repo_path / "hooks" / "pre-receive").stat().st_mode & 0o111
+    assert (repository.repo_path / "hooks" / "post-receive").stat().st_mode & 0o111
+
+    git(source_worktree, "switch", "-c", "feature/migration")
+    (source_worktree / "feature.txt").write_text("new\n", encoding="utf-8")
+    git(source_worktree, "add", "feature.txt")
+    git(source_worktree, "commit", "-m", "feat: 迁移期间新增分支")
+    git(source_worktree, "tag", "v1.1.0")
+    git(
+        source_worktree,
+        "push",
+        source_bare.as_uri(),
+        "feature/migration",
+        "v1.1.0",
+        ":release",
+        ":refs/tags/v1.0.0",
+    )
+
+    retried = repository.migrate_from(source_bare.as_uri())
+
+    assert retried.created is False
+    assert repository.resolve_ref("refs/heads/feature/migration") == git(
+        source_worktree, "rev-parse", "feature/migration"
+    )
+    assert repository.resolve_ref("refs/tags/v1.1.0") == git(
+        source_worktree, "rev-parse", "v1.1.0"
+    )
+    assert repository.resolve_ref("refs/heads/release", required=False) == ""
+    assert repository.resolve_ref("refs/tags/v1.0.0", required=False) == ""
+
+
+def test_gitea_migration_does_not_touch_dirty_worktree(tmp_path: Path) -> None:
+    source_worktree = tmp_path / "source"
+    source_worktree.mkdir()
+    git(source_worktree, "init", "--initial-branch=main")
+    configure_identity(source_worktree)
+    (source_worktree / "app.txt").write_text("saved\n", encoding="utf-8")
+    git(source_worktree, "add", "app.txt")
+    git(source_worktree, "commit", "-m", "feat: 初始版本")
+    source_bare = tmp_path / "source.git"
+    git(tmp_path, "clone", "--bare", str(source_worktree), str(source_bare))
+
+    user_home = tmp_path / "user"
+    project_root = user_home / "projects" / "dirty"
+    git(tmp_path, "clone", str(source_bare), str(project_root))
+    (project_root / "app.txt").write_text("local draft\n", encoding="utf-8")
+    repository = LocalProjectRepository.for_project(user_home, project_root, 24)
+
+    repository.migrate_from(source_bare.as_uri())
+
+    assert repository.worktree_dirty() is True
+    assert (project_root / "app.txt").read_text(encoding="utf-8") == "local draft\n"
+    assert repository.worktree_origin() == str(source_bare)
+
 def test_missing_visible_directory_is_rebuilt_from_main(tmp_path: Path) -> None:
     user_home = tmp_path / "user"
     project_root = user_home / "projects" / "demo"

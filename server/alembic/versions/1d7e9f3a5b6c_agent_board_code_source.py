@@ -1,0 +1,67 @@
+"""agent board project code source
+
+Revision ID: 1d7e9f3a5b6c
+Revises: f6a7b8c9d0e1
+Create Date: 2026-07-18
+"""
+
+from collections.abc import Sequence
+
+import sqlalchemy as sa
+from alembic import op
+
+revision: str = "1d7e9f3a5b6c"
+down_revision: str | None = "f6a7b8c9d0e1"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
+
+
+def upgrade() -> None:
+    bind = op.get_bind()
+    existing = {
+        column["name"]
+        for column in sa.inspect(bind).get_columns("agent_board_project")
+    }
+    op.add_column(
+        "agent_board_project",
+        sa.Column(
+            "code_source",
+            sa.Text(),
+            server_default="local_git",
+            nullable=False,
+        ),
+    )
+    op.add_column(
+        "agent_board_project",
+        sa.Column(
+            "source_repo_url", sa.Text(), server_default="", nullable=False
+        ),
+    )
+    if "gitea_repo" not in existing:
+        return
+    columns = ["id", "gitea_repo"]
+    if "gitea_host" in existing:
+        columns.append("gitea_host")
+    rows = bind.execute(
+        sa.text(f"SELECT {', '.join(columns)} FROM agent_board_project")
+    ).mappings()
+    for row in rows:
+        repo = str(row["gitea_repo"] or "").strip()
+        if not repo:
+            continue
+        host = str(row.get("gitea_host") or "").strip().rstrip("/")
+        source_url = repo if "://" in repo or repo.startswith("git@") else ""
+        if not source_url and host:
+            source_url = f"{host}/{repo}"
+        bind.execute(
+            sa.text(
+                "UPDATE agent_board_project "
+                "SET code_source='gitea', source_repo_url=:source_url WHERE id=:id"
+            ),
+            {"id": row["id"], "source_url": source_url or repo},
+        )
+
+
+def downgrade() -> None:
+    op.drop_column("agent_board_project", "source_repo_url")
+    op.drop_column("agent_board_project", "code_source")

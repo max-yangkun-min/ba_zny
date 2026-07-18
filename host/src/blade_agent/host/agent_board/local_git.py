@@ -37,6 +37,14 @@ class MaterializeResult:
     message: str = ""
 
 
+@dataclass(frozen=True)
+class RepositoryMigrationResult:
+    default_branch: str
+    default_sha: str
+    ref_count: int
+    created: bool
+
+
 def task_branch(task_id: int) -> str:
     if task_id <= 0:
         raise ValueError("task_id must be positive")
@@ -164,6 +172,90 @@ class LocalProjectRepository:
                 "main_sha": main_sha,
                 "created": str(created).lower(),
             }
+
+    def migrate_from(
+        self, source_url: str, *, env: dict[str, str] | None = None
+    ) -> RepositoryMigrationResult:
+        """Mirror Gitea heads/tags into the canonical bare repository."""
+        source_url = source_url.strip()
+        if not source_url:
+            raise LocalGitError("缺少 Gitea 仓库地址")
+        with _project_lock(self.repo_path):
+            self.repo_path.parent.mkdir(parents=True, exist_ok=True)
+            source_refs = self._remote_refs(source_url, env=env)
+            default_branch, default_sha = self._remote_default_branch(
+                source_url, source_refs, env=env
+            )
+            temp_path = Path(
+                tempfile.mkdtemp(
+                    prefix=f".p-{self.project_id}.git.migrate-",
+                    dir=self.repo_path.parent,
+                )
+            )
+            temp_repo = LocalProjectRepository(
+                temp_path, self.project_root, self.project_id
+            )
+            created = not self.exists()
+            try:
+                temp_repo._git(
+                    "init",
+                    "--bare",
+                    f"--initial-branch={default_branch}",
+                    str(temp_path),
+                    git_dir=False,
+                )
+                temp_repo._fetch_mirror(source_url, env=env)
+                temp_repo._finish_migration(
+                    source_url, source_refs, default_branch, default_sha
+                )
+                if created:
+                    os.replace(temp_path, self.repo_path)
+                else:
+                    recorded_source = self._git(
+                        "config", "--get", "blade.migrationSource", check=False
+                    ).strip()
+                    if recorded_source != source_url:
+                        raise LocalGitError(
+                            "本地代码库已存在且不是本项目的迁移产物，未执行覆盖"
+                        )
+                    self._git(
+                        "fetch",
+                        "--atomic",
+                        "--prune",
+                        "--force",
+                        temp_path.as_uri(),
+                        "+refs/heads/*:refs/heads/*",
+                        "+refs/tags/*:refs/tags/*",
+                    )
+                    self._finish_migration(
+                        source_url, source_refs, default_branch, default_sha
+                    )
+            finally:
+                if temp_path.exists():
+                    shutil.rmtree(temp_path)
+            return RepositoryMigrationResult(
+                default_branch=default_branch,
+                default_sha=default_sha,
+                ref_count=len(source_refs),
+                created=created,
+            )
+
+    def worktree_dirty(self) -> bool:
+        if not (self.project_root / ".git").exists():
+            raise LocalGitError("项目工作目录不是 Git 工作树")
+        return self._worktree_dirty()
+
+    def worktree_origin(self) -> str:
+        return self._worktree_git(
+            "remote", "get-url", "origin", check=False
+        ).strip()
+
+    def set_worktree_origin(self, repo_url: str) -> None:
+        current = self.worktree_origin()
+        if current:
+            self._worktree_git("remote", "set-url", "origin", repo_url)
+        else:
+            self._worktree_git("remote", "add", "origin", repo_url)
 
     def record_revision(self, task_id: int, revision: int = 1) -> ChangeRevision:
         with _project_lock(self.repo_path):
@@ -487,6 +579,114 @@ class LocalProjectRepository:
         else:
             self._worktree_git("remote", "add", "origin", self.file_url)
         self._worktree_git("fetch", "origin", check=False)
+
+    def _fetch_mirror(
+        self, source_url: str, *, env: dict[str, str] | None = None
+    ) -> None:
+        self._run_git(
+            [
+                "fetch",
+                "--atomic",
+                "--prune",
+                "--force",
+                source_url,
+                "+refs/heads/*:refs/heads/*",
+                "+refs/tags/*:refs/tags/*",
+            ],
+            env=env,
+        )
+
+    def _remote_refs(
+        self, source_url: str, *, env: dict[str, str] | None = None
+    ) -> dict[str, str]:
+        proc = self._run_git(
+            ["ls-remote", "--refs", "--heads", "--tags", source_url],
+            git_dir=False,
+            env=env,
+        )
+        refs: dict[str, str] = {}
+        for line in proc.stdout.splitlines():
+            sha, separator, ref = line.partition("\t")
+            if separator and ref.startswith(("refs/heads/", "refs/tags/")):
+                refs[ref] = sha
+        if not any(ref.startswith("refs/heads/") for ref in refs):
+            raise LocalGitError("Gitea 仓库没有可迁移的分支")
+        return refs
+
+    def _remote_default_branch(
+        self,
+        source_url: str,
+        source_refs: dict[str, str],
+        *,
+        env: dict[str, str] | None = None,
+    ) -> tuple[str, str]:
+        proc = self._run_git(
+            ["ls-remote", "--symref", source_url, "HEAD"],
+            git_dir=False,
+            env=env,
+        )
+        default_ref = ""
+        head_sha = ""
+        for line in proc.stdout.splitlines():
+            if line.startswith("ref: ") and line.endswith("\tHEAD"):
+                default_ref = line[5:].split("\t", 1)[0]
+            elif line.endswith("\tHEAD"):
+                head_sha = line.split("\t", 1)[0]
+        if not default_ref.startswith("refs/heads/"):
+            raise LocalGitError("无法识别 Gitea 仓库默认分支")
+        expected_sha = source_refs.get(default_ref, "")
+        if not expected_sha or head_sha != expected_sha:
+            raise LocalGitError("Gitea 默认分支与 HEAD 的 SHA 不一致")
+        return default_ref.removeprefix("refs/heads/"), expected_sha
+
+    def _finish_migration(
+        self,
+        source_url: str,
+        source_refs: dict[str, str],
+        default_branch: str,
+        default_sha: str,
+    ) -> None:
+        self.fsck()
+        local_refs = self._local_mirrored_refs()
+        if local_refs != source_refs:
+            missing = sorted(source_refs.keys() - local_refs.keys())
+            extra = sorted(local_refs.keys() - source_refs.keys())
+            changed = sorted(
+                ref
+                for ref in source_refs.keys() & local_refs.keys()
+                if source_refs[ref] != local_refs[ref]
+            )
+            summary = ", ".join(
+                part
+                for part in (
+                    f"缺少 {len(missing)} 个" if missing else "",
+                    f"多出 {len(extra)} 个" if extra else "",
+                    f"SHA 不同 {len(changed)} 个" if changed else "",
+                )
+                if part
+            )
+            raise LocalGitError(f"分支和标签校验失败：{summary}")
+        default_ref = f"refs/heads/{default_branch}"
+        if local_refs.get(default_ref) != default_sha:
+            raise LocalGitError("本地默认分支 SHA 校验失败")
+        self._git("symbolic-ref", "HEAD", default_ref)
+        self._git("config", "core.logAllRefUpdates", "always")
+        self._git("config", "blade.migrationSource", source_url)
+        self._install_hooks()
+
+    def _local_mirrored_refs(self) -> dict[str, str]:
+        output = self._git(
+            "for-each-ref",
+            "--format=%(objectname) %(refname)",
+            "refs/heads/",
+            "refs/tags/",
+        )
+        refs: dict[str, str] = {}
+        for line in output.splitlines():
+            sha, separator, ref = line.partition(" ")
+            if separator:
+                refs[ref] = sha
+        return refs
 
     def _verify_commit(self, sha: str) -> None:
         if not re.fullmatch(r"[0-9a-fA-F]{40,64}", sha):

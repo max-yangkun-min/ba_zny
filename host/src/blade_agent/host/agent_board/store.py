@@ -39,6 +39,8 @@ _PROJECT_COLUMNS = (
     AgentBoardProjectRow.description,
     AgentBoardProjectRow.dir_path,
     AgentBoardProjectRow.create_mode,
+    AgentBoardProjectRow.code_source,
+    AgentBoardProjectRow.source_repo_url,
     AgentBoardProjectRow.status,
     AgentBoardProjectRow.created_at,
     AgentBoardProjectRow.updated_at,
@@ -108,10 +110,12 @@ def _row_to_project(row) -> AgentBoardProject:  # noqa: ANN001
         description=row[3],
         dir_path=row[4],
         create_mode=row[5],
-        status=row[6],
-        created_at=row[7],
-        updated_at=row[8],
-        is_favorite=bool(row[9]),
+        code_source=row[6],
+        source_repo_url=row[7],
+        status=row[8],
+        created_at=row[9],
+        updated_at=row[10],
+        is_favorite=bool(row[11]),
     )
 
 
@@ -244,6 +248,29 @@ class AgentBoardStore:
             project_columns = {
                 row[1] for row in conn.exec_driver_sql("PRAGMA table_info(agent_board_project)")
             }
+            added_code_source = "code_source" not in project_columns
+            if added_code_source:
+                conn.exec_driver_sql(
+                    "ALTER TABLE agent_board_project ADD COLUMN "
+                    "code_source TEXT NOT NULL DEFAULT 'local_git'"
+                )
+            if "source_repo_url" not in project_columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE agent_board_project ADD COLUMN "
+                    "source_repo_url TEXT NOT NULL DEFAULT ''"
+                )
+            if added_code_source and "gitea_repo" in project_columns:
+                host_expr = (
+                    "CASE WHEN trim(gitea_host) <> '' "
+                    "THEN rtrim(gitea_host, '/') || '/' ELSE '' END"
+                    if "gitea_host" in project_columns
+                    else "''"
+                )
+                conn.exec_driver_sql(
+                    "UPDATE agent_board_project SET code_source='gitea', "
+                    f"source_repo_url={host_expr} || trim(gitea_repo) "
+                    "WHERE trim(gitea_repo) <> ''"
+                )
             if "is_favorite" not in project_columns:
                 conn.exec_driver_sql(
                     "ALTER TABLE agent_board_project ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0"
@@ -398,6 +425,75 @@ class AgentBoardStore:
             ).first()
             s.commit()
         return _row_to_project(row) if row else None
+
+    def set_code_source_for_user(
+        self,
+        project_id: int,
+        user_id: str,
+        code_source: str,
+        *,
+        source_repo_url: str | None = None,
+        expected_source: str | None = None,
+    ) -> AgentBoardProject | None:
+        """Conditionally switch the project's canonical code source."""
+        if code_source not in {"gitea", "local_git"}:
+            raise ValueError("unsupported code source")
+        values: dict[str, str] = {
+            "code_source": code_source,
+            "updated_at": _now_iso(),
+        }
+        if source_repo_url is not None:
+            values["source_repo_url"] = source_repo_url
+        conditions = [
+            AgentBoardProjectRow.id == project_id,
+            AgentBoardProjectRow.user_id == user_id,
+        ]
+        if expected_source is not None:
+            conditions.append(AgentBoardProjectRow.code_source == expected_source)
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.update(AgentBoardProjectRow).where(*conditions).values(**values)
+            )
+            if db.rowcount(result) == 0:
+                s.rollback()
+                return None
+            row = s.execute(
+                sa.select(*_PROJECT_COLUMNS).where(
+                    AgentBoardProjectRow.id == project_id,
+                    AgentBoardProjectRow.user_id == user_id,
+                )
+            ).first()
+            s.commit()
+        return _row_to_project(row) if row else None
+
+    def get_legacy_gitea_details(
+        self, project_id: int, user_id: str
+    ) -> dict[str, str]:
+        """Read upgrade-only Gitea columns without restoring them to the ORM."""
+        with self._sessionmaker() as s:
+            columns = {
+                column["name"]
+                for column in sa.inspect(s.connection()).get_columns(
+                    "agent_board_project"
+                )
+            }
+            legacy = [
+                name
+                for name in ("gitea_repo", "gitea_host", "gitea_pat")
+                if name in columns
+            ]
+            if not legacy:
+                return {}
+            row = s.execute(
+                sa.text(
+                    f"SELECT {', '.join(legacy)} FROM agent_board_project "
+                    "WHERE id=:project_id AND user_id=:user_id"
+                ),
+                {"project_id": project_id, "user_id": user_id},
+            ).mappings().first()
+        if row is None:
+            return {}
+        return {name: str(row[name] or "") for name in legacy}
 
     def delete_for_user(self, project_id: int, user_id: str) -> bool:
         with self._lock, self._sessionmaker() as s:

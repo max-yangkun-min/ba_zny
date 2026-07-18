@@ -248,6 +248,104 @@ def test_change_routes_close_and_restore_are_idempotent(
     assert client.get(change_url, headers=headers).json()["lifecycle"] == "review"
 
 
+def test_gitea_project_migration_is_atomic_and_dirty_safe(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    skills = tmp_path / "skills"
+    workspace.mkdir()
+    skills.mkdir()
+    client = TestClient(create_app(workspace=workspace, skills_path=skills))
+    headers = _auth("migration-user")
+    store = get_agent_board_store()
+    user_home = get_engine().session_manager.local_user_home("migration-user")
+
+    source_worktree = tmp_path / "gitea-worktree"
+    source_worktree.mkdir()
+    _git(source_worktree, "init", "--initial-branch=main")
+    _git(source_worktree, "config", "user.name", "Gitea User")
+    _git(source_worktree, "config", "user.email", "gitea@blade.local")
+    (source_worktree / "app.txt").write_text("source\n", encoding="utf-8")
+    _git(source_worktree, "add", "app.txt")
+    _git(source_worktree, "commit", "-m", "feat: Gitea 历史")
+    _git(source_worktree, "tag", "v1")
+    source_bare = tmp_path / "gitea.git"
+    _git(tmp_path, "clone", "--bare", str(source_worktree), str(source_bare))
+
+    clean = store.create(
+        user_id="migration-user",
+        name="待迁移项目",
+        description="",
+        dir_path="/root/projects/p-clean",
+        create_mode="local",
+    )
+    clean_root = user_home / "projects" / "p-clean"
+    clean_root.parent.mkdir(parents=True, exist_ok=True)
+    _git(tmp_path, "clone", str(source_bare), str(clean_root))
+    store.set_code_source_for_user(
+        clean.id,
+        "migration-user",
+        "gitea",
+        source_repo_url=source_bare.as_uri(),
+        expected_source="local_git",
+    )
+
+    migrated = client.post(
+        f"/api/agent-board/projects/{clean.id}/migrate-to-local-git",
+        headers=headers,
+    )
+
+    assert migrated.status_code == 200, migrated.text
+    assert migrated.json()["state"] == "migrated"
+    assert migrated.json()["ref_count"] == 2
+    clean_after = store.get_for_user(clean.id, "migration-user")
+    assert clean_after is not None
+    assert clean_after.code_source == "local_git"
+    clean_repo = LocalProjectRepository.for_project(user_home, clean_root, clean.id)
+    assert clean_repo.resolve_ref("refs/tags/v1") == _git(
+        source_worktree, "rev-parse", "v1"
+    )
+    assert _git(clean_root, "remote", "get-url", "origin") == clean_repo.file_url
+
+    repeated = client.post(
+        f"/api/agent-board/projects/{clean.id}/migrate-to-local-git",
+        headers=headers,
+    )
+    assert repeated.status_code == 200, repeated.text
+    assert repeated.json()["state"] == "already_migrated"
+
+    dirty = store.create(
+        user_id="migration-user",
+        name="有现场的项目",
+        description="",
+        dir_path="/root/projects/p-dirty",
+        create_mode="local",
+    )
+    dirty_root = user_home / "projects" / "p-dirty"
+    _git(tmp_path, "clone", str(source_bare), str(dirty_root))
+    (dirty_root / "app.txt").write_text("local draft\n", encoding="utf-8")
+    store.set_code_source_for_user(
+        dirty.id,
+        "migration-user",
+        "gitea",
+        source_repo_url=source_bare.as_uri(),
+        expected_source="local_git",
+    )
+
+    blocked = client.post(
+        f"/api/agent-board/projects/{dirty.id}/migrate-to-local-git",
+        headers=headers,
+    )
+
+    assert blocked.status_code == 409, blocked.text
+    assert blocked.json()["detail"]["state"] == "worktree_dirty"
+    dirty_after = store.get_for_user(dirty.id, "migration-user")
+    assert dirty_after is not None
+    assert dirty_after.code_source == "gitea"
+    dirty_repo = LocalProjectRepository.for_project(user_home, dirty_root, dirty.id)
+    assert dirty_repo.exists()
+    assert _git(dirty_root, "remote", "get-url", "origin") == str(source_bare)
+    assert (dirty_root / "app.txt").read_text(encoding="utf-8") == "local draft\n"
+
+
 @pytest.mark.asyncio
 async def test_async_merge_dispatch_is_recorded_only_after_chat_succeeds(
     monkeypatch: pytest.MonkeyPatch,

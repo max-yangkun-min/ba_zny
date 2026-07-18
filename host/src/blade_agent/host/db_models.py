@@ -293,6 +293,8 @@ class AgentBoardProject(Base):
     description = sa.Column(sa.Text, nullable=False, server_default="")
     dir_path = sa.Column(sa.Text, nullable=False, server_default="")
     create_mode = sa.Column(sa.Text, nullable=False, server_default="blank")
+    code_source = sa.Column(sa.Text, nullable=False, server_default="local_git")
+    source_repo_url = sa.Column(sa.Text, nullable=False, server_default="")
     status = sa.Column(sa.Text, nullable=False, server_default="pending")
     created_at = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.Text, nullable=False)
