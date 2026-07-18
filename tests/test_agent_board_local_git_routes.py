@@ -280,6 +280,13 @@ def test_gitea_project_migration_is_atomic_and_dirty_safe(tmp_path: Path) -> Non
     clean_root = user_home / "projects" / "p-clean"
     clean_root.parent.mkdir(parents=True, exist_ok=True)
     _git(tmp_path, "clone", str(source_bare), str(clean_root))
+    _git(
+        clean_root,
+        "remote",
+        "set-url",
+        "origin",
+        "https://example.invalid/temporary-fork.git",
+    )
     store.set_code_source_for_user(
         clean.id,
         "migration-user",

@@ -622,9 +622,6 @@ def _migration_source_url(
     repository: LocalProjectRepository,
     legacy: dict[str, str],
 ) -> str:
-    origin = repository.worktree_origin()
-    if origin and not origin.startswith("file://"):
-        return origin
     recorded = project.source_repo_url.strip()
     if recorded:
         return recorded
@@ -634,7 +631,12 @@ def _migration_source_url(
     if repo.startswith(("http://", "https://", "ssh://", "git@")):
         return repo
     host = legacy.get("gitea_host", "").strip().rstrip("/")
-    return f"{host}/{repo}" if host else repo
+    if host:
+        return f"{host}/{repo}"
+    origin = repository.worktree_origin()
+    if origin and not origin.startswith("file://"):
+        return origin
+    return repo
 
 
 def _migration_git_env(
