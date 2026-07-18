@@ -17,6 +17,7 @@
   - 去掉 Gitea credential/repo/protection bootstrap
   - 支持空目录、非空无 Git 目录和已有 Git 目录
   - 项目重命名、删除、导出适配本地 repo
+  - 文件归档导入丢弃缺少 Git 对象支撑的变更事件并重置待评审任务
   - _需求：1、5、9_
 
 - [x] 4. 实现任务 revision 与变更投影
@@ -28,7 +29,7 @@
 - [x] 5. 实现持久化主智能体合并请求
   - 新增 merge_requested 任务事件和幂等键
   - 实现主会话选择、排队、重启补偿和状态反馈
-  - 合并消息携带冻结 head SHA
+  - 合并请求校验用户已评审的 revision/head，合并消息携带冻结 head SHA
   - 关闭变更后停止投递历史排队请求并拒绝新请求
   - main 更新后协调任务 done
   - _需求：4、5_

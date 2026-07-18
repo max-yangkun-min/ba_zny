@@ -181,7 +181,8 @@ export function ProjectChangesPanel({
     await queryClient.invalidateQueries({ queryKey: ["agent-board", "board-tasks", projectId] })
   }
   const mergeMutation = useMutation({
-    mutationFn: (taskId: number) => requestProjectChangeMerge(projectId, taskId),
+    mutationFn: (change: AgentBoardChange) =>
+      requestProjectChangeMerge(projectId, change.task_id, change.revision, change.head_sha),
     onSuccess: refresh,
   })
   const closeMutation = useMutation({
@@ -273,7 +274,7 @@ export function ProjectChangesPanel({
                 <Button variant="outline" disabled={busy} onClick={() => closeMutation.mutate(active.task_id)}>
                   <X size={14} /> 关闭
                 </Button>
-                <Button disabled={busy || active.task_status !== "review"} onClick={() => mergeMutation.mutate(active.task_id)}>
+                <Button disabled={busy || active.task_status !== "review"} onClick={() => mergeMutation.mutate(active)}>
                   {mergeMutation.isPending ? <Loader2 className="animate-spin" size={14} /> : <Check size={14} />}
                   {active.merge_requested ? "重新通知主智能体" : "请求主智能体合并"}
                 </Button>

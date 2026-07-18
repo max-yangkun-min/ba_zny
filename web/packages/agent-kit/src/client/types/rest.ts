@@ -5489,6 +5489,13 @@ export interface components {
             /** Write Reason */
             write_reason?: string | null;
         };
+        /** MergeProjectChangeRequest */
+        MergeProjectChangeRequest: {
+            /** Revision */
+            revision: number;
+            /** Head Sha */
+            head_sha: string;
+        };
         /** ModelCandidatesRequest */
         ModelCandidatesRequest: {
             service: components["schemas"]["ModelServiceInput"];
@@ -15990,7 +15997,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MergeProjectChangeRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

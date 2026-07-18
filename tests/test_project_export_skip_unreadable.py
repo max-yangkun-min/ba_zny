@@ -33,6 +33,9 @@ def test_prunes_ignored_dirs(tmp_path: Path) -> None:
     nm = src / "frontend" / "node_modules" / "pkg"
     nm.mkdir(parents=True)
     (nm / "index.js").write_text("// dep", encoding="utf-8")
+    git_objects = src / ".git" / "objects"
+    git_objects.mkdir(parents=True)
+    (git_objects / "private-object").write_text("git data", encoding="utf-8")
 
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
@@ -42,6 +45,7 @@ def test_prunes_ignored_dirs(tmp_path: Path) -> None:
     assert "root/project_files/main.py" in names
     # node_modules 下任何文件都不应进入包
     assert not any("node_modules" in n for n in names)
+    assert not any("/.git/" in n for n in names)
     assert res.file_count == 1
     assert any("node_modules" in p for p in res.pruned_dirs)
 
@@ -114,4 +118,4 @@ def test_missing_dir_returns_empty(tmp_path: Path) -> None:
 
 
 def test_ignored_dirs_constant_unchanged() -> None:
-    assert {"node_modules", ".venv", "__pycache__"} <= ie._EXPORT_IGNORED_DIRS
+    assert {".git", "node_modules", ".venv", "__pycache__"} <= ie._EXPORT_IGNORED_DIRS

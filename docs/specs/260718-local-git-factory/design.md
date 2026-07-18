@@ -207,12 +207,13 @@ git -C work switch task/<task_id> 2>/dev/null \
 
 UI merge endpoint：
 
-1. 鉴权并读取最新 change_revision；
-2. 若 head 已合并，直接返回 merged；
-3. 用 `project_id:task_id:head_sha` 作为幂等键写 merge_requested 事件；
-4. 尝试投递到 origin/main conversation session；
-5. 没有会话或会话繁忙时保留事件，返回 queued；
-6. dispatcher 在会话可用、服务启动和任务查询时重试未完成请求。
+1. 客户端提交用户画面中的 revision/head，后端鉴权并刷新最新 change_revision；
+2. 若提交的 revision/head 与最新冻结值不同，返回 409，要求用户刷新并评审新版本；
+3. 若 head 已合并，直接返回 merged；
+4. 用 `project_id:task_id:head_sha` 作为幂等键写 merge_requested 事件；
+5. 尝试投递到 origin/main conversation session；
+6. 没有会话或会话繁忙时保留事件，返回 queued；
+7. dispatcher 在会话可用、服务启动和任务查询时重试未完成请求。
 
 dispatcher 在重试前检查最新关闭/恢复事件；处于 closed 的变更不再投递历史 `merge_requested`。merge endpoint 对 closed 状态返回冲突，用户恢复变更后才能重新请求。
 
@@ -309,6 +310,8 @@ Git ref 更新成功、DB 事件失败时，读取 archive ref 可补写事件�
 - Gitea branch protection 与 credential tests。
 
 OpenAPI 类型通过项目生成流程重新生成，不手工保留废字段。
+
+当前通用项目导出格式以 main 展示目录为代码快照，不携带 bare repo 对象库。导入时必须丢弃 `change_revision`、`merge_requested`、`merge_dispatched`、`change_closed`、`change_restored` 等依赖原仓库对象的事件，并把受影响的 review 任务重置为 todo；普通评论和其他业务事件继续导入。这样不会展示无法 diff、关闭或恢复的悬空 SHA。完整迁移未合并分支需要未来单独设计带 ref 重映射的仓库 bundle 格式。
 
 ## 15. 测试策略
 

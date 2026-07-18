@@ -9,6 +9,7 @@ from dataclasses import asdict
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import BaseModel
 
 from blade_agent.host.agent_board.local_git import (
     LocalGitError,
@@ -29,6 +30,11 @@ from .agent_board import _get_user_home_or_raise, _resolve_dir_path
 
 router = APIRouter(prefix="/api/agent-board", tags=["agent-board"])
 logger = logging.getLogger(__name__)
+
+
+class MergeProjectChangeRequest(BaseModel):
+    revision: int
+    head_sha: str
 
 
 def project_repository(project: AgentBoardProject) -> LocalProjectRepository:
@@ -411,6 +417,7 @@ async def get_project_change_diff(
 async def request_project_change_merge(
     project_id: int,
     task_id: int,
+    req: MergeProjectChangeRequest,
     user_id: str = Depends(get_current_user_id),
 ):
     project = _project_or_404(project_id, user_id)
@@ -421,6 +428,8 @@ async def request_project_change_merge(
     if _is_change_closed(project_id, task_id):
         raise HTTPException(409, "变更已关闭，请先恢复后再合并")
     revision = _current_revision(project, task)
+    if req.revision != revision["revision"] or req.head_sha != revision["head_sha"]:
+        raise HTTPException(409, "变更已更新，请刷新并评审最新 revision 后再合并")
     repo = project_repository(project)
     main_sha = repo.resolve_ref("refs/heads/main")
     if repo.is_ancestor(revision["head_sha"], main_sha):

@@ -30,8 +30,17 @@ from blade_agent.host.agent_board.models import (
 
 logger = logging.getLogger(__name__)
 
-_EXPORT_IGNORED_DIRS = {"node_modules", ".venv", "__pycache__"}
+_EXPORT_IGNORED_DIRS = {".git", "node_modules", ".venv", "__pycache__"}
 _MANIFEST_VERSION = 1
+_LOCAL_GIT_CHANGE_EVENT_KINDS = frozenset(
+    {
+        "change_revision",
+        "merge_requested",
+        "merge_dispatched",
+        "change_closed",
+        "change_restored",
+    }
+)
 
 # ── Download token store ───────────────────────────────────────────────────
 
@@ -466,7 +475,12 @@ def _import_from_tar(
     agent_configs_data = _read_tar_json(tf, f"{prefix}agent_configs.json") or []
     board_sessions_data = _read_tar_json(tf, f"{prefix}board_sessions.json") or []
     tasks_data = _read_tar_json(tf, f"{prefix}tasks.json") or []
-    task_events_data = _read_tar_json(tf, f"{prefix}task_events.json") or []
+    raw_task_events = _read_tar_json(tf, f"{prefix}task_events.json") or []
+    (
+        task_events_data,
+        tasks_with_unavailable_changes,
+        dropped_change_event_count,
+    ) = _filter_importable_task_events(raw_task_events)
 
     # 1. Create project
     user_home = resolve_dir_path_fn(user_id)
@@ -573,8 +587,12 @@ def _import_from_tar(
         old_sid = t.get("session_id")
 
         status = AgentBoardTaskStatus.from_db(t.get("status", "not_started"))
-        # Reset running tasks because imported sessions are not still executing.
-        if status == AgentBoardTaskStatus.RUNNING:
+        # Imported sessions are not executing. Unmerged local Git objects are not
+        # part of the project-files archive, so their review tasks must be redone.
+        if status == AgentBoardTaskStatus.RUNNING or (
+            status == AgentBoardTaskStatus.REVIEW
+            and old_task_id in tasks_with_unavailable_changes
+        ):
             status = AgentBoardTaskStatus.TODO
             old_sid = None
 
@@ -597,6 +615,8 @@ def _import_from_tar(
     # 7. Import task events
     for evt in task_events_data:
         old_task_id = evt.get("task_id")
+        if not isinstance(old_task_id, int):
+            continue
         new_task_id = old_task_to_new.get(old_task_id)
         if new_task_id is None:
             continue
@@ -650,6 +670,7 @@ def _import_from_tar(
         "project_id": new_project_id,
         "session_count": imported_session_count,
         "task_count": imported_task_count,
+        "dropped_change_event_count": dropped_change_event_count,
     }
 
 
@@ -664,6 +685,23 @@ def _sanitize_record(d: dict[str, Any]) -> dict[str, Any]:
     """Remove fields that should not be exported."""
     d.pop("user_id", None)
     return d
+
+
+def _filter_importable_task_events(
+    events: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], set[int], int]:
+    """Drop events whose Git objects are not carried by a project-files export."""
+    retained: list[dict[str, Any]] = []
+    tasks_with_unavailable_changes: set[int] = set()
+    dropped = 0
+    for event in events:
+        if event.get("kind") not in _LOCAL_GIT_CHANGE_EVENT_KINDS:
+            retained.append(event)
+            continue
+        dropped += 1
+        if isinstance(event.get("task_id"), int):
+            tasks_with_unavailable_changes.add(event["task_id"])
+    return retained, tasks_with_unavailable_changes, dropped
 
 
 def _add_json_to_tar(tf: tarfile.TarFile, data: Any, arcname: str) -> None:

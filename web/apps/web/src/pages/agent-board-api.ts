@@ -114,8 +114,14 @@ export async function fetchProjectChangeDiff(
 export function requestProjectChangeMerge(
   projectId: string,
   taskId: number,
+  revision: number,
+  headSha: string,
 ): Promise<{ state: "queued" | "delivered" | "merged" }> {
-  return apiFetch(`${API}/projects/${projectId}/changes/${taskId}/merge`, { method: "POST" })
+  return apiFetch(`${API}/projects/${projectId}/changes/${taskId}/merge`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ revision, head_sha: headSha }),
+  })
 }
 
 export function closeProjectChange(projectId: string, taskId: number): Promise<void> {

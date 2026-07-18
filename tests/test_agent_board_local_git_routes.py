@@ -93,6 +93,13 @@ def test_change_routes_close_and_restore_are_idempotent(
     _git(clone, "push", "origin", f"HEAD:task/{task.id}")
     second_head = _git(clone, "rev-parse", "HEAD")
 
+    stale_merge = client.post(
+        f"{change_url}/merge",
+        headers=headers,
+        json={"revision": 1, "head_sha": first_head},
+    )
+    assert stale_merge.status_code == 409, stale_merge.text
+
     change = client.get(change_url, headers=headers)
     assert change.status_code == 200, change.text
     assert change.json()["lifecycle"] == "review"
@@ -123,7 +130,11 @@ def test_change_routes_close_and_restore_are_idempotent(
     for linked_session in store.list_sessions(project_id):
         store.remove_session(project_id, linked_session.session_id)
     for _ in range(2):
-        merge = client.post(f"{change_url}/merge", headers=headers)
+        merge = client.post(
+            f"{change_url}/merge",
+            headers=headers,
+            json={"revision": 2, "head_sha": second_head},
+        )
         assert merge.status_code == 200, merge.text
         assert merge.json()["state"] == "queued"
     merge_events = [
@@ -138,7 +149,14 @@ def test_change_routes_close_and_restore_are_idempotent(
         assert close.status_code == 200, close.text
         assert close.json()["state"] == "closed"
     assert client.get(change_url, headers=headers).json()["lifecycle"] == "closed"
-    assert client.post(f"{change_url}/merge", headers=headers).status_code == 409
+    assert (
+        client.post(
+            f"{change_url}/merge",
+            headers=headers,
+            json={"revision": 2, "head_sha": second_head},
+        ).status_code
+        == 409
+    )
 
     dispatched_task_ids: list[int] = []
 
