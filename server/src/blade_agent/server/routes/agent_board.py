@@ -867,7 +867,7 @@ async def register_project_session(
     req: RegisterSessionRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    _get_project_or_404(project_id, user_id)
+    _ensure_local_git_source(_get_project_or_404(project_id, user_id))
     session_id = validate_linked_session_id(req.session_id)
     linked_session = get_engine().session_manager.index.get(session_id)
     if linked_session is None:
@@ -1130,6 +1130,7 @@ async def request_board_task_rework(
     user_id: str = Depends(get_current_user_id),
 ):
     project = _get_project_or_404(project_id, user_id)
+    _ensure_local_git_source(project)
     comment = req.message.strip()
     if not comment:
         raise HTTPException(400, "返工说明不能为空")
@@ -1230,7 +1231,7 @@ async def create_board_task(
     req: CreateBoardTaskRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    _get_project_or_404(project_id, user_id)
+    _ensure_local_git_source(_get_project_or_404(project_id, user_id))
     title = req.title.strip()
     if not title:
         raise HTTPException(400, "任务标题不能为空")
@@ -1305,7 +1306,7 @@ async def update_board_task(
     req: UpdateBoardTaskRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    _get_project_or_404(project_id, user_id)
+    _ensure_local_git_source(_get_project_or_404(project_id, user_id))
     store = get_agent_board_store()
     current_task = store.get_task(task_id, project_id)
     if not current_task:
