@@ -96,6 +96,15 @@ def test_migration_source_recovers_legacy_url_and_credentials() -> None:
     assert username == "alice"
     assert password == "token"
 
+    source_url, _, _ = _migration_source(
+        SimpleNamespace(source_repo_url="team/repo.git"),
+        SimpleNamespace(
+            worktree_origin=lambda: "https://gitea.example/team/repo.git"
+        ),
+        {"gitea_repo": "team/repo.git", "gitea_host": ""},
+    )
+    assert source_url == "https://gitea.example/team/repo.git"
+
 
 @pytest.mark.asyncio
 async def test_local_git_worker_skips_projects_waiting_for_migration(

@@ -644,7 +644,11 @@ def _migration_source(
         if source == legacy_source and not password:
             return source, legacy_username or username, legacy_password
         return source, username, password
-    if legacy_source:
+    if legacy_source and (
+        bool(urlparse(legacy_source).scheme)
+        or Path(legacy_source).is_absolute()
+        or legacy_source.startswith("git@")
+    ):
         return legacy_source, legacy_username, legacy_password
     origin = repository.worktree_origin()
     if origin and not origin.startswith("file://"):
@@ -1017,6 +1021,8 @@ async def _maybe_auto_run_task(
     project = store.get_for_user(project_id, user_id)
     if not project:
         logger.warning("[agent-board] project not found for user %s", user_id)
+        return
+    if project.code_source != "local_git":
         return
     engine = get_engine()
     solution_id, biz_role_id = _task_execution_solution(task)
