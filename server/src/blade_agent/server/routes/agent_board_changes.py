@@ -26,7 +26,11 @@ from blade_agent.server.deps import (
     get_user_db,
 )
 
-from .agent_board import _get_user_home_or_raise, _resolve_dir_path
+from .agent_board import (
+    _ensure_local_git_source,
+    _get_user_home_or_raise,
+    _resolve_dir_path,
+)
 
 router = APIRouter(prefix="/api/agent-board", tags=["agent-board"])
 logger = logging.getLogger(__name__)
@@ -53,6 +57,7 @@ def _require_current_revision(
 
 
 def project_repository(project: AgentBoardProject) -> LocalProjectRepository:
+    _ensure_local_git_source(project)
     user_home = _get_user_home_or_raise(project.user_id)
     project_root = _resolve_dir_path(project.dir_path, user_home)
     return LocalProjectRepository.for_project(user_home, project_root, project.id)
@@ -295,6 +300,8 @@ async def process_local_git_projects_once() -> None:
     store = get_agent_board_store()
     for user_id in get_user_db().list_user_ids():
         for project in store.list_for_user(user_id):
+            if project.code_source != "local_git":
+                continue
             repo = project_repository(project)
             if not repo.exists():
                 continue

@@ -70,6 +70,27 @@ def test_inline_http_git_credentials_keep_username_but_are_not_persisted() -> No
     assert env["GIT_CONFIG_VALUE_0"] == f"Authorization: Basic {expected}"
 
 
+@pytest.mark.asyncio
+async def test_local_git_worker_skips_projects_waiting_for_migration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = SimpleNamespace(id=7, user_id="u1", code_source="gitea")
+    store = SimpleNamespace(list_for_user=lambda _user_id: [project])
+    user_db = SimpleNamespace(list_user_ids=lambda: ["u1"])
+    opened: list[int] = []
+    monkeypatch.setattr(agent_board_changes, "get_agent_board_store", lambda: store)
+    monkeypatch.setattr(agent_board_changes, "get_user_db", lambda: user_db)
+    monkeypatch.setattr(
+        agent_board_changes,
+        "project_repository",
+        lambda item: opened.append(item.id),
+    )
+
+    await agent_board_changes.process_local_git_projects_once()
+
+    assert opened == []
+
+
 def test_change_routes_close_and_restore_are_idempotent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -371,6 +392,11 @@ def test_gitea_project_migration_is_atomic_and_dirty_safe(tmp_path: Path) -> Non
 
     assert blocked.status_code == 409, blocked.text
     assert blocked.json()["detail"]["state"] == "worktree_dirty"
+    blocked_sync = client.post(
+        f"/api/agent-board/projects/{dirty.id}/sync-repo",
+        headers=headers,
+    )
+    assert blocked_sync.status_code == 409
     dirty_after = store.get_for_user(dirty.id, "migration-user")
     assert dirty_after is not None
     assert dirty_after.code_source == "gitea"

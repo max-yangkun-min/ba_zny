@@ -13,6 +13,7 @@ from blade_agent.host.agent_board.models import AgentBoardTaskStatus
 
 from ..deps import get_agent_board_store, get_current_user_id
 from .agent_board import (
+    _ensure_local_git_source,
     emit_board_task_changed,
     _is_git_worktree,
     _parse_porcelain_status,
@@ -137,6 +138,7 @@ async def init_project_git(
     user_id: str = Depends(get_current_user_id),
 ):
     project, user_home, project_root = _resolve_project_root(project_id, user_id)
+    _ensure_local_git_source(project)
     if not project_root.exists() or not project_root.is_dir():
         raise HTTPException(404, "项目目录不存在")
     repository = LocalProjectRepository.for_project(user_home, project_root, project.id)
@@ -234,6 +236,7 @@ async def commit_and_push_project(
     user_id: str = Depends(get_current_user_id),
 ):
     project, user_home, project_root = _resolve_project_root(project_id, user_id)
+    _ensure_local_git_source(project)
     if not await _is_git_worktree(project_root):
         raise HTTPException(400, "当前项目没有被 Git 管理")
     message = req.message.strip()

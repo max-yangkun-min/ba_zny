@@ -220,6 +220,11 @@ def _get_project_or_404(project_id: int, user_id: str) -> AgentBoardProject:
     return project
 
 
+def _ensure_local_git_source(project: AgentBoardProject) -> None:
+    if project.code_source != "local_git":
+        raise HTTPException(409, "项目尚未迁移到本地代码库")
+
+
 def _start_project_bootstrap(
     project: AgentBoardProject,
     user_id: str,
@@ -606,6 +611,7 @@ async def sync_project_repo(
     user_id: str = Depends(get_current_user_id),
 ):
     project = _get_project_or_404(project_id, user_id)
+    _ensure_local_git_source(project)
     user_home = _get_user_home_or_raise(user_id)
     repository = LocalProjectRepository.for_project(
         user_home, _resolve_dir_path(project.dir_path, user_home), project.id
