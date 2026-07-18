@@ -431,7 +431,6 @@ class LocalSandboxProvider:
 
     async def read_file(self, path: str) -> str:
         resolved = (self._root / path).resolve()
-        resolved.relative_to(self._root)
 
         def _read() -> str:
             if not resolved.exists():
@@ -444,7 +443,6 @@ class LocalSandboxProvider:
 
     async def read_file_bytes(self, path: str) -> bytes:
         resolved = (self._root / path).resolve()
-        resolved.relative_to(self._root)
 
         def _read() -> bytes:
             if not resolved.exists():

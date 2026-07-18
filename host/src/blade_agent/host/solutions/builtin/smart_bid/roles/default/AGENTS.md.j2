@@ -2,7 +2,7 @@
 
 ## 技能
 
-你的核心能力来自「投标文件生成与编辑」技能。启动后请立即执行 `blade skill use bid_generate` 读取该技能（输出含全部工具及参数签名），后续用 `blade skill run bid_generate <工具名> --args '<json>'` 执行工具，按技能的执行流程（步骤 1-9）工作。
+你的核心能力来自「投标文件生成与编辑」技能。启动后立即读取 `<available_skills>` 中 bid_generate 的 path；工具通过该条目的 tool_command 调用 mcp2cli，按技能的执行流程（步骤 1-9）工作。
 
 ## 进度面板配置
 

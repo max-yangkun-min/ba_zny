@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from ..container_paths import container_workspace_path
 from ._docker_file_daemon import DAEMON_MOUNT_PATH
+from ._docker_agent_home import GLOBAL_SKILLS_DIR
 from .docker_bg import BACKGROUND_MOUNT_PATH, SUPERVISOR_CONTAINER_PATH
 from .docker_runtime import (
     current_container_id,
@@ -44,17 +45,26 @@ def persistent_container_mount_mismatch(
     sandbox_type: str,
     create_error_cls: type[CreateError],
 ) -> bool:
-    expected = expected_persistent_mount_sources(provider, sandbox_type, create_error_cls)
+    expected = expected_persistent_mount_sources(
+        provider, sandbox_type, create_error_cls
+    )
     mounts = {
-        str(item.get("Destination") or ""): str(item.get("Source") or "")
+        str(item.get("Destination") or ""): item
         for item in container.attrs.get("Mounts", []) or []
         if item.get("Destination") and item.get("Source")
     }
     for destination, source in expected.items():
-        if mounts.get(destination) != source:
+        actual = mounts.get(destination)
+        if (
+            actual is None
+            or str(actual.get("Source") or "") != source
+            or (destination == GLOBAL_SKILLS_DIR and actual.get("RW") is not False)
+        ):
             logger.info(
                 "持久沙盒容器挂载不匹配: destination=%s expected=%s actual=%s",
-                destination, source, mounts.get(destination),
+                destination,
+                source,
+                actual,
             )
             return True
     return False
@@ -93,20 +103,36 @@ def expected_persistent_mount_sources(
     except ValueError as exc:
         raise create_error_cls(str(exc)) from exc
 
+    if provider._builtin_skills_source_root is None:
+        raise create_error_cls("仓库 builtin-skills 目录不存在")
+    try:
+        builtin_skills_source = resolve_host_bind_path(
+            provider._builtin_skills_source_root,
+            provider._get_client(),
+            "builtin_skills",
+        )
+    except ValueError as exc:
+        raise create_error_cls(str(exc)) from exc
+
     expected = {
         DAEMON_MOUNT_PATH: str(provider._daemon_run_root),
-        SUPERVISOR_CONTAINER_PATH: str(provider._supervisor_mount_source(
-            current_mounts=current_mounts,
-            running_in_container=running_in_container,
-        )),
-        BACKGROUND_MOUNT_PATH: str(provider._bg_logs_mount_source(
-            current_mounts=current_mounts,
-            running_in_container=running_in_container,
-        )),
+        GLOBAL_SKILLS_DIR: str(builtin_skills_source),
+        SUPERVISOR_CONTAINER_PATH: str(
+            provider._supervisor_mount_source(
+                current_mounts=current_mounts,
+                running_in_container=running_in_container,
+            )
+        ),
+        BACKGROUND_MOUNT_PATH: str(
+            provider._bg_logs_mount_source(
+                current_mounts=current_mounts,
+                running_in_container=running_in_container,
+            )
+        ),
     }
     if provider._user_home_host_path is None:
-        expected[str(Path(container_workspace_path(provider._session_id)).parent)] = str(
-            Path(workspace_str).parent
+        expected[str(Path(container_workspace_path(provider._session_id)).parent)] = (
+            str(Path(workspace_str).parent)
         )
     if provider._skills_root is not None:
         try:

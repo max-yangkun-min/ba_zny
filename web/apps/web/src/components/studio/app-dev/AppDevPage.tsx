@@ -167,7 +167,6 @@ async function createAppDevProject(
   payload: {
     name: string
     description: string
-    dir_path: string
     create_mode: "blank"
     model?: string
     enable_thinking?: boolean
@@ -178,7 +177,6 @@ async function createAppDevProject(
   const formData = new FormData()
   formData.append("name", payload.name)
   formData.append("description", payload.description)
-  formData.append("dir_path", payload.dir_path)
   formData.append("create_mode", payload.create_mode)
   if (payload.model) formData.append("model", payload.model)
   if (payload.enable_thinking != null) {
@@ -329,15 +327,6 @@ function readDroppedDirectory(entry: FileSystemDirectoryEntry): Promise<FileSyst
   })
 }
 
-function nameToFolderName(name: string): string {
-  return name
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, "-")
-    .replace(/[^\w\u4e00-\u9fff-]/g, "")
-    .slice(0, 60)
-}
-
 function formatRelativeTime(value: string | null | undefined) {
   if (!value) return ""
   const timestamp = Date.parse(value)
@@ -443,7 +432,6 @@ function projectInitial(name: string) {
 
 interface FactoryTemplate {
   id: string
-  sourceSlug?: string
   badge: string
   badgeColor?: string | null
   title: string
@@ -458,90 +446,10 @@ interface FactoryTemplate {
   descLead: string
   descBody: string
   included: string[]
-  prompt: string
   coverUrl?: string
   difficulty?: string | null
   estimatedMinutes?: number | null
 }
-
-const FACTORY_TEMPLATES: FactoryTemplate[] = [
-  {
-    id: "agent-business",
-    badge: "智",
-    badgeColor: "#8b5cf6",
-    title: "智能体业务系统",
-    catLabel: "含智能体",
-    categoryId: "agent",
-    stack: "前后端 + 智能体编排",
-    stackItems: ["前后端", "智能体编排"],
-    fit: "需要多步计算并留痕的业务",
-    fitItems: ["多步计算", "业务留痕"],
-    tags: ["智能体", "报告"],
-    tagline: "对话驱动的业务系统：智能体自动完成多步推演与计算，并产出可复核的报告。",
-    descLead: "像和同事对话一样，把业务流程交给智能体一步步推进，全程可追溯、可复核。",
-    descBody:
-      "这是一套智能体原生的业务系统骨架。用户用自然语言下达目标，智能体按预置技能把任务拆解成多个步骤，逐步取数、计算、决策，并把每一步的中间数据都留痕在过程记录里。最终自动汇总成一份结构化报告。",
-    included: ["预置智能体与技能框架", "多步骤推演 / 计算流程", "中间数据可复核面板", "结构化报告与一键导出"],
-    prompt: "帮我做一个带智能体的业务系统：支持对话提交目标，自动拆解步骤、执行计算，并生成可复核报告。",
-  },
-  {
-    id: "fullstack-start",
-    badge: "全",
-    badgeColor: "#f59e0b",
-    title: "全栈应用起步模板",
-    catLabel: "前后端",
-    categoryId: "fullstack",
-    stack: "React + Node + DB",
-    stackItems: ["React", "Node", "DB"],
-    fit: "从零开始的业务应用",
-    fitItems: ["业务应用", "快速起步"],
-    tags: ["全栈", "登录"],
-    tagline: "登录、数据表、增删改查接口，一套可直接部署的前后端骨架。",
-    descLead: "从零搭应用最省事的起点，登录到接口都给你铺好，改改就能上线。",
-    descBody:
-      "一套开箱即用的前后端骨架：前端有登录页、列表页和表单页，后端配好了数据表和一组标准的增删改查接口，部署脚本也一并附上。",
-    included: ["用户登录与权限", "数据表与增删改查", "REST 接口骨架", "前端列表 / 表单页", "一键部署配置"],
-    prompt: "基于全栈应用起步模板创建一个业务系统，包含登录、数据列表、表单和基础接口。",
-  },
-  {
-    id: "admin-console",
-    badge: "管",
-    badgeColor: "#10b981",
-    title: "内部管理后台",
-    catLabel: "前后端",
-    categoryId: "admin",
-    stack: "React + Node",
-    stackItems: ["React", "Node"],
-    fit: "内部运营 / 管理场景",
-    fitItems: ["内部运营", "权限管理"],
-    tags: ["后台", "表格"],
-    tagline: "带角色权限的管理后台，菜单、表格、表单开箱即用。",
-    descLead: "团队内部用的管理后台，权限、菜单、表格都是现成的。",
-    descBody:
-      "面向内部运营和管理场景的后台模板：左侧菜单、顶部导航、可配置的角色权限，配合成套的表格与表单组件。",
-    included: ["角色与权限管理", "可配置菜单导航", "数据表格与筛选", "新增 / 编辑表单", "操作日志"],
-    prompt: "基于内部管理后台模板创建一个运营后台，包含角色权限、菜单、表格筛选和新增编辑表单。",
-  },
-  {
-    id: "data-dashboard",
-    badge: "看",
-    badgeColor: "#3b82f6",
-    title: "数据看板",
-    catLabel: "前后端",
-    categoryId: "dashboard",
-    stack: "React + 图表库",
-    stackItems: ["React", "图表库"],
-    fit: "指标监控与展示",
-    fitItems: ["指标监控", "数据展示"],
-    tags: ["看板", "图表"],
-    tagline: "指标卡片配图表的可视化看板，接上数据源即可展示。",
-    descLead: "把关键指标一屏看清，接上数据就能用。",
-    descBody:
-      "一套数据可视化看板模板：顶部是关键指标卡片，下面是折线、柱状、占比等常见图表，支持时间与维度筛选。",
-    included: ["关键指标卡片", "折线 / 柱状 / 占比图表", "时间与维度筛选", "数据源接入配置"],
-    prompt: "基于数据看板模板创建一个指标监控页面，包含指标卡、趋势图、维度筛选和数据源接入。",
-  },
-]
 
 type HubTemplateSummary = Awaited<ReturnType<typeof appDevTemplatesApi.list>>["items"][number]
 
@@ -563,7 +471,6 @@ function hubTemplateToFactoryTemplate(template: HubTemplateSummary): FactoryTemp
   ].filter(Boolean)
   return {
     id: template.slug,
-    sourceSlug: template.slug,
     badge: template.badge?.text || firstTextChar(template.title),
     badgeColor: template.badge?.color,
     title: template.title,
@@ -578,7 +485,6 @@ function hubTemplateToFactoryTemplate(template: HubTemplateSummary): FactoryTemp
     descLead: tagline,
     descBody: tagline,
     included: included.length > 0 ? Array.from(new Set(included)) : ["模板代码", "项目说明", "初始化资料"],
-    prompt: `基于「${template.title}」模板创建一个可运行项目。请先阅读模板文件，保留模板结构，再根据我的业务目标继续完善。`,
     coverUrl: template.cover ? appDevTemplatesApi.getMediaUrl(template.slug, template.cover) : undefined,
     difficulty: template.meta.difficulty,
     estimatedMinutes: template.meta.estimated_minutes,
@@ -731,7 +637,7 @@ export function AppDevPage() {
   const clearActiveSession = useSessionStore((state) => state.clearActiveSession)
   const [query, setQuery] = useState("")
   const [sortBy, setSortBy] = useState<"created" | "name">("created")
-  const [selectedTemplateId, setSelectedTemplateId] = useState(FACTORY_TEMPLATES[0]?.id ?? "")
+  const [selectedTemplateId, setSelectedTemplateId] = useState("")
   const detailTemplateId = templateDetailParams?.templateId ?? null
   const factoryActiveSection: "home" | "projects" | "templates" = isProjectListRoute
     ? "projects"
@@ -893,7 +799,7 @@ export function AppDevPage() {
 
   const templates = useMemo(() => {
     const items = hubTemplatesQuery.data?.items ?? []
-    return items.length > 0 ? items.map(hubTemplateToFactoryTemplate) : FACTORY_TEMPLATES
+    return items.map(hubTemplateToFactoryTemplate)
   }, [hubTemplatesQuery.data?.items])
 
   useEffect(() => {
@@ -960,9 +866,6 @@ export function AppDevPage() {
 
   const projectName =
     projectNameInput.trim() || projectPromptTitle(projectRequirement).replace(/^新对话$/, "") || "新建项目"
-  const folderName = nameToFolderName(projectName) || "新建项目"
-  const newProjectPath = `/root/${folderName}`
-
   const resetCreateForm = useCallback(() => {
     setProjectNameInput("")
     setProjectRequirement("")
@@ -998,7 +901,6 @@ export function AppDevPage() {
         {
           name: projectName,
           description: projectRequirement.trim(),
-          dir_path: newProjectPath,
           create_mode: "blank",
         },
         uploadedFiles.length > 0 ? uploadedFiles : undefined,
@@ -1041,9 +943,8 @@ export function AppDevPage() {
     mutationFn: async () => {
       if (!importZipFile) throw new Error("请选择文件")
       const name = importProjectName.trim() || "导入项目"
-      const folderName = nameToFolderName(name) || "imported-project"
       return createAppDevProject(
-        { name, description: "", dir_path: `/root/${folderName}`, create_mode: "blank" },
+        { name, description: "", create_mode: "blank" },
         undefined,
         importZipFile,
       )
@@ -1108,28 +1009,19 @@ export function AppDevPage() {
 
   const useTemplateCreateMutation = useMutation({
     mutationFn: async (template: FactoryTemplate) => {
-      if (!template.sourceSlug) {
-        return createAppDevProject({
-          name: template.title,
-          description: template.tagline,
-          dir_path: `/root/${nameToFolderName(template.title) || template.id}`,
-          create_mode: "blank",
-        })
-      }
       const response = await apiFetchResponse(
-        `/api/app-dev/templates/${encodeURIComponent(template.sourceSlug)}/download`,
+        `/api/app-dev/templates/${encodeURIComponent(template.id)}/download`,
       )
       if (!response.ok) {
         const body = await response.json().catch(() => ({ detail: "模板下载失败" }))
         throw new Error(body.detail ?? "模板下载失败")
       }
       const blob = await response.blob()
-      const file = new File([blob], `${template.sourceSlug}.zip`, { type: "application/zip" })
+      const file = new File([blob], `${template.id}.zip`, { type: "application/zip" })
       return createAppDevProject(
         {
           name: template.title,
           description: template.tagline,
-          dir_path: `/root/${nameToFolderName(template.title) || template.sourceSlug}`,
           create_mode: "blank",
         },
         undefined,
@@ -1177,15 +1069,10 @@ export function AppDevPage() {
     [detailTemplateId, templates],
   )
 
-  const openTemplateCreate = useCallback((template: FactoryTemplate) => {
-    if (template.sourceSlug) {
-      useTemplateCreateMutation.mutate(template)
-      return
-    }
-    setProjectNameInput(template.title)
-    setProjectRequirement(template.prompt)
-    setCreateOpen(true)
-  }, [useTemplateCreateMutation])
+  const openTemplateCreate = useCallback(
+    (template: FactoryTemplate) => useTemplateCreateMutation.mutate(template),
+    [useTemplateCreateMutation],
+  )
 
   const visibleProjects = useMemo(() => {
     const keyword = query.trim().toLowerCase()
@@ -1313,6 +1200,8 @@ export function AppDevPage() {
             <SoftwareFactoryTemplateCenter
               templates={templates}
               selectedTemplate={selectedTemplate}
+              templatesLoading={hubTemplatesQuery.isLoading}
+              templatesError={hubTemplatesQuery.isError}
               projects={projects}
               runningProjects={runningProjects}
               reviewCount={reviewCount}
@@ -1578,6 +1467,8 @@ export function AppDevPage() {
 function SoftwareFactoryTemplateCenter({
   templates,
   selectedTemplate,
+  templatesLoading,
+  templatesError,
   projects,
   runningProjects,
   reviewCount,
@@ -1588,7 +1479,9 @@ function SoftwareFactoryTemplateCenter({
   onPromptChip,
 }: {
   templates: FactoryTemplate[]
-  selectedTemplate: FactoryTemplate
+  selectedTemplate?: FactoryTemplate
+  templatesLoading: boolean
+  templatesError: boolean
   projects: AppDevProject[]
   runningProjects: number
   reviewCount: number
@@ -1631,7 +1524,6 @@ function SoftwareFactoryTemplateCenter({
           sessionId = await createProjectConversation(project.id, draftText)
         } else {
           const title = projectPromptTitle(draftText)
-          const folder = `${nameToFolderName(title) || "new-project"}-${Date.now().toString(36)}`
           const pendingFiles = composerAttachments.flatMap((attachment) =>
             attachment.status === "pending" && attachment.file ? [attachment.file] : [],
           )
@@ -1639,7 +1531,6 @@ function SoftwareFactoryTemplateCenter({
             {
               name: title,
               description: draftText.trim(),
-              dir_path: `/root/${folder}`,
               create_mode: "blank",
               model: options?.model || undefined,
               enable_thinking: options?.thinkingOverride,
@@ -1854,9 +1745,22 @@ function SoftwareFactoryTemplateCenter({
             </div>
             <span className="text-sm font-medium text-muted-foreground">{templates.length} 个模板</span>
           </div>
+          {templatesLoading ? (
+            <div className="flex min-h-36 items-center justify-center gap-2 rounded-2xl border border-border bg-card text-sm text-muted-foreground">
+              <Loader2 size={16} className="animate-spin" /> 正在加载模板中心…
+            </div>
+          ) : templatesError ? (
+            <div className="flex min-h-36 items-center justify-center rounded-2xl border border-border bg-card px-6 text-center text-sm text-muted-foreground">
+              模板中心暂时不可用，请稍后重试。
+            </div>
+          ) : templates.length === 0 ? (
+            <div className="flex min-h-36 items-center justify-center rounded-2xl border border-border bg-card px-6 text-center text-sm text-muted-foreground">
+              模板中心暂时没有可用模板。
+            </div>
+          ) : (
           <div className="grid grid-cols-1 gap-[18px] md:grid-cols-2 lg:grid-cols-3">
             {templates.map((template) => {
-              const selected = template.id === selectedTemplate.id
+              const selected = template.id === selectedTemplate?.id
               const meta = [difficultyLabel(template.difficulty), formatMinutes(template.estimatedMinutes)]
                 .filter(Boolean)
                 .join(" · ")
@@ -1908,6 +1812,7 @@ function SoftwareFactoryTemplateCenter({
               )
             })}
           </div>
+          )}
         </div>
 
         <div className="mt-8 grid grid-cols-1 gap-3 text-sm text-muted-foreground sm:grid-cols-2">
@@ -1961,18 +1866,17 @@ function SoftwareFactoryTemplateDetail({
   onUseTemplate: (template: FactoryTemplate) => void
 }) {
   const detailQuery = useQuery({
-    queryKey: ["app-dev", "template-detail", template.sourceSlug],
-    queryFn: () => appDevTemplatesApi.get(template.sourceSlug ?? ""),
-    enabled: Boolean(template.sourceSlug),
+    queryKey: ["app-dev", "template-detail", template.id],
+    queryFn: () => appDevTemplatesApi.get(template.id),
     staleTime: 5 * 60 * 1000,
   })
   const detail = detailQuery.data
   const demoVideo = detail?.media.demo_video
-  const videoUrl = template.sourceSlug && demoVideo?.path
-    ? appDevTemplatesApi.getMediaUrl(template.sourceSlug, demoVideo.path)
+  const videoUrl = demoVideo?.path
+    ? appDevTemplatesApi.getMediaUrl(template.id, demoVideo.path)
     : undefined
-  const posterUrl = template.sourceSlug && demoVideo?.poster
-    ? appDevTemplatesApi.getMediaUrl(template.sourceSlug, demoVideo.poster)
+  const posterUrl = demoVideo?.poster
+    ? appDevTemplatesApi.getMediaUrl(template.id, demoVideo.poster)
     : template.coverUrl
   const screenshots = detail?.media.screenshots.filter((screenshot) => screenshot.path) ?? []
   const included = detail?.included.length ? detail.included : template.included
@@ -2060,9 +1964,7 @@ function SoftwareFactoryTemplateDetail({
               <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
                 {screenshots.map((screenshot) => {
                   const screenshotPath = screenshot.path ?? ""
-                  const screenshotUrl = template.sourceSlug
-                    ? appDevTemplatesApi.getMediaUrl(template.sourceSlug, screenshotPath)
-                    : ""
+                  const screenshotUrl = appDevTemplatesApi.getMediaUrl(template.id, screenshotPath)
                   return (
                     <figure key={screenshotPath} className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
                       <img

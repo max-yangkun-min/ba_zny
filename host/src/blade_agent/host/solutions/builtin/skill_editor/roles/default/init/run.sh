@@ -26,4 +26,3 @@ flowchart TD
 EOF
 
 printf "skill_data" > "${skill_data}/.skill_id"
-printf "__all__ = []\n" > "${skill_data}/tools.py"

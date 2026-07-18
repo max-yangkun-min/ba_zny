@@ -110,6 +110,7 @@ COPY coding_templates ./coding_templates
 COPY core ./core
 COPY host ./host
 COPY server ./server
+COPY builtin-skills ./builtin-skills
 # license 开发旁路模块绝不进镜像（spec 260707-license-fail-close §5A.3）：COPY 后立即
 # 剔除，终态另有 import 断言兜底。
 RUN rm -f server/src/blade_agent/services/dev_license_unlock.py

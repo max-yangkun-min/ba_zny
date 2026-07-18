@@ -21,9 +21,11 @@ func NewRoot() *cobra.Command {
 		Short: "Blade Agent CLI",
 		Long: `Blade Agent 的命令行工具。
 
-支持技能（skill）、记忆（memory）、历史会话（session）、大文件查询（file）、后台任务（bg）和应用发布。
+支持 Blade Hub 资源、记忆（memory）、历史会话（session）、大文件查询（file）、后台任务（bg）和应用发布。
 所有命令默认输出语义化文本；--json 输出 JSON；--jq <expr> 在 CLI 内裁剪字段，
 裁剪发生在进入 agent context 之前，可大幅减少 token。
+
+注意：blade daemon 是由平台自动启动和维护的内部运行时，不供智能体调用，也不能用于启动 Blade Agent 后端。
 
 环境变量：
   BLADE_API_URL    后端地址（沙盒内由后端自动注入）
@@ -44,14 +46,12 @@ func NewRoot() *cobra.Command {
 	root.AddCommand(newDeployCmd())
 	root.AddCommand(newUndeployCmd())
 	root.AddCommand(newSessionCmd())
-	root.AddCommand(newSkillCmd())
-	root.AddCommand(newSolutionCmd())
+	root.AddCommand(newHubCmd())
 	root.AddCommand(newKanbanCmd())
 	root.AddCommand(newBrowserCmd())
 	root.AddCommand(newUiCmd())
 	root.AddCommand(newVersionCmd())
 	root.AddCommand(newDaemonCmd())
-	root.AddCommand(newDocsCmd(root))
 	return root
 }
 

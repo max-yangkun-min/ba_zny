@@ -19,6 +19,7 @@ from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 from blade_agent.host.file_tags import normalize_file_tags, set_file_tags
 from blade_agent.host.paths import (
     ResolvedWorkspacePath,
+    resolve_read_tool_path,
     resolve_tool_path,
     to_display_cwd,
 )
@@ -101,7 +102,7 @@ def _without_whitespace(value: str) -> str:
 
 
 def _resolve_read_path(path: str, cwd: str) -> ResolvedWorkspacePath:
-    resolved = _resolve_path(path, cwd)
+    resolved = resolve_read_tool_path(path, user_workspace=cwd)
     host_path = resolved.as_host_path()
     if host_path.exists():
         return resolved
@@ -118,7 +119,7 @@ def _resolve_read_path(path: str, cwd: str) -> ResolvedWorkspacePath:
     if len(matches) != 1:
         return resolved
 
-    corrected = resolve_tool_path(str(matches[0]), user_workspace=cwd)
+    corrected = resolve_read_tool_path(str(matches[0]), user_workspace=cwd)
     logger.info(
         "read path whitespace-corrected: requested=%s resolved=%s",
         resolved.as_display(),

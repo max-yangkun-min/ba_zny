@@ -675,10 +675,6 @@ async def test_server_session_routes_require_owner(tmp_path: Path) -> None:
                 f"/api/sessions/{session_id}/check-skill-file"
             )
             skill_info_response = await client.get(f"/api/sessions/{session_id}/skill-info")
-            init_creator_response = await client.post(
-                f"/api/sessions/{session_id}/init-skill-creator",
-                json={},
-            )
             create_test_session_response = await client.post(
                 f"/api/sessions/{session_id}/create-skill-test-session",
                 json={},
@@ -687,20 +683,14 @@ async def test_server_session_routes_require_owner(tmp_path: Path) -> None:
                 f"/api/sessions/{session_id}/reset-skill-test",
                 json={},
             )
-            init_test_response = await client.post(
-                f"/api/sessions/{session_id}/init-skill-test",
-                json={"source_session_id": session_id},
-            )
 
         assert session_response.status_code == 403
         assert messages_response.status_code == 403
         assert tasks_response.status_code == 403
         assert check_skill_file_response.status_code == 403
         assert skill_info_response.status_code == 403
-        assert init_creator_response.status_code == 403
         assert create_test_session_response.status_code == 403
         assert reset_test_response.status_code == 403
-        assert init_test_response.status_code == 403
 
 
 @pytest.mark.asyncio

@@ -81,8 +81,6 @@ class SessionExecutionRuntime(ExecutionRuntime):
         self._sandbox_agents_md_cache: dict[str, str] = {}
         self._sandbox_agents_md_inflight: dict[str, asyncio.Task[str | None]] = {}
         self._sandbox_agents_md_inflight_lock = asyncio.Lock()
-        self._sandbox_skills_prompt_inflight: dict[str, asyncio.Task[list]] = {}
-        self._sandbox_skills_prompt_inflight_lock = asyncio.Lock()
 
     @property
     def workspace_root(self) -> Path:
@@ -299,122 +297,6 @@ class SessionExecutionRuntime(ExecutionRuntime):
             (time.monotonic() - started) * 1000.0,
         )
         return result
-
-    async def sandbox_skills_for_session(self, session_id: str) -> list:
-        """列举沙盒全局 ~/.agents/skills 下的 skill（内置 + npx -g 装的）。
-
-        供 prompt 注入 <available_skills>，让全局新装 skill 自动可发现。
-
-        用 runtime_for_session 惰性创建 runtime（而非只读缓存的 get），否则
-        后端重启后第一轮 prompt 构建时 runtime 尚未创建，全局 skill 会漏掉。
-        容器读取失败时 list_global_skills 内部已降级返回空。
-        """
-        started = time.monotonic()
-        async with self._sandbox_skills_prompt_inflight_lock:
-            task = self._sandbox_skills_prompt_inflight.get(session_id)
-            if task is None:
-                task = asyncio.create_task(
-                    self._read_sandbox_skills(session_id, started)
-                )
-                self._sandbox_skills_prompt_inflight[session_id] = task
-                task.add_done_callback(
-                    lambda completed, sid=session_id: (
-                        self._cleanup_sandbox_skills_prompt_inflight(
-                            sid,
-                            completed,
-                        )
-                    )
-                )
-                owner = True
-            else:
-                owner = False
-
-        result = await asyncio.shield(task)
-        if owner:
-            return result
-        logger.info(
-            "sandbox_skills timing session=%s runtime_ms=0.000 read_ms=0.000 "
-            "total_ms=%.3f skill_count=%d cached=true cache_scope=session_inflight",
-            session_id,
-            (time.monotonic() - started) * 1000.0,
-            len(result),
-        )
-        return list(result)
-
-    def _cleanup_sandbox_skills_prompt_inflight(
-        self,
-        session_id: str,
-        task: asyncio.Task[list],
-    ) -> None:
-        async def _remove() -> None:
-            async with self._sandbox_skills_prompt_inflight_lock:
-                if self._sandbox_skills_prompt_inflight.get(session_id) is task:
-                    self._sandbox_skills_prompt_inflight.pop(session_id, None)
-
-        try:
-            asyncio.get_running_loop().create_task(_remove())
-        except RuntimeError:
-            pass
-
-    async def _read_sandbox_skills(self, session_id: str, started: float) -> list:
-        runtime_started = time.monotonic()
-        runtime = self.runtime_for_session(session_id)
-        runtime_ms = (time.monotonic() - runtime_started) * 1000.0
-        read_started = time.monotonic()
-        provider = runtime.sandbox.provider
-        prepare_home = getattr(provider, "prepare_prompt_agent_home", None)
-        skills_root = await prepare_home() if callable(prepare_home) else None
-        if isinstance(skills_root, Path):
-            from ..skills.container_skill_source import (
-                list_global_skills_from_directory,
-            )
-
-            result = await asyncio.to_thread(
-                list_global_skills_from_directory, skills_root
-            )
-            source = "host_bind"
-        else:
-            result = await self._read_global_skills(runtime)
-            source = "container"
-        read_ms = (time.monotonic() - read_started) * 1000.0
-        logger.info(
-            "sandbox_skills timing session=%s runtime_ms=%.3f read_ms=%.3f "
-            "total_ms=%.3f skill_count=%d cached=false source=%s",
-            session_id,
-            runtime_ms,
-            read_ms,
-            (time.monotonic() - started) * 1000.0,
-            len(result),
-            source,
-        )
-        return result
-
-    async def peek_sandbox_skills(self, session_id: str) -> list:
-        """非创建版：仅当 runtime/容器已存在时读全局 skill，否则返回空。
-
-        供 UI 轮询的 skill-stats/skills 端点用，避免为了计数而拉起容器。
-        """
-        runtime = self._runtimes.get(session_id)
-        if runtime is None:
-            return []
-        return await self._read_global_skills(runtime)
-
-    @staticmethod
-    async def _read_global_skills(runtime) -> list:
-        from ..skills.container_skill_source import list_global_skills
-
-        async def _exec(cmd: str) -> tuple[int, str]:
-            exec_started = time.monotonic()
-            res = await runtime.run_command(cmd, timeout=20)
-            logger.info(
-                "sandbox_skills exec timing timeout_sec=20 exit_code=%s elapsed_ms=%.3f output_chars=%d",
-                res.exit_code,
-                (time.monotonic() - exec_started) * 1000.0,
-                len(res.output or ""),
-            )
-            return res.exit_code, res.output
-
-        return await list_global_skills(_exec)
 
     def _remove_session_lock(self, session_id: str) -> None:
         with self._locks_guard:

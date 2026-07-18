@@ -1,15 +1,21 @@
 package cmd
 
 import (
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/so2liu/blade-agent/cli/internal/artifact"
 	"github.com/so2liu/blade-agent/cli/internal/format"
 	"github.com/spf13/cobra"
 )
+
+//go:embed assets/document_preview.py
+var documentPreviewScript string
 
 func newFileCmd() *cobra.Command {
 	c := &cobra.Command{
@@ -19,7 +25,71 @@ func newFileCmd() *cobra.Command {
 	}
 	c.AddCommand(newFileInspectCmd())
 	c.AddCommand(newFileQueryCmd())
+	c.AddCommand(newFilePreviewCmd())
 	return c
+}
+
+func newFilePreviewCmd() *cobra.Command {
+	var output, kind, pages string
+	var dpi, maxPages int
+	c := &cobra.Command{
+		Use:   "preview <file-path>",
+		Short: "把 PDF、Office 或 HTML 渲染成页面图片",
+		Example: `blade file preview report.pdf
+blade file preview slides.pptx --pages 1-3 --output 预览图/汇报`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			input := args[0]
+			resolvedKind, err := previewKind(input, kind)
+			if err != nil {
+				return err
+			}
+			if output == "" {
+				base := strings.TrimSuffix(filepath.Base(input), filepath.Ext(input))
+				output = filepath.Join("预览图", base)
+			}
+			processArgs := []string{
+				"-c", documentPreviewScript,
+				"--in", input,
+				"--out", output,
+				"--kind", resolvedKind,
+				"--dpi", fmt.Sprint(dpi),
+				"--max-pages", fmt.Sprint(maxPages),
+			}
+			if pages != "" {
+				processArgs = append(processArgs, "--pages", pages)
+			}
+			process := exec.Command("python3", processArgs...)
+			process.Stdout = cmd.OutOrStdout()
+			process.Stderr = cmd.ErrOrStderr()
+			return process.Run()
+		},
+	}
+	c.Flags().StringVarP(&output, "output", "o", "", "页面图片输出目录")
+	c.Flags().StringVar(&kind, "kind", "auto", "输入类型：auto、pdf、office、html")
+	c.Flags().StringVar(&pages, "pages", "", "页码范围，例如 1-3,5")
+	c.Flags().IntVar(&dpi, "dpi", 150, "图片 DPI")
+	c.Flags().IntVar(&maxPages, "max-pages", 20, "最多渲染页数")
+	return c
+}
+
+func previewKind(filePath, requested string) (string, error) {
+	if requested != "auto" {
+		if requested == "pdf" || requested == "office" || requested == "html" {
+			return requested, nil
+		}
+		return "", fmt.Errorf("--kind 只支持 auto、pdf、office、html")
+	}
+	switch strings.ToLower(filepath.Ext(filePath)) {
+	case ".pdf":
+		return "pdf", nil
+	case ".html", ".htm":
+		return "html", nil
+	case ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx", ".xlsm", ".xlsb", ".ods", ".csv", ".tsv":
+		return "office", nil
+	default:
+		return "", fmt.Errorf("无法识别文件类型，请用 --kind 指定 pdf、office 或 html")
+	}
 }
 
 func newFileInspectCmd() *cobra.Command {

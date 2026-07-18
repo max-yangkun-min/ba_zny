@@ -284,7 +284,7 @@ def build_fill_plan_prompt(*, task_file: Path, output_file: Path) -> str:
 - 写完文件、回复完那一句后，**不要再调用任何工具、不要再输出任何文字**。你的任务到此结束。
 - 你**不是主智能体**，**看不到也不要执行** SKILL.md 的整体流程：预演、向用户确认、生成投标文件**统统不是你的事**。
 - **严禁**调用下列任何工具（即使你"觉得"下一步该做，也绝不要做，直接把控制权交回主智能体）：
-  AskUserQuestion、blade skill run、fork:Agent、Agent、以及任何 prepare_*/collect_*/create_bid_docx/inspect_* 业务工具。
+  AskUserQuestion、mcp2cli 业务工具、fork:Agent、Agent、以及任何 prepare_*/collect_*/create_bid_docx/inspect_* 业务工具。
 - 本任务**只允许** Read、Write 两个工具。
 - 禁止向用户提问；不确定/找不到的字段就跳过该 slot，不要编造。
 

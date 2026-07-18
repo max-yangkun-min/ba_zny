@@ -26,6 +26,7 @@ from ._engine_compaction import build_compactor_factory
 from ._engine_helpers import (
     EngineHelperMixin,
     maybe_generate_session_title,
+    prepare_builtin_skill_mount,
     prepare_sandbox_skill_mount,
 )
 from .network_env import NetworkEnvMonitor
@@ -63,6 +64,7 @@ from .session_asset_store import SessionAssetStore
 from .sessions import ModeId, PayloadLogStore, SessionInfo, SessionManager
 from .solutions import Solution, SolutionRegistry
 from .skills import SkillRegistry
+from .skills.builtin_source import builtin_skill_metas
 from .skills.use_service import SkillUseService
 from .tool_host import (
     ToolRegistry,
@@ -147,6 +149,7 @@ class Engine(
             source_paths=self._skill_source_paths,
             download_cache_path=self._download_cache_path,
         )
+        self._builtin_skills = builtin_skill_metas(config)
         mark_stage("skill_registry")
         self._solution_registry_generation = 0
         # 用户态/发布的 solution 落到系统用户的个人电脑目录,与 builtin 一同被注册。
@@ -182,6 +185,14 @@ class Engine(
             self._workspace,
             self._skill_source_paths,
             self._skill_registry,
+        )
+        self._sandbox_builtin_skills_root = prepare_builtin_skill_mount(
+            self._workspace,
+            (
+                meta.source_dir
+                for meta in self._builtin_skills
+                if meta.source_dir is not None
+            ),
         )
         mark_stage("prepare_sandbox_skill_mount")
         self._execution_runtime: ExecutionRuntime = execution_runtime or SessionExecutionRuntime(
@@ -267,6 +278,7 @@ class Engine(
                 on_first_skill_use=self._maybe_bind_first_skill,
                 env_resolver=self._resolve_tool_env,
                 event_handler_resolver=self._event_handler_for_session,
+                builtin_skills=self._builtin_skills,
             )
         mark_stage("skill_use_service")
         self._pending_user_message_drainer: Callable[[str], Callable[[], list[str]]] | None = None
@@ -325,14 +337,9 @@ class Engine(
             sandbox_agents_md_resolver=getattr(
                 self._execution_runtime, "sandbox_agents_md_for_session", None
             ),
-            sandbox_skills_resolver=getattr(
-                self._execution_runtime, "sandbox_skills_for_session", None
-            ),
+            builtin_skills=self._builtin_skills,
+            builtin_skills_resolver=self._prompt_builtin_skills_for_session,
             session_access_host_resolver=self._resolve_session_access_host,
-            auto_skill_downloader=lambda sid, token: self.auto_download_installed_skills_for_session(
-                sid,
-                registry_token=token,
-            ),
         )
         mark_stage("chat_orchestrator")
         self.chat = _ChatService(self)
@@ -412,6 +419,13 @@ class Engine(
         self._daemon_registry = daemon_registry
         self._daemon_store = daemon_store
         self._session_runtime_index = session_runtime_index
+
+    def _prompt_builtin_skills_for_session(self, session_id: str) -> list[Any]:
+        sri = getattr(self, "_session_runtime_index", None)
+        binding = sri.get(session_id) if sri is not None else None
+        if binding is not None and binding.runtime_type == "daemon":
+            return []
+        return list(self._builtin_skills)
 
     def ensure_daemon_session_path(self, session_id: str) -> None:
         """如果 session 绑定了 daemon，提前注册展示路径。"""

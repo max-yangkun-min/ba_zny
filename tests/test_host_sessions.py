@@ -39,22 +39,6 @@ def _make_engine(tmp_path: Path) -> Engine:
     )
 
 
-def test_engine_stages_app_dev_templates_without_running_a_sandbox(tmp_path: Path) -> None:
-    engine = _make_engine(tmp_path)
-
-    session_id = engine.create_session("build an app", user_id="user-1", solution_id="app-dev")
-    staged_templates = (
-        engine.session_manager.sandbox_workspace_for_session(session_id)
-        / ".agent"
-        / "solution"
-        / "_templates"
-    )
-
-    assert (staged_templates / "react-fastapi").is_dir()
-    assert (staged_templates / "agent-native-app").is_dir()
-    assert not any(path.is_symlink() for path in staged_templates.rglob("*"))
-
-
 def test_engine_create_session_syncs_registered_skill_sources_and_manifest(tmp_path: Path) -> None:
     source_a = tmp_path / "skills-a"
     source_b = tmp_path / "skills-b"
@@ -401,15 +385,6 @@ def test_engine_create_session_initializes_skill_data_for_skill_editor_solution(
 
     session = engine.get_session(session_id)
     skill_data = engine.get_session_sandbox(session_id) / "skill_data"
-    guide_dir = (
-        engine.get_session_sandbox(session_id)
-        / ".agents"
-        / "skills"
-        / "builtin"
-        / "skill_editor_guide"
-    )
-    guide_content = (guide_dir / "SKILL.md").read_text(encoding="utf-8")
-
     assert session is not None
     assert session.solution_id == TemplateId.SKILL_EDITOR.value
     assert session.template_id is None
@@ -421,11 +396,9 @@ def test_engine_create_session_initializes_skill_data_for_skill_editor_solution(
     assert (skill_data / "tools.py").read_text(encoding="utf-8") == "__all__ = []\n"
     assert (skill_data / "resource").is_dir()
     assert (skill_data / "scripts").is_dir()
-    assert (guide_dir / "SKILL.md").is_file()
-    assert not (guide_dir / "tools.py").exists()
-    assert "## 工作流程" in guide_content
-    assert "当前会话创建时已经准备好 `skill_data/`" in guide_content
-    assert "init_skill_structure" not in guide_content
+    assert not any(
+        (engine.get_session_sandbox(session_id) / ".agents" / "skills").rglob("SKILL.md")
+    )
 
 
 
@@ -662,7 +635,8 @@ def test_engine_default_session_uses_general_chat_solution(tmp_path: Path) -> No
     # general_chat 保持空快照并继续使用平台默认 prompt。
     assert snapshot["prompt_source"] == ""
     system_prompt, _model, _thinking = engine._build_session_prompt_context(session_id)
-    assert system_prompt.count("你是一个智能助手") == 1
+    assert "## 行为约束" in system_prompt
+    assert "Blade 平台能力统一通过 `blade` CLI 提供" in system_prompt
 
 
 def test_engine_default_template_alias_uses_general_chat_solution(tmp_path: Path) -> None:

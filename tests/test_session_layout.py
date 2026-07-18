@@ -62,9 +62,7 @@ def test_engine_create_session_initializes_template_files_inside_user_workspace(
     session_root = engine.session_manager.session_root(session_id)
 
     assert (user_workspace / "skill_data" / "SKILL.md").is_file()
-    assert (
-        user_workspace / ".agents" / "skills" / "builtin" / "skill_editor_guide" / "SKILL.md"
-    ).is_file()
+    assert not any((user_workspace / ".agents" / "skills").rglob("SKILL.md"))
     assert not (session_root / "skill_data").exists()
     assert not (session_root / ".agent").exists()
     assert (session_root / ".blade" / "history" / "session.jsonl").is_file()

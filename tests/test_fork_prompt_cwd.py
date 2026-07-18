@@ -40,7 +40,6 @@ class _ToolRegistryStub:
     def resolve_from_llm(self, name: str) -> str:
         return name
 
-
 @pytest.mark.asyncio
 async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_on_user_workspace(
     monkeypatch: pytest.MonkeyPatch,
@@ -53,7 +52,6 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
     prompt_builder = _RecordingPromptBuilder()
     tool_registry = _ToolRegistryStub()
     captured: dict[str, Any] = {}
-
     async def fake_agent_loop(**kwargs: Any) -> AgentLoopResult:
         captured.update(kwargs)
         return AgentLoopResult(output="done", turns_used=1)
@@ -92,6 +90,7 @@ async def test_spawn_fork_agent_injects_workspace_info_and_keeps_child_context_o
     assert "<workspace-info>" in captured["system_prompt"]
     assert "当前工作目录: $HOME/智能助手工作空间/session-1" in captured["system_prompt"]
     assert "Docker 沙盒" in captured["system_prompt"]
+    assert prompt_kwargs["solution"].id == "general_chat"
 
     child_context = captured["context"]
     assert child_context.cwd == str(session_manager.sandbox_workspace_for_session(session_id))

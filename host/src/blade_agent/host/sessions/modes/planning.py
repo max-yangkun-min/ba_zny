@@ -17,7 +17,7 @@ PLANNING_MODE_PROMPT = """\
 ### 阶段 1: 理解需求
 - 分析用户意图，明确目标和约束
 - 使用 Read 了解工作区现有文件和上下文
-- 使用 ReadSkill 读取候选技能：传入技能 ID 或关键词，关键词命中多个候选时会返回 candidates 列表供进一步选择
+- 从系统提示词的 `<available_skills>` 选择候选，并用 ReadSkill 按准确 ID 读取
 - 如果需求不清晰，用 AskUserQuestion 向用户提问
 
 ### 阶段 2: 制定计划

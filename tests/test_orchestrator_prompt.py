@@ -77,7 +77,7 @@ def test_prompt_builder_builds_prompt_in_fixed_order() -> None:
 
 
 def test_build_skills_prompt_renders_container_skill_path() -> None:
-    """容器全局技能（如内置 blade-cli）的 md_path 已是沙盒内真实路径，
+    """容器全局 Skill 的 md_path 已是沙盒内真实路径，
     不在用户工作空间下，应原样作为 path 渲染，否则模型不知道去哪读它。"""
     container_skill = SimpleNamespace(
         skill_id="blade-cli",
@@ -95,6 +95,53 @@ def test_build_skills_prompt_renders_container_skill_path() -> None:
         '<skill id="blade-cli" path="/root/.agents/skills/blade-cli/SKILL.md">'
         in prompt
     )
+
+
+def test_build_skills_prompt_exposes_native_mcp_command(tmp_path: Path) -> None:
+    skill_dir = tmp_path / ".agents" / "skills" / "native"
+    skill_dir.mkdir(parents=True)
+    md_path = skill_dir / "SKILL.md"
+    md_path.write_text("---\nname: native\ndescription: demo\n---\n", encoding="utf-8")
+    (skill_dir / "mcp.json").write_text(
+        '{"command":"python3","args":["${SKILL_DIR}/server.py"],'
+        '"env":{"STATE":"${SESSION_DIR}/state"}}',
+        encoding="utf-8",
+    )
+
+    prompt = PromptBuilder.build_skills_prompt(
+        [
+            SimpleNamespace(
+                skill_id="native",
+                description="Native MCP",
+                md_path=md_path,
+            )
+        ],
+        user_workspace=tmp_path,
+    )
+
+    assert 'path="/root/智能助手工作空间' in prompt
+    assert "tool_command=" in prompt
+    assert "mcp2cli --mcp-stdio" in prompt
+    assert "/.agents/skills/native/server.py" in prompt
+    assert "STATE=" in prompt
+
+
+def test_build_skills_prompt_keeps_invalid_native_mcp_skill_readable(
+    tmp_path: Path,
+) -> None:
+    skill_dir = tmp_path / ".agents" / "skills" / "broken"
+    skill_dir.mkdir(parents=True)
+    md_path = skill_dir / "SKILL.md"
+    md_path.write_text("---\nname: broken\ndescription: demo\n---\n", encoding="utf-8")
+    (skill_dir / "mcp.json").write_text("{broken", encoding="utf-8")
+
+    prompt = PromptBuilder.build_skills_prompt(
+        [SimpleNamespace(skill_id="broken", description="Broken", md_path=md_path)],
+        user_workspace=tmp_path,
+    )
+
+    assert '<skill id="broken" path=' in prompt
+    assert "tool_command=" not in prompt
 
 
 def test_prompt_builder_renders_sandbox_port_access_url() -> None:
@@ -127,6 +174,47 @@ def test_prompt_builder_renders_sandbox_port_access_url() -> None:
 
     assert "$HOME/智能助手工作空间/session-1" in result.system_prompt
     assert "21000" in result.system_prompt
+
+
+def test_solution_prompt_extends_platform_prompt() -> None:
+    builder = PromptBuilder()
+    solution = Solution(
+        id="app-dev",
+        name="应用开发",
+        version="0.1.0",
+        layout_type="default",
+        source_dir=Path("/tmp/solution"),
+        compiled_template=compile_template("Solution 业务规则", name="solution"),
+    )
+    skill = SimpleNamespace(
+        skill_id="product-design",
+        description="产品需求与流程设计",
+        md_path="/root/.agents/skills/product-design/SKILL.md",
+        source_kind="container",
+    )
+
+    result = builder.build_prompt(
+        solution=solution,
+        mode=MODES[ModeId.PLANNING],
+        base_prompt="平台公共规则",
+        tools=[
+            ToolSpec(
+                name="file_ops:Read",
+                display_name="读取文件",
+                description="读取工作区文件",
+                parameters={},
+            )
+        ],
+        skills=[skill],
+    )
+
+    prompt = result.system_prompt
+    assert "平台公共规则" in prompt
+    assert "Solution 业务规则" in prompt
+    assert MODES[ModeId.PLANNING].prompt.strip() in prompt
+    assert "<tool-guidance>" in prompt
+    assert '<skill id="product-design"' in prompt
+    assert prompt.index("平台公共规则") < prompt.index("Solution 业务规则")
 
 
 

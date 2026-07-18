@@ -133,9 +133,7 @@ def load_test_session_solution_only(
         )
     solution = load_user_solution_lenient(source_solution)
     if solution is None:
-        log.warning(
-            "solution-test: lenient load also failed for %s", source_solution
-        )
+        log.warning("solution-test: lenient load also failed for %s", source_solution)
         return None
     log.info("solution-test: loaded %r (lenient)", solution.id)
     return solution
@@ -158,8 +156,7 @@ def resolve_test_biz_role_id(
             valid = ", ".join(role.id for role in roles)
             raise HTTPException(
                 422,
-                f"unknown biz_role_id {requested_biz_role_id!r}; "
-                f"available: {valid}",
+                f"unknown biz_role_id {requested_biz_role_id!r}; available: {valid}",
             )
         return requested_biz_role_id
     # 单角色或多角色都取第一个作为默认值，避免测试流程被阻塞。
@@ -248,7 +245,8 @@ def resync_test_session_solution(
     except Exception as exc:
         log.warning(
             "Failed to update solution binding for test session %s: %s",
-            test_session_id, exc,
+            test_session_id,
+            exc,
         )
 
     engine._write_session_setup_snapshot(  # type: ignore[attr-defined]
@@ -260,17 +258,23 @@ def resync_test_session_solution(
     try:
         from blade_agent.host.solutions import sync_solution_skills
 
-        user_workspace = engine._session_manager.sandbox_workspace_for_session(test_session_id)  # type: ignore[attr-defined]
+        user_workspace = engine._session_manager.sandbox_workspace_for_session(
+            test_session_id
+        )  # type: ignore[attr-defined]
         sync_solution_skills(
             workspace_root=user_workspace,
             solution=solution,
             skill_registry=engine.skill_registry,
             biz_role_id=biz_role_id,
         )
+        engine.skill_registry.invalidate_session_skills(
+            engine._session_manager.sandbox_skill_root(test_session_id)  # type: ignore[attr-defined]
+        )
     except Exception as exc:
         log.warning(
             "Failed to sync solution skills during resync for %s: %s",
-            test_session_id, exc,
+            test_session_id,
+            exc,
         )
     return True
 
@@ -389,21 +393,29 @@ def build_solution_info_response(sandbox: Path) -> dict[str, Any]:
                             enriched["local_skills"] = local_ids
                             enriched["imported_skills"] = imported_ids
                             for sid in local_ids:
-                                enriched["local_skill_info"][sid] = _read_skill_meta(sid)
+                                enriched["local_skill_info"][sid] = _read_skill_meta(
+                                    sid
+                                )
                             for sid in imported_ids:
                                 enriched["imported_skill_info"][sid] = _read_skill_meta(
                                     sid
                                 )
                     except Exception:
-                        log.debug("failed to parse role.yaml for %s", rid, exc_info=True)
+                        log.debug(
+                            "failed to parse role.yaml for %s", rid, exc_info=True
+                        )
                 if agents_file.exists() and not agents_file.is_symlink():
                     try:
-                        agents_file.resolve(strict=True).relative_to(solution_name_dir.resolve())
+                        agents_file.resolve(strict=True).relative_to(
+                            solution_name_dir.resolve()
+                        )
                     except (OSError, ValueError):
                         pass
                     else:
                         try:
-                            prompt_text = agents_file.read_text(encoding="utf-8").strip()
+                            prompt_text = agents_file.read_text(
+                                encoding="utf-8"
+                            ).strip()
                             enriched["has_prompt"] = bool(prompt_text)
                             if prompt_text:
                                 lines = [

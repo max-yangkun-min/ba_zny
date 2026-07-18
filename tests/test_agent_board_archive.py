@@ -47,8 +47,8 @@ def test_agent_board_done_tasks_auto_archive_after_two_days(tmp_path: Path) -> N
         json={
             "name": "Archive App",
             "description": "",
-            "dir_path": "/root/archive-app",
             "create_mode": "local",
+            "source_path": "/root/archive-app",
         },
     )
     assert create_project.status_code == 200

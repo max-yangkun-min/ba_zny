@@ -21,6 +21,8 @@ class PortMapping:
     container_port: int
     host_port: int
     access_url: str = ""
+    access_scheme: str = ""
+    access_host: str = ""
 
     @property
     def port(self) -> int:
@@ -42,6 +44,7 @@ class SolutionRenderContext:
     sandbox_ports: tuple[PortMapping, ...] = ()
 
     def as_mapping(self) -> dict[str, Any]:
+        first_port = self.sandbox_ports[0] if self.sandbox_ports else None
         return {
             "workspace_dir": self.workspace_dir,
             "current_date": self.current_date,
@@ -54,6 +57,8 @@ class SolutionRenderContext:
             },
             "mode": {"id": self.mode_id, "name": self.mode_name},
             "sandbox": {
+                "access_scheme": first_port.access_scheme if first_port else "",
+                "hostname": first_port.access_host if first_port else "",
                 "ports": [
                     {
                         "port": port.port,

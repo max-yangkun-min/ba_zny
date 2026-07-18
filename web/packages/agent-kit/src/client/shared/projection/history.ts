@@ -244,9 +244,12 @@ function buildBlocks(
   message: Record<string, unknown>,
   toolCalls: ToolCallProjection[],
 ): ContentBlock[] {
+  const displayContent = message.role === "user" ? message._display_content : undefined
   const stored = message._blocks
   const blocks: ContentBlock[] = []
-  if (Array.isArray(stored)) {
+  if (displayContent !== undefined) {
+    blocks.push({ type: "text", content: displayContent })
+  } else if (Array.isArray(stored)) {
     for (const raw of stored) {
       if (!isRecord(raw)) continue
       const type = String(raw.type ?? "")

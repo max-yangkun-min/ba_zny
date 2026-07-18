@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from jsonschema import Draft202012Validator
+
 from blade_agent.core.runtime.types import ToolCallContext, ToolResult, ToolSpec
 SUBMIT_RESULT_RUNTIME_NAME = "headless:submit_result"
 SUBMIT_RESULT_LLM_NAME = "submit_result"
@@ -93,51 +95,19 @@ class SubmitResultToolProvider:
 
 
 def _validate_arguments(arguments: dict[str, Any], schema: dict[str, Any]) -> str | None:
-    properties = schema.get("properties")
-    required = schema.get("required")
-    if not isinstance(properties, dict):
-        properties = {}
-    if not isinstance(required, list):
-        required = []
     if "err_msg" not in arguments:
         return "submit_result 缺少必填字段: err_msg"
     if not isinstance(arguments["err_msg"], str):
         return "submit_result 字段 err_msg 类型不符合要求: expected string"
-    failed_submission = arguments["err_msg"] != ""
+    failed_submission = arguments["err_msg"].strip() != ""
     if failed_submission:
         return None
-    for field in required:
-        if field == "err_msg":
-            continue
-        if field not in arguments:
-            return f"submit_result 缺少必填字段: {field}"
-    for field, field_schema in properties.items():
-        if field not in arguments or not isinstance(field_schema, dict):
-            continue
-        expected_type = field_schema.get("type")
-        if expected_type is not None and not _matches_json_type(arguments[field], expected_type):
-            return f"submit_result 字段 {field} 类型不符合要求: expected {expected_type}"
-    return None
-
-
-def _matches_json_type(value: Any, expected_type: Any) -> bool:
-    if isinstance(expected_type, list):
-        return any(_matches_json_type(value, item) for item in expected_type)
-    if expected_type == "string":
-        return isinstance(value, str)
-    if expected_type == "number":
-        return isinstance(value, int | float) and not isinstance(value, bool)
-    if expected_type == "integer":
-        return isinstance(value, int) and not isinstance(value, bool)
-    if expected_type == "boolean":
-        return isinstance(value, bool)
-    if expected_type == "object":
-        return isinstance(value, dict)
-    if expected_type == "array":
-        return isinstance(value, list)
-    if expected_type == "null":
-        return value is None
-    return True
+    error = next(Draft202012Validator(schema).iter_errors(arguments), None)
+    if error is None:
+        return None
+    path = ".".join(str(part) for part in error.absolute_path)
+    location = f" {path}" if path else ""
+    return f"submit_result 字段{location} 不符合要求: {error.message}"
 
 
 def _json_error(message: str) -> ToolResult:

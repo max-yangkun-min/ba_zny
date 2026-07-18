@@ -62,6 +62,24 @@ func TestFileCommandsDoNotRequireAPIConfig(t *testing.T) {
 	}
 }
 
+func TestPreviewKind(t *testing.T) {
+	tests := map[string]string{
+		"report.pdf":  "pdf",
+		"slides.pptx": "office",
+		"sheet.xlsx":  "office",
+		"page.html":   "html",
+	}
+	for path, want := range tests {
+		got, err := previewKind(path, "auto")
+		if err != nil || got != want {
+			t.Fatalf("previewKind(%q) = %q, %v; want %q", path, got, err, want)
+		}
+	}
+	if _, err := previewKind("notes.md", "auto"); err == nil {
+		t.Fatal("previewKind should reject unsupported files")
+	}
+}
+
 func TestFileQueryRequiresExactlyOneMode(t *testing.T) {
 	workspace := t.TempDir()
 	old, err := os.Getwd()

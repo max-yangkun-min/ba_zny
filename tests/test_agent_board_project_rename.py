@@ -33,7 +33,7 @@ def _auth(user_id: str = "u1") -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def test_rename_project_moves_directory_and_updates_dir_path(tmp_path: Path) -> None:
+def test_rename_project_keeps_physical_directory(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     user_home = get_engine().session_manager.local_user_home("u1")
     old_dir = user_home / "旧项目"
@@ -54,12 +54,12 @@ def test_rename_project_moves_directory_and_updates_dir_path(tmp_path: Path) -> 
     )
 
     assert response.status_code == 200
-    assert response.json()["dir_path"] == "/root/新项目"
-    assert not old_dir.exists()
-    assert (user_home / "新项目" / "README.md").read_text(encoding="utf-8") == "keep\n"
+    assert response.json()["dir_path"] == "/root/旧项目"
+    assert (old_dir / "README.md").read_text(encoding="utf-8") == "keep\n"
+    assert not (user_home / "新项目").exists()
     stored = get_agent_board_store().get_for_user(project.id, "u1")
     assert stored is not None
-    assert stored.dir_path == "/root/新项目"
+    assert stored.dir_path == "/root/旧项目"
 
 
 def test_project_files_hide_git_directory(tmp_path: Path) -> None:
@@ -85,17 +85,17 @@ def test_project_files_hide_git_directory(tmp_path: Path) -> None:
     assert [entry["name"] for entry in response.json()] == ["src"]
 
 
-def test_rename_project_preserves_parent_directory(tmp_path: Path) -> None:
+def test_rename_managed_project_keeps_id_based_directory(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
     user_home = get_engine().session_manager.local_user_home("u1")
-    old_dir = user_home / "projects" / "旧项目"
+    old_dir = user_home / "projects" / "p-1"
     old_dir.mkdir(parents=True)
     (old_dir / "README.md").write_text("keep\n", encoding="utf-8")
     project = get_agent_board_store().create(
         user_id="u1",
         name="旧项目",
         description="",
-        dir_path="/root/projects/旧项目",
+        dir_path="/root/projects/p-1",
         create_mode="local",
     )
 
@@ -106,9 +106,9 @@ def test_rename_project_preserves_parent_directory(tmp_path: Path) -> None:
     )
 
     assert response.status_code == 200
-    assert response.json()["dir_path"] == "/root/projects/新项目"
-    assert not old_dir.exists()
-    assert (user_home / "projects" / "新项目" / "README.md").read_text(encoding="utf-8") == "keep\n"
+    assert response.json()["dir_path"] == "/root/projects/p-1"
+    assert (old_dir / "README.md").read_text(encoding="utf-8") == "keep\n"
+    assert not (user_home / "projects" / "新项目").exists()
 
 
 def test_rename_session_workspace_project_keeps_workspace_path(tmp_path: Path) -> None:

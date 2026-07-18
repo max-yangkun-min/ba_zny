@@ -1,10 +1,10 @@
 package cmd
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
+	"sort"
 	"strings"
 	"time"
 
@@ -13,10 +13,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// 技能工具首次执行包含依赖安装，可能耗时数分钟，超时按请求放宽。
 const (
-	skillUseTimeout     = 60 * time.Second
-	skillRunTimeout     = 10 * time.Minute
+	skillUseTimeout     = 10 * time.Minute
+	skillUpdateTimeout  = 10 * time.Minute
 	skillPublishTimeout = 90 * time.Second
 )
 
@@ -29,46 +28,45 @@ type skillSummary struct {
 	SkillID     string `json:"skill_id"`
 	DisplayName string `json:"display_name"`
 	Description string `json:"description"`
+	Installed   bool   `json:"installed"`
 }
 
 type skillSearchResp struct {
 	Results []skillSummary `json:"results"`
-	Hint    string         `json:"hint,omitempty"`
 }
 
 type skillUseRequest struct {
 	Skill string `json:"skill"`
 }
 
-type skillToolSummary struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Signature   any    `json:"signature"`
+type skillInstallResp struct {
+	Installed bool   `json:"installed"`
+	SkillID   string `json:"skill_id"`
+	Next      string `json:"next"`
+}
+
+type skillMCPRuntime struct {
+	Type    string            `json:"type"`
+	Alias   string            `json:"alias"`
+	Command string            `json:"command"`
+	Env     map[string]string `json:"env,omitempty"`
+	Invoke  string            `json:"invoke"`
 }
 
 type skillUseResp struct {
-	SkillID         string             `json:"skill_id"`
-	Description     string             `json:"description"`
-	Content         string             `json:"content"`
-	SkillTree       json.RawMessage    `json:"skill_tree,omitempty"`
-	WorkspaceMemory string             `json:"workspace_memory,omitempty"`
-	Tools           []skillToolSummary `json:"tools,omitempty"`
-	Candidates      []skillSummary     `json:"candidates,omitempty"`
+	SkillID     string           `json:"skill_id"`
+	Description string           `json:"description"`
+	Path        string           `json:"path"`
+	MCP         *skillMCPRuntime `json:"mcp,omitempty"`
+	Candidates  []skillSummary   `json:"candidates,omitempty"`
 }
 
-type skillRunRequest struct {
-	Skill string         `json:"skill"`
-	Tool  string         `json:"tool"`
-	Args  map[string]any `json:"args"`
-}
-
-type skillRunResp struct {
-	SkillID    string          `json:"skill_id"`
-	ToolName   string          `json:"tool_name"`
-	Result     json.RawMessage `json:"result,omitempty"`
-	ResultFile string          `json:"result_file,omitempty"`
-	Preview    string          `json:"preview,omitempty"`
-	Candidates []skillSummary  `json:"candidates,omitempty"`
+type skillUpdateResp struct {
+	Updated     bool             `json:"updated"`
+	SkillID     string           `json:"skill_id"`
+	Description string           `json:"description"`
+	MCP         *skillMCPRuntime `json:"mcp,omitempty"`
+	Candidates  []skillSummary   `json:"candidates,omitempty"`
 }
 
 type skillPublishRequest struct {
@@ -92,14 +90,30 @@ type skillOrgListResp struct {
 	OrgOptions []skillOrgOption `json:"org_options,omitempty"`
 }
 
-func newSkillCmd() *cobra.Command {
+var runMCP2CLI = func(args ...string) ([]byte, error) {
+	return exec.Command("mcp2cli", args...).CombinedOutput()
+}
+
+func newHubCmd() *cobra.Command {
+	c := &cobra.Command{
+		Use:   "hub",
+		Short: "Blade Hub：搜索、安装和发布远端资源",
+	}
+	c.AddCommand(newHubSkillCmd())
+	c.AddCommand(newSolutionCmd())
+	c.AddCommand(newTemplateCmd())
+	return c
+}
+
+func newHubSkillCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "skill",
-		Short: "技能：搜索、读取、执行、发布技能",
+		Short: "在 Blade Hub 搜索、安装、加载、更新和发布 Skill",
 	}
 	c.AddCommand(newSkillSearchCmd())
+	c.AddCommand(newSkillInstallCmd())
 	c.AddCommand(newSkillUseCmd())
-	c.AddCommand(newSkillRunCmd())
+	c.AddCommand(newSkillUpdateCmd())
 	c.AddCommand(newSkillOrgsCmd())
 	c.AddCommand(newSkillPublishCmd())
 	return c
@@ -109,8 +123,8 @@ func newSkillSearchCmd() *cobra.Command {
 	var limit int
 	c := &cobra.Command{
 		Use:     "search <query>",
-		Short:   "按关键词搜索已安装技能",
-		Example: `blade skill search "数据分析 报表 图表"`,
+		Short:   "搜索 Blade Hub；已安装的相关 Skill 优先",
+		Example: `blade hub skill search "数据分析 报表 图表"`,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			query := strings.TrimSpace(args[0])
@@ -127,7 +141,7 @@ func newSkillSearchCmd() *cobra.Command {
 			}
 			var resp skillSearchResp
 			if err := cli.Post(
-				"/api/sessions/"+pathEscape(sessionID)+"/skills:search",
+				"/api/sessions/"+pathEscape(sessionID)+"/hub/skills:search",
 				skillSearchRequest{Query: query, Limit: limit},
 				&resp,
 			); err != nil {
@@ -140,18 +154,43 @@ func newSkillSearchCmd() *cobra.Command {
 	return c
 }
 
-func newSkillUseCmd() *cobra.Command {
+func newSkillInstallCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:     "use <skill-id-or-query>",
-		Short:   "读取技能：返回技能全文与工具清单（找不到时自动按关键词搜索）",
-		Example: `blade skill use data-analysis`,
+		Use:     "install <skill-id>",
+		Short:   "把 Blade Hub Skill 安装到当前账号",
+		Example: `blade hub skill install organization/data-analysis`,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			skill := strings.TrimSpace(args[0])
-			if skill == "" {
-				return client.NewInputError("skill 不能为空")
+			skill, sessionID, err := skillAndSession(args[0])
+			if err != nil {
+				return err
 			}
-			sessionID, err := currentSessionID()
+			cli, err := newClient()
+			if err != nil {
+				return err
+			}
+			var resp skillInstallResp
+			if err := cli.PostWithTimeout(
+				"/api/sessions/"+pathEscape(sessionID)+"/hub/skills:install",
+				skillUseRequest{Skill: skill},
+				&resp,
+				skillUseTimeout,
+			); err != nil {
+				return err
+			}
+			return format.Render(os.Stdout, currentFormatOptions(), resp, renderSkillInstall)
+		},
+	}
+}
+
+func newSkillUseCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "use <skill-id>",
+		Short:   "把已安装的 Hub Skill 加载到当前会话",
+		Example: `blade hub skill use organization/data-analysis`,
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			skill, sessionID, err := skillAndSession(args[0])
 			if err != nil {
 				return err
 			}
@@ -161,36 +200,31 @@ func newSkillUseCmd() *cobra.Command {
 			}
 			var resp skillUseResp
 			if err := cli.PostWithTimeout(
-				"/api/sessions/"+pathEscape(sessionID)+"/skills:use",
+				"/api/sessions/"+pathEscape(sessionID)+"/hub/skills:use",
 				skillUseRequest{Skill: skill},
 				&resp,
 				skillUseTimeout,
 			); err != nil {
 				return err
 			}
+			if resp.MCP != nil {
+				if err := registerMCPRuntime(*resp.MCP); err != nil {
+					return err
+				}
+			}
 			return format.Render(os.Stdout, currentFormatOptions(), resp, renderSkillUse)
 		},
 	}
 }
 
-func newSkillRunCmd() *cobra.Command {
-	var argsJSON string
-	c := &cobra.Command{
-		Use:     "run <skill-id> <tool-name> --args '<json>'",
-		Short:   "执行技能内的工具（首次执行含依赖安装，请为 Bash 设置充足超时）",
-		Example: `blade skill run data-analysis analyze --args '{"file": "data.csv", "top_n": 5}'`,
-		Args:    cobra.ExactArgs(2),
+func newSkillUpdateCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "update <skill-id>",
+		Short:   "将当前会话中的指定 Skill 更新到 Blade Hub 最新版",
+		Example: `blade hub skill update organization/data-analysis`,
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			skill := strings.TrimSpace(args[0])
-			tool := strings.TrimSpace(args[1])
-			if skill == "" || tool == "" {
-				return client.NewInputError("skill 与 tool 不能为空")
-			}
-			toolArgs, err := parseToolArgs(argsJSON)
-			if err != nil {
-				return err
-			}
-			sessionID, err := currentSessionID()
+			skill, sessionID, err := skillAndSession(args[0])
 			if err != nil {
 				return err
 			}
@@ -198,27 +232,30 @@ func newSkillRunCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var resp skillRunResp
+			var resp skillUpdateResp
 			if err := cli.PostWithTimeout(
-				"/api/sessions/"+pathEscape(sessionID)+"/skills:run-tool",
-				skillRunRequest{Skill: skill, Tool: tool, Args: toolArgs},
+				"/api/sessions/"+pathEscape(sessionID)+"/hub/skills:update",
+				skillUseRequest{Skill: skill},
 				&resp,
-				skillRunTimeout,
+				skillUpdateTimeout,
 			); err != nil {
 				return err
 			}
-			return format.Render(os.Stdout, currentFormatOptions(), resp, renderSkillRun)
+			if resp.MCP != nil {
+				if err := registerMCPRuntime(*resp.MCP); err != nil {
+					return err
+				}
+			}
+			return format.Render(os.Stdout, currentFormatOptions(), resp, renderSkillUpdate)
 		},
 	}
-	c.Flags().StringVar(&argsJSON, "args", "", "工具参数，JSON 对象（缺省为 {}）")
-	return c
 }
 
 func newSkillPublishCmd() *cobra.Command {
 	var org string
 	c := &cobra.Command{
 		Use:   "publish --org <organization>",
-		Short: "发布当前会话 skill_data 到 Skill Hub",
+		Short: "发布当前会话 skill_data 到 Blade Hub",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			org = strings.TrimSpace(org)
@@ -268,19 +305,39 @@ func newSkillOrgsCmd() *cobra.Command {
 	}
 }
 
-func parseToolArgs(raw string) (map[string]any, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return map[string]any{}, nil
+func skillAndSession(raw string) (string, string, error) {
+	skill := strings.TrimSpace(raw)
+	if skill == "" {
+		return "", "", client.NewInputError("skill 不能为空")
 	}
-	var parsed map[string]any
-	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
-		return nil, client.NewInputError("--args 必须是合法的 JSON 对象: %v", err)
+	sessionID, err := currentSessionID()
+	return skill, sessionID, err
+}
+
+func registerMCPRuntime(runtime skillMCPRuntime) error {
+	if runtime.Alias == "" || runtime.Command == "" {
+		return client.NewInputError("Hub Skill 返回的 MCP 配置不完整")
 	}
-	if parsed == nil {
-		return nil, client.NewInputError("--args 必须是 JSON 对象，不能是 null")
+	args := []string{
+		"bake", "create", runtime.Alias,
+		"--mcp-stdio", runtime.Command,
+		"--force",
 	}
-	return parsed, nil
+	keys := make([]string, 0, len(runtime.Env))
+	for key := range runtime.Env {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		args = append(args, "--env", key+"="+runtime.Env[key])
+	}
+	output, err := runMCP2CLI(args...)
+	if err != nil {
+		return client.NewInputError(
+			"注册 mcp2cli 命令失败：%v\n%s", err, strings.TrimSpace(string(output)),
+		)
+	}
+	return nil
 }
 
 func renderSkillSearch(data any) string {
@@ -289,18 +346,31 @@ func renderSkillSearch(data any) string {
 		return fmt.Sprintf("%v\n", data)
 	}
 	if len(resp.Results) == 0 {
-		if resp.Hint != "" {
-			return resp.Hint + "\n"
-		}
-		return "未找到匹配技能\n"
+		return "Blade Hub 中未找到匹配 Skill\n"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "找到 %d 个技能：\n", len(resp.Results))
+	fmt.Fprintf(&b, "Blade Hub 找到 %d 个 Skill：\n", len(resp.Results))
 	for _, item := range resp.Results {
 		writeSkillSummary(&b, item)
 	}
-	b.WriteString("\n用 blade skill use <skill_id> 读取技能内容。\n")
+	b.WriteString("\n已安装：blade hub skill use <skill_id>\n")
+	b.WriteString("未安装：blade hub skill install <skill_id>，然后再 use\n")
 	return b.String()
+}
+
+func renderSkillInstall(data any) string {
+	resp, ok := data.(skillInstallResp)
+	if !ok {
+		return fmt.Sprintf("%v\n", data)
+	}
+	if !resp.Installed {
+		return "Skill 安装未完成\n"
+	}
+	next := resp.Next
+	if next == "" {
+		next = "blade hub skill use " + resp.SkillID
+	}
+	return fmt.Sprintf("已安装到 Blade Hub：%s\n下一步：%s\n", resp.SkillID, next)
 }
 
 func renderSkillUse(data any) string {
@@ -308,72 +378,49 @@ func renderSkillUse(data any) string {
 	if !ok {
 		return fmt.Sprintf("%v\n", data)
 	}
-	if len(resp.Candidates) > 0 {
-		var b strings.Builder
-		fmt.Fprintf(&b, "匹配到 %d 个候选技能，请用准确的 skill_id 重试：\n", len(resp.Candidates))
-		for _, item := range resp.Candidates {
-			writeSkillSummary(&b, item)
-		}
-		return b.String()
+	if candidates := renderSkillCandidates(resp.Candidates); candidates != "" {
+		return candidates
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "技能：%s\n", resp.SkillID)
+	fmt.Fprintf(&b, "已加载到当前会话：%s\n", resp.SkillID)
 	if resp.Description != "" {
 		fmt.Fprintf(&b, "描述：%s\n", resp.Description)
 	}
-	if len(resp.Tools) > 0 {
-		fmt.Fprintf(&b, "\n包含 %d 个工具（用 blade skill run %s <tool> --args '<json>' 执行）：\n",
-			len(resp.Tools), resp.SkillID)
-		for _, tool := range resp.Tools {
-			fmt.Fprintf(&b, "- %s%s\n", tool.Name, formatToolSignature(tool.Signature))
-			if tool.Description != "" {
-				fmt.Fprintf(&b, "  %s\n", tool.Description)
-			}
-		}
+	if resp.Path != "" {
+		fmt.Fprintf(&b, "Skill 文档：%s\n", resp.Path)
 	}
-	if resp.WorkspaceMemory != "" {
-		fmt.Fprintf(&b, "\n相关记忆：\n%s\n", resp.WorkspaceMemory)
+	if resp.MCP != nil {
+		fmt.Fprintf(&b, "工具已注册：%s\n", resp.MCP.Invoke)
+		fmt.Fprintf(&b, "先查看工具：%s --list\n", resp.MCP.Invoke)
 	}
-	fmt.Fprintf(&b, "\n--- 技能内容 ---\n%s\n", resp.Content)
+	b.WriteString("下一步：读取 Skill 文档，并按其中流程执行。\n")
 	return b.String()
 }
 
-func formatToolSignature(signature any) string {
-	switch typed := signature.(type) {
-	case nil:
-		return ""
-	case string:
-		return typed
-	case map[string]any, []any:
-		raw, err := json.Marshal(typed)
-		if err == nil {
-			return "\n  参数 schema: " + string(raw)
-		}
-	}
-	return "\n  参数 schema: " + fmt.Sprint(signature)
-}
-
-func renderSkillRun(data any) string {
-	resp, ok := data.(skillRunResp)
+func renderSkillUpdate(data any) string {
+	resp, ok := data.(skillUpdateResp)
 	if !ok {
 		return fmt.Sprintf("%v\n", data)
 	}
+	if candidates := renderSkillCandidates(resp.Candidates); candidates != "" {
+		return candidates
+	}
+	return fmt.Sprintf(
+		"已更新：%s\n下一步：blade hub skill use %s\n",
+		resp.SkillID,
+		resp.SkillID,
+	)
+}
+
+func renderSkillCandidates(candidates []skillSummary) string {
+	if len(candidates) == 0 {
+		return ""
+	}
 	var b strings.Builder
-	if len(resp.Candidates) > 0 {
-		fmt.Fprintf(&b, "匹配到 %d 个候选技能，请用准确的 skill_id 重试：\n", len(resp.Candidates))
-		for _, item := range resp.Candidates {
-			writeSkillSummary(&b, item)
-		}
-		return b.String()
+	fmt.Fprintf(&b, "匹配到 %d 个候选 Skill，请使用准确 ID：\n", len(candidates))
+	for _, item := range candidates {
+		writeSkillSummary(&b, item)
 	}
-	if resp.ResultFile != "" {
-		fmt.Fprintf(&b, "结果较大，已写入文件：%s\n", resp.ResultFile)
-		if resp.Preview != "" {
-			fmt.Fprintf(&b, "预览：\n%s\n", resp.Preview)
-		}
-		return b.String()
-	}
-	b.WriteString(formatRawResult(resp.Result))
 	return b.String()
 }
 
@@ -423,28 +470,16 @@ func renderSkillOrgs(data any) string {
 		}
 		b.WriteString("\n")
 	}
-	b.WriteString("\n发布时使用：blade skill publish --org <id>\n")
+	b.WriteString("\n发布时使用：blade hub skill publish --org <id>\n")
 	return b.String()
 }
 
-func formatRawResult(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return "(无输出)\n"
-	}
-	// 字符串结果直接展开，避免转义后的 JSON 字符串可读性差
-	var asString string
-	if err := json.Unmarshal(raw, &asString); err == nil {
-		return asString + "\n"
-	}
-	var pretty bytes.Buffer
-	if err := json.Indent(&pretty, raw, "", "  "); err == nil {
-		return pretty.String() + "\n"
-	}
-	return string(raw) + "\n"
-}
-
 func writeSkillSummary(b *strings.Builder, item skillSummary) {
-	fmt.Fprintf(b, "- %s", item.SkillID)
+	status := "未安装"
+	if item.Installed {
+		status = "已安装"
+	}
+	fmt.Fprintf(b, "- %s [%s]", item.SkillID, status)
 	if item.DisplayName != "" && item.DisplayName != item.SkillID {
 		fmt.Fprintf(b, "（%s）", item.DisplayName)
 	}

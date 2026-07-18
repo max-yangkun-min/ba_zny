@@ -62,16 +62,20 @@ class FakeDockerProvider:
         env: Mapping[str, str] | None = None,
         sandbox_type: str = "default",
     ) -> ExecuteResult:
-        self.execute_calls.append({
-            "command": command,
-            "cwd": cwd,
-            "sandbox_type": sandbox_type,
-            "env": dict(env or {}),
-        })
+        self.execute_calls.append(
+            {
+                "command": command,
+                "cwd": cwd,
+                "sandbox_type": sandbox_type,
+                "env": dict(env or {}),
+            }
+        )
         # Rewrite container paths → host paths in the request JSON, then run locally
         parts = shlex.split(command)
         container_request = parts[-1]
-        host_request_path = self._root / container_request.removeprefix(f"{self.CONTAINER_SESSION_DIR}/")
+        host_request_path = self._root / container_request.removeprefix(
+            f"{self.CONTAINER_SESSION_DIR}/"
+        )
 
         request_data = json.loads(host_request_path.read_text(encoding="utf-8"))
         original_tool_path = request_data["tool_path"]
@@ -85,7 +89,8 @@ class FakeDockerProvider:
             rel = original_tool_path.removeprefix(f"{self.CONTAINER_SESSION_DIR}/")
             request_data["tool_path"] = str(self._root / rel)
         host_request_path.write_text(
-            json.dumps(request_data, ensure_ascii=False), encoding="utf-8",
+            json.dumps(request_data, ensure_ascii=False),
+            encoding="utf-8",
         )
 
         host_runner = self._root / ".agent" / "runner" / "langchain_runner.py"
@@ -126,12 +131,14 @@ class FakeDockerProvider:
         pyproject_path: str | None = None,
         inline_packages: list[str] | None = None,
     ) -> None:
-        self.install_calls.append({
-            "cache_key": cache_key,
-            "sandbox_type": sandbox_type,
-            "requirements_path": requirements_path,
-            "pyproject_path": pyproject_path,
-        })
+        self.install_calls.append(
+            {
+                "cache_key": cache_key,
+                "sandbox_type": sandbox_type,
+                "requirements_path": requirements_path,
+                "pyproject_path": pyproject_path,
+            }
+        )
 
 
 def _write_skill(
@@ -150,11 +157,11 @@ def _write_skill(
         encoding="utf-8",
     )
     (skill_dir / "tools.py").write_text(
-        'from langchain_core.tools import tool\n\n'
+        "from langchain_core.tools import tool\n\n"
         '@tool("add")\n'
-        'def add(a: int, b: int) -> int:\n'
+        "def add(a: int, b: int) -> int:\n"
         '    """Add two integers."""\n'
-        '    return a + b\n',
+        "    return a + b\n",
         encoding="utf-8",
     )
     if with_requirements:
@@ -219,7 +226,11 @@ async def test_full_chain_run_skill_tool_docker(tmp_path: Path) -> None:
     )
 
     result = await _run_skill_tool(
-        kernel, "math/calc", "add", {"a": 7, "b": 3}, _context(tmp_path),
+        kernel,
+        "math/calc",
+        "add",
+        {"a": 7, "b": 3},
+        _context(tmp_path),
     )
 
     payload = json.loads(result.output)
@@ -263,7 +274,9 @@ async def test_full_chain_run_container_global_skill_tool(tmp_path: Path) -> Non
 async def test_full_chain_run_skill_tool_custom_sandbox_type(tmp_path: Path) -> None:
     """Verify sandbox_type flows from SkillMeta through the full chain."""
     skills_dir = tmp_path / "skills"
-    _write_skill(skills_dir, make_skill_disk_path("ds", "tool"), sandbox_type="data-science")
+    _write_skill(
+        skills_dir, make_skill_disk_path("ds", "tool"), sandbox_type="data-science"
+    )
 
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
@@ -276,7 +289,11 @@ async def test_full_chain_run_skill_tool_custom_sandbox_type(tmp_path: Path) -> 
     )
 
     await _run_skill_tool(
-        kernel, "ds/tool", "add", {"a": 1, "b": 2}, _context(tmp_path),
+        kernel,
+        "ds/tool",
+        "add",
+        {"a": 1, "b": 2},
+        _context(tmp_path),
     )
 
     skill_calls = [c for c in provider.execute_calls if "python3" in c["command"]]
@@ -287,7 +304,9 @@ async def test_full_chain_run_skill_tool_custom_sandbox_type(tmp_path: Path) -> 
 async def test_full_chain_deps_install_before_run(tmp_path: Path) -> None:
     """Verify install_requirements is called before skill execution."""
     skills_dir = tmp_path / "skills"
-    _write_skill(skills_dir, make_skill_disk_path("deps", "tool"), with_requirements=True)
+    _write_skill(
+        skills_dir, make_skill_disk_path("deps", "tool"), with_requirements=True
+    )
 
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
@@ -300,13 +319,17 @@ async def test_full_chain_deps_install_before_run(tmp_path: Path) -> None:
     )
 
     result = await _run_skill_tool(
-        kernel, "deps/tool", "add", {"a": 5, "b": 5}, _context(tmp_path),
+        kernel,
+        "deps/tool",
+        "add",
+        {"a": 5, "b": 5},
+        _context(tmp_path),
     )
 
     assert result.is_error is False
     assert len(provider.install_calls) == 1
     call = provider.install_calls[0]
-    assert call["cache_key"].startswith("builtin:tool:")
+    assert call["cache_key"].startswith("session:tool:")
     assert call["requirements_path"].endswith("requirements.txt")
     assert call["sandbox_type"] == "default"
 
@@ -315,44 +338,61 @@ async def test_full_chain_deps_install_before_run(tmp_path: Path) -> None:
 async def test_deps_cache_key_changes_when_requirements_edited(tmp_path: Path) -> None:
     """Editing requirements.txt should invalidate the deps install cache."""
     skills_dir = tmp_path / "skills"
-    _write_skill(skills_dir, make_skill_disk_path("deps", "editable"), with_requirements=True)
+    _write_skill(
+        skills_dir, make_skill_disk_path("deps", "editable"), with_requirements=True
+    )
 
     provider = FakeDockerProvider(tmp_path)
     runtime = LocalExecutionRuntime(tmp_path, provider=provider)
     registry = SkillRegistry(skills_dir, registry_url="")
     kernel = SkillKernel(
-        registry, runtime,
+        registry,
+        runtime,
         runtime_resolver=lambda _: runtime,
     )
 
     # First run
     await _run_skill_tool(
-        kernel, "deps/editable", "add", {"a": 1, "b": 1}, _context(tmp_path),
+        kernel,
+        "deps/editable",
+        "add",
+        {"a": 1, "b": 1},
+        _context(tmp_path),
     )
     assert len(provider.install_calls) == 1
     key_before = provider.install_calls[0]["cache_key"]
 
     # Edit requirements.txt
-    req_path = skills_dir / make_skill_disk_path("deps", "editable") / "requirements.txt"
+    req_path = (
+        tmp_path / ".agents" / "skills" / "deps" / "editable" / "requirements.txt"
+    )
     req_path.write_text("requests>=2.0\nnumpy\n", encoding="utf-8")
 
     # Second run — cache_key should differ, triggering reinstall
     await _run_skill_tool(
-        kernel, "deps/editable", "add", {"a": 1, "b": 1}, _context(tmp_path),
+        kernel,
+        "deps/editable",
+        "add",
+        {"a": 1, "b": 1},
+        _context(tmp_path),
     )
     assert len(provider.install_calls) == 2
     key_after = provider.install_calls[1]["cache_key"]
 
     assert key_before != key_after
-    assert key_before.startswith("builtin:editable:")
-    assert key_after.startswith("builtin:editable:")
+    assert key_before.startswith("session:editable:")
+    assert key_after.startswith("session:editable:")
 
 
 @pytest.mark.asyncio
-async def test_full_chain_deps_install_failure_returns_structured_error(tmp_path: Path) -> None:
+async def test_full_chain_deps_install_failure_returns_structured_error(
+    tmp_path: Path,
+) -> None:
     """Verify install_requirements failure produces a structured error, not an exception."""
     skills_dir = tmp_path / "skills"
-    _write_skill(skills_dir, make_skill_disk_path("deps", "broken"), with_requirements=True)
+    _write_skill(
+        skills_dir, make_skill_disk_path("deps", "broken"), with_requirements=True
+    )
 
     provider = FakeDockerProvider(tmp_path)
 
@@ -371,7 +411,11 @@ async def test_full_chain_deps_install_failure_returns_structured_error(tmp_path
     )
 
     result = await _run_skill_tool(
-        kernel, "deps/broken", "add", {"a": 1, "b": 1}, _context(tmp_path),
+        kernel,
+        "deps/broken",
+        "add",
+        {"a": 1, "b": 1},
+        _context(tmp_path),
     )
 
     assert result.is_error is True
@@ -401,7 +445,11 @@ async def test_full_chain_session_dir_injection(tmp_path: Path) -> None:
     subdir.mkdir()
 
     await _run_skill_tool(
-        kernel, "inject/test", "add", {"a": 1, "b": 1}, _context(subdir),
+        kernel,
+        "inject/test",
+        "add",
+        {"a": 1, "b": 1},
+        _context(subdir),
     )
 
     # 真正的 skill 执行调用必须使用 container_session_dir 作为 cwd
@@ -435,7 +483,11 @@ async def test_skill_lookup_independent_of_cwd_docker(tmp_path: Path) -> None:
     unrelated.mkdir(parents=True)
 
     result = await _run_skill_tool(
-        kernel, "cwd/test", "add", {"a": 3, "b": 4}, _context(unrelated),
+        kernel,
+        "cwd/test",
+        "add",
+        {"a": 3, "b": 4},
+        _context(unrelated),
     )
 
     assert result.is_error is False
@@ -458,7 +510,11 @@ async def test_skill_lookup_independent_of_cwd_local(tmp_path: Path) -> None:
     unrelated.mkdir(parents=True)
 
     result = await _run_skill_tool(
-        kernel, "cwd_local", "add", {"a": 10, "b": 20}, _context(unrelated),
+        kernel,
+        "cwd_local",
+        "add",
+        {"a": 10, "b": 20},
+        _context(unrelated),
     )
 
     assert result.is_error is False
@@ -477,7 +533,11 @@ async def test_fake_sandbox_run_skill_tool(tmp_path: Path) -> None:
     kernel = SkillKernel(registry, runtime)
 
     result = await _run_skill_tool(
-        kernel, "local_calc", "add", {"a": 100, "b": 200}, _context(tmp_path),
+        kernel,
+        "local_calc",
+        "add",
+        {"a": 100, "b": 200},
+        _context(tmp_path),
     )
 
     assert result.is_error is False
@@ -493,10 +553,10 @@ async def test_local_mode_skill_env_injection(tmp_path: Path) -> None:
     skills_dir = tmp_path / "skills"
     skill_dir = _write_skill(skills_dir, "env_reader")
     (skill_dir / "tools.py").write_text(
-        'import os\n'
-        'from langchain_core.tools import tool\n\n'
+        "import os\n"
+        "from langchain_core.tools import tool\n\n"
         '@tool("read_env")\n'
-        'def read_env() -> str:\n'
+        "def read_env() -> str:\n"
         '    """Read an injected env var."""\n'
         '    return os.environ.get("API_KEY", "MISSING")\n',
         encoding="utf-8",
@@ -511,7 +571,11 @@ async def test_local_mode_skill_env_injection(tmp_path: Path) -> None:
     )
 
     result = await _run_skill_tool(
-        kernel, "env_reader", "read_env", {}, _context(tmp_path),
+        kernel,
+        "env_reader",
+        "read_env",
+        {},
+        _context(tmp_path),
     )
 
     assert result.is_error is False
@@ -527,15 +591,15 @@ async def test_local_mode_session_dir_is_workspace_root(tmp_path: Path) -> None:
 
     # 用一个能记录 injections 的 tools.py，通过返回值验证 session_dir
     (skill_dir / "tools.py").write_text(
-        'import os\n'
-        'from typing import Annotated\n'
-        'from langchain_core.tools import tool, InjectedToolArg\n\n'
-        '@tool\n'
-        'def get_session_dir(\n'
-        '    session_dir: Annotated[str, InjectedToolArg],\n'
-        ') -> str:\n'
+        "import os\n"
+        "from typing import Annotated\n"
+        "from langchain_core.tools import tool, InjectedToolArg\n\n"
+        "@tool\n"
+        "def get_session_dir(\n"
+        "    session_dir: Annotated[str, InjectedToolArg],\n"
+        ") -> str:\n"
         '    """Return injected session_dir."""\n'
-        '    return session_dir\n',
+        "    return session_dir\n",
         encoding="utf-8",
     )
 
@@ -548,7 +612,11 @@ async def test_local_mode_session_dir_is_workspace_root(tmp_path: Path) -> None:
     subdir.mkdir(parents=True)
 
     result = await _run_skill_tool(
-        kernel, "dir_test", "get_session_dir", {}, _context(subdir),
+        kernel,
+        "dir_test",
+        "get_session_dir",
+        {},
+        _context(subdir),
     )
 
     assert result.is_error is False
@@ -558,7 +626,9 @@ async def test_local_mode_session_dir_is_workspace_root(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_local_mode_injects_workspace_cwd_and_skill_state_dir(tmp_path: Path) -> None:
+async def test_local_mode_injects_workspace_cwd_and_skill_state_dir(
+    tmp_path: Path,
+) -> None:
     sessions_root = tmp_path / "sessions"
     session_id = "session-local"
     user_workspace = sessions_root / session_id / "workspace"
@@ -569,26 +639,28 @@ async def test_local_mode_injects_workspace_cwd_and_skill_state_dir(tmp_path: Pa
         encoding="utf-8",
     )
     (skill_dir / "tools.py").write_text(
-        'import os\n'
-        'from typing import Annotated\n'
-        'from langchain_core.tools import InjectedToolArg, tool\n\n'
+        "import os\n"
+        "from typing import Annotated\n"
+        "from langchain_core.tools import InjectedToolArg, tool\n\n"
         '@tool("inspect_env")\n'
-        'def inspect_env(\n'
-        '    session_dir: Annotated[str, InjectedToolArg],\n'
-        '    skill_state_dir: Annotated[str, InjectedToolArg],\n'
-        ') -> dict:\n'
+        "def inspect_env(\n"
+        "    session_dir: Annotated[str, InjectedToolArg],\n"
+        "    skill_state_dir: Annotated[str, InjectedToolArg],\n"
+        ") -> dict:\n"
         '    """Return cwd/env/injected paths."""\n'
-        '    return {\n'
+        "    return {\n"
         '        "cwd": os.getcwd(),\n'
         '        "session_dir": session_dir,\n'
         '        "skill_state_dir": skill_state_dir,\n'
         '        "session_dir_env": os.environ.get("SESSION_DIR"),\n'
         '        "skill_state_dir_env": os.environ.get("SKILL_STATE_DIR"),\n'
-        '    }\n',
+        "    }\n",
         encoding="utf-8",
     )
 
-    runtime = LocalExecutionRuntime(user_workspace, provider=fake_runtime_provider(user_workspace))
+    runtime = LocalExecutionRuntime(
+        user_workspace, provider=fake_runtime_provider(user_workspace)
+    )
     registry = SkillRegistry(tmp_path / "builtin", registry_url="")
     kernel = SkillKernel(
         registry,
@@ -601,7 +673,10 @@ async def test_local_mode_injects_workspace_cwd_and_skill_state_dir(tmp_path: Pa
     nested_cwd.mkdir(parents=True, exist_ok=True)
 
     result = await _run_skill_tool(
-        kernel, "local/state", "inspect_env", {},
+        kernel,
+        "local/state",
+        "inspect_env",
+        {},
         _session_context(session_id, nested_cwd),
     )
 
@@ -629,21 +704,21 @@ async def test_docker_mode_injects_container_skill_state_dir(tmp_path: Path) -> 
         encoding="utf-8",
     )
     (skill_dir / "tools.py").write_text(
-        'import os\n'
-        'from typing import Annotated\n'
-        'from langchain_core.tools import InjectedToolArg, tool\n\n'
+        "import os\n"
+        "from typing import Annotated\n"
+        "from langchain_core.tools import InjectedToolArg, tool\n\n"
         '@tool("inspect_env")\n'
-        'def inspect_env(\n'
-        '    session_dir: Annotated[str, InjectedToolArg],\n'
-        '    skill_state_dir: Annotated[str, InjectedToolArg],\n'
-        ') -> dict:\n'
+        "def inspect_env(\n"
+        "    session_dir: Annotated[str, InjectedToolArg],\n"
+        "    skill_state_dir: Annotated[str, InjectedToolArg],\n"
+        ") -> dict:\n"
         '    """Return injected container paths."""\n'
-        '    return {\n'
+        "    return {\n"
         '        "session_dir": session_dir,\n'
         '        "skill_state_dir": skill_state_dir,\n'
         '        "session_dir_env": os.environ.get("SESSION_DIR"),\n'
         '        "skill_state_dir_env": os.environ.get("SKILL_STATE_DIR"),\n'
-        '    }\n',
+        "    }\n",
         encoding="utf-8",
     )
 
@@ -659,13 +734,18 @@ async def test_docker_mode_injects_container_skill_state_dir(tmp_path: Path) -> 
     )
 
     result = await _run_skill_tool(
-        kernel, "docker/state", "inspect_env", {},
+        kernel,
+        "docker/state",
+        "inspect_env",
+        {},
         _session_context(session_id, user_workspace / "subdir"),
     )
 
     assert result.is_error is False
     payload = json.loads(result.output)
-    expected_state_dir = "/root/智能助手工作空间/test-session/.agents/skills/docker/state"
+    expected_state_dir = (
+        "/root/智能助手工作空间/test-session/.agents/skills/docker/state"
+    )
     assert payload["result"] == {
         "session_dir": "/root/智能助手工作空间/test-session",
         "skill_state_dir": expected_state_dir,
@@ -689,7 +769,11 @@ async def test_fake_sandbox_with_requirements_runs_skill(tmp_path: Path) -> None
     kernel = SkillKernel(registry, runtime)
 
     result = await _run_skill_tool(
-        kernel, "deps_local", "add", {"a": 1, "b": 1}, _context(tmp_path),
+        kernel,
+        "deps_local",
+        "add",
+        {"a": 1, "b": 1},
+        _context(tmp_path),
     )
 
     assert result.is_error is False

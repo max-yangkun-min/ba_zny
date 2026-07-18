@@ -94,7 +94,7 @@ export function SkillTestPanel() {
 
   return (
     <iframe
-      src={`/skill_test/?test_session_id=${encodeURIComponent(activeSessionId)}&session_id=${encodeURIComponent(testSessionId)}&embed=1`}
+      src={`/skill_test/?source_session_id=${encodeURIComponent(activeSessionId)}&session_id=${encodeURIComponent(testSessionId)}&embed=1`}
       className="h-full w-full border-0 border-t border-[hsl(var(--border))]"
       title="SKILL Test"
     />

@@ -22,7 +22,7 @@ from blade_agent.server.deps import (
     get_user_db,
 )
 
-from ._agent_board_runtime import extract_pr_url, sync_repo_to_dir
+from ._agent_board_runtime import extract_gitea_pr_url, sync_repo_to_dir
 from ._agent_board_messages import _gitea_clone_url
 from .agent_board import _resolve_dir_path, _get_user_home_or_raise
 
@@ -148,7 +148,7 @@ def _task_pr_url(task: AgentBoardTask) -> str:
     store = get_agent_board_store()
     events = store.list_task_events(task.project_id, task.id)
     for event in reversed(events):
-        pr_url = extract_pr_url(event.payload_json)
+        pr_url = extract_gitea_pr_url(event.payload_json)
         if pr_url:
             return pr_url
     return ""

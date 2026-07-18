@@ -142,18 +142,23 @@ class ChatOrchestrator:
         context_window: int = 0,
         event_handler: EventHandler | None = None,
         plan_progress_profile: Any | None = None,
-        background_task_drainer: Callable[[str], Callable[[], list[dict[str, Any]]] | None] | None = None,
-        pending_user_message_drainer: Callable[[str], Callable[[], list[str]]] | None = None,
+        background_task_drainer: Callable[
+            [str], Callable[[], list[dict[str, Any]]] | None
+        ]
+        | None = None,
+        pending_user_message_drainer: Callable[[str], Callable[[], list[str]]]
+        | None = None,
         on_bg_complete: Callable[[str, dict[str, Any]], None] | None = None,
         set_plan_tracker: Callable[[str, Any | None], None] | None = None,
         tracing_provider: TracingProvider | None = None,
         compactor_factory: Callable[..., Any] | None = None,
         compaction_ratio: float = 0.0,
         env_resolver: EnvResolver | None = None,
-        sandbox_agents_md_resolver: Callable[[str], Awaitable[str | None]] | None = None,
-        sandbox_skills_resolver: Callable[[str], Awaitable[list]] | None = None,
+        sandbox_agents_md_resolver: Callable[[str], Awaitable[str | None]]
+        | None = None,
+        builtin_skills: list | None = None,
+        builtin_skills_resolver: Callable[[str], list] | None = None,
         session_access_host_resolver: Callable[[str], Any | None] | None = None,
-        auto_skill_downloader: Callable[[str, str | None], list[str]] | None = None,
         profile: Any | None = None,
         model_profile_resolver: Callable[[str | None], Any] | None = None,
         session_solution_resolver: Callable[[str], Any | None] | None = None,
@@ -192,10 +197,9 @@ class ChatOrchestrator:
         self._global_compaction_ratio = float(compaction_ratio)
         self._env_resolver = env_resolver
         self._sandbox_agents_md_resolver = sandbox_agents_md_resolver
-        self._sandbox_skills_resolver = sandbox_skills_resolver
+        self._builtin_skills = list(builtin_skills or [])
+        self._builtin_skills_resolver = builtin_skills_resolver
         self._session_access_host_resolver = session_access_host_resolver
-        self._auto_skill_downloader = auto_skill_downloader
-        self._auto_skill_preloaded_sessions: set[str] = set()
         self._port_allocator: Callable[[str], Any] | None = None
         self._running_tasks: dict[str, asyncio.Task[ChatResult]] = {}
         self._compaction_tasks: dict[str, CompactionTaskState] = {}
@@ -246,7 +250,9 @@ class ChatOrchestrator:
     def set_event_handler(self, event_handler: EventHandler | None) -> None:
         self._event_handler = event_handler
 
-    def set_session_access_host_resolver(self, resolver: Callable[[str], Any | None] | None) -> None:
+    def set_session_access_host_resolver(
+        self, resolver: Callable[[str], Any | None] | None
+    ) -> None:
         self._session_access_host_resolver = resolver
 
     def set_port_allocator(self, allocator: Callable[[str], Any] | None) -> None:
@@ -331,7 +337,9 @@ class ChatOrchestrator:
             return self._compactor_factory(sid, llm=session_llm)
 
         return await run_manual_compaction(
-            compactor_factory=_factory_with_session_llm if session_llm else self._compactor_factory,
+            compactor_factory=_factory_with_session_llm
+            if session_llm
+            else self._compactor_factory,
             session_id=session_id,
             history_store=self._session_manager.history_store(session_id),
             running_tasks=self._running_tasks,
@@ -369,7 +377,9 @@ class ChatOrchestrator:
         )
         compaction_enabled = effective_compaction_ratio > 0
 
-        if self._port_allocator and not self._session_manager.read_sandbox_ports(request.session_id):
+        if self._port_allocator and not self._session_manager.read_sandbox_ports(
+            request.session_id
+        ):
             try:
                 self._port_allocator(request.session_id)
             except Exception:
@@ -384,12 +394,16 @@ class ChatOrchestrator:
         history_store = await asyncio.to_thread(
             self._session_manager.history_store, request.session_id
         )
-        prestart_timing["history_store_ms"] = (time.monotonic() - stage_started) * 1000.0
+        prestart_timing["history_store_ms"] = (
+            time.monotonic() - stage_started
+        ) * 1000.0
         context_builder = ContextBuilder(history_store)
         # 持久 session 时容器挂的是 user 级共享 workspace，tool 的 cwd 必须用同一 resolver；
         # 否则 BashToolProvider 解析出来的默认 cwd 在 sandbox runtime root 外面，
         # 第一条 Bash/BgBash 命令会被 sandbox 拒绝。
-        user_workspace = self._session_manager.sandbox_workspace_for_session(request.session_id)
+        user_workspace = self._session_manager.sandbox_workspace_for_session(
+            request.session_id
+        )
         resolved = resolve_for_db(
             solution_id=getattr(session_info, "solution_id", None),
             template_id=getattr(session_info, "template_id", None),
@@ -439,9 +453,11 @@ class ChatOrchestrator:
                 )
         else:
             template = TEMPLATES[TemplateId(resolved_id)]
-        virtual_solution, virtual_biz_role_id = build_virtual_solution_from_session_setup_snapshot(
-            self._session_manager,
-            request.session_id,
+        virtual_solution, virtual_biz_role_id = (
+            build_virtual_solution_from_session_setup_snapshot(
+                self._session_manager,
+                request.session_id,
+            )
         )
         if virtual_solution is not None:
             template = None
@@ -458,7 +474,9 @@ class ChatOrchestrator:
             mode_id = ModeId.EXECUTING
         mode = mode_manager.get_spec(mode_id)
 
-        paused_dynamic_tools = self._paused_root_dynamic_tools.get(request.session_id, ())
+        paused_dynamic_tools = self._paused_root_dynamic_tools.get(
+            request.session_id, ()
+        )
 
         current_branch_tip = (
             request.branch_tip
@@ -469,7 +487,9 @@ class ChatOrchestrator:
         llm_history = await asyncio.to_thread(
             context_builder.build_llm_context, branch_tip=current_branch_tip
         )
-        prestart_timing["build_context_ms"] = (time.monotonic() - stage_started) * 1000.0
+        prestart_timing["build_context_ms"] = (
+            time.monotonic() - stage_started
+        ) * 1000.0
 
         effective_tool_filter = mode.tool_filter
         if request.headless:
@@ -543,53 +563,22 @@ class ChatOrchestrator:
                 )
         prestart_timing["compaction_ms"] = (time.monotonic() - stage_started) * 1000.0
 
-        # 技能记忆经 blade skill use 的 workspace_memory 返回，不再扫描历史归因
+        # Skill 记忆随本地读取或 Hub use 返回，不再扫描历史工具调用归因
         current_skill: str | None = None
         memory_enabled = bool(getattr(session_info, "memory_enabled", True))
-        registry_allowed = solution.skill_tools_enabled if solution is not None else True
+        registry_allowed = (
+            solution.skill_tools_enabled if solution is not None else True
+        )
         agents_md_task = (
             asyncio.create_task(self._sandbox_agents_md_resolver(session_info.id))
             if self._sandbox_agents_md_resolver is not None
             else None
         )
-        if (
-            self._auto_skill_downloader is not None
-            and registry_allowed
-            and request.session_id not in self._auto_skill_preloaded_sessions
-        ):
-            stage_started = time.monotonic()
-            auto_download_task = asyncio.create_task(
-                asyncio.to_thread(
-                    self._auto_skill_downloader,
-                    request.session_id,
-                    request.registry_token,
-                )
-            )
-            if agents_md_task is not None:
-                auto_downloaded_skill_ids, sandbox_agents_md = await asyncio.gather(
-                    auto_download_task, agents_md_task
-                )
-            else:
-                auto_downloaded_skill_ids = await auto_download_task
-                sandbox_agents_md = None
-            self._auto_skill_preloaded_sessions.add(request.session_id)
-            prestart_timing["auto_download_skills_ms"] = (
-                time.monotonic() - stage_started
-            ) * 1000.0
-            if auto_downloaded_skill_ids:
-                emit(
-                    handler,
-                    "skills:changed",
-                    request.session_id,
-                    loop_name="root",
-                    skill_ids=auto_downloaded_skill_ids,
-                )
-        else:
-            sandbox_agents_md = await agents_md_task if agents_md_task is not None else None
-        sandbox_skills = (
-            await self._sandbox_skills_resolver(session_info.id)
-            if self._sandbox_skills_resolver is not None
-            else []
+        sandbox_agents_md = await agents_md_task if agents_md_task is not None else None
+        prompt_builtin_skills = (
+            self._builtin_skills_resolver(session_info.id)
+            if self._builtin_skills_resolver is not None
+            else self._builtin_skills
         )
         # _build_prompt 内部含 mem0 向量检索（embedding 推理 + Chroma 查询）、技能语义
         # 搜索、Jinja2 渲染，均为同步 CPU/IO 操作，包一层线程池避免卡住事件循环。
@@ -610,7 +599,7 @@ class ChatOrchestrator:
             registry_token=request.registry_token,
             registry_allowed=registry_allowed,
             sandbox_agents_md=sandbox_agents_md,
-            sandbox_skills=sandbox_skills,
+            builtin_skills=prompt_builtin_skills,
             headless=request.headless,
             output_schema=request.output_schema,
             compaction_enabled=compaction_enabled,
@@ -640,7 +629,8 @@ class ChatOrchestrator:
                 for m in injection_result["injected"]
             ]
             emit(
-                handler, "memory:inject:done",
+                handler,
+                "memory:inject:done",
                 session_id=request.session_id,
                 chat_run_id=chat_run_id,
                 turn_id=first_turn_id,
@@ -649,7 +639,8 @@ class ChatOrchestrator:
         else:
             memory_refs = []
             emit(
-                handler, "memory:inject:none",
+                handler,
+                "memory:inject:none",
                 session_id=request.session_id,
                 chat_run_id=chat_run_id,
                 turn_id=first_turn_id,
@@ -658,7 +649,9 @@ class ChatOrchestrator:
         # provider）都靠 X-Trace-Session-Id 提取 session_id 来落盘 debug log。
         # 装饰器链内部会把 trace header 在 outbound 时 strip 掉，不会泄漏到 LLM provider。
         tracing_headers = build_trace_headers(
-            request.session_id, chat_run_id, "root",
+            request.session_id,
+            chat_run_id,
+            "root",
             source="sdk" if request.headless else "ui",
         )
         existing_headers = dict(llm_config.extra_headers or {})
@@ -667,6 +660,7 @@ class ChatOrchestrator:
 
         # 评测可观测性 + 用量统计：主 agent (agent_id=main) 的主对话调用
         from ..eval_headers import ROOT_AGENT_ID, merge_eval_headers
+
         llm_config = llm_config.with_extra_headers(
             merge_eval_headers(
                 llm_config.extra_headers,
@@ -729,7 +723,10 @@ class ChatOrchestrator:
             # would have this new message as a child and look non-overwritable).
             # The append doesn't touch skill_data/, so the captured files match.
             self._maybe_snapshot_skill_files(
-                request.session_id, session_info, user_workspace, snapshot_prev_tip,
+                request.session_id,
+                session_info,
+                user_workspace,
+                snapshot_prev_tip,
                 history_store=history_store,
             )
             stored_user_message = dict(runtime_user_message or {})
@@ -744,9 +741,14 @@ class ChatOrchestrator:
             )
             current_branch_tip = current_turn_start_entry_id
             if not request.headless:
-                from blade_agent.host.projections._history_dispatch import _project_bootstrap_display_content
+                from blade_agent.host.projections._history_dispatch import (
+                    _project_bootstrap_display_content,
+                )
+
                 emit(
-                    handler, "user:message", request.session_id,
+                    handler,
+                    "user:message",
+                    request.session_id,
                     entry_id=current_turn_start_entry_id,
                     display_content=_project_bootstrap_display_content(display_content),
                 )
@@ -893,7 +895,9 @@ class ChatOrchestrator:
                     ),
                     model=llm_config.model if llm_config is not None else None,
                 ),
-                pause_on_tools=set() if request.headless else set(mode.pause_on_tools) or None,
+                pause_on_tools=set()
+                if request.headless
+                else set(mode.pause_on_tools) or None,
                 terminal_tools=HEADLESS_TERMINAL_TOOLS if request.headless else None,
                 max_turns=effective_max_turns,
                 tool_approval=(
@@ -918,7 +922,9 @@ class ChatOrchestrator:
                 self._set_plan_tracker(request.session_id, plan_progress_tracker)
                 tracker_registered = True
 
-            self._session_manager.index.update_status(request.session_id, SessionStatus.RUNNING)
+            self._session_manager.index.update_status(
+                request.session_id, SessionStatus.RUNNING
+            )
             emit(
                 handler,
                 "chat:start",
@@ -967,17 +973,23 @@ class ChatOrchestrator:
                     )
                     raise
                 if retry_branch_tip is None:
-                    raise RuntimeError("当前对话超出模型上下文限制，请开启新会话") from exc
+                    raise RuntimeError(
+                        "当前对话超出模型上下文限制，请开启新会话"
+                    ) from exc
                 current_branch_tip_ref[0] = retry_branch_tip
                 try:
-                    retry_history = context_builder.build_llm_context(branch_tip=retry_branch_tip)
+                    retry_history = context_builder.build_llm_context(
+                        branch_tip=retry_branch_tip
+                    )
                     retry_history = replace_current_user_content(
                         retry_history,
                         runtime_user_message=runtime_user_message,
                     )
                     loop_result = await _call_agent_loop(retry_history)
                 except ContextLengthExceeded as retry_exc:
-                    raise RuntimeError("上下文整理后仍超出模型限制，请开启新会话") from retry_exc
+                    raise RuntimeError(
+                        "上下文整理后仍超出模型限制，请开启新会话"
+                    ) from retry_exc
         except asyncio.CancelledError:
             duration_ms = int((time.monotonic() - started) * 1000)
             self._session_manager.index.update_status(
@@ -1003,7 +1015,9 @@ class ChatOrchestrator:
             raise
         except Exception as exc:
             duration_ms = int((time.monotonic() - started) * 1000)
-            self._session_manager.index.update_status(request.session_id, SessionStatus.FAILED)
+            self._session_manager.index.update_status(
+                request.session_id, SessionStatus.FAILED
+            )
             emit(handler, "system:error", request.session_id, message=str(exc))
             failed_end_payload: dict[str, Any] = {
                 "status": "failed",
@@ -1039,9 +1053,7 @@ class ChatOrchestrator:
         if paused:
             dynamic_snapshot = getattr(mode_registry, "dynamic_tool_entries", None)
             dynamic_entries = (
-                tuple(dynamic_snapshot())
-                if callable(dynamic_snapshot)
-                else ()
+                tuple(dynamic_snapshot()) if callable(dynamic_snapshot) else ()
             )
             if dynamic_entries:
                 self._paused_root_dynamic_tools[request.session_id] = dynamic_entries
@@ -1059,11 +1071,19 @@ class ChatOrchestrator:
                 "LLM 返回空响应（无文本、无工具调用）。请检查 LLM 服务是否可用、"
                 f"模型 {llm_config.model} 是否正确，或查看服务端日志。"
             )
-            logger.error("agent_loop returned empty output for session %s: %s", request.session_id, diagnostic)
+            logger.error(
+                "agent_loop returned empty output for session %s: %s",
+                request.session_id,
+                diagnostic,
+            )
             emit(handler, "system:error", request.session_id, message=diagnostic)
-            self._session_manager.index.update_status(request.session_id, SessionStatus.FAILED)
+            self._session_manager.index.update_status(
+                request.session_id, SessionStatus.FAILED
+            )
         elif headless_outcome.missing_result or headless_outcome.delivered_error:
-            self._session_manager.index.update_status(request.session_id, SessionStatus.FAILED)
+            self._session_manager.index.update_status(
+                request.session_id, SessionStatus.FAILED
+            )
         else:
             self._session_manager.index.update_status(
                 request.session_id,
@@ -1113,10 +1133,14 @@ class ChatOrchestrator:
         # the failure paths. Add it there if turn_end-of-a-failed-leaf restore is
         # ever needed.
         self._maybe_snapshot_skill_files(
-            request.session_id, session_info, user_workspace, current_branch_tip_ref[0],
+            request.session_id,
+            session_info,
+            user_workspace,
+            current_branch_tip_ref[0],
             history_store=history_store,
         )
         if not paused and not headless_outcome.empty_output:
+
             async def _run_exit_auto_compaction() -> None:
                 try:
                     await maybe_run_auto_compaction(
@@ -1192,7 +1216,7 @@ class ChatOrchestrator:
         registry_token: str | None = None,
         registry_allowed: bool = True,
         sandbox_agents_md: str | None = None,
-        sandbox_skills: list | None = None,
+        builtin_skills: list | None = None,
         headless: bool = False,
         output_schema: dict[str, Any] | None = None,
         compaction_enabled: bool = False,
@@ -1200,7 +1224,9 @@ class ChatOrchestrator:
         memories_text = ""
         injection_result: InjectionResult | None = None
         if memory_enabled and self._memory_store is not None:
-            coordinator = MemoryInjectionCoordinator(self._memory_store, self._memory_service)
+            coordinator = MemoryInjectionCoordinator(
+                self._memory_store, self._memory_service
+            )
             biz_role_owner = build_biz_role_owner(
                 solution.id if solution is not None else None,
                 biz_role_id,
@@ -1217,16 +1243,20 @@ class ChatOrchestrator:
             if self._skill_registry is not None
             else []
         )
-        if sandbox_skills:
-            seen_ids = {m.skill_id for m in session_skills}
-            session_skills = list(session_skills) + [
-                m for m in sandbox_skills if m.skill_id not in seen_ids
+        if builtin_skills:
+            seen_ids = {m.skill_id for m in builtin_skills}
+            session_skills = list(builtin_skills) + [
+                m for m in session_skills if m.skill_id not in seen_ids
             ]
         auto_search_results = (
             self._skill_registry.auto_search(
-                message, session_dir=session_dir, registry_token=registry_token,
+                message,
+                session_dir=session_dir,
+                registry_token=registry_token,
             )
-            if self._skill_registry is not None and message is not None and registry_allowed
+            if self._skill_registry is not None
+            and message is not None
+            and registry_allowed
             else []
         )
         remote_auto_search = [item for item in auto_search_results if not item.local]
@@ -1241,7 +1271,9 @@ class ChatOrchestrator:
             try:
                 available_env_keys = list(self._env_resolver(session_id, None).keys())
             except Exception:
-                logger.warning("env resolver failed while building prompt", exc_info=True)
+                logger.warning(
+                    "env resolver failed while building prompt", exc_info=True
+                )
         resolver = self._session_access_host_resolver
         sandbox_ports = build_ports(self._session_manager, session_id, resolver)
         prompt = self._prompt_builder.build_prompt(
@@ -1251,7 +1283,9 @@ class ChatOrchestrator:
             session_id=session_id,
             user_id=session_user_id,
             mode=mode,
-            base_prompt=DEFAULT_BASE_PROMPT if registry_allowed else DEFAULT_NO_SKILL_BASE_PROMPT,
+            base_prompt=DEFAULT_BASE_PROMPT
+            if registry_allowed
+            else DEFAULT_NO_SKILL_BASE_PROMPT,
             tools=tools,
             skills=session_skills,
             memory=memories_text,
@@ -1302,14 +1336,20 @@ class ChatOrchestrator:
                 self._session_manager.blade_meta_dir(session_id) / "file-snapshots"
             )
             store.snapshot(
-                user_workspace / "skill_data", key or ROOT_SNAPSHOT_KEY, overwrite=overwrite
+                user_workspace / "skill_data",
+                key or ROOT_SNAPSHOT_KEY,
+                overwrite=overwrite,
             )
         except Exception:
             logger.warning(
-                "skill file snapshot failed (non-fatal) session=%s", session_id, exc_info=True
+                "skill file snapshot failed (non-fatal) session=%s",
+                session_id,
+                exc_info=True,
             )
 
-    def _maybe_build_workspace_tree(self, session_id: str, session_dir: Any) -> str | None:
+    def _maybe_build_workspace_tree(
+        self, session_id: str, session_dir: Any
+    ) -> str | None:
         """首次发现工作区非空时，生成一次目录树 reminder；之后本 session 不再注入。"""
         if session_id in self._workspace_tree_injected_sessions:
             return None

@@ -1,7 +1,7 @@
 """Skill 内核：解析、读取、工具执行的共享实现。
 
-不再是 ToolProvider——技能的发现/读取/执行已迁移到 Blade CLI
-（`blade skill search/use/run` → REST → `SkillUseService` → 本内核）。
+不再是 ToolProvider——本地技能由系统提示词发现并直接读取；Hub 生命周期走
+`blade hub skill`，工具执行走 mcp2cli。旧 tools.py 仅由 MCP 兼容层复用本内核。
 planning 模式的只读 `ReadSkill` 工具同样经 `SkillUseService` 复用本内核。
 """
 
@@ -21,7 +21,6 @@ from blade_agent.core.runtime.types import ToolCallContext, ToolResult
 
 from ..memory import MemoryInjectionCoordinator, MemoryStore
 from ..skills import SkillMeta, SkillRegistry, canonical_to_disk
-from ..skills.container_skill_source import list_global_skills
 from ._skill_sandbox_tools import (
     install_skill_deps,
     scrub_sandbox_error,
@@ -40,7 +39,9 @@ _SKILL_NAME_WHITESPACE_RE = re.compile(r"\s+")
 
 
 def _json_error(message: str) -> ToolResult:
-    return ToolResult(output=json.dumps({"error": message}, ensure_ascii=False), is_error=True)
+    return ToolResult(
+        output=json.dumps({"error": message}, ensure_ascii=False), is_error=True
+    )
 
 
 def _is_validation_error(parsed_output: Any) -> bool:
@@ -62,7 +63,6 @@ class AmbiguousSkillNameError(Exception):
 
 
 class SkillKernel:
-
     def __init__(
         self,
         skill_registry: SkillRegistry,
@@ -81,6 +81,7 @@ class SkillKernel:
         #   - str  = 本次为首次成功绑定，返回绑定后的 intent（用于 emit session:updated）
         on_first_skill_use: Callable[[str, str], str | None] | None = None,
         env_resolver: EnvResolver | None = None,
+        builtin_skills: list[SkillMeta] | None = None,
     ) -> None:
         self._skill_registry = skill_registry
         self._skill_runner = skill_runner
@@ -95,6 +96,7 @@ class SkillKernel:
         self._registry_token_resolver = registry_token_resolver
         self._on_first_skill_use = on_first_skill_use
         self._env_resolver = env_resolver
+        self._builtin_skills = list(builtin_skills or [])
 
     def _notify_first_skill_use(
         self, context: ToolCallContext, canonical_skill_id: str
@@ -144,6 +146,17 @@ class SkillKernel:
             return local_skill
         if not registry_allowed:
             return None
+        matches = self._compact_skill_matches(
+            self._skill_registry.all_unique(),
+            _compact_skill_name(skill_name),
+        )
+        if len(matches) == 1:
+            skill_name = matches[0].skill_id
+        elif len(matches) > 1:
+            raise AmbiguousSkillNameError(
+                skill_name,
+                [meta.skill_id for meta in matches if meta.skill_id],
+            )
         session_skill_root.mkdir(parents=True, exist_ok=True)
         registry_token = (
             self._registry_token_resolver(context.session_id)
@@ -165,18 +178,21 @@ class SkillKernel:
         *,
         registry_allowed: bool = True,
     ) -> SkillMeta | None:
+        if self._builtin_skills:
+            match = self._match_in(skill_name, self._builtin_skills)
+            if match is not None:
+                return match
         session = self._match_in(
-            skill_name, self._skill_registry.get_session_skills(session_skill_root),
+            skill_name,
+            self._skill_registry.get_session_skills(session_skill_root),
         )
         if session is not None:
             return session
-        container = await self._list_container_skills(context.session_id)
-        if container:
-            match = self._match_in(skill_name, container)
-            if match is not None:
-                return match
         return self._resolve_skill(
-            skill_name, session_skill_root, context, registry_allowed=registry_allowed,
+            skill_name,
+            session_skill_root,
+            context,
+            registry_allowed=registry_allowed,
         )
 
     async def _get_skill_content(
@@ -187,16 +203,24 @@ class SkillKernel:
         *,
         registry_allowed: bool = True,
     ) -> tuple[SkillMeta | None, str | None, bool]:
+        if self._builtin_skills:
+            match = self._match_in(skill_name, self._builtin_skills)
+            if match is not None:
+                return (
+                    match,
+                    await self._read_skill_md(context.session_id, match),
+                    False,
+                )
         session = self._match_in(
-            skill_name, self._skill_registry.get_session_skills(session_skill_root),
+            skill_name,
+            self._skill_registry.get_session_skills(session_skill_root),
         )
         if session is not None:
-            return session, await self._read_skill_md(context.session_id, session), False
-        container = await self._list_container_skills(context.session_id)
-        if container:
-            match = self._match_in(skill_name, container)
-            if match is not None:
-                return match, await self._read_skill_md(context.session_id, match), False
+            return (
+                session,
+                await self._read_skill_md(context.session_id, session),
+                False,
+            )
         if not registry_allowed:
             return None, None, False
         cached = self._resolve_local_skill(skill_name, session_skill_root)
@@ -218,7 +242,11 @@ class SkillKernel:
         """Attach skill-scoped memories to a use_skill result."""
         if self._memory_store is None:
             return
-        if self._memory_enabled_resolver and session_id and not self._memory_enabled_resolver(session_id):
+        if (
+            self._memory_enabled_resolver
+            and session_id
+            and not self._memory_enabled_resolver(session_id)
+        ):
             return
         user_id = (
             self._user_id_resolver(session_id)
@@ -234,7 +262,11 @@ class SkillKernel:
             include_general=False,
         )
         # Fallback: try canonical name if different and no skill-specific memories
-        if not result["skill_memories"] and canonical_name and canonical_name != skill_name:
+        if (
+            not result["skill_memories"]
+            and canonical_name
+            and canonical_name != skill_name
+        ):
             result = coordinator.inject(
                 user_id=user_id,
                 skill_name=canonical_name,
@@ -247,7 +279,9 @@ class SkillKernel:
             coordinator.commit_hit_count(result)
 
     def _match_in(
-        self, skill_name: str, metas: list[SkillMeta],
+        self,
+        skill_name: str,
+        metas: list[SkillMeta],
     ) -> SkillMeta | None:
         """在给定 meta 列表里按别名/紧凑名匹配；唯一命中返回，多个抛 Ambiguous。"""
         for meta in metas:
@@ -258,7 +292,8 @@ class SkillKernel:
             return matches[0]
         if len(matches) > 1:
             raise AmbiguousSkillNameError(
-                skill_name, [m.skill_id for m in matches if m.skill_id],
+                skill_name,
+                [m.skill_id for m in matches if m.skill_id],
             )
         return None
 
@@ -267,23 +302,10 @@ class SkillKernel:
         skill_name: str,
         session_skill_root: Path,
     ) -> SkillMeta | None:
-        session = self._match_in(
-            skill_name, self._skill_registry.get_session_skills(session_skill_root),
+        return self._match_in(
+            skill_name,
+            self._skill_registry.get_session_skills(session_skill_root),
         )
-        if session is not None:
-            return session
-        if self._skill_registry.has(skill_name):
-            return self._skill_registry.get(skill_name)
-        matches = self._compact_skill_matches(
-            self._skill_registry.all_unique(), _compact_skill_name(skill_name),
-        )
-        if len(matches) == 1:
-            return matches[0]
-        if len(matches) > 1:
-            raise AmbiguousSkillNameError(
-                skill_name, [m.skill_id for m in matches if m.skill_id],
-            )
-        return None
 
     @staticmethod
     def _compact_skill_matches(
@@ -319,7 +341,9 @@ class SkillKernel:
         session_skill_root: Path,
         context: ToolCallContext,
     ) -> ToolResult:
-        available_skills = self._available_local_skill_ids(session_skill_root, context=context)
+        available_skills = self._available_local_skill_ids(
+            session_skill_root, context=context
+        )
         payload: dict[str, Any] = {
             "error": f"Skill '{skill_id}' not found",
         }
@@ -327,14 +351,12 @@ class SkillKernel:
             payload["available_skills"] = available_skills
             payload["hint"] = (
                 "当前已加载的本地技能见 available_skills。"
-                "如果需要其它技能，请先用 blade skill search 搜索，"
-                "再使用返回的 skill_id 重试。"
+                "如果需要其它技能，请用 blade hub skill search 搜索。"
             )
         else:
             payload["hint"] = (
                 "当前没有已加载的本地技能。"
-                "如果需要其它技能，请先用 blade skill search 搜索，"
-                "再使用返回的 skill_id 重试。"
+                "如果需要其它技能，请用 blade hub skill search 搜索。"
             )
         return ToolResult(output=json.dumps(payload, ensure_ascii=False), is_error=True)
 
@@ -358,9 +380,10 @@ class SkillKernel:
             if meta.skill_id
         }
         skill_ids.update(
-            meta.skill_id
-            for meta in self._skill_registry.all_unique()
-            if meta.skill_id
+            meta.skill_id for meta in self._skill_registry.all_unique() if meta.skill_id
+        )
+        skill_ids.update(
+            meta.skill_id for meta in self._builtin_skills if meta.skill_id
         )
         return sorted(skill_ids)[:limit]
 
@@ -396,9 +419,9 @@ class SkillKernel:
             return rt.workspace_root
 
         logger.debug(
-            "runtime_resolver 未配置，回退到 cwd 路径遍历 "
-            "(session_id=%s, cwd=%s)",
-            context.session_id, context.cwd,
+            "runtime_resolver 未配置，回退到 cwd 路径遍历 (session_id=%s, cwd=%s)",
+            context.session_id,
+            context.cwd,
         )
         current = Path(context.cwd).resolve()
         for candidate in (current, *current.parents):
@@ -433,13 +456,6 @@ class SkillKernel:
 
         return _exec
 
-    async def _list_container_skills(self, session_id: str) -> list[SkillMeta]:
-        """列举沙盒全局 ~/.agents/skills 下的 skill（内置 + npx 装的）。"""
-        exec_fn = self._container_exec_fn(session_id)
-        if exec_fn is None:
-            return []
-        return await list_global_skills(exec_fn)
-
     async def _read_skill_md(self, session_id: str, meta: SkillMeta) -> str:
         """读 SKILL.md：host skill 直读文件，container skill 经 Docker API 读。"""
         if getattr(meta, "source_kind", "host") == "container":
@@ -467,7 +483,9 @@ class SkillKernel:
         try:
             await install_skill_deps(meta, skill_dir, rt)
         except Exception as exc:
-            logger.warning("skill 依赖安装失败: skill=%s, error=%s", requested_skill_id, exc)
+            logger.warning(
+                "skill 依赖安装失败: skill=%s, error=%s", requested_skill_id, exc
+            )
             return _json_error(
                 f"技能依赖安装失败: "
                 f"{scrub_sandbox_error(str(exc), session_workspace, rt)}"

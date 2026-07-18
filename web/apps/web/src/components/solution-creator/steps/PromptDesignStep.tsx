@@ -55,9 +55,7 @@ export function PromptDesignStep({ sessionId }: PromptDesignStepProps) {
             onChange={(e) => updatePromptDesign({ system_prompt: e.target.value })}
             placeholder={`# {{ solution.name }}
 
-你是一个智能助手。
-
-## 核心能力
+## 目标
 
 - 帮助用户完成任务
 - 提供准确信息

@@ -499,40 +499,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/sessions/{session_id}/init-skill-test": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Init Skill Test */
-        post: operations["init_skill_test_api_sessions__session_id__init_skill_test_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sessions/{session_id}/init-skill-creator": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Init Skill Creator */
-        post: operations["init_skill_creator_api_sessions__session_id__init_skill_creator_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/sessions/{session_id}/init-skill-from-registry": {
         parameters: {
             query?: never;
@@ -2683,7 +2649,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/sessions/{session_id}/skills:search": {
+    "/api/sessions/{session_id}/hub/skills:search": {
         parameters: {
             query?: never;
             header?: never;
@@ -2692,15 +2658,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Search Session Skills */
-        post: operations["search_session_skills_api_sessions__session_id__skills_search_post"];
+        /** Search Hub Skills */
+        post: operations["search_hub_skills_api_sessions__session_id__hub_skills_search_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/sessions/{session_id}/skills:use": {
+    "/api/sessions/{session_id}/hub/skills:install": {
         parameters: {
             query?: never;
             header?: never;
@@ -2709,15 +2675,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Use Session Skill */
-        post: operations["use_session_skill_api_sessions__session_id__skills_use_post"];
+        /** Install Hub Skill */
+        post: operations["install_hub_skill_api_sessions__session_id__hub_skills_install_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/sessions/{session_id}/skills:run-tool": {
+    "/api/sessions/{session_id}/hub/skills:use": {
         parameters: {
             query?: never;
             header?: never;
@@ -2726,8 +2692,25 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Run Session Skill Tool */
-        post: operations["run_session_skill_tool_api_sessions__session_id__skills_run_tool_post"];
+        /** Use Hub Skill */
+        post: operations["use_hub_skill_api_sessions__session_id__hub_skills_use_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/hub/skills:update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Update Hub Skill */
+        post: operations["update_hub_skill_api_sessions__session_id__hub_skills_update_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5921,17 +5904,6 @@ export interface components {
             /** Content */
             content: string;
         };
-        /** SessionSkillRunToolRequest */
-        SessionSkillRunToolRequest: {
-            /** Skill */
-            skill: string;
-            /** Tool */
-            tool: string;
-            /** Args */
-            args?: {
-                [key: string]: unknown;
-            };
-        };
         /** SessionSkillSearchRequest */
         SessionSkillSearchRequest: {
             /** Q */
@@ -7427,84 +7399,6 @@ export interface operations {
         };
     };
     reset_skill_test_api_sessions__session_id__reset_skill_test_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: boolean;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    init_skill_test_api_sessions__session_id__init_skill_test_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: boolean;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    init_skill_creator_api_sessions__session_id__init_skill_creator_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -11966,7 +11860,7 @@ export interface operations {
             };
         };
     };
-    search_session_skills_api_sessions__session_id__skills_search_post: {
+    search_hub_skills_api_sessions__session_id__hub_skills_search_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -12001,7 +11895,7 @@ export interface operations {
             };
         };
     };
-    use_session_skill_api_sessions__session_id__skills_use_post: {
+    install_hub_skill_api_sessions__session_id__hub_skills_install_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -12036,7 +11930,7 @@ export interface operations {
             };
         };
     };
-    run_session_skill_tool_api_sessions__session_id__skills_run_tool_post: {
+    use_hub_skill_api_sessions__session_id__hub_skills_use_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -12047,7 +11941,42 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SessionSkillRunToolRequest"];
+                "application/json": components["schemas"]["SessionSkillUseRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_hub_skill_api_sessions__session_id__hub_skills_update_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionSkillUseRequest"];
             };
         };
         responses: {

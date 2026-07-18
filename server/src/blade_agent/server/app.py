@@ -447,7 +447,6 @@ def create_app(
     # 启动期 eager 读一次 yaml，发现配置错误就早失败（而不是第一个请求打进来才炸）
     load_auth_config()
     mark_startup_stage("load_auth_config")
-
     # Initialize shared deps
     init_deps(workspace, skill_config, memory_client=memory_client)
     mark_startup_stage("init_deps")

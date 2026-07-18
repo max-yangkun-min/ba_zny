@@ -590,6 +590,7 @@ _SKILL_REF_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"""RunSkillTool\(\s*["']([^"']+)["']\s*,"""),
     re.compile(r"""(?:^|[\s`])blade\s+skill\s+use\s+([^\s`"';&|]+)"""),
     re.compile(r"""(?:^|[\s`])blade\s+skill\s+run\s+([^\s`"';&|]+)\s+[^\s`"';&|]+"""),
+    re.compile(r"""(?:^|[\s`])blade\s+hub\s+skill\s+use\s+([^\s`"';&|]+)"""),
 ]
 
 
@@ -597,9 +598,9 @@ def extract_skill_references(skill_body: str) -> list[str]:
     """Heuristically extract referenced skill ids from SKILL.md body.
 
     We treat legacy calls (`GetSkillContent("x")`, `LoadSkillTools("x")`,
-    `RunSkillTool("x", ...)`) and Blade CLI calls (`blade skill use x`,
-    `blade skill run x tool`) as skill-to-skill references. This is best-effort
-    and intentionally conservative; `blade skill search` is not a reference.
+    `RunSkillTool("x", ...)`) and explicit Blade Hub use calls as skill-to-skill
+    references. Legacy Blade Skill CLI calls remain readable for existing Hub
+    content. Search commands are intentionally not references.
     """
     if not skill_body:
         return []

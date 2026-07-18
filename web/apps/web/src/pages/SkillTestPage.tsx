@@ -1,13 +1,12 @@
 import {
   apiFetch,
-  sessionsApi,
   skillDisplayName,
   useSessionStore,
   useUiStore,
 } from "@blade-hq/agent-kit/react"
 import { useQuery } from "@tanstack/react-query"
 import { Share2 } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { useEffect } from "react"
 import { useLocation } from "wouter"
 import {
   Panel,
@@ -23,30 +22,26 @@ export function SkillTestPage() {
 
   // Get parameters from URL query params
   const params = new URLSearchParams(window.location.search)
-  const testSessionId = params.get("test_session_id")
-  const sessionIdFromUrl = params.get("session_id")
+  const sourceSessionId = params.get("source_session_id")
+  const testSessionId = params.get("session_id")
   const embedMode = params.get("embed") === "1"
 
-  if (!testSessionId) {
+  if (!sourceSessionId || !testSessionId) {
     return (
       <div className="flex h-screen items-center justify-center bg-[hsl(var(--background))]">
         <div className="text-center">
-          <p className="text-lg font-medium mb-4">Missing test session parameter</p>
+          <p className="text-lg font-medium mb-4">缺少技能测试会话参数</p>
           <button
             type="button"
             onClick={() => setLocation("/chat")}
             className="px-4 py-2 rounded bg-blue-500 text-white hover:bg-blue-600"
           >
-            Back to home
+            返回首页
           </button>
         </div>
       </div>
     )
   }
-
-  const sourceSessionId = testSessionId
-  const [actualTestSessionId, setActualTestSessionId] = useState<string | null>(sessionIdFromUrl)
-  const initializingRef = useRef(false)
 
   // Get skill info from source session
   const { data: skillInfo } = useQuery({
@@ -63,61 +58,23 @@ export function SkillTestPage() {
       display_name: skillInfo?.display_name,
     }) || "SKILL"
 
-  // Auto-create session if not already created
   useEffect(() => {
-    if (!actualTestSessionId && !initializingRef.current) {
-      initializingRef.current = true
-      const initializeSession = async () => {
-        try {
-          const response = await sessionsApi.createSession(`SKILL Test for ${sourceSessionId}`)
-          const newTestSessionId = response.session_id
-
-          // Initialize the test session with skill_data from the source session
-          await apiFetch(`/api/sessions/${encodeURIComponent(newTestSessionId)}/init-skill-test`, {
-            method: "POST",
-            body: JSON.stringify({ source_session_id: sourceSessionId }),
-          })
-
-          // Set mode to executing for skill test
-          const store = useSessionStore.getState()
-          store.setMode(newTestSessionId, "executing")
-          // Set as active session for preview functionality
-          store.setActiveSession(newTestSessionId)
-
-          setActualTestSessionId(newTestSessionId)
-          // Redirect URL to include session_id parameter
-          setLocation(`/skill_test/?test_session_id=${encodeURIComponent(sourceSessionId)}&session_id=${encodeURIComponent(newTestSessionId)}`)
-        } catch (error) {
-          console.error("Failed to create test session:", error)
-          initializingRef.current = false
-        }
-      }
-      initializeSession()
-    }
-  }, [sourceSessionId, actualTestSessionId, setLocation])
-
-  // Initialize session when session_id is provided in URL
-  useEffect(() => {
-    if (actualTestSessionId && sessionIdFromUrl) {
-      const store = useSessionStore.getState()
-      store.setMode(actualTestSessionId, "executing")
-      store.setActiveSession(actualTestSessionId)
-    }
-  }, [actualTestSessionId, sessionIdFromUrl])
+    const store = useSessionStore.getState()
+    store.setMode(testSessionId, "executing")
+    store.setActiveSession(testSessionId)
+  }, [testSessionId])
 
   const rightPanelCollapsed = useUiStore((s) => s.rightPanelCollapsed)
 
   const handleShare = () => {
-    const fullUrl = `${window.location.origin}/skill_test/?test_session_id=${encodeURIComponent(sourceSessionId)}&session_id=${encodeURIComponent(sessionIdFromUrl || actualTestSessionId || sourceSessionId)}`
+    const fullUrl = `${window.location.origin}/skill_test/?source_session_id=${encodeURIComponent(sourceSessionId)}&session_id=${encodeURIComponent(testSessionId)}`
     window.open(fullUrl, "_blank")
   }
 
   const handleReset = async () => {
-    if (!actualTestSessionId) return
-
     try {
       await apiFetch(
-        `/api/sessions/${encodeURIComponent(actualTestSessionId)}/reset-skill-test`,
+        `/api/sessions/${encodeURIComponent(testSessionId)}/reset-skill-test`,
         {
           method: "POST",
           body: JSON.stringify({ source_session_id: sourceSessionId }),
@@ -137,9 +94,8 @@ export function SkillTestPage() {
       <div className="flex h-screen flex-col bg-[hsl(var(--background))]">
         <SkillTestHeader
           sourceSessionId={sourceSessionId}
-          testSessionId={actualTestSessionId || sourceSessionId}
+          testSessionId={testSessionId}
           skillName={skillName}
-          isWaiting={!actualTestSessionId}
           embedMode={true}
           onShare={handleShare}
           onReset={handleReset}
@@ -156,14 +112,13 @@ export function SkillTestPage() {
       <div className="min-h-0 flex-1">
         <SkillTestHeader
           sourceSessionId={sourceSessionId}
-          testSessionId={actualTestSessionId || sourceSessionId}
+          testSessionId={testSessionId}
           skillName={skillName}
-          isWaiting={!actualTestSessionId}
           onReset={handleReset}
         />
         <PanelGroup direction="horizontal" className="h-full">
           <Panel defaultSize={20} minSize={16} collapsedSize={0} collapsible>
-            <SkillTestLeftPanel testSessionId={actualTestSessionId} sourceSessionId={sourceSessionId} />
+            <SkillTestLeftPanel testSessionId={testSessionId} sourceSessionId={sourceSessionId} />
           </Panel>
           <PanelResizeHandle className="w-px bg-[hsl(var(--border))] transition-colors duration-150 hover:bg-[hsl(var(--ring)/0.6)]" />
           <Panel defaultSize={55} minSize={28}>
@@ -187,7 +142,6 @@ function SkillTestHeader({
   sourceSessionId,
   testSessionId,
   skillName,
-  isWaiting,
   embedMode,
   onShare,
   onReset,
@@ -195,7 +149,6 @@ function SkillTestHeader({
   sourceSessionId: string
   testSessionId: string
   skillName: string
-  isWaiting?: boolean
   embedMode?: boolean
   onShare?: () => void
   onReset?: () => void
@@ -206,7 +159,7 @@ function SkillTestHeader({
         <div className="flex flex-col gap-0.5">
           <h1 className="text-sm font-semibold">测试 {skillName}</h1>
           <p className="text-xs text-[hsl(var(--muted-foreground))]">
-            {isWaiting ? `测试 ${sourceSessionId}编写的SKILL` : ` 测试${sourceSessionId}编写的SKILL 。 测试会话ID: ${testSessionId}`}
+            测试 {sourceSessionId} 编写的 SKILL · 测试会话 {testSessionId}
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -241,7 +194,7 @@ function SkillTestLeftPanel({
   testSessionId,
   sourceSessionId,
 }: {
-  testSessionId: string | null
+  testSessionId: string
   sourceSessionId: string
 }) {
   return (
@@ -253,11 +206,7 @@ function SkillTestLeftPanel({
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
-        {testSessionId ? (
-          <FileTree sessionId={testSessionId} />
-        ) : (
-          <p className="text-xs text-[hsl(var(--muted-foreground))]">等待测试会话创建...</p>
-        )}
+        <FileTree sessionId={testSessionId} />
       </div>
 
       {/* SKILL 区 */}

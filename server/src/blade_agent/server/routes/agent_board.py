@@ -37,7 +37,7 @@ from ._agent_board_messages import (
 from ._agent_board_project_dir import prepare_project_directory, rollback_project_directory
 from ._agent_board_notify import notify_origin_session
 from ._agent_board_project_fs import (
-    delete_linked_sessions, delete_project_dir, rename_project_dir, validate_linked_session_id, validate_linked_sessions, validate_project_dir_deletable,
+    delete_linked_sessions, delete_project_dir, managed_project_container_path, validate_linked_session_id, validate_linked_sessions, validate_project_dir_deletable,
 )
 from ._agent_board_runtime import (
     HEADLESS_TASK_OUTPUT_SCHEMA,
@@ -605,8 +605,8 @@ async def validate_repo(
 class CreateProjectRequest(BaseModel):
     name: str
     description: str = ""
-    dir_path: str  # e.g. /root/projects/my-app
     create_mode: str  # "blank" | "local" | "gitea"
+    source_path: str = ""  # local 模式的一次性复制来源
     gitea_repo: str = ""
     gitea_host: str = ""
     gitea_pat: str = ""
@@ -690,8 +690,8 @@ async def create_project(
         req = CreateProjectRequest(
             name=str(form.get("name") or ""),
             description=str(form.get("description") or ""),
-            dir_path=str(form.get("dir_path") or ""),
             create_mode=str(form.get("create_mode") or "blank"),
+            source_path=str(form.get("source_path") or ""),
             gitea_repo=str(form.get("gitea_repo") or ""),
             gitea_host=str(form.get("gitea_host") or ""),
             gitea_pat=str(form.get("gitea_pat") or ""),
@@ -713,51 +713,58 @@ async def create_project(
         bearer_token=current_auth.token,
     )
 
-    resolved, created_project_dir = prepare_project_directory(
-        req.create_mode, req.dir_path, user_home, _resolve_dir_path
-    )
-
-    uploaded_files = await write_project_uploads(resolved, files)
-
-    # 导入 zip：解压到 .include/
-    has_include = False
-    if import_zip is not None:
-        import zipfile
-        import io
-
-        include_dir = resolved / ".include"
-        include_dir.mkdir(parents=True, exist_ok=True)
-        zip_data = await import_zip.read()
-        with zipfile.ZipFile(io.BytesIO(zip_data)) as zf:
-            for info in zf.infolist():
-                if info.is_dir():
-                    continue
-                # 去掉 zip 内可能的顶层目录前缀
-                parts = info.filename.split("/")
-                # 如果所有文件都在同一个顶层目录下，去掉它
-                rel_path = "/".join(parts[1:]) if len(parts) > 1 and all(
-                    m.filename.startswith(parts[0] + "/") for m in zf.infolist() if not m.is_dir()
-                ) else info.filename
-                if not rel_path:
-                    continue
-                # 防止路径穿越
-                dest = (include_dir / rel_path).resolve()
-                if not dest.is_relative_to(include_dir.resolve()):
-                    continue
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(zf.read(info))
-        has_include = True
     project = store.create(
         user_id=user_id,
         name=req.name,
         description=req.description,
-        dir_path=req.dir_path,
+        dir_path="",
         create_mode=req.create_mode,
         gitea_repo=req.gitea_repo,
         gitea_host=req.gitea_host,
         gitea_pat=req.gitea_pat,
     )
+    managed_dir_path = managed_project_container_path(project.id)
+    project = store.update_for_user(project.id, user_id, dir_path=managed_dir_path)
+    assert project is not None
+    resolved = _resolve_dir_path(managed_dir_path, user_home)
+    created_project_dir = False
     try:
+        resolved, created_project_dir = prepare_project_directory(
+            req.create_mode,
+            managed_dir_path,
+            user_home,
+            _resolve_dir_path,
+            source_path=req.source_path,
+        )
+        uploaded_files = await write_project_uploads(resolved, files)
+
+        # 导入 zip：解压到 .include/
+        has_include = False
+        if import_zip is not None:
+            import io
+            import zipfile
+
+            include_dir = resolved / ".include"
+            include_dir.mkdir(parents=True, exist_ok=True)
+            zip_data = await import_zip.read()
+            with zipfile.ZipFile(io.BytesIO(zip_data)) as zf:
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    parts = info.filename.split("/")
+                    rel_path = "/".join(parts[1:]) if len(parts) > 1 and all(
+                        m.filename.startswith(parts[0] + "/")
+                        for m in zf.infolist()
+                        if not m.is_dir()
+                    ) else info.filename
+                    if not rel_path:
+                        continue
+                    dest = (include_dir / rel_path).resolve()
+                    if not dest.is_relative_to(include_dir.resolve()):
+                        continue
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(zf.read(info))
+            has_include = True
         initialization_session_id = _start_project_bootstrap(project, user_id, uploaded_files, has_include, req.model.strip() or None, req.enable_thinking)
     except Exception as exc:
         store.delete_for_user(project.id, user_id)
@@ -779,13 +786,11 @@ async def update_project(
     existing = store.get_for_user(project_id, user_id)
     if not existing:
         raise HTTPException(404, "项目不存在")
-    next_dir_path = rename_project_dir(existing, req.name, _get_user_home_or_raise(user_id), _resolve_dir_path)
     project = store.update_for_user(
         project_id,
         user_id,
         name=req.name,
         description=req.description,
-        dir_path=next_dir_path,
         gitea_repo=req.gitea_repo,
         gitea_host=req.gitea_host,
         gitea_pat=req.gitea_pat,

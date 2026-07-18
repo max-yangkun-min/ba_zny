@@ -127,4 +127,8 @@ def build_headless_exception_result(
 
 
 def _has_err_msg(payload: Any) -> bool:
-    return isinstance(payload, dict) and isinstance(payload.get("err_msg"), str) and payload["err_msg"] != ""
+    return (
+        isinstance(payload, dict)
+        and isinstance(payload.get("err_msg"), str)
+        and payload["err_msg"].strip() != ""
+    )

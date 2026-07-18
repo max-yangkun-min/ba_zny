@@ -1,0 +1,29 @@
+package cmd
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+)
+
+func TestRootHelpMarksDaemonAsPlatformInternal(t *testing.T) {
+	var output bytes.Buffer
+	root := NewRoot()
+	root.SetOut(&output)
+	root.SetErr(&output)
+	root.SetArgs([]string{"--help"})
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("root help: %v", err)
+	}
+	help := output.String()
+	if !strings.Contains(help, "blade daemon 是由平台自动启动和维护的内部运行时") {
+		t.Fatalf("root help missing daemon boundary: %q", help)
+	}
+	if !strings.Contains(help, "不能用于启动 Blade Agent 后端") {
+		t.Fatalf("root help missing backend boundary: %q", help)
+	}
+	if !strings.Contains(help, "daemon      平台内部运行时（不供智能体调用）") {
+		t.Fatalf("daemon command is still ambiguous: %q", help)
+	}
+}

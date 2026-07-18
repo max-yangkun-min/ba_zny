@@ -26,6 +26,7 @@ class _WarmupEngine(EngineRuntimeMixin):
     def __init__(self, root: Path) -> None:
         self._session_manager = _SessionManager(root)
         self._sandbox_skills_root = None
+        self._sandbox_builtin_skills_root = root / ".builtin-skills"
         self._config = SimpleNamespace(sandbox_image="test-image")
         self._network_monitor = SimpleNamespace(current=None)
 

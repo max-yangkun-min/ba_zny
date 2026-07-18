@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 from dataclasses import dataclass
@@ -28,6 +29,8 @@ from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 from blade_agent.host.tool_host.headless import HEADLESS_RESULT_DESCRIPTION
 from blade_agent.host.tool_host.registry import llm_visible_tool_name
 
+from ..skills.mcp_runtime import native_mcp2cli_command
+
 if TYPE_CHECKING:
     from ..skills import SkillMeta
 
@@ -38,12 +41,12 @@ _tool_guidance_cache_lock = threading.Lock()
 
 
 DEFAULT_BASE_PROMPT_COMMON = """\
-你是一个智能助手，能够理解用户意图并使用工具完成任务。
-
 ## 行为约束
 
 - 不要在开场时调用任何工具来"检查状态"，只在确实需要信息时才调用
 - 禁止编造数据，所有数值和分析结论必须来自工具调用
+- Node.js 项目默认使用 `pnpm`；只有遇到 `pnpm` 命令不可用、项目明确不兼容等问题时，才尝试 `npm`
+- Blade 平台能力统一通过 `blade` CLI 提供。需要平台操作时，先用 `blade --help` 发现命令组，再用 `blade <命令组> --help` 查看当前需要的说明；不要预先加载无关命令手册
 - 需要启动服务、监听日志、运行 watch/dev server 或其他长时间运行命令时，必须使用 `BgBash`；禁止用 `Bash` 执行带 `&` 的后台命令，否则系统无法追踪状态和日志
 - BgBash 启动失败提示"已有活跃后台任务"时，先用 `blade bg list` 查看当前任务，再用 `blade bg stop <task_id>` 停止旧任务后重试
 - **询问用户时必须使用 `AskUserQuestion` 工具**：任何需要用户做选择、确认方向、澄清需求或提供信息的场景，都必须调用 `AskUserQuestion` 工具，禁止用纯文字提问。只有当用户的消息明显不需要选择题时（例如简单问好、明确的一次性指令、任务执行完成后的结果汇报），才用纯文字回复。
@@ -67,21 +70,21 @@ MEDIA:<当前工作目录>/财务分析报告.pdf
 DEFAULT_SKILL_GUIDANCE_PROMPT = """\
 ## 工作流程
 
-1. 理解用户意图，识别用户提到或任务可能需要的技能
-2. 技能一律通过 Bash 调用 Blade CLI 使用：不确定该用哪个技能时先执行 `blade skill search "<关键词>"`（支持多个关键词、空格分隔的模糊搜索，关键词写宽松些、多写几个相关词更容易命中，搜不到再放宽重试，不必纠结精确名称）；已明确技能 ID（含用户 @ 提及的技能）时直接执行 `blade skill use <skill_id>`
-3. `blade skill use` 一步返回技能全文和工具清单（含参数签名）；阅读技能内容，理解其结构、子技能引用（[[子技能名]]）和包含的工具
-4. 如果技能包含多个步骤或子技能，为每个步骤调用 Agent 工具派生子智能体执行
-5. 每个子智能体完成后，继续处理下一个步骤，直到全部完成
-6. 全部完成后，汇总各步骤结果回复用户
+1. 先查看 `<available_skills>`。这些 Skill 已在本地，直接用 Read 读取其中的 path，不要用 CLI 搜索或列举
+2. 本地没有合适 Skill 时，执行 `blade hub skill search "<关键词>"` 搜索 Blade Hub。搜索结果会标明是否已安装
+3. 已安装的 Hub Skill 用 `blade hub skill use <skill_id>` 加载；未安装的 Skill，先向用户简短说明找到的能力和自动安装机制，然后执行 `blade hub skill install <skill_id>`，再执行 use。普通可信 Skill 不必额外提问
+4. 阅读加载后的 SKILL.md，理解其流程和子技能引用。代码型 Skill 会返回 `mcp2cli @<alias>`，通过该命令的 `--list`、子命令 `--help` 和具体子命令调用工具
+5. 如果技能包含多个步骤或子技能，为每个步骤调用 Agent 工具派生子智能体执行
+6. 每个子智能体完成后，继续处理下一个步骤，直到全部完成
+7. 全部完成后，汇总各步骤结果回复用户
 
 ## 技能执行原则
 
-- 当技能包含 [[子技能名]] 引用时，意味着该子技能需要被读取和执行（`blade skill use <子技能名>`）
+- 当技能包含 [[子技能名]] 引用时，先在 `<available_skills>` 中按 path 读取；只有本地不存在时才搜索 Blade Hub
 - 复杂技能（含多个子技能/工具）必须通过 Agent 工具派生子智能体，而非自己直接执行
 - 子智能体会独立运行并返回结果，你负责编排和汇总
 - **调用 Agent 时，prompt 中必须列出该步骤涉及的所有 [[子技能名]]**，以便子智能体知道要读取和执行哪些子技能
-- 技能内的工具用 `blade skill run <skill_id> <tool> --args '<json>'` 执行；首次执行包含依赖安装，必须为 Bash 设置充足的 timeout（建议 ≥ 600 秒）
-- `blade skill use` 返回的参数签名是静态解析结果；若 `run` 报参数校验错误，按错误信息中的完整参数 Schema 修正后重试
+- 技能工具统一通过 mcp2cli 调用；不要执行 `blade skill run`，该命令不存在
 - 与某技能相关的记忆写入时务必带 `--skill <技能名>`（blade memory write），系统不会自动推断归属
 
 ## 子智能体使用原则（map-reduce 模式）
@@ -108,9 +111,10 @@ DEFAULT_CHILD_AGENT_BASE_PROMPT = """\
 
 - **禁止派生子智能体**：你必须自己完成任务，不能再调用 Agent 工具。
 - 禁止编造数据，所有数值和分析结论必须来自工具调用。
+- Node.js 项目默认使用 `pnpm`；只有遇到 `pnpm` 命令不可用、项目明确不兼容等问题时，才尝试 `npm`
 - 需要启动服务、监听日志等长时间运行命令时，必须使用 `BgBash`；禁止用 `Bash` 执行带 `&` 的后台命令
 - BgBash 启动失败时，用 `blade bg list` 查看、`blade bg stop <task_id>` 停止旧任务后重试
-- 如果父智能体在任务中提到了技能或工具名称，你需要自行执行 `blade skill use <技能名>` 读取技能内容，并用 `blade skill run <skill_id> <tool> --args '<json>'` 执行技能内的工具（首次执行含依赖安装，给 Bash 设置充足 timeout）。"""
+- 如果父智能体在任务中提到了技能或工具名称，先从 `<available_skills>` 给出的 path 读取；需要 Hub Skill 时使用 `blade hub skill search/install/use`，工具统一通过 mcp2cli 调用。"""
 
 _DATE_REMINDER_TEMPLATE = """\
 <system-reminder>
@@ -314,49 +318,37 @@ class PromptBuilder:
                 solution_id=solution.id,
                 role_id=role.id if role is not None else "",
             )
-        if has_solution_prompt:
-            system_prompt = self._join_parts(
-                top_level_prompt,
-                _ASK_USER_QUESTION_HINT if not headless else None,
-                memory,
-                self._build_cwd_info(cwd),
-                self._build_workspace_tree_reminder(workspace_tree),
-                self._build_agents_md(
-                    user_workspace=user_workspace,
-                    sandbox_agents_md=sandbox_agents_md,
-                ),
-                self._build_runtime_context(network_env=self._network_env_getter(), services=self._services_getter()),
-                self._build_env_keys_hint(available_env_keys),
-                self._build_headless_constraint(output_schema) if headless else None,
-                self._build_date_reminder(today),
-                _build_solution_app_ui_protocol(solution),
-            )
-        else:
-            system_prompt = self._join_parts(
-                base_prompt,
-                self._build_agent_identity(),
-                top_level_prompt,
-                mode.prompt,
-                self._build_tool_guidance(tools),
-                self._build_skills_prompt(
-                    skills,
-                    user_workspace=user_workspace,
-                ),
-                _ASK_USER_QUESTION_HINT if not headless else None,
-                _COMPACTION_ARCHIVE_HINT if compaction_enabled else None,
-                memory,
-                self._build_cwd_info(cwd),
-                self._build_workspace_tree_reminder(workspace_tree),
-                self._build_agents_md(
-                    user_workspace=user_workspace,
-                    sandbox_agents_md=sandbox_agents_md,
-                ),
-                self._build_runtime_context(network_env=self._network_env_getter(), services=self._services_getter()),
-                self._build_env_keys_hint(available_env_keys),
-                self._build_headless_constraint(output_schema) if headless else None,
-                self._build_date_reminder(today),
-                _build_solution_app_ui_protocol(solution),
-            )
+        # Solution/Role 提示词是平台系统提示词上的业务指令层，而不是一套替代品。
+        # 所有会话都必须继承相同的平台行为约束、Mode、工具和 Skill 使用规则；
+        # ``top_level_prompt`` 在无 Solution 时仍承载遗留 SessionTemplate 提示词。
+        system_prompt = self._join_parts(
+            base_prompt,
+            self._build_agent_identity(),
+            top_level_prompt,
+            mode.prompt,
+            self._build_tool_guidance(tools),
+            self._build_skills_prompt(
+                skills,
+                user_workspace=user_workspace,
+            ),
+            _ASK_USER_QUESTION_HINT if not headless else None,
+            _COMPACTION_ARCHIVE_HINT if compaction_enabled else None,
+            memory,
+            self._build_cwd_info(cwd),
+            self._build_workspace_tree_reminder(workspace_tree),
+            self._build_agents_md(
+                user_workspace=user_workspace,
+                sandbox_agents_md=sandbox_agents_md,
+            ),
+            self._build_runtime_context(
+                network_env=self._network_env_getter(),
+                services=self._services_getter(),
+            ),
+            self._build_env_keys_hint(available_env_keys),
+            self._build_headless_constraint(output_schema) if headless else None,
+            self._build_date_reminder(today),
+            _build_solution_app_ui_protocol(solution),
+        )
         user_message_injections = tuple(
             part
             for part in (
@@ -386,6 +378,8 @@ class PromptBuilder:
                         container_port=int(port["container_port"]),
                         host_port=int(port["host_port"]),
                         access_url=str(port.get("access_url") or ""),
+                        access_scheme=str(port.get("access_scheme") or ""),
+                        access_host=str(port.get("access_host") or ""),
                     )
                 )
         return tuple(normalized)
@@ -540,15 +534,17 @@ class PromptBuilder:
         workspace_root = user_workspace.resolve() if user_workspace is not None else None
         lines = [
             "<available_skills>",
-            "Run `blade skill use <skill_id>` in Bash to load a skill's full content when the task matches its description.",
+            "These Skills are already local. Read the path directly; do not search or load them with Blade CLI.",
         ]
         for skill in skills:
             skill_id = escape(skill.skill_id, quote=True)
             description = escape(str(skill.description or ""), quote=False)
             path_attr = ""
+            tool_attr = ""
+            sandbox_md_path: PurePosixPath | None = None
             raw_md_path = str(skill.md_path or "").strip()
             if getattr(skill, "source_kind", "host") == "container" and raw_md_path:
-                # 容器全局技能（如内置 blade-cli）：md_path 本身就是沙盒内真实路径，
+                # 容器全局 Skill：md_path 本身就是沙盒内真实路径，
                 # 不在用户工作空间下，直接原样作为 path，否则模型不知道去哪读它。
                 path_attr = f' path="{escape(raw_md_path, quote=True)}"'
             elif raw_md_path:
@@ -562,8 +558,41 @@ class PromptBuilder:
                         sandbox_path = PurePosixPath(to_display_cwd(workspace_root)) / PurePosixPath(
                             rel_path.as_posix()
                         )
+                        sandbox_md_path = sandbox_path
                         path_attr = f' path="{escape(str(sandbox_path), quote=True)}"'
-            lines.append(f'  <skill id="{skill_id}"{path_attr}>{description}</skill>')
+                skill_dir = raw_path.parent
+                manifest_path = skill_dir / "mcp.json"
+                if manifest_path.is_file() and sandbox_md_path is not None:
+                    try:
+                        command = native_mcp2cli_command(
+                            manifest_path,
+                            skill_dir=str(sandbox_md_path.parent),
+                            session_dir=str(
+                                PurePosixPath(to_display_cwd(workspace_root))
+                            ),
+                        )
+                    except (OSError, ValueError, json.JSONDecodeError) as exc:
+                        logger.warning(
+                            "Ignore invalid local Skill MCP manifest %s: %s",
+                            manifest_path,
+                            exc,
+                        )
+                    else:
+                        tool_attr = (
+                            f' tool_command="{escape(command, quote=True)}"'
+                        )
+                elif (skill_dir / "tools.py").is_file() or (
+                    skill_dir / "tools" / "__init__.py"
+                ).is_file():
+                    command = (
+                        "mcp2cli --mcp-stdio \"python3 /usr/local/lib/blade/"
+                        f"legacy_skill_mcp.py --skill {skill.skill_id}\""
+                    )
+                    tool_attr = f' tool_command="{escape(command, quote=True)}"'
+            lines.append(
+                f'  <skill id="{skill_id}"{path_attr}{tool_attr}>'
+                f"{description}</skill>"
+            )
         lines.append("</available_skills>")
         return "\n".join(lines)
 
@@ -771,20 +800,25 @@ class PromptBuilder:
         for skill in skills:
             skill_id = escape(skill.skill_id, quote=True)
             description = escape(str(skill.description or ""), quote=False)
+            installed = getattr(skill, "installed", None) is True
+            status = "已安装" if installed else "未安装"
+            action = (
+                f"blade hub skill use {skill_id}"
+                if installed
+                else f"blade hub skill install {skill_id}"
+            )
             lines.append(
-                f'  <skill id="{skill_id}" source="未下载" '
-                f'download="blade skill use {skill_id}">{description}</skill>'
+                f'  <skill id="{skill_id}" source="Blade Hub" status="{status}" '
+                f'action="{action}">{description}</skill>'
             )
         lines.extend(
             [
                 "</skills>",
                 "<instructions>",
-                '- source="未下载" 的技能需要先执行其 download 字段里的命令'
-                "（blade skill use <skill_id>）下载到本地后再使用",
+                "- status=已安装：执行 action 加载到当前会话",
+                "- status=未安装：先简短告诉用户系统可以自动安装该能力，再执行 action；安装后继续执行 blade hub skill use <skill_id>",
                 "- 如果这些结果相关，请优先继续探索 skill registry，而不是立刻反问用户",
                 "- 如果结果不相关，可忽略此提醒",
-                "- 如果 blade skill search 没有返回相关技能，说明用户可能没有安装，"
-                "请引导用户前往 Blade Hub 安装或添加所需技能后再重试",
                 "</instructions>",
                 "</system-reminder>",
             ]

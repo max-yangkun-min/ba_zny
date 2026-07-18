@@ -12,11 +12,17 @@ from blade_agent.server.routes import skills
 
 
 class _FakeService:
-    def search(self, session_id: str, q: str, *, limit: int = 10):
+    def search_hub(self, session_id: str, q: str, *, limit: int = 10):
         return {"results": [{"skill_id": f"{session_id}:{q}:{limit}"}]}
 
-    async def use_skill(self, session_id: str, skill: str):
+    async def install_hub_skill(self, session_id: str, skill: str):
+        return {"installed": True, "skill_id": skill, "session_id": session_id}
+
+    async def use_hub_skill(self, session_id: str, skill: str):
         return {"skill_id": skill, "session_id": session_id}
+
+    async def update_skill(self, session_id: str, skill: str):
+        return {"updated": True, "skill_id": skill, "session_id": session_id}
 
     async def run_skill_tool(
         self,
@@ -26,6 +32,9 @@ class _FakeService:
         args: dict[str, Any],
     ):
         return {"skill_id": skill, "tool_name": tool, "args": args, "session_id": session_id}
+
+    async def list_mcp_tools(self, session_id: str, skill: str):
+        return {"skill_id": skill, "session_id": session_id, "tools": []}
 
 
 class _FakeSolutionRegistry:
@@ -71,19 +80,43 @@ def test_session_skill_search_route_checks_owner_and_passes_registry_token() -> 
     engine = _FakeEngine()
 
     with _client(engine) as client:
-        response = client.post("/api/sessions/s1/skills:search", json={"q": "demo", "limit": 3})
+        response = client.post("/api/sessions/s1/hub/skills:search", json={"q": "demo", "limit": 3})
 
     assert response.status_code == 200
     assert response.json()["results"][0]["skill_id"] == "s1:demo:3"
     assert engine.tokens == [("s1", "registry-token")]
 
 
+def test_hub_skill_install_route_returns_payload() -> None:
+    with _client(_FakeEngine()) as client:
+        response = client.post(
+            "/api/sessions/s1/hub/skills:install", json={"skill": "org/demo"}
+        )
+
+    assert response.status_code == 200
+    assert response.json()["installed"] is True
+
+
 def test_session_skill_use_route_returns_payload() -> None:
     with _client(_FakeEngine()) as client:
-        response = client.post("/api/sessions/s1/skills:use", json={"skill": "demo"})
+        response = client.post("/api/sessions/s1/hub/skills:use", json={"skill": "demo"})
 
     assert response.status_code == 200
     assert response.json() == {"skill_id": "demo", "session_id": "s1"}
+
+
+def test_session_skill_update_route_returns_payload() -> None:
+    with _client(_FakeEngine()) as client:
+        response = client.post(
+            "/api/sessions/s1/hub/skills:update", json={"skill": "org/demo"}
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "updated": True,
+        "skill_id": "org/demo",
+        "session_id": "s1",
+    }
 
 
 def test_session_skill_run_tool_route_returns_payload() -> None:
@@ -97,16 +130,34 @@ def test_session_skill_run_tool_route_returns_payload() -> None:
     assert response.json()["args"] == {"city": "上海"}
 
 
+def test_session_skill_mcp_tools_route_returns_payload() -> None:
+    with _client(_FakeEngine()) as client:
+        response = client.post(
+            "/api/sessions/s1/skills:mcp-tools", json={"skill": "demo"}
+        )
+
+    assert response.status_code == 200
+    assert response.json()["tools"] == []
+
+
+def test_legacy_skill_adapter_routes_are_not_public_api() -> None:
+    with _client(_FakeEngine()) as client:
+        paths = client.get("/openapi.json").json()["paths"]
+
+    assert "/api/sessions/{session_id}/skills:run-tool" not in paths
+    assert "/api/sessions/{session_id}/skills:mcp-tools" not in paths
+
+
 def test_session_skill_route_rejects_other_user() -> None:
     with _client(_FakeEngine(owner="user-2")) as client:
-        response = client.post("/api/sessions/s1/skills:use", json={"skill": "demo"})
+        response = client.post("/api/sessions/s1/hub/skills:use", json={"skill": "demo"})
 
     assert response.status_code == 403
 
 
 def test_session_skill_route_allows_missing_solution_metadata() -> None:
     with _client(_FakeEngine(solution_id="missing")) as client:
-        response = client.post("/api/sessions/s1/skills:use", json={"skill": "demo"})
+        response = client.post("/api/sessions/s1/hub/skills:use", json={"skill": "demo"})
 
     assert response.status_code == 200
     assert response.json() == {"skill_id": "demo", "session_id": "s1"}

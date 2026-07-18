@@ -79,7 +79,7 @@ func newSolutionPublishCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:     "publish --org <organization> [path]",
 		Short:   "把解决方案目录发布到解决方案库",
-		Example: `blade solution publish --org blade solutions/my-solution`,
+		Example: `blade hub solution publish --org blade solutions/my-solution`,
 		Long: "把一个解决方案目录打包发布到解决方案库（path 缺省为当前目录）。\n" +
 			"解决方案的合法性由解决方案库统一校验，校验未通过会列出全部要修正的问题。",
 		Args: cobra.MaximumNArgs(1),

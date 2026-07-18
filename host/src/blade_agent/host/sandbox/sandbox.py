@@ -205,6 +205,16 @@ class Sandbox:
         relative = resolved.relative_to(self.root)
         return "." if not relative.parts else str(relative)
 
+    def _provider_read_path(self, path: str) -> str:
+        """Resolve reads while allowing absolute paths outside sandbox roots."""
+        try:
+            return self._provider_path(path)
+        except ValueError:
+            raw = PurePosixPath(str(path))
+            if not raw.is_absolute():
+                raise
+            return PurePosixPath(posixpath.normpath(raw.as_posix())).as_posix()
+
     def _uses_container_paths(self) -> bool:
         container_dir = getattr(self._provider, "CONTAINER_SESSION_DIR", None)
         if not isinstance(container_dir, str):
@@ -363,7 +373,7 @@ class Sandbox:
         offset: int = 0,
         limit: int | None = None,
     ) -> ReadResult:
-        norm = self._provider_path(path)
+        norm = self._provider_read_path(path)
         content = await self._provider.read_file(norm)
         lines = content.splitlines(keepends=True)
         start = max(offset, 0)
@@ -372,7 +382,7 @@ class Sandbox:
         return ReadResult(content=paged, checksum=_checksum(content), total_lines=len(lines))
 
     async def read_bytes(self, path: str) -> bytes:
-        norm = self._provider_path(path)
+        norm = self._provider_read_path(path)
         reader = getattr(self._provider, "read_file_bytes", None)
         if callable(reader):
             return await reader(norm)

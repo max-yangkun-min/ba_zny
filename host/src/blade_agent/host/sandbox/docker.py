@@ -73,6 +73,7 @@ from .docker_runtime import (
     safe_resolve_dir,
 )
 from .local import DEFAULT_MAX_PIPE_CAPTURE_BYTES
+from ..skills.builtin_source import builtin_skills_root
 
 if TYPE_CHECKING:
     import docker.models.containers
@@ -222,6 +223,7 @@ class DockerSandboxProvider(
         *,
         bg_logs_dir: Path | None = None,
         skills_root: Path | None = None,
+        builtin_skills_source_root: Path | None = None,
         image: str = "registry.cn-beijing.aliyuncs.com/bladeai/blade-sandbox:latest",
         event_handler: EventHandler | None = None,
         session_id: str = "",
@@ -289,19 +291,10 @@ class DockerSandboxProvider(
         self._heartbeat_last_flushed_at: dict[str, float] = {}
         self._heartbeat_pending_flushes: dict[str, asyncio.Task[None]] = {}
         self._daemon_run_root = _prepare_daemon_run_root(self._user_id)
-
-    async def prepare_prompt_agent_home(self) -> Path | None:
-        """Return the host-visible global skill directory when HOME is bind-mounted.
-
-        Box deployments mount the user's host directory directly at ``/root``.
-        Reading its skill manifests on the host avoids one Docker exec per chat
-        while preserving live visibility of skills installed by the user.
-        Named-volume deployments have no host-visible path and keep the
-        container-read fallback.
-        """
-        if self._user_home_host_path is None:
-            return None
-        return self._user_home_host_path / ".agents" / "skills"
+        builtin_source = builtin_skills_source_root or builtin_skills_root()
+        self._builtin_skills_source_root = (
+            builtin_source.resolve() if builtin_source is not None else None
+        )
 
     # ------------------------------------------------------------------
     # Docker client（延迟初始化）
@@ -489,7 +482,10 @@ class DockerSandboxProvider(
                     await self._remove_stale_persistent_container(
                         container, sandbox_type, old_id
                     )
-                    container, created_and_initialized = await self._create_persistent_container_with_retry(
+                    (
+                        container,
+                        created_and_initialized,
+                    ) = await self._create_persistent_container_with_retry(
                         sandbox_type, name
                     )
                 if container.status != "running":
@@ -510,11 +506,17 @@ class DockerSandboxProvider(
                         await self._remove_stale_persistent_container(
                             container, sandbox_type, old_id
                         )
-                        container, created_and_initialized = await self._create_persistent_container_with_retry(
+                        (
+                            container,
+                            created_and_initialized,
+                        ) = await self._create_persistent_container_with_retry(
                             sandbox_type, name
                         )
             except docker.errors.NotFound:
-                container, created_and_initialized = await self._create_persistent_container_with_retry(
+                (
+                    container,
+                    created_and_initialized,
+                ) = await self._create_persistent_container_with_retry(
                     sandbox_type, name
                 )
 
@@ -643,18 +645,30 @@ class DockerSandboxProvider(
         source = self._resolve_blade_cli_binary()
         if source is None:
             return
-        data = source.read_bytes()
+        from ..skills import legacy_mcp_adapter
+
+        files = (
+            ("bin/blade", source.read_bytes(), 0o755),
+            (
+                "lib/blade/legacy_skill_mcp.py",
+                Path(legacy_mcp_adapter.__file__).read_bytes(),
+                0o555,
+            ),
+        )
         archive = io.BytesIO()
-        info = tarfile.TarInfo("blade")
-        info.size = len(data)
-        info.mode = 0o755
         with tarfile.open(fileobj=archive, mode="w") as tar:
-            tar.addfile(info, io.BytesIO(data))
+            for name, data, mode in files:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                info.mode = mode
+                tar.addfile(info, io.BytesIO(data))
         archive.seek(0)
         try:
             with docker_operation_source("containers.put_archive", "install_blade_cli"):
                 await _to_thread(
-                    container.put_archive, "/usr/local/bin", archive.getvalue()
+                    container.put_archive,
+                    "/usr/local",
+                    archive.getvalue(),
                 )
         except Exception as exc:
             raise SandboxCreateError(f"安装 Blade CLI 到沙盒失败: {exc}") from exc

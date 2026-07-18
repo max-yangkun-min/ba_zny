@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -266,20 +265,22 @@ async def test_read_corrects_unique_filename_whitespace_difference(tmp_path: Pat
 
 
 @pytest.mark.asyncio
-async def test_file_tool_provider_rejects_absolute_paths_outside_user_workspace(
+async def test_file_tool_provider_reads_absolute_paths_outside_user_workspace(
     tmp_path: Path,
 ) -> None:
     file_system = _FakeFileSystem()
+    file_system._reads["outside.txt"] = ReadResult("outside\n", "sum-outside", 1)
     provider = FileToolProvider(file_system)
     user_workspace = _user_workspace(tmp_path)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside\n", encoding="utf-8")
 
     result = await provider.call_tool(
-        "Ls",
-        {"path": "/tmp/sub"},
+        "Read",
+        {"file_path": str(outside)},
         context=_context(user_workspace),
     )
 
-    payload = json.loads(result.output)
-    assert result.is_error is True
-    assert "must stay within" in payload["error"]
-    assert file_system.list_calls == []
+    assert result.is_error is False
+    assert "outside" in result.output
+    assert file_system.read_calls == [(str(outside), 0, 2000)]

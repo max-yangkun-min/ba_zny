@@ -33,6 +33,8 @@ tests/
 *.md
 !README.md
 !cli/internal/cmd/skill_header.md
+!builtin-skills/**/*.md
+builtin-skills/blade-cli/
 
 # Misc
 *.log

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest"
-import { extractTextAttachments } from "../../../src/react/lib/chat"
+import {
+  extractTextAttachments,
+  isHiddenInternalMessage,
+} from "../../../src/react/lib/chat"
 
 describe("extractTextAttachments", () => {
   it("preserves user-authored line breaks in visible text", () => {
@@ -13,5 +16,13 @@ describe("extractTextAttachments", () => {
 
     expect(result.cleanText).toBe("第一行\n\n第二行")
     expect(result.attachments).toEqual([{ name: "需求.md", uploadedPath: undefined }])
+  })
+})
+
+describe("isHiddenInternalMessage", () => {
+  it("keeps ordinary user messages visible", () => {
+    expect(
+      isHiddenInternalMessage({ role: "user", content: "请开发一个项目管理工作台" }),
+    ).toBe(false)
   })
 })

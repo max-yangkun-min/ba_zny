@@ -1,20 +1,28 @@
 ---
 name: agent_board
 description: >-
-  面向复杂应用开发、软件工厂项目初始化、后台执行和多智能体协作，通过看板卡片与 headless session 推进交付。
+  在已有首份成果或可运行基线后，面向复杂应用开发、后台执行和多智能体协作，通过看板卡片与 headless session 持续交付。
 ---
 
 # Agent Board
 
-Agent Board 是应用开发的后台协作能力。当前台任务明显不适合一次性手工完成时，应主动使用它，不必等用户说“看板”。
+Agent Board 是首份成果之后的后台协作能力。它用于把用户已经能够体验的方向持续实现成完整应用，不负责用空仓库、任务列表或 PR 代替首份成果。
+
+## 前置条件
+
+只有同时满足以下条件时才进入 Agent Board：
+
+- 项目已经有与用户目标相关的可运行模板、交互 HTML 或现有应用作为唯一基线。
+- 用户已经看过成果，或者明确要求基于该基线继续完整开发。
+- 后续工作确实适合拆成多个可独立验收的任务或需要后台持续执行。
+
+前置条件不满足时，回到前台会话先完成并展示首份成果，不要初始化 Gitea 或创建卡片。
 
 ## 何时主动使用
 
-满足任一条件就优先使用 Agent Board：
+满足前置条件后，出现任一情况就优先使用 Agent Board：
 
-- 全新应用或软件工厂项目初始化后还需要继续开发。
 - 需求包含多个页面、模块、角色、数据流或验收项。
-- 用户只给业务目标，希望你负责推进落地。
 - 任务可以拆成独立后台卡片，前台只需验收 review/PR。
 - 用户要求后台执行、并行开发、分配任务、卡片或多智能体协作。
 
@@ -70,7 +78,7 @@ blade kanban create --agent default --solution-id app-dev --role-id default --st
 bash .agents/skills/agent_board/scripts/start_app_dev_task.sh update --project-id <project_id> --task-id <task_id>
 ```
 
-后台启动后，前台不要继续代替后台实现卡片内容；前台负责跟踪 review 状态、检查 PR、向用户汇报。
+后台启动后，前台不要继续代替后台实现卡片内容；前台负责跟踪 review 状态、检查 PR，并在任务完成后更新和展示同一份项目成果。PR 链接是研发记录，不是面向业务用户的最终交付。
 
 ## Gitea 与看板分工
 
@@ -119,7 +127,7 @@ bash .agents/skills/agent_board/scripts/start_app_dev_task.sh update --project-i
 4. 完成开发和验证。
 5. 有改动则创建 Gitea PR。
 6. 将卡片更新为 `review`。
-7. 汇报改动、验证、PR 链接和剩余风险。
+7. 汇报改动、验证、PR 链接、可体验成果和剩余风险。
 
 命令：
 

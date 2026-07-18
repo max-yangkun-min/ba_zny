@@ -85,17 +85,6 @@ def test_missing_required_builtin_solution_fails_startup(monkeypatch) -> None:
         SolutionRegistry.scan_builtin(skill_registry=FakeSkillRegistry())
 
 
-def test_builtin_app_dev_templates_are_real_solution_assets() -> None:
-    app_dev = SolutionRegistry.scan_builtin(skill_registry=FakeSkillRegistry()).get("app-dev")
-    templates = app_dev.source_dir / "_templates"
-
-    assert (templates / "react-fastapi").is_dir()
-    assert (templates / "agent-native-app").is_dir()
-    assert not templates.is_symlink()
-    assert not any(path.is_symlink() for path in templates.rglob("*"))
-
-
-
 def test_builtin_skill_editor_prompt_guides_skill_creation() -> None:
     solution = SolutionRegistry.scan_builtin(skill_registry=FakeSkillRegistry()).get("skill_editor")
 
@@ -114,8 +103,9 @@ def test_builtin_skill_editor_prompt_guides_skill_creation() -> None:
     )
 
     assert "技能编辑助手" in prompt
-    assert "blade skill use" in prompt
-    assert "skill_editor_guide" in prompt
+    assert "<available_skills>" in prompt
+    assert "必须先读取 `<available_skills>` 中 develop-skill 的 path" in prompt
+    assert "develop-skill" in prompt
     assert "skill_data/SKILL.md" in prompt
     assert "`SKILL.md` 必须严格遵循格式规范" in prompt
 

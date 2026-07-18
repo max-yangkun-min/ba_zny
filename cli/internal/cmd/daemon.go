@@ -18,8 +18,10 @@ func newDaemonCmd() *cobra.Command {
 	var home string
 
 	cmd := &cobra.Command{
-		Use:           "daemon",
-		Short:         "沙盒常驻服务（默认 listen）或本地开发运行时（connect）",
+		Use:   "daemon",
+		Short: "平台内部运行时（不供智能体调用）",
+		Long: `平台内部运行时，由 Blade Agent 平台自动启动和维护，不供智能体调用。
+该命令不能启动 Blade Agent 后端，也不是应用服务的启动入口。`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {

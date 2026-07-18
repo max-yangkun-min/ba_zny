@@ -116,13 +116,13 @@ imported_skills: []
 
 ### 3) 技能之间的引用（可选，但建议）
 
-如果某个技能需要引用、阅读或执行其它技能，在 `SKILL.md` 里写 Blade CLI 命令。关系图谱会根据这些命令画出 **Skill → Skill** 的“引用”边：
+如果某个技能需要引用、阅读或执行其它技能，在 `SKILL.md` 中明确写出目标 Skill ID。关系图谱会据此画出 **Skill → Skill** 的“引用”边：
 
-- `blade skill search "关键词"`：搜索可用技能
-- `blade skill use other-skill`：阅读并使用其它技能（输出包含技能文档、技能树和工具清单）
-- `blade skill run other-skill <tool_name> --args '<json>'`：执行其它技能提供的工具
+- 本地 Skill：从 `<available_skills>` 找到目标 ID，直接读取 path
+- Hub Skill：`blade hub skill search/install/use`
+- 工具型 Skill：使用 mcp2cli 调用其 MCP 工具
 
-建议在技能工作流中明确“什么时候执行 `blade skill use xxx-skill`”，让图谱更符合真实执行路径。
+建议在技能工作流中明确“什么时候使用 xxx-skill”，让图谱更符合真实执行路径。
 
 ## Solution 级共享资源（关系图谱「资源」列）
 
