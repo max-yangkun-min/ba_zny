@@ -161,6 +161,7 @@ async def test_tracing_llm_client_injects_headers_and_callbacks() -> None:
         extra_headers={
             "X-Base": "1",
             "Helicone-Auth": "Bearer key",
+            "X-Session-ID": "session-1",
         },
     )
     assert provider.requests[0]["session_id"] == "session-1"
@@ -190,7 +191,9 @@ async def test_tracing_llm_client_reports_errors_and_remains_fail_open() -> None
             ),
         )
 
-    assert inner.complete_calls[0]["config"] == LLMRequestConfig(extra_headers={"X-Base": "1"})
+    assert inner.complete_calls[0]["config"] == LLMRequestConfig(
+        extra_headers={"X-Base": "1", "X-Session-ID": "session-1"}
+    )
     assert provider.errors[0]["session_id"] == "session-1"
     assert str(provider.errors[0]["error"]) == "boom"
     assert provider.errors[0]["duration_ms"] >= 0
@@ -214,7 +217,9 @@ async def test_tracing_llm_client_ignores_provider_failures() -> None:
     )
 
     assert response == {"role": "assistant", "content": "ok"}
-    assert inner.complete_calls[0]["config"] == LLMRequestConfig(extra_headers={"X-Base": "1"})
+    assert inner.complete_calls[0]["config"] == LLMRequestConfig(
+        extra_headers={"X-Base": "1", "X-Session-ID": "session-1"}
+    )
 
 
 @pytest.mark.asyncio
@@ -244,5 +249,6 @@ async def test_tracing_llm_client_drops_provider_trace_headers_from_outbound_req
         extra_headers={
             "X-Base": "1",
             "Helicone-Auth": "Bearer key",
+            "X-Session-ID": "session-1",
         }
     )

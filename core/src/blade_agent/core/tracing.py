@@ -16,6 +16,7 @@ TRACE_SESSION_ID_HEADER = "X-Trace-Session-Id"
 TRACE_CHAT_RUN_ID_HEADER = "X-Trace-Chat-Run-Id"
 TRACE_LOOP_NAME_HEADER = "X-Trace-Loop-Name"
 TRACE_SOURCE_HEADER = "X-Trace-Source"
+SESSION_ID_HEADER = "X-Session-ID"
 
 
 def build_trace_headers(
@@ -26,6 +27,7 @@ def build_trace_headers(
     source: str = "ui",
 ) -> dict[str, str]:
     return {
+        SESSION_ID_HEADER: session_id,
         TRACE_SESSION_ID_HEADER: session_id,
         TRACE_CHAT_RUN_ID_HEADER: chat_run_id,
         TRACE_LOOP_NAME_HEADER: loop_name,
@@ -45,13 +47,17 @@ def extract_trace_context(headers: Mapping[str, str] | None) -> tuple[str, str, 
 def strip_trace_headers(headers: Mapping[str, str] | None) -> dict[str, str]:
     if headers is None:
         return {}
-    return {
+    outbound_headers = {
         str(key): str(value)
         for key, value in headers.items()
         if isinstance(key, str)
         and isinstance(value, str)
         and not key.startswith(_TRACE_HEADER_PREFIX)
     }
+    session_id, _, _ = extract_trace_context(headers)
+    if session_id:
+        outbound_headers[SESSION_ID_HEADER] = session_id
+    return outbound_headers
 
 
 class TracingLLMClient:

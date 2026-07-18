@@ -6,6 +6,9 @@ import logging
 import asyncio
 from typing import Any
 
+from blade_agent.core.runtime.types import LLMRequestConfig
+
+from .eval_headers import build_eval_headers
 from .memory import (
     DEFAULT_MEMORY_REVIEW_IDLE_SECONDS,
     MemoryManagerAgent,
@@ -127,6 +130,13 @@ class EngineMemoryMixin:
                 llm=self._get_session_llm(session_id),
                 service=self._memory_service,
                 store=self._memory_store,
+                config=LLMRequestConfig(
+                    extra_headers=build_eval_headers(
+                        session_id,
+                        call_role="meta:memory",
+                        user_id=pending.get("user_id"),
+                    )
+                ),
             )
             await manager.run(
                 MemoryManagerContext(

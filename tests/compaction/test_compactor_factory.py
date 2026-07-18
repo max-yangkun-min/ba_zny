@@ -98,6 +98,10 @@ def test_compactor_factory_uses_session_model_tokenizer(monkeypatch, tmp_path: P
     assert FakeTokenizerClient.configs[0].enable_thinking is False
     assert compactor._summarizer._llm_config.model == "deepseek/deepseek-v4-pro"  # noqa: SLF001
     assert compactor._summarizer._llm_config.enable_thinking is False  # noqa: SLF001
+    assert (
+        compactor._summarizer._llm_config.extra_headers["X-Session-ID"]  # noqa: SLF001
+        == "session-1"
+    )
 
 
 def test_compactor_factory_uses_configured_context_window_over_session_metadata(
