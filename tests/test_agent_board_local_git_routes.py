@@ -73,7 +73,7 @@ def test_migration_credentials_are_not_persisted() -> None:
     ssh_url, ssh_username, ssh_password = _sanitize_git_url(
         "ssh://alice:secret@gitea.example/team/repo.git"
     )
-    assert ssh_url == "ssh://gitea.example/team/repo.git"
+    assert ssh_url == "ssh://alice@gitea.example/team/repo.git"
     assert ssh_username == "alice"
     assert ssh_password == "secret"
     assert _migration_git_env(ssh_url, "u1", user_db, {}) is None

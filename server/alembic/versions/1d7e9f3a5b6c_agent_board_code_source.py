@@ -28,6 +28,8 @@ def _sanitize_repo_url(repo_url: str) -> str:
         host = f"[{host}]"
     if parsed.port is not None:
         host = f"{host}:{parsed.port}"
+    if parsed.scheme == "ssh" and parsed.username:
+        host = f"{parsed.username}@{host}"
     return urlunsplit((parsed.scheme, host, parsed.path, parsed.query, parsed.fragment))
 
 

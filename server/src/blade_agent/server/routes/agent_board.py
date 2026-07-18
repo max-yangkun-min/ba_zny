@@ -704,6 +704,8 @@ def _sanitize_git_url(source_url: str) -> tuple[str, str, str]:
         host = f"{host}:{parsed.port}"
     username = unquote(parsed.username or "")
     password = unquote(parsed.password or "")
+    if parsed.scheme == "ssh" and parsed.username:
+        host = f"{parsed.username}@{host}"
     sanitized = urlunsplit(
         (parsed.scheme, host, parsed.path, parsed.query, parsed.fragment)
     )
