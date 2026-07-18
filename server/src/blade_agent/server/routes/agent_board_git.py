@@ -257,11 +257,9 @@ async def commit_and_push_project(
     )
     repository = LocalProjectRepository.for_project(user_home, project_root, project.id)
     try:
-        await asyncio.to_thread(
-            repository.publish_staged_changes, task.id, message
-        )
+        await asyncio.to_thread(repository.publish_staged_changes, task.id, message)
     except LocalGitError as exc:
-        store.update_task(task.id, project_id, status=AgentBoardTaskStatus.TODO)
+        store.delete_task(task.id, project_id)
         raise HTTPException(409, str(exc)) from exc
     updated = store.update_task(task.id, project_id, status=AgentBoardTaskStatus.REVIEW)
     if updated is not None:

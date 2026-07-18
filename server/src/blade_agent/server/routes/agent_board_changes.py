@@ -32,9 +32,23 @@ router = APIRouter(prefix="/api/agent-board", tags=["agent-board"])
 logger = logging.getLogger(__name__)
 
 
-class MergeProjectChangeRequest(BaseModel):
+class ChangeRevisionRequest(BaseModel):
     revision: int
     head_sha: str
+
+
+def _require_current_revision(
+    expected_revision: int,
+    expected_head_sha: str,
+    current: dict[str, Any],
+    *,
+    action: str,
+) -> None:
+    if (
+        expected_revision != current["revision"]
+        or expected_head_sha != current["head_sha"]
+    ):
+        raise HTTPException(409, f"变更已更新，请刷新并评审最新 revision 后再{action}")
 
 
 def project_repository(project: AgentBoardProject) -> LocalProjectRepository:
@@ -397,16 +411,19 @@ async def get_project_change(
 async def get_project_change_diff(
     project_id: int,
     task_id: int,
+    revision: int,
+    head_sha: str,
     user_id: str = Depends(get_current_user_id),
 ):
     project = _project_or_404(project_id, user_id)
     task = get_agent_board_store().get_task(task_id, project_id)
     if task is None:
         raise HTTPException(404, "任务不存在")
-    revision = _current_revision(project, task)
+    current = _current_revision(project, task)
+    _require_current_revision(revision, head_sha, current, action="查看差异")
     try:
         diff = project_repository(project).diff(
-            revision["base_sha"], revision["head_sha"]
+            current["base_sha"], current["head_sha"]
         )
     except LocalGitError as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -417,7 +434,7 @@ async def get_project_change_diff(
 async def request_project_change_merge(
     project_id: int,
     task_id: int,
-    req: MergeProjectChangeRequest,
+    req: ChangeRevisionRequest,
     user_id: str = Depends(get_current_user_id),
 ):
     project = _project_or_404(project_id, user_id)
@@ -428,8 +445,7 @@ async def request_project_change_merge(
     if _is_change_closed(project_id, task_id):
         raise HTTPException(409, "变更已关闭，请先恢复后再合并")
     revision = _current_revision(project, task)
-    if req.revision != revision["revision"] or req.head_sha != revision["head_sha"]:
-        raise HTTPException(409, "变更已更新，请刷新并评审最新 revision 后再合并")
+    _require_current_revision(req.revision, req.head_sha, revision, action="合并")
     repo = project_repository(project)
     main_sha = repo.resolve_ref("refs/heads/main")
     if repo.is_ancestor(revision["head_sha"], main_sha):
@@ -456,6 +472,7 @@ async def request_project_change_merge(
 async def close_project_change(
     project_id: int,
     task_id: int,
+    req: ChangeRevisionRequest,
     user_id: str = Depends(get_current_user_id),
 ):
     project = _project_or_404(project_id, user_id)
@@ -463,6 +480,7 @@ async def close_project_change(
     if task is None:
         raise HTTPException(404, "任务不存在")
     revision = _current_revision(project, task)
+    _require_current_revision(req.revision, req.head_sha, revision, action="关闭")
     try:
         archive_ref = project_repository(project).archive_and_delete_branch(
             task_id, revision["head_sha"]

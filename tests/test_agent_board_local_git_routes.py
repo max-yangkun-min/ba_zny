@@ -9,7 +9,11 @@ from fastapi.testclient import TestClient
 
 from auth_test_utils import get_current_auth_harness
 from blade_agent.host.agent_board.models import AgentBoardTaskStatus
-from blade_agent.host.agent_board.local_git import revision_ref
+from blade_agent.host.agent_board.local_git import (
+    LocalGitError,
+    LocalProjectRepository,
+    revision_ref,
+)
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_agent_board_store, get_user_db
 from blade_agent.server.routes import agent_board_changes
@@ -62,6 +66,27 @@ def test_change_routes_close_and_restore_are_idempotent(
     store = get_agent_board_store()
     project = store.get_for_user(project_id, "local-git-user")
     assert project is not None
+    repository = project_repository(project)
+    failed_file = repository.project_root / "failed.txt"
+    failed_file.write_text("draft\n", encoding="utf-8")
+    _git(repository.project_root, "add", "failed.txt")
+    task_ids_before_failure = {item.id for item in store.list_tasks(project_id)}
+
+    def fail_publish(self, task_id, message):  # noqa: ANN001, ANN202, ARG001
+        raise LocalGitError("模拟发布失败")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(LocalProjectRepository, "publish_staged_changes", fail_publish)
+        failed_publish = client.post(
+            f"/api/agent-board/projects/{project_id}/git/commit-push",
+            headers=headers,
+            json={"message": "feat: 模拟网页发布失败"},
+        )
+    assert failed_publish.status_code == 409, failed_publish.text
+    assert {item.id for item in store.list_tasks(project_id)} == task_ids_before_failure
+    _git(repository.project_root, "reset", "--hard", "HEAD")
+    failed_file.unlink(missing_ok=True)
+
     task = store.create_task(
         project_id,
         title="实现本地变更",
@@ -70,7 +95,6 @@ def test_change_routes_close_and_restore_are_idempotent(
         assignee_name="default",
     )
 
-    repository = project_repository(project)
     clone = tmp_path / "task-clone"
     _git(tmp_path, "clone", repository.file_url, str(clone))
     _git(clone, "config", "user.name", "Test Agent")
@@ -99,12 +123,31 @@ def test_change_routes_close_and_restore_are_idempotent(
         json={"revision": 1, "head_sha": first_head},
     )
     assert stale_merge.status_code == 409, stale_merge.text
+    stale_diff = client.get(
+        f"{change_url}/diff",
+        headers=headers,
+        params={"revision": 1, "head_sha": first_head},
+    )
+    assert stale_diff.status_code == 409, stale_diff.text
+    stale_close = client.post(
+        f"{change_url}/close",
+        headers=headers,
+        json={"revision": 1, "head_sha": first_head},
+    )
+    assert stale_close.status_code == 409, stale_close.text
+    assert repository.resolve_ref(f"refs/heads/task/{task.id}") == second_head
 
     change = client.get(change_url, headers=headers)
     assert change.status_code == 200, change.text
     assert change.json()["lifecycle"] == "review"
     assert change.json()["revision"] == 2
     assert change.json()["head_sha"] == second_head
+    current_diff = client.get(
+        f"{change_url}/diff",
+        headers=headers,
+        params={"revision": 2, "head_sha": second_head},
+    )
+    assert current_diff.status_code == 200, current_diff.text
     assert repository.resolve_ref(revision_ref(task.id, 1)) == first_head
     assert repository.resolve_ref(revision_ref(task.id, 2)) == second_head
     revision_events = [
@@ -145,7 +188,11 @@ def test_change_routes_close_and_restore_are_idempotent(
     assert len(merge_events) == 1
 
     for _ in range(2):
-        close = client.post(f"{change_url}/close", headers=headers)
+        close = client.post(
+            f"{change_url}/close",
+            headers=headers,
+            json={"revision": 2, "head_sha": second_head},
+        )
         assert close.status_code == 200, close.text
         assert close.json()["state"] == "closed"
     assert client.get(change_url, headers=headers).json()["lifecycle"] == "closed"

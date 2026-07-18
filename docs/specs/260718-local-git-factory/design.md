@@ -217,6 +217,8 @@ UI merge endpoint：
 
 dispatcher 在重试前检查最新关闭/恢复事件；处于 closed 的变更不再投递历史 `merge_requested`。merge endpoint 对 closed 状态返回冲突，用户恢复变更后才能重新请求。
 
+diff 查询、合并和关闭都携带用户画面中的 revision/head。后端刷新当前任务分支后校验二者；不匹配统一返回 409。前端 diff 查询缓存键也包含 revision/head，使任务分支推进时自动切换到新缓存项，杜绝标题、按钮和 diff 指向不同版本。
+
 现有内存 `pending_user_messages` 只作为正在运行 turn 的即时 append，不作为业务请求持久化层。
 
 ## 9. Hooks 与物化
@@ -247,7 +249,7 @@ hook 运行在执行 file push 的进程/容器中，不能直接访问 server �
 
 关闭操作在 repo lock 下：
 
-1. 验证最新 delivered head；
+1. 验证客户端提交的 revision/head 仍是最新 delivered head；
 2. 创建或校验 `refs/blade/closed/task/<id>` 指向 head；
 3. 删除 `refs/heads/task/<id>`；
 4. 写 change_closed 事件。
@@ -268,6 +270,7 @@ Git ref 更新成功、DB 事件失败时，读取 archive ref 可补写事件�
 6. 将展示目录恢复/物化到 main。
 
 展示目录永远不 checkout 任务分支，网页提交永远不直接更新 main。
+若临时任务创建后的 Git 发布失败，服务端删除该任务后再向用户返回冲突，不保留没有任务分支或冻结 revision 的网页编辑器任务。
 
 ## 12. API 设计
 

@@ -774,6 +774,17 @@ class AgentBoardStore:
             ).first()
         return _row_to_task(row) if row else None
 
+    def delete_task(self, task_id: int, project_id: int) -> bool:
+        with self._lock, self._sessionmaker() as s:
+            result = s.execute(
+                sa.delete(AgentBoardTaskRow).where(
+                    AgentBoardTaskRow.id == task_id,
+                    AgentBoardTaskRow.project_id == project_id,
+                )
+            )
+            s.commit()
+        return db.rowcount(result) > 0
+
     # ── Task Events ─────────────────────────────────────────────────────────
 
     def add_task_event(

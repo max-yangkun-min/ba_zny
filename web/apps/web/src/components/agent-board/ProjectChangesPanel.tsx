@@ -172,8 +172,9 @@ export function ProjectChangesPanel({
   const changes = changesQuery.data?.items ?? []
   const active = changes.find((item) => item.id === initialChangeId) ?? changes[0] ?? null
   const diffQuery = useQuery({
-    queryKey: ["agent-board", "change-diff", projectId, active?.id],
-    queryFn: () => fetchProjectChangeDiff(projectId, active!.task_id),
+    queryKey: ["agent-board", "change-diff", projectId, active?.id, active?.revision, active?.head_sha],
+    queryFn: () =>
+      fetchProjectChangeDiff(projectId, active!.task_id, active!.revision, active!.head_sha),
     enabled: viewMode === "review" && !!active,
   })
   const refresh = async () => {
@@ -186,7 +187,8 @@ export function ProjectChangesPanel({
     onSuccess: refresh,
   })
   const closeMutation = useMutation({
-    mutationFn: (taskId: number) => closeProjectChange(projectId, taskId),
+    mutationFn: (change: AgentBoardChange) =>
+      closeProjectChange(projectId, change.task_id, change.revision, change.head_sha),
     onSuccess: refresh,
   })
   const restoreMutation = useMutation({
@@ -247,6 +249,7 @@ export function ProjectChangesPanel({
 
   if (!active) return <EmptyPane title="未找到代码变更" description="该任务尚未交付冻结 revision。" />
   const busy = mergeMutation.isPending || closeMutation.isPending || restoreMutation.isPending
+  const actionError = mergeMutation.error ?? closeMutation.error ?? restoreMutation.error
   return (
     <div className="flex h-full min-h-0 flex-col bg-[#fbfbfc]">
       <header className="shrink-0 border-b bg-white px-6 py-5">
@@ -271,7 +274,7 @@ export function ProjectChangesPanel({
               </Button>
             ) : active.lifecycle === "review" ? (
               <>
-                <Button variant="outline" disabled={busy} onClick={() => closeMutation.mutate(active.task_id)}>
+                <Button variant="outline" disabled={busy} onClick={() => closeMutation.mutate(active)}>
                   <X size={14} /> 关闭
                 </Button>
                 <Button disabled={busy || active.task_status !== "review"} onClick={() => mergeMutation.mutate(active)}>
@@ -288,12 +291,14 @@ export function ProjectChangesPanel({
             {active.mergeability === "conflict" ? "与最新 main 存在冲突，主智能体需要评审并处理。" : "暂时无法确定是否可直接合并。"}
           </div>
         ) : null}
-        {mergeMutation.error ? <p className="mt-3 text-xs text-red-600">{String(mergeMutation.error)}</p> : null}
+        {actionError ? <p className="mt-3 text-xs text-red-600">{String(actionError)}</p> : null}
       </header>
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_260px]">
         <main className="min-h-0 overflow-auto">
           {diffQuery.isLoading ? (
             <div className="flex items-center gap-2 p-6 text-sm"><Loader2 className="animate-spin" size={15} />加载冻结差异...</div>
+          ) : diffQuery.error ? (
+            <div className="p-6 text-sm text-red-600">{String(diffQuery.error)}</div>
           ) : (
             <DiffViewer diff={diffQuery.data ?? ""} />
           )}

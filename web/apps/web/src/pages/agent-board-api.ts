@@ -104,9 +104,11 @@ export function fetchProjectChanges(projectId: string): Promise<AgentBoardChange
 export async function fetchProjectChangeDiff(
   projectId: string,
   taskId: number,
+  revision: number,
+  headSha: string,
 ): Promise<string> {
   const data = await apiFetch<{ diff: string }>(
-    `${API}/projects/${projectId}/changes/${taskId}/diff`,
+    `${API}/projects/${projectId}/changes/${taskId}/diff?revision=${revision}&head_sha=${encodeURIComponent(headSha)}`,
   )
   return data.diff
 }
@@ -124,8 +126,17 @@ export function requestProjectChangeMerge(
   })
 }
 
-export function closeProjectChange(projectId: string, taskId: number): Promise<void> {
-  return apiFetch(`${API}/projects/${projectId}/changes/${taskId}/close`, { method: "POST" })
+export function closeProjectChange(
+  projectId: string,
+  taskId: number,
+  revision: number,
+  headSha: string,
+): Promise<void> {
+  return apiFetch(`${API}/projects/${projectId}/changes/${taskId}/close`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ revision, head_sha: headSha }),
+  })
 }
 
 export function restoreProjectChange(projectId: string, taskId: number): Promise<void> {

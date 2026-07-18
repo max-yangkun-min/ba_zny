@@ -24,6 +24,7 @@
   - task 完成时确定性记录 base/head/revision
   - changes API 按 Agent Board + Git 投影生命周期、可合并性、提交和 diff
   - 用内部 Git ref 锚定 review revision，并在任务分支移动时自动创建下一 revision
+  - diff 请求和缓存绑定用户已评审的 revision/head
   - _需求：2、3_
 
 - [x] 5. 实现持久化主智能体合并请求
@@ -36,6 +37,7 @@
 
 - [x] 6. 实现关闭、恢复和评审事件
   - 关闭前创建 archive ref
+  - 关闭操作校验用户已评审的 revision/head
   - 新增 close/restore API
   - 分离 review_comment 与 rework_requested，并保留用户 actor
   - _需求：3、6_
@@ -52,6 +54,7 @@
   - 临时 worktree 生成 task 分支提交
   - 展示目录保持 main
   - 存在未暂存跟踪文件时拒绝发布并完整保留现场
+  - Git 发布失败时删除临时任务，避免产生孤儿任务
   - _需求：7_
 
 - [x] 9. 改造前端变更体验

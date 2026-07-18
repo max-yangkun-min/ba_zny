@@ -5007,6 +5007,13 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** ChangeRevisionRequest */
+        ChangeRevisionRequest: {
+            /** Revision */
+            revision: number;
+            /** Head Sha */
+            head_sha: string;
+        };
         /** CheckoutRequest */
         CheckoutRequest: {
             /** Checkpoint Id */
@@ -5488,13 +5495,6 @@ export interface components {
             mem0_id?: string | null;
             /** Write Reason */
             write_reason?: string | null;
-        };
-        /** MergeProjectChangeRequest */
-        MergeProjectChangeRequest: {
-            /** Revision */
-            revision: number;
-            /** Head Sha */
-            head_sha: string;
         };
         /** ModelCandidatesRequest */
         ModelCandidatesRequest: {
@@ -15957,7 +15957,10 @@ export interface operations {
     };
     get_project_change_diff_api_agent_board_projects__project_id__changes__task_id__diff_get: {
         parameters: {
-            query?: never;
+            query: {
+                revision: number;
+                head_sha: string;
+            };
             header?: never;
             path: {
                 project_id: number;
@@ -15999,7 +16002,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["MergeProjectChangeRequest"];
+                "application/json": components["schemas"]["ChangeRevisionRequest"];
             };
         };
         responses: {
@@ -16033,7 +16036,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeRevisionRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
