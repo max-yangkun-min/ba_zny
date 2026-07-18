@@ -5,7 +5,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/so2liu/blade-agent/cli/internal/client"
 	"github.com/so2liu/blade-agent/cli/internal/format"
 	"github.com/spf13/cobra"
 )
@@ -17,8 +16,6 @@ type kanbanProject struct {
 	Description string `json:"description"`
 	DirPath     string `json:"dir_path"`
 	CreateMode  string `json:"create_mode"`
-	GiteaRepo   string `json:"gitea_repo"`
-	GiteaHost   string `json:"gitea_host"`
 	Status      string `json:"status"`
 	CreatedAt   string `json:"created_at"`
 	UpdatedAt   string `json:"updated_at"`
@@ -31,7 +28,6 @@ func newKanbanProjectCmd() *cobra.Command {
 	}
 	c.AddCommand(newKanbanProjectGetCmd())
 	c.AddCommand(newKanbanProjectCurrentCmd())
-	c.AddCommand(newKanbanProjectUpdateCmd())
 	return c
 }
 
@@ -84,48 +80,6 @@ func newKanbanProjectCurrentCmd() *cobra.Command {
 	}
 }
 
-func newKanbanProjectUpdateCmd() *cobra.Command {
-	var projectID, giteaRepo, giteaHost string
-	c := &cobra.Command{
-		Use:   "update --project-id <id> [flags]",
-		Short: "更新看板项目元数据",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			projectID, err := requireProjectID(projectID)
-			if err != nil {
-				return err
-			}
-			body := map[string]any{}
-			if cmd.Flags().Changed("gitea-repo") {
-				giteaRepo = strings.TrimSpace(giteaRepo)
-				if giteaRepo == "" {
-					return client.NewInputError("--gitea-repo 不能为空")
-				}
-				body["gitea_repo"] = giteaRepo
-			}
-			if cmd.Flags().Changed("gitea-host") {
-				body["gitea_host"] = strings.TrimSpace(giteaHost)
-			}
-			if len(body) == 0 {
-				return client.NewInputError("至少指定一个要更新的项目字段")
-			}
-			cli, err := newClient()
-			if err != nil {
-				return err
-			}
-			var project kanbanProject
-			if err := cli.Patch(kanbanProjectPath(projectID), body, &project); err != nil {
-				return err
-			}
-			return format.Render(os.Stdout, currentFormatOptions(), project, renderKanbanProject)
-		},
-	}
-	addProjectIDFlag(c, &projectID)
-	c.Flags().StringVar(&giteaRepo, "gitea-repo", "", "项目 Gitea 仓库 URL 或 owner/name")
-	c.Flags().StringVar(&giteaHost, "gitea-host", "", "项目 Gitea 主机地址")
-	return c
-}
-
 func kanbanProjectPath(projectID string) string {
 	return "/api/agent-board/projects/" + pathEscape(projectID)
 }
@@ -139,8 +93,7 @@ func renderKanbanProject(data any) string {
 	fmt.Fprintf(&b, "看板项目 #%d\n", project.ID)
 	format.PrependLabel(&b, "Name", project.Name)
 	format.PrependLabel(&b, "Status", project.Status)
-	format.PrependLabel(&b, "Gitea Repo", project.GiteaRepo)
-	format.PrependLabel(&b, "Gitea Host", project.GiteaHost)
+	format.PrependLabel(&b, "Local Git", fmt.Sprintf("file:///root/projects/.repos/p-%d.git", project.ID))
 	format.PrependLabel(&b, "Created", project.CreatedAt)
 	format.PrependLabel(&b, "Updated", project.UpdatedAt)
 	if strings.TrimSpace(project.Description) != "" {
@@ -158,9 +111,7 @@ func renderKanbanProjectCurrent(data any) string {
 	}
 	var b strings.Builder
 	b.WriteString(renderKanbanProject(project))
-	if strings.TrimSpace(project.GiteaRepo) == "" {
-		b.WriteString("--\n")
-		fmt.Fprintf(&b, "Next: bash .agents/skills/agent_board/scripts/bootstrap_project.sh --project-id %d\n", project.ID)
-	}
+	b.WriteString("--\n")
+	fmt.Fprintf(&b, "Bootstrap: bash .agents/skills/agent_board/scripts/bootstrap_project.sh --project-id %d\n", project.ID)
 	return b.String()
 }

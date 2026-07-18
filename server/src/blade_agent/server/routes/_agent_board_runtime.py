@@ -4,7 +4,6 @@ import asyncio
 import json
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
 
 HEADLESS_TASK_OUTPUT_SCHEMA = {
     "type": "object",
@@ -17,40 +16,21 @@ HEADLESS_TASK_OUTPUT_SCHEMA = {
             "type": "array",
             "description": "任务交付物列表。没有交付物时填写空数组。",
             "items": {
-                "oneOf": [
-                    {
-                        "type": "object",
-                        "properties": {
-                            "type": {"type": "string", "enum": ["text"]},
-                            "content": {
-                                "type": "string",
-                                "description": "需要交付给用户的文本内容。",
-                            },
-                        },
-                        "required": ["type", "content"],
-                        "additionalProperties": False,
+                "type": "object",
+                "properties": {
+                    "type": {"type": "string", "enum": ["text"]},
+                    "content": {
+                        "type": "string",
+                        "description": "需要交付给用户的文本内容。",
                     },
-                    {
-                        "type": "object",
-                        "properties": {
-                            "type": {"type": "string", "enum": ["gitea_pr"]},
-                            "url": {
-                                "type": "string",
-                                "description": "完整的 Gitea PR 链接。",
-                            },
-                        },
-                        "required": ["type", "url"],
-                        "additionalProperties": False,
-                    },
-                ]
+                },
+                "required": ["type", "content"],
+                "additionalProperties": False,
             },
         },
     },
     "required": ["summary", "outputs"],
 }
-
-# 只能在容器内解析、对宿主机浏览器无效的 host，需要改写成浏览器可见地址
-_CONTAINER_ONLY_HOSTS = {"host.docker.internal", "host.containers.internal"}
 
 
 def _parse_tool_arguments(value: object) -> dict[str, object]:
@@ -86,35 +66,7 @@ def extract_task_outputs(payload_json: str) -> list[dict[str, str]]:
             content = output.get("content")
             if isinstance(content, str) and content.strip():
                 result.append({"type": "text", "content": content.strip()})
-        elif output_type == "gitea_pr":
-            url = output.get("url")
-            if isinstance(url, str) and url.strip():
-                result.append({"type": "gitea_pr", "url": url.strip()})
     return result
-
-
-def extract_gitea_pr_url(payload_json: str) -> str:
-    for output in extract_task_outputs(payload_json):
-        if output["type"] == "gitea_pr":
-            return output["url"]
-    return ""
-
-
-def rewrite_url_host(url: str) -> str:
-    """把容器视角地址的 PR 链接改写成浏览器可见地址。
-
-    智能体在沙盒里生成的 PR 链接，host 可能是 host.docker.internal 这类「容器视角
-    的宿主机」地址，直接给宿主机浏览器打开会失败。这类地址本质就等价于 localhost
-    （同一宿主机、同一端口），所以仅把 host 换成 localhost，scheme/端口/路径全部保留。
-    已经是浏览器可见 host 的链接（含指向其它 Gitea 服务器的）原样返回。
-    """
-    if not url:
-        return url
-    src = urlsplit(url)
-    if (src.hostname or "") not in _CONTAINER_ONLY_HOSTS:
-        return url
-    port = f":{src.port}" if src.port else ""
-    return urlunsplit((src.scheme, f"localhost{port}", src.path, src.query, src.fragment))
 
 
 # 每个 (session, task) 已同步过的历史文件签名 (mtime_ns, size)。
@@ -161,7 +113,11 @@ def sync_task_runtime_events(task: Any) -> None:
             description = str(args.get("description") or "").strip()
             if not description:
                 continue
-            err_msg = str(args.get("err_msg") or "").strip() if name == "submit_result" else ""
+            err_msg = (
+                str(args.get("err_msg") or "").strip()
+                if name == "submit_result"
+                else ""
+            )
             store.add_task_event(
                 project_id=task.project_id,
                 task_id=task.id,
@@ -214,14 +170,13 @@ def task_runtime_summary(task: Any) -> dict[str, Any]:
     }
     if submit_event is not None:
         outputs = extract_task_outputs(submit_event.payload_json)
-        for output in outputs:
-            if output["type"] == "gitea_pr":
-                output["url"] = rewrite_url_host(output["url"])
         summary["outputs"] = outputs
     return summary
 
 
-async def sync_repo_to_dir(repo_url: str, target_dir: Path, env: dict[str, str] | None = None) -> dict[str, str]:
+async def sync_repo_to_dir(
+    repo_url: str, target_dir: Path, env: dict[str, str] | None = None
+) -> dict[str, str]:
     if not repo_url:
         return {}
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -238,6 +193,7 @@ async def sync_repo_to_dir(repo_url: str, target_dir: Path, env: dict[str, str] 
     # 目录非空但没有 .git：先 init + fetch，再 reset 到远端默认分支
     # 任何步骤失败都清理 .git，避免后续 poll 走 git pull 路径无法恢复
     import shutil
+
     for step_cmd in (
         ["git", "init"],
         ["git", "remote", "add", "origin", repo_url],
@@ -252,7 +208,10 @@ async def sync_repo_to_dir(repo_url: str, target_dir: Path, env: dict[str, str] 
     default_branch = await _detect_remote_default_branch(target_dir, env)
     if not default_branch:
         shutil.rmtree(target_dir / ".git", ignore_errors=True)
-        return {"repo_sync_state": "skipped", "repo_sync_message": "远端仓库暂无分支，等待首次推送"}
+        return {
+            "repo_sync_state": "skipped",
+            "repo_sync_message": "远端仓库暂无分支，等待首次推送",
+        }
 
     # 先 reset 覆盖本地文件，再 rename 分支到远端同名（避免 checkout 的 untracked file 冲突）
     reset_result = await _run_git_sync(
@@ -275,10 +234,15 @@ async def sync_repo_to_dir(repo_url: str, target_dir: Path, env: dict[str, str] 
     return reset_result
 
 
-async def _detect_remote_default_branch(target_dir: Path, env: dict[str, str] | None) -> str:
+async def _detect_remote_default_branch(
+    target_dir: Path, env: dict[str, str] | None
+) -> str:
     """返回远端默认分支名，如果远端为空仓库（无任何 commit）则返回空字符串。"""
     proc = await asyncio.create_subprocess_exec(
-        "git", "remote", "show", "origin",
+        "git",
+        "remote",
+        "show",
+        "origin",
         cwd=target_dir,
         env=env,
         stdout=asyncio.subprocess.PIPE,
@@ -299,7 +263,9 @@ async def _detect_remote_default_branch(target_dir: Path, env: dict[str, str] | 
     return ""
 
 
-async def _run_git_sync(command: list[str], target_dir: Path, env: dict[str, str] | None) -> dict[str, str]:
+async def _run_git_sync(
+    command: list[str], target_dir: Path, env: dict[str, str] | None
+) -> dict[str, str]:
     proc = await asyncio.create_subprocess_exec(
         *command,
         cwd=target_dir,
@@ -315,5 +281,8 @@ async def _run_git_sync(command: list[str], target_dir: Path, env: dict[str, str
         return {"repo_sync_state": "failed", "repo_sync_message": "git 同步超时"}
     output = (stderr or stdout).decode(errors="replace").strip()
     if proc.returncode != 0:
-        return {"repo_sync_state": "failed", "repo_sync_message": output or f"git exited {proc.returncode}"}
+        return {
+            "repo_sync_state": "failed",
+            "repo_sync_message": output or f"git exited {proc.returncode}",
+        }
     return {"repo_sync_state": "ok", "repo_sync_message": output}

@@ -569,6 +569,10 @@ def create_app(
             _run_pat_ensure_loop(PAT_ENSURE_INTERVAL_SECONDS)
         )
         event_loop_lag_task = asyncio.create_task(run_event_loop_lag_monitor())
+        local_git_task = asyncio.create_task(
+            agent_board_changes.run_local_git_worker(),
+            name="agent-board-local-git-worker",
+        )
         mark_lifespan_stage("background_tasks_start")
         logger.info(
             "[server startup ready] factory_ms=%.1f lifespan_ms=%.1f total_ms=%.1f",
@@ -580,6 +584,11 @@ def create_app(
         try:
             yield
         finally:
+            local_git_task.cancel()
+            try:
+                await local_git_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
             event_loop_lag_task.cancel()
             try:
                 await event_loop_lag_task

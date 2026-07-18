@@ -1,0 +1,106 @@
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from auth_test_utils import get_current_auth_harness
+from blade_agent.host.agent_board.models import AgentBoardTaskStatus
+from blade_agent.server.app import create_app
+from blade_agent.server.deps import get_agent_board_store, get_user_db
+from blade_agent.server.routes.agent_board_changes import record_task_revision
+from blade_agent.server.routes.agent_board_changes import project_repository
+
+
+def _git(cwd: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+    return result.stdout.strip()
+
+
+def _auth(user_id: str) -> dict[str, str]:
+    get_user_db().ensure_casdoor_user(user_id, f"user-{user_id}")
+    token = get_current_auth_harness().issue_token(
+        sub=user_id,
+        preferred_username=f"user-{user_id}",
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_change_routes_close_and_restore_are_idempotent(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    skills = tmp_path / "skills"
+    workspace.mkdir()
+    skills.mkdir()
+    client = TestClient(create_app(workspace=workspace, skills_path=skills))
+    headers = _auth("local-git-user")
+
+    response = client.post(
+        "/api/agent-board/projects",
+        headers=headers,
+        json={
+            "name": "Local Git App",
+            "description": "",
+            "create_mode": "blank",
+        },
+    )
+    assert response.status_code == 200, response.text
+    project_id = response.json()["id"]
+    store = get_agent_board_store()
+    project = store.get_for_user(project_id, "local-git-user")
+    assert project is not None
+    task = store.create_task(
+        project_id,
+        title="实现本地变更",
+        status=AgentBoardTaskStatus.REVIEW,
+        assignee_type="agent",
+        assignee_name="default",
+    )
+
+    repository = project_repository(project)
+    clone = tmp_path / "task-clone"
+    _git(tmp_path, "clone", repository.file_url, str(clone))
+    _git(clone, "config", "user.name", "Test Agent")
+    _git(clone, "config", "user.email", "test@blade.local")
+    _git(clone, "switch", "-c", f"task/{task.id}", "origin/main")
+    (clone / "feature.txt").write_text("done\n", encoding="utf-8")
+    _git(clone, "add", "feature.txt")
+    _git(clone, "commit", "-m", "feat: 完成本地变更")
+    _git(clone, "push", "origin", f"HEAD:task/{task.id}")
+    revision = record_task_revision(project, task)
+    assert revision is not None
+
+    change_url = f"/api/agent-board/projects/{project_id}/changes/{task.id}"
+    assert client.get(change_url, headers=headers).json()["lifecycle"] == "review"
+
+    for linked_session in store.list_sessions(project_id):
+        store.remove_session(project_id, linked_session.session_id)
+    for _ in range(2):
+        merge = client.post(f"{change_url}/merge", headers=headers)
+        assert merge.status_code == 200, merge.text
+        assert merge.json()["state"] == "queued"
+    merge_events = [
+        event
+        for event in store.list_task_events(project_id, task.id)
+        if event.kind == "merge_requested"
+    ]
+    assert len(merge_events) == 1
+
+    for _ in range(2):
+        close = client.post(f"{change_url}/close", headers=headers)
+        assert close.status_code == 200, close.text
+        assert close.json()["state"] == "closed"
+    assert client.get(change_url, headers=headers).json()["lifecycle"] == "closed"
+
+    for _ in range(2):
+        restore = client.post(f"{change_url}/restore", headers=headers)
+        assert restore.status_code == 200, restore.text
+        assert restore.json()["state"] == "review"
+    assert client.get(change_url, headers=headers).json()["lifecycle"] == "review"

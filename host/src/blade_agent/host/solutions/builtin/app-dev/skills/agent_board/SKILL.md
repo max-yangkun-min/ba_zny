@@ -16,14 +16,15 @@ Agent Board 是首份成果之后的后台协作能力。它用于把用户已�
 - 用户已经看过成果，或者明确要求基于该基线继续完整开发。
 - 后续工作确实适合拆成多个可独立验收的任务或需要后台持续执行。
 
-前置条件不满足时，回到前台会话先完成并展示首份成果，不要初始化 Gitea 或创建卡片。
+前置条件不满足时，回到前台会话先完成并展示首份成果，不要初始化代码仓库或创建卡片。
 
 ## 何时主动使用
 
 满足前置条件后，出现任一情况就优先使用 Agent Board：
 
 - 需求包含多个页面、模块、角色、数据流或验收项。
-- 任务可以拆成独立后台卡片，前台只需验收 review/PR。
+- 用户只给业务目标，希望你负责推进落地。
+- 任务可以拆成独立后台卡片，前台只需验收站内变更。
 - 用户要求后台执行、并行开发、分配任务、卡片或多智能体协作。
 
 很小的单点修改、一次性答疑、只需前台马上完成的工作，可以不使用。
@@ -40,16 +41,10 @@ blade kanban project current
 
 ### 2. 一跳初始化仓库
 
-立即执行同目录指南里的 fast path，不要手动 curl Gitea，也不要先 update 再 get：
+立即执行同目录指南里的 fast path：
 
 ```bash
 bash .agents/skills/agent_board/scripts/bootstrap_project.sh --project-id <project_id>
-```
-
-如果创建项目时导入了 `.include` 目录：
-
-```bash
-bash .agents/skills/agent_board/scripts/bootstrap_project.sh --project-id <project_id> --include <.include_path>
 ```
 
 详细规则见：
@@ -78,14 +73,13 @@ blade kanban create --agent default --solution-id app-dev --role-id default --st
 bash .agents/skills/agent_board/scripts/start_app_dev_task.sh update --project-id <project_id> --task-id <task_id>
 ```
 
-后台启动后，前台不要继续代替后台实现卡片内容；前台负责跟踪 review 状态、检查 PR，并在任务完成后更新和展示同一份项目成果。PR 链接是研发记录，不是面向业务用户的最终交付。
+后台启动后，前台不要继续代替后台实现卡片内容；前台负责跟踪 review 状态、检查站内变更、向用户汇报。
 
-## Gitea 与看板分工
+## 本地 Git 与看板分工
 
-- Gitea 用于代码仓库、分支和 Pull Request。
+- 本地 bare Git 用于代码、分支和提交历史。
 - 看板用于任务组织、状态流转和后台 headless session。
-- 不要使用 Gitea Issue 管理任务。
-- 涉及代码或文件修改的卡片，最终必须通过 Gitea PR 交付。
+- 涉及代码或文件修改的卡片，最终必须 push 固定 `task/<task_id>` 分支，由系统冻结 revision 并在站内评审。
 
 ## 状态语义
 
@@ -102,32 +96,32 @@ bash .agents/skills/agent_board/scripts/start_app_dev_task.sh update --project-i
 卡片必须自包含，让后台不依赖前台上下文也能执行。描述至少包含：
 
 - 背景：为什么做、当前项目状态。
-- 输入：Gitea repo/clone 信息、相关路径、约束、用户要求。
+- 输入：project id、task id、相关路径、约束、用户要求。
 - 输出：要交付什么。
 - 验收标准：如何判断正确。
-- 交付要求：代码/文件改动必须创建 Gitea PR。
+- 交付要求：代码/文件改动必须提交并 push 固定任务分支。
 
 推荐描述模板：
 
 ```text
 背景：...
-输入：项目仓库 <owner/name 或 clone URL>；相关路径 ...；约束 ...
+输入：项目 ID ...；任务 ID ...；相关路径 ...；约束 ...
 输出：...
 验收标准：...
-交付要求：完成验证后创建 PR，并把卡片更新到 review。
+交付要求：完成验证后 push `task/<task_id>`，并把卡片更新到 review。
 ```
 
 ## 后台 headless session 工作流
 
 后台收到卡片后：
 
-1. 读取卡片，确认项目 ID、任务 ID、repo、输出和验收标准齐全。
+1. 读取卡片，确认项目 ID、任务 ID、输出和验收标准齐全。
 2. 将卡片更新为 `running`。
-3. clone Gitea 仓库并创建工作分支。
+3. 幂等 clone/fetch `file:///root/projects/.repos/p-<project_id>.git`，从 origin/main 创建或切换 `task/<task_id>`。
 4. 完成开发和验证。
-5. 有改动则创建 Gitea PR。
+5. 有改动则 commit 并 push 到固定任务分支；不要 push main。
 6. 将卡片更新为 `review`。
-7. 汇报改动、验证、PR 链接、可体验成果和剩余风险。
+7. 汇报改动、验证、任务分支和剩余风险。
 
 命令：
 

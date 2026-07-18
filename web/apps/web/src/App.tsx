@@ -206,8 +206,8 @@ function MainApp() {
       <Route path="/p/:projectId/tasks" component={AgentBoardProjectPage} />
       <Route path="/p/:projectId/chat/:sessionId" component={AgentBoardProjectPage} />
       <Route path="/p/:projectId/chat" component={AgentBoardProjectPage} />
-      <Route path="/p/:projectId/git/pulls/:pullNumber/files" component={AgentBoardProjectPage} />
-      <Route path="/p/:projectId/git/pulls" component={AgentBoardProjectPage} />
+      <Route path="/p/:projectId/changes/:changeId" component={AgentBoardProjectPage} />
+      <Route path="/p/:projectId/changes" component={AgentBoardProjectPage} />
       <Route path="/p/:projectId/files" component={AgentBoardProjectPage} />
       <Route path="/p/:projectId/agent_monitor" component={AgentMonitorPage} />
       <Route path="/p/:projectId/service">

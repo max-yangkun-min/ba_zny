@@ -293,12 +293,9 @@ class AgentBoardProject(Base):
     description = sa.Column(sa.Text, nullable=False, server_default="")
     dir_path = sa.Column(sa.Text, nullable=False, server_default="")
     create_mode = sa.Column(sa.Text, nullable=False, server_default="blank")
-    gitea_repo = sa.Column(sa.Text, nullable=False, server_default="")
     status = sa.Column(sa.Text, nullable=False, server_default="pending")
     created_at = sa.Column(sa.Text, nullable=False)
     updated_at = sa.Column(sa.Text, nullable=False)
-    gitea_host = sa.Column(sa.Text, nullable=False, server_default="")  # 历史 ALTER 补列
-    gitea_pat = sa.Column(sa.Text, nullable=False, server_default="")  # 历史 ALTER 补列
     is_favorite = sa.Column(sa.Boolean, nullable=False, server_default=sa.false())
 
 

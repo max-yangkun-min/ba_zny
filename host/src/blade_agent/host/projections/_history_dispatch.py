@@ -17,7 +17,9 @@ from ._child_pause import (
     parse_child_pause_entry as _parse_child_pause_entry,
 )
 from ._compaction import build_compaction_turn as _build_compaction_turn
-from ._tool_bridge import apply_history_tool_bridge_entry as _apply_history_tool_bridge_entry
+from ._tool_bridge import (
+    apply_history_tool_bridge_entry as _apply_history_tool_bridge_entry,
+)
 from ._tool_ui import apply_history_tool_ui_entry as _apply_history_tool_ui_entry
 from ._state import VISIBLE_HISTORY_KINDS as _VISIBLE_HISTORY_KINDS
 from .types import ContentBlock, MemoryRef, TurnProjection
@@ -27,11 +29,6 @@ logger = logging.getLogger(__name__)
 _BOOTSTRAP_INTERNAL_MARKERS = (
     "本项目刚刚创建。当前会话已使用 app-dev/default 角色启动",
     "项目仓库初始化必须使用一条命令完成：",
-)
-
-_BOOTSTRAP_ASSISTANT_MARKERS = (
-    "项目已就绪，Gitea 仓库为",
-    "项目已就绪，代码仓库为",
 )
 
 
@@ -71,7 +68,7 @@ def _project_bootstrap_display_content(content: Any) -> Any:
                 description.append(first_line)
             continue
         if collecting_description and line.startswith(
-            ("- 当前 Gitea repo:", "- 代码仓库：")
+            ("- 本地代码源:", "- 代码源：", "- 代码仓库：")
         ):
             collecting_description = False
             continue
@@ -85,20 +82,6 @@ def _project_bootstrap_display_content(content: Any) -> Any:
     if "用户导入了项目文件" in content or "- 已导入项目文件" in content:
         parts.append("已导入项目文件")
     return "\n\n".join(part for part in parts if part)
-
-
-def _project_bootstrap_assistant_display_content(content: Any) -> Any:
-    if not isinstance(content, str):
-        return content
-    if not any(marker in content for marker in _BOOTSTRAP_ASSISTANT_MARKERS):
-        return content
-    return content.replace("Gitea 仓库", "代码仓库")
-
-
-def _clean_project_bootstrap_assistant_projection(projection: TurnProjection) -> None:
-    for block in projection.blocks:
-        if block.type == "text":
-            block.content = _project_bootstrap_assistant_display_content(block.content)
 
 
 def bootstrap_builder_state(
@@ -143,7 +126,9 @@ def build_turns_from_history(
         if kind == "planning_enter":
             projections.append(
                 builder._history_marker(
-                    turn_id=str(entry.get("id") or builder._next_turn_id("planning_enter")),
+                    turn_id=str(
+                        entry.get("id") or builder._next_turn_id("planning_enter")
+                    ),
                     loop_id=str(entry.get("loop_name") or "root"),
                     block_type="mode_change",
                     content={"from": "executing", "to": "planning"},
@@ -154,7 +139,9 @@ def build_turns_from_history(
         if kind == "planning_exit":
             projections.append(
                 builder._history_marker(
-                    turn_id=str(entry.get("id") or builder._next_turn_id("planning_exit")),
+                    turn_id=str(
+                        entry.get("id") or builder._next_turn_id("planning_exit")
+                    ),
                     loop_id=str(entry.get("loop_name") or "root"),
                     block_type="mode_change",
                     content={"from": "planning", "to": "executing"},
@@ -166,7 +153,9 @@ def build_turns_from_history(
             data = entry.get("data")
             projections.append(
                 builder._history_marker(
-                    turn_id=str(entry.get("id") or builder._next_turn_id("mode_change")),
+                    turn_id=str(
+                        entry.get("id") or builder._next_turn_id("mode_change")
+                    ),
                     loop_id=str(entry.get("loop_name") or "root"),
                     block_type="mode_change",
                     content=(
@@ -181,10 +170,14 @@ def build_turns_from_history(
         if kind == "plan_status":
             projections.append(
                 builder._history_marker(
-                    turn_id=str(entry.get("id") or builder._next_turn_id("plan_status")),
+                    turn_id=str(
+                        entry.get("id") or builder._next_turn_id("plan_status")
+                    ),
                     loop_id=str(entry.get("loop_name") or "root"),
                     block_type="plan_status",
-                    content=entry.get("data") if isinstance(entry.get("data"), dict) else "",
+                    content=entry.get("data")
+                    if isinstance(entry.get("data"), dict)
+                    else "",
                 )
             )
             continue
@@ -233,7 +226,9 @@ def build_turns_from_history(
             )
             projections.append(
                 builder._history_marker(
-                    turn_id=str(entry.get("id") or builder._next_turn_id("ask_user_answer")),
+                    turn_id=str(
+                        entry.get("id") or builder._next_turn_id("ask_user_answer")
+                    ),
                     loop_id=str(entry.get("loop_name") or "root"),
                     block_type="ask_user_answer",
                     content=dict(data),
@@ -250,12 +245,18 @@ def build_turns_from_history(
             source_loop = pause_payload.get("source_loop")
             if isinstance(source_loop, dict):
                 source_loop_name = str(source_loop.get("name") or "")
-                source_loop_description = builder._as_optional_str(source_loop.get("description"))
+                source_loop_description = builder._as_optional_str(
+                    source_loop.get("description")
+                )
                 if source_loop_name and source_loop_description:
-                    builder._loop_descriptions[source_loop_name] = source_loop_description
+                    builder._loop_descriptions[source_loop_name] = (
+                        source_loop_description
+                    )
             _apply_child_pause(
                 parent_turn=last_assistant_by_loop.get(parent_loop_name),
-                child_turn=last_assistant_by_loop.get(str((source_loop or {}).get("name") or "")),
+                child_turn=last_assistant_by_loop.get(
+                    str((source_loop or {}).get("name") or "")
+                ),
                 parent_loop_name=parent_loop_name,
                 parent_tool_call_id=parent_tool_call_id,
                 pause_payload=pause_payload,
@@ -268,11 +269,15 @@ def build_turns_from_history(
             data = entry.get("data")
             if not isinstance(data, dict):
                 continue
-            projection = last_assistant_by_loop.get(str(entry.get("loop_name") or "root"))
+            projection = last_assistant_by_loop.get(
+                str(entry.get("loop_name") or "root")
+            )
             if projection is None:
                 continue
             raw_content = data.get("content")
-            content = raw_content if isinstance(raw_content, list) else str(raw_content or "")
+            content = (
+                raw_content if isinstance(raw_content, list) else str(raw_content or "")
+            )
             builder._attach_tool_result_to_projection(
                 projection,
                 str(data.get("tool_call_id") or ""),
@@ -303,7 +308,9 @@ def build_turns_from_history(
             if not isinstance(message, dict):
                 continue
             compaction_id = str(
-                data.get("compaction_id") or entry.get("id") or builder._next_turn_id("compaction")
+                data.get("compaction_id")
+                or entry.get("id")
+                or builder._next_turn_id("compaction")
             )
             projections.append(
                 _build_compaction_turn(
@@ -327,10 +334,14 @@ def build_turns_from_history(
         if kind == "tool_result_archive":
             data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
             compaction_id = str(
-                data.get("compaction_id") or entry.get("id") or builder._next_turn_id("compaction")
+                data.get("compaction_id")
+                or entry.get("id")
+                or builder._next_turn_id("compaction")
             )
             archived_files = data.get("archived_files")
-            archived_count = len(archived_files) if isinstance(archived_files, list) else 0
+            archived_count = (
+                len(archived_files) if isinstance(archived_files, list) else 0
+            )
             projections.append(
                 _build_compaction_turn(
                     sequence=builder._next_sequence(),
@@ -361,10 +372,18 @@ def build_turns_from_history(
                 continue
             tool_call_id = str(message.get("tool_call_id") or "")
             raw_content = message.get("content")
-            result = raw_content if isinstance(raw_content, list) else str(raw_content or "")
+            result = (
+                raw_content if isinstance(raw_content, list) else str(raw_content or "")
+            )
             raw_dur = message.get("_duration_ms")
-            tool_dur = int(raw_dur) if isinstance(raw_dur, (int, float)) and raw_dur >= 0 else None
-            builder._attach_tool_result_to_projection(projection, tool_call_id, result, tool_dur)
+            tool_dur = (
+                int(raw_dur)
+                if isinstance(raw_dur, (int, float)) and raw_dur >= 0
+                else None
+            )
+            builder._attach_tool_result_to_projection(
+                projection, tool_call_id, result, tool_dur
+            )
             continue
 
         if role == "user":
@@ -403,7 +422,6 @@ def build_turns_from_history(
             message=message,
             sequence=builder._next_sequence(),
         )
-        _clean_project_bootstrap_assistant_projection(projection)
         if refs:
             projection.memory_refs = refs
         projections.append(projection)
@@ -458,7 +476,9 @@ def _entries_with_child_loop_branches(
     if not child_loop_names or not callable(all_entries):
         return primary_entries
 
-    primary_ids = {str(entry.get("id") or "") for entry in primary_entries if entry.get("id")}
+    primary_ids = {
+        str(entry.get("id") or "") for entry in primary_entries if entry.get("id")
+    }
     included_ids = set(primary_ids)
     merged: list[dict[str, Any]] = []
     for entry in all_entries():
@@ -466,7 +486,9 @@ def _entries_with_child_loop_branches(
         parent_id = str(entry.get("parent_id") or "")
         loop_name = str(entry.get("loop_name") or "root")
         is_primary_entry = entry_id in primary_ids
-        is_child_loop_continuation = loop_name in child_loop_names and parent_id in included_ids
+        is_child_loop_continuation = (
+            loop_name in child_loop_names and parent_id in included_ids
+        )
         if not is_primary_entry and not is_child_loop_continuation:
             continue
         merged.append(entry)

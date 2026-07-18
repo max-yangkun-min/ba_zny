@@ -19,7 +19,7 @@ def prepare_project_directory(
 ) -> tuple[Path, bool]:
     """Create a managed project directory, optionally copying a local source."""
     resolved = resolve_dir_path(dir_path, user_home)
-    if create_mode in {"blank", "gitea"}:
+    if create_mode == "blank":
         if resolved.exists():
             raise HTTPException(409, f"目录已存在: {dir_path}")
         resolved.mkdir(parents=True, exist_ok=False)

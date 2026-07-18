@@ -39,9 +39,6 @@ _PROJECT_COLUMNS = (
     AgentBoardProjectRow.description,
     AgentBoardProjectRow.dir_path,
     AgentBoardProjectRow.create_mode,
-    AgentBoardProjectRow.gitea_repo,
-    AgentBoardProjectRow.gitea_host,
-    AgentBoardProjectRow.gitea_pat,
     AgentBoardProjectRow.status,
     AgentBoardProjectRow.created_at,
     AgentBoardProjectRow.updated_at,
@@ -111,13 +108,10 @@ def _row_to_project(row) -> AgentBoardProject:  # noqa: ANN001
         description=row[3],
         dir_path=row[4],
         create_mode=row[5],
-        gitea_repo=row[6],
-        gitea_host=row[7],
-        gitea_pat=row[8],
-        status=row[9],
-        created_at=row[10],
-        updated_at=row[11],
-        is_favorite=bool(row[12]),
+        status=row[6],
+        created_at=row[7],
+        updated_at=row[8],
+        is_favorite=bool(row[9]),
     )
 
 
@@ -250,14 +244,6 @@ class AgentBoardStore:
             project_columns = {
                 row[1] for row in conn.exec_driver_sql("PRAGMA table_info(agent_board_project)")
             }
-            if "gitea_host" not in project_columns:
-                conn.exec_driver_sql(
-                    "ALTER TABLE agent_board_project ADD COLUMN gitea_host TEXT NOT NULL DEFAULT ''"
-                )
-            if "gitea_pat" not in project_columns:
-                conn.exec_driver_sql(
-                    "ALTER TABLE agent_board_project ADD COLUMN gitea_pat TEXT NOT NULL DEFAULT ''"
-                )
             if "is_favorite" not in project_columns:
                 conn.exec_driver_sql(
                     "ALTER TABLE agent_board_project ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0"
@@ -350,9 +336,6 @@ class AgentBoardStore:
         description: str,
         dir_path: str,
         create_mode: str,
-        gitea_repo: str = "",
-        gitea_host: str = "",
-        gitea_pat: str = "",
     ) -> AgentBoardProject:
         now = _now_iso()
         with self._lock, self._sessionmaker() as s:
@@ -364,9 +347,6 @@ class AgentBoardStore:
                     description=description,
                     dir_path=dir_path,
                     create_mode=create_mode,
-                    gitea_repo=gitea_repo,
-                    gitea_host=gitea_host,
-                    gitea_pat=gitea_pat,
                     status="pending",
                     created_at=now,
                     updated_at=now,
@@ -392,9 +372,6 @@ class AgentBoardStore:
         name: str | None = None,
         description: str | None = None,
         dir_path: str | None = None,
-        gitea_repo: str | None = None,
-        gitea_host: str | None = None,
-        gitea_pat: str | None = None,
     ) -> AgentBoardProject | None:
         values: dict[str, str] = {}
         if name is not None:
@@ -403,12 +380,6 @@ class AgentBoardStore:
             values["description"] = description
         if dir_path is not None:
             values["dir_path"] = dir_path
-        if gitea_repo is not None:
-            values["gitea_repo"] = gitea_repo
-        if gitea_host is not None:
-            values["gitea_host"] = gitea_host
-        if gitea_pat is not None:
-            values["gitea_pat"] = gitea_pat
         if not values:
             return self.get_for_user(project_id, user_id)
         values["updated_at"] = _now_iso()

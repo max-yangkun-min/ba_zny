@@ -19,6 +19,8 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
+from blade_agent.host.agent_board.local_git import LocalProjectRepository
+
 from fastapi import HTTPException, UploadFile
 from starlette.responses import StreamingResponse
 
@@ -234,8 +236,6 @@ def _export_in_thread(
                     "description": project.description,
                     "dir_path": project.dir_path,
                     "create_mode": project.create_mode,
-                    "gitea_repo": project.gitea_repo,
-                    "gitea_host": project.gitea_host,
                 },
             }
 
@@ -479,14 +479,12 @@ def _import_from_tar(
         description=project_meta.get("description", ""),
         dir_path=dir_path,
         create_mode=project_meta.get("create_mode", "blank"),
-        gitea_repo=project_meta.get("gitea_repo", ""),
-        gitea_host=project_meta.get("gitea_host", ""),
-        gitea_pat="",
     )
     new_project_id = project.id
 
     # 2. Extract project files
     _extract_tar_dir(tf, f"{prefix}project_files/", host_dir)
+    LocalProjectRepository.for_project(user_home, host_dir, new_project_id).bootstrap()
 
     # 3. Import agent configs (ID remap)
     old_config_to_new: dict[int, int] = {}
@@ -665,7 +663,6 @@ def _sse(event: str, data: dict[str, Any]) -> str:
 def _sanitize_record(d: dict[str, Any]) -> dict[str, Any]:
     """Remove fields that should not be exported."""
     d.pop("user_id", None)
-    d.pop("gitea_pat", None)
     return d
 
 

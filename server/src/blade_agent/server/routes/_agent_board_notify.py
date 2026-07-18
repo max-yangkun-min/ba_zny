@@ -58,8 +58,6 @@ def build_task_notification_message(
             continue
         if output.get("type") == "text" and output.get("content"):
             parts.append(f"文本交付物：{output['content']}")
-        elif output.get("type") == "gitea_pr" and output.get("url"):
-            parts.append(f"Gitea PR：{output['url']}")
     if err_msg:
         parts.append(f"错误信息：{err_msg}")
     parts.append("请根据结果进行后续处理。")
@@ -120,14 +118,12 @@ async def notify_origin_session(
         return
 
     task_session = (
-        engine.session_manager.index.get(task.session_id)
-        if task.session_id
-        else None
+        engine.session_manager.index.get(task.session_id) if task.session_id else None
     )
-    session_failed = (
-        task_session is not None
-        and task_session.status.value in {"failed", "error"}
-    )
+    session_failed = task_session is not None and task_session.status.value in {
+        "failed",
+        "error",
+    }
 
     runtime_summary = task_runtime_summary(task)
     message = build_task_notification_message(

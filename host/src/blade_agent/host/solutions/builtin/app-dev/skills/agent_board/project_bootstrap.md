@@ -1,6 +1,6 @@
 # Agent Board Project Bootstrap
 
-目标：用最少工具调用，让当前项目具备可被后台智能体 clone、开发、提交 PR 的 Gitea 仓库。
+目标：用最少工具调用，让当前项目具备可被后台智能体 clone、开发和提交站内变更的本地 Git 代码源。
 
 ## Fast Path
 
@@ -10,22 +10,14 @@
 bash .agents/skills/agent_board/scripts/bootstrap_project.sh --project-id <project_id>
 ```
 
-如果项目创建消息提到导入文件在 `.include` 目录，加 `--include`，让后端在初始化仓库时一次性提交这些文件：
-
-```bash
-bash .agents/skills/agent_board/scripts/bootstrap_project.sh --project-id <project_id> --include <.include_path>
-```
-
 该命令在后端一次性完成：
 
-- 创建或确认 Gitea 仓库；
-- 如传入 `--include`，把目录内容提交到初始仓库；
+- 创建或确认本地 bare Git 代码源；
 - 初始化默认分支；
-- 设置默认分支保护，禁用直接 push 和 force push；
-- 把最终 `owner/name` 仓库写回 Agent Board 项目；
+- 安装 main 非快进保护和任务分支命名检查；
 - 返回更新后的项目记录和下一步提示。
 
-不要先手动 curl Gitea。不要默认执行 `project update` + `project get`；bootstrap 脚本已经包含写入和校验。
+不要自行创建另一个远端或把认证信息写进 Git 配置；bootstrap 脚本已经包含初始化和校验。
 
 ## 缺少项目 ID
 
@@ -39,7 +31,7 @@ blade kanban project current
 
 ## 成功标准
 
-项目只有在 bootstrap 脚本成功且输出包含非空 `Gitea Repo` 时，才算可交给后台卡片执行。bootstrap 成功后做什么（继续拆分需求还是先询问用户），以角色提示词和会话上下文的约定为准，本文档只负责仓库初始化机制。
+项目只有在 bootstrap 脚本成功且输出包含 `Local Git` 与 `Main SHA` 时，才算可交给后台卡片执行。
 
 需要启动后台卡片时，用 skill 脚本一条命令创建并启动；不要让 `blade kanban` 自身耦合 app-dev：
 
@@ -49,7 +41,6 @@ bash .agents/skills/agent_board/scripts/start_app_dev_task.sh create --project-i
 
 ## 失败处理
 
-- 缺少 `GITEA_URL` 或 `GITEA_TOKEN`：停止并说明运行环境缺少 Gitea 配置。
-- 分支保护失败：停止并说明项目尚不能用于后台协作。
-- 已配置仓库但仓库不存在：停止并让用户选择清空 repo 绑定或绑定另一个 repo。
+- 本地代码源不可访问：停止并说明 project id 与路径。
+- hooks 或 main 初始化失败：停止并说明项目尚不能用于后台协作。
 - bootstrap 脚本未成功前，不要创建需要改代码的后台卡片。

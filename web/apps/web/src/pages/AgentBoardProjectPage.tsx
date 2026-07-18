@@ -77,7 +77,6 @@ interface AgentBoardProject {
   name: string
   description: string
   dir_path: string
-  gitea_repo: string
   status: "running" | "pending" | "stopped"
   created_at: string
   updated_at: string
@@ -288,7 +287,7 @@ function getProjectTabPath(projectId: string, tab: TabKey) {
   if (tab === "chat") return `/p/${projectId}/chat`
   if (tab === "board") return `/p/${projectId}/tasks`
   if (tab === "code") return `/p/${projectId}/files`
-  if (tab === "git") return `/p/${projectId}/git/pulls`
+  if (tab === "git") return `/p/${projectId}/changes`
   return `/p/${projectId}/publish`
 }
 
@@ -303,17 +302,7 @@ function getProjectDisplayName(project: AgentBoardProject | null | undefined) {
   return cleaned || head
 }
 
-function getRepoDisplayName(repo: string, fallbackPath: string) {
-  const normalizedRepo = repo.trim().replace(/\/+$/, "")
-  if (normalizedRepo) {
-    try {
-      const url = new URL(normalizedRepo)
-      const parts = url.pathname.split("/").filter(Boolean)
-      return parts.slice(-2).join("/") || normalizedRepo
-    } catch {
-      return normalizedRepo.replace(/^\/+/, "")
-    }
-  }
+function getProjectPathDisplayName(fallbackPath: string) {
   return fallbackPath.split("/").filter(Boolean).at(-1) || fallbackPath
 }
 
@@ -324,8 +313,8 @@ export function AgentBoardProjectPage() {
   const [, paramsProjectTasks] = useRoute("/p/:projectId/tasks")
   const [, paramsProjectChatSession] = useRoute("/p/:projectId/chat/:sessionId")
   const [, paramsProjectChat] = useRoute("/p/:projectId/chat")
-  const [, paramsProjectGitPullFiles] = useRoute("/p/:projectId/git/pulls/:pullNumber/files")
-  const [, paramsProjectGitPulls] = useRoute("/p/:projectId/git/pulls")
+  const [, paramsProjectChange] = useRoute("/p/:projectId/changes/:changeId")
+  const [, paramsProjectChanges] = useRoute("/p/:projectId/changes")
   const [, paramsProjectFiles] = useRoute("/p/:projectId/files")
   const [, paramsProjectPublish] = useRoute("/p/:projectId/publish")
   const [, paramsWithSession] = useRoute("/agent-board/:projectId/chat/:sessionId")
@@ -338,8 +327,8 @@ export function AgentBoardProjectPage() {
     paramsProjectTasks?.projectId ??
     paramsProjectChatSession?.projectId ??
     paramsProjectChat?.projectId ??
-    paramsProjectGitPullFiles?.projectId ??
-    paramsProjectGitPulls?.projectId ??
+    paramsProjectChange?.projectId ??
+    paramsProjectChanges?.projectId ??
     paramsProjectFiles?.projectId ??
     paramsProjectPublish?.projectId ??
     paramsWithSession?.projectId ??
@@ -350,7 +339,7 @@ export function AgentBoardProjectPage() {
     ? "board"
     : paramsProjectChatSession || paramsProjectChat
       ? "chat"
-      : paramsProjectGitPullFiles || paramsProjectGitPulls
+      : paramsProjectChange || paramsProjectChanges
         ? "git"
         : paramsProjectFiles
           ? "code"
@@ -364,7 +353,7 @@ export function AgentBoardProjectPage() {
   const activeTab: TabKey = TAB_KEYS.has(rawTab) ? (rawTab as TabKey) : "chat"
   const urlSessionId = paramsProjectChatSession?.sessionId ?? paramsWithSession?.sessionId ?? null
   const routeTaskId = paramsProjectTask?.taskId ? Number(paramsProjectTask.taskId) : null
-  const routePullNumber = paramsProjectGitPullFiles?.pullNumber ? Number(paramsProjectGitPullFiles.pullNumber) : null
+  const routeChangeId = paramsProjectChange?.changeId ? Number(paramsProjectChange.changeId) : null
   const searchParams = new URLSearchParams(search)
   const initialBoardView = searchParams.get("view") === "list" ? "list" : "board"
   const chatFocus = searchParams.get("focus") === "start" ? "start" : null
@@ -374,8 +363,8 @@ export function AgentBoardProjectPage() {
       paramsProjectTasks ||
       paramsProjectChatSession ||
       paramsProjectChat ||
-      paramsProjectGitPullFiles ||
-      paramsProjectGitPulls ||
+      paramsProjectChange ||
+      paramsProjectChanges ||
       paramsProjectFiles ||
       paramsProjectPublish,
   )
@@ -387,12 +376,12 @@ export function AgentBoardProjectPage() {
     refetchInterval: (query) =>
       projectRefetchInterval({
         activeTab,
-        hasRepo: Boolean((query.state.data as AgentBoardProject | undefined)?.gitea_repo?.trim()),
+        hasRepo: Boolean(query.state.data),
       }),
   })
 
   const project = projectQuery.data
-  const projectHasRepo = Boolean(project?.gitea_repo?.trim())
+  const projectHasRepo = Boolean(project)
 
   useEffect(() => {
     if (!projectId || !shouldRefetchProjectOnCodeTab({ activeTab, hasRepo: projectHasRepo })) {
@@ -523,8 +512,8 @@ export function AgentBoardProjectPage() {
             {activeTab === "git" ? (
               <ProjectChangesPanel
                 project={project ?? null}
-                initialPullNumber={routePullNumber}
-                viewMode={paramsProjectGitPullFiles ? "review" : "list"}
+                initialChangeId={routeChangeId}
+                viewMode={paramsProjectChange ? "review" : "list"}
               />
             ) : null}
             {activeTab === "publish" ? <PublishPanel projectId={projectId} /> : null}
@@ -573,7 +562,7 @@ export function AgentBoardProjectPage() {
               className="rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400"
               title={headerGit.project_repo}
             >
-              Gitea 已关联
+              本地 Git 已就绪
             </span>
           ) : null}
           <a
@@ -1389,12 +1378,11 @@ function getFileLanguage(name: string) {
   return "plaintext"
 }
 
-export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { project: Pick<AgentBoardProject, "id" | "dir_path" | "gitea_repo"> | null; sessionId?: string }) {
+export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { project: Pick<AgentBoardProject, "id" | "dir_path"> | null; sessionId?: string }) {
   const projectId = String(project?.id ?? "")
   const queryClient = useQueryClient()
   const rootPath = sessionIdForWorkspace ? `/root/智能助手工作空间/${sessionIdForWorkspace}` : (project?.dir_path?.trim() || "/root")
-  const repo = sessionIdForWorkspace ? "" : (project?.gitea_repo?.trim() ?? "")
-  const projectLocationLabel = getRepoDisplayName(repo, rootPath)
+  const projectLocationLabel = getProjectPathDisplayName(rootPath)
   const [selectedTreePath, setSelectedTreePath] = useState<string | null>(null)
   const [openTabs, setOpenTabs] = useState<OpenFileTab[]>([])
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null)
@@ -1403,9 +1391,9 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
   const [pathKinds, setPathKinds] = useState<Map<string, "dir" | "file">>(new Map())
 
   const syncQuery = useQuery({
-    queryKey: ["agent-board", "repo-sync", projectId, repo],
+    queryKey: ["agent-board", "repo-sync", projectId],
     queryFn: () => syncProjectRepo(projectId),
-    enabled: !!projectId && !!repo,
+    enabled: !!projectId && !sessionIdForWorkspace,
     refetchInterval: 30_000,
   })
 
@@ -1425,7 +1413,7 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
     queryFn: () => sessionIdForWorkspace
       ? fetchSessionDirEntries(sessionIdForWorkspace, rootPath)
       : fetchDirEntries(rootPath),
-    enabled: sessionIdForWorkspace ? !!sessionIdForWorkspace : (!!projectId && (!repo || syncQuery.isSuccess || syncQuery.isError)),
+    enabled: sessionIdForWorkspace ? !!sessionIdForWorkspace : (!!projectId && (syncQuery.isSuccess || syncQuery.isError)),
     select: sortDirEntries,
   })
 
@@ -1607,30 +1595,30 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
                 <div className="flex min-w-0 items-center gap-1.5">
                   <GitBranch size={15} className="shrink-0 text-[#5b5bd6]" />
                   <h3 className="truncate text-[15px] font-semibold text-[hsl(var(--foreground))]">
-                    远端仓库文件
+                    项目文件
                   </h3>
                 </div>
                 <p className="mt-1.5 text-[12px] leading-5 text-[hsl(var(--muted-foreground))]">
-                  展示已同步到本项目的远端主分支文件
+                  展示本地 Git main 分支的当前文件
                 </p>
               </div>
-              {repo ? (
+              {!sessionIdForWorkspace ? (
                 <span
                   className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ${
                     syncQuery.isFetching
                       ? "bg-amber-50 text-amber-700 ring-amber-200"
-                      : syncQuery.isError || syncQuery.data?.repo_sync_state === "failed"
+                      : syncQuery.isError || syncQuery.data?.state === "failed"
                         ? "bg-red-50 text-red-600 ring-red-200"
                         : "bg-emerald-50 text-emerald-700 ring-emerald-200"
                   }`}
                   title={
                     syncQuery.isFetching
-                      ? "正在同步远端主分支"
+                        ? "正在同步本地 main"
                       : syncQuery.isError
                         ? syncQuery.error instanceof Error ? syncQuery.error.message : "同步失败"
-                        : syncQuery.data?.repo_sync_state === "failed"
-                          ? syncQuery.data.repo_sync_message || "同步失败"
-                          : "已同步远端仓库主分支"
+                        : syncQuery.data?.state === "failed"
+                          ? syncQuery.data.message || "同步失败"
+                          : "已同步本地 Git main"
                   }
                 >
                   {syncQuery.isFetching ? (
@@ -1640,7 +1628,7 @@ export function CodePanel({ project, sessionId: sessionIdForWorkspace }: { proje
                   )}
                   {syncQuery.isFetching
                     ? "同步中"
-                    : syncQuery.isError || syncQuery.data?.repo_sync_state === "failed"
+                    : syncQuery.isError || syncQuery.data?.state === "failed"
                       ? "同步失败"
                       : "已同步"}
                 </span>

@@ -1,7 +1,6 @@
 import {
   apiFetchResponse,
   appDevTemplatesApi,
-  envBucketsApi,
   getSocket,
   sessionsApi,
   useAuthStore,
@@ -56,7 +55,6 @@ interface AppDevProject {
   name: string
   description: string
   dir_path: string
-  gitea_repo: string
   status: "running" | "pending" | "stopped"
   created_at: string
   updated_at: string
@@ -116,7 +114,6 @@ function toProject(raw: unknown): AppDevProject | null {
     name: toText(item.name) || `项目 ${id}`,
     description: toText(item.description),
     dir_path: toText(item.dir_path),
-    gitea_repo: toText(item.gitea_repo),
     status: status === "running" || status === "stopped" ? status : "pending",
     created_at: toText(item.created_at),
     updated_at: toText(item.updated_at),
@@ -417,12 +414,8 @@ function buildUploadedFileEntries(files: File[]): UploadedFileEntry[] {
 }
 
 function projectSlug(project: AppDevProject) {
-  if (project.gitea_repo) {
-    const match = project.gitea_repo.match(/([^/:]+\/[^/.]+)(?:\.git)?$/)
-    if (match) return match[1]
-  }
   const folder = project.dir_path.split("/").filter(Boolean).at(-1)
-  return folder ? `1y/${folder}` : `project-${project.id}`
+  return folder || `project-${project.id}`
 }
 
 function projectInitial(name: string) {
@@ -2630,12 +2623,10 @@ function ProjectCard({
                 <Pencil size={14} />
                 重命名
               </DropdownMenuItem>
-              {project.gitea_repo ? (
-                <DropdownMenuItem onSelect={onExportGit}>
-                  <Download size={14} />
-                  导出项目
-                </DropdownMenuItem>
-              ) : null}
+              <DropdownMenuItem onSelect={onExportGit}>
+                <Download size={14} />
+                导出项目
+              </DropdownMenuItem>
               <DropdownMenuItem onSelect={onInfo}>
                 <Info size={14} />
                 信息
@@ -2755,7 +2746,7 @@ function CreateProjectDialog({
         <div className="min-h-0 overflow-y-auto px-7 pb-5 pt-6">
           <div>
             <h2 className="text-2xl font-semibold tracking-normal text-foreground">新建项目</h2>
-            <p className="mt-2 text-[15px] leading-6 text-muted-foreground">填写信息，智能体会据此在 Gitea 建立仓库与初始化卡片。</p>
+            <p className="mt-2 text-[15px] leading-6 text-muted-foreground">填写信息，系统会建立本地 Git 代码源并初始化卡片。</p>
           </div>
 
           <div className="mt-5 grid gap-4">
@@ -3172,19 +3163,6 @@ function ProjectGridLoading() {
 
 // ── Project Info Dialog ──────────────────────────────────────────────────
 
-function getGiteaBrowserUrl(giteaRepo: string, giteaBaseUrl: string): string | null {
-  if (!giteaRepo || !giteaBaseUrl) return null
-  const base = giteaBaseUrl.replace(/\/+$/, "")
-  try {
-    const repoUrl = new URL(giteaRepo)
-    return `${base}${repoUrl.pathname.replace(/\.git$/, "")}`
-  } catch {
-    // gitea_repo 不是完整 URL，当作相对路径处理
-    const path = giteaRepo.replace(/\.git$/, "").replace(/^\/+/, "")
-    return path ? `${base}/${path}` : null
-  }
-}
-
 function ProjectInfoDialog({ project, onClose }: { project: AppDevProject; onClose: () => void }) {
   const [exporting, setExporting] = useState(false)
   const [showConversations, setShowConversations] = useState(false)
@@ -3195,24 +3173,9 @@ function ProjectInfoDialog({ project, onClose }: { project: AppDevProject; onClo
     queryFn: () => fetchProjectSessions(project.id),
   })
 
-  const envBucketsQuery = useQuery({
-    queryKey: ["user-env-buckets"],
-    queryFn: envBucketsApi.listEnvBuckets,
-  })
-  const platformEnvQuery = useQuery({
-    queryKey: ["platform-env-readonly"],
-    queryFn: envBucketsApi.getPlatformEnvReadonly,
-  })
-
   const sessions = sessionsQuery.data ?? []
   const boardSessions = sessions.filter((s) => s.session_type === "agent_board_task")
   const otherSessions = sessions.filter((s) => s.session_type !== "agent_board_task")
-
-  const giteaBaseUrl =
-    envBucketsQuery.data?.find((b) => b.bucket === "global")?.env?.GITEA_URL
-    || platformEnvQuery.data?.env?.GITEA_URL
-    || ""
-  const giteaBrowserUrl = getGiteaBrowserUrl(project.gitea_repo, giteaBaseUrl)
 
   const openSession = (sessionId: string) => {
     window.open(`/p/${project.id}/chat/${sessionId}`, "_blank")
@@ -3243,22 +3206,7 @@ function ProjectInfoDialog({ project, onClose }: { project: AppDevProject; onClo
             <InfoRow label="创建时间" value={new Date(project.created_at).toLocaleString("zh-CN")} />
             <InfoRow label="更新时间" value={new Date(project.updated_at).toLocaleString("zh-CN")} />
 
-            {giteaBrowserUrl ? (
-              <div className="flex items-start gap-3">
-                <span className="w-20 shrink-0 text-muted-foreground">Git 仓库</span>
-                <a
-                  href={giteaBrowserUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-primary underline-offset-2 hover:underline"
-                >
-                  {projectSlug(project)}
-                  <ArrowUpRight size={12} />
-                </a>
-              </div>
-            ) : (
-              <InfoRow label="Git 仓库" value={projectSlug(project)} />
-            )}
+            <InfoRow label="代码源" value={`本地 Git · ${projectSlug(project)}`} />
           </div>
 
           {/* 会话列表 */}

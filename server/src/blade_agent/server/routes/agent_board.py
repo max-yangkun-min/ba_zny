@@ -3,15 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import logging
-import os
-import re
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel
@@ -25,28 +21,37 @@ from blade_agent.host.agent_board.models import (
     AgentBoardTaskStatus,
 )
 from blade_agent.host.sessions import SessionStatus
-from blade_agent.server.auth import AuthenticatedUser, PLATFORM_USER_ID, UserDB
+from blade_agent.host.agent_board.local_git import LocalGitError, LocalProjectRepository
+from blade_agent.server.auth import AuthenticatedUser
 from blade_agent.server.bridge import create_socket_bridge, status_room
 from blade_agent.server.model_options import validate_allowed_model
 from blade_agent.services.sandbox_port_pool import SandboxPortPoolExhausted
 from ._agent_board_bootstrap import resolve_bootstrap_model, start_project_bootstrap
-from ._agent_board_messages import (
-    _gitea_clone_url,
-    build_headless_message,
+from ._agent_board_messages import build_headless_message
+from ._agent_board_project_dir import (
+    prepare_project_directory,
+    rollback_project_directory,
 )
-from ._agent_board_project_dir import prepare_project_directory, rollback_project_directory
 from ._agent_board_notify import notify_origin_session
 from ._agent_board_project_fs import (
-    delete_linked_sessions, delete_project_dir, managed_project_container_path, validate_linked_session_id, validate_linked_sessions, validate_project_dir_deletable,
+    delete_linked_sessions,
+    delete_project_dir,
+    managed_project_container_path,
+    validate_linked_session_id,
+    validate_linked_sessions,
+    validate_project_dir_deletable,
 )
 from ._agent_board_runtime import (
     HEADLESS_TASK_OUTPUT_SCHEMA,
     session_display_fields,
-    sync_repo_to_dir,
     sync_task_runtime_events,
     task_runtime_summary,
 )
-from ._agent_board_uploads import PROJECT_UPLOAD_FORM_MAX_FILES, validate_project_uploads, write_project_uploads
+from ._agent_board_uploads import (
+    PROJECT_UPLOAD_FORM_MAX_FILES,
+    validate_project_uploads,
+    write_project_uploads,
+)
 from ._project_import_export import (
     _resolve_project_dir,
     build_download_response,
@@ -64,8 +69,6 @@ from ..deps import (
     get_publish_service,
     get_sandbox_port_pool,
     get_socketio_server,
-    get_user_db,
-    sync_gitea_env_bucket,
 )
 
 logger = logging.getLogger(__name__)
@@ -236,82 +239,6 @@ def _start_project_bootstrap(
     )
 
 
-def _gitea_base_url(user_id: str, user_db: UserDB) -> str:
-    from blade_agent.server.deps import get_gitea_credential
-
-    bo_cred = get_gitea_credential(user_id)
-    platform_env = user_db.get_env_bucket(PLATFORM_USER_ID, "global")
-    user_env = user_db.get_env_bucket(user_id, "global")
-    gitea_url = (
-        user_env.get("GITEA_URL")
-        or user_env.get("GITEA_HOST")
-        or platform_env.get("GITEA_URL")
-        or platform_env.get("GITEA_HOST")
-        or (bo_cred.base_url if bo_cred else "")
-        or os.environ.get("GITEA_URL")
-        or os.environ.get("GITEA_HOST")
-        or ""
-    )
-    return gitea_url.rstrip("/").replace("host.docker.internal", "localhost")
-
-
-def _project_clone_url(
-    project: AgentBoardProject, user_id: str, user_db: UserDB
-) -> str:
-    repo = project.gitea_repo.strip()
-    if not repo:
-        return ""
-    if repo.startswith(("http://", "https://", "ssh://", "git@")):
-        return repo if repo.endswith(".git") else f"{repo}.git"
-    base_url = _gitea_base_url(user_id, user_db)
-    if not base_url:
-        return _gitea_clone_url(repo)
-    return f"{base_url}/{repo.removesuffix('.git')}.git"
-
-
-def _resolve_git_token(user_id: str, user_db: UserDB) -> str:
-    from blade_agent.server.deps import get_gitea_credential
-
-    bo_cred = get_gitea_credential(user_id)
-    user_env = user_db.get_env_bucket(user_id, "global")
-    platform_env = user_db.get_env_bucket(PLATFORM_USER_ID, "global")
-    return (
-        user_env.get("GIT_PASSWORD")
-        or user_env.get("GIT_ACCESS_TOKEN")
-        or user_env.get("GITEA_TOKEN")
-        or platform_env.get("GIT_PASSWORD")
-        or platform_env.get("GIT_ACCESS_TOKEN")
-        or platform_env.get("GITEA_TOKEN")
-        or (bo_cred.token if bo_cred else "")
-        or os.environ.get("GIT_PASSWORD")
-        or os.environ.get("GIT_ACCESS_TOKEN")
-        or os.environ.get("GITEA_TOKEN")
-        or ""
-    )
-
-
-def _project_git_env(
-    user_id: str, user_db: UserDB, repo_url: str
-) -> dict[str, str] | None:
-    if not repo_url.startswith(("http://", "https://")):
-        return None
-    token = _resolve_git_token(user_id, user_db)
-    if not token:
-        return None
-    return _git_auth_env(repo_url, token)
-
-
-async def _sync_project_repo_to_dir(
-    project: AgentBoardProject, user_id: str, user_db: UserDB
-) -> dict[str, str]:
-    repo_url = _project_clone_url(project, user_id, user_db)
-    if not repo_url:
-        return {}
-    target_dir = _resolve_dir_path(project.dir_path, _get_user_home_or_raise(user_id))
-    env = _project_git_env(user_id, user_db, repo_url)
-    return await sync_repo_to_dir(repo_url, target_dir, env=env)
-
-
 def _resolve_project_root(project_id: int, user_id: str) -> tuple[object, Path, Path]:
     project = _get_project_or_404(project_id, user_id)
     user_home = _get_user_home_or_raise(user_id)
@@ -412,37 +339,8 @@ def _parse_porcelain_status(output: str) -> list[dict[str, str]]:
     return changes
 
 
-async def _ensure_origin(project_root: Path, repo_url: str) -> None:
-    code, _, _ = await _run_git(
-        project_root, "remote", "get-url", "origin", check=False, timeout=5
-    )
-    if code == 0:
-        await _run_git(project_root, "remote", "set-url", "origin", repo_url, timeout=5)
-    else:
-        await _run_git(project_root, "remote", "add", "origin", repo_url, timeout=5)
-
-
-def _git_auth_env(repo_url: str, git_password: str) -> dict[str, str]:
-    parsed = urlparse(repo_url)
-    if parsed.scheme not in {"http", "https"}:
-        raise HTTPException(400, "当前只支持 HTTP(S) 仓库使用 GIT_PASSWORD 推送")
-    token = base64.b64encode(f"git:{git_password}".encode()).decode()
-    env = os.environ.copy()
-    env["GIT_CONFIG_COUNT"] = "1"
-    env["GIT_CONFIG_KEY_0"] = "http.extraHeader"
-    env["GIT_CONFIG_VALUE_0"] = f"Authorization: Basic {token}"
-    return env
-
-
-def _get_git_password(user_id: str, user_db: UserDB) -> str:
-    user_env = user_db.get_env_bucket(user_id, "global")
-    password = user_env.get("GIT_PASSWORD") or os.environ.get("GIT_PASSWORD") or ""
-    if not password:
-        raise HTTPException(400, "缺少 GIT_PASSWORD，无法推送到项目仓库")
-    return password
-
-
 # ── directory browsing ──────────────────────────────────────────────────────
+
 
 @router.get("/ls/{dir_path:path}")
 async def list_dir(
@@ -487,129 +385,14 @@ async def check_path(
     }
 
 
-# ── repo validation ─────────────────────────────────────────────────────────
-
-# git@host:org/repo.git  or  ssh://git@host/org/repo.git
-_SSH_PATTERN = re.compile(r"^(?:ssh://)?(?:[^@]+@)?([^:/]+)[:/](.+?)(?:\.git)?$")
-# http(s)://host/org/repo.git
-_HTTP_PATTERN = re.compile(r"^https?://([^/]+)/(.+?)(?:\.git)?$")
-
-
-def _parse_repo_url(url: str) -> tuple[str, str, str]:
-    """Return (protocol, host, repo_path). Raises ValueError on unrecognised format."""
-    url = url.strip()
-    if url.startswith("http://") or url.startswith("https://"):
-        m = _HTTP_PATTERN.match(url)
-        if not m:
-            raise ValueError("无法解析 HTTP 仓库地址")
-        return ("http", m.group(1), m.group(2))
-    m = _SSH_PATTERN.match(url)
-    if m:
-        return ("ssh", m.group(1), m.group(2))
-    raise ValueError("无法识别的仓库地址格式，请使用 HTTP 或 SSH 地址")
-
-
-async def _check_http_repo(url: str, token: str = "") -> tuple[bool, str]:
-    """HEAD / GET the repo info/refs endpoint to verify HTTP(S) accessibility."""
-    base = url.rstrip("/")
-    if base.endswith(".git"):
-        info_url = f"{base}/info/refs?service=git-upload-pack"
-    else:
-        info_url = f"{base}.git/info/refs?service=git-upload-pack"
-    try:
-        cmd = [
-            "curl",
-            "-fsSL",
-            "-o",
-            "/dev/null",
-            "-w",
-            "%{http_code}",
-            "--max-time",
-            "8",
-        ]
-        if token:
-            cmd += ["-H", f"Authorization: token {token}"]
-        cmd.append(info_url)
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, _ = await proc.communicate()
-        code = stdout.decode().strip()
-        if code.startswith("2") or code == "301" or code == "302":
-            return (True, "")
-        return (False, f"HTTP {code} — 仓库不可访问")
-    except Exception as exc:
-        return (False, f"网络错误: {exc}")
-
-
-async def _check_ssh_repo(host: str, repo_path: str) -> tuple[bool, str]:
-    """Run `ssh -T git@host` to verify SSH connectivity (ignoring auth exit code)."""
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            "ssh",
-            "-T",
-            "-o",
-            "StrictHostKeyChecking=accept-new",
-            "-o",
-            "ConnectTimeout=5",
-            f"git@{host}",
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        _, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=10)
-        stderr_text = stderr_bytes.decode(errors="replace").strip()
-        # Gitea/GitHub/GitLab all return exit 1 with a welcome message on successful SSH
-        if proc.returncode in (0, 1) and stderr_text:
-            return (True, "")
-        if proc.returncode == 255:
-            return (False, f"SSH 连接失败: {stderr_text or 'Connection refused'}")
-        return (False, f"SSH 退出码 {proc.returncode}: {stderr_text}")
-    except asyncio.TimeoutError:
-        return (False, "SSH 连接超时")
-    except FileNotFoundError:
-        return (False, "系统未安装 ssh 命令")
-    except Exception as exc:
-        return (False, f"SSH 错误: {exc}")
-
-
-class ValidateRepoRequest(BaseModel):
-    repo_url: str
-
-
-@router.post("/validate-repo")
-async def validate_repo(
-    req: ValidateRepoRequest,
-    user_id: str = Depends(get_current_user_id),
-):
-    """Validate that a git repo URL is reachable."""
-    try:
-        protocol, host, repo_path = _parse_repo_url(req.repo_url)
-    except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
-
-    if protocol == "http":
-        user_db = get_user_db()
-        token = _resolve_git_token(user_id, user_db)
-        ok, err = await _check_http_repo(req.repo_url.strip(), token=token)
-    else:
-        ok, err = await _check_ssh_repo(host, repo_path)
-
-    return {"ok": ok, "error": err, "repo_name": repo_path.split("/")[-1]}
-
-
 # ── project CRUD ────────────────────────────────────────────────────────────
 
 
 class CreateProjectRequest(BaseModel):
     name: str
     description: str = ""
-    create_mode: str  # "blank" | "local" | "gitea"
+    create_mode: str  # "blank" | "local"
     source_path: str = ""  # local 模式的一次性复制来源
-    gitea_repo: str = ""
-    gitea_host: str = ""
-    gitea_pat: str = ""
     model: str = ""
     enable_thinking: bool | None = None
 
@@ -617,9 +400,6 @@ class CreateProjectRequest(BaseModel):
 class UpdateProjectRequest(BaseModel):
     name: str | None = None
     description: str | None = None
-    gitea_repo: str | None = None
-    gitea_host: str | None = None
-    gitea_pat: str | None = None
 
 
 @router.get("/projects")
@@ -652,6 +432,10 @@ def _ensure_session_board_project(session_id: str, user_id: str) -> AgentBoardPr
         dir_path=container_workspace_path(session_id),
         create_mode="local",
     )
+    project_root = _resolve_dir_path(project.dir_path, _get_user_home_or_raise(user_id))
+    LocalProjectRepository.for_project(
+        _get_user_home_or_raise(user_id), project_root, project.id
+    ).bootstrap()
     store.add_session(
         project_id=project.id,
         session_id=session_id,
@@ -680,9 +464,16 @@ async def create_project(
     files: list[UploadFile | StarletteUploadFile] = []
     import_zip: UploadFile | StarletteUploadFile | None = None
     content_type = request.headers.get("content-type", "")
-    if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
+    if (
+        "multipart/form-data" in content_type
+        or "application/x-www-form-urlencoded" in content_type
+    ):
         form = await request.form(max_files=PROJECT_UPLOAD_FORM_MAX_FILES)
-        files = [item for item in form.getlist("files") if isinstance(item, (UploadFile, StarletteUploadFile))]
+        files = [
+            item
+            for item in form.getlist("files")
+            if isinstance(item, (UploadFile, StarletteUploadFile))
+        ]
         validate_project_uploads(files)
         raw_import = form.get("import_zip")
         if isinstance(raw_import, (UploadFile, StarletteUploadFile)):
@@ -692,11 +483,10 @@ async def create_project(
             description=str(form.get("description") or ""),
             create_mode=str(form.get("create_mode") or "blank"),
             source_path=str(form.get("source_path") or ""),
-            gitea_repo=str(form.get("gitea_repo") or ""),
-            gitea_host=str(form.get("gitea_host") or ""),
-            gitea_pat=str(form.get("gitea_pat") or ""),
             model=str(form.get("model") or ""),
-            enable_thinking=str(form.get("enable_thinking") or "").lower() == "true" if form.get("enable_thinking") is not None else None,
+            enable_thinking=str(form.get("enable_thinking") or "").lower() == "true"
+            if form.get("enable_thinking") is not None
+            else None,
         )
     else:
         req = CreateProjectRequest.model_validate(await request.json())
@@ -706,22 +496,12 @@ async def create_project(
         raise HTTPException(400, str(exc)) from exc
     store = get_agent_board_store()
     user_home = _get_user_home_or_raise(user_id)
-    await asyncio.to_thread(
-        sync_gitea_env_bucket,
-        user_id,
-        blocking=True,
-        bearer_token=current_auth.token,
-    )
-
     project = store.create(
         user_id=user_id,
         name=req.name,
         description=req.description,
         dir_path="",
         create_mode=req.create_mode,
-        gitea_repo=req.gitea_repo,
-        gitea_host=req.gitea_host,
-        gitea_pat=req.gitea_pat,
     )
     managed_dir_path = managed_project_container_path(project.id)
     project = store.update_for_user(project.id, user_id, dir_path=managed_dir_path)
@@ -752,11 +532,16 @@ async def create_project(
                     if info.is_dir():
                         continue
                     parts = info.filename.split("/")
-                    rel_path = "/".join(parts[1:]) if len(parts) > 1 and all(
-                        m.filename.startswith(parts[0] + "/")
-                        for m in zf.infolist()
-                        if not m.is_dir()
-                    ) else info.filename
+                    rel_path = (
+                        "/".join(parts[1:])
+                        if len(parts) > 1
+                        and all(
+                            m.filename.startswith(parts[0] + "/")
+                            for m in zf.infolist()
+                            if not m.is_dir()
+                        )
+                        else info.filename
+                    )
                     if not rel_path:
                         continue
                     dest = (include_dir / rel_path).resolve()
@@ -765,8 +550,21 @@ async def create_project(
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     dest.write_bytes(zf.read(info))
             has_include = True
-        initialization_session_id = _start_project_bootstrap(project, user_id, uploaded_files, has_include, req.model.strip() or None, req.enable_thinking)
+        repository = LocalProjectRepository.for_project(user_home, resolved, project.id)
+        await asyncio.to_thread(
+            repository.bootstrap,
+            resolved / ".include" if has_include else None,
+        )
+        initialization_session_id = _start_project_bootstrap(
+            project,
+            user_id,
+            uploaded_files,
+            has_include,
+            req.model.strip() or None,
+            req.enable_thinking,
+        )
     except Exception as exc:
+        LocalProjectRepository.for_project(user_home, resolved, project.id).delete()
         store.delete_for_user(project.id, user_id)
         rollback_project_directory(resolved, created=created_project_dir)
         if isinstance(exc, SandboxPortPoolExhausted):
@@ -780,7 +578,6 @@ async def update_project(
     project_id: int,
     req: UpdateProjectRequest,
     user_id: str = Depends(get_current_user_id),
-    user_db: UserDB = Depends(get_user_db),
 ):
     store = get_agent_board_store()
     existing = store.get_for_user(project_id, user_id)
@@ -791,28 +588,27 @@ async def update_project(
         user_id,
         name=req.name,
         description=req.description,
-        gitea_repo=req.gitea_repo,
-        gitea_host=req.gitea_host,
-        gitea_pat=req.gitea_pat,
     )
     if not project:
         raise HTTPException(404, "项目不存在")
-    repo_sync = (
-        await _sync_project_repo_to_dir(project, user_id, user_db)
-        if req.gitea_repo
-        else {}
-    )
-    return {**asdict(project), **repo_sync}
+    return asdict(project)
 
 
 @router.post("/projects/{project_id}/sync-repo")
 async def sync_project_repo(
     project_id: int,
     user_id: str = Depends(get_current_user_id),
-    user_db: UserDB = Depends(get_user_db),
 ):
     project = _get_project_or_404(project_id, user_id)
-    return await _sync_project_repo_to_dir(project, user_id, user_db)
+    user_home = _get_user_home_or_raise(user_id)
+    repository = LocalProjectRepository.for_project(
+        user_home, _resolve_dir_path(project.dir_path, user_home), project.id
+    )
+    try:
+        result = await asyncio.to_thread(repository.materialize)
+    except LocalGitError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return asdict(result)
 
 
 @router.delete("/projects/{project_id}")
@@ -826,6 +622,9 @@ async def delete_project(project_id: int, user_id: str = Depends(get_current_use
     validate_project_dir_deletable(project, user_home, _resolve_dir_path)
     await delete_linked_sessions(project.id, store, get_engine(), user_id, user_home)
     delete_project_dir(project, user_home, _resolve_dir_path)
+    LocalProjectRepository.for_project(
+        user_home, _resolve_dir_path(project.dir_path, user_home), project.id
+    ).delete()
     store.delete_for_user(project_id, user_id)
     return {"ok": True}
 
@@ -865,7 +664,12 @@ async def register_project_session(
         raise HTTPException(403, "会话不属于当前用户")
     store = get_agent_board_store()
     session = store.add_session(
-        project_id, session_id, req.session_type, req.label, req.solution_id, req.biz_role_id
+        project_id,
+        session_id,
+        req.session_type,
+        req.label,
+        req.solution_id,
+        req.biz_role_id,
     )
     return asdict(session)
 
@@ -938,6 +742,11 @@ async def _run_task_headless(
             if updated_task is not None:
                 sync_task_runtime_events(updated_task)
                 _settle_session_from_submit_result(updated_task)
+                project = store.get(project_id)
+                if project is not None:
+                    from .agent_board_changes import record_task_revision
+
+                    record_task_revision(project, updated_task)
                 if updated_task.status == AgentBoardTaskStatus.RUNNING:
                     updated_task = store.update_task(
                         updated_task.id,
@@ -1076,7 +885,7 @@ async def add_board_task_comment(
     req: AddBoardTaskCommentRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    project = _get_project_or_404(project_id, user_id)
+    _get_project_or_404(project_id, user_id)
     comment = req.message.strip()
     if not comment:
         raise HTTPException(400, "评论不能为空")
@@ -1084,19 +893,47 @@ async def add_board_task_comment(
     task = store.get_task(task_id, project_id)
     if not task:
         raise HTTPException(404, "任务不存在")
-    if not task.session_id:
+    now = datetime.now(timezone.utc).isoformat()
+    store.add_task_event(
+        project_id=project_id,
+        task_id=task.id,
+        session_id=task.session_id or "board",
+        source_id=f"review-comment:{now}",
+        kind="review_comment",
+        description=comment,
+        payload_json=json.dumps({"message": comment}, ensure_ascii=False),
+        created_at=now,
+    )
+    return _task_payload(task)
+
+
+@router.post("/projects/{project_id}/board-tasks/{task_id}/rework")
+async def request_board_task_rework(
+    project_id: int,
+    task_id: int,
+    req: AddBoardTaskCommentRequest,
+    user_id: str = Depends(get_current_user_id),
+):
+    project = _get_project_or_404(project_id, user_id)
+    comment = req.message.strip()
+    if not comment:
+        raise HTTPException(400, "返工说明不能为空")
+    store = get_agent_board_store()
+    task = store.get_task(task_id, project_id)
+    if not task or not task.session_id:
         raise HTTPException(400, "这个卡片还没有关联任务会话")
     if _is_session_running(task.session_id):
-        raise HTTPException(409, "任务会话正在运行，不能追加评论")
+        raise HTTPException(409, "任务会话正在运行，不能发起返工")
     now = datetime.now(timezone.utc).isoformat()
     store.add_task_event(
         project_id=project_id,
         task_id=task.id,
         session_id=task.session_id,
-        source_id=f"user-comment:{now}",
-        kind="user_comment",
+        source_id=f"rework-requested:{now}",
+        kind="rework_requested",
         description=comment,
         payload_json=json.dumps({"message": comment}, ensure_ascii=False),
+        actor="user",
         created_at=now,
     )
     updated_task = store.update_task(
@@ -1184,9 +1021,7 @@ async def create_board_task(
         raise HTTPException(400, "任务标题不能为空")
     if req.assignee_type not in {"user", "agent"}:
         raise HTTPException(400, "assignee_type 仅支持 user 或 agent")
-    status = (
-        AgentBoardTaskStatus.TODO if req.assignee_type == "user" else req.status
-    )
+    status = AgentBoardTaskStatus.TODO if req.assignee_type == "user" else req.status
     store = get_agent_board_store()
     assignee_name = req.assignee_name.strip()
     agent_config_id = None
@@ -1207,8 +1042,12 @@ async def create_board_task(
         config_solution_id, config_biz_role_id = _agent_config_solution(
             config, assignee_name
         )
-        solution_id = req.solution_id if req.solution_id is not None else config_solution_id
-        biz_role_id = req.biz_role_id if req.biz_role_id is not None else config_biz_role_id
+        solution_id = (
+            req.solution_id if req.solution_id is not None else config_solution_id
+        )
+        biz_role_id = (
+            req.biz_role_id if req.biz_role_id is not None else config_biz_role_id
+        )
     if req.session_id:
         engine = get_engine()
         session = engine.session_manager.index.get(req.session_id)
@@ -1302,8 +1141,12 @@ async def update_board_task(
         config_solution_id, config_biz_role_id = _agent_config_solution(
             config, assignee_name
         )
-        solution_id = req.solution_id if req.solution_id is not None else config_solution_id
-        biz_role_id = req.biz_role_id if req.biz_role_id is not None else config_biz_role_id
+        solution_id = (
+            req.solution_id if req.solution_id is not None else config_solution_id
+        )
+        biz_role_id = (
+            req.biz_role_id if req.biz_role_id is not None else config_biz_role_id
+        )
         updates["solution_id"] = solution_id
         updates["biz_role_id"] = biz_role_id
     else:
@@ -1441,7 +1284,9 @@ async def list_project_published_apps(
 
 
 @router.get("/projects/{project_id}/workspace-dirs")
-async def list_workspace_dirs(project_id: int, parent: str = "/root", user_id: str = Depends(get_current_user_id)):
+async def list_workspace_dirs(
+    project_id: int, parent: str = "/root", user_id: str = Depends(get_current_user_id)
+):
     """列出指定容器路径下的子目录，供导出文件选择器逐级浏览。"""
     project = _get_project_or_404(project_id, user_id)
     user_home = _resolve_user_home(user_id)
@@ -1453,20 +1298,40 @@ async def list_workspace_dirs(project_id: int, parent: str = "/root", user_id: s
             if not child.is_dir() or child.name.startswith("."):
                 continue
             rel = child.resolve().relative_to(user_home.resolve())
-            dirs.append({"name": child.name, "path": f"/root/{rel}", "is_project_root": child.resolve() == proj_resolved})
+            dirs.append(
+                {
+                    "name": child.name,
+                    "path": f"/root/{rel}",
+                    "is_project_root": child.resolve() == proj_resolved,
+                }
+            )
     return {"dirs": dirs, "parent": parent}
 
 
 @router.get("/projects/{project_id}/export")
-async def export_project(project_id: int, include_sessions: bool = True, workspace_paths: str = "", user_id: str = Depends(get_current_user_id)):
+async def export_project(
+    project_id: int,
+    include_sessions: bool = True,
+    workspace_paths: str = "",
+    user_id: str = Depends(get_current_user_id),
+):
     from starlette.responses import StreamingResponse as SSEResponse
+
     _get_project_or_404(project_id, user_id)
-    paths_list = [p.strip() for p in workspace_paths.split(",") if p.strip()] if workspace_paths else []
+    paths_list = (
+        [p.strip() for p in workspace_paths.split(",") if p.strip()]
+        if workspace_paths
+        else []
+    )
     return SSEResponse(
         export_project_sse(
-            engine=get_engine(), store=get_agent_board_store(), project_id=project_id,
-            user_id=user_id, include_sessions=include_sessions,
-            workspace_paths=paths_list, resolve_dir_path_fn=_resolve_user_home,
+            engine=get_engine(),
+            store=get_agent_board_store(),
+            project_id=project_id,
+            user_id=user_id,
+            include_sessions=include_sessions,
+            workspace_paths=paths_list,
+            resolve_dir_path_fn=_resolve_user_home,
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
@@ -1479,7 +1344,9 @@ async def download_export(token: str):
 
 
 @router.get("/projects/check-path")
-async def check_path_exists(path: str = "/root", user_id: str = Depends(get_current_user_id)):
+async def check_path_exists(
+    path: str = "/root", user_id: str = Depends(get_current_user_id)
+):
     """检查容器路径是否已存在。"""
     try:
         host_dir = _resolve_project_dir(path, _resolve_user_home(user_id))
@@ -1494,13 +1361,19 @@ async def preview_import(file: UploadFile):
 
 
 @router.post("/projects/import")
-async def do_import_project(file: UploadFile, request: Request, user_id: str = Depends(get_current_user_id)):
+async def do_import_project(
+    file: UploadFile, request: Request, user_id: str = Depends(get_current_user_id)
+):
     form = await request.form()
     dir_path = str(form.get("dir_path", "/root"))
     raw = str(form.get("workspace_dir_mapping", ""))
     ws_mapping = json.loads(raw) if raw else None
     return import_project(
-        engine=get_engine(), store=get_agent_board_store(), file=file,
-        dir_path=dir_path, user_id=user_id,
-        resolve_dir_path_fn=_resolve_user_home, workspace_dir_mapping=ws_mapping,
+        engine=get_engine(),
+        store=get_agent_board_store(),
+        file=file,
+        dir_path=dir_path,
+        user_id=user_id,
+        resolve_dir_path_fn=_resolve_user_home,
+        workspace_dir_mapping=ws_mapping,
     )

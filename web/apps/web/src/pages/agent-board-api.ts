@@ -1,8 +1,9 @@
 import { apiFetch, apiFetchText } from "@blade-hq/agent-kit/react"
 
 export interface AgentBoardRepoSyncResult {
-  repo_sync_state?: "ok" | "failed" | "skipped"
-  repo_sync_message?: string
+  state?: "updated" | "dirty" | "failed" | "missing"
+  head_sha?: string
+  message?: string
 }
 
 export interface AgentBoardDirEntry {
@@ -19,41 +20,44 @@ export interface AgentBoardFileContent {
 
 const API = "/api/agent-board"
 
-export async function fetchDirEntries(dirPath: string): Promise<AgentBoardDirEntry[]> {
-  const resp = await fetch(`${API}/ls/${encodeURIComponent(dirPath)}`)
-  if (!resp.ok) throw new Error("Failed to load directory")
-  return resp.json()
+export function fetchDirEntries(dirPath: string): Promise<AgentBoardDirEntry[]> {
+  return apiFetch(`${API}/ls/${encodeURIComponent(dirPath)}`)
 }
 
-export async function syncProjectRepo(projectId: string): Promise<AgentBoardRepoSyncResult> {
-  const resp = await fetch(`${API}/projects/${projectId}/sync-repo`, { method: "POST" })
-  if (!resp.ok) {
-    const detail = await resp.text().catch(() => "")
-    throw new Error(detail || "Failed to sync repository")
-  }
-  return resp.json()
+export function syncProjectRepo(projectId: string): Promise<AgentBoardRepoSyncResult> {
+  return apiFetch(`${API}/projects/${projectId}/sync-repo`, { method: "POST" })
 }
 
-export async function fetchProjectFile(
+export function fetchProjectFile(
   projectId: string,
   filePath: string,
 ): Promise<AgentBoardFileContent> {
-  const resp = await fetch(`${API}/projects/${projectId}/files/${encodeURIComponent(filePath)}`)
-  if (!resp.ok) throw new Error("Failed to load file")
-  return resp.json()
+  return apiFetch(`${API}/projects/${projectId}/files/${encodeURIComponent(filePath)}`)
 }
 
-export async function fetchSessionDirEntries(sessionId: string, dirPath: string): Promise<AgentBoardDirEntry[]> {
-  return apiFetch<AgentBoardDirEntry[]>(`/api/sessions/${sessionId}/ls/${encodeURIComponent(dirPath)}`)
+export function fetchSessionDirEntries(
+  sessionId: string,
+  dirPath: string,
+): Promise<AgentBoardDirEntry[]> {
+  return apiFetch(`/api/sessions/${sessionId}/ls/${encodeURIComponent(dirPath)}`)
 }
 
-export async function fetchSessionFile(sessionId: string, filePath: string): Promise<AgentBoardFileContent> {
+export async function fetchSessionFile(
+  sessionId: string,
+  filePath: string,
+): Promise<AgentBoardFileContent> {
   const name = filePath.split("/").filter(Boolean).at(-1) ?? filePath
-  const content = await apiFetchText(`/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}`)
+  const content = await apiFetchText(
+    `/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}`,
+  )
   return { path: filePath, name, content }
 }
 
-export async function saveSessionFile(sessionId: string, filePath: string, content: string): Promise<void> {
+export async function saveSessionFile(
+  sessionId: string,
+  filePath: string,
+  content: string,
+): Promise<void> {
   await apiFetch(`/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -61,47 +65,63 @@ export async function saveSessionFile(sessionId: string, filePath: string, conte
   })
 }
 
-export interface AgentBoardPullRequest {
-  number: number
-  title: string
-  state: "open" | "closed" | "merged" | string
-  url: string
-  author: string
-  head_branch: string
-  base_branch: string
-  mergeable: boolean | null
+export interface AgentBoardChangeCommit {
+  sha: string
+  author_name: string
+  author_email: string
   created_at: string
-  updated_at: string
-  merged_at: string
-  task_id: number | null
+  message: string
+}
+
+export interface AgentBoardChange {
+  id: number
+  task_id: number
   task_title: string
   task_status: string
   assignee_name: string
+  branch: string
+  base_sha: string
+  head_sha: string
+  revision: number
+  lifecycle: "review" | "merged" | "closed"
+  mergeability: "clean" | "conflict" | "unknown"
+  merge_requested: boolean
+  commits: AgentBoardChangeCommit[]
+  created_at: string
+  updated_at: string
 }
-export interface AgentBoardPullRequestList {
-  items: AgentBoardPullRequest[]
+
+export interface AgentBoardChangeList {
+  items: AgentBoardChange[]
   default_branch: string
+  main_sha: string
 }
 
-
-export async function fetchProjectPullRequests(projectId: string): Promise<AgentBoardPullRequestList> {
-  const resp = await fetch(`${API}/projects/${projectId}/pull-requests`)
-  if (!resp.ok) throw new Error("Failed to load pull requests")
-  return resp.json()
+export function fetchProjectChanges(projectId: string): Promise<AgentBoardChangeList> {
+  return apiFetch(`${API}/projects/${projectId}/changes`)
 }
 
-export async function fetchProjectPullRequestDiff(projectId: string, number: number): Promise<string> {
-  const resp = await fetch(`${API}/projects/${projectId}/pull-requests/${number}/diff`)
-  if (!resp.ok) throw new Error("Failed to load pull request diff")
-  const data: { diff: string } = await resp.json()
+export async function fetchProjectChangeDiff(
+  projectId: string,
+  taskId: number,
+): Promise<string> {
+  const data = await apiFetch<{ diff: string }>(
+    `${API}/projects/${projectId}/changes/${taskId}/diff`,
+  )
   return data.diff
 }
 
-export async function mergeProjectPullRequest(projectId: string, number: number): Promise<void> {
-  const resp = await fetch(`${API}/projects/${projectId}/pull-requests/${number}/merge`, { method: "POST" })
-  if (!resp.ok) {
-    const payload = await resp.json().catch(() => null)
-    const detail = typeof payload?.detail === "string" ? payload.detail : ""
-    throw new Error(detail || "Failed to merge pull request")
-  }
+export function requestProjectChangeMerge(
+  projectId: string,
+  taskId: number,
+): Promise<{ state: "queued" | "delivered" | "merged" }> {
+  return apiFetch(`${API}/projects/${projectId}/changes/${taskId}/merge`, { method: "POST" })
+}
+
+export function closeProjectChange(projectId: string, taskId: number): Promise<void> {
+  return apiFetch(`${API}/projects/${projectId}/changes/${taskId}/close`, { method: "POST" })
+}
+
+export function restoreProjectChange(projectId: string, taskId: number): Promise<void> {
+  return apiFetch(`${API}/projects/${projectId}/changes/${taskId}/restore`, { method: "POST" })
 }
