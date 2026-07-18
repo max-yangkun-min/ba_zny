@@ -8,7 +8,6 @@ export interface AppDevBoardProject {
   name: string
   description: string
   dir_path: string
-  gitea_repo: string
 }
 
 export async function fetchAppDevBoardProject(sessionId: string): Promise<AppDevBoardProject> {

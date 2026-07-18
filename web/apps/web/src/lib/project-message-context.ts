@@ -1,9 +1,9 @@
 import type { MessageContent, MessageContentPart } from "@blade-hq/agent-kit/react"
 
 export interface ProjectMessageContext {
+  id?: number | null
   name?: string | null
   description?: string | null
-  gitea_repo?: string | null
 }
 
 function normalizeText(value?: string | null) {
@@ -17,12 +17,11 @@ export function prependProjectContextToMessage(
 ): MessageContent {
   const name = normalizeText(project?.name)
   const description = normalizeText(project?.description)
-  const repo = normalizeText(project?.gitea_repo)
   const projectContext = [
     ...(projectId ? [`项目 ID：${projectId}`] : []),
     `项目名称：${name}`,
     `项目描述：${description}`,
-    ...(repo ? [`Gitea 仓库：${repo}`] : []),
+    ...(project?.id ? [`本地代码源：file:///root/projects/.repos/p-${project.id}.git`] : []),
   ].join("\n")
 
   const prefixPart: MessageContentPart = { type: "text", text: projectContext }

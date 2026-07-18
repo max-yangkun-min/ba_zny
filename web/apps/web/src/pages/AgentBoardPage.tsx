@@ -1,8 +1,8 @@
 import { apiFetchResponse } from "@blade-hq/agent-kit/react"
 import { AgentBoardHeader } from "@/components/layout/AgentBoardHeader"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Check, ChevronRight, Folder, FolderOpen, Loader2, Pencil, Trash2, X } from "lucide-react"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { ChevronRight, Folder, FolderOpen, Pencil, Trash2, X } from "lucide-react"
+import { useCallback, useMemo, useState } from "react"
 import { useLocation } from "wouter"
 
 const API = "/api/agent-board"
@@ -15,7 +15,6 @@ interface AgentBoardProject {
   description: string
   dir_path: string
   create_mode: string
-  gitea_repo: string
   status: "running" | "pending" | "stopped"
   created_at: string
   updated_at: string
@@ -37,18 +36,16 @@ async function fetchProjects(): Promise<AgentBoardProject[]> {
 interface CreatePayload {
   name: string
   description: string
-  dir_path: string
   create_mode: string
-  gitea_repo?: string
+  source_path?: string
 }
 
 async function createProject(payload: CreatePayload): Promise<AgentBoardProject> {
   const formData = new FormData()
   formData.append("name", payload.name)
   formData.append("description", payload.description)
-  formData.append("dir_path", payload.dir_path)
   formData.append("create_mode", payload.create_mode)
-  if (payload.gitea_repo) formData.append("gitea_repo", payload.gitea_repo)
+  if (payload.source_path) formData.append("source_path", payload.source_path)
   const resp = await apiFetchResponse(`${API}/projects`, { method: "POST", body: formData })
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({ detail: "创建失败" }))
@@ -77,22 +74,6 @@ async function listDir(dirPath: string): Promise<DirEntry[]> {
   return resp.json()
 }
 
-interface ValidateRepoResult {
-  ok: boolean
-  error: string
-  repo_name: string
-}
-
-async function validateRepo(repoUrl: string): Promise<ValidateRepoResult> {
-  const resp = await apiFetchResponse(`${API}/validate-repo`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ repo_url: repoUrl }),
-  })
-  if (!resp.ok) return { ok: false, error: "请求失败", repo_name: "" }
-  return resp.json()
-}
-
 // ── Shared constants ───────────────────────────────────────────────────────
 
 const PROJECT_COLORS = [
@@ -115,15 +96,6 @@ const STATUS_MAP: Record<string, { label: string; className: string }> = {
     label: "已停止",
     className: "border-[hsl(var(--border))] bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]",
   },
-}
-
-function nameToFolderName(name: string): string {
-  return name
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, "-")
-    .replace(/[^\w\u4e00-\u9fff-]/g, "")
-    .slice(0, 60)
 }
 
 // ── Shared UI atoms ────────────────────────────────────────────────────────
@@ -273,18 +245,6 @@ function DirPicker({
   )
 }
 
-/** Hook: query the dir listing for a path to check if a child name exists. */
-function useDirConflict(parentDir: string, childName: string): boolean {
-  const dirQuery = useQuery({
-    queryKey: ["agent-board", "ls", parentDir],
-    queryFn: () => listDir(parentDir),
-  })
-  return useMemo(
-    () => !!childName && (dirQuery.data ?? []).some((e) => e.name === childName),
-    [childName, dirQuery.data],
-  )
-}
-
 // ── Create dialog: blank ───────────────────────────────────────────────────
 
 function CreateBlankDialog({
@@ -296,17 +256,7 @@ function CreateBlankDialog({
 }) {
   const [name, setName] = useState("")
   const [description, setDescription] = useState("")
-  const [parentDir, setParentDir] = useState("/root")
-  const [folderName, setFolderName] = useState("")
-  const [folderEdited, setFolderEdited] = useState(false)
   const [error, setError] = useState("")
-
-  const autoFolder = useMemo(() => nameToFolderName(name), [name])
-  const effectiveFolder = folderEdited ? folderName : autoFolder
-  const fullPath = `${parentDir}/${effectiveFolder}`
-
-  // Conflict: check if effectiveFolder already exists in parentDir's listing (same query, react-query dedupes)
-  const conflict = useDirConflict(parentDir, effectiveFolder)
 
   const createMutation = useMutation({
     mutationFn: createProject,
@@ -314,7 +264,7 @@ function CreateBlankDialog({
     onError: (e: Error) => setError(e.message),
   })
 
-  const canSubmit = name.trim().length > 0 && effectiveFolder.length > 0 && !conflict && !createMutation.isPending
+  const canSubmit = name.trim().length > 0 && !createMutation.isPending
 
   return (
     <DialogShell title="新建" onClose={onClose}>
@@ -340,19 +290,6 @@ function CreateBlankDialog({
           />
         </label>
 
-        <div>
-          <span className={labelClass}>选择存放位置</span>
-          <DirPicker
-            currentPath={parentDir}
-            onSelect={setParentDir}
-            folderSuffix={effectiveFolder}
-            onFolderSuffixChange={(v) => {
-              setFolderEdited(true)
-              setFolderName(v)
-            }}
-            onBrowseChange={setParentDir}
-          />
-        </div>
       </div>
 
       {error ? <p className="mt-3 text-xs text-[hsl(var(--destructive))]">{error}</p> : null}
@@ -369,7 +306,6 @@ function CreateBlankDialog({
             createMutation.mutate({
               name: name.trim(),
               description: description.trim(),
-              dir_path: fullPath,
               create_mode: "blank",
             })
           }
@@ -407,7 +343,20 @@ function CreateLocalDialog({
     onError: (e: Error) => setError(e.message),
   })
 
-  const canSubmit = name.trim().length > 0 && selectedDir.length > 0 && !createMutation.isPending
+  const normalizedDir = selectedDir.replace(/\/+$/, "") || "/"
+  const managedRoot = "/root/projects"
+  const sourceIsTooBroad =
+    normalizedDir === managedRoot ||
+    managedRoot.startsWith(normalizedDir === "/" ? "/" : `${normalizedDir}/`)
+  const sourceIsManagedInternal =
+    normalizedDir === `${managedRoot}/.repos` ||
+    normalizedDir.startsWith(`${managedRoot}/.repos/`)
+  const sourceIsInvalid = sourceIsTooBroad || sourceIsManagedInternal
+  const canSubmit =
+    name.trim().length > 0 &&
+    selectedDir.length > 0 &&
+    !sourceIsInvalid &&
+    !createMutation.isPending
 
   return (
     <DialogShell title="从本地目录新建" onClose={onClose}>
@@ -437,10 +386,16 @@ function CreateLocalDialog({
           <span className={labelClass}>选择已有目录</span>
           <DirPicker currentPath="/root" onSelect={handleDirSelect} />
           {selectedDir ? (
-            <p className="mt-1.5 flex items-center gap-1.5 text-xs text-[hsl(var(--primary))]">
-              <FolderOpen size={13} />
-              {selectedDir}
-            </p>
+            sourceIsInvalid ? (
+              <p className="mt-1.5 text-xs text-[hsl(var(--destructive))]">
+                请选择具体的项目目录，不能选择项目管理目录或内部代码源。
+              </p>
+            ) : (
+              <p className="mt-1.5 flex items-center gap-1.5 text-xs text-[hsl(var(--primary))]">
+                <FolderOpen size={13} />
+                {selectedDir}
+              </p>
+            )
           ) : null}
         </div>
       </div>
@@ -459,8 +414,8 @@ function CreateLocalDialog({
             createMutation.mutate({
               name: name.trim(),
               description: description.trim(),
-              dir_path: selectedDir,
               create_mode: "local",
+              source_path: selectedDir,
             })
           }
         >
@@ -472,191 +427,6 @@ function CreateLocalDialog({
 }
 
 // ── Collapsible clone location ──────────────────────────────────────────────
-
-// ── Create dialog: gitea ───────────────────────────────────────────────────
-
-function looksLikeRepoUrl(url: string): boolean {
-  const s = url.trim()
-  return /^https?:\/\/.+\/.+/.test(s) || /^git@.+:.+/.test(s) || /^ssh:\/\/.+\/.+/.test(s)
-}
-
-function CreateGiteaDialog({
-  onClose,
-  onCreated,
-}: {
-  onClose: () => void
-  onCreated: (p: AgentBoardProject) => void | Promise<void>
-}) {
-  const [repoUrl, setRepoUrl] = useState("")
-  const [name, setName] = useState("")
-  const [description, setDescription] = useState("")
-  const [parentDir, setParentDir] = useState("/root")
-  const [folderName, setFolderName] = useState("")
-  const [folderEdited, setFolderEdited] = useState(false)
-  const [error, setError] = useState("")
-  const [repoStatus, setRepoStatus] = useState<"idle" | "checking" | "ok" | "error">("idle")
-  const [repoError, setRepoError] = useState("")
-  const [lastCheckedUrl, setLastCheckedUrl] = useState("")
-  const nameSetByValidation = useRef(false)
-
-  // Auto-validate with debounce when URL looks like a repo address
-  useEffect(() => {
-    const trimmed = repoUrl.trim()
-    if (!looksLikeRepoUrl(trimmed) || trimmed === lastCheckedUrl) return
-    setRepoStatus("idle")
-    const timer = setTimeout(() => {
-      setRepoStatus("checking")
-      setRepoError("")
-      void validateRepo(trimmed).then(
-        (result) => {
-          setLastCheckedUrl(trimmed)
-          if (result.ok) {
-            setRepoStatus("ok")
-            setRepoError("")
-            if (result.repo_name && (!name || nameSetByValidation.current)) {
-              setName(result.repo_name)
-              nameSetByValidation.current = true
-            }
-          } else {
-            setRepoStatus("error")
-            setRepoError(result.error)
-          }
-        },
-        () => {
-          setLastCheckedUrl(trimmed)
-          setRepoStatus("error")
-          setRepoError("验证请求失败")
-        },
-      )
-    }, 600)
-    return () => clearTimeout(timer)
-  }, [repoUrl, lastCheckedUrl, name])
-
-  const autoFolder = useMemo(() => {
-    const trimmed = repoUrl.trim()
-    const m = trimmed.match(/[/:]([^/]+?)(?:\.git)?$/)
-    return m?.[1] ?? ""
-  }, [repoUrl])
-
-  const effectiveFolder = folderEdited ? folderName : autoFolder
-  const fullPath = `${parentDir}/${effectiveFolder || "repo"}`
-
-  const conflict = useDirConflict(parentDir, effectiveFolder)
-
-  const urlChanged = repoUrl.trim() !== lastCheckedUrl
-  const showStatus = !urlChanged ? repoStatus : repoStatus === "checking" ? "checking" : "idle"
-
-  const createMutation = useMutation({
-    mutationFn: createProject,
-    onSuccess: onCreated,
-    onError: (e: Error) => setError(e.message),
-  })
-
-  const canSubmit =
-    name.trim().length > 0 &&
-    effectiveFolder.length > 0 &&
-    !conflict &&
-    showStatus === "ok" &&
-    !createMutation.isPending
-
-  return (
-    <DialogShell title="从 Gitea repo 新建" onClose={onClose}>
-      <div className="grid gap-4">
-        <label className="block">
-          <span className={labelClass}>项目名称</span>
-          <input
-            className={inputClass}
-            value={name}
-            onChange={(e) => {
-              setName(e.target.value)
-              nameSetByValidation.current = false
-            }}
-            placeholder="从仓库名自动填充"
-          />
-        </label>
-
-        <label className="block">
-          <span className={labelClass}>描述</span>
-          <textarea
-            rows={2}
-            className={inputClass}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="工作描述，如：修复 XX 系统的问题"
-          />
-        </label>
-
-        <div>
-          <span className={labelClass}>仓库地址</span>
-          <input
-            className={inputClass}
-            value={repoUrl}
-            onChange={(e) => setRepoUrl(e.target.value)}
-            placeholder="http://192.168.130.23:3000/org/repo.git 或 git@host:org/repo.git"
-          />
-          {showStatus === "checking" ? (
-            <p className="mt-1.5 flex items-center gap-1 text-xs text-[hsl(var(--muted-foreground))]">
-              <Loader2 size={13} className="animate-spin" />
-              验证中...
-            </p>
-          ) : null}
-          {showStatus === "ok" ? (
-            <p className="mt-1.5 flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400">
-              <Check size={13} />
-              仓库可访问
-            </p>
-          ) : null}
-          {showStatus === "error" ? (
-            <p className="mt-1.5 text-xs text-[hsl(var(--destructive))]">{repoError}</p>
-          ) : null}
-        </div>
-
-        <div>
-          <span className={labelClass}>克隆到位置</span>
-          <DirPicker
-            currentPath={parentDir}
-            onSelect={setParentDir}
-            folderSuffix={effectiveFolder}
-            onFolderSuffixChange={(v) => {
-              setFolderEdited(true)
-              setFolderName(v)
-            }}
-            onBrowseChange={setParentDir}
-          />
-          {conflict ? (
-            <p className="mt-1.5 text-xs text-[hsl(var(--destructive))]">
-              目录 {effectiveFolder} 已存在，请修改文件夹名称
-            </p>
-          ) : null}
-        </div>
-      </div>
-
-      {error ? <p className="mt-3 text-xs text-[hsl(var(--destructive))]">{error}</p> : null}
-
-      <div className="mt-5 flex items-center justify-end gap-2">
-        <button type="button" className={btnCancel} onClick={onClose}>
-          取消
-        </button>
-        <button
-          type="button"
-          className={btnPrimary}
-          disabled={!canSubmit}
-          onClick={() =>
-            createMutation.mutate({
-              name: name.trim(),
-              description: description.trim(),
-              dir_path: fullPath,
-              create_mode: "gitea",
-              gitea_repo: repoUrl.trim(),
-            })
-          }
-        >
-          {createMutation.isPending ? "克隆并创建..." : "确认创建"}
-        </button>
-      </div>
-    </DialogShell>
-  )
-}
 
 // ── Dialog shell ───────────────────────────────────────────────────────────
 
@@ -690,7 +460,7 @@ function DialogShell({
 
 // ── Main page ──────────────────────────────────────────────────────────────
 
-type CreateMode = "blank" | "local" | "gitea" | null
+type CreateMode = "blank" | "local" | null
 
 export function AgentBoardPage() {
   const queryClient = useQueryClient()
@@ -752,10 +522,10 @@ export function AgentBoardPage() {
               <p className="text-[13px] text-[hsl(var(--muted-foreground))]">创建工作空间后直接进入项目</p>
             </div>
             <span className="rounded-full border border-[hsl(var(--primary))]/25 bg-[hsl(var(--primary))]/10 px-2.5 py-1 text-xs font-semibold text-[hsl(var(--primary))]">
-              3 种入口
+              2 种入口
             </span>
           </div>
-          <div className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-2">
             <button
               type="button"
               className="flex flex-col rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 text-left transition hover:-translate-y-px hover:border-[hsl(var(--primary))]/60 hover:shadow-lg"
@@ -788,21 +558,6 @@ export function AgentBoardPage() {
               </div>
             </button>
 
-            <button
-              type="button"
-              className="flex flex-col rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-5 text-left transition hover:-translate-y-px hover:border-[hsl(var(--primary))]/60 hover:shadow-lg"
-              onClick={() => setCreateMode("gitea")}
-            >
-              <div className="mb-4 flex w-full items-center justify-between">
-                <span className="grid h-10 w-10 place-items-center rounded-full bg-violet-500/10 text-sm font-extrabold text-violet-600 dark:bg-violet-600 dark:text-white">G</span>
-                <span className="rounded-full border border-violet-500/25 bg-violet-500/10 px-2.5 py-1 text-xs font-semibold text-violet-700 dark:text-violet-400">P2</span>
-              </div>
-              <p className="text-lg font-extrabold">从 Gitea repo 新建</p>
-              <p className="mt-1.5 text-[13px] leading-relaxed text-[hsl(var(--muted-foreground))]">克隆远端仓库到本地目录，自动关联 repo。</p>
-              <div className="mt-auto flex flex-wrap gap-1.5 pt-5">
-                <span className="rounded-full border border-violet-500/25 bg-violet-500/10 px-2.5 py-1 text-xs font-semibold text-violet-700 dark:text-violet-400">clone</span>
-              </div>
-            </button>
           </div>
         </div>
 
@@ -893,7 +648,6 @@ export function AgentBoardPage() {
       {/* Create dialogs */}
       {createMode === "blank" ? <CreateBlankDialog onClose={() => setCreateMode(null)} onCreated={handleCreated} /> : null}
       {createMode === "local" ? <CreateLocalDialog onClose={() => setCreateMode(null)} onCreated={handleCreated} /> : null}
-      {createMode === "gitea" ? <CreateGiteaDialog onClose={() => setCreateMode(null)} onCreated={handleCreated} /> : null}
 
       {/* Edit dialog */}
       {editingId !== null ? (

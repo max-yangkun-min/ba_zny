@@ -33,10 +33,7 @@ class AgentBoardProject:
     name: str
     description: str
     dir_path: str
-    create_mode: str  # "blank" | "local" | "gitea"
-    gitea_repo: str
-    gitea_host: str
-    gitea_pat: str
+    create_mode: str  # "blank" | "local"
     status: str  # "running" | "pending" | "stopped"
     created_at: str
     updated_at: str

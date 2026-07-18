@@ -18,9 +18,6 @@ def _project(*, description: str) -> AgentBoardProject:
         description=description,
         dir_path="/root/projects/p-8",
         create_mode="blank",
-        gitea_repo="",
-        gitea_host="",
-        gitea_pat="",
         status="pending",
         created_at="2026-07-17T00:00:00Z",
         updated_at="2026-07-17T00:00:00Z",
@@ -79,7 +76,7 @@ def test_internal_bootstrap_history_projects_back_to_user_input() -> None:
 - project_id: 8
 - 项目名称: 航母打击规划
 - 项目描述: 分析上传资料并生成规划
-- 当前 Gitea repo: 未配置
+- 本地代码源: file:///root/projects/.repos/p-8.git
 
 第一步必须直接执行 `blade skill use agent_board`。
 项目仓库初始化必须使用一条命令完成：`bootstrap_project.sh`。

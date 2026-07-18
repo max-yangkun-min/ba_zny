@@ -1,64 +1,23 @@
 package cmd
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
 
-func TestKanbanProjectUpdateWritesRepo(t *testing.T) {
-	var gotMethod string
-	var gotPath string
-	var body map[string]any
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotMethod = r.Method
-		gotPath = r.URL.Path
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Fatal(err)
-		}
-		writeJSON(t, w, kanbanProject{
-			ID:        4,
-			Name:      "住宿登记 3",
-			DirPath:   "/root/住宿登记-3",
-			GiteaRepo: "http://host.docker.internal:3000/ly/accommodation-registration-3.git",
-			Status:    "pending",
-		})
-	}))
-	defer server.Close()
-
-	out, err := runRootForTest(t, server.URL,
-		"kanban", "project", "update",
-		"--project-id", "4",
-		"--gitea-repo", " http://host.docker.internal:3000/ly/accommodation-registration-3.git ",
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if gotMethod != http.MethodPatch || gotPath != "/api/agent-board/projects/4" {
-		t.Fatalf("request = %s %s", gotMethod, gotPath)
-	}
-	if body["gitea_repo"] != "http://host.docker.internal:3000/ly/accommodation-registration-3.git" {
-		t.Fatalf("body = %#v", body)
-	}
-	if !strings.Contains(out, "Gitea Repo") || !strings.Contains(out, "accommodation-registration-3.git") {
-		t.Fatalf("unexpected output:\n%s", out)
-	}
-}
-
-func TestKanbanProjectGetReadsRepo(t *testing.T) {
+func TestKanbanProjectGetShowsLocalGit(t *testing.T) {
 	var gotMethod string
 	var gotPath string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotMethod = r.Method
 		gotPath = r.URL.Path
 		writeJSON(t, w, kanbanProject{
-			ID:        4,
-			Name:      "住宿登记 3",
-			DirPath:   "/root/住宿登记-3",
-			GiteaRepo: "ly/accommodation-registration-3",
-			Status:    "pending",
+			ID:      4,
+			Name:    "住宿登记 3",
+			DirPath: "/root/住宿登记-3",
+			Status:  "pending",
 		})
 	}))
 	defer server.Close()
@@ -70,7 +29,7 @@ func TestKanbanProjectGetReadsRepo(t *testing.T) {
 	if gotMethod != http.MethodGet || gotPath != "/api/agent-board/projects/4" {
 		t.Fatalf("request = %s %s", gotMethod, gotPath)
 	}
-	if !strings.Contains(out, "ly/accommodation-registration-3") {
+	if !strings.Contains(out, "file:///root/projects/.repos/p-4.git") {
 		t.Fatalf("unexpected output:\n%s", out)
 	}
 }
@@ -82,11 +41,10 @@ func TestKanbanProjectCurrentUsesSessionID(t *testing.T) {
 		gotMethod = r.Method
 		gotPath = r.URL.Path
 		writeJSON(t, w, kanbanProject{
-			ID:        7,
-			Name:      "Vibe App",
-			DirPath:   "/root/智能助手工作空间/sess-1",
-			GiteaRepo: "ly/vibe-app",
-			Status:    "pending",
+			ID:      7,
+			Name:    "Vibe App",
+			DirPath: "/root/智能助手工作空间/sess-1",
+			Status:  "pending",
 		})
 	}))
 	defer server.Close()
@@ -99,12 +57,12 @@ func TestKanbanProjectCurrentUsesSessionID(t *testing.T) {
 	if gotMethod != http.MethodGet || gotPath != "/api/agent-board/sessions/sess-1/board-project" {
 		t.Fatalf("request = %s %s", gotMethod, gotPath)
 	}
-	if !strings.Contains(out, "看板项目 #7") || !strings.Contains(out, "ly/vibe-app") {
+	if !strings.Contains(out, "看板项目 #7") || !strings.Contains(out, "p-7.git") {
 		t.Fatalf("unexpected output:\n%s", out)
 	}
 }
 
-func TestKanbanProjectCurrentSuggestsBootstrapWhenRepoMissing(t *testing.T) {
+func TestKanbanProjectCurrentShowsIdempotentBootstrap(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(t, w, kanbanProject{
 			ID:      7,
@@ -120,7 +78,7 @@ func TestKanbanProjectCurrentSuggestsBootstrapWhenRepoMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "Next: bash .agents/skills/agent_board/scripts/bootstrap_project.sh --project-id 7") {
+	if !strings.Contains(out, "Bootstrap: bash .agents/skills/agent_board/scripts/bootstrap_project.sh --project-id 7") {
 		t.Fatalf("unexpected output:\n%s", out)
 	}
 }

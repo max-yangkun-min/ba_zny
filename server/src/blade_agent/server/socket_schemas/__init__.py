@@ -174,7 +174,6 @@ class AsrClosed(_AllowExtraModel):
 
 class FactoryProjectCreated(_AllowExtraModel):
     project_name: str
-    gitea_repo: str = ""
     source_session_id: str
     client_request_id: str = ""
 

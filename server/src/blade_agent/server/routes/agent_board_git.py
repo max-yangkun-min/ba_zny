@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from blade_agent.server.auth import UserDB
+from blade_agent.host.agent_board.local_git import LocalGitError, LocalProjectRepository
+from blade_agent.host.agent_board.models import AgentBoardTaskStatus
 
-from ..deps import get_current_user_id, get_user_db
+from ..deps import get_agent_board_store, get_current_user_id
 from .agent_board import (
-    _ensure_origin,
-    _get_git_password,
-    _git_auth_env,
+    emit_board_task_changed,
     _is_git_worktree,
     _parse_porcelain_status,
     _resolve_project_file_path,
@@ -100,12 +101,11 @@ async def get_project_git_status(
     if not project_root.exists() or not project_root.is_dir():
         raise HTTPException(404, "项目目录不存在")
 
-    db_repo = getattr(project, "gitea_repo", "").strip()
     if not await _is_git_worktree(project_root):
         return {
             "is_git": False,
-            "has_project_repo": bool(db_repo),
-            "project_repo": db_repo,
+            "has_project_repo": False,
+            "project_repo": "",
             "branch": "",
             "remote_url": "",
             "changes": [],
@@ -121,12 +121,10 @@ async def get_project_git_status(
         project_root, "status", "--porcelain=v1", timeout=10
     )
     remote_url = remote_url.strip()
-    has_project_repo = bool(db_repo) or bool(remote_url)
-
     return {
         "is_git": True,
-        "has_project_repo": has_project_repo,
-        "project_repo": db_repo or remote_url,
+        "has_project_repo": True,
+        "project_repo": remote_url,
         "branch": branch or "HEAD",
         "remote_url": remote_url,
         "changes": _parse_porcelain_status(status_output),
@@ -138,15 +136,15 @@ async def init_project_git(
     project_id: int,
     user_id: str = Depends(get_current_user_id),
 ):
-    project, _, project_root = _resolve_project_root(project_id, user_id)
+    project, user_home, project_root = _resolve_project_root(project_id, user_id)
     if not project_root.exists() or not project_root.is_dir():
         raise HTTPException(404, "项目目录不存在")
-    if not await _is_git_worktree(project_root):
-        await _run_git(project_root, "init", timeout=10)
-    repo_url = getattr(project, "gitea_repo", "").strip()
-    if repo_url:
-        await _ensure_origin(project_root, repo_url)
-    return {"ok": True}
+    repository = LocalProjectRepository.for_project(user_home, project_root, project.id)
+    try:
+        result = await asyncio.to_thread(repository.bootstrap)
+    except LocalGitError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"ok": True, **result}
 
 
 @router.post("/projects/{project_id}/git/stage")
@@ -234,41 +232,39 @@ async def commit_and_push_project(
     project_id: int,
     req: CommitProjectRequest,
     user_id: str = Depends(get_current_user_id),
-    user_db: UserDB = Depends(get_user_db),
 ):
-    project, _, project_root = _resolve_project_root(project_id, user_id)
+    project, user_home, project_root = _resolve_project_root(project_id, user_id)
     if not await _is_git_worktree(project_root):
         raise HTTPException(400, "当前项目没有被 Git 管理")
-    repo_url = getattr(project, "gitea_repo", "").strip()
-    if not repo_url:
-        _, remote_url, _ = await _run_git(
-            project_root, "remote", "get-url", "origin", check=False, timeout=5
-        )
-        repo_url = remote_url.strip()
-    if not repo_url:
-        raise HTTPException(400, "项目没有绑定仓库，不能提交和推送")
     message = req.message.strip()
     if not message:
         raise HTTPException(422, "提交说明不能为空")
 
-    await _ensure_origin(project_root, repo_url)
     _, staged_output, _ = await _run_git(
         project_root, "diff", "--cached", "--name-only", timeout=10
     )
     if not staged_output:
         raise HTTPException(400, "没有已暂存的变更，请先添加变更")
 
-    await _run_git(
-        project_root,
-        "-c",
-        "user.name=git",
-        "-c",
-        "user.email=git@blade.local",
-        "commit",
-        "-m",
-        message,
-        timeout=30,
+    store = get_agent_board_store()
+    task = store.create_task(
+        project_id,
+        title=message,
+        description="由网页文件编辑器提交的代码变更",
+        status=AgentBoardTaskStatus.RUNNING,
+        assignee_type="user",
+        assignee_name="网页编辑器",
     )
-    env = _git_auth_env(repo_url, _get_git_password(user_id, user_db))
-    await _run_git(project_root, "push", "-u", "origin", "HEAD", env=env, timeout=60)
-    return {"ok": True}
+    repository = LocalProjectRepository.for_project(user_home, project_root, project.id)
+    try:
+        await asyncio.to_thread(repository.publish_staged_changes, task.id, message)
+    except LocalGitError as exc:
+        store.delete_task(task.id, project_id)
+        raise HTTPException(409, str(exc)) from exc
+    updated = store.update_task(task.id, project_id, status=AgentBoardTaskStatus.REVIEW)
+    if updated is not None:
+        from .agent_board_changes import record_task_revision
+
+        record_task_revision(project, updated)
+        await emit_board_task_changed(project_id, updated, "created")
+    return {"ok": True, "task_id": task.id, "branch": f"task/{task.id}"}

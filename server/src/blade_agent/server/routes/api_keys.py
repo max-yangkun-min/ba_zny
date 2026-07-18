@@ -42,7 +42,6 @@ class ApiKeyPublic(BaseModel):
     plaintext: str | None
     created_at: datetime
     last_used_at: datetime | None
-    # 只读行（如经 bo 经纪人下发的 GIT_ACCESS_TOKEN）：前端不给改名/撤销，只给复制。
     readonly: bool = False
 
 
@@ -79,9 +78,6 @@ async def list_api_keys(
     if not get_auth().config.oauth.mock:
         deps.ensure_user_pat(user_id, bearer_token=current_auth.token)
     items = [_to_public(item) for item in store.list_active(user_id)]
-    # 注：Gitea PAT 不再作为虚拟 GIT_ACCESS_TOKEN 行混进 API Keys 列表——它是 bo 经纪人
-    # 托管的 git 凭证，统一在「环境变量」面板以 GITEA_URL/GITEA_TOKEN 露出、并由 deps
-    # 自动注入沙盒；API Keys 只管用户自己的 key，避免同一密钥两处两名字的冗余。
     return items
 
 

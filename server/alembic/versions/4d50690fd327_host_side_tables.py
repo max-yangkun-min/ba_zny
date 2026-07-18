@@ -63,12 +63,9 @@ def upgrade() -> None:
     sa.Column('description', sa.Text(), server_default='', nullable=False),
     sa.Column('dir_path', sa.Text(), server_default='', nullable=False),
     sa.Column('create_mode', sa.Text(), server_default='blank', nullable=False),
-    sa.Column('gitea_repo', sa.Text(), server_default='', nullable=False),
     sa.Column('status', sa.Text(), server_default='pending', nullable=False),
     sa.Column('created_at', sa.Text(), nullable=False),
     sa.Column('updated_at', sa.Text(), nullable=False),
-    sa.Column('gitea_host', sa.Text(), server_default='', nullable=False),
-    sa.Column('gitea_pat', sa.Text(), server_default='', nullable=False),
     sa.PrimaryKeyConstraint('id')
     )
     op.create_index('idx_agent_board_project_user_created', 'agent_board_project', ['user_id', 'created_at'], unique=False)

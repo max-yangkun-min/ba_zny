@@ -21,7 +21,7 @@ def test_agent_board_schema_does_not_rename_legacy_tables(tmp_path: Path) -> Non
                 description   TEXT NOT NULL DEFAULT '',
                 dir_path      TEXT NOT NULL DEFAULT '',
                 create_mode   TEXT NOT NULL DEFAULT 'blank',
-                gitea_repo    TEXT NOT NULL DEFAULT '',
+                source_repo   TEXT NOT NULL DEFAULT '',
                 status        TEXT NOT NULL DEFAULT 'pending',
                 created_at    TEXT NOT NULL,
                 updated_at    TEXT NOT NULL
@@ -31,7 +31,7 @@ def test_agent_board_schema_does_not_rename_legacy_tables(tmp_path: Path) -> Non
         conn.execute(
             f"""
             INSERT INTO {legacy_prefix}_project
-                (user_id, name, description, dir_path, create_mode, gitea_repo, status, created_at, updated_at)
+                (user_id, name, description, dir_path, create_mode, source_repo, status, created_at, updated_at)
             VALUES ('u1', 'Legacy board', '', '', 'blank', '', 'pending', '2026-01-01', '2026-01-01')
             """
         )
