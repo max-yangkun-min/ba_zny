@@ -357,6 +357,8 @@ func extractTemplateZip(raw []byte, target string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	destinations := make([]string, 0, len(files))
+	createdDirs := make(map[string]struct{})
 	for _, item := range files {
 		destination := filepath.Join(root, item.rel)
 		if err := rejectSymlinkParents(root, filepath.Dir(destination)); err != nil {
@@ -367,17 +369,54 @@ func extractTemplateZip(raw []byte, target string) (int, error) {
 		} else if !os.IsNotExist(err) {
 			return 0, err
 		}
+		destinations = append(destinations, destination)
+		recordMissingTemplateDirs(root, filepath.Dir(destination), createdDirs)
 	}
-	for _, item := range files {
-		destination := filepath.Join(root, item.rel)
+	for index, item := range files {
+		destination := destinations[index]
 		if err := rejectSymlinkParents(root, filepath.Dir(destination)); err != nil {
+			rollbackTemplateExtraction(destinations[:index+1], createdDirs)
 			return 0, err
 		}
 		if err := extractTemplateFile(item.info, destination); err != nil {
+			rollbackTemplateExtraction(destinations[:index+1], createdDirs)
 			return 0, err
 		}
 	}
 	return len(files), nil
+}
+
+func recordMissingTemplateDirs(root, parent string, result map[string]struct{}) {
+	for current := parent; templatePathWithin(current, root); current = filepath.Dir(current) {
+		if _, err := os.Lstat(current); err == nil {
+			return
+		} else if !os.IsNotExist(err) {
+			return
+		}
+		result[current] = struct{}{}
+		if current == root {
+			return
+		}
+	}
+}
+
+func templatePathWithin(path, root string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
+func rollbackTemplateExtraction(destinations []string, createdDirs map[string]struct{}) {
+	for _, destination := range destinations {
+		_ = os.Remove(destination)
+	}
+	dirs := make([]string, 0, len(createdDirs))
+	for dir := range createdDirs {
+		dirs = append(dirs, dir)
+	}
+	sort.Slice(dirs, func(i, j int) bool { return len(dirs[i]) > len(dirs[j]) })
+	for _, dir := range dirs {
+		_ = os.Remove(dir)
+	}
 }
 
 func rejectSymlinkParents(root, parent string) error {

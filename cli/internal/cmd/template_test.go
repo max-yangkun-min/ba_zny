@@ -174,6 +174,28 @@ func TestExtractTemplateZipRejectsSymlinkedParent(t *testing.T) {
 	}
 }
 
+func TestExtractTemplateZipRollsBackPartialOutput(t *testing.T) {
+	target := t.TempDir()
+	keep := filepath.Join(target, "keep.txt")
+	if err := os.WriteFile(keep, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	archive := makeZipWithCorruptSecondFile(t)
+
+	if _, err := extractTemplateZip(archive, target); err == nil {
+		t.Fatal("expected corrupt archive to fail")
+	}
+	if _, err := os.Stat(filepath.Join(target, "created", "first.txt")); !os.IsNotExist(err) {
+		t.Fatalf("first extracted file was not rolled back: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "created")); !os.IsNotExist(err) {
+		t.Fatalf("created directory was not rolled back: %v", err)
+	}
+	if content, err := os.ReadFile(keep); err != nil || string(content) != "keep" {
+		t.Fatalf("pre-existing file changed: content=%q err=%v", content, err)
+	}
+}
+
 func chdirForTest(t *testing.T, dir string) {
 	t.Helper()
 	previous, err := os.Getwd()
@@ -207,4 +229,36 @@ func makeZip(t *testing.T, files map[string]string) []byte {
 		t.Fatal(err)
 	}
 	return buffer.Bytes()
+}
+
+func makeZipWithCorruptSecondFile(t *testing.T) []byte {
+	t.Helper()
+	var buffer bytes.Buffer
+	writer := zip.NewWriter(&buffer)
+	for _, item := range []struct {
+		name    string
+		content string
+	}{
+		{name: "created/first.txt", content: "first-file"},
+		{name: "created/second.txt", content: "unique-second-file-content"},
+	} {
+		header := &zip.FileHeader{Name: item.name, Method: zip.Store}
+		entry, err := writer.CreateHeader(header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := entry.Write([]byte(item.content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw := buffer.Bytes()
+	index := bytes.Index(raw, []byte("unique-second-file-content"))
+	if index < 0 {
+		t.Fatal("second file payload not found")
+	}
+	raw[index] ^= 0xff
+	return raw
 }

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import threading
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -420,10 +419,6 @@ class Engine(
         self._daemon_registry = daemon_registry
         self._daemon_store = daemon_store
         self._session_runtime_index = session_runtime_index
-        if self._skill_use_service is not None:
-            self._skill_use_service.set_session_skill_sync(
-                self._sync_daemon_session_skills_async
-            )
 
     def _prompt_builtin_skills_for_session(self, session_id: str) -> list[Any]:
         sri = getattr(self, "_session_runtime_index", None)
@@ -431,57 +426,6 @@ class Engine(
         if binding is not None and binding.runtime_type == "daemon":
             return []
         return list(self._builtin_skills)
-
-    async def _sync_daemon_session_skills_async(self, session_id: str) -> None:
-        sri = getattr(self, "_session_runtime_index", None)
-        registry = getattr(self, "_daemon_registry", None)
-        binding = sri.get(session_id) if sri is not None else None
-        if (
-            binding is None
-            or binding.runtime_type != "daemon"
-            or not binding.daemon_id
-            or registry is None
-        ):
-            return
-        from .daemon_skill_sync import sync_session_skills_to_daemon
-        from .paths import register_daemon_session_path
-
-        if binding.blade_home:
-            register_daemon_session_path(session_id, binding.blade_home)
-
-        await sync_session_skills_to_daemon(
-            daemon_registry=registry,
-            daemon_id=binding.daemon_id,
-            session_id=session_id,
-            workspace=self._session_manager.sandbox_workspace_for_session(session_id),
-        )
-
-    def sync_daemon_session_skills(self, session_id: str) -> None:
-        self._run_async_blocking(self._sync_daemon_session_skills_async(session_id))
-
-    @staticmethod
-    def _run_async_blocking(coro: Any) -> None:
-        """Run a short async bridge from sync engine APIs, including event-loop callers."""
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            asyncio.run(coro)
-            return
-
-        error: BaseException | None = None
-
-        def _runner() -> None:
-            nonlocal error
-            try:
-                asyncio.run(coro)
-            except BaseException as exc:
-                error = exc
-
-        thread = threading.Thread(target=_runner, daemon=True)
-        thread.start()
-        thread.join()
-        if error is not None:
-            raise error
 
     def ensure_daemon_session_path(self, session_id: str) -> None:
         """如果 session 绑定了 daemon，提前注册展示路径。"""

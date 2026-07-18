@@ -773,7 +773,6 @@ class EngineHelperMixin:
                 )
 
         self._skill_registry.invalidate_session_skills(skill_root)
-        self.sync_daemon_session_skills(session_id)
 
         return {
             "copied": len(copied_dirs),
