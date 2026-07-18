@@ -6,6 +6,7 @@ import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session, sessionmaker
@@ -30,6 +31,18 @@ from .models import (
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _sanitize_repo_url_for_record(repo_url: str) -> str:
+    parsed = urlsplit(repo_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.username:
+        return repo_url
+    host = parsed.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    if parsed.port is not None:
+        host = f"{host}:{parsed.port}"
+    return urlunsplit((parsed.scheme, host, parsed.path, parsed.query, parsed.fragment))
 
 
 _PROJECT_COLUMNS = (
@@ -260,23 +273,32 @@ class AgentBoardStore:
                     "source_repo_url TEXT NOT NULL DEFAULT ''"
                 )
             if added_code_source and "gitea_repo" in project_columns:
-                host_expr = (
-                    "CASE WHEN trim(gitea_host) <> '' "
-                    "THEN rtrim(gitea_host, '/') || '/' ELSE '' END"
-                    if "gitea_host" in project_columns
-                    else "''"
+                selected = "id, gitea_repo"
+                if "gitea_host" in project_columns:
+                    selected += ", gitea_host"
+                rows = list(
+                    conn.exec_driver_sql(
+                        f"SELECT {selected} FROM agent_board_project "
+                        "WHERE trim(gitea_repo) <> ''"
+                    ).mappings()
                 )
-                conn.exec_driver_sql(
-                    "UPDATE agent_board_project SET code_source='gitea', "
-                    "source_repo_url=CASE "
-                    "WHEN trim(gitea_repo) LIKE 'http://%' "
-                    "OR trim(gitea_repo) LIKE 'https://%' "
-                    "OR trim(gitea_repo) LIKE 'ssh://%' "
-                    "OR trim(gitea_repo) LIKE 'git@%' "
-                    "THEN trim(gitea_repo) "
-                    f"ELSE {host_expr} || trim(gitea_repo) END "
-                    "WHERE trim(gitea_repo) <> ''"
-                )
+                for row in rows:
+                    repo = str(row["gitea_repo"] or "").strip()
+                    absolute = repo.startswith(
+                        ("http://", "https://", "ssh://", "git@")
+                    )
+                    host = str(row.get("gitea_host") or "").strip().rstrip("/")
+                    source_url = repo if absolute or not host else f"{host}/{repo}"
+                    conn.execute(
+                        sa.text(
+                            "UPDATE agent_board_project SET code_source='gitea', "
+                            "source_repo_url=:source_url WHERE id=:project_id"
+                        ),
+                        {
+                            "source_url": _sanitize_repo_url_for_record(source_url),
+                            "project_id": row["id"],
+                        },
+                    )
             if "is_favorite" not in project_columns:
                 conn.exec_driver_sql(
                     "ALTER TABLE agent_board_project ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0"

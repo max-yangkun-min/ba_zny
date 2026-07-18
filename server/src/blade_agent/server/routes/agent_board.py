@@ -732,6 +732,14 @@ async def migrate_project_to_local_git(
     source_url, inline_username, inline_password = _sanitize_http_git_url(
         raw_source_url
     )
+    if not inline_password:
+        legacy_repo = legacy.get("gitea_repo", "").strip()
+        legacy_url, legacy_username, legacy_password = _sanitize_http_git_url(
+            legacy_repo
+        )
+        if legacy_url == source_url:
+            inline_username = legacy_username
+            inline_password = legacy_password
     env = _migration_git_env(
         source_url,
         user_id,
@@ -745,6 +753,7 @@ async def migrate_project_to_local_git(
             repository.migrate_from, source_url, env=env
         )
         dirty = await asyncio.to_thread(repository.worktree_dirty)
+        worktree_head = await asyncio.to_thread(repository.worktree_head)
     except LocalGitError as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -754,6 +763,15 @@ async def migrate_project_to_local_git(
             detail={
                 "state": "worktree_dirty",
                 "message": "本地代码库已准备完成，但项目目录有未提交修改。请处理现场后重试，系统不会覆盖这些修改。",
+                "repo_url": repository.container_url,
+            },
+        )
+    if worktree_head != migration.default_sha:
+        raise HTTPException(
+            409,
+            detail={
+                "state": "worktree_diverged",
+                "message": "本地代码库已准备完成，但项目目录不在 Gitea 默认版本。请先切回默认分支并确认 HEAD 与远端一致后重试，系统不会重置当前历史。",
                 "repo_url": repository.container_url,
             },
         )

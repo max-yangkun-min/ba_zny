@@ -94,7 +94,7 @@ def test_legacy_gitea_project_is_marked_for_migration(tmp_path: Path) -> None:
                  created_at, updated_at)
             VALUES
                 ('u1', '完整地址项目', '/root/projects/full-url',
-                 'https://gitea.example/team/full.git', 'http://wrong-host',
+                 'https://alice:secret@gitea.example/team/full.git', 'http://wrong-host',
                  '2026-01-02', '2026-01-02')
             """
         )

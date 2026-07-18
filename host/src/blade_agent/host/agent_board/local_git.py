@@ -250,6 +250,11 @@ class LocalProjectRepository:
             "remote", "get-url", "origin", check=False
         ).strip()
 
+    def worktree_head(self) -> str:
+        if not (self.project_root / ".git").exists():
+            raise LocalGitError("项目工作目录不是 Git 工作树")
+        return self._worktree_ref("HEAD")
+
     def set_worktree_origin(self, repo_url: str) -> None:
         current = self.worktree_origin()
         if current:

@@ -379,6 +379,40 @@ def test_gitea_project_migration_is_atomic_and_dirty_safe(tmp_path: Path) -> Non
     assert _git(dirty_root, "remote", "get-url", "origin") == str(source_bare)
     assert (dirty_root / "app.txt").read_text(encoding="utf-8") == "local draft\n"
 
+    diverged = store.create(
+        user_id="migration-user",
+        name="有本地提交的项目",
+        description="",
+        dir_path="/root/projects/p-diverged",
+        create_mode="local",
+    )
+    diverged_root = user_home / "projects" / "p-diverged"
+    _git(tmp_path, "clone", str(source_bare), str(diverged_root))
+    _git(diverged_root, "config", "user.name", "Local User")
+    _git(diverged_root, "config", "user.email", "local@blade.local")
+    (diverged_root / "local.txt").write_text("not pushed\n", encoding="utf-8")
+    _git(diverged_root, "add", "local.txt")
+    _git(diverged_root, "commit", "-m", "feat: 仅本地提交")
+    store.set_code_source_for_user(
+        diverged.id,
+        "migration-user",
+        "gitea",
+        source_repo_url=source_bare.as_uri(),
+        expected_source="local_git",
+    )
+
+    diverged_response = client.post(
+        f"/api/agent-board/projects/{diverged.id}/migrate-to-local-git",
+        headers=headers,
+    )
+
+    assert diverged_response.status_code == 409, diverged_response.text
+    assert diverged_response.json()["detail"]["state"] == "worktree_diverged"
+    diverged_after = store.get_for_user(diverged.id, "migration-user")
+    assert diverged_after is not None
+    assert diverged_after.code_source == "gitea"
+    assert _git(diverged_root, "remote", "get-url", "origin") == str(source_bare)
+
 
 @pytest.mark.asyncio
 async def test_async_merge_dispatch_is_recorded_only_after_chat_succeeds(

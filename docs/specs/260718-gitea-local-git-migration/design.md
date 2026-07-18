@@ -30,7 +30,7 @@ flowchart LR
 6. 通过 `git ls-remote --symref <url> HEAD` 获取默认分支并校验 SHA。若默认分支不是 `main` 且源端没有冲突的 `main`，保留原分支并创建同 SHA 的本地 `main`，将 bare `HEAD` 设为 `main`；若源端 `main` 指向不同历史则拒绝迁移。
 7. 安装现有 pre-receive/post-receive hooks，并记录迁移来源 URL。
 8. 首次迁移通过原子 rename 把临时目录发布为 canonical bare repo；重试时在项目锁内安全同步已有、由迁移创建的仓库。
-9. 检查工作目录 `git status --porcelain`。dirty 时返回 `worktree_dirty`，保留 bare repo但不切换项目记录或 origin。
+9. 检查工作目录 `git status --porcelain` 和 HEAD。dirty 时返回 `worktree_dirty`；clean 但 HEAD 与已校验的 Gitea 默认 SHA 不同时返回 `worktree_diverged`。两种情况都保留 bare repo，但不切换项目记录或 origin。
 10. clean 时先把项目记录切为 `local_git`，再把 origin 改为本地 `file://` URL；origin 失败则回滚项目记录，数据库失败则不修改 origin。
 
 ## 原子性与幂等性
