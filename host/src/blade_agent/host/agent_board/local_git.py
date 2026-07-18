@@ -234,7 +234,7 @@ class LocalProjectRepository:
                 if temp_path.exists():
                     shutil.rmtree(temp_path)
             return RepositoryMigrationResult(
-                default_branch=default_branch,
+                default_branch="main",
                 default_sha=default_sha,
                 ref_count=len(source_refs),
                 created=created,
@@ -648,14 +648,28 @@ class LocalProjectRepository:
     ) -> None:
         self.fsck()
         local_refs = self._local_mirrored_refs()
-        if local_refs != source_refs:
-            missing = sorted(source_refs.keys() - local_refs.keys())
-            extra = sorted(local_refs.keys() - source_refs.keys())
-            changed = sorted(
-                ref
-                for ref in source_refs.keys() & local_refs.keys()
-                if source_refs[ref] != local_refs[ref]
+        main_ref = "refs/heads/main"
+        source_main_sha = source_refs.get(main_ref, "")
+        if (
+            default_branch != "main"
+            and source_main_sha
+            and source_main_sha != default_sha
+        ):
+            raise LocalGitError(
+                "Gitea 默认分支不是 main，且 main 指向另一份历史；"
+                "请先在 Gitea 对齐默认分支与 main 后重试"
             )
+        allowed_extra_refs = (
+            {main_ref} if default_branch != "main" and not source_main_sha else set()
+        )
+        missing = sorted(source_refs.keys() - local_refs.keys())
+        extra = sorted(local_refs.keys() - source_refs.keys() - allowed_extra_refs)
+        changed = sorted(
+            ref
+            for ref in source_refs.keys() & local_refs.keys()
+            if source_refs[ref] != local_refs[ref]
+        )
+        if missing or extra or changed:
             summary = ", ".join(
                 part
                 for part in (
@@ -669,7 +683,11 @@ class LocalProjectRepository:
         default_ref = f"refs/heads/{default_branch}"
         if local_refs.get(default_ref) != default_sha:
             raise LocalGitError("本地默认分支 SHA 校验失败")
-        self._git("symbolic-ref", "HEAD", default_ref)
+        if not source_main_sha:
+            self._git("update-ref", main_ref, default_sha)
+        if self.resolve_ref(main_ref) != default_sha:
+            raise LocalGitError("本地 main 与 Gitea 默认分支 SHA 不一致")
+        self._git("symbolic-ref", "HEAD", main_ref)
         self._git("config", "core.logAllRefUpdates", "always")
         self._git("config", "blade.migrationSource", source_url)
         self._install_hooks()

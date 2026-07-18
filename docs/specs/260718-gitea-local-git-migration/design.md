@@ -27,7 +27,7 @@ flowchart LR
 3. 在 `<user_home>/projects/.repos/` 下创建同文件系统临时 bare repo。
 4. 只 fetch `+refs/heads/*:refs/heads/*` 与 `+refs/tags/*:refs/tags/*`，不拉取 PR 专属 refs。
 5. 运行 `git fsck --no-dangling`；通过 `git ls-remote --refs --heads --tags` 与本地 `for-each-ref` 逐 ref 比较 SHA。
-6. 通过 `git ls-remote --symref <url> HEAD` 获取默认分支，校验 SHA 后设置 bare `HEAD`。
+6. 通过 `git ls-remote --symref <url> HEAD` 获取默认分支并校验 SHA。若默认分支不是 `main` 且源端没有冲突的 `main`，保留原分支并创建同 SHA 的本地 `main`，将 bare `HEAD` 设为 `main`；若源端 `main` 指向不同历史则拒绝迁移。
 7. 安装现有 pre-receive/post-receive hooks，并记录迁移来源 URL。
 8. 首次迁移通过原子 rename 把临时目录发布为 canonical bare repo；重试时在项目锁内安全同步已有、由迁移创建的仓库。
 9. 检查工作目录 `git status --porcelain`。dirty 时返回 `worktree_dirty`，保留 bare repo但不切换项目记录或 origin。

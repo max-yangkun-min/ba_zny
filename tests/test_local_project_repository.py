@@ -247,7 +247,7 @@ def test_gitea_migration_mirrors_heads_tags_and_retries(tmp_path: Path) -> None:
     first = repository.migrate_from(source_bare.as_uri())
 
     assert first.created is True
-    assert first.default_branch == "develop"
+    assert first.default_branch == "main"
     assert first.ref_count == 3
     assert repository.resolve_ref("refs/heads/develop") == git(
         source_worktree, "rev-parse", "develop"
@@ -258,7 +258,10 @@ def test_gitea_migration_mirrors_heads_tags_and_retries(tmp_path: Path) -> None:
     assert repository.resolve_ref("refs/tags/v1.0.0") == git(
         source_worktree, "rev-parse", "v1.0.0"
     )
-    assert git(repository.repo_path, "symbolic-ref", "HEAD") == "refs/heads/develop"
+    assert repository.resolve_ref("refs/heads/main") == git(
+        source_worktree, "rev-parse", "develop"
+    )
+    assert git(repository.repo_path, "symbolic-ref", "HEAD") == "refs/heads/main"
     assert (repository.repo_path / "hooks" / "pre-receive").stat().st_mode & 0o111
     assert (repository.repo_path / "hooks" / "post-receive").stat().st_mode & 0o111
 
@@ -312,6 +315,33 @@ def test_gitea_migration_does_not_touch_dirty_worktree(tmp_path: Path) -> None:
     assert repository.worktree_dirty() is True
     assert (project_root / "app.txt").read_text(encoding="utf-8") == "local draft\n"
     assert repository.worktree_origin() == str(source_bare)
+
+
+def test_gitea_migration_rejects_conflicting_main_history(tmp_path: Path) -> None:
+    source_worktree = tmp_path / "source"
+    source_worktree.mkdir()
+    git(source_worktree, "init", "--initial-branch=develop")
+    configure_identity(source_worktree)
+    (source_worktree / "app.txt").write_text("develop\n", encoding="utf-8")
+    git(source_worktree, "add", "app.txt")
+    git(source_worktree, "commit", "-m", "feat: develop 历史")
+    git(source_worktree, "switch", "--orphan", "main")
+    (source_worktree / "main.txt").write_text("main\n", encoding="utf-8")
+    git(source_worktree, "add", "main.txt")
+    git(source_worktree, "commit", "-m", "feat: 独立 main 历史")
+    git(source_worktree, "switch", "develop")
+    source_bare = tmp_path / "source.git"
+    git(tmp_path, "clone", "--bare", str(source_worktree), str(source_bare))
+
+    user_home = tmp_path / "user"
+    project_root = user_home / "projects" / "conflict"
+    git(tmp_path, "clone", str(source_bare), str(project_root))
+    repository = LocalProjectRepository.for_project(user_home, project_root, 25)
+
+    with pytest.raises(LocalGitError, match="main 指向另一份历史"):
+        repository.migrate_from(source_bare.as_uri())
+
+    assert repository.exists() is False
 
 def test_missing_visible_directory_is_rebuilt_from_main(tmp_path: Path) -> None:
     user_home = tmp_path / "user"
