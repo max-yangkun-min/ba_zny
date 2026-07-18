@@ -130,6 +130,21 @@ class _CountingCapturingLLM(_CapturingLLM):
         return super().prepare_history(messages, config=config)
 
 
+class _ConfigCapturingLLM(_CapturingLLM):
+    def __init__(self) -> None:
+        self.config: LLMRequestConfig | None = None
+
+    async def complete(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        config: LLMRequestConfig | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        self.config = config
+        return await super().complete(messages, config=config, **kwargs)
+
+
 @pytest.mark.asyncio
 async def test_payload_store_keeps_latest_request_per_agent(tmp_path: Path) -> None:
     store = PayloadLogStore.for_workspace(tmp_path)
@@ -226,6 +241,25 @@ async def test_payload_logging_client_does_not_prepare_captured_request_twice(
         detail = store.get_payload("s1", snapshot["id"])
         assert detail is not None
         assert detail["request_body"]["model"] == "provider-model"
+    finally:
+        await store.aclose()
+
+
+@pytest.mark.asyncio
+async def test_payload_logging_client_injects_current_session_header(tmp_path: Path) -> None:
+    store = PayloadLogStore.for_workspace(tmp_path)
+    inner = _ConfigCapturingLLM()
+    client = PayloadLoggingLLMClient(inner, store)
+    headers = build_trace_headers("s1", "run-1", "root")
+    headers["X-Session-ID"] = "stale-session"
+    try:
+        await client.complete(
+            [{"role": "user", "content": "hello"}],
+            config=LLMRequestConfig(extra_headers=headers),
+        )
+
+        assert inner.config is not None
+        assert inner.config.extra_headers == {"X-Session-ID": "s1"}
     finally:
         await store.aclose()
 

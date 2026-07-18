@@ -24,6 +24,7 @@ from ..sessions.payload_log_store import (
 )
 
 logger = logging.getLogger(__name__)
+SESSION_ID_HEADER = "X-Session-ID"
 
 
 @dataclass(slots=True)
@@ -142,6 +143,8 @@ class PayloadLoggingLLMClient:
         source = str(headers.get(TRACE_SOURCE_HEADER, "ui")) if headers else "ui"
         inner_config = config
         stripped_headers = strip_trace_headers(headers)
+        if session_id:
+            stripped_headers[SESSION_ID_HEADER] = session_id
         if config is None:
             inner_config = LLMRequestConfig(extra_headers=stripped_headers) if stripped_headers else None
         elif stripped_headers != (headers or {}):
