@@ -208,7 +208,7 @@ def _resolve_dir_path(dir_path: str, user_home: Path) -> Path:
     return resolved
 
 
-def _get_project_or_404(project_id: int, user_id: str):
+def _get_project_or_404(project_id: int, user_id: str) -> AgentBoardProject:
     store = get_agent_board_store()
     project = store.get_for_user(project_id, user_id)
     if not project:
@@ -239,7 +239,9 @@ def _start_project_bootstrap(
     )
 
 
-def _resolve_project_root(project_id: int, user_id: str) -> tuple[object, Path, Path]:
+def _resolve_project_root(
+    project_id: int, user_id: str
+) -> tuple[AgentBoardProject, Path, Path]:
     project = _get_project_or_404(project_id, user_id)
     user_home = _get_user_home_or_raise(user_id)
     project_root = _resolve_dir_path(project.dir_path, user_home).resolve()
@@ -248,7 +250,7 @@ def _resolve_project_root(project_id: int, user_id: str) -> tuple[object, Path, 
 
 def _resolve_project_file_path(
     project_id: int, file_path: str, user_id: str
-) -> tuple[object, Path, Path]:
+) -> tuple[AgentBoardProject, Path, Path]:
     project, user_home, project_root = _resolve_project_root(project_id, user_id)
     resolved = _resolve_dir_path(file_path, user_home).resolve()
     if resolved != project_root and project_root not in resolved.parents:
@@ -258,7 +260,7 @@ def _resolve_project_file_path(
 
 def _resolve_project_relative_path(
     project_id: int, relative_path: str, user_id: str
-) -> tuple[object, Path, Path]:
+) -> tuple[AgentBoardProject, Path, Path]:
     project, user_home, project_root = _resolve_project_root(project_id, user_id)
     rel = Path(relative_path)
     if rel.is_absolute() or any(part in ("..", "") for part in rel.parts):
