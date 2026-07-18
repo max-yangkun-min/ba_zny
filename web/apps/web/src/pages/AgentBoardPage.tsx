@@ -348,10 +348,14 @@ function CreateLocalDialog({
   const sourceIsTooBroad =
     normalizedDir === managedRoot ||
     managedRoot.startsWith(normalizedDir === "/" ? "/" : `${normalizedDir}/`)
+  const sourceIsManagedInternal =
+    normalizedDir === `${managedRoot}/.repos` ||
+    normalizedDir.startsWith(`${managedRoot}/.repos/`)
+  const sourceIsInvalid = sourceIsTooBroad || sourceIsManagedInternal
   const canSubmit =
     name.trim().length > 0 &&
     selectedDir.length > 0 &&
-    !sourceIsTooBroad &&
+    !sourceIsInvalid &&
     !createMutation.isPending
 
   return (
@@ -382,9 +386,9 @@ function CreateLocalDialog({
           <span className={labelClass}>选择已有目录</span>
           <DirPicker currentPath="/root" onSelect={handleDirSelect} />
           {selectedDir ? (
-            sourceIsTooBroad ? (
+            sourceIsInvalid ? (
               <p className="mt-1.5 text-xs text-[hsl(var(--destructive))]">
-                请选择具体的项目目录，不能选择 /root 或 projects 管理目录。
+                请选择具体的项目目录，不能选择项目管理目录或内部代码源。
               </p>
             ) : (
               <p className="mt-1.5 flex items-center gap-1.5 text-xs text-[hsl(var(--primary))]">

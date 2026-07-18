@@ -30,6 +30,7 @@ from .agent_board import _get_user_home_or_raise, _resolve_dir_path
 
 router = APIRouter(prefix="/api/agent-board", tags=["agent-board"])
 logger = logging.getLogger(__name__)
+_merge_dispatches_in_flight: set[tuple[int, int, str]] = set()
 
 
 class ChangeRevisionRequest(BaseModel):
@@ -250,20 +251,27 @@ async def _dispatch_merge_request(
         "</system-notification>"
     )
     engine = get_engine()
+    dispatch_key = (project.id, task.id, revision["head_sha"])
+    if dispatch_key in _merge_dispatches_in_flight:
+        return "delivered"
     if engine._has_running_chat(session_id):
         append_pending_user_message(session_id, message)
+        _mark_merge_dispatched(task, revision["head_sha"])
         return "delivered"
     bridge = create_socket_bridge(get_socketio_server(), engine, session_id)
+    _merge_dispatches_in_flight.add(dispatch_key)
 
     async def run() -> None:
         try:
             await engine.chat(session_id, message, event_handler=bridge)
+            _mark_merge_dispatched(task, revision["head_sha"])
         except Exception:
             # merge_requested 事件仍在，后续查询或显式重试会再次投递。
             logger.exception(
                 "向主智能体投递合并请求失败: project=%s task=%s", project.id, task.id
             )
-            return
+        finally:
+            _merge_dispatches_in_flight.discard(dispatch_key)
 
     asyncio.create_task(run(), name=f"merge-request:{project.id}:{task.id}")
     return "delivered"
@@ -316,9 +324,7 @@ async def process_local_git_projects_once() -> None:
                         and request.get("head_sha") == head_sha
                         and not (dispatched and dispatched.get("head_sha") == head_sha)
                     ):
-                        state = await _dispatch_merge_request(project, task, revision)
-                        if state == "delivered":
-                            _mark_merge_dispatched(task, head_sha)
+                        await _dispatch_merge_request(project, task, revision)
                     continue
                 updated = store.update_task(task.id, project.id, status="done")
                 if updated is not None:
@@ -463,8 +469,6 @@ async def request_project_change_merge(
         actor="user",
     )
     state = await _dispatch_merge_request(project, task, revision)
-    if state == "delivered":
-        _mark_merge_dispatched(task, revision["head_sha"])
     return {"state": state, "request_id": request_id}
 
 

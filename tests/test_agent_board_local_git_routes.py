@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -53,7 +54,15 @@ def test_change_routes_close_and_restore_are_idempotent(
     headers = _auth("local-git-user")
     user_home = get_engine().session_manager.local_user_home("local-git-user")
     (user_home / "projects").mkdir(parents=True, exist_ok=True)
-    for broad_source in ("/root", "/root/projects"):
+    internal_repos = user_home / "projects" / ".repos"
+    internal_events = internal_repos / ".events"
+    internal_events.mkdir(parents=True)
+    for broad_source in (
+        "/root",
+        "/root/projects",
+        "/root/projects/.repos",
+        "/root/projects/.repos/.events",
+    ):
         rejected = client.post(
             "/api/agent-board/projects",
             headers=headers,
@@ -237,3 +246,73 @@ def test_change_routes_close_and_restore_are_idempotent(
         assert restore.status_code == 200, restore.text
         assert restore.json()["state"] == "review"
     assert client.get(change_url, headers=headers).json()["lifecycle"] == "review"
+
+
+@pytest.mark.asyncio
+async def test_async_merge_dispatch_is_recorded_only_after_chat_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = SimpleNamespace(id=7, user_id="u1")
+    task = SimpleNamespace(id=9, title="合并测试", origin_session_id=None)
+    revision = {"branch": "task/9", "revision": 1, "head_sha": "abc123"}
+    recorded: list[str] = []
+
+    class FakeEngine:
+        def __init__(self) -> None:
+            self.should_fail = True
+            self.calls = 0
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+            self.finished = asyncio.Event()
+
+        def _has_running_chat(self, session_id: str) -> bool:  # noqa: ARG002
+            return False
+
+        async def chat(self, *args, **kwargs) -> None:  # noqa: ANN002, ANN003
+            self.calls += 1
+            self.started.set()
+            await self.release.wait()
+            self.finished.set()
+            if self.should_fail:
+                raise RuntimeError("模拟投递失败")
+
+    engine = FakeEngine()
+    monkeypatch.setattr(agent_board_changes, "_main_session", lambda *args: "main")
+    monkeypatch.setattr(agent_board_changes, "get_engine", lambda: engine)
+    monkeypatch.setattr(agent_board_changes, "get_socketio_server", lambda: object())
+    monkeypatch.setattr(
+        agent_board_changes, "create_socket_bridge", lambda *args: object()
+    )
+    monkeypatch.setattr(
+        agent_board_changes,
+        "_mark_merge_dispatched",
+        lambda _task, head_sha: recorded.append(head_sha),
+    )
+
+    state = await agent_board_changes._dispatch_merge_request(project, task, revision)
+    assert state == "delivered"
+    await engine.started.wait()
+    repeated_state = await agent_board_changes._dispatch_merge_request(
+        project, task, revision
+    )
+    assert repeated_state == "delivered"
+    assert engine.calls == 1
+    assert recorded == []
+    engine.release.set()
+    await engine.finished.wait()
+    await asyncio.sleep(0)
+    assert recorded == []
+    dispatch_key = (project.id, task.id, revision["head_sha"])
+    assert dispatch_key not in agent_board_changes._merge_dispatches_in_flight
+
+    engine.should_fail = False
+    engine.started = asyncio.Event()
+    engine.release = asyncio.Event()
+    engine.finished.clear()
+    await agent_board_changes._dispatch_merge_request(project, task, revision)
+    await engine.started.wait()
+    engine.release.set()
+    await engine.finished.wait()
+    await asyncio.sleep(0)
+    assert recorded == ["abc123"]
+    assert dispatch_key not in agent_board_changes._merge_dispatches_in_flight

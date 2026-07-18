@@ -34,6 +34,9 @@ def prepare_project_directory(
             raise HTTPException(
                 400, "请选择具体的项目目录，不能导入项目管理目录或其上级目录"
             )
+        internal_repo_root = resolved.parent / ".repos"
+        if source.is_relative_to(internal_repo_root):
+            raise HTTPException(400, "不能导入软件工厂的内部代码源目录")
         shutil.copytree(source, resolved)
         return resolved, True
     raise HTTPException(400, f"不支持的创建模式: {create_mode}")
