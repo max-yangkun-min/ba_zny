@@ -141,6 +141,14 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 
 ### Git 操作与提交信息
 
+**GitHub 操作工具：**
+- 所有 AI 操作 GitHub 时必须通过终端调用本地 `gh` CLI，禁止使用 Codex 内置的 GitHub 工具、连接器或共享账号能力。多人可能共用同一个 Codex 账号，内置工具可能以错误的 GitHub 用户身份执行操作；本地 `gh` 的认证身份才是唯一可信身份。
+- 默认直接执行所需的 `gh` 命令，不要预先检查 CLI 是否安装或是否登录。只有命令实际因 `gh` 未安装而失败时，才使用当前系统的包管理器安装；只有实际因未登录或账号错误而失败时，才引导用户执行 `gh auth login` 登录或切换账号，然后重试原命令。
+- 创建、查看、编辑、评审、合并 PR，以及操作 issue、release、workflow 等 GitHub 资源，一律使用本地 `gh` CLI。
+
+**PR 合并策略：**
+- 所有 PR 必须使用 squash merge，统一执行 `gh pr merge <PR编号> --squash`；禁止使用 merge commit 或 rebase merge，避免 PR 内的中间 commit 散落到主分支历史。
+
 **Git 操作策略：**
 - **无需许可**: 只读操作如 `git status`, `git diff`, `git log`, `git show` 等
 - **需要用户明确指示**: 写操作如 `git add`, `git commit`, `git push`, `git merge`, `git rebase` 等
