@@ -1,5 +1,9 @@
 # 实施计划
 
+> 本文档对应的 v3 实施已完成；后续模型目录机制由
+> [`260719-model-catalog-resolution`](../260719-model-catalog-resolution/tasks.md)
+> 接续。
+
 - [x] 1. 重构运行时配置持久化
   - 保存一份全局服务连接和多条模型能力配置
   - 增加 v2 到 v3 的读取迁移

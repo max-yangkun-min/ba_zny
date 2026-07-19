@@ -25,7 +25,10 @@ export function useResolvedModel(activeSessionModel?: string | null): {
     const inList = (id: string | null | undefined): id is string =>
       !!id && ids.includes(id)
 
-    if (inList(activeSessionModel)) {
+    // Historical sessions pin their selected model even when it has since
+    // disappeared from the current Gateway catalog. The request must fail
+    // explicitly instead of silently switching to another model.
+    if (activeSessionModel) {
       return { resolvedModel: activeSessionModel, hasAvailableModel: true, isLoading }
     }
     if (inList(preferredModel)) {

@@ -70,6 +70,8 @@ async def _run_step(name: str, action: Any, *, timeout: float) -> SelfTestStep:
 async def _check_llm(engine: Any) -> str:
     profile = getattr(engine, "_profile", None)
     model = getattr(profile, "model", None) or getattr(engine, "model", "") or "default"
+    if getattr(profile, "model_auth_mode", "fixed_key") == "current_user":
+        return f"{model} → 当前用户身份模式需要登录会话，跳过匿名大模型探测"
     response = await engine._llm.complete(
         [{"role": "user", "content": "请只回复 OK"}],
         config=LLMRequestConfig(

@@ -123,6 +123,9 @@ def test_create_project_route_passes_composer_model_to_bootstrap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = _make_client(tmp_path)
+    monkeypatch.setattr(
+        agent_board_routes, "validate_model_selection", lambda model: model
+    )
     bootstrap_options: list[tuple[str | None, bool | None]] = []
 
     def fake_start(
@@ -160,6 +163,9 @@ def test_create_project_route_rolls_back_when_bootstrap_creation_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = _make_client(tmp_path)
+    monkeypatch.setattr(
+        agent_board_routes, "validate_model_selection", lambda model: model
+    )
 
     def fail_bootstrap(*_args, **_kwargs) -> str:
         raise RuntimeError("session creation failed")
@@ -184,28 +190,38 @@ def test_create_project_route_rolls_back_when_bootstrap_creation_fails(
     ).exists()
 
 
-def test_create_project_route_rejects_disallowed_bootstrap_model(
+def test_create_project_route_does_not_apply_legacy_model_allowlist(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = _make_client(tmp_path)
+    monkeypatch.setattr(
+        agent_board_routes, "validate_model_selection", lambda model: model
+    )
     monkeypatch.setenv("BLADE_ALLOWED_MODELS", "allowed-model")
+    seen_models: list[str | None] = []
+
+    def fake_start(*_args, model=None, **_kwargs) -> str:
+        if len(_args) >= 6:
+            model = _args[4]
+        seen_models.append(model)
+        return "bootstrap-session"
+
+    monkeypatch.setattr(agent_board_routes, "_start_project_bootstrap", fake_start)
 
     response = client.post(
         "/api/agent-board/projects",
         headers=_auth(),
         json={
-            "name": "Rejected App",
-            "description": "不应创建",
+            "name": "Allowed App",
+            "description": "不裁剪网关模型",
             "dir_path": "/root/rejected-app",
             "create_mode": "blank",
             "model": "forbidden-model",
         },
     )
 
-    assert response.status_code == 400
-    assert response.json()["detail"] == "Selected model is not allowed"
-    assert get_agent_board_store().list_for_user("u1") == []
-    assert not (get_engine().session_manager.local_user_home("u1") / "rejected-app").exists()
+    assert response.status_code == 200
+    assert seen_models == ["forbidden-model"]
 
 
 def test_create_project_route_rejects_too_many_uploaded_files(

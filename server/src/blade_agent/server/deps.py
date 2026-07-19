@@ -46,7 +46,15 @@ from .session_service_routes import (
     current_service_url_from_env,
 )
 from .workspace_assistant_store import WorkspaceAssistantSessionStore
-from .runtime_model_config import RuntimeModelConfigStore
+from .model_catalog import (
+    ModelCatalogService,
+    resolve_new_session_model,
+    resolve_platform_default,
+)
+from .runtime_model_config import (
+    RuntimeModelSettingsStore,
+    merge_model_config,
+)
 
 if TYPE_CHECKING:
     import socketio
@@ -78,7 +86,9 @@ _runtime_env_store: "RuntimeEnvStore | None" = None
 _session_access_host_store: SessionAccessHostStore | None = None
 _session_service_route_store: SessionServiceRouteStore | None = None
 _socketio_server: "socketio.AsyncServer | None" = None
-_runtime_model_config_store: RuntimeModelConfigStore | None = None
+_runtime_model_config_store: RuntimeModelSettingsStore | None = None
+_model_catalog_service: ModelCatalogService | None = None
+_startup_model_config: EngineConfig | None = None
 _pat_mint_locks_guard = threading.Lock()
 _pat_mint_locks: dict[str, threading.Lock] = {}
 
@@ -162,6 +172,26 @@ def _ensure_session_user_ports(
         drop(session_id)
 
 
+def _resolve_engine_default_model(
+    *,
+    engine: Engine,
+    settings_store: RuntimeModelSettingsStore,
+    catalog_service: ModelCatalogService,
+    startup_config: EngineConfig,
+    user_db: UserDB,
+    user_id: str,
+) -> str | None:
+    settings = settings_store.load_settings(startup_config)
+    catalog = catalog_service.get(settings)
+    engine.apply_discovered_model_capabilities(catalog.as_extracted_models())
+    return resolve_new_session_model(
+        settings,
+        catalog,
+        user_id=user_id,
+        preferences=user_db,
+    )
+
+
 def init_deps(
     workspace: Path,
     skill_config: SkillSourceConfig,
@@ -177,7 +207,7 @@ def init_deps(
     global _agent_biz_role_store
     global _agent_platform_service
     global _workspace_assistant_session_store
-    global _runtime_model_config_store
+    global _runtime_model_config_store, _model_catalog_service, _startup_model_config
     init_start = time.perf_counter()
     last_stage = init_start
 
@@ -192,9 +222,30 @@ def init_deps(
         last_stage = now
 
     user_db = UserDB(workspace / ".sessions.db")
-    runtime_model_config_store = RuntimeModelConfigStore(user_db)
-    model_config_set = runtime_model_config_store.load(EngineConfig())
-    config = model_config_set.default_entry.config
+    startup_config = EngineConfig()
+    runtime_model_config_store = RuntimeModelSettingsStore(user_db)
+    model_settings = runtime_model_config_store.load_settings(startup_config)
+    model_catalog_service = ModelCatalogService()
+    catalog = model_catalog_service.get(model_settings, force_refresh=True)
+    default_model, _ = resolve_platform_default(model_settings, catalog)
+    default_catalog_item = catalog.get(default_model)
+    config = merge_model_config(
+        model_settings.service_config,
+        {
+            "model": default_model or model_settings.service_config.model,
+            "context_window": (
+                default_catalog_item.context_window
+                if default_catalog_item is not None
+                and default_catalog_item.context_window > 0
+                else model_settings.service_config.context_window
+            ),
+            "supports_vision": (
+                default_catalog_item.supports_vision
+                if default_catalog_item is not None
+                else model_settings.service_config.supports_vision
+            ),
+        },
+    )
     mark_stage("load_runtime_model_config")
     engine = Engine(
         skill_source_paths=skill_config.source_paths,
@@ -204,10 +255,7 @@ def init_deps(
         memory_client=memory_client,
     )
     mark_stage("engine_construct")
-    engine.apply_model_configs(
-        tuple(entry.config for entry in model_config_set.entries),
-        default_model=model_config_set.default_entry.config.model,
-    )
+    engine.apply_discovered_model_capabilities(catalog.as_extracted_models())
     engine._pending_user_message_drainer = lambda sid: lambda: drain_pending_user_messages(sid)
     runtime_env_store = RuntimeEnvStore()
     session_access_host_store = SessionAccessHostStore()
@@ -224,6 +272,8 @@ def init_deps(
     _agent_platform_service = AgentPlatformService(workspace / ".sessions.db")
     _workspace_assistant_session_store = WorkspaceAssistantSessionStore(workspace / ".sessions.db")
     _runtime_model_config_store = runtime_model_config_store
+    _model_catalog_service = model_catalog_service
+    _startup_model_config = startup_config
     _api_key_store = ApiKeyStore(workspace / ".sessions.db")
     _daemon_store = DaemonStore(workspace / ".sessions.db")
     _daemon_registry = DaemonRegistry()
@@ -252,6 +302,17 @@ def init_deps(
     mark_stage("auth_init")
     engine.set_env_resolver(_make_env_resolver(user_db, runtime_env_store, engine))
     engine.set_session_api_key_resolver(_make_session_api_key_resolver(engine))
+    def _resolve_new_session_model(user_id: str) -> str | None:
+        return _resolve_engine_default_model(
+            engine=engine,
+            settings_store=runtime_model_config_store,
+            catalog_service=model_catalog_service,
+            startup_config=startup_config,
+            user_db=user_db,
+            user_id=user_id,
+        )
+
+    engine.set_default_model_resolver(_resolve_new_session_model)
     if config.gateway_mode:
         logger.info("LLM 鉴权模式: gateway（使用用户 PAT）")
     else:
@@ -283,9 +344,32 @@ def get_user_db() -> UserDB:
     return _user_db
 
 
-def get_runtime_model_config_store() -> RuntimeModelConfigStore:
-    assert _runtime_model_config_store is not None, "RuntimeModelConfigStore not initialized"
+def get_runtime_model_config_store() -> RuntimeModelSettingsStore:
+    assert _runtime_model_config_store is not None, "RuntimeModelSettingsStore not initialized"
     return _runtime_model_config_store
+
+
+def get_model_catalog_service() -> ModelCatalogService:
+    assert _model_catalog_service is not None, "ModelCatalogService not initialized"
+    return _model_catalog_service
+
+
+def get_startup_model_config() -> EngineConfig:
+    assert _startup_model_config is not None, "startup model config not initialized"
+    return _startup_model_config
+
+
+def validate_model_selection(model_id: str) -> str:
+    """Validate a newly selected model against the effective catalog."""
+    selected = model_id.strip()
+    settings = get_runtime_model_config_store().load_settings(
+        get_startup_model_config()
+    )
+    catalog = get_model_catalog_service().get(settings)
+    get_engine().apply_discovered_model_capabilities(catalog.as_extracted_models())
+    if not selected or catalog.get(selected) is None:
+        raise ValueError(f"模型“{selected or model_id}”当前不可用，请重新选择")
+    return selected
 
 
 def get_quick_scenario_store() -> QuickScenarioStore:
@@ -391,6 +475,11 @@ def get_daemon_registry() -> DaemonRegistry:
 def get_api_key_last_used_buffer() -> LastUsedBuffer:
     assert _api_key_last_used_buffer is not None, "ApiKey last_used buffer not initialized"
     return _api_key_last_used_buffer
+
+
+def get_user_model_pat(user_id: str) -> str | None:
+    store = _api_key_store
+    return store.first_active_v3_plaintext(user_id) if store is not None else None
 
 
 def get_sandbox_port_pool() -> SandboxPortPool:

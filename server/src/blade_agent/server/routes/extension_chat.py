@@ -17,8 +17,8 @@ from blade_agent.server.deps import (
     get_engine,
     get_registry_pat_for_user,
     get_socketio_server,
+    validate_model_selection,
 )
-from blade_agent.server.model_options import validate_allowed_model
 router = APIRouter(prefix="/api/browser-extension", tags=["browser-extension-chat"])
 log = logging.getLogger(__name__)
 
@@ -134,17 +134,18 @@ async def send_extension_chat(session_id: str, body: ExtensionChatSendRequest, r
     if not _is_browser_extension_session(session):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Session is not a browser assistant session")
 
-    try:
-        validate_allowed_model(body.model if isinstance(body.model, str) else None)
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
     bg = get_background_sessions()
     if session_id in bg and not bg[session_id].done():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Session already has an active chat")
 
     model_override = body.model.strip() if isinstance(body.model, str) and body.model.strip() else None
     if model_override is not None and model_override != getattr(session, "model", None):
+        try:
+            model_override = await asyncio.to_thread(
+                validate_model_selection, model_override
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         update_session_model = getattr(engine, "update_session_model", None)
         if callable(update_session_model):
             update_session_model(session_id, model_override)

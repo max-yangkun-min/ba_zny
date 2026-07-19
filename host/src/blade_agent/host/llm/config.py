@@ -21,6 +21,7 @@ from blade_agent.core.runtime.types import LLMRequestConfig
 from .compat import ThinkingRequestFormatSetting
 
 logger = logging.getLogger(__name__)
+USER_ID_HEADER = "X-User-ID"
 
 
 class ToolResultImageMode(StrEnum):
@@ -204,6 +205,7 @@ class LLMProfile:
     model: str
     api_base: str = ""
     api_key: str = ""
+    model_auth_mode: str = "auto"
     extra_headers: dict[str, str] = field(default_factory=dict)
     drop_params: bool = False
     provider_order: list[str] = field(default_factory=list)
@@ -245,6 +247,7 @@ class EngineConfig(BaseSettings):
     model: str = Field(default="", validation_alias=AliasChoices("MODEL_ID", "model"))
     api_key: str = Field(default="", validation_alias=AliasChoices("API_KEY", "api_key"))
     base_url: str = Field(default="", validation_alias=AliasChoices("BASE_URL", "base_url"))
+    model_auth_mode: str = Field(default="auto", validation_alias="model_auth_mode")
     agent_name: str = Field(
         default="Blade Agent",
         description="智能体对外自称名称，会注入系统提示词。",
@@ -447,10 +450,10 @@ class EngineConfig(BaseSettings):
         return ratio
 
     def _resolve_auto_model(self) -> str:
-        """When MODEL_ID is 'auto', discover the first available chat model.
+        """When MODEL_ID is 'auto', discover a deterministic chat model.
 
         Filters by ``kind == "chat"`` when the provider returns it (e.g.
-        llm-gateway); falls back to the first text-input model otherwise.
+        llm-gateway); otherwise excludes explicitly marked ASR models.
         """
         if self.model.lower() != "auto":
             return self.model
@@ -472,18 +475,28 @@ class EngineConfig(BaseSettings):
                 logger.warning("MODEL_ID=auto: /models returned %s", resp.status_code)
                 return self.model
             data = resp.json().get("data", [])
-            chat_ids = [
-                m["id"] for m in data
-                if isinstance(m, dict) and m.get("kind") == "chat" and m.get("id")
-            ]
+            chat_ids = sorted(
+                m["id"].strip()
+                for m in data
+                if isinstance(m, dict)
+                and m.get("kind") == "chat"
+                and isinstance(m.get("id"), str)
+                and m["id"].strip()
+            )
             if chat_ids:
                 logger.info("MODEL_ID=auto resolved to '%s' (chat)", chat_ids[0])
                 return chat_ids[0]
-            all_ids = [
-                m["id"] if isinstance(m, dict) else m
+            all_ids = sorted(
+                m["id"].strip() if isinstance(m, dict) else m.strip()
                 for m in data
-                if (isinstance(m, dict) and m.get("id")) or isinstance(m, str)
-            ]
+                if (
+                    isinstance(m, dict)
+                    and isinstance(m.get("id"), str)
+                    and m["id"].strip()
+                    and str(m.get("kind", "")).strip().lower() != "asr"
+                )
+                or (isinstance(m, str) and m.strip())
+            )
             if all_ids:
                 logger.info("MODEL_ID=auto resolved to '%s' (first available)", all_ids[0])
                 return all_ids[0]
@@ -494,8 +507,24 @@ class EngineConfig(BaseSettings):
 
     @property
     def gateway_mode(self) -> bool:
-        """API_KEY 为空表示 LLM 请求经由 Gateway，鉴权使用用户 PAT。"""
-        return not self.api_key
+        """Legacy-compatible Blade Gateway detection for session PAT auth."""
+        if self.model_auth_mode != "auto":
+            return self.model_auth_mode == "current_user"
+        key = self.api_key.strip()
+        return not key or key.startswith("sk-blade-")
+
+    @property
+    def effective_model_auth_mode(self) -> str:
+        if self.model_auth_mode != "auto":
+            return self.model_auth_mode
+        return "current_user" if self.gateway_mode else "fixed_key"
+
+    @field_validator("model_auth_mode")
+    @classmethod
+    def _validate_model_auth_mode(cls, value: str) -> str:
+        if value not in {"auto", "current_user", "fixed_key", "none"}:
+            raise ValueError("model_auth_mode is invalid")
+        return value
 
     def create_profile(self) -> LLMProfile:
         provider_list = [
@@ -511,7 +540,9 @@ class EngineConfig(BaseSettings):
         # Gateway mode is authenticated with a user PAT at request time. Profile
         # creation has no session/user context, so probing chat completions here
         # would send an unauthenticated model request and bypass that policy.
-        if self.api_key and not verify_tool_call(self.base_url, self.model, self.api_key):
+        if not self.gateway_mode and not verify_tool_call(
+            self.base_url, self.model, self.api_key
+        ):
             logger.error(
                 "Model '%s' at '%s' produces invalid tool call JSON — "
                 "agent may malfunction at runtime",
@@ -530,6 +561,7 @@ class EngineConfig(BaseSettings):
             model=self.model,
             api_base=self.base_url,
             api_key=self.api_key,
+            model_auth_mode=self.effective_model_auth_mode,
             extra_headers=build_app_identity_headers(),
             drop_params=self.drop_params,
             provider_order=provider_list,
@@ -556,10 +588,15 @@ class EngineConfig(BaseSettings):
             api_key=self.fast_api_key or self.api_key,
         )
         context_window_source = self._resolve_context_window_source(context_window)
+        fast_api_key = self.fast_api_key or self.api_key
+        fast_auth_mode = (
+            "fixed_key" if self.fast_api_key.strip() else base_profile.model_auth_mode
+        )
         return LLMProfile(
             model=self.fast_model,
             api_base=fast_base,
-            api_key=self.fast_api_key or self.api_key,
+            api_key=fast_api_key,
+            model_auth_mode=fast_auth_mode,
             extra_headers=dict(base_profile.extra_headers),
             drop_params=base_profile.drop_params,
             provider_order=list(base_profile.provider_order),

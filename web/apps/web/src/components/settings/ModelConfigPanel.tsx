@@ -1,5 +1,6 @@
 import {
   modelConfigApi,
+  type ModelAuthMode,
   type ModelConfigProbe,
   type RuntimeModelConfig,
   type RuntimeModelConfigCollection,
@@ -20,6 +21,7 @@ interface ServiceFormState {
   baseUrl: string
   apiKey: string
   thinkingRequestFormat: ThinkingRequestFormat
+  authMode: ModelAuthMode
 }
 
 interface ModelFormState {
@@ -37,7 +39,7 @@ const EMPTY_MODEL_FORM: ModelFormState = {
 function modelFormFromConfig(config: RuntimeModelConfig): ModelFormState {
   return {
     model: config.model.id,
-    contextWindow: String(config.model.context_window),
+    contextWindow: config.model.context_window > 0 ? String(config.model.context_window) : "",
     supportsVision: config.model.supports_vision,
   }
 }
@@ -50,6 +52,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
     baseUrl: "",
     apiKey: "",
     thinkingRequestFormat: "auto",
+    authMode: "fixed_key",
   })
   const [serviceDirty, setServiceDirty] = useState(false)
   const [showKey, setShowKey] = useState(false)
@@ -61,6 +64,11 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
   const [modelForm, setModelForm] = useState(EMPTY_MODEL_FORM)
   const [contextMessage, setContextMessage] = useState("")
   const [testMessage, setTestMessage] = useState("")
+  const [pendingDefault, setPendingDefault] = useState("")
+  const [defaultSearch, setDefaultSearch] = useState("")
+  const [defaultOpen, setDefaultOpen] = useState(false)
+  const [defaultHighlight, setDefaultHighlight] = useState(0)
+  const [catalogSearch, setCatalogSearch] = useState("")
 
   const visibleCandidateModels = useMemo(
     () => filterModelCandidates(candidateModels, candidateSearch),
@@ -79,21 +87,26 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
       baseUrl: query.data.service.base_url,
       apiKey: "",
       thinkingRequestFormat: query.data.service.thinking_request_format,
+      authMode: query.data.service.auth_mode,
     })
     setClearKey(false)
   }, [query.data, serviceDirty])
 
   useEffect(() => {
+    if (query.data) setPendingDefault(query.data.default_model_id)
+  }, [query.data])
+
+  useEffect(() => {
     if (!query.data) return
     if (selectedId === undefined) {
-      setSelectedId(query.data.default_config_id)
+      setSelectedId(query.data.default_model_id)
       return
     }
     if (selectedId === null) return
     if (loadedSelectionRef.current === selectedId) return
     const selected = query.data.items.find((item) => item.id === selectedId)
     if (!selected) {
-      setSelectedId(query.data.default_config_id)
+      setSelectedId(query.data.default_model_id)
       return
     }
     setModelForm(modelFormFromConfig(selected))
@@ -117,6 +130,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
     const service: UpdateRuntimeModelService = {
       base_url: serviceForm.baseUrl.trim(),
       thinking_request_format: serviceForm.thinkingRequestFormat,
+      auth_mode: serviceForm.authMode,
     }
     if (clearKey) service.api_key = ""
     else if (serviceForm.apiKey.trim()) service.api_key = serviceForm.apiKey.trim()
@@ -146,6 +160,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
         baseUrl: collection.service.base_url,
         apiKey: "",
         thinkingRequestFormat: collection.service.thinking_request_format,
+        authMode: collection.service.auth_mode,
       })
       setServiceDirty(false)
       setClearKey(false)
@@ -169,14 +184,17 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
         setModelForm(modelFormFromConfig(saved))
         loadedSelectionRef.current = saved.id
       }
-      setSelectedId(saved?.id ?? collection.default_config_id)
+      setSelectedId(saved?.id ?? collection.default_model_id)
       toast.success(variables.id ? "模型配置已更新" : "模型配置已新建")
     },
     onError: (error: Error) => toast.error(error.message || "保存失败"),
   })
 
   const defaultMutation = useMutation({
-    mutationFn: modelConfigApi.setDefaultRuntimeModelConfig,
+    mutationFn: (modelId: string) =>
+      modelId
+        ? modelConfigApi.setDefaultRuntimeModelConfig(modelId)
+        : modelConfigApi.clearDefaultRuntimeModelConfig(),
     onSuccess: (collection) => {
       applyCollection(collection)
       toast.success("已设为新会话默认模型")
@@ -189,7 +207,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
     onSuccess: (collection) => {
       applyCollection(collection)
       loadedSelectionRef.current = undefined
-      setSelectedId(collection.default_config_id)
+      setSelectedId(collection.default_model_id)
       toast.success("模型配置已删除")
     },
     onError: (error: Error) => toast.error(error.message || "删除失败"),
@@ -264,16 +282,23 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
       toast.error("请先保存模型服务连接")
       return
     }
-    const contextWindow = Number(modelForm.contextWindow)
-    if (!modelForm.model.trim() || !Number.isInteger(contextWindow) || contextWindow <= 0) {
-      toast.error("请填写模型名称和有效的上下文上限")
+    const modelId = modelForm.model.trim()
+    const rawContextWindow = modelForm.contextWindow.trim()
+    const contextWindow = rawContextWindow ? Number(rawContextWindow) : null
+    const catalogModel = query.data.items.find((item) => item.model.id === modelId)
+    if (
+      !modelId ||
+      (contextWindow !== null && (!Number.isInteger(contextWindow) || contextWindow <= 0)) ||
+      (contextWindow === null && !catalogModel)
+    ) {
+      toast.error("新增模型时请填写有效的上下文上限")
       return
     }
     modelSaveMutation.mutate({
       id: selectedId ?? null,
       payload: {
         model: {
-          id: modelForm.model.trim(),
+          id: modelId,
           context_window: contextWindow,
           supports_vision: modelForm.supportsVision,
         },
@@ -296,6 +321,32 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
 
   const modelBusy =
     modelSaveMutation.isPending || defaultMutation.isPending || deleteMutation.isPending
+  const normalizedDefaultSearch = defaultSearch.trim().toLowerCase()
+  const matchingDefaultOptions = query.data.items.filter(
+    (item) =>
+      !normalizedDefaultSearch ||
+      item.model.id.toLowerCase().includes(normalizedDefaultSearch) ||
+      item.model.label.toLowerCase().includes(normalizedDefaultSearch),
+  )
+  const defaultOptions = matchingDefaultOptions
+  const normalizedCatalogSearch = catalogSearch.trim().toLowerCase()
+  const visibleCatalogItems = query.data.items
+    .filter(
+      (item) =>
+        !normalizedCatalogSearch ||
+        item.model.id.toLowerCase().includes(normalizedCatalogSearch) ||
+        item.model.label.toLowerCase().includes(normalizedCatalogSearch),
+    )
+  const defaultSourceLabel = {
+    admin: "管理员设置",
+    startup: "启动配置",
+    gateway: "自动兜底",
+    none: "未配置",
+  }[query.data.default_source]
+  const unavailableAdminDefault =
+    query.data.admin_default_model_id && !query.data.admin_default_available
+      ? query.data.admin_default_model_id
+      : null
 
   return (
     <div className="space-y-6">
@@ -314,6 +365,27 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
               markServiceChanged((value) => ({ ...value, baseUrl }))
             }
           />
+          <label className="block space-y-1.5 text-xs font-medium">
+            访问方式
+            <select
+              value={serviceForm.authMode}
+              onChange={(event) =>
+                markServiceChanged((value) => ({
+                  ...value,
+                  authMode: event.target.value as ModelAuthMode,
+                }))
+              }
+              className="h-9 w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 text-xs font-normal"
+            >
+              <option value="current_user">使用当前用户身份（Blade Gateway）</option>
+              <option value="fixed_key">使用固定 API Key</option>
+              <option value="none">无需鉴权</option>
+            </select>
+            <span className="block text-[11px] font-normal text-[hsl(var(--muted-foreground))]">
+              Blade Gateway 会使用每个会话所属用户自己的访问令牌。
+            </span>
+          </label>
+          {serviceForm.authMode === "fixed_key" ? (
           <div className="space-y-1.5">
             <label className="text-xs font-medium" htmlFor="runtime-model-api-key">
               API Key
@@ -359,6 +431,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
               已保存的密钥不会显示在页面中。
             </p>
           </div>
+          ) : null}
         </div>
         <ThinkingFormatField
           value={serviceForm.thinkingRequestFormat}
@@ -407,22 +480,110 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
               <Star size={15} className="text-[hsl(var(--muted-foreground))]" />
               <h2 className="text-sm font-semibold">默认模型</h2>
             </div>
-            <select
-              aria-label="新会话默认模型"
-              value={query.data.default_config_id}
-              disabled={defaultMutation.isPending}
-              onChange={(event) => defaultMutation.mutate(event.target.value)}
-              className="h-9 w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-2.5 text-xs disabled:opacity-50"
-            >
-              {query.data.items.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.model.id || "尚未配置模型"}
-                </option>
-              ))}
-            </select>
+            <div className="relative">
+              <Search
+                size={13}
+                className="absolute left-2.5 top-1/2 z-10 -translate-y-1/2 text-[hsl(var(--muted-foreground))]"
+              />
+              <input
+                role="combobox"
+                aria-label="搜索新会话默认模型"
+                aria-expanded={defaultOpen}
+                aria-controls="runtime-default-model-options"
+                value={defaultOpen ? defaultSearch : pendingDefault}
+                placeholder={`搜索 ${query.data.items.length} 个模型`}
+                onFocus={() => {
+                  setDefaultOpen(true)
+                  setDefaultSearch("")
+                  setDefaultHighlight(0)
+                }}
+                onChange={(event) => {
+                  setDefaultSearch(event.target.value)
+                  setDefaultOpen(true)
+                  setDefaultHighlight(0)
+                }}
+                onBlur={() => setDefaultOpen(false)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    setDefaultOpen(false)
+                    return
+                  }
+                  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                    event.preventDefault()
+                    const direction = event.key === "ArrowDown" ? 1 : -1
+                    setDefaultHighlight((value) =>
+                      Math.max(0, Math.min(defaultOptions.length - 1, value + direction)),
+                    )
+                    return
+                  }
+                  if (event.key === "Enter" && defaultOptions[defaultHighlight]) {
+                    event.preventDefault()
+                    setPendingDefault(defaultOptions[defaultHighlight].model.id)
+                    setDefaultOpen(false)
+                  }
+                }}
+                className="h-9 w-full rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--background))] pl-8 pr-2.5 text-xs"
+              />
+              {defaultOpen ? (
+                <ul
+                  id="runtime-default-model-options"
+                  className="absolute z-20 mt-1 max-h-64 w-full overflow-y-auto rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--popover))] p-1 shadow-lg"
+                >
+                  <li className="px-2 py-1 text-[11px] text-[hsl(var(--muted-foreground))]">
+                    命中 {matchingDefaultOptions.length} / {query.data.items.length} 个模型
+                  </li>
+                  {defaultOptions.map((item, index) => (
+                    <li key={item.model.id}>
+                      <button
+                        type="button"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          setPendingDefault(item.model.id)
+                          setDefaultOpen(false)
+                        }}
+                        className={`w-full rounded px-2 py-2 text-left text-xs break-all ${index === defaultHighlight ? "bg-[hsl(var(--accent))]" : "hover:bg-[hsl(var(--accent))]"}`}
+                      >
+                        <span className="block font-medium">{item.model.label}</span>
+                        {item.model.label !== item.model.id ? (
+                          <span className="mt-0.5 block text-[11px] text-[hsl(var(--muted-foreground))]">
+                            {item.model.id}
+                          </span>
+                        ) : null}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+            <div className="mt-2 flex gap-2">
+              <button
+                type="button"
+                disabled={
+                  defaultMutation.isPending ||
+                  pendingDefault === query.data.admin_default_model_id
+                }
+                onClick={() => defaultMutation.mutate(pendingDefault)}
+                className="h-8 flex-1 rounded-md bg-[hsl(var(--primary))] px-2 text-xs text-[hsl(var(--primary-foreground))] disabled:opacity-50"
+              >
+                保存默认模型
+              </button>
+              {query.data.admin_default_model_id ? (
+                <ActionButton
+                  disabled={defaultMutation.isPending}
+                  onClick={() => defaultMutation.mutate("")}
+                >
+                  恢复默认
+                </ActionButton>
+              ) : null}
+            </div>
             <p className="mt-2 text-[11px] leading-4 text-[hsl(var(--muted-foreground))]">
-              仅影响之后新建的会话。
+              {defaultSourceLabel} · 仅影响之后新建的会话。
             </p>
+            {unavailableAdminDefault ? (
+              <p className="mt-2 break-all rounded-md bg-[hsl(var(--destructive)/0.08)] px-2 py-1.5 text-[11px] leading-4 text-[hsl(var(--destructive))]">
+                管理员设置的“{unavailableAdminDefault}”当前不可用，现已使用下一级默认模型。
+              </p>
+            ) : null}
           </section>
 
           <section className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3">
@@ -432,10 +593,23 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
                 {query.data.items.filter((item) => item.model.id).length} 个
               </span>
             </div>
-            <div className="space-y-1">
-              {query.data.items.map((item) => {
+            <label className="relative mb-2 block">
+              <Search
+                size={13}
+                className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[hsl(var(--muted-foreground))]"
+              />
+              <input
+                aria-label="搜索可用模型"
+                value={catalogSearch}
+                placeholder="搜索模型"
+                onChange={(event) => setCatalogSearch(event.target.value)}
+                className="h-8 w-full rounded-md border border-[hsl(var(--border))] bg-transparent pl-8 pr-2 text-xs"
+              />
+            </label>
+            <div className="max-h-[32rem] space-y-1 overflow-y-auto">
+              {visibleCatalogItems.map((item) => {
                 const selectedItem = selectedId === item.id
-                const defaultItem = query.data.default_config_id === item.id
+                const defaultItem = query.data.default_model_id === item.id
                 return (
                   <button
                     key={item.id}
@@ -449,7 +623,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
                   >
                     <span className="flex items-center justify-between gap-2">
                       <span className="min-w-0 truncate text-xs font-medium">
-                        {item.model.id || "尚未配置模型"}
+                        {item.model.label || "尚未配置模型"}
                       </span>
                       {defaultItem ? (
                         <span className="shrink-0 rounded bg-[hsl(var(--primary)/0.12)] px-1.5 py-0.5 text-[10px] text-[hsl(var(--primary))]">
@@ -458,7 +632,10 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
                       ) : null}
                     </span>
                     <span className="mt-1 block text-[11px] text-[hsl(var(--muted-foreground))]">
-                      {item.model.context_window.toLocaleString()} tokens
+                      {item.model.context_window > 0
+                        ? `${item.model.context_window.toLocaleString()} tokens`
+                        : "上下文上限未知"}
+                      {item.overridden ? " · 已覆盖" : item.source === "admin" ? " · BA 新增" : ""}
                     </span>
                   </button>
                 )
@@ -570,7 +747,7 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
                   id="runtime-model-context-window"
                   value={modelForm.contextWindow}
                   inputMode="numeric"
-                  placeholder="请输入 token 数量"
+                  placeholder="留空则沿用模型服务返回值"
                   onChange={(event) =>
                     setModelForm((value) => ({ ...value, contextWindow: event.target.value }))
                   }
@@ -621,12 +798,18 @@ export function ModelConfigPanel({ active = true }: { active?: boolean }) {
               </p>
             ) : null}
             <div className="flex flex-wrap items-center justify-end gap-2">
-              {selectedId ? (
+              {selectedId && (selected?.overridden || selected?.source === "admin") ? (
                 <ActionButton
-                  disabled={query.data.items.length === 1 || modelBusy}
+                  disabled={modelBusy}
                   danger
                   onClick={() => {
-                    if (window.confirm(`确认删除模型“${selected?.model.id ?? ""}”？`)) {
+                    if (
+                      window.confirm(
+                        selected?.source === "admin"
+                          ? `确认删除 BA 新增模型“${selected.model.id}”？`
+                          : `确认删除“${selected?.model.id ?? ""}”的属性覆盖？`,
+                      )
+                    ) {
                       deleteMutation.mutate(selectedId)
                     }
                   }}

@@ -128,6 +128,7 @@ class Engine(
         self._workspace = Path(workspace_path).resolve()
         self._config = config
         self._event_handler = event_handler
+        self._default_model_resolver: Callable[[str], str | None] | None = None
         self._workspace.mkdir(parents=True, exist_ok=True)
         self._session_asset_store = SessionAssetStore(
             self._workspace / "session-assets" / "solutions"

@@ -11,16 +11,20 @@ export type ThinkingRequestFormat =
   | "qwen_enable_thinking"
   | "sglang_chat_template"
 
+export type ModelAuthMode = "current_user" | "fixed_key" | "none"
+
 export interface RuntimeModelService {
   name: string
   base_url: string
   api_key_configured: boolean
   thinking_request_format: ThinkingRequestFormat
   effective_thinking_request_format: Exclude<ThinkingRequestFormat, "auto">
+  auth_mode: ModelAuthMode
 }
 
 export interface RuntimeModelDetails {
   id: string
+  label: string
   context_window: number
   supports_vision: boolean
 }
@@ -28,24 +32,32 @@ export interface RuntimeModelDetails {
 export interface RuntimeModelConfig {
   id: string
   model: RuntimeModelDetails
+  source: "gateway" | "admin"
+  overridden: boolean
 }
 
 export interface RuntimeModelConfigCollection {
   service: RuntimeModelService
   items: RuntimeModelConfig[]
-  default_config_id: string
+  default_model_id: string
+  default_source: "admin" | "startup" | "gateway" | "none"
+  admin_default_model_id: string | null
+  admin_default_available: boolean
   source: "saved" | "startup"
+  catalog_incomplete: boolean
+  catalog_stale: boolean
 }
 
 export interface UpdateRuntimeModelService {
   base_url: string
   api_key?: string
   thinking_request_format: ThinkingRequestFormat
+  auth_mode: ModelAuthMode
 }
 
 export interface UpdateModelDetails {
   id: string
-  context_window: number
+  context_window: number | null
   supports_vision: boolean
 }
 
@@ -107,7 +119,7 @@ export function updateRuntimeModelConfig(
   config: UpdateRuntimeModelConfig,
 ): Promise<RuntimeModelConfigCollection> {
   return apiFetch<RuntimeModelConfigCollection>(
-    `/api/admin/model-config/${encodeURIComponent(configId)}`,
+    `/api/admin/model-config/models/${encodeURIComponent(configId)}`,
     {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -118,7 +130,7 @@ export function updateRuntimeModelConfig(
 
 export function deleteRuntimeModelConfig(configId: string): Promise<RuntimeModelConfigCollection> {
   return apiFetch<RuntimeModelConfigCollection>(
-    `/api/admin/model-config/${encodeURIComponent(configId)}`,
+    `/api/admin/model-config/models/${encodeURIComponent(configId)}`,
     { method: "DELETE" },
   )
 }
@@ -126,10 +138,17 @@ export function deleteRuntimeModelConfig(configId: string): Promise<RuntimeModel
 export function setDefaultRuntimeModelConfig(
   configId: string,
 ): Promise<RuntimeModelConfigCollection> {
-  return apiFetch<RuntimeModelConfigCollection>(
-    `/api/admin/model-config/${encodeURIComponent(configId)}/default`,
-    { method: "PUT" },
-  )
+  return apiFetch<RuntimeModelConfigCollection>("/api/admin/model-config/default", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model_id: configId }),
+  })
+}
+
+export function clearDefaultRuntimeModelConfig(): Promise<RuntimeModelConfigCollection> {
+  return apiFetch<RuntimeModelConfigCollection>("/api/admin/model-config/default/reset", {
+    method: "PUT",
+  })
 }
 
 export function detectContextWindow(

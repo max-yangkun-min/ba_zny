@@ -27,7 +27,6 @@ from blade_agent.host.sessions import SessionStatus
 from blade_agent.host.agent_board.local_git import LocalGitError, LocalProjectRepository
 from blade_agent.server.auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from blade_agent.server.bridge import create_socket_bridge, status_room
-from blade_agent.server.model_options import validate_allowed_model
 from blade_agent.services.sandbox_port_pool import SandboxPortPoolExhausted
 from ._agent_board_bootstrap import resolve_bootstrap_model, start_project_bootstrap
 from ._agent_board_messages import build_headless_message
@@ -73,6 +72,7 @@ from ..deps import (
     get_sandbox_port_pool,
     get_socketio_server,
     get_user_db,
+    validate_model_selection,
 )
 
 logger = logging.getLogger(__name__)
@@ -501,10 +501,16 @@ async def create_project(
         )
     else:
         req = CreateProjectRequest.model_validate(await request.json())
-    try:
-        validate_allowed_model(req.model)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    selected_model = None
+    if req.model.strip():
+        try:
+            selected_model = await asyncio.to_thread(
+                validate_model_selection, req.model
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    else:
+        selected_model = await asyncio.to_thread(resolve_bootstrap_model, user_id)
     store = get_agent_board_store()
     user_home = _get_user_home_or_raise(user_id)
     project = store.create(
@@ -571,7 +577,7 @@ async def create_project(
             user_id,
             uploaded_files,
             has_include,
-            req.model.strip() or None,
+            selected_model,
             req.enable_thinking,
         )
     except Exception as exc:

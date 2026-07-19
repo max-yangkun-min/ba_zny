@@ -29,6 +29,7 @@ export type {
   ModelCandidatesResult,
   ModelConfigProbe,
   ModelConfigTestResult,
+  ModelAuthMode,
   RuntimeModelConfig,
   RuntimeModelConfigCollection,
   RuntimeModelDetails,

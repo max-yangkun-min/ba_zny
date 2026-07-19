@@ -23,9 +23,9 @@ from blade_agent.server.model_options import (
     ModelOption,
     build_model_options,
     choose_default_model,
-    filter_allowed_model_ids,
     parse_model_aliases,
 )
+from blade_agent.server.model_catalog import resolve_platform_default
 
 router = APIRouter(prefix="/api/config", tags=["config"])
 
@@ -73,6 +73,7 @@ def get_runtime_config() -> RuntimeConfig:
 
 @router.get("/models")
 def get_models_config() -> ModelsConfig:
+    engine = None
     try:
         engine = deps.get_engine()
         config = engine._config
@@ -82,62 +83,50 @@ def get_models_config() -> ModelsConfig:
     except AssertionError:
         # Unit tests and standalone callers may use this helper before app startup.
         config = EngineConfig()
+        profile = None
         backend = config.llm_backend
         configured_profiles = None
+    try:
+        if engine is not getattr(deps, "_engine", None):
+            raise AssertionError("standalone engine")
+        store = deps.get_runtime_model_config_store()
+        settings = store.load_settings(deps.get_startup_model_config())
+        catalog = deps.get_model_catalog_service().get(settings)
+        default_model, _ = resolve_platform_default(settings, catalog)
+        models = catalog.as_extracted_models()
+    except AssertionError:
+        default_model = config.model.strip()
+        if default_model.lower() == "auto":
+            default_model = config._resolve_auto_model()
+        models = fetch_model_capabilities(
+            base_url=config.base_url,
+            api_key=config.api_key.strip(),
+        )
+    profiles: tuple[LLMProfile, ...] = ()
     if callable(configured_profiles):
-        profiles = cast(
-            Callable[[], tuple[LLMProfile, ...]], configured_profiles
-        )()
-        model_ids = filter_allowed_model_ids(
-            [profile.model for profile in profiles if profile.model.strip()]
-        )
-        aliases = parse_model_aliases()
-        options = [
-            ModelOption(
-                id=profile.model,
-                label=aliases.get(profile.model, profile.model),
-                inputModalities=(
-                    ["text", "image"] if profile.supports_vision else ["text"]
-                ),
-                supportsImage=profile.supports_vision,
-                thinkingAvailable=(
-                    resolve_compat(
-                        profile.model,
-                        profile.api_base,
-                        profile.backend,
-                        thinking_request_format=profile.thinking_request_format,
-                    ).thinking_request_format
-                    != "none"
-                ),
-            )
-            for profile in profiles
-            if profile.model in model_ids
-        ]
-        return ModelsConfig(
-            default=config.model if config.model in model_ids else (model_ids[0] if model_ids else ""),
-            thinkingAvailable=any(option.thinkingAvailable for option in options),
-            models=options,
-        )
-    default_model = config.model.strip()
-    if default_model.lower() == "auto":
-        default_model = config._resolve_auto_model()
+        profiles = cast(Callable[[], tuple[LLMProfile, ...]], configured_profiles)()
     if not config.base_url.strip():
         return _build_models_config(
             default_model,
-            None,
+            models,
             supports_vision=config.supports_vision,
             thinking_available=_thinking_available(config, backend),
+            profiles=profiles,
+            base_profile=profile,
         )
 
-    models = fetch_model_capabilities(
-        base_url=config.base_url,
-        api_key=config.api_key.strip(),
+    apply_discovered_models = getattr(
+        engine, "apply_discovered_model_capabilities", None
     )
+    if models is not None and callable(apply_discovered_models):
+        apply_discovered_models(models)
     return _build_models_config(
         default_model,
         models,
         supports_vision=config.supports_vision,
         thinking_available=_thinking_available(config, backend),
+        profiles=profiles,
+        base_profile=profile,
     )
 
 
@@ -159,29 +148,105 @@ def _build_models_config(
     *,
     supports_vision: bool = True,
     thinking_available: bool = False,
+    profiles: tuple[LLMProfile, ...] = (),
+    base_profile: LLMProfile | None = None,
 ) -> ModelsConfig:
-    filtered_ids = filter_allowed_model_ids(models.ids if models is not None else [])
-    default_is_not_text = models is not None and default_model in models.non_text_ids
-    input_modalities_by_id = models.input_modalities_by_id if models is not None else {}
-    if not filtered_ids and default_model and not default_is_not_text:
-        filtered_ids = filter_allowed_model_ids([default_model])
-    if not filtered_ids:
+    model_ids = list(models.ids if models is not None else [])
+    asr_ids = models.asr_ids if models is not None else set()
+    input_modalities_by_id = dict(
+        models.input_modalities_by_id if models is not None else {}
+    )
+    profiles_by_model = {
+        profile.model: profile
+        for profile in profiles
+        if profile.model.strip() and profile.model not in asr_ids
+    }
+    for profile in profiles_by_model.values():
+        if models is None and profile.model not in model_ids:
+            model_ids.append(profile.model)
+        if profile.model not in model_ids:
+            continue
+        input_modalities_by_id[profile.model] = (
+            ["text", "image"] if profile.supports_vision else ["text"]
+        )
+    if not model_ids and default_model and default_model not in asr_ids:
+        model_ids.append(default_model)
+    if not model_ids:
         return ModelsConfig(
             default="",
             thinkingAvailable=thinking_available,
             models=[],
         )
     try:
-        resolved_default = choose_default_model(default_model, filtered_ids)
+        resolved_default = choose_default_model(default_model, model_ids)
     except ValueError as exc:
         raise HTTPException(500, str(exc)) from exc
-    return ModelsConfig(
-        default=resolved_default,
-        thinkingAvailable=thinking_available,
-        models=build_model_options(
-            filtered_ids,
+    options = _apply_profile_options(
+        build_model_options(
+            model_ids,
             input_modalities_by_id,
-            supports_vision=supports_vision,
+            supports_vision=True,
             thinking_available=thinking_available,
         ),
+        profiles_by_model,
+        base_profile=base_profile,
     )
+    return ModelsConfig(
+        default=resolved_default,
+        thinkingAvailable=any(option.thinkingAvailable for option in options),
+        models=options,
+    )
+
+
+def _apply_profile_options(
+    options: list[ModelOption],
+    profiles_by_model: dict[str, LLMProfile],
+    *,
+    base_profile: LLMProfile | None,
+) -> list[ModelOption]:
+    aliases = parse_model_aliases()
+    resolved: list[ModelOption] = []
+    for option in options:
+        profile = profiles_by_model.get(option.id)
+        if profile is not None:
+            resolved.append(
+                ModelOption(
+                    id=option.id,
+                    label=aliases.get(option.id, option.id),
+                    inputModalities=(
+                        ["text", "image"] if profile.supports_vision else ["text"]
+                    ),
+                    supportsImage=profile.supports_vision,
+                    thinkingAvailable=(
+                        resolve_compat(
+                            profile.model,
+                            profile.api_base,
+                            profile.backend,
+                            thinking_request_format=profile.thinking_request_format,
+                        ).thinking_request_format
+                        != "none"
+                    ),
+                )
+            )
+            continue
+        if base_profile is None:
+            resolved.append(option)
+            continue
+        resolved.append(
+            ModelOption(
+                id=option.id,
+                label=option.label,
+                inputModalities=option.inputModalities,
+                supportsImage=option.supportsImage,
+                thinkingAvailable=(
+                    resolve_compat(
+                        option.id,
+                        base_profile.api_base,
+                        base_profile.backend,
+                        thinking_request_format=base_profile.thinking_request_format,
+                    ).thinking_request_format
+                    != "none"
+                ),
+            )
+        )
+    return resolved

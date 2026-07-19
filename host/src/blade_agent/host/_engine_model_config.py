@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 from ._engine_compaction import build_compactor_factory
 from .llm import EngineConfig, RuntimeLLMClient
+from .llm.model_capabilities import ExtractedModels
 
 
 class EngineModelConfigMixin:
@@ -17,15 +19,57 @@ class EngineModelConfigMixin:
         self._model_config_lock = threading.RLock()
         self._model_configs = {profile.model: config}
         self._model_profiles = {profile.model: profile}
+        self._discovered_model_profiles: dict[str, Any] = {}
         return profile
 
     def _build_runtime_llm(self) -> RuntimeLLMClient:
         return RuntimeLLMClient(lambda: self._profile, self.resolve_model_profile)
 
     def resolve_model_profile(self, model: str | None) -> Any:
-        """Return the immutable provider snapshot configured for a model."""
+        """Return a provider snapshot for the selected model."""
+        requested = (model or "").strip()
         with self._model_config_lock:
-            return self._model_profiles.get((model or "").strip(), self._profile)
+            configured = self._model_profiles.get(requested)
+            if configured is not None:
+                return configured
+            discovered = self._discovered_model_profiles.get(requested)
+            if discovered is not None:
+                return discovered
+            if requested:
+                return replace(self._profile, model=requested, backend="")
+            return self._profile
+
+    def apply_discovered_model_capabilities(self, models: ExtractedModels) -> None:
+        """Replace routable profiles derived from the current service catalog."""
+        with self._model_config_lock:
+            default_profile = self._profile
+            refreshed_profiles = {
+                model: replace(
+                    profile,
+                    context_window=models.context_window(model) or 0,
+                    context_window_source=(
+                        "discovered" if models.context_window(model) is not None else ""
+                    ),
+                    supports_vision=models.supports_image(model),
+                )
+                for model, profile in self._model_profiles.items()
+                if model in models.ids
+            }
+            self._model_profiles.update(refreshed_profiles)
+            self._profile = self._model_profiles.get(default_profile.model, default_profile)
+            self._discovered_model_profiles = {
+                model: replace(
+                    self._profile,
+                    model=model,
+                    context_window=models.context_window(model) or 0,
+                    context_window_source=(
+                        "discovered" if models.context_window(model) is not None else ""
+                    ),
+                    supports_vision=models.supports_image(model),
+                )
+                for model in models.ids
+                if model not in self._model_profiles
+            }
 
     def resolve_model_config(self, model: str | None) -> EngineConfig:
         """Return the provider credentials configured for a model."""
@@ -60,6 +104,7 @@ class EngineModelConfigMixin:
             self._profile = profile
             self._model_configs = configs_by_model
             self._model_profiles = profiles_by_model
+            self._discovered_model_profiles = {}
             self._session_manager.set_default_model(profile.model)
             self._chat_orchestrator.apply_model_config(
                 profile=profile,
@@ -73,7 +118,6 @@ class EngineModelConfigMixin:
                     profile_resolver=self.resolve_model_profile,
                 ),
             )
-
     def apply_model_config(self, config: EngineConfig) -> None:
         """Apply one validated model configuration without rebuilding the Engine."""
         self.apply_model_configs((config,), default_model=config.model)

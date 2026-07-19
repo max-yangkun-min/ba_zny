@@ -81,16 +81,19 @@ export function ModelSelector({
   const canSelect = models.length > 0
   const selectedModel = models.find((model) => model.id === value)
   const defaultModelOption = models.find((model) => model.id === defaultModel)
+  const selectedUnavailable = !!value.trim() && !selectedModel
   const selectedLabel = selectedModel?.label
   const defaultLabel = defaultModelOption?.label
   const label = isLoading
     ? "正在加载模型..."
-    : models.length === 0
-      ? "无可用模型"
-      : selectedLabel || defaultLabel || value.trim() || "未连接到模型"
-  const activeModel = selectedModel ?? defaultModelOption
+    : selectedLabel || value.trim() || defaultLabel || (models.length === 0 ? "无可用模型" : "未连接到模型")
+  const activeModel = selectedModel ?? (value.trim() ? undefined : defaultModelOption)
   const activeInputLabel = activeModel ? formatInputModalities(activeModel) : ""
-  const selectorTitle = activeInputLabel ? `${label}，支持输入：${activeInputLabel}` : label
+  const selectorTitle = selectedUnavailable
+    ? `${label}，当前模型目录中不可用`
+    : activeInputLabel
+      ? `${label}，支持输入：${activeInputLabel}`
+      : label
   const dropdownPosition =
     placement === "top" ? "bottom-[calc(100%+8px)]" : "top-[calc(100%+8px)]"
 
@@ -98,7 +101,7 @@ export function ModelSelector({
     return (
       <div
         className="flex min-w-0 items-center gap-1 rounded-lg px-2.5 py-[5px] text-[hsl(var(--muted-foreground))]"
-        title={label}
+        title={selectorTitle}
       >
         {isLoading ? (
           <Loader2 size={14} className="animate-spin" aria-hidden="true" />
@@ -109,6 +112,11 @@ export function ModelSelector({
         <span className={`whitespace-nowrap text-xs ${compact ? "" : "max-w-[180px]"}`}>
           {label}
         </span>
+        {selectedUnavailable ? (
+          <span className="shrink-0 rounded border border-[hsl(var(--destructive)/0.4)] px-1 py-0 text-[10px] leading-4 text-[hsl(var(--destructive))]">
+            当前不可用
+          </span>
+        ) : null}
       </div>
     )
   }
@@ -140,6 +148,11 @@ export function ModelSelector({
         {activeInputLabel ? (
           <span className="shrink-0 rounded border border-[hsl(var(--border))] px-1 py-0 text-[10px] leading-4 text-[hsl(var(--muted-foreground))]">
             {activeInputLabel}
+          </span>
+        ) : null}
+        {selectedUnavailable ? (
+          <span className="shrink-0 rounded border border-[hsl(var(--destructive)/0.4)] px-1 py-0 text-[10px] leading-4 text-[hsl(var(--destructive))]">
+            当前不可用
           </span>
         ) : null}
       </button>

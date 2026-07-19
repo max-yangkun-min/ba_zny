@@ -1294,6 +1294,20 @@ def test_engine_config_does_not_inject_helicone_headers_into_profiles() -> None:
     assert "X-Title" in fast_profile.extra_headers
 
 
+def test_fast_profile_with_its_own_key_uses_fixed_key_auth() -> None:
+    config = EngineConfig(
+        model="gateway/chat",
+        model_auth_mode="current_user",
+        fast_model="gateway/fast",
+        fast_api_key="fast-service-key",
+    )
+
+    profile = config.fast_profile()
+
+    assert profile.api_key == "fast-service-key"
+    assert profile.model_auth_mode == "fixed_key"
+
+
 def test_app_identity_headers_are_ascii_safe(monkeypatch: pytest.MonkeyPatch) -> None:
     from blade_agent.host.llm import app_identity
 

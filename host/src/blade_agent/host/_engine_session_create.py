@@ -24,6 +24,16 @@ _SESSION_ID_CREATE_RETRIES = 5
 
 
 class EngineSessionCreateMixin:
+    def set_default_model_resolver(
+        self,
+        resolver: Callable[[str], str | None],
+    ) -> None:
+        self._default_model_resolver = resolver
+
+    def resolve_default_model(self, user_id: str) -> str | None:
+        resolver = getattr(self, "_default_model_resolver", None)
+        return resolver(user_id) if callable(resolver) else None
+
     def create_session(
         self,
         intent: str = "",
@@ -49,6 +59,8 @@ class EngineSessionCreateMixin:
         # HTTP/SDK callers always provide the authenticated user. A stable
         # local owner keeps direct Engine embedding and unit tests usable.
         user_id = user_id or "-1"
+        if model is None or not model.strip():
+            model = self.resolve_default_model(user_id)
         template_is_omitted = template_id in (None, "")
         template_id_value = None if solution_id is not None or template_is_omitted else str(template_id)
         # session_solution 是调用方已经加载好的 Solution 实例(例如 solution

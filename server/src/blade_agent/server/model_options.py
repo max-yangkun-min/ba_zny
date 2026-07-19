@@ -1,4 +1,4 @@
-"""Model option filtering, labeling, and validation."""
+"""Model option labeling and metadata."""
 
 from __future__ import annotations
 
@@ -15,11 +15,6 @@ class ModelOption:
     thinkingAvailable: bool = False
 
 
-def parse_allowed_model_patterns(raw: str | None = None) -> list[str]:
-    value = os.environ.get("BLADE_ALLOWED_MODELS", "") if raw is None else raw
-    return [part.strip() for part in value.split(",") if part.strip()]
-
-
 def parse_model_aliases(raw: str | None = None) -> dict[str, str]:
     value = os.environ.get("BLADE_MODEL_ALIASES", "") if raw is None else raw
     aliases: dict[str, str] = {}
@@ -32,13 +27,6 @@ def parse_model_aliases(raw: str | None = None) -> dict[str, str]:
         if model_id and label:
             aliases[model_id] = label
     return aliases
-
-
-def filter_allowed_model_ids(model_ids: list[str], patterns: list[str] | None = None) -> list[str]:
-    allowed = parse_allowed_model_patterns() if patterns is None else patterns
-    if not allowed:
-        return model_ids
-    return [model_id for model_id in model_ids if any(pattern in model_id for pattern in allowed)]
 
 
 def build_model_options(
@@ -69,14 +57,5 @@ def build_model_options(
 
 def choose_default_model(default_model: str, allowed_model_ids: list[str]) -> str:
     if not allowed_model_ids:
-        raise ValueError("No available models after applying BLADE_ALLOWED_MODELS")
+        raise ValueError("No available models")
     return default_model if default_model in allowed_model_ids else allowed_model_ids[0]
-
-
-def validate_allowed_model(model: str | None) -> None:
-    requested = (model or "").strip()
-    if not requested:
-        return
-    patterns = parse_allowed_model_patterns()
-    if patterns and not any(pattern in requested for pattern in patterns):
-        raise ValueError("Selected model is not allowed")

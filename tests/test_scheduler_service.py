@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +29,7 @@ class FakeEngine:
         self.chat_started = chat_started
         self.block_chat = block_chat
         self.created: list[dict[str, Any]] = []
+        self.create_thread_ids: list[int] = []
         self.chats: list[dict[str, Any]] = []
 
     def create_session(
@@ -39,6 +41,7 @@ class FakeEngine:
     ) -> str:
         if self.fail_create:
             raise RuntimeError("create failed")
+        self.create_thread_ids.append(threading.get_ident())
         session_id = f"session-{len(self.created) + 1}"
         self.created.append({"intent": intent, "user_id": user_id, "model": model})
         return session_id
@@ -94,6 +97,7 @@ async def test_scheduler_triggers_session_chat_and_completes_run(
     assert engine.chats[0]["event_handler"] is None
     assert engine.chats[0]["model_override"] == "gpt-test"
     assert isinstance(engine.chats[0]["tool_approval_override"], AutoApproveToolApproval)
+    assert engine.create_thread_ids[0] != threading.get_ident()
 
 
 @pytest.mark.asyncio

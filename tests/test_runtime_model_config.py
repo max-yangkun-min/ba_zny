@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
 
-import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -15,13 +13,17 @@ from blade_agent.host.llm.model_capabilities import ExtractedModels
 from blade_agent.host.llm.session_client import SessionScopedLLMClient
 from blade_agent.server import deps
 from blade_agent.server.auth import AuthenticatedUser, UserDB
+from blade_agent.server.model_catalog import (
+    ModelCatalogService,
+    build_effective_catalog,
+    resolve_new_session_model,
+    resolve_platform_default,
+)
 from blade_agent.server.routes import admin_model_config
-from blade_agent.server.routes import config as config_route
 from blade_agent.server.runtime_model_config import (
-    STARTUP_MODEL_CONFIG_ID,
-    RuntimeModelConfigEntry,
-    RuntimeModelConfigSet,
-    RuntimeModelConfigStore,
+    RuntimeModelOverride,
+    RuntimeModelSettings,
+    RuntimeModelSettingsStore,
 )
 
 
@@ -30,7 +32,7 @@ def _auth(user_id: str) -> AuthenticatedUser:
 
 
 def _engine(config: EngineConfig) -> SimpleNamespace:
-    engine = SimpleNamespace(_config=config, applied=[])
+    engine = SimpleNamespace(_config=config, applied=[], discovered=[])
 
     def apply_model_configs(configs, *, default_model: str) -> None:
         configs = tuple(configs)
@@ -38,6 +40,7 @@ def _engine(config: EngineConfig) -> SimpleNamespace:
         engine._config = next(item for item in configs if item.model == default_model)
 
     engine.apply_model_configs = apply_model_configs
+    engine.apply_discovered_model_capabilities = engine.discovered.append
     return engine
 
 
@@ -45,7 +48,9 @@ def _client(
     *,
     user_db: UserDB,
     engine: SimpleNamespace,
-    store: RuntimeModelConfigStore,
+    store: RuntimeModelSettingsStore,
+    catalog_service: ModelCatalogService,
+    startup: EngineConfig,
     user_id: str,
 ) -> TestClient:
     app = FastAPI()
@@ -54,652 +59,898 @@ def _client(
     app.dependency_overrides[deps.get_user_db] = lambda: user_db
     app.dependency_overrides[deps.get_engine] = lambda: engine
     app.dependency_overrides[deps.get_runtime_model_config_store] = lambda: store
+    app.dependency_overrides[deps.get_model_catalog_service] = lambda: catalog_service
+    app.dependency_overrides[deps.get_startup_model_config] = lambda: startup
     return TestClient(app)
 
 
-def _body(model: str) -> dict:
-    return {
-        "model": {"id": model, "context_window": 128_000, "supports_vision": True},
-    }
+def test_settings_store_is_read_only_until_admin_saves(user_db: UserDB) -> None:
+    store = RuntimeModelSettingsStore(user_db)
+    startup = EngineConfig(
+        model="env-model",
+        base_url="https://gateway.example/v1",
+        api_key="sk-blade-v3-stale",
+    )
 
+    settings = store.load_settings(startup)
 
-def _service_body(
-    *,
-    base_url: str = "https://provider.example/v1",
-    api_key: str | None = None,
-) -> dict:
-    service = {"base_url": base_url, "thinking_request_format": "auto"}
-    if api_key is not None:
-        service["api_key"] = api_key
-    return service
-
-
-def test_store_uses_startup_config_then_restores_multiple_configs(
-    user_db: UserDB,
-) -> None:
-    store = RuntimeModelConfigStore(user_db)
-    startup = EngineConfig(model="startup", api_key="startup-key")
-    initial = store.load(startup)
-    assert initial.default_entry.config.model == "startup"
+    assert settings.admin_default_model_id is None
+    assert settings.model_overrides == ()
+    assert settings.auth_mode == "current_user"
+    assert settings.service_config.api_key == ""
     assert store.has_saved_config() is False
 
-    saved = RuntimeModelConfigSet(
-        entries=(
-            RuntimeModelConfigEntry(
-                "one", EngineConfig(model="model-one", api_key="key-1")
+
+def test_catalog_keeps_all_non_asr_models_and_merges_sparse_overrides() -> None:
+    settings = RuntimeModelSettings(
+        service_config=EngineConfig(model="missing"),
+        auth_mode="current_user",
+        model_overrides=(
+            RuntimeModelOverride(
+                "gateway/vision",
+                context_window=256000,
+                supports_vision=True,
             ),
-            RuntimeModelConfigEntry(
-                "two",
-                EngineConfig(model="model-two", api_key="key-1", enable_thinking=False),
-            ),
-        ),
-        default_config_id="two",
-    )
-    store.save(saved)
-    restored = store.load(startup)
-
-    assert [entry.config.model for entry in restored.entries] == [
-        "model-one",
-        "model-two",
-    ]
-    assert restored.default_entry.config.model == "model-two"
-    raw = user_db.get_preference("__platform__", "llm.runtime_config")
-    assert raw is not None
-    payload = json.loads(raw)
-    assert payload["version"] == 3
-    assert payload["service"]["api_key"] == "key-1"
-    assert [item["config"]["model"] for item in payload["models"]] == [
-        "model-one",
-        "model-two",
-    ]
-    assert "enable_thinking" not in raw
-
-
-def test_store_allows_empty_unsaved_startup_model(user_db: UserDB) -> None:
-    initial = RuntimeModelConfigStore(user_db).load(EngineConfig(model=""))
-
-    assert initial.default_config_id == STARTUP_MODEL_CONFIG_ID
-    assert initial.default_entry.config.model == ""
-
-
-def test_config_set_rejects_empty_saved_model() -> None:
-    with pytest.raises(ValueError, match="模型名称不能为空"):
-        RuntimeModelConfigSet(
-            entries=(RuntimeModelConfigEntry("saved", EngineConfig(model="")),),
-            default_config_id="saved",
-        )
-
-
-def test_store_loads_legacy_flat_config(user_db: UserDB) -> None:
-    user_db.set_preference(
-        "__platform__",
-        "llm.runtime_config",
-        json.dumps({"model": "legacy", "api_key": "secret"}),
-    )
-    restored = RuntimeModelConfigStore(user_db).load(EngineConfig(model="startup"))
-    assert restored.default_config_id == STARTUP_MODEL_CONFIG_ID
-    assert restored.default_entry.config.model == "legacy"
-
-
-def test_store_migrates_v2_configs_to_default_model_service(user_db: UserDB) -> None:
-    user_db.set_preference(
-        "__platform__",
-        "llm.runtime_config",
-        json.dumps(
-            {
-                "version": 2,
-                "default_config_id": "two",
-                "configs": [
-                    {
-                        "id": "one",
-                        "config": {
-                            "model": "model-one",
-                            "base_url": "https://old-one.example/v1",
-                            "api_key": "key-one",
-                            "context_window": 32_000,
-                        },
-                    },
-                    {
-                        "id": "two",
-                        "config": {
-                            "model": "model-two",
-                            "base_url": "https://default.example/v1",
-                            "api_key": "default-key",
-                            "context_window": 128_000,
-                        },
-                    },
-                ],
-            }
+            RuntimeModelOverride("ba/custom", context_window=64000, custom=True),
+            RuntimeModelOverride("gateway/asr", context_window=1000, custom=True),
+            RuntimeModelOverride("gateway/removed", context_window=32000),
         ),
     )
+    capabilities = ExtractedModels(
+        ids=["gateway/z", "gateway/vision", "gateway/a"],
+        asr_ids={"gateway/asr"},
+        input_modalities_by_id={
+            "gateway/a": ["text"],
+            "gateway/z": ["text"],
+            "gateway/vision": ["text"],
+            "gateway/asr": ["audio"],
+        },
+    )
 
-    restored = RuntimeModelConfigStore(user_db).load(EngineConfig(model="startup"))
+    catalog = build_effective_catalog(settings, capabilities)
 
-    assert restored.default_config_id == "two"
-    assert [
-        (entry.config.model, entry.config.base_url, entry.config.api_key)
-        for entry in restored.entries
-    ] == [
-        ("model-one", "https://default.example/v1", "default-key"),
-        ("model-two", "https://default.example/v1", "default-key"),
+    assert list(catalog.ids) == [
+        "ba/custom",
+        "gateway/a",
+        "gateway/vision",
+        "gateway/z",
     ]
+    vision = catalog.get("gateway/vision")
+    assert vision is not None
+    assert vision.supports_vision is True
+    assert vision.context_window == 256000
+    assert vision.overridden is True
 
 
-def test_admin_api_crud_default_and_masks_keys(user_db: UserDB) -> None:
-    user_db.grant_admin("admin")
-    store = RuntimeModelConfigStore(user_db)
-    engine = _engine(
-        EngineConfig(
-            model="old",
-            base_url="https://provider.example/v1",
-            api_key="old-secret",
-        )
+def test_default_priority_and_stale_user_preference_cleanup() -> None:
+    settings = RuntimeModelSettings(
+        service_config=EngineConfig(model="gateway/b"),
+        auth_mode="current_user",
+        admin_default_model_id="gateway/c",
     )
-
-    with _client(
-        user_db=user_db, engine=engine, store=store, user_id="admin"
-    ) as client:
-        before = client.get("/api/admin/model-config")
-        updated = client.put(
-            f"/api/admin/model-config/{STARTUP_MODEL_CONFIG_ID}",
-            json=_body("first"),
-        )
-        created = client.post("/api/admin/model-config", json=_body("second"))
-        second_id = next(
-            item["id"]
-            for item in created.json()["items"]
-            if item["model"]["id"] == "second"
-        )
-        defaulted = client.put(f"/api/admin/model-config/{second_id}/default")
-        deleted = client.delete(f"/api/admin/model-config/{STARTUP_MODEL_CONFIG_ID}")
-
-    assert before.status_code == 200
-    assert "old-secret" not in before.text
-    assert "api_key" not in before.json()["service"]
-    assert before.json()["service"]["api_key_configured"] is True
-    assert updated.status_code == 200
-    assert engine.applied[0][0][0].api_key == "old-secret"
-    assert created.status_code == 200
-    assert defaulted.json()["default_config_id"] == second_id
-    assert deleted.json()["items"][0]["model"]["id"] == "second"
-    assert deleted.json()["service"]["api_key_configured"] is True
-
-
-def test_admin_api_create_replaces_empty_startup_config(user_db: UserDB) -> None:
-    user_db.grant_admin("admin")
-    store = RuntimeModelConfigStore(user_db)
-    engine = _engine(
-        EngineConfig(model="", base_url="https://provider.example/v1")
-    )
-
-    with _client(
-        user_db=user_db, engine=engine, store=store, user_id="admin"
-    ) as client:
-        created = client.post(
-            "/api/admin/model-config",
-            json=_body("first"),
-        )
-
-    assert created.status_code == 200
-    assert [item["model"]["id"] for item in created.json()["items"]] == ["first"]
-    assert created.json()["default_config_id"] == created.json()["items"][0]["id"]
-    assert engine._config.model == "first"
-
-
-def test_admin_api_rejects_model_save_without_service(user_db: UserDB) -> None:
-    user_db.grant_admin("admin")
-    store = RuntimeModelConfigStore(user_db)
-    engine = _engine(EngineConfig(model="existing", base_url=""))
-
-    with _client(
-        user_db=user_db, engine=engine, store=store, user_id="admin"
-    ) as client:
-        created = client.post("/api/admin/model-config", json=_body("new"))
-        updated = client.put(
-            f"/api/admin/model-config/{STARTUP_MODEL_CONFIG_ID}",
-            json=_body("renamed"),
-        )
-
-    assert created.status_code == 422
-    assert updated.status_code == 422
-    assert created.json()["detail"] == "请先保存模型服务连接"
-    assert updated.json()["detail"] == "请先保存模型服务连接"
-    assert engine.applied == []
-    assert store.has_saved_config() is False
-
-
-def test_admin_api_does_not_persist_config_rejected_by_engine(user_db: UserDB) -> None:
-    user_db.grant_admin("admin")
-    store = RuntimeModelConfigStore(user_db)
-    engine = _engine(
-        EngineConfig(model="existing", base_url="https://provider.example/v1")
-    )
-
-    def reject_configs(configs, *, default_model: str) -> None:
-        raise ValueError("invalid runtime model configs")
-
-    engine.apply_model_configs = reject_configs
-    with _client(
-        user_db=user_db, engine=engine, store=store, user_id="admin"
-    ) as client:
-        with pytest.raises(ValueError, match="invalid runtime model configs"):
-            client.post("/api/admin/model-config", json=_body("rejected"))
-
-    assert store.has_saved_config() is False
-
-
-def test_admin_api_drops_saved_key_when_service_url_changes(user_db: UserDB) -> None:
-    user_db.grant_admin("admin")
-    store = RuntimeModelConfigStore(user_db)
-    engine = _engine(
-        EngineConfig(
-            model="saved",
-            base_url="https://old-provider.example/v1",
-            api_key="saved-key",
-        )
-    )
-
-    with _client(
-        user_db=user_db, engine=engine, store=store, user_id="admin"
-    ) as client:
-        updated = client.put(
-            "/api/admin/model-config/service",
-            json=_service_body(base_url="https://new-provider.example/v1"),
-        )
-
-    assert updated.status_code == 200
-    assert engine.applied[-1][0][0].api_key == ""
-
-
-def test_admin_api_rejects_duplicate_and_last_delete(user_db: UserDB) -> None:
-    user_db.grant_admin("admin")
-    store = RuntimeModelConfigStore(user_db)
-    engine = _engine(
-        EngineConfig(model="only", base_url="https://provider.example/v1")
-    )
-    with _client(
-        user_db=user_db, engine=engine, store=store, user_id="admin"
-    ) as client:
-        duplicate = client.post("/api/admin/model-config", json=_body("only"))
-        last_delete = client.delete(
-            f"/api/admin/model-config/{STARTUP_MODEL_CONFIG_ID}"
-        )
-    assert duplicate.status_code == 409
-    assert last_delete.status_code == 422
-
-
-def test_non_admin_cannot_manage_or_probe_model_config(user_db: UserDB) -> None:
-    user_db.grant_admin("admin")
-    store = RuntimeModelConfigStore(user_db)
-    engine = _engine(EngineConfig(model="model"))
-    with _client(user_db=user_db, engine=engine, store=store, user_id="user") as client:
-        assert client.get("/api/admin/model-config").status_code == 403
-        assert (
-            client.post("/api/admin/model-config", json=_body("new")).status_code == 403
-        )
-        assert (
-            client.put(
-                f"/api/admin/model-config/{STARTUP_MODEL_CONFIG_ID}", json=_body("new")
-            ).status_code
-            == 403
-        )
-        assert (
-            client.put(
-                "/api/admin/model-config/service",
-                json=_service_body(),
-            ).status_code
-            == 403
-        )
-        assert (
-            client.delete(
-                f"/api/admin/model-config/{STARTUP_MODEL_CONFIG_ID}"
-            ).status_code
-            == 403
-        )
-        probe = {"model_id": "model"}
-        assert (
-            client.post("/api/admin/model-config/test", json=probe).status_code == 403
-        )
-        assert (
-            client.post(
-                "/api/admin/model-config/candidates",
-                json={"service": _service_body()},
-            ).status_code
-            == 403
-        )
-
-
-def test_model_candidates_use_saved_key_for_same_service_without_side_effects(
-    user_db: UserDB,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    user_db.grant_admin("admin")
-    store = RuntimeModelConfigStore(user_db)
-    engine = _engine(
-        EngineConfig(
-            model="saved",
-            base_url="https://openrouter.ai/api/v1",
-            api_key="saved-key",
-        )
-    )
-    seen = {}
-
-    def fetch(**kwargs):
-        seen.update(kwargs)
-        return ExtractedModels(
-            ids=["model-a", "model-b"],
+    catalog = build_effective_catalog(
+        settings,
+        ExtractedModels(
+            ids=["gateway/c", "gateway/b", "gateway/a"],
             input_modalities_by_id={
-                "model-a": ["text"],
-                "model-b": ["text", "image"],
+                "gateway/a": ["text"],
+                "gateway/b": ["text"],
+                "gateway/c": ["text"],
             },
-        )
-
-    monkeypatch.setattr(admin_model_config, "fetch_model_capabilities", fetch)
-    with _client(
-        user_db=user_db, engine=engine, store=store, user_id="admin"
-    ) as client:
-        response = client.post(
-            "/api/admin/model-config/candidates",
-            json={
-                "service": {"base_url": "https://openrouter.ai/api/v1"},
-            },
-        )
-
-    assert response.status_code == 200
-    assert response.json() == {
-        "service_name": "OpenRouter",
-        "models": ["model-a", "model-b"],
-    }
-    assert seen == {
-        "base_url": "https://openrouter.ai/api/v1",
-        "api_key": "saved-key",
-        "timeout": 10,
-    }
-    assert store.has_saved_config() is False
-    assert engine.applied == []
-
-
-def test_model_candidates_do_not_send_saved_key_to_changed_service(
-    user_db: UserDB,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    user_db.grant_admin("admin")
-    store = RuntimeModelConfigStore(user_db)
-    engine = _engine(
-        EngineConfig(
-            model="saved",
-            base_url="https://saved.example/v1",
-            api_key="saved-key",
-        )
+        ),
     )
-    seen = {}
+    preferences = SimpleNamespace(
+        value="gateway/removed",
+        deleted=[],
+        get_preference=lambda _user_id, _key: preferences.value,
+        delete_preference=lambda user_id, key: preferences.deleted.append(
+            (user_id, key)
+        ),
+    )
 
-    def fetch(**kwargs):
-        seen.update(kwargs)
-        return ExtractedModels(ids=["model-a"], input_modalities_by_id={})
-
-    monkeypatch.setattr(admin_model_config, "fetch_model_capabilities", fetch)
-    with _client(
-        user_db=user_db, engine=engine, store=store, user_id="admin"
-    ) as client:
-        response = client.post(
-            "/api/admin/model-config/candidates",
-            json={
-                "service": {"base_url": "https://new-provider.example/v1"},
-            },
+    assert resolve_platform_default(settings, catalog) == ("gateway/c", "admin")
+    assert (
+        resolve_new_session_model(
+            settings,
+            catalog,
+            user_id="u1",
+            preferences=preferences,
         )
+        == "gateway/c"
+    )
+    assert preferences.deleted == [("u1", "preferred_model")]
 
-    assert response.status_code == 200
-    assert seen["api_key"] == ""
+    preferences.value = "gateway/a"
+    assert (
+        resolve_new_session_model(
+            settings,
+            catalog,
+            user_id="u1",
+            preferences=preferences,
+        )
+        == "gateway/a"
+    )
 
 
-def test_model_candidates_report_failure_without_leaking_key(
-    user_db: UserDB,
+def test_incomplete_catalog_preserves_user_preference() -> None:
+    settings = RuntimeModelSettings(
+        service_config=EngineConfig(model="gateway/fallback"),
+        auth_mode="current_user",
+    )
+    catalog = build_effective_catalog(settings, None, incomplete=True)
+    preferences = SimpleNamespace(
+        get_preference=lambda _user_id, _key: "gateway/preferred",
+        deleted=[],
+        delete_preference=lambda user_id, key: preferences.deleted.append(
+            (user_id, key)
+        ),
+    )
+
+    resolved = resolve_new_session_model(
+        settings,
+        catalog,
+        user_id="u1",
+        preferences=preferences,
+    )
+
+    assert resolved == "gateway/fallback"
+    assert preferences.deleted == []
+
+
+def test_catalog_stays_stale_until_refresh_succeeds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    user_db.grant_admin("admin")
-    store = RuntimeModelConfigStore(user_db)
-    engine = _engine(EngineConfig(model="saved"))
+    settings = RuntimeModelSettings(
+        service_config=EngineConfig(
+            model="auto", base_url="https://gateway.example/v1"
+        ),
+        auth_mode="current_user",
+    )
+    responses = iter(
+        [
+            ExtractedModels(ids=["gateway/a"]),
+            None,
+            ExtractedModels(ids=["gateway/b"]),
+        ]
+    )
     monkeypatch.setattr(
-        admin_model_config, "fetch_model_capabilities", lambda **_: None
+        "blade_agent.server.model_catalog.fetch_model_capabilities",
+        lambda **_kwargs: next(responses),
+    )
+    service = ModelCatalogService(refresh_seconds=60)
+
+    assert service.get(settings, force_refresh=True).stale is False
+    assert service.get(settings, force_refresh=True).stale is True
+    cached = service.get(settings)
+    assert cached.stale is True
+    assert cached.ids == ("gateway/a",)
+    refreshed = service.get(settings, force_refresh=True)
+    assert refreshed.stale is False
+    assert refreshed.ids == ("gateway/b",)
+
+
+def test_catalog_backs_off_after_failed_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = RuntimeModelSettings(
+        service_config=EngineConfig(
+            model="auto", base_url="https://gateway.example/v1"
+        ),
+        auth_mode="current_user",
+    )
+    responses = iter([ExtractedModels(ids=["gateway/a"]), None])
+    attempts = []
+
+    def fetch(**_kwargs):
+        attempts.append(True)
+        return next(responses)
+
+    now = iter([0.0, 61.0, 62.0])
+    monkeypatch.setattr(
+        "blade_agent.server.model_catalog.fetch_model_capabilities", fetch
+    )
+    monkeypatch.setattr(
+        "blade_agent.server.model_catalog.time.monotonic", lambda: next(now)
+    )
+    service = ModelCatalogService(refresh_seconds=60)
+
+    assert service.get(settings).stale is False
+    assert service.get(settings).stale is True
+    cached = service.get(settings)
+
+    assert cached.stale is True
+    assert cached.ids == ("gateway/a",)
+    assert len(attempts) == 2
+
+
+def test_validate_model_selection_uses_effective_catalog(
+    user_db: UserDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    startup = EngineConfig(model="auto", base_url="https://gateway.example/v1")
+    store = RuntimeModelSettingsStore(user_db)
+    engine = _engine(startup)
+    monkeypatch.setattr(
+        "blade_agent.server.model_catalog.fetch_model_capabilities",
+        lambda **_kwargs: ExtractedModels(ids=["gateway/chat"]),
+    )
+    monkeypatch.setattr(deps, "get_runtime_model_config_store", lambda: store)
+    monkeypatch.setattr(deps, "get_startup_model_config", lambda: startup)
+    monkeypatch.setattr(
+        deps,
+        "get_model_catalog_service",
+        lambda: ModelCatalogService(refresh_seconds=0),
+    )
+    monkeypatch.setattr(deps, "get_engine", lambda: engine)
+
+    assert deps.validate_model_selection(" gateway/chat ") == "gateway/chat"
+    with pytest.raises(ValueError, match="当前不可用"):
+        deps.validate_model_selection("gateway/asr-or-unknown")
+
+
+def test_admin_page_reads_full_catalog_without_saving(
+    user_db: UserDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_db.grant_admin("admin")
+    startup = EngineConfig(
+        model="auto",
+        base_url="https://gateway.example/v1",
+        api_key="sk-blade-v3-old",
+    )
+    store = RuntimeModelSettingsStore(user_db)
+    engine = _engine(startup)
+    monkeypatch.setenv("BLADE_MODEL_ALIASES", "gateway/b:财务分析模型")
+    monkeypatch.setattr(
+        "blade_agent.server.model_catalog.fetch_model_capabilities",
+        lambda **_kwargs: ExtractedModels(
+            ids=["gateway/c", "gateway/a", "gateway/b"],
+            input_modalities_by_id={
+                "gateway/a": ["text"],
+                "gateway/b": ["text"],
+                "gateway/c": ["text"],
+            },
+        ),
+    )
+    catalog_service = ModelCatalogService(refresh_seconds=0)
+
+    with _client(
+        user_db=user_db,
+        engine=engine,
+        store=store,
+        catalog_service=catalog_service,
+        startup=startup,
+        user_id="admin",
+    ) as client:
+        response = client.get("/api/admin/model-config")
+
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()["items"]] == [
+        "gateway/a",
+        "gateway/b",
+        "gateway/c",
+    ]
+    assert response.json()["default_model_id"] == "gateway/a"
+    assert response.json()["default_source"] == "gateway"
+    assert response.json()["service"]["auth_mode"] == "current_user"
+    labels = {item["id"]: item["model"]["label"] for item in response.json()["items"]}
+    assert labels["gateway/a"] == "gateway/a"
+    assert labels["gateway/b"] == "财务分析模型"
+    assert store.has_saved_config() is False
+
+
+def test_admin_default_does_not_create_model_override(
+    user_db: UserDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_db.grant_admin("admin")
+    startup = EngineConfig(model="gateway/a", base_url="https://gateway.example/v1")
+    store = RuntimeModelSettingsStore(user_db)
+    engine = _engine(startup)
+    models = ExtractedModels(
+        ids=["gateway/a", "gateway/b"],
+        input_modalities_by_id={"gateway/a": ["text"], "gateway/b": ["text"]},
+    )
+    monkeypatch.setattr(
+        "blade_agent.server.model_catalog.fetch_model_capabilities",
+        lambda **_kwargs: models,
+    )
+    catalog_service = ModelCatalogService(refresh_seconds=0)
+
+    with _client(
+        user_db=user_db,
+        engine=engine,
+        store=store,
+        catalog_service=catalog_service,
+        startup=startup,
+        user_id="admin",
+    ) as client:
+        response = client.put(
+            "/api/admin/model-config/default",
+            json={"model_id": "gateway/b"},
+        )
+
+    assert response.status_code == 200
+    settings = store.load_settings(startup)
+    assert settings.admin_default_model_id == "gateway/b"
+    assert settings.model_overrides == ()
+    assert response.json()["default_source"] == "admin"
+
+
+def test_admin_default_keeps_startup_fixed_key(
+    user_db: UserDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_db.grant_admin("admin")
+    startup = EngineConfig(
+        model="gateway/a",
+        base_url="https://gateway.example/v1",
+        api_key="startup-key",
+    )
+    store = RuntimeModelSettingsStore(user_db)
+    monkeypatch.setattr(
+        "blade_agent.server.model_catalog.fetch_model_capabilities",
+        lambda **_kwargs: ExtractedModels(ids=["gateway/a", "gateway/b"]),
     )
 
     with _client(
-        user_db=user_db, engine=engine, store=store, user_id="admin"
+        user_db=user_db,
+        engine=_engine(startup),
+        store=store,
+        catalog_service=ModelCatalogService(refresh_seconds=0),
+        startup=startup,
+        user_id="admin",
     ) as client:
-        response = client.post(
-            "/api/admin/model-config/candidates",
+        response = client.put(
+            "/api/admin/model-config/default",
+            json={"model_id": "gateway/b"},
+        )
+
+    assert response.status_code == 200
+    settings = store.load_settings(startup)
+    assert settings.service_overridden is False
+    assert settings.auth_mode == "fixed_key"
+    assert settings.service_config.api_key == "startup-key"
+
+
+def test_admin_page_exposes_unavailable_saved_default(
+    user_db: UserDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_db.grant_admin("admin")
+    startup = EngineConfig(model="gateway/a", base_url="https://gateway.example/v1")
+    store = RuntimeModelSettingsStore(user_db)
+    store.save_settings(
+        RuntimeModelSettings(
+            service_config=startup,
+            auth_mode="current_user",
+            admin_default_model_id="gateway/removed",
+        )
+    )
+    monkeypatch.setattr(
+        "blade_agent.server.model_catalog.fetch_model_capabilities",
+        lambda **_kwargs: ExtractedModels(
+            ids=["gateway/a"],
+            input_modalities_by_id={"gateway/a": ["text"]},
+        ),
+    )
+
+    with _client(
+        user_db=user_db,
+        engine=_engine(startup),
+        store=store,
+        catalog_service=ModelCatalogService(refresh_seconds=0),
+        startup=startup,
+        user_id="admin",
+    ) as client:
+        response = client.get("/api/admin/model-config")
+
+    assert response.status_code == 200
+    assert response.json()["default_model_id"] == "gateway/a"
+    assert response.json()["default_source"] == "startup"
+    assert response.json()["admin_default_model_id"] == "gateway/removed"
+    assert response.json()["admin_default_available"] is False
+
+
+def test_admin_service_save_rejects_empty_incomplete_catalog(
+    user_db: UserDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_db.grant_admin("admin")
+    startup = EngineConfig(model="auto", base_url="https://old.example/v1")
+    store = RuntimeModelSettingsStore(user_db)
+    engine = _engine(startup)
+    monkeypatch.setattr(
+        "blade_agent.server.model_catalog.fetch_model_capabilities",
+        lambda **_kwargs: None,
+    )
+
+    with _client(
+        user_db=user_db,
+        engine=engine,
+        store=store,
+        catalog_service=ModelCatalogService(refresh_seconds=0),
+        startup=startup,
+        user_id="admin",
+    ) as client:
+        response = client.put(
+            "/api/admin/model-config/service",
             json={
-                "service": {
-                    "base_url": "https://provider.example/v1",
-                    "api_key": "candidate-secret",
+                "base_url": "https://new.example/v1",
+                "auth_mode": "none",
+                "thinking_request_format": "auto",
+            },
+        )
+
+    assert response.status_code == 422
+    assert "刷新模型列表" in response.json()["detail"]
+    assert store.has_saved_config() is False
+    assert engine._config.base_url == "https://old.example/v1"
+
+
+def test_admin_service_save_rejects_incomplete_catalog(
+    user_db: UserDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_db.grant_admin("admin")
+    startup = EngineConfig(
+        model="gateway/startup",
+        base_url="https://old.example/v1",
+    )
+    store = RuntimeModelSettingsStore(user_db)
+    engine = _engine(startup)
+    monkeypatch.setattr(
+        "blade_agent.server.model_catalog.fetch_model_capabilities",
+        lambda **_kwargs: None,
+    )
+
+    with _client(
+        user_db=user_db,
+        engine=engine,
+        store=store,
+        catalog_service=ModelCatalogService(refresh_seconds=0),
+        startup=startup,
+        user_id="admin",
+    ) as client:
+        response = client.put(
+            "/api/admin/model-config/service",
+            json={
+                "base_url": "https://unreachable.example/v1",
+                "auth_mode": "none",
+                "thinking_request_format": "auto",
+            },
+        )
+
+    assert response.status_code == 422
+    assert "刷新模型列表" in response.json()["detail"]
+    assert store.has_saved_config() is False
+    assert engine._config.base_url == "https://old.example/v1"
+
+
+def test_admin_service_save_rejects_stale_catalog(
+    user_db: UserDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_db.grant_admin("admin")
+    startup = EngineConfig(
+        model="gateway/a",
+        base_url="https://gateway.example/v1",
+        api_key="old-key",
+    )
+    store = RuntimeModelSettingsStore(user_db)
+    engine = _engine(startup)
+    responses = iter([ExtractedModels(ids=["gateway/a"]), None])
+    monkeypatch.setattr(
+        "blade_agent.server.model_catalog.fetch_model_capabilities",
+        lambda **_kwargs: next(responses),
+    )
+    catalog_service = ModelCatalogService(refresh_seconds=60)
+    catalog_service.get(store.load_settings(startup), force_refresh=True)
+
+    with _client(
+        user_db=user_db,
+        engine=engine,
+        store=store,
+        catalog_service=catalog_service,
+        startup=startup,
+        user_id="admin",
+    ) as client:
+        response = client.put(
+            "/api/admin/model-config/service",
+            json={
+                "base_url": startup.base_url,
+                "api_key": "invalid-key",
+                "auth_mode": "fixed_key",
+                "thinking_request_format": "auto",
+            },
+        )
+
+    assert response.status_code == 422
+    assert "刷新模型列表" in response.json()["detail"]
+    assert store.has_saved_config() is False
+    assert engine._config.api_key == "old-key"
+
+
+def test_admin_none_auth_clears_saved_fixed_key(
+    user_db: UserDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_db.grant_admin("admin")
+    startup = EngineConfig(
+        model="gateway/a",
+        base_url="https://gateway.example/v1",
+        api_key="saved-fixed-key",
+    )
+    store = RuntimeModelSettingsStore(user_db)
+    monkeypatch.setattr(
+        "blade_agent.server.model_catalog.fetch_model_capabilities",
+        lambda **_kwargs: ExtractedModels(ids=["gateway/a"]),
+    )
+
+    with _client(
+        user_db=user_db,
+        engine=_engine(startup),
+        store=store,
+        catalog_service=ModelCatalogService(refresh_seconds=0),
+        startup=startup,
+        user_id="admin",
+    ) as client:
+        response = client.put(
+            "/api/admin/model-config/service",
+            json={
+                "base_url": startup.base_url,
+                "auth_mode": "none",
+                "thinking_request_format": "auto",
+            },
+        )
+
+    assert response.status_code == 200
+    saved = store.load_settings(startup)
+    assert saved.auth_mode == "none"
+    assert saved.service_config.api_key == ""
+
+
+def test_admin_save_keeps_configured_context_window_when_gateway_omits_it(
+    user_db: UserDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_db.grant_admin("admin")
+    startup = EngineConfig(
+        model="gateway/a",
+        base_url="https://gateway.example/v1",
+        context_window=32000,
+    )
+    store = RuntimeModelSettingsStore(user_db)
+    engine = _engine(startup)
+    monkeypatch.setattr(
+        "blade_agent.server.model_catalog.fetch_model_capabilities",
+        lambda **_kwargs: ExtractedModels(ids=["gateway/a"]),
+    )
+
+    with _client(
+        user_db=user_db,
+        engine=engine,
+        store=store,
+        catalog_service=ModelCatalogService(refresh_seconds=0),
+        startup=startup,
+        user_id="admin",
+    ) as client:
+        response = client.put(
+            "/api/admin/model-config/default",
+            json={"model_id": "gateway/a"},
+        )
+
+    assert response.status_code == 200
+    configs, default_model = engine.applied[-1]
+    assert default_model == "gateway/a"
+    assert configs[0].context_window == 32000
+
+
+def test_admin_fixed_key_auth_requires_key(user_db: UserDB) -> None:
+    user_db.grant_admin("admin")
+    startup = EngineConfig(model="gateway/a", base_url="https://gateway.example/v1")
+    store = RuntimeModelSettingsStore(user_db)
+
+    with _client(
+        user_db=user_db,
+        engine=_engine(startup),
+        store=store,
+        catalog_service=ModelCatalogService(refresh_seconds=0),
+        startup=startup,
+        user_id="admin",
+    ) as client:
+        response = client.put(
+            "/api/admin/model-config/service",
+            json={
+                "base_url": startup.base_url,
+                "auth_mode": "fixed_key",
+                "thinking_request_format": "auto",
+            },
+        )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "固定密钥模式必须填写 API Key"
+    assert store.has_saved_config() is False
+
+
+def test_gateway_model_edit_keeps_capability_override_sparse(
+    user_db: UserDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_db.grant_admin("admin")
+    startup = EngineConfig(model="gateway/a", base_url="https://gateway.example/v1")
+    store = RuntimeModelSettingsStore(user_db)
+    monkeypatch.setattr(
+        "blade_agent.server.model_catalog.fetch_model_capabilities",
+        lambda **_kwargs: ExtractedModels(
+            ids=["gateway/a", "gateway/unknown-window"],
+            input_modalities_by_id={
+                "gateway/a": ["text"],
+                "gateway/unknown-window": ["text"],
+            },
+            context_window_by_id={"gateway/a": 128000},
+        ),
+    )
+
+    with _client(
+        user_db=user_db,
+        engine=_engine(startup),
+        store=store,
+        catalog_service=ModelCatalogService(refresh_seconds=0),
+        startup=startup,
+        user_id="admin",
+    ) as client:
+        response = client.put(
+            "/api/admin/model-config/models/gateway/a",
+            json={
+                "model": {
+                    "id": "gateway/a",
+                    "context_window": 128000,
+                    "supports_vision": True,
+                }
+            },
+        )
+        unknown_window_response = client.put(
+            "/api/admin/model-config/models/gateway/unknown-window",
+            json={
+                "model": {
+                    "id": "gateway/unknown-window",
+                    "context_window": None,
+                    "supports_vision": True,
                 }
             },
         )
 
-    assert response.status_code == 422
-    assert "无法读取候选模型" in response.json()["detail"]
-    assert "candidate-secret" not in response.text
+    assert response.status_code == 200
+    assert unknown_window_response.status_code == 200
+    overrides = {
+        item.model_id: item for item in store.load_settings(startup).model_overrides
+    }
+    assert overrides["gateway/a"].context_window is None
+    assert overrides["gateway/a"].supports_vision is True
+    assert overrides["gateway/unknown-window"].context_window is None
+    assert overrides["gateway/unknown-window"].supports_vision is True
 
 
-def test_model_candidates_prefer_draft_key_over_saved_key(
+def test_new_session_refresh_applies_catalog_to_engine(user_db: UserDB) -> None:
+    settings = RuntimeModelSettings(
+        service_config=EngineConfig(model="auto"),
+        auth_mode="current_user",
+    )
+    catalog = build_effective_catalog(
+        settings,
+        ExtractedModels(
+            ids=["gateway/new"],
+            input_modalities_by_id={"gateway/new": ["text", "image"]},
+        ),
+    )
+    engine = SimpleNamespace(applied=[])
+    engine.apply_discovered_model_capabilities = engine.applied.append
+
+    resolved = deps._resolve_engine_default_model(
+        engine=engine,
+        settings_store=SimpleNamespace(load_settings=lambda _startup: settings),
+        catalog_service=SimpleNamespace(get=lambda _settings: catalog),
+        startup_config=EngineConfig(model="auto"),
+        user_db=user_db,
+        user_id="u1",
+    )
+
+    assert resolved == "gateway/new"
+    assert engine.applied[0].supports_image("gateway/new") is True
+
+
+def test_admin_gateway_override_delete_restores_gateway_model(
     user_db: UserDB,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     user_db.grant_admin("admin")
-    store = RuntimeModelConfigStore(user_db)
-    engine = _engine(
-        EngineConfig(
-            model="saved",
-            base_url="https://openrouter.ai/api/v1",
-            api_key="saved-key",
-        )
+    startup = EngineConfig(model="gateway/a", base_url="https://gateway.example/v1")
+    store = RuntimeModelSettingsStore(user_db)
+    settings = RuntimeModelSettings(
+        service_config=startup,
+        auth_mode="current_user",
+        model_overrides=(RuntimeModelOverride("gateway/a", 128000, True),),
     )
-    seen = {}
+    store.save_settings(settings)
+    engine = _engine(startup)
+    monkeypatch.setattr(
+        "blade_agent.server.model_catalog.fetch_model_capabilities",
+        lambda **_kwargs: ExtractedModels(
+            ids=["gateway/a"],
+            input_modalities_by_id={"gateway/a": ["text"]},
+        ),
+    )
+    catalog_service = ModelCatalogService(refresh_seconds=0)
 
-    def fetch(**kwargs):
-        seen.update(kwargs)
-        return ExtractedModels(
-            ids=["draft-model"],
-            input_modalities_by_id={"draft-model": ["text"]},
+    with _client(
+        user_db=user_db,
+        engine=engine,
+        store=store,
+        catalog_service=catalog_service,
+        startup=startup,
+        user_id="admin",
+    ) as client:
+        response = client.delete("/api/admin/model-config/models/gateway/a")
+
+    assert response.status_code == 200
+    assert response.json()["items"][0]["id"] == "gateway/a"
+    assert response.json()["items"][0]["overridden"] is False
+
+
+def test_admin_gateway_probe_requires_current_user_pat(
+    user_db: UserDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_db.grant_admin("admin")
+    startup = EngineConfig(model="gateway/a", base_url="https://gateway.example/v1")
+    store = RuntimeModelSettingsStore(user_db)
+    engine = _engine(startup)
+    catalog_service = ModelCatalogService()
+    monkeypatch.setattr(deps, "get_user_model_pat", lambda _user_id: None)
+
+    with _client(
+        user_db=user_db,
+        engine=engine,
+        store=store,
+        catalog_service=catalog_service,
+        startup=startup,
+        user_id="admin",
+    ) as client:
+        response = client.post(
+            "/api/admin/model-config/test",
+            json={"model_id": "gateway/a"},
         )
 
-    monkeypatch.setattr(admin_model_config, "fetch_model_capabilities", fetch)
+    assert response.status_code == 422
+    assert "生成访问令牌" in response.json()["detail"]
+
+
+def test_admin_gateway_probe_sends_user_pat_and_user_id(
+    user_db: UserDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_db.grant_admin("admin")
+    startup = EngineConfig(model="gateway/a", base_url="https://gateway.example/v1")
+    store = RuntimeModelSettingsStore(user_db)
+    captured: dict = {}
+
+    def fake_post(url, **kwargs):
+        captured.update(url=url, **kwargs)
+        return SimpleNamespace(
+            status_code=200,
+            json=lambda: {"choices": [{"message": {"content": "OK"}}]},
+        )
+
+    monkeypatch.setattr(deps, "get_user_model_pat", lambda _user_id: "user-pat")
+    monkeypatch.setattr(admin_model_config.httpx, "post", fake_post)
+
     with _client(
-        user_db=user_db, engine=engine, store=store, user_id="admin"
+        user_db=user_db,
+        engine=_engine(startup),
+        store=store,
+        catalog_service=ModelCatalogService(),
+        startup=startup,
+        user_id="admin",
+    ) as client:
+        response = client.post(
+            "/api/admin/model-config/test",
+            json={"model_id": "gateway/a"},
+        )
+
+    assert response.status_code == 200
+    assert captured["headers"]["Authorization"] == "Bearer user-pat"
+    assert captured["headers"]["X-User-ID"] == "admin"
+
+
+@pytest.mark.parametrize(
+    ("auth_mode", "expected_key", "expected_headers"),
+    [
+        ("fixed_key", "saved-fixed-key", {}),
+        ("current_user", "user-pat", {"X-User-ID": "admin"}),
+        ("none", "", {}),
+    ],
+)
+def test_candidate_probe_uses_submitted_auth_mode(
+    user_db: UserDB,
+    monkeypatch: pytest.MonkeyPatch,
+    auth_mode: str,
+    expected_key: str,
+    expected_headers: dict[str, str],
+) -> None:
+    user_db.grant_admin("admin")
+    startup = EngineConfig(
+        model="gateway/a",
+        base_url="https://gateway.example/v1",
+        api_key="saved-fixed-key",
+    )
+    captured: dict = {}
+
+    def fake_fetch(**kwargs):
+        captured.update(kwargs)
+        return ExtractedModels(ids=["gateway/a"])
+
+    monkeypatch.setattr(deps, "get_user_model_pat", lambda _user_id: "user-pat")
+    monkeypatch.setattr(admin_model_config, "fetch_model_capabilities", fake_fetch)
+    with _client(
+        user_db=user_db,
+        engine=_engine(startup),
+        store=RuntimeModelSettingsStore(user_db),
+        catalog_service=ModelCatalogService(),
+        startup=startup,
+        user_id="admin",
     ) as client:
         response = client.post(
             "/api/admin/model-config/candidates",
             json={
                 "service": {
-                    "base_url": "https://provider.example/v1",
-                    "api_key": "draft-key",
-                },
+                    "base_url": startup.base_url,
+                    "auth_mode": auth_mode,
+                    "thinking_request_format": "auto",
+                }
             },
         )
 
     assert response.status_code == 200
-    assert seen["api_key"] == "draft-key"
+    assert captured["api_key"] == expected_key
+    assert captured["extra_headers"] == expected_headers
 
 
-def test_detect_context_window_uses_selected_saved_key_without_saving(
-    user_db: UserDB, monkeypatch: pytest.MonkeyPatch
+def test_context_window_probe_uses_current_user_auth(
+    user_db: UserDB,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     user_db.grant_admin("admin")
-    store = RuntimeModelConfigStore(user_db)
-    engine = _engine(
-        EngineConfig(
-            model="saved",
-            base_url="https://openrouter.ai/api/v1",
-            api_key="saved-key",
-        )
-    )
-    seen = {}
+    startup = EngineConfig(model="gateway/a", base_url="https://gateway.example/v1")
+    captured: dict = {}
 
-    def fetch(**kwargs):
-        seen.update(kwargs)
+    def fake_fetch(**kwargs):
+        captured.update(kwargs)
         return ExtractedModels(
-            ids=["org/draft"],
-            input_modalities_by_id={"org/draft": ["text"]},
-            context_window_by_id={"org/draft": 131_072},
+            ids=["gateway/a"],
+            input_modalities_by_id={"gateway/a": ["text"]},
+            context_window_by_id={"gateway/a": 32000},
         )
 
-    monkeypatch.setattr(admin_model_config, "fetch_model_capabilities", fetch)
+    monkeypatch.setattr(deps, "get_user_model_pat", lambda _user_id: "user-pat")
+    monkeypatch.setattr(admin_model_config, "fetch_model_capabilities", fake_fetch)
+
     with _client(
-        user_db=user_db, engine=engine, store=store, user_id="admin"
+        user_db=user_db,
+        engine=_engine(startup),
+        store=RuntimeModelSettingsStore(user_db),
+        catalog_service=ModelCatalogService(),
+        startup=startup,
+        user_id="admin",
     ) as client:
         response = client.post(
             "/api/admin/model-config/detect-context-window",
-            json={
-                "model_id": "draft",
-            },
-        )
-    assert response.status_code == 200
-    assert response.json()["context_window"] == 131_072
-    assert seen["api_key"] == "saved-key"
-    assert store.has_saved_config() is False
-
-
-def test_model_config_test_uses_saved_service_without_saving(
-    user_db: UserDB,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    user_db.grant_admin("admin")
-    store = RuntimeModelConfigStore(user_db)
-    engine = _engine(
-        EngineConfig(
-            model="saved",
-            base_url="https://api.openai.com/v1",
-            api_key="saved-key",
-        )
-    )
-    seen = {}
-
-    def post(url: str, **kwargs):
-        seen["url"] = url
-        seen.update(kwargs)
-        return httpx.Response(200, json={"choices": [{"message": {"content": "OK"}}]})
-
-    monkeypatch.setattr(admin_model_config.httpx, "post", post)
-    with _client(
-        user_db=user_db, engine=engine, store=store, user_id="admin"
-    ) as client:
-        response = client.post(
-            "/api/admin/model-config/test",
-            json={
-                "model_id": "draft",
-            },
-        )
-    assert response.status_code == 200
-    assert seen["url"] == "https://api.openai.com/v1/chat/completions"
-    assert seen["headers"]["Authorization"] == "Bearer saved-key"
-    assert store.has_saved_config() is False
-
-
-def test_model_service_update_propagates_to_all_models(
-    user_db: UserDB,
-) -> None:
-    user_db.grant_admin("admin")
-    store = RuntimeModelConfigStore(user_db)
-    engine = _engine(
-        EngineConfig(
-            model="saved",
-            base_url="https://saved.example/v1",
-            api_key="saved-key",
-        )
-    )
-    store.save(
-        RuntimeModelConfigSet(
-            entries=(
-                RuntimeModelConfigEntry("one", engine._config),
-                RuntimeModelConfigEntry(
-                    "two",
-                    EngineConfig(
-                        model="second",
-                        base_url="https://saved.example/v1",
-                        api_key="saved-key",
-                    ),
-                ),
-            ),
-            default_config_id="one",
-        )
-    )
-    with _client(
-        user_db=user_db, engine=engine, store=store, user_id="admin"
-    ) as client:
-        response = client.put(
-            "/api/admin/model-config/service",
-            json=_service_body(
-                base_url="https://new-provider.example/v1",
-                api_key="new-key",
-            ),
+            json={"model_id": "gateway/a"},
         )
 
     assert response.status_code == 200
-    applied, default_model = engine.applied[-1]
-    assert default_model == "saved"
-    assert [(item.model, item.base_url, item.api_key) for item in applied] == [
-        ("saved", "https://new-provider.example/v1", "new-key"),
-        ("second", "https://new-provider.example/v1", "new-key"),
-    ]
-
-
-def test_model_config_rejects_zero_context_window(user_db: UserDB) -> None:
-    user_db.grant_admin("admin")
-    store = RuntimeModelConfigStore(user_db)
-    engine = _engine(EngineConfig(model="model"))
-    body = _body("model")
-    body["model"]["context_window"] = 0
-    with _client(
-        user_db=user_db, engine=engine, store=store, user_id="admin"
-    ) as client:
-        response = client.put(
-            f"/api/admin/model-config/{STARTUP_MODEL_CONFIG_ID}", json=body
-        )
-    assert response.status_code == 422
-
-
-def test_public_model_list_only_exposes_configured_models(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    profiles = (
-        LLMProfile(
-            model="text",
-            api_base="https://api.openai.com/v1",
-            supports_vision=False,
-            thinking_request_format="none",
-        ),
-        LLMProfile(
-            model="vision",
-            api_base="https://openrouter.ai/api/v1",
-            supports_vision=True,
-            thinking_request_format="openrouter_reasoning",
-        ),
-    )
-    engine = SimpleNamespace(
-        _config=EngineConfig(model="vision"), configured_model_profiles=lambda: profiles
-    )
-    monkeypatch.setattr(deps, "get_engine", lambda: engine)
-    result = config_route.get_models_config().model_dump(mode="json")
-    assert result["default"] == "vision"
-    assert [item["id"] for item in result["models"]] == ["text", "vision"]
-    assert [item["thinkingAvailable"] for item in result["models"]] == [False, True]
-
-
-def test_public_model_list_omits_empty_startup_model(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    profile = LLMProfile(model="", api_base="", supports_vision=True)
-    engine = SimpleNamespace(
-        _config=EngineConfig(model=""),
-        configured_model_profiles=lambda: (profile,),
-    )
-    monkeypatch.setattr(deps, "get_engine", lambda: engine)
-
-    result = config_route.get_models_config().model_dump(mode="json")
-
-    assert result["default"] == ""
-    assert result["models"] == []
+    assert response.json()["context_window"] == 32000
+    assert captured["api_key"] == "user-pat"
+    assert captured["extra_headers"] == {"X-User-ID": "admin"}
 
 
 @pytest.mark.asyncio
@@ -723,9 +974,9 @@ async def test_runtime_llm_client_routes_each_model_to_its_profile(
         lambda: first,
         profile_resolver=lambda model: second if model == "second" else first,
     )
-    await client.complete([{"role": "user", "content": "one"}])
     from blade_agent.core.runtime.types import LLMRequestConfig
 
+    await client.complete([{"role": "user", "content": "one"}])
     await client.complete(
         [{"role": "user", "content": "two"}], config=LLMRequestConfig(model="second")
     )
@@ -735,87 +986,101 @@ async def test_runtime_llm_client_routes_each_model_to_its_profile(
     ]
 
 
-@pytest.mark.asyncio
-async def test_runtime_llm_client_replaces_stale_model_after_profile_fallback(
+def test_engine_preserves_unlisted_historical_model(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
 ) -> None:
-    fallback = LLMProfile(
-        model="default",
-        api_base="https://default.example/v1",
-        api_key="default-key",
-    )
-    seen: list[str | None] = []
-
-    async def fake_complete(self, messages, **kwargs):
-        config = kwargs.get("config")
-        seen.append(config.model if config is not None else None)
-        return {"role": "assistant", "content": "ok"}
-
-    monkeypatch.setattr(OpenAICompatLLMClient, "complete", fake_complete)
-    client = RuntimeLLMClient(
-        lambda: fallback,
-        profile_resolver=lambda _: fallback,
-    )
-    from blade_agent.core.runtime.types import LLMRequestConfig
-
-    await client.complete(
-        [{"role": "user", "content": "hello"}],
-        config=LLMRequestConfig(model="deleted-model"),
-    )
-
-    assert seen == ["default"]
-
-
-def test_engine_applies_multiple_model_profiles_without_restart(
-    monkeypatch: pytest.MonkeyPatch, tmp_path
-) -> None:
-    def profile_for(config: EngineConfig) -> LLMProfile:
-        return LLMProfile(
-            model=config.model,
-            api_base=config.base_url,
-            api_key=config.api_key,
-            context_window=config.context_window,
-            context_window_source="configured",
-            supports_vision=config.supports_vision,
-            enable_thinking=config.enable_thinking,
-            thinking_request_format=config.thinking_request_format,
-        )
-
-    monkeypatch.setattr(EngineConfig, "create_profile", profile_for)
-    monkeypatch.setattr(EngineConfig, "fast_profile", profile_for)
+    profile = LLMProfile(model="default", api_base="https://gateway.example/v1")
+    monkeypatch.setattr(EngineConfig, "create_profile", lambda _self: profile)
+    monkeypatch.setattr(EngineConfig, "fast_profile", lambda _self: profile)
     skills = tmp_path / "skills"
     skills.mkdir()
     engine = Engine(
         skill_source_paths=[skills],
         workspace_path=tmp_path / "workspace",
-        config=EngineConfig(model="old"),
+        config=EngineConfig(model="default"),
         download_cache_path=skills,
     )
-    engine.apply_model_configs(
-        (
-            EngineConfig(
-                model="first",
-                base_url="https://first.example/v1",
-                context_window=32_000,
-            ),
-            EngineConfig(
-                model="second",
-                base_url="https://second.example/v1",
-                context_window=256_000,
-            ),
-        ),
-        default_model="second",
+
+    resolved = engine.resolve_model_profile("removed-model")
+
+    assert resolved.model == "removed-model"
+    assert resolved.api_base == "https://gateway.example/v1"
+
+
+def test_engine_routes_discovered_model_through_default_service(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    default_profile = LLMProfile(
+        model="startup-default",
+        api_base="https://gateway.example/v1",
+        api_key="gateway-key",
     )
-    session_id = engine.create_session("new", user_id="user")
-    assert engine._profile.model == "second"
-    assert engine.resolve_model_profile("first").api_base == "https://first.example/v1"
-    assert engine.session_manager.get_session_config(session_id).model == "second"
-    assert engine.get_context_stats(session_id)["context_window"] == 256_000
+    monkeypatch.setattr(EngineConfig, "create_profile", lambda _self: default_profile)
+    monkeypatch.setattr(EngineConfig, "fast_profile", lambda _self: default_profile)
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    engine = Engine(
+        skill_source_paths=[skills],
+        workspace_path=tmp_path / "workspace",
+        config=EngineConfig(model="startup-default"),
+        download_cache_path=skills,
+    )
+    engine.apply_discovered_model_capabilities(
+        ExtractedModels(
+            ids=["gateway-discovered"],
+            input_modalities_by_id={"gateway-discovered": ["text", "image"]},
+            context_window_by_id={"gateway-discovered": 32000},
+        )
+    )
+
+    discovered = engine.resolve_model_profile("gateway-discovered")
+
+    assert discovered.model == "gateway-discovered"
+    assert discovered.context_window == 32000
+    assert discovered.supports_vision is True
 
 
-@pytest.mark.parametrize("default_model", ["gateway", "direct"])
-def test_session_auth_mode_follows_selected_model(
-    default_model: str,
+def test_engine_refreshes_default_model_capabilities(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    default_profile = LLMProfile(
+        model="startup-default",
+        api_base="https://gateway.example/v1",
+        context_window=4096,
+        supports_vision=False,
+    )
+    monkeypatch.setattr(EngineConfig, "create_profile", lambda _self: default_profile)
+    monkeypatch.setattr(EngineConfig, "fast_profile", lambda _self: default_profile)
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    engine = Engine(
+        skill_source_paths=[skills],
+        workspace_path=tmp_path / "workspace",
+        config=EngineConfig(model="startup-default"),
+        download_cache_path=skills,
+    )
+
+    engine.apply_discovered_model_capabilities(
+        ExtractedModels(
+            ids=["startup-default"],
+            input_modalities_by_id={"startup-default": ["text", "image"]},
+            context_window_by_id={"startup-default": 128000},
+        )
+    )
+
+    refreshed = engine.resolve_model_profile("startup-default")
+    assert refreshed.context_window == 128000
+    assert refreshed.context_window_source == "discovered"
+    assert refreshed.supports_vision is True
+    assert engine._profile is refreshed
+
+
+@pytest.mark.parametrize("api_key", ["", "sk-blade-v3-stale"])
+def test_blade_gateway_auth_uses_session_pat(
+    api_key: str,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
 ) -> None:
@@ -824,6 +1089,7 @@ def test_session_auth_mode_follows_selected_model(
             model=config.model,
             api_base=config.base_url,
             api_key=config.api_key,
+            model_auth_mode=config.model_auth_mode,
         )
 
     monkeypatch.setattr(EngineConfig, "create_profile", profile_for)
@@ -833,27 +1099,109 @@ def test_session_auth_mode_follows_selected_model(
     engine = Engine(
         skill_source_paths=[skills],
         workspace_path=tmp_path / "workspace",
-        config=EngineConfig(model="startup", api_key="startup-key"),
+        config=EngineConfig(model="gateway", api_key=api_key),
         download_cache_path=skills,
     )
-    engine.apply_model_configs(
-        (
-            EngineConfig(model="gateway", api_key=""),
-            EngineConfig(model="direct", api_key="provider-key"),
-        ),
-        default_model=default_model,
+    engine.set_session_api_key_resolver(lambda _: "current-user-pat")
+    session_id = engine.create_session("gateway", model="gateway")
+
+    session_llm = engine._get_session_llm(session_id)
+
+    assert isinstance(session_llm, SessionScopedLLMClient)
+    assert session_llm.session_api_key == "current-user-pat"
+
+
+def test_blade_gateway_missing_pat_points_to_settings(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    profile = LLMProfile(model="gateway", model_auth_mode="current_user")
+    monkeypatch.setattr(EngineConfig, "create_profile", lambda _self: profile)
+    monkeypatch.setattr(EngineConfig, "fast_profile", lambda _self: profile)
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    engine = Engine(
+        skill_source_paths=[skills],
+        workspace_path=tmp_path / "workspace",
+        config=EngineConfig(model="gateway", model_auth_mode="current_user"),
+        download_cache_path=skills,
     )
-    engine.set_session_api_key_resolver(lambda _: "user-pat")
-    gateway_session = engine.create_session("gateway", model="gateway")
-    direct_session = engine.create_session("direct", model="direct")
+    engine.set_session_api_key_resolver(lambda _: None)
+    session_id = engine.create_session("gateway", model="gateway")
 
-    gateway_llm = engine._get_session_llm(gateway_session)
-    direct_llm = engine._get_session_llm(direct_session)
+    with pytest.raises(RuntimeError, match="设置页面生成访问令牌"):
+        engine._get_session_llm(session_id)
 
-    assert isinstance(gateway_llm, SessionScopedLLMClient)
-    assert gateway_llm.session_api_key == "user-pat"
-    assert direct_llm is engine._llm
-    assert engine._get_session_llm(gateway_session, "direct") is engine._llm
-    override_gateway_llm = engine._get_session_llm(direct_session, "gateway")
-    assert isinstance(override_gateway_llm, SessionScopedLLMClient)
-    assert override_gateway_llm.session_api_key == "user-pat"
+
+def test_explicit_new_session_model_skips_default_resolver(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    profile = LLMProfile(model="gateway/default")
+    monkeypatch.setattr(EngineConfig, "create_profile", lambda _self: profile)
+    monkeypatch.setattr(EngineConfig, "fast_profile", lambda _self: profile)
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    engine = Engine(
+        skill_source_paths=[skills],
+        workspace_path=tmp_path / "workspace",
+        config=EngineConfig(model="gateway/default"),
+        download_cache_path=skills,
+    )
+    resolved_users: list[str] = []
+    engine.set_default_model_resolver(
+        lambda user_id: resolved_users.append(user_id) or "gateway/default"
+    )
+
+    session_id = engine.create_session(
+        "explicit",
+        user_id="u1",
+        model="gateway/explicit",
+    )
+
+    assert resolved_users == []
+    assert engine.get_session(session_id).model == "gateway/explicit"
+
+
+def test_fixed_key_model_does_not_use_session_pat(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    profile = LLMProfile(model="direct", api_key="provider-key")
+    monkeypatch.setattr(EngineConfig, "create_profile", lambda _self: profile)
+    monkeypatch.setattr(EngineConfig, "fast_profile", lambda _self: profile)
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    engine = Engine(
+        skill_source_paths=[skills],
+        workspace_path=tmp_path / "workspace",
+        config=EngineConfig(
+            model="direct",
+            api_key="provider-key",
+            model_auth_mode="fixed_key",
+        ),
+        download_cache_path=skills,
+    )
+    engine.set_session_api_key_resolver(lambda _: "current-user-pat")
+    session_id = engine.create_session("direct", model="direct")
+
+    assert engine._get_session_llm(session_id) is engine._llm
+
+
+@pytest.mark.asyncio
+async def test_session_gateway_request_includes_authenticated_user_id() -> None:
+    class RecordingLLM:
+        default_model = "gateway"
+
+        async def complete(self, messages, **kwargs):
+            del messages
+            self.config = kwargs["config"]
+            return {"choices": []}
+
+    inner = RecordingLLM()
+    client = SessionScopedLLMClient(inner, "current-user-pat", user_id="user-123")
+
+    await client.complete([{"role": "user", "content": "hello"}])
+
+    assert inner.config.api_key == "current-user-pat"
+    assert inner.config.extra_headers == {"X-User-ID": "user-123"}

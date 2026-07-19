@@ -56,10 +56,12 @@ def patched(monkeypatch):
     monkeypatch.setattr(extension_chat, "get_background_sessions", lambda: bg)
     monkeypatch.setattr(extension_chat, "get_socketio_server", lambda: _FakeSio())
     monkeypatch.setattr(
+        extension_chat, "validate_model_selection", lambda model: model
+    )
+    monkeypatch.setattr(
         extension_chat, "get_registry_pat_for_user", lambda _uid, bearer_token=None: "pat"
     )
     monkeypatch.setattr(extension_chat, "create_socket_bridge", lambda *_a, **_k: object())
-    monkeypatch.setattr(extension_chat, "validate_allowed_model", lambda _m: None)
     return engine, bg
 
 
@@ -116,3 +118,21 @@ async def test_empty_message_without_resume_is_rejected(patched):
     with pytest.raises(HTTPException) as exc:
         await _send(bg, {"message": ""})
     assert exc.value.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_new_model_outside_effective_catalog_is_rejected(
+    patched, monkeypatch: pytest.MonkeyPatch
+):
+    _engine, bg = patched
+    monkeypatch.setattr(
+        extension_chat,
+        "validate_model_selection",
+        lambda _model: (_ for _ in ()).throw(ValueError("模型当前不可用")),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await _send(bg, {"message": "hello", "model": "unknown"})
+
+    assert exc.value.status_code == 422
+    assert bg == {}

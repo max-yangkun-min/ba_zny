@@ -304,6 +304,16 @@ class UserDB:
             s.execute(stmt)
             s.commit()
 
+    def delete_preference(self, user_id: str, key: str) -> None:
+        with self._session() as s:
+            s.execute(
+                sa.delete(UserPreference).where(
+                    UserPreference.user_id == user_id,
+                    UserPreference.key == key,
+                )
+            )
+            s.commit()
+
     def get_env_bucket(self, user_id: str, bucket: str) -> dict[str, str]:
         with self._session() as s:
             row = s.execute(

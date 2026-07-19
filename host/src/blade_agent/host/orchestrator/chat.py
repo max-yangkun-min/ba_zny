@@ -351,12 +351,20 @@ class ChatOrchestrator:
         self, profile: Any, *, session_id: str | None = None
     ) -> LLMClient:
         llm: LLMClient = OpenAICompatLLMClient(profile)
-        if session_id and self._session_llm_factory is not None and not profile.api_key:
+        if (
+            session_id
+            and self._session_llm_factory is not None
+            and profile.model_auth_mode == "current_user"
+        ):
             from ..llm.session_client import SessionScopedLLMClient
 
             session_llm = self._session_llm_factory(session_id, profile.model)
             if isinstance(session_llm, SessionScopedLLMClient):
-                llm = SessionScopedLLMClient(llm, session_llm.session_api_key)
+                llm = SessionScopedLLMClient(
+                    llm,
+                    session_llm.session_api_key,
+                    user_id=session_llm.session_user_id,
+                )
         if self._tracing_provider is None:
             return llm
         return TracingLLMClient(llm, self._tracing_provider)

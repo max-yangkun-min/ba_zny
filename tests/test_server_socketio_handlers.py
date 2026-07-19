@@ -13,6 +13,7 @@ from blade_agent.core.runtime.loop import agent_loop
 from blade_agent.core.runtime.types import LLMRequestConfig, ToolCallContext, ToolResult
 from blade_agent.server.bridge import shared_viewer_room
 from blade_agent.server import socketio_handlers
+from blade_agent.server import socketio_chat_handlers
 from blade_agent.server.socket_schemas import ChatEnd, ChatSend
 from _core_loop_helpers import _FakeLLM, _tool_call
 
@@ -259,6 +260,50 @@ async def test_chat_send_allows_executing_resume_with_askuser_answer(
     assert engine.switch_mode_calls == [("session01", "executing")]
     assert engine.call_order[:2] == ["switch:executing", "chat"]
     assert not any(event == "system:error" for event, _ in emitted)
+
+
+@pytest.mark.asyncio
+async def test_chat_send_rejects_new_model_outside_effective_catalog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sio = socketio.AsyncServer(async_mode="asgi")
+    socketio_handlers.register_handlers(sio)
+    engine = _FakeEngine()
+    emitted: list[tuple[str, dict[str, object]]] = []
+
+    monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(socketio_handlers, "get_background_sessions", lambda: {})
+    monkeypatch.setattr(
+        socketio_chat_handlers,
+        "validate_model_selection",
+        lambda _model: (_ for _ in ()).throw(ValueError("模型当前不可用")),
+    )
+
+    async def fake_get_session(_sid: str) -> dict[str, str]:
+        return {"user_id": "user-1"}
+
+    async def fake_emit(
+        event: str,
+        data: dict[str, object],
+        to: str | None = None,
+        room: str | None = None,
+    ) -> None:
+        del to, room
+        emitted.append((event, data))
+
+    sio.get_session = fake_get_session  # type: ignore[method-assign]
+    sio.emit = fake_emit  # type: ignore[method-assign]
+
+    await sio.handlers["/"]["chat:send"](
+        "sid-1",
+        {"session_id": "session01", "message": "hello", "model": "unknown"},
+    )
+
+    assert emitted[-1] == (
+        "system:error",
+        {"message": "模型当前不可用", "session_id": "session01"},
+    )
+    assert not hasattr(engine._session, "model")
 
 
 @pytest.mark.asyncio
@@ -1338,7 +1383,7 @@ async def test_chat_send_rejects_shared_viewer(
 
 
 @pytest.mark.asyncio
-async def test_chat_send_rejects_model_outside_allowlist(
+async def test_chat_send_does_not_apply_legacy_model_allowlist(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sio = socketio.AsyncServer(async_mode="asgi")
@@ -1350,6 +1395,11 @@ async def test_chat_send_rejects_model_outside_allowlist(
 
     monkeypatch.setenv("BLADE_ALLOWED_MODELS", "deepseek,kimi")
     monkeypatch.setattr(socketio_handlers, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        socketio_chat_handlers,
+        "validate_model_selection",
+        lambda model: model,
+    )
     monkeypatch.setattr(
         socketio_handlers,
         "get_background_sessions",
@@ -1366,9 +1416,8 @@ async def test_chat_send_rejects_model_outside_allowlist(
         to: str | None = None,
         room: str | None = None,
     ) -> None:
-        del room
+        del to, room
         emitted.append((event, data))
-        assert to == "sid-1"
 
     sio.get_session = fake_get_session  # type: ignore[method-assign]
     sio.emit = fake_emit  # type: ignore[method-assign]
@@ -1378,11 +1427,18 @@ async def test_chat_send_rejects_model_outside_allowlist(
         {"session_id": "session01", "message": "hello", "model": "claude-opus"},
     )
 
-    assert emitted == [
-        ("system:error", {"message": "Selected model is not allowed", "session_id": "session01"})
+    task = background_sessions["session01"]
+    await task
+
+    assert engine._session.model == "claude-opus"
+    assert engine.chat_calls == [
+        {
+            "session_id": "session01",
+            "message": "hello",
+            "askuser_answer": None,
+        }
     ]
-    assert background_sessions == {}
-    assert engine.chat_calls == []
+    assert not any(event == "system:error" for event, _ in emitted)
 
 
 @pytest.mark.asyncio

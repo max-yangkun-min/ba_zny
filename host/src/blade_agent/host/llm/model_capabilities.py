@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class ExtractedModels:
     ids: list[str]
-    non_text_ids: set[str] = field(default_factory=set)
+    asr_ids: set[str] = field(default_factory=set)
     input_modalities_by_id: dict[str, list[str]] = field(default_factory=dict)
     context_window_by_id: dict[str, int] = field(default_factory=dict)
     tokenizer_family_by_id: dict[str, str] = field(default_factory=dict)
@@ -160,7 +160,7 @@ def extract_model_capabilities(payload: Any) -> ExtractedModels | None:
 
     models: list[str] = []
     seen: set[str] = set()
-    non_text_ids: set[str] = set()
+    asr_ids: set[str] = set()
     input_modalities_by_id: dict[str, list[str]] = {}
     context_window_by_id: dict[str, int] = {}
     tokenizer_family_by_id: dict[str, str] = {}
@@ -179,8 +179,8 @@ def extract_model_capabilities(payload: Any) -> ExtractedModels | None:
                 tokenizer_family = get_tokenizer_family(item)
                 if tokenizer_family is not None:
                     tokenizer_family_by_id[model_id] = tokenizer_family
-            if model_id and "text" not in modalities:
-                non_text_ids.add(model_id)
+            if model_id and str(item.get("kind", "")).strip().lower() == "asr":
+                asr_ids.add(model_id)
                 continue
         elif isinstance(item, str):
             model_id = item.strip()
@@ -191,7 +191,7 @@ def extract_model_capabilities(payload: Any) -> ExtractedModels | None:
             models.append(model_id)
     return ExtractedModels(
         ids=models,
-        non_text_ids=non_text_ids,
+        asr_ids=asr_ids,
         input_modalities_by_id=input_modalities_by_id,
         context_window_by_id=context_window_by_id,
         tokenizer_family_by_id=tokenizer_family_by_id,
@@ -203,13 +203,14 @@ def fetch_model_capabilities(
     base_url: str,
     api_key: str,
     timeout: float = 5,
+    extra_headers: dict[str, str] | None = None,
 ) -> ExtractedModels | None:
     base = base_url.rstrip("/")
     if not base:
         return None
 
     ssl_verify = get_ssl_verify()
-    headers: dict[str, str] = {}
+    headers = dict(extra_headers or {})
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 

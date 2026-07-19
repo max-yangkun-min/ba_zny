@@ -101,7 +101,8 @@ class SchedulerService:
 
         run: ScheduledTaskRun | None = None
         try:
-            session_id = self._engine.create_session(
+            session_id = await asyncio.to_thread(
+                self._engine.create_session,
                 intent=task.prompt,
                 user_id=task.user_id,
                 model=task.model,

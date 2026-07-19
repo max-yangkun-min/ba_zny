@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import urllib.request
 from pathlib import Path
@@ -23,10 +24,9 @@ from blade_agent.server.deps import (
     get_current_auth, get_current_user_id, get_current_user_id_with_query_token,
     get_daemon_registry, get_daemon_store, get_session_runtime_index,
     get_engine, get_registry_pat_for_user, get_runtime_env_store,
-    get_sandbox_port_pool, get_user_db,
+    get_sandbox_port_pool, get_user_db, validate_model_selection,
 )
 from blade_agent.server.env_validation import coerce_runtime_env
-from blade_agent.server.model_options import validate_allowed_model
 from blade_agent.server.routes._session_import_export import (
     import_session_zip,
     _resolve_import_target as _session_import_target,
@@ -276,11 +276,16 @@ def list_sessions(
 async def create_session(body: CreateSessionRequest, user_id: str = Depends(get_current_user_id)):
     engine = get_engine()
     try:
-        validate_allowed_model(body.model)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-
-    try:
+        default_resolver = getattr(engine, "resolve_default_model", None)
+        selected_model = (
+            await asyncio.to_thread(default_resolver, user_id)
+            if callable(default_resolver)
+            else None
+        )
+        if isinstance(body.model, str) and body.model.strip():
+            selected_model = await asyncio.to_thread(
+                validate_model_selection, body.model
+            )
         solution_id = (
             GENERAL_CHAT_SOLUTION_ID
             if body.solution_id == TemplateId.DEFAULT.value
@@ -327,7 +332,7 @@ async def create_session(body: CreateSessionRequest, user_id: str = Depends(get_
                 enable_thinking = pref == "true"
         create_kwargs = {
             "user_id": user_id,
-            "model": body.model,
+            "model": selected_model,
             "enable_thinking": enable_thinking,
             "solution_id": solution_id,
             "primary_skill_id": body.primary_skill_id,

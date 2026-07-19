@@ -26,7 +26,7 @@ from blade_agent.core.protocols.llm import LLMClient as LLMClientProtocol
 from blade_agent.core.runtime.types import LLMRequestConfig
 
 from .compat import OpenAICompat, resolve_compat
-from .config import LLMProfile, get_ssl_verify
+from .config import LLMProfile, USER_ID_HEADER, get_ssl_verify
 from .model_capabilities import (
     fetch_model_capabilities,
     is_model_marked_text_only,
@@ -56,6 +56,10 @@ async def _capture_provider_http_request(request: httpx.Request) -> None:
         fragment=None,
     )
     capture_final_request(body, str(safe_url))
+
+
+async def _strip_provider_auth_header(request: httpx.Request) -> None:
+    request.headers.pop("Authorization", None)
 
 
 async def _capture_provider_http_response(response: httpx.Response) -> None:
@@ -603,6 +607,23 @@ def _raise_if_context_length_exceeded(exc: Exception) -> None:
         raise ContextLengthExceeded(message) from exc
 
 
+def _validate_current_user_auth(profile: LLMProfile) -> None:
+    if profile.model_auth_mode != "current_user":
+        return
+    user_id = next(
+        (
+            value.strip()
+            for key, value in profile.extra_headers.items()
+            if key.lower() == USER_ID_HEADER.lower() and value.strip()
+        ),
+        "",
+    )
+    if not profile.api_key.strip() or not user_id:
+        raise RuntimeError(
+            "当前用户身份模型请求必须同时携带访问令牌和 X-User-ID"
+        )
+
+
 class OpenAICompatLLMClient(LLMClientProtocol):
     """Stateless implementation of the core LLM protocol."""
 
@@ -620,6 +641,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
                 model=profile.model,
                 api_base=profile.api_base,
                 api_key=profile.api_key,
+                model_auth_mode=profile.model_auth_mode,
                 extra_headers=dict(profile.extra_headers),
                 drop_params=profile.drop_params,
                 provider_order=list(profile.provider_order),
@@ -664,6 +686,7 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         on_tool_call_created: Callable[[Any], None] | None = None,
     ) -> dict[str, Any]:
         profile = self._resolve_profile(config)
+        _validate_current_user_auth(profile)
         compat = resolve_compat(
             profile.model,
             profile.api_base,
@@ -742,11 +765,14 @@ class OpenAICompatLLMClient(LLMClientProtocol):
         usage: CompletionUsage | None = None
         finish_reason: str | None = None
 
+        request_hooks = [_capture_provider_http_request]
+        if profile.model_auth_mode == "none":
+            request_hooks.insert(0, _strip_provider_auth_header)
         async with httpx.AsyncClient(
             verify=get_ssl_verify(),
             timeout=httpx.Timeout(profile.request_timeout_seconds, connect=10),
             event_hooks={
-                "request": [_capture_provider_http_request],
+                "request": request_hooks,
                 "response": [_capture_provider_http_response],
             },
         ) as http_client:

@@ -1940,7 +1940,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/admin/model-config/{config_id}": {
+    "/api/admin/model-config/models/{model_id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1949,16 +1949,16 @@ export interface paths {
         };
         get?: never;
         /** Update Model Config */
-        put: operations["update_model_config_api_admin_model_config__config_id__put"];
+        put: operations["update_model_config_api_admin_model_config_models__model_id__put"];
         post?: never;
         /** Delete Model Config */
-        delete: operations["delete_model_config_api_admin_model_config__config_id__delete"];
+        delete: operations["delete_model_config_api_admin_model_config_models__model_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/admin/model-config/{config_id}/default": {
+    "/api/admin/model-config/default": {
         parameters: {
             query?: never;
             header?: never;
@@ -1967,7 +1967,24 @@ export interface paths {
         };
         get?: never;
         /** Set Default Model Config */
-        put: operations["set_default_model_config_api_admin_model_config__config_id__default_put"];
+        put: operations["set_default_model_config_api_admin_model_config_default_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/model-config/default/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Clear Default Model Config */
+        put: operations["clear_default_model_config_api_admin_model_config_default_reset_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -5529,10 +5546,29 @@ export interface components {
             service: components["schemas"]["ModelServiceResponse"];
             /** Items */
             items: components["schemas"]["ModelConfigResponse"][];
-            /** Default Config Id */
-            default_config_id: string;
+            /** Default Model Id */
+            default_model_id: string;
+            /** Default Source */
+            default_source: string;
+            /** Admin Default Model Id */
+            admin_default_model_id?: string | null;
+            /**
+             * Admin Default Available
+             * @default false
+             */
+            admin_default_available: boolean;
             /** Source */
             source: string;
+            /**
+             * Catalog Incomplete
+             * @default false
+             */
+            catalog_incomplete: boolean;
+            /**
+             * Catalog Stale
+             * @default false
+             */
+            catalog_stale: boolean;
         };
         /** ModelConfigInput */
         ModelConfigInput: {
@@ -5543,6 +5579,13 @@ export interface components {
             /** Id */
             id: string;
             model: components["schemas"]["ModelDetailsResponse"];
+            /** Source */
+            source: string;
+            /**
+             * Overridden
+             * @default false
+             */
+            overridden: boolean;
         };
         /** ModelConfigTestResponse */
         ModelConfigTestResponse: {
@@ -5558,7 +5601,7 @@ export interface components {
             /** Id */
             id: string;
             /** Context Window */
-            context_window: number;
+            context_window?: number | null;
             /**
              * Supports Vision
              * @default true
@@ -5569,6 +5612,8 @@ export interface components {
         ModelDetailsResponse: {
             /** Id */
             id: string;
+            /** Label */
+            label: string;
             /** Context Window */
             context_window: number;
             /** Supports Vision */
@@ -5610,6 +5655,12 @@ export interface components {
              * @enum {string}
              */
             thinking_request_format: "auto" | "none" | "openai_reasoning_effort" | "openrouter_reasoning" | "deepseek_thinking" | "together_reasoning" | "zai_thinking" | "qwen_enable_thinking" | "sglang_chat_template";
+            /**
+             * Auth Mode
+             * @default fixed_key
+             * @enum {string}
+             */
+            auth_mode: "current_user" | "fixed_key" | "none";
         };
         /** ModelServiceResponse */
         ModelServiceResponse: {
@@ -5629,6 +5680,11 @@ export interface components {
              * @enum {string}
              */
             effective_thinking_request_format: "none" | "openai_reasoning_effort" | "openrouter_reasoning" | "deepseek_thinking" | "together_reasoning" | "zai_thinking" | "qwen_enable_thinking" | "sglang_chat_template";
+            /**
+             * Auth Mode
+             * @enum {string}
+             */
+            auth_mode: "current_user" | "fixed_key" | "none";
         };
         /** ModelsConfig */
         ModelsConfig: {
@@ -10394,12 +10450,12 @@ export interface operations {
             };
         };
     };
-    update_model_config_api_admin_model_config__config_id__put: {
+    update_model_config_api_admin_model_config_models__model_id__put: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                config_id: string;
+                model_id: string;
             };
             cookie?: never;
         };
@@ -10429,12 +10485,12 @@ export interface operations {
             };
         };
     };
-    delete_model_config_api_admin_model_config__config_id__delete: {
+    delete_model_config_api_admin_model_config_models__model_id__delete: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                config_id: string;
+                model_id: string;
             };
             cookie?: never;
         };
@@ -10460,16 +10516,18 @@ export interface operations {
             };
         };
     };
-    set_default_model_config_api_admin_model_config__config_id__default_put: {
+    set_default_model_config_api_admin_model_config_default_put: {
         parameters: {
             query?: never;
             header?: never;
-            path: {
-                config_id: string;
-            };
+            path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelProbeRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -10487,6 +10545,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    clear_default_model_config_api_admin_model_config_default_reset_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelConfigCollectionResponse"];
                 };
             };
         };

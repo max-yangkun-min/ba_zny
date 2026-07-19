@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from blade_agent.host.llm import model_capabilities
-from blade_agent.server.model_options import parse_allowed_model_patterns, parse_model_aliases
+from blade_agent.host.llm import LLMProfile, model_capabilities
+from blade_agent.server.model_options import parse_model_aliases
 from blade_agent.server.routes import config
 
 
@@ -97,7 +97,7 @@ def test_models_config_returns_default_and_remote_models(monkeypatch) -> None:
     }
 
 
-def test_models_config_only_includes_text_input_models(monkeypatch) -> None:
+def test_models_config_only_excludes_explicit_asr_models(monkeypatch) -> None:
     monkeypatch.setenv("MODEL_ID", "text-model")
     monkeypatch.setenv("BASE_URL", "http://model.test/v1")
 
@@ -113,6 +113,7 @@ def test_models_config_only_includes_text_input_models(monkeypatch) -> None:
                     {"id": "mixed-model", "input": ["image", "text"]},
                     {"id": "legacy-model"},
                     {"id": "unknown-input-model", "input": "text"},
+                    {"id": "speech-model", "kind": "asr", "input": ["audio"]},
                 ]
             },
         ),
@@ -126,6 +127,12 @@ def test_models_config_only_includes_text_input_models(monkeypatch) -> None:
                 "label": "text-model",
                 "inputModalities": ["text"],
                 "supportsImage": False,
+            },
+            {
+                "id": "vision-model",
+                "label": "vision-model",
+                "inputModalities": ["image"],
+                "supportsImage": True,
             },
             {
                 "id": "mixed-model",
@@ -185,6 +192,12 @@ def test_models_config_reads_openrouter_input_modalities(monkeypatch) -> None:
                 "label": "text-model",
                 "inputModalities": ["text"],
                 "supportsImage": False,
+            },
+            {
+                "id": "image-model",
+                "label": "image-model",
+                "inputModalities": ["image"],
+                "supportsImage": True,
             },
             {
                 "id": "mixed-model",
@@ -289,7 +302,9 @@ def test_models_config_does_not_infer_inputs_from_legacy_modality(monkeypatch) -
     }
 
 
-def test_models_config_supports_vision_false_overrides_remote_modalities(monkeypatch) -> None:
+def test_models_config_does_not_apply_default_vision_flag_to_entire_catalog(
+    monkeypatch,
+) -> None:
     monkeypatch.setenv("MODEL_ID", "vision-model")
     monkeypatch.setenv("BASE_URL", "http://model.test/v1")
     monkeypatch.setenv("SUPPORTS_VISION", "false")
@@ -316,14 +331,14 @@ def test_models_config_supports_vision_false_overrides_remote_modalities(monkeyp
             {
                 "id": "vision-model",
                 "label": "vision-model",
-                "inputModalities": ["text"],
-                "supportsImage": False,
+                "inputModalities": ["text", "image"],
+                "supportsImage": True,
             }
         ],
     }
 
 
-def test_models_config_does_not_fallback_when_all_remote_models_are_non_text(
+def test_models_config_keeps_non_asr_models_without_text_input(
     monkeypatch,
 ) -> None:
     monkeypatch.setenv("MODEL_ID", "vision-model")
@@ -338,13 +353,24 @@ def test_models_config_does_not_fallback_when_all_remote_models_are_non_text(
         ),
     )
 
-    assert _models_json() == {"default": "", "models": []}
+    assert _models_json() == {
+        "default": "vision-model",
+        "models": [
+            {
+                "id": "vision-model",
+                "label": "vision-model",
+                "inputModalities": ["image"],
+                "supportsImage": True,
+            }
+        ],
+    }
 
 
-def test_models_config_keeps_allowed_default_when_remote_omits_it(monkeypatch) -> None:
+def test_models_config_uses_gateway_default_when_startup_model_is_missing(
+    monkeypatch,
+) -> None:
     monkeypatch.setenv("MODEL_ID", "provider/default-text-model")
     monkeypatch.setenv("BASE_URL", "http://model.test/v1")
-    monkeypatch.setenv("BLADE_ALLOWED_MODELS", "default-text-model")
 
     monkeypatch.setattr(
         model_capabilities.httpx,
@@ -361,16 +387,49 @@ def test_models_config_keeps_allowed_default_when_remote_omits_it(monkeypatch) -
     )
 
     assert _models_json() == {
-        "default": "provider/default-text-model",
+        "default": "provider/other-text-model",
         "models": [
             {
-                "id": "provider/default-text-model",
-                "label": "provider/default-text-model",
+                "id": "provider/other-text-model",
+                "label": "provider/other-text-model",
                 "inputModalities": ["text"],
                 "supportsImage": False,
-            }
+            },
+            {
+                "id": "provider/vision-model",
+                "label": "provider/vision-model",
+                "inputModalities": ["image"],
+                "supportsImage": True,
+            },
         ],
     }
+
+
+def test_auto_model_selection_is_stable_and_excludes_asr(monkeypatch) -> None:
+    payloads = [
+        [
+            {"id": "z-chat", "kind": "chat"},
+            {"id": "speech", "kind": "asr"},
+            {"id": "a-chat", "kind": "chat"},
+        ],
+        [
+            {"id": "a-chat", "kind": "chat"},
+            {"id": "z-chat", "kind": "chat"},
+            {"id": "speech", "kind": "asr"},
+        ],
+    ]
+
+    def fake_get(*args, **kwargs):
+        return httpx.Response(200, json={"data": payloads.pop(0)})
+
+    monkeypatch.setattr(model_capabilities.httpx, "get", fake_get)
+    engine_config = config.EngineConfig(
+        model="auto",
+        base_url="http://model.test/v1",
+    )
+
+    assert engine_config._resolve_auto_model() == "a-chat"
+    assert engine_config._resolve_auto_model() == "a-chat"
 
 
 def test_models_config_degrades_to_default_when_base_url_missing(monkeypatch) -> None:
@@ -475,14 +534,6 @@ def test_models_config_fetches_remote_models_for_every_request(monkeypatch) -> N
     assert calls == 2
 
 
-def test_parse_allowed_model_patterns() -> None:
-    assert parse_allowed_model_patterns(" deepseek, claude-sonnet,, kimi ") == [
-        "deepseek",
-        "claude-sonnet",
-        "kimi",
-    ]
-
-
 def test_parse_model_aliases_uses_first_colon() -> None:
     assert parse_model_aliases("model-a:Alpha, provider/model-b:Beta:Plus, broken") == {
         "model-a": "Alpha",
@@ -490,7 +541,7 @@ def test_parse_model_aliases_uses_first_colon() -> None:
     }
 
 
-def test_models_config_filters_and_labels_models(monkeypatch) -> None:
+def test_models_config_does_not_filter_gateway_models(monkeypatch) -> None:
     monkeypatch.setenv("MODEL_ID", "provider/deepseek-v4")
     monkeypatch.setenv("BASE_URL", "http://model.test/v1")
     monkeypatch.setenv("BLADE_ALLOWED_MODELS", "deepseek,kimi")
@@ -521,6 +572,12 @@ def test_models_config_filters_and_labels_models(monkeypatch) -> None:
                 "supportsImage": False,
             },
             {
+                "id": "anthropic/claude-opus",
+                "label": "anthropic/claude-opus",
+                "inputModalities": ["text"],
+                "supportsImage": False,
+            },
+            {
                 "id": "moonshot/kimi-k2",
                 "label": "moonshot/kimi-k2",
                 "inputModalities": ["text"],
@@ -528,3 +585,63 @@ def test_models_config_filters_and_labels_models(monkeypatch) -> None:
             },
         ],
     }
+
+
+def test_models_config_only_applies_profiles_present_in_gateway_catalog(
+    monkeypatch,
+) -> None:
+    profiles = (
+        LLMProfile(
+            model="gateway-vision",
+            api_base="http://model.test/v1",
+            supports_vision=True,
+            thinking_request_format="auto",
+        ),
+        LLMProfile(
+            model="ba-added",
+            api_base="http://model.test/v1",
+            supports_vision=False,
+            thinking_request_format="none",
+        ),
+        LLMProfile(
+            model="gateway-asr",
+            api_base="http://model.test/v1",
+            supports_vision=False,
+            thinking_request_format="none",
+        ),
+    )
+    engine = SimpleNamespace(
+        _config=config.EngineConfig(
+            model="gateway-vision",
+            base_url="http://model.test/v1",
+        ),
+        _profile=profiles[0],
+        configured_model_profiles=lambda: profiles,
+    )
+    monkeypatch.setattr(config.deps, "get_engine", lambda: engine)
+    monkeypatch.setattr(
+        model_capabilities.httpx,
+        "get",
+        lambda *args, **kwargs: httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": "gateway-text", "input_modalities": ["text"]},
+                    {"id": "gateway-vision", "input_modalities": ["text"]},
+                    {"id": "qwen/qwen3.5-122b-a10b", "input_modalities": ["text"]},
+                    {"id": "gateway-asr", "kind": "asr", "input_modalities": ["audio"]},
+                ]
+            },
+        ),
+    )
+
+    result = config.get_models_config().model_dump(mode="json")
+
+    assert result["default"] == "gateway-vision"
+    assert [item["id"] for item in result["models"]] == [
+        "gateway-text",
+        "gateway-vision",
+        "qwen/qwen3.5-122b-a10b",
+    ]
+    assert result["models"][1]["inputModalities"] == ["text", "image"]
+    assert result["models"][2]["thinkingAvailable"] is True

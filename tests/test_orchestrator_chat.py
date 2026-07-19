@@ -13,6 +13,8 @@ import pytest
 from blade_agent.core.events import Event
 from blade_agent.core.runtime.types import AgentLoopResult, ToolResult, ToolSpec
 from blade_agent.core.tracing import TracingLLMClient
+from blade_agent.host.llm.config import LLMProfile
+from blade_agent.host.llm.session_client import SessionScopedLLMClient
 from blade_agent.host.orchestrator import (
     ChatOrchestrator,
     ChatRequest,
@@ -26,6 +28,25 @@ from blade_agent.host.solutions import SolutionRegistry
 from blade_agent.host.tool_intent import TOOL_INTENT_DESCRIPTION
 from blade_agent.host.tool_host import DynamicToolEntry, SubmitResultToolProvider, build_submit_result_spec
 from blade_agent.host.tool_host.headless import HEADLESS_RESULT_DESCRIPTION
+
+
+def test_tracker_current_user_profile_uses_session_credentials() -> None:
+    orchestrator = object.__new__(ChatOrchestrator)
+    orchestrator._tracing_provider = None
+    orchestrator._session_llm_factory = lambda _session_id, _model: (
+        SessionScopedLLMClient(_StubLLM(), "session-pat", user_id="user-1")
+    )
+    profile = LLMProfile(
+        model="gateway/fast",
+        api_key="startup-key",
+        model_auth_mode="current_user",
+    )
+
+    llm = orchestrator._build_tracker_llm(profile, session_id="session-1")
+
+    assert isinstance(llm, SessionScopedLLMClient)
+    assert llm.session_api_key == "session-pat"
+    assert llm.session_user_id == "user-1"
 
 @dataclass
 class _SessionInfo:

@@ -248,10 +248,14 @@ class EngineRuntimeMixin:
         api_key = self._resolve_session_api_key(session_id)
         if not api_key:
             raise RuntimeError(
-                f"Gateway 模式下会话 {session_id} 无可用 PAT，"
-                "请检查 blade-oauth 是否正常运行"
+                f"Gateway 模式下会话 {session_id} 的账号没有可用访问令牌，"
+                "请先在设置页面生成访问令牌后重试"
             )
-        return SessionScopedLLMClient(self._llm, api_key)
+        return SessionScopedLLMClient(
+            self._llm,
+            api_key,
+            user_id=self._resolve_session_user_id(session_id),
+        )
 
     def _resolve_user_home_host_path(self, session: Any | None) -> Path | None:
         return _resolve_user_home_host_path(session)

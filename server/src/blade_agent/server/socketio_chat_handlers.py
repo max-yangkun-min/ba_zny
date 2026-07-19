@@ -22,8 +22,7 @@ from blade_agent.server.bridge import (
     shared_viewer_room,
     status_room,
 )
-from blade_agent.server.deps import get_runtime_env_store
-from blade_agent.server.model_options import validate_allowed_model
+from blade_agent.server.deps import get_runtime_env_store, validate_model_selection
 from blade_agent.server.observability import observe_chat_send_accepted, observe_stage
 from blade_agent.server.socket_schemas import ChatSend
 from blade_agent.server import socketio_handlers
@@ -215,18 +214,19 @@ def register_chat_send_handler(sio: socketio.AsyncServer):
                 to=sid,
             )
             return
-        try:
-            validate_allowed_model(model if isinstance(model, str) else None)
-        except ValueError as exc:
-            await sio.emit(
-                "system:error",
-                {"message": str(exc), "session_id": session_id},
-                to=sid,
-            )
-            return
-
         model_override = model.strip() if isinstance(model, str) and model.strip() else None
         if model_override is not None and model_override != getattr(session, "model", None):
+            try:
+                model_override = await asyncio.to_thread(
+                    validate_model_selection, model_override
+                )
+            except ValueError as exc:
+                await sio.emit(
+                    "system:error",
+                    {"message": str(exc), "session_id": session_id},
+                    to=sid,
+                )
+                return
             update_session_model = getattr(engine, "update_session_model", None)
             if callable(update_session_model):
                 update_session_model(session_id, model_override)

@@ -96,6 +96,7 @@ def _client(
         lambda: port_pool or _FakeSandboxPortPool(),
     )
     monkeypatch.setattr(sessions, "get_user_db", lambda: _FakeUserDB())
+    monkeypatch.setattr(sessions, "validate_model_selection", lambda model: model.strip())
     return TestClient(app)
 
 
@@ -156,17 +157,32 @@ def test_create_session_does_not_call_license_gate(monkeypatch) -> None:
     assert response.json() == {"session_id": "session-1"}
 
 
-def test_create_session_rejects_model_outside_allowlist(monkeypatch) -> None:
+def test_create_session_does_not_apply_legacy_model_allowlist(monkeypatch) -> None:
     engine = _FakeEngine()
     monkeypatch.setenv("BLADE_ALLOWED_MODELS", "deepseek,kimi")
 
     with _client(engine, monkeypatch) as client:
         response = client.post("/api/sessions", json={"intent": "demo", "model": "claude-opus"})
 
-    assert response.status_code == 400
-    assert response.json() == {"detail": "Selected model is not allowed"}
-    assert engine.calls == []
+    assert response.status_code == 200
+    assert engine.calls[0]["model"] == "claude-opus"
 
+
+def test_create_session_rejects_model_outside_effective_catalog(monkeypatch) -> None:
+    engine = _FakeEngine()
+
+    with _client(engine, monkeypatch) as client:
+        monkeypatch.setattr(
+            sessions,
+            "validate_model_selection",
+            lambda _model: (_ for _ in ()).throw(ValueError("模型当前不可用")),
+        )
+        response = client.post(
+            "/api/sessions", json={"intent": "demo", "model": "unknown"}
+        )
+
+    assert response.status_code == 422
+    assert engine.calls == []
 
 
 def test_create_session_rejects_solution_and_template(monkeypatch) -> None:

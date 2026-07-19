@@ -5,15 +5,17 @@ from typing import Any
 
 import pytest
 
-from blade_agent.host.self_test import run_engine_self_test
+from blade_agent.host.self_test import _check_llm, run_engine_self_test
 
 
 class _FakeLLM:
     def __init__(self, response: dict[str, Any] | Exception) -> None:
         self.response = response
+        self.calls = 0
 
     async def complete(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
         del args, kwargs
+        self.calls += 1
         if isinstance(self.response, Exception):
             raise self.response
         return self.response
@@ -73,3 +75,14 @@ async def test_self_test_reports_llm_and_hub_failures() -> None:
 
     assert result["status"] == "unhealthy"
     assert [step["status"] for step in result["steps"]] == ["unhealthy", "unhealthy"]
+
+
+@pytest.mark.asyncio
+async def test_self_test_skips_anonymous_probe_for_current_user_auth() -> None:
+    engine = _engine(RuntimeError("must not call without user credentials"))
+    engine._profile.model_auth_mode = "current_user"
+
+    detail = await _check_llm(engine)
+
+    assert "跳过匿名大模型探测" in detail
+    assert engine._llm.calls == 0
