@@ -10,8 +10,11 @@ import {
   Loader2,
   Radio,
 } from "lucide-react"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { useParams } from "wouter"
+
+import type { FilePreviewScrollTarget } from "./file-preview-scroll"
+import { scrollFilePreviewToBottom, shouldScrollFilePreview } from "./file-preview-scroll"
 
 const API = "/api/agent-board"
 
@@ -551,13 +554,22 @@ export function AgentMonitorPage() {
 
 function FileEditorTab({ tab, isDark }: { tab: FileTab; isDark: boolean }) {
   const scrollerRef = useRef<HTMLDivElement | null>(null)
+  const lastScrollTargetRef = useRef<FilePreviewScrollTarget>({
+    path: "",
+    content: "",
+    mode: "writing",
+  })
+  const displayedContent = tab.status === "done" ? finalDisplayContent(tab) : tab.content
 
-  useEffect(() => {
-    if (tab.status !== "writing") return
+  useLayoutEffect(() => {
+    const currentTarget = { path: tab.path, content: displayedContent, mode: tab.status }
+    const lastTarget = lastScrollTargetRef.current
+    if (!shouldScrollFilePreview(lastTarget, currentTarget)) return
+    lastScrollTargetRef.current = currentTarget
     const scroller = scrollerRef.current
     if (!scroller) return
-    scroller.scrollTop = scroller.scrollHeight
-  }, [tab])
+    scrollFilePreviewToBottom(scroller)
+  })
 
   return (
     <article className="flex min-h-0 flex-1 flex-col">
