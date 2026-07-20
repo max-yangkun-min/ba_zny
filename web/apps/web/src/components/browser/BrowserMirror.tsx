@@ -143,7 +143,11 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     followPausedRef.current = false
     setFollowPaused(false)
     const a = agentActiveRef.current
-    if (a && a !== target) setTarget(a)
+    // 无条件切回 agent 活跃标签：不能比较闭包里的 target——pauseFollow 的闲置定时器
+    // 捕获的是调度那次渲染的 resumeFollow 闭包，其 target 可能已过期（用户切到 B 后
+    // 闭包 target 仍是旧的 A），若此时 agent 仍在 A 会误判 a===target 而漏掉 setTarget，
+    // 面板卡在 B 交不回。React 对同值 setState 会 bail，已在该标签时不会多渲染/重连。
+    if (a) setTarget(a)
   }
   const pauseFollow = () => {
     if (!followPausedRef.current) {
