@@ -17,6 +17,7 @@ import { useUiStore } from "./stores/ui-store"
 
 let bootstrappedClient: BladeClient | null = null
 let detachHostBridgeListener: (() => void) | null = null
+let detachBaseUrlChangeListener: (() => void) | null = null
 
 const stores = {
   answerCallback: useAnswerCallbackStore,
@@ -40,6 +41,18 @@ export function attachClientToStores(client: BladeClient): void {
     state.setClient(client)
   }
   bridgeSocketEvents(client, stores)
+  detachBaseUrlChangeListener?.()
+  detachBaseUrlChangeListener = client.onBaseUrlChange(() => {
+    if (client.options.token === undefined) {
+      useAuthStore.setState({
+        token: null,
+        socketAuthToken: null,
+        user: null,
+        error: null,
+      })
+    }
+    bridgeSocketEvents(client, stores)
+  })
   detachHostBridgeListener?.()
   detachHostBridgeListener = attachHostBridgeListener(() => {
     const activeSessionId = useSessionStore.getState().activeSessionId
@@ -53,7 +66,7 @@ export function attachClientToStores(client: BladeClient): void {
   })
 }
 
-export function bootstrapBladeClient(options: BladeClientOptions): BladeClient {
+export function bootstrapBladeClient(options: BladeClientOptions = {}): BladeClient {
   const client = new BladeClient(withStoreAuth(options))
   if (options.token === undefined) {
     client._attachStoreRestTokenResolver(() => useAuthStore.getState().token)

@@ -11,6 +11,7 @@ export default defineConfig({
     "react/components/plan/index": "src/react/components/plan/index.ts",
     "react/components/session/index": "src/react/components/session/index.ts",
     "react/components/workspace/index": "src/react/components/workspace/index.ts",
+    "react/components/connection/index": "src/react/components/connection/index.ts",
     "react/devtools/bridge-devtools/index": "src/react/devtools/bridge-devtools/index.ts",
   },
   clean: true,

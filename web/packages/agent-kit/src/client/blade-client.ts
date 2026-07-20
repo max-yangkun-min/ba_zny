@@ -16,10 +16,13 @@ import { SkillsResource } from "./resources/skills"
 import { SolutionsResource } from "./resources/solutions"
 import { UserPreferencesResource } from "./resources/user-preferences"
 import { createSocket, type TypedSocket } from "./socket"
+import type { BladeAuthStorage } from "./connection"
 
 export interface BladeClientOptions {
-  baseUrl: string
+  baseUrl?: string
+  port?: number
   token?: string | (() => string | null | undefined)
+  authStorage?: BladeAuthStorage | false
   fetchImpl?: typeof fetch
   onRefreshSuccess?: () => void | Promise<void>
 }
@@ -29,9 +32,11 @@ const REFRESH_PATH = "/api/auth/refresh"
 export class BladeClient {
   private refreshPromise: Promise<boolean> | null = null
   private socketInstance: TypedSocket | null = null
+  private managedToken: string | null = null
+  private readonly baseUrlChangeListeners = new Set<() => void>()
   private storeRestTokenResolver: (() => string | null | undefined) | null = null
   private storeSocketTokenResolver: (() => string | null | undefined) | null = null
-  readonly options: BladeClientOptions
+  readonly options: BladeClientOptions & { baseUrl: string }
   readonly apiKeys: ApiKeysResource
   readonly appDevTemplates: AppDevTemplatesResource
   readonly auth: AuthResource
@@ -49,10 +54,10 @@ export class BladeClient {
   readonly solutions: SolutionsResource
   readonly userPreferences: UserPreferencesResource
 
-  constructor(options: BladeClientOptions) {
+  constructor(options: BladeClientOptions = {}) {
     this.options = {
       ...options,
-      baseUrl: normalizeBaseUrl(options.baseUrl),
+      baseUrl: resolveBladeBaseUrl(options),
     }
     this.apiKeys = new ApiKeysResource(this)
     this.appDevTemplates = new AppDevTemplatesResource(this)
@@ -81,16 +86,45 @@ export class BladeClient {
   }
 
   setBaseUrl(baseUrl: string): void {
-    const nextBaseUrl = normalizeBaseUrl(baseUrl)
+    const nextBaseUrl = resolveBladeBaseUrl({ baseUrl })
     if (nextBaseUrl === this.options.baseUrl) {
       return
     }
     this.options.baseUrl = nextBaseUrl
+    this.managedToken = null
     if (this.socketInstance) {
       this.socketInstance.removeAllListeners()
       this.socketInstance.disconnect()
       this.socketInstance = null
     }
+    for (const listener of this.baseUrlChangeListeners) listener()
+    void this.auth._handleBaseUrlChange()
+  }
+
+  onBaseUrlChange(listener: () => void): () => void {
+    this.baseUrlChangeListeners.add(listener)
+    return () => this.baseUrlChangeListeners.delete(listener)
+  }
+
+  get baseUrl(): string {
+    return this.options.baseUrl ?? ""
+  }
+
+  _setManagedToken(token: string | null): void {
+    this.managedToken = token
+  }
+
+  _reconnectSocketWithCurrentAuth(): void {
+    if (!this.socketInstance) return
+    this.socketInstance.disconnect()
+    this.socketInstance.io.opts.withCredentials = !this.shouldOmitManagedCredentials(
+      new URL(this.options.baseUrl),
+    )
+    this.socketInstance.connect()
+  }
+
+  _disconnectSocket(): void {
+    this.socketInstance?.disconnect()
   }
 
   socket(): TypedSocket {
@@ -98,6 +132,7 @@ export class BladeClient {
       this.socketInstance = createSocket({
         baseUrl: this.options.baseUrl,
         token: () => this.resolveSocketToken(),
+        withCredentials: !this.shouldOmitManagedCredentials(new URL(this.options.baseUrl)),
       })
     }
     return this.socketInstance
@@ -176,10 +211,11 @@ export class BladeClient {
     isRetry = false,
   ): Promise<Response> {
     const url = this.buildUrl(path)
+    const managedTokenAtRequest = this.managedToken
     const response = await (this.options.fetchImpl ?? fetch)(url.toString(), {
       method,
       body: init.body,
-      credentials: init.credentials ?? "include",
+      credentials: init.credentials ?? this.defaultCredentials(url),
       headers: this.buildHeaders(url, init.headers),
       signal: init.signal,
     })
@@ -189,6 +225,15 @@ export class BladeClient {
       if (refreshed) {
         return this.fetch(method, path, init, true)
       }
+    }
+
+    if (
+      response.status === 401 &&
+      managedTokenAtRequest &&
+      this.managedToken === managedTokenAtRequest &&
+      this.isSameBackendUrl(url)
+    ) {
+      void this.auth._handleUnauthorized()
     }
 
     if (init.expectOk !== false && !response.ok) {
@@ -248,7 +293,21 @@ export class BladeClient {
     return (
       this.isSameBackendUrl(url) &&
       url.pathname !== refreshUrl.pathname &&
-      !this.hasExplicitBearerToken()
+      !this.hasExplicitBearerToken() &&
+      !this.managedToken
+    )
+  }
+
+  private defaultCredentials(url: URL): RequestCredentials {
+    return this.shouldOmitManagedCredentials(url) ? "omit" : "include"
+  }
+
+  private shouldOmitManagedCredentials(url: URL): boolean {
+    return (
+      !!this.managedToken &&
+      typeof window !== "undefined" &&
+      !!window.location?.origin &&
+      url.origin !== window.location.origin
     )
   }
 
@@ -289,7 +348,7 @@ export class BladeClient {
     if (!this.isSameBackendUrl(url)) {
       return null
     }
-    return this.resolveRestToken()
+    return this.resolveConfiguredToken(this.storeRestTokenResolver)
   }
 
   private resolveRestToken(): string | null {
@@ -301,13 +360,19 @@ export class BladeClient {
   }
 
   private resolveToken(resolver: (() => string | null | undefined) | null): string | null {
-    const token =
+    return this.resolveConfiguredToken(resolver) || this.managedToken || null
+  }
+
+  private resolveConfiguredToken(
+    resolver: (() => string | null | undefined) | null,
+  ): string | null {
+    const configuredToken =
       this.options.token === undefined
         ? resolver?.()
         : typeof this.options.token === "function"
           ? this.options.token()
           : this.options.token
-    return token ? token : null
+    return configuredToken || null
   }
 
   private formDataWithUploadProgress(
@@ -318,12 +383,13 @@ export class BladeClient {
     isRetry = false,
   ): Promise<Response> {
     const url = this.buildUrl(path)
+    const managedTokenAtRequest = this.managedToken
     const headers = this.buildHeaders(url)
 
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest()
       xhr.open(method, url.toString(), true)
-      xhr.withCredentials = true
+      xhr.withCredentials = this.defaultCredentials(url) === "include"
 
       headers.forEach((value, key) => {
         xhr.setRequestHeader(key, value)
@@ -347,6 +413,15 @@ export class BladeClient {
             resolve(this.formDataWithUploadProgress(method, path, form, options, true))
             return
           }
+        }
+
+        if (
+          xhr.status === 401 &&
+          managedTokenAtRequest &&
+          this.managedToken === managedTokenAtRequest &&
+          this.isSameBackendUrl(url)
+        ) {
+          void this.auth._handleUnauthorized()
         }
 
         const response = new Response(xhr.responseText, {
@@ -374,12 +449,54 @@ export interface UploadProgress {
   percent?: number
 }
 
-function normalizeBaseUrl(baseUrl: string): string {
-  const normalized = baseUrl.trim().replace(/\/+$/, "")
-  if (normalized || typeof window === "undefined") {
-    return normalized
+export function resolveBladeBaseUrl(
+  options: Pick<BladeClientOptions, "baseUrl" | "port"> = {},
+): string {
+  const explicit = options.baseUrl?.trim() ?? ""
+  if (explicit && options.port !== undefined) {
+    throw new TypeError("baseUrl and port cannot be configured at the same time")
   }
-  return window.location.origin
+  if (options.port !== undefined && (!Number.isInteger(options.port) || options.port < 1 || options.port > 65535)) {
+    throw new TypeError("port must be an integer between 1 and 65535")
+  }
+
+  let candidate = explicit
+  if (!candidate) {
+    if (typeof window === "undefined" || !window.location?.hostname) {
+      throw new TypeError(
+        "BladeClient requires baseUrl outside a browser, for example new BladeClient({ baseUrl: 'http://127.0.0.1:8020' })",
+      )
+    }
+    const protocol = window.location.protocol
+    if (protocol !== "http:" && protocol !== "https:") {
+      throw new TypeError("BladeClient automatic baseUrl requires an HTTP(S) page")
+    }
+    const url = new URL(window.location.origin)
+    url.port = String(options.port ?? 8020)
+    url.pathname = "/"
+    url.search = ""
+    url.hash = ""
+    candidate = url.toString()
+  }
+
+  let parsed: URL
+  try {
+    parsed = new URL(candidate)
+  } catch (error) {
+    throw new TypeError("baseUrl must be a valid HTTP(S) URL", { cause: error })
+  }
+  if (
+    !/^https?:$/.test(parsed.protocol) ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    throw new TypeError(
+      "baseUrl must be an HTTP(S) URL without embedded credentials, query, or fragment",
+    )
+  }
+  return parsed.toString().replace(/\/+$/, "")
 }
 
 function isFormData(value: BodyInit): boolean {

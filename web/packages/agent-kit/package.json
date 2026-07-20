@@ -19,6 +19,7 @@
     "./plan": "./src/react/components/plan/index.ts",
     "./session": "./src/react/components/session/index.ts",
     "./workspace": "./src/react/components/workspace/index.ts",
+    "./connection": "./src/react/components/connection/index.ts",
     "./api/sessions": "./src/react/api/sessions.ts",
     "./api/published-apps": "./src/react/api/published-apps.ts",
     "./cards/register": "./src/react/cards/register.ts",
@@ -52,6 +53,10 @@
       "./workspace": {
         "types": "./dist/react/components/workspace/index.d.ts",
         "import": "./dist/react/components/workspace/index.js"
+      },
+      "./connection": {
+        "types": "./dist/react/components/connection/index.d.ts",
+        "import": "./dist/react/components/connection/index.js"
       },
       "./api/sessions": {
         "types": "./dist/react/api/sessions.d.ts",

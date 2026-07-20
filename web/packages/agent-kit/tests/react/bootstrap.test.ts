@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { bootstrapBladeClient } from "../../src/react/bootstrap"
+import { bridgeSocketEvents } from "../../src/react/sockets/event-bridge"
 import { useAuthStore } from "../../src/react/stores/auth-store"
 
 type SocketOptions = {
@@ -64,6 +65,7 @@ describe("bootstrapBladeClient", () => {
   afterEach(() => {
     vi.restoreAllMocks()
     socketIoMock.io.mockClear()
+    vi.mocked(bridgeSocketEvents).mockClear()
     useAuthStore.setState({
       token: null,
       socketAuthToken: null,
@@ -102,7 +104,7 @@ describe("bootstrapBladeClient", () => {
     const socketOptions = socketIoMock.io.mock.calls[0]?.[1] as SocketOptions | undefined
     const socketAuth = socketOptions?.auth
     expect(socketAuth).toEqual(expect.any(Function))
-    expect(socketOptions?.query).toEqual({ token: "jwt-x" })
+    expect(socketOptions?.query).toBeUndefined()
     if (!socketAuth) {
       throw new Error("Socket auth callback was not configured")
     }
@@ -112,6 +114,26 @@ describe("bootstrapBladeClient", () => {
       authPayload = payload
     })
     expect(authPayload).toEqual({ token: "jwt-x" })
+  })
+
+  it("rebinds the React socket bridge after changing the backend", () => {
+    const client = bootstrapBladeClient({ baseUrl: "http://old.example.com" })
+    useAuthStore.setState({
+      token: "old-rest-token",
+      socketAuthToken: "old-socket-token",
+      user: { id: "old-user", username: "old-user", avatar_url: null },
+    })
+
+    expect(bridgeSocketEvents).toHaveBeenCalledTimes(1)
+    client.setBaseUrl("http://new.example.com")
+
+    expect(bridgeSocketEvents).toHaveBeenCalledTimes(2)
+    expect(bridgeSocketEvents).toHaveBeenLastCalledWith(client, expect.any(Object))
+    expect(useAuthStore.getState()).toMatchObject({
+      token: null,
+      socketAuthToken: null,
+      user: null,
+    })
   })
 })
 

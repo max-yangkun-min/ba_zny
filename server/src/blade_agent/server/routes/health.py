@@ -15,7 +15,11 @@ router = APIRouter(tags=["health"])
 
 @router.get("/api/health")
 def get_health() -> dict[str, str]:
-    return {"status": "ok"}
+    return {
+        "status": "ok",
+        "service": "blade-agent",
+        "sdk_auth_version": "1",
+    }
 
 
 @router.get("/healthz")

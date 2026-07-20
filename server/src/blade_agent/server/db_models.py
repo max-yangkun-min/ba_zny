@@ -1,4 +1,4 @@
-"""server 平台数据的 ORM 模型——14 张表的唯一 schema 来源。
+"""server 平台数据的 ORM 模型——15 张表的唯一 schema 来源。
 
 覆盖范围见 docs/specs/260709-server-pg-migration/00-总体计划.md §3:
 auth(UserDB)7 张 + api_keys 共表 + scheduled_tasks 2 张 + prod_solution 3 张 +
@@ -129,6 +129,28 @@ class UserApiKey(Base):
     last_used_at = sa.Column(sa.Text, nullable=True)
     revoked_at = sa.Column(sa.Text, nullable=True)
     plaintext = sa.Column(sa.Text, nullable=True)  # 历史 ALTER 补列;业务依赖,不能丢
+
+
+class SdkAuthorizationToken(Base):
+    """网页 SDK 授权流程中的短时、一次性凭据。只保存明文 token 的 hash。"""
+
+    __tablename__ = "sdk_authorization_tokens"
+    __table_args__ = (
+        sa.Index(
+            "idx_sdk_authorization_tokens_expiry",
+            "expires_at",
+            "consumed_at",
+        ),
+    )
+
+    token_hash = sa.Column(sa.Text, primary_key=True)
+    kind = sa.Column(sa.Text, nullable=False)
+    user_id = sa.Column(sa.Text, nullable=False)
+    client_origin = sa.Column(sa.Text, nullable=False)
+    state_hash = sa.Column(sa.Text, nullable=False)
+    expires_at = sa.Column(sa.Text, nullable=False)
+    consumed_at = sa.Column(sa.Text, nullable=True)
+    created_at = sa.Column(sa.Text, nullable=False)
 
 
 # ---------------------------------------------------------------------------

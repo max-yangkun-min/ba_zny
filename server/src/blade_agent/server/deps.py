@@ -55,6 +55,7 @@ from .runtime_model_config import (
     RuntimeModelSettingsStore,
     merge_model_config,
 )
+from .sdk_authorization import SdkAuthorizationStore
 
 if TYPE_CHECKING:
     import socketio
@@ -68,6 +69,7 @@ _user_db: UserDB | None = None
 _quick_scenario_store: QuickScenarioStore | None = None
 _agent_board_store: AgentBoardStore | None = None
 _api_key_store: ApiKeyStore | None = None
+_sdk_authorization_store: SdkAuthorizationStore | None = None
 _daemon_store: DaemonStore | None = None
 _daemon_registry: DaemonRegistry | None = None
 _session_runtime_index: SessionRuntimeIndex | None = None
@@ -201,7 +203,8 @@ def init_deps(
     global _engine, _user_db, _quick_scenario_store, _agent_board_store
     global _runtime_env_store, _session_access_host_store, _session_service_route_store
     global _prod_solution_store
-    global _api_key_store, _api_key_last_used_buffer, _daemon_store, _daemon_registry, _session_runtime_index
+    global _api_key_store, _api_key_last_used_buffer, _sdk_authorization_store
+    global _daemon_store, _daemon_registry, _session_runtime_index
     global _scheduled_task_store, _scheduler
     global _sandbox_port_pool, _publish_service
     global _agent_biz_role_store
@@ -275,6 +278,7 @@ def init_deps(
     _model_catalog_service = model_catalog_service
     _startup_model_config = startup_config
     _api_key_store = ApiKeyStore(workspace / ".sessions.db")
+    _sdk_authorization_store = SdkAuthorizationStore(workspace / ".sessions.db")
     _daemon_store = DaemonStore(workspace / ".sessions.db")
     _daemon_registry = DaemonRegistry()
     _session_runtime_index = SessionRuntimeIndex(workspace)
@@ -455,6 +459,11 @@ def get_socketio_server() -> "socketio.AsyncServer":
 def get_api_key_store() -> ApiKeyStore:
     assert _api_key_store is not None, "ApiKeyStore not initialized"
     return _api_key_store
+
+
+def get_sdk_authorization_store() -> SdkAuthorizationStore:
+    assert _sdk_authorization_store is not None, "SdkAuthorizationStore not initialized"
+    return _sdk_authorization_store
 
 
 def get_daemon_store() -> DaemonStore:

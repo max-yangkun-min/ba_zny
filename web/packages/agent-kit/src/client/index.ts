@@ -4,6 +4,22 @@ export { BladeApiError } from "./rest"
 export type { BladeFetchInit, HttpMethod } from "./rest"
 export { createSocket } from "./socket"
 export type { CreateSocketOptions, TypedSocket } from "./socket"
+export { resolveBladeBaseUrl } from "./blade-client"
+export {
+  BladeConnectionError,
+  createLocalAuthStorage,
+  createMemoryAuthStorage,
+} from "./connection"
+export type {
+  BladeAuthenticatedUser,
+  BladeAuthStorage,
+  BladeConnectionErrorCode,
+  BladeConnectionSnapshot,
+  BladeConnectionStatus,
+  BladePopupOptions,
+  BladeServiceInfo,
+  BladeStoredAuth,
+} from "./connection"
 export * from "./resources/api-keys"
 export * from "./resources/app-dev-templates"
 export * from "./resources/auth"

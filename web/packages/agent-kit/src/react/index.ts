@@ -2,6 +2,16 @@ export { attachClientToStores, bootstrapBladeClient, getBootstrappedClient } fro
 export { BladeContext } from "./context"
 export { BladeClientProvider, useBladeClient } from "./provider"
 export type { BladeClientProviderProps } from "./provider"
+export { useBladeConnection } from "./hooks/use-blade-connection"
+export type { UseBladeConnectionResult } from "./hooks/use-blade-connection"
+export {
+  BladeConnectionButton,
+  BladeConnectionPanel,
+} from "./components/connection"
+export type {
+  BladeConnectionButtonProps,
+  BladeConnectionPanelProps,
+} from "./components/connection"
 // Schemas
 
 export * as apiKeysApi from "./api/api-keys"

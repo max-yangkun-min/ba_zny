@@ -25,7 +25,11 @@ def test_health_endpoint_returns_ok(tmp_path: Path) -> None:
         response = client.get("/api/health")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
+    assert response.json() == {
+        "status": "ok",
+        "service": "blade-agent",
+        "sdk_auth_version": "1",
+    }
 
 
 def test_self_test_endpoint_returns_engine_result(tmp_path: Path) -> None:
