@@ -94,6 +94,7 @@ class DaemonStore:
         self._sessionmaker = db.get_sessionmaker(db_path)
         self._user_db = UserDB(db_path)
         self._lock = threading.Lock()
+        self._legacy_instance_key_column = False
         if db.is_sqlite(db_path):
             self._ensure_sqlite_legacy_columns()
 
@@ -110,6 +111,7 @@ class DaemonStore:
             }
             if not cols:
                 return
+            self._legacy_instance_key_column = "key" in cols
             for column, decl in (
                 ("machine_id", "TEXT"),
                 ("hostname", "TEXT"),
@@ -125,6 +127,10 @@ class DaemonStore:
             if "machine_id" not in cols:
                 conn.exec_driver_sql(
                     "UPDATE daemon_instances SET machine_id = id WHERE machine_id IS NULL"
+                )
+            if "key" in cols:
+                conn.exec_driver_sql(
+                    "UPDATE daemon_instances SET key = '' WHERE key IS NULL"
                 )
 
     def _session(self) -> Session:
@@ -207,21 +213,42 @@ class DaemonStore:
                 )
             else:
                 instance_id = f"{ID_PREFIX}{uuid.uuid4().hex[:12]}"
-                s.execute(
-                    sa.insert(DaemonInstanceRow).values(
-                        id=instance_id,
-                        user_id=user_id,
-                        machine_id=machine_id,
-                        label=hostname or machine_id,
-                        hostname=hostname,
-                        os=os,
-                        arch=arch,
-                        blade_home=blade_home,
-                        workspace=workspace,
-                        created_at=now,
-                        last_seen_at=now,
+                insert_values = {
+                    "id": instance_id,
+                    "user_id": user_id,
+                    "machine_id": machine_id,
+                    "label": hostname or machine_id,
+                    "hostname": hostname,
+                    "os": os,
+                    "arch": arch,
+                    "blade_home": blade_home,
+                    "workspace": workspace,
+                    "created_at": now,
+                    "last_seen_at": now,
+                }
+                if self._legacy_instance_key_column:
+                    # 早期本地库把 daemon key 存在 daemon_instances.key，且列为 NOT NULL。
+                    # 新架构已改为 user_preferences，这里只为旧 SQLite 表补一个非空占位值。
+                    s.execute(
+                        sa.text(
+                            """
+                            INSERT INTO daemon_instances (
+                                id, user_id, machine_id, label, hostname, os, arch,
+                                blade_home, workspace, created_at, last_seen_at, key
+                            ) VALUES (
+                                :id, :user_id, :machine_id, :label, :hostname, :os, :arch,
+                                :blade_home, :workspace, :created_at, :last_seen_at, :key
+                            )
+                            """
+                        ),
+                        {**insert_values, "key": ""},
                     )
-                )
+                else:
+                    s.execute(
+                        sa.insert(DaemonInstanceRow).values(
+                            **insert_values,
+                        )
+                    )
             s.commit()
             row = s.execute(
                 sa.select(*_COLUMNS).where(DaemonInstanceRow.id == instance_id)
