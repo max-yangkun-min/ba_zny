@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from auth_test_utils import get_current_auth_harness
 from blade_agent.server.app import create_app
 from blade_agent.server.deps import get_agent_board_store, get_engine, get_user_db
+from blade_agent.server.routes import agent_board as agent_board_routes
 
 
 def _make_client(tmp_path: Path) -> TestClient:
@@ -473,3 +474,111 @@ def test_register_project_session_rejects_foreign_session(tmp_path: Path) -> Non
     )
 
     assert response.status_code == 403
+
+
+def test_register_project_session_rejects_existing_project_before_prepare(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    engine.session_manager.index.create(
+        session_id="linked-session",
+        intent="linked",
+        user_id="u1",
+        is_persistent=True,
+    )
+    store = get_agent_board_store()
+    first = store.create(
+        user_id="u1",
+        name="First Project",
+        description="",
+        dir_path="/root/first-project",
+        create_mode="local",
+    )
+    second = store.create(
+        user_id="u1",
+        name="Second Project",
+        description="",
+        dir_path="/root/second-project",
+        create_mode="local",
+    )
+    store.add_session(
+        project_id=first.id,
+        session_id="linked-session",
+        session_type="coding",
+        label="first",
+        solution_id="app-dev",
+        biz_role_id="default",
+    )
+    prepared: list[int] = []
+
+    async def fake_prepare(*_args: object, **_kwargs: object) -> dict[str, str]:
+        prepared.append(second.id)
+        return {"branch": "main", "head_sha": "sha"}
+
+    monkeypatch.setattr(
+        agent_board_routes, "_prepare_project_session_repository", fake_prepare
+    )
+
+    response = client.post(
+        f"/api/agent-board/projects/{second.id}/sessions",
+        headers=_auth(),
+        json={
+            "session_id": "linked-session",
+            "session_type": "coding",
+            "label": "second",
+        },
+    )
+
+    assert response.status_code == 409
+    assert prepared == []
+    assert store.get_by_session("linked-session") == first
+
+
+def test_create_task_rejects_origin_session_from_another_project(
+    tmp_path: Path,
+) -> None:
+    client = _make_client(tmp_path)
+    engine = get_engine()
+    engine.session_manager.index.create(
+        session_id="other-main",
+        intent="other main",
+        user_id="u1",
+        is_persistent=True,
+    )
+    store = get_agent_board_store()
+    first = store.create(
+        user_id="u1",
+        name="First Project",
+        description="",
+        dir_path="/root/first-project",
+        create_mode="local",
+    )
+    second = store.create(
+        user_id="u1",
+        name="Second Project",
+        description="",
+        dir_path="/root/second-project",
+        create_mode="local",
+    )
+    store.add_session(
+        project_id=first.id,
+        session_id="other-main",
+        session_type="coding",
+        label="main",
+        solution_id="app-dev",
+        biz_role_id="default",
+    )
+
+    response = client.post(
+        f"/api/agent-board/projects/{second.id}/board-tasks",
+        headers=_auth(),
+        json={
+            "title": "不能跨项目",
+            "assignee_type": "user",
+            "origin_session_id": "other-main",
+        },
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "session 不属于当前软件工厂项目"

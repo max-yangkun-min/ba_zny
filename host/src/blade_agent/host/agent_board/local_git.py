@@ -9,17 +9,29 @@ import subprocess
 import tempfile
 import threading
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
+
+from .session_git_refs import (
+    MissingMainRefError,
+    ProtectedPathsError,
+    SessionGitError as LocalGitError,
+    configure_session_worktree as _configure_session_worktree,
+    delete_refs,
+    ensure_main_not_ahead,
+    ensure_no_protected_paths,
+    replace_remote_refs,
+    restore_checkout,
+    session_config as _session_config,
+    session_git as _session_git,
+    validate_session_metadata as _validate_session_metadata,
+)
 
 
 _TASK_BRANCH_RE = re.compile(r"^task/(?P<task_id>[1-9][0-9]*)$")
 _ZERO_OID = "0" * 40
 _PROJECT_LOCKS: dict[Path, threading.RLock] = {}
 _PROJECT_LOCKS_GUARD = threading.Lock()
-
-
-class LocalGitError(RuntimeError):
-    """A deterministic local Git operation failed."""
 
 
 @dataclass(frozen=True)
@@ -262,6 +274,165 @@ class LocalProjectRepository:
         else:
             self._worktree_git("remote", "add", "origin", repo_url)
 
+    def prepare_session_worktree(
+        self, workspace: Path, branch: str = "main"
+    ) -> dict[str, str]:
+        """Prepare a session-owned checkout before its agent starts."""
+        if branch != "main" and _TASK_BRANCH_RE.fullmatch(branch) is None:
+            raise ValueError("session branch must be main or task/<task_id>")
+        workspace = workspace.resolve()
+        with _project_lock(self.repo_path):
+            if not self.exists():
+                raise LocalGitError("项目本地代码库不存在")
+            workspace.mkdir(parents=True, exist_ok=True)
+            git_marker = workspace / ".git"
+            if not git_marker.exists():
+                _session_git(workspace, "init", "--initial-branch=main")
+            elif git_marker.is_symlink() or not git_marker.is_dir():
+                raise LocalGitError("会话工作区的 .git 必须是工作区内的目录")
+            elif not _session_git(
+                workspace, "rev-parse", "--is-inside-work-tree", check=False
+            ):
+                raise LocalGitError("会话工作区的 .git 不可用")
+
+            _validate_session_metadata(workspace)
+            tracked_changes = _session_git(
+                workspace,
+                "status",
+                "--porcelain",
+                "--untracked-files=no",
+            )
+            if tracked_changes:
+                raise LocalGitError(
+                    "会话工作区有未提交的代码修改，未自动切换分支"
+            )
+            temp_prefix = "refs/blade/session-prepare"
+            run_session_git = partial(_session_git, workspace)
+            delete_refs(run_session_git, temp_prefix)
+            _session_git(
+                workspace,
+                "fetch",
+                "--atomic",
+                "--force",
+                "--no-tags",
+                "--no-write-fetch-head",
+                self.file_url,
+                f"+refs/heads/*:{temp_prefix}/*",
+            )
+            try:
+                source_ref = f"{temp_prefix}/{branch}"
+                source_exists = bool(
+                    _session_git(
+                        workspace, "show-ref", "--verify", source_ref, check=False
+                    )
+                )
+                start_ref = source_ref if source_exists else f"{temp_prefix}/main"
+                local_ref = f"refs/heads/{branch}"
+                local_exists = bool(
+                    _session_git(
+                        workspace, "show-ref", "--verify", local_ref, check=False
+                    )
+                )
+                ensure_main_not_ahead(
+                    run_session_git,
+                    branch=branch,
+                    source_exists=source_exists,
+                    local_exists=local_exists,
+                    source_ref=source_ref,
+                    local_ref=local_ref,
+                )
+                inspected_refs = [start_ref]
+                if local_exists and local_ref != start_ref:
+                    inspected_refs.append(local_ref)
+                try:
+                    ensure_no_protected_paths(run_session_git, inspected_refs)
+                except ProtectedPathsError as exc:
+                    raise LocalGitError(
+                        "项目仓库或本地任务分支包含平台保留目录 "
+                        ".agents/ 或项目资料/，为避免覆盖会话文件，"
+                        "未启动智能体"
+                    ) from exc
+                original_branch = _session_git(
+                    workspace, "symbolic-ref", "--quiet", "--short", "HEAD", check=False
+                )
+                original_head = _session_git(
+                    workspace, "rev-parse", "--verify", "HEAD", check=False
+                )
+                target_head = _session_git(
+                    workspace, "rev-parse", "--verify", local_ref, check=False
+                )
+                try:
+                    if local_exists:
+                        _session_git(workspace, "switch", branch)
+                        if source_exists:
+                            _session_git(
+                                workspace, "merge", "--ff-only", source_ref
+                            )
+                    else:
+                        _session_git(
+                            workspace, "switch", "-c", branch, start_ref
+                        )
+                    replace_remote_refs(
+                        run_session_git,
+                        lambda input_data: self._run_git(
+                            ["update-ref", "--stdin"],
+                            cwd=workspace,
+                            git_dir=False,
+                            input_data=input_data,
+                        ),
+                        temp_prefix,
+                    )
+                except Exception as prepare_exc:
+                    try:
+                        restore_checkout(
+                            run_session_git,
+                            original_branch=original_branch,
+                            original_head=original_head,
+                            target_branch=branch,
+                            target_head=target_head,
+                        )
+                    except Exception as restore_exc:
+                        raise LocalGitError(
+                            f"{prepare_exc}；恢复会话原分支失败：{restore_exc}"
+                        ) from restore_exc
+                    if isinstance(prepare_exc, MissingMainRefError):
+                        raise LocalGitError("项目本地代码库缺少 main 分支") from prepare_exc
+                    raise
+            finally:
+                delete_refs(run_session_git, temp_prefix)
+
+            head_sha = _session_git(workspace, "rev-parse", "HEAD")
+            _session_config(
+                workspace,
+                "--replace-all",
+                "remote.origin.url",
+                self.container_url,
+            )
+            _session_config(
+                workspace,
+                "--unset-all",
+                "remote.origin.pushurl",
+                check=False,
+            )
+            if source_exists:
+                _session_config(
+                    workspace,
+                    "--replace-all",
+                    f"branch.{branch}.remote",
+                    "origin",
+                )
+                _session_config(
+                    workspace,
+                    "--replace-all",
+                    f"branch.{branch}.merge",
+                    f"refs/heads/{branch}",
+                )
+            _configure_session_worktree(workspace)
+            return {
+                "branch": branch,
+                "head_sha": head_sha,
+            }
+
     def record_revision(self, task_id: int, revision: int = 1) -> ChangeRevision:
         with _project_lock(self.repo_path):
             branch = task_branch(task_id)
@@ -479,8 +650,13 @@ class LocalProjectRepository:
             return MaterializeResult("updated", main_sha)
         if self._worktree_dirty():
             return MaterializeResult("dirty", main_sha, "项目目录有未提交修改")
-        self._ensure_origin()
-        self._worktree_git("fetch", "origin", "main")
+        if self.worktree_origin() != self.container_url:
+            self._ensure_origin()
+        self._worktree_git(
+            "fetch",
+            self.file_url,
+            "+refs/heads/main:refs/remotes/origin/main",
+        )
         self._worktree_git("switch", "main")
         proc = self._run_git(
             ["merge", "--ff-only", "origin/main"],

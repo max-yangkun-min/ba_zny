@@ -41,7 +41,8 @@ def test_bootstrap_message_uses_current_skill_and_first_outcome_guidance() -> No
     )
 
     assert "blade skill use" not in message
-    assert "本地初始化脚本已经可用" in message
+    assert "平台已在当前会话工作区准备好项目仓库并检出 main" in message
+    assert "bootstrap_project.sh" not in message
     assert "先启动并用 `blade ui` 展示" in message
     assert "不要先写 PRD、功能清单或拆分看板" in message
 

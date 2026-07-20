@@ -18,7 +18,6 @@ from blade_agent.host.agent_board.local_git import (
 from blade_agent.host.agent_board.models import AgentBoardProject, AgentBoardTask
 from blade_agent.server.bridge import create_socket_bridge
 from blade_agent.server.deps import (
-    append_pending_user_message,
     get_agent_board_store,
     get_current_user_id,
     get_engine,
@@ -29,6 +28,7 @@ from blade_agent.server.deps import (
 from .agent_board import (
     _ensure_local_git_source,
     _get_user_home_or_raise,
+    _prepare_project_session_repository,
     _resolve_dir_path,
 )
 
@@ -222,15 +222,19 @@ def _change_payload(
 
 def _main_session(project: AgentBoardProject, task: AgentBoardTask) -> str | None:
     engine = get_engine()
+    store = get_agent_board_store()
     candidates = []
     if task.origin_session_id:
         candidates.append(task.origin_session_id)
     candidates.extend(
         item.session_id
-        for item in reversed(get_agent_board_store().list_sessions(project.id))
+        for item in reversed(store.list_sessions(project.id))
         if item.session_type != "agent_board_task"
     )
     for session_id in dict.fromkeys(candidates):
+        linked_project = store.get_by_session(session_id)
+        if linked_project is None or linked_project.id != project.id:
+            continue
         session = engine.session_manager.index.get(session_id)
         if session and session.user_id == project.user_id and not session.is_headless:
             return session_id
@@ -250,7 +254,8 @@ async def _dispatch_merge_request(
         f"任务分支：{revision['branch']}\n"
         f"冻结 revision：{revision['revision']}\n"
         f"冻结 head SHA：{revision['head_sha']}\n"
-        "请 fetch 后先验证远端分支 tip 仍等于该 SHA，评审并运行必要验证；"
+        "平台已同步当前会话的 main 工作区。"
+        "请先验证远端分支 tip 仍等于该 SHA，评审并运行必要验证；"
         "确认后把这个 SHA 合并到最新 main 并 push main。禁止 force push。"
         "若不应合并，请把理由作为评审意见反馈。\n"
         "</system-notification>"
@@ -260,14 +265,13 @@ async def _dispatch_merge_request(
     if dispatch_key in _merge_dispatches_in_flight:
         return "delivered"
     if engine._has_running_chat(session_id):
-        append_pending_user_message(session_id, message)
-        _mark_merge_dispatched(task, revision["head_sha"])
-        return "delivered"
+        return "queued"
     bridge = create_socket_bridge(get_socketio_server(), engine, session_id)
     _merge_dispatches_in_flight.add(dispatch_key)
 
     async def run() -> None:
         try:
+            await _prepare_project_session_repository(project, session_id)
             await engine.chat(session_id, message, event_handler=bridge)
             _mark_merge_dispatched(task, revision["head_sha"])
         except Exception:

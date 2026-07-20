@@ -39,19 +39,11 @@ Agent Board 是首份成果之后的后台协作能力。它用于把用户已�
 blade kanban project current
 ```
 
-### 2. 一跳初始化仓库
+### 2. 发布当前可运行基线
 
-立即执行同目录指南里的 fast path：
+平台在会话启动前已自动准备项目仓库并检出 `main`。不要重复 clone、`git init` 或调用仓库 bootstrap。
 
-```bash
-bash .agents/skills/agent_board/scripts/bootstrap_project.sh --project-id <project_id>
-```
-
-详细规则见：
-
-```bash
-.agents/skills/agent_board/project_bootstrap.md
-```
+创建后台卡片前，将用户已经看过的当前成果提交并 push 到 `main`，使后台会话获得唯一基线。只提交与项目成果有关的文件，不要提交 `.agents/`、上传参考资料、依赖目录或构建产物。
 
 ### 3. 创建并启动后台卡片
 
@@ -117,7 +109,7 @@ bash .agents/skills/agent_board/scripts/start_app_dev_task.sh update --project-i
 
 1. 读取卡片，确认项目 ID、任务 ID、输出和验收标准齐全。
 2. 将卡片更新为 `running`。
-3. 幂等 clone/fetch `file:///root/projects/.repos/p-<project_id>.git`，从 origin/main 创建或切换 `task/<task_id>`。
+3. 直接使用平台已经准备并检出的 `task/<task_id>` 工作区；不要自行 clone 或创建其他分支。
 4. 完成开发和验证。
 5. 有改动则 commit 并 push 到固定任务分支；不要 push main。
 6. 将卡片更新为 `review`。

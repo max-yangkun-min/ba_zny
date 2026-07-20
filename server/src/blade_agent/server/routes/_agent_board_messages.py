@@ -41,11 +41,9 @@ def build_project_bootstrap_message(
         f"- 项目描述: {(project.description or '').strip() or '未填写'}\n"
         f"- 本地代码源: file:///root/projects/.repos/p-{project.id}.git\n\n"
         f"{upload_note}"
-        "本地初始化脚本已经可用，直接执行下面的命令；无需查找或安装其他工具。\n\n"
-        "项目仓库初始化必须使用一条命令完成："
-        f"`bash .agents/skills/agent_board/scripts/bootstrap_project.sh --project-id {project.id}`。"
-        "该脚本会创建或确认本地代码源并安装防误操作 hooks。\n\n"
-        "仓库初始化成功后，按 app-dev 角色提示继续。工作区已有模板或应用时，"
+        "平台已在当前会话工作区准备好项目仓库并检出 main；"
+        "不要再执行 clone、git init 或仓库 bootstrap。\n\n"
+        "按 app-dev 角色提示继续。工作区已有模板或应用时，"
         "先启动并用 `blade ui` 展示给用户，不要先写 PRD、功能清单或拆分看板。\n"
     )
 
@@ -84,7 +82,8 @@ def build_headless_message(
         + "\n启动后第一步必须读取 `<available_skills>` 中 agent_board 的 path。\n"
         + "按该 Skill 的后台 headless session 工作流程执行，并先运行："
         + f"`blade kanban update {task.id} --project-id {project.id} --status running`。\n"
-        + "如果这是代码任务，幂等 clone/fetch 本地代码源，从 origin/main 创建或切换固定任务分支，"
+        + f"平台已准备好仓库并检出 `task/{task.id}`；"
+        + "不要再 clone、git init 或自行创建其他分支。"
         + f"提交后执行 `git push origin HEAD:task/{task.id}`，不要直接更新 main。\n"
         + "完成后必须调用 submit_result：summary 字段填写结果摘要，outputs 字段填写交付物列表。"
         + '文本交付物使用 {"type":"text","content":"..."}；没有交付物时填写空数组；'

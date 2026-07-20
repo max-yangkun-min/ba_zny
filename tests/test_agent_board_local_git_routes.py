@@ -484,6 +484,7 @@ async def test_async_merge_dispatch_is_recorded_only_after_chat_succeeds(
     task = SimpleNamespace(id=9, title="合并测试", origin_session_id=None)
     revision = {"branch": "task/9", "revision": 1, "head_sha": "abc123"}
     recorded: list[str] = []
+    prepared: list[tuple[int, str]] = []
 
     class FakeEngine:
         def __init__(self) -> None:
@@ -497,6 +498,7 @@ async def test_async_merge_dispatch_is_recorded_only_after_chat_succeeds(
             return False
 
         async def chat(self, *args, **kwargs) -> None:  # noqa: ANN002, ANN003
+            assert prepared[-1] == (project.id, "main")
             self.calls += 1
             self.started.set()
             await self.release.wait()
@@ -515,6 +517,15 @@ async def test_async_merge_dispatch_is_recorded_only_after_chat_succeeds(
         agent_board_changes,
         "_mark_merge_dispatched",
         lambda _task, head_sha: recorded.append(head_sha),
+    )
+
+    async def fake_prepare(item, session_id, branch="main"):  # noqa: ANN001, ANN202
+        assert session_id == "main"
+        prepared.append((item.id, branch))
+        return {"branch": branch, "head_sha": "main-sha"}
+
+    monkeypatch.setattr(
+        agent_board_changes, "_prepare_project_session_repository", fake_prepare
     )
 
     state = await agent_board_changes._dispatch_merge_request(project, task, revision)
@@ -544,3 +555,47 @@ async def test_async_merge_dispatch_is_recorded_only_after_chat_succeeds(
     await asyncio.sleep(0)
     assert recorded == ["abc123"]
     assert dispatch_key not in agent_board_changes._merge_dispatches_in_flight
+
+
+def test_main_session_rejects_session_linked_to_another_project(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = SimpleNamespace(id=7, user_id="u1")
+    other_project = SimpleNamespace(id=8, user_id="u1")
+    task = SimpleNamespace(origin_session_id="other-main")
+
+    class FakeIndex:
+        def get(self, session_id: str) -> SimpleNamespace:
+            assert session_id == "other-main"
+            return SimpleNamespace(user_id="u1", is_headless=False)
+
+    class FakeStore:
+        def list_sessions(self, project_id: int) -> list[object]:
+            assert project_id == project.id
+            return []
+
+        def get_by_session(self, session_id: str) -> SimpleNamespace:
+            assert session_id == "other-main"
+            return other_project
+
+    engine = SimpleNamespace(session_manager=SimpleNamespace(index=FakeIndex()))
+    monkeypatch.setattr(agent_board_changes, "get_engine", lambda: engine)
+    monkeypatch.setattr(agent_board_changes, "get_agent_board_store", FakeStore)
+
+    assert agent_board_changes._main_session(project, task) is None
+
+
+@pytest.mark.asyncio
+async def test_busy_main_session_keeps_merge_request_queued(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = SimpleNamespace(id=7, user_id="u1")
+    task = SimpleNamespace(id=9, title="合并测试", origin_session_id=None)
+    revision = {"branch": "task/9", "revision": 1, "head_sha": "abc123"}
+    engine = SimpleNamespace(_has_running_chat=lambda _session_id: True)
+    monkeypatch.setattr(agent_board_changes, "_main_session", lambda *_args: "main")
+    monkeypatch.setattr(agent_board_changes, "get_engine", lambda: engine)
+
+    state = await agent_board_changes._dispatch_merge_request(project, task, revision)
+
+    assert state == "queued"

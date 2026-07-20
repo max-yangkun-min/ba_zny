@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import zipfile
 from io import BytesIO
 from pathlib import Path
 
 import pytest
-from fastapi import UploadFile
+from fastapi import HTTPException, UploadFile
 from fastapi.testclient import TestClient
 
 from blade_agent.host.agent_board.models import AgentBoardProject
@@ -76,6 +77,16 @@ async def test_project_creation_upload_preserves_relative_markdown_path(
     assert (project_root / "docs" / "需求说明.md").read_text() == "# 需求\n"
 
 
+def test_project_creation_upload_rejects_reserved_directory() -> None:
+    upload = UploadFile(
+        filename="项目资料/secret.txt",
+        file=BytesIO(b"secret"),
+    )
+
+    with pytest.raises(HTTPException, match="平台保留目录"):
+        upload_routes.validate_project_uploads([upload])
+
+
 def test_create_project_route_keeps_uploaded_relative_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -117,6 +128,39 @@ def test_create_project_route_keeps_uploaded_relative_path(
     ).read_text() == "# 需求\n"
     assert bootstrap_uploads == ["docs/需求说明.md"]
     assert response.json()["dir_path"] == "/root/projects/p-1"
+
+
+def test_create_project_rejects_reserved_directory_in_import_zip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _make_client(tmp_path)
+    archive = BytesIO()
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("demo/content/../项目资料/secret.txt", "secret")
+        zf.writestr("demo/app.txt", "app")
+    started: list[int] = []
+    monkeypatch.setattr(
+        agent_board_routes,
+        "_start_project_bootstrap",
+        lambda project, *_args, **_kwargs: started.append(project.id),
+    )
+
+    response = client.post(
+        "/api/agent-board/projects",
+        headers=_auth(),
+        data={"name": "Imported App", "create_mode": "blank"},
+        files={
+            "import_zip": (
+                "project.zip",
+                archive.getvalue(),
+                "application/zip",
+            )
+        },
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "导入内容不能包含平台保留目录：项目资料"
+    assert started == []
 
 
 def test_create_project_route_passes_composer_model_to_bootstrap(
@@ -293,6 +337,7 @@ async def test_project_bootstrap_mirrors_uploaded_files_before_chat(
     (project_root / "docs").mkdir(parents=True)
     (project_root / "docs" / "需求说明.md").write_text("# 需求\n")
     chat_messages: list[str] = []
+    prepared: list[tuple[Path, str]] = []
 
     class FakeSessionManager:
         def sandbox_workspace_for_session(self, session_id: str) -> Path:
@@ -306,6 +351,7 @@ async def test_project_bootstrap_mirrors_uploaded_files_before_chat(
             return "bootstrap-session"
 
         async def chat(self, _session_id: str, message: str, **_kwargs: object) -> None:
+            assert prepared == [(session_workspace, "main")]
             assert (
                 session_workspace / "项目资料" / "docs" / "需求说明.md"
             ).read_text() == "# 需求\n"
@@ -333,6 +379,11 @@ async def test_project_bootstrap_mirrors_uploaded_files_before_chat(
     )
     monkeypatch.setattr(
         bootstrap_routes, "get_background_sessions", lambda: background_sessions
+    )
+    monkeypatch.setattr(
+        bootstrap_routes.LocalProjectRepository,
+        "prepare_session_worktree",
+        lambda _self, workspace, branch: prepared.append((workspace, branch)),
     )
     monkeypatch.setattr(
         agent_board_routes, "_get_user_home_or_raise", lambda _user_id: user_home
@@ -404,6 +455,11 @@ async def test_project_bootstrap_does_not_copy_uploads_into_active_agents_dir(
     )
     monkeypatch.setattr(
         bootstrap_routes, "get_background_sessions", lambda: background_sessions
+    )
+    monkeypatch.setattr(
+        bootstrap_routes.LocalProjectRepository,
+        "prepare_session_worktree",
+        lambda _self, _workspace, _branch: None,
     )
     monkeypatch.setattr(
         agent_board_routes, "_get_user_home_or_raise", lambda _user_id: user_home

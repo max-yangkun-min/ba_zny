@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from blade_agent.server.deps import (
     get_user_db,
 )
 from blade_agent.server.routes import agent_board as agent_board_routes
+from blade_agent.server.routes import agent_board_changes
 from blade_agent.services.sandbox_port_pool import (
     DEFAULT_USER_BLOCK_SIZE,
     HOST_PORT_END,
@@ -150,6 +152,208 @@ async def test_agent_board_task_auto_run_accepts_todo_status(
     run_calls = [payload for name, payload in calls if name == "run_headless"]
     assert len(run_calls) == 1
     assert run_calls[0]["session_id"] == "session-auto"
+
+
+@pytest.mark.asyncio
+async def test_headless_task_prepares_task_branch_before_chat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = AgentBoardProject(
+        id=7,
+        user_id="u1",
+        name="Task Repo",
+        description="",
+        dir_path="/root/projects/p-7",
+        create_mode="blank",
+        status="running",
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-01T00:00:00+00:00",
+    )
+    task = AgentBoardTask(
+        id=4,
+        project_id=project.id,
+        title="实现首页",
+        description="",
+        status=AgentBoardTaskStatus.TODO,
+        assignee_type="agent",
+        assignee_name="default",
+        agent_config_id=None,
+        session_id="task-session",
+        solution_id="app-dev",
+        biz_role_id="default",
+        origin_session_id=None,
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-01T00:00:00+00:00",
+    )
+    prepared: list[tuple[int, str, str]] = []
+
+    class FakeEngine:
+        async def chat(self, *_args: object, **_kwargs: object) -> None:
+            assert prepared == [(project.id, "task-session", "task/4")]
+
+    class FakeStore:
+        def get(self, project_id: int) -> AgentBoardProject | None:
+            assert project_id == project.id
+            return project
+
+        def get_task(self, _task_id: int, _project_id: int) -> None:
+            return None
+
+    class FakeSocket:
+        async def emit(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+    class FakeBridge:
+        chat_ended = True
+
+    background_sessions: dict[str, asyncio.Task[None]] = {}
+
+    async def fake_prepare(
+        item: AgentBoardProject, session_id: str, branch: str = "main"
+    ) -> dict[str, str]:
+        prepared.append((item.id, session_id, branch))
+        return {"branch": branch, "head_sha": "task-sha"}
+
+    monkeypatch.setattr(agent_board_routes, "get_engine", lambda: FakeEngine())
+    monkeypatch.setattr(agent_board_routes, "get_socketio_server", lambda: FakeSocket())
+    monkeypatch.setattr(agent_board_routes, "get_agent_board_store", lambda: FakeStore())
+    monkeypatch.setattr(
+        agent_board_routes, "create_socket_bridge", lambda *_args: FakeBridge()
+    )
+    monkeypatch.setattr(
+        agent_board_routes, "get_background_sessions", lambda: background_sessions
+    )
+    monkeypatch.setattr(
+        agent_board_routes, "_prepare_project_session_repository", fake_prepare
+    )
+
+    await agent_board_routes._run_task_headless(
+        project_id=project.id,
+        task=task,
+        message="do it",
+        session_id="task-session",
+    )
+    await background_sessions["task-session"]
+
+    assert prepared == [(project.id, "task-session", "task/4")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("initial_status", "expected_session_id", "should_remove_session"),
+    [
+        (AgentBoardTaskStatus.RUNNING, "task-session", False),
+        (AgentBoardTaskStatus.TODO, None, True),
+    ],
+)
+async def test_headless_task_prepare_failure_remains_retryable(
+    monkeypatch: pytest.MonkeyPatch,
+    initial_status: AgentBoardTaskStatus,
+    expected_session_id: str | None,
+    should_remove_session: bool,
+) -> None:
+    project = AgentBoardProject(
+        id=7,
+        user_id="u1",
+        name="Task Repo",
+        description="",
+        dir_path="/root/projects/p-7",
+        create_mode="blank",
+        status="running",
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-01T00:00:00+00:00",
+    )
+    task = AgentBoardTask(
+        id=4,
+        project_id=project.id,
+        title="返工任务",
+        description="",
+        status=initial_status,
+        assignee_type="agent",
+        assignee_name="default",
+        agent_config_id=None,
+        session_id="task-session",
+        solution_id="app-dev",
+        biz_role_id="default",
+        origin_session_id=None,
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-01T00:00:00+00:00",
+    )
+    statuses: list[AgentBoardTaskStatus] = []
+    removed_sessions: list[tuple[int, str]] = []
+
+    class FakeStore:
+        current_task = task
+
+        def get(self, _project_id: int) -> AgentBoardProject:
+            return project
+
+        def get_task(self, _task_id: int, _project_id: int) -> AgentBoardTask:
+            return self.current_task
+
+        def update_task(
+            self, _task_id: int, _project_id: int, **updates: object
+        ) -> AgentBoardTask:
+            self.current_task = replace(self.current_task, **updates)
+            statuses.append(self.current_task.status)
+            return self.current_task
+
+        def remove_session(self, project_id: int, session_id: str) -> bool:
+            removed_sessions.append((project_id, session_id))
+            return True
+
+    class FakeEngine:
+        async def chat(self, *_args: object, **_kwargs: object) -> None:
+            raise AssertionError("仓库准备失败后不应启动智能体")
+
+    class FakeSocket:
+        async def emit(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+    class FakeBridge:
+        chat_ended = True
+
+    async def fail_prepare(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("工作区不能快进")
+
+    async def no_op_async(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    fake_store = FakeStore()
+    background_sessions: dict[str, asyncio.Task[None]] = {}
+    monkeypatch.setattr(agent_board_routes, "get_engine", lambda: FakeEngine())
+    monkeypatch.setattr(agent_board_routes, "get_socketio_server", lambda: FakeSocket())
+    monkeypatch.setattr(agent_board_routes, "get_agent_board_store", lambda: fake_store)
+    monkeypatch.setattr(
+        agent_board_routes, "create_socket_bridge", lambda *_args: FakeBridge()
+    )
+    monkeypatch.setattr(
+        agent_board_routes, "get_background_sessions", lambda: background_sessions
+    )
+    monkeypatch.setattr(
+        agent_board_routes, "_prepare_project_session_repository", fail_prepare
+    )
+    monkeypatch.setattr(agent_board_routes, "sync_task_runtime_events", lambda _task: None)
+    monkeypatch.setattr(
+        agent_board_routes, "_settle_session_from_submit_result", lambda _task: None
+    )
+    monkeypatch.setattr(agent_board_routes, "emit_board_task_changed", no_op_async)
+    monkeypatch.setattr(agent_board_routes, "notify_origin_session", no_op_async)
+    monkeypatch.setattr(agent_board_changes, "record_task_revision", lambda *_args: None)
+
+    await agent_board_routes._run_task_headless(
+        project_id=project.id,
+        task=task,
+        message="返工",
+        session_id="task-session",
+    )
+    await background_sessions["task-session"]
+    await asyncio.sleep(0)
+
+    assert fake_store.current_task.status == AgentBoardTaskStatus.TODO
+    assert fake_store.current_task.session_id == expected_session_id
+    assert bool(removed_sessions) is should_remove_session
+    assert AgentBoardTaskStatus.REVIEW not in statuses
 
 
 def test_agent_board_project_bootstrap_uses_shared_user_ports(tmp_path: Path) -> None:

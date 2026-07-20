@@ -19,6 +19,13 @@ PROJECT_UPLOAD_SESSION_DIR = Path("项目资料")
 MAX_PROJECT_UPLOAD_FILES = 1000
 MAX_PROJECT_UPLOAD_FILE_SIZE = 500 * 1024 * 1024
 PROJECT_UPLOAD_FORM_MAX_FILES = 10_000
+RESERVED_PROJECT_ROOTS = {".agents", ".git", "项目资料"}
+
+
+def validate_project_content_path(path: str) -> None:
+    root_name = path.replace("\\", "/").split("/", 1)[0]
+    if root_name in RESERVED_PROJECT_ROOTS:
+        raise HTTPException(400, f"导入内容不能包含平台保留目录：{root_name}")
 
 
 def _format_size(bytes_count: int) -> str:
@@ -37,6 +44,7 @@ def validate_project_uploads(files: list[UploadFile | StarletteUploadFile]) -> N
         )
 
     for upload in files:
+        validate_project_content_path(upload.filename or "")
         size = getattr(upload, "size", None)
         if size is None:
             continue
@@ -61,6 +69,7 @@ async def write_project_uploads(
             await upload.close()
             continue
         display_path, relative_path = normalized
+        validate_project_content_path(display_path)
         target = (project_root / relative_path).resolve()
         if not _is_within(target, project_root):
             await upload.close()

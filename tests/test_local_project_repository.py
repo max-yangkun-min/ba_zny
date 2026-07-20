@@ -93,6 +93,350 @@ def test_repository_lifecycle_uses_frozen_task_revision(tmp_path: Path) -> None:
     assert repository.restore_branch(42) == moved_revision.head_sha
 
 
+def test_prepare_session_worktree_checks_out_main_and_preserves_session_files(
+    tmp_path: Path,
+) -> None:
+    user_home = tmp_path / "user"
+    project_root = user_home / "projects" / "demo"
+    project_root.mkdir(parents=True)
+    (project_root / "app.txt").write_text("main\n", encoding="utf-8")
+    repository = LocalProjectRepository.for_project(user_home, project_root, 31)
+    repository.bootstrap()
+
+    session_workspace = user_home / "智能助手工作空间" / "main-session"
+    skill_file = session_workspace / ".agents" / "skills" / "agent_board" / "SKILL.md"
+    skill_file.parent.mkdir(parents=True)
+    skill_file.write_text("session skill\n", encoding="utf-8")
+
+    result = repository.prepare_session_worktree(session_workspace)
+
+    assert result["branch"] == "main"
+    assert result["head_sha"] == repository.resolve_ref("refs/heads/main")
+    assert (session_workspace / "app.txt").read_text(encoding="utf-8") == "main\n"
+    assert skill_file.read_text(encoding="utf-8") == "session skill\n"
+    assert git(session_workspace, "branch", "--show-current") == "main"
+    assert git(session_workspace, "remote", "get-url", "origin") == repository.container_url
+    assert git(session_workspace, "status", "--porcelain") == ""
+
+
+def test_prepare_session_worktree_creates_and_reuses_task_branch(tmp_path: Path) -> None:
+    user_home = tmp_path / "user"
+    project_root = user_home / "projects" / "demo"
+    project_root.mkdir(parents=True)
+    (project_root / "app.txt").write_text("main\n", encoding="utf-8")
+    repository = LocalProjectRepository.for_project(user_home, project_root, 32)
+    repository.bootstrap()
+
+    first_workspace = user_home / "智能助手工作空间" / "task-session"
+    first = repository.prepare_session_worktree(first_workspace, task_branch(8))
+    configure_identity(first_workspace)
+    (first_workspace / "task.txt").write_text("first\n", encoding="utf-8")
+    git(first_workspace, "add", "task.txt")
+    git(first_workspace, "commit", "-m", "feat: 任务提交")
+    git(first_workspace, "push", repository.file_url, "HEAD:task/8")
+    task_head = git(first_workspace, "rev-parse", "HEAD")
+
+    repeated = repository.prepare_session_worktree(first_workspace, task_branch(8))
+    second_workspace = user_home / "智能助手工作空间" / "recovered-task-session"
+    recovered = repository.prepare_session_worktree(second_workspace, task_branch(8))
+
+    assert first["branch"] == "task/8"
+    assert repeated == {"branch": "task/8", "head_sha": task_head}
+    assert recovered == {"branch": "task/8", "head_sha": task_head}
+    assert git(first_workspace, "branch", "--show-current") == "task/8"
+    assert git(second_workspace, "branch", "--show-current") == "task/8"
+    assert git(second_workspace, "rev-parse", "HEAD") == task_head
+
+
+def test_prepare_session_worktree_removes_existing_push_url(tmp_path: Path) -> None:
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    (project_root / "app.txt").write_text("app\n", encoding="utf-8")
+    repository = LocalProjectRepository(tmp_path / "user", project_root, 12)
+    repository.bootstrap()
+
+    session_workspace = tmp_path / "session"
+    git(tmp_path, "clone", repository.file_url, str(session_workspace))
+    git(
+        session_workspace,
+        "remote",
+        "set-url",
+        "--add",
+        "--push",
+        "origin",
+        "file:///old-project.git",
+    )
+
+    repository.prepare_session_worktree(session_workspace)
+
+    assert git(session_workspace, "remote", "get-url", "origin") == repository.container_url
+    assert (
+        git(session_workspace, "remote", "get-url", "--push", "origin")
+        == repository.container_url
+    )
+
+
+def test_prepare_session_worktree_ignores_executable_local_git_config(
+    tmp_path: Path,
+) -> None:
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    (project_root / ".gitattributes").write_text(
+        "payload.txt filter=evil\n", encoding="utf-8"
+    )
+    (project_root / "payload.txt").write_text("payload\n", encoding="utf-8")
+    repository = LocalProjectRepository(tmp_path / "user", project_root, 13)
+    repository.bootstrap()
+
+    session_workspace = tmp_path / "session"
+    session_workspace.mkdir()
+    git(session_workspace, "init", "--initial-branch=main")
+    fsmonitor_marker = tmp_path / "fsmonitor-ran"
+    filter_marker = tmp_path / "filter-ran"
+    hook_marker = tmp_path / "hook-ran"
+    fsmonitor = tmp_path / "fsmonitor.sh"
+    smudge_filter = tmp_path / "smudge.sh"
+    post_checkout = session_workspace / ".git" / "hooks" / "post-checkout"
+    fsmonitor.write_text(
+        f"#!/bin/sh\ntouch {fsmonitor_marker}\n", encoding="utf-8"
+    )
+    smudge_filter.write_text(
+        f"#!/bin/sh\ntouch {filter_marker}\ncat\n", encoding="utf-8"
+    )
+    post_checkout.write_text(
+        f"#!/bin/sh\ntouch {hook_marker}\n", encoding="utf-8"
+    )
+    fsmonitor.chmod(0o755)
+    smudge_filter.chmod(0o755)
+    post_checkout.chmod(0o755)
+    git(session_workspace, "config", "core.fsmonitor", str(fsmonitor))
+    git(session_workspace, "config", "filter.evil.smudge", str(smudge_filter))
+    fsmonitor_marker.unlink(missing_ok=True)
+
+    repository.prepare_session_worktree(session_workspace)
+
+    assert (session_workspace / "payload.txt").read_text(encoding="utf-8") == "payload\n"
+    assert not fsmonitor_marker.exists()
+    assert not filter_marker.exists()
+    assert not hook_marker.exists()
+
+
+def test_prepare_session_worktree_preserves_non_utf8_exclude(tmp_path: Path) -> None:
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    (project_root / "app.txt").write_text("app\n", encoding="utf-8")
+    repository = LocalProjectRepository(tmp_path / "user", project_root, 14)
+    repository.bootstrap()
+
+    workspace = tmp_path / "session"
+    workspace.mkdir()
+    git(workspace, "init", "--initial-branch=main")
+    exclude_file = workspace / ".git" / "info" / "exclude"
+    exclude_file.write_bytes(b"\xff\n")
+
+    repository.prepare_session_worktree(workspace)
+
+    content = exclude_file.read_bytes()
+    assert content.startswith(b"\xff")
+    assert b"# Blade session exclusions" in content
+
+
+def test_materialize_preserves_container_origin_for_session_backed_project(
+    tmp_path: Path,
+) -> None:
+    user_home = tmp_path / "user"
+    session_project_root = user_home / "智能助手工作空间" / "main-session"
+    session_project_root.mkdir(parents=True)
+    (session_project_root / "app.txt").write_text("one\n", encoding="utf-8")
+    repository = LocalProjectRepository.for_project(
+        user_home, session_project_root, 33
+    )
+    repository.bootstrap()
+    repository.prepare_session_worktree(session_project_root)
+
+    updater = tmp_path / "updater"
+    git(tmp_path, "clone", repository.file_url, str(updater))
+    configure_identity(updater)
+    (updater / "app.txt").write_text("two\n", encoding="utf-8")
+    git(updater, "add", "app.txt")
+    git(updater, "commit", "-m", "feat: 更新主分支")
+    git(updater, "push", "origin", "main")
+
+    result = repository.materialize()
+
+    assert result.state == "updated"
+    assert (session_project_root / "app.txt").read_text(encoding="utf-8") == "two\n"
+    assert (
+        git(session_project_root, "remote", "get-url", "origin")
+        == repository.container_url
+    )
+
+
+def test_prepare_session_worktree_preserves_dirty_existing_repository(
+    tmp_path: Path,
+) -> None:
+    user_home = tmp_path / "user"
+    project_root = user_home / "projects" / "demo"
+    project_root.mkdir(parents=True)
+    (project_root / "app.txt").write_text("main\n", encoding="utf-8")
+    repository = LocalProjectRepository.for_project(user_home, project_root, 34)
+    repository.bootstrap()
+
+    session_workspace = user_home / "智能助手工作空间" / "existing"
+    session_workspace.mkdir(parents=True)
+    git(session_workspace, "init", "--initial-branch=main")
+    configure_identity(session_workspace)
+    (session_workspace / "draft.txt").write_text("saved\n", encoding="utf-8")
+    git(session_workspace, "add", "draft.txt")
+    git(session_workspace, "commit", "-m", "feat: 原有仓库")
+    git(session_workspace, "remote", "add", "origin", "file:///existing.git")
+    exclude_file = session_workspace / ".git" / "info" / "exclude"
+    exclude_file.write_text("original exclude\n", encoding="utf-8")
+    (session_workspace / "draft.txt").write_text("dirty\n", encoding="utf-8")
+
+    with pytest.raises(LocalGitError, match="未提交"):
+        repository.prepare_session_worktree(session_workspace)
+
+    assert (session_workspace / "draft.txt").read_text(encoding="utf-8") == "dirty\n"
+    assert git(session_workspace, "remote", "get-url", "origin") == "file:///existing.git"
+    assert git(session_workspace, "config", "user.name") == "Test Agent"
+    assert exclude_file.read_text(encoding="utf-8") == "original exclude\n"
+
+
+def test_prepare_session_worktree_rejects_main_ahead_of_canonical(
+    tmp_path: Path,
+) -> None:
+    user_home = tmp_path / "user"
+    project_root = user_home / "projects" / "demo"
+    project_root.mkdir(parents=True)
+    (project_root / "app.txt").write_text("main\n", encoding="utf-8")
+    repository = LocalProjectRepository.for_project(user_home, project_root, 38)
+    repository.bootstrap()
+
+    workspace = user_home / "智能助手工作空间" / "ahead-main"
+    git(user_home, "clone", repository.file_url, str(workspace))
+    configure_identity(workspace)
+    (workspace / "local.txt").write_text("local\n", encoding="utf-8")
+    git(workspace, "add", "local.txt")
+    git(workspace, "commit", "-m", "feat: 未评审本地提交")
+    original_head = git(workspace, "rev-parse", "HEAD")
+    git(workspace, "remote", "set-url", "origin", "file:///existing.git")
+
+    with pytest.raises(LocalGitError, match="本地提交"):
+        repository.prepare_session_worktree(workspace)
+
+    assert git(workspace, "rev-parse", "HEAD") == original_head
+    assert git(workspace, "remote", "get-url", "origin") == "file:///existing.git"
+    assert (workspace / "local.txt").read_text(encoding="utf-8") == "local\n"
+
+
+def test_prepare_session_worktree_preserves_remote_when_history_diverges(
+    tmp_path: Path,
+) -> None:
+    user_home = tmp_path / "user"
+    project_root = user_home / "projects" / "demo"
+    project_root.mkdir(parents=True)
+    (project_root / "app.txt").write_text("main\n", encoding="utf-8")
+    repository = LocalProjectRepository.for_project(user_home, project_root, 35)
+    repository.bootstrap()
+
+    session_workspace = user_home / "智能助手工作空间" / "diverged"
+    session_workspace.mkdir(parents=True)
+    git(session_workspace, "init", "--initial-branch=main")
+    configure_identity(session_workspace)
+    (session_workspace / "other.txt").write_text("other\n", encoding="utf-8")
+    git(session_workspace, "add", "other.txt")
+    git(session_workspace, "commit", "-m", "feat: 无关历史")
+    original_main_sha = git(session_workspace, "rev-parse", "HEAD")
+    git(session_workspace, "switch", "-c", "keep")
+    (session_workspace / "keep.txt").write_text("keep\n", encoding="utf-8")
+    git(session_workspace, "add", "keep.txt")
+    git(session_workspace, "commit", "-m", "feat: 保留当前分支")
+    git(session_workspace, "remote", "add", "origin", "file:///existing.git")
+    original_head = git(session_workspace, "rev-parse", "HEAD")
+    git(
+        session_workspace,
+        "update-ref",
+        "refs/remotes/origin/main",
+        original_head,
+    )
+
+    with pytest.raises(LocalGitError):
+        repository.prepare_session_worktree(session_workspace)
+
+    assert git(session_workspace, "remote", "get-url", "origin") == "file:///existing.git"
+    assert (
+        git(session_workspace, "rev-parse", "refs/remotes/origin/main")
+        == original_head
+    )
+    assert git(session_workspace, "branch", "--show-current") == "keep"
+    assert git(session_workspace, "rev-parse", "HEAD") == original_head
+    assert git(session_workspace, "rev-parse", "refs/heads/main") == original_main_sha
+    assert (session_workspace / "other.txt").read_text(encoding="utf-8") == "other\n"
+    assert (session_workspace / "keep.txt").read_text(encoding="utf-8") == "keep\n"
+
+
+def test_prepare_session_worktree_rejects_tracked_platform_paths(
+    tmp_path: Path,
+) -> None:
+    user_home = tmp_path / "user"
+    project_root = user_home / "projects" / "demo"
+    project_root.mkdir(parents=True)
+    (project_root / "app.txt").write_text("main\n", encoding="utf-8")
+    repository = LocalProjectRepository.for_project(user_home, project_root, 36)
+    repository.bootstrap()
+
+    updater = tmp_path / "protected-updater"
+    git(tmp_path, "clone", repository.file_url, str(updater))
+    configure_identity(updater)
+    tracked_skill = updater / ".agents" / "skills" / "tracked" / "SKILL.md"
+    tracked_skill.parent.mkdir(parents=True)
+    tracked_skill.write_text("tracked project skill\n", encoding="utf-8")
+    git(updater, "add", "-f", ".agents/skills/tracked/SKILL.md")
+    git(updater, "commit", "-m", "feat: 跟踪保留目录")
+    git(updater, "push", "origin", "main")
+
+    session_workspace = user_home / "智能助手工作空间" / "protected"
+    platform_skill = session_workspace / ".agents" / "skills" / "tracked" / "SKILL.md"
+    platform_skill.parent.mkdir(parents=True)
+    platform_skill.write_text("platform skill\n", encoding="utf-8")
+
+    with pytest.raises(LocalGitError, match="平台保留目录"):
+        repository.prepare_session_worktree(session_workspace)
+
+    assert platform_skill.read_text(encoding="utf-8") == "platform skill\n"
+    assert git(session_workspace, "remote", "get-url", "origin", check=False) == ""
+
+
+def test_prepare_session_worktree_rejects_local_branch_platform_paths(
+    tmp_path: Path,
+) -> None:
+    user_home = tmp_path / "user"
+    project_root = user_home / "projects" / "demo"
+    project_root.mkdir(parents=True)
+    (project_root / "app.txt").write_text("main\n", encoding="utf-8")
+    repository = LocalProjectRepository.for_project(user_home, project_root, 37)
+    repository.bootstrap()
+
+    workspace = user_home / "智能助手工作空间" / "local-protected"
+    repository.prepare_session_worktree(workspace, task_branch(9))
+    configure_identity(workspace)
+    tracked_skill = workspace / ".agents" / "skills" / "local" / "SKILL.md"
+    tracked_skill.parent.mkdir(parents=True)
+    tracked_skill.write_text("tracked local skill\n", encoding="utf-8")
+    git(workspace, "add", "-f", ".agents/skills/local/SKILL.md")
+    git(workspace, "commit", "-m", "feat: 本地分支跟踪保留目录")
+    git(workspace, "switch", "-c", "keep", "origin/main")
+    tracked_skill.parent.mkdir(parents=True)
+    tracked_skill.write_text("platform skill\n", encoding="utf-8")
+
+    with pytest.raises(LocalGitError, match="本地任务分支"):
+        repository.prepare_session_worktree(workspace, task_branch(9))
+
+    assert git(workspace, "branch", "--show-current") == "keep"
+    assert tracked_skill.read_text(encoding="utf-8") == "platform skill\n"
+
+
 def test_main_hook_and_materializer_prevent_silent_overwrite(tmp_path: Path) -> None:
     user_home = tmp_path / "user"
     project_root = user_home / "projects" / "demo"

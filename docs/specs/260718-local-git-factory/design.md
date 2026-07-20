@@ -16,7 +16,7 @@ flowchart LR
 
     UI --> BOARD
     BOARD --> TASK
-    TASK <-->|file clone/fetch/push task/id| REPO
+    TASK <-->|平台准备工作树 / push task/id| REPO
     UI -->|merge_requested event| BOARD
     BOARD --> MAIN
     MAIN <-->|file fetch/push main| REPO
@@ -175,23 +175,20 @@ delete_repo(repo_path)
 
 ## 7. 智能体工作流
 
-### 7.1 看板智能体
+### 7.1 会话工作区准备
 
-Skill 使用幂等脚本：
+平台在首次模型调用前幂等准备 Git 工作树，保留会话中已同步的 `.agents/` 等平台文件：
 
-```bash
-if [ -d work/.git ]; then
-  git -C work fetch origin
-else
-  git clone file:///root/projects/.repos/p-<id>.git work
-fi
-git -C work switch task/<task_id> 2>/dev/null \
-  || git -C work switch -c task/<task_id> origin/main
-```
+- 主会话、项目初始化会话和合并会话检出并快进 `main`。
+- 后台任务和返工会话创建或复用 `task/<task_id>`；远程任务分支已存在时快进到该分支。
+- host 使用实际文件 URL fetch，准备完成后将 `origin` 设为容器内可访问的 `file:///root/projects/.repos/p-<id>.git`。
+- 工作区存在未提交的已跟踪修改或 Git 准备失败时，不启动智能体，也不使用 hard reset 覆盖现场。
 
-完成后 commit/push，调用 submit_result。后端不信任 LLM 回填 SHA，而从 bare repo 读取分支 tip，创建 change_revision 事件并把任务置 review。
+### 7.2 看板智能体
 
-### 7.2 主智能体
+智能体直接在平台准备好的任务分支上开发，不再自行 clone 或创建分支。完成后 commit/push，调用 submit_result。后端不信任 LLM 回填 SHA，而从 bare repo 读取分支 tip，创建 change_revision 事件并把任务置 review。
+
+### 7.3 主智能体
 
 合并消息包含 task id、revision、base/head。主智能体：
 

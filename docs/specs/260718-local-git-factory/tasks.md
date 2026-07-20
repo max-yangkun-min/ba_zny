@@ -46,7 +46,8 @@
 
 - [x] 7. 改造智能体提示词、Skill 和 CLI
   - bootstrap 改本地 Git
-  - headless 工作流改幂等 clone/fetch 和固定 task 分支
+  - 平台在主会话、headless 会话和返工会话启动前幂等准备仓库和固定分支
+  - 提示词和 Skill 直接使用已准备工作区，不再要求智能体 clone/fetch
   - 主智能体增加冻结 SHA 校验、评审和合并职责
   - 删除 PR URL/token/Gitea flags 和输出
   - _需求：2、4、9_

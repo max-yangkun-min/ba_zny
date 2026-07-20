@@ -14,6 +14,7 @@ from urllib.parse import unquote, urlparse, urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel
+from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from blade_agent.host.container_paths import container_workspace_path
@@ -24,7 +25,11 @@ from blade_agent.host.agent_board.models import (
     AgentBoardTaskStatus,
 )
 from blade_agent.host.sessions import SessionStatus
-from blade_agent.host.agent_board.local_git import LocalGitError, LocalProjectRepository
+from blade_agent.host.agent_board.local_git import (
+    LocalGitError,
+    LocalProjectRepository,
+    task_branch,
+)
 from blade_agent.server.auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from blade_agent.server.bridge import create_socket_bridge, status_room
 from blade_agent.services.sandbox_port_pool import SandboxPortPoolExhausted
@@ -51,6 +56,7 @@ from ._agent_board_runtime import (
 )
 from ._agent_board_uploads import (
     PROJECT_UPLOAD_FORM_MAX_FILES,
+    validate_project_content_path,
     validate_project_uploads,
     write_project_uploads,
 )
@@ -257,6 +263,22 @@ def _resolve_project_root(
     return project, user_home, project_root
 
 
+async def _prepare_project_session_repository(
+    project: AgentBoardProject,
+    session_id: str,
+    branch: str = "main",
+) -> dict[str, str]:
+    user_home = _get_user_home_or_raise(project.user_id)
+    project_root = _resolve_dir_path(project.dir_path, user_home)
+    repository = LocalProjectRepository.for_project(
+        user_home, project_root, project.id
+    )
+    workspace = get_engine().session_manager.sandbox_workspace_for_session(session_id)
+    return await asyncio.to_thread(
+        repository.prepare_session_worktree, workspace, branch
+    )
+
+
 def _resolve_project_file_path(
     project_id: int, file_path: str, user_id: str
 ) -> tuple[AgentBoardProject, Path, Path]:
@@ -444,9 +466,11 @@ def _ensure_session_board_project(session_id: str, user_id: str) -> AgentBoardPr
         create_mode="local",
     )
     project_root = _resolve_dir_path(project.dir_path, _get_user_home_or_raise(user_id))
-    LocalProjectRepository.for_project(
+    repository = LocalProjectRepository.for_project(
         _get_user_home_or_raise(user_id), project_root, project.id
-    ).bootstrap()
+    )
+    repository.bootstrap()
+    repository.prepare_session_worktree(project_root)
     store.add_session(
         project_id=project.id,
         session_id=session_id,
@@ -561,9 +585,14 @@ async def create_project(
                     )
                     if not rel_path:
                         continue
-                    dest = (include_dir / rel_path).resolve()
-                    if not dest.is_relative_to(include_dir.resolve()):
+                    validate_project_content_path(rel_path)
+                    include_root = include_dir.resolve()
+                    dest = (include_root / rel_path).resolve()
+                    if not dest.is_relative_to(include_root):
                         continue
+                    validate_project_content_path(
+                        dest.relative_to(include_root).as_posix()
+                    )
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     dest.write_bytes(zf.read(info))
             has_include = True
@@ -873,22 +902,39 @@ async def register_project_session(
     req: RegisterSessionRequest,
     user_id: str = Depends(get_current_user_id),
 ):
-    _ensure_local_git_source(_get_project_or_404(project_id, user_id))
+    project = _get_project_or_404(project_id, user_id)
+    _ensure_local_git_source(project)
     session_id = validate_linked_session_id(req.session_id)
     linked_session = get_engine().session_manager.index.get(session_id)
     if linked_session is None:
         raise HTTPException(404, "会话不存在")
     if linked_session.user_id != user_id:
         raise HTTPException(403, "会话不属于当前用户")
+    if linked_session.status.value in {"running", "streaming"}:
+        raise HTTPException(409, "会话正在运行，暂时不能加入软件工厂项目")
     store = get_agent_board_store()
-    session = store.add_session(
-        project_id,
-        session_id,
-        req.session_type,
-        req.label,
-        req.solution_id,
-        req.biz_role_id,
-    )
+    existing_project = store.get_by_session(session_id)
+    if existing_project is not None:
+        raise HTTPException(409, "会话已经加入其他软件工厂项目")
+    try:
+        session = store.add_session(
+            project_id,
+            session_id,
+            req.session_type,
+            req.label,
+            req.solution_id,
+            req.biz_role_id,
+        )
+    except IntegrityError as exc:
+        raise HTTPException(409, "会话已经加入其他软件工厂项目") from exc
+    try:
+        await _prepare_project_session_repository(project, session_id)
+    except LocalGitError as exc:
+        store.remove_session(project_id, session_id)
+        raise HTTPException(409, str(exc)) from exc
+    except Exception:
+        store.remove_session(project_id, session_id)
+        raise
     return asdict(session)
 
 
@@ -923,7 +969,15 @@ async def _run_task_headless(
     bridge = create_socket_bridge(sio, engine, session_id)
 
     async def _run_auto_task() -> None:
+        repository_prepared = False
         try:
+            project = get_agent_board_store().get(project_id)
+            if project is None:
+                raise RuntimeError("看板项目不存在")
+            await _prepare_project_session_repository(
+                project, session_id, task_branch(task.id)
+            )
+            repository_prepared = True
             await engine.chat(
                 session_id,
                 message,
@@ -960,6 +1014,13 @@ async def _run_task_headless(
             if updated_task is not None:
                 sync_task_runtime_events(updated_task)
                 _settle_session_from_submit_result(updated_task)
+                if not repository_prepared and task.status == AgentBoardTaskStatus.TODO:
+                    store.remove_session(project_id, session_id)
+                    updated_task = store.update_task(
+                        updated_task.id,
+                        project_id,
+                        session_id=None,
+                    )
                 project = store.get(project_id)
                 if project is not None:
                     from .agent_board_changes import record_task_revision
@@ -969,7 +1030,11 @@ async def _run_task_headless(
                     updated_task = store.update_task(
                         updated_task.id,
                         project_id,
-                        status=AgentBoardTaskStatus.REVIEW,
+                        status=(
+                            AgentBoardTaskStatus.REVIEW
+                            if repository_prepared
+                            else AgentBoardTaskStatus.TODO
+                        ),
                     )
                 if updated_task is not None:
                     await emit_board_task_changed(project_id, updated_task, "updated")
@@ -1096,6 +1161,17 @@ def _is_session_running(session_id: str) -> bool:
         return True
     session = get_engine().session_manager.index.get(session_id)
     return bool(session and session.status.value in {"running", "streaming"})
+
+
+def _require_project_session(
+    session_id: str, project_id: int, user_id: str
+) -> None:
+    session = get_engine().session_manager.index.get(session_id)
+    if session is None or session.user_id != user_id:
+        raise HTTPException(403, "session 不属于当前用户")
+    linked_project = get_agent_board_store().get_by_session(session_id)
+    if linked_project is None or linked_project.id != project_id:
+        raise HTTPException(409, "session 不属于当前软件工厂项目")
 
 
 @router.post("/projects/{project_id}/board-tasks/{task_id}/comments")
@@ -1271,18 +1347,13 @@ async def create_board_task(
             req.biz_role_id if req.biz_role_id is not None else config_biz_role_id
         )
     if req.session_id:
-        engine = get_engine()
-        session = engine.session_manager.index.get(req.session_id)
-        if session is None or session.user_id != user_id:
-            raise HTTPException(403, "session 不属于当前用户")
+        _require_project_session(req.session_id, project_id, user_id)
 
     origin_session_id: str | None = None
     raw_origin = (req.origin_session_id or "").strip()
     if raw_origin:
-        eng = get_engine()
-        origin_session = eng.session_manager.index.get(raw_origin)
-        if origin_session is not None and origin_session.user_id == user_id:
-            origin_session_id = raw_origin
+        _require_project_session(raw_origin, project_id, user_id)
+        origin_session_id = raw_origin
 
     task = store.create_task(
         project_id,
@@ -1337,6 +1408,8 @@ async def update_board_task(
     if req.clear_session_id:
         updates["session_id"] = None
     elif "session_id" in payload:
+        if req.session_id:
+            _require_project_session(req.session_id, project_id, user_id)
         updates["session_id"] = req.session_id
 
     if assignee_type == "user":

@@ -7,6 +7,7 @@ import logging
 from collections.abc import Callable
 from pathlib import Path
 
+from blade_agent.host.agent_board.local_git import LocalProjectRepository
 from blade_agent.host.agent_board.models import AgentBoardProject
 from blade_agent.server.bridge import create_socket_bridge
 
@@ -73,9 +74,18 @@ def start_project_bootstrap(
     )
     sio = get_socketio_server()
     bridge = create_socket_bridge(sio, engine, session_id)
+    user_home = get_user_home(user_id)
+    project_root = resolve_dir_path(project.dir_path, user_home)
+    repository = LocalProjectRepository.for_project(
+        user_home, project_root, project.id
+    )
+    session_workspace = engine.session_manager.sandbox_workspace_for_session(session_id)
 
     async def _run_bootstrap() -> None:
         try:
+            await asyncio.to_thread(
+                repository.prepare_session_worktree, session_workspace, "main"
+            )
             await engine.chat(
                 session_id,
                 message,
