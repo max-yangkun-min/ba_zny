@@ -184,5 +184,6 @@ func TabNavigate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tabOwners.touch(id) // 导航即"最近使用"
+	markFront(id)       // 导航即前置，watcher 据此广播让面板跟到该标签
 	reply(w, tabNavigate(id, url))
 }

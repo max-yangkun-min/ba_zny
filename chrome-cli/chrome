@@ -35,6 +35,9 @@ _last_mouse = None  # 光点最近落点（daemon 内跨命令追踪，让移动
 _current_tid = None  # 当前操作 tab 的 CDP target id（daemon 内跨命令追踪）：不带 --tab/--url
 #                      的命令默认延续"上次操作过 / 刚 new 的"那个 tab，而不是永远回到会话里
 #                      最老的 pages[0]——否则连开两个 tab 后操作会落到第一个（历史 bug）。
+_last_dialog = None   # 本条命令期间被处理的 JS 对话框 {"type","message"}，供命令输出回报给 agent
+_accept_dialog = False  # 本条命令是否"接受"对话框（--confirm）；默认取消——安全（不卡死驱动、
+#                        不误触发删除/重置等破坏性确认），把内容回报给 agent 由它与用户确认后再决定
 
 CDP_DEFAULT = os.environ.get("BLADE_CHROME_CDP", "http://127.0.0.1:9222")
 BROWSERD = os.environ.get("BLADE_BROWSERD", "http://127.0.0.1:9223")
@@ -76,7 +79,7 @@ VERBS = {
     "goto", "reload", "url", "title", "click", "fill", "type", "press", "text", "attr",
     "html", "eval", "wait", "screenshot", "shot", "pdf", "tabs", "new", "close",
 }
-BOOLEAN_FLAGS = {"full", "fast", "fresh", "mobile"}
+BOOLEAN_FLAGS = {"full", "fast", "fresh", "mobile", "confirm"}
 
 HELP = """chrome — 沙盒浏览器自动化（Playwright over CDP，与「浏览器」面板镜像同一台 Chrome）
 
@@ -130,6 +133,12 @@ def _short_error(e: Exception) -> str:
             keep.append(ln)
         if len(keep) >= 4:
             break
+    # 始终带上"被谁遮挡"这条关键线索——playwright 会说明是哪个浮层拦截了点击
+    # （"<div…> intercepts pointer events"），它常在 4 行之外、易被截掉；缺了它
+    # 调用方只看到"超时"，会误以为是选择器错而反复换选择器，而不是去清浮层。
+    intercept = next((ln for ln in lines if "intercepts pointer events" in ln), None)
+    if intercept and intercept not in keep:
+        keep.append(intercept)
     return " | ".join(keep)
 
 
@@ -617,10 +626,50 @@ def fresh_screenshot(flags, pos, timeout_ms):
             browser.close()
 
 
+def _on_dialog(dialog):
+    """JS 对话框（alert/confirm/prompt/beforeunload）处理器。没有它，页面一弹模态框就
+    没人应答、驱动卡死（实测 window.confirm 把整条命令挂到超时）。记录内容供命令输出
+    回报给 agent；**默认取消**——安全（不误触发删除/重置这类破坏性确认）；仅当本条命令
+    带 --confirm 时才接受。危险确认该不该做，由 agent 把内容告诉用户、用户拍板后再决定。"""
+    global _last_dialog
+    try:
+        _last_dialog = {"type": dialog.type, "message": dialog.message}
+    except Exception:
+        _last_dialog = {"type": "dialog", "message": ""}
+    try:
+        dialog.accept() if _accept_dialog else dialog.dismiss()
+    except Exception:
+        pass
+
+
+def _hook_dialogs(ctx):
+    """给 context 现有及后续新建的 page 挂上对话框处理器（幂等，daemon 内只挂一次）。"""
+    try:
+        for p in ctx.pages:
+            if not getattr(p, "_blade_dlg", False):
+                p.on("dialog", _on_dialog)
+                p._blade_dlg = True
+        if not getattr(ctx, "_blade_dlg_ctx", False):
+            def _hook_new(p):
+                try:
+                    p.on("dialog", _on_dialog)
+                    p._blade_dlg = True
+                except Exception:
+                    pass
+            ctx.on("page", _hook_new)
+            ctx._blade_dlg_ctx = True
+    except Exception:
+        pass
+
+
 def execute_verb(browser, verb, flags, pos, timeout_ms):
     """对共享 Chrome 执行一条动词。tabs 列表每次现取（daemon 下页面会变），
     且只含本会话的 tab（--tab 序号、--url 匹配都在会话视图内寻址）。"""
     ctx = browser.contexts[0] if browser.contexts else browser.new_context()
+    global _last_dialog, _accept_dialog
+    _last_dialog = None
+    _accept_dialog = bool(flags.get("confirm"))
+    _hook_dialogs(ctx)  # 确保 JS 对话框有人应答（否则页面弹 confirm 会把驱动卡死）
     pages = session_pages(browser, ctx)
 
     def pick():
@@ -725,39 +774,23 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
                 page.type(selector, text, timeout=timeout_ms)
 
     def human_read_scroll(page, selector):
-        """读取前像人一样滚动到内容处，让围观镜像看到「翻到这里在看」，而不是页面不动
-        却凭空取到下半部分的文字（人是要划动页面才看得到信息的）。
+        """读取前，若指定了具体元素就平滑滚到它居中，让围观镜像看清「在看/操作的是这里」。
+        读取本身走 DOM 全量提取，与滚动位置无关——滚动纯为可视化。
 
-        仅在有人围观镜像时执行（无头自动化跳过，不白搭滚动开销）。滚动纯为可视化：
-        - 指定具体元素：平滑滚到它居中；
-        - 整页(body/无选择器/html)：从上往下分屏平滑翻一遍再回到顶部，模拟通读全页。
-        读取本身仍走 DOM 全量提取，与滚动位置无关；任何异常都不影响取文本。"""
+        整页读取（body/无选择器）**不做机械滚动**：模型本就直接把整页 DOM 读完，没必要
+        像机器一样把整页翻一遍；而且翻完还会把画面拽回最顶部，反而丢了用户正在看的位置。
+        只有目标是具体元素时才定位到它。仅在有人围观时执行；任何异常都不影响取文本。"""
         if browserd_viewers() <= 0:
             return
+        sel = (selector or "").strip()
+        # 整页/无具体目标：不滚，画面停在当前位置（别机械翻页、别拽回顶部）
+        if not sel or sel in ("body", "html", ":root", "document", "*"):
+            return
         try:
-            sel = (selector or "body").strip()
-            if sel in ("body", "html", ":root", "document", "*"):
-                page.evaluate(
-                    "async () => {"
-                    "  const sleep = ms => new Promise(r => setTimeout(r, ms));"
-                    "  const h = document.body.scrollHeight, vh = window.innerHeight;"
-                    "  if (h <= vh * 1.2) return;"          # 不超一屏，没什么可滚
-                    "  window.scrollTo({ top: 0 });"        # 从顶部开始，滚动过程一致
-                    "  await sleep(120);"
-                    "  for (let y = vh * 0.85; y < h; y += vh * 0.85) {"
-                    "    window.scrollTo({ top: y, behavior: 'smooth' });"
-                    "    await sleep(240);"                 # 停一下让围观者看清这一屏
-                    "  }"
-                    "  await sleep(200);"
-                    "  window.scrollTo({ top: 0, behavior: 'smooth' });"
-                    "  await sleep(320);"                   # 平滑回到顶部，留足动画时间
-                    "}"
-                )
-            else:
-                page.locator(sel).first.evaluate(
-                    "e => e.scrollIntoView({ behavior: 'smooth', block: 'center' })"
-                )
-                page.wait_for_timeout(400)
+            page.locator(sel).first.evaluate(
+                "e => e.scrollIntoView({ behavior: 'smooth', block: 'center' })"
+            )
+            page.wait_for_timeout(400)
         except Exception:
             pass
 
@@ -931,6 +964,17 @@ def execute_verb(browser, verb, flags, pos, timeout_ms):
     elif verb == "close":
         pick().close()
         log("ok")
+
+    # 本条命令若触发了 JS 对话框：默认已安全应答（取消，除非带 --confirm），把内容回报，
+    # 让 agent 按闭环判断——有后果的（清空/删除/离开）要先问用户，确实要做才加 --confirm 重试。
+    if _last_dialog is not None:
+        act = "已接受" if _accept_dialog else "已默认取消（未执行）"
+        print(
+            f'↳ 页面弹出对话框({_last_dialog.get("type")})：'
+            f'"{_last_dialog.get("message")}" —— {act}。'
+            "若这是删除/重置/离开等有后果的确认，请先把内容告诉用户、由用户决定；"
+            "用户确认要做，才对该操作加 --confirm 重试。"
+        )
 
 
 class Session:

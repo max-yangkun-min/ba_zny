@@ -120,6 +120,44 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   const [tabs, setTabs] = useState<TabInfo[]>([])
   const tabsRef = useRef<TabInfo[]>([])
   const [target, setTarget] = useState("")
+  // 用户接管暂停跟随：手动切标签 / 在页面里操作时暂停自动跟随，避免 agent 一动就把
+  // 面板从用户正看/操作的标签强行拽回 agent 的活跃标签。用 ref 供 WS 消息回调读取
+  // （避免闭包拿到过期值）；agentActiveRef 记住 agent 最近活跃标签，供"恢复跟随"跳回。
+  // 恢复策略 = a 手动按钮 + b 闲置超时自动交还：停手 FOLLOW_RESUME_IDLE_MS 后自动恢复。
+  const FOLLOW_RESUME_IDLE_MS = 12000
+  const [followPaused, setFollowPaused] = useState(false)
+  const followPausedRef = useRef(false)
+  const agentActiveRef = useRef("")
+  const followIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    followPausedRef.current = followPaused
+  }, [followPaused])
+  useEffect(() => () => {
+    if (followIdleTimerRef.current) clearTimeout(followIdleTimerRef.current)
+  }, [])
+  const resumeFollow = () => {
+    if (followIdleTimerRef.current) {
+      clearTimeout(followIdleTimerRef.current)
+      followIdleTimerRef.current = null
+    }
+    followPausedRef.current = false
+    setFollowPaused(false)
+    const a = agentActiveRef.current
+    // 无条件切回 agent 活跃标签：不能比较闭包里的 target——pauseFollow 的闲置定时器
+    // 捕获的是调度那次渲染的 resumeFollow 闭包，其 target 可能已过期（用户切到 B 后
+    // 闭包 target 仍是旧的 A），若此时 agent 仍在 A 会误判 a===target 而漏掉 setTarget，
+    // 面板卡在 B 交不回。React 对同值 setState 会 bail，已在该标签时不会多渲染/重连。
+    if (a) setTarget(a)
+  }
+  const pauseFollow = () => {
+    if (!followPausedRef.current) {
+      followPausedRef.current = true
+      setFollowPaused(true)
+    }
+    // (b) 每次接管操作都重置闲置计时；停手 N 秒后自动交还跟随。
+    if (followIdleTimerRef.current) clearTimeout(followIdleTimerRef.current)
+    followIdleTimerRef.current = setTimeout(() => resumeFollow(), FOLLOW_RESUME_IDLE_MS)
+  }
   const [quality, setQuality] = useState<Quality>(() => {
     const s = localStorage.getItem(QKEY)
     if (s == null || s === "auto") return "auto"
@@ -235,6 +273,14 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   const switchTab = (id: string) => {
     setTarget(id)
     browserApi(sessionId, "POST", `/tabs/${id}/activate`).catch(() => {})
+  }
+
+  // 用户手动点标签条切标签：切到 agent 当前正操作的标签 = 回到同步、恢复跟随；
+  // 切到别的标签 = 视为接管，暂停跟随（否则 agent 一动就被拽回去）。
+  const onUserTabClick = (id: string) => {
+    switchTab(id)
+    if (id === agentActiveRef.current) resumeFollow()
+    else pauseFollow()
   }
 
   const followNewTab = async () => {
@@ -391,10 +437,11 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
       if (msg.type === "active") {
         const list = (msg.tabs || []) as TabInfo[]
         if (list.length) setTabs((prev) => mergeTabs(prev, list))
-        // 浏览器面板内部的 tab 跟随恒为默认：agent 在浏览器里 new/goto/切标签时，
-        // 面板内部跟着显示那个 Chrome tab。这是浏览器围观的固有行为，不受右侧「自动跳转」
-        // 面板开关控制（那个开关只管文件↔浏览器面板级切换）。
-        if (msg.id && msg.id !== target) setTarget(msg.id)
+        // 面板内部跟随 agent 正在操作的 Chrome tab——浏览器围观的固有行为。但用户接管
+        // （手动切标签 / 在页面里操作）后暂停跟随，不再强行拽走；记住 agent 活跃标签供
+        // 「恢复跟随」跳回。恢复：用户点"恢复跟随"或手动切回 agent 当前标签。
+        agentActiveRef.current = msg.id || ""
+        if (msg.id && msg.id !== target && !followPausedRef.current) setTarget(msg.id)
         return
       }
       if (msg.type === "copied") {
@@ -511,6 +558,7 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     const pt = mapXY(e)
     stageRef.current?.focus()
     addRipple(e)
+    pauseFollow() // 用户在页面里点了 = 接管，暂停自动跟随（否则 agent 一动就被拽走）
     dragRef.current = { x: pt.x, y: pt.y, active: true, moved: false }
     send({ type: "mouse", sub, x: pt.x, y: pt.y, button: "left", buttons: 1, modifiers: mods(e) })
   }
@@ -573,6 +621,7 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     )
   }
   const onKey = (e: React.KeyboardEvent) => {
+    pauseFollow() // 用户在页面里敲键 = 接管，暂停自动跟随
     const mod = e.ctrlKey || e.metaKey
     if (mod && (e.key === "v" || e.key === "V")) {
       e.preventDefault()
@@ -617,9 +666,9 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
               // biome-ignore lint/a11y/useSemanticElements: 标签内含独立的关闭 button，不能整体用 button（button 不可嵌套）
               role="button"
               tabIndex={0}
-              onClick={() => switchTab(tab.id)}
+              onClick={() => onUserTabClick(tab.id)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") switchTab(tab.id)
+                if (e.key === "Enter" || e.key === " ") onUserTabClick(tab.id)
               }}
               title={tab.url}
               style={tabBtn(tab.id === target)}
@@ -661,6 +710,24 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
             +
           </button>
         </div>
+        {followPaused ? (
+          <button
+            type="button"
+            onClick={resumeFollow}
+            title="已暂停跟随 agent 的标签（你正在接管）。点此恢复自动跟随，或停手片刻后自动恢复。"
+            style={{
+              ...toolBtn,
+              flex: "0 0 auto",
+              whiteSpace: "nowrap",
+              height: 26,
+              padding: "0 10px",
+              color: "var(--primary, #1f6feb)",
+              borderColor: "var(--primary, #1f6feb)",
+            }}
+          >
+            ▶ 跟随 Agent
+          </button>
+        ) : null}
         <div
           style={{
             display: "flex",

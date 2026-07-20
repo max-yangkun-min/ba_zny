@@ -412,7 +412,11 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 	watchDone := make(chan struct{})
 	defer close(watchDone)
 	go func() {
-		lastActive := ""
+		// 活跃标签判定改用 markFront 的显式记录（frontSnapshot），不再靠 /json 的
+		// pages[0] 顺序——headless Chrome 里 /json/activate 激活老标签不一定重排 /json，
+		// 会导致面板不跟随（实测读 `--tab 0` 老标签偶发不跳）。gen 变了才广播。
+		lastGen := uint64(0)
+		synced := false
 		tick := time.NewTicker(1 * time.Second)
 		defer tick.Stop()
 		for {
@@ -425,20 +429,34 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 			if len(pages) == 0 {
 				continue
 			}
-			if pages[0].ID == lastActive {
+			frontID, gen := frontSnapshot()
+			if synced && gen == lastGen {
 				continue
 			}
-			lastActive = pages[0].ID
-			// (重)连时也广播当前 active tab，让面板同步到 agent 正在操作的标签。
-			// 曾有 first 抑制（首 tick 只记基线不广播，避免"刚连上跳一下"），但会导致：
-			// 面板连上时 agent 已开了别的 tab（pages[0] 已不是面板 target）→ watcher 把
-			// 它记成基线却不广播 → 面板卡在旧 tab 不跟随（实测：第一次不跳、手动点一下
-			// 后续全对）。前端对 msg.id===target 去重，target 已一致的正常连接不会多跳。
+			lastGen = gen
+			// 定位被前置的标签，且必须属于本会话（否则别把本面板拽到别会话的标签）。
+			var active *target
+			for i := range pages {
+				if pages[i].ID == frontID {
+					active = &pages[i]
+					break
+				}
+			}
+			if active == nil {
+				if synced {
+					// 运行中前置的是别会话（或已关）的标签 → 不广播，不拽走本面板。
+					continue
+				}
+				// 首次连上做基线同步：还没有属于本会话的前置记录时退回 pages[0]，
+				// 让刚连上的面板至少同步到会话里的一个标签（覆盖"连上时 agent 已在别 tab"）。
+				active = &pages[0]
+			}
+			synced = true
 			list := make([]map[string]any, 0, len(pages))
 			for _, p := range pages {
 				list = append(list, map[string]any{"id": p.ID, "title": p.Title, "url": p.URL})
 			}
-			if writeJSON(map[string]any{"type": "active", "id": pages[0].ID, "url": pages[0].URL, "tabs": list}) != nil {
+			if writeJSON(map[string]any{"type": "active", "id": active.ID, "url": active.URL, "tabs": list}) != nil {
 				return
 			}
 		}
