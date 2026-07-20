@@ -107,6 +107,8 @@ class SessionUpdated(_AllowExtraModel):
     model: str | None = None
     replay_state: dict[str, Any] | None = None
     intent: str | None = None
+    project_id: int | None = None
+    project_name: str | None = None
 
 
 class WorkspaceFilesChanged(_AllowExtraModel):

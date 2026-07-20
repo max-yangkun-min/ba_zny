@@ -155,6 +155,7 @@ export {
   buildMessageContent,
   getTextContent,
   groupMessagesByLoop,
+  isHiddenInternalMessage,
   transformSlashCommand,
 } from "./lib/chat"
 export {

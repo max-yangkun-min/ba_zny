@@ -11,11 +11,11 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 
-from blade_agent.host.agent_board.local_git import (
-    LocalGitError,
-    LocalProjectRepository,
-)
+from blade_agent.host.agent_board.local_git import LocalProjectRepository
 from blade_agent.host.agent_board.models import AgentBoardProject, AgentBoardTask
+from blade_agent.host.agent_board.session_git_refs import (
+    SessionGitError as LocalGitError,
+)
 from blade_agent.server.bridge import create_socket_bridge
 from blade_agent.server.deps import (
     get_agent_board_store,

@@ -642,7 +642,21 @@ def test_auto_title_user_count_and_excerpt_helpers() -> None:
     )
 
     entries: list[dict[str, Any]] = [
-        {"kind": "message", "message": {"role": "user", "content": "hi"}},
+        {
+            "kind": "message",
+            "message": {
+                "role": "user",
+                "content": "<system-reminder>internal only</system-reminder>",
+            },
+        },
+        {
+            "kind": "message",
+            "message": {
+                "role": "user",
+                "content": "internal bootstrap prompt",
+                "_display_content": "hi",
+            },
+        },
         {"kind": "message", "message": {"role": "assistant", "content": "hey"}},
         {"kind": "message", "message": {"role": "user", "content": "real task"}},
     ]
@@ -652,6 +666,8 @@ def test_auto_title_user_count_and_excerpt_helpers() -> None:
         {"kind": "message", "message": {"role": "assistant", "content": "done"}},
     ]
     excerpt = build_auto_title_conversation_excerpt(full_turn)
+    assert "internal only" not in excerpt
+    assert "internal bootstrap prompt" not in excerpt
     assert "用户：hi" in excerpt
     assert "用户：real task" in excerpt
 

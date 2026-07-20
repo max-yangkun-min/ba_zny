@@ -9,7 +9,7 @@ from pathlib import Path
 
 from blade_agent.host.agent_board.local_git import LocalProjectRepository
 from blade_agent.host.agent_board.models import AgentBoardProject
-from blade_agent.server.bridge import create_socket_bridge
+from blade_agent.server.bridge import create_socket_bridge, status_room
 
 from ..deps import (
     get_agent_board_store,
@@ -24,6 +24,7 @@ from ._agent_board_messages import (
 from ._agent_board_uploads import copy_project_uploads_to_session
 
 logger = logging.getLogger(__name__)
+
 
 def resolve_bootstrap_model(user_id: str) -> str | None:
     """Use the same server-side resolver as every other new session path."""
@@ -43,11 +44,12 @@ def start_project_bootstrap(
     has_include: bool = False,
     model: str | None = None,
     enable_thinking: bool | None = None,
+    auto_name: bool = False,
 ) -> str:
     engine = get_engine()
     store = get_agent_board_store()
     session_id = engine.create_session(
-        intent="项目初始化",
+        intent="",
         user_id=user_id,
         solution_id=solution_id,
         biz_role_id=biz_role_id,
@@ -93,6 +95,47 @@ def start_project_bootstrap(
                 headless=False,
                 event_handler=bridge,
             )
+            try:
+                pending_title = engine.take_pending_session_title(session_id)
+                generated_title = await engine.finalize_pending_session_title(
+                    session_id, pending_title
+                )
+                if generated_title:
+                    intent_payload = {
+                        "session_id": session_id,
+                        "intent": generated_title,
+                    }
+                    fresh_project = store.get_for_user(project.id, user_id)
+                    if (
+                        auto_name
+                        and fresh_project is not None
+                        and fresh_project.name == project.name
+                    ):
+                        renamed_project = store.update_for_user(
+                            project.id, user_id, name=generated_title
+                        )
+                        if renamed_project is not None:
+                            intent_payload.update(
+                                {
+                                    "project_id": project.id,
+                                    "project_name": renamed_project.name,
+                                }
+                            )
+                    await sio.emit(
+                        "session:updated", intent_payload, room=session_id
+                    )
+                    await sio.emit(
+                        "session:updated",
+                        intent_payload,
+                        room=status_room(session_id),
+                    )
+            except Exception:
+                logger.exception(
+                    "[agent-board] bootstrap title generation failed: "
+                    "project=%d session=%s",
+                    project.id,
+                    session_id,
+                )
         except Exception as exc:
             logger.exception(
                 "[agent-board] project bootstrap failed: project=%d session=%s",

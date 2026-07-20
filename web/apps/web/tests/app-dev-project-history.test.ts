@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  isHiddenProjectHistoryTurn,
   isSystemGeneratedPrompt,
   turnTextSummary,
 } from "../src/components/studio/app-dev/project-history"
@@ -37,5 +38,23 @@ describe("turnTextSummary", () => {
         ],
       }),
     ).toBe("创建一个 客户管理系统")
+  })
+
+  it("hides internal system reminders through the shared chat predicate", () => {
+    expect(
+      isHiddenProjectHistoryTurn({
+        blocks: [
+          {
+            type: "text",
+            content: `<system-reminder>${"内部提醒".repeat(40)}</system-reminder>`,
+          },
+        ],
+      }),
+    ).toBe(true)
+    expect(
+      isHiddenProjectHistoryTurn({
+        blocks: [{ type: "text", content: "请生成客户管理系统" }],
+      }),
+    ).toBe(false)
   })
 })

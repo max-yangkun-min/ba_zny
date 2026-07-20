@@ -8,8 +8,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from blade_agent.host.agent_board.local_git import LocalGitError, LocalProjectRepository
+from blade_agent.host.agent_board.local_git import LocalProjectRepository
 from blade_agent.host.agent_board.models import AgentBoardTaskStatus
+from blade_agent.host.agent_board.session_git_refs import (
+    SessionGitError as LocalGitError,
+)
 
 from ..deps import get_agent_board_store, get_current_user_id
 from .agent_board import (

@@ -40,7 +40,11 @@ import {
 import { VersionBadge } from "@/components/layout/VersionBadge"
 import { prependProjectContextToMessage } from "@/lib/project-message-context"
 import { ExportProjectDialog, ImportProjectDialog } from "./ProjectImportExport"
-import { isSystemGeneratedPrompt, turnTextSummary } from "./project-history"
+import {
+  isHiddenProjectHistoryTurn,
+  isSystemGeneratedPrompt,
+  turnTextSummary,
+} from "./project-history"
 import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { flushSync } from "react-dom"
 import { toast } from "sonner"
@@ -172,6 +176,7 @@ async function createAppDevProject(
     name: string
     description: string
     create_mode: "blank"
+    auto_name?: boolean
     model?: string
     enable_thinking?: boolean
   },
@@ -182,6 +187,7 @@ async function createAppDevProject(
   formData.append("name", payload.name)
   formData.append("description", payload.description)
   formData.append("create_mode", payload.create_mode)
+  if (payload.auto_name != null) formData.append("auto_name", String(payload.auto_name))
   if (payload.model) formData.append("model", payload.model)
   if (payload.enable_thinking != null) {
     formData.append("enable_thinking", String(payload.enable_thinking))
@@ -260,7 +266,7 @@ async function createProjectConversation(projectId: number, prompt: string): Pro
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      intent: title,
+      intent: "",
       solution_id: solutionId,
       biz_role_id: bizRoleId,
       is_persistent: true,
@@ -554,8 +560,6 @@ const CARD_ACCENTS = [
   "bg-green-500 text-white",
 ]
 
-
-
 async function fetchProjectHistoryItems(projectId: number): Promise<AppDevProjectHistoryItem[]> {
   const sessions = (await fetchProjectSessions(projectId)).filter(
     (session) => session.session_type !== "agent_board_task",
@@ -563,32 +567,38 @@ async function fetchProjectHistoryItems(projectId: number): Promise<AppDevProjec
   const itemGroups = await Promise.all(
     sessions.map(async (session) => {
       try {
-        const turns = await sessionsApi.getSessionTurns(session.session_id)
+        const [turns, detail] = await Promise.all([
+          sessionsApi.getSessionTurns(session.session_id),
+          sessionsApi.getSession(session.session_id),
+        ])
         const userTurns = turns.filter(
           (turn) =>
             turn.loop_id === "root" &&
             turn.role === "user" &&
             turn.turn_id &&
-            turn.blocks?.some((block) => block.type === "text"),
+            turn.blocks?.some((block) => block.type === "text") &&
+            !isHiddenProjectHistoryTurn(turn) &&
+            !isSystemGeneratedPrompt(turnTextSummary(turn)),
         )
-        const items = userTurns.flatMap((turn, index) => {
-          const summary = turnTextSummary(turn)
-          if (!summary || isSystemGeneratedPrompt(summary)) return []
-          return [
-            {
-              id: `${session.session_id}:${turn.turn_id}`,
-              project_id: session.project_id,
-              session_id: session.session_id,
-              anchor_turn_id: turn.turn_id,
-              session_type: session.session_type,
-              biz_role_id: session.biz_role_id,
-              summary,
-              created_at: turn.started_at || session.created_at,
-              sequence: typeof turn.sequence === "number" ? turn.sequence : index + 1,
-            },
-          ]
-        })
-        return items
+        const latestTurn = userTurns.at(-1)
+        const summary =
+          detail.intent.trim() ||
+          (latestTurn ? turnTextSummary(latestTurn) : "") ||
+          session.label
+        if (!summary) return []
+        return [
+          {
+            id: session.session_id,
+            project_id: session.project_id,
+            session_id: session.session_id,
+            anchor_turn_id: latestTurn?.turn_id ?? null,
+            session_type: session.session_type,
+            biz_role_id: session.biz_role_id,
+            summary,
+            created_at: latestTurn?.started_at || session.created_at,
+            sequence: latestTurn?.sequence ?? 0,
+          },
+        ]
       } catch {
         return []
       }
@@ -918,6 +928,7 @@ export function AppDevPage() {
           name: projectName,
           description: projectRequirement.trim(),
           create_mode: "blank",
+          auto_name: !projectNameInput.trim(),
         },
         uploadedFiles.length > 0 ? uploadedFiles : undefined,
       )
@@ -960,7 +971,7 @@ export function AppDevPage() {
       if (!importZipFile) throw new Error("请选择文件")
       const name = importProjectName.trim() || "导入项目"
       return createAppDevProject(
-        { name, description: "", create_mode: "blank" },
+        { name, description: "", create_mode: "blank", auto_name: false },
         undefined,
         importZipFile,
       )
@@ -1050,6 +1061,7 @@ export function AppDevPage() {
           name: template.title,
           description: template.tagline,
           create_mode: "blank",
+          auto_name: false,
         },
         undefined,
         file,
@@ -1577,6 +1589,7 @@ function SoftwareFactoryTemplateCenter({
               name: title,
               description: draftText.trim(),
               create_mode: "blank",
+              auto_name: true,
               model: options?.model || undefined,
               enable_thinking: options?.thinkingOverride,
             },

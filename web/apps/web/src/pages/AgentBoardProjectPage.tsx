@@ -10,6 +10,7 @@ import { ProjectChangesPanel } from "@/components/agent-board/ProjectChangesPane
 import { useMediaQuery } from "@/hooks/use-media-query"
 import {
   apiFetchResponse,
+  getSocket,
   sessionsApi,
   useAuthStore,
   useChatStore,
@@ -322,6 +323,7 @@ export function AgentBoardProjectPage() {
   const [, paramsWithTab] = useRoute("/agent-board/:projectId/:tab")
   const [, paramsBase] = useRoute("/agent-board/:projectId")
   const [, navigate] = useLocation()
+  const queryClient = useQueryClient()
   const search = useSearch()
   const projectId =
     paramsProjectTask?.projectId ??
@@ -383,6 +385,22 @@ export function AgentBoardProjectPage() {
 
   const project = projectQuery.data
   const projectHasRepo = Boolean(project)
+
+  useEffect(() => {
+    return getSocket().onSessionUpdated((data) => {
+      if (
+        data.project_id !== Number(projectId) ||
+        typeof data.project_name !== "string" ||
+        !data.project_name.trim()
+      ) {
+        return
+      }
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["agent-board", "project", projectId] }),
+        queryClient.invalidateQueries({ queryKey: ["agent-board", "projects"] }),
+      ])
+    })
+  }, [projectId, queryClient])
 
   useEffect(() => {
     if (!projectId || !shouldRefetchProjectOnCodeTab({ activeTab, hasRepo: projectHasRepo })) {

@@ -66,6 +66,28 @@ _SESSION_TITLE_SYSTEM_PROMPT_MULTI = (
 AUTO_TITLE_AFTER_USER_MESSAGES = 1
 AUTO_TITLE_REFRESH_EVERY = 3
 
+_SYSTEM_REMINDER_MESSAGE_RE = re.compile(
+    r"^\s*<system-reminder>\s*[\s\S]*?\s*</system-reminder>\s*$",
+    re.IGNORECASE,
+)
+
+
+def _is_internal_user_message(message: dict[str, Any]) -> bool:
+    if message.get("role") != "user":
+        return False
+    return bool(
+        _SYSTEM_REMINDER_MESSAGE_RE.match(
+            extract_message_text(message.get("content", ""))
+        )
+    )
+
+
+def _title_message_text(message: dict[str, Any]) -> str:
+    display_content = message.get("_display_content")
+    if message.get("role") == "user" and display_content is not None:
+        return extract_message_text(display_content)
+    return extract_message_text(message.get("content", ""))
+
 
 def count_user_message_entries(entries: list[dict[str, Any]]) -> int:
     n = 0
@@ -73,7 +95,11 @@ def count_user_message_entries(entries: list[dict[str, Any]]) -> int:
         if entry.get("kind") != "message":
             continue
         msg = entry.get("message")
-        if isinstance(msg, dict) and msg.get("role") == "user":
+        if (
+            isinstance(msg, dict)
+            and msg.get("role") == "user"
+            and not _is_internal_user_message(msg)
+        ):
             n += 1
     return n
 
@@ -201,7 +227,9 @@ def build_auto_title_conversation_excerpt(
     message_entries: list[dict[str, Any]] = [
         e
         for e in entries
-        if e.get("kind") == "message" and isinstance(e.get("message"), dict)
+        if e.get("kind") == "message"
+        and isinstance(e.get("message"), dict)
+        and not _is_internal_user_message(e["message"])
     ]
 
     pairs: list[tuple[str, str]] = []
@@ -211,7 +239,7 @@ def build_auto_title_conversation_excerpt(
         if msg.get("role") != "user":
             i += 1
             continue
-        utext = extract_message_text(msg.get("content", ""))[:max_chars_per_turn]
+        utext = _title_message_text(msg)[:max_chars_per_turn]
         atext = ""
         i += 1
         while i < len(message_entries):
@@ -823,10 +851,12 @@ class EngineHelperMixin:
                 if entry.get("kind") != "message":
                     continue
                 msg = entry.get("message")
-                if isinstance(msg, dict) and msg.get("role") == "user":
-                    first_user_for_fallback = extract_message_text(
-                        msg.get("content", "")
-                    )
+                if (
+                    isinstance(msg, dict)
+                    and msg.get("role") == "user"
+                    and not _is_internal_user_message(msg)
+                ):
+                    first_user_for_fallback = _title_message_text(msg)
                     break
             if not first_user_for_fallback.strip():
                 first_user_for_fallback = extract_message_text(message)

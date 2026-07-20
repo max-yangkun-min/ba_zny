@@ -194,12 +194,16 @@ export namespace SessionUpdatedPayloadSchema {
   [k: string]: unknown
   } | null)
   export type Intent = (string | null)
+  export type ProjectId = (number | null)
+  export type ProjectName = (string | null)
 
   export interface SessionUpdatedPayload {
   session_id: SessionId
   model?: Model
   replay_state?: ReplayState
   intent?: Intent
+  project_id?: ProjectId
+  project_name?: ProjectName
   [k: string]: unknown
   }
 }

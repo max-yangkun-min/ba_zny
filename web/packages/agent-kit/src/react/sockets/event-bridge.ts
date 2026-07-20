@@ -743,6 +743,8 @@ export class AgentSocket {
         model?: string | null
         bound_skill_id?: string | null
         replay_state?: Record<string, unknown> | null
+        project_id?: number
+        project_name?: string
       }) => {
         const sessionId = this._resolveSessionId(data)
         if (!sessionId) return
@@ -1237,7 +1239,15 @@ export class AgentSocket {
    * patch 已在 useSessionStore 列表里的会话；看板任务这类不在列表里的
    * 会话，由调用方通过本方法自行消费属性更新。
    */
-  onSessionUpdated(handler: (data: { session_id?: string; intent?: string; status?: string }) => void) {
+  onSessionUpdated(
+    handler: (data: {
+      session_id?: string
+      intent?: string
+      status?: string
+      project_id?: number
+      project_name?: string
+    }) => void,
+  ) {
     this.socket.on("session:updated", handler)
     return () => {
       this.socket.off("session:updated", handler)

@@ -25,10 +25,9 @@ from blade_agent.host.agent_board.models import (
     AgentBoardTaskStatus,
 )
 from blade_agent.host.sessions import SessionStatus
-from blade_agent.host.agent_board.local_git import (
-    LocalGitError,
-    LocalProjectRepository,
-    task_branch,
+from blade_agent.host.agent_board.local_git import LocalProjectRepository, task_branch
+from blade_agent.host.agent_board.session_git_refs import (
+    SessionGitError as LocalGitError,
 )
 from blade_agent.server.auth import PLATFORM_USER_ID, AuthenticatedUser, UserDB
 from blade_agent.server.bridge import create_socket_bridge, status_room
@@ -238,6 +237,7 @@ def _start_project_bootstrap(
     has_include: bool = False,
     model: str | None = None,
     enable_thinking: bool | None = None,
+    auto_name: bool = False,
 ) -> str:
     return start_project_bootstrap(
         project,
@@ -251,6 +251,7 @@ def _start_project_bootstrap(
         has_include=has_include,
         model=model,
         enable_thinking=enable_thinking,
+        auto_name=auto_name,
     )
 
 
@@ -426,6 +427,7 @@ class CreateProjectRequest(BaseModel):
     description: str = ""
     create_mode: str  # "blank" | "local"
     source_path: str = ""  # local 模式的一次性复制来源
+    auto_name: bool = False
     model: str = ""
     enable_thinking: bool | None = None
 
@@ -518,6 +520,7 @@ async def create_project(
             description=str(form.get("description") or ""),
             create_mode=str(form.get("create_mode") or "blank"),
             source_path=str(form.get("source_path") or ""),
+            auto_name=str(form.get("auto_name") or "").lower() == "true",
             model=str(form.get("model") or ""),
             enable_thinking=str(form.get("enable_thinking") or "").lower() == "true"
             if form.get("enable_thinking") is not None
@@ -604,10 +607,11 @@ async def create_project(
         initialization_session_id = _start_project_bootstrap(
             project,
             user_id,
-            uploaded_files,
-            has_include,
-            selected_model,
-            req.enable_thinking,
+            uploaded_files=uploaded_files,
+            has_include=has_include,
+            model=selected_model,
+            enable_thinking=req.enable_thinking,
+            auto_name=req.auto_name,
         )
     except Exception as exc:
         LocalProjectRepository.for_project(user_home, resolved, project.id).delete()
@@ -1021,21 +1025,22 @@ async def _run_task_headless(
                         project_id,
                         session_id=None,
                     )
-                project = store.get(project_id)
-                if project is not None:
-                    from .agent_board_changes import record_task_revision
+                if updated_task is not None:
+                    project = store.get(project_id)
+                    if project is not None:
+                        from .agent_board_changes import record_task_revision
 
-                    record_task_revision(project, updated_task)
-                if updated_task.status == AgentBoardTaskStatus.RUNNING:
-                    updated_task = store.update_task(
-                        updated_task.id,
-                        project_id,
-                        status=(
-                            AgentBoardTaskStatus.REVIEW
-                            if repository_prepared
-                            else AgentBoardTaskStatus.TODO
-                        ),
-                    )
+                        record_task_revision(project, updated_task)
+                    if updated_task.status == AgentBoardTaskStatus.RUNNING:
+                        updated_task = store.update_task(
+                            updated_task.id,
+                            project_id,
+                            status=(
+                                AgentBoardTaskStatus.REVIEW
+                                if repository_prepared
+                                else AgentBoardTaskStatus.TODO
+                            ),
+                        )
                 if updated_task is not None:
                     await emit_board_task_changed(project_id, updated_task, "updated")
                     asyncio.create_task(
