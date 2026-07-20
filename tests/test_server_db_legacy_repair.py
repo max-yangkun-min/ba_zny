@@ -182,6 +182,56 @@ def test_daemon_store_repairs_missing_machine_id(tmp_path: Path) -> None:
     _reset_db_cache()
 
 
+def test_daemon_store_handles_legacy_required_key_column(tmp_path: Path) -> None:
+    _reset_db_cache()
+    db_path = tmp_path / "old-daemon-key.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """
+        CREATE TABLE daemon_instances (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            key TEXT NOT NULL,
+            machine_id TEXT NOT NULL,
+            label TEXT NOT NULL,
+            hostname TEXT,
+            os TEXT,
+            arch TEXT,
+            blade_home TEXT,
+            workspace TEXT,
+            allowed_paths TEXT NOT NULL DEFAULT '["~/"]',
+            created_at TEXT NOT NULL,
+            last_seen_at TEXT,
+            UNIQUE(user_id, machine_id)
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    from blade_agent.server.daemon_store import DaemonStore
+
+    store = DaemonStore(db_path)
+    created = store.upsert_instance(
+        "u1",
+        "machine-1",
+        hostname="Mac",
+        os="darwin",
+        arch="arm64",
+        blade_home="/Users/test/.blade",
+    )
+
+    assert created.machine_id == "machine-1"
+    assert created.label == "Mac"
+    with sqlite3.connect(str(db_path)) as raw:
+        row = raw.execute(
+            "SELECT key, machine_id, label FROM daemon_instances WHERE id = ?",
+            (created.id,),
+        ).fetchone()
+    assert row == ("", "machine-1", "Mac")
+    _reset_db_cache()
+
+
 
 def test_sandbox_port_pool_rebuilds_pre_host_id_table(tmp_path: Path) -> None:
     _reset_db_cache()
