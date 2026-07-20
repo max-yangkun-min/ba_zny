@@ -7,4 +7,5 @@ initial_mode: executing
 local_skills:
   - agent_board
   - product-design
+  - functional-test
 imported_skills: []

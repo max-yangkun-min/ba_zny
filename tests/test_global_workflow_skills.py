@@ -15,6 +15,7 @@ def test_global_workflow_skills_are_discoverable_and_concise() -> None:
     by_id = {path.name: path for path in iter_builtin_skill_dirs()}
 
     assert set(by_id) == {
+        "browser-control",
         "develop-skill",
         "develop-solution",
         "mcp2cli",
@@ -23,7 +24,13 @@ def test_global_workflow_skills_are_discoverable_and_concise() -> None:
 
     assert builtin_skills_root() == Path("builtin-skills").resolve()
 
-    for skill_id in ("develop-skill", "develop-solution", "mcp2cli", "资源调度入口"):
+    for skill_id in (
+        "browser-control",
+        "develop-skill",
+        "develop-solution",
+        "mcp2cli",
+        "资源调度入口",
+    ):
         path = by_id[skill_id] / "SKILL.md"
         content = path.read_text(encoding="utf-8")
         name, description, *_ = extract_skill_attrs_from_content(
@@ -50,6 +57,16 @@ def test_browser_skill_follows_browser_mirror_config() -> None:
 
     assert "browser" not in disabled
     assert "browser" in enabled
+    assert "browser-control" in disabled
+    assert "browser-control" in enabled
+
+
+def test_browser_skill_reference_points_to_discoverable_skill() -> None:
+    by_id = {path.name: path for path in iter_builtin_skill_dirs()}
+    browser = Path("builtin-skills/browser/SKILL.md").read_text(encoding="utf-8")
+
+    assert "browser-control skill" in browser
+    assert "browser-control" in by_id
 
 
 def test_builtin_skills_are_materialized_once_under_workspace(tmp_path: Path) -> None:

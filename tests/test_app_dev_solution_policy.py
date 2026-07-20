@@ -14,14 +14,24 @@ def test_app_dev_role_keeps_workflow_and_product_design_skills() -> None:
         (APP_DEV / "roles/default/role.yaml").read_text(encoding="utf-8")
     )
 
-    assert role["local_skills"] == ["agent_board", "product-design"]
+    assert role["local_skills"] == ["agent_board", "product-design", "functional-test"]
     assert role["imported_skills"] == []
 
 
 def test_app_dev_has_no_unreferenced_local_skills() -> None:
     skill_dirs = {path.name for path in (APP_DEV / "skills").iterdir() if path.is_dir()}
 
-    assert skill_dirs == {"agent_board", "product-design"}
+    assert skill_dirs == {"agent_board", "product-design", "functional-test"}
+
+
+def test_app_dev_functional_test_skill_requires_business_evidence() -> None:
+    content = (APP_DEV / "skills/functional-test/SKILL.md").read_text(encoding="utf-8")
+
+    assert "命令成功不等于用例通过" in content
+    assert "正常路径" in content
+    assert "关键异常路径" in content
+    assert "测试数据" in content
+    assert "回归" in content
 
 
 def test_app_dev_uses_hub_templates_only() -> None:
