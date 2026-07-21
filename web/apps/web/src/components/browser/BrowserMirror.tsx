@@ -156,7 +156,18 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
     }
     // (b) 每次接管操作都重置闲置计时；停手 N 秒后自动交还跟随。
     if (followIdleTimerRef.current) clearTimeout(followIdleTimerRef.current)
-    followIdleTimerRef.current = setTimeout(() => resumeFollow(), FOLLOW_RESUME_IDLE_MS)
+    followIdleTimerRef.current = setTimeout(() => {
+      // 输入法组合中不能自动交还：组合期间鼠标/键盘都不会再触发 pauseFollow 重置
+      // 计时，若候选词选了超过 N 秒，面板会在组合完成前被拽回 agent 标签；随后
+      // compositionEnd 把攒好的文本发去当前 target，就会送进 agent 标签而不是
+      // 用户正在打字的那个页面（Codex review #1330 发现）。组合中就继续续期，
+      // 交还推迟到组合结束后才发生。
+      if (composingRef.current) {
+        pauseFollow()
+        return
+      }
+      resumeFollow()
+    }, FOLLOW_RESUME_IDLE_MS)
   }
   const [quality, setQuality] = useState<Quality>(() => {
     const s = localStorage.getItem(QKEY)
@@ -173,6 +184,13 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
   const framesRef = useRef(0)
   const [ripples, setRipples] = useState<{ id: number; x: number; y: number }[]>([])
   const ripIdRef = useRef(0)
+  // 中文等输入法（IME）输入：普通 div 持焦时浏览器不会启动输入法组合，敲拼音只会落下
+  // 原始字母。用一个视觉隐藏的 textarea 承接焦点与组合过程，组合结束后把整段文本经
+  // 现有 char 消息发往远端（browserd 的 Input.insertText 支持多字符）。textarea 定位在
+  // 最近一次点击处，让候选词窗口出现在输入位置附近而不是面板角落。
+  const imeRef = useRef<HTMLTextAreaElement>(null)
+  const composingRef = useRef(false)
+  const [imePos, setImePos] = useState({ x: 8, y: 8 })
   const lastMoveRef = useRef(0)
   const dragRef = useRef({ x: 0, y: 0, active: false, moved: false })
   // 面板允许在 browserd 还没就绪（沙盒/browserd 尚未起来，探测拿到 503）时就挂载
@@ -556,7 +574,12 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
       return
     }
     const pt = mapXY(e)
-    stageRef.current?.focus()
+    const st = stageRef.current
+    if (st) {
+      const r = st.getBoundingClientRect()
+      setImePos({ x: e.clientX - r.left, y: e.clientY - r.top })
+    }
+    imeRef.current?.focus({ preventScroll: true })
     addRipple(e)
     pauseFollow() // 用户在页面里点了 = 接管，暂停自动跟随（否则 agent 一动就被拽走）
     dragRef.current = { x: pt.x, y: pt.y, active: true, moved: false }
@@ -620,8 +643,19 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
       () => send({ type: "paste" }),
     )
   }
+  // 组合结束（或非组合的文本插入，如 macOS 长按选音标）后，把 textarea 里攒出的整段
+  // 文本一次发往远端。组合中的退格/选词等按键都由输入法在本地消费，不会到这里。
+  const flushIme = () => {
+    const ta = imeRef.current
+    if (!ta || !ta.value) return
+    send({ type: "key", sub: "char", text: ta.value })
+    ta.value = ""
+  }
   const onKey = (e: React.KeyboardEvent) => {
     pauseFollow() // 用户在页面里敲键 = 接管，暂停自动跟随
+    // 输入法组合中：按键属于输入法（key 为 "Process"/keyCode 229），不转发也不
+    // preventDefault，否则组合被打断；组合结果统一由 flushIme 发送。
+    if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return
     const mod = e.ctrlKey || e.metaKey
     if (mod && (e.key === "v" || e.key === "V")) {
       e.preventDefault()
@@ -878,6 +912,48 @@ export function BrowserMirror({ sessionId }: { sessionId: string }) {
             height: Math.round((stage.w * vp.h) / vp.w),
             objectFit: "contain",
             transform: "translate(-50%, -50%)",
+          }}
+        />
+        <textarea
+          ref={imeRef}
+          aria-label="键盘输入代理（承接输入法组合）"
+          tabIndex={-1}
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          onCompositionStart={() => {
+            composingRef.current = true
+          }}
+          onCompositionEnd={() => {
+            composingRef.current = false
+            flushIme()
+            pauseFollow() // 组合结束后重新起一个完整的闲置窗口，而不是沿用组合期间续期剩下的零头
+          }}
+          onInput={() => {
+            // 组合中的中间态（isComposing 的 input 事件）不发；只有非组合插入
+            //（如 macOS 长按选音标）才在这里落地。
+            if (!composingRef.current) flushIme()
+          }}
+          onBlur={() => {
+            // 失焦时丢弃半截组合，避免残留拼音在下次聚焦时被误发到远端。
+            composingRef.current = false
+            if (imeRef.current) imeRef.current.value = ""
+          }}
+          style={{
+            position: "absolute",
+            left: imePos.x,
+            top: imePos.y,
+            width: 2,
+            height: 2,
+            opacity: 0,
+            padding: 0,
+            border: "none",
+            outline: "none",
+            resize: "none",
+            overflow: "hidden",
+            background: "transparent",
+            caretColor: "transparent",
+            pointerEvents: "none",
           }}
         />
         {ripples.map((p) => (
