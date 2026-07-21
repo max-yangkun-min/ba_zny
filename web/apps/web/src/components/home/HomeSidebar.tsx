@@ -7,7 +7,7 @@ import {
   useAuthStore,
   useSessionStore,
   useUiStore,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
 import { CalendarClock, Code2, Loader2, MessageSquarePlus, Pin, Search, Upload } from "lucide-react"
 import { useDeferredValue, useEffect, useMemo, useState } from "react"

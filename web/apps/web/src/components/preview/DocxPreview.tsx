@@ -1,4 +1,4 @@
-import { apiFetchResponse } from "@blade-hq/agent-kit/react"
+import { apiFetchResponse } from "@/agent"
 import { Download, Loader2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 

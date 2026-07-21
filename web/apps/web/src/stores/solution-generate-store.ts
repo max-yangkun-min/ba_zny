@@ -1,6 +1,6 @@
 import { create } from "zustand"
 import { persist, createJSONStorage } from "zustand/middleware"
-import type { ResourceBase } from "@blade-hq/agent-kit/react"
+import type { ResourceBase } from "@/agent"
 
 /** 详情面板所需的资源扩展字段 */
 export type SelectedResource = ResourceBase & {

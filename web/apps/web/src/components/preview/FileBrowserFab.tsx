@@ -1,4 +1,4 @@
-import { sessionsApi, useSessionStore, useUiStore } from "@blade-hq/agent-kit/react"
+import { sessionsApi, useSessionStore, useUiStore } from "@/agent"
 import {
   ChevronRight,
   File,

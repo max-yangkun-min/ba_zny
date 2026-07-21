@@ -5,8 +5,8 @@ import type {
   UserWorkspace,
   WorkspaceIssue,
   WorkspaceMember,
-} from "@blade-hq/agent-kit/react"
-import { prodSolutionApi, useAuthStore } from "@blade-hq/agent-kit/react"
+} from "@/agent"
+import { prodSolutionApi, useAuthStore } from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ArrowLeftRight,

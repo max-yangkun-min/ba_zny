@@ -315,15 +315,15 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=4096
         run: |
           pnpm install --frozen-lockfile
-          pnpm --filter @bladeai/agent-core build
-          pnpm --filter @blade-hq/agent-kit build
+          pnpm --filter @blade-hq/agent-client build
+          pnpm --filter @blade-hq/agent-react build
 
       - name: Prepare publish artifacts
         shell: bash
         env:
           PACKAGE_VERSION: ${{ steps.version.outputs.package_version }}
         run: |
-          node scripts/prepare-agent-kit-publish.mjs
+          node scripts/prepare-sdk-publish.mjs
 
           node <<'NODE'
           const fs = require("node:fs")
@@ -341,17 +341,19 @@ jobs:
           fs.writeFileSync(pyprojectPath, updatedPyproject)
           NODE
 
-      - name: Publish NPM package
-        working-directory: web/packages/agent-kit/publish
+      - name: Publish NPM packages
+        working-directory: web
         env:
           PACKAGE_VERSION: ${{ steps.version.outputs.package_version }}
         run: |
-          if npm view "@blade-hq/agent-kit@${PACKAGE_VERSION}" version >/dev/null 2>&1; then
-            echo "@blade-hq/agent-kit@${PACKAGE_VERSION} already exists; skipping npm publish."
-            exit 0
-          fi
-
-          npm publish --access public
+          for pkg in agent-client agent-react; do
+            name="@blade-hq/${pkg}"
+            if npm view "${name}@${PACKAGE_VERSION}" version >/dev/null 2>&1; then
+              echo "${name}@${PACKAGE_VERSION} already exists; skipping npm publish."
+              continue
+            fi
+            (cd "packages/${pkg}/publish" && npm publish --access public)
+          done
 
       - name: Setup uv
         uses: astral-sh/setup-uv@v5

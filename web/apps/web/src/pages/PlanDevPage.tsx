@@ -2,7 +2,7 @@
  * Standalone development page for Plan UI components.
  * Access at /plan-dev
  */
-import { PlanVisualization, downloadPlanLog } from "@blade-hq/agent-kit/plan"
+import { PlanVisualization, downloadPlanLog } from "@/agent/components/plan"
 import { planMockMessages } from "../fixtures/plan-mock"
 
 // TODO: 正式集成时从 useSkills() 获取，这里用 mock 数据演示词云效果

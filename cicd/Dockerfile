@@ -25,8 +25,10 @@ RUN npm install -g pnpm@10.33.0 --registry="${NPM_CONFIG_REGISTRY}"
 
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 COPY web/apps/web/package.json apps/web/package.json
-COPY web/packages/agent-kit/package.json packages/agent-kit/package.json
+COPY web/packages/agent-client/package.json packages/agent-client/package.json
+COPY web/packages/agent-react/package.json packages/agent-react/package.json
 COPY web/packages/collab-editor/package.json packages/collab-editor/package.json
+COPY web/e2e-sdk/package.json e2e-sdk/package.json
 COPY web/scripts/install-git-hooks.cjs scripts/install-git-hooks.cjs
 
 RUN --mount=type=cache,id=blade-agent-pnpm-store-${TARGETARCH},target=/pnpm/store,sharing=locked \

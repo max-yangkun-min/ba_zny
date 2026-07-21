@@ -6,7 +6,7 @@ import {
   useSessionStore,
   useUiBridgeStore,
   useUiStore,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { Loader2, MessageSquareQuote, Pencil, Save } from "lucide-react"
 import { Suspense, lazy, useEffect, useEffectEvent, useRef } from "react"
 import { toast } from "sonner"

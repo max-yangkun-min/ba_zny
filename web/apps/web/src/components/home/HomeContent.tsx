@@ -1,4 +1,4 @@
-import type { QuickScenario } from "@blade-hq/agent-kit/react"
+import type { QuickScenario } from "@/agent"
 import type { ReactNode } from "react"
 import { useState } from "react"
 import { GreetingHeader } from "./GreetingHeader"

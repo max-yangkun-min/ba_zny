@@ -4,8 +4,8 @@ import {
   useRuntimeFeaturesStore,
   useSessionStore,
   type MessageContent,
-} from "@blade-hq/agent-kit/react"
-import { ChatView } from "@blade-hq/agent-kit/chat"
+} from "@/agent"
+import { ChatView } from "@/agent/components/chat"
 import { MessageSquare } from "lucide-react"
 import type { ReactNode } from "react"
 import { toast } from "sonner"

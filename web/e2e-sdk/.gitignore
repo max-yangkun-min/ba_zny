@@ -1,0 +1,4 @@
+fixtures/sdk/
+fixtures/vendor/
+test-results/
+playwright-report/

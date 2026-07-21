@@ -3,7 +3,7 @@ import {
   getAuthedUrl,
   useSessionStore,
   useUiBridgeStore,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { Code, Crosshair, Eye, ExternalLink, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"

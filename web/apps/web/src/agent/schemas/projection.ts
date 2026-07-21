@@ -1,0 +1,105 @@
+export interface ToolBridgeContent {
+  action: string
+  payload?: unknown
+}
+
+export interface ContentBlock {
+  type:
+    | "text"
+    | "thinking"
+    | "tool_use"
+    | "tool_result"
+    | "tool_ui"
+    | "tool_bridge"
+    | "system_notification"
+    | "mode_change"
+    | "plan_status"
+    | "ask_user_answer"
+  content: unknown
+  tool_call_id?: string | null
+  tool_name?: string | null
+  display_name?: string | null
+}
+
+export interface PendingQuestionRef {
+  child_loop_name: string
+  child_tool_call_id: string
+  description?: string | null
+}
+
+export interface ToolCallProjection {
+  id: string
+  tool_name: string
+  display_name: string
+  arguments: string
+  status: "pending" | "done" | "error" | "cancelled" | "awaiting_answer" | string
+  result?: unknown
+  duration_ms?: number | null
+  pending_question_ref?: PendingQuestionRef | null
+}
+
+export interface MemoryRef {
+  id: number
+  content_preview: string
+  skill_name?: string | null
+}
+
+export interface TurnProjection {
+  id: string
+  sequence: number
+  turn_id: string
+  loop_id: string
+  kind?: "message" | "compaction"
+  role: "user" | "assistant" | "system"
+  status: "streaming" | "completed" | "paused" | "failed" | "interrupted"
+  blocks: ContentBlock[]
+  tool_calls: ToolCallProjection[]
+  model?: string | null
+  usage?: Record<string, unknown> | null
+  duration_ms?: number
+  started_at?: string | null
+  context_window?: number
+  memory_refs?: MemoryRef[] | null
+  parent_fork_tool_call_id?: string | null
+  compaction_id?: string | null
+  summary_preview?: string | null
+  summary_full?: string | null
+  archived_count?: number | null
+  archived_files?: ArchivedFileInfo[] | null
+  archived_tool_calls?: ArchivedToolCallInfo[] | null
+  tokens_before?: number | null
+  tokens_after?: number | null
+  saved_ratio?: number | null
+  trigger?: "auto" | "manual" | "forced_retry" | null
+  failure_reason?: string | null
+  fallback_applied?: boolean | null
+}
+
+export interface ArchivedFileInfo {
+  tool_name?: string | null
+  filename?: string | null
+  relative_path?: string | null
+  size_bytes?: number | null
+}
+
+export interface ArchivedToolCallInfo {
+  tool_call_id?: string | null
+  tool_name?: string | null
+  archive_path?: string | null
+  replacement_content?: string | null
+  entry_id?: string | null
+}
+
+export interface PatchEnvelope {
+  sequence: number
+  turn_id: string
+  loop_id: string
+  patch_type: string
+  data: {
+    turn?: TurnProjection
+    workspace_changed?: {
+      tool_call_id?: string
+      tool_name?: string
+    }
+  }
+}

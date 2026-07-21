@@ -9,8 +9,8 @@ import {
   setAnalyticsClient,
   useRuntimeFeaturesStore,
   useUiStore,
-} from "@blade-hq/agent-kit/react"
-import "@blade-hq/agent-kit/cards/register"
+} from "@/agent"
+import "@/agent/cards/register"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
@@ -210,7 +210,7 @@ createRoot(document.getElementById("root")!).render(
 )
 
 if (import.meta.env.DEV) {
-  void import("@blade-hq/agent-kit/devtools/bridge-devtools").then((m) => {
+  void import("@/agent/devtools/bridge-devtools").then((m) => {
     m.mountBridgeDevtools()
   })
 }

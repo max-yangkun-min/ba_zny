@@ -1,4 +1,4 @@
-import { apiFetchResponse, getBaseUrl } from "@blade-hq/agent-kit/react"
+import { apiFetchResponse, getBaseUrl } from "@/agent"
 import { Download, FileWarning, Loader2 } from "lucide-react"
 import { useDeferredValue, useEffect, useRef, useState } from "react"
 import { pptxToHtml } from "@jvmr/pptx-to-html"

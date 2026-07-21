@@ -1,7 +1,7 @@
 @import url("/fonts/fonts.css");
 @import "tailwindcss";
 @plugin "@tailwindcss/typography";
-@source "../../../packages/agent-kit/src";
+@source "./agent";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
@@ -347,7 +347,7 @@
 }
 
 /* --- chat markdown density: 收紧块间距，避免松散 ---------------- */
-/* 与 agent-kit/src/react/style.css 中的同名块保持镜像（该文件只服务 SDK 外部接入方，
+/* 与本地 src/agent/style.css 中的同名块保持镜像（该文件只服务历史 SDK 外部接入方，
    本应用只加载 app.css，与下方 shiki 规则同一处理方式）。
    typography 插件默认 p/li/heading 外边距偏大，plain 选择器特异性高于插件的 :where()。 */
 .chat-prose p {

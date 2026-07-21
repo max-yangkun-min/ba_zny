@@ -182,10 +182,14 @@ jobs:
 
       - name: Regenerate SDK types
         working-directory: web
-        run: pnpm -F @blade-hq/agent-kit gen:types
+        run: pnpm -F @blade-hq/agent-client gen:types
 
       - name: Verify SDK type drift
-        run: git diff --exit-code web/packages/agent-kit/src/client/types/
+        run: git diff --exit-code web/packages/agent-client/src/types/
+
+      - name: Verify SDK public API report & README coverage
+        working-directory: web
+        run: pnpm api:check
 
       - name: Biome lint
         working-directory: web
@@ -199,6 +203,46 @@ jobs:
         working-directory: web
         run: pnpm typecheck
 
+      - name: SDK unit tests
+        working-directory: web
+        run: pnpm test
+
+  # SDK React 兼容 matrix：agent-react 声明支持 React 18/19，两个版本都必须绿
+  sdk-react-compat:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    strategy:
+      matrix:
+        react-version: ["18", "19"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install dependencies
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      - name: Pin React ${{ matrix.react-version }}
+        if: matrix.react-version == '18'
+        working-directory: web/packages/agent-react
+        run: pnpm add -D react@^18.3.1 react-dom@^18.3.1 @types/react@^18 @types/react-dom@^18
+
+      - name: agent-react tests on React ${{ matrix.react-version }}
+        working-directory: web
+        run: pnpm --filter @blade-hq/agent-react test
+
   ci:
     name: ci
     needs:
@@ -207,6 +251,7 @@ jobs:
       - test-python
       - test-python-pg
       - validate-web
+      - sdk-react-compat
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -218,10 +263,11 @@ jobs:
           PYTHON_TEST_RESULT: ${{ needs.test-python.result }}
           PYTHON_TEST_PG_RESULT: ${{ needs.test-python-pg.result }}
           WEB_RESULT: ${{ needs.validate-web.result }}
+          SDK_REACT_RESULT: ${{ needs.sdk-react-compat.result }}
         run: |
           set -euo pipefail
 
-          for result in "${CHANGES_RESULT}" "${PYTHON_RESULT}" "${PYTHON_TEST_RESULT}" "${PYTHON_TEST_PG_RESULT}" "${WEB_RESULT}"; do
+          for result in "${CHANGES_RESULT}" "${PYTHON_RESULT}" "${PYTHON_TEST_RESULT}" "${PYTHON_TEST_PG_RESULT}" "${WEB_RESULT}" "${SDK_REACT_RESULT}"; do
             if [ "${result}" = "failure" ] || [ "${result}" = "cancelled" ]; then
               echo "CI gate failed because one dependency ended with ${result}."
               exit 1

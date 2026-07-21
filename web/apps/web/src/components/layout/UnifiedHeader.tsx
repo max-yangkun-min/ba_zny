@@ -3,7 +3,7 @@ import {
   useRuntimeFeaturesStore,
   useSessionStore,
   useUiStore,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { PanelRight } from "lucide-react"
 import type { ReactNode } from "react"
 import { useEffect, useState } from "react"

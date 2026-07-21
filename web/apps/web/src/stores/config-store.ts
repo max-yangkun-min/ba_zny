@@ -4,7 +4,7 @@ import {
   readConfig,
   writeConfig,
 } from "@/lib/webdav-config"
-import { userPreferencesApi } from "@blade-hq/agent-kit/react"
+import { userPreferencesApi } from "@/agent"
 import { create } from "zustand"
 
 interface ConfigState {

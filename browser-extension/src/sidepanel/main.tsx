@@ -3,7 +3,7 @@ import {
   BladeClientProvider,
   bootstrapBladeClient,
   useRuntimeFeaturesStore,
-} from "@blade-hq/agent-kit/react"
+} from "#blade-agent-ui"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
@@ -32,7 +32,7 @@ async function boot() {
   })
   ;(globalThis as { __agentQueryClient?: QueryClient }).__agentQueryClient = queryClient
 
-  // socket 的连接/重连/重订阅/is_running 自愈完全由 agent-kit 的 AgentSocket 自管。
+  // socket 的连接/重连/重订阅/is_running 自愈完全由 装配层的 AgentSocket 自管。
   // token 缓存刷新绝不触发 reconnect()——那会强制 disconnect+connect，任务/绑定期间状态频繁
   // 广播时反复掐断连接，导致流式中断、"发送中"丢失、错过 chat:end 而卡在"运行中 + 停止按钮"。
   //（回归自 43b0c16f 的行为）
@@ -59,7 +59,7 @@ async function boot() {
       // 时又会解析不到刚拿到的 token 而不连接。
       await refreshExtensionAccessToken(false).catch(() => null)
       // 任一 auth 转变都要重建 socket bridge：扩展的 chat 发送走 REST（sendBrowserExtensionMessage），
-      // 不经 agent-kit 的 getSocket().send，所以不会触发 AgentSocket 的惰性 _ensureConnected。登出态
+      // 不经装配层的 getSocket().send，所以不会触发 AgentSocket 的惰性 _ensureConnected。登出态
       // 打开侧边栏时 socket 无 token、autoConnect:false；登录后若不重建，socket 永不连接，侧边栏会漏掉
       // chat:start/patch/end 直到重载。登出转变则要 destroy 旧的已鉴权连接。auth 转变是罕见的刻意
       // 操作，不会重蹈普通 token 刷新频繁 reconnect 的覆辙。

@@ -1,4 +1,4 @@
-import type { Task } from "@blade-hq/agent-kit/react"
+import type { Task } from "@/agent"
 import { computeGroups } from "../task/task-hierarchy"
 import type { StepFilesMap } from "./hooks/use-output-files"
 import type { StepInfo } from "./types"

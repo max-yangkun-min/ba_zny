@@ -1,4 +1,4 @@
-import { useUiStore } from "@blade-hq/agent-kit/react"
+import { useUiStore } from "@/agent"
 import { FolderTree, Monitor, Pin } from "lucide-react"
 import type { ComponentType } from "react"
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react"

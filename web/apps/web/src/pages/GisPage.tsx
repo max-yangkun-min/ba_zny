@@ -1,4 +1,4 @@
-import { sessionsApi, useSessionStore } from "@blade-hq/agent-kit/react"
+import { sessionsApi, useSessionStore } from "@/agent"
 import { Loader2, MapPinned, Plus } from "lucide-react"
 import { useEffect, useState } from "react"
 import { Redirect, useLocation, useRoute } from "wouter"

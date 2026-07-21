@@ -1,4 +1,4 @@
-import type { SessionInfo } from "@blade-hq/agent-kit/react"
+import type { SessionInfo } from "@/agent"
 import {
   SESSION_GROUP_LABELS,
   SESSION_GROUPS,

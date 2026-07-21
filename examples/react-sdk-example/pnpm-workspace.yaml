@@ -1,0 +1,10 @@
+# 独立工程（不属于任何 monorepo workspace）
+packages: []
+
+# agent-react 的 tgz 声明依赖 @blade-hq/agent-client@2.0.0（registry 上没有），
+# 用 override 指向本地 vendor tgz
+overrides:
+  "@blade-hq/agent-client": "file:./vendor/blade-hq-agent-client-2.0.0.tgz"
+
+onlyBuiltDependencies:
+  - esbuild

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <title>blade-agent.js 静态嵌入 fixture</title>
+  <style>
+    body { margin: 0; font-family: sans-serif; }
+    blade-chat { display: block; height: 480px; border: 1px solid #ccc; }
+  </style>
+</head>
+<body>
+  <h1>静态页面嵌入</h1>
+  <div id="chats"></div>
+  <script src="/sdk/blade-agent.js"></script>
+  <script>
+    // 由测试通过 ?backend=... 注入后端 origin（跨域场景两个 origin 不同）
+    const backend = new URLSearchParams(location.search).get("backend") || location.origin
+    window.__commands = []
+    window.addChat = (sessionId) => {
+      const el = document.createElement("blade-chat")
+      el.setAttribute("base-url", backend)
+      if (sessionId) el.setAttribute("session-id", sessionId)
+      document.getElementById("chats").appendChild(el)
+      return el
+    }
+    window.removeChat = (el) => el.remove()
+    const first = window.addChat()
+    window.firstChat = first
+    BladeAgent.getChat(first).then((chat) => {
+      window.__chatReady = chat.sessionId
+      chat.onCommand("map.highlight", (data) => window.__commands.push(data))
+    })
+  </script>
+</body>
+</html>

@@ -1,0 +1,692 @@
+import { describe, expect, it, vi } from "vitest"
+import { BladeClient } from "../src/blade-client"
+import type { TurnProjection } from "../src/schemas/projection"
+import { AgentSession } from "../src/session/agent-session"
+import type { AgentSessionEvents } from "../src/session/events"
+import { SessionHub } from "../src/session/hub"
+import { makePatch, makeTurn, textBlock } from "./factories"
+
+type AnyHandler = (data?: unknown) => void
+
+/** 模拟 socket.io-client 的 Socket：on/emit/timeout().emit/connect/disconnect/io.on。 */
+class FakeSocket {
+  connected = false
+  active = false
+  emitted: Array<{ event: string; data: unknown }> = []
+  ackResponses: Record<string, Record<string, unknown>> = {
+    "session:subscribe": { ok: true, is_running: false },
+    "chat:stop": { status: "idle" },
+  }
+  ackErrors: Record<string, Error | undefined> = {}
+  beforeAck: ((event: string, data: unknown) => void) | null = null
+
+  private handlers = new Map<string, Set<AnyHandler>>()
+  readonly io = {
+    handlers: new Map<string, Set<AnyHandler>>(),
+    on: (event: string, fn: AnyHandler) => {
+      let set = this.io.handlers.get(event)
+      if (!set) {
+        set = new Set()
+        this.io.handlers.set(event, set)
+      }
+      set.add(fn)
+    },
+  }
+
+  on(event: string, fn: AnyHandler): void {
+    let set = this.handlers.get(event)
+    if (!set) {
+      set = new Set()
+      this.handlers.set(event, set)
+    }
+    set.add(fn)
+  }
+
+  emit(event: string, data?: unknown): void {
+    this.emitted.push({ event, data })
+  }
+
+  timeout(_ms: number) {
+    return {
+      emit: (
+        event: string,
+        data: unknown,
+        cb: (err: Error | null, response?: Record<string, unknown>) => void,
+      ) => {
+        this.emitted.push({ event, data })
+        this.beforeAck?.(event, data)
+        const response = this.ackResponses[event] ?? {}
+        queueMicrotask(() => cb(this.ackErrors[event] ?? null, response))
+      },
+    }
+  }
+
+  connect(): void {
+    if (this.connected) return
+    this.connected = true
+    this.fire("connect")
+  }
+
+  disconnect(): void {
+    this.connected = false
+  }
+
+  /** 模拟服务端推送事件。 */
+  fire(event: string, data?: unknown): void {
+    for (const fn of [...(this.handlers.get(event) ?? [])]) fn(data)
+  }
+
+  emittedEvents(name: string) {
+    return this.emitted.filter((entry) => entry.event === name)
+  }
+}
+
+function makeClient(
+  socket: FakeSocket,
+  turnsBySession: Record<string, TurnProjection[]> = {},
+): BladeClient {
+  return {
+    socket: () => socket,
+    ensureVersionCompatible: async () => {},
+    sessions: {
+      getSessionTurns: vi.fn(async (sessionId: string) => turnsBySession[sessionId] ?? []),
+    },
+  } as unknown as BladeClient
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+describe("AgentSession + SessionHub", () => {
+  it("首个会话创建前手动重连也能收到 connect 并保持正确状态", async () => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket))
+
+    hub.reconnect()
+
+    expect(hub.getConnection()).toBe("connected")
+    const session = await hub.connect("s1")
+    expect(session.getState().connection).toBe("connected")
+  })
+
+  it("fromTurns 从静态历史构造可直接渲染的完成态会话", () => {
+    const session = AgentSession.fromTurns("shared", [
+      makeTurn({ turn_id: "shared-turn", blocks: [textBlock("分享内容")] }),
+    ])
+
+    expect(session.getState()).toMatchObject({
+      sessionId: "shared",
+      connection: "connected",
+      status: "completed",
+    })
+    expect(session.getState().messages.map((message) => message.content)).toEqual(["分享内容"])
+  })
+
+  it("connect 完成历史加载 + 订阅，turn 事件驱动 messages 更新", async () => {
+    const socket = new FakeSocket()
+    const history = [makeTurn({ turn_id: "h1", sequence: 1, blocks: [textBlock("历史消息")] })]
+    const client = makeClient(socket, { s1: history })
+    const hub = new SessionHub(client)
+
+    const session = await hub.connect("s1")
+    expect(session.getState().connection).toBe("connected")
+    expect(session.getState().messages.map((m) => m.content)).toEqual(["历史消息"])
+    expect(
+      socket.emittedEvents("session:subscribe").some((e) => {
+        return (e.data as { session_id?: string }).session_id === "s1"
+      }),
+    ).toBe(true)
+
+    // turn:start → 立即落地并进入流式状态
+    socket.fire("turn:start", {
+      ...makeTurn({ turn_id: "a1", sequence: 2, status: "streaming", blocks: [textBlock("你")] }),
+      session_id: "s1",
+    })
+    expect(session.getState().isStreaming).toBe(true)
+    expect(session.getState().messages.at(-1)?.content).toBe("你")
+
+    // turn:patch → 批处理（rAF / 33ms setTimeout），不立即生效
+    socket.fire("turn:patch", {
+      ...makePatch(
+        makeTurn({ turn_id: "a1", status: "streaming", blocks: [textBlock("你好，世")] }),
+        3,
+      ),
+      session_id: "s1",
+    })
+    expect(session.getState().messages.at(-1)?.content).toBe("你")
+    await sleep(60)
+    expect(session.getState().messages.at(-1)?.content).toBe("你好，世")
+
+    // turn:end → 立即落地最终内容
+    socket.fire("turn:end", {
+      ...makeTurn({
+        turn_id: "a1",
+        sequence: 2,
+        status: "completed",
+        blocks: [textBlock("你好，世界")],
+      }),
+      session_id: "s1",
+    })
+    expect(session.getState().messages.at(-1)).toMatchObject({
+      content: "你好，世界",
+      status: "completed",
+    })
+  })
+
+  it("回复在历史加载后、加入房间前结束时，通过 resume 终态补齐历史", async () => {
+    const socket = new FakeSocket()
+    let history = [makeTurn({ turn_id: "h1", sequence: 1, blocks: [textBlock("回复了一半")] })]
+    const getSessionTurns = vi.fn(async () => history)
+    const client = {
+      socket: () => socket,
+      ensureVersionCompatible: async () => {},
+      sessions: { getSessionTurns },
+    } as unknown as BladeClient
+
+    socket.beforeAck = (event, data) => {
+      if (event !== "session:subscribe") return
+      expect(data).toMatchObject({ session_id: "s1", resume: true })
+      history = [makeTurn({ turn_id: "h1", sequence: 2, blocks: [textBlock("完整回复")] })]
+      socket.fire("chat:end", { session_id: "s1", status: "completed" })
+    }
+
+    const session = await new SessionHub(client).connect("s1")
+    await vi.waitFor(() => expect(getSessionTurns).toHaveBeenCalledTimes(2))
+
+    expect(session.getState().messages.map((message) => message.content)).toEqual(["完整回复"])
+  })
+
+  it("断线期间远端已完成的新消息会在重连后从权威历史补齐", async () => {
+    const socket = new FakeSocket()
+    let history = [makeTurn({ turn_id: "h1", sequence: 1, blocks: [textBlock("旧消息")] })]
+    const getSessionTurns = vi.fn(async () => history)
+    const client = {
+      socket: () => socket,
+      ensureVersionCompatible: async () => {},
+      sessions: { getSessionTurns },
+    } as unknown as BladeClient
+    const session = await new SessionHub(client).connect("s1")
+    const callsBeforeReconnect = getSessionTurns.mock.calls.length
+
+    history = [
+      ...history,
+      makeTurn({ turn_id: "h2", sequence: 2, blocks: [textBlock("断线期间的新消息")] }),
+    ]
+    socket.fire("disconnect")
+    socket.fire("connect")
+
+    await vi.waitFor(() => {
+      expect(getSessionTurns.mock.calls.length).toBeGreaterThan(callsBeforeReconnect)
+      expect(session.getState().messages.map((message) => message.content)).toContain(
+        "断线期间的新消息",
+      )
+    })
+  })
+
+  it("并发连接同一会话时等待同一次 bootstrap，不提前返回半初始化实例", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const hub = new SessionHub(client)
+
+    const first = hub.connect("s1")
+    const second = hub.connect("s1")
+    const [firstSession, secondSession] = await Promise.all([first, second])
+
+    expect(secondSession).toBe(firstSession)
+    expect(client.sessions.getSessionTurns).toHaveBeenCalledTimes(1)
+    expect(socket.emittedEvents("session:subscribe")).toHaveLength(1)
+  })
+
+  it("bootstrap 失败时驱逐缓存实例，后续 connect 可以重新初始化", async () => {
+    const socket = new FakeSocket()
+    socket.ackErrors["session:subscribe"] = new Error("订阅超时")
+    const client = makeClient(socket)
+    const hub = new SessionHub(client)
+
+    await expect(hub.connect("s1")).rejects.toThrow("订阅超时")
+    expect(hub.peek("s1")).toBeUndefined()
+
+    socket.ackErrors["session:subscribe"] = undefined
+    const retried = await hub.connect("s1")
+    expect(retried.isDisposed).toBe(false)
+    expect(client.sessions.getSessionTurns).toHaveBeenCalledTimes(2)
+  })
+
+  it("首次历史加载失败时保留鉴权错误，不用订阅超时覆盖", async () => {
+    const socket = new FakeSocket()
+    const authError = Object.assign(new Error("未登录"), { status: 401 })
+    const client = makeClient(socket)
+    vi.mocked(client.sessions.getSessionTurns).mockRejectedValueOnce(authError)
+    const hub = new SessionHub(client)
+
+    await expect(hub.connect("s1")).rejects.toBe(authError)
+    expect(hub.peek("s1")).toBeUndefined()
+  })
+
+  it("清理身份时销毁全部缓存会话", async () => {
+    const socket = new FakeSocket()
+    const hub = new SessionHub(makeClient(socket))
+    const first = await hub.connect("s1")
+    const second = await hub.connect("s2")
+
+    hub.disposeAll()
+
+    expect(first.isDisposed).toBe(true)
+    expect(second.isDisposed).toBe(true)
+    expect(hub.peek("s1")).toBeUndefined()
+    expect(hub.peek("s2")).toBeUndefined()
+  })
+
+  it("回放冲突只交给最先注册的交互处理器", async () => {
+    const socket = new FakeSocket()
+    const session = await new SessionHub(makeClient(socket)).connect("s1")
+    const first = vi.fn(({ respond }: AgentSessionEvents["replayMismatch"]) =>
+      respond("keep_replay"),
+    )
+    const second = vi.fn(({ respond }: AgentSessionEvents["replayMismatch"]) =>
+      respond("continue_replay"),
+    )
+    session.on("replayMismatch", first)
+    session.on("replayMismatch", second)
+
+    socket.fire("replay:input_mismatch", {
+      session_id: "s1",
+      actual_message: "新输入",
+      expected_message: "原输入",
+    })
+
+    expect(first).toHaveBeenCalledOnce()
+    expect(second).not.toHaveBeenCalled()
+    expect(socket.emittedEvents("chat:send").at(-1)?.data).toMatchObject({
+      session_id: "s1",
+      replay_decision: "keep_replay",
+    })
+  })
+
+  it("logoutToken 会清空当前身份的会话并断开实时连接", () => {
+    const client = new BladeClient({ baseUrl: "https://blade.example.com" })
+    client.setToken("old-token")
+    const disposeAll = vi.spyOn(client.hub, "disposeAll")
+    const disconnect = vi.spyOn(client.hub, "disconnect")
+
+    client.logoutToken()
+
+    expect(disposeAll).toHaveBeenCalledOnce()
+    expect(disconnect).toHaveBeenCalledOnce()
+  })
+
+  it("rewind 后权威历史为空时清空旧消息", async () => {
+    const socket = new FakeSocket()
+    const turnsBySession = {
+      s1: [makeTurn({ turn_id: "before-rewind", blocks: [textBlock("旧消息")] })],
+    }
+    const client = makeClient(socket, turnsBySession)
+    const session = await new SessionHub(client).connect("s1")
+    expect(session.getState().messages).toHaveLength(1)
+
+    turnsBySession.s1 = []
+    socket.fire("session:rewind", { session_id: "s1", checkpoint_id: "root" })
+    await vi.waitFor(() => expect(session.getState().messages).toHaveLength(0))
+
+    expect(session.getState().turns).toHaveLength(0)
+  })
+
+  it("turn:end 先冲刷 pending patch 再落地（不丢中间态派生事件）", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const hub = new SessionHub(client)
+    const session = await hub.connect("s1")
+
+    socket.fire("turn:start", {
+      ...makeTurn({ turn_id: "a1", sequence: 1, status: "streaming", blocks: [] }),
+      session_id: "s1",
+    })
+    socket.fire("turn:patch", {
+      ...makePatch(makeTurn({ turn_id: "a1", status: "streaming", blocks: [textBlock("部分")] }), 2),
+      session_id: "s1",
+    })
+    // 不等待批处理窗口，直接 turn:end
+    socket.fire("turn:end", {
+      ...makeTurn({ turn_id: "a1", sequence: 3, status: "completed", blocks: [textBlock("最终")] }),
+      session_id: "s1",
+    })
+    expect(session.getState().messages.at(-1)?.content).toBe("最终")
+    // 批处理窗口过后旧 patch 不回退（sequence 去重）
+    await sleep(60)
+    expect(session.getState().messages.at(-1)?.content).toBe("最终")
+  })
+
+  it("多实例隔离：两个 sessionId 各自收各自的事件", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const hub = new SessionHub(client)
+    const s1 = await hub.connect("s1")
+    const s2 = await hub.connect("s2")
+
+    socket.fire("turn:start", {
+      ...makeTurn({ turn_id: "t1", sequence: 1, blocks: [textBlock("给一号")] }),
+      session_id: "s1",
+    })
+    socket.fire("turn:start", {
+      ...makeTurn({ turn_id: "t2", sequence: 1, blocks: [textBlock("给二号")] }),
+      session_id: "s2",
+    })
+
+    expect(s1.getState().messages.map((m) => m.content)).toEqual(["给一号"])
+    expect(s2.getState().messages.map((m) => m.content)).toEqual(["给二号"])
+
+    // 多会话时缺省 session_id 的事件不广播给任何会话
+    socket.fire("turn:start", {
+      ...makeTurn({ turn_id: "t3", sequence: 9, blocks: [textBlock("无主")] }),
+    })
+    expect(s1.getState().messages).toHaveLength(1)
+    expect(s2.getState().messages).toHaveLength(1)
+  })
+
+  it("chat:end 后 isStreaming=false 并触发 chatEnd 语义事件", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const hub = new SessionHub(client)
+    const session = await hub.connect("s1")
+
+    const chatEnd = vi.fn()
+    session.on("chatEnd", chatEnd)
+
+    socket.fire("chat:start", { session_id: "s1" })
+    expect(session.getState().isStreaming).toBe(true)
+    expect(session.getState().status).toBe("running")
+
+    socket.fire("chat:end", { status: "completed", session_id: "s1" })
+    expect(session.getState().isStreaming).toBe(false)
+    expect(session.getState().status).toBe("completed")
+    expect(chatEnd).toHaveBeenCalledTimes(1)
+    expect(chatEnd).toHaveBeenCalledWith({ status: "completed" })
+  })
+
+  it("chat:end status=interrupted 时把 streaming turn 收尾为 interrupted", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const hub = new SessionHub(client)
+    const session = await hub.connect("s1")
+
+    socket.fire("turn:start", {
+      ...makeTurn({
+        turn_id: "a1",
+        sequence: 1,
+        status: "streaming",
+        blocks: [textBlock("跑到一半")],
+        tool_calls: [
+          {
+            id: "tc1",
+            tool_name: "bash:Bash",
+            display_name: "Bash",
+            arguments: "{}",
+            status: "pending",
+          },
+        ],
+      }),
+      session_id: "s1",
+    })
+    socket.fire("chat:end", { status: "interrupted", session_id: "s1" })
+
+    expect(session.getState().status).toBe("interrupted")
+    const message = session.getState().messages.at(-1)
+    expect(message?.status).toBe("interrupted")
+    expect(message?.tool_calls?.[0].status).toBe("cancelled")
+  })
+
+  it("onCommand 收到 tool_bridge block 的指令，重复 turn 数据去重", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const hub = new SessionHub(client)
+    const session = await hub.connect("s1")
+
+    const handler = vi.fn()
+    session.onCommand("map.highlight", handler)
+
+    const bridgeTurn = makeTurn({
+      turn_id: "a1",
+      sequence: 1,
+      status: "completed",
+      blocks: [
+        {
+          type: "tool_bridge",
+          content: { action: "map.highlight", payload: { poi: 7 } },
+          tool_call_id: "tc-bridge",
+        },
+      ],
+    })
+    socket.fire("turn:start", { ...bridgeTurn, session_id: "s1" })
+
+    expect(handler).toHaveBeenCalledTimes(1)
+    expect(handler).toHaveBeenCalledWith({ poi: 7 }, { toolCallId: "tc-bridge" })
+
+    // 同一指令随 turn:end 重复到达 → 去重，不重复触发
+    socket.fire("turn:end", { ...bridgeTurn, session_id: "s1" })
+    expect(handler).toHaveBeenCalledTimes(1)
+  })
+
+  it("onCommand 注册前到达的指令被缓冲补投", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const hub = new SessionHub(client)
+    const session = await hub.connect("s1")
+
+    socket.fire("turn:start", {
+      ...makeTurn({
+        turn_id: "a1",
+        sequence: 1,
+        blocks: [
+          {
+            type: "tool_bridge",
+            content: { action: "chart.render", payload: { rows: 3 } },
+            tool_call_id: "tc1",
+          },
+        ],
+      }),
+      session_id: "s1",
+    })
+
+    const handler = vi.fn()
+    session.onCommand("chart.render", handler)
+    expect(handler).toHaveBeenCalledTimes(1)
+    expect(handler).toHaveBeenCalledWith({ rows: 3 }, { toolCallId: "tc1" })
+  })
+
+  it("send 正常发送：注入乐观 user 消息并 emit chat:send", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const hub = new SessionHub(client)
+    const session = await hub.connect("s1")
+
+    await session.send("你好", { mode: "executing" })
+
+    expect(session.getState().isStreaming).toBe(true)
+    expect(session.getState().messages.at(-1)).toMatchObject({ role: "user", content: "你好" })
+    const sendEvents = socket.emittedEvents("chat:send")
+    expect(sendEvents).toHaveLength(1)
+    expect(sendEvents[0].data).toMatchObject({
+      session_id: "s1",
+      message: "你好",
+      mode: "executing",
+    })
+  })
+
+  it("send 在 isStreaming 时被拒并注入错误消息", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const hub = new SessionHub(client)
+    const session = await hub.connect("s1")
+
+    socket.fire("chat:start", { session_id: "s1" })
+    expect(session.getState().isStreaming).toBe(true)
+
+    await session.send("插不进去的话")
+
+    expect(socket.emittedEvents("chat:send")).toHaveLength(0)
+    const last = session.getState().messages.at(-1)
+    expect(last?.role).toBe("error")
+    expect(last?.content).toContain("尚未结束")
+  })
+
+  it("system:error 置为 failed 并注入错误消息、触发 error 事件", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const hub = new SessionHub(client)
+    const session = await hub.connect("s1")
+
+    const onError = vi.fn()
+    session.on("error", onError)
+
+    socket.fire("chat:start", { session_id: "s1" })
+    socket.fire("system:error", { message: "模型服务不可用", session_id: "s1" })
+
+    expect(session.getState().status).toBe("failed")
+    expect(session.getState().isStreaming).toBe(false)
+    expect(session.getState().errorMessage).toBe("模型服务不可用")
+    expect(session.getState().messages.at(-1)).toMatchObject({
+      role: "error",
+      content: "模型服务不可用",
+    })
+    expect(onError).toHaveBeenCalledWith({ message: "模型服务不可用" })
+  })
+
+  it("subscribe 订阅者在状态变化时收到通知，dispose 后不再接收事件", async () => {
+    const socket = new FakeSocket()
+    const client = makeClient(socket)
+    const hub = new SessionHub(client)
+    const session = await hub.connect("s1")
+
+    const listener = vi.fn()
+    session.subscribe(listener)
+    socket.fire("turn:start", {
+      ...makeTurn({ turn_id: "a1", sequence: 1, blocks: [textBlock("hi")] }),
+      session_id: "s1",
+    })
+    expect(listener).toHaveBeenCalled()
+
+    session.dispose()
+    expect(hub.peek("s1")).toBeUndefined()
+    const countAfterDispose = session.getState().messages.length
+    socket.fire("turn:start", {
+      ...makeTurn({ turn_id: "a2", sequence: 2, blocks: [textBlock("迟到")] }),
+      session_id: "s1",
+    })
+    expect(session.getState().messages).toHaveLength(countAfterDispose)
+    // dispose 时向服务端发退订
+    expect(
+      socket
+        .emittedEvents("session:unsubscribe")
+        .some((e) => (e.data as { session_id?: string }).session_id === "s1"),
+    ).toBe(true)
+  })
+
+  it("session:subscribe 应答 is_running=true 时校准为流式状态", async () => {
+    const socket = new FakeSocket()
+    socket.ackResponses["session:subscribe"] = { ok: true, is_running: true }
+    const client = makeClient(socket)
+    const hub = new SessionHub(client)
+    const session = await hub.connect("s1")
+
+    expect(session.getState().isStreaming).toBe(true)
+    expect(session.getState().status).toBe("running")
+  })
+})
+
+describe("socket 实例被替换（setBaseUrl）", () => {
+  it("换 socket 后重绑监听，事件不会静默丢弃", async () => {
+    const oldSocket = new FakeSocket()
+    let current: FakeSocket = oldSocket
+    // 模拟 BladeClient.setBaseUrl：换掉 socket 实例
+    const client = {
+      socket: () => current,
+      ensureVersionCompatible: async () => {},
+      sessions: {
+        getSessionTurns: vi.fn(async () => []),
+      },
+    } as unknown as BladeClient
+    const hub = new SessionHub(client)
+
+    const session = await hub.connect("s1")
+    oldSocket.fire("connect")
+
+    // 换 socket（等价于 setBaseUrl 内部行为），并通知 hub 重绑
+    const newSocket = new FakeSocket()
+    current = newSocket
+    hub._handleSocketReplaced()
+    newSocket.fire("connect")
+
+    // 新 socket 上的事件必须能到达会话；不重绑的话这里会静默丢弃
+    newSocket.fire("turn:start", {
+      ...makeTurn({
+        turn_id: "t1",
+        sequence: 1,
+        role: "assistant",
+        status: "completed",
+        blocks: [textBlock("换地址后仍然收得到")],
+      }),
+      session_id: "s1",
+    })
+    await sleep(0)
+
+    const texts = session.getState().messages.map((m) => m.content)
+    expect(texts).toContain("换地址后仍然收得到")
+  })
+})
+
+describe("历史里的指令补投", () => {
+  it("重开会话时，历史里的 tool_bridge 指令要能恢复", async () => {
+    const socket = new FakeSocket()
+    // 会话历史里有一条"高亮地图"指令：页面重开后地图应能恢复高亮
+    const history = [
+      makeTurn({
+        turn_id: "t1",
+        sequence: 1,
+        role: "assistant",
+        status: "completed",
+        blocks: [
+          { type: "tool_bridge", tool_call_id: "tc1", content: { action: "map.highlight", payload: { cityIds: ["bj"] } } },
+        ],
+      }),
+    ]
+    const client = makeClient(socket, { s1: history })
+    const hub = new SessionHub(client)
+    const session = await hub.connect("s1")
+
+    // onCommand 在历史加载之后才注册——缓冲必须补投
+    const received: unknown[] = []
+    session.onCommand("map.highlight", (payload) => received.push(payload))
+    await sleep(0)
+
+    expect(received).toEqual([{ cityIds: ["bj"] }])
+  })
+
+  it("同一条历史指令不会因反复补数而重复投递", async () => {
+    const socket = new FakeSocket()
+    const history = [
+      makeTurn({
+        turn_id: "t1",
+        sequence: 1,
+        role: "assistant",
+        status: "completed",
+        blocks: [
+          { type: "tool_bridge", tool_call_id: "tc1", content: { action: "map.highlight", payload: { cityIds: ["bj"] } } },
+        ],
+      }),
+    ]
+    const client = makeClient(socket, { s1: history })
+    const hub = new SessionHub(client)
+    const session = await hub.connect("s1")
+
+    const received: unknown[] = []
+    session.onCommand("map.highlight", (payload) => received.push(payload))
+    await sleep(0)
+
+    // chat:end 会再拉一次历史补数，指令不该被投第二遍
+    socket.fire("chat:end", { session_id: "s1", status: "completed" })
+    await sleep(10)
+
+    expect(received).toHaveLength(1)
+  })
+})

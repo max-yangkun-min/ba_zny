@@ -2,8 +2,8 @@
  * Plays a sequence of MockEvents into the Zustand stores,
  * simulating the turn projection stream for UI development.
  */
-import type { TurnProjection } from "@blade-hq/agent-kit/react"
-import { useChatStore, useSessionStore } from "@blade-hq/agent-kit/react"
+import type { TurnProjection } from "@/agent"
+import { useChatStore, useSessionStore } from "@/agent"
 import type { MockEvent } from "./chat-mock"
 
 const pendingTurns = new Map<string, TurnProjection>()

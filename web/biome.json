@@ -6,8 +6,13 @@
     ],
     "ignore": [
       "**/dist/**",
+      "**/dist-embed/**",
       "**/public/tailwindcss.js",
-      "**/public/fonts/**"
+      "**/public/fonts/**",
+      "e2e-sdk/fixtures/vendor/**",
+      "e2e-sdk/fixtures/sdk/**",
+      "**/public/sdk/**",
+      "**/embed/embed-styles.css"
     ]
   },
   "organizeImports": {

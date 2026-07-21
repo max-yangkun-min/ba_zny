@@ -1,4 +1,4 @@
-import { apiFetchText, sessionsApi, useSessionStore, useUiBridgeStore, useUiStore } from "@blade-hq/agent-kit/react"
+import { apiFetchText, sessionsApi, useSessionStore, useUiBridgeStore, useUiStore } from "@/agent"
 import type { ReactNode } from "react"
 import { useEffect, useState } from "react"
 import { useLocation } from "wouter"

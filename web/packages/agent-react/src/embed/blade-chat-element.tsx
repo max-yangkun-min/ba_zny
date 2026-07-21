@@ -1,0 +1,137 @@
+import { BladeClient, type AgentSession } from "@blade-hq/agent-client"
+import { createElement, type FunctionComponent } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { ChatView } from "../components/ChatView"
+import { BladeProvider } from "../context"
+
+// IIFE 构建时由 tsup 以文本形式内联（见 tsup.embed.config.ts）。
+// embed-styles.css 由 gen-embed-styles.mjs 生成：手写基础样式 + Tailwind
+// 编译出的组件工具类，注入 Shadow DOM 后与宿主页面样式互不干扰。
+// @ts-expect-error 由构建期 loader 处理
+import styleText from "./embed-styles.css"
+
+/** 同一 base-url 共享一个 BladeClient（一条连接、一份鉴权）。 */
+const clientPool = new Map<string, BladeClient>()
+
+function clientFor(baseUrl: string): BladeClient {
+  let client = clientPool.get(baseUrl)
+  if (!client) {
+    client = new BladeClient({ baseUrl })
+    clientPool.set(baseUrl, client)
+  }
+  return client
+}
+
+interface SessionWaiter {
+  resolve: (session: AgentSession) => void
+}
+
+/**
+ * `<blade-chat base-url="https://..." session-id="可选">`
+ *
+ * 纯静态页面的聊天入口：Shadow DOM 内渲染完整 ChatView，
+ * 未登录时组件自带登录引导，不传 session-id 自动建会话。
+ */
+export class BladeChatElement extends HTMLElement {
+  static observedAttributes = ["base-url", "session-id", "model"]
+
+  private root: Root | null = null
+  private shadow: ShadowRoot | null = null
+  private mountPoint: HTMLDivElement | null = null
+
+  /** 当前会话（连接完成后可用）；BladeAgent.getChat() 依赖它。 */
+  session: AgentSession | null = null
+  private sessionWaiters: SessionWaiter[] = []
+  /** 自动创建的会话 id：attribute 变化触发的重渲染要继续用它，避免重复建会话。 */
+  private autoCreatedSessionId: string | null = null
+
+  connectedCallback(): void {
+    if (!this.shadow) {
+      this.shadow = this.attachShadow({ mode: "open" })
+      const style = document.createElement("style")
+      style.textContent = styleText as unknown as string
+      this.shadow.appendChild(style)
+      this.mountPoint = document.createElement("div")
+      this.mountPoint.className = "blade-chat-host"
+      this.shadow.appendChild(this.mountPoint)
+    }
+    this.adoptUserStyles()
+    this.render()
+  }
+
+  /**
+   * 自定义样式口子：<blade-chat> 的直接 <style> 子元素会被拷入 Shadow DOM，
+   * 排在内置样式之后（同优先级时后者胜）。配合内置的 .blade-chat-* 类名
+   * 与 CSS 变量（--primary / --background 等，页面直接对 blade-chat 元素
+   * 设置即可穿透），无需构建工具即可深度定制。
+   */
+  private adoptUserStyles(): void {
+    if (!this.shadow) return
+    for (const styleEl of Array.from(this.querySelectorAll(":scope > style"))) {
+      const clone = document.createElement("style")
+      clone.textContent = styleEl.textContent
+      clone.setAttribute("data-blade-user-style", "")
+      this.shadow.appendChild(clone)
+      styleEl.remove()
+    }
+  }
+
+  disconnectedCallback(): void {
+    // React 卸载会触发 useAgentSession 的清理（延迟归还会话引用）
+    this.root?.unmount()
+    this.root = null
+    this.session = null
+  }
+
+  attributeChangedCallback(): void {
+    if (this.isConnected && this.shadow) this.render()
+  }
+
+  /** 等待会话就绪（页面协作用）。 */
+  waitForSession(): Promise<AgentSession> {
+    if (this.session) return Promise.resolve(this.session)
+    return new Promise((resolve) => {
+      this.sessionWaiters.push({ resolve })
+    })
+  }
+
+  private handleSessionReady = (session: AgentSession): void => {
+    this.session = session
+    const waiters = this.sessionWaiters
+    this.sessionWaiters = []
+    for (const waiter of waiters) waiter.resolve(session)
+    this.dispatchEvent(new CustomEvent("blade-session-ready", { detail: { session } }))
+  }
+
+  private render(): void {
+    const baseUrl = this.getAttribute("base-url")
+    if (!baseUrl || !this.mountPoint) return
+    const sessionId = this.getAttribute("session-id") ?? this.autoCreatedSessionId ?? undefined
+    // model 属性：自动建会话时指定模型（不指定则用后端默认模型）
+    const model = this.getAttribute("model") ?? undefined
+
+    this.root ??= createRoot(this.mountPoint)
+    this.root.render(
+      createElement(
+        // createElement 的 props 参数不含 children，这里以窄化后的组件类型走"第三参传 children"
+        BladeProvider as FunctionComponent<{ client: BladeClient }>,
+        { client: clientFor(baseUrl) },
+        createElement(ChatView, {
+          sessionId,
+          createOptions: model ? { model } : undefined,
+          onSessionCreated: (id: string) => {
+            this.autoCreatedSessionId = id
+            this.dispatchEvent(new CustomEvent("blade-session-created", { detail: { sessionId: id } }))
+          },
+          onSessionReady: this.handleSessionReady,
+        }),
+      ),
+    )
+  }
+}
+
+export function registerBladeChatElement(): void {
+  if (!customElements.get("blade-chat")) {
+    customElements.define("blade-chat", BladeChatElement)
+  }
+}

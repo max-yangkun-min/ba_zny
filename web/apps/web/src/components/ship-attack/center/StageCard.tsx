@@ -1,4 +1,4 @@
-import { MarkdownContent, apiFetchText } from "@blade-hq/agent-kit/react"
+import { MarkdownContent, apiFetchText } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { ChevronDown, ChevronRight, FileText, Layers } from "lucide-react"
 import type { ReactNode } from "react"

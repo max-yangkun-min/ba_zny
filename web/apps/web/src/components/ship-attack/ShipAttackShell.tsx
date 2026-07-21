@@ -1,4 +1,4 @@
-import { WhatIfQuoteProvider } from "@blade-hq/agent-kit/chat"
+import { WhatIfQuoteProvider } from "@/agent/components/chat"
 import { useCallback, useState } from "react"
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
 import { CenterPanel } from "./center/CenterPanel"

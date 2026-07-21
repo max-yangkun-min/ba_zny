@@ -1,6 +1,6 @@
 import { create } from "zustand"
 import { load as parseYamlDocument } from "js-yaml"
-import { LayoutType } from "@blade-hq/agent-kit/react"
+import { LayoutType } from "@/agent"
 import {
   detectSolutionRoot,
   ensureSolutionRootForSave,

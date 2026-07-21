@@ -1,0 +1,43 @@
+import { describe, expect, it, vi } from "vitest"
+import { BladeClient } from "../src/blade-client"
+
+describe("BladeClient 鉴权通道", () => {
+  it("仅 socket 持有短期 token 时，REST 401 仍通过 cookie 刷新后重试", async () => {
+    let apiAttempts = 0
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith("/api/auth/refresh")) return new Response(null, { status: 204 })
+      apiAttempts += 1
+      const headers = new Headers(init?.headers)
+      expect(headers.has("authorization")).toBe(false)
+      return new Response(null, { status: apiAttempts === 1 ? 401 : 204 })
+    })
+    const client = new BladeClient({
+      baseUrl: "https://blade.example.com",
+      token: () => null,
+      socketToken: () => "cookie-socket-token",
+      fetchImpl,
+    })
+
+    const response = await client.fetch("GET", "/api/sessions")
+
+    expect(response.status).toBe(204)
+    expect(fetchImpl).toHaveBeenCalledTimes(3)
+  })
+
+  it("后端地址变化并替换 socket 时通知高级集成层", () => {
+    const client = new BladeClient({ baseUrl: "https://old.example.com" })
+    const disposeAll = vi.spyOn(client.hub, "disposeAll")
+    const oldSocket = client.socket()
+    let replacement: ReturnType<BladeClient["socket"]> | null = null
+    client.onSocketReplaced(() => {
+      replacement = client.socket()
+    })
+
+    client.setBaseUrl("https://new.example.com")
+
+    expect(disposeAll).toHaveBeenCalledOnce()
+    expect(replacement).not.toBeNull()
+    expect(replacement).not.toBe(oldSocket)
+  })
+})

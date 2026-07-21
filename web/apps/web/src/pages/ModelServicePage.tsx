@@ -1,5 +1,5 @@
 import { ModelConfigPanel } from "@/components/settings/ModelConfigPanel"
-import { useAuthStore } from "@blade-hq/agent-kit/react"
+import { useAuthStore } from "@/agent"
 import { ArrowLeft, ShieldCheck } from "lucide-react"
 import { Redirect, useLocation } from "wouter"
 

@@ -1,4 +1,4 @@
-import { apiFetch, sessionsApi, useSessionStore } from "@blade-hq/agent-kit/react"
+import { apiFetch, sessionsApi, useSessionStore } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { useEffect, useMemo } from "react"
 import { Redirect, useParams } from "wouter"

@@ -1,0 +1,528 @@
+import type { BackgroundTask } from "../schemas/background"
+import type { TurnProjection } from "../schemas/projection"
+import type { SessionDetail, SessionInfo, TemplateId } from "../schemas/session"
+import type { Task } from "../schemas/task"
+import type { BladeClient, UploadProgress } from "../blade-client"
+import type { AgentSession } from "../session/agent-session"
+import type { SessionProfile } from "../types/sdk-profile"
+import { projectHistory, type RawHistoryEntry } from "../shared/projection"
+
+export interface CreateSessionRequest {
+  intent?: string
+  template_id?: TemplateId
+  solution_id?: string
+  biz_role_id?: string | null
+  primary_skill_id?: string | null
+  model?: string | null
+  enable_thinking?: boolean | null
+  memory_enabled?: boolean | null
+  env?: Record<string, string>
+  disable_tools?: string[] | null
+  session_solution_asset_id?: string | null
+  compaction_ratio?: number | null
+  runtime_type?: "sandbox" | "daemon" | null
+  daemon_id?: string | null
+}
+
+export interface CheckpointNode {
+  id: string
+  parent_id: string | null
+  content_preview: string
+  content: string
+  timestamp: string
+}
+
+export type ContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string; detail?: string } }
+
+export interface HistoryNode {
+  id: string
+  parent_id: string | null
+  kind: string
+  role: string
+  timestamp: string
+  preview: string
+  content: string | ContentPart[]
+  tool_calls: Array<{
+    id?: string
+    type?: string
+    function?: { name?: string; arguments?: string }
+  }> | null
+  usage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null
+  total_tokens: number
+  token_diff: number
+  is_deprecated: boolean
+  loop_name: string
+}
+
+export interface SessionHistory {
+  nodes: HistoryNode[]
+  active_branch: string | null
+  branches: string[]
+  system_prompt_tokens?: number | null
+  tools_tokens?: number | null
+  tokenizer_model?: string | null
+}
+
+export interface TokenizeResult {
+  model: string
+  prompt_tokens: number
+  prompt: string
+}
+
+export interface PaginatedSessionsResult {
+  items: SessionInfo[]
+  total: number
+  limit: number
+  offset: number
+  content_match_truncated?: boolean
+}
+
+interface ListSessionsPageParams {
+  limit: number
+  offset: number
+  template_id_prefix?: string
+  solution_id?: string
+  q?: string
+}
+
+export interface SkillDevSession {
+  session: SessionInfo
+  skill_id: string
+  display_name: string
+  skill_description: string
+}
+
+export interface ShareLinkResult {
+  token: string
+  url: string
+  expires_at: string | null
+}
+
+export interface SessionContextStats {
+  tokens_used: number
+  context_window: number
+  compaction_ratio: number
+}
+
+export interface FileEntry {
+  name: string
+  path: string
+  is_dir: boolean
+  created_at: number
+  tags?: string[]
+}
+
+export type UploadFileEntry = File | { file: File; name: string }
+
+export interface UploadFilesOptions {
+  onProgress?: (progress: UploadProgress) => void
+}
+
+export interface ImportPreviewSkill {
+  name: string
+  description: string
+  path: string
+}
+
+export interface ImportPreviewScenario {
+  scenario?: { name?: string }
+  skills?: string[]
+  preview_urls?: string[]
+  init_script?: string
+  generated_at?: string
+}
+
+export interface ImportPreview {
+  user_messages: string[]
+  turn_count: number
+  skills: ImportPreviewSkill[]
+  scenario: ImportPreviewScenario | null
+}
+
+function toCreateSessionPayload(request: CreateSessionRequest) {
+  return {
+    intent: request.intent ?? "",
+    template_id: request.template_id,
+    solution_id: request.solution_id,
+    biz_role_id: request.biz_role_id ?? null,
+    model: request.model ?? null,
+    enable_thinking: request.enable_thinking ?? null,
+    memory_enabled: request.memory_enabled ?? null,
+    primary_skill_id: request.primary_skill_id ?? null,
+    env: request.env,
+    disable_tools: request.disable_tools ?? null,
+    session_solution_asset_id: request.session_solution_asset_id ?? null,
+    compaction_ratio: request.compaction_ratio ?? null,
+    ...(request.runtime_type ? { runtime_type: request.runtime_type } : {}),
+    ...(request.daemon_id ? { daemon_id: request.daemon_id } : {}),
+  }
+}
+
+export class SessionsResource {
+  constructor(private client: BladeClient) {}
+
+  /**
+   * 连接一个已存在的会话，返回实时会话对象 AgentSession
+   * （自动完成历史加载、Socket.IO 订阅、断线重连补数）。
+   */
+  connect(sessionId: string): Promise<AgentSession> {
+    return this.client.hub.connect(sessionId)
+  }
+
+  /** 创建新会话并直接连接，返回可收发消息的 AgentSession。 */
+  async create(request: CreateSessionRequest = {}): Promise<AgentSession> {
+    // 先握手再建会话：否则会在旧 Server 上留下一个永远连不上的空会话。
+    await this.client.ensureVersionCompatible()
+    const { session_id } = await this.createSessionWithRequest(request)
+    return this.connect(session_id)
+  }
+
+  private fetchSessionsPage({
+    limit,
+    offset,
+    template_id_prefix,
+    solution_id,
+    q,
+  }: ListSessionsPageParams): Promise<PaginatedSessionsResult> {
+    const searchParams = new URLSearchParams()
+    searchParams.set("limit", String(limit))
+    searchParams.set("offset", String(offset))
+    if (template_id_prefix) searchParams.set("template_id_prefix", template_id_prefix)
+    if (solution_id) searchParams.set("solution_id", solution_id)
+    const trimmedQuery = q?.trim()
+    if (trimmedQuery) searchParams.set("q", trimmedQuery)
+    return this.client.json("GET", `/api/sessions?${searchParams.toString()}`)
+  }
+
+  async listSessions(template_id_prefix?: string, solution_id?: string): Promise<SessionInfo[]> {
+    const pageSize = 100
+    const sessions: SessionInfo[] = []
+    let offset = 0
+    while (true) {
+      const page = await this.fetchSessionsPage({ limit: pageSize, offset, template_id_prefix, solution_id })
+      sessions.push(...page.items)
+      if (sessions.length >= page.total || page.items.length === 0) return sessions
+      offset += page.items.length
+    }
+  }
+
+  listSessionsPaginated(params: {
+    limit: number
+    offset: number
+    template_id_prefix?: string
+    solution_id?: string
+    q?: string
+  }): Promise<PaginatedSessionsResult> {
+    return this.fetchSessionsPage(params)
+  }
+
+  listSessionsWithSkillData(): Promise<SkillDevSession[]> {
+    return this.client.json("GET", "/api/sessions/with-skill-data")
+  }
+
+  createSession(
+    intent?: string,
+    template_id?: TemplateId,
+    primary_skill_id?: string | null,
+  ): Promise<{ session_id: string }> {
+    return this.createSessionWithRequest({ intent, template_id, primary_skill_id })
+  }
+
+  createSessionWithRequest(request: CreateSessionRequest): Promise<{ session_id: string }> {
+    return this.client.json("POST", "/api/sessions", toCreateSessionPayload(request))
+  }
+
+  createWithProfile(params: {
+    intent: string
+    profile: SessionProfile
+  }): Promise<{ session_id: string }> {
+    const { intent, profile } = params
+    return this.createSessionWithRequest({
+      intent,
+      ...profileToCreateSessionRequest(profile),
+    })
+  }
+
+  getSession(sessionId: string, init?: RequestInit): Promise<SessionDetail> {
+    return this.client.jsonFromInit(`/api/sessions/${sessionId}`, init)
+  }
+
+  updateSession(sessionId: string, payload: { intent?: string }): Promise<SessionDetail> {
+    return this.client.json("PATCH", `/api/sessions/${sessionId}`, payload)
+  }
+
+  setSessionEnv(sessionId: string, env: Record<string, string>): Promise<SessionDetail> {
+    return this.client.json("PUT", `/api/sessions/${sessionId}/env`, { env })
+  }
+
+  pinSession(sessionId: string, pinned: boolean): Promise<SessionInfo> {
+    return this.client.json("PATCH", `/api/sessions/${sessionId}/pin`, { pinned })
+  }
+
+  startReplaySession(sourceSessionId: string, speed: 1 | 2 | 5 = 5): Promise<{ session_id: string }> {
+    return this.client.json("POST", `/api/sessions/${sourceSessionId}/replay`, { speed })
+  }
+
+  updateReplaySession(
+    sessionId: string,
+    payload: { speed?: 1 | 2 | 5; status?: "autonomous" },
+  ): Promise<{ replay_state: SessionInfo["replay_state"] }> {
+    return this.client.json("PATCH", `/api/sessions/${sessionId}/replay`, payload)
+  }
+
+  updateSharing(sessionId: string, shared: boolean): Promise<{ shared: boolean }> {
+    return this.client.json("PATCH", `/api/sessions/${sessionId}/sharing`, { shared })
+  }
+
+  updateSessionMemory(sessionId: string, memoryEnabled: boolean): Promise<{ memory_enabled: boolean }> {
+    return this.client.json("PATCH", `/api/sessions/${sessionId}/memory`, {
+      memory_enabled: memoryEnabled,
+    })
+  }
+
+  createShare(sessionId: string): Promise<ShareLinkResult> {
+    return this.client.json("POST", `/api/sessions/${sessionId}/share`, {})
+  }
+
+  revokeShare(sessionId: string, token: string): Promise<{ revoked: boolean }> {
+    return this.client.json("DELETE", `/api/sessions/${sessionId}/share/${encodeURIComponent(token)}`)
+  }
+
+  async getSharedSession(token: string): Promise<TurnProjection[]> {
+    const entries = await this.client.jsonFromInit<RawHistoryEntry[]>(`/api/share/${encodeURIComponent(token)}`, {
+      credentials: "omit",
+      headers: { Accept: "application/json" },
+    })
+    return projectHistory(entries)
+  }
+
+  getSessionTasks(sessionId: string): Promise<Task[]> {
+    return this.client.json("GET", `/api/sessions/${sessionId}/tasks`)
+  }
+
+  async getSessionTurns(sessionId: string): Promise<TurnProjection[]> {
+    const entries = await this.client.json<RawHistoryEntry[]>(
+      "GET",
+      `/api/sessions/${sessionId}/messages`,
+    )
+    return projectHistory(entries)
+  }
+
+  getSessionContextStats(sessionId: string, init?: RequestInit): Promise<SessionContextStats> {
+    return this.client.jsonFromInit(`/api/sessions/${sessionId}/context-stats`, init)
+  }
+
+  getSessionHistory(sessionId: string, init?: RequestInit): Promise<SessionHistory> {
+    return this.client.jsonFromInit(`/api/sessions/${sessionId}/history`, init)
+  }
+
+  tokenizePrompt(prompt: string, model?: string): Promise<TokenizeResult> {
+    return this.client.json("POST", "/api/sessions/tokenize/prompt", { prompt, model })
+  }
+
+  tokenizeMessages(
+    messages: Array<Record<string, unknown>>,
+    options?: {
+      model?: string
+      add_generation_prompt?: boolean
+      enable_thinking?: boolean | null
+      tools?: Array<Record<string, unknown>>
+    },
+  ): Promise<TokenizeResult> {
+    return this.client.json("POST", "/api/sessions/tokenize/messages", {
+      messages,
+      model: options?.model,
+      add_generation_prompt: options?.add_generation_prompt ?? true,
+      enable_thinking: options?.enable_thinking ?? null,
+      tools: options?.tools ?? null,
+    })
+  }
+
+  getSessionCheckpoints(
+    sessionId: string,
+    init?: RequestInit,
+  ): Promise<{ nodes: CheckpointNode[]; leaf_id: string | null }> {
+    return this.client.jsonFromInit(`/api/sessions/${sessionId}/checkpoints`, init)
+  }
+
+  checkoutSession(
+    sessionId: string,
+    checkpointId: string,
+    position: "before" | "turn_end",
+    mode?: "both" | "conversation" | "code",
+    linear?: boolean,
+  ): Promise<{
+    id: string
+    content: string
+    position: string
+    mode?: string
+    files_restored?: boolean
+    linear?: boolean
+  }> {
+    return this.client.json("POST", `/api/sessions/${sessionId}/checkout`, {
+      checkpoint_id: checkpointId,
+      position,
+      ...(mode ? { mode } : {}),
+      ...(linear ? { linear } : {}),
+    })
+  }
+
+  async rewindSession(sessionId: string, checkpointId: string): Promise<{ id: string; content: string }> {
+    const result = await this.checkoutSession(sessionId, checkpointId, "before")
+    return { id: result.id, content: result.content }
+  }
+
+  switchBranch(sessionId: string, checkpointId: string): Promise<{ id: string; leaf_id: string }> {
+    return this.client.json("POST", `/api/sessions/${sessionId}/switch-branch`, {
+      checkpoint_id: checkpointId,
+    })
+  }
+
+  deleteSession(sessionId: string): Promise<{ deleted: boolean }> {
+    return this.client.json("DELETE", `/api/sessions/${sessionId}`)
+  }
+
+  listBackgroundTasks(sessionId: string, init?: RequestInit): Promise<BackgroundTask[]> {
+    return this.client.jsonFromInit(`/api/sessions/${sessionId}/background-tasks`, init)
+  }
+
+  getBackgroundTask(
+    sessionId: string,
+    taskId: string,
+    tail = 100,
+    init?: RequestInit,
+  ): Promise<BackgroundTask> {
+    return this.client.jsonFromInit(`/api/sessions/${sessionId}/background-tasks/${taskId}?tail=${tail}`, init)
+  }
+
+  stopBackgroundTask(
+    sessionId: string,
+    taskId: string,
+  ): Promise<{ message: string; task?: BackgroundTask | null }> {
+    return this.client.json("POST", `/api/sessions/${sessionId}/background-tasks/${taskId}/stop`)
+  }
+
+
+  probeSessionUrl(sessionId: string, url: string): Promise<{ reachable: boolean }> {
+    return this.client.json(
+      "GET",
+      `/api/sessions/${sessionId}/probe-url?url=${encodeURIComponent(url)}`,
+    )
+  }
+
+  listDir(sessionId: string, dirPath: string): Promise<FileEntry[]> {
+    return this.client.json("GET", `/api/sessions/${sessionId}/ls/${encodeURIComponent(dirPath)}`)
+  }
+
+  async uploadFiles(
+    sessionId: string,
+    dirPath: string,
+    files: FileList | File[] | UploadFileEntry[],
+    options: UploadFilesOptions = {},
+  ): Promise<{ uploaded: string[]; failed: string[] }> {
+    const formData = new FormData()
+    const entries = Array.from(files).map((f) =>
+      f instanceof File ? { file: f, name: f.name } : (f as { file: File; name: string }),
+    )
+    for (const entry of entries) {
+      formData.append("files", entry.file, entry.name)
+    }
+    // webkitdirectory 选择的文件带 webkitRelativePath；拖入的文件夹把相对路径放在 name 里。
+    // 任一形式包含目录分隔符时都发送 paths，供服务端重建目录结构。
+    const relativePaths = entries.map((e) => e.file.webkitRelativePath || e.name)
+    if (relativePaths.some((p) => p.includes("/"))) {
+      formData.append("paths", JSON.stringify(relativePaths))
+    }
+    const response = await this.client.formData(
+      "POST",
+      `/api/sessions/${sessionId}/upload/${encodeURIComponent(dirPath)}`,
+      formData,
+      { expectOk: false, onUploadProgress: options.onProgress },
+    )
+    return response.json()
+  }
+
+  async deleteFile(sessionId: string, filePath: string): Promise<void> {
+    await this.client.json("DELETE", `/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}`)
+  }
+
+  writeFile(sessionId: string, filePath: string, content: string): Promise<{ success: boolean }> {
+    return this.client.json("PUT", `/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}`, {
+      content,
+    })
+  }
+
+  renameFile(sessionId: string, filePath: string, newName: string): Promise<{ path: string }> {
+    return this.client.json("POST", `/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}/rename`, {
+      new_name: newName,
+    })
+  }
+
+  copyFile(sessionId: string, filePath: string): Promise<{ path: string }> {
+    return this.client.json("POST", `/api/sessions/${sessionId}/files/${encodeURIComponent(filePath)}/copy`)
+  }
+
+  shareFile(
+    sessionId: string,
+    sourcePath: string,
+    linkName?: string,
+    shareFolder?: string,
+  ): Promise<{ path: string; target: string }> {
+    return this.client.json("POST", `/api/sessions/${sessionId}/share-file`, {
+      source_path: sourcePath,
+      link_name: linkName ?? "",
+      share_folder: shareFolder ?? "",
+    })
+  }
+
+  getDownloadDirUrl(sessionId: string, dirPath: string): string {
+    return this.client.buildAuthedUrl(`/api/sessions/${sessionId}/download-dir/${encodeURIComponent(dirPath)}`)
+  }
+
+  async exportSession(sessionId: string): Promise<void> {
+    await this.getSession(sessionId)
+    const a = document.createElement("a")
+    a.href = this.client.buildAuthedUrl(`/api/sessions/${sessionId}/export`)
+    a.download = `${sessionId}.zip`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+  }
+
+  async previewImport(file: File): Promise<ImportPreview> {
+    const form = new FormData()
+    form.append("file", file)
+    const res = await this.client.formData("POST", "/api/sessions/preview-import", form)
+    return res.json()
+  }
+
+  async importSession(
+    file: File,
+    name?: string,
+    solutionId?: string | null,
+  ): Promise<{ session_id: string }> {
+    const form = new FormData()
+    form.append("file", file)
+    if (name) form.append("name", name)
+    if (solutionId) form.append("solution_id", solutionId)
+    const res = await this.client.formData("POST", "/api/sessions/import", form)
+    return res.json()
+  }
+}
+
+function profileToCreateSessionRequest(profile: SessionProfile): CreateSessionRequest {
+  const solution = profile.solution
+  return {
+    solution_id: solution?.kind === "existing" ? solution.solutionId : undefined,
+    session_solution_asset_id: solution?.kind === "prepared" ? solution.assetId : undefined,
+    biz_role_id: solution?.bizRoleId ?? null,
+    model: profile.model ?? null,
+    compaction_ratio: profile.compactionRatio ?? null,
+    enable_thinking: profile.enableThinking ?? null,
+    memory_enabled: profile.memoryEnabled ?? null,
+    disable_tools: profile.disableTools ?? null,
+    env: profile.env,
+  }
+}

@@ -1,0 +1,291 @@
+import type { AskUserAnswerData, ChatMessage } from "@blade-hq/agent-client"
+import { isHiddenInternalMessage } from "@blade-hq/agent-client"
+import { ChevronDown, Layers, Lightbulb, MessageSquare } from "lucide-react"
+import { useEffect, useMemo, useRef, type ReactNode } from "react"
+import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom"
+import { cn } from "../lib/utils"
+import { AssistantTurnBlock } from "./AssistantTurnBlock"
+import { RenderErrorBoundary } from "./RenderErrorBoundary"
+import type { ToolCallRenderer } from "./ToolCallBlock"
+import {
+  ErrorMessageBlock,
+  UserMessageBubble,
+  isErrorMessage,
+  isUserMessage,
+} from "./UserMessageBubble"
+
+type RenderBlock =
+  | { type: "message"; message: ChatMessage; key: string }
+  | { type: "assistant_turn"; messages: ChatMessage[]; key: string; isStreaming: boolean }
+  | { type: "compaction"; key: string }
+  | { type: "planning_divider"; kind: "enter" | "exit"; key: string }
+
+function parseModeChange(message: ChatMessage): { from: string; to: string } | null {
+  if (message.kind !== "mode_change" || typeof message.content !== "string") {
+    return null
+  }
+  try {
+    const parsed = JSON.parse(message.content) as { from?: unknown; to?: unknown }
+    if (typeof parsed.from === "string" && typeof parsed.to === "string") {
+      return { from: parsed.from, to: parsed.to }
+    }
+  } catch {}
+  return null
+}
+
+function getPlanningDividerKind(message: ChatMessage): "enter" | "exit" | null {
+  const modeChange = parseModeChange(message)
+  if (modeChange?.to === "planning") return "enter"
+  if (modeChange?.from === "planning") return "exit"
+  return null
+}
+
+function getMessageResetSignature(messages: ChatMessage[]): string {
+  return messages
+    .map((message) => {
+      const contentSize =
+        typeof message.content === "string" ? message.content.length : message.content.length
+      const toolSignature =
+        message.tool_calls
+          ?.map((toolCall) => `${toolCall.id}:${toolCall.status ?? ""}`)
+          .join(",") ?? ""
+      return [
+        message.entry_id ?? message.timestamp ?? message.role,
+        message.status ?? "",
+        contentSize,
+        toolSignature,
+      ].join(":")
+    })
+    .join("|")
+}
+
+interface Props {
+  messages: ChatMessage[]
+  isStreaming: boolean
+  sessionStatus?: string
+  askAnswers?: Record<string, AskUserAnswerData>
+  onAnswer?: (answer: string, toolCallId: string, answerData: AskUserAnswerData) => void
+  toolCallRenderer?: ToolCallRenderer
+  emptyState?: ReactNode
+  className?: string
+}
+
+/**
+ * 消息列表：use-stick-to-bottom 自动滚动 + 按轮次分组渲染。
+ * 相比第一方版本去掉了轮次导航栏、吸顶状态条与规划摘要卡片。
+ */
+export function MessageList({
+  messages,
+  isStreaming,
+  sessionStatus,
+  askAnswers,
+  onAnswer,
+  toolCallRenderer,
+  emptyState,
+  className,
+}: Props) {
+  const renderBlocks = useMemo(() => {
+    const visible = messages.filter((message) => {
+      if ((message.loop_name ?? "root") !== "root") return false
+      if (isHiddenInternalMessage(message)) return false
+      if (message.kind === "compaction") return true
+      return message.role !== "tool" || getPlanningDividerKind(message) !== null
+    })
+
+    const blocks: RenderBlock[] = []
+    let assistantBuffer: ChatMessage[] = []
+    let assistantTurnCount = 0
+
+    const flushAssistant = () => {
+      if (assistantBuffer.length === 0) return
+      assistantTurnCount += 1
+      const first = assistantBuffer[0]
+      blocks.push({
+        type: "assistant_turn",
+        messages: assistantBuffer,
+        key: first.entry_id ?? `assistant-${assistantTurnCount}`,
+        isStreaming: assistantBuffer.some((message) => message.status === "streaming"),
+      })
+      assistantBuffer = []
+    }
+
+    for (const message of visible) {
+      const dividerKind = getPlanningDividerKind(message)
+      if (dividerKind) {
+        flushAssistant()
+        blocks.push({
+          type: "planning_divider",
+          kind: dividerKind,
+          key: message.entry_id ?? `${dividerKind}-${blocks.length}`,
+        })
+        continue
+      }
+
+      if (message.kind === "compaction") {
+        flushAssistant()
+        blocks.push({ type: "compaction", key: message.entry_id ?? `compaction-${blocks.length}` })
+        continue
+      }
+
+      if (message.role === "assistant") {
+        assistantBuffer.push(message)
+        continue
+      }
+
+      flushAssistant()
+      blocks.push({
+        type: "message",
+        message,
+        key: message.entry_id ?? `${message.role}-${blocks.length}`,
+      })
+    }
+
+    flushAssistant()
+
+    // 流式中但最后一块还是用户消息：补一个空的助手轮占位，立即出现"正在生成"
+    const last = blocks[blocks.length - 1]
+    if (isStreaming) {
+      if (last?.type === "assistant_turn") {
+        last.isStreaming = true
+      } else if (last?.type === "message" && isUserMessage(last.message)) {
+        blocks.push({
+          type: "assistant_turn",
+          messages: [
+            {
+              role: "assistant",
+              content: "",
+              entry_id: `pending-assistant-${last.key}`,
+              status: "streaming",
+              loop_name: "root",
+            },
+          ],
+          key: `pending-assistant-${last.key}`,
+          isStreaming: true,
+        })
+      }
+    }
+
+    return blocks
+  }, [messages, isStreaming])
+
+  return (
+    <div className={cn("blade-chat-messages relative min-h-0 flex-1", className)}>
+      <StickToBottom className="h-full overflow-y-hidden" initial="instant" resize="instant">
+        <StickToBottom.Content className="px-5 pb-7 pt-8 sm:px-10 sm:pt-10">
+          <div className="blade-chat-messages-content mx-auto max-w-[748px]">
+            <div className="flex min-w-0 flex-col gap-9">
+              {renderBlocks.length === 0
+                ? (emptyState ?? (
+                    <div className="flex flex-col items-center justify-center gap-3 py-24 text-[hsl(var(--muted-foreground))]">
+                      <MessageSquare size={40} strokeWidth={1.5} />
+                      <span className="text-base font-medium">开始对话</span>
+                      <span className="text-sm opacity-60">在下方输入消息开始聊天</span>
+                    </div>
+                  ))
+                : renderBlocks.map((block) => {
+                    if (block.type === "message") {
+                      return (
+                        <div key={block.key} data-entry-id={block.message.entry_id}>
+                          {isUserMessage(block.message) ? (
+                            <UserMessageBubble message={block.message} />
+                          ) : isErrorMessage(block.message) ? (
+                            <ErrorMessageBlock message={block.message} />
+                          ) : null}
+                        </div>
+                      )
+                    }
+
+                    if (block.type === "assistant_turn") {
+                      return (
+                        <div key={block.key} data-entry-id={block.messages[0]?.entry_id}>
+                          <RenderErrorBoundary
+                            label="助手消息"
+                            details={block.key}
+                            resetKey={getMessageResetSignature(block.messages)}
+                          >
+                            <AssistantTurnBlock
+                              messages={block.messages}
+                              isStreaming={block.isStreaming}
+                              askAnswers={askAnswers}
+                              onAnswer={onAnswer}
+                              sessionStatus={sessionStatus}
+                              toolCallRenderer={toolCallRenderer}
+                            />
+                          </RenderErrorBoundary>
+                        </div>
+                      )
+                    }
+
+                    if (block.type === "compaction") {
+                      return (
+                        <div
+                          key={block.key}
+                          className="flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]"
+                        >
+                          <Layers size={12} />
+                          <span>上下文已压缩</span>
+                        </div>
+                      )
+                    }
+
+                    return <PlanningDivider key={block.key} kind={block.kind} />
+                  })}
+
+              {sessionStatus === "interrupted" && !isStreaming ? (
+                <div className="flex">
+                  <div className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.12em] text-amber-300">
+                    已中断
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </StickToBottom.Content>
+        <AutoScrollOnUserSend userMessageCount={messages.filter((m) => isUserMessage(m)).length} />
+        <ScrollToBottomButton />
+      </StickToBottom>
+    </div>
+  )
+}
+
+/** 用户每发一条消息就滚到底部；流式期间用户向上翻阅历史则不打扰。 */
+function AutoScrollOnUserSend({ userMessageCount }: { userMessageCount: number }) {
+  const { scrollToBottom } = useStickToBottomContext()
+  const previousCountRef = useRef(userMessageCount)
+  useEffect(() => {
+    if (userMessageCount > previousCountRef.current) {
+      scrollToBottom("instant")
+    }
+    previousCountRef.current = userMessageCount
+  }, [userMessageCount, scrollToBottom])
+  return null
+}
+
+function ScrollToBottomButton() {
+  const { isAtBottom, scrollToBottom } = useStickToBottomContext()
+  if (isAtBottom) return null
+
+  return (
+    <button
+      type="button"
+      onClick={() => scrollToBottom()}
+      className="absolute bottom-4 right-4 flex items-center gap-1 rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3 py-1.5 text-xs text-[hsl(var(--muted-foreground))] shadow-lg transition-colors hover:bg-[hsl(var(--accent))] hover:text-[hsl(var(--foreground))]"
+    >
+      <ChevronDown size={14} />
+      <span>滚动到底部</span>
+    </button>
+  )
+}
+
+function PlanningDivider({ kind }: { kind: "enter" | "exit" }) {
+  return (
+    <div className="flex items-center gap-3 py-1">
+      <div className="h-px flex-1 bg-gradient-to-r from-transparent via-amber-400/40 to-transparent" />
+      <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 text-[11px] text-amber-300">
+        <Lightbulb size={12} />
+        <span>{kind === "enter" ? "进入规划模式" : "规划完成"}</span>
+      </div>
+      <div className="h-px flex-1 bg-gradient-to-r from-transparent via-amber-400/40 to-transparent" />
+    </div>
+  )
+}

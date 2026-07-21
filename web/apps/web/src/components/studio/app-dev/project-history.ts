@@ -1,4 +1,4 @@
-import { isHiddenInternalMessage } from "@blade-hq/agent-kit/react"
+import { isHiddenInternalMessage } from "@/agent"
 
 interface HistoryTurn {
   blocks?: Array<{ type: string; content: unknown }>

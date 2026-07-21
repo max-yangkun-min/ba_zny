@@ -1,0 +1,78 @@
+import type { BladeClient } from "@blade-hq/agent-client"
+
+export type ComputerUpgradeReason =
+  | "no_container"
+  | "no_target"
+  | "current_latest"
+  | "up_to_date"
+  | "upgrade_available"
+
+export interface ComputerUpgradeStatusResponse {
+  upgrade_available: boolean
+  reason: ComputerUpgradeReason
+  current_version: string | null
+  target_version: string | null
+}
+
+export interface UpgradeComputerResponse {
+  target_version: string | null
+  previous_version: string | null
+  removed_containers: number
+  removed_volume: boolean
+  cleared_memo: number
+}
+
+export class UserPreferencesResource {
+  constructor(private client: BladeClient) {}
+
+  async getUserPreference(key: string): Promise<string | null> {
+    const response = await this.client.json<{ value: string | null }>(
+      "GET",
+      `/api/user/preferences/${encodeURIComponent(key)}`,
+    )
+    return response.value
+  }
+
+  async setUserPreference(key: string, value: string): Promise<void> {
+    await this.client.json<{ value: string }>(
+      "PUT",
+      `/api/user/preferences/${encodeURIComponent(key)}`,
+      { value },
+    )
+  }
+
+  async getPersistentDefault(): Promise<boolean> {
+    const response = await this.client.json<{ value: string | null }>(
+      "GET",
+      "/api/users/me/preferences/sandbox.persistent_default",
+    )
+    return response.value === "true"
+  }
+
+  async setPersistentDefault(value: boolean): Promise<void> {
+    await this.client.json<{ value: string }>(
+      "PUT",
+      "/api/users/me/preferences/sandbox.persistent_default",
+      { value: value ? "true" : "false" },
+    )
+  }
+
+  async resetComputer(): Promise<void> {
+    await this.client.json("POST", "/api/users/me/reset-computer", {})
+  }
+
+  async getComputerUpgradeStatus(): Promise<ComputerUpgradeStatusResponse> {
+    return await this.client.json<ComputerUpgradeStatusResponse>(
+      "GET",
+      "/api/users/me/computer-upgrade",
+    )
+  }
+
+  async upgradeComputer(): Promise<UpgradeComputerResponse> {
+    return await this.client.json<UpgradeComputerResponse>(
+      "POST",
+      "/api/users/me/upgrade-computer",
+      {},
+    )
+  }
+}

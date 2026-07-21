@@ -1,5 +1,5 @@
-import type { SessionInfo, Solution, SolutionAppUiConfig, MessageContent, MessageContentPart } from "@blade-hq/agent-kit/react"
-import { getSocket, useSessionStore, useUiStore } from "@blade-hq/agent-kit/react"
+import type { SessionInfo, Solution, SolutionAppUiConfig, MessageContent, MessageContentPart } from "@/agent"
+import { getSocket, useSessionStore, useUiStore } from "@/agent"
 import { useEffect, useMemo, useRef } from "react"
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
 import { FileTree } from "../../components/workspace/FileTree"

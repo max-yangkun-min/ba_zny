@@ -1,5 +1,5 @@
 import { create } from "zustand"
-import type { ResourceBase } from "@blade-hq/agent-kit/react"
+import type { ResourceBase } from "@/agent"
 
 export type WorkspaceTab = "skill" | "test"
 

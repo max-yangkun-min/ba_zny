@@ -2,3 +2,7 @@
 node_modules/
 *.tsbuildinfo
 apps/web/dist/
+
+# blade-agent.js 静态嵌入产物（agent-react build:embed 生成）
+apps/web/public/sdk/
+packages/agent-react/dist-embed/

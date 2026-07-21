@@ -6,12 +6,12 @@ import {
   useAuthStore,
   useSessionStore,
   type MessageContent,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import {
   ChatInput,
   type ChatSendOptions,
   type ComposerAttachment,
-} from "@blade-hq/agent-kit/chat"
+} from "@/agent/components/chat"
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"

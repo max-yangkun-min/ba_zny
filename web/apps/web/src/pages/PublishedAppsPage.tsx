@@ -2,7 +2,7 @@ import {
   publishedAppsApi,
   type PublishedApp,
   type PublishedAppStatus,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowLeft, ExternalLink, Loader2, RefreshCw, Rocket, Trash2, X } from "lucide-react"
 import { useMemo, useState } from "react"

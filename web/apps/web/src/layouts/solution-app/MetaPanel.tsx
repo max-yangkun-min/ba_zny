@@ -1,5 +1,5 @@
-import { cn } from "@blade-hq/agent-kit/react"
-import type { SolutionAppState } from "@blade-hq/agent-kit/react"
+import { cn } from "@/agent"
+import type { SolutionAppState } from "@/agent"
 
 type MetaEntry = SolutionAppState["meta"][string]
 

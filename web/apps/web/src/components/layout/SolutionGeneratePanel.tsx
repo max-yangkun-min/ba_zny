@@ -4,8 +4,8 @@ import {
   useChatStore,
   useSessionStore,
   useUiStore,
-} from "@blade-hq/agent-kit/react"
-import { extractLatestPlanMessages } from "@blade-hq/agent-kit/plan"
+} from "@/agent"
+import { extractLatestPlanMessages } from "@/agent/components/plan"
 import { Database, Eye, FileText, Route, Share2 } from "lucide-react"
 import type { ComponentType } from "react"
 import { Suspense, lazy, useEffect, useMemo, useRef } from "react"
@@ -28,7 +28,7 @@ function lazyNamed<T extends object>(
   })
 }
 
-const PlanVisualization = lazyNamed(() => import("@blade-hq/agent-kit/plan"), "PlanVisualization")
+const PlanVisualization = lazyNamed(() => import("@/agent/components/plan"), "PlanVisualization")
 const SkillTestPanel = lazyNamed(() => import("./SolutionGenerateTestPanel"), "SkillTestPanel")
 const SolutionTextEditor = lazyNamed(() => import("../solution-generate/SolutionTextEditor"), "SolutionTextEditor")
 const SolutionVisualization = lazyNamed(() => import("../solution-generate/SolutionVisualization"), "SolutionVisualization")

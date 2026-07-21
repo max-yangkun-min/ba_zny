@@ -4,7 +4,7 @@ import {
   useDataSources,
   useKnowledgeBases,
   useToolProviders,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { FlaskConical, Hammer } from "lucide-react"
 import { useEffect, useRef, useState } from "react"

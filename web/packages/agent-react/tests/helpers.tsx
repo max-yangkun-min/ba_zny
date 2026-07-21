@@ -1,0 +1,56 @@
+import { AgentSession, type BladeClient, type TurnProjection } from "@blade-hq/agent-client"
+import { render } from "@testing-library/react"
+import type { ReactNode } from "react"
+import { BladeProvider } from "../src/context"
+
+let idCounter = 0
+
+/** 构造一条最小可用的 TurnProjection（字段对齐 agent-client tests/factories）。 */
+export function makeTurn(overrides: Partial<TurnProjection> = {}): TurnProjection {
+  idCounter += 1
+  const turnId = overrides.turn_id ?? `turn-${idCounter}`
+  return {
+    id: turnId,
+    sequence: idCounter,
+    turn_id: turnId,
+    loop_id: "root",
+    role: "assistant",
+    status: "completed",
+    blocks: [],
+    tool_calls: [],
+    model: null,
+    usage: null,
+    duration_ms: 0,
+    ...overrides,
+  }
+}
+
+interface FakeClientOptions {
+  hasToken?: boolean
+  turns?: TurnProjection[]
+  login?: () => Promise<unknown>
+}
+
+/**
+ * 构造测试用的假 client：hub.connect 直接返回 AgentSession.fromTurns
+ * 的静态会话，绕过网络与 Socket.IO。
+ */
+export function makeFakeClient(options: FakeClientOptions = {}): BladeClient {
+  const { hasToken = true, turns = [], login } = options
+  const fake = {
+    hasToken: () => hasToken,
+    login: login ?? (async () => ({ token: "test-token" })),
+    sessions: {
+      create: async () => AgentSession.fromTurns("created-session", turns),
+    },
+    hub: {
+      connect: async (sessionId: string) => AgentSession.fromTurns(sessionId, turns),
+    },
+  }
+  return fake as unknown as BladeClient
+}
+
+/** 在 BladeProvider 里渲染被测组件（结果通过 screen 查询）。 */
+export function renderWithClient(ui: ReactNode, client: BladeClient): void {
+  render(<BladeProvider client={client}>{ui}</BladeProvider>)
+}

@@ -1,4 +1,4 @@
-import { apiFetchText } from "@blade-hq/agent-kit/react"
+import { apiFetchText } from "@/agent"
 import { create } from "zustand"
 
 export interface OpenedFile {

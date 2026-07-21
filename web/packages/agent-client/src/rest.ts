@@ -1,0 +1,64 @@
+const DOCS_URL = "https://blade-hq.github.io/public-skills/"
+
+export class BladeApiError extends Error {
+  readonly response: Response
+  readonly status: number
+  readonly statusText: string
+
+  constructor(response: Response, message?: string) {
+    super(message ?? `请求失败（${response.status} ${response.statusText}）`)
+    this.name = "BladeApiError"
+    this.response = response
+    this.status = response.status
+    this.statusText = response.statusText
+  }
+}
+
+/**
+ * 从 FastAPI 风格的错误响应中提取 detail 字段，作为用户可读的中文错误文案。
+ * 失败时返回 undefined，调用方会回退到默认提示。
+ */
+export async function extractErrorDetail(response: Response): Promise<string | undefined> {
+  try {
+    const cloned = response.clone()
+    const contentType = cloned.headers.get("content-type") ?? ""
+    if (contentType.includes("application/json")) {
+      const data = (await cloned.json()) as { detail?: unknown }
+      const detail = data?.detail
+      if (typeof detail === "string" && detail.trim()) return detail
+      if (Array.isArray(detail) && detail.length > 0) {
+        const first = detail[0] as { msg?: unknown }
+        if (first && typeof first.msg === "string") return first.msg
+      }
+    } else {
+      const text = (await cloned.text()).trim()
+      if (text) return text
+    }
+  } catch {
+    // 读取失败时忽略，使用默认提示
+  }
+  return undefined
+}
+
+/** 401/403 补充"怎么办"的指引，避免初级开发者对着裸状态码发呆。 */
+export function decorateAuthError(error: unknown): unknown {
+  if (!(error instanceof BladeApiError)) return error
+  if (error.status === 401) {
+    error.message =
+      `${error.message}（未登录或凭证已失效。浏览器场景调用 client.auth.login() 弹窗登录，` +
+      `自动化场景在 new BladeClient({ token }) 传入 PAT。接入指南：${DOCS_URL}）`
+  } else if (error.status === 403) {
+    error.message = `${error.message}（当前账号无权访问该资源。接入指南：${DOCS_URL}）`
+  }
+  return error
+}
+
+export type HttpMethod = "DELETE" | "GET" | "PATCH" | "POST" | "PUT" | (string & {})
+
+export interface BladeFetchInit {
+  body?: BodyInit | null
+  credentials?: RequestCredentials
+  expectOk?: boolean
+  headers?: HeadersInit
+  signal?: AbortSignal | null
+}

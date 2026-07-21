@@ -1,0 +1,5 @@
+/* 构建期输入：把组件里的 Tailwind class 编译成静态 CSS，注入 Shadow DOM。
+ * 只扫描本包组件源码，产物随 blade-agent.js 自包含（离线约束，无 CDN）。 */
+@import "tailwindcss";
+@source "./components";
+@source "./context.tsx";

@@ -2,7 +2,7 @@ import {
   apiFetch,
   sessionsApi,
   useSessionStore,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { Lightbulb, Pencil } from "lucide-react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"

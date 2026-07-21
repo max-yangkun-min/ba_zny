@@ -1,4 +1,4 @@
-import { apiFetchResponse, getBaseUrl } from "@blade-hq/agent-kit/react"
+import { apiFetchResponse, getBaseUrl } from "@/agent"
 import { Download, ExternalLink, FileWarning, Loader2 } from "lucide-react"
 import { useEffect, useState } from "react"
 

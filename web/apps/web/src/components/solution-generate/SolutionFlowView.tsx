@@ -1,4 +1,4 @@
-import { apiFetch } from "@blade-hq/agent-kit/react"
+import { apiFetch } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { SolutionMermaidDiagram } from "./SolutionMermaidDiagram"
 import {

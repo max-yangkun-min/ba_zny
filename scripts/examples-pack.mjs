@@ -1,51 +1,52 @@
 #!/usr/bin/env node
-/**
- * Pack the public @blade-hq/agent-kit package into
- * examples/react-sdk-example/vendor/ for tarball-based integration testing.
- */
+// 构建并打包公开 SDK（@blade-hq/agent-client + @blade-hq/agent-react）为 tgz，
+// 输出到 examples/react-sdk-example/vendor/，供示例工程以 file: 依赖安装。
+// workspace:* 依赖无法直接 pack，因此复用 prepare-sdk-publish.mjs 生成
+// 发布形态的 publish/ 目录（版本与依赖已改写），再在其中 pnpm pack。
 import { execSync } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs"
+import { mkdirSync, readdirSync, rmSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..")
-const vendorDir = join(root, "examples", "react-sdk-example", "vendor")
-const webDir = join(root, "web")
-const kitDir = join(webDir, "packages", "agent-kit")
-const publishDir = join(kitDir, "publish")
-const kitVersion = JSON.parse(readFileSync(join(kitDir, "package.json"), "utf8")).version
+const PACKAGE_VERSION = "2.0.0"
 
-if (!existsSync(kitDir)) {
-  console.error(`Missing package dir: ${kitDir}`)
-  process.exit(1)
-}
+const root = join(dirname(fileURLToPath(import.meta.url)), "..")
+const webDir = join(root, "web")
+const vendorDir = join(root, "examples", "react-sdk-example", "vendor")
+const packages = ["agent-client", "agent-react"]
 
 mkdirSync(vendorDir, { recursive: true })
-
 for (const old of readdirSync(vendorDir).filter((f) => f.endsWith(".tgz"))) {
   rmSync(join(vendorDir, old))
 }
 
-console.log("\n=== Building AgentKit packages ===")
-execSync("pnpm --filter @blade-hq/agent-kit build", { cwd: webDir, stdio: "inherit" })
+console.log("\n=== 构建 SDK 包 ===")
+execSync("pnpm --filter @blade-hq/agent-client --filter @blade-hq/agent-react build", {
+  cwd: webDir,
+  stdio: "inherit",
+})
 
-console.log("\n=== Preparing public @blade-hq/agent-kit package ===")
-execSync("node scripts/prepare-agent-kit-publish.mjs", {
+console.log("\n=== 生成发布目录（publish/）===")
+execSync("node scripts/prepare-sdk-publish.mjs", {
   cwd: root,
   stdio: "inherit",
-  env: { ...process.env, PACKAGE_VERSION: kitVersion },
+  env: { ...process.env, PACKAGE_VERSION },
 })
 
-console.log("\n=== Packing @blade-hq/agent-kit ===")
-execSync("pnpm pack --pack-destination " + JSON.stringify(vendorDir), {
-  cwd: publishDir,
-  stdio: "inherit",
-})
+for (const pkgName of packages) {
+  const publishDir = join(webDir, "packages", pkgName, "publish")
+  console.log(`\n=== 打包 @blade-hq/${pkgName} ===`)
+  execSync(`pnpm pack --pack-destination ${JSON.stringify(vendorDir)}`, {
+    cwd: publishDir,
+    stdio: "inherit",
+  })
+  rmSync(publishDir, { recursive: true, force: true })
+}
 
-rmSync(publishDir, { recursive: true, force: true })
-
-const tgzFiles = readdirSync(vendorDir).filter((f) => f.endsWith(".tgz")).sort()
-console.log("\nPacked:")
+const tgzFiles = readdirSync(vendorDir)
+  .filter((f) => f.endsWith(".tgz"))
+  .sort()
+console.log("\n已产出:")
 for (const f of tgzFiles) {
   console.log(`  vendor/${f}`)
 }

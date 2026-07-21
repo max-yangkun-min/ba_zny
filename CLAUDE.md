@@ -161,8 +161,9 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 
 **Git 操作策略：**
 - **无需许可**: 只读操作如 `git status`, `git diff`, `git log`, `git show` 等
-- **需要用户明确指示**: 写操作如 `git add`, `git commit`, `git push`, `git merge`, `git rebase` 等
-- 不要自动执行任何 git 写操作
+- **可自行执行**: `git add` / `git commit`——完成一个阶段性、已验证（相关 lint/测试通过）的改动后，应自行提交，保持提交小而聚焦、信息符合下方格式；提交前确认不在 main 分支（在 main 上先建分支）
+- **需要用户明确指示**: `git push`、`git merge`、`git rebase`、`git reset --hard`、打 tag 等一切影响远端或改写历史的操作；禁止自行 push
+- 不确定改动是否该入库时（如实验性代码、用户手改过的文件），先问再提交
 - GitHub PR 描述使用 `gh pr create/edit --body-file`（或 heredoc）而非 `--body "...\n..."`，避免换行符转义问题
 - 如果 PR 对应某个 issue，在 PR 描述开头加 `Closes #<issue号>`，PR 合并时 GitHub 会自动关闭该 issue
 - 开发过程中发现 bug 或问题但不便立刻修复时，通过 `gh issue create` 提 issue 记录，不要忽略
@@ -172,7 +173,7 @@ cli  (Go CLI, 独立 Go module, 沙盒内通过 REST 调用 server)
 - **提交信息主体采用中文**，前缀保持英文
 - **PR 标题和描述同样使用中文**
 - 首字母小写
-- **完成功能/任务时，自动生成提交信息（仅生成文本，不要执行 git commit 命令）**
+- **完成功能/任务时，按上述 Git 操作策略自行 commit（但不 push）**
 - **提交描述规则：**
   - 小改动不写描述，避免描述变更细节
   - 仅当摘要行不足以传达完整上下文时才添加描述

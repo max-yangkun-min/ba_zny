@@ -4,7 +4,7 @@ import {
   resolveEffectiveTheme,
   useRuntimeFeaturesStore,
   useUiStore,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import {
   BookMarked,
   ChevronDown,

@@ -1,5 +1,5 @@
-import { apiFetchText, type ActiveRightTab, useUiStore } from "@blade-hq/agent-kit/react"
-import { WorkspaceFilesPanel as WorkspaceFilesPanelCore } from "@blade-hq/agent-kit/workspace"
+import { apiFetchText, type ActiveRightTab, useUiStore } from "@/agent"
+import { WorkspaceFilesPanel as WorkspaceFilesPanelCore } from "@/agent/components/workspace"
 import { useEditorStore } from "@/stores/editor-store"
 import { openFileInPreview } from "../preview/open-file"
 import { PhaseProgressPanel } from "./PhaseProgressPanel"

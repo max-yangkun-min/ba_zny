@@ -1,4 +1,4 @@
-import { solutionsApi, type BizRole, type Solution } from "@blade-hq/agent-kit/react"
+import { solutionsApi, type BizRole, type Solution } from "@/agent"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { Check, Pencil, Plus, Trash2, X } from "lucide-react"
 import { useCallback, useMemo, useState } from "react"

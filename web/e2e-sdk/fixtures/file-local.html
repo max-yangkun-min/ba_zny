@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <title>file:// 裸 HTML fixture</title>
+  <style>
+    blade-chat { display: block; height: 480px; border: 1px solid #ccc; }
+  </style>
+</head>
+<body>
+  <h1>本地文件页面嵌入</h1>
+  <!-- 真实用户的裸 HTML 会硬编码后端绝对地址；测试用 ?backend= 注入 -->
+  <script>
+    const backend = new URLSearchParams(location.search).get("backend")
+    document.write(`<script src="${backend}/sdk/blade-agent.js"><\/script>`)
+  </script>
+  <script>
+    const el = document.createElement("blade-chat")
+    el.setAttribute("base-url", backend)
+    document.body.appendChild(el)
+    BladeAgent.getChat(el).then((chat) => {
+      window.__chatReady = chat.sessionId
+    })
+  </script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-import { MarkdownContent, getSocket, sessionsApi, useChatStore, useSessionStore } from "@blade-hq/agent-kit/react"
+import { MarkdownContent, getSocket, sessionsApi, useChatStore, useSessionStore } from "@/agent"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {

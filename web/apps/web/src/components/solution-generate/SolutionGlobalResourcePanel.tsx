@@ -20,7 +20,7 @@ import {
   useDataSources,
   useKnowledgeBases,
   useToolProviders,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 
 type GlobalResource = ResourceBase & {
   type?: string

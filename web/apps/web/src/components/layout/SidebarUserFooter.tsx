@@ -6,7 +6,7 @@ import {
   useRuntimeFeaturesStore,
   useSessionStore,
   useUiStore,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { BookMarked, LogOut, MoreHorizontal, Moon, Settings, Sun, X } from "lucide-react"
 import { useState } from "react"
 

@@ -1,5 +1,5 @@
-import type { SolutionAppUiConfig, SolutionAppState } from "@blade-hq/agent-kit/react"
-import { apiFetchText, sessionsApi } from "@blade-hq/agent-kit/react"
+import type { SolutionAppUiConfig, SolutionAppState } from "@/agent"
+import { apiFetchText, sessionsApi } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { useLocation } from "wouter"
 import { SolutionAppHeader } from "./SolutionAppHeader"

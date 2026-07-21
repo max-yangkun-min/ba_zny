@@ -1,5 +1,5 @@
-import type { SolutionAppUiConfig, SolutionAppField } from "@blade-hq/agent-kit/react"
-import { sessionsApi, useSessionStore } from "@blade-hq/agent-kit/react"
+import type { SolutionAppUiConfig, SolutionAppField } from "@/agent"
+import { sessionsApi, useSessionStore } from "@/agent"
 import { useState, useCallback } from "react"
 import { useLocation } from "wouter"
 import { SolutionAppHeader } from "./SolutionAppHeader"

@@ -7,7 +7,7 @@ import {
   type ThinkingRequestFormat,
   type UpdateRuntimeModelConfig,
   type UpdateRuntimeModelService,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Eye, EyeOff, Loader2, Plus, Search, Server, Sparkles, Star, Trash2 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"

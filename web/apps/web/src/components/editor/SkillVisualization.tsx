@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchText, MarkdownContent, skillDisplayName } from "@blade-hq/agent-kit/react"
+import { apiFetch, apiFetchText, MarkdownContent, skillDisplayName } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import {
   AlertTriangle,

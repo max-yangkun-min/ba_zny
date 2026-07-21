@@ -3,7 +3,7 @@ import {
   useAuthStore,
   useConnectionStore,
   useUiStore,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { Link } from "wouter"
 import { HeaderActions } from "./HeaderActions"
 import { VersionBadge } from "./VersionBadge"

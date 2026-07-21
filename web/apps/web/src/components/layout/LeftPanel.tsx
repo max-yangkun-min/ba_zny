@@ -1,4 +1,4 @@
-import { useSession } from "@blade-hq/agent-kit/react"
+import { useSession } from "@/agent"
 import { FolderTree, Monitor } from "lucide-react"
 import { useState } from "react"
 import { isReplaySession } from "../session/session-utils"

@@ -1,0 +1,142 @@
+# @blade-hq/agent-react
+
+Blade Agent 的 React 绑定：`BladeProvider` + `useAgentSession` + 开箱即用的 `ChatView` 聊天界面。支持 React 18 与 19（CI 两个版本 matrix 验证）。
+
+```bash
+pnpm add @blade-hq/agent-client @blade-hq/agent-react
+```
+
+> 注意两个包都要装：`agent-client` 是运行时依赖，只装 `agent-react` 在 pnpm 下会直接报错。
+
+## 快速开始
+
+```tsx
+import { BladeClient } from "@blade-hq/agent-client"
+import { BladeProvider, ChatView } from "@blade-hq/agent-react"
+import "@blade-hq/agent-react/style.css"
+
+const client = new BladeClient({ baseUrl: "https://blade.example.com" })
+
+export function App() {
+  return (
+    <BladeProvider client={client}>
+      <ChatView />
+    </BladeProvider>
+  )
+}
+```
+
+- 不传 `sessionId` 自动创建新会话；未登录时 `ChatView` 自己渲染登录按钮（弹窗授权，见 agent-client 的 `client.auth.login()`）。
+- 同一 `BladeProvider` 下可以放多个 `ChatView`，各自独立会话、互不干扰。
+- SDK 与 Server 版本不匹配时（见 agent-client「版本握手」），`ChatView` 会渲染可读的版本提示卡，而不是空白或报错堆栈。
+
+## BladeProvider
+
+只负责 client 级共享（一条 Socket 连接、一份鉴权），不含任何全局状态。
+
+```tsx
+<BladeProvider client={client}>{children}</BladeProvider>
+```
+
+Props 见 `BladeProviderProps`；在 Provider 外调用本包任何 hook 都会抛错。
+
+## useBladeClient
+
+```tsx
+const client = useBladeClient() // 当前 Provider 的 BladeClient
+```
+
+## useAgentSession
+
+自建 UI 的入口：连接（或创建）会话并订阅其状态，内部使用 `useSyncExternalStore`。
+
+```tsx
+const { session, state, error } = useAgentSession(sessionId, {
+  createOptions,        // 不传 sessionId 时的建会话配置（UseAgentSessionOptions）
+  onSessionCreated: (id) => saveSomewhere(id),
+})
+
+state?.messages     // ChatMessage[]，直接渲染
+state?.isStreaming  // 是否正在流式回复
+await session?.send("你好")
+```
+
+返回值见 `UseAgentSessionResult`。语义要点：
+
+- 优先级：`sessionId`（连接既有会话）> `createOptions`（按配置新建）> 默认新建。
+- 自动创建只发生一次（含 React StrictMode 双跑）；创建出的 id 通过 `onSessionCreated` 交还，重挂载时把它作为 `sessionId` 传回即可复用会话。
+- 同一 `sessionId` 的多次调用复用同一 `AgentSession` 实例（引用计数）；卸载后延迟释放，路由抖动不会断连。
+
+## ChatView
+
+完整聊天界面：消息列表（Markdown、代码高亮、工具调用、提问卡片）+ 输入框 + 连接状态条 + 登录引导。
+
+```tsx
+<ChatView
+  sessionId={id}                       // 可选；不传自动建会话
+  createOptions={{ intent: "..." }}    // 自动建会话时的配置
+  onSessionCreated={(id) => ...}       // 自动创建的会话 id 交还调用方
+  onSessionReady={(session) => ...}    // 会话实例就绪（页面协作高级用法）
+  commands={{ "map.highlight": (data) => map.highlight(data) }}  // 智能体 → 页面指令
+  placeholder="输入消息..."
+  classNames={{ root: "...", banner: "...", messages: "...", input: "..." }}  // ChatViewClassNames
+  renderers={{ toolCall: (info) => <MyToolCard info={info} /> }}              // ChatViewRenderers
+  slots={{ header: <MyHeader />, emptyState: <MyEmpty />, footer: <MyTip /> }} // ChatViewSlots
+/>
+```
+
+全部 props 见 `ChatViewProps`。样式说明：
+
+- 必须引入 `@blade-hq/agent-react/style.css`。组件自带 `.blade-chat-*` 前缀的自包含样式，宿主没装 Tailwind 也开箱可用；颜色走 CSS 变量，可整体换肤/暗色。
+- `renderers.toolCall` 返回 `null` 时回落到默认工具卡片。
+
+## MarkdownContent
+
+单独渲染一段智能体消息 Markdown（含代码复制按钮、XSS 消毒，不支持 raw HTML）：
+
+```tsx
+<MarkdownContent content={markdownText} />
+```
+
+## 选择模型
+
+SDK 的 ChatView / `<blade-chat>` 不内置模型选择器（默认用后端配置的模型）。指定模型有两种方式：
+
+- **建会话时指定**（React）：`<ChatView createOptions={{ model: "..." }} />`
+- **`<blade-chat>` 属性**（纯 HTML / Vue）：`<blade-chat base-url="..." model="..."></blade-chat>`
+- **自建 UI 时逐条覆盖**：`chat.send(text, { model: "..." })`
+
+可用模型清单由后端提供，接入方对照后端 Swagger（`<baseUrl>/docs`）自行获取。
+
+## 样式定制
+
+三个层次，按需选用：
+
+1. **CSS 变量换肤**（React 与 `<blade-chat>` 通用）：所有颜色走 `--primary`、`--background`、`--muted` 等变量（完整清单见 style.css 开头）。页面直接覆盖即可穿透 Shadow DOM：
+
+```css
+blade-chat { --primary: 262 83% 58%; height: 640px; }
+```
+
+2. **classNames props**（React）：`ChatView` 的 `classNames` 把自定义 class（含你自己构建的 Tailwind 工具类）挂到根节点、消息区、输入区等关键节点上，见 `ChatViewClassNames`。
+
+3. **内嵌 `<style>`（纯 HTML / Vue）**：`<blade-chat>` 的直接 `<style>` 子元素会被注入 Shadow DOM、排在内置样式之后，可用 `.blade-chat-*` 类名做任意深度定制：
+
+```html
+<blade-chat base-url="...">
+  <style>
+    .blade-chat-user-bubble { background: #eef2ff; }
+    .blade-chat-thinking { font-size: 15px; }
+  </style>
+</blade-chat>
+```
+
+## 纯静态 HTML / Vue？
+
+不需要本包——用后端托管的单文件产物 `<script src=".../sdk/blade-agent.js">` + `<blade-chat>` 自定义元素，行为与 `ChatView` 一致；详见 agent-client README 与接入文档。
+
+## 附录：re-export 自 @blade-hq/agent-client
+
+为方便单包引入，本包 re-export 了 agent-client 的全部公开声明（`BladeClient`、`AgentSession`、`SessionState`、协议类型等），文档一律见 [agent-client 的 README](../agent-client/README.md)。完整签名见 [public-api.md](./public-api.md)。
+
+本包自有声明：`BladeProvider`、`BladeProviderProps`、`useBladeClient`、`useAgentSession`、`UseAgentSessionOptions`、`UseAgentSessionResult`、`ChatView`、`ChatViewProps`、`ChatViewClassNames`、`ChatViewRenderers`、`ChatViewSlots`、`ToolCallRenderer`、`MarkdownContent`、`MarkdownContentProps`。

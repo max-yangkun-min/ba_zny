@@ -1,4 +1,4 @@
-import type { BizRole } from "@blade-hq/agent-kit/react"
+import type { BizRole } from "@/agent"
 import { X } from "lucide-react"
 
 type BizRoleSelectDialogProps = {

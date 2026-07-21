@@ -1,0 +1,348 @@
+import type { BladeClient } from "../blade-client"
+import type { PatchEnvelope, TurnProjection } from "../schemas/projection"
+import type { RawEvent } from "../shared/projection"
+import { AgentSession, type SessionRuntime } from "./agent-session"
+import type { ConnectionStatus } from "./state"
+
+type BackgroundTaskEvent = {
+  id?: string
+  task_id?: string
+  command?: string
+  description?: string
+  status?: string
+  exit_code?: number | null
+  elapsed_seconds?: number
+  output_lines_count?: number
+  output_preview?: string[]
+}
+
+/**
+ * 每个 BladeClient 一个：管理一条 Socket.IO 连接，按 session_id 把事件
+ * 路由给各 AgentSession 实例。多会话共享连接、状态互不干扰。
+ */
+export class SessionHub {
+  private readonly client: BladeClient
+  private readonly sessions = new Map<string, AgentSession>()
+  private readonly bootstrapPending = new Map<string, Promise<AgentSession>>()
+  private connection: ConnectionStatus = "disconnected"
+  private readonly connectionListeners = new Set<(status: ConnectionStatus) => void>()
+  private bound = false
+  private hasConnected = false
+
+  constructor(client: BladeClient) {
+    this.client = client
+  }
+
+  /** 当前 Socket.IO 连接状态。 */
+  getConnection(): ConnectionStatus {
+    return this.connection
+  }
+
+  /** 订阅连接状态变化。 */
+  onConnectionChange(listener: (status: ConnectionStatus) => void): () => void {
+    this.connectionListeners.add(listener)
+    return () => {
+      this.connectionListeners.delete(listener)
+    }
+  }
+
+  /** 取得（或复用）一个会话的 AgentSession，并完成历史加载 + 房间订阅。 */
+  async connect(sessionId: string): Promise<AgentSession> {
+    // 版本握手在建立实时连接前完成：对着旧 Server 应该报「版本不匹配」，
+    // 而不是握手成功后在事件格式上莫名其妙地崩掉。
+    await this.client.ensureVersionCompatible()
+    const existing = this.sessions.get(sessionId)
+    if (existing && !existing.isDisposed) {
+      return this.bootstrapPending.get(sessionId) ?? existing
+    }
+    this.ensureBound()
+    const session = new AgentSession(sessionId, this.runtimeFor(), this.connection)
+    this.sessions.set(sessionId, session)
+    this.ensureConnected()
+    const bootstrap = session._bootstrap().then(() => session)
+    this.bootstrapPending.set(sessionId, bootstrap)
+    try {
+      return await bootstrap
+    } catch (error) {
+      session.dispose()
+      throw error
+    } finally {
+      if (this.bootstrapPending.get(sessionId) === bootstrap) {
+        this.bootstrapPending.delete(sessionId)
+      }
+    }
+  }
+
+  /** 已有实例则返回，不触发网络请求。 */
+  peek(sessionId: string): AgentSession | undefined {
+    if (this.bootstrapPending.has(sessionId)) return undefined
+    const session = this.sessions.get(sessionId)
+    return session && !session.isDisposed ? session : undefined
+  }
+
+  /** 手动重连（例如登录态变化后）。 */
+  reconnect(): void {
+    // 登录态可能早于首个 AgentSession 初始化；必须先绑定连接监听，
+    // 否则 connect 事件会在 hub 尚未监听时丢失，状态永久停在 connecting。
+    this.ensureBound()
+    const socket = this.client.socket()
+    socket.disconnect()
+    this.setConnection("connecting")
+    socket.connect()
+  }
+
+  /** 断开连接（不清理 session 实例）。 */
+  disconnect(): void {
+    this.client.socket().disconnect()
+    this.setConnection("disconnected")
+  }
+
+  /** 清理当前身份下缓存的全部会话，避免切换登录身份后复用旧快照。 */
+  disposeAll(): void {
+    this.bootstrapPending.clear()
+    for (const session of [...this.sessions.values()]) {
+      session.dispose()
+    }
+  }
+
+  /**
+   * @internal 底层 socket 被换掉时由 BladeClient 调用（如 setBaseUrl）。
+   * 事件监听器绑在旧 socket 实例上，换新实例后必须重绑，否则所有
+   * turn:* / chat:* 事件都会静默丢弃。
+   */
+  _handleSocketReplaced(): void {
+    this.bound = false
+    this.setConnection("disconnected")
+    if (this.sessions.size === 0) return
+    // 已有会话：在新 socket 上重建监听；连接成功事件会重新加入房间并补数
+    this.ensureBound()
+    this.ensureConnected()
+  }
+
+  private runtimeFor(): SessionRuntime {
+    return {
+      emitEvent: (event, data) => {
+        // biome-ignore lint/suspicious/noExplicitAny: 泛化 emit，事件名由调用方保证
+        ;(this.client.socket() as any).emit(event, data)
+      },
+      emitWithAck: (event, data, timeoutMs) =>
+        new Promise((resolve, reject) => {
+          // biome-ignore lint/suspicious/noExplicitAny: 泛化 emit，事件名由调用方保证
+          ;(this.client.socket() as any)
+            .timeout(timeoutMs)
+            .emit(event, data, (err: Error | null, response?: Record<string, unknown>) => {
+              if (err) {
+                reject(err)
+                return
+              }
+              resolve(response)
+            })
+        }),
+      ensureConnected: () => this.ensureConnected(),
+      fetchTurns: (sessionId) => this.client.sessions.getSessionTurns(sessionId),
+      onDispose: (session) => {
+        if (this.sessions.get(session.sessionId) === session) {
+          this.sessions.delete(session.sessionId)
+        }
+        // biome-ignore lint/suspicious/noExplicitAny: session:unsubscribe 是后端自定义事件
+        ;(this.client.socket() as any).emit("session:unsubscribe", { session_id: session.sessionId })
+      },
+    }
+  }
+
+  private ensureConnected(): void {
+    const socket = this.client.socket()
+    if (socket.connected || socket.active) return
+    this.setConnection("connecting")
+    socket.connect()
+  }
+
+  private setConnection(status: ConnectionStatus): void {
+    if (this.connection === status) return
+    this.connection = status
+    for (const session of this.sessions.values()) {
+      session._setConnection(status)
+    }
+    for (const listener of [...this.connectionListeners]) {
+      try {
+        listener(status)
+      } catch (error) {
+        console.warn("[agent-client] 连接状态回调抛出异常：", error)
+      }
+    }
+  }
+
+  /** 事件带 session_id 时精确路由；缺省时按当前唯一活跃会话兜底。 */
+  private route(sessionId: string | null | undefined): AgentSession[] {
+    if (sessionId) {
+      const session = this.sessions.get(sessionId)
+      return session && !session.isDisposed ? [session] : []
+    }
+    const active = [...this.sessions.values()].filter((session) => !session.isDisposed)
+    return active.length === 1 ? active : []
+  }
+
+  private ensureBound(): void {
+    if (this.bound) return
+    this.bound = true
+    // biome-ignore lint/suspicious/noExplicitAny: 事件桥接层统一收敛混合 payload
+    const socket = this.client.socket() as any
+
+    socket.on("connect", () => {
+      const isReconnect = this.hasConnected
+      this.hasConnected = true
+      this.setConnection("connected")
+      if (isReconnect) {
+        for (const session of this.sessions.values()) {
+          void session._rejoinAfterReconnect()
+        }
+      }
+    })
+    socket.on("connect_error", () => this.setConnection("disconnected"))
+    socket.on("disconnect", () => this.setConnection("disconnected"))
+    socket.io.on("reconnect_attempt", () => this.setConnection("reconnecting"))
+
+    socket.on("turn:start", (data: TurnProjection & { session_id?: string }) => {
+      for (const session of this.route(data.session_id)) session._handleTurnStart(data)
+    })
+    socket.on("turn:patch", (data: PatchEnvelope & { session_id?: string }) => {
+      for (const session of this.route(data.session_id)) session._handleTurnPatch(data)
+    })
+    socket.on("turn:end", (data: TurnProjection & { session_id?: string }) => {
+      for (const session of this.route(data.session_id)) session._handleTurnEnd(data)
+    })
+    socket.on("turn:events", (data: { session_id?: string; events: RawEvent[] }) => {
+      for (const session of this.route(data.session_id)) session._handleTurnEvents(data.events ?? [])
+    })
+    socket.on("chat:start", (data?: { session_id?: string }) => {
+      for (const session of this.route(data?.session_id)) session._handleChatStart()
+    })
+    socket.on("chat:end", (data?: { status?: string; session_id?: string }) => {
+      for (const session of this.route(data?.session_id)) {
+        session._handleChatEnd(data?.status ?? "completed")
+      }
+    })
+    socket.on("system:error", (data: { message: string; session_id?: string }) => {
+      for (const session of this.route(data.session_id)) session._handleSystemError(data.message)
+    })
+    socket.on(
+      "system:notification",
+      (data: { session_id?: string } & Record<string, unknown>) => {
+        for (const session of this.route(data.session_id)) {
+          session._handleSystemNotification("root", data)
+        }
+      },
+    )
+    socket.on("task:updated", (data: { tasks: unknown[]; session_id?: string }) => {
+      for (const session of this.route(data.session_id)) session._handleTaskUpdated(data.tasks)
+    })
+    socket.on("task:synced", (data: { tasks: unknown[]; session_id?: string }) => {
+      for (const session of this.route(data.session_id)) session._handleTaskUpdated(data.tasks)
+    })
+    socket.on(
+      "workspace:files_changed",
+      (data: { session_id?: string; file_path?: string }) => {
+        for (const session of this.route(data.session_id)) {
+          session._handleWorkspaceFilesChanged(data.file_path)
+        }
+      },
+    )
+    socket.on(
+      "session:updated",
+      (data: {
+        session_id?: string
+        intent?: string
+        status?: import("../schemas/session").SessionStatus
+        model?: string | null
+        bound_skill_id?: string | null
+        replay_state?: Record<string, unknown> | null
+      }) => {
+        for (const session of this.route(data.session_id)) {
+          session._handleSessionUpdated(data)
+        }
+      },
+    )
+    socket.on("session:rewind", (data: { checkpoint_id: string; session_id?: string }) => {
+      for (const session of this.route(data.session_id)) {
+        session._handleRewind(data.checkpoint_id)
+      }
+    })
+    socket.on(
+      "replay:input_mismatch",
+      (data: { session_id?: string; actual_message?: string; expected_message?: string }) => {
+        for (const session of this.route(data.session_id)) session._handleReplayMismatch(data)
+      },
+    )
+    socket.on("artifact:created", (data: Record<string, unknown> & { session_id?: string }) => {
+      this.routeArtifact(data, "created")
+    })
+    socket.on("artifact:updated", (data: Record<string, unknown> & { session_id?: string }) => {
+      this.routeArtifact(data, "updated")
+    })
+    socket.on("bg:started", (data: BackgroundTaskEvent & { session_id?: string }) => {
+      const taskId =
+        typeof data.task_id === "string" ? data.task_id : typeof data.id === "string" ? data.id : ""
+      if (!taskId) return
+      for (const session of this.route(data.session_id)) {
+        session._handleBackgroundTask({
+          id: taskId,
+          command: typeof data.command === "string" ? data.command : "",
+          description: typeof data.description === "string" ? data.description : undefined,
+          status: "running",
+          elapsedSeconds: typeof data.elapsed_seconds === "number" ? data.elapsed_seconds : 0,
+        })
+      }
+    })
+    socket.on(
+      "bg:tasks_completed",
+      (data: { tasks?: BackgroundTaskEvent[]; session_id?: string }) => {
+        for (const session of this.route(data.session_id)) {
+          for (const task of data.tasks ?? []) {
+            const taskId =
+              typeof task.id === "string"
+                ? task.id
+                : typeof task.task_id === "string"
+                  ? task.task_id
+                  : ""
+            if (!taskId) continue
+            session._handleBackgroundTask({
+              id: taskId,
+              command: typeof task.command === "string" ? task.command : "",
+              description: typeof task.description === "string" ? task.description : undefined,
+              status: task.status === "running" || task.status === "failed" ? task.status : "done",
+              exitCode:
+                typeof task.exit_code === "number" || task.exit_code === null
+                  ? task.exit_code
+                  : undefined,
+              elapsedSeconds: typeof task.elapsed_seconds === "number" ? task.elapsed_seconds : 0,
+              output:
+                Array.isArray(task.output_preview) && task.output_preview.length > 0
+                  ? task.output_preview.join("\n")
+                  : undefined,
+            })
+          }
+        }
+      },
+    )
+  }
+
+  private routeArtifact(
+    data: Record<string, unknown> & { session_id?: string },
+    kind: "created" | "updated",
+  ): void {
+    const filePath = typeof data.file_path === "string" ? data.file_path : ""
+    if (!filePath) return
+    for (const session of this.route(data.session_id)) {
+      session._handleWorkspaceFilesChanged(filePath)
+      session._handleArtifact({
+        filePath,
+        contentType: typeof data.content_type === "string" ? data.content_type : "",
+        title: typeof data.title === "string" ? data.title : filePath,
+        content: typeof data.content === "string" ? data.content : "",
+        oldString: typeof data.old_string === "string" ? data.old_string : undefined,
+        newString: typeof data.new_string === "string" ? data.new_string : undefined,
+        kind,
+      })
+    }
+  }
+}

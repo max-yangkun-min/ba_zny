@@ -3,7 +3,7 @@ import {
   skillsApi,
   useAuthStore,
   type EnvBucket,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ChevronDown, ChevronUp, Loader2 } from "lucide-react"
 import { useMemo, useState } from "react"

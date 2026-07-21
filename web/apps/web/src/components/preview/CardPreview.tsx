@@ -1,4 +1,4 @@
-import { CardJSON, cardRegistry, type Card } from "@blade-hq/agent-kit/react"
+import { CardJSON, cardRegistry, type Card } from "@/agent"
 
 interface Props {
   content: string

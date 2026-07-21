@@ -1,5 +1,5 @@
-import { cn } from "@blade-hq/agent-kit/react"
-import type { SolutionAppUiConfig } from "@blade-hq/agent-kit/react"
+import { cn } from "@/agent"
+import type { SolutionAppUiConfig } from "@/agent"
 import { useLocation } from "wouter"
 
 export function SolutionAppHeader({

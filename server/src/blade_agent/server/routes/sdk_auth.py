@@ -54,10 +54,20 @@ class SdkTokenResponse(BaseModel):
     user: SdkAuthorizedUser
 
 
+#: opaque origin 标记：file:// 打开的本地 HTML（智能体生成的交付物被用户
+#: 双击打开是真实产品场景）没有可声明的 origin，浏览器一律报 "null"。
+#: 对它回传 code 只能用 "*" 投递给 opener——风险窗口是授权期间 opener 被
+#: 导航走；投递物是一次性、5 分钟、绑定 state 的 code（不是 PAT），且授权
+#: 页会明确展示「本地文件页面」由用户裁决，风险可接受。
+OPAQUE_CLIENT_ORIGIN = "null"
+
+
 def _normalize_client_origin(value: str) -> str:
     raw = value.strip()
     if not raw or len(raw) > _MAX_ORIGIN_LENGTH:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "invalid_client_origin")
+    if raw == OPAQUE_CLIENT_ORIGIN:
+        return OPAQUE_CLIENT_ORIGIN
     try:
         parsed = urlsplit(raw)
         port = parsed.port
@@ -197,7 +207,7 @@ def _authorization_page(
     <h1>允许此页面连接 Blade Agent？</h1>
     <p>授权后，该页面可以代表你的账号使用 Blade Agent。请确认页面来源无误。</p>
     <div class="account"><span class="label">当前账号</span>{escape(user_label)}</div>
-    <div class="origin"><span class="label">申请连接的页面</span>{escape(client_origin)}</div>
+    <div class="origin"><span class="label">申请连接的页面</span>{escape("本地文件页面（从本机直接打开的 HTML）" if client_origin == OPAQUE_CLIENT_ORIGIN else client_origin)}</div>
     <ul>
       <li>创建和继续 Blade Agent 会话</li>
       <li>访问该账号可用的文件、技能和应用能力</li>
@@ -240,7 +250,10 @@ def _completion_page(
     if error:
         payload["error"] = error
     payload_json = json.dumps(payload, ensure_ascii=True).replace("<", "\\u003c")
-    origin_json = json.dumps(client_origin, ensure_ascii=True).replace("<", "\\u003c")
+    # opaque origin（file:// 本地页面）无法定向投递，只能 "*" 发给 opener；
+    # 投递物是一次性 code 而非 PAT，风险评估见 OPAQUE_CLIENT_ORIGIN 注释
+    target_origin = "*" if client_origin == OPAQUE_CLIENT_ORIGIN else client_origin
+    origin_json = json.dumps(target_origin, ensure_ascii=True).replace("<", "\\u003c")
     title = {
         "success": "连接成功",
         "denied": "已取消连接",

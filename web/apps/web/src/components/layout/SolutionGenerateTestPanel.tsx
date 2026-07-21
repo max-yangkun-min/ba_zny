@@ -1,4 +1,4 @@
-import { apiFetch, useSessionStore } from "@blade-hq/agent-kit/react"
+import { apiFetch, useSessionStore } from "@/agent"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { FlaskConical, Loader2, RefreshCw, AlertCircle, CheckCircle2, ChevronDown, ChevronRight, User, BookOpen, MessageSquare, FileText, Download, Tag, Maximize2 } from "lucide-react"
 import { useEffect, useState, useCallback } from "react"

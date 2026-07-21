@@ -1,4 +1,4 @@
-import { useRuntimeStore } from "@blade-hq/agent-kit/react"
+import { useRuntimeStore } from "@/agent"
 import { StatusBadge } from "../common/StatusBadge"
 
 const EMPTY_EVENTS: Array<{

@@ -1,4 +1,4 @@
-import { sessionsApi } from "@blade-hq/agent-kit/react"
+import { sessionsApi } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 
 const POLL_INTERVAL = 3_000

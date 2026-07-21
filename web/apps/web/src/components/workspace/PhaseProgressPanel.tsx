@@ -1,5 +1,5 @@
-import { apiFetchText, cn } from "@blade-hq/agent-kit/react"
-import { BladeApiError } from "@blade-hq/agent-kit/client"
+import { apiFetchText, cn } from "@/agent"
+import { BladeApiError } from "@blade-hq/agent-client"
 import { useQuery } from "@tanstack/react-query"
 
 type PhaseStatus = "pending" | "running" | "success" | "failed"

@@ -5,7 +5,7 @@ import {
   userPreferencesApi,
   useAuthStore,
   useSessionStore,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Check,

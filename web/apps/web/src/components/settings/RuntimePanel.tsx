@@ -1,4 +1,4 @@
-import { apiFetch, userPreferencesApi } from "@blade-hq/agent-kit/react"
+import { apiFetch, userPreferencesApi } from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Check,

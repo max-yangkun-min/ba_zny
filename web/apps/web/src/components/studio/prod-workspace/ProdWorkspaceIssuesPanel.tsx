@@ -7,8 +7,8 @@ import type {
   WorkspaceIssueTimelineEntry,
   WorkspaceIssueUsageSummary,
   WorkspaceMember,
-} from "@blade-hq/agent-kit/react"
-import { prodSolutionApi, sessionsApi } from "@blade-hq/agent-kit/react"
+} from "@/agent"
+import { prodSolutionApi, sessionsApi } from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   AlertCircle,

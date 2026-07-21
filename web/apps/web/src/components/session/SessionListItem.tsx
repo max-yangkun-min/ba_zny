@@ -1,1 +1,1 @@
-export { SessionListItem } from "@blade-hq/agent-kit/session"
+export { SessionListItem } from "@/agent/components/session"

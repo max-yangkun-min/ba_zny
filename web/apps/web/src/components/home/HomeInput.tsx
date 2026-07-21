@@ -26,7 +26,7 @@ import {
   useResolvedModel,
   useThinkingPreference,
   type QuickScenario,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import Placeholder from "@tiptap/extension-placeholder"
 import { EditorContent, type Editor as TiptapEditor, useEditor } from "@tiptap/react"
 import StarterKit from "@tiptap/starter-kit"

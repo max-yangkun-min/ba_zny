@@ -3,7 +3,7 @@ import {
   apiFetchText,
   getAuthedUrl,
   resolveTextPreviewType,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { Download, ExternalLink, X } from "lucide-react"
 import { useEffect } from "react"

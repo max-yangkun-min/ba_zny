@@ -1,4 +1,4 @@
-import type { MessageContent, MessageContentPart } from "@blade-hq/agent-kit/react"
+import type { MessageContent, MessageContentPart } from "@/agent"
 import type { ReactNode } from "react"
 import yaml from "js-yaml"
 

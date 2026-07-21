@@ -7,8 +7,8 @@ import {
   useChatStore,
   useSessionStore,
   useUiStore,
-} from "@blade-hq/agent-kit/react"
-import { extractLatestPlanMessages, type SkillCatalogItem } from "@blade-hq/agent-kit/plan"
+} from "@/agent"
+import { extractLatestPlanMessages, type SkillCatalogItem } from "@/agent/components/plan"
 import { useQuery } from "@tanstack/react-query"
 import { FileText, GitBranch, PanelRightOpen, TestTube2 } from "lucide-react"
 import type { ComponentType } from "react"
@@ -27,7 +27,7 @@ function lazyNamed<TName extends string>(
   return lazy(async () => ({ default: (await loader())[name] }))
 }
 
-const PlanVisualization = lazyNamed(() => import("@blade-hq/agent-kit/plan"), "PlanVisualization")
+const PlanVisualization = lazyNamed(() => import("@/agent/components/plan"), "PlanVisualization")
 const SkillTestPanel = lazyNamed(() => import("./SkillTestPanel"), "SkillTestPanel")
 const TextEditor = lazyNamed(() => import("../editor/TextEditor"), "TextEditor")
 const SkillVisualization = lazyNamed(() => import("../skill-editor/FlowView"), "FlowView")

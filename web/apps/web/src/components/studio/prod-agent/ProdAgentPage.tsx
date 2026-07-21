@@ -3,7 +3,7 @@ import {
   type ProdAgentRecord,
   prodSolutionApi,
   skillsApi,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   BookOpen,

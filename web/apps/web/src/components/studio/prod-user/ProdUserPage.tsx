@@ -1,5 +1,5 @@
-import type { ProdUser, ProdUserTokenStatus } from "@blade-hq/agent-kit/react"
-import { prodSolutionApi } from "@blade-hq/agent-kit/react"
+import type { ProdUser, ProdUserTokenStatus } from "@/agent"
+import { prodSolutionApi } from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 import { useLocation } from "wouter"

@@ -257,3 +257,50 @@ def test_sdk_authorization_store_rejects_expired_and_wrong_binding(
         )
         is None
     )
+
+
+def test_sdk_authorization_supports_opaque_file_origin(
+    sdk_client: TestClient,
+) -> None:
+    """file:// 打开的本地 HTML（origin 为 "null"）也能完成授权。
+
+    展示层要向用户明确说明来源是本地文件；回传 code 的 postMessage 只能
+    "*" 投递（无法定向到 opaque origin）；code 交换仍绑定 "null" + state。
+    """
+    authorize = sdk_client.get(
+        "/api/auth/sdk/authorize",
+        params={"client_origin": "null", "state": STATE},
+    )
+    assert authorize.status_code == 200
+    assert "本地文件页面" in authorize.text
+
+    confirmation_token = _confirmation_token(authorize.text)
+    approved = sdk_client.post(
+        "/api/auth/sdk/authorize",
+        data={
+            "confirmation_token": confirmation_token,
+            "client_origin": "null",
+            "state": STATE,
+            "decision": "allow",
+        },
+    )
+    assert approved.status_code == 200
+    # 定向投递退化为 "*"，但绝不把 PAT 放进回传消息
+    assert 'postMessage' in approved.text
+    assert '"*"' in approved.text
+    assert "sk-blade-" not in approved.text
+    code = _authorization_code(approved.text)
+
+    # code 绑定 opaque origin：换 token 必须同样声明 "null"
+    mismatched = sdk_client.post(
+        "/api/auth/sdk/token",
+        json={"code": code, "client_origin": CLIENT_ORIGIN, "state": STATE},
+    )
+    assert mismatched.status_code == 400
+
+    exchanged = sdk_client.post(
+        "/api/auth/sdk/token",
+        json={"code": code, "client_origin": "null", "state": STATE},
+    )
+    assert exchanged.status_code == 200
+    assert exchanged.json()["access_token"].startswith("sk-blade-v3-")

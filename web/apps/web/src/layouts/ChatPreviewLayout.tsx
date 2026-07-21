@@ -1,5 +1,5 @@
-import type { SessionInfo, Solution } from "@blade-hq/agent-kit/react"
-import { useSessionStore } from "@blade-hq/agent-kit/react"
+import type { SessionInfo, Solution } from "@/agent"
+import { useSessionStore } from "@/agent"
 import { ExternalLink, MonitorOff, RefreshCw } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 import {

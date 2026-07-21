@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchResponse } from "@blade-hq/agent-kit/react"
+import { apiFetch, apiFetchResponse } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import {
   AlertTriangle,

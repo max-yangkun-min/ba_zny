@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchText } from "@blade-hq/agent-kit/react"
+import { apiFetch, apiFetchText } from "@/agent"
 
 export interface AgentBoardRepoSyncResult {
   state?: "updated" | "dirty" | "failed" | "missing"

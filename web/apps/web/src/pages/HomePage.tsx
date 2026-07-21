@@ -6,7 +6,7 @@ import {
   type QuickScenario,
   uploadFiles,
   useSessionStore,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { useEffect } from "react"
 import { useLocation } from "wouter"
 import { HomeContent } from "../components/home/HomeContent"

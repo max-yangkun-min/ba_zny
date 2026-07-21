@@ -6,7 +6,7 @@ import {
   type SessionInfo,
   type Solution,
   useSessionStore,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ArrowLeft,

@@ -1,4 +1,4 @@
-import { MarkdownContent } from "@blade-hq/agent-kit/react"
+import { MarkdownContent } from "@/agent"
 
 export function MarkdownPreview({ content, sessionId }: { content: string; sessionId?: string }) {
   return (

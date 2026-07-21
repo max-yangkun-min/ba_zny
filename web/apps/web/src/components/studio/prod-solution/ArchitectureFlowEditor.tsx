@@ -13,7 +13,7 @@ import {
   useNodesState,
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
-import type { ArchitectureNode, ArchitecturePayload } from "@blade-hq/agent-kit/react"
+import type { ArchitectureNode, ArchitecturePayload } from "@/agent"
 import { Building2, GitBranch, Plus, Trash2, X } from "lucide-react"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 

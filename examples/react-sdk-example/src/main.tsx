@@ -1,43 +1,23 @@
-import {
-  BladeClientProvider,
-  bootstrapBladeClient,
-} from "@blade-hq/agent-kit/react"
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { BladeClient } from "@blade-hq/agent-client"
+import { BladeProvider } from "@blade-hq/agent-react"
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
-import { Toaster } from "sonner"
-import "@blade-hq/agent-kit/style.css"
-import { App } from "./App"
+import "@blade-hq/agent-react/style.css"
 import "./app.css"
+import { App } from "./App"
 
-/** 空字符串时 SDK 使用当前页面 origin（配合 Vite proxy） */
-const baseUrl = (import.meta.env.VITE_BACKEND_URL as string | undefined)?.trim().replace(/\/$/, "") ?? ""
-const token = (import.meta.env.VITE_BLADE_AGENT_TOKEN as string | undefined)?.trim() || ""
+// baseUrl 填 Blade Agent 后端地址（形如 http://<主机>:8020）；
+// 留空表示同源，本地开发配合 Vite 代理使用。
+const baseUrl = import.meta.env.VITE_BACKEND_URL?.trim().replace(/\/$/, "") ?? ""
 
-const queryClient = new QueryClient()
-const client = bootstrapBladeClient({ baseUrl, token: () => token || null })
-
-function Root() {
-  if (!token) {
-    return (
-      <div className="flex h-full items-center justify-center p-8 text-sm">
-        Set VITE_BLADE_AGENT_TOKEN in .env
-      </div>
-    )
-  }
-
-  return (
-    <BladeClientProvider client={client}>
-      <QueryClientProvider client={queryClient}>
-        <App />
-        <Toaster position="top-center" />
-      </QueryClientProvider>
-    </BladeClientProvider>
-  )
-}
+// 一个应用只建一个 BladeClient：一条 Socket 连接、一份鉴权。
+// 登录不用手工处理：未登录时 ChatView 会渲染登录按钮（弹窗授权）。
+const client = new BladeClient({ baseUrl })
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <Root />
+    <BladeProvider client={client}>
+      <App />
+    </BladeProvider>
   </StrictMode>,
 )

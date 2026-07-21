@@ -1,4 +1,4 @@
-import { type SessionInfo, useSessionStore } from "@blade-hq/agent-kit/react"
+import { type SessionInfo, useSessionStore } from "@/agent"
 import { MessageSquare } from "lucide-react"
 import { useMemo } from "react"
 import { ResultListItem } from "./ResultListItem"

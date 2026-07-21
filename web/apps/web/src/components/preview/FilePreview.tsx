@@ -1,4 +1,4 @@
-import { useHighlightedCodeHtml } from "@blade-hq/agent-kit/react"
+import { useHighlightedCodeHtml } from "@/agent"
 import { useMemo } from "react"
 
 const EXT_TO_LANG: Record<string, string> = {

@@ -1,4 +1,4 @@
-import { apiKeysApi, type ApiKeyPublic, copyToClipboard } from "@blade-hq/agent-kit/react"
+import { apiKeysApi, type ApiKeyPublic, copyToClipboard } from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { AlertTriangle, Check, Copy, KeyRound, Loader2, Pencil, Plus, Trash2, X } from "lucide-react"
 import { useState } from "react"

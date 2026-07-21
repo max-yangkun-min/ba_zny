@@ -5,7 +5,7 @@ import {
   type ScheduledTaskData,
   type ScheduledTaskRunData,
   type ScheduledTaskUpdatePayload,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   CalendarDays,

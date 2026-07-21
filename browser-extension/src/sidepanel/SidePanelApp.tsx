@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
-import { useChatStore, useSessionStore } from "@blade-hq/agent-kit/react"
-import { ChatInput, ChatView, type ChatViewProps } from "@blade-hq/agent-kit/chat"
+import { useChatStore, useSessionStore } from "#blade-agent-ui"
+import { ChatInput, ChatView, type ChatViewProps } from "#blade-agent-ui/components/chat"
 import {
   bindCurrentTab,
   createBrowserExtensionSession,

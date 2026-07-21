@@ -1,7 +1,7 @@
 import { Upload, X } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { apiFetchResponse, listSkillOrgs, solutionsApi } from "@blade-hq/agent-kit/react"
+import { apiFetchResponse, listSkillOrgs, solutionsApi } from "@/agent"
 
 type SolutionPublishDialogProps = {
   sessionId: string

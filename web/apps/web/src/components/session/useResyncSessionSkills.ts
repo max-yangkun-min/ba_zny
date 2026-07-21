@@ -1,4 +1,4 @@
-import { skillsApi } from "@blade-hq/agent-kit/react"
+import { skillsApi } from "@/agent"
 import { useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { toast } from "sonner"

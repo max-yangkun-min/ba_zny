@@ -1,1 +1,1 @@
-export { SessionDetail, SessionDetailTrigger } from "@blade-hq/agent-kit/session"
+export { SessionDetail, SessionDetailTrigger } from "@/agent/components/session"

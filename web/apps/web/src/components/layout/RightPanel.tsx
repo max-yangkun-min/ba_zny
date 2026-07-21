@@ -11,8 +11,8 @@ import {
   useSessionStore,
   useSkills,
   useUiStore,
-} from "@blade-hq/agent-kit/react"
-import { extractLatestPlanMessages } from "@blade-hq/agent-kit/plan"
+} from "@/agent"
+import { extractLatestPlanMessages } from "@/agent/components/plan"
 import { FileAreaTabBar, type FileAreaTab } from "./FileAreaTabBar"
 import {
   FileText,
@@ -93,7 +93,7 @@ function lazyNamed<TName extends string>(
   return lazy(async () => ({ default: (await loader())[name] }))
 }
 
-const PlanVisualization = lazyNamed(() => import("@blade-hq/agent-kit/plan"), "PlanVisualization")
+const PlanVisualization = lazyNamed(() => import("@/agent/components/plan"), "PlanVisualization")
 const PreviewPanel = lazyNamed(() => import("../preview/PreviewPanel"), "PreviewPanel")
 const BrowserMirror = lazyNamed(() => import("../browser/BrowserMirror"), "BrowserMirror")
 const FilePreviewTab = lazyNamed(() => import("./FilePreviewTab"), "FilePreviewTab")

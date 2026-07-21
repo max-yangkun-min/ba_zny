@@ -1,4 +1,4 @@
-import { apiFetchResponse } from "@blade-hq/agent-kit/react"
+import { apiFetchResponse } from "@/agent"
 import { AgentBoardHeader } from "@/components/layout/AgentBoardHeader"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ChevronRight, Folder, FolderOpen, Pencil, Trash2, X } from "lucide-react"

@@ -1,0 +1,373 @@
+import { describe, expect, it } from "vitest"
+import {
+  addErrorMessage,
+  addUserMessage,
+  applyTurnPatch,
+  createInitialSessionState,
+  markFailed,
+  markInterrupted,
+  upsertTurn,
+  withTurns,
+  type SessionState,
+} from "../src/session/state"
+import { makePatch, makeToolCall, makeTurn, textBlock, thinkingBlock } from "./factories"
+
+function stateWith(turns: Parameters<typeof withTurns>[1]): SessionState {
+  return withTurns(createInitialSessionState("s1"), turns)
+}
+
+describe("addUserMessage / upsertTurn 乐观更新", () => {
+  it("addUserMessage 注入 local-user 前缀的乐观 turn 并物化为 user 消息", () => {
+    const state = addUserMessage(createInitialSessionState("s1"), "你好")
+    expect(state.turns).toHaveLength(1)
+    expect(state.turns[0].turn_id.startsWith("local-user-")).toBe(true)
+    expect(state.turns[0].role).toBe("user")
+    expect(state.messages).toHaveLength(1)
+    expect(state.messages[0]).toMatchObject({ role: "user", content: "你好" })
+  })
+
+  it("服务端 user turn 到达时清理所有 local-user 乐观 turn", () => {
+    let state = addUserMessage(createInitialSessionState("s1"), "你好")
+    const serverUserTurn = makeTurn({
+      turn_id: "u1",
+      role: "user",
+      sequence: 10,
+      blocks: [textBlock("你好")],
+    })
+    state = upsertTurn(state, serverUserTurn)
+    expect(state.turns).toHaveLength(1)
+    expect(state.turns[0].turn_id).toBe("u1")
+    expect(state.messages).toHaveLength(1)
+    expect(state.messages[0]).toMatchObject({ role: "user", content: "你好", entry_id: "u1" })
+  })
+
+  it("服务端 assistant turn 不清理乐观 user turn", () => {
+    let state = addUserMessage(createInitialSessionState("s1"), "你好")
+    state = upsertTurn(
+      state,
+      makeTurn({ turn_id: "a1", sequence: 10, blocks: [textBlock("回复")] }),
+    )
+    expect(state.turns).toHaveLength(2)
+    expect(state.messages.map((m) => m.role)).toEqual(["user", "assistant"])
+  })
+
+  it("upsertTurn 按 turn_id 原地替换已有 turn", () => {
+    let state = stateWith([
+      makeTurn({ turn_id: "a1", sequence: 1, status: "streaming", blocks: [textBlock("部分")] }),
+    ])
+    state = upsertTurn(
+      state,
+      makeTurn({ turn_id: "a1", sequence: 1, status: "completed", blocks: [textBlock("完整")] }),
+    )
+    expect(state.turns).toHaveLength(1)
+    expect(state.messages[0]).toMatchObject({ content: "完整", status: "completed" })
+  })
+
+  it("withTurns 按 sequence 排序乱序 turn", () => {
+    const state = stateWith([
+      makeTurn({ turn_id: "b", sequence: 2, blocks: [textBlock("第二")] }),
+      makeTurn({ turn_id: "a", sequence: 1, role: "user", blocks: [textBlock("第一")] }),
+    ])
+    expect(state.messages.map((m) => m.content)).toEqual(["第一", "第二"])
+  })
+})
+
+describe("applyTurnPatch 按 sequence 去重", () => {
+  it("新 sequence 覆盖旧内容并写回 sequence", () => {
+    let state = stateWith([
+      makeTurn({ turn_id: "a1", sequence: 2, status: "streaming", blocks: [textBlock("v1")] }),
+    ])
+    const next = makeTurn({ turn_id: "a1", status: "streaming", blocks: [textBlock("v2")] })
+    state = applyTurnPatch(state, makePatch(next, 3))
+    expect(state.turns[0].sequence).toBe(3)
+    expect(state.messages[0].content).toBe("v2")
+  })
+
+  it("旧 sequence（<= 当前）不覆盖新内容，返回同一 state 引用", () => {
+    let state = stateWith([
+      makeTurn({ turn_id: "a1", sequence: 2, status: "streaming", blocks: [textBlock("v1")] }),
+    ])
+    const fresh = makeTurn({ turn_id: "a1", status: "streaming", blocks: [textBlock("v2")] })
+    state = applyTurnPatch(state, makePatch(fresh, 5))
+
+    const stale = makeTurn({ turn_id: "a1", status: "streaming", blocks: [textBlock("过期")] })
+    const afterStale = applyTurnPatch(state, makePatch(stale, 4))
+    expect(afterStale).toBe(state)
+    expect(afterStale.messages[0].content).toBe("v2")
+
+    const equalSeq = applyTurnPatch(state, makePatch(stale, 5))
+    expect(equalSeq).toBe(state)
+  })
+
+  it("未知 turn 的 patch 直接追加", () => {
+    let state = stateWith([])
+    const turn = makeTurn({ turn_id: "a1", status: "streaming", blocks: [textBlock("hi")] })
+    state = applyTurnPatch(state, makePatch(turn, 7))
+    expect(state.turns).toHaveLength(1)
+    expect(state.turns[0].sequence).toBe(7)
+  })
+
+  it("data.turn 缺失时忽略 patch", () => {
+    const state = stateWith([])
+    const next = applyTurnPatch(state, {
+      sequence: 1,
+      turn_id: "a1",
+      loop_id: "root",
+      patch_type: "workspace",
+      data: {},
+    })
+    expect(next).toBe(state)
+  })
+})
+
+describe("消息物化：各类 turn → ChatMessage", () => {
+  it("text turn：单 text block 直出内容", () => {
+    const state = stateWith([makeTurn({ turn_id: "a1", blocks: [textBlock("答案")] })])
+    expect(state.messages[0]).toMatchObject({
+      role: "assistant",
+      content: "答案",
+      entry_id: "a1",
+      loop_name: "root",
+      status: "completed",
+    })
+  })
+
+  it("text turn：多 text block 拼接", () => {
+    const state = stateWith([
+      makeTurn({ blocks: [textBlock("前半"), textBlock("后半")] }),
+    ])
+    expect(state.messages[0].content).toBe("前半后半")
+  })
+
+  it("thinking block 汇入 reasoning，text 仍是 content", () => {
+    const state = stateWith([
+      makeTurn({ blocks: [thinkingBlock("思考A"), thinkingBlock("思考B"), textBlock("结论")] }),
+    ])
+    expect(state.messages[0].reasoning).toBe("思考A\n\n思考B")
+    expect(state.messages[0].content).toBe("结论")
+  })
+
+  it("tool_calls 映射为 ToolCallInfo，未知状态回退 pending", () => {
+    const state = stateWith([
+      makeTurn({
+        tool_calls: [
+          makeToolCall({
+            id: "tc1",
+            tool_name: "bash:Bash",
+            display_name: "运行命令",
+            arguments: '{"command":"ls"}',
+            status: "done",
+            result: "ok",
+            duration_ms: 12,
+          }),
+          makeToolCall({ id: "tc2", status: "weird-status" }),
+        ],
+      }),
+    ])
+    const toolCalls = state.messages[0].tool_calls
+    expect(toolCalls).toHaveLength(2)
+    expect(toolCalls?.[0]).toMatchObject({
+      id: "tc1",
+      name: "bash:Bash",
+      display_name: "运行命令",
+      arguments: '{"command":"ls"}',
+      status: "done",
+      result: "ok",
+      duration_ms: 12,
+    })
+    expect(toolCalls?.[1].status).toBe("pending")
+  })
+
+  it("compaction turn 物化为 kind=compaction 消息并带完整元数据", () => {
+    const state = stateWith([
+      makeTurn({
+        turn_id: "c1",
+        kind: "compaction",
+        compaction_id: "cp-1",
+        summary_preview: "摘要预览",
+        summary_full: "完整摘要",
+        tokens_before: 1000,
+        tokens_after: 200,
+        saved_ratio: 0.8,
+        trigger: "auto",
+      }),
+    ])
+    expect(state.messages[0]).toMatchObject({
+      role: "assistant",
+      kind: "compaction",
+      content: "摘要预览",
+      compaction: {
+        compaction_id: "cp-1",
+        summary_preview: "摘要预览",
+        summary_full: "完整摘要",
+        tokens_before: 1000,
+        tokens_after: 200,
+        saved_ratio: 0.8,
+        trigger: "auto",
+      },
+    })
+  })
+
+  it("streaming compaction 记入 activeCompaction，完成后清空", () => {
+    const streaming = stateWith([
+      makeTurn({ turn_id: "c1", kind: "compaction", compaction_id: "cp-1", status: "streaming" }),
+    ])
+    expect(streaming.activeCompaction).toMatchObject({
+      turn_id: "c1",
+      compaction_id: "cp-1",
+      status: "streaming",
+    })
+
+    const done = withTurns(streaming, [
+      makeTurn({ turn_id: "c1", kind: "compaction", compaction_id: "cp-1", status: "completed" }),
+    ])
+    expect(done.activeCompaction).toBeNull()
+  })
+
+  it("mode_change turn 物化为 kind=mode_change 消息并更新 state.mode", () => {
+    const state = stateWith([
+      makeTurn({
+        turn_id: "m1",
+        blocks: [{ type: "mode_change", content: { from: "planning", to: "executing" } }],
+      }),
+    ])
+    expect(state.messages[0]).toMatchObject({
+      role: "assistant",
+      kind: "mode_change",
+      entry_id: "m1",
+    })
+    expect(state.messages[0].content).toBe(JSON.stringify({ from: "planning", to: "executing" }))
+    expect(state.mode).toBe("executing")
+  })
+
+  it("plan_status turn 物化为 role=tool、kind=plan_status", () => {
+    const state = stateWith([
+      makeTurn({ blocks: [{ type: "plan_status", content: { steps: 3 } }] }),
+    ])
+    expect(state.messages[0]).toMatchObject({ role: "tool", kind: "plan_status" })
+    expect(state.messages[0].content).toBe(JSON.stringify({ steps: 3 }, null, 2))
+  })
+
+  it("ask_user_answer turn 物化为 user 消息，内容取 answer", () => {
+    const state = stateWith([
+      makeTurn({
+        turn_id: "q1",
+        blocks: [{ type: "ask_user_answer", content: { answer: "选 A" } }],
+      }),
+    ])
+    expect(state.messages[0]).toMatchObject({ role: "user", content: "选 A", entry_id: "q1" })
+  })
+
+  it("ask_user_answer 消息与紧随其后的同内容 user turn 去重", () => {
+    const state = stateWith([
+      makeTurn({
+        turn_id: "q1",
+        sequence: 1,
+        blocks: [{ type: "ask_user_answer", content: { answer: "选 A" } }],
+      }),
+      makeTurn({ turn_id: "u1", sequence: 2, role: "user", blocks: [textBlock("选 A")] }),
+    ])
+    expect(state.messages).toHaveLength(1)
+    expect(state.messages[0]).toMatchObject({ role: "user", entry_id: "u1" })
+  })
+
+  it("空 system turn（无内容无工具）被过滤", () => {
+    const state = stateWith([makeTurn({ role: "system", blocks: [] })])
+    expect(state.messages).toHaveLength(0)
+  })
+
+  it("system turn 有内容时按 assistant 渲染", () => {
+    const state = stateWith([makeTurn({ role: "system", blocks: [textBlock("系统提示")] })])
+    expect(state.messages[0]).toMatchObject({ role: "assistant", content: "系统提示" })
+  })
+})
+
+describe("addErrorMessage 锚点策略", () => {
+  it("错误消息锚定在当前最后一个 turn 上", () => {
+    let state = stateWith([makeTurn({ turn_id: "a1", blocks: [textBlock("hi")] })])
+    state = addErrorMessage(state, "出错了")
+    const errorMessage = state.messages.at(-1)
+    expect(errorMessage).toMatchObject({ role: "error", content: "出错了" })
+    expect(errorMessage?.entry_id?.startsWith("error-anchor:a1:")).toBe(true)
+  })
+
+  it("同一 turn 推进（patch/upsert）时错误保留", () => {
+    let state = stateWith([
+      makeTurn({ turn_id: "a1", sequence: 1, status: "streaming", blocks: [textBlock("v1")] }),
+    ])
+    state = addErrorMessage(state, "出错了")
+    state = upsertTurn(
+      state,
+      makeTurn({ turn_id: "a1", sequence: 1, status: "completed", blocks: [textBlock("v2")] }),
+    )
+    expect(state.messages.map((m) => m.role)).toEqual(["assistant", "error"])
+    expect(state.messages[0].content).toBe("v2")
+  })
+
+  it("新 turn 到达后旧错误消失", () => {
+    let state = stateWith([makeTurn({ turn_id: "a1", sequence: 1, blocks: [textBlock("v1")] })])
+    state = addErrorMessage(state, "出错了")
+    state = upsertTurn(state, makeTurn({ turn_id: "a2", sequence: 2, blocks: [textBlock("新的")] }))
+    expect(state.messages.some((m) => m.role === "error")).toBe(false)
+  })
+
+  it("无 turn 时错误无锚点，任何 withTurns 都会清掉它", () => {
+    let state = addErrorMessage(createInitialSessionState("s1"), "裸错误")
+    expect(state.messages[0].entry_id).toBeUndefined()
+    state = withTurns(state, [makeTurn({ turn_id: "a1" , blocks: [textBlock("hi")] })])
+    expect(state.messages.some((m) => m.role === "error")).toBe(false)
+  })
+})
+
+describe("历史状态恢复", () => {
+  it("存在 awaiting_answer 工具时恢复 waiting_for_input", () => {
+    const state = stateWith([
+      makeTurn({
+        turn_id: "ask-1",
+        status: "paused",
+        tool_calls: [makeToolCall({ id: "question-1", status: "awaiting_answer" })],
+      }),
+    ])
+
+    expect(state.status).toBe("waiting_for_input")
+  })
+})
+
+describe("markInterrupted / markFailed", () => {
+  function streamingState() {
+    return stateWith([
+      makeTurn({ turn_id: "done1", sequence: 1, blocks: [textBlock("完成的")] }),
+      makeTurn({
+        turn_id: "a1",
+        sequence: 2,
+        status: "streaming",
+        blocks: [textBlock("进行中")],
+        tool_calls: [
+          makeToolCall({ id: "tc-pending", status: "pending" }),
+          makeToolCall({ id: "tc-await", status: "awaiting_answer" }),
+          makeToolCall({ id: "tc-done", status: "done" }),
+        ],
+      }),
+    ])
+  }
+
+  it("markInterrupted：streaming turn → interrupted，未完成工具 → cancelled", () => {
+    const state = markInterrupted(streamingState())
+    const turn = state.turns.find((t) => t.turn_id === "a1")
+    expect(turn?.status).toBe("interrupted")
+    expect(turn?.tool_calls.map((tc) => tc.status)).toEqual(["cancelled", "cancelled", "done"])
+    const message = state.messages.find((m) => m.entry_id === "a1")
+    expect(message?.status).toBe("interrupted")
+    expect(message?.tool_calls?.map((tc) => tc.status)).toEqual(["cancelled", "cancelled", "done"])
+    // 非 streaming turn 不受影响
+    expect(state.turns.find((t) => t.turn_id === "done1")?.status).toBe("completed")
+  })
+
+  it("markFailed：streaming turn → failed，未完成工具 → error", () => {
+    const state = markFailed(streamingState())
+    const turn = state.turns.find((t) => t.turn_id === "a1")
+    expect(turn?.status).toBe("failed")
+    expect(turn?.tool_calls.map((tc) => tc.status)).toEqual(["error", "error", "done"])
+    expect(state.messages.find((m) => m.entry_id === "a1")?.status).toBe("failed")
+  })
+})

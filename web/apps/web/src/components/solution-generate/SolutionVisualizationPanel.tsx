@@ -1,5 +1,5 @@
-import { type ResourceBase, skillDisplayName } from "@blade-hq/agent-kit/react"
-import { apiFetch, apiFetchText } from "@blade-hq/agent-kit/react"
+import { type ResourceBase, skillDisplayName } from "@/agent"
+import { apiFetch, apiFetchText } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { BookOpen, FileText, Loader2, RefreshCw, Share2 } from "lucide-react"
 import type { ComponentType } from "react"

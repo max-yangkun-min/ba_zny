@@ -1,4 +1,4 @@
-import { type Task, useSessionStore, useTaskStore } from "@blade-hq/agent-kit/react"
+import { type Task, useSessionStore, useTaskStore } from "@/agent"
 import { useEffect } from "react"
 import { create } from "zustand"
 import { useSessionSkillMeta } from "./hooks/use-session-skill-meta"

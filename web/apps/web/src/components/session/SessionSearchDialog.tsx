@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils"
-import { sessionsApi, useAuthStore } from "@blade-hq/agent-kit/react"
+import { sessionsApi, useAuthStore } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { Loader2, MessageSquarePlus, MessagesSquare, Search, X } from "lucide-react"
 import { useDeferredValue, useEffect, useRef, useState } from "react"

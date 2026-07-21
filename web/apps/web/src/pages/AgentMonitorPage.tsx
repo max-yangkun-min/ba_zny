@@ -1,5 +1,5 @@
-import { apiFetch, getSocket } from "@blade-hq/agent-kit/react"
-import { resolveEffectiveTheme, useUiStore } from "@blade-hq/agent-kit/react"
+import { apiFetch, getSocket } from "@/agent"
+import { resolveEffectiveTheme, useUiStore } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import {
   ArrowLeft,

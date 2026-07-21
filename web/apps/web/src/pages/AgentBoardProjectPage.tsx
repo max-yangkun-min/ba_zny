@@ -22,8 +22,8 @@ import {
   isOfficePdfPreviewable,
   getAuthedUrl,
   type PreviewTarget,
-} from "@blade-hq/agent-kit/react"
-import type { PublishedApp } from "@blade-hq/agent-kit/react"
+} from "@/agent"
+import type { PublishedApp } from "@/agent"
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
 import { AgentConfigModal } from "@/components/agent-board/AgentConfigModal"
 import { ReadOnlyPreview } from "@/components/preview/ReadOnlyPreview"

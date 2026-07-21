@@ -3,7 +3,7 @@ import {
   getAuthedUrl,
   sessionsApi,
   useUiBridgeStore,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import {
   ExternalLink,

@@ -2,7 +2,7 @@ import {
   sessionsApi,
   trackEvent,
   copyToClipboard,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { Check, Copy, Loader2, Rocket, Star } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"

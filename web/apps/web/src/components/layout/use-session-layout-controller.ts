@@ -1,5 +1,5 @@
 import { useMediaQuery } from "@/hooks/use-media-query"
-import { sessionsApi, useUiStore } from "@blade-hq/agent-kit/react"
+import { sessionsApi, useUiStore } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { useCallback, useEffect, useRef, useState } from "react"
 import {

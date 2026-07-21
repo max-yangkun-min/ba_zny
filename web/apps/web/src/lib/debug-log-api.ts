@@ -1,4 +1,4 @@
-import { apiFetch } from "@blade-hq/agent-kit/react"
+import { apiFetch } from "@/agent"
 
 export interface PayloadAnnotation {
   id: string

@@ -1,0 +1,809 @@
+import type { MemoryRef, TurnProjection } from "../../schemas/projection"
+import {
+  applyAskUserPauseToTurn,
+  applyChildPauseToParent,
+  appendTextBlock,
+  appendToolCallArguments,
+  appendToolResultDelta,
+  applyToolResult,
+  buildCompactionTurn,
+  buildMarkerTurn,
+  buildSystemNotificationBlock,
+  buildSystemNotificationTurn,
+  type ChildPauseInfo,
+  normalizeChildPause,
+  setToolCallStatus,
+  sourceLoopFor,
+  upsertToolCall,
+} from "./helpers"
+import { createTurnState, PAUSE_TOOL_NAMES, snapshot, toolStatusFromResult, type TurnState } from "./state"
+
+export interface RawEvent {
+  type: string
+  payload: Record<string, unknown>
+}
+
+export type ProjectionUpdate =
+  | { kind: "upsert"; turn: TurnProjection }
+  | { kind: "workspace_changed"; loopId: string; toolCallId?: string; toolName?: string }
+
+export class ClientProjectionBuilder {
+  private activeTurns = new Map<string, TurnState>()
+  private lastTurnIds = new Map<string, string>()
+  private latestTurns = new Map<string, TurnProjection>()
+  private loopDescriptions = new Map<string, string>()
+  private pendingChildPauses = new Map<string, ChildPauseInfo>()
+  private pendingMemoryRefs = new Map<string, { turnId: string; refs: MemoryRef[] }>()
+  private activeCompactions = new Map<string, Record<string, unknown>>()
+  private seq = 0
+  private syntheticCounter = 0
+  private displayNameResolver: (name: string) => string
+
+  constructor(displayNameResolver?: (name: string) => string) {
+    this.displayNameResolver = displayNameResolver ?? ((n) => n)
+  }
+
+  processBatch(events: RawEvent[]): ProjectionUpdate[] {
+    const lastUpsertByTurn = new Map<string, ProjectionUpdate & { kind: "upsert" }>()
+    const nonUpserts: ProjectionUpdate[] = []
+    for (const event of events) {
+      const updates = this.processEvent(event)
+      if (!updates) continue
+      for (const u of updates) {
+        if (u.kind === "upsert") {
+          lastUpsertByTurn.set(u.turn.turn_id, u)
+        } else {
+          nonUpserts.push(u)
+        }
+      }
+    }
+    return [...nonUpserts, ...lastUpsertByTurn.values()]
+  }
+
+  processEvent(event: RawEvent): ProjectionUpdate[] | null {
+    const payload = event.payload
+    const loopId = String(payload.loop_name ?? "root")
+
+    switch (event.type) {
+      case "memory:inject:done":
+        return this.onMemoryInject(loopId, payload)
+      case "memory:inject:none":
+        return null
+      case "loop:turn":
+        return this.onLoopTurn(loopId, payload)
+      case "mode:change":
+        return this.onModeChange(loopId, payload)
+      case "plan:status:update":
+        return this.onPlanStatusUpdate(loopId, payload)
+      case "workspace:changed":
+        return this.onWorkspaceChanged(loopId, payload)
+      case "agent:start":
+        return this.onAgentStart(loopId, payload)
+      case "bg:started":
+        return this.onBgStarted(loopId, payload)
+      case "bg:tasks_completed":
+        return this.onBgTasksCompleted(loopId, payload)
+      case "loop:ask_user_answer":
+        return this.onAskUserAnswer(loopId, payload)
+      case "user:message":
+        return this.onUserMessage(loopId, payload)
+    }
+
+    if (event.type.startsWith("compaction:"))
+      return this.onCompaction(event.type, loopId, payload)
+
+    const state = this.activeTurns.get(loopId)
+    if (!state) {
+      if (event.type === "chat:end") {
+        this.pendingMemoryRefs.delete(loopId)
+        return null
+      }
+      if (event.type === "agent:end") return this.onAgentEnd(null, loopId, payload)
+      return null
+    }
+
+    switch (event.type) {
+      case "llm:thinking:delta":
+        return this.onDelta(state, "thinking", "", String(payload.content ?? ""))
+      case "llm:content:delta":
+        return this.onDelta(state, "text", "", String(payload.content ?? ""))
+      case "llm:tool_call:created":
+        return this.onToolCallCreated(state, payload)
+      case "llm:response:done":
+        return this.onResponseDone(state, loopId, payload)
+      case "tool:result:delta":
+        return this.onToolResultDelta(state, payload)
+      case "tool:result:done":
+        return this.onToolResultDone(state, loopId, payload)
+      case "loop:tool_ui":
+        return this.onToolUi(state, payload)
+      case "loop:tool_bridge":
+        return this.onToolBridge(state, payload)
+      case "tool:approval:required":
+        return this.onToolApprovalRequired(state, payload)
+      case "loop:child_pause":
+        return this.onChildPause(state, loopId, payload)
+      case "chat:end":
+        return this.onChatEnd(state, loopId, payload)
+      case "agent:end":
+        return this.onAgentEnd(state, loopId, payload)
+      default:
+        return null
+    }
+  }
+
+  reset(): void {
+    this.activeTurns.clear()
+    this.lastTurnIds.clear()
+    this.latestTurns.clear()
+    this.loopDescriptions.clear()
+    this.pendingChildPauses.clear()
+    this.pendingMemoryRefs.clear()
+    this.activeCompactions.clear()
+    this.seq = 0
+    this.syntheticCounter = 0
+  }
+
+  seedSequence(maxSeq: number): void {
+    if (maxSeq > this.seq) {
+      this.seq = maxSeq
+    }
+  }
+
+  // --- Event handlers ---
+
+  private onMemoryInject(
+    loopId: string,
+    payload: Record<string, unknown>,
+  ): null {
+    const refs = payload.memory_refs
+    const turnId = String(payload.turn_id ?? "")
+    if (Array.isArray(refs) && refs.length > 0) {
+      this.pendingMemoryRefs.set(loopId, {
+        turnId,
+        refs: refs.map((r: Record<string, unknown>) => ({
+          id: Number(r.id),
+          content_preview: String(r.content_preview ?? ""),
+          skill_name: r.skill_name != null ? String(r.skill_name) : null,
+        })),
+      })
+    }
+    return null
+  }
+
+  private onLoopTurn(
+    loopId: string,
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] {
+    let turnId = String(payload.turn_id ?? this.nextTurnId(`turn:${loopId}`))
+    let memoryRefs: MemoryRef[] | null = null
+
+    const pending = this.pendingMemoryRefs.get(loopId)
+    if (pending) {
+      this.pendingMemoryRefs.delete(loopId)
+      if (pending.turnId) turnId = pending.turnId
+      memoryRefs = pending.refs
+    }
+
+    const rawCw = payload.context_window
+    const contextWindow =
+      typeof rawCw === "number" && rawCw > 0 ? Math.trunc(rawCw) : 0
+
+    const state = createTurnState(turnId, loopId, {
+      model: optStr(payload.model),
+      contextWindow,
+      memoryRefs,
+    })
+
+    this.activeTurns.set(loopId, state)
+    this.lastTurnIds.set(loopId, turnId)
+
+    const turn = snapshot(state, this.nextSeq(), "streaming")
+    this.latestTurns.set(loopId, turn)
+    return [{ kind: "upsert", turn }]
+  }
+
+  private onModeChange(
+    loopId: string,
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] {
+    const content: Record<string, string> = {}
+    if (payload.from != null && payload.from !== "") content.from = String(payload.from)
+    if (payload.to != null && payload.to !== "") content.to = String(payload.to)
+    const turn = buildMarkerTurn(
+      this.nextSeq(),
+      this.nextTurnId("mode_change"),
+      loopId,
+      "mode_change",
+      content,
+    )
+    return [{ kind: "upsert", turn }]
+  }
+
+  private onPlanStatusUpdate(
+    loopId: string,
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] {
+    let statuses = payload.statuses
+    if (typeof statuses !== "object" || statuses === null) {
+      statuses = payload._statuses ?? {}
+    }
+    const turn = buildMarkerTurn(
+      this.nextSeq(),
+      this.nextTurnId("plan_status"),
+      loopId,
+      "plan_status",
+      { plan_yaml: payload.plan_yaml ?? "", statuses },
+    )
+    return [{ kind: "upsert", turn }]
+  }
+
+  private onWorkspaceChanged(
+    loopId: string,
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] {
+    const updates: ProjectionUpdate[] = [
+      {
+        kind: "workspace_changed",
+        loopId,
+        toolCallId: optStr(payload.tool_call_id) ?? undefined,
+        toolName: toolNameFromPayload(payload) ?? undefined,
+      },
+    ]
+    const state = this.activeTurns.get(loopId)
+    if (state) {
+      const turn = snapshot(state, this.nextSeq(), "streaming")
+      this.latestTurns.set(loopId, turn)
+      this.lastTurnIds.set(loopId, turn.turn_id)
+      updates.push({ kind: "upsert", turn })
+    }
+    return updates
+  }
+
+  private onAgentStart(
+    loopId: string,
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] {
+    const description = optStr(payload.description)
+    if (description) this.loopDescriptions.set(loopId, description)
+    const turn = buildSystemNotificationTurn(
+      this.nextSeq(),
+      this.nextTurnId("agent:start"),
+      loopId,
+      "agent:start",
+      "running",
+      `Agent: ${payload.description ?? payload.skill_id ?? "agent"}`,
+      optStr(payload.prompt),
+      {
+        skill_id: optStr(payload.skill_id),
+        description: optStr(payload.description),
+        parent_fork_tool_call_id: optStr(payload.parent_fork_tool_call_id),
+      },
+    )
+    return [{ kind: "upsert", turn }]
+  }
+
+  private onBgStarted(
+    loopId: string,
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] {
+    const taskId = optStr(payload.task_id) ?? ""
+    const command = optStr(payload.command)
+    const description = optStr(payload.description)
+    const turn = buildSystemNotificationTurn(
+      this.nextSeq(),
+      this.nextTurnId("bg:started"),
+      loopId,
+      "bg:started",
+      "running",
+      description ?? `Background: ${taskId || "task"}`,
+      command,
+      { task_id: taskId, command, description },
+    )
+    return [{ kind: "upsert", turn }]
+  }
+
+  private onBgTasksCompleted(
+    loopId: string,
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] {
+    const taskIds = Array.isArray(payload.task_ids) ? payload.task_ids : []
+    const count = typeof payload.count === "number" ? payload.count : taskIds.length
+    const detail = taskIds.map(String).join(", ")
+    const turn = buildSystemNotificationTurn(
+      this.nextSeq(),
+      this.nextTurnId("bg:tasks_completed"),
+      loopId,
+      "bg:tasks_completed",
+      "done",
+      `Background tasks completed (${count})`,
+      detail || null,
+      { task_ids: taskIds, count },
+    )
+    return [{ kind: "upsert", turn }]
+  }
+
+  private onAskUserAnswer(
+    loopId: string,
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] {
+    const toolCallId = String(payload.tool_call_id ?? "")
+    const pending = this.pendingChildPauses.get(toolCallId)
+    const parentLoopId = pending?.parentLoopName
+
+    // clear child pause
+    if (pending) {
+      this.pendingChildPauses.delete(toolCallId)
+      const childTurn =
+        this.activeTurns.get(pending.childLoopName) ??
+        this.latestTurns.get(pending.childLoopName)
+      setToolCallStatus(childTurn, pending.childToolCallId, "done", null, null)
+      const parentTurn =
+        this.activeTurns.get(pending.parentLoopName) ??
+        this.latestTurns.get(pending.parentLoopName)
+      setToolCallStatus(parentTurn, pending.parentToolCallId, "done", null, null)
+    }
+
+    // clear direct ask-user pause
+    const directTurn = this.activeTurns.get(loopId) ?? this.latestTurns.get(loopId)
+    setToolCallStatus(directTurn, toolCallId, "done", null, null)
+
+    return this.collectLoopUpdates(loopId, parentLoopId)
+  }
+
+  private onUserMessage(
+    _loopId: string,
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] {
+    const entryId = String(payload.entry_id ?? this.nextTurnId("user"))
+    const displayContent = payload.display_content ?? payload.content ?? ""
+    const turn: TurnProjection = {
+      id: entryId,
+      sequence: this.nextSeq(),
+      turn_id: entryId,
+      loop_id: "root",
+      kind: "message",
+      role: "user",
+      status: "completed",
+      blocks: [{ type: "text", content: displayContent }],
+      tool_calls: [],
+      model: null,
+      usage: null,
+      duration_ms: 0,
+    }
+    return [{ kind: "upsert", turn }]
+  }
+
+  // --- Delta / streaming events ---
+
+  private onDelta(
+    state: TurnState,
+    blockType: "thinking" | "text",
+    _toolCallId: string,
+    content: string,
+  ): ProjectionUpdate[] | null {
+    if (!content) return null
+    appendTextBlock(state, blockType, content)
+    return this.syncPatch(state)
+  }
+
+  private onToolCallCreated(
+    state: TurnState,
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] | null {
+    if ("arguments_delta" in payload) {
+      const delta = String(payload.arguments_delta ?? "")
+      const toolCallId = String(payload.id ?? "")
+      if (delta && toolCallId) {
+        appendToolCallArguments(state, toolCallId, delta)
+        return this.syncPatch(state)
+      }
+      return null
+    }
+    const toolCallId = String(payload.id ?? "")
+    const toolName = toolNameFromPayload(payload)
+    const displayName = String(payload.display_name ?? "") || this.displayNameResolver(toolName)
+    const args = toolArgsFromPayload(payload)
+    upsertToolCall(state, toolCallId, toolName, displayName, args)
+    return this.syncPatch(state)
+  }
+
+  private onResponseDone(
+    state: TurnState,
+    loopId: string,
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] | null {
+    const model = optStr(payload.model)
+    if (model) state.model = model
+    if (typeof payload.usage === "object" && payload.usage !== null) {
+      state.usage = { ...(payload.usage as Record<string, unknown>) }
+    }
+
+    // apply tool calls from full response
+    const toolCalls = payload.tool_calls
+    if (Array.isArray(toolCalls)) {
+      for (const raw of toolCalls) {
+        if (typeof raw !== "object" || raw === null) continue
+        const tc = raw as Record<string, unknown>
+        const fn = (tc.function ?? {}) as Record<string, unknown>
+        const toolName = String(fn.name ?? "")
+        const displayName =
+          String(tc.display_name ?? "") || this.displayNameResolver(toolName)
+        upsertToolCall(
+          state,
+          String(tc.id ?? ""),
+          toolName,
+          displayName,
+          String(fn.arguments ?? ""),
+        )
+      }
+    }
+
+    if (state.toolCalls.length === 0) {
+      return this.finalize(loopId, "completed")
+    }
+    return this.syncPatch(state)
+  }
+
+  private onToolResultDone(
+    state: TurnState,
+    loopId: string,
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] | null {
+    const toolCallId = String(payload.tool_call_id ?? "")
+    const content = payload.content ?? ""
+    const status = toolStatusFromResult(content)
+    const rawDuration = payload.duration_ms
+    const durationMs =
+      typeof rawDuration === "number" && rawDuration >= 0
+        ? Math.round(rawDuration)
+        : null
+
+    const sl = sourceLoopFor(state.loopId, this.loopDescriptions)
+    applyToolResult(state, toolCallId, content, status, durationMs, sl)
+
+    if (this.shouldFinalizeAfterToolResults(state)) {
+      return this.finalize(loopId, "completed")
+    }
+    return this.syncPatch(state)
+  }
+
+  private onToolResultDelta(
+    state: TurnState,
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] | null {
+    appendToolResultDelta(
+      state,
+      String(payload.tool_call_id ?? ""),
+      String(payload.content ?? ""),
+    )
+    return this.syncPatch(state)
+  }
+
+  private onToolUi(
+    state: TurnState,
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] | null {
+    const toolCallId = String(payload.tool_call_id ?? "")
+    const ui = payload.ui
+    if (toolCallId && typeof ui === "object" && ui !== null) {
+      state.blocks.push({
+        type: "tool_ui",
+        content: ui,
+        tool_call_id: toolCallId,
+      })
+    }
+    return this.syncPatch(state)
+  }
+
+  private onToolBridge(
+    state: TurnState,
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] | null {
+    const bridge = payload.bridge
+    if (typeof bridge !== "object" || bridge === null) return null
+    state.blocks.push({
+      type: "tool_bridge",
+      content: bridge,
+      tool_call_id: String(payload.tool_call_id ?? "") || null,
+    })
+    return this.syncPatch(state)
+  }
+
+  private onToolApprovalRequired(
+    state: TurnState,
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] | null {
+    const toolCallId = String(payload.tool_call_id ?? "")
+    const toolName = String(payload.tool_name ?? "")
+    const displayName = this.displayNameResolver(toolName)
+    upsertToolCall(state, toolCallId, toolName, displayName, "")
+    return this.syncPatch(state)
+  }
+
+  private onChildPause(
+    state: TurnState,
+    loopId: string,
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] | null {
+    const pauseToolData = payload.pause_tool_data
+    if (typeof pauseToolData !== "object" || pauseToolData === null)
+      return this.syncPatch(state)
+
+    const ptd = pauseToolData as Record<string, unknown>
+    const sourceLoop = ptd.source_loop as Record<string, unknown> | undefined
+    if (typeof sourceLoop === "object" && sourceLoop) {
+      const slName = String(sourceLoop.name ?? "")
+      const slDesc = optStr(sourceLoop.description)
+      if (slName && slDesc) this.loopDescriptions.set(slName, slDesc)
+    }
+
+    const { childLoopName, childToolCallId, description } =
+      normalizeChildPause(payload as Record<string, unknown>)
+
+    if (!childToolCallId) return this.syncPatch(state)
+
+    const existing = this.pendingChildPauses.get(childToolCallId)
+    const parentLoopName = String(
+      payload.parent_loop_name ?? existing?.parentLoopName ?? "root",
+    )
+    const parentToolCallId = String(
+      payload.parent_fork_tool_call_id ?? existing?.parentToolCallId ?? "",
+    )
+    const resolvedChildLoopName =
+      String(payload.child_loop_name ?? "") || existing?.childLoopName || childLoopName || loopId
+
+    this.pendingChildPauses.set(childToolCallId, {
+      parentLoopName,
+      parentToolCallId,
+      childLoopName: resolvedChildLoopName,
+      childToolCallId,
+      description: description || existing?.description || "",
+    })
+
+    // apply to child
+    applyAskUserPauseToTurn(
+      state,
+      ptd,
+      childToolCallId,
+      resolvedChildLoopName,
+      this.pendingChildPauses.get(childToolCallId)!.description,
+      this.displayNameResolver,
+    )
+
+    // apply to parent
+    const parentTurn =
+      this.activeTurns.get(parentLoopName) ?? this.latestTurns.get(parentLoopName)
+    if (parentTurn) {
+      applyChildPauseToParent(
+        parentTurn,
+        parentToolCallId,
+        resolvedChildLoopName,
+        childToolCallId,
+        this.pendingChildPauses.get(childToolCallId)!.description,
+        this.displayNameResolver,
+      )
+    }
+
+    return this.collectLoopUpdates(loopId, parentLoopName)
+  }
+
+  private onChatEnd(
+    state: TurnState,
+    loopId: string,
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] | null {
+    const status = String(payload.status ?? "completed")
+
+    const pauseToolData = payload.pause_tool_data
+    if (typeof pauseToolData === "object" && pauseToolData !== null) {
+      const ptd = pauseToolData as Record<string, unknown>
+      const pauseToolName = String(ptd.name ?? "")
+      const normalized = pauseToolName.includes(":")
+        ? pauseToolName.split(":").pop()!
+        : pauseToolName
+      const sourceLoop = ptd.source_loop as Record<string, unknown> | undefined
+
+      if (typeof sourceLoop === "object" && sourceLoop) {
+        const slName = String(sourceLoop.name ?? "")
+        const slDesc = optStr(sourceLoop.description)
+        if (slName && slDesc) this.loopDescriptions.set(slName, slDesc)
+
+        if (status === "paused" && slName) {
+          applyChildPauseToParent(
+            state,
+            String(ptd.parent_fork_tool_call_id ?? ""),
+            slName,
+            String(ptd.tool_call_id ?? ""),
+            slDesc ?? "",
+            this.displayNameResolver,
+          )
+
+          const childTurn = this.activeTurns.get(slName)
+          if (childTurn) {
+            applyAskUserPauseToTurn(
+              childTurn,
+              ptd,
+              String(ptd.tool_call_id ?? ""),
+              slName,
+              slDesc ?? "",
+              this.displayNameResolver,
+            )
+          }
+        }
+      } else if (status === "paused" && normalized === "AskUserQuestion") {
+        applyAskUserPauseToTurn(
+          state,
+          ptd,
+          String(ptd.tool_call_id ?? ""),
+          "",
+          "",
+          this.displayNameResolver,
+        )
+      }
+    }
+
+    const finalStatus = (
+      { completed: "completed", paused: "paused", failed: "failed", interrupted: "interrupted" } as Record<string, TurnProjection["status"]>
+    )[status]
+
+    if (!finalStatus) return null
+    if (!this.activeTurns.has(loopId)) {
+      this.pendingMemoryRefs.delete(loopId)
+    }
+    return this.finalize(loopId, finalStatus)
+  }
+
+  private onAgentEnd(
+    state: TurnState | null,
+    loopId: string,
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] | null {
+    const ok = payload.ok !== false
+    const status = ok ? "done" : "error"
+    const title = `Agent: ${payload.description ?? payload.skill_id ?? "agent"}`
+    const detail = optStr(payload.error)
+    const metadata = {
+      skill_id: optStr(payload.skill_id),
+      description: optStr(payload.description),
+      parent_fork_tool_call_id: optStr(payload.parent_fork_tool_call_id),
+      ok,
+    }
+    if (state) {
+      state.blocks.push(buildSystemNotificationBlock("agent:end", status, title, detail, metadata))
+      return this.finalize(loopId, ok ? "completed" : "failed")
+    }
+    const turn = buildSystemNotificationTurn(
+      this.nextSeq(), this.nextTurnId("agent:end"), loopId, "agent:end", status, title, detail, metadata,
+    )
+    return [{ kind: "upsert", turn }]
+  }
+
+  private onCompaction(
+    eventType: string,
+    loopId: string,
+    payload: Record<string, unknown>,
+  ): ProjectionUpdate[] | null {
+    const compactionId = String(payload.compaction_id ?? "")
+    if (!compactionId) return null
+
+    const current = {
+      ...(this.activeCompactions.get(compactionId) ?? {}),
+      ...payload,
+      loop_id: loopId,
+    }
+
+    let status: TurnProjection["status"]
+    switch (eventType) {
+      case "compaction:start":
+        status = "streaming"
+        this.activeCompactions.set(compactionId, current)
+        break
+      case "compaction:end":
+        status = "completed"
+        this.activeCompactions.delete(compactionId)
+        break
+      case "compaction:abort":
+        status = "interrupted"
+        this.activeCompactions.delete(compactionId)
+        break
+      case "compaction:error":
+        status = "failed"
+        this.activeCompactions.delete(compactionId)
+        break
+      default:
+        status = "streaming"
+        this.activeCompactions.set(compactionId, current)
+    }
+
+    const turn = buildCompactionTurn(this.nextSeq(), compactionId, loopId, status, current)
+    return [{ kind: "upsert", turn }]
+  }
+
+  // --- Internal helpers ---
+
+  private syncPatch(state: TurnState): ProjectionUpdate[] {
+    const turn = snapshot(state, this.nextSeq(), "streaming")
+    this.latestTurns.set(state.loopId, turn)
+    this.lastTurnIds.set(state.loopId, turn.turn_id)
+    return [{ kind: "upsert", turn }]
+  }
+
+  private finalize(
+    loopId: string,
+    status: TurnProjection["status"],
+  ): ProjectionUpdate[] | null {
+    const state = this.activeTurns.get(loopId)
+    if (!state) return null
+    this.activeTurns.delete(loopId)
+    const turn = snapshot(state, this.nextSeq(), status)
+    this.lastTurnIds.set(loopId, turn.turn_id)
+    this.latestTurns.set(loopId, turn)
+    return [{ kind: "upsert", turn }]
+  }
+
+  private shouldFinalizeAfterToolResults(state: TurnState): boolean {
+    if (state.toolCalls.length === 0) return true
+    if (state.toolCalls.some((tc) => tc.status === "pending")) return false
+    return !state.toolCalls.some((tc) => {
+      const normalized = tc.tool_name.includes(":")
+        ? tc.tool_name.split(":").pop()!
+        : tc.tool_name
+      return PAUSE_TOOL_NAMES.has(normalized)
+    })
+  }
+
+  private collectLoopUpdates(
+    ...loopIds: (string | undefined | null)[]
+  ): ProjectionUpdate[] {
+    const updates: ProjectionUpdate[] = []
+    for (const loopId of loopIds) {
+      if (!loopId) continue
+      const state = this.activeTurns.get(loopId)
+      if (state) {
+        updates.push(...this.syncPatch(state))
+        continue
+      }
+      const proj = this.latestTurns.get(loopId)
+      if (proj) {
+        const updated = { ...proj, sequence: this.nextSeq() }
+        this.latestTurns.set(loopId, updated)
+        updates.push({ kind: "upsert", turn: updated })
+      }
+    }
+    return updates
+  }
+
+  private nextSeq(): number {
+    return ++this.seq
+  }
+
+  private nextTurnId(prefix: string): string {
+    this.syntheticCounter++
+    const hex = Math.random().toString(16).slice(2, 10)
+    return `${prefix}:${this.syntheticCounter}:${hex}`
+  }
+}
+
+// --- Utility functions ---
+
+function optStr(value: unknown): string | null {
+  if (value == null || value === "") return null
+  return String(value)
+}
+
+function toolNameFromPayload(payload: Record<string, unknown>): string {
+  const fn = payload.function
+  if (typeof fn === "object" && fn !== null) {
+    return String((fn as Record<string, unknown>).name ?? "")
+  }
+  return String(payload.tool_name ?? "")
+}
+
+function toolArgsFromPayload(payload: Record<string, unknown>): string {
+  const fn = payload.function
+  if (typeof fn === "object" && fn !== null) {
+    return String((fn as Record<string, unknown>).arguments ?? "")
+  }
+  return ""
+}

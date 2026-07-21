@@ -3,7 +3,7 @@ import {
   skillDisplayName,
   useSessionStore,
   useUiStore,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { Share2 } from "lucide-react"
 import { useEffect } from "react"

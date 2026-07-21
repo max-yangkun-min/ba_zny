@@ -9,7 +9,7 @@ import {
   apiFetchText,
   getCodeLanguageFromFilename,
   useHighlightedCodeHtml,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { AlertCircle, Check, FileCode, FileJson, FileText, Loader2, RotateCcw, Save, X } from "lucide-react"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { useEditorStore } from "@/stores/editor-store"

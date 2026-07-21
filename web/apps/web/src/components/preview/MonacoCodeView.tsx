@@ -1,5 +1,5 @@
 import { Editor } from "@monaco-editor/react"
-import { resolveEffectiveTheme, useUiStore } from "@blade-hq/agent-kit/react"
+import { resolveEffectiveTheme, useUiStore } from "@/agent"
 import { setupMonaco } from "@/lib/monaco-setup"
 
 setupMonaco()

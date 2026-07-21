@@ -1,0 +1,170 @@
+import { describe, expect, it } from "vitest"
+import {
+  addUserMessage,
+  applyTurnPatch,
+  createInitialSessionState,
+  upsertTurn,
+  withTurns,
+} from "../src/session/state"
+import type { TurnProjection } from "../src/schemas/projection"
+import { makePatch, makeToolCall, makeTurn, textBlock, thinkingBlock } from "./factories"
+
+/**
+ * 流式/历史一致性：同一组 turn 数据，REST 历史一次性 withTurns 与
+ * 流式逐条 upsertTurn/applyTurnPatch，最终物化出的 messages 必须等价。
+ */
+
+function finalTurns(): TurnProjection[] {
+  return [
+    makeTurn({
+      turn_id: "u1",
+      sequence: 1,
+      role: "user",
+      status: "completed",
+      blocks: [textBlock("帮我统计销售数据")],
+    }),
+    makeTurn({
+      turn_id: "a1",
+      sequence: 2,
+      role: "assistant",
+      status: "completed",
+      blocks: [thinkingBlock("先看有哪些文件"), textBlock("统计完成，共 3 个文件。")],
+      tool_calls: [
+        makeToolCall({
+          id: "tc1",
+          tool_name: "bash:Bash",
+          arguments: '{"command":"ls"}',
+          status: "done",
+          result: "a.csv b.csv c.csv",
+        }),
+      ],
+    }),
+    makeTurn({
+      turn_id: "m1",
+      sequence: 3,
+      role: "assistant",
+      status: "completed",
+      blocks: [{ type: "mode_change", content: { from: "planning", to: "executing" } }],
+    }),
+  ]
+}
+
+// 深拷贝 turn，隔离两条通道的对象引用（物化层有 WeakMap 缓存）
+function clone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}
+
+describe("双通道等价性", () => {
+  it("REST 一次性加载与流式逐条推进产出等价 messages", () => {
+    const [u1, a1, m1] = finalTurns()
+
+    // 通道一：REST 历史
+    const restState = withTurns(createInitialSessionState("s1"), clone([u1, a1, m1]))
+
+    // 通道二：流式
+    let stream = createInitialSessionState("s1")
+    // 1. 用户发送 → 乐观 turn
+    stream = addUserMessage(stream, "帮我统计销售数据")
+    // 2. turn:start 服务端 user turn 替换乐观 turn
+    stream = upsertTurn(stream, clone(u1))
+    // 3. turn:start assistant streaming（空内容）
+    stream = upsertTurn(
+      stream,
+      makeTurn({ turn_id: "a1", sequence: 2, status: "streaming", blocks: [] }),
+    )
+    // 4. turn:patch 逐步补内容（envelope sequence 全局递增）
+    stream = applyTurnPatch(
+      stream,
+      makePatch(
+        makeTurn({
+          turn_id: "a1",
+          status: "streaming",
+          blocks: [thinkingBlock("先看有哪些文件")],
+        }),
+        3,
+      ),
+    )
+    stream = applyTurnPatch(
+      stream,
+      makePatch(
+        makeTurn({
+          turn_id: "a1",
+          status: "streaming",
+          blocks: [thinkingBlock("先看有哪些文件"), textBlock("统计完成，")],
+          tool_calls: [
+            makeToolCall({
+              id: "tc1",
+              tool_name: "bash:Bash",
+              arguments: '{"command":"ls"}',
+              status: "pending",
+            }),
+          ],
+        }),
+        4,
+      ),
+    )
+    // 5. turn:end 最终 assistant turn（服务端 sequence 与历史一致）
+    stream = upsertTurn(stream, clone(a1))
+    // 6. mode_change turn
+    stream = upsertTurn(stream, clone(m1))
+
+    expect(stream.messages).toEqual(restState.messages)
+    expect(stream.mode).toBe(restState.mode)
+    expect(stream.activeCompaction).toEqual(restState.activeCompaction)
+    expect(stream.agentLoops).toEqual(restState.agentLoops)
+
+    // 双方均物化出 3 条消息：user / assistant(带工具) / mode_change
+    expect(restState.messages.map((m) => [m.role, m.kind ?? "message"])).toEqual([
+      ["user", "message"],
+      ["assistant", "message"],
+      ["assistant", "mode_change"],
+    ])
+  })
+
+  it("乱序 patch（旧 sequence 后到）不影响与历史通道的等价性", () => {
+    const [u1, a1] = finalTurns()
+    const restState = withTurns(createInitialSessionState("s1"), clone([u1, a1]))
+
+    let stream = createInitialSessionState("s1")
+    stream = upsertTurn(stream, clone(u1))
+    stream = upsertTurn(
+      stream,
+      makeTurn({ turn_id: "a1", sequence: 2, status: "streaming", blocks: [] }),
+    )
+    stream = applyTurnPatch(
+      stream,
+      makePatch(
+        makeTurn({ turn_id: "a1", status: "streaming", blocks: [textBlock("统计完成，共 3 个文件。")] }),
+        4,
+      ),
+    )
+    // 旧 sequence 的 patch 迟到，应被丢弃
+    stream = applyTurnPatch(
+      stream,
+      makePatch(makeTurn({ turn_id: "a1", status: "streaming", blocks: [textBlock("统计")] }), 3),
+    )
+    stream = upsertTurn(stream, clone(a1))
+
+    expect(stream.messages).toEqual(restState.messages)
+  })
+})
+
+describe("平台注入消息的展示内容", () => {
+  it("历史加载时用户消息优先 _display_content（防内部初始化提示泄露）", async () => {
+    const { projectHistory } = await import("../src/shared/projection/history")
+    const turns = projectHistory([
+      {
+        id: "u1",
+        kind: "message",
+        loop_name: "root",
+        message: {
+          role: "user",
+          content: "内部初始化提示词（含项目仓库路径与角色指令）",
+          _display_content: "用户输入",
+        },
+      },
+    ] as never)
+
+    expect(turns[0]?.blocks).toEqual([{ type: "text", content: "用户输入" }])
+  })
+})

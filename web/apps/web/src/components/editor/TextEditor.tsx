@@ -9,7 +9,7 @@ import {
   apiFetchText,
   getCodeLanguageFromFilename,
   useHighlightedCodeHtml,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { Save, X } from "lucide-react"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { useEditorStore } from "@/stores/editor-store"

@@ -9,8 +9,18 @@ import threading
 from fastapi import APIRouter
 
 from blade_agent.host.sandbox.docker import get_docker_client_stats
+from blade_agent.server.sdk_version import version_payload
 
 router = APIRouter(tags=["health"])
+
+
+@router.get("/api/version")
+def get_version() -> dict[str, str]:
+    """SDK 建立连接前查询的版本接口（无需鉴权）。
+
+    SDK 用 `version` 判断该 Server 是否支持新协议，用 `min_sdk` 判断自身是否需要升级。
+    """
+    return version_payload()
 
 
 @router.get("/api/health")

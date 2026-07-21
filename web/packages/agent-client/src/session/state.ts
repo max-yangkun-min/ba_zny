@@ -1,0 +1,560 @@
+import type { ChatMessage, CompactionInfo, MessageContent, ToolCallInfo } from "../schemas/message"
+import { normalizeMessageContent } from "../schemas/message-utils"
+import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
+import type { SessionStatus } from "../schemas/session"
+
+/** 一次 AskUserQuestion 的用户作答（选项选择 + 自定义输入）。 */
+export interface AskUserAnswerData {
+  selections: Record<number, number[]>
+  custom: Record<number, string>
+}
+
+export interface AgentLoopInfo {
+  toolCallId: string
+  description: string
+  status: "running" | "done" | "error" | "cancelled" | "awaiting_answer"
+}
+
+export interface ActiveCompactionState extends CompactionInfo {
+  turn_id: string
+  status: "streaming" | "completed" | "paused" | "failed" | "interrupted"
+}
+
+export type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "disconnected"
+
+/**
+ * 一个会话的完整快照。引用不可变：任何变更都会产生新对象，
+ * 满足 React `useSyncExternalStore` / Vue `shallowRef` 的订阅契约。
+ */
+export interface SessionState {
+  sessionId: string
+  /** 服务端投影的原始 turn 列表（按 sequence 有序）。 */
+  turns: TurnProjection[]
+  /** 由 turns 物化出的聊天消息列表，UI 直接渲染。 */
+  messages: ChatMessage[]
+  /** 智能体是否正在流式回复。 */
+  isStreaming: boolean
+  /** 会话状态（running / completed / failed / waiting_for_input / interrupted …）。 */
+  status: SessionStatus | null
+  /** 当前模式（planning / executing），来自 mode_change 事件。 */
+  mode: "planning" | "executing" | null
+  /** Socket.IO 连接状态（同一 client 下所有会话共享）。 */
+  connection: ConnectionStatus
+  /** 最近一次运行错误消息（system:error 等）。 */
+  errorMessage: string | null
+  askAnswers: Record<string, AskUserAnswerData>
+  agentLoops: Record<string, AgentLoopInfo>
+  activeCompaction: ActiveCompactionState | null
+}
+
+export function createInitialSessionState(sessionId: string): SessionState {
+  return {
+    sessionId,
+    turns: [],
+    messages: [],
+    isStreaming: false,
+    status: null,
+    mode: null,
+    connection: "disconnected",
+    errorMessage: null,
+    askAnswers: {},
+    agentLoops: {},
+    activeCompaction: null,
+  }
+}
+
+function parseAgentDescription(argumentsJson: string): string {
+  try {
+    return JSON.parse(argumentsJson)?.description ?? "子智能体"
+  } catch {
+    return "子智能体"
+  }
+}
+
+/** 与 react 端 display-utils.formatToolName 保持一致：去掉 provider 前缀（如 "fork:Agent" → "Agent"）。 */
+function normalizedToolName(name: string): string {
+  const separatorIndex = name.lastIndexOf(":")
+  return separatorIndex >= 0 ? name.slice(separatorIndex + 1) : name
+}
+
+function inferLoopStatusFromMessages(messages: ChatMessage[]): AgentLoopInfo["status"] {
+  const toolCalls = messages.flatMap((message) => message.tool_calls ?? [])
+  if (messages.some((message) => message.status === "streaming")) return "running"
+  if (toolCalls.some((toolCall) => toolCall.status === "awaiting_answer")) return "awaiting_answer"
+  if (toolCalls.some((toolCall) => toolCall.status === "error")) return "error"
+  if (toolCalls.some((toolCall) => toolCall.status === "cancelled")) return "cancelled"
+  if (toolCalls.some((toolCall) => toolCall.status === "pending")) return "running"
+  return "done"
+}
+
+function inferLoopStatusFromTurns(
+  turns: TurnProjection[],
+  messages: ChatMessage[],
+): AgentLoopInfo["status"] {
+  const latestAgentNotification = [...turns]
+    .reverse()
+    .flatMap((turn) => turn.blocks)
+    .find((block) => {
+      if (block.type !== "system_notification" || !isRecord(block.content)) return false
+      return (
+        block.content.notification_type === "agent:start" ||
+        block.content.notification_type === "agent:end"
+      )
+    })
+  if (
+    latestAgentNotification?.type === "system_notification" &&
+    isRecord(latestAgentNotification.content)
+  ) {
+    const notificationType = latestAgentNotification.content.notification_type
+    const status = latestAgentNotification.content.status
+    if (notificationType === "agent:start" || status === "running") return "running"
+    if (status === "error") return "error"
+    if (status === "cancelled") return "cancelled"
+  }
+  return inferLoopStatusFromMessages(messages)
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function parentForkToolCallIdFromTurn(turn: TurnProjection): string | null {
+  if (
+    typeof turn.parent_fork_tool_call_id === "string" &&
+    turn.parent_fork_tool_call_id.length > 0
+  ) {
+    return turn.parent_fork_tool_call_id
+  }
+  for (const block of turn.blocks) {
+    if (block.type !== "system_notification" || !isRecord(block.content)) continue
+    const metadata = block.content.metadata
+    if (!isRecord(metadata)) continue
+    const parentId = metadata.parent_fork_tool_call_id
+    if (typeof parentId === "string" && parentId.length > 0) return parentId
+  }
+  return null
+}
+
+function buildMessageContent(turn: TurnProjection): MessageContent {
+  const textBlocks = turn.blocks.filter((block) => block.type === "text")
+  if (textBlocks.length === 0) return ""
+  if (textBlocks.length === 1) return normalizeMessageContent(textBlocks[0].content)
+  return textBlocks
+    .map((block) => {
+      if (typeof block.content === "string") return block.content
+      return JSON.stringify(block.content)
+    })
+    .join("")
+}
+
+function askUserAnswerContent(turn: TurnProjection): string | null {
+  const answerBlock = turn.blocks.find((block) => block.type === "ask_user_answer")
+  if (!answerBlock || !isRecord(answerBlock.content)) return null
+  const answer = answerBlock.content.answer
+  return typeof answer === "string" && answer.trim().length > 0 ? answer : null
+}
+
+function buildReasoning(turn: TurnProjection): string | undefined {
+  const thinking = turn.blocks
+    .filter((block) => block.type === "thinking")
+    .map((block) => (typeof block.content === "string" ? block.content : JSON.stringify(block.content)))
+    .filter(Boolean)
+  if (thinking.length === 0) return undefined
+  return thinking.join("\n\n")
+}
+
+function isModeChangeContent(value: unknown): value is { from: string; to: string } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { from?: unknown }).from === "string" &&
+    typeof (value as { to?: unknown }).to === "string"
+  )
+}
+
+export function extractModeFromBlocks(blocks: ContentBlock[]): "planning" | "executing" | null {
+  const modeBlock = blocks.find((block) => block.type === "mode_change")
+  if (modeBlock && isModeChangeContent(modeBlock.content)) {
+    return modeBlock.content.to === "planning" || modeBlock.content.to === "executing"
+      ? modeBlock.content.to
+      : null
+  }
+  return null
+}
+
+function projectionToMessage(turn: TurnProjection): ChatMessage | null {
+  if (turn.kind === "compaction" && turn.compaction_id) {
+    return {
+      role: "assistant",
+      content: turn.summary_preview ?? "",
+      kind: "compaction",
+      loop_name: turn.loop_id,
+      entry_id: turn.turn_id,
+      status: turn.status,
+      compaction: {
+        compaction_id: turn.compaction_id,
+        summary_preview: turn.summary_preview,
+        summary_full: turn.summary_full,
+        archived_count: turn.archived_count,
+        archived_files: turn.archived_files,
+        archived_tool_calls: turn.archived_tool_calls,
+        tokens_before: turn.tokens_before,
+        tokens_after: turn.tokens_after,
+        saved_ratio: turn.saved_ratio,
+        trigger: turn.trigger,
+        failure_reason: turn.failure_reason,
+        fallback_applied: turn.fallback_applied,
+      },
+    }
+  }
+
+  const planningBlock = turn.blocks.find(
+    (block) => block.type === "mode_change" || block.type === "plan_status",
+  )
+  if (planningBlock) {
+    if (planningBlock.type === "plan_status") {
+      return {
+        role: "tool",
+        content:
+          typeof planningBlock.content === "string"
+            ? planningBlock.content
+            : JSON.stringify(planningBlock.content ?? {}, null, 2),
+        kind: "plan_status",
+        loop_name: turn.loop_id,
+        entry_id: turn.turn_id,
+        status: turn.status,
+      }
+    }
+    return {
+      role: "assistant",
+      content:
+        typeof planningBlock.content === "string"
+          ? planningBlock.content
+          : JSON.stringify(planningBlock.content ?? {}),
+      kind: planningBlock.type,
+      loop_name: turn.loop_id,
+      entry_id: turn.turn_id,
+      status: turn.status,
+    }
+  }
+
+  const askAnswer = askUserAnswerContent(turn)
+  if (askAnswer !== null) {
+    return {
+      role: "user",
+      content: askAnswer,
+      blocks: turn.blocks,
+      loop_name: turn.loop_id,
+      entry_id: turn.turn_id,
+      status: turn.status,
+      ...(typeof turn.duration_ms === "number" ? { duration_ms: turn.duration_ms } : {}),
+      ...(turn.started_at ? { timestamp: turn.started_at } : {}),
+    }
+  }
+
+  const content = buildMessageContent(turn)
+  const reasoning = buildReasoning(turn)
+  const toolCalls: ToolCallInfo[] | undefined =
+    turn.tool_calls.length > 0
+      ? turn.tool_calls.map((toolCall) => ({
+          id: toolCall.id,
+          name: toolCall.tool_name,
+          display_name: toolCall.display_name,
+          arguments: toolCall.arguments,
+          result: toolCall.result ?? undefined,
+          pending_question_ref: toolCall.pending_question_ref ?? undefined,
+          status:
+            toolCall.status === "pending" ||
+            toolCall.status === "awaiting_answer" ||
+            toolCall.status === "done" ||
+            toolCall.status === "error" ||
+            toolCall.status === "cancelled"
+              ? toolCall.status
+              : "pending",
+          ...(typeof toolCall.duration_ms === "number" ? { duration_ms: toolCall.duration_ms } : {}),
+        }))
+      : undefined
+
+  if (turn.role === "system" && !content && !toolCalls?.length) {
+    return null
+  }
+
+  return {
+    role: turn.role === "system" ? "assistant" : turn.role,
+    content,
+    blocks: turn.blocks,
+    ...(reasoning ? { reasoning } : {}),
+    ...(toolCalls ? { tool_calls: toolCalls } : {}),
+    loop_name: turn.loop_id,
+    entry_id: turn.turn_id,
+    status: turn.status,
+    ...(typeof turn.duration_ms === "number" ? { duration_ms: turn.duration_ms } : {}),
+    ...(turn.started_at ? { timestamp: turn.started_at } : {}),
+    ...(turn.memory_refs?.length ? { memory_refs: turn.memory_refs } : {}),
+  }
+}
+
+const messageProjectionCache = new WeakMap<TurnProjection, ChatMessage | null>()
+
+function cachedProjectionToMessage(turn: TurnProjection): ChatMessage | null {
+  if (messageProjectionCache.has(turn)) {
+    return messageProjectionCache.get(turn) ?? null
+  }
+  const message = projectionToMessage(turn)
+  messageProjectionCache.set(turn, message)
+  return message
+}
+
+function rebuildAgentLoops(
+  turns: TurnProjection[],
+  messages: ChatMessage[],
+): Record<string, AgentLoopInfo> {
+  const childLoopNames = [
+    ...new Set(turns.map((turn) => turn.loop_id).filter((name) => name !== "root")),
+  ]
+  if (childLoopNames.length === 0) return {}
+
+  const agentToolCalls = messages
+    .filter((message) => message.role === "assistant" && (message.loop_name ?? "root") === "root")
+    .flatMap((message) => message.tool_calls ?? [])
+    .filter((toolCall) => normalizedToolName(toolCall.name) === "Agent")
+
+  const loops: Record<string, AgentLoopInfo> = {}
+  const agentToolCallsById = new Map(agentToolCalls.map((toolCall) => [toolCall.id, toolCall]))
+  const explicitParentToolCallIds = new Set(
+    turns.map(parentForkToolCallIdFromTurn).filter((id): id is string => id !== null),
+  )
+  const usedToolCallIds = new Set<string>()
+  for (const loopName of childLoopNames) {
+    const loopMessages = messages.filter((message) => (message.loop_name ?? "root") === loopName)
+    const loopTurns = turns.filter((turn) => turn.loop_id === loopName)
+    const parentToolCallId = loopTurns.map(parentForkToolCallIdFromTurn).find(Boolean)
+    const explicitToolCall =
+      parentToolCallId && !usedToolCallIds.has(parentToolCallId)
+        ? (agentToolCallsById.get(parentToolCallId) ?? null)
+        : null
+    const fallbackToolCall =
+      explicitToolCall === null
+        ? agentToolCalls.find(
+            (toolCall) =>
+              !usedToolCallIds.has(toolCall.id) && !explicitParentToolCallIds.has(toolCall.id),
+          )
+        : null
+    const toolCall = explicitToolCall ?? fallbackToolCall
+    if (!toolCall) continue
+    usedToolCallIds.add(toolCall.id)
+    loops[loopName] = {
+      toolCallId: toolCall.id,
+      description: parseAgentDescription(toolCall.arguments),
+      status: inferLoopStatusFromTurns(loopTurns, loopMessages),
+    }
+  }
+  return loops
+}
+
+function materialize(turns: TurnProjection[]) {
+  const projectedMessages = turns
+    .map(cachedProjectionToMessage)
+    .filter((message): message is ChatMessage => message !== null)
+  const messages = projectedMessages.filter((message, index, allMessages) => {
+    if (!message.blocks?.some((block) => block.type === "ask_user_answer")) return true
+    const next = allMessages[index + 1]
+    return !(next?.role === "user" && next.content === message.content)
+  })
+  const activeCompaction = [...turns]
+    .reverse()
+    .find(
+      (turn): turn is TurnProjection =>
+        turn.kind === "compaction" &&
+        turn.status === "streaming" &&
+        typeof turn.compaction_id === "string",
+    )
+  return {
+    messages,
+    agentLoops: rebuildAgentLoops(turns, projectedMessages),
+    activeCompaction: activeCompaction
+      ? {
+          turn_id: activeCompaction.turn_id,
+          status: activeCompaction.status,
+          compaction_id: activeCompaction.compaction_id!,
+          summary_preview: activeCompaction.summary_preview,
+          summary_full: activeCompaction.summary_full,
+          archived_count: activeCompaction.archived_count,
+          archived_files: activeCompaction.archived_files,
+          archived_tool_calls: activeCompaction.archived_tool_calls,
+          tokens_before: activeCompaction.tokens_before,
+          tokens_after: activeCompaction.tokens_after,
+          saved_ratio: activeCompaction.saved_ratio,
+          trigger: activeCompaction.trigger,
+          failure_reason: activeCompaction.failure_reason,
+          fallback_applied: activeCompaction.fallback_applied,
+        }
+      : null,
+  }
+}
+
+const ERROR_ANCHOR_PREFIX = "error-anchor:"
+
+function orderTurns(turns: TurnProjection[]) {
+  for (let index = 1; index < turns.length; index += 1) {
+    if (turns[index - 1].sequence > turns[index].sequence) {
+      return [...turns].sort((left, right) => left.sequence - right.sequence)
+    }
+  }
+  return turns
+}
+
+function areAgentLoopsEqual(
+  left: Record<string, AgentLoopInfo> | undefined,
+  right: Record<string, AgentLoopInfo>,
+) {
+  if (!left) return Object.keys(right).length === 0
+  const leftEntries = Object.entries(left)
+  const rightKeys = Object.keys(right)
+  if (leftEntries.length !== rightKeys.length) return false
+  return leftEntries.every(([key, value]) => {
+    const next = right[key]
+    return (
+      next !== undefined &&
+      value.toolCallId === next.toolCallId &&
+      value.description === next.description &&
+      value.status === next.status
+    )
+  })
+}
+
+/**
+ * 用一份新的 turn 列表重建会话状态。
+ * addErrorMessage 注入的 role==="error" 消息不在 turns 里，默认会被物化过程抹掉；
+ * 这里沿用锚点策略：只保留锚定在"当前最后一个 turn"上的错误气泡，
+ * turn 推进（新消息 / rewind / 重连）时旧错误自动消失。
+ */
+export function withTurns(state: SessionState, turns: TurnProjection[]): SessionState {
+  const orderedTurns = orderTurns(turns)
+  const { messages, agentLoops, activeCompaction } = materialize(orderedTurns)
+  const isWaitingForInput = orderedTurns.some((turn) =>
+    turn.tool_calls.some((toolCall) => toolCall.status === "awaiting_answer"),
+  )
+  const stableAgentLoops = areAgentLoopsEqual(state.agentLoops, agentLoops)
+    ? state.agentLoops
+    : agentLoops
+  const lastTurnId = orderedTurns[orderedTurns.length - 1]?.turn_id ?? null
+  const preservedErrors = lastTurnId
+    ? state.messages.filter(
+        (m) =>
+          m.role === "error" &&
+          typeof m.entry_id === "string" &&
+          m.entry_id.startsWith(`${ERROR_ANCHOR_PREFIX}${lastTurnId}:`),
+      )
+    : []
+  const mergedMessages = preservedErrors.length > 0 ? [...messages, ...preservedErrors] : messages
+  const latestMode = [...orderedTurns]
+    .reverse()
+    .map((turn) => extractModeFromBlocks(turn.blocks))
+    .find((mode): mode is "planning" | "executing" => mode !== null)
+  return {
+    ...state,
+    turns: orderedTurns,
+    messages: mergedMessages,
+    agentLoops: stableAgentLoops,
+    activeCompaction,
+    mode: latestMode ?? state.mode,
+    // 历史恢复时 chat:end(paused) 可能已不在 socket replay 缓存中；
+    // awaiting_answer 是投影里的持久权威状态，必须据此恢复问答交互。
+    status: isWaitingForInput ? "waiting_for_input" : state.status,
+  }
+}
+
+let localTurnCounter = 0
+
+export function addUserMessage(state: SessionState, content: MessageContent): SessionState {
+  localTurnCounter += 1
+  const turnId = `local-user-${Date.now()}-${localTurnCounter}`
+  const optimisticTurn: TurnProjection = {
+    id: turnId,
+    sequence: Math.max(0, ...state.turns.map((turn) => turn.sequence)) + 1,
+    turn_id: turnId,
+    loop_id: "root",
+    role: "user",
+    status: "streaming",
+    blocks: [{ type: "text", content }],
+    tool_calls: [],
+    model: null,
+    usage: null,
+    duration_ms: 0,
+  }
+  return withTurns(state, [...state.turns, optimisticTurn])
+}
+
+export function upsertTurn(state: SessionState, turn: TurnProjection): SessionState {
+  let existing = [...state.turns]
+  if (turn.role === "user" && !turn.turn_id.startsWith("local-user-")) {
+    existing = existing.filter((t) => !t.turn_id.startsWith("local-user-"))
+  }
+  const index = existing.findIndex((item) => item.turn_id === turn.turn_id)
+  if (index >= 0) {
+    existing[index] = turn
+  } else {
+    existing.push(turn)
+  }
+  return withTurns(state, existing)
+}
+
+export function applyTurnPatch(state: SessionState, patch: PatchEnvelope): SessionState {
+  const turn = patch.data.turn
+  if (!turn) return state
+
+  const existing = [...state.turns]
+  const index = existing.findIndex((item) => item.turn_id === turn.turn_id)
+  const lastSequence = index >= 0 ? existing[index].sequence : null
+  if (lastSequence !== null && patch.sequence <= lastSequence) {
+    return state
+  }
+
+  const nextTurn = { ...turn, sequence: patch.sequence }
+  if (index >= 0) {
+    existing[index] = nextTurn
+  } else {
+    existing.push(nextTurn)
+  }
+  return withTurns(state, existing)
+}
+
+export function addErrorMessage(state: SessionState, content: string): SessionState {
+  const anchorTurnId = state.turns[state.turns.length - 1]?.turn_id ?? null
+  const entry_id = anchorTurnId
+    ? `${ERROR_ANCHOR_PREFIX}${anchorTurnId}:${Date.now()}`
+    : undefined
+  return {
+    ...state,
+    messages: [...state.messages, { role: "error", content, loop_name: "root", entry_id }],
+  }
+}
+
+export function markInterrupted(state: SessionState): SessionState {
+  return markStreamingTurns(state, "interrupted", "cancelled")
+}
+
+export function markFailed(state: SessionState): SessionState {
+  return markStreamingTurns(state, "failed", "error")
+}
+
+function markStreamingTurns(
+  state: SessionState,
+  turnStatus: "interrupted" | "failed",
+  toolCallStatus: "cancelled" | "error",
+): SessionState {
+  const turns = state.turns.map((turn) => {
+    if (turn.status !== "streaming") return turn
+    return {
+      ...turn,
+      status: turnStatus,
+      tool_calls: turn.tool_calls.map((toolCall) =>
+        toolCall.status === "pending" || toolCall.status === "awaiting_answer"
+          ? { ...toolCall, status: toolCallStatus }
+          : toolCall,
+      ),
+    }
+  })
+  return withTurns(state, turns)
+}

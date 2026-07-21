@@ -5,7 +5,7 @@
  *   user message → assistant calls plan tool → planner sub-loop
  *   (search_skills + get_skill_content) → plan result → assistant follow-up
  */
-import type { ChatMessage } from "@blade-hq/agent-kit/react"
+import type { ChatMessage } from "@/agent"
 
 export const PLAN_MOCK_SESSION_ID = "plan-dev-mock"
 

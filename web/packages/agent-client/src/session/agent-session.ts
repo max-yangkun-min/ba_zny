@@ -1,0 +1,860 @@
+import { ClientProjectionBuilder, type RawEvent } from "../shared/projection"
+import type { MessageContent, ToolBridgeContent, ToolCallInfo } from "../schemas/message"
+import type { ContentBlock, PatchEnvelope, TurnProjection } from "../schemas/projection"
+import type { SessionStatus } from "../schemas/session"
+import { CommandRegistry, type CommandHandler } from "../commands/registry"
+import { Emitter, type AgentSessionEvents } from "./events"
+import {
+  addErrorMessage,
+  addUserMessage,
+  applyTurnPatch,
+  createInitialSessionState,
+  extractModeFromBlocks,
+  markFailed,
+  markInterrupted,
+  upsertTurn,
+  withTurns,
+  type AskUserAnswerData,
+  type ConnectionStatus,
+  type SessionState,
+} from "./state"
+
+/** SessionHub 注入给 AgentSession 的运行时依赖（socket 收发 + REST 补数）。 */
+export interface SessionRuntime {
+  emitEvent(event: string, data: unknown): void
+  emitWithAck(
+    event: string,
+    data: unknown,
+    timeoutMs: number,
+  ): Promise<Record<string, unknown> | undefined>
+  ensureConnected(): void
+  fetchTurns(sessionId: string): Promise<TurnProjection[]>
+  onDispose(session: AgentSession): void
+}
+
+export interface SendOptions {
+  /** planning / executing 模式。 */
+  mode?: string
+  /** AskUserQuestion 的作答（tool_call_id + 选项）。 */
+  askUserAnswer?: Record<string, unknown>
+  /** 本次运行的模型覆盖。 */
+  model?: string
+  /** 本次运行是否强制开/关思考。 */
+  thinkingOverride?: boolean
+  whatif?: {
+    from_step: number
+    quotes: Array<Record<string, unknown>>
+    deprecate_entry_ids: string[]
+  }
+  replayDecision?: "keep_replay" | "continue_replay"
+}
+
+const OOM_MESSAGE = "沙盒内存使用超出限制，已自动重启。如果经常触发，可以联系管理员调整额度。"
+
+// ASCII 关键词用 \b；中文"退出码"不能依赖 \b（CJK 在 JS 正则里不算 word），
+// 137 两端用 (?<!\d)(?!\d) 锚定，避免 1370 之类误判。
+const OOM_KEYWORDS_RE = /(?:\b(?:exit_code|ExitedWith|exited with)|退出码)\D*(?<!\d)137(?!\d)/i
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function isOomText(value: unknown): boolean {
+  return typeof value === "string" && OOM_KEYWORDS_RE.test(value)
+}
+
+function parseJsonRecord(value: unknown): Record<string, unknown> | null {
+  if (isRecord(value)) return value
+  if (typeof value !== "string") return null
+  try {
+    const parsed = JSON.parse(value)
+    return isRecord(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function isOomResult(value: unknown): boolean {
+  if (Array.isArray(value)) {
+    return value.some((part) => isOomResult(part))
+  }
+  if (typeof value === "object" && value !== null) {
+    const record = value as Record<string, unknown>
+    if (record.exit_code === 137) return true
+    if (typeof record.text === "string" && isOomText(record.text)) return true
+    if (typeof record.content === "string" && isOomText(record.content)) return true
+    return false
+  }
+  if (typeof value === "string") {
+    const parsed = parseJsonRecord(value)
+    if (parsed?.exit_code === 137) return true
+    return isOomText(value)
+  }
+  return false
+}
+
+function isToolBridgeContent(value: unknown): value is ToolBridgeContent {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    typeof (value as { action?: unknown }).action === "string"
+  )
+}
+
+export function sessionStatusFromChatEnd(status: string | undefined): SessionStatus {
+  if (status === "paused") return "waiting_for_input"
+  if (status === "interrupted") return "interrupted"
+  if (status === "failed") return "failed"
+  return "completed"
+}
+
+function extractTerminalChatEndStatus(events: RawEvent[]): string | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]
+    if (event?.type !== "chat:end") continue
+    const status = event.payload?.status
+    return typeof status === "string" ? status : "completed"
+  }
+  return null
+}
+
+interface UiMetaLike {
+  target?: string
+  title?: string
+  resourceHTML?: string
+  resourceUri?: string
+  resourceURI?: string
+}
+
+function isUiMetaLike(value: unknown): value is UiMetaLike {
+  return isRecord(value) && ("resourceHTML" in value || "resourceUri" in value || "resourceURI" in value)
+}
+
+/**
+ * 一个会话的实时状态机：封装 Socket.IO 订阅、历史 + 流式合流、断线补数，
+ * 对外只有三样东西——状态快照（getState/subscribe）、动作（send/stop/…）、
+ * 语义事件（on/onCommand）。
+ *
+ * 状态完全归属实例：同一页面创建多个 AgentSession 互不干扰。
+ */
+export class AgentSession {
+  readonly sessionId: string
+
+  private state: SessionState
+  private readonly listeners = new Set<() => void>()
+  private readonly emitter = new Emitter<AgentSessionEvents>()
+  private readonly commands = new CommandRegistry()
+  private readonly runtime: SessionRuntime
+  private readonly projectionBuilder = new ClientProjectionBuilder()
+
+  private readonly pendingTurnPatches = new Map<string, PatchEnvelope>()
+  private patchFlushHandle: number | ReturnType<typeof globalThis.setTimeout> | null = null
+  private patchFlushCancel: (() => void) | null = null
+
+  private joined = false
+  private joinPending: Promise<void> | null = null
+  private pendingReplayMessage: MessageContent | null = null
+  private pendingReplayMode: string | undefined
+  private recentChatEndAt = 0
+  private disposed = false
+
+  private readonly deliveredCommandKeys = new Set<string>()
+  private readonly deliveredToolPreviews = new Map<string, string>()
+  private readonly oomNotifiedKeys = new Set<string>()
+  private readonly seenToolCallIds = new Set<string>()
+  private readonly finishedToolCallIds = new Set<string>()
+  private readonly emittedMessageTurnIds = new Set<string>()
+
+  constructor(sessionId: string, runtime: SessionRuntime, connection: ConnectionStatus) {
+    this.sessionId = sessionId
+    this.runtime = runtime
+    this.state = { ...createInitialSessionState(sessionId), connection }
+  }
+
+  /** 从一份静态 turn 快照构造只展示历史的会话（例如公开分享页）。 */
+  static fromTurns(sessionId: string, turns: TurnProjection[]): AgentSession {
+    const readonlyError = () => {
+      throw new Error("静态会话只用于展示历史，不能执行会话操作")
+    }
+    const session = new AgentSession(
+      sessionId,
+      {
+        emitEvent: readonlyError,
+        emitWithAck: async () => readonlyError(),
+        ensureConnected: readonlyError,
+        fetchTurns: async () => turns,
+        onDispose: () => undefined,
+      },
+      "connected",
+    )
+    session.state = {
+      ...withTurns(session.state, turns),
+      status: "completed",
+    }
+    return session
+  }
+
+  // ---------------------------------------------------------------- 状态订阅
+
+  /** 返回当前会话快照。引用稳定：状态未变化时返回同一对象。 */
+  getState(): SessionState {
+    return this.state
+  }
+
+  /** 订阅状态变化。返回取消订阅函数。 */
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  private setState(next: SessionState): void {
+    if (next === this.state) return
+    this.state = next
+    for (const listener of [...this.listeners]) {
+      try {
+        listener()
+      } catch (error) {
+        console.warn("[agent-client] 状态订阅回调抛出异常：", error)
+      }
+    }
+  }
+
+  private update(fn: (state: SessionState) => SessionState): void {
+    this.setState(fn(this.state))
+  }
+
+  // ---------------------------------------------------------------- 语义事件
+
+  /** 监听语义事件（底层逃生舱，见 events.ts）。返回取消函数。 */
+  on<K extends keyof AgentSessionEvents>(
+    name: K,
+    handler: (event: AgentSessionEvents[K]) => void,
+  ): () => void {
+    return this.emitter.on(name, handler)
+  }
+
+  off<K extends keyof AgentSessionEvents>(
+    name: K,
+    handler: (event: AgentSessionEvents[K]) => void,
+  ): void {
+    this.emitter.off(name, handler)
+  }
+
+  /**
+   * 监听智能体下发给宿主页面的指令。
+   *
+   * action 是技能作者在工具返回值 `_meta.bridge` 里写的契约字符串（如
+   * "map.highlight"），由你和技能作者约定；注册前到达的指令会被缓冲补投。
+   */
+  onCommand(action: string, handler: CommandHandler): () => void {
+    return this.commands.onCommand(action, handler)
+  }
+
+  // ---------------------------------------------------------------- 动作
+
+  /** 发送一条消息。字符串或多模态内容均可。 */
+  async send(content: MessageContent, options: SendOptions = {}): Promise<void> {
+    this.runtime.ensureConnected()
+    if (this.state.isStreaming) {
+      this.update((s) => addErrorMessage(s, "当前回复尚未结束，请稍后再发送。"))
+      return
+    }
+    await this.ensureIdleBeforeSend()
+    if (this.state.isStreaming) {
+      this.update((s) => addErrorMessage(s, "当前回复尚未结束，请稍后再发送。"))
+      return
+    }
+    const askUserAnswer = options.askUserAnswer
+    if (!(askUserAnswer && typeof askUserAnswer.tool_call_id === "string")) {
+      this.update((s) => addUserMessage(s, content))
+    }
+    this.update((s) => ({ ...s, isStreaming: true }))
+    if (askUserAnswer && typeof askUserAnswer.tool_call_id === "string") {
+      const { tool_call_id, ...rest } = askUserAnswer
+      this.update((s) => ({
+        ...s,
+        askAnswers: { ...s.askAnswers, [tool_call_id as string]: rest as unknown as AskUserAnswerData },
+      }))
+    }
+    if (!options.replayDecision) {
+      this.pendingReplayMessage = content
+      this.pendingReplayMode = options.mode
+    }
+    const payload = {
+      session_id: this.sessionId,
+      message: content,
+      mode: options.mode,
+      askuser_answer: askUserAnswer,
+      model: options.model,
+      thinking_override: options.thinkingOverride,
+      whatif: options.whatif,
+      replay_decision: options.replayDecision,
+    }
+    try {
+      await this.ensureJoined()
+    } catch (error) {
+      this.update((s) =>
+        addErrorMessage(
+          { ...s, isStreaming: false, status: "failed" },
+          error instanceof Error && error.message ? error.message : "会话订阅失败，消息未发送",
+        ),
+      )
+      return
+    }
+    this.runtime.emitEvent("chat:send", payload)
+  }
+
+  /** 智能体运行期间追加补充说明（不打断当前回复）。 */
+  append(text: string): void {
+    this.runtime.ensureConnected()
+    this.runtime.emitEvent("chat:append", { session_id: this.sessionId, message: text })
+    this.update((s) => addUserMessage(s, text))
+  }
+
+  /** 停止当前回复。 */
+  stop(): Promise<Record<string, unknown>> {
+    return this.runtime
+      .emitWithAck("chat:stop", { session_id: this.sessionId }, 35_000)
+      .then((response) => response ?? {})
+  }
+
+  /** 手动触发上下文压缩。 */
+  compact(): Promise<Record<string, unknown>> {
+    return this.runtime
+      .emitWithAck("chat:compact", { session_id: this.sessionId }, 30_000)
+      .then((response) => response ?? {})
+  }
+
+  /**
+   * 把一段业务数据作为附件放进聊天输入框（比如地图上选中的点位）。
+   * 附件随下一条消息一起发给智能体。需要 ChatView / useChat 渲染层配合展示；
+   * 无 UI 场景可直接用 send()。
+   */
+  attach(label: string, data: unknown): void {
+    const content = typeof data === "string" ? data : JSON.stringify(data, null, 2)
+    this.emitter.emit("attachRequested", { label, content })
+  }
+
+  /** 往聊天输入框追加一段文字（不发送）。 */
+  insertText(text: string): void {
+    this.emitter.emit("insertTextRequested", { text })
+  }
+
+  /** 释放订阅与监听器。之后该实例不再接收任何事件。 */
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.cancelPatchFlush()
+    this.listeners.clear()
+    this.emitter.clear()
+    this.commands.clear()
+    this.runtime.onDispose(this)
+  }
+
+  get isDisposed(): boolean {
+    return this.disposed
+  }
+
+  // ------------------------------------------------------- Hub 回调（内部）
+
+  /** @internal 连接状态变化（同 client 下所有会话共享一条连接）。 */
+  _setConnection(connection: ConnectionStatus): void {
+    if (this.state.connection === connection) return
+    this.update((s) => ({ ...s, connection }))
+  }
+
+  /** @internal socket 重连后由 Hub 调用：重新加入房间并补数。 */
+  async _rejoinAfterReconnect(): Promise<void> {
+    const turnsBeforeRejoin = this.state.turns
+    this.joined = false
+    this.joinPending = null
+    try {
+      await this.ensureJoined()
+      await this.syncTurnsFromHistory({
+        clearOnEmpty: true,
+        preserveChangesSince: turnsBeforeRejoin,
+      })
+    } catch {
+      // 重连补数尽力而为；后续 Socket 重连仍会再次尝试
+    }
+  }
+
+  /** @internal 首次连接：加载历史 + 加入房间。 */
+  async _bootstrap(): Promise<void> {
+    await this.syncTurnsFromHistory({ suppressErrors: false })
+    await this.ensureJoined()
+  }
+
+  /** @internal */
+  _handleTurnStart(turn: TurnProjection): void {
+    this.markRunningIfIdle()
+    this.applyTurn(turn)
+  }
+
+  /** @internal */
+  _handleTurnPatch(patch: PatchEnvelope): void {
+    this.markRunningIfIdle()
+    if (patch.data.workspace_changed) {
+      this.emitter.emit("workspaceChanged", {})
+    }
+    const current = this.pendingTurnPatches.get(patch.turn_id)
+    if (!current || patch.sequence >= current.sequence) {
+      this.pendingTurnPatches.set(patch.turn_id, patch)
+    }
+    this.schedulePatchFlush()
+  }
+
+  /** @internal */
+  _handleTurnEnd(turn: TurnProjection): void {
+    this.applyTurn(turn)
+  }
+
+  /** @internal 历史回放通道（event_format: raw）。 */
+  _handleTurnEvents(events: RawEvent[]): void {
+    if (!events.length) return
+    const terminalChatEndStatus = extractTerminalChatEndStatus(events)
+    if (!terminalChatEndStatus) {
+      this.markRunningIfIdle()
+    }
+    if (this.state.turns.length) {
+      this.projectionBuilder.seedSequence(Math.max(...this.state.turns.map((t) => t.sequence)))
+    }
+    const updates = this.projectionBuilder.processBatch(events)
+    for (const update of updates) {
+      if (update.kind === "upsert") {
+        this.applyTurn(update.turn)
+      } else if (update.kind === "workspace_changed") {
+        this.emitter.emit("workspaceChanged", {})
+      }
+    }
+    if (terminalChatEndStatus) {
+      this.finishStreaming(terminalChatEndStatus)
+    }
+  }
+
+  /** @internal */
+  _handleChatStart(): void {
+    this.update((s) => ({ ...s, status: "running", errorMessage: null, isStreaming: true }))
+  }
+
+  /** @internal */
+  _handleChatEnd(status: string): void {
+    this.flushPatches()
+    this.finishStreaming(status)
+    this.recentChatEndAt = Date.now()
+    void this.syncTurnsFromHistory()
+    this.emitter.emit("chatEnd", { status })
+  }
+
+  /** @internal */
+  _handleSystemError(message: string): void {
+    this.flushPatches()
+    const finalMessage = isOomText(message) ? OOM_MESSAGE : message
+    this.update((s) =>
+      addErrorMessage(markFailed({ ...s, status: "failed", errorMessage: finalMessage, isStreaming: false }), finalMessage),
+    )
+    this.recentChatEndAt = Date.now()
+    this.emitter.emit("error", { message: finalMessage })
+  }
+
+  /** @internal */
+  _handleTaskUpdated(tasks: unknown[]): void {
+    this.emitter.emit("taskListUpdated", { tasks })
+  }
+
+  /** @internal */
+  _handleWorkspaceFilesChanged(filePath?: string): void {
+    this.emitter.emit("workspaceChanged", { filePath })
+  }
+
+  /** @internal */
+  _handleSessionUpdated(data: {
+    intent?: string
+    status?: SessionStatus
+    model?: string | null
+    bound_skill_id?: string | null
+    replay_state?: Record<string, unknown> | null
+  }): void {
+    if (data.status) {
+      this.update((s) => ({ ...s, status: data.status ?? s.status }))
+    }
+    this.emitter.emit("sessionUpdated", {
+      intent: data.intent,
+      status: data.status,
+      model: data.model,
+      boundSkillId: data.bound_skill_id,
+      replayState: data.replay_state,
+    })
+  }
+
+  /** @internal */
+  _handleRewind(checkpointId: string): void {
+    this.update((s) => ({ ...s, mode: null, errorMessage: null }))
+    void this.syncTurnsFromHistory({ clearOnEmpty: true })
+    this.emitter.emit("rewind", { checkpointId })
+  }
+
+  /** @internal */
+  _handleReplayMismatch(data: { actual_message?: string; expected_message?: string }): void {
+    const message = this.pendingReplayMessage ?? data.actual_message ?? ""
+    const mode = this.pendingReplayMode
+    this.pendingReplayMessage = null
+    this.pendingReplayMode = undefined
+    const respond = (decision: "keep_replay" | "continue_replay") => {
+      this.runtime.emitEvent("chat:send", {
+        session_id: this.sessionId,
+        message,
+        mode,
+        replay_decision: decision,
+      })
+    }
+    const handled = this.emitter.emitFirst("replayMismatch", {
+      actualMessage: data.actual_message,
+      expectedMessage: data.expected_message,
+      respond,
+    })
+    if (!handled) {
+      respond("continue_replay")
+    }
+  }
+
+  /** @internal */
+  _handleSystemNotification(loopId: string, notification: Record<string, unknown>): void {
+    const notificationType =
+      typeof notification.notification_type === "string"
+        ? notification.notification_type
+        : "system_notification"
+    const title = typeof notification.title === "string" ? notification.title : notificationType
+    const detail =
+      typeof notification.detail === "string"
+        ? notification.detail
+        : notification.detail == null
+          ? undefined
+          : JSON.stringify(notification.detail)
+    const status =
+      notification.status === "running" || notification.status === "done" || notification.status === "error"
+        ? notification.status
+        : "info"
+    this.emitter.emit("notification", {
+      type: notificationType,
+      title,
+      detail,
+      status,
+      loopId,
+      metadata: isRecord(notification.metadata) ? notification.metadata : undefined,
+    })
+    if (notificationType === "bg:started" && isRecord(notification.metadata)) {
+      const taskId =
+        typeof notification.metadata.task_id === "string" ? notification.metadata.task_id : ""
+      if (taskId) {
+        this.emitter.emit("backgroundTask", {
+          id: taskId,
+          command:
+            typeof notification.metadata.command === "string" ? notification.metadata.command : "",
+          description:
+            typeof notification.metadata.description === "string"
+              ? notification.metadata.description
+              : undefined,
+          status: "running",
+          elapsedSeconds: 0,
+        })
+      }
+    }
+  }
+
+  /** @internal */
+  _handleBackgroundTask(task: {
+    id: string
+    command: string
+    description?: string
+    status: "running" | "done" | "failed"
+    exitCode?: number | null
+    elapsedSeconds: number
+    output?: string
+  }): void {
+    this.emitter.emit("backgroundTask", task)
+  }
+
+  /** @internal */
+  _handleArtifact(event: AgentSessionEvents["artifact"]): void {
+    this.emitter.emit("artifact", event)
+  }
+
+  /** @internal 加入房间的应答里带 is_running，据此校准流式状态。 */
+  _applyRunningState(isRunning: boolean): void {
+    if (isRunning) {
+      this.update((s) => ({ ...s, status: "running", isStreaming: true }))
+    } else if (this.state.isStreaming) {
+      this.update((s) => ({ ...s, isStreaming: false }))
+      void this.syncTurnsFromHistory()
+    }
+  }
+
+  // ---------------------------------------------------------------- 内部实现
+
+  private markRunningIfIdle(): void {
+    if (!this.state.isStreaming) {
+      this.update((s) => ({ ...s, status: "running", isStreaming: true }))
+    }
+  }
+
+  private finishStreaming(status: string): void {
+    const sessionStatus = sessionStatusFromChatEnd(status)
+    this.update((s) => {
+      let next: SessionState = { ...s, status: sessionStatus, isStreaming: false }
+      if (status === "interrupted") next = markInterrupted(next)
+      else if (status === "failed") next = markFailed(next)
+      return next
+    })
+  }
+
+  private applyTurn(turn: TurnProjection): void {
+    this.flushPatches()
+    const previous = this.state
+    this.update((s) => upsertTurn(s, turn))
+    this.emitTurnDerivedEvents(previous, turn)
+  }
+
+  private schedulePatchFlush(): void {
+    if (this.patchFlushHandle != null) return
+    const flush = () => {
+      this.patchFlushHandle = null
+      this.patchFlushCancel = null
+      this.flushPatches()
+    }
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      const handle = window.requestAnimationFrame(flush)
+      this.patchFlushHandle = handle
+      this.patchFlushCancel = () => window.cancelAnimationFrame(handle)
+      return
+    }
+    const handle = globalThis.setTimeout(flush, 33)
+    this.patchFlushHandle = handle
+    this.patchFlushCancel = () => globalThis.clearTimeout(handle)
+  }
+
+  private cancelPatchFlush(): void {
+    this.patchFlushCancel?.()
+    this.patchFlushHandle = null
+    this.patchFlushCancel = null
+    this.pendingTurnPatches.clear()
+  }
+
+  private flushPatches(): void {
+    if (this.pendingTurnPatches.size === 0) return
+    const patches = [...this.pendingTurnPatches.values()].sort(
+      (left, right) => left.sequence - right.sequence,
+    )
+    this.pendingTurnPatches.clear()
+    for (const patch of patches) {
+      const previous = this.state
+      this.update((s) => applyTurnPatch(s, patch))
+      const turn = patch.data.turn
+      if (turn) {
+        this.emitTurnDerivedEvents(previous, turn)
+      }
+    }
+    if (this.patchFlushCancel) {
+      this.patchFlushCancel()
+      this.patchFlushHandle = null
+      this.patchFlushCancel = null
+    }
+  }
+
+  /** turn 数据落地后统一派生语义事件（指令 / 工具调用 / 消息 / 模式 / 预览 / OOM）。 */
+  private emitTurnDerivedEvents(previous: SessionState, turn: TurnProjection): void {
+    const mode = extractModeFromBlocks(turn.blocks)
+    if (mode && previous.mode !== mode) {
+      this.emitter.emit("modeChange", { mode })
+    }
+
+    for (const block of turn.blocks) {
+      if (block.type === "tool_result" && isOomResult(block.content)) {
+        this.notifySandboxOom(block.tool_call_id ?? turn.id)
+      }
+      if (block.type === "tool_bridge" && isToolBridgeContent(block.content)) {
+        this.dispatchCommand(turn, block)
+        continue
+      }
+      if (block.type === "tool_ui" && block.tool_call_id && isUiMetaLike(block.content)) {
+        const ui = block.content
+        if (ui.target !== "preview") continue
+        const previewType = ui.resourceHTML ? ("resource-html" as const) : ("resource-uri" as const)
+        const previewContent = ui.resourceHTML ?? ui.resourceUri ?? ui.resourceURI
+        if (!previewContent) continue
+        const key = `${block.tool_call_id}:${previewType}`
+        if (this.deliveredToolPreviews.get(key) === previewContent) continue
+        this.deliveredToolPreviews.set(key, previewContent)
+        this.emitter.emit("toolPreview", {
+          toolCallId: block.tool_call_id,
+          type: previewType,
+          content: previewContent,
+          title: ui.title ?? "工具预览",
+        })
+      }
+      if (block.type === "system_notification" && isRecord(block.content)) {
+        this._handleSystemNotification(turn.loop_id, block.content)
+      }
+    }
+
+    for (const toolCall of turn.tool_calls) {
+      const info: ToolCallInfo = {
+        id: toolCall.id,
+        name: toolCall.tool_name,
+        display_name: toolCall.display_name,
+        arguments: toolCall.arguments,
+        result: toolCall.result ?? undefined,
+        status:
+          toolCall.status === "pending" ||
+          toolCall.status === "awaiting_answer" ||
+          toolCall.status === "done" ||
+          toolCall.status === "error" ||
+          toolCall.status === "cancelled"
+            ? toolCall.status
+            : ("pending" as const),
+      }
+      if (!this.seenToolCallIds.has(toolCall.id)) {
+        this.seenToolCallIds.add(toolCall.id)
+        this.emitter.emit("toolCall", { toolCall: info, turn })
+      }
+      const finished =
+        toolCall.status === "done" || toolCall.status === "error" || toolCall.status === "cancelled"
+      if (finished && !this.finishedToolCallIds.has(toolCall.id)) {
+        this.finishedToolCallIds.add(toolCall.id)
+        this.emitter.emit("toolResult", { toolCall: info, turn })
+        if (isOomResult(toolCall.result)) {
+          this.notifySandboxOom(toolCall.id)
+        }
+      }
+    }
+
+    if (turn.status !== "streaming" && !this.emittedMessageTurnIds.has(turn.turn_id)) {
+      const message = this.state.messages.find((m) => m.entry_id === turn.turn_id)
+      if (message) {
+        this.emittedMessageTurnIds.add(turn.turn_id)
+        this.emitter.emit("message", { message, turn })
+      }
+    }
+  }
+
+  private dispatchCommand(turn: TurnProjection, block: ContentBlock): void {
+    if (!isToolBridgeContent(block.content)) return
+    const { action, payload } = block.content
+    let payloadKey = ""
+    try {
+      payloadKey = JSON.stringify(payload ?? null)
+    } catch {
+      payloadKey = String(payload ?? "")
+    }
+    const deliveryKey = [block.tool_call_id ?? turn.id, action, payloadKey].join(" ")
+    if (this.deliveredCommandKeys.has(deliveryKey)) return
+    this.deliveredCommandKeys.add(deliveryKey)
+    const meta = { toolCallId: block.tool_call_id ?? undefined }
+    this.emitter.emit("command", { action, payload, toolCallId: meta.toolCallId })
+    this.commands.dispatch(action, payload, meta)
+  }
+
+  private notifySandboxOom(key: string): void {
+    if (this.oomNotifiedKeys.has(key)) return
+    this.oomNotifiedKeys.add(key)
+    this.update((s) => addErrorMessage(s, OOM_MESSAGE))
+    this.emitter.emit("sandboxOom", { toolCallId: key })
+  }
+
+  private async syncTurnsFromHistory(
+    options: {
+      clearOnEmpty?: boolean
+      suppressErrors?: boolean
+      preserveChangesSince?: TurnProjection[]
+    } = {},
+  ): Promise<void> {
+    const { clearOnEmpty = false, suppressErrors = true, preserveChangesSince } = options
+    const turnsAtRequestStart = this.state.turns
+    try {
+      const turns = await this.runtime.fetchTurns(this.sessionId)
+      if (turns.length === 0 && !clearOnEmpty) return
+      this.update((state) => {
+        const mergeBaseline = preserveChangesSince ?? turnsAtRequestStart
+        if (state.turns === mergeBaseline) return withTurns(state, turns)
+
+        // REST 补数与刚恢复的实时事件可能并发。历史响应只覆盖补数流程开始前的
+        // 快照；期间新到或 sequence 更新的 turn 必须保留，不能被旧响应抹掉。
+        const historyById = new Map(turns.map((turn) => [turn.turn_id, turn]))
+        let merged = withTurns(state, turns)
+        for (const current of state.turns) {
+          const fromHistory = historyById.get(current.turn_id)
+          if (!fromHistory || current.sequence > fromHistory.sequence) {
+            merged = upsertTurn(merged, current)
+          }
+        }
+        return merged
+      })
+      this.replayCommandsFromTurns(turns)
+    } catch (error) {
+      if (!suppressErrors) throw error
+      // 尽力而为的历史补数，失败时保留现有内存状态
+    }
+  }
+
+  /**
+   * 把历史里的指令补投给宿主页面。
+   *
+   * 重开会话、断线补数时，地图高亮这类"页面当前状态"必须能恢复——
+   * 否则刷新一次页面，之前智能体让页面做的事就全丢了。
+   * 只回放指令：toolCall / message 这些事件如果按历史全量重放，
+   * 监听器会在挂载瞬间收到几百条陈年事件。
+   * dispatch 内部按 deliveredCommandKeys 去重，重复调用安全。
+   */
+  private replayCommandsFromTurns(turns: TurnProjection[]): void {
+    for (const turn of turns) {
+      for (const block of turn.blocks) {
+        if (block.type === "tool_bridge" && isToolBridgeContent(block.content)) {
+          this.dispatchCommand(turn, block)
+        }
+      }
+    }
+  }
+
+  private ensureJoined(): Promise<void> {
+    if (this.joined) return Promise.resolve()
+    if (this.joinPending) return this.joinPending
+
+    const join = this.runtime
+      .emitWithAck(
+        "session:subscribe",
+        { session_id: this.sessionId, event_format: "raw", resume: true },
+        5_000,
+      )
+      .then((response) => {
+        if (response && response.ok === false) {
+          throw new Error(
+            typeof response.message === "string" && response.message
+              ? response.message
+              : "Session subscription failed",
+          )
+        }
+        this.joined = true
+        this._applyRunningState(Boolean(response?.is_running))
+      })
+      .finally(() => {
+        this.joinPending = null
+      })
+
+    this.joinPending = join
+    return join
+  }
+
+  private async ensureIdleBeforeSend(): Promise<void> {
+    if (Date.now() - this.recentChatEndAt > 3000) return
+    const deadline = Date.now() + 3000
+    while (Date.now() < deadline) {
+      const response = await this.stop()
+      const status = String(response.status ?? "")
+      if (status !== "stopping") return
+      await new Promise((resolve) => globalThis.setTimeout(resolve, 150))
+    }
+  }
+}

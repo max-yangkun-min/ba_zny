@@ -1,5 +1,5 @@
 import * as Sentry from "@sentry/react"
-import { LayoutType, type SessionInfo } from "@blade-hq/agent-kit/react"
+import { LayoutType, type SessionInfo } from "@/agent"
 import { CenterPanel } from "../components/layout/CenterPanel"
 import { ChatOnlyLayout } from "./ChatOnlyLayout"
 import { ChatPreviewLayout } from "./ChatPreviewLayout"

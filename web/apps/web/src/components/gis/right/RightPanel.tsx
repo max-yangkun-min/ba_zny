@@ -1,4 +1,4 @@
-import { ChatView } from "@blade-hq/agent-kit/chat"
+import { ChatView } from "@/agent/components/chat"
 
 export function RightPanel({ sessionId }: { sessionId: string }) {
   return (

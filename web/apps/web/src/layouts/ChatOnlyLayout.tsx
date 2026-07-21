@@ -1,5 +1,5 @@
-import type { SessionInfo } from "@blade-hq/agent-kit/react"
-import { useSessionStore } from "@blade-hq/agent-kit/react"
+import type { SessionInfo } from "@/agent"
+import { useSessionStore } from "@/agent"
 import { useEffect } from "react"
 import { CenterPanel } from "../components/layout/CenterPanel"
 import { GlobalHeader } from "../components/layout/GlobalHeader"

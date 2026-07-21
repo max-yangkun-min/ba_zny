@@ -1,4 +1,4 @@
-import { apiFetch, sessionsApi, solutionsApi } from "@blade-hq/agent-kit/react"
+import { apiFetch, sessionsApi, solutionsApi } from "@/agent"
 import { useEffect, useState } from "react"
 import { Redirect, useParams, useSearch } from "wouter"
 

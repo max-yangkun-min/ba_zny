@@ -8,7 +8,17 @@ import tseslint from "typescript-eslint"
  *    新增条目时附注最低 Chrome 版本，方便日后调整 browserslist 时清理
  */
 export default tseslint.config(
-  { ignores: ["**/node_modules/**", "**/dist/**"] },
+  {
+    ignores: [
+      "**/node_modules/**",
+      "**/dist/**",
+      "**/dist-embed/**",
+      // gen-types.mjs 生成文件自带 eslint-disable 头，避免 unused-directive 告警
+      "packages/agent-client/src/types/**",
+      "e2e-sdk/fixtures/**",
+      "apps/web/public/sdk/**",
+    ],
+  },
   {
     files: ["**/*.{ts,tsx}"],
     extends: [tseslint.configs.base],

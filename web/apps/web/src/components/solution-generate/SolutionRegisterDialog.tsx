@@ -1,7 +1,7 @@
 import { Bookmark, Check, Loader2, X } from "lucide-react"
 import { useQuery } from "@tanstack/react-query"
 import { useState } from "react"
-import { apiFetchResponse } from "@blade-hq/agent-kit/react"
+import { apiFetchResponse } from "@/agent"
 
 type SolutionRegisterDialogProps = {
   sessionId: string

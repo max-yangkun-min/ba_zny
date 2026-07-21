@@ -1,4 +1,4 @@
-import type { PreviewTarget } from "@blade-hq/agent-kit/react"
+import type { PreviewTarget } from "@/agent"
 import type { ComponentType } from "react"
 import { Suspense, lazy } from "react"
 

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <title>受控 sessionId 回填 fixture</title>
+  <style>
+    body { margin: 0; font-family: sans-serif; }
+    blade-chat { display: block; height: 480px; border: 1px solid #ccc; }
+  </style>
+</head>
+<body>
+  <h1>自动建会话后把 id 写回 session-id（Vue 响应式的等价场景）</h1>
+  <div id="chats"></div>
+  <script src="/sdk/blade-agent.js"></script>
+  <script>
+    const backend = new URLSearchParams(location.search).get("backend") || location.origin
+    const el = document.createElement("blade-chat")
+    el.setAttribute("base-url", backend)
+    // 关键：像 Vue 那样把自动创建的 id 回填成受控属性——曾导致会话被拆掉重连、消息消失
+    el.addEventListener("blade-session-created", (e) => {
+      el.setAttribute("session-id", e.detail.sessionId)
+    })
+    document.getElementById("chats").appendChild(el)
+    BladeAgent.getChat(el).then((chat) => {
+      window.__chatReady = chat.sessionId
+    })
+  </script>
+</body>
+</html>

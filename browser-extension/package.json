@@ -8,7 +8,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@blade-hq/agent-kit": "workspace:*",
+    "@blade-hq/agent-client": "workspace:*",
     "@tanstack/react-query": "^5.95.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

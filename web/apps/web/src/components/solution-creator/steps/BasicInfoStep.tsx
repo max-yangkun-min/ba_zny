@@ -1,6 +1,6 @@
 import { useMemo } from "react"
 import { useSolutionCreatorStore, useBasicInfo, useIsSaving } from "../../../stores/solution-creator-store"
-import { LayoutType } from "@blade-hq/agent-kit/react"
+import { LayoutType } from "@/agent"
 import { FormField, WizardFooter, WizardStepLayout, inputClassName, textareaClassName } from "../wizard-ui"
 
 interface BasicInfoStepProps {

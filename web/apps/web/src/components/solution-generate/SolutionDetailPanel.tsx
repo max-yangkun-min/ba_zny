@@ -1,7 +1,7 @@
 import { X } from "lucide-react"
 import { type ReactNode, useMemo } from "react"
 import { motion, AnimatePresence } from "motion/react"
-import type { ResourceBase } from "@blade-hq/agent-kit/react"
+import type { ResourceBase } from "@/agent"
 
 type DetailPanelResource = ResourceBase & {
   type?: string

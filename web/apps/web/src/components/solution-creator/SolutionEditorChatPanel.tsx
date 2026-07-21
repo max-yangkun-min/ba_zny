@@ -1,5 +1,5 @@
 import { useCallback } from "react"
-import type { MessageContent } from "@blade-hq/agent-kit/react"
+import type { MessageContent } from "@/agent"
 import { CenterPanel } from "../layout/CenterPanel"
 import { buildSolutionEditorAgentContext } from "./useSolutionEditorSync"
 

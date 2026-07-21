@@ -1,5 +1,5 @@
-import { apiFetchText, MarkdownContent, skillDisplayName } from "@blade-hq/agent-kit/react"
-import { apiFetch } from "@blade-hq/agent-kit/react"
+import { apiFetchText, MarkdownContent, skillDisplayName } from "@/agent"
+import { apiFetch } from "@/agent"
 import { parseSkillFrontmatter } from "./solution-utils"
 import { useQuery } from "@tanstack/react-query"
 import {
@@ -20,7 +20,7 @@ import {
 } from "lucide-react"
 import { useState } from "react"
 import { SolutionMermaidDiagram } from "./SolutionMermaidDiagram"
-import type { ResourceBase } from "@blade-hq/agent-kit/react"
+import type { ResourceBase } from "@/agent"
 
 // ===== Types =====
 

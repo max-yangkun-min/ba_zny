@@ -1,6 +1,6 @@
-@import "@blade-hq/agent-kit/style.css";
+@import "../../../web/apps/web/src/agent/style.css";
 @source "./**/*.{ts,tsx}";
-@source "../../../web/packages/agent-kit/src/react";
+@source "../../../web/apps/web/src/agent";
 
 html,
 body,

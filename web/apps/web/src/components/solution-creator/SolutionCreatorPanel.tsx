@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react"
-import { useSessionStore, useUiStore } from "@blade-hq/agent-kit/react"
+import { useSessionStore, useUiStore } from "@/agent"
 import {
   type ImperativePanelHandle,
   Panel,

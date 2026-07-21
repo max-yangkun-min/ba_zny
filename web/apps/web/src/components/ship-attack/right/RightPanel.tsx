@@ -1,4 +1,4 @@
-import { useSessionStore } from "@blade-hq/agent-kit/react"
+import { useSessionStore } from "@/agent"
 import { Eye, FileText, FolderOpen, MousePointerClick } from "lucide-react"
 import type { TaskGroupStatus } from "../../task/task-hierarchy"
 import { useShipAttackStore } from "../store"

@@ -1,0 +1,23 @@
+import { defineConfig } from "tsup"
+
+/**
+ * blade-agent.js：纯静态页面用的单文件 IIFE 产物。
+ * React 运行时与全部依赖内联；CSS 以文本内联、运行时注入 Shadow DOM。
+ * 构建后由 scripts/copy-embed.mjs 拷入 apps/web/public/sdk/（带内容 hash + 稳定别名），
+ * 随前端 dist 由后端托管，满足离线断网约束。
+ */
+export default defineConfig({
+  entry: { "blade-agent": "src/embed/entry.ts" },
+  outDir: "dist-embed",
+  clean: true,
+  dts: false,
+  format: ["iife"],
+  globalName: "__BladeAgentBundle",
+  platform: "browser",
+  target: "es2020",
+  minify: true,
+  sourcemap: false,
+  loader: { ".css": "text" },
+  define: { "process.env.NODE_ENV": '"production"' },
+  noExternal: [/.*/],
+})

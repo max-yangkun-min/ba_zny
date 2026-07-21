@@ -1,7 +1,7 @@
-import { apiFetchText } from "@blade-hq/agent-kit/react"
+import { apiFetchText } from "@/agent"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect } from "react"
-import type { SolutionAppState } from "@blade-hq/agent-kit/react"
+import type { SolutionAppState } from "@/agent"
 
 const STATE_FILE_PATH = ".ui/state.json"
 

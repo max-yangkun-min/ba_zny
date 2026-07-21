@@ -1,5 +1,5 @@
-import type { SolutionAppUiConfig } from "@blade-hq/agent-kit/react"
-import { solutionsApi } from "@blade-hq/agent-kit/react"
+import type { SolutionAppUiConfig } from "@/agent"
+import { solutionsApi } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { useMemo } from "react"
 import { Redirect, useParams } from "wouter"

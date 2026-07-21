@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils"
-import { sessionsApi, type SessionInfo } from "@blade-hq/agent-kit/react"
+import { sessionsApi, type SessionInfo } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { ChevronDown, Code2, Eye, Info, Plus } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"

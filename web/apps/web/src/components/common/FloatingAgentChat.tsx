@@ -8,8 +8,8 @@ import {
   type SessionDetail,
   useChatStore,
   useSessionStore,
-} from "@blade-hq/agent-kit/react"
-import { ChatView } from "@blade-hq/agent-kit/chat"
+} from "@/agent"
+import { ChatView } from "@/agent/components/chat"
 import {
   type ReactNode,
   useCallback,

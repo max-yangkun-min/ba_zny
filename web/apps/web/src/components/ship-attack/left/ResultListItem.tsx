@@ -1,5 +1,5 @@
-import { cn } from "@blade-hq/agent-kit/react"
-import type { SessionInfo } from "@blade-hq/agent-kit/react"
+import { cn } from "@/agent"
+import type { SessionInfo } from "@/agent"
 import { MessageSquare } from "lucide-react"
 
 const STATUS_STYLES: Record<string, { bg: string; text: string; label: string }> = {

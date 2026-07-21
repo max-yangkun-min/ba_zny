@@ -5,10 +5,12 @@
     "preinstall": "npx only-allow pnpm",
     "dev": "pnpm --filter @agent/web dev",
     "build": "pnpm -r build",
-    "test": "pnpm --filter @blade-hq/agent-kit test",
+    "test": "pnpm --filter @blade-hq/agent-client test && pnpm --filter @blade-hq/agent-react test",
     "lint": "biome lint .",
     "lint:compat": "eslint .",
     "typecheck": "pnpm -r typecheck",
+    "api:check": "node scripts/public-api-report.mjs packages/agent-client --check && node scripts/public-api-report.mjs packages/agent-react --check",
+    "api:update": "node scripts/public-api-report.mjs packages/agent-client && node scripts/public-api-report.mjs packages/agent-react",
     "prepare": "node scripts/install-git-hooks.cjs",
     "examples:pack": "node ../scripts/examples-pack.mjs",
     "examples:dev": "pnpm run examples:pack && cd ../examples/react-sdk-example && pnpm install && pnpm dev"

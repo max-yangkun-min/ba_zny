@@ -1,4 +1,4 @@
-import { getSocket, useChatStore, type ChatMessage } from "@blade-hq/agent-kit/react"
+import { getSocket, useChatStore, type ChatMessage } from "@/agent"
 import { useCallback, useEffect, useRef } from "react"
 import {
   useSolutionCreatorStore,

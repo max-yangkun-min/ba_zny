@@ -1,4 +1,4 @@
-import { copyToClipboard, sessionsApi } from "@blade-hq/agent-kit/react"
+import { copyToClipboard, sessionsApi } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { CheckCircle2, Copy, ExternalLink, Loader2, RadioTower, XCircle } from "lucide-react"
 import { toast } from "sonner"

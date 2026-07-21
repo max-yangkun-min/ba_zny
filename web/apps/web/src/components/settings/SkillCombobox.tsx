@@ -1,5 +1,5 @@
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import type { InstalledRegistrySkill } from "@blade-hq/agent-kit/react"
+import type { InstalledRegistrySkill } from "@/agent"
 import { Check, ChevronsUpDown, Search } from "lucide-react"
 import { useMemo, useState } from "react"
 

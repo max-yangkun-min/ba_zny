@@ -1,0 +1,105 @@
+// ============================== 客户端 ==============================
+export { BladeClient } from "./blade-client"
+export type { BladeClientOptions, UploadProgress } from "./blade-client"
+export { BladeApiError } from "./rest"
+export type { LoginOptions, LoginResult, TokenStorageMode } from "./auth-login"
+
+// ============================== 版本握手 ==============================
+export { VersionMismatchError, SDK_NAME, SDK_VERSION, MIN_SERVER_VERSION } from "./version"
+export type { ServerVersionInfo } from "./version"
+
+// ============================== 实时会话 ==============================
+export { AgentSession } from "./session/agent-session"
+export type { SendOptions } from "./session/agent-session"
+export { SessionHub } from "./session/hub"
+export type { AgentSessionEvents, AgentSessionEventName } from "./session/events"
+export { createInitialSessionState } from "./session/state"
+export type {
+  AskUserAnswerData,
+  AgentLoopInfo,
+  ActiveCompactionState,
+  ConnectionStatus,
+  SessionState,
+} from "./session/state"
+
+// ============================== 页面协作 ==============================
+export { connectEmbedded } from "./commands/embedded"
+export type { EmbeddedChat, EmbeddedChatOptions } from "./commands/embedded"
+export type { CommandHandler } from "./commands/registry"
+export type { CommandEnvelope, InboundAction, InboundEnvelope } from "./commands/protocol"
+export { isCommandEnvelope, isInboundEnvelope } from "./commands/protocol"
+
+// ============================== 资源方法 ==============================
+// 只有会话、登录、headless 三类进入类型化公共面。其余后端接口（技能、记忆、
+// 模型、场景……）SDK 一律不封装：对照后端 Swagger（<baseUrl>/docs）用原生
+// fetch 调用，把 client.token 填进 Authorization 头即可。
+export type { AuthResource, ProvidersResponse, UserInfo } from "./resources/auth"
+export type { HeadlessResource } from "./resources/headless"
+export type { SessionsResource } from "./resources/sessions"
+export type {
+  CreateSessionRequest,
+  FileEntry,
+  PaginatedSessionsResult,
+  SessionContextStats,
+  SessionHistory,
+  ShareLinkResult,
+  UploadFileEntry,
+  UploadFilesOptions,
+} from "./resources/sessions"
+
+// ============================== 协议类型 ==============================
+export type {
+  ArchivedFileInfo,
+  ArchivedToolCallInfo,
+  ChatMessage,
+  CompactionInfo,
+  FileContentPart,
+  ImageUrlContentPart,
+  MemoryRefInfo,
+  MessageContent,
+  MessageContentPart,
+  TextContentPart,
+  ToolBridgeContent,
+  ToolCallInfo,
+} from "./schemas/message"
+export {
+  buildMessageContent,
+  contentPreview,
+  extractTextAttachments,
+  getFileParts,
+  getImageParts,
+  getTextContent,
+  groupMessagesByLoop,
+  isHiddenInternalMessage,
+  normalizeMessageContent,
+  transformSlashCommand,
+} from "./schemas/message-utils"
+export type { ParsedTextAttachment, ParsedTextContext } from "./schemas/message-utils"
+export type { ContentBlock, MemoryRef, PatchEnvelope, TurnProjection } from "./schemas/projection"
+export { SessionInfo, SessionStatus } from "./schemas/session"
+export type {
+  ModeId,
+  PrimarySkillParallelMode,
+  PrimarySkillSnapshot,
+  SessionDetail,
+  SessionPortMapping,
+  TemplateId,
+} from "./schemas/session"
+export { LayoutType } from "./schemas/solution"
+export type {
+  BizRole,
+  Solution,
+  SolutionAppField,
+  SolutionAppState,
+  SolutionAppUiConfig,
+} from "./schemas/solution"
+export { Task, TaskStatus } from "./schemas/task"
+export type { BackgroundTask } from "./schemas/background"
+
+// 低层通道（apps/web 等高级集成用；一般第三方不需要）
+export { ClientProjectionBuilder } from "./shared/projection"
+export type { RawEvent } from "./shared/projection"
+export { createSocket } from "./socket"
+export type { CreateSocketOptions, TypedSocket } from "./socket"
+export type { AsrAudioPayload } from "./types/socket-events"
+export type * from "./types/sdk-profile"

@@ -1,5 +1,5 @@
 import { AgentBoardPanel } from "@/components/agent-board/AgentBoardPanel"
-import { apiFetch } from "@blade-hq/agent-kit/react"
+import { apiFetch } from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { Kanban, Loader2 } from "lucide-react"
 

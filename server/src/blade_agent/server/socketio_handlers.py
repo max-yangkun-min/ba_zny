@@ -53,6 +53,7 @@ from blade_agent.server.deps import (
     get_user_db,
 )
 from blade_agent.server.env_validation import coerce_runtime_env
+from blade_agent.server.sdk_version import check_socket_auth
 from blade_agent.server.session_access import extract_session_access_host
 from blade_agent.server.observability import observe_stage
 from blade_agent.server.session_service_routes import current_service_url_from_env
@@ -405,6 +406,12 @@ def register_handlers(sio: socketio.AsyncServer) -> None:
     async def connect(sid: str, environ: dict, auth: dict | None = None) -> bool | None:
         """Authenticate on connect via shared auth token or auth cookie."""
         started = time.monotonic()
+        # 版本握手先于鉴权：旧 SDK 应该看到"请升级"而不是"认证失败"。
+        # 只对声明了 sdk/sdk_version 的握手判定，未声明的一律放行。
+        sdk_mismatch = check_socket_auth(auth)
+        if sdk_mismatch is not None:
+            log.info("socketio connect rejected: %s", sdk_mismatch["hint"])
+            raise ConnectionRefusedError(sdk_mismatch)
         blade_auth = get_auth()
         token = extract_socket_token(environ, auth, blade_auth.config.cookie.name)
         if token is None:

@@ -1,4 +1,4 @@
-import { sessionsApi, useChatStore, useSessionStore } from "@blade-hq/agent-kit/react"
+import { sessionsApi, useChatStore, useSessionStore } from "@/agent"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"

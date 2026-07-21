@@ -1,4 +1,4 @@
-import { useRuntimeConfig } from "@blade-hq/agent-kit/react"
+import { useRuntimeConfig } from "@/agent"
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels"
 import { CenterPanel } from "./center/CenterPanel"
 import { RightPanel } from "./right/RightPanel"

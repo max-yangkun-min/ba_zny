@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <title>Vue 宿主 fixture</title>
+</head>
+<body>
+  <div id="app"></div>
+  <script src="/sdk/blade-agent.js"></script>
+  <!-- 本地 vendor 拷贝（测试 setup 从 node_modules 拷入），不依赖外部 CDN -->
+  <script type="module">
+    import { createApp, ref } from "/vendor/vue.esm-browser.prod.js"
+    const backend = new URLSearchParams(location.search).get("backend") || location.origin
+    createApp({
+      setup() {
+        const visible = ref(true)
+        window.__vueToggle = () => { visible.value = !visible.value }
+        return { visible, backend }
+      },
+      // Vue 对自定义元素原生友好：属性直接绑定，无需任何包装
+      template: `<div>
+        <blade-chat v-if="visible" :base-url="backend" data-testid="vue-chat"></blade-chat>
+      </div>`,
+    }).mount("#app")
+  </script>
+</body>
+</html>

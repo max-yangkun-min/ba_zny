@@ -1,4 +1,4 @@
-import type { MessageContent, MessageContentPart } from "@blade-hq/agent-kit/react"
+import type { MessageContent, MessageContentPart } from "@/agent"
 
 export interface ProjectMessageContext {
   id?: number | null

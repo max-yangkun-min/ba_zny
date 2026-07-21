@@ -5,7 +5,7 @@ import {
   type SessionInfo,
   useChatStore,
   useSessionStore,
-} from "@blade-hq/agent-kit/react"
+} from "@/agent"
 import { useQuery } from "@tanstack/react-query"
 import { useEffect, useRef, useState } from "react"
 import { useSolutionGenerateStore } from "../../stores/solution-generate-store"
