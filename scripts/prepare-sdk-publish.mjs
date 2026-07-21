@@ -38,6 +38,7 @@ for (const pkgName of ["agent-client", "agent-react"]) {
     name: pkg.name,
     version,
     description: pkg.description,
+    repository: pkg.repository,
     type: pkg.type,
     main: "./dist/index.js",
     types: "./dist/index.d.ts",
